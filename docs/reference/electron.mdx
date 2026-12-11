@@ -198,8 +198,7 @@ handlers. Pages read `navigator.maxTouchPoints` as `1`.
 | Throws | When |
 | --- | --- |
 | `INVALID_CONFIG` | A value that is not `true` or `false`. |
-| `NOT_ACTIONABLE` | A swipe has less than 12 pixels of room on screen in its direction. |
-| `NOT_ACTIONABLE` | A swipe on an element would start where another element covers it. |
+| `ACTION_FAILED` | A touch swipe is too short to read as a pan, or another element covers where the swipe starts. |
 
 #### The app under test
 

@@ -120,7 +120,8 @@ export async function emulateTouch(session: Session): Promise<void> {
  * the frames of other sites inside it. With `touchscreen`, each new frame is
  * held before its first document runs a script until it emulates a
  * touchscreen, as its page does, and let go even when that fails. A failure
- * other than the frame going away goes to `touchFailed`.
+ * other than the frame going away, to emulate or to follow the frames inside
+ * it, goes to `touchFailed`.
  */
 export function followOtherRenderers(page: PageTarget, parent: Session, browser: Connection, touchscreen: boolean, touchFailed: (cause: unknown) => void): void {
   parent.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
@@ -138,7 +139,9 @@ export function followOtherRenderers(page: PageTarget, parent: Session, browser:
         .finally(() => frame.send('Runtime.runIfWaitingForDebugger').catch(() => undefined));
     }
   });
-  parent.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: touchscreen, flatten: true, filter: [{ type: 'iframe' }] }).catch(() => undefined);
+  parent.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: touchscreen, flatten: true, filter: [{ type: 'iframe' }] }).catch((cause: unknown) => {
+    if (touchscreen && !closedWindow(cause)) touchFailed(cause);
+  });
 }
 
 let objectGroups = 0;

@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { EngineCall, PointerAction } from '@e2e-dev/core/engine';
-import { performAtPoint, swipeWindow, type ActionContext } from '../../src/actions.ts';
+import { performAtPoint, performOnNode, swipeWindow, type ActionContext } from '../../src/actions.ts';
+import type { Box } from '../../src/actionability.ts';
 import { withBudget } from '../../src/budget.ts';
 import { Connection, type Session } from '../../src/cdp/connection.ts';
 import { HeldInput, Keyboard, Mouse, Touchscreen } from '../../src/cdp/input.ts';
-import { followOtherRenderers } from '../../src/devtools.ts';
+import { followOtherRenderers, type DevTools } from '../../src/devtools.ts';
 import { viewportSize } from '../../src/in-page/node-ops.ts';
 import type { PageTarget } from '../../src/page.ts';
 import type { AppWindow } from '../../src/windows.ts';
@@ -13,23 +14,36 @@ const VIEWPORT = { width: 400, height: 300 };
 
 type Sent = { readonly method: string; readonly type?: string; readonly touchPoints?: readonly { readonly x: number; readonly y: number }[] };
 
-/**
- * A 400x300 window that records the input it is sent. `failAt` fails the
- * send of that touch event type, as a window that closes under the gesture.
- */
-function windowOf(failAt?: string): { readonly window: AppWindow; readonly sent: Sent[] } {
+type WindowOptions = {
+  /** Fails the send of this touch event type, as a window that closes under the gesture. */
+  readonly failAt?: string;
+  /** Answers the send of this touch event type only after 500ms, as a renderer busy with a long task. */
+  readonly slowAt?: string;
+  /** The content box of every node, read again on each call. */
+  readonly box?: () => Box;
+};
+
+/** A 400x300 window that records the input it is sent. */
+function windowOf(options: WindowOptions = {}): { readonly window: AppWindow; readonly sent: Sent[] } {
   const sent: Sent[] = [];
   const session = {
-    send: (method: string, params: Record<string, unknown> = {}) => {
+    send: async (method: string, params: Record<string, unknown> = {}) => {
       sent.push({ method, ...params });
-      if (params['type'] === failAt) return Promise.reject(new Error('Target closed'));
-      return Promise.resolve({});
+      const type = params['type'] ?? 'none';
+      if (type === options.failAt) throw new Error('Target closed');
+      if (type === options.slowAt) await new Promise((resolve) => setTimeout(resolve, 500));
+      if (method === 'DOM.getContentQuads' && options.box !== undefined) {
+        const { x, y, width, height } = options.box();
+        return { quads: [[x, y, x + width, y, x + width, y + height, x, y + height]] };
+      }
+      return {};
     },
   } as unknown as Session;
   const target = { session };
   const held = new HeldInput();
   const keyboard = new Keyboard(target, held);
   const page = {
+    session,
     keyboard,
     mouse: new Mouse(target, keyboard, held),
     touchscreen: new Touchscreen(target, keyboard),
@@ -42,9 +56,26 @@ function call(timeoutMs = 5_000, signal = new AbortController().signal): EngineC
   return { signal, timeoutMs, origin: 'test' };
 }
 
-function context(touchscreen: boolean): ActionContext {
-  return { touchscreen } as ActionContext;
+function context(touchscreen: boolean, devtools?: DevTools): ActionContext {
+  return { touchscreen, devtools } as ActionContext;
 }
+
+/** The page side of a node, whose hit test answers `hit` at each point it is asked about. */
+function nodeOps(hit: (x: number, y: number) => { readonly ok: boolean; readonly reason?: string }): DevTools {
+  const callOn = (_page: unknown, _backendNodeId: number, name: string, ...args: number[]) => {
+    if (name === 'checkEnabled') return Promise.resolve({ ok: true });
+    if (name === 'hitTest') return Promise.resolve(hit(args[0] ?? 0, args[1] ?? 0));
+    return Promise.resolve(undefined);
+  };
+  return { callOn } as unknown as DevTools;
+}
+
+/** Swipes a node the way the engine does: within one operation's budget. */
+function swipeOn(window: AppWindow, devtools: DevTools, operation = call()): Promise<void> {
+  return withBudget(operation, 'swipe', (budget) => performOnNode(context(true, devtools), window, 7, { kind: 'swipe', direction: 'down' }, budget));
+}
+
+const touchesOf = (sent: readonly Sent[]): Sent[] => sent.filter((event) => event.method === 'Input.dispatchTouchEvent');
 
 /** Runs one pointer action at a point the way the engine does: within one operation's budget. */
 function at(window: AppWindow, action: PointerAction, touchscreen = true, operation = call()): Promise<void> {
@@ -93,6 +124,12 @@ describe('a touchscreen', () => {
     await at(window, { kind: 'tap' });
     expect(kinds(sent)).toEqual(['TouchEvent touchStart', 'TouchEvent touchEnd']);
     expect(sent[0]?.touchPoints).toEqual([{ x: 100, y: 150 }]);
+  });
+
+  it('cancels a tap whose finger went down after the step timeout, so the app reads no tap', async () => {
+    const { window, sent } = windowOf({ slowAt: 'touchStart' });
+    await expect(at(window, { kind: 'tap' }, true, call(300))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    await expect.poll(() => kinds(sent)).toEqual(['TouchEvent touchStart', 'TouchEvent touchCancel']);
   });
 
   it('double-taps as two finger taps', async () => {
@@ -163,7 +200,7 @@ describe('a touchscreen', () => {
   });
 
   it('cancels a drag the window failed under, and reports that the drag may have landed', async () => {
-    const { window, sent } = windowOf('touchMove');
+    const { window, sent } = windowOf({ failAt: 'touchMove' });
     await expect(at(window, { kind: 'dragTo', target: { x: 200, y: 150 } })).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', retryable: false });
     expect(kinds(sent)).toEqual(['TouchEvent touchStart', 'TouchEvent touchMove', 'TouchEvent touchCancel']);
   });
@@ -194,6 +231,52 @@ describe('a touchscreen', () => {
       withBudget(call(), 'swipe', (budget) => performAtPoint(context(true), window, { x: 395, y: 150 }, { kind: 'swipe', direction: 'left' }, budget)),
     ).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
     expect(sent).toEqual([]);
+  });
+
+  it('refuses a touch swipe between two points too close for a pan before the finger goes down', async () => {
+    const { window, sent } = windowOf();
+    await expect(at(window, { kind: 'swipeTo', target: { x: 105, y: 155 } })).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('too short') });
+    expect(sent).toEqual([]);
+  });
+
+  it('swipes between two points with a finger', async () => {
+    const { window, sent } = windowOf();
+    await at(window, { kind: 'swipeTo', target: { x: 100, y: 50 }, durationMs: 50 });
+    const touches = touchesOf(sent);
+    expect(touches[0]?.touchPoints).toEqual([{ x: 100, y: 150 }]);
+    expect(touches.at(-2)?.touchPoints).toEqual([{ x: 100, y: 50 }]);
+    expect(touches.at(-1)?.type).toBe('touchEnd');
+  });
+
+  it('waits out an overlay over where a node swipe starts, and swipes from where the node is once it clears', async () => {
+    let box: Box = { x: 0, y: 0, width: 400, height: 200 };
+    let covered = true;
+    const tested: { x: number; y: number }[] = [];
+    const devtools = nodeOps((x, y) => {
+      tested.push({ x, y });
+      if (!covered) return { ok: true };
+      // The overlay goes, and the layout moves the node down meanwhile.
+      covered = false;
+      box = { x: 0, y: 100, width: 400, height: 200 };
+      return { ok: false, reason: 'another element (div#toast) would receive the click' };
+    });
+    const { window, sent } = windowOf({ box: () => box });
+    await swipeOn(window, devtools);
+    // A finger 60% of the box's height, centred on the box as it is now.
+    expect(tested).toEqual([
+      { x: 200, y: 160 },
+      { x: 200, y: 260 },
+    ]);
+    const touches = touchesOf(sent);
+    expect(touches[0]?.touchPoints).toEqual([{ x: 200, y: 260 }]);
+    expect(touches.at(-2)?.touchPoints).toEqual([{ x: 200, y: 140 }]);
+  });
+
+  it('fails a node swipe whose start stays covered, and never puts the finger down', async () => {
+    const devtools = nodeOps(() => ({ ok: false, reason: 'another element (div#toast) would receive the click' }));
+    const { window, sent } = windowOf({ box: () => ({ x: 0, y: 0, width: 400, height: 200 }) });
+    await expect(swipeOn(window, devtools, call(300))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringContaining('div#toast') });
+    expect(touchesOf(sent)).toEqual([]);
   });
 
   it('swipes the window from its centre', async () => {
@@ -233,6 +316,14 @@ describe('a touchscreen in a frame of another site', () => {
     receive({ id: emulation?.id, error: { code: -32601, message: 'Method not found' } });
     await expect.poll(frameSent).toContain('Runtime.runIfWaitingForDebugger');
     expect(failures).toEqual([expect.objectContaining({ message: 'Emulation.setTouchEmulationEnabled: Method not found' })]);
+  });
+
+  it('reports a frame that fails to follow the frames of other sites inside it', async () => {
+    const { sent, failures, receive } = frameHost(true);
+    receive(ATTACHED_FRAME);
+    const follow = sent.find((command) => command.sessionId === 'F1' && command.method === 'Target.setAutoAttach');
+    receive({ id: follow?.id, sessionId: 'F1', error: { code: -32601, message: 'Method not found' } });
+    await expect.poll(() => failures).toEqual([expect.objectContaining({ message: 'Target.setAutoAttach: Method not found' })]);
   });
 
   it('holds no frame when the target emulates no touchscreen', () => {

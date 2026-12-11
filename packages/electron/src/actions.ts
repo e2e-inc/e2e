@@ -79,6 +79,12 @@ interface Step extends WaitTarget {
 
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
 
+/** What a swipe asks for, whether on a node, the window, or a point. */
+type SwipeAction = { readonly direction: ScrollDirection; readonly momentum?: Momentum };
+
+/** Where a finger goes down and where it lifts. */
+type SwipePath = { readonly from: ViewportPoint; readonly to: ViewportPoint };
+
 interface Size {
   readonly width: number;
   readonly height: number;
@@ -144,20 +150,23 @@ export async function performAtPoint(context: ActionContext, window: AppWindow, 
       return (touch ? touchLongPress : longPress)(budget, window, at, action.durationMs);
     case 'dragTo':
       return (touch ? touchDrag : drag)(budget, window, at, () => Promise.resolve(whole(action.target)));
-    case 'swipeTo':
-      return (touch ? touchDrag : drag)(budget, window, at, () => Promise.resolve(whole(action.target)), action.durationMs ?? SWIPE_TO_MS);
+    case 'swipeTo': {
+      const to = whole(action.target);
+      if (!touch) return drag(budget, window, at, () => Promise.resolve(to), action.durationMs ?? SWIPE_TO_MS);
+      if (Math.hypot(to.x - at.x, to.y - at.y) < MIN_TOUCH_SWIPE_PX) throw notActionable('the requested touch swipe path is too short for Chromium to read as a pan');
+      return touchDrag(budget, window, at, () => Promise.resolve(to), action.durationMs ?? SWIPE_TO_MS);
+    }
     case 'swipe':
-      if (touch) return touchSwipe(budget, window, at, action);
+      if (touch) return touchSwipeWindow(budget, window, action, at);
       return swipe(budget, window, at, await window.page.evaluate(viewportSize), action);
   }
 }
 
 /** A swipe on the window itself, from its centre. */
 export async function swipeWindow(context: ActionContext, window: AppWindow, action: ActionOf<'swipe'>, budget: Budget): Promise<void> {
+  if (context.touchscreen) return touchSwipeWindow(budget, window, action);
   const size = await window.page.evaluate(viewportSize);
-  const centre = whole({ x: size.width / 2, y: size.height / 2 });
-  if (context.touchscreen) await touchSwipe(budget, window, centre, action, { x: 0, y: 0, ...size });
-  else await swipe(budget, window, centre, size, action);
+  await swipe(budget, window, whole({ x: size.width / 2, y: size.height / 2 }), size, action);
 }
 
 /** Types into the focused element of the shown window, one character at a time: no key goes out once the caller stopped waiting. */
@@ -484,12 +493,56 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
 }
 
 async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
+  if (step.context.touchscreen) return touchSwipeNode(step, action);
   const point = await actionablePoint(step, false);
   // The layout can change after the wait for actionability read the box.
   const box = await contentBox(step);
   if (box === undefined) throw notActionable('the element has no box on screen to swipe');
-  if (step.context.touchscreen) await touchSwipe(step.budget, step.window, point, action, box, step);
-  else await swipe(step.budget, step.window, point, box, action);
+  await swipe(step.budget, step.window, point, box, action);
+}
+
+/**
+ * A touch swipe on the node, centred on the part of its box on screen. The
+ * box and the point the swipe starts at are read again until the node is
+ * there to take it, with room for a pan, and nothing covers the start: an
+ * overlay that passes is waited out, and a layout that moves the node moves
+ * the path with it.
+ */
+async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
+  const { devtools, window, backendNodeId } = step;
+  let reason = 'it never became actionable';
+  let route: SwipePath | undefined;
+  await pollCondition({
+    deadline: step.deadline,
+    signal: step.operation.signal,
+    negated: false,
+    evaluate: async () => {
+      const state = await devtools.callOn(window.page, backendNodeId, 'checkEnabled', false);
+      if (!state.ok) {
+        reason = state.reason;
+        return false;
+      }
+      await window.page.session.send('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => devtools.callOn(window.page, backendNodeId, 'scrollIntoView'));
+      const box = await contentBox(step);
+      const viewport = await window.page.evaluate(viewportSize);
+      const area = box === undefined ? undefined : clip(box, viewport.width, viewport.height);
+      if (area === undefined) {
+        reason = 'it has no box on screen to swipe';
+        return false;
+      }
+      route = touchSwipePath(area, action);
+      if (route === undefined) {
+        reason = `it has too little room on screen to swipe ${action.direction}`;
+        return false;
+      }
+      const hit = await devtools.callOn(window.page, backendNodeId, 'hitTest', route.from.x, route.from.y);
+      if (!hit.ok) reason = `the swipe cannot start on it: ${hit.reason}`;
+      return hit.ok;
+    },
+    onTimeout: () => notActionable(`the element cannot take the swipe: ${reason}`),
+  });
+  if (route === undefined) throw notActionable(`the element cannot take the swipe: ${reason}`);
+  await touchSwipe(step.budget, window, route, action);
 }
 
 // --- pointer gestures at a point, which node and point actions share ---
@@ -561,11 +614,24 @@ async function swipe(budget: Budget, window: AppWindow, at: ViewportPoint, box: 
 
 // --- touch gestures at a point, for `electron({ touchscreen: true })` ---
 
-/** `count` taps of one finger at a point, with `modifiers` held. Each tap passes the budget's check on its own. */
+/**
+ * `count` taps of one finger at a point, with `modifiers` held. The finger
+ * lifts through the budget's check: a tap whose operation ended while the
+ * finger went down is cancelled rather than lifted, so the app reads no tap
+ * from it, and so is one whose lift fails.
+ */
 async function touchTap(budget: Budget, window: AppWindow, at: ViewportPoint, count: number, modifiers: readonly string[]): Promise<void> {
   const { touchscreen } = window.page;
   await withModifiers(budget, window, modifiers, async () => {
-    for (let sent = 0; sent < count; sent += 1) await budget.send(() => touchscreen.tap(at.x, at.y));
+    for (let sent = 0; sent < count; sent += 1) {
+      await budget.send(() => touchscreen.start(at.x, at.y));
+      try {
+        await budget.send(() => touchscreen.end());
+      } catch (cause) {
+        await touchscreen.cancel().catch(() => undefined);
+        throw cause;
+      }
+    }
   });
 }
 
@@ -607,7 +673,7 @@ async function touchDrag(budget: Budget, window: AppWindow, from: ViewportPoint,
       if (durationMs !== undefined) await sleep(durationMs / steps, budget.operation.signal);
     }
     if (settleMs !== undefined) {
-      // FIXME: Chromium drops a move that changes no position, and reads a fling from the moves before the lift. A
+      // Chromium drops a move that changes no position, and reads a fling from the moves before the lift. A
       // move after a rest longer than 40ms starts its velocity anew, so the finger rests, moves back a pixel, rests,
       // and returns to `to`: the lift then follows a single slow sample and the content stops where the finger did.
       const back = { x: to.x + Math.sign(from.x - to.x), y: to.y + Math.sign(from.y - to.y) };
@@ -624,33 +690,36 @@ async function touchDrag(budget: Budget, window: AppWindow, from: ViewportPoint,
 }
 
 /**
- * A swipe of one finger so the content under it scrolls in `direction`: the
- * finger moves the other way, a share of the box by momentum. On a `box` (a
- * node's, or the window's) the path is centred on `at` and kept in the part
- * of the box on screen; with no box it starts at `at` and travels a share of
- * the window. A path too short for Chromium to read as a pan, or one that
- * starts off `node` (something covers it there), fails before the finger
- * goes down. Then a frame, for the app to render the scroll.
+ * The path of one finger that scrolls the content under it in `direction`:
+ * the finger moves the other way, a share of `area` by momentum, and stays
+ * inside it. From `at` when given, else centred on the area. Undefined when
+ * the path is too short for Chromium to read as a pan.
  */
-async function touchSwipe(budget: Budget, window: AppWindow, at: ViewportPoint, action: { readonly direction: ScrollDirection; readonly momentum?: Momentum }, box?: Box, node?: WaitTarget): Promise<void> {
-  const viewport = await window.page.evaluate(viewportSize);
-  const area = box === undefined ? { x: 0, y: 0, ...viewport } : clip(box, viewport.width, viewport.height);
-  if (area === undefined) throw notActionable('the element has no box on screen to swipe');
+function touchSwipePath(area: Box, action: SwipeAction, at?: ViewportPoint): SwipePath | undefined {
   const { direction, momentum = 'none' } = action;
   const travel = Math.round((direction === 'up' || direction === 'down' ? area.height : area.width) * TOUCH_SHARE[momentum]);
   // Content scrolls down as the finger moves up.
   const [dx, dy] = direction === 'down' ? [0, -1] : direction === 'up' ? [0, 1] : direction === 'right' ? [-1, 0] : [1, 0];
-  const lead = box === undefined ? 0 : travel / 2;
+  const origin = at ?? { x: area.x + area.width / 2, y: area.y + area.height / 2 };
+  const lead = at === undefined ? travel / 2 : 0;
   const inside = (point: ViewportPoint): ViewportPoint =>
     whole({ x: Math.min(Math.max(point.x, area.x), area.x + area.width - 1), y: Math.min(Math.max(point.y, area.y), area.y + area.height - 1) });
-  const from = inside({ x: at.x - dx * lead, y: at.y - dy * lead });
-  const to = inside({ x: at.x + dx * (travel - lead), y: at.y + dy * (travel - lead) });
-  if (Math.hypot(to.x - from.x, to.y - from.y) < MIN_TOUCH_SWIPE_PX) throw notActionable(`there is no room on screen to swipe ${direction} from there`);
-  if (node !== undefined) {
-    const hit = await node.devtools.callOn(window.page, node.backendNodeId, 'hitTest', from.x, from.y);
-    if (!hit.ok) throw notActionable(`the swipe cannot start on the element: ${hit.reason}`);
-  }
-  await touchDrag(budget, window, from, () => Promise.resolve(to), undefined, momentum === 'fast' ? undefined : SWIPE_SETTLE_MS);
+  const from = inside({ x: origin.x - dx * lead, y: origin.y - dy * lead });
+  const to = inside({ x: origin.x + dx * (travel - lead), y: origin.y + dy * (travel - lead) });
+  return Math.hypot(to.x - from.x, to.y - from.y) < MIN_TOUCH_SWIPE_PX ? undefined : { from, to };
+}
+
+/** A touch swipe in the window: from `at` when given, else centred on the window. A path too short for a pan fails before the finger goes down. */
+async function touchSwipeWindow(budget: Budget, window: AppWindow, action: SwipeAction, at?: ViewportPoint): Promise<void> {
+  const viewport = await window.page.evaluate(viewportSize);
+  const route = touchSwipePath({ x: 0, y: 0, ...viewport }, action, at);
+  if (route === undefined) throw notActionable(`there is no room on screen to swipe ${action.direction} from there`);
+  await touchSwipe(budget, window, route, action);
+}
+
+/** Swipes one finger along `route`, then waits a frame for the app to render the scroll. Unless the swipe is fast, the finger rests before it lifts, so the content stops where it did. */
+async function touchSwipe(budget: Budget, window: AppWindow, route: SwipePath, action: SwipeAction): Promise<void> {
+  await touchDrag(budget, window, route.from, () => Promise.resolve(route.to), undefined, action.momentum === 'fast' ? undefined : SWIPE_SETTLE_MS);
   await window.page.evaluate(nextFrame);
 }
 

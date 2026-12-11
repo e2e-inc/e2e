@@ -429,17 +429,6 @@ export class Touchscreen {
     await this.send('touchCancel', []);
   }
 
-  /** Puts the finger down at a point and lifts it, cancelling the touch when the lift fails. */
-  async tap(x: number, y: number): Promise<void> {
-    await this.start(x, y);
-    try {
-      await this.end();
-    } catch (error) {
-      await this.cancel().catch(() => undefined);
-      throw error;
-    }
-  }
-
   private async send(type: 'touchStart' | 'touchMove' | 'touchEnd' | 'touchCancel', touchPoints: { readonly x: number; readonly y: number }[]): Promise<void> {
     await this.target.session.send('Input.dispatchTouchEvent', { type, touchPoints, modifiers: modifiersMask(this.keyboard.modifiers()) });
   }
