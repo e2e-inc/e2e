@@ -57,8 +57,8 @@ const TOUCH_STEPS = 8;
 /** The shortest swipe Chromium reads as a pan rather than a tap, in CSS pixels. */
 const MIN_TOUCH_SWIPE_PX = 12;
 
-/** How long a finger rests at the end of a swipe before it lifts: past the 40ms after which Chromium takes a finger to have stopped. */
-const SWIPE_SETTLE_MS = 60;
+/** How long a finger rests for Chromium to take it to have stopped: past the 40ms after which it does. */
+const TOUCH_REST_MS = 60;
 
 /** What every action reads beside its window. */
 export interface ActionContext {
@@ -662,32 +662,42 @@ async function touchLongPress(budget: Budget, window: AppWindow, at: ViewportPoi
 
 /**
  * Puts a finger down at `from`, moves it to the point `target` answers once
- * it is down, and lifts it; paced over `durationMs` when given. With
- * `settleMs` the finger comes to rest at the end before it lifts, so a swipe
- * ends there and the content does not fling on. A failure while the finger
- * is down cancels the touch.
+ * it is down, and lifts it; paced over `durationMs` when given. With `settle`
+ * the finger comes to rest before its last move, so a swipe ends where it
+ * lifts and the content does not fling on. A failure while the finger is down
+ * cancels the touch.
  */
-async function touchDrag(budget: Budget, window: AppWindow, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number, settleMs?: number): Promise<void> {
+async function touchDrag(budget: Budget, window: AppWindow, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number, settle = false): Promise<void> {
   const { touchscreen } = window.page;
   await budget.send(() => touchscreen.start(from.x, from.y));
   try {
     const to = await target();
     const steps = durationMs === undefined ? TOUCH_STEPS : Math.max(2, Math.round(durationMs / FRAME_MS));
-    for (let step = 1; step <= steps; step += 1) {
-      await budget.send(() => touchscreen.move(Math.round(from.x + ((to.x - from.x) * step) / steps), Math.round(from.y + ((to.y - from.y) * step) / steps)));
-      if (durationMs !== undefined) await sleep(durationMs / steps, budget.operation.signal);
+    const moves = Array.from({ length: steps - 1 }, (_, index) => ({
+      x: Math.round(from.x + ((to.x - from.x) * (index + 1)) / steps),
+      y: Math.round(from.y + ((to.y - from.y) * (index + 1)) / steps),
+    }));
+    const move = (point: ViewportPoint): Promise<void> => budget.send(() => touchscreen.move(point.x, point.y));
+    if (durationMs === undefined) {
+      // A move that scrolls is answered with the page's next frame, about a second away in a `show: false` window
+      // on Linux and Windows, so the moves go out together: one after another, a swipe's moves outlast the step's
+      // timeout. Chromium reads moves sent together as a jump, and a fling from a jump can run backwards, so the
+      // finger then rests until Chromium takes it to have stopped. One that does not settle makes its last two
+      // moves after the rest, and flings from them.
+      const last = settle ? undefined : moves.pop();
+      await Promise.all(moves.map(move));
+      await sleep(TOUCH_REST_MS, budget.operation.signal);
+      if (last !== undefined) await move(last);
+    } else {
+      for (const point of moves) {
+        await move(point);
+        await sleep(durationMs / steps, budget.operation.signal);
+      }
+      if (settle) await sleep(TOUCH_REST_MS, budget.operation.signal);
     }
-    if (settleMs !== undefined) {
-      // Chromium drops a move that changes no position, and reads a fling from the moves before the lift. A
-      // move after a rest longer than 40ms starts its velocity anew, so the finger rests, moves back a pixel, rests,
-      // and returns to `to`: the lift then follows a single slow sample and the content stops where the finger did.
-      const back = { x: to.x + Math.sign(from.x - to.x), y: to.y + Math.sign(from.y - to.y) };
-      await sleep(settleMs, budget.operation.signal);
-      await budget.send(() => touchscreen.move(back.x, back.y));
-      await sleep(settleMs, budget.operation.signal);
-      await budget.send(() => touchscreen.move(to.x, to.y));
-    }
-    await budget.send(() => touchscreen.end());
+    // A move after the rest starts the finger's velocity anew: a finger that settles lifts after a single sample,
+    // and the content stops where the finger did. The lift goes out with the last move, in the same frame.
+    await Promise.all([move(to), budget.send(() => touchscreen.end())]);
   } catch (cause) {
     await touchscreen.cancel().catch(() => undefined);
     throw cause;
@@ -724,7 +734,7 @@ async function touchSwipeWindow(budget: Budget, window: AppWindow, action: Swipe
 
 /** Swipes one finger along `route`, then waits a frame for the app to render the scroll. Unless the swipe is fast, the finger rests before it lifts, so the content stops where it did. */
 async function touchSwipe(budget: Budget, window: AppWindow, route: SwipePath, action: SwipeAction): Promise<void> {
-  await touchDrag(budget, window, route.from, () => Promise.resolve(route.to), undefined, action.momentum === 'fast' ? undefined : SWIPE_SETTLE_MS);
+  await touchDrag(budget, window, route.from, () => Promise.resolve(route.to), undefined, action.momentum !== 'fast');
   await window.page.evaluate(nextFrame);
 }
 

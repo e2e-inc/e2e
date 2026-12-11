@@ -203,7 +203,9 @@ describe('a touchscreen', () => {
   it('cancels a drag the window failed under, and reports that the drag may have landed', async () => {
     const { window, sent } = windowOf({ failAt: 'touchMove' });
     await expect(at(window, { kind: 'dragTo', target: { x: 200, y: 150 } })).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', retryable: false });
-    expect(kinds(sent)).toEqual(['TouchEvent touchStart', 'TouchEvent touchMove', 'TouchEvent touchCancel']);
+    expect(kinds(sent).at(0)).toBe('TouchEvent touchStart');
+    expect(kinds(sent).at(-1)).toBe('TouchEvent touchCancel');
+    expect(kinds(sent)).not.toContain('TouchEvent touchEnd');
   });
 
   it('swipes the content down by moving the finger up, and lifts it at the end of the path', async () => {
