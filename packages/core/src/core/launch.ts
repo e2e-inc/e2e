@@ -252,6 +252,13 @@ async function launchHost<Members extends object, Aliases extends object>(engine
   let output: HostOutput;
   /** Stops sharing the host's secrets with the sessions beside it; set once they are shared. */
   let withdrawSecrets = (): void => undefined;
+  /**
+   * Keeps what the open session learned shared once it closes, when a test
+   * opened it on a host no test launched: that test releases it. Set once
+   * the host accepted the session, so a session it refused as busy never
+   * takes over the open one's, and cleared by the one close it serves.
+   */
+  let holdSession: ((release: () => void) => void) | undefined;
   try {
     // A temporary directory is made inside the try, so a failure to make it gives the seat back too.
     ({ opened, output } = await openWithOutput(artifactsDir === undefined ? undefined : path.resolve(projectRoot, artifactsDir), 'e2e-core-', ({ dir }) => opening(async () => {
@@ -289,7 +296,15 @@ async function launchHost<Members extends object, Aliases extends object>(engine
         hostId: randomBytes(12).toString('hex'),
         signal: anySignal(options.signal, seat?.signal),
         onEvent,
-        ...(seat === undefined ? {} : { holdSecrets: (release: () => void) => held.push(release) }),
+        holdSecrets: (release: () => void) => {
+          if (seat !== undefined) {
+            held.push(release);
+          } else if (holdSession !== undefined) {
+            holdSession(release);
+          } else {
+            release();
+          }
+        },
         ...(onEvent === undefined ? {} : { notice: (_target: string, message: string) => onEvent({ type: 'notice', message }) }),
       });
       return { config, target, host };
@@ -351,6 +366,13 @@ async function launchHost<Members extends object, Aliases extends object>(engine
     if (closing !== undefined) throw new InfrastructureError('WORKER_PROTOCOL', 'the host is closed');
     const state = sessionOptions.state === undefined ? undefined : restoredStateFor(sessionOptions.state, identity);
     const failures = new FailureWatch();
+    // A test can close the session and go on reading screens that show what it learned, as it can a host it launched.
+    const kept: (() => void)[] = [];
+    let released = false;
+    const releaseKept = (): void => {
+      released = true;
+      for (const release of kept.splice(0)) release();
+    };
     const attempt = await host.openAttempt({
       signal: anySignal(sessionOptions.signal, guest.signal),
       onProgress: failures.onProgress,
@@ -371,20 +393,32 @@ async function launchHost<Members extends object, Aliases extends object>(engine
       ...(state === undefined ? {} : { state }),
       environment: () => ({ contextOwner: { kind: 'session' } }),
     });
+    if (seat === undefined && guest.signal !== undefined) {
+      holdSession = (release) => {
+        holdSession = undefined;
+        if (released) {
+          release();
+        } else {
+          kept.push(release);
+        }
+      };
+    }
     failures.watch(attempt.steps);
     // The engine's `context` members are built now: a failure there ends the session it would have opened.
     try {
       attempt.engineMembers();
     } catch (cause) {
       await attempt.close();
+      releaseKept();
       throw cause;
     }
     const session = coreSession<Members, Aliases>(attempt, config, identity, target, failures, guest, timeout, () => {
       if (closeOpen === session.close) closeOpen = undefined;
     });
     closeOpen = session.close;
-    if (!guest.attach({ root: config.projectRoot, busy: () => attempt.steps.busy, abandonRunning: () => attempt.steps.abandonRunning(), close: session.close })) {
+    if (!guest.attach({ root: config.projectRoot, busy: () => attempt.steps.busy, abandonRunning: () => attempt.steps.abandonRunning(), close: session.close, release: releaseKept, appLog: () => attempt.steps.appLogs.lines() })) {
       await session.close();
+      releaseKept();
       throw new E2EError('infrastructure', 'CANCELLED', 'the test that opened the session ended before it was open');
     }
     return session;
