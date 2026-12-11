@@ -1022,7 +1022,7 @@ function browserFromCallArgs(args: string): BidiBrowser | 'unknown' {
       if (browser !== undefined) browser = 'unknown';
       continue;
     }
-    if (entry === 'browser') return 'unknown';
+    if (entry === 'browser' || entry.startsWith('[')) return 'unknown';
     const match = /^(?:browser|['"]browser['"])\s*:\s*([\s\S]+)$/u.exec(entry);
     if (match === null) continue;
     const value = match[1]!.trim().replace(/\s+as\s+const$/u, '');

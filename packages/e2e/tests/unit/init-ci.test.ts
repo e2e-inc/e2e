@@ -656,6 +656,7 @@ describe('reading an existing config', () => {
     expect(bidiBrowsersInConfig("import bidi from '@e2e-dev/bidi/engine';\nexport default { targets: [{ engine: bidi({ browser: 'firefox' }) }] };\n")).toEqual(['firefox']);
     // Spread before explicit browser vs dynamic or unknown configs.
     expect(bidiBrowsersInConfig("import { bidi } from '@e2e-dev/bidi';\nexport default { targets: [{ engine: bidi({ ...common, browser: 'firefox' }) }] };\n")).toEqual(['firefox']);
+    expect(bidiBrowsersInConfig("import { bidi } from '@e2e-dev/bidi';\nexport default { targets: [{ engine: bidi({ ['browser']: 'firefox' }) }] };\n")).toEqual(['chromium', 'firefox']);
     expect(bidiBrowsersInConfig("import { bidi } from '@e2e-dev/bidi';\nexport default { targets: [{ engine: bidi({ browser: process.env.BROWSER }) }] };\n")).toEqual(['chromium', 'firefox']);
     expect(bidiBrowsersInConfig("import { bidi } from '@e2e-dev/bidi';\nexport default { targets: [{ engine: bidi(sharedOptions) }] };\n")).toEqual(['chromium', 'firefox']);
     expect(bidiBrowsersInConfig("export default { targets: [{ engine }] };\n")).toEqual(['chromium', 'firefox']);
