@@ -80,6 +80,8 @@ export interface NetworkHost {
   onInterceptRemoved?(id: string): void;
   /** Called when a `network.addIntercept` starts; the returned callback runs once the intercept is recorded or failed so a worker can replay buffered blocked events. */
   onInterceptPending?(): () => void;
+  /** Called when a top-level document navigation request fails at the network layer (excluding cancellations without a route abort). */
+  onNavigationFetchError?(tab: Tab, navigation: string, errorText: string): void;
 }
 
 /** One request a page of the handle sent, as the browser reported it before it went out. */
@@ -556,8 +558,10 @@ export class BidiNetwork {
    */
   async waitForIdle(tab: Tab, since: number, deadline: Deadline, signal: AbortSignal, api: string): Promise<void> {
     const counted = (flight: InFlight): boolean => flight.record.tab === tab && flight.record.sequence > since;
-    const openNow = (): InFlight[] => [...this.inFlight.values()].filter((flight) => !flight.ended && counted(flight));
-    let open = openNow();
+    const open = new Map<string, InFlight>();
+    for (const [id, flight] of this.inFlight) {
+      if (!flight.ended && counted(flight)) open.set(id, flight);
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     let quiet: () => void = () => undefined;
     const idle = new Promise<void>((resolve) => {
@@ -565,11 +569,15 @@ export class BidiNetwork {
     });
     const restart = (quietFor = 0): void => {
       clearTimeout(timer);
-      timer = open.length === 0 ? setTimeout(quiet, Math.max(0, IDLE_MS - quietFor)) : undefined;
+      timer = open.size === 0 ? setTimeout(quiet, Math.max(0, IDLE_MS - quietFor)) : undefined;
     };
     const onFlight = (flight: InFlight): void => {
       if (!counted(flight)) return;
-      open = openNow();
+      if (flight.ended) {
+        if (open.get(flight.record.id) === flight) open.delete(flight.record.id);
+      } else {
+        open.set(flight.record.id, flight);
+      }
       restart();
     };
     this.idleWaits.add(onFlight);
@@ -578,9 +586,14 @@ export class BidiNetwork {
       const ended = this.lastEnded.get(tab);
       restart(ended !== undefined && ended.sequence > since ? Date.now() - ended.at : 0);
       const outOfTime = sleep(deadline.remaining(), AbortSignal.any([signal, stop.signal])).then(() => {
+        const urls: string[] = [];
+        for (const flight of open.values()) {
+          urls.push(flight.record.url);
+          if (urls.length === 3) break;
+        }
         throw new EngineError(
           'OPERATION_TIMEOUT',
-          `timed out in ${api} waiting for the network to go idle: ${open.length === 0 ? 'requests kept starting' : `${String(open.length)} request${open.length === 1 ? '' : 's'} still open (${open.map((flight) => flight.record.url).slice(0, 3).join(', ')})`}`,
+          `timed out in ${api} waiting for the network to go idle: ${open.size === 0 ? 'requests kept starting' : `${String(open.size)} request${open.size === 1 ? '' : 's'} still open (${urls.join(', ')})`}`,
           { retryable: false },
         );
       });
@@ -705,6 +718,7 @@ export class BidiNetwork {
     const tab = event.context === null ? undefined : this.host.tabOf(event.context);
     if (tab === undefined || event.context === null) return false;
     const held = event.isBlocked && event.intercepts?.some((id) => this.isOwnIntercept(id)) === true;
+    const active = event.isBlocked && this.intercept !== undefined && event.intercepts?.includes(this.intercept) === true;
     if (held) this.held.set(event.request.request, { url: event.request.url, headers: event.request.headers });
     if (isBrowserFavicon(event.request)) {
       if (held && event.intercepts?.every((id) => this.isOwnIntercept(id) || this.host.sharedIntercept?.(id) === true) === true) {
@@ -713,7 +727,7 @@ export class BidiNetwork {
       }
       return false;
     }
-    this.recordAndDispatch(event, tab, event.context, held);
+    this.recordAndDispatch(event, tab, event.context, held, active);
     return held;
   }
 
@@ -725,6 +739,7 @@ export class BidiNetwork {
     }
     const tab = event.context === null ? undefined : this.host.tabOf(event.context);
     const held = event.isBlocked && event.intercepts?.some((id) => this.isOwnIntercept(id)) === true;
+    const active = event.isBlocked && this.intercept !== undefined && event.intercepts?.includes(this.intercept) === true;
     const userContext = this.host.userContext();
     // The configured headers go only on the handle's requests: its tabs' and frames', and its workers', which name no context.
     const own = tab !== undefined || (event.context === null && userContext !== undefined && event.userContext === userContext);
@@ -735,10 +750,10 @@ export class BidiNetwork {
       if (held && event.intercepts?.every((id) => this.isOwnIntercept(id) || this.host.sharedIntercept?.(id) === true) === true) void this.continueRequest(event.request.request).catch(() => undefined);
       return;
     }
-    this.recordAndDispatch(event, tab, event.context, held);
+    this.recordAndDispatch(event, tab, event.context, held, active);
   }
 
-  private recordAndDispatch(event: BidiEventParams<'network.beforeRequestSent'>, tab: Tab, context: string, held: boolean): void {
+  private recordAndDispatch(event: BidiEventParams<'network.beforeRequestSent'>, tab: Tab, context: string, held: boolean, active: boolean): void {
     const record = toRecord(event, tab, context, (this.sequence += 1));
     if (record.navigation && record.context === tab.context && record.redirectCount === 0) this.documents.set(tab, record.sequence);
     // The next hop of a redirect ends the previous one, which Firefox reports no response for when a route fulfilled it.
@@ -753,7 +768,8 @@ export class BidiNetwork {
     if (!held) return;
     const dispatch = this.dispatcher;
     // A redirect's next hop goes on as the route that took the first decided; the route saw the request once.
-    if (dispatch === undefined || record.redirectCount > 0) {
+    // A request blocked only by a retired intercept (not the active intercept) is continued without invoking route handlers.
+    if (!active || dispatch === undefined || record.redirectCount > 0) {
       const change = record.redirectCount > 0 ? this.headerChanges.get(record.id) : undefined;
       void this.continueRequest(record.id, change === undefined ? {} : { headers: changed(record.rawHeaders, change) }).catch(() => undefined);
       return;
@@ -870,6 +886,12 @@ export class BidiNetwork {
   handleFetchError(event: BidiEventParams<'network.fetchError'>): void {
     this.headerChanges.delete(event.request.request);
     this.ended(event.request.request, event.redirectCount ?? 0, { failure: event.errorText });
+    if (event.navigation !== null && event.context !== null) {
+      const tab = this.host.tabOf(event.context);
+      if (tab !== undefined && event.context === tab.context && (!isCancelled(event.errorText) || this.routeAborts.has(tab))) {
+        this.host.onNavigationFetchError?.(tab, event.navigation, event.errorText);
+      }
+    }
     if (this.ownContext(event.context)) this.reportFailure(event.request, event.errorText);
   }
 

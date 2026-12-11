@@ -1027,4 +1027,46 @@ describe('network edge cases', () => {
       server.close();
     }
   });
+
+  it('keeps retired intercepts out of route dispatch while a replacement route is installing', async () => {
+    let nextAdd = 0;
+    const { network, defer, emit, calls } = await setup('chromium', undefined, {
+      onSend: (method) => {
+        if (method === 'network.removeIntercept') return { error: 'unknown error', message: 'remove failed' };
+        if (method === 'network.addIntercept') {
+          nextAdd += 1;
+          return { result: { intercept: `i${String(nextAdd)}` } };
+        }
+        return undefined;
+      },
+    });
+    const routes = new RouteTable(network);
+    await routes.add(route(network, '**/*', (each) => each.continue()));
+    // Removal of i1 fails, so i1 stays retired on the browser.
+    await expect(routes.remove(() => true)).rejects.toThrow('remove failed');
+
+    // Start registering a replacement route whose own addIntercept (i2) is still pending.
+    const releaseAdd = defer('network.addIntercept');
+    const handled: string[] = [];
+    const adding = routes.add(
+      route(network, '**/*', async (each) => {
+        handled.push(each.request.url);
+        await each.fulfill({ status: 200, body: 'mocked' });
+      }),
+    );
+    await settle();
+
+    // A request blocked ONLY by retired i1 must be continued, not dispatched to the not-yet-installed route.
+    emit('network.beforeRequestSent', requestEvent('r-retired', 'http://app.test/only-retired', { blocked: true, intercepts: ['i1'] }));
+    await settle();
+    expect(handled).toEqual([]);
+    expect(calls('network.continueRequest').map((each) => each.params['request'])).toEqual(['r-retired']);
+
+    // Once i2 finishes installing, a request blocked by both retired i1 and active i2 reaches the new handler.
+    releaseAdd();
+    await adding;
+    emit('network.beforeRequestSent', requestEvent('r-both', 'http://app.test/both', { blocked: true, intercepts: ['i1', 'i2'] }));
+    await waitUntil(() => handled.length === 1);
+    expect(handled).toEqual(['http://app.test/both']);
+  });
 });

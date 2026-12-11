@@ -13,6 +13,7 @@
 
 import {
   Deadline,
+  EngineError,
   FIRST_SCREEN,
   pollCondition,
   raceAbort,
@@ -74,6 +75,13 @@ interface CreatedTab {
   readonly userContext: string | undefined;
 }
 
+/** Top-level navigation lifecycle signals observed while waiting for a client redirect replacement document. */
+type NavigationSignal =
+  | { readonly type: 'started'; readonly navigation: string | null }
+  | { readonly type: 'loaded'; readonly navigation: string | null }
+  | { readonly type: 'failed'; readonly navigation: string | null; readonly message: string }
+  | { readonly type: 'closed' };
+
 export class BidiSurface implements EngineDisposable {
   private userContext: string | undefined;
   private readonly tabs = new TabSet();
@@ -95,6 +103,8 @@ export class BidiSurface implements EngineDisposable {
   readonly network: BidiNetwork;
   /** This handle's registered routes, shared across `extend()` calls. */
   readonly routes: RouteTable;
+  /** Active watchers for replacement navigations during `goto({ waitUntil: 'networkidle' })`, keyed by tab. */
+  private readonly navWatchers = new Map<Tab, Set<(signal: NavigationSignal) => void>>();
   private nextId = 1;
   private viewport: ViewportSize;
   /**
@@ -123,6 +133,7 @@ export class BidiSurface implements EngineDisposable {
       bypassCache: (bypass) => (bypass ? this.worker.cache.hold(this.cacheKey) : this.worker.cache.release(this.cacheKey)),
       onInterceptRemoved: (id) => this.worker.noteInterceptRemoved(id),
       onInterceptPending: () => this.worker.noteInterceptPending(),
+      onNavigationFetchError: (tab, navigation, errorText) => this.notifyNavWatchers(tab, { type: 'failed', navigation, message: errorText }),
     });
     this.routes = new RouteTable(this.network);
   }
@@ -165,6 +176,7 @@ export class BidiSurface implements EngineDisposable {
     this.ownContexts.clear();
     this.dialogs.close();
     this.routes.clear();
+    this.closeAllNavWatchers();
     const detaching = this.network.detach().catch(() => undefined);
     await raceAbort(detaching, options.signal, 'detaching network').catch(() => undefined);
     this.worker.release(this);
@@ -240,6 +252,7 @@ export class BidiSurface implements EngineDisposable {
       this.topLevelOf(context)?.dropFrame(context);
       return;
     }
+    this.notifyNavWatchers(tab, { type: 'closed' });
     this.tabs.drop(tab);
   }
 
@@ -248,7 +261,16 @@ export class BidiSurface implements EngineDisposable {
   }
 
   navigationStarted(context: string, navigation: string | null): void {
-    this.tabs.open.find((tab) => tab.context === context)?.navigationStarted(navigation);
+    const tab = this.tabs.open.find((each) => each.context === context);
+    if (tab === undefined) return;
+    tab.navigationStarted(navigation);
+    this.notifyNavWatchers(tab, { type: 'started', navigation });
+  }
+
+  navigationFailed(context: string, navigation: string | null, url: string): void {
+    const tab = this.tabs.open.find((each) => each.context === context);
+    if (tab === undefined) return;
+    this.notifyNavWatchers(tab, { type: 'failed', navigation, message: `navigation to ${url} failed` });
   }
 
   loaded(context: string, navigation: string | null, url: string): void {
@@ -258,6 +280,7 @@ export class BidiSurface implements EngineDisposable {
       if (url !== 'about:blank' && url !== 'about:srcdoc' && !url.startsWith('data:')) this.emit({ type: 'navigation', line: `frame loaded ${url}` });
       return;
     }
+    this.notifyNavWatchers(tab, { type: 'loaded', navigation });
     if (!tab.loaded(navigation, url)) return;
     this.emit({ type: 'navigation', line: tab === this.tabs.shown ? `navigated to ${url}` : `a background tab navigated to ${url}` });
   }
@@ -272,6 +295,7 @@ export class BidiSurface implements EngineDisposable {
   browserLost(reason: string | undefined): void {
     this.lostReason ??= reason === undefined || reason === '' ? 'the BiDi connection closed' : reason;
     this.emit({ type: 'system', level: 'error', text: `the browser went away: ${this.lostReason}` });
+    this.closeAllNavWatchers();
   }
 
   /** A top-level context nothing of the engine's created: a tab the app opened (window.open, a link with a target), shown only when asked. */
@@ -456,17 +480,23 @@ export class BidiSurface implements EngineDisposable {
     this.failOnDialog();
     return await withBudget(call, label, async (budget) => {
       const tab = await this.tabToNavigate(call, budget);
-      await this.network.navigating(tab, () =>
-        tab.exclusive(() =>
+      await tab.exclusive(() =>
+        this.network.navigating(tab, () =>
           tab.navigating(async () => {
+            const watch = options?.allowSuperseded === true ? this.watchReplacement(tab) : undefined;
             try {
               await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait }));
             } catch (cause) {
               // Recognize superseding navigation at the protocol boundary; keep route handler errors on the rejection path.
-              if (options?.allowSuperseded === true && cause instanceof BidiError && CONCURRENT_NAVIGATION.test(cause.message) && !this.network.wasRouteAborted(tab)) {
+              if (watch !== undefined && cause instanceof BidiError && CONCURRENT_NAVIGATION.test(cause.message) && !this.network.wasRouteAborted(tab)) {
+                await watch.waitForReplacement(budget);
+                tab.keyboard.reset();
+                tab.mouse.reset();
                 return;
               }
               throw unreachable(cause);
+            } finally {
+              watch?.stop();
             }
             tab.keyboard.reset();
             tab.mouse.reset();
@@ -475,6 +505,108 @@ export class BidiSurface implements EngineDisposable {
       );
       return tab;
     });
+  }
+
+  private notifyNavWatchers(tab: Tab, signal: NavigationSignal): void {
+    const watchers = this.navWatchers.get(tab);
+    if (watchers === undefined) return;
+    for (const watcher of Array.from(watchers)) watcher(signal);
+  }
+
+  private closeAllNavWatchers(): void {
+    for (const watchers of Array.from(this.navWatchers.values())) {
+      for (const watcher of Array.from(watchers)) watcher({ type: 'closed' });
+    }
+    this.navWatchers.clear();
+  }
+
+  /** Tracks a replacement navigation on `tab` when a client redirect supersedes `browsingContext.navigate`. */
+  private watchReplacement(tab: Tab): { waitForReplacement(budget: Budget): Promise<void>; stop(): void } {
+    let originalNav: string | null | undefined;
+    let replacementNav: string | null | undefined;
+    let waitingForReplacement = false;
+    let result: { readonly ok: true } | { readonly ok: false; readonly cause: Error } | undefined;
+    let wake: (() => void) | undefined;
+    const matchesReplacement = (navigation: string | null): boolean => {
+      if (replacementNav !== undefined) return navigation === replacementNav || navigation === null;
+      return waitingForReplacement && (originalNav === undefined || navigation === null || navigation !== originalNav);
+    };
+    const onSignal = (signal: NavigationSignal): void => {
+      if (signal.type === 'started') {
+        if (!waitingForReplacement && originalNav === undefined) {
+          originalNav = signal.navigation;
+        } else if (signal.navigation === null || signal.navigation !== originalNav) {
+          replacementNav = signal.navigation;
+          result = undefined;
+        }
+        return;
+      }
+      if (signal.type === 'closed') {
+        result = { ok: false, cause: invalidState('the tab closed while navigating') };
+        wake?.();
+        return;
+      }
+      if (!matchesReplacement(signal.navigation)) return;
+      result = signal.type === 'loaded' ? { ok: true } : { ok: false, cause: new Error(signal.message) };
+      wake?.();
+    };
+    let watchers = this.navWatchers.get(tab);
+    if (watchers === undefined) {
+      watchers = new Set();
+      this.navWatchers.set(tab, watchers);
+    }
+    watchers.add(onSignal);
+    return {
+      stop: () => {
+        const set = this.navWatchers.get(tab);
+        if (set === undefined) return;
+        set.delete(onSignal);
+        if (set.size === 0) this.navWatchers.delete(tab);
+      },
+      waitForReplacement: async (budget: Budget): Promise<void> => {
+        waitingForReplacement = true;
+        if (result !== undefined) {
+          if (!result.ok) throw unreachable(result.cause);
+          return;
+        }
+        await new Promise<void>((resolve, reject) => {
+          const cleanup = (): void => {
+            wake = undefined;
+            clearTimeout(timer);
+            budget.call.signal.removeEventListener('abort', onAbort);
+          };
+          const settle = (): void => {
+            if (result === undefined) return;
+            cleanup();
+            if (result.ok) resolve();
+            else reject(unreachable(result.cause));
+          };
+          const onAbort = (): void => {
+            cleanup();
+            try {
+              budget.check();
+            } catch (cause) {
+              reject(cause);
+              return;
+            }
+            reject(new EngineError('CANCELLED', `${budget.label} was cancelled`, { retryable: false }));
+          };
+          const remaining = budget.deadline.remaining();
+          const timer = Number.isFinite(remaining)
+            ? setTimeout(() => {
+                cleanup();
+                reject(new EngineError('OPERATION_TIMEOUT', `${budget.label} timed out after ${String(budget.call.timeoutMs)}ms`, { retryable: false }));
+              }, Math.max(1, remaining))
+            : undefined;
+          wake = settle;
+          if (budget.call.signal.aborted) {
+            onAbort();
+            return;
+          }
+          budget.call.signal.addEventListener('abort', onAbort, { once: true });
+        });
+      },
+    };
   }
 
   /** `context.reload()`: the tab's document loaded again. */

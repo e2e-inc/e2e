@@ -549,7 +549,7 @@ describe('BidiSurface network and teardown edge cases', () => {
     });
     const navDeferred = deferred<Answer>();
     fake.answers.set('network.failRequest', () => {
-      navDeferred.resolve({ error: 'unknown error', message: 'NS_ERROR_ABORT' });
+      navDeferred.resolve({ error: 'unknown error', message: 'NS_BINDING_ABORTED' });
       return { result: {} };
     });
     fake.answers.set('browsingContext.navigate', () => {
@@ -575,8 +575,11 @@ describe('BidiSurface network and teardown edge cases', () => {
     await surface.showTab(tabA, operation());
 
     fake.answers.set('browsingContext.navigate', async () => {
-      // Another step activates tabB while tabA's navigation is superseded by a client redirect.
+      // Another step activates tabB while tabA's navigation is superseded by a client redirect that loads nav2.
       await surface.showTab(tabB, operation());
+      fake.emit('browsingContext.navigationStarted', { context: tabA.context, navigation: 'nav1', timestamp: 0, url: 'http://app.test/' });
+      fake.emit('browsingContext.navigationStarted', { context: tabA.context, navigation: 'nav2', timestamp: 0, url: 'http://app.test/final' });
+      fake.emit('browsingContext.load', { context: tabA.context, navigation: 'nav2', timestamp: 0, url: 'http://app.test/final' });
       fake.emit('network.beforeRequestSent', {
         context: tabA.context,
         isBlocked: false,
@@ -589,5 +592,95 @@ describe('BidiSurface network and teardown edge cases', () => {
     });
 
     await expect(gotoNetworkIdle(surface, 'http://app.test/', operation(300), 'context.goto')).rejects.toThrow('http://app.test/pending-on-a');
+  });
+
+  it('fails gotoNetworkIdle when a route aborts the replacement document after a client redirect', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const steps: EngineStepFactory = (_options, run) => (...args) => run(operation(), ...args);
+    const { members } = createBrowser(surface, steps, (url) => url);
+    const tab = surface.shownTab()!.context;
+    fake.answers.set('network.addIntercept', () => ({ result: { intercept: 'i1' } }));
+    await members.route('**/final', (route) => route.abort());
+
+    fake.answers.set('network.failRequest', () => {
+      fake.emit('network.fetchError', {
+        context: tab,
+        isBlocked: false,
+        navigation: 'nav2',
+        redirectCount: 0,
+        timestamp: 0,
+        errorText: 'NS_ERROR_ABORT',
+        request: { request: 'doc-2', url: 'http://app.test/final', method: 'GET', headers: [], cookies: [], headersSize: 0, bodySize: null, destination: 'document', initiatorType: null, timings: {} },
+      });
+      fake.emit('browsingContext.navigationFailed', { context: tab, navigation: 'nav2', timestamp: 0, url: 'http://app.test/final' });
+      return { result: {} };
+    });
+
+    fake.answers.set('browsingContext.navigate', () => {
+      fake.emit('browsingContext.navigationStarted', { context: tab, navigation: 'nav1', timestamp: 0, url: 'http://app.test/' });
+      fake.emit('browsingContext.navigationStarted', { context: tab, navigation: 'nav2', timestamp: 0, url: 'http://app.test/final' });
+      // Replacement request is intercepted shortly after the superseded navigate returns.
+      queueMicrotask(() => {
+        fake.emit('network.beforeRequestSent', {
+          context: tab,
+          isBlocked: true,
+          intercepts: ['i1'],
+          navigation: 'nav2',
+          redirectCount: 0,
+          timestamp: 0,
+          request: { request: 'doc-2', url: 'http://app.test/final', method: 'GET', headers: [], cookies: [], headersSize: 0, bodySize: null, destination: 'document', initiatorType: null, timings: {} },
+        });
+      });
+      return { error: 'unknown error', message: 'NS_BINDING_ABORTED' };
+    });
+
+    await expect(gotoNetworkIdle(surface, 'http://app.test/', operation(2_000), 'context.goto')).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('a route aborted the request for http://app.test/final'),
+    });
+  });
+
+  it('keeps route-abort tracking inside tab.exclusive when a second goto queues on the same tab', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const steps: EngineStepFactory = (_options, run) => (...args) => run(operation(), ...args);
+    const { members } = createBrowser(surface, steps, (url) => url);
+    const tab = surface.shownTab()!.context;
+    fake.answers.set('network.addIntercept', () => ({ result: { intercept: 'i1' } }));
+    await members.route('**/first', (route) => route.abort());
+
+    const firstNav = deferred<Answer>();
+    const failSent = deferred<void>();
+    fake.answers.set('network.failRequest', () => {
+      failSent.resolve();
+      return { result: {} };
+    });
+    let navCalls = 0;
+    fake.answers.set('browsingContext.navigate', () => {
+      navCalls += 1;
+      if (navCalls === 1) {
+        fake.emit('network.beforeRequestSent', {
+          context: tab,
+          isBlocked: true,
+          intercepts: ['i1'],
+          navigation: 'nav1',
+          redirectCount: 0,
+          timestamp: 0,
+          request: { request: 'doc-1', url: 'http://app.test/first', method: 'GET', headers: [], cookies: [], headersSize: 0, bodySize: null, destination: 'document', initiatorType: null, timings: {} },
+        });
+        return firstNav.promise;
+      }
+      return { result: {} };
+    });
+
+    const goto1 = surface.navigate('http://app.test/first', 'complete', operation(), 'context.goto');
+    await failSent.promise;
+    // Queue a second goto on the same tab while goto1 is still waiting for the browser's navigate error.
+    const goto2 = surface.navigate('http://app.test/second', 'complete', operation(), 'context.goto');
+    firstNav.resolve({ error: 'unknown error', message: 'NS_ERROR_ABORT' });
+
+    await expect(goto1).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('a route aborted the request for http://app.test/first') });
+    await goto2;
   });
 });
