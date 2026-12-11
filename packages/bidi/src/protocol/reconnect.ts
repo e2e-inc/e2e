@@ -153,6 +153,10 @@ export class ReconnectingTransport implements BidiTransport {
   private readonly pressedButtons = new Map<string, Set<number>>();
   /** Pointer buttons that were held down when the link dropped and cannot be released on a fresh mapper. */
   private interruptedButtons = new Map<string, Set<number>>();
+  /** Keyboard keys currently held down on the active link per `(context, sourceId)`. */
+  private readonly pressedKeys = new Map<string, Set<string>>();
+  /** Keyboard keys that were held down when the link dropped and are no longer held on a fresh mapper. */
+  private readonly interruptedKeys = new Map<string, Set<string>>();
   private readonly ownWaiters = new Map<number, Waiter>();
   /**
    * The ids the current link gave the adders sent again on it, to the ids
@@ -321,6 +325,13 @@ export class ReconnectingTransport implements BidiTransport {
         this.interruptedButtons.set(key, existing);
       }
       this.pressedButtons.clear();
+      for (const [key, keys] of this.pressedKeys) {
+        if (keys.size === 0) continue;
+        const existing = this.interruptedKeys.get(key) ?? new Set<string>();
+        for (const value of keys) existing.add(value);
+        this.interruptedKeys.set(key, existing);
+      }
+      this.pressedKeys.clear();
       this.link = undefined;
       this.adopt(opened);
       this.replaying = undefined;
@@ -453,7 +464,7 @@ export class ReconnectingTransport implements BidiTransport {
       return { wire: message };
     }
     const params = parsed.params ?? {};
-    if (method === 'input.performActions') return this.preparePointerActions(parsed, params, message);
+    if (method === 'input.performActions') return this.prepareInputActions(parsed, params, message);
     if (method === 'input.releaseActions' || method === 'browsingContext.close') {
       const context = typeof params.context === 'string' ? params.context : undefined;
       if (context === undefined) return { wire: message };
@@ -466,6 +477,8 @@ export class ReconnectingTransport implements BidiTransport {
           for (const key of this.stalePointers.keys()) if (key.startsWith(prefix)) this.stalePointers.delete(key);
           for (const key of this.pressedButtons.keys()) if (key.startsWith(prefix)) this.pressedButtons.delete(key);
           for (const key of this.interruptedButtons.keys()) if (key.startsWith(prefix)) this.interruptedButtons.delete(key);
+          for (const key of this.pressedKeys.keys()) if (key.startsWith(prefix)) this.pressedKeys.delete(key);
+          for (const key of this.interruptedKeys.keys()) if (key.startsWith(prefix)) this.interruptedKeys.delete(key);
         },
       };
     }
@@ -529,8 +542,12 @@ export class ReconnectingTransport implements BidiTransport {
     };
   }
 
-  /** Tracks acknowledged viewport pointer positions/buttons, prepends an absolute move before dependent pointer input after reconnect, and rejects releases of interrupted held buttons. */
-  private preparePointerActions(
+  /**
+   * Tracks acknowledged pointer positions/buttons and held keyboard keys, prepends an absolute move
+   * before dependent pointer input after reconnect, and rejects input that depends on interrupted
+   * pointer buttons or keyboard keys until fresh state is established.
+   */
+  private prepareInputActions(
     parsed: { id: number; method: string; params: Record<string, unknown> },
     params: Record<string, unknown>,
     message: string,
@@ -542,9 +559,87 @@ export class ReconnectingTransport implements BidiTransport {
     const clearStalePointers: string[] = [];
     const updates: { readonly key: string; readonly pos: { readonly x: number; readonly y: number } | undefined }[] = [];
     const buttonUpdates: { readonly key: string; readonly pressed: Set<number>; readonly interrupted: Set<number> }[] = [];
+    const keyUpdates: { readonly key: string; readonly pressed: Set<string>; readonly interrupted: Set<string> }[] = [];
+    for (const source of sources) {
+      if (!isPlainRecord(source) || source.type !== 'key' || typeof source.id !== 'string' || !Array.isArray(source.actions) || source.actions.length === 0) {
+        continue;
+      }
+      const key = `${context}\0${source.id}`;
+      const pressed = new Set(this.pressedKeys.get(key));
+      const interrupted = new Set(this.interruptedKeys.get(key));
+      let keysChanged = false;
+      for (const step of source.actions) {
+        if (!isPlainRecord(step) || typeof step.value !== 'string') continue;
+        if (step.type === 'keyDown') {
+          if (interrupted.has(step.value)) {
+            interrupted.delete(step.value);
+            pressed.add(step.value);
+            keysChanged = true;
+          } else if (interrupted.size > 0) {
+            throw new EngineError(
+              'INVALID_STATE',
+              'held keyboard state was interrupted when the browser connection reconnected; input cannot proceed until fresh key state is established',
+              { retryable: false },
+            );
+          } else {
+            pressed.add(step.value);
+            keysChanged = true;
+          }
+        } else if (step.type === 'keyUp') {
+          if (interrupted.has(step.value)) {
+            const stored = this.interruptedKeys.get(key);
+            stored?.delete(step.value);
+            if (stored?.size === 0) this.interruptedKeys.delete(key);
+            throw new EngineError(
+              'INVALID_STATE',
+              'the held key was interrupted when the browser connection reconnected; release cannot be delivered on the replacement session',
+              { retryable: false },
+            );
+          }
+          if (interrupted.size > 0) {
+            throw new EngineError(
+              'INVALID_STATE',
+              'held keyboard state was interrupted when the browser connection reconnected; input cannot proceed until fresh key state is established',
+              { retryable: false },
+            );
+          }
+          pressed.delete(step.value);
+          keysChanged = true;
+        }
+      }
+      if (keysChanged) keyUpdates.push({ key, pressed, interrupted });
+    }
+    const hasInterruptedKeys = (): boolean => {
+      const prefix = `${context}\0`;
+      for (const [k, keys] of this.interruptedKeys) {
+        if (!k.startsWith(prefix)) continue;
+        const pending = keyUpdates.find((update) => update.key === k);
+        const active = pending !== undefined ? pending.interrupted : keys;
+        if (active.size > 0) return true;
+      }
+      return false;
+    };
     const nextSources = sources.map((source) => {
-      if (!isPlainRecord(source) || source.type !== 'pointer' || typeof source.id !== 'string' || !Array.isArray(source.actions) || source.actions.length === 0) {
+      if (!isPlainRecord(source) || typeof source.id !== 'string' || !Array.isArray(source.actions) || source.actions.length === 0) {
         return source;
+      }
+      if (source.type === 'wheel') {
+        if (hasInterruptedKeys()) {
+          throw new EngineError(
+            'INVALID_STATE',
+            'held keyboard state was interrupted when the browser connection reconnected; input cannot proceed until fresh key state is established',
+            { retryable: false },
+          );
+        }
+        return source;
+      }
+      if (source.type !== 'pointer') return source;
+      if (hasInterruptedKeys()) {
+        throw new EngineError(
+          'INVALID_STATE',
+          'held keyboard state was interrupted when the browser connection reconnected; input cannot proceed until fresh key state is established',
+          { retryable: false },
+        );
       }
       const key = `${context}\0${source.id}`;
       const pressed = new Set(this.pressedButtons.get(key));
@@ -608,7 +703,7 @@ export class ReconnectingTransport implements BidiTransport {
       return outSource;
     });
     const wire = rewrote ? JSON.stringify({ ...parsed, params: { ...params, actions: nextSources } }) : message;
-    const needsCommit = clearStalePointers.length > 0 || updates.length > 0 || buttonUpdates.length > 0;
+    const needsCommit = clearStalePointers.length > 0 || updates.length > 0 || buttonUpdates.length > 0 || keyUpdates.length > 0;
     return {
       id: parsed.id,
       wire,
@@ -625,6 +720,12 @@ export class ReconnectingTransport implements BidiTransport {
                 else this.pressedButtons.set(update.key, update.pressed);
                 if (update.interrupted.size === 0) this.interruptedButtons.delete(update.key);
                 else this.interruptedButtons.set(update.key, update.interrupted);
+              }
+              for (const update of keyUpdates) {
+                if (update.pressed.size === 0) this.pressedKeys.delete(update.key);
+                else this.pressedKeys.set(update.key, update.pressed);
+                if (update.interrupted.size === 0) this.interruptedKeys.delete(update.key);
+                else this.interruptedKeys.set(update.key, update.interrupted);
               }
             },
           }

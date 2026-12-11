@@ -540,4 +540,97 @@ describe('ReconnectingTransport', () => {
       ],
     });
   });
+
+  it('fails dependent keyboard input and release after a held modifier is interrupted by reconnect until fresh key state is established', async () => {
+    const first = fakeLink('one');
+    const second = fakeLink('two');
+    const third = fakeLink('three');
+    const links = [second.link, third.link];
+    const { connection } = connect(first, async () => links.shift()!);
+    const SHIFT = '\uE008';
+    await connection.send('input.performActions', {
+      context: 'tab',
+      actions: [{ type: 'key', id: 'e2e-keyboard', actions: [{ type: 'keyDown', value: SHIFT }] }],
+    });
+    first.drop('first drop');
+    await connection.send('browsingContext.getTree', {});
+    second.drop('second drop');
+    // Pressing 'a' while Shift was interrupted must fail instead of silently delivering an unmodified 'a'.
+    await expect(
+      connection.send('input.performActions', {
+        context: 'tab',
+        actions: [
+          {
+            type: 'key',
+            id: 'e2e-keyboard',
+            actions: [
+              { type: 'keyDown', value: 'a' },
+              { type: 'keyUp', value: 'a' },
+            ],
+          },
+        ],
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringContaining('held keyboard state was interrupted') });
+    // Releasing the interrupted Shift must also fail instead of pretending Shift keyup was delivered.
+    await expect(
+      connection.send('input.performActions', {
+        context: 'tab',
+        actions: [{ type: 'key', id: 'e2e-keyboard', actions: [{ type: 'keyUp', value: SHIFT }] }],
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringContaining('held key was interrupted') });
+    // After the stale release failed and cleared the interrupted key, fresh input succeeds normally.
+    await expect(
+      connection.send('input.performActions', {
+        context: 'tab',
+        actions: [
+          {
+            type: 'key',
+            id: 'e2e-keyboard',
+            actions: [
+              { type: 'keyDown', value: 'a' },
+              { type: 'keyUp', value: 'a' },
+            ],
+          },
+        ],
+      }),
+    ).resolves.toEqual({ on: 'three' });
+  });
+
+  it('allows re-pressing an interrupted modifier to re-establish key state for subsequent input', async () => {
+    const first = fakeLink('one');
+    const second = fakeLink('two');
+    const { connection } = connect(first, async () => second.link);
+    const SHIFT = '\uE008';
+    await connection.send('input.performActions', {
+      context: 'tab',
+      actions: [{ type: 'key', id: 'e2e-keyboard', actions: [{ type: 'keyDown', value: SHIFT }] }],
+    });
+    first.drop('mapper dropped');
+    // Re-pressing Shift clears its interruption and re-establishes modifier state on the replacement mapper.
+    await connection.send('input.performActions', {
+      context: 'tab',
+      actions: [{ type: 'key', id: 'e2e-keyboard', actions: [{ type: 'keyDown', value: SHIFT }] }],
+    });
+    await expect(
+      connection.send('input.performActions', {
+        context: 'tab',
+        actions: [
+          {
+            type: 'key',
+            id: 'e2e-keyboard',
+            actions: [
+              { type: 'keyDown', value: 'a' },
+              { type: 'keyUp', value: 'a' },
+            ],
+          },
+        ],
+      }),
+    ).resolves.toEqual({ on: 'two' });
+    await expect(
+      connection.send('input.performActions', {
+        context: 'tab',
+        actions: [{ type: 'key', id: 'e2e-keyboard', actions: [{ type: 'keyUp', value: SHIFT }] }],
+      }),
+    ).resolves.toEqual({ on: 'two' });
+  });
 });
