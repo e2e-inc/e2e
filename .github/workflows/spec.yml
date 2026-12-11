@@ -129,10 +129,9 @@ jobs:
       - name: MCP Registry entry matches the runner
         if: ${{ inputs.agent-device-version == '' }}
         run: pnpm mcp-server:check
-      # Every pull request, whatever it changes: the scripts' tests read
-      # workflows, docs, changesets, and manifests across the repository.
+      # Every run, whatever it changes: the scripts' tests read workflows,
+      # docs, changesets, and manifests across the repository.
       - name: Script tests
-        if: ${{ inputs.agent-device-version == '' }}
         run: pnpm test:scripts
       # The registry rejects an invalid entry only at publish, from a release
       # tag that can no longer change.
@@ -228,12 +227,12 @@ jobs:
       - uses: ./.github/actions/workspace-install
         with:
           agent-device-version: ${{ inputs.agent-device-version }}
-      # The desktop and mobile engines' tests drive scripted drivers, and the
-      # packages' tests fake every browser they lease, but for the CLI tests
-      # of acp and decision, which run the web engine headless (the plan's
-      # packages-browser).
+      # The desktop and mobile engines' tests drive scripted drivers, e2e's
+      # unit tests open no browser, and the packages' tests fake every browser
+      # they lease, but for the CLI tests of acp and decision, which run the
+      # web engine headless (the plan's packages-browser).
       - name: Install browsers
-        if: ${{ !startsWith(matrix.suite, 'desktop') && (matrix.suite != 'packages' || needs.changes.outputs.packages-browser == 'true') }}
+        if: ${{ !startsWith(matrix.suite, 'desktop') && matrix.suite != 'runner unit' && (matrix.suite != 'packages' || needs.changes.outputs.packages-browser == 'true') }}
         uses: ./.github/actions/chromium
         with:
           only-shell: ${{ matrix.suite == 'packages' }}
@@ -253,34 +252,28 @@ jobs:
       # `pnpm test` runs one after another, so the legs and `pnpm test` name
       # the same packages. `runner n/4` is a shard of e2e's suite: its integration
       # tests are six of the seven minutes, three files at a time
-      # (vitest.config.ts), so more machines is what shortens them. Vitest
-      # shards whole files, and one file of the desktop engine takes two and
-      # a half minutes, 106 seconds of it in one `describe`, where ten tests
-      # wait out the ten second launch wait.
-      # That group is a leg of its own, and the leg beside it runs every
-      # desktop test whose name does not start with the group's. Between them
-      # they run each test once whatever it is called: rename the group and
-      # its leg runs nothing, while the other runs it all and takes as long as
-      # the file. `packages` is every package no other leg names, so a new
-      # package is tested without a change here, and the script tests. A pull
-      # request that reaches only some of them tests those alone, and leaves
-      # the script tests to `check`.
+      # (vitest.config.ts), so more machines is what shortens them. `runner
+      # unit` is e2e's unit tests alone, for a pull request that reaches
+      # nothing its integration tests read; the shards run them too, so a plan
+      # never names both. `packages` is every package no other leg names, so
+      # a new package is tested without a change here. A pull request that
+      # reaches only some of them tests those alone. The script tests run in
+      # `check`.
       - name: Unit and integration tests
         env:
           SUITE: ${{ matrix.suite }}
           PACKAGES: ${{ needs.changes.outputs.packages }}
-          LAUNCH_WAIT: 'DesktopSurface: the launch wait '
         run: |
           case "$SUITE" in
+            'runner unit')
+              pnpm --filter e2e run test:unit ;;
             'runner '*)
               pnpm run test:runner --shard="${SUITE#runner }" ;;
             web)
               # The electron intake opens a window, which needs a display.
               pnpm run test:web && xvfb-run --auto-servernum pnpm run test:dom ;;
-            'desktop launch wait')
-              pnpm run test:desktop -t "^$LAUNCH_WAIT" ;;
             'desktop and mobile')
-              pnpm run test:desktop -t "^(?!$LAUNCH_WAIT)" && pnpm run test:mobile ;;
+              pnpm run test:desktop && pnpm run test:mobile ;;
             packages)
               if [ "$PACKAGES" = all ]; then
                 pnpm run test:packages
@@ -290,7 +283,7 @@ jobs:
                 [ ${#names[@]} -gt 0 ] || exit 1
                 filters=()
                 for name in "${names[@]}"; do filters+=(--filter "$name"); done
-                pnpm --workspace-concurrency=1 "${filters[@]}" run test
+                pnpm --workspace-concurrency=4 "${filters[@]}" run test
               fi ;;
             *)
               echo "::error::no tests are named for the suite '$SUITE'"

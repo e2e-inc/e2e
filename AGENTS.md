@@ -1129,10 +1129,11 @@ trees, on both platforms, without a device.
   where the run has no model key, and the Playwright ones; on `main` and
   `workflow_call`, three `--shard`s of every test). `test` runs Node 26 on
   pull requests and the newest Node 22, 24, and 26 on pushes to `main` and
-  `workflow_call`, split into 8 legs per version: four `vitest --shard`s of
-  `e2e` (`runner 1/4..4/4`), `web`, `desktop launch wait`,
-  `desktop and mobile`, and `packages` (filtered to affected leaf packages
-  on narrow PRs). It also runs the CLI on the latest Bun (`bun`),
+  `workflow_call`, split into 7 legs per version: four `vitest --shard`s of
+  `e2e` (`runner 1/4..4/4`), `web`, `desktop and mobile`, and `packages`
+  (filtered to affected leaf packages on narrow PRs; PRs whose changes only
+  reach `e2e`'s unit tests run a single no-browser `runner unit` leg instead
+  of the four shards). It also runs the CLI on the latest Bun (`bun`),
   `scripts/install-smoke.ts` for a fresh install of the packed packages with
   pnpm 11 and 12 (`install`), and, gated by `changes` on pull requests and
   always on `main`, `crates` and `native` (`macos-26`: the desktop driver's
@@ -1147,7 +1148,8 @@ trees, on both platforms, without a device.
   `~/.cache/ms-playwright`, taking `deps-only: true` for `electron`.
   `benchmark.yml` runs the web benchmark's two suites; `mobile.yml` runs the
   mobile benchmark's on an iOS simulator and an Android emulator (KVM on x64
-  Linux); `docs.yml` checks the docs on pull requests and manual dispatches.
+  Linux, with Android's deterministic suite split into two `--shard`s);
+  `docs.yml` checks the docs on pull requests and manual dispatches.
   The first three run on pull requests and pushes to `main` (the merge queue
   is off and no workflow carries `merge_group`). Each of the four ends in a
   `<workflow> gate` job, the only checks the

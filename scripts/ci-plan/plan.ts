@@ -46,7 +46,13 @@ const RUNNER_SHARDS = 4;
 
 const RUNNER_SUITES = Array.from({ length: RUNNER_SHARDS }, (_, index) => `runner ${index + 1}/${RUNNER_SHARDS}`);
 
-export const SUITES: readonly string[] = [...RUNNER_SUITES, 'web', 'desktop launch wait', 'desktop and mobile', 'packages'];
+/**
+ * e2e's unit tests alone, with no browser. Never planned beside the shards,
+ * which run them too, so a plan that runs every job leaves it out.
+ */
+export const RUNNER_UNIT = 'runner unit';
+
+export const SUITES: readonly string[] = [...RUNNER_SUITES, 'web', 'desktop and mobile', 'packages'];
 
 /** The packages `pnpm run test:packages` leaves to legs of their own (the root package.json). */
 export const OWN_LEGS: readonly string[] = ['e2e', '@e2e-dev/web', '@e2e-dev/desktop', '@e2e-dev/mobile'];
@@ -73,13 +79,21 @@ export function packagesNeedBrowser(packages: Plan['packages']): boolean {
 
 /** Workspace packages whose tests import another package's files by path, which no manifest declares. */
 const SOURCE_READS: Readonly<Record<string, readonly string[]>> = {
-  // package-imports.test.ts reads mobile's, github's, acp's, and limrun's sources, init-gateways.test.ts acp's.
-  e2e: ['@e2e-dev/mobile', '@e2e-dev/github', '@e2e-dev/acp', '@e2e-dev/limrun'],
+  // The integration test cli-init.test.ts links the mobile engine into a scratch project and loads it.
+  e2e: ['@e2e-dev/mobile'],
   // The CLI tests link the web engine into a scratch project and run it.
   '@e2e-dev/acp': ['@e2e-dev/web'],
   // The intakes import the engines' page code and the web engine's crosscheck fixtures.
   '@e2e-dev/dom-conformance': ['@e2e-dev/web', '@e2e-dev/bidi', '@e2e-dev/electron'],
 };
+
+/**
+ * Workspace packages only e2e's unit tests read by path, so a change to one
+ * runs the `runner unit` leg: package-imports.test.ts reads github's, acp's,
+ * and limrun's sources (and mobile's, which SOURCE_READS already names), and
+ * init-gateways.test.ts acp's.
+ */
+const RUNNER_UNIT_READS: readonly string[] = ['@e2e-dev/github', '@e2e-dev/acp', '@e2e-dev/limrun'];
 
 interface Rule {
   readonly paths: readonly string[];
@@ -91,6 +105,8 @@ interface Rule {
    * changes nothing a dependent's tests run.
    */
   readonly tests?: readonly string[];
+  /** Only e2e's unit tests read these files, so the `runner unit` leg runs instead of e2e's whole suite. */
+  readonly runnerUnit?: true;
   readonly jobs?: readonly Job[];
   /** Also changes the workspace package that holds the file. */
   readonly owner?: true;
@@ -109,16 +125,20 @@ const RULES: readonly Rule[] = [
   { paths: ['scripts/install-smoke.ts', 'scripts/public-packages.ts'], jobs: ['install'] },
   // The `check` job runs every script and its tests.
   { paths: ['scripts/**'] },
+  // e2e builds the e2e skill and the README into its package, and the
+  // integration tests read them through the built CLI (cli-guide, cli-init,
+  // mcp-server).
+  { paths: ['skills/e2e/**', 'README.md'], tests: ['e2e'] },
   // core's provider-key-variables.test.ts reads the provider snippet.
-  { paths: ['docs/snippets/**'], tests: ['e2e', '@e2e-dev/core'] },
+  { paths: ['docs/snippets/**'], tests: ['@e2e-dev/core'], runnerUnit: true },
   // mobile's provider-example.test.ts loads the device cloud example.
-  { paths: ['docs/examples/**'], tests: ['e2e', '@e2e-dev/mobile'] },
-  // e2e builds the English docs, the e2e skill, and the README into its
-  // package, and its unit tests read every page and skill (init-ci,
-  // skill.test.ts) and the example apps (init-examples.test.ts).
-  { paths: ['docs/**', 'skills/**', 'examples/**', 'README.md'], tests: ['e2e'] },
-  // runtime.test.ts reads every package's engines field.
-  { paths: ['packages/*/package.json'], owner: true, tests: ['e2e'] },
+  { paths: ['docs/examples/**'], tests: ['@e2e-dev/mobile'], runnerUnit: true },
+  // e2e builds the English docs into its package, but only its unit tests
+  // read them, every page and skill (init-ci, skill.test.ts) and the example
+  // apps (init-examples.test.ts).
+  { paths: ['docs/**', 'skills/**', 'examples/**'], runnerUnit: true },
+  // The unit test runtime.test.ts reads every package's engines field.
+  { paths: ['packages/*/package.json'], owner: true, runnerUnit: true },
   { paths: ['packages/**', 'apps/**'], owner: true },
   // Read by `check` alone, by people, or by other workflows.
   {
@@ -218,13 +238,14 @@ function runtimeInputs(name: string, workspace: readonly WorkspacePackage[], ski
 /** The plan for a pull request changing `files`, repository-relative paths with forward slashes. */
 export function planPullRequest(files: readonly string[], workspace: readonly WorkspacePackage[]): Plan {
   const names = new Set(workspace.map((pkg) => pkg.name));
-  for (const name of [...OWN_LEGS, ...INSTALL_SMOKE, ...Object.keys(SOURCE_READS), ...Object.values(SOURCE_READS).flat(), ...BROWSER_TESTS, ...RULES.flatMap((rule) => rule.tests ?? [])]) {
+  for (const name of [...OWN_LEGS, ...INSTALL_SMOKE, ...Object.keys(SOURCE_READS), ...Object.values(SOURCE_READS).flat(), ...RUNNER_UNIT_READS, ...BROWSER_TESTS, ...RULES.flatMap((rule) => rule.tests ?? [])]) {
     if (!names.has(name)) throw new Error(`scripts/ci-plan/plan.ts names ${name}, which is no workspace package`);
   }
 
   const changed = new Set<string>();
   const testsOnly = new Set<string>();
   const jobs = new Set<Job>();
+  let runnerUnit = false;
   for (const file of files) {
     const rule = ruleFor(file);
     if (rule === undefined) return fullPlan(`${file} is in no area the plan knows`, workspace);
@@ -235,6 +256,7 @@ export function planPullRequest(files: readonly string[], workspace: readonly Wo
       changed.add(owner.name);
     }
     for (const name of rule.tests ?? []) testsOnly.add(name);
+    if (rule.runnerUnit) runnerUnit = true;
     for (const job of rule.jobs ?? []) jobs.add(job);
   }
 
@@ -244,17 +266,21 @@ export function planPullRequest(files: readonly string[], workspace: readonly Wo
     if ([...pkg.dev, ...(SOURCE_READS[pkg.name] ?? [])].some((name) => reached.has(name))) affected.add(pkg.name);
   }
 
+  const runner = affected.has('e2e');
+  if (RUNNER_UNIT_READS.some((name) => reached.has(name))) runnerUnit = true;
+  if (runnerUnit) affected.add('e2e');
+
   const legPackages = workspace.filter((pkg) => /^packages\/[^/]+$/u.test(pkg.dir) && !OWN_LEGS.includes(pkg.name)).map((pkg) => pkg.name);
   const tested = legPackages.filter((name) => affected.has(name)).toSorted();
   const packages = tested.length === legPackages.length ? 'all' : tested;
 
   const suites = SUITES.filter((suite) => {
-    if (suite.startsWith('runner ')) return affected.has('e2e');
+    if (suite.startsWith('runner ')) return runner;
     if (suite === 'web') return affected.has('@e2e-dev/web') || affected.has('@e2e-dev/dom-conformance');
-    if (suite === 'desktop launch wait') return affected.has('@e2e-dev/desktop');
     if (suite === 'desktop and mobile') return affected.has('@e2e-dev/desktop') || affected.has('@e2e-dev/mobile');
     return tested.length > 0;
   });
+  if (runnerUnit && !runner) suites.unshift(RUNNER_UNIT);
 
   // The native jobs build core alone and load the addon through desktop's
   // driver, which reaches core and the platform packages but never the runner.

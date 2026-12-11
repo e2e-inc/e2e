@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { INSTALL_SMOKE, OWN_LEGS, packagesNeedBrowser, planEverything, planPullRequest, ruleFor, SUITES, type Plan, type WorkspacePackage } from './plan.ts';
+import { INSTALL_SMOKE, OWN_LEGS, packagesNeedBrowser, RUNNER_UNIT, planEverything, planPullRequest, ruleFor, SUITES, type Plan, type WorkspacePackage } from './plan.ts';
 import { readWorkspace, workspaceGlobs } from './workspace.ts';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -22,6 +22,7 @@ function jobs(planned: Plan): Omit<Plan, 'affected'> {
 
 function assertFull(planned: Plan): void {
   assert.deepEqual(planned.suites, SUITES);
+  assert.ok(!planned.suites.includes(RUNNER_UNIT));
   assert.equal(planned.packages, 'all');
   for (const job of Object.keys(NOTHING)) assert.equal(planned[job as keyof typeof NOTHING], true, job);
   assert.notEqual(planned.full, undefined);
@@ -56,19 +57,27 @@ test('runs nothing but check for an empty diff', () => {
   assert.deepEqual(jobs(plan()), { suites: [], packages: [], ...NOTHING });
 });
 
-test("runs e2e's tests for a translated page, which its pinned-actions test reads", () => {
-  assert.deepEqual(jobs(plan('docs/ja/guides/ci.mdx', 'docs/zh/index.mdx')), { suites: RUNNER, packages: [], ...NOTHING });
+test("runs e2e's unit tests alone for the docs, a translation, a skill but e2e's, and an example, which only they read", () => {
+  for (const file of ['docs/guides/ci.mdx', 'docs/ja/guides/ci.mdx', 'docs/zh/index.mdx', 'skills/migrate-to-e2e/SKILL.md', 'examples/with-expo/e2e/e2e.config.ts']) {
+    assert.deepEqual(jobs(plan(file)), { suites: [RUNNER_UNIT], packages: [], ...NOTHING }, file);
+  }
 });
 
-test("runs e2e's tests for English docs, a skill, an example, and the README, which e2e builds or reads", () => {
-  for (const file of ['docs/guides/ci.mdx', 'skills/e2e/SKILL.md', 'skills/migrate-to-e2e/SKILL.md', 'examples/with-expo/e2e/e2e.config.ts', 'README.md']) {
+test("runs e2e's whole suite for the e2e skill and the README, which its integration tests read through the built CLI", () => {
+  for (const file of ['skills/e2e/SKILL.md', 'skills/e2e/references/writing-tests.md', 'README.md']) {
     assert.deepEqual(jobs(plan(file)), { suites: RUNNER, packages: [], ...NOTHING }, file);
   }
 });
 
 test("adds core's tests for the provider snippet and mobile's for the docs examples", () => {
-  assert.deepEqual(jobs(plan('docs/snippets/model-provider.jsx')), { suites: [...RUNNER, 'packages'], packages: ['@e2e-dev/core'], ...NOTHING });
-  assert.deepEqual(jobs(plan('docs/examples/mobile/device-cloud-provider.ts')), { suites: [...RUNNER, 'desktop and mobile'], packages: [], ...NOTHING });
+  assert.deepEqual(jobs(plan('docs/snippets/model-provider.jsx')), { suites: [RUNNER_UNIT, 'packages'], packages: ['@e2e-dev/core'], ...NOTHING });
+  assert.deepEqual(jobs(plan('docs/examples/mobile/device-cloud-provider.ts')), { suites: [RUNNER_UNIT, 'desktop and mobile'], packages: [], ...NOTHING });
+});
+
+test("never plans e2e's unit leg beside its shards, which run the unit tests too", () => {
+  assert.deepEqual(jobs(plan('docs/guides/ci.mdx', 'README.md')), { suites: RUNNER, packages: [], ...NOTHING });
+  assert.deepEqual(jobs(plan('packages/kernel/package.json', 'packages/mobile/src/engine.ts')).suites, [...RUNNER, 'desktop and mobile', 'packages']);
+  assert.deepEqual(plan('docs/guides/ci.mdx', 'packages/e2e/src/run/runner.ts').suites, SUITES);
 });
 
 test('runs one leaf package in the packages leg', () => {
@@ -79,9 +88,9 @@ test('runs the testbed for a leaf package the testbed installs', () => {
   assert.deepEqual(jobs(plan('packages/moli/src/index.ts')), { suites: ['packages'], packages: ['@e2e-dev/moli'], ...NOTHING, testbed: true });
 });
 
-test("runs e2e's tests for a package e2e's tests read by path", () => {
-  assert.deepEqual(jobs(plan('packages/acp/src/presets.ts')), { suites: [...RUNNER, 'packages'], packages: ['@e2e-dev/acp'], ...NOTHING });
-  assert.deepEqual(jobs(plan('packages/github/src/reporter.ts')), { suites: [...RUNNER, 'packages'], packages: ['@e2e-dev/github'], ...NOTHING });
+test("runs e2e's unit tests for a package only they read by path", () => {
+  assert.deepEqual(jobs(plan('packages/acp/src/presets.ts')), { suites: [RUNNER_UNIT, 'packages'], packages: ['@e2e-dev/acp'], ...NOTHING });
+  assert.deepEqual(jobs(plan('packages/github/src/reporter.ts')), { suites: [RUNNER_UNIT, 'packages'], packages: ['@e2e-dev/github'], ...NOTHING });
 });
 
 test('runs the ACP package, whose CLI tests run the web engine, for the web engine and the DOM package', () => {
@@ -91,8 +100,8 @@ test('runs the ACP package, whose CLI tests run the web engine, for the web engi
   }
 });
 
-test("runs e2e's tests for limrun, whose source e2e's package-imports test reads", () => {
-  assert.deepEqual(jobs(plan('packages/limrun/src/index.ts')), { suites: [...RUNNER, 'packages'], packages: ['@e2e-dev/limrun'], ...NOTHING });
+test("runs e2e's unit tests for limrun, whose source e2e's package-imports test reads", () => {
+  assert.deepEqual(jobs(plan('packages/limrun/src/index.ts')), { suites: [RUNNER_UNIT, 'packages'], packages: ['@e2e-dev/limrun'], ...NOTHING });
 });
 
 test('installs a browser for the packages leg only when it tests a package that launches one', () => {
@@ -103,8 +112,8 @@ test('installs a browser for the packages leg only when it tests a package that 
   assert.equal(packagesNeedBrowser([]), false);
 });
 
-test("runs e2e's tests for any package manifest, whose engines field they check", () => {
-  assert.deepEqual(jobs(plan('packages/kernel/package.json')), { suites: [...RUNNER, 'packages'], packages: ['@e2e-dev/kernel'], ...NOTHING });
+test("runs e2e's unit tests for any package manifest, whose engines field they check", () => {
+  assert.deepEqual(jobs(plan('packages/kernel/package.json')), { suites: [RUNNER_UNIT, 'packages'], packages: ['@e2e-dev/kernel'], ...NOTHING });
 });
 
 test("runs the web engine's legs, the testbed, and the packages built on it for the web engine", () => {
@@ -128,7 +137,7 @@ test('runs every engine on the DOM package for the DOM package', () => {
 
 test('runs the desktop legs and the native jobs for the desktop engine, and no Rust-only job', () => {
   assert.deepEqual(jobs(plan('packages/desktop/src/surface.ts')), {
-    suites: ['desktop launch wait', 'desktop and mobile'],
+    suites: ['desktop and mobile'],
     packages: [],
     ...NOTHING,
     install: true,
@@ -139,7 +148,7 @@ test('runs the desktop legs and the native jobs for the desktop engine, and no R
 
 test("runs the desktop engine and Electron for a platform package of the desktop driver", () => {
   const planned = plan('packages/desktop/npm/darwin-arm64/THIRD_PARTY_NOTICES.md');
-  assert.deepEqual(planned.suites, ['web', 'desktop launch wait', 'desktop and mobile', 'packages']);
+  assert.deepEqual(planned.suites, ['web', 'desktop and mobile', 'packages']);
   assert.deepEqual(planned.packages, ['@e2e-dev/electron']);
   assert.deepEqual({ ...jobs(planned), suites: [], packages: [] }, { suites: [], packages: [], ...NOTHING, install: true, native: true, nativeWindows: true, electron: true });
 });
