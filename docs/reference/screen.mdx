@@ -468,7 +468,7 @@ await screen.doubleTapAt({ x: 120, y: 240 }, { timeout: 1_000 });
 ```
 
 - Takes a `ScreenPoint`, pixels or percentages, as [`tapAt`](#screen-tapat) does.
-- The page or device decides what receives the gesture. On web, this sends two touch taps under `web({ touchscreen: true })` and a primary-button double-click otherwise.
+- The page or device decides what receives the gesture. On web and Electron, this sends two touch taps under `web({ touchscreen: true })` or `electron({ touchscreen: true })` and a primary-button double-click otherwise.
 - On a device, this sends two presses at the point, as `doubleTap()` does on a node. See [Known device limitations](/mobile#known-device-limitations) for their timing on iOS.
 - Defaults to `config.actionTimeout`.
 
@@ -871,14 +871,15 @@ await screen.getByText('Shipping address').tap({ count: 3 });
 ```
 
 On a browser with touch emulation (`web({ touchscreen: true })`, available from
-`e2e` 0.27.0 with `@e2e-dev/web` 0.18.0), `tap` sends touch input and `click`
+`e2e` 0.27.0 with `@e2e-dev/web` 0.18.0, or `electron({ touchscreen: true })`,
+available from `@e2e-dev/electron` 0.2.0), `tap` sends touch input and `click`
 sends a mouse click. Without touch emulation both send a mouse click, and on
 touch-only engines both send a tap. The options are [`TapOptions`](#types):
 
 - `count`: how many taps in a row, a positive safe integer, default 1. In a
   browser, mouse clicks arrive as one multi-click (so a triple click selects a
-  paragraph), while touch taps under `web({ touchscreen: true })` repeat
-  `count` taps in sequence. On a device they are `count` presses at the
+  paragraph), while touch taps under touch emulation repeat `count` taps in
+  sequence. On a device they are `count` presses at the
   `doubleTap` cadence. `count: 2` is the same action as
   [`doubleTap()`](#doubletap). Three or more need an engine that lists the
   `multiTap` action; the browser and mobile engines both do.
@@ -911,8 +912,8 @@ dblclick(options?: ClickOptions): Promise<void>;
 await screen.getByRole('cell', 'Q3 budget').doubleTap();
 ```
 
-On a browser with touch emulation (`web({ touchscreen: true })`), `doubleTap`
-sends two touch taps and `dblclick` sends a mouse double-click. Takes `timeout`
+On a browser with touch emulation (`web({ touchscreen: true })` or
+`electron({ touchscreen: true })`), `doubleTap` sends two touch taps and `dblclick` sends a mouse double-click. Takes `timeout`
 and `modifiers`, with the same rules and errors as [`tap`](#tap).
 
 #### `secondaryTap`
@@ -1133,10 +1134,11 @@ dragTo(target: Locator, options?: ActionOptions): Promise<void>;
 await screen.getByText('Design review').dragTo(screen.getByRole('region', 'Done'));
 ```
 
-On a browser with touch emulation (`web({ touchscreen: true })`), `dragTo`
-sends touch events on Chromium (on Firefox and WebKit it throws
-`UNSUPPORTED_CAPABILITY`) and doesn't start native HTML drag-and-drop
-(`draggable="true"`). Use `context.mouse` for native HTML drag-and-drop.
+On a browser with touch emulation (`web({ touchscreen: true })` or
+`electron({ touchscreen: true })`), `dragTo` sends touch events and doesn't
+start native HTML drag-and-drop (`draggable="true"`). Use `context.mouse` for
+native HTML drag-and-drop. On Firefox and WebKit with touch emulation, `dragTo`
+throws `UNSUPPORTED_CAPABILITY`.
 
 | Throws | When |
 | --- | --- |

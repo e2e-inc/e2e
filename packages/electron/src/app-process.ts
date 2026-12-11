@@ -9,9 +9,9 @@ import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
 import { Deadline, EngineError, pollCondition, TestError, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
-import { holdNewWindows, startWithReaderScripts } from './devtools.ts';
+import { emulateTouch, followOtherRenderers, holdNewWindows, startWithReaderScripts } from './devtools.ts';
 import { answerWithin, Budget } from './budget.ts';
-import type { Connection, Session } from './cdp/connection.ts';
+import type { Connection } from './cdp/connection.ts';
 import { HeldInput } from './cdp/input.ts';
 import { consoleText } from './console-text.ts';
 import type { DialogRouter } from './dialogs.ts';
@@ -408,7 +408,12 @@ export class AppProcess {
       page.navigatedWithinDocument();
       navigatedTo(url);
     });
-    followOtherRenderers(page, session, browser);
+    const { touchscreen } = this.options;
+    followOtherRenderers(page, session, browser, touchscreen, (cause) => {
+      log({ type: 'system', level: 'error', text: `a frame of another site does not emulate a touchscreen: ${cause instanceof Error ? cause.message : String(cause)}` });
+    });
+    // Sent before the window is let go, so its first document already reads as one on a touchscreen.
+    const touch = touchscreen ? emulateTouch(session) : undefined;
     // The window was held for the scripts (`watch`).
     startWithReaderScripts(session);
     const enabled = session.send('Page.enable');
@@ -423,7 +428,7 @@ export class AppProcess {
     ]) {
       start.catch(() => undefined);
     }
-    await enabled;
+    await Promise.all([enabled, touch]);
   }
 
   /** The running app's main process, or why a function cannot run there. */
@@ -790,22 +795,4 @@ const INHERITED_ENV: ReadonlySet<string> = new Set([
 
 function levelOf(type: string): 'error' | 'warning' | 'info' {
   return type === 'error' ? 'error' : type === 'warning' ? 'warning' : 'info';
-}
-
-/**
- * Counts the navigations of the page's frames that run in renderers of their
- * own (a frame of another site), which the page's session never reports: each
- * such frame is attached on a session of its own as it appears, and so are
- * the frames of other sites inside it.
- */
-function followOtherRenderers(page: PageTarget, parent: Session, browser: Connection): void {
-  parent.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => {
-    if (targetInfo.type !== 'iframe') return;
-    const frame = browser.session(sessionId);
-    frame.on('Page.frameNavigated', () => page.navigatedInChildFrame());
-    frame.on('Page.navigatedWithinDocument', () => page.navigatedInChildFrame());
-    followOtherRenderers(page, frame, browser);
-    frame.send('Page.enable').catch(() => undefined);
-  });
-  parent.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true, filter: [{ type: 'iframe' }] }).catch(() => undefined);
 }

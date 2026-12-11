@@ -64,6 +64,7 @@ electron({ executablePath: 'dist/mac/MyApp.app/Contents/MacOS/MyApp', env: { APP
 | [`cwd`](#cwd) | `string` | the project root |
 | [`testIdAttribute`](#testidattribute) | `string` | `'data-testid'` |
 | [`settle`](#settle) | `number \| false` | `100` |
+| [`touchscreen`](#touchscreen) | `boolean` | `false` |
 
 Every optional value also accepts `undefined`, so an unset `process.env`
 value needs no conditional spread. Parse a set one for `settle` first: a
@@ -77,6 +78,7 @@ string there is `INVALID_CONFIG`.
 | `INVALID_CONFIG` | `cwd` is not a non-empty string, or, when the worker starts, names a path that is not a directory. |
 | `INVALID_CONFIG` | `testIdAttribute` is not an attribute name such as `data-testid`. |
 | `INVALID_CONFIG` | `settle` is not a non-negative whole number of milliseconds or `false`. |
+| `INVALID_CONFIG` | `touchscreen` is not `true` or `false`. |
 
 #### `executablePath`
 
@@ -162,6 +164,41 @@ electron({ settle: 250 }); // default: 100
 How long the engine waits, in milliseconds, after an action the agent took
 before the agent observes again. `false` skips the wait. A test's own steps
 never wait: `expect` polls their outcome.
+
+#### `touchscreen`
+
+Available from `@e2e-dev/electron` 0.2.0.
+
+```ts
+readonly touchscreen?: boolean | undefined;
+```
+
+```ts
+electron({ touchscreen: true }); // default: false
+```
+
+Emulates a touchscreen in every window the app opens, for testing touch
+handlers. Pages read `navigator.maxTouchPoints` as `1`.
+
+- `tap()` (any `count` or `position`), `doubleTap()`, `check()`, `uncheck()`,
+  `longPress()`, `dragTo()`, `swipe()`, `screen.tapAt()`,
+  `screen.doubleTapAt()`, `screen.swipe()`, the tap on a button that opens
+  a file chooser in `setInputFiles()`, and the agent's taps and swipes send
+  touch input.
+- `click()` (any `count` or `position`), `dblclick()`, `hover()`,
+  `secondaryTap()`, and [`context.mouse`](#mouse) stay mouse input, so one
+  test can use both.
+- Touch input doesn't move the mouse pointer.
+- A swipe with a `direction` stops where the finger lifts. With
+  `momentum: 'fast'` the content keeps scrolling after the lift.
+  `screen.swipe({ from, to })` can also leave it scrolling.
+- A touch `dragTo()` doesn't start HTML drag and drop
+  (`draggable="true"`). Drag with `context.mouse` for that.
+
+| Throws | When |
+| --- | --- |
+| `INVALID_CONFIG` | A value that is not `true` or `false`. |
+| `ACTION_FAILED` | A touch swipe is too short to read as a pan, or another element covers where the swipe starts, even with the element scrolled to the window's centre. |
 
 #### The app under test
 
