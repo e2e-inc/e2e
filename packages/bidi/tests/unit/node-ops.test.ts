@@ -310,3 +310,31 @@ describe('activeUnder', () => {
     expect(activeUnder(doc as unknown as Node, closed as unknown as WeakMap<Element, ShadowRoot>)).toBe(inner);
   });
 });
+
+describe('batched ops', () => {
+  it('prepareFill sets a picker value directly and refuses invalid number values', () => {
+    const color = new FakeInput(doc);
+    color.type = 'color';
+    expect(nodeOp(asNode(color), 'prepareFill', ['#abcdef'])).toEqual({ outcome: 'done' });
+    expect(color.value).toBe('#abcdef');
+    const num = new FakeInput(doc);
+    num.type = 'number';
+    expect(nodeOp(asNode(num), 'prepareFill', ['abc'])).toEqual({ outcome: 'refused', reason: expect.stringMatching(/number input/) });
+  });
+
+  it('prepareFill reports lostFocus when the focus handler moves focus away', () => {
+    const input = new FakeInput(doc);
+    const other = new FakeInput(doc);
+    input.onFocus = () => {
+      doc.activeElement = other;
+    };
+    expect(nodeOp(asNode(input), 'prepareFill', ['hello'])).toEqual({ outcome: 'lostFocus' });
+  });
+
+  it('readCheckTarget reports checked state and native radio status together', () => {
+    const radio = new FakeInput(doc);
+    radio.type = 'radio';
+    radio.checked = true;
+    expect(nodeOp(asNode(radio), 'readCheckTarget', [])).toEqual({ checked: true, nativeRadio: true });
+  });
+});

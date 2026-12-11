@@ -64,11 +64,9 @@ interface Step extends WaitTarget {
 
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
 
-interface Box {
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
+interface ActionableTarget {
+  readonly point: ViewportPoint;
+  readonly box: { readonly width: number; readonly height: number } | null;
 }
 
 /** The checks `waitReady` runs: the `NodeOps` that answer `Readiness`. */
@@ -246,37 +244,29 @@ async function waitReady<K extends ReadinessCheck>(target: WaitTarget, check: K,
  * enabled when `enabled` asks, scrolled into view, and the topmost thing at
  * its centre (or a label for it).
  */
-async function actionablePoint(target: WaitTarget, enabled: boolean): Promise<ViewportPoint> {
+async function actionableTarget(target: WaitTarget, enabled: boolean): Promise<ActionableTarget> {
   let reason = 'it never became actionable';
-  let point: ViewportPoint | undefined;
+  let foundTarget: ActionableTarget | undefined;
   let covered = false;
-  const probe = async (): Promise<ViewportPoint | string> => {
-    const state = await op(target, 'checkEnabled', enabled);
-    if (!state.ok) return state.reason;
-    // A reply that came after the wait gave up sends no scroll: the operation has ended, and nothing more may reach the app.
-    if (target.deadline.expired() || target.call.signal.aborted) return reason;
-    // After a read where something covered the element, it is scrolled to the centre, clear of sticky chrome at an edge. The scroll
-    // may wait for the page library's install first, and goes out only while the wait still runs.
-    if ((await whileWaiting(target, () => op(target, covered ? 'scrollIntoView' : 'scrollIntoViewIfNeeded'))) === ENDED) return reason;
-    const own = await op(target, 'box');
-    const label = own === null ? await op(target, 'labelPoint') : null;
-    const box: Box | undefined = own ?? (label === null ? undefined : { x: label.x - 0.5, y: label.y - 0.5, width: 1, height: 1 });
-    if (box === undefined) return 'it has no box on screen (hidden, or empty)';
-    const metrics = await target.home.tab.call('metrics');
-    // The box is in its own document's viewport, which the read of that document measures; a frame's is the frame's.
-    const shown = target.home.context === target.home.tab.context ? clip(box, metrics.width, metrics.height) : box;
-    if (shown === undefined) return 'it is outside the viewport';
-    const centre = whole({ x: shown.x + shown.width / 2, y: shown.y + shown.height / 2 });
-    const hit = await op(target, 'hitTest', centre.x, centre.y);
-    covered = !hit.ok;
-    if (!hit.ok) return hit.reason;
+  const inTopDocument = target.home.context === target.home.tab.context;
+  const probe = async (): Promise<ActionableTarget | string> => {
+    // One page call runs checkEnabled, scrollIntoView, box, viewport clipping, and hitTest in the node's document.
+    // Running under `whileWaiting` ensures no scroll goes out if the wait ended during a page library install.
+    const probed = await whileWaiting(target, () => op(target, 'probeActionable', enabled, covered, inTopDocument));
+    if (probed === ENDED) return reason;
+    if (!probed.ok) {
+      if (probed.covered !== undefined) covered = probed.covered;
+      return probed.reason;
+    }
+    covered = false;
+    const centre = { x: probed.x, y: probed.y };
     const offset = await target.home.tab.offsetOf(target.home.context, centre);
     if (offset === undefined) throw stale('the frame the element is in went away');
     if (!offset.hit) {
       covered = true;
       return 'the frame it is in is hidden, or something covers the frame there';
     }
-    return whole({ x: centre.x + offset.x, y: centre.y + offset.y });
+    return { point: whole({ x: centre.x + offset.x, y: centre.y + offset.y }), box: probed.box };
   };
   await pollCondition({
     deadline: target.deadline,
@@ -288,27 +278,23 @@ async function actionablePoint(target: WaitTarget, enabled: boolean): Promise<Vi
         reason = found;
         return false;
       }
-      point = found;
+      foundTarget = found;
       return true;
     },
     onTimeout: () => notActionable(`the element cannot take the action: ${reason}`),
   });
-  if (point === undefined) throw notActionable(`the element cannot take the action: ${reason}`);
-  return point;
+  if (foundTarget === undefined) throw notActionable(`the element cannot take the action: ${reason}`);
+  return foundTarget;
+}
+
+/** Waits until the node can take a pointer action and returns its viewport point. */
+async function actionablePoint(target: WaitTarget, enabled: boolean): Promise<ViewportPoint> {
+  return (await actionableTarget(target, enabled)).point;
 }
 
 /** Rounds a point to whole CSS pixels. */
 function whole(point: ViewportPoint): ViewportPoint {
   return { x: Math.round(point.x), y: Math.round(point.y) };
-}
-
-/** The part of a box inside a viewport of the given size, or undefined when none of it is. */
-function clip(box: Box, width: number, height: number): Box | undefined {
-  const left = Math.max(0, box.x);
-  const top = Math.max(0, box.y);
-  const right = Math.min(width, box.x + box.width);
-  const bottom = Math.min(height, box.y + box.height);
-  return right > left && bottom > top ? { x: left, y: top, width: right - left, height: bottom - top } : undefined;
 }
 
 // --- node actions ---
@@ -347,14 +333,11 @@ async function scrollIntoView(step: Step): Promise<void> {
 async function fill(step: Step, value: string): Promise<void> {
   const { budget, home } = step;
   await waitReady(step, 'checkEditable');
-  // A date, time, color, or range input takes no typed text: its value is set, as a browser's own picker does.
-  const set = await budget.send(() => op(step, 'setValue', value));
-  if (set !== null) {
-    if (!set.ok) throw notActionable(set.reason);
-    return;
-  }
-  // The app's focus handler can hand focus on; text goes only to the node that still holds it.
-  if (!(await budget.send(() => op(step, 'selectContents')))) throw lostFocus();
+  // One page call handles setValue (picker inputs) or selectContents (text inputs); insertText runs next so any async focus handoff settles before text is inserted.
+  const prepared = await budget.send(() => op(step, 'prepareFill', value));
+  if (prepared.outcome === 'done') return;
+  if (prepared.outcome === 'refused') throw notActionable(prepared.reason);
+  if (prepared.outcome === 'lostFocus') throw lostFocus();
   // The selection is replaced by the text inserted, with input events and no key events, as a paste does; pressSequentially types keys.
   if (await budget.send(() => op(step, 'insertText', value))) return;
   // A browser that refuses the insertion gets the keys typed; an empty value is a Delete key.
@@ -364,10 +347,10 @@ async function fill(step: Step, value: string): Promise<void> {
 
 async function setChecked(step: Step, want: boolean): Promise<void> {
   const kind = want ? 'check' : 'uncheck';
-  const now = await op(step, 'readChecked');
-  if (now === null) throw notActionable(`Not a checkbox or radio button: the element has no checked state to ${kind}`);
-  if (now === want) return;
-  if (!want && (await op(step, 'isNativeRadio'))) throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
+  const target = await op(step, 'readCheckTarget');
+  if (target.checked === null) throw notActionable(`Not a checkbox or radio button: the element has no checked state to ${kind}`);
+  if (target.checked === want) return;
+  if (!want && target.nativeRadio) throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
   await click(step.budget, step.home.tab, await actionablePoint(step, true), {});
   let read = false;
   await pollCondition({
@@ -538,10 +521,9 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
 }
 
 async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
-  const point = await actionablePoint(step, false);
-  const box = await op(step, 'box');
-  if (box === null) throw notActionable('the element has no box on screen to swipe');
-  await swipe(step.budget, step.home.tab, point, box, action);
+  const target = await actionableTarget(step, false);
+  if (target.box === null) throw notActionable('the element has no box on screen to swipe');
+  await swipe(step.budget, step.home.tab, target.point, target.box, action);
 }
 
 /** Scrolls the node's container to an edge, then waits for it to stay there, as content that loads on reaching the edge may move it. */

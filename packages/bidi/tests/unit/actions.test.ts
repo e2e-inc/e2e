@@ -88,18 +88,12 @@ function replacedCheckbox(): (name: string) => PageAnswer {
   let clicked = false;
   return (name) => {
     if (clicked && name === 'readChecked') return { exception: 'Node is detached: it is no longer in the document' };
-    if (name === 'readChecked') {
+    if (name === 'readCheckTarget') {
       clicked = true;
-      return { value: false };
+      return { value: { checked: false, nativeRadio: false } };
     }
-    const answers: Record<string, unknown> = {
-      isNativeRadio: false,
-      checkEnabled: { ok: true },
-      box: { x: 10, y: 10, width: 20, height: 20 },
-      metrics: { width: 800, height: 600 },
-      hitTest: { ok: true },
-    };
-    return { value: answers[name] ?? null };
+    if (name === 'probeActionable') return { value: { ok: true, x: 20, y: 20, box: { width: 20, height: 20 } } };
+    return { value: null };
   };
 }
 
@@ -117,6 +111,67 @@ describe('check', () => {
     const { tab } = scriptedTab(replacedCheckbox(), () => ({ type: 'boolean', value: true }));
     const context = { projectRoot: '.', home: () => home(tab) };
     await expect(performOnNode(context, home(tab), { kind: 'check' }, budgetFor('check'))).resolves.toBeUndefined();
+  });
+});
+
+describe('batched action ops', () => {
+  const home = (tab: Tab) => ({ tab, context: 'top', pageId: 'n1' });
+
+  it('uses one probeActionable call per tap attempt and keeps centerScroll across intervening pre-hit failures', async () => {
+    const calls: [string, unknown[]][] = [];
+    let attempt = 0;
+    const { tab, inputs } = scriptedTab(
+      (name, args) => {
+        calls.push([name, args]);
+        if (name === 'probeActionable') {
+          attempt += 1;
+          if (attempt === 1) return { value: { ok: false, reason: 'covered by overlay', covered: true } };
+          if (attempt === 2) return { value: { ok: false, reason: 'it is disabled' } };
+          return { value: { ok: true, x: 40, y: 30, box: { width: 20, height: 10 } } };
+        }
+        return { value: null };
+      },
+      () => ({ type: 'null' }),
+    );
+    const context = { projectRoot: '.', home: () => home(tab) };
+    await performOnNode(context, home(tab), { kind: 'tap' }, budgetFor('tap'));
+    expect(calls).toEqual([
+      ['probeActionable', [true, false, true]],
+      ['probeActionable', [true, true, true]],
+      ['probeActionable', [true, true, true]],
+    ]);
+    expect(inputs).toHaveLength(1);
+  });
+
+  it('rejects swiping a label-only control whose own box is null', async () => {
+    const { tab, inputs } = scriptedTab(
+      (name) => (name === 'probeActionable' ? { value: { ok: true, x: 40, y: 30, box: null } } : { value: null }),
+      () => ({ type: 'null' }),
+    );
+    const context = { projectRoot: '.', home: () => home(tab) };
+    await expect(performOnNode(context, home(tab), { kind: 'swipe', direction: 'down' }, budgetFor('swipe'))).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      message: expect.stringMatching(/no box on screen to swipe/),
+    });
+    expect(inputs).toEqual([]);
+  });
+
+  it('batches setValue and selectContents into prepareFill before insertText', async () => {
+    const calls: string[] = [];
+    const { tab, inputs } = scriptedTab(
+      (name) => {
+        calls.push(name);
+        if (name === 'checkEditable') return { value: { ok: true } };
+        if (name === 'prepareFill') return { value: { outcome: 'insert' } };
+        if (name === 'insertText') return { value: false };
+        return { value: null };
+      },
+      () => ({ type: 'null' }),
+    );
+    const context = { projectRoot: '.', home: () => home(tab) };
+    await performOnNode(context, home(tab), { kind: 'fill', value: 'hi', sensitive: false }, budgetFor('fill'));
+    expect(calls).toEqual(['checkEditable', 'prepareFill', 'insertText']);
+    expect(inputs).toHaveLength(1);
   });
 });
 

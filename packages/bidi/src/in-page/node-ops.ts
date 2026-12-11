@@ -91,6 +91,18 @@ export interface NodeOps {
   scrollBy(dx: number, dy: number): { readonly moved: boolean };
   /** Scrolls the element's container to an edge, as far as it goes; whether it is there now. */
   scrollToEdge(edge: 'top' | 'bottom' | 'left' | 'right'): { readonly atEdge: boolean };
+  /** Runs the same-document actionability checks, scrolling, box clipping, and hit test in one call. */
+  probeActionable(
+    enabled: boolean,
+    centerScroll: boolean,
+    clipToViewport: boolean,
+  ):
+    | { readonly ok: true; readonly x: number; readonly y: number; readonly box: { readonly width: number; readonly height: number } | null }
+    | { readonly ok: false; readonly reason: string; readonly covered?: true };
+  /** Sets a picker value directly, or focuses and selects a text field's contents in one call. */
+  prepareFill(value: string): { readonly outcome: 'done' } | { readonly outcome: 'insert' } | { readonly outcome: 'lostFocus' } | { readonly outcome: 'refused'; readonly reason: string };
+  /** Reads checked state and native-radio status together before toggling. */
+  readCheckTarget(): { readonly checked: boolean | null; readonly nativeRadio: boolean };
 }
 
 /** Runs one of `NodeOps` on `node`. */
@@ -502,6 +514,38 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       // focusable (a canvas, a widget with a tabindex and key handlers of its own) opted into keys, as on the web.
       if (active === active.ownerDocument.body || active === active.ownerDocument.documentElement) return false;
       return !(active instanceof HTMLSelectElement || active instanceof HTMLButtonElement || active instanceof HTMLAnchorElement || active instanceof SVGAElement);
+    },
+    probeActionable(enabled, centerScroll, clipToViewport) {
+      const state = ops.checkEnabled(enabled);
+      if (!state.ok) return { ok: false, reason: state.reason };
+      if (centerScroll) ops.scrollIntoView();
+      else ops.scrollIntoViewIfNeeded();
+      const own = ops.box();
+      const label = own === null ? ops.labelPoint() : null;
+      const box = own ?? (label === null ? undefined : { x: label.x - 0.5, y: label.y - 0.5, width: 1, height: 1 });
+      if (box === undefined) return { ok: false, reason: 'it has no box on screen (hidden, or empty)' };
+      let shown = box;
+      if (clipToViewport) {
+        const left = Math.max(0, box.x);
+        const top = Math.max(0, box.y);
+        const right = Math.min(innerWidth, box.x + box.width);
+        const bottom = Math.min(innerHeight, box.y + box.height);
+        if (right <= left || bottom <= top) return { ok: false, reason: 'it is outside the viewport' };
+        shown = { x: left, y: top, width: right - left, height: bottom - top };
+      }
+      const x = Math.round(shown.x + shown.width / 2);
+      const y = Math.round(shown.y + shown.height / 2);
+      const hit = ops.hitTest(x, y);
+      if (!hit.ok) return { ok: false, reason: hit.reason, covered: true };
+      return { ok: true, x, y, box: own === null ? null : { width: own.width, height: own.height } };
+    },
+    prepareFill(value) {
+      const set = ops.setValue(value);
+      if (set !== null) return set.ok ? { outcome: 'done' } : { outcome: 'refused', reason: set.reason };
+      return ops.selectContents() ? { outcome: 'insert' } : { outcome: 'lostFocus' };
+    },
+    readCheckTarget() {
+      return { checked: ops.readChecked(), nativeRadio: ops.isNativeRadio() };
     },
   };
   // TypeScript cannot tie `args` to the method `name` picks; `NodeOps` holds the two together for callers.
