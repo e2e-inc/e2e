@@ -1,4 +1,4 @@
-use super::{content_name, expanded, inner_clip, level_of, missed, outside, selected, shown_value};
+use super::{content_name, expanded, inner_clip, level_of, missed, outside, selected, shown_value, undrawn_row};
 use crate::ax;
 use crate::windows::Rect;
 
@@ -42,6 +42,20 @@ fn reads_a_headings_number_as_its_level_and_not_its_text() {
 fn reads_a_node_past_the_clip_as_outside() {
     assert!(outside(Rect { x: 0.0, y: 700.0, width: 100.0, height: 20.0 }, WINDOW));
     assert!(!outside(Rect { x: 10.0, y: 10.0, width: 100.0, height: 20.0 }, WINDOW));
+}
+
+#[test]
+fn leaves_out_the_content_of_a_scrolled_out_row_its_list_draws_none_of() {
+    assert!(undrawn_row("AXRow", true, || Ok(0)));
+    // On screen, drawn, or a row that cannot say: read whole.
+    assert!(!undrawn_row("AXRow", false, || Ok(0)));
+    assert!(!undrawn_row("AXRow", true, || Ok(1)));
+    assert!(!undrawn_row("AXRow", true, || Err(ax::AX_ATTRIBUTE_UNSUPPORTED)));
+    assert!(!undrawn_row("AXRow", true, || Err(ax::AX_CANNOT_COMPLETE)));
+    // Only a row: a scrolled-out group keeps its content.
+    assert!(!undrawn_row("AXGroup", true, || Ok(0)));
+    // An on-screen row is never asked.
+    assert!(!undrawn_row("AXRow", false, || panic!("read AXVisibleChildren of a row on screen")));
 }
 
 #[test]

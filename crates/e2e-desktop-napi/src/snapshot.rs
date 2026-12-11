@@ -458,6 +458,14 @@ pub(crate) fn placement(element: &Element) -> Result<Placement, ax::AXError> {
     Ok(if outside_clip { Placement::ScrolledOut } else { Placement::Shown })
 }
 
+/// Whether a row is scrolled out of its list and the list draws none of it (`AXVisibleChildren` empty), so its content
+/// is not read. A SwiftUI `List` lists every row but builds an undrawn row's cells only when they are read, at tens of
+/// milliseconds each, which made one read of a 200-row list take seconds. A row that answers no `AXVisibleChildren`, or
+/// that stalls, is read whole.
+fn undrawn_row(ax_role: &str, offscreen: bool, visible_children: impl FnOnce() -> Result<usize, ax::AXError>) -> bool {
+    ax_role == "AXRow" && offscreen && visible_children() == Ok(0)
+}
+
 /// Whether `inner` lies wholly outside `outer`.
 fn outside(inner: Rect, outer: Rect) -> bool {
     // A node with no size has no place to judge: an open menu reports a zero frame while its items have real ones.
@@ -811,6 +819,11 @@ impl Walk {
         }
         if role == "scrollbar" {
             // A scroll bar's arrows and page areas are its parts, not controls of their own.
+        } else if undrawn_row(&read.ax_role, node.states.contains(&"offscreen"), || element.count("AXVisibleChildren")) {
+            // Its content is left out, as a list that adds rows as they scroll into view would show it: whole, not a
+            // hole in the read. The row itself stays, hidden, so a scroll can bring it into view; `unread` says its
+            // name, which a row takes from that content, is missing too, so it cannot stand for the row.
+            node.states.push("unread");
         } else if past_reach(child_level, child_at.depth, self.max_depth) {
             let count = match element.count("AXChildren") {
                 Ok(count) => count,
@@ -828,7 +841,7 @@ impl Walk {
                 self.depth_cut = true;
             }
             if at.web && unconnected_frame(&read.ax_role, read.subrole.as_deref(), count) {
-                node.states.push("unread");
+                node.states.push("unconnected");
             }
         } else if self.expired() {
             self.complete = false;
@@ -869,7 +882,7 @@ impl Walk {
             }
             self.defer(&mut node, child_level, child_at, inner, listed, pending);
             if at.web && unconnected_frame(&read.ax_role, read.subrole.as_deref(), count) {
-                node.states.push("unread");
+                node.states.push("unconnected");
             }
             // Chromium builds a page's tree a moment after it was switched on: a page with nothing in it yet is not one
             // with nothing on it.

@@ -25,6 +25,10 @@ pub struct Entry {
     /// Whether the element is in a web page.
     #[cfg(target_os = "macos")]
     pub web_content: bool,
+    /// The window the element is in: its own, or the nearest one above it. A control in a window that takes no input
+    /// takes none either.
+    #[cfg(windows)]
+    pub host: isize,
 }
 
 #[derive(Default)]

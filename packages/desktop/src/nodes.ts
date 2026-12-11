@@ -31,7 +31,7 @@ export interface RawNode {
   readonly native_id?: { readonly kind: string; readonly value: string };
   readonly states?: readonly string[];
   readonly available_actions?: readonly string[];
-  /** The axes a node offered `Scroll` scrolls along; absent from an older driver, which scrolled any way. */
+  /** The axes a node offered `Scroll` scrolls along; the driver sends them whenever it offers `Scroll`. */
   readonly scroll_axes?: readonly string[];
   readonly bounds?: Rect;
   readonly subtree_truncated?: boolean;
@@ -258,8 +258,8 @@ function contentText(node: RawNode, hidden: boolean): string | undefined {
 
 /** A node the driver reports but nothing reads: a wrapper with no name, value, id, ref, or text of its own. */
 function transparent(raw: RawNode): boolean {
-  // A secure node, or an unread one, is never dropped: its bounds are what a screenshot masks.
-  if (raw.ref_id !== undefined || raw.native_id !== undefined || raw.states?.includes('secure') === true || raw.states?.includes('unread') === true) return false;
+  // A secure node, or a web frame whose page is not connected, is never dropped: its bounds are what a screenshot masks.
+  if (raw.ref_id !== undefined || raw.native_id !== undefined || raw.states?.includes('secure') === true || raw.states?.includes('unconnected') === true) return false;
   if (label(raw.name) !== undefined || label(raw.value) !== undefined) return false;
   return raw.role === 'group' || raw.role === 'unknown' || raw.role === 'layoutitem' || raw.role === 'matte' || raw.role === 'splitter';
 }
@@ -354,7 +354,7 @@ export function projectSnapshot(
       // A box with no area masks nothing, so it proves nothing about a field that may still show.
       if (rect === undefined || rect.width <= 0 || rect.height <= 0) unmaskable = true;
       else secureRects.push(rect);
-    } else if (rawStates.has('unread')) {
+    } else if (rawStates.has('unconnected')) {
       // A web page's frame whose page the read could not reach may show a secure field: it is masked whole. One with no area shows nothing; one with no bounds cannot be placed.
       if (rect === undefined) unmaskable = true;
       else if (rect.width > 0 && rect.height > 0) secureRects.push(rect);
@@ -374,7 +374,7 @@ export function projectSnapshot(
     if (node.native_id !== undefined) attributes['native-id-kind'] = node.native_id.kind;
     // A swipe on the window scrolls the first node the driver offers Scroll along the swipe's axis, which it scrolls only then and only while visible and enabled: a list with no scroll mechanism, a pane off screen, or a carousel for a swipe down would refuse it.
     if (node.ref_id !== undefined && node.available_actions?.includes('Scroll') === true && states.hidden !== true && states.disabled !== true) {
-      const axes = node.scroll_axes ?? ['vertical', 'horizontal'];
+      const axes = node.scroll_axes ?? [];
       if (scrollTargets.vertical === undefined && axes.includes('vertical')) scrollTargets.vertical = id;
       if (scrollTargets.horizontal === undefined && axes.includes('horizontal')) scrollTargets.horizontal = id;
     }
@@ -409,6 +409,10 @@ export function projectSnapshot(
       }
     };
     for (const child of node.children ?? []) collect(child, false);
+    // A row read without its content (`unread`) has lost the name its content gives it, so it could take the identity
+    // another row held while that one was the scrolled-out row: it gets none. It still counts toward its siblings'
+    // look-alikes, so a sibling it shares an identity with does not take that identity over while it is unread.
+    const unread = (child: RawNode): boolean => child.states?.includes('unread') === true;
     const tally = (named: boolean): Map<string, number> => {
       const counts = new Map<string, number>();
       for (const child of kept) counts.set(identityOf(child, named), (counts.get(identityOf(child, named)) ?? 0) + 1);
@@ -423,7 +427,7 @@ export function projectSnapshot(
     // A node whose children the read cut off lists only some of them: one that looks unique may have a twin the read did not reach, so none takes an id.
     const cut = childrenCut(node) || wrapperCut;
     const children = kept.map((child) => {
-      const seen = plain.get(identityOf(child)) === 1 ? identityOf(child) : named.get(identityOf(child, true)) === 1 ? identityOf(child, true) : undefined;
+      const seen = unread(child) ? undefined : plain.get(identityOf(child)) === 1 ? identityOf(child) : named.get(identityOf(child, true)) === 1 ? identityOf(child, true) : undefined;
       const identity = cut ? undefined : seen;
       // An identity two siblings share may pass on to neither, even where their names tell them apart now.
       if (prior !== undefined && (plain.get(identityOf(child)) ?? 0) > 1) onLookAlike?.(`${prior}/${identityOf(child)}`);
