@@ -16,6 +16,7 @@
 import { BidiError, type BidiConnection, type BidiEventParams } from './protocol/connection.ts';
 import { checkInputWindow, holdInput } from './input-window.ts';
 import { activeUnder, nextFrame, nodeOp, type NodeOps } from './in-page/node-ops.ts';
+import { stripJsSource } from './strip-source.ts';
 import {
   CLOSED_SHADOW_ROOTS_KEY,
   placeMasks,
@@ -104,8 +105,8 @@ export interface ReadAnswer {
   readonly frames: (string | null)[];
 }
 
-/** The library as one expression. */
-const LIBRARY = `(() => {
+/** The library as one expression, stripped of comments and indentation once at load time. */
+const LIBRARY = stripJsSource(`(() => {
   const readSemantics = ${readSemanticsFunction.toString()};
   const nodeOp = ${nodeOp.toString()};
   const activeUnder = ${activeUnder.toString()};
@@ -273,7 +274,7 @@ const LIBRARY = `(() => {
       return result;
     },
   };
-})()`;
+})()`);
 
 /**
  * Builds the library in the realm it is called in and answers its
