@@ -174,7 +174,7 @@ included. Like XCUITest without `.firstMatch`, an e2e action fails with
 | `app.keys["Return"].tap()` | `context.keyboard.press('Enter')` |
 | `.swipeUp()`, `.swipeDown()`, `.swipeLeft()`, `.swipeRight()` | `.swipe({ direction: 'down' })`, `'up'`, `'right'`, `'left'`. XCUITest names the finger's direction, e2e the content's |
 | `.press(forDuration: 0.5, thenDragTo: target)` | `.dragTo(target)` |
-| `el.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()` | `.tap()`; for another 0-1 normalized offset, multiply by `el.boundingBox()` width and height for `.tap({ position: { x, y } })` or `screen.tapAt({ x, y })` |
+| `el.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()` | `.tap()`; for another 0-1 normalized offset, multiply by `el.boundingBox()` width and height for `.tap({ position: { x, y } })`, and add the box's `x` and `y` for `screen.tapAt({ x, y })` |
 | Swiping in a loop until a cell appears | `list.scrollUntilVisible(el)`, or `list.scrollTo('bottom')` / `scrollTo('top')` |
 | `UIPasteboard.general.string = "SAVE20"` | `context.setClipboard('SAVE20')`, `context.clipboard()` |
 
@@ -185,7 +185,7 @@ included. Like XCUITest without `.firstMatch`, an e2e action fails with
 | --- | --- |
 | `XCTAssertTrue(el.waitForExistence(timeout: 10))` | `await expect(el).toBeAttached({ timeout: 10_000 })` (or `toBeVisible` when it must also be uncovered) |
 | `XCTAssertTrue(el.exists)`, `XCTAssertFalse(el.exists)` | `await expect(el).toBeAttached()`, `toBeAttached({ attached: false })` |
-| `XCTAssertTrue(el.isHittable)` | `await expect(el).toBeVisible()`, or `context.locator('id=... hittable')` when hittability itself is what the test guards |
+| `XCTAssertTrue(el.isHittable)` | `await expect(el).toBeVisible()`, or `await expect(context.locator('id=... hittable')).toBeAttached()` when hittability itself is what the test guards |
 | `XCTAssertFalse(el.isHittable)` | `await expect(el).toBeHidden()`, `toBeDisabled()` when the element stays visible but disabled, or `expect(context.locator('id=... hittable')).toBeAttached({ attached: false })` |
 | `el.waitForNonExistence(timeout: 5)` | `await expect(el).toBeAttached({ attached: false, timeout: 5_000 })` (use a test-id, label, or text locator when the keyboard can cover it) |
 | `XCTAssertEqual(el.label, "Welcome")` | `await expect(el).toHaveAccessibleName('Welcome')` or `toHaveText('Welcome')` |
@@ -229,24 +229,24 @@ Build the simulator `.app` with `xcodebuild build` instead of
 
 <CodeGroup>
 ```bash npm
-xcodebuild build -scheme MyApp -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build
-xcrun simctl boot "iPhone 17" || true
-xcrun simctl install booted build/Build/Products/Debug-iphonesimulator/MyApp.app
-cd e2e && npx e2e run --target ios --reporter list,junit
+xcodebuild build -scheme MyApp -configuration Debug -destination "id=$UDID" -derivedDataPath build
+xcrun simctl bootstatus "$UDID" -b
+xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/MyApp.app
+cd e2e && npx e2e run --target ios --device "$UDID" --reporter list,junit
 ```
 
 ```bash pnpm
-xcodebuild build -scheme MyApp -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build
-xcrun simctl boot "iPhone 17" || true
-xcrun simctl install booted build/Build/Products/Debug-iphonesimulator/MyApp.app
-cd e2e && pnpm exec e2e run --target ios --reporter list,junit
+xcodebuild build -scheme MyApp -configuration Debug -destination "id=$UDID" -derivedDataPath build
+xcrun simctl bootstatus "$UDID" -b
+xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/MyApp.app
+cd e2e && pnpm exec e2e run --target ios --device "$UDID" --reporter list,junit
 ```
 
 ```bash bun
-xcodebuild build -scheme MyApp -configuration Debug -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath build
-xcrun simctl boot "iPhone 17" || true
-xcrun simctl install booted build/Build/Products/Debug-iphonesimulator/MyApp.app
-cd e2e && bunx e2e run --target ios --reporter list,junit
+xcodebuild build -scheme MyApp -configuration Debug -destination "id=$UDID" -derivedDataPath build
+xcrun simctl bootstatus "$UDID" -b
+xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/MyApp.app
+cd e2e && bunx e2e run --target ios --device "$UDID" --reporter list,junit
 ```
 </CodeGroup>
 
