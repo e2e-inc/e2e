@@ -2,8 +2,9 @@
 // shape the desktop engine reads by its status items alone. Three status
 // items: "Focus", titled, with a menu (a status line, an item that toggles, a
 // submenu with a checked choice, an item that opens a window); an image-only
-// one named by its tooltip, which shows a popover with a field; and an
-// image-only one named by its image's accessibility description.
+// one named by its tooltip, which shows a popover with a field and a list
+// of 150 past notes, most of them out of view; and an image-only one named
+// by its image's accessibility description.
 // `-showSettings YES` opens the Settings window at launch.
 
 import AppKit
@@ -15,6 +16,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let popover = NSPopover()
     private let noteField = NSTextField(string: "")
     private let savedLabel = NSTextField(labelWithString: "Nothing saved")
+    // Longer than a list the desktop engine reads whole in an observation: the items out of view are counted there,
+    // and read only for a locator. Buttons in a scroll view, not a table: AppKit lists a table's rows out of view
+    // with none of their text.
+    private let pastNotes = (1...150).map { "Past note \($0)" }
     private var settings: NSWindow?
     private var focusing = false
     private var minutes = 25
@@ -104,16 +109,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func noteController() -> NSViewController {
         let controller = NSViewController()
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 110))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 260, height: 230))
         noteField.placeholderString = "Note"
-        noteField.frame = NSRect(x: 16, y: 70, width: 228, height: 24)
+        noteField.frame = NSRect(x: 16, y: 190, width: 228, height: 24)
         let save = NSButton(title: "Save note", target: self, action: #selector(saveNote(_:)))
-        save.frame = NSRect(x: 12, y: 34, width: 110, height: 28)
+        save.frame = NSRect(x: 12, y: 154, width: 110, height: 28)
         savedLabel.setAccessibilityIdentifier("saved-note")
-        savedLabel.frame = NSRect(x: 16, y: 10, width: 228, height: 18)
+        savedLabel.frame = NSRect(x: 16, y: 130, width: 228, height: 18)
+        let list = FlippedView(frame: NSRect(x: 0, y: 0, width: 210, height: 24 * pastNotes.count))
+        list.setAccessibilityElement(true)
+        list.setAccessibilityRole(.list)
+        list.setAccessibilityLabel("Past notes")
+        for (index, title) in pastNotes.enumerated() {
+            let entry = NSButton(title: title, target: self, action: #selector(openPastNote(_:)))
+            entry.isBordered = false
+            entry.alignment = .left
+            entry.frame = NSRect(x: 4, y: 24 * index, width: 200, height: 22)
+            entry.setAccessibilityIdentifier("past-note-\(index + 1)")
+            list.addSubview(entry)
+        }
+        let scroll = NSScrollView(frame: NSRect(x: 16, y: 10, width: 228, height: 110))
+        scroll.hasVerticalScroller = true
+        scroll.documentView = list
         view.addSubview(noteField)
         view.addSubview(save)
         view.addSubview(savedLabel)
+        view.addSubview(scroll)
         controller.view = view
         return controller
     }
@@ -129,6 +150,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func saveNote(_ sender: Any) {
         savedLabel.stringValue = noteField.stringValue.isEmpty ? "Nothing saved" : "Saved: \(noteField.stringValue)"
     }
+
+    @objc private func openPastNote(_ sender: NSButton) {
+        savedLabel.stringValue = "Opened \(sender.title)"
+    }
+}
+
+/// A view laid out from the top, as a list reads.
+final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
 }
 
 let app = NSApplication.shared

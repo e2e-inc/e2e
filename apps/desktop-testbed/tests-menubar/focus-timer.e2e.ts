@@ -76,3 +76,18 @@ test('reads and fills the popover a status item shows', async ({ app, screen }) 
   await note.tap();
   await expect(screen.getByRole('button', 'Save note')).toBeHidden();
 });
+
+test("finds an item of the popover's long list out of view, and taps it", async ({ app, screen }) => {
+  await app.open();
+  const note = screen.getByRole('menuitem', 'Quick note');
+  await note.tap();
+  // Out of view, the item is still read for a locator by test id, which an observation counts and leaves out.
+  const last = screen.getByTestId('past-note-150');
+  await expect(last).toHaveText('Past note 150');
+  await expect(last).not.toBeVisible();
+  await screen.scrollUntilVisible(last, { direction: 'down' });
+  await expect(last).toBeVisible();
+  await last.tap();
+  await expect(screen.getByTestId('saved-note')).toHaveText('Opened Past note 150');
+  await note.tap();
+});
