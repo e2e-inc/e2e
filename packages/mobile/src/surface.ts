@@ -310,11 +310,23 @@ type Recording = ScreenRecording | LeaseRecording;
 async function discardVideos(directory: string | undefined, recordings: readonly Recording[]): Promise<void> {
   if (directory === undefined) return;
   await Promise.allSettled(recordings.map((recording) => recording.stopping));
+  removeDirectory(directory);
+}
+
+/** Removes a closed handle's video directory, leaving it to the system's temp cleanup when that fails. */
+function removeDirectory(directory: string): void {
   try {
     rmSync(directory, { recursive: true, force: true });
   } catch {
     // Left for the system's temp cleanup.
   }
+}
+
+/** Removes the video directory a closed handle left with `video`, once nothing records into it. */
+function dropKeptDirectory(video: ScreenRecording): void {
+  const directory = video.keptDirectory;
+  video.keptDirectory = undefined;
+  if (directory !== undefined) removeDirectory(directory);
 }
 
 /** agent-device's screen recording: where its file lands, and when the device confirmed it was on. */
@@ -330,6 +342,8 @@ interface ScreenRecording {
   stopping?: Promise<void> | undefined;
   /** On an externally managed session, the start request once it went out, settled either way: its stop goes out after it. */
   starting?: Promise<void> | undefined;
+  /** The closed handle's video directory, kept while a failed stop on an attached session left this recording running; removed once it stops. */
+  keptDirectory?: string | undefined;
 }
 
 /** The device provider's recording of the leased device, as its `record` is starting it or started it. */
@@ -819,9 +833,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       await this.settleInflight(signal).catch(() => undefined);
       await this.stopScreenRecording(dangling, signal).catch(() => undefined);
     }
-    // A stop on an attached session that failed leaves the recording running for the next open to stop: its file stays put.
-    const stillRecording = this.pool.attached !== undefined && dangling?.kind === 'screen' && this.recording === dangling;
-    if (!stillRecording) await untilAborted(discardVideos(videoDir, recordings), signal);
+    // A stop on an attached session that failed leaves the recording running for the next open to stop: its file stays put
+    // until that stop, or the dispose, settles.
+    if (this.pool.attached !== undefined && dangling?.kind === 'screen' && this.recording === dangling) dangling.keptDirectory = videoDir;
+    else await untilAborted(discardVideos(videoDir, recordings), signal);
     await this.restoreLocale(signal);
   }
 
@@ -997,11 +1012,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       const exported = result !== undefined && 'outPath' in result ? result : undefined;
       video.written = exported?.outPath ?? video.absolute;
       if (this.recording === video) this.recording = undefined;
+      dropKeptDirectory(video);
       if (video.recordOnlySession === true || exported?.recordOnlySession === true) this.screenReplaced();
     }, (cause: unknown) => {
       video.stopping = undefined;
       // Nothing records any more on an attached session (the recording ended, or the owner closed the session): the mark goes.
-      if (this.pool.attached !== undefined && nothingRecords(cause) && this.recording === video) this.recording = undefined;
+      if (this.pool.attached !== undefined && nothingRecords(cause) && this.recording === video) {
+        this.recording = undefined;
+        dropKeptDirectory(video);
+      }
       throw cause;
     }));
     return video.stopping;
@@ -1097,9 +1116,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     // A restore that failed above is thrown below; the next start may bind another device.
     this.localeToRestore = undefined;
     // Sent whatever the budget, so the video directory below waits for it, and settled before the claim goes.
+    // A directory a failed stop kept goes too, whatever this stop does: no worker is left to read it.
     const finalStop = recording?.kind === 'screen' && attached && client !== undefined
-      ? this.beginScreenStop(recording, client).then(() => undefined, () => undefined)
+      ? this.beginScreenStop(recording, client).then(() => undefined, () => undefined).finally(() => dropKeptDirectory(recording))
       : undefined;
+    // Device calls a caller gave up on may still be landing; the claim outlives them, so a next driver never overlaps one.
+    const outstanding = attached ? [...this.inflight, ...this.localeChanges, ...(finalStop === undefined ? [] : [finalStop])] : [];
     let closing: Promise<void> | undefined;
     const close = (): void => {
       if (client === undefined || attached) return;
@@ -1117,9 +1139,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (closing !== undefined) await untilAborted(closing, signal);
     } finally {
       reuseSignal?.removeEventListener('abort', close);
-      // Held until the last stop settled, past this budget if need be: another driver in this process must not meet it.
-      if (finalStop === undefined) releaseAttachment?.();
-      else if (releaseAttachment !== undefined) void finalStop.then(releaseAttachment);
+      // Held until the last stop and device call settled, past this budget if need be: another driver in this process must not meet them.
+      if (outstanding.length === 0) releaseAttachment?.();
+      else if (releaseAttachment !== undefined) void Promise.allSettled(outstanding).then(releaseAttachment);
     }
     if (restoreFailure !== undefined) throw restoreFailure.cause;
   }
