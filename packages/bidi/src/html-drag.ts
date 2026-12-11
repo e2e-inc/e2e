@@ -48,18 +48,33 @@ export interface TrustedDrag {
   cancel(): Promise<void>;
 }
 
+/** Hooks a Chromium drag shares with the tab and action budget. */
+interface DragInterceptOptions {
+  /** Throws when the action's budget or signal has ended, stopping further setup commands. */
+  readonly check?: () => void;
+  /** Current CDP modifier bitmask from held keyboard keys. */
+  readonly modifiers?: () => number;
+  /** Synchronizes the tab's shared `Mouse` position after CDP pointer/drag input succeeds. */
+  readonly onMove?: (x: number, y: number) => void;
+}
+
 /** One press of a drag on Chromium: intercepts the drag the page may start, and gives up intercepting once it is over. */
 export class DragIntercept {
   private data: unknown;
   private at = { x: 0, y: 0 };
   private readonly heard: Promise<void>;
   private stopListening: () => void = () => undefined;
+  private readonly modifiers: () => number;
+  private readonly onMove: (x: number, y: number) => void;
 
   private constructor(
     private readonly connection: BidiConnection,
     private readonly context: string,
     private readonly session: string | undefined,
+    options: DragInterceptOptions = {},
   ) {
+    this.modifiers = options.modifiers ?? (() => 0);
+    this.onMove = options.onMove ?? (() => undefined);
     this.heard = new Promise<void>((resolve) => {
       this.stopListening = connection.onExtension(INTERCEPTED, (params) => {
         if (!isRecord(params) || (session !== undefined && params.session !== session) || !isRecord(params.params)) return;
@@ -74,8 +89,10 @@ export class DragIntercept {
    * where the browser has no DevTools passthrough or refuses to intercept, so
    * the caller drags as it did without.
    */
-  static async start(connection: BidiConnection, context: string): Promise<DragIntercept | undefined> {
+  static async start(connection: BidiConnection, context: string, options: DragInterceptOptions = {}): Promise<DragIntercept | undefined> {
     if (noPassthrough.has(connection)) return undefined;
+    const check = options.check ?? (() => undefined);
+    check();
     let session: string | undefined;
     try {
       const answer = await connection.sendExtension('goog:cdp.getSession', { context });
@@ -84,6 +101,7 @@ export class DragIntercept {
       if (cause instanceof BidiError && cause.error === 'unknown command') noPassthrough.add(connection);
       return undefined;
     }
+    check();
     let subscribing = subscribed.get(connection);
     if (subscribing === undefined) {
       const attempt: Promise<void> = connection.send('session.subscribe', { events: [INTERCEPTED] }).then(
@@ -97,18 +115,31 @@ export class DragIntercept {
       subscribing = attempt;
       subscribed.set(connection, subscribing);
     }
-    const intercept = new DragIntercept(connection, context, session);
+    const intercept = new DragIntercept(connection, context, session, options);
+    let budgetError: unknown;
     try {
       await subscribing;
+      try {
+        check();
+      } catch (cause) {
+        budgetError = cause;
+        throw cause;
+      }
       await intercept.send('Input.setInterceptDrags', { enabled: true });
+      try {
+        check();
+      } catch (cause) {
+        budgetError = cause;
+        throw cause;
+      }
       await connection.send('script.callFunction', { functionDeclaration: ARM, awaitPromise: false, target: { context, sandbox: SANDBOX } });
     } catch {
       await intercept.stop();
+      if (budgetError !== undefined) throw budgetError;
       return undefined;
     }
     return intercept;
   }
-
   /** Presses the left button at a point of the viewport. */
   async press(x: number, y: number): Promise<void> {
     await this.mouse('mousePressed', x, y);
@@ -164,13 +195,24 @@ export class DragIntercept {
   private async mouse(type: 'mousePressed' | 'mouseMoved' | 'mouseReleased', x: number, y: number): Promise<void> {
     this.at = { x, y };
     // As the BiDi mouse does: one button, the pressure a pressed mouse reports, one click on the press and its release.
-    await this.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1, ...(type === 'mouseReleased' ? {} : { force: 0.5 }) });
+    await this.send('Input.dispatchMouseEvent', {
+      type,
+      x,
+      y,
+      button: 'left',
+      buttons: type === 'mouseReleased' ? 0 : 1,
+      clickCount: type === 'mouseMoved' ? 0 : 1,
+      modifiers: this.modifiers(),
+      ...(type === 'mouseReleased' ? {} : { force: 0.5 }),
+    });
+    this.onMove(x, y);
   }
 
   private async dispatch(type: 'dragEnter' | 'dragOver' | 'drop' | 'dragCancel', x: number, y: number, data: unknown): Promise<void> {
-    await this.send('Input.dispatchDragEvent', { type, x, y, data });
+    this.at = { x, y };
+    await this.send('Input.dispatchDragEvent', { type, x, y, data, modifiers: this.modifiers() });
+    if (type !== 'dragCancel') this.onMove(x, y);
   }
-
   private async send(method: string, params: object): Promise<void> {
     await this.connection.sendExtension('goog:cdp.sendCommand', { method, params, ...(this.session === undefined ? {} : { session: this.session }) });
   }

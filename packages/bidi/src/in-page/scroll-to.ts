@@ -33,18 +33,32 @@ export interface JumpAnswer {
  * centre. It is found on the first call for `key` and kept for the next ones.
  */
 export function scrollJump(start: () => Element, edge: Edge, fromCenter: boolean, key: string, closedRoots: WeakMap<Element, ShadowRoot> | undefined): Promise<JumpAnswer> {
+  const MAX_KEYS = 32;
   const store = ((globalThis as Record<symbol, unknown>)[Symbol.for('e2e.scrollTo')] ??= new Map()) as Map<string, WeakRef<Element> | null>;
+  for (const [keptKey, ref] of store) {
+    if (keptKey === key) continue;
+    const el = ref?.deref();
+    if (ref === null || el === undefined || !el.isConnected) store.delete(keptKey);
+  }
   const vertical = edge === 'top' || edge === 'bottom';
   let container: Element | null | undefined;
   if (store.has(key)) {
-    const kept = store.get(key);
-    container = kept === null || kept === undefined ? null : kept.deref();
+    const kept = store.get(key) ?? null;
+    // Refresh recency so an active multi-jump scroll is never evicted.
+    store.delete(key);
+    store.set(key, kept);
+    container = kept === null ? null : kept.deref();
     if (container === undefined || (container !== null && !container.isConnected)) {
       store.delete(key);
       return Promise.resolve({ state: 'detached', from: 0, extent: 0 });
     }
   } else {
     container = find(start());
+    while (store.size >= MAX_KEYS) {
+      const oldest = store.keys().next().value;
+      if (oldest === undefined) break;
+      store.delete(oldest);
+    }
     store.set(key, container === null ? null : new WeakRef(container));
   }
   if (container === null) {

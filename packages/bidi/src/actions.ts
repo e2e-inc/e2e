@@ -618,7 +618,15 @@ async function longPress(budget: Budget, tab: Tab, at: ViewportPoint, durationMs
 async function drag(budget: Budget, tab: Tab, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number, html = false): Promise<void> {
   const { mouse } = tab;
   await budget.send(() => mouse.move(from.x, from.y));
-  const intercept = html ? await budget.send(() => DragIntercept.start(tab.connection, tab.context)) : undefined;
+  const intercept = html
+    ? await budget.send(() =>
+        DragIntercept.start(tab.connection, tab.context, {
+          check: () => budget.check(),
+          modifiers: () => tab.keyboard.modifierMask(),
+          onMove: (x, y) => mouse.syncPosition(x, y),
+        }),
+      )
+    : undefined;
   if (html && intercept === undefined) {
     const to = await target();
     const dragged = await budget.send(() => tab.call('htmlDrag', from.x, from.y, to.x, to.y));

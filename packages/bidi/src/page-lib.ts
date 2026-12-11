@@ -45,18 +45,25 @@ export async function installPreloadScripts(connection: BidiConnection, userCont
  * the way a real mouse's goes (`remote.events.async.mouse.enabled` in
  * `launch/flags.ts`), so that menu stays open after the step and takes a
  * later click, of this test or the next one in the browser: a tap that
- * lands on its Reload item reloads the page. The preload cancels the event
- * after the page's own listeners have seen it: a listener the window adds
- * as the event starts runs after every listener it had before, and the
- * page's handlers read `defaultPrevented` as the app left it.
+ * lands on its Reload item reloads the page. The preload cancels the native
+ * default action in capture (so `stopPropagation()` or `stopImmediatePropagation()`
+ * cannot let the native menu open) while shadowing `defaultPrevented` and
+ * `preventDefault` on that event instance so page listeners still observe
+ * their own cancellation state.
  */
 const NO_NATIVE_CONTEXT_MENU_PRELOAD = `() => {
+  const nativePrevent = Event.prototype.preventDefault;
   addEventListener('contextmenu', (event) => {
     if (!event.isTrusted) return;
-    addEventListener('contextmenu', (late) => { if (late === event && !late.defaultPrevented) late.preventDefault(); }, { once: true });
+    let pagePrevented = false;
+    nativePrevent.call(event);
+    Object.defineProperty(event, 'defaultPrevented', { configurable: true, get: () => pagePrevented });
+    Object.defineProperty(event, 'preventDefault', {
+      configurable: true,
+      value() { pagePrevented = true; nativePrevent.call(event); },
+    });
   }, true);
 }`;
-
 /** Keeps Firefox from opening its own context menu over the pages of `userContext` (`NO_NATIVE_CONTEXT_MENU_PRELOAD`). */
 export async function suppressNativeContextMenu(connection: BidiConnection, userContext: string): Promise<void> {
   await connection.send('script.addPreloadScript', { functionDeclaration: NO_NATIVE_CONTEXT_MENU_PRELOAD, userContexts: [userContext] });

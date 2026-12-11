@@ -148,16 +148,20 @@ describe('the actionable point', () => {
 
   it('keeps the scroll while the node moves, and sends no input until it holds still', async () => {
     const scrolls: unknown[] = [];
-    const { tab } = scriptedTab(
+    const inputsAtProbe: number[] = [];
+    const { tab, inputs } = scriptedTab(
       (name, args) => {
         if (name !== 'actionPoint') return { value: null };
         scrolls.push(args[2]);
+        inputsAtProbe.push(inputs.length);
         return { value: scrolls.length < 3 ? { ok: false, reason: 'it is not stable: it is still moving' } : { ok: true, x: 8, y: 8 } };
       },
       () => ({ type: 'null' }),
     );
     await performOnNode({ projectRoot: '.', home: () => home(tab) }, home(tab), { kind: 'tap' }, budgetFor('tap'));
     expect(scrolls).toEqual(['if-needed', 'if-needed', 'if-needed']);
+    expect(inputsAtProbe).toEqual([0, 0, 0]);
+    expect(inputs).toHaveLength(1);
   });
 });
 

@@ -76,6 +76,8 @@ export async function actionPoint(node: Node, enabled: boolean, scroll: ScrollMo
   // A scroll is painted before the input is sent: Firefox finds the target of input by the frame it last painted.
   if (box !== undefined && before !== undefined && (box.x !== before.x || box.y !== before.y) && doc.visibilityState !== 'hidden' && view !== null) {
     await frameOrTimeout(view);
+    const ready = run(node, 'checkEnabled', [enabled]) as Readiness;
+    if (!ready.ok) return ready;
     box = first();
   }
   if (box === undefined) {
@@ -183,6 +185,7 @@ export async function scrollNodeIntoView(node: Node, run: RunOp): Promise<'scrol
     const same = (one: DOMRect, other: DOMRect): boolean => one.x === other.x && one.y === other.y && one.width === other.width && one.height === other.height;
     if (animated(target, framed && framedAgain) || !same(before, between) || !same(between, after)) return 'moving';
   }
+  if (!owner.isConnected) throw new Error('Node is detached: it is no longer in the document');
   if (target === owner) return run(node, 'scrollIntoViewIfNeeded', []) ? 'scrolled' : 'no-box';
   target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
   return 'scrolled';

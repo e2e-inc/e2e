@@ -251,7 +251,12 @@ export class Keyboard {
   }
 
   async down(name: string): Promise<void> {
-    if (await this.devtoolsKey(name, 'down')) return;
+    // Keep one dispatch owner for an already-held key so release always matches its press.
+    if (this.devtoolsHeld.has(name)) {
+      await this.devtools('rawKeyDown', name, this.editingCommands(name), true);
+      return;
+    }
+    if (!this.downValues.has(name) && (await this.devtoolsKey(name, 'down'))) return;
     // A key already down repeats as it went down, whatever Shift did since: its release has one value to clear.
     const value = this.downValues.get(name) ?? this.valueFor(name);
     await this.send([{ type: 'keyDown', value }]);
@@ -273,8 +278,14 @@ export class Keyboard {
 
   /** Presses and releases one key. */
   async press(name: string): Promise<void> {
-    if (await this.devtoolsKey(name, 'press')) return;
-    const value = this.valueFor(name);
+    if (this.devtoolsHeld.has(name)) {
+      await this.devtools('rawKeyDown', name, this.editingCommands(name), true);
+      await this.devtools('keyUp', name);
+      this.devtoolsHeld.delete(name);
+      return;
+    }
+    if (!this.downValues.has(name) && (await this.devtoolsKey(name, 'press'))) return;
+    const value = this.downValues.get(name) ?? this.valueFor(name);
     await this.send([
       { type: 'keyDown', value },
       { type: 'keyUp', value },
@@ -283,7 +294,6 @@ export class Keyboard {
     this.held.delete(value);
     this.downValues.delete(name);
   }
-
   /** Types `text` as key presses, one per character, in one call. */
   async type(text: string): Promise<void> {
     const values = [...text].map(keyValue);
@@ -307,8 +317,8 @@ export class Keyboard {
     return (shifted ? undefined : own(NUMPAD_NAVIGATION, name)) ?? keyValue(name);
   }
 
-  /** The `modifiers` of a DevTools key event: the modifiers held now, either side. */
-  private modifierMask(): number {
+  /** The `modifiers` of a DevTools input event: the modifiers held now, either side. */
+  modifierMask(): number {
     return MODIFIER_BITS.reduce((mask, [modifier, bit]) => (this.holds(modifier) ? mask | bit : mask), 0);
   }
 
@@ -323,8 +333,9 @@ export class Keyboard {
       commands = this.editingCommands(name);
       if (commands === undefined) return false;
     }
+    const repeat = this.devtoolsHeld.has(name);
     try {
-      await this.devtools('rawKeyDown', name, commands);
+      await this.devtools('rawKeyDown', name, commands, repeat);
     } catch (cause) {
       // A browser with no passthrough still gets an editing chord as keys, as it did before; a key only it lacks fails.
       if (commands !== undefined && cause instanceof EngineError && cause.code === 'UNSUPPORTED_CAPABILITY') {
@@ -334,7 +345,10 @@ export class Keyboard {
       throw cause;
     }
     if (how === 'down') this.devtoolsHeld.add(name);
-    else await this.devtools('keyUp', name);
+    else {
+      await this.devtools('keyUp', name);
+      this.devtoolsHeld.delete(name);
+    }
     return true;
   }
 
@@ -352,7 +366,7 @@ export class Keyboard {
    * them (`KeyA` is `a`, `A` with Shift held), as Playwright's US layout
    * sends it: given its code as its key, Chromium reports an empty key.
    */
-  private async devtools(type: 'rawKeyDown' | 'keyUp', name: string, commands?: readonly string[]): Promise<void> {
+  private async devtools(type: 'rawKeyDown' | 'keyUp', name: string, commands?: readonly string[], autoRepeat = false): Promise<void> {
     const code = codeOf(name);
     const typed = own(CODE_KEYS, name) ?? own(NUMPAD_KEYS, name);
     const key = typed === undefined ? name : typed[this.holds('Shift') ? 1 : 0];
@@ -360,11 +374,18 @@ export class Keyboard {
       this.connection,
       this.context(),
       'Input.dispatchKeyEvent',
-      { type, key, code, windowsVirtualKeyCode: own(VIRTUAL_KEY_CODES, code) ?? 0, modifiers: this.modifierMask(), ...(commands === undefined ? {} : { commands: [...commands] }) },
+      {
+        type,
+        key,
+        code,
+        windowsVirtualKeyCode: own(VIRTUAL_KEY_CODES, code) ?? 0,
+        modifiers: this.modifierMask(),
+        ...(type === 'rawKeyDown' && autoRepeat ? { autoRepeat: true } : {}),
+        ...(commands === undefined ? {} : { commands: [...commands] }),
+      },
       `the key ${JSON.stringify(name)} has no WebDriver key code; only Chromium presses it, through its DevTools protocol`,
     );
   }
-
   private async send(actions: KeyAction[]): Promise<void> {
     await this.connection.send('input.performActions', { context: this.context(), actions: [{ type: 'key', id: 'e2e-keyboard', actions }] });
   }
@@ -389,6 +410,11 @@ export class Mouse {
     return { x: this.x, y: this.y };
   }
 
+  /** Records a pointer position updated outside BiDi pointer input (such as a CDP drag). */
+  syncPosition(x: number, y: number): void {
+    this.x = x;
+    this.y = y;
+  }
   /** Moves the pointer to a point of the viewport, a fraction of a pixel included, as a node's centre can be. */
   async move(x: number, y: number, durationMs = 0): Promise<void> {
     const to = { x, y };
