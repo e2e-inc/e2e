@@ -451,9 +451,15 @@ export class BidiNetwork {
 
   private async addCollector(): Promise<string | undefined> {
     const connection = this.host.connection();
+    const userContext = this.host.userContext();
+    if (userContext === undefined) return undefined;
     for (const dataTypes of [['request', 'response'], ['response']] as const) {
       try {
-        const { collector } = await connection.send('network.addDataCollector', { dataTypes: [...dataTypes] as ['response'], maxEncodedDataSize: MAX_COLLECTED_BYTES });
+        const { collector } = await connection.send('network.addDataCollector', {
+          dataTypes: [...dataTypes] as ['response'],
+          maxEncodedDataSize: MAX_COLLECTED_BYTES,
+          userContexts: [userContext],
+        });
         return collector;
       } catch {
         // A browser that collects no request bodies may still collect responses.

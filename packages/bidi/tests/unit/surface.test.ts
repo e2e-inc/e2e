@@ -840,4 +840,19 @@ describe('BidiSurface network and teardown edge cases', () => {
     fake2.emit('browsingContext.contextDestroyed', { context: 'child1', parent: tab2.context, url: 'http://app.test/frame', userContext: 'uc1', children: null, clientWindow: 'w', originalOpener: null });
     await expect(childIdle).resolves.toBeUndefined();
   });
+
+  it('scopes both network.addDataCollector attempts to the handle userContext', async () => {
+    const fake = fakeBrowser();
+    let attempts = 0;
+    fake.answers.set('network.addDataCollector', () => {
+      attempts += 1;
+      return attempts === 1 ? { error: 'unsupported operation', message: 'no request collector' } : { result: { collector: 'c1' } };
+    });
+    const surface = await started(fake);
+    await surface.network.ensureCollector();
+    const calls = fake.calls('network.addDataCollector');
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.params).toMatchObject({ dataTypes: ['request', 'response'], userContexts: ['uc1'] });
+    expect(calls[1]!.params).toMatchObject({ dataTypes: ['response'], userContexts: ['uc1'] });
+  });
 });
