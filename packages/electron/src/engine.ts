@@ -11,14 +11,12 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
-  checkLaunchArguments as checkArgumentShape,
   ConfigurationError,
   defineEngine,
   EngineError,
   LOCATOR_ACTION_KINDS,
   POINTER_ACTION_KINDS,
   rejectUnknownKeys,
-  type ResolvedLaunchArguments,
   type EngineAppDeclaration,
   type EngineHandle,
   type EngineSessionHandle,
@@ -183,10 +181,12 @@ function validate(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions,
   rejectUnknownKeys('app', app, APP_KEYS);
   const { appPath } = app;
   if (appPath !== undefined && (typeof appPath !== 'string' || appPath.trim() === '')) throw new ConfigurationError('INVALID_CONFIG', 'app.appPath must be a path, the app\'s directory or main script');
-  const launchArguments = checkArgumentShape('app.launchArguments', app['launchArguments']);
+  const launchArguments = app['launchArguments'];
   if (launchArguments !== undefined && !isArgumentList(launchArguments)) {
     throw new ConfigurationError('INVALID_CONFIG', 'app.launchArguments must be a list of strings on an electron() target');
   }
+  const nul = launchArguments?.findIndex((argument) => argument.includes('\u0000')) ?? -1;
+  if (nul !== -1) throw new ConfigurationError('INVALID_CONFIG', `app.launchArguments item ${nul} holds a NUL character`);
   checkLaunchArguments(launchArguments);
   if (appPath === undefined && executablePath === undefined) {
     throw new ConfigurationError(
@@ -200,8 +200,8 @@ function validate(app: EngineAppDeclaration, { fileApp }: EngineValidateOptions,
 }
 
 /** Launch arguments as a list, the one form Electron's command line takes. */
-function isArgumentList(launchArguments: ResolvedLaunchArguments): launchArguments is readonly string[] {
-  return Array.isArray(launchArguments);
+function isArgumentList(launchArguments: unknown): launchArguments is readonly string[] {
+  return Array.isArray(launchArguments) && launchArguments.findIndex((argument) => typeof argument !== 'string') === -1;
 }
 
 /** This package's published version, read through require resolution. */

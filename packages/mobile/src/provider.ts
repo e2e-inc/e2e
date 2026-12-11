@@ -11,19 +11,13 @@
  */
 
 import path from 'node:path';
-import {
-  ConfigurationError,
-  EngineError,
-  isE2EError,
-  isProviderRecording,
-  obj,
-  type ProviderRecordContext,
-  type ProviderRecording,
-} from '@e2e-dev/core/engine';
+import { ConfigurationError, EngineError, isE2EError } from '@e2e-dev/core/engine';
 import { isSlotBinding, type DeviceClientConfig, type DeviceDaemon, type DeviceSource, type PoolFinishInfo, type PoolPrepareInfo, type PreparedRunLedger, type SlotBinding } from './bindings.ts';
 import { message } from './errors.ts';
 import { installedPackage } from './lease/package.ts';
 import { isLink } from './links.ts';
+import { obj } from './objects.ts';
+import { isProviderRecording, type ProviderRecordContext, type ProviderRecording } from './provider-recording.ts';
 import { cancelled } from './support.ts';
 import type { MobileOptions, MobilePlatform } from './options.ts';
 
@@ -138,7 +132,7 @@ export interface DeviceProvider {
    * records with agent-device. `lease` is the lease as it traveled to the
    * worker: its `id` and the other fields declared on `DeviceLease`, never
    * what else the provider kept on the object `acquire` returned.
-   * `ProviderRecording` comes from `@e2e-dev/core/engine`: its `stop` writes a file
+   * `ProviderRecording` comes from `@e2e-dev/mobile`: its `stop` writes a file
    * into the directory it is given, or names a recording the service keeps
    * by URL.
    */

@@ -13,17 +13,15 @@ import path from 'node:path';
 import {
   ConfigurationError,
   EngineError,
-  isProviderRecording,
-  obj,
   raceAbort,
   type EngineDisposeOptions,
   type EnginePrepareOptions,
   type EnginePrepareResult,
-  type ProviderRecordContext,
-  type ProviderRecording,
 } from '@e2e-dev/core/engine';
 import type { CdpTarget } from './browser-connection.ts';
+import { obj } from './objects.ts';
 import { connectionAbort } from './operation-budget.ts';
+import { isProviderRecording, type ProviderRecordContext, type ProviderRecording } from './provider-recording.ts';
 import { invalidState, message } from './support.ts';
 
 /**

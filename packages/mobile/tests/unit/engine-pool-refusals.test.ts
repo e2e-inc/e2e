@@ -8,7 +8,7 @@
 
 import { AppError } from 'agent-device';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { obj, type EnginePrepareResult } from '@e2e-dev/core/engine';
+import type { EnginePrepareResult } from '@e2e-dev/core/engine';
 import type { MobileWorkerData } from '../../src/bindings.ts';
 import { buildEngine, mobileRuntime } from '../../src/engine.ts';
 import { createFakeClient, type FakeClient } from '../helpers/fake-client.ts';
@@ -45,7 +45,7 @@ function pool(script: (fake: FakeClient, session: string) => void) {
     }),
   );
   const prepared = (maxWorkers: number, onNotice: (line: string) => void) =>
-    engine.prepare!({ runId: 'run-1', targetName: 'ios', app: { declared: obj({ bundleId: 'Settings' }) }, projectRoot: PROJECT_ROOT, headed: false, maxWorkers, signal: new AbortController().signal, onEvent: (event) => onNotice(event.message) });
+    engine.prepare!({ runId: 'run-1', targetName: 'ios', app: { declared: { bundleId: 'Settings' } }, projectRoot: PROJECT_ROOT, headed: false, maxWorkers, signal: new AbortController().signal, onEvent: (event) => onNotice(event.message) });
   let last: EnginePrepareResult<MobileWorkerData> | undefined;
   return {
     clients,

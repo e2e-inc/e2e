@@ -7,7 +7,7 @@
  */
 
 import type { createAgentDeviceClient } from 'agent-device';
-import { obj } from '@e2e-dev/core/engine';
+import { obj } from './objects.ts';
 import type { MobileApp } from './app.ts';
 import type { MobilePlatform } from './options.ts';
 

@@ -1,7 +1,6 @@
 import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 import {
   defineEngine,
-  isEngineHandle,
   LOCATOR_ACTION_KINDS,
   parseKey,
   type Engine,
@@ -15,6 +14,7 @@ import {
   type ObservationPixels,
   type SemanticNode,
 } from '@e2e-dev/core/lib/engine/index';
+import { isEngineHandle } from '@e2e-dev/core/lib/engine/manifest';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { PNG_1X1, snapshot, TINY_PIXELS } from '../helpers/snapshot.ts';
 import { openEngineSession } from '../helpers/engine-session.ts';

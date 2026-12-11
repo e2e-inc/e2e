@@ -9,7 +9,8 @@
 
 import { createRequire } from 'node:module';
 import { createAgentDeviceClient, ensureDaemon } from 'agent-device';
-import { ConfigurationError, defineEngine, obj, raceAbort, type EngineExtension, type EngineHandle } from '@e2e-dev/core/engine';
+import { ConfigurationError, defineEngine, raceAbort, type EngineExtension, type EngineHandle } from '@e2e-dev/core/engine';
+import { obj } from './objects.ts';
 import { mobileApp, validateApp } from './app.ts';
 import type { MobileWorkerData } from './bindings.ts';
 import type { Device, MobileMetadata } from './device.ts';

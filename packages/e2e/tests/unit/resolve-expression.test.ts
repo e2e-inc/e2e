@@ -8,13 +8,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   resolveExpression,
-  shownText,
   type CustomLocatorExpression,
   type LocatorExpression,
   type SemanticNode,
   type SemanticQuery,
   type TextPattern,
 } from '@e2e-dev/core/lib/engine/index';
+import { shownText } from '@e2e-dev/core/lib/engine/resolve';
 
 function node(id: string, fields: Omit<SemanticNode, 'ref'>): SemanticNode {
   return { ref: { id, revision: '' }, ...fields };

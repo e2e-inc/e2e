@@ -1115,12 +1115,6 @@ export type LaunchArgumentValue = string | number | boolean | readonly string[];
  */
 export type LaunchArguments = readonly string[] | Readonly<Record<string, LaunchArgumentValue | undefined>>;
 
-/** The object form of launch arguments after the shape check: argument name to value, the `undefined` entries gone. */
-export type LaunchArgumentValues = Readonly<Record<string, LaunchArgumentValue>>;
-
-/** Launch arguments after the shape check: a list of strings, or the object form. */
-export type ResolvedLaunchArguments = readonly string[] | LaunchArgumentValues;
-
 /** The app an engine drives. Each engine validates the fields it supports. */
 export interface AppConfig {
   /**

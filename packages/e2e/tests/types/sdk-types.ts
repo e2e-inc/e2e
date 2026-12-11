@@ -2401,7 +2401,7 @@ void (blurTarget.blur satisfies (options?: ActionOptions) => Promise<void>);
 // @ts-expect-error blur accepts action options, not a selector
 void blurTarget.blur('input');
 
-void (true satisfies (Exclude<import('e2e/engine').LocatorActionKind, (typeof import('e2e/engine').KNOWN_LOCATOR_ACTION_KINDS)[number]> extends never ? true : false));
+void (true satisfies (Exclude<import('e2e/engine').LocatorActionKind, (typeof import('@e2e-dev/core/lib/engine/contract').KNOWN_LOCATOR_ACTION_KINDS)[number]> extends never ? true : false));
 
 // An engine's extension types its screens and app too, so launch() and a config's test.extend read them without a hand-written type.
 const webSession = await launch(webEngine());

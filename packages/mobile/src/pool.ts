@@ -21,7 +21,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import type { DeviceBootOptions } from 'agent-device';
-import { ConfigurationError, EngineError, obj, withinCleanupBudget, type EnginePrepareResult } from '@e2e-dev/core/engine';
+import { ConfigurationError, EngineError, withinCleanupBudget, type EnginePrepareResult } from '@e2e-dev/core/engine';
+import { obj } from './objects.ts';
 import {
   deviceKey,
   deviceLabel,
