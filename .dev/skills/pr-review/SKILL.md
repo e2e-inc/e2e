@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: Review an e2e-inc/e2e pull request and post the review - decide whether the change is wanted, check it for scope creep, read it against the code around it, check what CI cannot, post each finding as a short inline comment on its line, then comment or request changes with a ship verdict and a merge-risk label (never GitHub APPROVE). Use for the automated review of open PRs, or when asked to review a PR.
+description: Review an e2e-inc/e2e pull request and post the review - decide whether the change is wanted, check it for scope creep, read it against the code around it, check what CI cannot, post each finding as a short inline comment on its line, then post a COMMENT review with a ship verdict and a merge-risk label (never GitHub APPROVE or REQUEST_CHANGES). Use for the automated review of open PRs, or when asked to review a PR.
 metadata:
   internal: true
 ---
@@ -138,7 +138,7 @@ gh api repos/e2e-inc/e2e/pulls/<number>/reviews --input review.json
 ```json
 {
   "commit_id": "<head sha>",
-  "event": "REQUEST_CHANGES",
+  "event": "COMMENT",
   "body": "<summary>",
   "comments": [
     { "path": "packages/core/src/cache/lock.ts", "line": 92, "side": "RIGHT", "start_line": 88, "start_side": "RIGHT", "body": "**Must fix:** ..." }
@@ -146,22 +146,18 @@ gh api repos/e2e-inc/e2e/pulls/<number>/reviews --input review.json
 }
 ```
 
-**Never post `"event": "APPROVE"` on GitHub.** The ship verdict lives in
-the review text only, so a human still owns GitHub approval:
+**Always post `"event": "COMMENT"` on GitHub - never `"APPROVE"` and never
+`"REQUEST_CHANGES"`.** The ship verdict lives in the review text and the
+`Ready for Human Review` label only, so humans own GitHub review states.
 
-- **Ship it: yes** -> `"event": "COMMENT"`
-- **Ship it: after fixes** or **Ship it: no** -> `"event": "REQUEST_CHANGES"`
-
-Because a `COMMENT` review does not clear a standing `CHANGES_REQUESTED` on
-GitHub, re-review every new head (or valid author answer). When the verdict
-moves to **Ship it: yes**, dismiss every open `CHANGES_REQUESTED` review
-you previously submitted on the PR (paginate `GET .../reviews` with
-`gh api --paginate`, then filter by your login and
-`state == "CHANGES_REQUESTED"`) right after posting the `COMMENT` review:
+If you have a legacy open `CHANGES_REQUESTED` review on the PR from an
+earlier bot run, dismiss it (paginate `GET .../reviews` with
+`gh api --paginate`, filter by your login and `state == "CHANGES_REQUESTED"`)
+right after posting your `COMMENT` review:
 
 ```bash
 gh api repos/e2e-inc/e2e/pulls/<number>/reviews/<review_id>/dismissals \
-  --method PUT -f message="Findings addressed at <short sha>."
+  --method PUT -f message="Bot reviews now use COMMENT only."
 ```
 
 `line` must be inside the diff. Inline findings go in `comments` only - do
