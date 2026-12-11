@@ -948,7 +948,7 @@ export class BidiSurface implements EngineDisposable {
           arguments: [arg],
           awaitPromise: true,
           resultOwnership: 'none',
-          userActivation: false,
+          userActivation: true,
         }),
       );
       if (answer.type === 'exception') throw new TestError('EVALUATE_FAILED', `${api}: ${answer.exceptionDetails.text}`);

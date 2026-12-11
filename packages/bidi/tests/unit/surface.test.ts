@@ -652,11 +652,11 @@ describe('BidiSurface trace and evaluate', () => {
     expect(await surface.info(operation())).toEqual({ browser: 'chromium 1' });
   });
 
-  it('sends userActivation: false for evaluate, matching the web engine', async () => {
+  it('sends userActivation: true for evaluate, matching the web engine', async () => {
     const fake = fakeBrowser();
     readablePage(fake);
     const surface = await started(fake);
     await surface.evaluate(surface.shownTab()!, '(x) => x', { type: 'number', value: 1 }, operation(), 'context.evaluate');
-    expect(fake.calls('script.callFunction').at(-1)?.params).toMatchObject({ userActivation: false });
+    expect(fake.calls('script.callFunction').at(-1)?.params).toMatchObject({ userActivation: true });
   });
 });
