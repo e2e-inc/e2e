@@ -183,14 +183,15 @@ async function frameUrl(tab: Tab, context: string): Promise<string> {
 }
 
 /**
- * Where the main document was when it was read: the browser's URL `shown`,
- * unless a file app's read walked a local file the browser no longer shows.
- * Then it names that file, so the app's directory bound judges what was read;
- * a page on a site never reads a file. When the browser shows another file,
- * the read cannot say which one it walked.
+ * Where the main document was when it was read: the browser's URL `shown` when
+ * the read stayed on the same document (or on a target with a configured site),
+ * else the document's own `href` so a navigation between `pageRead` and
+ * `frameUrl` never pairs one document's tree with another's URL. When the
+ * browser moved to a `file:` URL, the read cannot say which local file it
+ * walked and throws stale.
  */
 function observedLocation(href: string, shown: string, site: string | undefined): string {
-  if (site !== undefined || !href.startsWith('file:') || documentUrl(href) === documentUrl(shown)) return shown;
+  if (site !== undefined || documentUrl(href) === documentUrl(shown)) return shown;
   if (shown.startsWith('file:')) throw stale('the page moved to another file while it was read');
   return href;
 }

@@ -292,44 +292,47 @@ export async function collectDownloads(
   });
   aborted.catch(() => undefined);
   try {
+    const work = (async () => {
+      requireOpen();
+      const triggerStart = Date.now();
+      try {
+        await trigger();
+      } catch (cause) {
+        triggerFailure = { cause };
+        throw cause;
+      }
+      triggerMs = Date.now() - triggerStart;
+      await Promise.race([received, aborted]);
+      const dir = await sink.tracker.makeWorkDir('e2e-bidi-download-');
+      const files: Download[] = [];
+      for (const [index, download] of started.entries()) {
+        const saved = await Promise.race([download.finished, aborted]);
+        requireOpen();
+        const file = path.join(dir, `${String(index + 1)}-${sanitizeFilename(download.suggestedFilename)}`);
+        await copyFile(saved, file);
+        requireOpen();
+        files.push({ path: file, absolutePath: file, suggestedFilename: download.suggestedFilename });
+      }
+      // Every file is opened before any is reported, and none once the wait gave up: a late one reports nothing into a later step.
+      // The report reads a copy of its own, so a test that moves or deletes its file right away loses nothing.
+      const copies = await sink.tracker.makeWorkDir('e2e-bidi-download-report-');
+      const opened: Blob[] = [];
+      for (const [index, { absolutePath, suggestedFilename }] of files.entries()) {
+        requireOpen();
+        const copy = path.join(copies, path.basename(absolutePath) || String(index + 1));
+        await copyFile(absolutePath, copy);
+        opened.push(await openAsBlob(copy, { type: mediaTypeOf(suggestedFilename) }));
+      }
+      requireOpen();
+      for (const [index, { suggestedFilename }] of files.entries()) {
+        sink.emit({ type: 'download', data: opened[index]!, suggestedFilename });
+      }
+      return files;
+    })();
+    // A trigger that rejects after cancellation won must not become an unhandled rejection.
+    work.catch(() => undefined);
     return await withTimeout(
-      (async () => {
-        requireOpen();
-        const triggerStart = Date.now();
-        try {
-          await trigger();
-        } catch (cause) {
-          triggerFailure = { cause };
-          throw cause;
-        }
-        triggerMs = Date.now() - triggerStart;
-        await Promise.race([received, aborted]);
-        const dir = await sink.tracker.makeWorkDir('e2e-bidi-download-');
-        const files: Download[] = [];
-        for (const [index, download] of started.entries()) {
-          const saved = await Promise.race([download.finished, aborted]);
-          requireOpen();
-          const file = path.join(dir, `${String(index + 1)}-${sanitizeFilename(download.suggestedFilename)}`);
-          await copyFile(saved, file);
-          requireOpen();
-          files.push({ path: file, absolutePath: file, suggestedFilename: download.suggestedFilename });
-        }
-        // Every file is opened before any is reported, and none once the wait gave up: a late one reports nothing into a later step.
-        // The report reads a copy of its own, so a test that moves or deletes its file right away loses nothing.
-        const copies = await sink.tracker.makeWorkDir('e2e-bidi-download-report-');
-        const opened: Blob[] = [];
-        for (const [index, { absolutePath, suggestedFilename }] of files.entries()) {
-          requireOpen();
-          const copy = path.join(copies, path.basename(absolutePath) || String(index + 1));
-          await copyFile(absolutePath, copy);
-          opened.push(await openAsBlob(copy, { type: mediaTypeOf(suggestedFilename) }));
-        }
-        requireOpen();
-        for (const [index, { suggestedFilename }] of files.entries()) {
-          sink.emit({ type: 'download', data: opened[index]!, suggestedFilename });
-        }
-        return files;
-      })(),
+      Promise.race([work, aborted]),
       Math.max(1, deadline.remaining()),
       timedOut,
     );

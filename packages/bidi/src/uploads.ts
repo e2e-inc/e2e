@@ -93,7 +93,7 @@ export const TAKES_DIRECTORY = `(element) => {
  * words of the web engine's (Playwright's) refusal.
  */
 export const SET_PAYLOADS = `(input, files) => {
-  const { DataTransfer, Event, File, HTMLInputElement, Uint8Array, atob } = ${PRISTINE};
+  const { DataTransfer, Event, File, HTMLInputElement, Object, Uint8Array, atob } = ${PRISTINE};
   const makesEvents = (candidate) => typeof candidate === 'function' && typeof candidate.prototype?.stopPropagation === 'function';
   const viaUIEvent = typeof UIEvent === 'function' ? Object.getPrototypeOf(UIEvent) : undefined;
   const EventClass = makesEvents(Event) ? Event : makesEvents(viaUIEvent) ? viaUIEvent : Event;
