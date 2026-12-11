@@ -94,6 +94,8 @@ interface Walk {
   /** Whether a frame is entered: in an observation, frames on the site; in a locate, only when the expression has a frame. */
   readonly enterFrames: boolean;
   readonly selectors: readonly string[];
+  /** Frame selectors targeted by a locate expression: matching iframes get `DOCUMENT_READ_MS` instead of `FRAME_READ_MS`. */
+  readonly frameSelectors?: readonly string[];
   /** Whether the page also reports what role queries read (`RoleStates`): only a locate with a role query asks. */
   readonly roles?: boolean;
   /** Whether the page also reports `Captured.patternLabels`: only a locate with a label query for a regular expression or a substring asks. */
@@ -128,10 +130,11 @@ function by<T>(pending: Promise<T>, deadline: number, message: string): Promise<
 }
 
 /** Reads the tab's document and the frames the walk enters. */
-async function capture(walk: Walk, browsingContext: string, framePath: readonly string[], budget: number): Promise<Captured> {
+async function capture(walk: Walk, browsingContext: string, framePath: readonly string[], budget: number, targeted = false): Promise<Captured> {
   const isLive = (): boolean => (walk.live === undefined || walk.live()) && Date.now() < walk.deadline;
   // Each document gets its own cap within what is left of the read, so the documents of one read never sum past it.
-  const documentDeadline = Math.min(walk.deadline, Date.now() + (framePath.length === 0 ? DOCUMENT_READ_MS : FRAME_READ_MS));
+  // Targeted frames of a `frameLocator` get the full document read cap; non-targeted frames and observations keep the 3 s cap.
+  const documentDeadline = Math.min(walk.deadline, Date.now() + (framePath.length === 0 || targeted ? DOCUMENT_READ_MS : FRAME_READ_MS));
   const options: ReadOptions = {
     testIdAttribute: walk.context.testIdAttribute,
     secureFieldSelector: SECURE_FIELD_SELECTOR,
@@ -216,7 +219,8 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     }
     let read: Captured;
     try {
-      read = await capture(walk, child, [...framePath, raw.frameSelector], budget - nodeCount);
+      const childTargeted = walk.frameSelectors !== undefined && walk.frameSelectors.some((selector) => selected.get(selector)?.has(ids[index]!) === true);
+      read = await capture(walk, child, [...framePath, raw.frameSelector], budget - nodeCount, childTargeted);
     } catch (cause) {
       // Only a frame that navigated, closed, or stalled under the read leaves the tree incomplete, not wrong; a lost connection or any other failure fails the read at any depth.
       if (!isReadTimeout(cause) && (cause instanceof BidiClosedError || !frameGone(cause))) throw cause;
@@ -333,33 +337,34 @@ function hasFrame(expression: LocatorExpression): boolean {
  * too. A scoped selector is searched from its scope's matches once they are
  * known (`queryWithin`), so the read leaves it out.
  */
-function readSelectors(expression: LocatorExpression, into: Set<string>): Set<string> {
+function readSelectors(expression: LocatorExpression, into: Set<string>, frames?: Set<string>): Set<string> {
   switch (expression.kind) {
     case 'custom': {
       const node = bidiNode(expression);
       if (node.kind === 'frame') {
         into.add(node.selector);
-        readSelectors(node.source, into);
+        frames?.add(node.selector);
+        readSelectors(node.source, into, frames);
         break;
       }
       if (node.scope === undefined) into.add(node.selector);
-      else readSelectors(node.scope, into);
+      else readSelectors(node.scope, into, frames);
       break;
     }
     case 'query':
-      if (expression.scope !== undefined) readSelectors(expression.scope, into);
+      if (expression.scope !== undefined) readSelectors(expression.scope, into, frames);
       break;
     case 'filter':
-      readSelectors(expression.source, into);
-      if (expression.has !== undefined) readSelectors(expression.has, into);
-      if (expression.hasNot !== undefined) readSelectors(expression.hasNot, into);
+      readSelectors(expression.source, into, frames);
+      if (expression.has !== undefined) readSelectors(expression.has, into, frames);
+      if (expression.hasNot !== undefined) readSelectors(expression.hasNot, into, frames);
       break;
     case 'index':
-      readSelectors(expression.source, into);
+      readSelectors(expression.source, into, frames);
       break;
     case 'union':
-      readSelectors(expression.left, into);
-      readSelectors(expression.right, into);
+      readSelectors(expression.left, into, frames);
+      readSelectors(expression.right, into, frames);
       break;
   }
   return into;
@@ -794,7 +799,8 @@ export async function locateInTab(
   const isLive = (): boolean => (live === undefined || live()) && Date.now() < deadline;
   const framed = hasFrame(expression);
   if (framed) framesAlong(expression);
-  const selectors = [...readSelectors(expression, new Set())];
+  const frameSelectors = new Set<string>();
+  const selectors = [...readSelectors(expression, new Set(), frameSelectors)];
   const roles = anyPart(expression, isRoleQuery);
   const labels = anyPart(expression, isLabelPatternQuery);
   nextPinKey += 1;
@@ -816,7 +822,12 @@ export async function locateInTab(
   };
   try {
     for (let refresh = 0; ; refresh += 1) {
-      const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, labels, deadline, live: isLive, pinKey }, tab.context, [], LOCATE_ID_BLOCK);
+      const read = await capture(
+        { tab, context, mode: 'all', enterFrames: framed, selectors, ...(frameSelectors.size > 0 ? { frameSelectors: [...frameSelectors] } : {}), roles, labels, deadline, live: isLive, pinKey },
+        tab.context,
+        [],
+        LOCATE_ID_BLOCK,
+      );
       if (refresh > 0 && read.keptPinned <= previousKept) {
         throw stale('the page changed between the read and the scoped selector query');
       }

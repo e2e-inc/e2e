@@ -1204,4 +1204,78 @@ describe('locateInTab', () => {
       }),
     ).toEqual(['3']);
   });
+
+  it('does not cap a targeted frameLocator frame at FRAME_READ_MS while still capping non-targeted frames', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      let receive: (raw: string) => void = () => undefined;
+      const topMeta = {
+        nodes: [
+          node({ parent: -1, role: 'document' }),
+          node({ parent: 0, role: 'iframe', frame: 0, frameSelector: '#target', frameInset: { x: 0, y: 0, width: 300, height: 150 } }),
+          node({ parent: 0, role: 'iframe', frame: 1, frameSelector: '#ad', frameInset: { x: 0, y: 100, width: 300, height: 150 } }),
+        ],
+        ids: ['1', '2', '3'],
+        truncated: false,
+        href: 'http://localhost/',
+        title: '',
+        baseURI: 'http://localhost/',
+        viewport: { width: 800, height: 600 },
+        selected: { '#target': ['2'] },
+        counts: { '#target': 1 },
+        invalid: {},
+      };
+      const targetMeta = {
+        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'button', name: 'Slow Save' })],
+        ids: ['10', '11'],
+        truncated: false,
+        href: 'http://localhost/target',
+        title: '',
+        baseURI: 'http://localhost/target',
+        viewport: { width: 800, height: 600 },
+        selected: {},
+        counts: {},
+        invalid: {},
+        roles: { hidden: [], mixedChecked: [], mixedPressed: [] },
+      };
+      const transport: BidiTransport = {
+        send: (message) => {
+          const { id, params } = JSON.parse(message) as { id: number; params: { target: { context: string }; arguments?: { value?: unknown }[] } };
+          const ctx = params.target.context;
+          if (params.arguments === undefined) {
+            queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'object', handle: `lib-${ctx}` } } })));
+            return;
+          }
+          if (ctx === 'ad-frame') return; // Non-targeted frame hangs: must time out at FRAME_READ_MS (3s).
+          if (ctx === 'target-frame') {
+            // Targeted frame answers after 4s (past FRAME_READ_MS 3s, within DOCUMENT_READ_MS 15s).
+            setTimeout(() => {
+              receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'array', value: [{ type: 'string', value: JSON.stringify(targetMeta) }] } } }));
+            }, 4_000);
+            return;
+          }
+          const windows = [
+            { type: 'window', value: { context: 'target-frame' } },
+            { type: 'window', value: { context: 'ad-frame' } },
+          ];
+          queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'array', value: [{ type: 'string', value: JSON.stringify(topMeta) }, ...windows] } } })));
+        },
+        onMessage: (handler) => {
+          receive = handler;
+        },
+        onClose: () => undefined,
+        close: () => undefined,
+      };
+      const expr: LocatorExpression = { kind: 'custom', type: 'frame', value: '#target', source: button };
+      const startedAt = Date.now();
+      const locate = locateInTab(new Tab(new BidiConnection(transport), 'top'), readContext(), expr, startedAt + 30_000);
+      await vi.advanceTimersByTimeAsync(7_100);
+      const result = await locate;
+      expect(result.nodes.map((found) => found.name)).toEqual(['Slow Save']);
+      // 4s for targeted frame + 3s cap for non-targeted ad frame = ~7s (not 19s).
+      expect(Date.now() - startedAt).toBeLessThan(8_000);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
