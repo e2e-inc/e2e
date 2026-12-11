@@ -311,6 +311,65 @@ describe('BidiWorker over remote browsers', () => {
     await worker.dispose(cleanup);
   });
 
+  it('rejects concurrent open() calls in connect.reconnectEndpoint mode by reserving the persistent slot before attach', async () => {
+    let releaseAttach!: (browser: LaunchedBrowser) => void;
+    const attachStarted = new Promise<void>((resolve) => {
+      vi.mocked(attachBrowser).mockImplementationOnce(
+        () =>
+          new Promise<LaunchedBrowser>((r) => {
+            releaseAttach = r;
+            resolve();
+          }),
+      );
+    });
+    const fake = fakeBrowser();
+    const engine = bidi({
+      connect: {
+        cdpEndpoint: () => 'ws://127.0.0.1:9/fresh',
+        reconnectEndpoint: () => 'ws://127.0.0.1:9/same',
+      },
+    });
+    const worker = await engine.start(startOptions());
+    const first = worker.open({ signal });
+    await attachStarted;
+    await expect(worker.open({ signal })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    releaseAttach(fake.browser);
+    const handle = await first;
+    await handle.dispose(cleanup);
+    await worker.dispose(cleanup);
+  });
+
+  it('reports the owned browser identity through context.metadata on attempt-scoped and reconnectEndpoint handles', async () => {
+    const fake = fakeBrowser();
+    vi.mocked(attachBrowser).mockResolvedValueOnce(fake.browser);
+    const engine = bidi({
+      connect: {
+        cdpEndpoint: () => 'ws://127.0.0.1:9/fresh',
+        reconnectEndpoint: () => 'ws://127.0.0.1:9/same',
+      },
+    });
+    const worker = await engine.start(startOptions());
+    const handle = await worker.open({ signal });
+    const ext = handle.extend!(((_meta: unknown, fn: (c: EngineCall, ...a: unknown[]) => unknown) => (...a: unknown[]) => fn(call(), ...a)) as never, {} as never);
+    expect(ext.metadata).toEqual({ browser: 'chromium', version: '158.0.0.0' });
+    expect(ext.aliases?.browser).toBeDefined();
+    await handle.dispose(cleanup);
+    await worker.dispose(cleanup);
+  });
+
+  it('cancels promptly when a connect.cdpEndpoint resolver ignores the abort signal', async () => {
+    const controller = new AbortController();
+    const engine = bidi({
+      connect: {
+        cdpEndpoint: () => new Promise<string>(() => undefined),
+      },
+    });
+    const starting = engine.start({ ...startOptions(), signal: controller.signal });
+    controller.abort();
+    await expect(starting).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(vi.mocked(attachBrowser)).not.toHaveBeenCalled();
+  });
+
   it('wires artifacts.startVideo and stopVideo when the provider records, and omits them otherwise', async () => {
     const recorded: string[] = [];
     const cloud = provider('attempt', {

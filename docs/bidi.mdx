@@ -104,8 +104,10 @@ export default {
 ```
 
 The provider must serve Chromium, so use Lightpanda and Moli with `web()`.
-To attach to a Chromium you started yourself, pass
-`connect: { cdpEndpoint, reconnectEndpoint? }`.
+To attach to a Chromium you started yourself, pass a `cdpEndpoint` resolver such as
+`connect: { cdpEndpoint: async () => 'ws://127.0.0.1:9222' }`. Add a
+`reconnectEndpoint` resolver when a persistent browser should reattach mid-attempt
+after a transport drop.
 [Hosted browsers](/reference/web#hosted-browsers) covers lease scopes and
 provider recording.
 
@@ -149,8 +151,9 @@ See [Authentication](/authentication).
 
 ### Not supported yet
 
-- `context.route()` and other network interception, `context.clock`, video,
-  and downloads
+- `context.route()` and other network interception, `context.clock`, local
+  video recording (hosted providers that implement `record` still record
+  video), and downloads
 - `app.permissions`, `app.basicAuth`, and emulation (geolocation, locale,
   color scheme)
 - An HTML drag starts in the page: the drag events it fires aren't trusted,

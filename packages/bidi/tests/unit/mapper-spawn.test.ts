@@ -2,7 +2,7 @@ import * as childProcess from 'node:child_process';
 import { createServer } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import { chromiumMapper } from '../../src/launch/launch.ts';
-import { MAPPER_URL_ENV } from '../../src/launch/mapper-process.ts';
+import { MAPPER_HEADERS_ENV, MAPPER_URL_ENV } from '../../src/launch/mapper-process.ts';
 
 vi.mock('node:child_process', async (importOriginal) => {
   const original = await importOriginal<typeof import('node:child_process')>();
@@ -33,5 +33,19 @@ describe('the chromium-bidi mapper process', () => {
     expect(failure).toMatchObject({ code: 'BROWSER_LAUNCH_FAILED' });
     expect((failure as Error).message).toContain('127.0.0.1');
     expect((failure as Error).message).not.toContain('secret-key');
+  });
+
+  it('clears any inherited E2E_BIDI_CDP_HEADERS from the parent environment when headers are omitted', async () => {
+    const previous = process.env[MAPPER_HEADERS_ENV];
+    process.env[MAPPER_HEADERS_ENV] = '{"x-leaked":"true"}';
+    try {
+      const url = `ws://127.0.0.1:${await closedPort()}/devtools/browser/abc`;
+      await chromiumMapper(url, 20_000, new AbortController().signal).catch(() => undefined);
+      const [, , options] = vi.mocked(childProcess.spawn).mock.calls.at(-1) as unknown as [string, readonly string[], { env: NodeJS.ProcessEnv }];
+      expect(options.env[MAPPER_HEADERS_ENV]).toBeUndefined();
+    } finally {
+      if (previous === undefined) delete process.env[MAPPER_HEADERS_ENV];
+      else process.env[MAPPER_HEADERS_ENV] = previous;
+    }
   });
 });

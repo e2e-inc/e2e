@@ -182,7 +182,7 @@ export class BidiSurface implements EngineDisposable {
 
   /** Facts about the browser, for the trace page. */
   info(): Readonly<Record<string, string>> {
-    const { name, version } = this.own !== undefined ? { name: this.own.browser.name, version: this.own.browser.version } : this.worker.identity();
+    const { name, version } = this.identity();
     return { browser: `${name} ${version}` };
   }
 
@@ -822,6 +822,7 @@ export class BidiSurface implements EngineDisposable {
 
   /** The browser's name and version. */
   identity(): { readonly name: string; readonly version: string } {
+    if (this.own !== undefined) return { name: this.own.browser.name, version: this.own.browser.version };
     return this.worker.identity();
   }
 

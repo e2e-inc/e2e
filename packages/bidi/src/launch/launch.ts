@@ -151,9 +151,12 @@ export async function chromiumMapper(
   signal: AbortSignal,
   headers?: Readonly<Record<string, string>>,
 ): Promise<{ transport: BidiTransport; child: ChildProcess }> {
+  const env: NodeJS.ProcessEnv = { ...process.env, [MAPPER_URL_ENV]: cdpUrl };
+  if (headers === undefined) delete env[MAPPER_HEADERS_ENV];
+  else env[MAPPER_HEADERS_ENV] = JSON.stringify(headers);
   const child = spawn(process.execPath, [MAPPER_ENTRY], {
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, [MAPPER_URL_ENV]: cdpUrl, ...(headers === undefined ? {} : { [MAPPER_HEADERS_ENV]: JSON.stringify(headers) }) },
+    env,
   });
   installExitHook();
   live.add(child);

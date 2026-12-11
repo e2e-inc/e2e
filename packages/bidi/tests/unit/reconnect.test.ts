@@ -272,4 +272,140 @@ describe('ReconnectingTransport', () => {
     expect(second.methods()).toEqual(['browsingContext.navigate']);
     expect((failure as EngineError).code).toBe('ACTION_MAY_HAVE_COMMITTED');
   });
+
+  it('drops replayed state only on no-such-context errors and fails reconnect on other protocol errors', async () => {
+    const first = fakeLink('one');
+    let replyError = 'no such frame';
+    const secondReceived: string[] = [];
+    let secondReceive: (message: string) => void = () => undefined;
+    const second: BidiLink = {
+      transport: {
+        send: (text) => {
+          const { id, method } = JSON.parse(text) as { id: number; method: string };
+          secondReceived.push(method);
+          const response =
+            method === 'browsingContext.setViewport'
+              ? { type: 'error', id, error: replyError, message: 'failed' }
+              : { type: 'success', id, result: method === 'session.subscribe' ? { subscription: 'two-sub' } : { ok: true } };
+          void Promise.resolve().then(() => secondReceive(JSON.stringify(response)));
+        },
+        onMessage: (handler) => {
+          secondReceive = handler;
+        },
+        onClose: () => undefined,
+        close: () => undefined,
+      },
+      close: () => undefined,
+    };
+    const { connection } = connect(first, async () => second);
+    await connection.send('session.subscribe', { events: ['browsingContext.load'] });
+    await connection.send('browsingContext.setViewport', { context: 'closed-tab', viewport: { width: 800, height: 600 } });
+    first.drop('dropped');
+    await expect(connection.send('browsingContext.getTree', {})).resolves.toEqual({ ok: true });
+    expect(secondReceived).toEqual(['session.subscribe', 'browsingContext.setViewport', 'browsingContext.getTree']);
+
+    // Non-stale errors (such as invalid argument) fail the reconnect instead of silently dropping state.
+    const thirdFirst = fakeLink('a');
+    replyError = 'invalid argument';
+    const { connection: failing } = connect(thirdFirst, async () => second);
+    await failing.send('browsingContext.setViewport', { context: 'tab', viewport: { width: 800, height: 600 } });
+    thirdFirst.drop('dropped');
+    await expect(failing.send('browsingContext.getTree', {})).rejects.toThrow(/invalid argument/);
+    expect(failing.closed).toBe(true);
+  });
+
+  it('rejects malformed responses to replay commands instead of treating them as success', async () => {
+    const first = fakeLink('one');
+    let secondReceive: (message: string) => void = () => undefined;
+    const malformed: BidiLink = {
+      transport: {
+        send: (text) => {
+          const { id } = JSON.parse(text) as { id: number };
+          // Missing `result` and invalid shape for a BiDi success response.
+          void Promise.resolve().then(() => secondReceive(JSON.stringify({ id, type: 'success' })));
+        },
+        onMessage: (handler) => {
+          secondReceive = handler;
+        },
+        onClose: () => undefined,
+        close: () => undefined,
+      },
+      close: () => undefined,
+    };
+    const { connection } = connect(first, async () => malformed);
+    await connection.send('session.subscribe', { events: ['browsingContext.load'] });
+    first.drop('dropped');
+    await expect(connection.send('browsingContext.getTree', {})).rejects.toThrow(/malformed BiDi response/);
+    expect(connection.closed).toBe(true);
+  });
+
+  it('keeps replay state transactional when the underlying link throws during send', async () => {
+    const first = fakeLink('one');
+    const second = fakeLink('two');
+    let failNextWrite = false;
+    const originalSend = first.link.transport.send;
+    first.link.transport.send = (text) => {
+      if (failNextWrite) {
+        failNextWrite = false;
+        throw new Error('broken pipe');
+      }
+      return originalSend(text);
+    };
+    const { connection } = connect(first, async () => second.link);
+    const { script } = await connection.send('script.addPreloadScript', { functionDeclaration: '() => {}' });
+    failNextWrite = true;
+    await expect(connection.send('script.removePreloadScript', { script })).rejects.toThrow('broken pipe');
+    failNextWrite = true;
+    await expect(connection.send('browsingContext.setViewport', { context: 'tab', viewport: { width: 100, height: 100 } })).rejects.toThrow('broken pipe');
+
+    first.drop('dropped');
+    await connection.send('browsingContext.getTree', {});
+    // The failed removal did not forget the preload script, and the failed setter is not replayed.
+    expect(second.methods()).toEqual(['script.addPreloadScript', 'browsingContext.getTree']);
+  });
+
+  it('restores acknowledged pointer coordinates before dependent pointerDown after reconnect, without replaying clicks', async () => {
+    const first = fakeLink('one');
+    const second = fakeLink('two');
+    const { connection } = connect(first, async () => second.link);
+    await connection.send('input.performActions', {
+      context: 'tab',
+      actions: [{ type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', x: 100, y: 100, origin: 'viewport' }] }],
+    });
+
+    first.drop('mapper exited');
+    await connection.send('input.performActions', {
+      context: 'tab',
+      actions: [{ type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerDown', button: 0, pressure: 0.5 }] }],
+    });
+    expect(second.received).toEqual([
+      {
+        method: 'input.performActions',
+        params: {
+          context: 'tab',
+          actions: [
+            {
+              type: 'pointer',
+              id: 'e2e-mouse',
+              parameters: { pointerType: 'mouse' },
+              actions: [
+                { type: 'pointerMove', x: 100, y: 100, origin: 'viewport' },
+                { type: 'pointerDown', button: 0, pressure: 0.5 },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+
+    // A follow-up pointerUp on the same link does not prepend a duplicate move.
+    await connection.send('input.performActions', {
+      context: 'tab',
+      actions: [{ type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerUp', button: 0 }] }],
+    });
+    expect(second.received.at(-1)?.params).toEqual({
+      context: 'tab',
+      actions: [{ type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerUp', button: 0 }] }],
+    });
+  });
 });

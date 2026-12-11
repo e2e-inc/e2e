@@ -18,6 +18,7 @@ import {
   ConfigurationError,
   EngineError,
   prepareLeases,
+  raceAbort,
   rejectUnknownKeys,
   WorkerLeases,
   type BrowserLease,
@@ -65,12 +66,19 @@ export type RemoteSource = { readonly provider: BrowserProvider } | { readonly c
 /** How long attaching, endpoint to an open session, may take; the same budget a launch has. */
 const ATTACH_TIMEOUT_MS = 60_000;
 
+/** Races a remote operation against `signal`, absorbing any late rejection after cancellation wins. */
+function raceRemote<T>(work: Promise<T>, signal: AbortSignal, label: string): Promise<T> {
+  work.catch(() => undefined);
+  return raceAbort(work, signal, label);
+}
+
 /** Reads what a resolver gave as a target, refusing an empty endpoint and one that arrived after its caller gave up. */
 async function resolveTarget(resolve: CdpEndpointResolver, source: string, signal: AbortSignal): Promise<CdpTarget> {
   if (signal.aborted) throw cancelled();
   let resolved: unknown;
   try {
-    resolved = await resolve(signal);
+    const pending = Promise.resolve().then(() => resolve(signal));
+    resolved = await raceRemote(pending, signal, source);
   } catch (cause) {
     if (signal.aborted) throw cancelled();
     if (cause instanceof EngineError) throw cause;
@@ -165,7 +173,10 @@ export class RemoteBrowsers {
    */
   async attachShared(signal: AbortSignal): Promise<LaunchedBrowser> {
     const leases = this.leases;
-    const target = leases === undefined ? await resolveTarget(this.connect!.cdpEndpoint, 'connect.cdpEndpoint', signal) : await leases.endpoint(signal);
+    const target =
+      leases === undefined
+        ? await resolveTarget(this.connect!.cdpEndpoint, 'connect.cdpEndpoint', signal)
+        : await raceRemote(leases.endpoint(signal), signal, `${this.label} endpoint`);
     return this.attach(target, undefined, signal);
   }
 
@@ -173,10 +184,14 @@ export class RemoteBrowsers {
   async attachForHandle(handleId: string, signal: AbortSignal): Promise<OwnedBrowser> {
     const leases = this.leases;
     if (leases !== undefined) {
-      const lease = await leases.leaseFor(handleId, signal);
+      const lease = await raceRemote(leases.leaseFor(handleId, signal), signal, `${this.label} lease`);
       try {
-        const target = await leases.cdpTarget(lease, signal);
-        const browser = await this.attach(target, (reconnectSignal) => leases.cdpTarget(lease, reconnectSignal, lease.reconnectEndpoint ?? lease.cdpEndpoint), signal);
+        const target = await raceRemote(leases.cdpTarget(lease, signal), signal, `${this.label} headers`);
+        const browser = await this.attach(
+          target,
+          (reconnectSignal) => raceRemote(leases.cdpTarget(lease, reconnectSignal, lease.reconnectEndpoint ?? lease.cdpEndpoint), reconnectSignal, `${this.label} reconnect headers`),
+          signal,
+        );
         return { browser, lease };
       } catch (cause) {
         await leases.releaseLease(lease, AbortSignal.timeout(5_000)).catch(() => undefined);

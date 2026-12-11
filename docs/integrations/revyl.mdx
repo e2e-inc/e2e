@@ -207,6 +207,8 @@ export default {
 } satisfies E2EConfig;
 ```
 
+The [BiDi engine](/bidi) takes it too, as `bidi({ browser: revylBrowsers({ ... }), viewport: null })`, with no `@e2e-dev/web` installed. Available from `@e2e-dev/revyl` 0.0.5.
+
 The reporter logs `session <id>, watch at <link>` for each session. The
 link opens the session in Revyl, live while the test runs, and needs a
 Revyl sign-in. With `REVYL_API_URL` set, it logs `session <id>` alone.

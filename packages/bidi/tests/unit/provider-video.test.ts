@@ -132,6 +132,10 @@ describe('ProviderVideo', () => {
 
   it('stops a late start that lands after dispose and refuses starts after dispose', async () => {
     let arrive: () => void = () => undefined;
+    let markStarted: () => void = () => undefined;
+    const recordStarted = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
     const stopped: string[] = [];
     const late: LeaseRecording = {
       provider: 'browser provider "test"',
@@ -144,14 +148,76 @@ describe('ProviderVideo', () => {
         },
       },
     };
-    const video = new ProviderVideo(() => new Promise((resolve) => { arrive = () => resolve(late); }));
+    const video = new ProviderVideo(
+      () =>
+        new Promise((resolve) => {
+          arrive = () => resolve(late);
+          markStarted();
+        }),
+    );
     const controller = new AbortController();
     const starting = video.start(call(5_000, controller.signal));
+    await recordStarted;
     await video.dispose({ signal: new AbortController().signal, timeoutMs: 5_000 });
     arrive();
     await expect(starting).rejects.toMatchObject({ code: 'INVALID_STATE' });
     expect(stopped).toEqual(['after-dispose']);
     await expect(video.start(call())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+  });
+
+  it('does not dispatch a new provider recording when dispose runs while awaiting a prior stop', async () => {
+    let finishStop!: () => void;
+    let starts = 0;
+    const video = new ProviderVideo(() => {
+      starts += 1;
+      return Promise.resolve({
+        provider: 'browser provider "test"',
+        leaseId: `lease-${starts}`,
+        recording: {
+          startedAt: new Date().toISOString(),
+          stop: async () => {
+            await new Promise<void>((resolve) => {
+              finishStop = resolve;
+            });
+            return { url: 'https://videos.example/first', mediaType: 'video/mp4' };
+          },
+        },
+      });
+    });
+    await video.start(call());
+    const restarting = expect(video.start(call())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await expect.poll(() => finishStop).toBeTypeOf('function');
+    const disposing = video.dispose({ signal: new AbortController().signal, timeoutMs: 5_000 });
+    finishStop();
+    await disposing;
+    await restarting;
+    expect(starts).toBe(1);
+  });
+
+  it('observes the dispose signal immediately while waiting on a cached stop that ignores cancellation', async () => {
+    let stopCalls = 0;
+    const video = new ProviderVideo(() =>
+      Promise.resolve({
+        provider: 'browser provider "test"',
+        leaseId: 'stuck-stop',
+        recording: {
+          startedAt: new Date().toISOString(),
+          stop: () => {
+            stopCalls += 1;
+            return new Promise<never>(() => undefined);
+          },
+        },
+      }),
+    );
+    await video.start(call());
+    await expect(video.stop(call(30))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    expect(stopCalls).toBe(1);
+    const controller = new AbortController();
+    controller.abort();
+    const begun = Date.now();
+    await video.dispose({ signal: controller.signal, timeoutMs: 5_000 });
+    expect(Date.now() - begun).toBeLessThan(1_000);
+    expect(stopCalls).toBe(1);
   });
 
   it('ends a stop the provider does not answer at the call timeout, and keeps the recording for the next stop', async () => {

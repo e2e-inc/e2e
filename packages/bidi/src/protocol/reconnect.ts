@@ -19,7 +19,7 @@
  * transport for good.
  */
 
-import type { BidiTransport, SendGate } from './connection.ts';
+import { BidiError, type BidiTransport, type SendGate } from './connection.ts';
 
 /** One link to the browser with an open BiDi session: the transport, and how to end it with whatever process carries it. */
 export interface BidiLink {
@@ -60,9 +60,18 @@ function isSetter(method: string): boolean {
   );
 }
 
+/** Protocol errors that mean a replayed entry's target context closed before reconnect. */
+const STALE_REPLAY_ERRORS: Readonly<Record<string, true>> = {
+  'no such frame': true,
+  'no such user context': true,
+};
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
 /** Ids of the commands this transport sends itself, far above any the connection reaches, so a response is never taken for the connection's. */
 const OWN_ID_BASE = 2 ** 52;
-
 /** One piece of session state to send again on a new link. */
 interface StateEntry {
   readonly method: string;
@@ -84,8 +93,17 @@ interface Queued {
 }
 
 interface Waiter {
+  readonly method: string;
   readonly resolve: (result: Record<string, unknown>) => void;
   readonly reject: (cause: Error) => void;
+}
+
+/** A prepared outgoing message: wire text and transactional bookkeeping committed only after the link accepts and confirms it. */
+interface PreparedSend {
+  readonly id?: number;
+  readonly wire: string;
+  readonly commit?: (result: Record<string, unknown>) => void;
+  readonly clearStalePointers?: readonly string[];
 }
 
 /** A message the connection sent, read from the start of its text: `BidiConnection` writes `{"id":…,"method":"…"` first. */
@@ -110,13 +128,19 @@ export class ReconnectingTransport implements BidiTransport {
   private closeHandler: ((reason?: string) => void) | undefined;
   private closing = false;
   private closed = false;
+  /** Aborted by `close()`, so any pending reopen or replay stops immediately. */
+  private readonly closeAbort = new AbortController();
   /** Messages the connection sent while the link was down, sent once a new one is up. */
   private queued: Queued[] = [];
   private reconnecting: Promise<void> | undefined;
   private dropReason = '';
   private readonly state: StateEntry[] = [];
-  /** Adders sent on the current link whose result has not come yet, by the connection's id. */
-  private readonly pendingAdds = new Map<number, StateEntry>();
+  /** Commands in flight on the current link whose state updates commit only once the browser confirms them. */
+  private readonly pendingCommits = new Map<number, (result: Record<string, unknown>) => void>();
+  /** Last acknowledged viewport pointer position per `(context, pointerId)`. */
+  private readonly pointers = new Map<string, { readonly x: number; readonly y: number }>();
+  /** Pointers whose position must be restored on the replacement link before dependent input runs. */
+  private stalePointers = new Map<string, { readonly x: number; readonly y: number }>();
   private readonly ownWaiters = new Map<number, Waiter>();
   /**
    * The ids the current link gave the adders sent again on it, to the ids
@@ -141,7 +165,7 @@ export class ReconnectingTransport implements BidiTransport {
   send(message: string, gate?: SendGate): void | Promise<void> {
     if (this.closed) throw new Error('the browser connection is closed');
     if (this.link === undefined) return this.hold(message, gate);
-    this.link.transport.send(this.track(message));
+    this.sendOn(this.link, message);
   }
 
   /** Queues a message until a new link is up, and drops it once its gate aborts first. */
@@ -188,6 +212,8 @@ export class ReconnectingTransport implements BidiTransport {
     if (this.closing) return;
     this.closing = true;
     this.closed = true;
+    this.closeAbort.abort(new Error('the browser connection is closed'));
+    this.pendingCommits.clear();
     const queued = this.queued;
     this.queued = [];
     for (const entry of queued) entry.dropped(new Error('the browser connection is closed'));
@@ -202,6 +228,11 @@ export class ReconnectingTransport implements BidiTransport {
     this.ownWaiters.clear();
   }
 
+  /** Resolves once any reconnect currently in flight has finished stopping or completing. */
+  settled(): Promise<void> {
+    return this.reconnecting ?? Promise.resolve();
+  }
+
   /** Makes `link` the current one: its messages reach the connection, and its drop starts the wait for the next command. */
   private adopt(link: BidiLink): void {
     this.link = link;
@@ -214,10 +245,8 @@ export class ReconnectingTransport implements BidiTransport {
     if (this.link !== link || this.closing) return;
     this.link = undefined;
     this.dropReason = reason === undefined || reason === '' ? 'the link closed' : reason;
-    // The adders in flight failed with the drop, so the engine holds none of their ids.
-    for (const entry of this.pendingAdds.values()) this.forget(entry);
-    this.pendingAdds.clear();
-    for (const waiter of this.ownWaiters.values()) waiter.reject(new Error(this.dropReason));
+    // Commands in flight failed with the drop, so none of their pending state updates commit.
+    this.pendingCommits.clear();
     this.ownWaiters.clear();
     link.close();
     this.options.onDrop(this.dropReason);
@@ -226,7 +255,8 @@ export class ReconnectingTransport implements BidiTransport {
   /** Opens a new link, sends the session's state on it, then the commands queued meanwhile; closes the transport for good when any of it fails. */
   private async reconnect(): Promise<void> {
     const reason = this.dropReason;
-    const signal = AbortSignal.timeout(this.options.timeoutMs);
+    const timeout = AbortSignal.timeout(this.options.timeoutMs);
+    const signal = AbortSignal.any([timeout, this.closeAbort.signal]);
     let link: BidiLink | undefined;
     try {
       link = await this.reopenWithin(signal);
@@ -246,25 +276,32 @@ export class ReconnectingTransport implements BidiTransport {
         for (const waiter of this.ownWaiters.values()) waiter.reject(new Error(lost));
         this.ownWaiters.clear();
       });
-      // A copy: an entry the browser no longer takes is dropped from the state while this runs.
+      // A copy: an entry whose target context closed meanwhile is dropped from the state while this runs.
       for (const entry of this.state.slice()) {
         if (lost !== undefined) throw new Error(lost);
         signal.throwIfAborted();
         if (this.closing) throw new Error('the browser connection is closed');
         const result = await this.ownCommand(opened, entry.method, entry.params, signal).catch((cause: unknown) => {
           if (lost !== undefined || signal.aborted || this.closing) throw cause;
-          // A piece of state the browser no longer takes (a context that closed meanwhile) is left behind; the rest still holds.
-          return undefined;
+          if (cause instanceof BidiError && Object.hasOwn(STALE_REPLAY_ERRORS, cause.error)) {
+            // A piece of state whose target context closed meanwhile is left behind; the rest still holds.
+            return undefined;
+          }
+          throw cause;
         });
-        if (entry.idField !== undefined) {
-          const id = result?.[entry.idField];
+        if (result === undefined) {
+          this.forget(entry);
+        } else if (entry.idField !== undefined) {
+          const id = result[entry.idField];
           if (typeof id === 'string') entry.currentId = id;
-          else this.forget(entry);
+          else throw new Error(`${entry.method} returned no ${entry.idField} during reconnect`);
         }
       }
       if (lost !== undefined) throw new Error(lost);
       if (this.closing) throw new Error('the browser connection is closed');
       this.renamed = new Map(this.state.flatMap((entry) => (entry.knownId !== undefined && entry.currentId !== undefined && entry.currentId !== entry.knownId ? [[entry.currentId, entry.knownId] as const] : [])));
+      // The replacement mapper starts pointer sources at (0, 0); restore acknowledged coordinates before dependent input.
+      this.stalePointers = new Map(this.pointers);
       this.link = undefined;
       this.adopt(opened);
       this.replaying = undefined;
@@ -277,7 +314,7 @@ export class ReconnectingTransport implements BidiTransport {
           entry.dropped(new Error('not sent: its caller stopped waiting while the browser connection was down'));
           continue;
         }
-        opened.transport.send(this.track(entry.message));
+        this.sendOn(opened, entry.message);
         entry.sent();
       }
     } catch (cause) {
@@ -287,7 +324,7 @@ export class ReconnectingTransport implements BidiTransport {
       const queued = this.queued;
       this.queued = [];
       const why = cause instanceof Error ? cause.message : String(cause);
-      const message = `the browser connection dropped (${reason}) and reconnecting failed: ${signal.aborted ? `no new connection within ${this.options.timeoutMs}ms` : why}`;
+      const message = `the browser connection dropped (${reason}) and reconnecting failed: ${timeout.aborted ? `no new connection within ${this.options.timeoutMs}ms` : why}`;
       for (const entry of queued) entry.dropped(new Error(message));
       this.closeHandler?.(message);
     } finally {
@@ -334,6 +371,7 @@ export class ReconnectingTransport implements BidiTransport {
       }
       signal.addEventListener('abort', aborted, { once: true });
       this.ownWaiters.set(id, {
+        method,
         resolve: (result) => {
           signal.removeEventListener('abort', aborted);
           resolve(result);
@@ -347,92 +385,225 @@ export class ReconnectingTransport implements BidiTransport {
     });
   }
 
+  /** Sends `message` on `link` transactionally: state updates commit only once the write succeeds and the browser confirms the command. */
+  private sendOn(link: BidiLink, message: string): void {
+    const prepared = this.prepare(message);
+    if (prepared.id !== undefined && prepared.commit !== undefined) {
+      this.pendingCommits.set(prepared.id, prepared.commit);
+    }
+    try {
+      link.transport.send(prepared.wire);
+    } catch (cause) {
+      if (prepared.id !== undefined) this.pendingCommits.delete(prepared.id);
+      throw cause;
+    }
+    if (prepared.clearStalePointers !== undefined) {
+      for (const key of prepared.clearStalePointers) this.stalePointers.delete(key);
+    }
+  }
+
   /**
-   * Records the session state a message changes, and rewrites a removal, or
-   * a command naming a collector, to name the id on the current link. Any
-   * other message passes untouched, unparsed: a large one (a file's bytes)
-   * is never read twice.
+   * Prepares an outgoing message without mutating session state: rewrites
+   * removals, collector references, and dependent pointer actions after a
+   * reconnect, and returns the state commit callback to apply once the
+   * browser answers with success. Any other message passes untouched,
+   * unparsed: a large one (a file's bytes) is never read twice.
    */
-  private track(message: string): string {
+  private prepare(message: string): PreparedSend {
     const head = HEAD.exec(message);
-    if (head === null) return message;
+    if (head === null) return { wire: message };
     const method = head[2]!;
     const adder = ADDERS[method];
     const remover = REMOVERS[method];
     const referrer = this.renamed.size > 0 ? REFERRERS[method] : undefined;
-    if (adder === undefined && remover === undefined && referrer === undefined && !isSetter(method)) return message;
+    const pointerMethod = method === 'input.performActions' || method === 'input.releaseActions' || method === 'browsingContext.close';
+    if (adder === undefined && remover === undefined && referrer === undefined && !isSetter(method) && !pointerMethod) {
+      return { wire: message };
+    }
     let parsed: { id: number; method: string; params: Record<string, unknown> };
     try {
       // oxlint-disable-next-line e2e/no-unchecked-json -- the connection's own serialized command
       parsed = JSON.parse(message) as typeof parsed;
     } catch {
-      return message;
+      return { wire: message };
     }
     const params = parsed.params ?? {};
+    if (method === 'input.performActions') return this.preparePointerActions(parsed, params, message);
+    if (method === 'input.releaseActions' || method === 'browsingContext.close') {
+      const context = typeof params.context === 'string' ? params.context : undefined;
+      if (context === undefined) return { wire: message };
+      const prefix = `${context}\0`;
+      return {
+        id: parsed.id,
+        wire: message,
+        commit: () => {
+          for (const key of this.pointers.keys()) if (key.startsWith(prefix)) this.pointers.delete(key);
+          for (const key of this.stalePointers.keys()) if (key.startsWith(prefix)) this.stalePointers.delete(key);
+        },
+      };
+    }
     if (referrer !== undefined) {
       const entry = this.state.find((each) => each.knownId === params[referrer]);
-      return entry?.currentId === undefined || entry.currentId === entry.knownId ? message : JSON.stringify({ ...parsed, params: { ...params, [referrer]: entry.currentId } });
+      const wire =
+        entry?.currentId === undefined || entry.currentId === entry.knownId
+          ? message
+          : JSON.stringify({ ...parsed, params: { ...params, [referrer]: entry.currentId } });
+      return { wire };
     }
     if (adder !== undefined) {
-      const entry: StateEntry = { method, params, idField: adder };
-      this.state.push(entry);
-      this.pendingAdds.set(parsed.id, entry);
-      return message;
+      return {
+        id: parsed.id,
+        wire: message,
+        commit: (result) => {
+          const added = result[adder];
+          if (typeof added === 'string') {
+            this.state.push({ method, params, idField: adder, knownId: added, currentId: added });
+          }
+        },
+      };
     }
     if (remover !== undefined) {
       const held = params[remover];
       if (method === 'session.unsubscribe' && !Array.isArray(held)) {
         // An unsubscribe by event names holds as state of its own, after the subscriptions it narrows.
-        this.state.push({ method, params });
-        return message;
+        return {
+          id: parsed.id,
+          wire: message,
+          commit: () => {
+            this.state.push({ method, params });
+          },
+        };
       }
       const ids = Array.isArray(held) ? held : [held];
+      const matched: StateEntry[] = [];
       const current = ids.map((id) => {
         const entry = this.state.find((each) => each.knownId === id);
         if (entry === undefined) return id;
-        this.forget(entry);
+        matched.push(entry);
         return entry.currentId ?? id;
       });
-      return JSON.stringify({ ...parsed, params: { ...params, [remover]: Array.isArray(held) ? current : current[0] } });
+      return {
+        id: parsed.id,
+        wire: JSON.stringify({ ...parsed, params: { ...params, [remover]: Array.isArray(held) ? current : current[0] } }),
+        commit: () => {
+          for (const entry of matched) this.forget(entry);
+        },
+      };
     }
     const key = `${method} ${JSON.stringify([params.context, params.contexts, params.userContexts])}`;
-    const replaced = this.state.findIndex((entry) => entry.key === key);
-    if (replaced >= 0) this.state.splice(replaced, 1);
-    this.state.push({ method, params, key });
-    return message;
+    return {
+      id: parsed.id,
+      wire: message,
+      commit: () => {
+        const replaced = this.state.findIndex((entry) => entry.key === key);
+        if (replaced >= 0) this.state.splice(replaced, 1);
+        this.state.push({ method, params, key });
+      },
+    };
   }
 
-  /** Reads a response the transport waits for itself, and the id an adder was given, then hands every message but its own to the connection. */
+  /** Tracks acknowledged viewport pointer positions and prepends an absolute move before dependent pointer input after a reconnect. */
+  private preparePointerActions(
+    parsed: { id: number; method: string; params: Record<string, unknown> },
+    params: Record<string, unknown>,
+    message: string,
+  ): PreparedSend {
+    const context = typeof params.context === 'string' ? params.context : undefined;
+    const sources = Array.isArray(params.actions) ? params.actions : undefined;
+    if (context === undefined || sources === undefined) return { wire: message };
+    let rewrote = false;
+    const clearStalePointers: string[] = [];
+    const updates: { readonly key: string; readonly pos: { readonly x: number; readonly y: number } | undefined }[] = [];
+    const nextSources = sources.map((source) => {
+      if (!isPlainRecord(source) || source.type !== 'pointer' || typeof source.id !== 'string' || !Array.isArray(source.actions) || source.actions.length === 0) {
+        return source;
+      }
+      const key = `${context}\0${source.id}`;
+      const stale = this.stalePointers.get(key);
+      const firstAction = source.actions.find((step) => isPlainRecord(step) && step.type !== 'pause');
+      const startsWithViewportMove =
+        isPlainRecord(firstAction) &&
+        firstAction.type === 'pointerMove' &&
+        (firstAction.origin === undefined || firstAction.origin === 'viewport');
+      let outSource: unknown = source;
+      if (stale !== undefined) {
+        clearStalePointers.push(key);
+        if (!startsWithViewportMove) {
+          rewrote = true;
+          outSource = {
+            ...source,
+            actions: [{ type: 'pointerMove', x: stale.x, y: stale.y, origin: 'viewport' }, ...source.actions],
+          };
+        }
+      }
+      let pos = this.pointers.get(key);
+      let changed = false;
+      for (const step of source.actions) {
+        if (!isPlainRecord(step) || step.type !== 'pointerMove') continue;
+        const origin = step.origin;
+        if ((origin === undefined || origin === 'viewport') && typeof step.x === 'number' && typeof step.y === 'number') {
+          pos = { x: step.x, y: step.y };
+          changed = true;
+        } else if (origin === 'pointer' && typeof step.x === 'number' && typeof step.y === 'number') {
+          const base = pos ?? { x: 0, y: 0 };
+          pos = { x: base.x + step.x, y: base.y + step.y };
+          changed = true;
+        } else {
+          pos = undefined;
+          changed = true;
+        }
+      }
+      if (changed) updates.push({ key, pos });
+      return outSource;
+    });
+    const wire = rewrote ? JSON.stringify({ ...parsed, params: { ...params, actions: nextSources } }) : message;
+    return {
+      id: parsed.id,
+      wire,
+      ...(clearStalePointers.length === 0 ? {} : { clearStalePointers }),
+      ...(updates.length === 0
+        ? {}
+        : {
+            commit: () => {
+              for (const update of updates) {
+                if (update.pos === undefined) this.pointers.delete(update.key);
+                else this.pointers.set(update.key, update.pos);
+              }
+            },
+          }),
+    };
+  }
+
+  /** Reads a response the transport waits for itself, and commits acknowledged state updates, then hands every message but its own to the connection. */
   private receive(link: BidiLink, message: string): void {
-    if (this.pendingAdds.size > 0 || this.ownWaiters.size > 0) {
+    if (this.pendingCommits.size > 0 || this.ownWaiters.size > 0) {
       const match = RESPONSE_ID.exec(message.slice(0, 80));
       const id = match === null ? undefined : Number(match[1]);
-      if (id !== undefined && (this.pendingAdds.has(id) || this.ownWaiters.has(id))) {
-        let parsed: { id?: unknown; type?: unknown; result?: Record<string, unknown>; error?: unknown; message?: unknown } | undefined;
+      if (id !== undefined && (this.pendingCommits.has(id) || this.ownWaiters.has(id))) {
+        let parsed: unknown;
         try {
-          // oxlint-disable-next-line e2e/no-unchecked-json -- a BiDi response; its fields are checked below
-          parsed = JSON.parse(message) as typeof parsed;
+          // oxlint-disable-next-line e2e/no-unchecked-json -- a BiDi response; its shape is checked field by field below
+          parsed = JSON.parse(message);
         } catch {
           parsed = undefined;
         }
-        if (parsed?.id === id) {
+        if (isPlainRecord(parsed) && parsed.id === id) {
+          const hasResult = 'result' in parsed && parsed.result !== undefined;
+          const hasError = 'error' in parsed && parsed.error !== undefined;
+          const validSuccess = parsed.type === 'success' && isPlainRecord(parsed.result) && !hasError;
+          const validError = parsed.type === 'error' && typeof parsed.error === 'string' && parsed.error !== '' && !hasResult;
           const waiter = this.ownWaiters.get(id);
           if (waiter !== undefined) {
             this.ownWaiters.delete(id);
-            if (parsed.type === 'error') waiter.reject(new Error(`${String(parsed.error)}: ${String(parsed.message ?? '')}`));
-            else waiter.resolve(parsed.result ?? {});
+            if (validError) waiter.reject(new BidiError(waiter.method, parsed.error as string, typeof parsed.message === 'string' ? parsed.message : ''));
+            else if (validSuccess) waiter.resolve(parsed.result as Record<string, unknown>);
+            else waiter.reject(new Error(`malformed BiDi response for ${waiter.method}`));
             return;
           }
-          const entry = this.pendingAdds.get(id);
-          this.pendingAdds.delete(id);
-          if (entry !== undefined) {
-            const added = parsed.type === 'error' ? undefined : parsed.result?.[entry.idField ?? ''];
-            if (typeof added === 'string') {
-              entry.knownId = added;
-              entry.currentId = added;
-            } else {
-              this.forget(entry);
-            }
+          const commit = this.pendingCommits.get(id);
+          if (commit !== undefined) {
+            this.pendingCommits.delete(id);
+            if (validSuccess) commit(parsed.result as Record<string, unknown>);
           }
         }
       }

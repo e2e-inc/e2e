@@ -28,9 +28,22 @@ const signal = new AbortController().signal;
 async function startChrome(): Promise<{ readonly child: ChildProcess; readonly http: string; readonly profile: string }> {
   const profile = mkdtempSync(path.join(tmpdir(), 'e2e-bidi-remote-'));
   // No keychain: on macOS the default profile's cookie store waits on it, and a hosted Chrome has none.
-  const child = spawn(executable!, ['--headless', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--use-mock-keychain', '--password-store=basic', 'about:blank'], {
-    stdio: ['ignore', 'ignore', 'pipe'],
-  });
+  const child = spawn(
+    executable!,
+    [
+      '--headless',
+      '--remote-debugging-port=0',
+      `--user-data-dir=${profile}`,
+      '--no-first-run',
+      '--use-mock-keychain',
+      '--password-store=basic',
+      ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
+      'about:blank',
+    ],
+    {
+      stdio: ['ignore', 'ignore', 'pipe'],
+    },
+  );
   const ws = await new Promise<string>((resolve, reject) => {
     createInterface({ input: child.stderr! }).on('line', (line) => {
       const match = /DevTools listening on (ws:\/\/\S+)/.exec(line);
@@ -64,9 +77,10 @@ describe.skipIf(executable === undefined || process.platform === 'win32')('a rea
   });
 
   afterAll(async () => {
-    chrome?.child.kill('SIGKILL');
-    await new Promise((resolve) => server?.close(resolve));
-    if (chrome !== undefined) rmSync(chrome.profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    (chrome as typeof chrome | undefined)?.child.kill('SIGKILL');
+    const httpServer = server as Server | undefined;
+    await new Promise<void>((resolve) => (httpServer === undefined ? resolve() : httpServer.close(() => resolve())));
+    if ((chrome as typeof chrome | undefined) !== undefined) rmSync(chrome.profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   it('reattaches to the same browser after the link drops mid-attempt, keeping the tab and the session state', async () => {

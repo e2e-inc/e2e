@@ -59,6 +59,8 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
   private readonly members = new Set<BidiSurface>();
   /** User contexts asked to go that the browser has not confirmed gone: their tabs may still run, so every teardown asks again. */
   private readonly unremoved = new Set<string>();
+  /** Reserves the single persistent handle slot while `attachForHandle` is in flight for `connect.reconnectEndpoint`. */
+  private persistentHandleReserved = false;
   private disposed = false;
   /** Aborted by `dispose`, so a relaunch under way stops rather than outlive the worker. */
   private readonly closing = new AbortController();
@@ -138,14 +140,25 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     if (options.basicAuth !== undefined) throw unsupported('a bidi() target sends no HTTP Basic credentials yet: remove app.basicAuth');
     const handleId = randomUUID();
     let own: OwnedBrowser | undefined;
+    let reservedPersistent = false;
     if (this.remote?.perAttempt === true) {
-      if (this.remote.singlePersistentHandle && this.members.size > 0) {
-        throw unsupported(
-          'bidi({ connect: { reconnectEndpoint } }) drives one persistent browser per worker, and a handle is already open on it: close it before opening another context',
-        );
+      if (this.remote.singlePersistentHandle) {
+        if (this.persistentHandleReserved || this.members.size > 0) {
+          throw unsupported(
+            'bidi({ connect: { reconnectEndpoint } }) drives one persistent browser per worker, and a handle is already open on it: close it before opening another context',
+          );
+        }
+        this.persistentHandleReserved = true;
+        reservedPersistent = true;
       }
-      own = await this.remote.attachForHandle(handleId, options.signal);
+      try {
+        own = await this.remote.attachForHandle(handleId, options.signal);
+      } catch (cause) {
+        if (reservedPersistent) this.persistentHandleReserved = false;
+        throw cause;
+      }
       if (this.disposed) {
+        if (reservedPersistent) this.persistentHandleReserved = false;
         await own.browser.close().catch(() => undefined);
         if (own.lease !== undefined) await this.remote.releaseLease(own.lease, AbortSignal.timeout(5_000)).catch(() => undefined);
         throw invalidState('the worker has closed');
@@ -158,6 +171,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     const surface = new BidiSurface(this, options, { handleId, ...(own === undefined ? {} : { own }), recordVideo });
     this.members.add(surface);
     this.handles.add(surface);
+    if (reservedPersistent) this.persistentHandleReserved = false;
     try {
       await raceAbort(() => surface.open(), options.signal, 'opening a browser context');
       // A dispose that ran while this opened has closed the browser under it: nothing to hand out.

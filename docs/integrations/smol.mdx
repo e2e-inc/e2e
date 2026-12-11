@@ -61,6 +61,8 @@ export default {
 } satisfies E2EConfig;
 ```
 
+The [BiDi engine](/bidi) takes it too, as `bidi({ browser: smol({ hostPorts: [3000] }) })`, with no `@e2e-dev/web` installed. Available from `@e2e-dev/smol` 0.1.5.
+
 In the machine, `localhost` is the machine itself. `hostPorts` lists ports
 on your computer that the browser reaches as its own `localhost`, so
 `app.url` stays `http://localhost:3000`.

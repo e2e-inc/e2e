@@ -69,4 +69,72 @@ describe('attaching over an http: CDP endpoint', () => {
       await new Promise<void>((resolve) => other.close(() => resolve()));
     }
   });
+
+  it('preserves query credentials from the configured http endpoint when merging the debugger URL query', async () => {
+    const { origin } = await versionServer('ws://localhost:9222/devtools/browser/abc?session=1');
+    const attach = attachBrowser({ target: { endpoint: `${origin}/?token=secret` }, source: 'test', timeoutMs: 5_000, signal: new AbortController().signal });
+    await expect(attach).rejects.toThrow('stopped after the endpoint was resolved');
+    expect(vi.mocked(chromiumMapper).mock.calls[0]?.[0]).toBe(`ws${origin.slice('http'.length)}/devtools/browser/abc?token=secret&session=1`);
+  });
+
+  it('aborts /json/version discovery when the attach budget expires on an unfinished body', async () => {
+    let closedByClient = false;
+    server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.write('{"Browser":"Chrome/158.0.0.0"');
+      response.on('close', () => {
+        closedByClient = true;
+      });
+    });
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const attach = attachBrowser({ target: { endpoint: origin }, source: 'test', timeoutMs: 60, signal: new AbortController().signal });
+    await expect(attach).rejects.toThrow(/did not answer within 60ms/);
+    await expect.poll(() => closedByClient).toBe(true);
+  });
+
+  it('cancels and joins pending reconnect work before browser.close() resolves', async () => {
+    const closeHandlers: ((reason?: string) => void)[] = [];
+    let deliver: (message: string) => void = () => undefined;
+    vi.mocked(chromiumMapper).mockResolvedValueOnce({
+      child: { exitCode: 0, signalCode: null, once: () => undefined } as unknown as Awaited<ReturnType<typeof chromiumMapper>>['child'],
+      transport: {
+        send: (text) => {
+          const parsed = JSON.parse(text) as { id: number; method: string };
+          const result = parsed.method === 'session.new' ? { capabilities: { browserVersion: '158.0.0.0' } } : {};
+          void Promise.resolve().then(() => deliver(JSON.stringify({ type: 'success', id: parsed.id, result })));
+        },
+        onMessage: (handler) => {
+          deliver = handler;
+        },
+        onClose: (handler) => {
+          closeHandlers.push(handler);
+        },
+        close: () => undefined,
+      },
+    });
+    let reconnectSignal: AbortSignal | undefined;
+    let releaseReconnect!: () => void;
+    const browser = await attachBrowser({
+      target: { endpoint: 'ws://127.0.0.1:9222/devtools/browser/1' },
+      reconnect: (signal) => {
+        reconnectSignal = signal;
+        return new Promise((resolve) => {
+          releaseReconnect = () => resolve({ endpoint: 'ws://127.0.0.1:9222/devtools/browser/2' });
+        });
+      },
+      source: 'test',
+      timeoutMs: 5_000,
+      signal: new AbortController().signal,
+    });
+    for (const handler of closeHandlers) handler('mapper exited');
+    const pending = browser.connection.send('browsingContext.getTree', {});
+    await expect.poll(() => reconnectSignal).toBeDefined();
+    const closing = browser.close();
+    expect(reconnectSignal?.aborted).toBe(true);
+    releaseReconnect();
+    await closing;
+    await expect(pending).rejects.toThrow();
+    expect(vi.mocked(chromiumMapper)).toHaveBeenCalledTimes(1);
+  });
 });

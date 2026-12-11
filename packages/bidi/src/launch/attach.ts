@@ -85,7 +85,8 @@ async function webSocketUrl(target: CdpTarget, signal: AbortSignal): Promise<str
   const socket = new URL(url);
   socket.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
   socket.pathname = named.pathname;
-  socket.search = named.search;
+  for (const key of new Set(named.searchParams.keys())) socket.searchParams.delete(key);
+  for (const [key, value] of named.searchParams) socket.searchParams.append(key, value);
   socket.hash = '';
   return socket.href;
 }
@@ -115,7 +116,25 @@ function handshake(transport: BidiTransport, timeoutMs: number, signal: AbortSig
 async function openLink(target: CdpTarget, timeoutMs: number, signal: AbortSignal): Promise<BidiLink & { readonly child: ChildProcess; readonly version: string | undefined }> {
   const started = Date.now();
   const left = (): number => Math.max(1, timeoutMs - (Date.now() - started));
-  const url = await raceAbort(() => withTimeout(webSocketUrl(target, signal), left(), () => connectFailed(`the CDP endpoint did not answer within ${timeoutMs}ms`)), signal, 'browser connect');
+  const discovery = new AbortController();
+  const discoverySignal = AbortSignal.any([signal, discovery.signal]);
+  let url: string;
+  try {
+    url = await raceAbort(
+      () => {
+        const pending = webSocketUrl(target, discoverySignal);
+        pending.catch(() => undefined);
+        return withTimeout(pending, left(), () => {
+          discovery.abort();
+          return connectFailed(`the CDP endpoint did not answer within ${timeoutMs}ms`);
+        });
+      },
+      signal,
+      'browser connect',
+    );
+  } finally {
+    discovery.abort();
+  }
   let mapper: Awaited<ReturnType<typeof chromiumMapper>>;
   try {
     mapper = await chromiumMapper(url, left(), signal, target.headers);
@@ -150,16 +169,35 @@ export async function attachBrowser(options: AttachOptions): Promise<LaunchedBro
   const links: (BidiLink & { readonly child: ChildProcess })[] = [first];
   let connection: BidiConnection;
   let reconnecting: ReconnectingTransport | undefined;
+  let closed = false;
+  let pendingReopen: Promise<void> | undefined;
   const { reconnect } = options;
   if (reconnect === undefined) {
     connection = new BidiConnection(first.transport);
   } else {
     reconnecting = new ReconnectingTransport(first, {
-      reopen: async (signal) => {
-        const target = await reconnect(signal);
-        const link = await openLink(target, options.timeoutMs, signal);
-        links.push(link);
-        return link;
+      reopen: (signal) => {
+        const attempt = (async () => {
+          if (closed || signal.aborted) throw new Error('the browser connection is closed');
+          const target = await reconnect(signal);
+          if (closed || signal.aborted) throw new Error('the browser connection is closed');
+          const link = await openLink(target, options.timeoutMs, signal);
+          if (closed || signal.aborted) {
+            link.close();
+            links.push(link);
+            throw new Error('the browser connection is closed');
+          }
+          links.push(link);
+          return link;
+        })();
+        const tracked = attempt.then(
+          () => undefined,
+          () => undefined,
+        ).finally(() => {
+          if (pendingReopen === tracked) pendingReopen = undefined;
+        });
+        pendingReopen = tracked;
+        return attempt;
       },
       timeoutMs: options.timeoutMs,
       onDrop: (reason) => connection.rejectPending(reason),
@@ -184,7 +222,15 @@ export async function attachBrowser(options: AttachOptions): Promise<LaunchedBro
     },
     close: () => {
       closing ??= (async () => {
+        closed = true;
         connection.close();
+        if (reconnecting !== undefined) {
+          await withTimeout(reconnecting.settled(), 3_000, () => new Error('the reconnect did not stop')).catch(() => undefined);
+        }
+        const inFlight = pendingReopen;
+        if (inFlight !== undefined) {
+          await withTimeout(inFlight, 3_000, () => new Error('the pending reopen did not stop')).catch(() => undefined);
+        }
         // Detaching never closes the browser: each mapper ends, and the browser stays for whoever started it.
         await Promise.all(
           links.map((link) =>

@@ -47,6 +47,7 @@ export class ProviderVideo {
       // A recording this handle started before is ended first: two never overlap. A stop that fails fails the start
       // and keeps that recording's handle, which a new one would otherwise replace with nothing left to stop it.
       await this.stopWithin(signal);
+      if (this.abandoned) throw new EngineError('INVALID_STATE', 'the handle closed', { retryable: false });
       let starting: Promise<LeaseRecording> | undefined;
       let recording: LeaseRecording;
       try {
@@ -78,7 +79,13 @@ export class ProviderVideo {
     const timeoutMs = Math.max(1, options.timeoutMs ?? DEFAULT_DISPOSE_MS);
     if (this.started !== undefined) {
       const signal = AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)]);
-      await withTimeout(this.stopWithin(signal), timeoutMs, () => new Error('the recording did not stop in time')).catch(() => undefined);
+      const stopping = this.stopWithin(signal);
+      stopping.catch(() => undefined);
+      await raceAbort(
+        withTimeout(stopping, timeoutMs, () => new Error('the recording did not stop in time')),
+        options.signal,
+        'stopping the recording',
+      ).catch(() => undefined);
       this.started = undefined;
     }
     const dir = this.dir;
