@@ -38,14 +38,25 @@ async function readBody(request) {
   return body;
 }
 
+function parseRequestUrl(request, origin) {
+  try {
+    return new URL(request.url ?? '/', origin);
+  } catch {
+    return undefined;
+  }
+}
+
 const mainServer = createServer(async (request, response) => {
-  const url = new URL(request.url ?? '/', `http://127.0.0.1:${PORT}`);
-  const cookies = parseCookies(request);
+  const url = parseRequestUrl(request, `http://127.0.0.1:${PORT}`);
   const send = (status, headers, body) => {
     response.writeHead(status, headers);
     response.end(body);
   };
-
+  if (url === undefined) {
+    send(400, { 'content-type': 'text/plain; charset=utf-8' }, 'Bad Request');
+    return;
+  }
+  const cookies = parseCookies(request);
   if (url.pathname === '/favicon.ico') {
     send(204, {}, '');
     return;
@@ -73,12 +84,37 @@ const mainServer = createServer(async (request, response) => {
   }
 
   if (url.pathname === '/slow') {
-    const SLOW_PAGE_DELAY_MS = 250;
-    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    response.write('<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>Slow Page · BiDi Testbed</title></head><body><h1>Slow Page</h1><p id="slow-head">DOM ready early</p>');
+    html(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Slow Page · BiDi Testbed</title>
+  <script>
+    window.__slowLoadDone = false;
+    window.addEventListener('load', () => {
+      window.__slowLoadDone = true;
+      const out = document.getElementById('load-state');
+      if (out) out.textContent = 'loaded';
+    });
+  </script>
+</head>
+<body>
+  <h1>Slow Page</h1>
+  <p id="slow-head">DOM ready early</p>
+  <output id="load-state" role="status" aria-label="Load state">loading</output>
+  <img id="slow-asset" src="/slow-asset.svg" alt="Slow subresource" width="10" height="10" />
+</body>
+</html>`);
+    return;
+  }
+
+  if (url.pathname === '/slow-asset.svg') {
+    const SLOW_ASSET_DELAY_MS = 400;
     setTimeout(() => {
-      if (!response.writableEnded) response.end('<p id="slow-tail">Finished streaming</p></body></html>');
-    }, SLOW_PAGE_DELAY_MS);
+      if (!response.writableEnded) {
+        send(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' }, '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="#2563eb"/></svg>');
+      }
+    }, SLOW_ASSET_DELAY_MS);
     return;
   }
 
@@ -151,7 +187,12 @@ const mainServer = createServer(async (request, response) => {
 });
 
 const crossServer = createServer((request, response) => {
-  const url = new URL(request.url ?? '/', CROSS_ORIGIN);
+  const url = parseRequestUrl(request, CROSS_ORIGIN);
+  if (url === undefined) {
+    response.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
+    response.end('Bad Request');
+    return;
+  }
   if (url.pathname === '/frames/cross') {
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     response.end(renderCrossOriginFrame());

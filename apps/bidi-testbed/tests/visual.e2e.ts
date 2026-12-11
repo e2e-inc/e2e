@@ -101,12 +101,22 @@ test.describe('viewport, screenshots, password masking, and semantic tree', () =
     expect(clipPng.height).toBeGreaterThan(0);
     expect(clipPng.width).toBeLessThan(viewportPng.width);
 
+    const bandBox = await context.evaluate<{ width: number; height: number; dpr: number }>(
+      "() => { const r = document.querySelector('[data-testid=\"band-red\"]').getBoundingClientRect(); return { width: r.width, height: r.height, dpr: window.devicePixelRatio }; }",
+    );
     const bandShot = await screen.getByTestId('band-red').screenshot('band-red');
     expect(existsSync(bandShot)).toBe(true);
-    expect(statSync(bandShot).size).toBeGreaterThan(100);
+    const bandPng = readPng(bandShot);
+    expect(Math.abs(bandPng.width - bandBox.width * bandBox.dpr)).toBeLessThanOrEqual(4);
+    expect(Math.abs(bandPng.height - bandBox.height * bandBox.dpr)).toBeLessThanOrEqual(4);
+    expect(bandPng.height).toBeLessThan(viewportPng.height);
+    const bandPixel = rgbAt(bandPng, bandPng.width / 4, bandPng.height / 4);
+    expect(bandPixel[0]).toBeGreaterThan(180);
+    expect(bandPixel[1]).toBeLessThan(80);
+    expect(bandPixel[2]).toBeLessThan(80);
   });
 
-  test('redacts password values in screen.tree and handles console/network events without failing', async ({ screen }) => {
+  test('redacts password values in screen.tree and stays responsive after console and 500 fetch triggers', async ({ screen }) => {
     const tree = await screen.tree();
     expect(tree).toContain('Viewport, Screenshots & Masking');
     expect(tree).toContain('textbox "Top secret" value=<secure>');

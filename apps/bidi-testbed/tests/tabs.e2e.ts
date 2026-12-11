@@ -58,4 +58,13 @@ test.describe('tabs, popups, and multi-screen control', () => {
     await expect.poll(() => delayed.url()).toContain('/tabs/popup?via=delayed');
     await delayed.close();
   });
+
+  test('opens a target=_blank link and syncs localStorage updates back to the opener', async ({ screen, context }) => {
+    const tab = await context.waitForScreen(() => screen.getByRole('link', 'Open link in new tab').tap());
+    await expect.poll(() => tab.url()).toContain('/tabs/popup?via=link');
+    await tab.getByLabel('Receipt note').fill('synced');
+    await tab.getByRole('button', 'Broadcast via storage').tap();
+    await expect(screen.getByRole('status', 'Opener status')).toContainText('storage:synced-');
+    await tab.close();
+  });
 });

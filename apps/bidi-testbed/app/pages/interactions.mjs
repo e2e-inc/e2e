@@ -277,7 +277,7 @@ export function renderInteractions() {
         htmlDrop.addEventListener('drop', (event) => {
           event.preventDefault();
           htmlDrop.appendChild(htmlCard);
-          htmlStatus.textContent = 'dropped:' + (event.dataTransfer?.getData('text/plain') || 'html-card');
+          htmlStatus.textContent = 'dropped:' + (event.dataTransfer?.getData('text/plain') ?? '');
         });
 
         // Point action pad

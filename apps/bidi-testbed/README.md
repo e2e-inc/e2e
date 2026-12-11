@@ -48,4 +48,4 @@ To override targets with `--target` or `E2E_BIDI_BROWSER` (`chromium`, `firefox`
 | `/frames` | Same-origin iframe, nested iframe, cross-origin iframe (`frameLocator`), Open Shadow DOM, `aria-disabled` shadow host |
 | `/tabs` | `context.screens()`, `newScreen()`, `waitForScreen()`, popup lifecycle, background-tab actions, `window.opener` & `localStorage` sync |
 | `/dialogs` | `onDialog` (`accept`, `dismiss`, custom), `alert`, `confirm`, `prompt`, chained & delayed dialogs, `beforeunload` |
-| `/visual` | `setViewport` breakpoints, viewport/full-page/clipped screenshots, password masking (main document & iframe), console & network error events |
+| `/visual` | `setViewport` breakpoints, viewport/full-page/clipped/locator screenshots, password masking (main document & iframe), console error & 500 fetch triggers |

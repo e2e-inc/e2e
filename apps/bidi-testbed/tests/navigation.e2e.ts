@@ -32,8 +32,9 @@ test.describe('navigation, history, matchers, and evaluate', () => {
     await app.open('/navigation');
 
     await context.goto('/slow', { waitUntil: 'domcontentloaded' });
+    expect(await context.evaluate<boolean>('() => window.__slowLoadDone')).toBe(false);
     await expect(screen.getByRole('heading', 'Slow Page')).toBeVisible();
-    await expect(screen.getByText('Finished streaming')).toBeVisible();
+    await expect(screen.getByRole('status', 'Load state')).toHaveText('loaded');
 
     await context.goto('/redirect');
     await expect(context).toHaveURL(/\/navigation\?step=redirected&from=server$/);
