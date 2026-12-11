@@ -31,7 +31,7 @@ Never ask an author to split a PR that does one thing.
 Take the intent from the title, description, and linked issue, then flag
 only genuine scope creep:
 
-- unrelated refactors, renames, or moves outside the files the PR changes;
+- unrelated refactors, renames, or moves outside the files the intent needs;
 - drive-by fixes for unrelated bugs;
 - extra options, features, or config nobody asked for.
 
@@ -176,7 +176,7 @@ gh api repos/e2e-inc/e2e/pulls/<number>/reviews/<review_id>/dismissals \
 
 `line` must be inside the diff. Inline findings go in `comments` only - do
 not repeat them in the summary. Out-of-diff findings (broken callers,
-tests, or docs in unchanged files outside the diff - never PR description
+tests, or docs on unchanged lines outside the diff - never PR description
 comments) go in `### Out-of-diff findings` with their `path:line` instead
 of `comments`; one out-of-diff line in `comments` fails the whole review
 with `422 Line could not be resolved`.
@@ -266,8 +266,8 @@ about the API shape:
 - **Core internals / engine contract**: omit the `[!WARNING]` block unless
   the diff touches `packages/core/src/` or `packages/e2e/src/engine/`. List
   at most 3 paths, then `(+N more under <dir>)`.
-- **Out-of-diff findings**: only real code, test, or doc breakages in
-  unchanged files outside the diff. Never put PR description findings here,
+- **Out-of-diff findings**: only real code, test, or doc breakages on
+  unchanged lines outside the diff. Never put PR description findings here,
   and never duplicate inline comments. Omit when empty.
 - **For the maintainer**: only genuine high-level decisions (public API
   shape, breaking change vs deprecation window, major architectural
