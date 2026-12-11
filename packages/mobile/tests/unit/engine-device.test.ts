@@ -224,6 +224,24 @@ describe('context device members', () => {
       expect(h.fake.methods().slice(before)).not.toContain('capture.screenshot');
     });
 
+    it('reads the dp viewport off the screenshot for a capture with no bounds after one in physical pixels, not the physical pixel size', async () => {
+      const h = harness({ platform: 'android' });
+      h.fake.respond('capture.snapshot', () => ({
+        nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 1080, height: 2400 } }],
+        viewport: { width: 1080, height: 2400 },
+        coordinates: { unit: 'px' as const },
+      }));
+      h.fake.respond('capture.screenshot', () => ({ logicalWidth: 411, logicalHeight: 914 }));
+      await openHandle(h);
+      expect(await deviceFor(h).viewport()).toEqual({ width: 1080, height: 2400 });
+      h.fake.respond('capture.snapshot', () => ({
+        nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout' }],
+        coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
+      }));
+
+      expect(await deviceFor(h).viewport()).toEqual({ width: 411, height: 914 });
+    });
+
     it('adopts a rotated Android window that leaves out a system bar, taking no screenshot', async () => {
       const h = harness({ platform: 'android' });
       const window = (width: number, height: number) => ({
