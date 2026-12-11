@@ -44,6 +44,21 @@ export { describePattern, matchesText, toTextPattern } from '../internal/text.ts
 export { resolveExpression, shownText, type ResolveExpressionOptions } from './resolve.ts';
 export type { TextMatch } from '../types.ts';
 export { raceAbort } from './timing.ts';
+export { asBrowserProvider, prepareLeases, releaseEach, WorkerLeases } from './browser-provider.ts';
+export type {
+  BrowserDownloadContext,
+  BrowserLease,
+  BrowserProvider,
+  BrowserProviderDownloads,
+  BrowserProviderScope,
+  BrowserReleaseContext,
+  BrowserRequest,
+  BrowserWorkerData,
+  CdpTarget,
+  LeaseDownloads,
+  LeaseRecording,
+  SweepOutcome,
+} from './browser-provider.ts';
 export { isProviderRecording, stopProviderRecording } from './recording.ts';
 export type {
   ProviderRecordContext,

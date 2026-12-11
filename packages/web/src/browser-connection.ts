@@ -1,7 +1,7 @@
 /** Shares one browser process connection across a worker's attempts. */
 
 import type { Browser, BrowserType, ConnectOverCDPOptions } from 'playwright-core';
-import { EngineError } from '@e2e-dev/core/engine';
+import { EngineError, type CdpTarget } from '@e2e-dev/core/engine';
 import { SELECTOR_ENGINES } from './selector-engines.ts';
 import { message } from './support.ts';
 
@@ -17,11 +17,7 @@ export const BROWSER_NAMES = ['chromium', 'firefox', 'webkit'] as const;
 
 export type BrowserName = (typeof BROWSER_NAMES)[number];
 
-/** A CDP connection endpoint and its handshake headers, resolved together. */
-export interface CdpTarget {
-  readonly endpoint: string;
-  readonly headers?: Readonly<Record<string, string>> | undefined;
-}
+export type { CdpTarget };
 
 /** What a feature adds to the launch of a browser. */
 export interface BrowserLaunchOptions {
