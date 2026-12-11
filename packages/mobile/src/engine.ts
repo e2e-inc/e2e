@@ -89,16 +89,12 @@ export function mobile<Platform extends MobilePlatform>(options: MobileOptions<P
   if (platform !== 'ios' && platform !== 'android') {
     throw new ConfigurationError('INVALID_CONFIG', `mobile() needs platform: 'ios' or 'android', got ${JSON.stringify(platform) ?? 'no platform'}`);
   }
-  // An externally managed session lives in a daemon its owner started: the client only connects to it, never starting or
-  // replacing one, whatever a lease's client configuration asks.
-  const lifecycle = options.externallyManaged === true ? { daemonLifecycle: 'attach' as const } : {};
   const factory: ClientFactory = (session, connection) => {
     // A provider's local daemon must not inherit the user's remote-daemon connection.
     const local = connection?.client?.stateDir !== undefined && connection.daemon === undefined;
     return createAgentDeviceClient(
       obj({
         ...connection?.client,
-        ...lifecycle,
         session,
         daemonBaseUrl: local ? '' : connection?.daemon?.baseUrl,
         daemonAuthToken: local ? '' : connection?.daemon?.authToken,
