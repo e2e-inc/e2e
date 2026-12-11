@@ -345,4 +345,46 @@ describe('HttpCredentials', () => {
       { request: 'r-proxy-cdp', action: 'default' },
     ]);
   });
+
+  it('clears hop bookkeeping on terminal 304 responses and browsingContext.contextDestroyed without clearing active redirects', async () => {
+    const { sent, connection, emit } = fakeConnection({ rejectCdp: true });
+    const credentials = new HttpCredentials(
+      {},
+      (event) => (event.context === 'tab' || event.context === 'child-frame' || event.context === 'other-tab' ? { own: true, basicAuth: { username: 'preview', password: 'pw' } } : { own: false }),
+      true,
+    );
+    credentials.init('http://127.0.0.1:3000');
+    await credentials.attach(connection);
+    sent.length = 0;
+
+    // Record out-of-scope redirect hops (redirectCount 1) for both requests.
+    await emit('network.beforeRequestSent', sentHop('r-304', 'http://elsewhere.test/cached', 1));
+    await emit('network.beforeRequestSent', sentHop('r-302', 'http://elsewhere.test/redirect', 1));
+
+    // Terminal 304 clears the stored hop; 302 keeps it alive for the redirect chain.
+    await emit('network.responseCompleted', { request: { request: 'r-304' }, response: { status: 304 } });
+    await emit('network.responseCompleted', { request: { request: 'r-302' }, response: { status: 302 } });
+
+    await emit('network.authRequired', request('r-304', 'http://127.0.0.1:3000/cached', ['i1']));
+    await emit('network.authRequired', request('r-302', 'http://127.0.0.1:3000/redirect', ['i1']));
+    expect(sent.map(({ params }) => params)).toEqual([
+      { request: 'r-304', action: 'provideCredentials', credentials: { type: 'password', username: 'preview', password: 'pw' } },
+      { request: 'r-302', action: 'cancel' },
+    ]);
+    sent.length = 0;
+
+    // Destroying a browsing context clears its requests (and nested child frames) while preserving other tabs.
+    await emit('network.beforeRequestSent', { context: 'child-frame', isBlocked: false, redirectCount: 1, request: { request: 'r-child', url: 'http://elsewhere.test/f', headers: [] } });
+    await emit('network.beforeRequestSent', { context: 'other-tab', isBlocked: false, redirectCount: 1, request: { request: 'r-other', url: 'http://elsewhere.test/o', headers: [] } });
+    await emit('browsingContext.contextDestroyed', { context: 'tab', children: [{ context: 'child-frame', children: [] }] });
+
+    await emit('network.authRequired', request('r-302', 'http://127.0.0.1:3000/redirect', ['i1']));
+    await emit('network.authRequired', request('r-child', 'http://127.0.0.1:3000/f', ['i1'], [], 'child-frame'));
+    await emit('network.authRequired', request('r-other', 'http://127.0.0.1:3000/o', ['i1'], [], 'other-tab'));
+    expect(sent.map(({ params }) => params)).toEqual([
+      { request: 'r-302', action: 'provideCredentials', credentials: { type: 'password', username: 'preview', password: 'pw' } },
+      { request: 'r-child', action: 'provideCredentials', credentials: { type: 'password', username: 'preview', password: 'pw' } },
+      { request: 'r-other', action: 'cancel' },
+    ]);
+  });
 });

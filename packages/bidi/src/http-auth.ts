@@ -42,10 +42,11 @@ export interface RequestOwner {
 /** Resolves the owning handle and basic-auth credentials for a network event. */
 export type RequestResolver = (request: { readonly context: string | null; readonly userContext?: string | null | undefined }) => RequestOwner;
 
-/** One hop of a request's redirect chain: its URL, and how many redirects came before it. */
+/** One hop of a request's redirect chain: its URL, redirect count, and owning browsing context. */
 interface Hop {
   readonly url: string;
   readonly redirectCount: number;
+  readonly context: string | null;
 }
 
 /** A blocked `network.authRequired` challenge waiting briefly for Chromium's `goog:cdp.Fetch.authRequired` source (`Server` vs `Proxy`). */
@@ -299,7 +300,7 @@ export class HttpCredentials {
   private async installAuth(connection: BidiConnection): Promise<void> {
     if (this.authInstalled && this.attachedConnection === connection) return;
     await connection.send('session.subscribe', {
-      events: ['network.authRequired', 'network.beforeRequestSent', 'network.responseCompleted', 'network.fetchError'],
+      events: ['network.authRequired', 'network.beforeRequestSent', 'network.responseCompleted', 'network.fetchError', 'browsingContext.contextDestroyed'],
     });
     let hasCdpAuth = false;
     try {
@@ -352,7 +353,7 @@ export class HttpCredentials {
     }
     this.stops.push(
       connection.on('network.beforeRequestSent', (event) => {
-        this.hops.set(event.request.request, { url: event.request.url, redirectCount: event.redirectCount ?? 0 });
+        this.hops.set(event.request.request, { url: event.request.url, redirectCount: event.redirectCount ?? 0, context: event.context });
       }),
       connection.on('network.authRequired', (event) => {
         if (!event.isBlocked || !this.onlyOurs(event.intercepts)) return;
@@ -398,10 +399,13 @@ export class HttpCredentials {
         });
       }),
       connection.on('network.responseCompleted', (event) => {
-        if (event.response.status < 300 || event.response.status >= 400) this.clearRequest(event.request.request);
+        if (!REDIRECT_STATUSES.has(event.response.status)) this.clearRequest(event.request.request);
       }),
       connection.on('network.fetchError', (event) => {
         this.clearRequest(event.request.request);
+      }),
+      connection.on('browsingContext.contextDestroyed', (event) => {
+        this.clearDestroyedContexts(event);
       }),
     );
   }
@@ -440,6 +444,24 @@ export class HttpCredentials {
     }
   }
 
+  /** Clears redirect-hop and auth bookkeeping for every request belonging to a destroyed browsing context (and its nested frames). */
+  private clearDestroyedContexts(info: { readonly context: string; readonly children?: readonly { readonly context: string; readonly children?: readonly unknown[] | null }[] | null }): void {
+    const destroyed = new Set<string>();
+    const collect = (node: { readonly context: string; readonly children?: readonly unknown[] | null }): void => {
+      destroyed.add(node.context);
+      if (!Array.isArray(node.children)) return;
+      for (const child of node.children) {
+        if (isRecord(child) && typeof child['context'] === 'string') {
+          collect(child as { readonly context: string; readonly children?: readonly unknown[] | null });
+        }
+      }
+    };
+    collect(info);
+    for (const [request, hop] of Array.from(this.hops)) {
+      if (hop.context !== null && destroyed.has(hop.context)) this.clearRequest(request);
+    }
+  }
+
   private stopListeners(): void {
     for (const stop of this.stops) stop();
     this.stops = [];
@@ -456,10 +478,10 @@ export class HttpCredentials {
   }
 
   /** The hop a challenge came from: the newest one its request sent, when the browser reported that one already. */
-  private hopOf(event: { readonly redirectCount?: number; readonly request: { readonly request: string; readonly url: string } }): Hop {
+  private hopOf(event: { readonly context: string | null; readonly redirectCount?: number; readonly request: { readonly request: string; readonly url: string } }): Hop {
     const count = event.redirectCount ?? 0;
     const sent = this.hops.get(event.request.request);
-    return sent !== undefined && sent.redirectCount >= count ? sent : { url: event.request.url, redirectCount: count };
+    return sent !== undefined && sent.redirectCount >= count ? sent : { url: event.request.url, redirectCount: count, context: event.context };
   }
 
   /**
@@ -484,6 +506,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** How long an ambiguous Chromium `network.authRequired` waits for `goog:cdp.Fetch.authRequired` before failing closed. */
 const CDP_AUTH_SOURCE_TIMEOUT_MS = 500;
+/** HTTP status codes that trigger an automatic redirect hop; terminal 3xx responses (such as 304 Not Modified) end the request. */
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /** Extracts the inner CDP `params` object from a `goog:cdp.*` event payload. */
 function cdpEventParams(raw: unknown): Record<string, unknown> | undefined {
