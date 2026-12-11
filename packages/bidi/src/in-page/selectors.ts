@@ -173,10 +173,18 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     return { kind: 'lax', matcher: (value) => value.normalized.toLowerCase().indexOf(lower) !== -1 };
   };
 
+  const pristineRecord = Reflect.get(globalThis, 'e2e.pristine') as unknown;
+  const pristineFn = <F extends (...args: never[]) => unknown>(name: string): F | undefined => {
+    if (typeof pristineRecord !== 'object' || pristineRecord === null) return undefined;
+    const value = Reflect.get(pristineRecord, name) as unknown;
+    return typeof value === 'function' ? (value as F) : undefined;
+  };
+  const pristineCreateExpression = pristineFn<Document['createExpression']>('createExpression');
+  const pristineEvaluateXPath = pristineFn<Document['evaluate']>('evaluateXPath');
   const validateXPath = (body: string): void => {
     const doc = root.ownerDocument ?? (root as Document);
     const nativeDoc = typeof Document !== 'undefined' && doc instanceof Document;
-    const createExpr = nativeDoc ? Document.prototype.createExpression : doc.createExpression;
+    const createExpr = nativeDoc ? (pristineCreateExpression ?? Document.prototype.createExpression) : doc.createExpression;
     if (typeof createExpr === 'function') {
       try {
         createExpr.call(doc, body, null);
@@ -185,7 +193,7 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
       }
       return;
     }
-    const evalXPath = nativeDoc ? Document.prototype.evaluate : doc.evaluate;
+    const evalXPath = nativeDoc ? (pristineEvaluateXPath ?? Document.prototype.evaluate) : doc.evaluate;
     try {
       evalXPath.call(doc, body, doc.createDocumentFragment(), null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
     } catch (error) {
@@ -771,10 +779,27 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
         }
       }
     } else {
+      const trail: Element[] = [];
       for (let parent = parentOf(el, context); parent !== null; parent = parentOf(parent, context)) {
         if (matchesCompound(parent, compound, context) && matchesBefore(parent, complex, index - 1, context, memo)) {
           matched = true;
           break;
+        }
+        const known = memo?.get(parent)?.get(index);
+        if (known !== undefined) {
+          matched = known;
+          break;
+        }
+        trail.push(parent);
+      }
+      if (memo !== undefined) {
+        for (const node of trail) {
+          let perNode = memo.get(node);
+          if (perNode === undefined) {
+            perNode = new Map<number, boolean>();
+            memo.set(node, perNode);
+          }
+          perNode.set(index, matched);
         }
       }
     }
@@ -793,12 +818,43 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
     scope.nodeType === 1 ? (scope as Element).parentElement ?? ((scope as Element).parentNode as ShadowRoot | null)?.host ?? null : null;
 
   const needsMemo = (complex: Complex): boolean => complex.length > 2 || complex.some((compound, idx) => idx > 0 && (compound.combinator === '' || compound.combinator === '~'));
+  type BeforeMemo = Map<Element, Map<number, boolean>>;
+  /**
+   * Shared ancestor/sibling memos per `(complex, scope, original, pierce)` within one `querySelectorAll` call,
+   * so candidates checked by `:is()`, `:where()`, or `:not()` reuse prior scans without crossing scope boundaries.
+   */
+  const complexMemos = new WeakMap<Complex, Map<Document | Element, Map<Document | Element, [BeforeMemo | undefined, BeforeMemo | undefined]>>>();
+  const memoFor = (complex: Complex, context: Context): BeforeMemo | undefined => {
+    if (!needsMemo(complex)) return undefined;
+    let byScope = complexMemos.get(complex);
+    if (byScope === undefined) {
+      byScope = new Map();
+      complexMemos.set(complex, byScope);
+    }
+    let byOriginal = byScope.get(context.scope);
+    if (byOriginal === undefined) {
+      byOriginal = new Map();
+      byScope.set(context.scope, byOriginal);
+    }
+    let pair = byOriginal.get(context.original);
+    if (pair === undefined) {
+      pair = [undefined, undefined];
+      byOriginal.set(context.original, pair);
+    }
+    const slot = context.pierce ? 1 : 0;
+    let memo = pair[slot];
+    if (memo === undefined) {
+      memo = new Map();
+      pair[slot] = memo;
+    }
+    return memo;
+  };
 
   /** Whether `el` matches one complex selector in the context, as Playwright's evaluator `matches` does: `:scope` in it can match the scope itself. */
   const matchesComplex = (el: Element, complex: Complex, context: Context): boolean => {
     const widened = hasScopeClause(complex) ? widen(context.scope) : null;
     const inner: Context = widened === null ? context : { ...context, scope: widened };
-    const memo = needsMemo(complex) ? new Map<Element, Map<number, boolean>>() : undefined;
+    const memo = memoFor(complex, inner);
     return matchesCompound(el, complex[complex.length - 1]!, inner) && matchesBefore(el, complex, complex.length - 2, inner, memo);
   };
 
@@ -865,7 +921,7 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
   const queryIn = (outer: Context, complex: Complex): Element[] => {
     const widened = hasScopeClause(complex) ? widen(outer.scope) : null;
     const context: Context = widened === null ? outer : { ...outer, scope: widened };
-    const memo = needsMemo(complex) ? new Map<Element, Map<number, boolean>>() : undefined;
+    const memo = memoFor(complex, context);
     return candidatesOf(context, complex[complex.length - 1]!).filter((el) => matchesBefore(el, complex, complex.length - 2, context, memo));
   };
 
@@ -880,7 +936,7 @@ export const querySelectorAllFunction = (selector: string, root: Document | Elem
   const queryXPath = (scope: Document | Element, body: string): Element[] => {
     const expression = body.startsWith('/') && scope.nodeType !== 9 ? `.${body}` : body;
     const doc = scope.ownerDocument ?? (scope as Document);
-    const evalXPath = typeof Document !== 'undefined' && doc instanceof Document ? Document.prototype.evaluate : doc.evaluate;
+    const evalXPath = typeof Document !== 'undefined' && doc instanceof Document ? (pristineEvaluateXPath ?? Document.prototype.evaluate) : doc.evaluate;
     let result: XPathResult;
     try {
       result = evalXPath.call(doc, expression, scope, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);

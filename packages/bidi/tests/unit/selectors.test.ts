@@ -439,10 +439,15 @@ describe('querySelectorAll in the page', () => {
     const siblings: Spec[] = Array.from({ length: count }, (_, i) => ['p', { id: `p${i}` }]);
     const none = build([['html', {}, ['div', { id: 'wrap' }, ...siblings]]]);
     expect(query('span ~ p', none)).toEqual([]);
+    // Sharing the memo across :is()/:where()/:not() keeps nested sibling scans linear too.
+    expect(query('p:is(span ~ p)', none)).toEqual([]);
+    expect(query('p:not(span ~ p)', none)).toHaveLength(count);
     const withMatch = build([['html', {}, ['div', { id: 'wrap' }, ...siblings.slice(0, 2_500), ['span', { id: 'mid' }], ...siblings.slice(2_500)]]]);
     const found = query('span ~ p', withMatch);
     expect(found).toHaveLength(2_500);
     expect(found[0]).toBe('p2500');
     expect(found[found.length - 1]).toBe(`p${count - 1}`);
+    expect(query('p:is(span ~ p)', withMatch)).toEqual(found);
+    expect(query('p:not(span ~ p)', withMatch)).toHaveLength(2_500);
   });
 });

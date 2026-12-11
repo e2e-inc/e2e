@@ -185,6 +185,36 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
     }
   });
 
+  it('refreshes when two queries in the same batch hit the same unread element and isolates pins from concurrent reads', async () => {
+    const { context } = await browser.connection.send('browsingContext.create', { type: 'tab', userContext });
+    try {
+      await browser.connection.send('browsingContext.navigate', {
+        context,
+        url: `data:text/html,${encodeURIComponent('<!doctype html><html id="h"><head><title>t</title></head><body id="bd"><button id="b">Go</button></body></html>')}`,
+        wait: 'complete',
+      });
+      const pageTab = new Tab(browser.connection, context);
+      const expr: LocatorExpression = {
+        kind: 'filter',
+        source: css('html, body'),
+        has: {
+          kind: 'union',
+          left: { kind: 'filter', source: css('head'), has: css('xpath=./title') },
+          right: { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } },
+        },
+        hasNot: css('xpath=../head/title'),
+      };
+      const [first, second] = await Promise.all([
+        locateInTab(pageTab, readContext(), expr, Date.now() + 10_000),
+        locateInTab(pageTab, readContext(), css('#b'), Date.now() + 10_000),
+      ]);
+      expect(first.nodes.map((node) => node.attributes?.['id'])).toEqual(['h', 'bd']);
+      expect(second.nodes.map((node) => node.attributes?.['id'])).toEqual(['b']);
+    } finally {
+      await browser.connection.send('browsingContext.close', { context });
+    }
+  });
+
   it('orders selector matches inside a form with an input named children', async () => {
     const { context } = await browser.connection.send('browsingContext.create', { type: 'tab', userContext });
     try {
@@ -205,7 +235,7 @@ describe.each(['chromium', 'firefox'] as const)('locate on %s', (name) => {
     try {
       await browser.connection.send('browsingContext.navigate', {
         context,
-        url: `data:text/html,${encodeURIComponent('<script>window.XPathResult = undefined; document.createExpression = () => { throw new Error("hijacked"); };</script><div id="panel"><button id="btn">Go</button></div>')}`,
+        url: `data:text/html,${encodeURIComponent('<script>window.XPathResult = undefined; Document.prototype.createExpression = () => { throw new Error("hijacked"); }; document.createExpression = () => { throw new Error("hijacked"); };</script><div id="panel"><button id="btn">Go</button></div>')}`,
         wait: 'complete',
       });
       const { nodes } = await locateInTab(new Tab(browser.connection, context), readContext(), css('xpath=.//button', css('#panel')), Date.now() + 10_000);

@@ -68,6 +68,10 @@ const PRISTINE_PRELOAD = `() => {
   if (Object.prototype.hasOwnProperty.call(globalThis, key)) return;
   const pristine = Object.create(null);
   for (const name of ${JSON.stringify(PRISTINE_GLOBALS)}) pristine[name] = globalThis[name];
+  if (typeof globalThis.Document === 'function' && globalThis.Document.prototype !== undefined) {
+    pristine.createExpression = globalThis.Document.prototype.createExpression;
+    pristine.evaluateXPath = globalThis.Document.prototype.evaluate;
+  }
   Object.defineProperty(globalThis, key, { value: Object.freeze(pristine), enumerable: false, configurable: false, writable: false });
 }`;
 
@@ -89,7 +93,7 @@ export interface PageLibrary {
    * (`ReadAnswer.roles`), and with `labels`, the labels a label query for a
    * pattern searches (`ReadAnswer.labels`).
    */
-  read(options: ReadOptions, selectors: readonly string[], roles: boolean, labels: boolean, keepPinned?: boolean): ReadAnswer;
+  read(options: ReadOptions, selectors: readonly string[], roles: boolean, labels: boolean, pinKey?: string): ReadAnswer;
   /**
    * For each query, the elements its selector matches searched from each
    * element a read stamped with an id in its scopes, as Playwright searches
@@ -97,7 +101,9 @@ export interface PageLibrary {
    * One call answers every query a locate asks of the document at once, so
    * a `filter({ has })` over many matches sends the library once.
    */
-  queryWithin(queries: readonly ScopedQuery[]): readonly ScopedMatches[];
+  queryWithin(queries: readonly ScopedQuery[], pinKey?: string): readonly ScopedMatches[];
+  /** Drops the unread-pin and listed-id state kept for one locate once it finishes refreshing. */
+  releasePins(pinKey: string): void;
   op<K extends keyof NodeOps>(id: string, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]>;
   /** Runs one node operation on the focused element, through open and recorded shadow roots; null when nothing holds focus. */
   focused<K extends keyof NodeOps>(name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]> | null;
@@ -239,25 +245,29 @@ const LIBRARY = `(() => {
     }
     return false;
   };
-  const pinned = new Set();
-  let lastListed = null;
+  const MAX_LOCATE_STATE = 32;
+  const rememberKey = (map, key, value) => {
+    if (!map.has(key) && map.size >= MAX_LOCATE_STATE) map.delete(map.keys().next().value);
+    map.set(key, value);
+  };
+  const pinsByLocate = new Map();
+  const listedByLocate = new Map();
   return {
-    read(options, selectors, roles, labels, keepPinned) {
+    read(options, selectors, roles, labels, pinKey) {
       if (document.documentElement === null) throw new Error(NO_ROOT);
       // No prototype: __proto__ is a selector too, and an entry like any other.
       const matched = Object.create(null);
       const invalid = Object.create(null);
       const keep = new Set();
+      const pins = options.mode.kind === 'all' && pinKey !== undefined ? pinsByLocate.get(pinKey) : undefined;
       let keptPinned = 0;
-      if (options.mode.kind === 'all') {
-        if (keepPinned === true) {
-          for (const el of pinned) {
-            if (el.isConnected) {
-              keep.add(el);
-              keptPinned += 1;
-            }
+      if (pins !== undefined) {
+        for (const el of pins) {
+          if (el.isConnected) {
+            keep.add(el);
+            keptPinned += 1;
           }
-        } else pinned.clear();
+        }
       }
       for (const selector of selectors) {
         try {
@@ -269,7 +279,7 @@ const LIBRARY = `(() => {
       }
       const read = readSemantics(document.documentElement, { ...options, registry: ${JSON.stringify(REGISTRY_KEY)}, keep });
       const listed = new Set(read.ids);
-      if (options.mode.kind === 'all') lastListed = listed;
+      if (options.mode.kind === 'all' && pinKey !== undefined) rememberKey(listedByLocate, pinKey, listed);
       const selected = Object.create(null);
       const counts = Object.create(null);
       for (const selector in matched) {
@@ -287,7 +297,7 @@ const LIBRARY = `(() => {
         selected,
         counts,
         invalid,
-        ...(keepPinned === true ? { keptPinned } : {}),
+        ...(pins !== undefined ? { keptPinned } : {}),
       };
       const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
       if (roles) {
@@ -305,7 +315,9 @@ const LIBRARY = `(() => {
       }
       return [JSON.stringify(meta), ...read.frames];
     },
-    queryWithin(queries) {
+    queryWithin(queries, pinKey) {
+      const listed = pinKey !== undefined ? (listedByLocate.get(pinKey) ?? null) : null;
+      let pins = pinKey !== undefined ? pinsByLocate.get(pinKey) : undefined;
       return queries.map(([selector, scopes]) => {
         const ids = [];
         let unlisted = 0;
@@ -321,17 +333,27 @@ const LIBRARY = `(() => {
         }
         for (const el of found) {
           const id = el[REF_KEY];
-          if (id !== undefined && (lastListed === null || lastListed.has(id))) ids.push(id);
+          if (id !== undefined && (listed === null || listed.has(id))) ids.push(id);
           else if (isUnread(el)) {
-            if (!pinned.has(el)) {
-              pinned.add(el);
-              pinnedNew += 1;
+            if (pinKey !== undefined) {
+              if (pins === undefined) {
+                pins = new Set();
+                rememberKey(pinsByLocate, pinKey, pins);
+              }
+              if (!pins.has(el)) {
+                pins.add(el);
+                pinnedNew += 1;
+              }
             }
             unread += 1;
           } else unlisted += 1;
         }
         return unread > 0 ? { ids, unlisted, unread, pinnedNew } : { ids, unlisted };
       });
+    },
+    releasePins(pinKey) {
+      pinsByLocate.delete(pinKey);
+      listedByLocate.delete(pinKey);
     },
     op(id, name, args) {
       return nodeOp(element(id), name, args);
@@ -533,8 +555,8 @@ export async function focusedFrame(connection: BidiConnection, context: string):
 }
 
 /** Reads one document of a browsing context. */
-export async function pageRead(connection: BidiConnection, context: string, options: ReadOptions, selectors: readonly string[], roles = false, labels = false, keepPinned = false): Promise<ReadAnswer> {
-  const result = await callFunction(connection, context, 'read', keepPinned ? [options, selectors, roles, labels, true] : [options, selectors, roles, labels]);
+export async function pageRead(connection: BidiConnection, context: string, options: ReadOptions, selectors: readonly string[], roles = false, labels = false, pinKey?: string): Promise<ReadAnswer> {
+  const result = await callFunction(connection, context, 'read', pinKey !== undefined ? [options, selectors, roles, labels, pinKey] : [options, selectors, roles, labels]);
   const items = result.type === 'array' && Array.isArray(result.value) ? (result.value as RemoteValue[]) : [];
   const first = items[0];
   if (first?.type !== 'string' || typeof first.value !== 'string') throw new PageCallError('the page answered the read with no data');

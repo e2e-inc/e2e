@@ -101,8 +101,8 @@ interface Walk {
   readonly deadline: number;
   /** Whether the caller still waits for this read: false after timeout or cancellation. */
   readonly live?: () => boolean;
-  /** Whether to include elements pinned by an earlier scoped query in the same locate. */
-  readonly keepPinned?: boolean;
+  /** Per-locate key scoping unread pins and listed ids in the page library so concurrent reads never clear each other's pins. */
+  readonly pinKey?: string;
 }
 
 /** Reads of one document that did not answer by their deadline: a frame's leaves the tree incomplete, the tab's fails the read. */
@@ -149,7 +149,7 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
         },
         hold: () => () => undefined,
       },
-      () => pageRead(walk.tab.connection, browsingContext, options, walk.selectors, walk.roles === true, walk.labels === true, walk.keepPinned === true),
+      () => pageRead(walk.tab.connection, browsingContext, options, walk.selectors, walk.roles === true, walk.labels === true, walk.pinKey),
     ),
     documentDeadline,
     readMessage,
@@ -485,6 +485,9 @@ class NeedsRefresh extends Error {
   }
 }
 
+/** Monotonic per-locate key so each locate keeps its own unread-pin state in the page library. */
+let nextPinKey = 0;
+
 /** Searches `selector` from each of `scopes`, the ids of elements a read stamped, in one document: the ids of its matches. */
 type ScopedSearch = (browsingContext: string, selector: string, scopes: readonly string[]) => Promise<ReadonlySet<string>>;
 
@@ -503,6 +506,8 @@ function scopedSearch(
   deadline: number,
   isLive: () => boolean,
   hasCaptured: (browsingContext: string, id: string) => boolean,
+  pinKey: string,
+  onPinnedNew: () => void,
 ): ScopedSearch {
   interface Pending {
     readonly selector: string;
@@ -537,6 +542,7 @@ function scopedSearch(
               browsingContext,
               'queryWithin',
               batch.map(({ selector, scopes }) => [selector, scopes.map(toPage)] as const),
+              pinKey,
             ),
         ),
         callDeadline,
@@ -557,7 +563,10 @@ function scopedSearch(
       if (answer === undefined) each.reject(stale('the page answered the scoped selector queries in part'));
       else if (answer.invalid !== undefined) each.reject(selectorError(each.selector, answer.invalid));
       else if (answer.unlisted > 0) each.reject(stale('the page changed between the read and the scoped selector query'));
-      else if ((answer.unread ?? 0) > 0) each.reject((answer.pinnedNew ?? 0) > 0 ? new NeedsRefresh() : stale('the page changed between the read and the scoped selector query'));
+      else if ((answer.unread ?? 0) > 0) {
+        if ((answer.pinnedNew ?? 0) > 0) onPinnedNew();
+        each.reject(new NeedsRefresh());
+      }
       else {
         const normalized = answer.ids.map((id) => (top && id === tab.rootPageId ? ROOT_ID : id));
         if (normalized.some((id) => !hasCaptured(browsingContext, id))) {
@@ -731,21 +740,37 @@ export async function locateInTab(
   const selectors = [...readSelectors(expression, new Set())];
   const roles = anyPart(expression, isRoleQuery);
   const labels = anyPart(expression, isLabelPatternQuery);
+  nextPinKey += 1;
+  const pinKey = String(nextPinKey);
   let previousKept = 0;
-  for (let refresh = 0; ; refresh += 1) {
-    const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, labels, deadline, live: isLive, keepPinned: refresh > 0 }, tab.context, [], LOCATE_ID_BLOCK);
-    if (refresh > 0 && read.keptPinned <= previousKept) {
-      throw stale('the page changed between the read and the scoped selector query');
-    }
-    previousKept = read.keptPinned;
-    const byId = new Map<string, SemanticNode>();
-    const index = (node: SemanticNode): void => {
-      byId.set(node.ref.id, node);
-      for (const child of node.children ?? []) index(child);
-    };
-    index(read.tree);
-    const queryWithin = scopedSearch(tab, deadline, isLive, (browsingContext, id) => read.documentOf.get(id) === browsingContext);
-    const offTree = (node: SemanticNode): boolean => read.ariaHidden.has(node.ref.id);
+  let refreshed = false;
+  const touchedContexts = new Set<string>();
+  try {
+    for (let refresh = 0; ; refresh += 1) {
+      const read = await capture({ tab, context, mode: 'all', enterFrames: framed, selectors, roles, labels, deadline, live: isLive, pinKey }, tab.context, [], LOCATE_ID_BLOCK);
+      for (const ctx of read.documentOf.values()) touchedContexts.add(ctx);
+      if (refresh > 0 && read.keptPinned <= previousKept) {
+        throw stale('the page changed between the read and the scoped selector query');
+      }
+      previousKept = read.keptPinned;
+      const byId = new Map<string, SemanticNode>();
+      const index = (node: SemanticNode): void => {
+        byId.set(node.ref.id, node);
+        for (const child of node.children ?? []) index(child);
+      };
+      index(read.tree);
+      let pinnedNewInPass = false;
+      const queryWithin = scopedSearch(
+        tab,
+        deadline,
+        isLive,
+        (browsingContext, id) => read.documentOf.get(id) === browsingContext,
+        pinKey,
+        () => {
+          pinnedNewInPass = true;
+        },
+      );
+      const offTree = (node: SemanticNode): boolean => read.ariaHidden.has(node.ref.id);
   const answers = new Map<string, ReadonlySet<string>>();
   for (const [selector, ids] of read.selected) answers.set(selector, ids);
   /**
@@ -1003,20 +1028,28 @@ export async function locateInTab(
         return { ...part, left: await rewrite(part.left, scope, root), right: await rewrite(part.right, scope, root) };
     }
   };
-    let resolved: LocatorExpression;
-    try {
-      resolved = anyPart(expression, needsRewrite) ? await rewrite(expression, tab.context) : expression;
-    } catch (cause) {
-      if (cause instanceof NeedsRefresh && isLive()) continue;
-      if (cause instanceof NeedsRefresh) throw stale('the page changed between the read and the scoped selector query');
-      throw cause;
+      let resolved: LocatorExpression;
+      try {
+        resolved = anyPart(expression, needsRewrite) ? await rewrite(expression, tab.context) : expression;
+      } catch (cause) {
+        if (cause instanceof NeedsRefresh && pinnedNewInPass && isLive()) {
+          refreshed = true;
+          continue;
+        }
+        if (cause instanceof NeedsRefresh) throw stale('the page changed between the read and the scoped selector query');
+        throw cause;
+      }
+      const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', offTree, custom: answerIn(documentIn(resolved) ?? tab.context) });
+      // A read that left a frame out (one that closed under it, stalled, or sits too deep) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline, unless the page counted no element its selectors match.
+      if (read.truncated && nodes.length === 0 && !provenAbsent(expression, read.answer.counts, read.selected)) {
+        throw stale('the page was read only in part (a frame that changed under the read, did not answer, or is nested too deep), so no match does not show the element is absent');
+      }
+      const screen: EngineSnapshot = { location: read.answer.href, root: read.tree, viewport: read.answer.viewport, ...(read.truncated ? { truncated: true } : {}) };
+      return { nodes, screen };
     }
-    const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', offTree, custom: answerIn(documentIn(resolved) ?? tab.context) });
-    // A read that left a frame out (one that closed under it, stalled, or sits too deep) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline, unless the page counted no element its selectors match.
-    if (read.truncated && nodes.length === 0 && !provenAbsent(expression, read.answer.counts, read.selected)) {
-      throw stale('the page was read only in part (a frame that changed under the read, did not answer, or is nested too deep), so no match does not show the element is absent');
+  } finally {
+    if (refreshed) {
+      for (const ctx of touchedContexts) void pageCall(tab.connection, ctx, 'releasePins', pinKey).catch(() => undefined);
     }
-    const screen: EngineSnapshot = { location: read.answer.href, root: read.tree, viewport: read.answer.viewport, ...(read.truncated ? { truncated: true } : {}) };
-    return { nodes, screen };
   }
 }
