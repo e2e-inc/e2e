@@ -97,41 +97,65 @@ export class AttemptClock {
   private async callNow(call: ClockCall, engineCall: EngineCall): Promise<void> {
     const label = `context.clock.${call.method}`;
     await withBudget(engineCall, label, async (budget) => {
-      if (call.method === 'pauseAt' && call.ms < ((await this.now()) ?? -Infinity)) throw pausedInThePast(label);
+      const connection = this.host.connection();
+      const heldContexts: string[] = [];
+      const releaseHeld = async (): Promise<void> => {
+        if (heldContexts.length === 0) return;
+        const toRelease = heldContexts.splice(0);
+        await Promise.all(toRelease.map((context) => abortPause(connection, context)));
+      };
+      if (call.method === 'pauseAt') {
+        // Phase 1: validate and hold every live realm steady before committing preloads or running callbacks.
+        const preContexts = await this.contexts();
+        if (preContexts.length > 0 && this.entries.length > 0) {
+          const holds = await budget.send(() => Promise.all(preContexts.map(async (context) => ({ context, status: await holdForPause(connection, context, this.browser, call.ms) }))));
+          for (const hold of holds) {
+            if (hold.status === 'ok') heldContexts.push(hold.context);
+          }
+          if (holds.some((hold) => hold.status === 'past')) {
+            await releaseHeld();
+            throw pausedInThePast(label);
+          }
+        }
+      }
       const entry: ClockEntry = { method: call.method, ms: 'ms' in call ? call.ms : 0, at: Date.now(), seq: this.nextSeq++ };
       let removeEntryPreload: (() => Promise<void>) | undefined;
-      // The preload scripts first, so a document that starts while the call runs gets the entry from them.
-      await budget.send(async () => {
-        if (!this.installed) {
-          await this.host.addPreload(clockPreload(this.browser));
-          this.installed = true;
-          // The step may have ended while the browser took the clock: add nothing to the log once it did.
-          budget.check();
-        }
-        this.entries.push(entry);
-        try {
-          const undo = await this.host.addPreload(entryPreload(entry));
-          if (typeof undo === 'function') removeEntryPreload = undo;
-        } catch (cause) {
-          this.dropEntry(entry);
-          throw cause;
-        }
-      });
-      budget.check();
-      const connection = this.host.connection();
-      const contexts = await this.contexts();
-      const failures = await budget.send(() => Promise.all(contexts.map((context) => runEntry(connection, context, this.browser, entry))));
-      const failure = failures.find((text) => text !== undefined);
-      if (failure !== undefined) {
-        if (call.method === 'pauseAt' && failure.includes('Cannot fast-forward to the past')) {
+      try {
+        // The preload scripts first, so a document that starts while the call runs gets the entry from them.
+        await budget.send(async () => {
+          if (!this.installed) {
+            await this.host.addPreload(clockPreload(this.browser));
+            this.installed = true;
+            // The step may have ended while the browser took the clock: add nothing to the log once it did.
+            budget.check();
+          }
+          this.entries.push(entry);
+          try {
+            const undo = await this.host.addPreload(entryPreload(entry));
+            if (typeof undo === 'function') removeEntryPreload = undo;
+          } catch (cause) {
+            this.dropEntry(entry);
+            throw cause;
+          }
+        });
+        budget.check();
+        const contexts = await this.contexts();
+        const results = await budget.send(() => Promise.all(contexts.map((context) => runEntry(connection, context, this.browser, entry))));
+        heldContexts.length = 0;
+        const past = results.some((result) => result.kind === 'past');
+        if (past) {
           this.dropEntry(entry);
           await removeEntryPreload?.();
+          throw pausedInThePast(label);
         }
-        throw clockFailure(label, call.method, failure);
+        const failure = results.find((result): result is { readonly kind: 'error'; readonly text: string } => result.kind === 'error');
+        if (failure !== undefined) throw clockFailure(label, call.method, failure.text);
+      } catch (cause) {
+        await releaseHeld();
+        throw cause;
       }
     });
   }
-
   /** Removes one log entry by identity, safe even when another call has already appended after it. */
   private dropEntry(entry: ClockEntry): void {
     const index = this.entries.indexOf(entry);
@@ -206,22 +230,24 @@ function entryPreload(entry: ClockEntry): string {
 
 /**
  * The function that runs one entry in a document, installing the clock there
- * first if needed: null, or the text of what a timer threw. The page answers
- * the text itself, since Firefox cannot describe an error whose stack it
- * lost and fails the call instead.
+ * first if needed: a JSON-encoded structured outcome distinguishing past-time
+ * validation from page timer exceptions.
  */
 const RUN_ENTRY = `async function (browser, entry) {
   const clock = (${pageClock.toString()})(browser);
-  try {
-    await clock.run(JSON.parse(entry));
-    return null;
-  } catch (error) {
-    try {
-      return error instanceof Error ? error.name + ': ' + error.message : String(error);
-    } catch {
-      return 'a value that has no text';
-    }
-  }
+  return JSON.stringify(await clock.runStructured(JSON.parse(entry)));
+}`;
+
+/** Phase 1 of `pauseAt`: validates and holds the realm steady without running callbacks. */
+const HOLD_PAUSE = `async function (browser, targetMs) {
+  const clock = (${pageClock.toString()})(browser);
+  return await clock.holdForPause(targetMs);
+}`;
+
+/** Reverses a `HOLD_PAUSE` when another realm rejected the pause or the step ended before commit. */
+const ABORT_PAUSE = `function () {
+  const clock = globalThis[Symbol.for('e2e.bidi.clock')];
+  if (clock !== undefined) clock.abortPause();
 }`;
 
 /** The function that reads a document's clock, or null where it has none. */
@@ -230,12 +256,53 @@ const READ_NOW = `function () {
   return clock === undefined ? null : clock.now();
 }`;
 
+/** Structured result of running one entry in a browsing context. */
+type RunOutcome = { readonly kind: 'ok' } | { readonly kind: 'past' } | { readonly kind: 'error'; readonly text: string };
+
+/** Holds one browsing context steady for `pauseAt` validation; `'gone'` when the document navigated or closed. */
+async function holdForPause(connection: BidiConnection, context: string, browser: string, targetMs: number): Promise<'ok' | 'past' | 'gone'> {
+  try {
+    const answer = await connection.send('script.callFunction', {
+      functionDeclaration: HOLD_PAUSE,
+      target: { context },
+      arguments: [
+        { type: 'string', value: browser },
+        { type: 'number', value: targetMs },
+      ],
+      awaitPromise: true,
+      resultOwnership: 'none',
+    });
+    if (answer.type === 'exception') return 'gone';
+    const result = answer.result as { readonly type: string; readonly value?: unknown };
+    return result.type === 'string' && result.value === 'past' ? 'past' : 'ok';
+  } catch (cause) {
+    if (frameGone(cause)) return 'gone';
+    throw cause;
+  }
+}
+
+/** Releases a realm held by `holdForPause`; ignores frames that already navigated or closed. */
+async function abortPause(connection: BidiConnection, context: string): Promise<void> {
+  try {
+    await connection.send('script.callFunction', {
+      functionDeclaration: ABORT_PAUSE,
+      target: { context },
+      arguments: [],
+      awaitPromise: false,
+      resultOwnership: 'none',
+    });
+  } catch {
+    // Best-effort resume; a frame that closed needs nothing resumed.
+  }
+}
+
 /**
- * Runs one entry in a browsing context: the text of what it threw, or
- * undefined. A context that navigated or closed under the call has no
- * document to run it in, and a new document gets the entry from its preload.
+ * Runs one entry in a browsing context: structured outcome distinguishing
+ * past-time validation from page timer exceptions. A context that navigated or
+ * closed under the call has no document to run it in, and a new document gets
+ * the entry from its preload.
  */
-async function runEntry(connection: BidiConnection, context: string, browser: string, entry: ClockEntry): Promise<string | undefined> {
+async function runEntry(connection: BidiConnection, context: string, browser: string, entry: ClockEntry): Promise<RunOutcome> {
   try {
     const answer = await connection.send('script.callFunction', {
       functionDeclaration: RUN_ENTRY,
@@ -247,15 +314,28 @@ async function runEntry(connection: BidiConnection, context: string, browser: st
       awaitPromise: true,
       resultOwnership: 'none',
     });
-    if (answer.type === 'exception') return answer.exceptionDetails.text;
+    if (answer.type === 'exception') return { kind: 'error', text: answer.exceptionDetails.text };
     const result = answer.result as { readonly type: string; readonly value?: unknown };
-    return result.type === 'string' && typeof result.value === 'string' ? result.value : undefined;
+    if (result.type === 'string' && typeof result.value === 'string') {
+      try {
+        const parsed: unknown = JSON.parse(result.value);
+        if (typeof parsed === 'object' && parsed !== null) {
+          const kind = Reflect.get(parsed, 'kind');
+          const text = Reflect.get(parsed, 'text');
+          if (kind === 'ok') return { kind: 'ok' };
+          if (kind === 'past') return { kind: 'past' };
+          if (kind === 'error' && typeof text === 'string') return { kind: 'error', text };
+        }
+      } catch {
+        return { kind: 'error', text: result.value };
+      }
+    }
+    return { kind: 'ok' };
   } catch (cause) {
-    if (frameGone(cause)) return undefined;
+    if (frameGone(cause)) return { kind: 'ok' };
     throw cause;
   }
 }
-
 /** The time one browsing context's clock reads, or undefined where it has none or the document went away. */
 async function readNow(connection: BidiConnection, context: string): Promise<number | undefined> {
   try {
@@ -276,19 +356,17 @@ async function readNow(connection: BidiConnection, context: string): Promise<num
 }
 
 /**
- * Classifies an exception a clock call threw in a page. `pauseAt` before
- * the clock's current time is the test's argument. Anything else a call that
- * runs timers reports was thrown by page code one of them ran:
- * `EVALUATE_FAILED`, as `@e2e-dev/web` reports it. A call that runs no timer
- * failing is the engine's.
+ * Classifies an exception a clock call threw in a page. A call that runs
+ * timers reports what page code threw as `EVALUATE_FAILED`, as `@e2e-dev/web`
+ * reports it; past-time validation is handled by the structured `past` outcome
+ * so a callback's message text can never be misclassified as `INVALID_ARGUMENT`.
  */
-export function clockFailure(label: string, method: ClockCall['method'], text: string): Error {
+export function clockFailure(label: string, method: ClockCall['method'], text: string, past = false): Error {
+  if (past) return pausedInThePast(label);
   const first = text.split('\n', 1)[0]!;
-  if (method === 'pauseAt' && first.endsWith('Cannot fast-forward to the past')) return pausedInThePast(label);
   if (RUNS_TIMERS.has(method)) return new TestError('EVALUATE_FAILED', `${label}: a page timer threw: ${first}`);
   return new Error(`the page clock failed: ${first}`);
 }
-
 /** `pauseAt` to a time before the clock's current time: the test's argument, refused. */
 function pausedInThePast(label: string): TestError {
   return new TestError('INVALID_ARGUMENT', `${label}: the time is before the clock's current time`);

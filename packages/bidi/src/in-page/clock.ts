@@ -29,10 +29,19 @@ export interface PageClock {
   now(): number;
   /** Queues an entry a preload script carries, replayed on the clock's next read. */
   log(entry: ClockEntry): void;
+  /**
+   * Phase 1 of `pauseAt`: validates `targetMs` and holds a running realm steady
+   * without firing timers, returning `'past'` (leaving the realm running) when
+   * `targetMs` is already before the clock's current time.
+   */
+  holdForPause(targetMs: number): Promise<'ok' | 'past'>;
+  /** Reverses a prior `holdForPause` when another realm rejected the pause or the step ended before commit. */
+  abortPause(): void;
   /** Runs an entry now: the queued ones first, and none the realm already has. Rejects with the first error a timer it ran threw. */
   run(entry: ClockEntry): Promise<void>;
+  /** Runs an entry and classifies past-time validation separately from page timer exceptions. */
+  runStructured(entry: ClockEntry): Promise<{ readonly kind: 'ok' } | { readonly kind: 'past' } | { readonly kind: 'error'; readonly text: string }>;
 }
-
 /**
  * The realm's clock: the one already installed, or a new one, installed in
  * place of the native time functions and running in real time from the Unix
@@ -81,9 +90,11 @@ export function pageClock(browser: string): PageClock {
   let time = 0;
   let ticks = 0;
   let fixed = false;
-  let origin = -1;
+  let origin: number | undefined;
+  let started = false;
   let real: { last: number } | undefined;
   let driver: RealTimeTimer | undefined;
+  let pendingPause: { readonly wasRunning: boolean } | undefined;
   let duringTick = false;
   let nextId = ID_START;
   let lastSeq = -1;
@@ -112,7 +123,7 @@ export function pageClock(browser: string): PageClock {
   const setTime = (to: number): void => {
     time = to;
     fixed = false;
-    if (origin < 0) origin = to;
+    if (origin === undefined) origin = to;
   };
 
   // A task after the current one, as a timer's callback would leave the page: its microtasks run first.
@@ -248,7 +259,7 @@ export function pageClock(browser: string): PageClock {
   };
 
   const install = (to: number): void => {
-    if (origin < 0) ticks = 0;
+    if (!started) ticks = 0;
     setTime(to);
   };
 
@@ -262,10 +273,11 @@ export function pageClock(browser: string): PageClock {
       if (!paused && lastAt !== -1) advanceTo(ticks + entry.at - lastAt);
       lastAt = entry.at;
       if (entry.method === 'install') install(entry.ms);
-      else if (entry.method === 'fastForward' || entry.method === 'runFor') advanceTo(ticks + entry.ms);
+      else if (entry.method === 'runFor') advanceTo(Math.ceil(ticks + entry.ms));
+      else if (entry.method === 'fastForward') advanceTo(Math.ceil(ticks + Math.trunc(entry.ms)));
       else if (entry.method === 'pauseAt') {
         paused = true;
-        if (origin >= 0) {
+        if (started) {
           const jump = entry.ms - time;
           if (jump > 0) ticks += jump;
         }
@@ -275,6 +287,7 @@ export function pageClock(browser: string): PageClock {
         setTime(entry.ms);
         fixed = true;
       } else setTime(entry.ms);
+      started = true;
     }
     if (lastAt === -1) return;
     if (paused) {
@@ -392,7 +405,13 @@ export function pageClock(browser: string): PageClock {
 
   // performance.now and timeOrigin, and the time stamp an event reads, which counts on the same clock.
   define(nativePerformance, 'now', () => monotonicNow());
-  Object.defineProperty(nativePerformance, 'timeOrigin', { configurable: true, get: () => (origin < 0 ? 0 : origin) });
+  Object.defineProperty(nativePerformance, 'timeOrigin', {
+    configurable: true,
+    get: () => {
+      replay();
+      return origin ?? 0;
+    },
+  });
   const stamps = new WeakMap<Event, number>();
   Object.defineProperty(Event.prototype, 'timeStamp', {
     configurable: true,
@@ -431,59 +450,100 @@ export function pageClock(browser: string): PageClock {
     });
   }
 
+  const execute = async (entry: ClockEntry): Promise<'ok' | 'past'> => {
+    replay();
+    if (entry.seq <= lastSeq) return 'ok';
+    if (entry.method === 'pauseAt') {
+      pendingPause = undefined;
+      if (!started) {
+        lastSeq = entry.seq;
+        await pause();
+        install(entry.ms);
+        started = true;
+        return 'ok';
+      }
+      syncRealTime();
+      if (entry.ms < time) return 'past';
+      const wasRunning = real !== undefined;
+      await pause();
+      if (entry.ms < time) {
+        if (wasRunning) resume();
+        return 'past';
+      }
+      lastSeq = entry.seq;
+      started = true;
+      fixed = false;
+      await fastForwardTo(ticks + (entry.ms - time));
+      setTime(entry.ms);
+      return 'ok';
+    }
+    lastSeq = entry.seq;
+    started = true;
+    switch (entry.method) {
+      case 'install':
+        install(entry.ms);
+        return 'ok';
+      case 'setSystemTime':
+        syncRealTime();
+        setTime(entry.ms);
+        return 'ok';
+      case 'setFixedTime':
+        syncRealTime();
+        setTime(entry.ms);
+        fixed = true;
+        return 'ok';
+      case 'resume':
+        resume();
+        return 'ok';
+      case 'runFor':
+        await withRealTimePaused(() => runTo(ticks + entry.ms));
+        return 'ok';
+      case 'fastForward':
+        await withRealTimePaused(() => fastForwardTo(ticks + Math.trunc(entry.ms)));
+        return 'ok';
+    }
+  };
   const clock: PageClock = {
     natives: { requestAnimationFrame: nativeRequestAnimationFrame, setTimeout: (callback, ms) => Number(nativeSetTimeout(callback, ms)) },
     now,
     log(entry) {
       queued.push(entry);
     },
-    async run(entry) {
+    async holdForPause(targetMs) {
       replay();
-      if (entry.seq <= lastSeq) return;
-      if (entry.method === 'pauseAt') {
-        if (origin < 0) {
-          lastSeq = entry.seq;
-          await pause();
-          install(entry.ms);
-          return;
-        }
-        syncRealTime();
-        if (entry.ms < time) throw new Error('Cannot fast-forward to the past');
-        const wasRunning = real !== undefined;
+      const wasRunning = real !== undefined;
+      if (!started) {
         await pause();
-        if (entry.ms < time) {
-          if (wasRunning) resume();
-          throw new Error('Cannot fast-forward to the past');
-        }
-        lastSeq = entry.seq;
-        fixed = false;
-        await fastForwardTo(ticks + (entry.ms - time));
-        setTime(entry.ms);
-        return;
+        pendingPause = { wasRunning };
+        return 'ok';
       }
-      lastSeq = entry.seq;
-      switch (entry.method) {
-        case 'install':
-          install(entry.ms);
-          return;
-        case 'setSystemTime':
-          syncRealTime();
-          setTime(entry.ms);
-          return;
-        case 'setFixedTime':
-          syncRealTime();
-          setTime(entry.ms);
-          fixed = true;
-          return;
-        case 'resume':
-          resume();
-          return;
-        case 'runFor':
-          await withRealTimePaused(() => runTo(ticks + entry.ms));
-          return;
-        case 'fastForward':
-          await withRealTimePaused(() => fastForwardTo(ticks + Math.trunc(entry.ms)));
-          return;
+      syncRealTime();
+      if (targetMs < time) return 'past';
+      await pause();
+      if (targetMs < time) {
+        if (wasRunning) resume();
+        return 'past';
+      }
+      pendingPause = { wasRunning };
+      return 'ok';
+    },
+    abortPause() {
+      const held = pendingPause;
+      pendingPause = undefined;
+      if (held?.wasRunning === true) resume();
+    },
+    async run(entry) {
+      if ((await execute(entry)) === 'past') throw new Error('Cannot fast-forward to the past');
+    },
+    async runStructured(entry) {
+      try {
+        return { kind: await execute(entry) };
+      } catch (error) {
+        try {
+          return { kind: 'error', text: error instanceof Error ? `${error.name}: ${error.message}` : String(error) };
+        } catch {
+          return { kind: 'error', text: 'a value that has no text' };
+        }
       }
     },
   };

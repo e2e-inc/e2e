@@ -219,15 +219,31 @@ describe('the page clock', () => {
     await clock.run(entry('pauseAt', T + 7000));
     expect(clock.now()).toBe(T + 7000);
 
-    // replayed pauseAt includes the monotonic jump
+    // timeOrigin replays queued entries even when read before any other clock API
+    const originReplay = realm();
+    originReplay.clock.log({ method: 'install', ms: T, at: Date.now(), seq: 0 });
+    expect(originReplay.run('performance.timeOrigin')).toBe(T);
+
+    // replayed pauseAt includes the monotonic jump and fractional runFor matches live rounding
     const replayed = realm();
     replayed.clock.log({ method: 'install', ms: T, at: 1000, seq: 0 });
     replayed.clock.log({ method: 'pauseAt', ms: T + 1200, at: 1000, seq: 1 });
-    expect(replayed.clock.now()).toBe(T + 1200);
-    expect(replayed.run('performance.now()')).toBe(1200);
+    replayed.clock.log({ method: 'runFor', ms: 0.5, at: 1000, seq: 2 });
+    expect(replayed.clock.now()).toBe(T + 1201);
+    expect(replayed.run('performance.now()')).toBe(1201);
+
+    const negativeOrigin = realm();
+    await negativeOrigin.clock.run(entry('install', -5000));
+    expect(negativeOrigin.run('performance.timeOrigin')).toBe(-5000);
+
+    // runFor as the first operation still drains due timers on a subsequent pauseAt
+    const runFirst = realm();
+    await runFirst.clock.run(entry('runFor', 1000));
+    runFirst.run('globalThis.fired = false; setTimeout(() => { globalThis.fired = true; }, 500);');
+    await runFirst.clock.run(entry('pauseAt', 5000));
+    expect(runFirst.run('globalThis.fired')).toBe(true);
   });
 });
-
 describe('clock arguments', () => {
   it("reads times and ticks with the web engine's grammar", () => {
     expect(clockTime('api', T)).toBe(T);
@@ -253,7 +269,8 @@ describe('clock arguments', () => {
   });
 
   it('classifies what a page call threw', () => {
-    expect(clockFailure('context.clock.pauseAt', 'pauseAt', 'Error: Cannot fast-forward to the past')).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(clockFailure('context.clock.pauseAt', 'pauseAt', 'Error: Cannot fast-forward to the past', true)).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(clockFailure('context.clock.pauseAt', 'pauseAt', 'Error: Cannot fast-forward to the past', false)).toMatchObject({ code: 'EVALUATE_FAILED' });
     expect(clockFailure('context.clock.runFor', 'runFor', 'Error: boom\n    at x')).toMatchObject({ code: 'EVALUATE_FAILED', message: 'context.clock.runFor: a page timer threw: Error: boom' });
     expect(clockFailure('context.clock.install', 'install', 'TypeError: x')).not.toHaveProperty('code');
   });
@@ -351,29 +368,77 @@ describe('AttemptClock', () => {
     expect(await clock.now()).toBeUndefined();
   });
 
-  it('rolls back a rejected pauseAt preload and checks budget before live dispatch', async () => {
-    const { connection, sent } = browser();
-    let removed = 0;
+  it('aborts held realms without committing preloads when any realm rejects pauseAt, and keeps callback errors as EVALUATE_FAILED', async () => {
+    const { connection } = browser();
+    const preloads: string[] = [];
+    const aborted: string[] = [];
     const clock = new AttemptClock('chromium', {
       connection: () => connection,
       userContext: () => 'mine',
-      addPreload: async () => async () => {
-        removed += 1;
+      addPreload: async (declaration) => {
+        preloads.push(declaration);
       },
     });
     await clock.call({ method: 'install', ms: T }, call);
-    // Force live runEntry to report past-time rejection (race between preflight and live page)
+    const preloadsAfterInstall = preloads.length;
     const origSend = connection.send.bind(connection);
-    let callIndex = 0;
     connection.send = ((method: string, params: Record<string, unknown>) => {
       if (method === 'script.callFunction') {
-        callIndex += 1;
-        if (callIndex > 2) return Promise.resolve({ result: { type: 'string', value: 'Error: Cannot fast-forward to the past' } });
+        const fn = String(params['functionDeclaration']);
+        const ctx = (params['target'] as { context: string }).context;
+        if (fn.includes('holdForPause')) return Promise.resolve({ type: 'success', result: { type: 'string', value: ctx === 'tab' ? 'ok' : 'past' } });
+        if (fn.includes('abortPause')) {
+          aborted.push(ctx);
+          return Promise.resolve({ type: 'success', result: { type: 'undefined' } });
+        }
       }
       return origSend(method as never, params as never);
     }) as typeof connection.send;
     await expect(clock.call({ method: 'pauseAt', ms: T + 100 }, call)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    expect(removed).toBe(1);
-    expect(sent.length).toBeGreaterThan(0);
+    expect(aborted).toEqual(['tab']);
+    expect(preloads).toHaveLength(preloadsAfterInstall);
+
+    // A valid pauseAt whose callback throws the same error text still reports EVALUATE_FAILED and keeps the preload.
+    connection.send = ((method: string, params: Record<string, unknown>) => {
+      if (method === 'script.callFunction') {
+        const fn = String(params['functionDeclaration']);
+        if (fn.includes('holdForPause')) return Promise.resolve({ type: 'success', result: { type: 'string', value: 'ok' } });
+        if (fn.includes('runStructured')) {
+          return Promise.resolve({ type: 'success', result: { type: 'string', value: JSON.stringify({ kind: 'error', text: 'Error: Cannot fast-forward to the past' }) } });
+        }
+      }
+      return origSend(method as never, params as never);
+    }) as typeof connection.send;
+    await expect(clock.call({ method: 'pauseAt', ms: T + 200 }, call)).rejects.toMatchObject({ code: 'EVALUATE_FAILED' });
+    expect(preloads).toHaveLength(preloadsAfterInstall + 1);
+  });
+
+  it('sends no live clock calls when the step expires while getTree is pending', async () => {
+    const { connection, sent } = browser();
+    let releaseTree!: () => void;
+    const holdTree = new Promise<void>((resolve) => {
+      releaseTree = resolve;
+    });
+    const origSend = connection.send.bind(connection);
+    let holdNextTree = false;
+    connection.send = ((method: string, params: Record<string, unknown>) => {
+      if (method === 'browsingContext.getTree' && holdNextTree) {
+        holdNextTree = false;
+        return holdTree.then(() => origSend(method as never, params as never));
+      }
+      return origSend(method as never, params as never);
+    }) as typeof connection.send;
+    const clock = new AttemptClock('chromium', {
+      connection: () => connection,
+      userContext: () => 'mine',
+      addPreload: async () => undefined,
+    });
+    await clock.call({ method: 'install', ms: T }, call);
+    const callsBefore = sent.filter((item) => item.method === 'script.callFunction').length;
+    holdNextTree = true;
+    await expect(clock.call({ method: 'runFor', ms: 100 }, { ...call, timeoutMs: 20 })).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+    releaseTree();
+    await new Promise((resolve) => setTimeout(resolve, 15));
+    expect(sent.filter((item) => item.method === 'script.callFunction')).toHaveLength(callsBefore);
   });
 });
