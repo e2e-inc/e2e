@@ -177,7 +177,8 @@ export class RemoteBrowsers {
       leases === undefined
         ? await resolveTarget(this.connect!.cdpEndpoint, 'connect.cdpEndpoint', signal)
         : await raceRemote(leases.endpoint(signal), signal, `${this.label} endpoint`);
-    return this.attach(target, undefined, signal);
+    const leaseId = leases?.sharedLease()?.id;
+    return this.attach(target, undefined, signal, leaseId === undefined ? undefined : `lease:${leaseId}`);
   }
 
   /** Attaches a handle's own browser, leased or provisioned for it, which reattaches to the same browser after a drop. */
@@ -191,6 +192,7 @@ export class RemoteBrowsers {
           target,
           (reconnectSignal) => raceRemote(leases.cdpTarget(lease, reconnectSignal, lease.reconnectEndpoint ?? lease.cdpEndpoint), reconnectSignal, `${this.label} reconnect headers`),
           signal,
+          `lease:${lease.id}`,
         );
         return { browser, lease };
       } catch (cause) {
@@ -225,8 +227,13 @@ export class RemoteBrowsers {
     return this.leases?.recorder(handleId, lease);
   }
 
-  private async attach(target: CdpTarget, reconnect: ((signal: AbortSignal) => Promise<CdpTarget>) | undefined, signal: AbortSignal): Promise<LaunchedBrowser> {
-    const browser = await attachBrowser({ target, reconnect, source: this.label, timeoutMs: ATTACH_TIMEOUT_MS, signal });
+  private async attach(
+    target: CdpTarget,
+    reconnect: ((signal: AbortSignal) => Promise<CdpTarget>) | undefined,
+    signal: AbortSignal,
+    instanceId?: string,
+  ): Promise<LaunchedBrowser> {
+    const browser = await attachBrowser({ target, reconnect, source: this.label, timeoutMs: ATTACH_TIMEOUT_MS, signal, instanceId });
     if (signal.aborted) {
       await browser.close().catch(() => undefined);
       throw cancelled();

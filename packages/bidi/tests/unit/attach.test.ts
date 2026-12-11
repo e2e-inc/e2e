@@ -214,4 +214,54 @@ describe('attaching over an http: CDP endpoint', () => {
       }),
     ).rejects.toThrow(/mapper exited early/);
   });
+
+  it('derives distinct instanceIds for query-distinguished endpoints and honors an explicit lease instanceId', async () => {
+    const fakeMapper = () => {
+      let deliver: (message: string) => void = () => undefined;
+      return {
+        child: { exitCode: 0, signalCode: null, once: () => undefined } as unknown as Awaited<ReturnType<typeof chromiumMapper>>['child'],
+        transport: {
+          send: (text: string) => {
+            const parsed = JSON.parse(text) as { id: number; method: string };
+            const result =
+              parsed.method === 'session.new'
+                ? { capabilities: { browserVersion: '158.0.0.0' } }
+                : { result: { product: 'Chrome/158.0.0.0' } };
+            void Promise.resolve().then(() => deliver(JSON.stringify({ type: 'success', id: parsed.id, result })));
+          },
+          onMessage: (handler: (message: string) => void) => {
+            deliver = handler;
+          },
+          onClose: () => undefined,
+          close: () => undefined,
+        },
+      };
+    };
+    vi.mocked(chromiumMapper).mockResolvedValueOnce(fakeMapper()).mockResolvedValueOnce(fakeMapper()).mockResolvedValueOnce(fakeMapper());
+    const a = await attachBrowser({
+      target: { endpoint: 'wss://hosted.example/cdp?session=alpha&token=secret-a' },
+      source: 'test',
+      timeoutMs: 5_000,
+      signal: new AbortController().signal,
+    });
+    const b = await attachBrowser({
+      target: { endpoint: 'wss://hosted.example/cdp?session=beta&token=secret-b' },
+      source: 'test',
+      timeoutMs: 5_000,
+      signal: new AbortController().signal,
+    });
+    const leased = await attachBrowser({
+      target: { endpoint: 'wss://hosted.example/cdp?session=alpha' },
+      source: 'test',
+      instanceId: 'lease:lease-1',
+      timeoutMs: 5_000,
+      signal: new AbortController().signal,
+    });
+    expect(a.instanceId).toBeDefined();
+    expect(b.instanceId).toBeDefined();
+    expect(a.instanceId).not.toBe(b.instanceId);
+    expect(a.instanceId).not.toContain('secret-a');
+    expect(leased.instanceId).toBe('lease:lease-1');
+    await Promise.all([a.close(), b.close(), leased.close()]);
+  });
 });

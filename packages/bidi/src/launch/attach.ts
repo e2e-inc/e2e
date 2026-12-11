@@ -8,6 +8,7 @@
  */
 
 import type { ChildProcess } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { EngineError, raceAbort, withTimeout, type CdpTarget } from '@e2e-dev/core/engine';
 import { cdpSend } from '../cdp.ts';
 import { BidiConnection, type BidiTransport } from '../protocol/connection.ts';
@@ -27,6 +28,8 @@ export interface AttachOptions {
    * ends the browser for the engine, and the next handle attaches anew.
    */
   readonly reconnect?: ((signal: AbortSignal) => Promise<CdpTarget>) | undefined;
+  /** Optional stable identifier for the underlying browser instance (for example, a provider lease id). */
+  readonly instanceId?: string | undefined;
   /** Names the endpoint's source in messages: `connect.cdpEndpoint`, `browser provider "kernel"`. */
   readonly source: string;
   /** How long the attach, start to an open session, may take. */
@@ -171,7 +174,7 @@ async function openLink(
       child,
       transport,
       version: session.capabilities.browserVersion,
-      instanceId: `${parsedWs.origin}${parsedWs.pathname}`,
+      instanceId: createHash('sha256').update(`${parsedWs.origin}${parsedWs.pathname}${parsedWs.search}`).digest('hex'),
       close: () => {
         transport.close();
         // The mapper exits once its stdin closes; one that does not is killed.
@@ -240,7 +243,7 @@ export async function attachBrowser(options: AttachOptions): Promise<LaunchedBro
   return {
     name: 'chromium',
     version,
-    instanceId: first.instanceId,
+    instanceId: options.instanceId ?? first.instanceId,
     connection,
     get lostReason() {
       return lost === undefined ? undefined : `${lost} (attached through ${options.source})`;
