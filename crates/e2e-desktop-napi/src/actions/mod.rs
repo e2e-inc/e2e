@@ -566,6 +566,16 @@ fn run(reference: &str, action: Action, deadline: Instant) -> Outcome<()> {
     }
 }
 
+/// Whether a press may do Select All, Copy, Cut, and Paste on the focused text of an app in the background through
+/// accessibility, and what a Paste then inserts.
+#[derive(Clone, Copy)]
+pub enum BackgroundEdits<'a> {
+    /// The key goes to the app as before: for a caller that keeps no copied text, which a Cut done this way would lose.
+    Off,
+    /// The edits are done through accessibility, and a Paste inserts `paste`, the text the caller copied last.
+    On { paste: Option<&'a str> },
+}
+
 /// Presses a key combo into a window of `pid`. Without physical input the
 /// key goes to the process, which hands it to its key window: the window
 /// must be that one. With it, the window comes forward first. No key goes
@@ -573,10 +583,10 @@ fn run(reference: &str, action: Action, deadline: Instant) -> Outcome<()> {
 /// With `focused`, the key goes only while the element that ref names holds the app's focus: a window that came forward
 /// can open a sheet that takes it, and a locator's key must reach its own control.
 ///
-/// Without physical input, Select All, Copy, Cut, and Paste into an app in the background are done on its focused text
-/// through accessibility (`edit`), since AppKit disables their menu items there. Paste inserts `paste`, the text the
-/// session copied last. Answers the text a Copy or Cut took that way. An edit done so sends no key and never calls
-/// `before_send`, so it leaves the clipboard alone.
+/// Without physical input and with `edits` on, Select All, Copy, Cut, and Paste into an app in the background are done
+/// on its focused text through accessibility (`edit`), since AppKit disables their menu items there. Paste inserts the
+/// text `edits` names, what the session copied last. Answers the text a Copy or Cut took that way. An edit done so
+/// sends no key and never calls `before_send`, so it leaves the clipboard alone.
 ///
 /// `before_send` runs once the menu scan passed, before the last checks on the app, and again after them, before the key;
 /// either call can refuse the key.
@@ -587,7 +597,7 @@ pub fn press(
     combo: &str,
     physical: bool,
     focused: Option<&str>,
-    paste: Option<&str>,
+    edits: BackgroundEdits<'_>,
     input_id: Option<u32>,
     deadline: Instant,
     before_send: &mut dyn FnMut() -> Outcome<()>,
@@ -605,7 +615,8 @@ pub fn press(
             raise(pid, &element)?;
             Route::Physical
         } else {
-            if let Some(edit) = edit::Edit::of(&combo)
+            if let BackgroundEdits::On { paste } = edits
+                && let Some(edit) = edit::Edit::of(&combo)
                 && !frontmost(pid)?
             {
                 // The edit acts on the focused text, which must be in the window the key is for.

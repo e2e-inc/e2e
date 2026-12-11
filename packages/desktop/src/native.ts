@@ -137,6 +137,12 @@ export interface PressOptions {
   physical: boolean
   /** A ref whose element must still hold the app's focus when the key goes: a locator's control. */
   focusedRef?: string
+  /**
+   * Whether Select All, Copy, Cut, and Paste into an app in the background are done on its focused text through
+   * accessibility, without physical input on macOS. The press then answers the text a Copy or Cut took as `copied`,
+   * which the caller keeps for a later `paste`. Off unless set: a caller that keeps no copied text gets the key.
+   */
+  backgroundEdits?: boolean
   /** The text a Paste into an app in the background inserts: what the session copied last. The system clipboard is never read. */
   paste?: string
   /** Names this press, so `cancelInput` can stop it before it sends the key. */

@@ -1689,7 +1689,7 @@ describe('DesktopSurface: keys', () => {
   it('presses keys as driver combos into the window of the launched process, without physical input', async () => {
     const { surface, fake } = await launched({});
     await surface.pressKey('ControlOrMeta+a', operation());
-    expect(last(fake, 'press')).toEqual({ pid: fake.pid, windowId: 'w-mine', combo: 'cmd+a', physical: false, inputId: expect.any(Number), clipboardHolder: expect.any(Number), timeoutMs: expect.any(Number) });
+    expect(last(fake, 'press')).toEqual({ pid: fake.pid, windowId: 'w-mine', combo: 'cmd+a', physical: false, backgroundEdits: true, inputId: expect.any(Number), clipboardHolder: expect.any(Number), timeoutMs: expect.any(Number) });
   });
 
   it("names itself to the driver's clipboard keeper on every key, and releases the clipboard before the app quits", async () => {
@@ -1751,6 +1751,8 @@ describe('DesktopSurface: keys', () => {
     await surface.pressKey('ControlOrMeta+c', operation());
     await surface.pressKey('ControlOrMeta+v', operation());
     expect(paste(fake)).toBe('hello');
+    // Only this engine keeps the text a Copy takes, so only it asks the driver for the edits.
+    expect(last(fake, 'press')).toMatchObject({ backgroundEdits: true });
     // A Copy that failed took nothing: the text copied before it stays.
     await expect(surface.pressKey('ControlOrMeta+c', operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
     await surface.pressKey('ControlOrMeta+v', operation());

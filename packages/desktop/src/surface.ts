@@ -1375,7 +1375,7 @@ export class DesktopSurface {
         ...(this.clipboardHolder === undefined ? {} : { clipboardHolder: this.clipboardHolder }),
         ...(paste === undefined ? {} : { paste }),
       } satisfies Partial<PressOptions>;
-      const pressed = await this.input((driver, timeoutMs) => driver.press({ pid, windowId: window, combo, physical, inputId, timeoutMs, ...optional }), {
+      const pressed = await this.input((driver, timeoutMs) => driver.press({ pid, windowId: window, combo, physical, backgroundEdits: true, inputId, timeoutMs, ...optional }), {
         label,
         input: true,
         signal: operation.signal,
