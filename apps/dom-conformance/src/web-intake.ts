@@ -58,8 +58,12 @@ export const webIntake: Intake = {
       throw cause;
     });
     const located = await openHandle(worker).catch(async (cause: unknown) => {
-      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
-      await browser.close();
+      try {
+        await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+      } finally {
+        await browser.close();
+      }
+
       throw cause;
     });
     let nextId = 1;
@@ -96,9 +100,16 @@ export const webIntake: Intake = {
       },
       async close() {
         frames.evaluateHandle = evaluateHandle;
-        await located.close();
-        await worker.dispose({ signal: AbortSignal.timeout(10_000) });
-        await browser.close();
+
+        try {
+          await located.close();
+        } finally {
+          try {
+            await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+          } finally {
+            await browser.close();
+          }
+        }
       },
     };
   },
