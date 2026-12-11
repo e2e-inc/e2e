@@ -38,13 +38,13 @@ const COVERED_PAGE = `<title>Covered</title>
 
 // A list wholly in the window whose lower part a fixed footer covers, in a page tall enough to scroll the list to the centre.
 const FOOTER_PAGE = `<title>Footer</title>
-<style>body { margin: 0 } #feed { margin-top: 150px; height: 150px; overflow: auto } #footer { position: fixed; bottom: 0; width: 100%; height: 120px }</style>
+<style>body { margin: 0 } #feed { margin-top: 230px; height: 150px; overflow: auto } #footer { position: fixed; bottom: 0; width: 100%; height: 100px }</style>
 <div id="feed" role="list" aria-label="Feed"><div style="height: 2000px">Rows</div></div><div style="height: 1000px"></div><div id="footer">Footer</div>`;
 
 function mainOf(page: string): string {
   return `const { app, BrowserWindow } = require('electron');
 app.on('window-all-closed', () => undefined);
-app.whenReady().then(() => new BrowserWindow({ show: false, width: 500, height: 400 }).loadURL('data:text/html,' + encodeURIComponent(${JSON.stringify(page)})));
+app.whenReady().then(() => new BrowserWindow({ show: false, width: 500, height: 400, useContentSize: true, autoHideMenuBar: true }).loadURL('data:text/html,' + encodeURIComponent(${JSON.stringify(page)})));
 `;
 }
 
