@@ -18,6 +18,7 @@ import {
   type EngineApp,
   type EngineStepFactory,
   type JsonValue,
+  type Locator,
   type LocatorExpression,
   type Screen,
 } from '@e2e-dev/core/engine';
@@ -77,7 +78,11 @@ export function pageMembers(surface: BidiSurface, step: EngineStepFactory, resol
 export function screenMembers(surface: BidiSurface, screen: Screen, step: EngineStepFactory, resolveUrl: (url: string) => string): BidiScreenMembers {
   return {
     ...pageMembers(surface, step, resolveUrl, 'screen'),
-    locator: (selector) => customLocator(screen, { kind: 'custom', type: 'selector', value: requireSelector('screen.locator', selector) }),
+    locator(selector: string, options?: { within?: Locator }) {
+      const valid = requireSelector('screen.locator', selector);
+      rejectUnknownOptions('screen.locator', options, ['within'], 'INVALID_LOCATOR');
+      return customLocator(screen, { kind: 'custom', type: 'selector', value: valid }, { within: options?.within, api: 'screen.locator({ within })' });
+    },
     frameLocator: (selector) => frameScreen(screen, [requireSelector('screen.frameLocator', selector)]),
   };
 }
@@ -96,7 +101,16 @@ function frameScreen(screen: Screen, frames: readonly string[]): FrameScreen {
     return wrapped;
   });
   return Object.assign(scoped, {
-    locator: (selector: string) => customLocator(scoped, { kind: 'custom', type: 'selector', value: requireSelector('locator', selector) }),
+    // TypeScript allows no second argument, but JavaScript and `run_code` can pass one: refuse it rather than drop a `within`.
+    locator: (selector: string, options?: unknown) => {
+      if (options !== undefined) {
+        throw new TestError(
+          'INVALID_LOCATOR',
+          'locator() on a frameLocator takes no options; to run a selector inside a locator in the frame, use screen.locator(selector, { within })',
+        );
+      }
+      return customLocator(scoped, { kind: 'custom', type: 'selector', value: requireSelector('locator', selector) });
+    },
     frameLocator: (selector: string) => frameScreen(screen, [...frames, requireSelector('frameLocator', selector)]),
   });
 }

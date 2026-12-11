@@ -98,7 +98,9 @@ test.describe('locator misc 2', { platforms: ['web'], tags: ['playwright'] }, ()
     await promise;
   });
 
-  test('locator.count should work with deleted Map in main world', { fail: 'locators resolve in Playwright\'s main world, which a page that replaces `Map` breaks; Playwright resolves its own in a utility world, but e2e\'s closed-shadow reach and locate reads need the main world' }, async ({ screen, context }) => {
+  // `@e2e-dev/bidi` reads with the built-ins its preload script kept before the page's scripts ran, so it has no such limit (e2e.bidi.config.ts sets E2E_TESTBED_ENGINE).
+  const mainWorldMap = process.env.E2E_TESTBED_ENGINE === 'bidi' ? {} : { fail: 'locators resolve in Playwright\'s main world, which a page that replaces `Map` breaks; Playwright resolves its own in a utility world, but e2e\'s closed-shadow reach and locate reads need the main world' };
+  test('locator.count should work with deleted Map in main world', mainWorldMap, async ({ screen, context }) => {
     await context.goto('/empty.html');
     await context.evaluate('() => { window.Map = 1; }');
     await screen.locator('#searchResultTableDiv .x-grid3-row').count();

@@ -44,7 +44,44 @@ describe('page library', () => {
       expect(declaration.length).toBeGreaterThan(0);
       expect(() => new Function(`return (${declaration});`)).not.toThrow();
     }
-    expect(read.args.map((arg) => arg.value)).toEqual(['read', JSON.stringify([options, ['#a']])]);
+    expect(read.args.map((arg) => arg.value)).toEqual(['read', JSON.stringify([options, ['#a'], false, false])]);
+  });
+
+  // A page may replace a built-in the library names (`window.Map = 1`); the library reads the copy the preload script took before the page's scripts ran.
+  it('runs with the built-ins the preload script kept when the page replaces them', async () => {
+    const preloads: string[] = [];
+    let receive: (message: string) => void = () => undefined;
+    const transport: BidiTransport = {
+      send: (message) => {
+        const parsed = JSON.parse(message) as { id: number; params: { functionDeclaration: string } };
+        preloads.push(parsed.params.functionDeclaration);
+        queueMicrotask(() => receive(JSON.stringify({ type: 'success', id: parsed.id, result: { script: 'preload' } })));
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    await installPreloadScripts(new BidiConnection(transport), 'user-context');
+    const { declaration } = await sent((connection) => pageCall(connection, 'context', 'readyState'));
+    class Element {
+      attachShadow(init: { mode: string }): { mode: string } {
+        return { mode: init.mode };
+      }
+    }
+    class HTMLDialogElement extends Element {
+      showModal(): void {}
+    }
+    const page = vm.createContext({ document: { readyState: 'complete' }, Element, HTMLDialogElement, EventTarget });
+    for (const preload of preloads) vm.runInContext(`(${preload})()`, page);
+    vm.runInContext('globalThis.JSON = null; globalThis.Map = 1; globalThis.Event = null; globalThis.UIEvent = null; globalThis.Symbol = undefined;', page);
+    const call = vm.runInContext(`(${declaration})`, page) as (name: string, json: string) => Promise<unknown>;
+    await expect(call('readyState', '[]')).resolves.toBe('"complete"');
+    // Without the preload's copy, the page's replacements are what the library reads.
+    const bare = vm.createContext({ document: { readyState: 'complete' } });
+    vm.runInContext('globalThis.JSON = null;', bare);
+    await expect((vm.runInContext(`(${declaration})`, bare) as (name: string, json: string) => Promise<unknown>)('readyState', '[]')).rejects.toThrow();
   });
 
   // A window answers as its browsing context only when the call returns it as it is: as JSON it is `{}`.
@@ -82,7 +119,7 @@ describe('page library', () => {
       close: () => undefined,
     };
     await installPreloadScripts(new BidiConnection(transport), 'user');
-    expect(declarations).toHaveLength(READER_INIT_SCRIPTS.length);
+    expect(declarations).toHaveLength(READER_INIT_SCRIPTS.length + 1);
 
     class Element {
       attachShadow(init: { mode: string }): { mode: string } {

@@ -185,9 +185,18 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (target instanceof HTMLElement && target.isContentEditable) while (host.parentElement?.isContentEditable === true) host = host.parentElement;
     return host;
   };
+  /** Whether `candidate` is an event class: a page can replace `Event` or `UIEvent` with anything. */
+  const makesEvents = (candidate: unknown): candidate is typeof Event => typeof candidate === 'function' && typeof (candidate as { prototype?: { stopPropagation?: unknown } }).prototype?.stopPropagation === 'function';
+  const viaUIEvent: unknown = typeof UIEvent === 'function' ? Object.getPrototypeOf(UIEvent) : undefined;
+  /**
+   * The `Event` class: the library's binding, the preload's copy, first; in
+   * a document no preload ran in, a page that redefined `window.Event` still
+   * gets real events through `UIEvent`, whose parent class it is.
+   */
+  const EventClass = makesEvents(Event) ? Event : makesEvents(viaUIEvent) ? viaUIEvent : Event;
   const fire = (target: Element): void => {
-    target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
-    target.dispatchEvent(new Event('change', { bubbles: true }));
+    target.dispatchEvent(new EventClass('input', { bubbles: true, composed: true }));
+    target.dispatchEvent(new EventClass('change', { bubbles: true }));
   };
 
   const ops: NodeOps = {

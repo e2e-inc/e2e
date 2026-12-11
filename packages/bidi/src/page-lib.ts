@@ -16,6 +16,9 @@
 import { BidiError, type BidiConnection, type BidiEventParams } from './protocol/connection.ts';
 import { checkInputWindow, holdInput } from './input-window.ts';
 import { activeUnder, nextFrame, nodeOp, type NodeOps } from './in-page/node-ops.ts';
+import { querySelectorAllFunction } from './in-page/selectors.ts';
+import { labelPrecedenceFunction } from './in-page/label-precedence.ts';
+import { roleStatesFunction } from './in-page/role-states.ts';
 import {
   CLOSED_SHADOW_ROOTS_KEY,
   placeMasks,
@@ -29,19 +32,72 @@ import {
 } from '@e2e-dev/dom';
 
 /**
+ * What a read, a measure, or a mask placement throws in a document with no
+ * root element: a frame between two documents (Firefox runs a call there
+ * while a navigation replaces it). `errors.ts` reads it as a document that
+ * is gone, so a locate reads again, an observation leaves the frame out, and
+ * a screenshot is taken again.
+ */
+export const NO_ROOT_ELEMENT = 'the document has no root element: it is between two documents';
+
+/** Where the preload script keeps the page's built-ins as they were before its own scripts ran: a string key, so finding the copy needs none of the built-ins a page can replace (`Symbol` among them). */
+const PRISTINE_KEY = 'e2e.pristine';
+
+/** A page expression for the preload script's copy of the built-ins (`PRISTINE_GLOBALS`), or the page's own where no preload ran. */
+const PRISTINE = `(globalThis[${JSON.stringify(PRISTINE_KEY)}] ?? globalThis)`;
+
+/**
+ * The globals the library names, which a page can replace (`window.Map = 1`,
+ * `window.Event = null`): the library reads each from the preload script's
+ * copy, so a page that replaces one does not break a locate or an action.
+ */
+const PRISTINE_GLOBALS = [
+  'Array', 'Object', 'JSON', 'Math', 'Number', 'String', 'Symbol', 'Reflect', 'RegExp', 'Error', 'Promise',
+  'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'URL', 'Event', 'UIEvent', 'DragEvent', 'DataTransfer', 'File', 'Uint8Array', 'atob', 'CSSStyleSheet',
+  'Node', 'Document', 'DocumentFragment', 'ShadowRoot', 'Element', 'HTMLElement', 'HTMLAnchorElement', 'HTMLButtonElement',
+  'HTMLImageElement', 'HTMLInputElement', 'HTMLOptionElement', 'HTMLSelectElement', 'HTMLSlotElement', 'HTMLTextAreaElement',
+  'SVGElement', 'SVGAElement', 'SVGTitleElement', 'MathMLElement',
+] as const;
+
+/**
+ * The preload script that copies `PRISTINE_GLOBALS` before the page's own
+ * scripts run, onto a property the page cannot enumerate.
+ */
+const PRISTINE_PRELOAD = `() => {
+  const key = ${JSON.stringify(PRISTINE_KEY)};
+  if (Object.prototype.hasOwnProperty.call(globalThis, key)) return;
+  const pristine = Object.create(null);
+  for (const name of ${JSON.stringify(PRISTINE_GLOBALS)}) pristine[name] = globalThis[name];
+  Object.defineProperty(globalThis, key, { value: Object.freeze(pristine), enumerable: false, configurable: false, writable: false });
+}`;
+
+/**
  * Registers the scripts every page of `userContext` runs before its own. The
  * engine opens each attempt's user context through this, and so does anything
  * that reads a page as the engine does, so a script added here reaches both.
  */
 export async function installPreloadScripts(connection: BidiConnection, userContext: string): Promise<void> {
+  await connection.send('script.addPreloadScript', { functionDeclaration: PRISTINE_PRELOAD, userContexts: [userContext] });
   for (const script of READER_INIT_SCRIPTS) await connection.send('script.addPreloadScript', { functionDeclaration: `() => { ${script} }`, userContexts: [userContext] });
 }
 
 /** The library's entries, by name, with the arguments each takes and what it answers. */
 export interface PageLibrary {
-  /** Reads the document; with `selectors`, also the ids of the elements each one matches. */
-  read(options: ReadOptions, selectors: readonly string[]): ReadAnswer;
-  /** Runs one node operation on the element a read stamped with `id`. */
+  /**
+   * Reads the document; with `selectors`, also the ids of the elements each
+   * one matches, with `roles`, what a role query reads beyond the tree
+   * (`ReadAnswer.roles`), and with `labels`, the labels a label query for a
+   * pattern searches (`ReadAnswer.labels`).
+   */
+  read(options: ReadOptions, selectors: readonly string[], roles: boolean, labels: boolean): ReadAnswer;
+  /**
+   * For each query, the elements its selector matches searched from each
+   * element a read stamped with an id in its scopes, as Playwright searches
+   * `scope >> selector`: their ids, and how many matches no read stamped.
+   * One call answers every query a locate asks of the document at once, so
+   * a `filter({ has })` over many matches sends the library once.
+   */
+  queryWithin(queries: readonly ScopedQuery[]): readonly ScopedMatches[];
   op<K extends keyof NodeOps>(id: string, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]>;
   /** Runs one node operation on the focused element, through open and recorded shadow roots; null when nothing holds focus. */
   focused<K extends keyof NodeOps>(name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]> | null;
@@ -81,6 +137,16 @@ export interface PageMetrics {
   readonly devicePixelRatio: number;
 }
 
+/** One scoped selector query: the selector, and the ids of the elements it is searched from. */
+export type ScopedQuery = readonly [selector: string, scopes: readonly string[]];
+
+/** What a scoped selector matched: the ids a read stamped, the matches it never stamped, or why the page could not read the selector. */
+export interface ScopedMatches {
+  readonly ids: string[];
+  readonly unlisted: number;
+  readonly invalid?: string;
+}
+
 export interface ReadOptions {
   readonly testIdAttribute: string;
   readonly secureFieldSelector: string;
@@ -96,12 +162,18 @@ export interface ReadAnswer {
   readonly title: string;
   readonly baseURI: string;
   readonly viewport: { readonly width: number; readonly height: number };
-  /** The ids of the elements each selector matched, by selector, in document order. */
+  /** The ids of the elements each selector matched, by selector, in the order the selector found them: Playwright's, not always document order. */
   readonly selected: Record<string, string[]>;
+  /** How many elements each selector matched in the whole document, read or not: a read cut at its node cap lists only some. */
+  readonly counts: Record<string, number>;
   /** Selectors the page could not parse, with why. */
   readonly invalid: Record<string, string>;
   /** Each listed iframe's browsing context, by `RawObservedNode.frame`; null for a frame with no window. */
   readonly frames: (string | null)[];
+  /** With `roles`, the ids of the elements Playwright's role selector reads as hidden, and as `mixed` checked or pressed (`in-page/role-states.ts`). */
+  readonly roles?: { readonly hidden: string[]; readonly mixedChecked: string[]; readonly mixedPressed: string[] };
+  /** With `labels`, the labels of each element the reader found labelled, by id, in Playwright's label precedence (`in-page/label-precedence.ts`). */
+  readonly labels?: Record<string, string[]>;
 }
 
 /** The library as one expression. */
@@ -120,31 +192,11 @@ const LIBRARY = `(() => {
     return found;
   };
   const shadowOf = (el) => el.shadowRoot ?? closedRoots?.get(el) ?? null;
-  const queryAll = (selector) => {
-    const xpath = selector.startsWith('xpath=') ? selector.slice(6) : selector.startsWith('/') || selector.startsWith('(') ? selector : undefined;
-    if (xpath !== undefined) {
-      const result = document.evaluate(xpath, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
-      const found = [];
-      for (let index = 0; index < result.snapshotLength; index += 1) {
-        const node = result.snapshotItem(index);
-        if (node instanceof Element) found.push(node);
-      }
-      return found;
-    }
-    const css = selector.startsWith('css=') ? selector.slice(4) : selector;
-    const found = [];
-    const visit = (root) => {
-      found.push(...root.querySelectorAll(css));
-      for (const el of root.querySelectorAll('*')) {
-        const shadow = shadowOf(el);
-        if (shadow !== null) visit(shadow);
-      }
-    };
-    visit(document);
-    if (found.length < 2) return found;
-    const ordered = new Set(found);
-    return [...ordered].sort((a, b) => (a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
-  };
+  const querySelectorAll = ${querySelectorAllFunction.toString()};
+  // Playwright's selector language, from the document: CSS crosses open shadow roots only, as Playwright's does.
+  const queryAll = (selector) => querySelectorAll(selector, document);
+  const roleStates = ${roleStatesFunction.toString()};
+  const labelPrecedence = ${labelPrecedenceFunction.toString()};
   // An iframe the reader listed, by its selector: the path in the document, then the positions inside each shadow root
   // on the way, joined by ' >>> '. A separator inside an attribute value has a quote after it; the positions have none.
   const frameAt = (selector) => {
@@ -162,8 +214,10 @@ const LIBRARY = `(() => {
     return found;
   };
   const REF_KEY = Symbol.for('e2e.observation.ref');
+  const NO_ROOT = ${JSON.stringify(NO_ROOT_ELEMENT)};
   return {
-    read(options, selectors) {
+    read(options, selectors, roles, labels) {
+      if (document.documentElement === null) throw new Error(NO_ROOT);
       // No prototype: __proto__ is a selector too, and an entry like any other.
       const matched = Object.create(null);
       const invalid = Object.create(null);
@@ -179,7 +233,11 @@ const LIBRARY = `(() => {
       const read = readSemantics(document.documentElement, { ...options, registry: ${JSON.stringify(REGISTRY_KEY)}, keep });
       const listed = new Set(read.ids);
       const selected = Object.create(null);
-      for (const selector in matched) selected[selector] = matched[selector].map((el) => el[REF_KEY]).filter((id) => listed.has(id));
+      const counts = Object.create(null);
+      for (const selector in matched) {
+        selected[selector] = matched[selector].map((el) => el[REF_KEY]).filter((id) => listed.has(id));
+        counts[selector] = matched[selector].length;
+      }
       const meta = {
         nodes: read.nodes,
         ids: read.ids,
@@ -189,9 +247,40 @@ const LIBRARY = `(() => {
         baseURI: document.baseURI,
         viewport: { width: innerWidth, height: innerHeight },
         selected,
+        counts,
         invalid,
       };
+      const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
+      if (roles) {
+        const found = roleStates(read.ids.map((id) => registry?.get(id)?.deref()), read.nodes.map((node) => node.role));
+        const idsOf = (indices) => indices.map((index) => read.ids[index]);
+        meta.roles = { hidden: idsOf(found.hidden), mixedChecked: idsOf(found.mixedChecked), mixedPressed: idsOf(found.mixedPressed) };
+      }
+      if (labels) {
+        const labelled = read.ids.filter((_, index) => read.nodes[index].labels !== null);
+        const found = labelPrecedence(labelled.map((id) => registry?.get(id)?.deref()));
+        meta.labels = Object.fromEntries(labelled.map((id, index) => [id, found[index]]));
+      }
       return [JSON.stringify(meta), ...read.frames];
+    },
+    queryWithin(queries) {
+      return queries.map(([selector, scopes]) => {
+        const ids = [];
+        let unlisted = 0;
+        const from = scopes.map(element);
+        let found;
+        try {
+          // One query over every scope, as Playwright's chain runs: a position in the selector counts the matches of all of them.
+          found = querySelectorAll(selector, document, from);
+        } catch (error) {
+          return { ids: [], unlisted: 0, invalid: error instanceof Error ? error.message : String(error) };
+        }
+        for (const el of found) {
+          if (el[REF_KEY] === undefined) unlisted += 1;
+          else ids.push(el[REF_KEY]);
+        }
+        return { ids, unlisted };
+      });
     },
     op(id, name, args) {
       return nodeOp(element(id), name, args);
@@ -224,10 +313,15 @@ const LIBRARY = `(() => {
       }
       return { x: left, y: top, hit: at === frame };
     },
-    placeMasks,
+    placeMasks(selector) {
+      // A document still loading has nowhere to hang the masks: the capture is taken again of the one that replaces it.
+      if (document.documentElement === null) throw new Error(NO_ROOT);
+      return placeMasks(selector);
+    },
     removeMasks,
     metrics() {
       const root = document.scrollingElement ?? document.documentElement;
+      if (root === null) throw new Error(NO_ROOT);
       return { width: innerWidth, height: innerHeight, scrollX, scrollY, pageWidth: Math.max(root.scrollWidth, innerWidth), pageHeight: Math.max(root.scrollHeight, innerHeight), devicePixelRatio };
     },
     nextFrame,
@@ -284,6 +378,8 @@ const LIBRARY = `(() => {
  * that gets hold of the dispatcher holds only what it could build itself.
  */
 const LIBRARY_INSTALL = `function () {
+  const pristine = ${PRISTINE};
+  const { ${PRISTINE_GLOBALS.join(', ')} } = pristine;
   const lib = ${LIBRARY};
   return async (name, json) => {
     const value = await lib[name](...JSON.parse(json));
@@ -386,8 +482,8 @@ export async function focusedFrame(connection: BidiConnection, context: string):
 }
 
 /** Reads one document of a browsing context. */
-export async function pageRead(connection: BidiConnection, context: string, options: ReadOptions, selectors: readonly string[]): Promise<ReadAnswer> {
-  const result = await callFunction(connection, context, 'read', [options, selectors]);
+export async function pageRead(connection: BidiConnection, context: string, options: ReadOptions, selectors: readonly string[], roles = false, labels = false): Promise<ReadAnswer> {
+  const result = await callFunction(connection, context, 'read', [options, selectors, roles, labels]);
   const items = result.type === 'array' && Array.isArray(result.value) ? (result.value as RemoteValue[]) : [];
   const first = items[0];
   if (first?.type !== 'string' || typeof first.value !== 'string') throw new PageCallError('the page answered the read with no data');

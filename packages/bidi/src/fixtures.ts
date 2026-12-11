@@ -32,8 +32,12 @@ export interface BidiFixtures {
 
 /** What a bidi target adds to each screen: `url`, `goto`, and `evaluate` as `context` has them, and selector queries. */
 export interface BidiScreenMembers extends Pick<BidiBrowser, 'url' | 'goto' | 'evaluate'> {
-  /** Creates a CSS or XPath locator on this screen. */
-  locator(selector: string): Locator;
+  /**
+   * Creates a CSS or XPath locator on this screen. With `within`, the
+   * selector runs from each element that locator matches, like Playwright's
+   * `within.locator(selector)`, and inside its frame.
+   */
+  locator(selector: string, options?: { within?: Locator }): Locator;
   /** Creates a screen query scope inside one iframe of this screen. */
   frameLocator(selector: string): FrameScreen;
 }

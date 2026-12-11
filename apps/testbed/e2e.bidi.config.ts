@@ -15,6 +15,9 @@ import base from './e2e.config.ts';
  * unchanged.
  */
 const browser = process.env.E2E_BIDI_BROWSER === 'firefox' ? 'firefox' : 'chromium';
+// Lets a test whose `fail` mark records a limit of `@e2e-dev/web` that bidi() does not share drop the mark here; the workers inherit both.
+process.env.E2E_TESTBED_ENGINE = 'bidi';
+process.env.E2E_TESTBED_BROWSER = browser;
 
 export default {
   projectId: base.projectId,
@@ -52,6 +55,8 @@ export default {
     'tests/elementhandle-scroll-into-view.e2e.ts',
     'tests/locator-misc-2.e2e.ts',
     'tests/locator-query.e2e.ts',
+    'tests/selectors-syntax.e2e.ts',
+    'tests/locator-large-page.e2e.ts',
     'tests/wait-for-navigation.e2e.ts',
     'tests/parallel.e2e.ts',
     'tests/screenshot.e2e.ts',

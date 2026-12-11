@@ -122,6 +122,17 @@ test.describe('selectors get by', { platforms: ['web'], tags: ['playwright'] }, 
     expect(await screen.getByLabel('Other', { exact: false }).getAttribute('id')).toBe('target');
   });
 
+  // Not from Playwright: a pattern reads only the label precedence picks, an exact string every label.
+  test('getByLabel matches a pattern by label precedence and an exact string by any label', async ({ screen, context }) => {
+    await context.goto(content(`<span id=new-label>New Label</span><label for=target>Native Label</label><input id=target aria-label="Old Label" aria-labelledby=new-label>`));
+    expect(await screen.getByLabel(/New/).getAttribute('id')).toBe('target');
+    expect(await screen.getByLabel(/Old/).count()).toBe(0);
+    expect(await screen.getByLabel(/Native/).count()).toBe(0);
+    expect(await screen.getByLabel('old label', { exact: false }).count()).toBe(0);
+    expect(await screen.getByLabel('Old Label').getAttribute('id')).toBe('target');
+    expect(await screen.getByLabel('Native Label').getAttribute('id')).toBe('target');
+  });
+
   test('getByPlaceholder should work', async ({ screen, context }) => {
     await context.goto(content(`<div>
       <input placeholder='Hello'>
