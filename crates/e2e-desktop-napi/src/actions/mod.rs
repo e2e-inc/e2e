@@ -621,7 +621,7 @@ pub fn press(
             {
                 // The edit acts on the focused text, which must be in the window the key is for.
                 key_window(pid, &element)?;
-                if let Some(copied) = edit::in_background(pid, edit, control.as_ref().map(|entry| &entry.element), paste, deadline)? {
+                if let Some(copied) = edit::in_background(pid, &element, edit, control.as_ref().map(|entry| &entry.element), paste, deadline)? {
                     return Ok(copied);
                 }
             }

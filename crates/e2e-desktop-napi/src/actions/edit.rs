@@ -58,14 +58,33 @@ fn secure(element: &Element) -> bool {
 }
 
 /// Does `edit` on the text that holds the focus of `pid`, an app in the background whose key window the caller checked.
-/// `control`, a locator's, must be that text. `paste` is what a Paste inserts: the text the session copied last.
+/// The text must be in `window`, the window the key is for: the app can move its focus to another window after that
+/// check. `control`, a locator's, must be that text. `paste` is what a Paste inserts: the text the session copied last.
 ///
 /// `Ok(None)` when the focused element is not a text this can edit (no text selection, or one it cannot read or write):
 /// the caller then sends the key as before. `Ok(Some(copied))` when the edit is done; `copied` holds the text a Copy or
 /// Cut took.
-pub(super) fn in_background(pid: i32, edit: Edit, control: Option<&Element>, paste: Option<&str>, deadline: Instant) -> Outcome<Option<Option<String>>> {
+pub(super) fn in_background(
+    pid: i32,
+    window: &Element,
+    edit: Edit,
+    control: Option<&Element>,
+    paste: Option<&str>,
+    deadline: Instant,
+) -> Outcome<Option<Option<String>>> {
     let what = edit.label();
     let Some(text) = element_attribute(&Element::application(pid), "AXFocusedUIElement", what)? else { return Ok(None) };
+    // A text that names no window gets the key, whose route checks the key window again.
+    match element_attribute(&text, "AXWindow", what)? {
+        Some(own) if &own == window => {}
+        Some(_) => {
+            return Err(Failure::refused(
+                codes::ACTION_FAILED,
+                format!("{what}: the focused field moved to another window of the app before the edit, so nothing was sent"),
+            ));
+        }
+        None => return Ok(None),
+    }
     if control.is_some_and(|control| control != &text) {
         return Err(Failure::refused(codes::ACTION_FAILED, "the control lost keyboard focus before the key was sent, so nothing was sent"));
     }
