@@ -371,7 +371,12 @@ Devices boot in `prepare`, once per run and before the run's clock starts,
 so a cold boot on CI is never charged against `launchTimeout`.
 
 - On iOS, `prepare` starts the automation runner on every device.
-- `prepare` doesn't open the app. The first `app.open()` launches it.
+- From `@e2e-dev/mobile` 0.14.0, `prepare` doesn't open the app and the
+  first `app.open()` launches it; earlier releases open the pinned app once
+  per device. Before that first `app.open()`, a screen read fails with
+  `APP_NOT_OPEN` on iOS and reads whatever is on screen on Android.
+- On a reused device, automatic video can show the previous foreground app
+  until `app.open()` runs.
 - A device that cannot boot, or a runner that is busy, wedged, or past its
   watchdog, ends the run in `prepare`.
 - A runner that does not start for another reason is logged and left to the
