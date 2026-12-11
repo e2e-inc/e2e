@@ -11,7 +11,7 @@ import type { AttemptEnvironment } from './fixtures.ts';
 
 /** What one call runs under, read when the call starts. */
 export interface RequestWiring {
-  readonly environment: AttemptEnvironment;
+  readonly environment: Pick<AttemptEnvironment, 'target' | 'steps' | 'budget'>;
   /** The action timeout in milliseconds, read when each call starts. */
   readonly actionTimeout: () => number;
 }

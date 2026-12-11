@@ -356,6 +356,30 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
   return { fixtures, agentRuntime, engineMembers, engineAliases };
 }
 
+/** What an attempt that launched no engine builds its fixtures from. */
+export type UnlaunchedEnvironment = Pick<AttemptEnvironment, 'config' | 'target' | 'steps' | 'budget' | 'services'>;
+
+/**
+ * The built-in fixtures of an attempt that launched no engine
+ * (`FixturePlan.launches` is false): `request` and those built from the
+ * worker. Its plan reads no other.
+ */
+export function createUnlaunchedFixtures(environment: UnlaunchedEnvironment): object {
+  const fixtures = {};
+  for (const [name, fixture] of Object.entries(CORE_FIXTURES)) {
+    const create =
+      'ofWorker' in fixture
+        ? () => fixture.ofWorker({ target: environment.target, services: environment.services ?? {} })
+        : name === 'request'
+          ? () => createRequest({ environment, actionTimeout: () => environment.config.actionTimeout })
+          : () => {
+              throw new Error(`internal: the fixture "${name}" needs the engine, yet the attempt launched none`);
+            };
+    Object.defineProperty(fixtures, name, { enumerable: true, get: lazily(create) });
+  }
+  return fixtures;
+}
+
 /** How long a core fixture lives: one test attempt or the worker. */
 type CoreFixtureScope = 'test' | 'worker';
 
@@ -446,12 +470,6 @@ type CoreFixture<Value> = {
    * it, without its `agent`, `create`, and `close`.
    */
   readonly launched: boolean;
-  /**
-   * Whether reading it needs the engine: a test whose code reads none of
-   * these launches no app (`e2e run` starts no worker and opens no handle
-   * for it).
-   */
-  readonly engine: boolean;
 } & (
   | { create(context: CoreFixtureContext): Value }
   | { ofWorker(worker: WorkerFixtureContext): Value }
@@ -468,19 +486,17 @@ export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFi
   agent: {
     scope: 'test',
     launched: false,
-    engine: true,
     create({ agentRuntime }) {
       // The attempt's own agent is checked as the fixture is acquired.
       agentRuntime.select(undefined);
       return createAgentFixture(agentRuntime);
     },
   },
-  app: { scope: 'test', launched: true, engine: true, create: ({ environment, pinned }) => createApp(environment, pinned.engine) },
-  screen: { scope: 'test', launched: true, engine: true, create: ({ builtInScreen }) => builtInScreen().screen },
+  app: { scope: 'test', launched: true, create: ({ environment, pinned }) => createApp(environment, pinned.engine) },
+  screen: { scope: 'test', launched: true, create: ({ builtInScreen }) => builtInScreen().screen },
   context: {
     scope: 'test',
     launched: true,
-    engine: true,
     create({ environment, screenContext, fixtures, builtInScreen, extension, screenMembers }) {
       const owner = environment.contextOwner;
       const parts: ContextParts = {
@@ -508,13 +524,12 @@ export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFi
       });
     },
   },
-  platform: { scope: 'worker', launched: true, engine: false, ofWorker: ({ target }) => target.platform },
-  request: { scope: 'test', launched: false, engine: false, create: ({ environment, engine }) => createRequest({ environment, actionTimeout: () => engine.actionTimeout }) },
-  services: { scope: 'worker', launched: false, engine: false, ofWorker: ({ services }) => services },
+  platform: { scope: 'worker', launched: true, ofWorker: ({ target }) => target.platform },
+  request: { scope: 'test', launched: false, create: ({ environment, engine }) => createRequest({ environment, actionTimeout: () => engine.actionTimeout }) },
+  services: { scope: 'worker', launched: false, ofWorker: ({ services }) => services },
   session: {
     scope: 'test',
     launched: false,
-    engine: true,
     create: ({ environment }) => ({
       save: async (name: string) => {
         const saveSession = environment.saveSession;
@@ -549,9 +564,9 @@ function builtInScope(name: string): FixtureScope | undefined {
   return coreFixture(name)?.scope ?? ((DEPRECATED_CONTEXT_ALIASES as readonly string[]).includes(name) ? 'test' : undefined);
 }
 
-/** Whether reading the built-in `name` needs the engine: the core fixtures that say so, and every deprecated alias, a part of `context`. */
+/** Whether reading the built-in `name` needs the engine: every one that needs an attempt but `request`, which only sends HTTP. */
 function needsEngine(name: string): boolean {
-  return coreFixture(name)?.engine ?? (DEPRECATED_CONTEXT_ALIASES as readonly string[]).includes(name);
+  return needsAttempt(name) && name !== 'request';
 }
 
 /** Returns true when reading `name` requires an attempt, which is every fixture except core fixtures derived from the target or worker. */
