@@ -53,7 +53,6 @@ export type {
   ProviderRecordingTarget,
 } from './recording.ts';
 export { Deadline, pollCondition, ReadWindow, sleep, stepTimeout, withTimeout, withinCleanupBudget, type PollConditionOptions } from '../internal/time.ts';
-export { readPngSize } from './png.ts';
 export { isRefusedLinkScheme, resolveNavigationUrl, sameSite, siteOf, urlMatches, type NormalizedBaseUrl } from '../internal/urls.ts';
 export { obj, type WithoutUndefined } from '../internal/objects.ts';
 export { customLocator, expectable, scopeScreen, type CustomLocatorOptions } from './extend.ts';
@@ -493,6 +492,15 @@ export interface EngineWorker<Extension extends AnyEngineExtension = AnyEngineEx
 /** Handed to `EngineWorker.open`. */
 export interface EngineOpenOptions {
   /**
+   * The id of the attempt the handle serves. Name what the handle leases or
+   * records outside the machine by it. A test's or serial group's handle gets
+   * the attempt's `id` in `report.json`; a handle from `context.create()` or
+   * `launch()` gets a fresh id of its own (a made context's steps record
+   * under its parent attempt). Core passes it on every open; an engine opened
+   * another way generates its own when it is absent.
+   */
+  readonly attemptId?: string;
+  /**
    * Resolved HTTP Basic credentials for `app.origin`, when the target's app
    * declares `basicAuth`. The harness has already registered the password
    * and the base64 forms of `username:password` for redaction.
@@ -533,6 +541,7 @@ export type EngineEvent =
       readonly method: string;
       readonly url: string;
       readonly status?: number;
+      readonly statusText?: string;
       readonly error?: string;
     }
   | {
@@ -643,6 +652,12 @@ export interface EngineSnapshot {
   readonly truncated?: boolean;
   /** Whether an on-screen keyboard is showing, measured apart from `root`; omit only when not measured. */
   readonly keyboardVisible?: boolean;
+  /**
+   * The open screens when two or more are open: `count`, and `active`, the
+   * zero-based place of the screen `root` reads in the order `screens.list`
+   * gives them. Omit it with one screen open, and on a single-screen engine.
+   */
+  readonly screens?: { readonly count: number; readonly active: number };
   /**
    * Semantic capture timed out: only the stable root ref, and fresh pixels
    * whose masking was proven independently. Requires `pixelFallback`.
@@ -906,8 +921,10 @@ export interface EngineStepOptions<Args extends unknown[]> {
   readonly name: string;
   /** Step kind in reports and traces; `resource` by default. */
   readonly kind?: 'resource' | 'assertion';
-  /** The step's label; arguments reach reports only through it. */
+  /** The step's label in reports and traces. */
   readonly label?: (...args: Args) => string;
+  /** Read at invocation. A successful step records positive integer dimensions and a finite positive scale. */
+  readonly viewport?: (...args: Args) => { readonly width: number; readonly height: number; readonly scale: number } | undefined;
   /**
    * The step's budget: one of the harness's (`action` by default), a number
    * of milliseconds, `false` when the step owns its deadline, or a function

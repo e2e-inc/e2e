@@ -44,7 +44,6 @@ import {
   type ViewportPoint,
   type ViewportSize,
   ConfigurationError,
-  readPngSize,
   TestError,
 } from '@e2e-dev/core/engine';
 import type { MobileApp } from './app.ts';
@@ -68,7 +67,7 @@ import {
 import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
-import { maskPng } from './png.ts';
+import { maskPng, readPngSize } from './png.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature } from './scroll-to.ts';
 import { deviceKey, deviceLabel, deviceSelection, pinnedApp, type DeviceSelection, type MobileWorkerData, type SlotBinding } from './bindings.ts';
 import { assertAppId } from './links.ts';
@@ -289,7 +288,7 @@ const MAX_LOCATED_REFS = 2048;
 
 /** What one open handle on the surface carries: the events it reports and where its video lands. */
 interface OpenHandle {
-  /** Names the handle to a device provider's recording, as an attempt id did. */
+  /** The attempt's id, or an opaque one: names the handle to a device provider's recording. */
   readonly attemptId: string;
   /** The handle keeps a trace: a locate's capture is reported as a `snapshot` event. */
   readonly traced: boolean;
@@ -325,8 +324,10 @@ interface ScreenRecording {
   startedAt: string;
   /** The file the stop wrote, once it settled; set even when every caller gave up on it. */
   written?: string;
+  /** Whether the start made a session of its own, which the stop ends: a stop after an Android reboot does not say so. */
+  recordOnlySession?: boolean;
   /** Shared finalization survives a caller's cancelled wait, including its successful result. */
-  stopping?: Promise<{ readonly outPath?: unknown }> | undefined;
+  stopping?: Promise<void> | undefined;
 }
 
 /** The device provider's recording of the leased device, as its `record` is starting it or started it. */
@@ -736,8 +737,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   /**
    * Opens a handle on the surface. Nothing is launched here: the app is
-   * where the last handle, or the run's `prepare`, left it, and a test that
-   * wants it fresh calls `app.open()`, which is `restart` below. The bindings
+   * where the last handle left it, or not open yet on a fresh device, and a
+   * test that wants it fresh calls `app.open()`, which is `restart` below. The bindings
    * are forgotten, the screen is not, so a control still in place is acted
    * on at once. A recording a closed handle could not stop is reset first,
    * so the device never records into this one.
@@ -757,7 +758,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     } else if (recording?.kind === 'lease') {
       await this.stopLeaseRecording(recording, options.signal);
     }
-    this.handle = { attemptId: randomUUID(), traced: options.traced === true, onEvent: options.onEvent, videoDir: undefined, recordings: [] };
+    this.handle = { attemptId: options.attemptId ?? randomUUID(), traced: options.traced === true, onEvent: options.onEvent, videoDir: undefined, recordings: [] };
     this.generation = new Map();
     this.located.clear();
   }
@@ -874,7 +875,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const recording: ScreenRecording = { kind: 'screen', absolute, startedAt: new Date().toISOString() };
     this.recording = recording;
     handle.recordings.push(recording);
-    await this.command(
+    const started = await this.command(
       'start video recording',
       // The whole screen: an app scope refuses to start while no app is open, before `app.open()` and after `closeApp()`.
       (client) =>
@@ -890,6 +891,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     );
     // The device confirmed: it is recording from about now.
     recording.startedAt = new Date().toISOString();
+    recording.recordOnlySession = 'recordOnlySession' in started && started.recordOnlySession === true;
   }
 
   /**
@@ -916,14 +918,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * whatever the test opened in it since, so the session is then as
    * `closeApp` leaves it.
    */
-  private async stopScreenRecording(video: ScreenRecording, signal: AbortSignal): Promise<{ readonly outPath?: unknown }> {
+  private async stopScreenRecording(video: ScreenRecording, signal: AbortSignal): Promise<void> {
     return raceAbort(() => {
       // Cleanup must wait for this bookkeeping as well as the SDK request.
       video.stopping ??= this.track(this.command('stop video recording', (client) => client.recording.record({ ...this.selection(), action: 'stop' })).then((result) => {
-        video.written = typeof result.outPath === 'string' ? result.outPath : video.absolute;
+        // A stop after an Android reboot ended the recording carries no `outPath`: there is no video to read.
+        const exported = 'outPath' in result ? result : undefined;
+        video.written = exported?.outPath ?? video.absolute;
         if (this.recording === video) this.recording = undefined;
-        if (result.recordOnlySession === true) this.screenReplaced();
-        return result;
+        if (video.recordOnlySession === true || exported?.recordOnlySession === true) this.screenReplaced();
       }, (cause: unknown) => {
         video.stopping = undefined;
         throw cause;
@@ -1006,16 +1009,23 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.knownViewport = undefined;
     // A restore that failed above is thrown below; the next start may bind another device.
     this.localeToRestore = undefined;
-    const stopping = recording?.kind === 'lease' ? this.stopLeaseRecording(recording, signal).catch(() => undefined) : undefined;
-    const closing = client === undefined || keepSession
-      ? undefined
-      : client.sessions.close().then(() => {
+    let closing: Promise<void> | undefined;
+    const close = (): void => {
+      if (client === undefined) return;
+      closing ??= client.sessions.close().then(() => {
         if (recording?.kind === 'screen' && this.recording === recording) this.recording = undefined;
       }).catch(() => undefined);
-    const videos = discardVideos(handle?.videoDir, handle?.recordings ?? []);
-    await untilAborted(Promise.all([stopping, closing, videos]), signal);
-    if (keepSession && client !== undefined && revoked(reuseSignal)) {
-      await untilAborted(client.sessions.close().catch(() => undefined), signal);
+    };
+    if (keepSession) reuseSignal.addEventListener('abort', close, { once: true });
+    else close();
+    try {
+      const stopping = recording?.kind === 'lease' ? this.stopLeaseRecording(recording, signal).catch(() => undefined) : undefined;
+      const videos = discardVideos(handle?.videoDir, handle?.recordings ?? []);
+      await untilAborted(Promise.all([stopping, videos]), signal);
+      // Revocation may have started a close while the recording was stopping.
+      if (closing !== undefined) await untilAborted(closing, signal);
+    } finally {
+      reuseSignal?.removeEventListener('abort', close);
     }
     if (restoreFailure !== undefined) throw restoreFailure.cause;
   }
@@ -1049,6 +1059,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         client.apps.open({
           app,
           ...this.selection(),
+          // The next read observes the launched screen as it arrives, so the open captures none.
+          snapshot: false,
           ...(relaunch ? { relaunch: true } : {}),
           ...(launchArgs === undefined ? {} : { launchArgs: [...launchArgs] }),
         }),
@@ -1120,6 +1132,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       (client) => {
         const open = () => client.apps.open({
           ...this.selection(),
+          snapshot: false,
           ...(target === undefined ? { app: url.href } : { app: target, url: url.href }),
         });
         // An `app.open(path)` is an input like a tap: past its budget the link may have opened, so it is never repeated.
@@ -1937,8 +1950,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       throw unsupported(`agent-device can only press Backspace on an enabled, editable field; node ${entry.id} is ${describeField(entry.node)}${instead}`);
     }
     // A key reaches the field through the soft keyboard, which is up only
-    // while the field holds focus.
+    // while the field holds focus. A tap does not focus a disabled field, so
+    // its key would go to the field that kept focus. An enabled read-only
+    // field is still tapped: on Android the tap may focus it.
     if (field && entry.node.states?.focused !== true) {
+      if (entry.node.states?.disabled === true) {
+        throw notActionable(`node ${entry.id} is ${describeField(entry.node)}, which a tap does not focus, so the key would not reach it; nothing was sent. Wait until it is enabled (expect(locator).toBeEnabled()) before pressing`);
+      }
       await input.press(client, { ...this.actionTarget(entry), ...settle });
     }
     return input.send(() => sendSoftKey(client, sent));
@@ -2262,11 +2280,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   /**
    * Viewport pixels for an observation. Best-effort: a screenshot that cannot
-   * be produced or redacted costs the observation its image, not the step,
-   * unless the operation's budget ran out. A screen with a secure field that
-   * has no bounds to mask takes none and reports no regions masked, so the
-   * harness knows the pixels were withheld; so does one whose image came back
-   * turned from the screen.
+   * be produced, or whose secure fields cannot be masked, costs the observation
+   * its image, not the step, unless the operation's budget ran out. A screen
+   * with a secure field that has no bounds to mask takes none and reports no
+   * regions masked, so the harness knows the pixels were withheld; so does one
+   * whose image came back turned from the screen.
    */
   private async capturePixels(
     operation: EngineCall,
@@ -2289,11 +2307,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
     if (redacted === 'turned') return { masked: 0 };
     if (redacted === undefined) return undefined;
-    const size = readPngSize(redacted.data);
-    if (size === undefined) return undefined;
-    const scale = viewport.width > 0 ? size.width / viewport.width : 1;
     return {
-      pixels: { data: redacted.data, mediaType: 'image/png', width: size.width, height: size.height, scale },
+      pixels: { data: redacted.data, mediaType: 'image/png' },
       masked: redacted.masked,
     };
   }
@@ -2318,8 +2333,7 @@ function secureBounds(projected: ProjectedSnapshot): readonly Rect[] | undefined
  * Returns the masked bytes and how many regions were covered, or undefined
  * when the image cannot be read or edited: the caller then withholds the
  * image rather than ship one it could not prove redacted. Bounds are in
- * logical points; the image may be at device scale, so they are scaled by
- * the image-to-viewport ratio. Returns `turned` when the image is portrait
+ * logical points; the image may be at device scale. Returns `turned` when the image is portrait
  * and the viewport landscape, or the reverse: an iOS simulator's simctl
  * capture can come back portrait in landscape, and the engine does not
  * read which way the image is turned (agent-device's `displayRotation`,
@@ -2339,10 +2353,8 @@ async function redactSecure(
   const size = readPngSize(data);
   if (size === undefined) return undefined;
   if ((viewport !== undefined && isTurned(size, viewport)) || (read !== undefined && isTurned(size, read))) return 'turned';
-  const scale = viewport !== undefined && viewport.width > 0 ? size.width / viewport.width : 1;
-  const rects = secure.map((rect) => ({ x: rect.x * scale, y: rect.y * scale, width: rect.width * scale, height: rect.height * scale }));
   try {
-    return { data: await maskPng(data, rects), masked: rects.length };
+    return { data: await maskPng(data, secure, viewport?.width), masked: secure.length };
   } catch {
     return undefined;
   }
@@ -2351,9 +2363,4 @@ async function redactSecure(
 /** Whether an image is portrait where the screen is landscape, or the reverse. */
 function isTurned(image: ViewportSize, screen: ViewportSize): boolean {
   return (image.width - image.height) * (screen.width - screen.height) < 0;
-}
-
-/** Whether a reuse permission was revoked; a function, so a check made earlier in the caller does not narrow it. */
-function revoked(reuseSignal: AbortSignal | undefined): boolean {
-  return reuseSignal?.aborted === true;
 }

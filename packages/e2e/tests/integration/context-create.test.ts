@@ -256,6 +256,13 @@ describe('context.create() inside a test', { timeout: 120_000 }, () => {
     expect(fake.restoredStates).toHaveLength(2);
   });
 
+  it('opens each handle under an attempt id: the test\'s own its attempt\'s, a made context\'s one of its own', () => {
+    const ids = fake.opens.map((open) => open.attemptId);
+    expect(ids).toEqual(ids.map(() => expect.any(String)));
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids).toContain(attemptOf('two users drive the app').id);
+  });
+
   it('keeps the made context\'s video among the test\'s artifacts, under its name', () => {
     const videos = attemptOf('two users drive the app').artifacts.filter((artifact) => artifact.kind === 'video');
     expect(videos.map((video) => video.actor)).toEqual([undefined, 'reviewer']);
@@ -686,7 +693,7 @@ describe('toHaveScreenshot on a made context', { timeout: 60_000 }, () => {
   it('keeps its screenshots beside the test file, the unnamed ones under the context\'s name', async () => {
     const [width, height] = [1280, 720];
     const data = new Uint8Array(encodeSync({ width, height, data: new Uint8Array(width * height * 4).fill(255) }, { format: 'png' }));
-    const fake = createFakeEngine({ platform: 'web', scene, pixels: () => ({ pixels: { data, mediaType: 'image/png', width, height, scale: 1 } }) });
+    const fake = createFakeEngine({ platform: 'web', scene, pixels: () => ({ pixels: { data, mediaType: 'image/png', scale: 1 } }) });
     const { outcome, project } = await runProject(
       { 'tests/shots.e2e.ts': SCREENSHOTS },
       { appUrl: FAKE_APP_URL, config: { targets: [{ name: 'fake', engine: fake.engine, app: FAKE_APP }] }, runOptions: { updateSnapshots: true } },
