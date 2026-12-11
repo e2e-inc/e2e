@@ -108,6 +108,35 @@ pub(super) fn gather_texts<T>(
     Ok(())
 }
 
+/// The label of a pop-up button's option: its title, else, for an option of a web page's `<select>`, which Chromium
+/// leaves untitled, its value. An option with neither is blank, and `selectOption('')` chooses it.
+fn option_label(item: &Element) -> Result<Option<String>, AXError> {
+    let values = item.attributes(&["AXTitle", "AXValue"])?;
+    let texts: Vec<&str> = values.iter().flatten().filter_map(Value::text).collect();
+    Ok(texts.iter().find(|text| !text.is_empty()).or(texts.first()).map(|text| (*text).to_owned()))
+}
+
+/// A pop-up button's options: its menu's items, and the items of each group in it, where Chromium puts the options of a
+/// web page's `<optgroup>`. Also whether an item did not answer in time whether it is a group: the options in it are
+/// unread, which is no proof the option asked for is missing.
+fn options(menu: &Element) -> Outcome<(Vec<Element>, bool)> {
+    let mut items = Vec::new();
+    let mut stalled = false;
+    for item in all(menu, "AXChildren", "read the list's options")? {
+        // Each item's role is a call that can wait on the app: a long menu must not run past the action's budget.
+        go("read the list's options")?;
+        match item.attribute("AXRole") {
+            Ok(role) if role.text() == Some("AXGroup") => items.extend(all(&item, "AXChildren", "read the list's options")?),
+            Err(ax::AX_CANNOT_COMPLETE) => {
+                stalled = true;
+                items.push(item);
+            }
+            _ => items.push(item),
+        }
+    }
+    Ok((items, stalled))
+}
+
 /// The pop-up button's menu, if it is already open.
 /// `Err` when the app did not answer in time: a stall is no proof the menu is closed.
 pub(super) fn current_menu(button: &Element) -> Result<Option<Element>, AXError> {
@@ -238,11 +267,12 @@ pub(super) fn select(entry: &Entry, label: &str, deadline: Instant) -> Outcome<(
         // Until the item is pressed nothing is chosen: a failure closes the menu again, and says when it stayed open,
         // since an open menu covers the window for the next action.
         let unchosen = |failure: Failure| unclosed(failure, close_menu(entry.pid, &menu));
-        let items = all(&menu, "AXChildren", "read the list's options").map_err(unchosen)?;
+        let (items, unread_group) = options(&menu).map_err(unchosen)?;
         // A title the app did not answer in time may be the option asked for: that is no proof it is missing.
         let (found, stalled) =
-            scan(items, "read the list's options", usize::MAX, |candidate| candidate.attribute("AXTitle").map(|title| title.text() == Some(label)))
+            scan(items, "read the list's options", usize::MAX, |candidate| option_label(candidate).map(|text| text.as_deref() == Some(label)))
                 .map_err(unchosen)?;
+        let stalled = stalled || unread_group;
         if found.is_empty() {
             return Err(unchosen(if stalled {
                 unread(ax::AX_CANNOT_COMPLETE, "read the list's options")
@@ -259,12 +289,26 @@ pub(super) fn select(entry: &Entry, label: &str, deadline: Instant) -> Outcome<(
             Delivery::NotDelivered => unchosen(failure),
             Delivery::Unknown => failure,
         })?;
+        // Chromium keeps a `<select>`'s menu open after the press that chose, and says so in `AXExpanded`: it is closed,
+        // whether the choice shows or not, as an open menu covers the window for the next action. A read the app did not
+        // answer in time is no proof it closed.
+        let expanded = || match element.attribute("AXExpanded") {
+            Ok(expanded) => expanded.boolean() == Some(true),
+            Err(error) => error == ax::AX_CANNOT_COMPLETE,
+        };
         if until(deadline, || value_text(element).as_deref() == Some(label)) {
+            if expanded() && !close_menu(entry.pid, &menu) {
+                return Err(Failure::unconfirmed(codes::ACTION_FAILED, format!("the list's menu stayed open after \"{label}\" was chosen"))
+                    .with_details(serde_json::json!({ "menu": "open" })));
+            }
             // The menu fades out after the choice; the next action must not land on it.
             until(deadline, || windows::open_menus(entry.pid) == 0);
             return Ok(());
         }
-        return Err(Failure::unconfirmed(codes::ACTION_FAILED, format!("the list does not show \"{label}\" after it was chosen")));
+        // A change handler can put the choice back: the press landed, so the failure is delivered whether the menu closed
+        // or not, and says when it stayed open.
+        let failure = Failure::unconfirmed(codes::ACTION_FAILED, format!("the list does not show \"{label}\" after it was chosen"));
+        return Err(if expanded() && !close_menu(entry.pid, &menu) { failure.with_details(serde_json::json!({ "menu": "open" })) } else { failure });
     }
     // An editable combo box is refused before this (a fill sets it); one that takes no typed value shows its list only
     // when opened.

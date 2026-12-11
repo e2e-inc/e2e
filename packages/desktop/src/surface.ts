@@ -181,7 +181,7 @@ export class DesktopSurface {
   /** Whether the app is launched in the foreground: with `desktop({ physicalInput })`, or a run that asked for a visible surface (`--headed`). Physical input stays with `desktop({ physicalInput })` alone, since the engine declares it when it is created. */
   private foreground = false;
   /** The app process the engine launched, its launch record, and the launches and quits of it. */
-  private readonly appProcess = new AppProcess({ driver: () => this.driver, requireDriver: () => this.requireDriver(), onGone: () => this.forget() });
+  private readonly appProcess = new AppProcess({ driver: () => this.driver, requireDriver: () => this.requireDriver(), onGone: () => this.forget(), log: (line) => this.notice(line) });
   /** The one handle a desktop worker serves at a time: two would share one screen and one app. */
   private handle: OpenHandle | undefined;
   /** The window a test made active with `window.activate()`, which every read and command then uses until it closes or the app quits. */

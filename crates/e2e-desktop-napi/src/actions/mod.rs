@@ -554,10 +554,10 @@ fn run(reference: &str, action: Action, deadline: Instant) -> Outcome<()> {
             Ok(())
         }
         Action::Focus => focus(element, deadline),
-        Action::Clear => set_value(element, "", deadline),
+        Action::Clear => set_value(&entry, "", deadline),
         Action::Check(wanted) => check(element, wanted, deadline),
         Action::ScrollTo => reveal(element, deadline, "scroll into view").map(|_| ()),
-        Action::SetValue(text) => set_value(element, &text, deadline),
+        Action::SetValue(text) => set_value(&entry, &text, deadline),
         Action::SelectAll => select_all(element, deadline),
         Action::Select(label) => select(&entry, &label, deadline),
         Action::Scroll { direction, pages } => scroll(element, &direction, pages),
@@ -1394,6 +1394,16 @@ mod tests {
         assert_eq!(super::finite(" 3 "), Ok(3.0));
         for text in ["NaN", "inf", "-infinity", "three"] {
             assert!(super::finite(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn takes_only_what_a_web_number_input_takes() {
+        for text in ["", "0", "-1.5", ".5", "-.5", "2e3", "2E-3", "1e+2", "123"] {
+            assert!(super::html_number(text), "{text}");
+        }
+        for text in ["abc", " 3", "3 ", "+3", "1.", ".", "-", "e5", "1e", "1e+", "0x10", "1,5", "NaN", "Infinity", "1e999"] {
+            assert!(!super::html_number(text), "{text}");
         }
     }
 

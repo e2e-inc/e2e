@@ -105,7 +105,7 @@ export interface ProjectedScreen {
   /** The window, in screen points: the viewport every node's rect is measured from. */
   readonly window: Rect;
   readonly viewport: ViewportSize;
-  /** Rects of the secure fields, in the viewport's points, for masking. Undefined when a secure field has no bounds to mask. */
+  /** Rects of the secure fields, and of the web frames no read reached, in the viewport's points, for masking. Undefined when a secure field, or a web frame no read reached, has no bounds to mask. */
   readonly secureRects: readonly Rect[] | undefined;
   readonly truncated: boolean;
   /** A long list in the window lists only some of its items: the rest lie out of view, so the read still holds everything the window shows. */
@@ -262,8 +262,8 @@ function contentText(node: RawNode, hidden: boolean): string | undefined {
 
 /** A node the driver reports but nothing reads: a wrapper with no name, value, id, ref, or text of its own. */
 function transparent(raw: RawNode): boolean {
-  // A secure node is never dropped: its bounds are what a screenshot masks.
-  if (raw.ref_id !== undefined || raw.native_id !== undefined || raw.states?.includes('secure') === true) return false;
+  // A secure node, or a web frame whose page is not connected, is never dropped: its bounds are what a screenshot masks.
+  if (raw.ref_id !== undefined || raw.native_id !== undefined || raw.states?.includes('secure') === true || raw.states?.includes('unconnected') === true) return false;
   if (label(raw.name) !== undefined || label(raw.value) !== undefined) return false;
   return raw.role === 'group' || raw.role === 'unknown' || raw.role === 'layoutitem' || raw.role === 'matte' || raw.role === 'splitter';
 }
@@ -373,6 +373,10 @@ export function projectSnapshot(
       // A box with no area masks nothing, so it proves nothing about a field that may still show.
       if (rect === undefined || rect.width <= 0 || rect.height <= 0) unmaskable = true;
       else secureRects.push(rect);
+    } else if (rawStates.has('unconnected')) {
+      // A web page's frame whose page the read could not reach may show a secure field: it is masked whole. One with no area shows nothing; one with no bounds cannot be placed.
+      if (rect === undefined) unmaskable = true;
+      else if (rect.width > 0 && rect.height > 0) secureRects.push(rect);
     }
     const attributes: Record<string, string> = {};
     // Under the names a device node uses: the accessible name, and the developer's identifier, which is also the test id. A text's

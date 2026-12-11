@@ -25,6 +25,8 @@ mod layout;
 #[cfg(target_os = "macos")]
 mod menu;
 mod refs;
+#[cfg(target_os = "macos")]
+mod renderer;
 mod roles;
 mod runs;
 #[cfg(target_os = "macos")]
@@ -148,6 +150,30 @@ pub fn in_dock(pid: i32) -> Option<bool> {
 #[napi]
 pub fn forget_process(pid: i32) {
     refs::forget_process(pid);
+    #[cfg(target_os = "macos")]
+    renderer::forget_process(pid);
+}
+
+/// Lets go of a copy the user runs, which the session attached to and leaves running: on macOS, the switch the engine
+/// wrote on to read the copy's web pages is written back off (`renderer::let_go`), then the process's refs are dropped.
+/// False when the switch was still on after `timeout_ms`: the app did not apply the write. It talks to the app, so it
+/// runs on a blocking thread.
+#[napi]
+pub async fn let_go(pid: i32, timeout_ms: f64) -> bool {
+    init();
+    let deadline = deadline(timeout_ms);
+    spawn_blocking(move || {
+        refs::forget_process(pid);
+        #[cfg(target_os = "macos")]
+        return renderer::let_go(pid, deadline);
+        #[cfg(windows)]
+        {
+            let _ = deadline;
+            true
+        }
+    })
+    .await
+    .unwrap_or(false)
 }
 
 #[napi(object)]
@@ -155,6 +181,10 @@ pub struct LaunchOptions {
     pub path: Option<String>,
     pub bundle_id: Option<String>,
     pub arguments: Vec<String>,
+    /// On macOS, starts the app with `-ApplePersistenceIgnoreState YES` first, so no window it saved at its last quit
+    /// comes back; left out for a Chromium app (an Electron app or a Chromium browser), which reads its arguments its own
+    /// way. Windows has no such switch.
+    pub fresh_state: bool,
     /// The whole environment the app is started with, beside launchd's own.
     pub environment: HashMap<String, String>,
     /// Marks the process the launch starts, as `E2E_DESKTOP_LAUNCH`.
@@ -179,6 +209,8 @@ pub async fn launch(options: LaunchOptions) -> Value {
             path: options.path,
             bundle_id: options.bundle_id,
             arguments: options.arguments,
+            #[cfg(target_os = "macos")]
+            fresh_state: options.fresh_state,
             environment,
             token: options.token,
             activate: options.activate,
@@ -242,8 +274,10 @@ fn request(pid: i32, max_depth: u32, interactive: bool, offscreen_items: bool, d
     snapshot::Request { pid, max_depth: max_depth as usize, interactive, offscreen_items, deadline }
 }
 
-/// One window's accessibility tree.
-#[napi(ts_return_type = "Promise<Envelope<RawSnapshot>>")]
+/// One window's accessibility tree, as the JSON text of a `RawSnapshot`, which the loader parses. Each level of the tree
+/// nests a node and its `children`, and NAPI converts a value at most 128 containers deep: a page read down to
+/// `MAX_TREE_DEPTH` would fail to cross as a value.
+#[napi(ts_return_type = "Promise<Envelope<string>>")]
 pub async fn snapshot(options: SnapshotOptions) -> Value {
     let deadline = deadline(options.timeout_ms);
     blocking(move || {
@@ -258,7 +292,7 @@ pub async fn snapshot(options: SnapshotOptions) -> Value {
             interactive: options.interactive,
             deadline,
         });
-        data(read?)
+        serde_json::to_string(&read?).map(Value::String).map_err(|error| Failure::refused(codes::INTERNAL, error.to_string()))
     })
     .await
 }

@@ -32,12 +32,6 @@ const LATE_APP_MS = 2_000;
 /** How often it looks. */
 const LATE_APP_POLL_MS = 100;
 
-/**
- * Launch arguments every launch on macOS gets first: no window or document the app saved at its last quit comes back.
- * Windows has no such switch: an app there restores what it saves itself.
- */
-const FRESH_STATE_ARGUMENTS = ['-ApplePersistenceIgnoreState', 'YES'];
-
 /** The cause of an input that was never sent, because the operation's budget ran out first. */
 export const NOT_SENT = new Error('the operation ran out of budget before anything was sent');
 
@@ -79,6 +73,8 @@ interface AppProcessHost {
   requireDriver(): DesktopDriver;
   /** The process the surface read is gone, or another took its place: nothing it bound names a control that exists. */
   onGone(): void;
+  /** The worker's progress line. */
+  log(line: string): void;
 }
 
 export class AppProcess {
@@ -92,6 +88,11 @@ export class AppProcess {
   private started: number | undefined;
   /** Whether `pid` is a copy the user started, which the session attached to: the engine reads and drives it, and never quits it. */
   attached = false;
+  /**
+   * The driver's let-go of the last attached copy, which can outlast the close that waited on it: the next attach waits
+   * for it, so no read of the copy finds the switch it is turning off.
+   */
+  private lettingGo: Promise<unknown> | undefined;
   /** The token the launch put in that process's environment. */
   private token: string | undefined;
   /**
@@ -164,7 +165,9 @@ export class AppProcess {
     const start = (): Promise<Envelope<Launched>> =>
       (started = driver.launch({
         ...(('path' in target ? { path: target.path } : { bundleId: target.bundleId }) satisfies Partial<LaunchOptions>),
-        arguments: [...(spec.macos ? FRESH_STATE_ARGUMENTS : []), ...spec.arguments],
+        arguments: [...spec.arguments],
+        // On macOS, `-ApplePersistenceIgnoreState YES` first, so no window or document the app saved at its last quit comes back; the driver leaves it out for a Chromium app, which reads its arguments its own way (a browser opens the `YES` as a page). Windows has no such switch: an app there restores what it saves itself.
+        freshState: spec.macos,
         environment: spec.environment,
         token,
         // In the background unless `physicalInput` or the run's `--headed`: otherwise the app takes the keyboard from whoever is at the computer.
@@ -203,6 +206,12 @@ export class AppProcess {
   async attach(target: LaunchTarget, operation: EngineCall): Promise<RunningCopy | undefined> {
     const driver = this.host.requireDriver();
     await this.quitNow(operation.signal, operation.timeoutMs, false);
+    if (this.lettingGo !== undefined) {
+      const settled = await settleWithin(this.lettingGo, operation.timeoutMs, operation.signal);
+      if (operation.signal.aborted) throw new EngineError('CANCELLED', `attaching to a running copy of ${target.label} was cancelled`, { retryable: false, cause: NOT_SENT });
+      if (settled === 'timeout') throw new EngineError('OPERATION_TIMEOUT', `look for a running copy of ${target.label}: the operation's budget ran out while the last copy the session attached to was still being let go`, { retryable: false, cause: NOT_SENT });
+      this.lettingGo = undefined;
+    }
     // The quit takes time too: a lookup with no budget left could still answer, and attach after the open gave up.
     if (operation.timeoutMs <= 0) throw new EngineError('OPERATION_TIMEOUT', `look for a running copy of ${target.label}: the operation's budget ran out before it was sent`, { retryable: false, cause: NOT_SENT });
     const copies = await call(() => driver.runningCopies('path' in target ? { path: target.path } : { bundleId: target.bundleId }), {
@@ -338,9 +347,16 @@ export class AppProcess {
     const { pid, token } = this;
     this.host.onGone();
     if (pid === undefined) return;
-    // A copy the user started is theirs: the session lets it go and leaves it running.
+    // A copy the user started is theirs: the session lets it go and leaves it running, with any switch the engine turned on to read its web pages turned back off.
     if (this.attached) {
-      this.host.driver()?.forgetProcess(pid);
+      const driver = this.host.driver();
+      if (driver !== undefined) {
+        const remaining = Math.max(deadline - Date.now(), 0);
+        const lettingGo = driver.letGo(pid, remaining);
+        this.lettingGo = lettingGo.catch(() => undefined);
+        const off = await settleWithin(lettingGo, remaining, signal);
+        if (off !== true) this.host.log(`${this.appName ?? 'the app'} (process ${pid}) did not turn its web content's accessibility tree back off in time; it stays on until the app quits`);
+      }
       this.drop();
       return;
     }

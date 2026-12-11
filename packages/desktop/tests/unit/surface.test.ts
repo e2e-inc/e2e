@@ -101,9 +101,9 @@ async function deadPid(): Promise<number> {
 }
 
 describe('DesktopSurface: launching', () => {
-  it("passes the target's launch arguments after its own, an object spelled as user defaults", async () => {
+  it("passes the target's launch arguments, an object spelled as user defaults, and asks for a fresh state", async () => {
     const { fake } = await launched({}, { launchArguments: { AppleLanguages: ['fr'], e2e: true } });
-    expect(last<{ arguments: string[] }>(fake, 'launch')?.arguments).toEqual(['-ApplePersistenceIgnoreState', 'YES', '-AppleLanguages', '(fr)', '-e2e', 'YES']);
+    expect(last<{ arguments: string[]; freshState: boolean }>(fake, 'launch')).toMatchObject({ arguments: ['-AppleLanguages', '(fr)', '-e2e', 'YES'], freshState: true });
   });
 
   it('launches the app by id in the background, and reads only the windows of the process it launched', async () => {
@@ -408,6 +408,29 @@ describe('DesktopSurface: attaching to a running copy', () => {
     await surface.close(signal, 2_000);
     await surface.dispose(signal, 2_000);
     expect(alive(copy)).toBe(true);
+    // Let go, so the switch the engine turned on to read a Chromium app's pages goes back off; never forgotten as a process that quit.
+    expect(fake.of('letGo').map((call) => call.args[0])).toEqual([copy]);
+    expect(fake.of('forgetProcess')).toEqual([]);
+    // Within the close's budget.
+    expect(fake.of('letGo')[0]?.args[1]).toBeLessThanOrEqual(2_000);
+    expect(logs.filter((line) => line.includes('did not turn'))).toEqual([]);
+  });
+
+  it('ends the session within its budget when the attached copy keeps its switch on, says so, and attaches again only once the driver let it go', async () => {
+    const { surface, fake, logs } = await launched({ runningCopies: [runningCopy(), runningCopy()] }, attach);
+    const copy = fake.pid;
+    fake.letGoOff = false;
+    fake.letGoMs = 800;
+    const started = Date.now();
+    await surface.close(signal, 200);
+    expect(Date.now() - started).toBeLessThan(600);
+    expect(logs.at(-1)).toBe(`SpikeForm (process ${copy}) did not turn its web content's accessibility tree back off in time; it stays on until the app quits`);
+    expect(alive(copy)).toBe(true);
+    // The driver's let-go still runs: the next attach waits for it before it looks for the copy.
+    await surface.restart(operation());
+    const methods = fake.calls.map((call) => call.method);
+    expect(methods.indexOf('letGoSettled')).toBeGreaterThan(-1);
+    expect(methods.indexOf('letGoSettled')).toBeLessThan(methods.lastIndexOf('runningCopies'));
   });
 
   it('neither looks for nor attaches to a running copy once the open has no budget left', async () => {
@@ -426,6 +449,7 @@ describe('DesktopSurface: attaching to a running copy', () => {
     const own = fake.pid;
     await surface.close(signal, 2_000);
     expect(await gone(own)).toBe(true);
+    expect(fake.of('letGo')).toEqual([]);
   });
 
   it('attaches to the copy in front when several run, and refuses to pick when none is', async () => {

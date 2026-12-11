@@ -33,8 +33,8 @@ Do not use it for:
 - A web page or web app. Open it in a browser session instead:
   `open_session {engine: "@e2e-dev/web", app: {url: "https://example.com"}}`.
 - An Electron app (Slack, VS Code, Discord) or another app that draws its
-  window as web content. The tree shows little or nothing of it, and this
-  skill does not cover it yet.
+  window as web content, unless the OS reference says the engine reads it.
+  Elsewhere the tree shows little or nothing of it.
 - Content an app draws itself: a spreadsheet's cell grid, a design or
   drawing canvas, a map, a game. The tree does not list it, and typing into
   it is refused. Say so to the user, and use the app's own scripting

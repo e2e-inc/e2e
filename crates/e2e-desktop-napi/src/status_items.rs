@@ -5,7 +5,7 @@
 use crate::ax::{self, AXError, Element, Value};
 use crate::failure::{Failure, Outcome, codes};
 use crate::refs::Home;
-use crate::snapshot::{MAX_CHILDREN, RawNode, RawSnapshot, Request, Walk, still_trusted};
+use crate::snapshot::{At, MAX_CHILDREN, RawNode, RawSnapshot, Request, Walk, still_trusted};
 use crate::windows;
 
 /// The level of a status item in its snapshot: under the app, and under the `menubar` that holds the items.
@@ -58,7 +58,7 @@ pub fn snapshot(request: Request) -> Outcome<Option<RawSnapshot>> {
             }
         };
         // Nothing clips a status item: it sits in the menu bar, outside every window.
-        let Some(mut node) = walk.node(item, ITEM_LEVEL, false, None) else {
+        let Some(mut node) = walk.node(item, ITEM_LEVEL, At { depth: ITEM_LEVEL, web: false }, false, None) else {
             // An item that stalled is still there, unread; one that is gone leaves no hole.
             cut |= walk.holes() > holes;
             continue;

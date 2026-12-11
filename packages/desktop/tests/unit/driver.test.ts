@@ -119,6 +119,7 @@ const NATIVE_FUNCTIONS = [
   'inDock',
   'processesCarrying',
   'forgetProcess',
+  'letGo',
   'launch',
   'runningCopies',
   'reopen',
