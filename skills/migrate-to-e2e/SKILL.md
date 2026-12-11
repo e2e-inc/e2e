@@ -43,7 +43,7 @@ the inventory and before writing any code. Each later step leans on them.
 | Selenium | `selenium-webdriver`, Selenium in a `pom.xml`, `build.gradle`, or `requirements.txt` | [migrate/selenium](https://e2e.com/docs/migrate/selenium.md) | [web](https://e2e.com/docs/web.md) |
 | Appium | `appium:` capabilities in a `wdio.conf.*` or test setup, `appium` in `package.json`, `io.appium` in a `pom.xml` or `build.gradle`, `Appium-Python-Client` in `requirements.txt` | [migrate/appium](https://e2e.com/docs/migrate/appium.md) | [mobile](https://e2e.com/docs/mobile.md) |
 | Detox | `.detoxrc*`, `detox` in `package.json` | [migrate/detox](https://e2e.com/docs/migrate/detox.md) | [mobile](https://e2e.com/docs/mobile.md) |
-| Espresso | `androidx.test.espresso` in `build.gradle*` or `libs.versions.toml`, `onView(` in `androidTest/` | [migrate/espresso](https://e2e.com/docs/migrate/espresso.md) | [mobile](https://e2e.com/docs/mobile.md) |
+| Espresso | `onView(` or `onData(` in `androidTest/` | [migrate/espresso](https://e2e.com/docs/migrate/espresso.md) | [mobile](https://e2e.com/docs/mobile.md) |
 | Maestro | YAML flows opening with `appId:` and `---`, `.maestro/`, `maestro test` in a script or workflow | [migrate/maestro](https://e2e.com/docs/migrate/maestro.md) | [mobile](https://e2e.com/docs/mobile.md) |
 | TesterArmy | `testerarmy` MCP tools, a `testerarmy` entry in an MCP config, `testerarmy` or `tester.army` in a script or workflow, or the user says so | [migrate/testerarmy](https://e2e.com/docs/migrate/testerarmy.md) | [web](https://e2e.com/docs/web.md) or [mobile](https://e2e.com/docs/mobile.md), by the project's type |
 
