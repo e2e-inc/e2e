@@ -21,11 +21,7 @@ import type { BidiNetwork, RequestRecord, ResponseRecord } from './network.ts';
 import { patternLabel, routeMethodMatches, routePatternsEqual, toRoutePattern, toWaitPattern, type NormalizedRoutePattern } from './route-pattern.ts';
 import { RouteTable, storedRoute, webRequest } from './routes.ts';
 import type { BidiSurface } from './surface.ts';
-import type { Tab } from './tab.ts';
 import { urlPattern } from './url-glob.ts';
-
-/** How each browser says a navigation gave way to one the page started while it loaded. */
-const CONCURRENT_NAVIGATION = /canceled by concurrent navigation|navigation was aborted by another navigation|NS_BINDING_ABORTED/i;
 
 /** One candidate as a wait judges it: the view its predicate reads and the wait returns, and what to do once it is the one returned. */
 interface Seen<View> {
@@ -130,6 +126,7 @@ export function networkMembers(deps: NetworkFixtureDeps, step: EngineStepFactory
       });
       // Added after the listener, so a candidate the browser sends while the collector is being added is still seen; its body is read once the collector is in place.
       const ready = network.ensureCollector();
+      ready.catch((cause: unknown) => finish(() => reject(cause)));
       const judge = (seen: Seen<View>): void => {
         if (done) return;
         if (urlMatches !== undefined) {
@@ -178,6 +175,7 @@ export function networkMembers(deps: NetworkFixtureDeps, step: EngineStepFactory
             resolveUrl,
             actionTimeout: () => fetchTimeoutMs,
           }),
+          call.signal,
         );
       },
     ),
@@ -294,14 +292,7 @@ export async function gotoNetworkIdle(surface: BidiSurface, url: string, call: E
   const started = Date.now();
   const { network } = surface;
   const since = network.mark();
-  let tab: Tab;
-  try {
-    tab = await surface.navigate(url, 'complete', call, api);
-  } catch (cause) {
-    // The page sent the tab elsewhere while it loaded (a client redirect): the idle wait below covers the document that replaced it.
-    if (!(cause instanceof Error && CONCURRENT_NAVIGATION.test(cause.message))) throw cause;
-    tab = surface.tabFor(call);
-  }
+  const tab = await surface.navigate(url, 'complete', call, api, { allowSuperseded: true });
   const remaining = Math.max(1, call.timeoutMs - (Date.now() - started));
   await network.waitForIdle(tab, network.documentMark(tab, since), waitDeadline(remaining), call.signal, api);
 }

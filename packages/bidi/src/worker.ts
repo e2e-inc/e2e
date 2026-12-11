@@ -69,6 +69,8 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
   readonly cache: CacheBypass;
   /** Route intercepts removed on the current browser, so late blocked events from them are still continued. */
   private readonly removedIntercepts = new Set<string>();
+  /** In-flight `network.addIntercept` calls across handles, including handles that closed before the browser answered. */
+  private readonly pendingIntercepts = new Set<symbol>();
   /** Blocked requests received while a handle's `network.addIntercept` was in flight, replayed once it settles. */
   private earlyBlocked: BidiEventParams<'network.beforeRequestSent'>[] = [];
 
@@ -179,8 +181,18 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     this.removedIntercepts.add(id);
   }
 
+  /** Records an in-flight `network.addIntercept` and returns what clears it and replays buffered blocked requests once settled. */
+  noteInterceptPending(): () => void {
+    const token = Symbol('intercept');
+    this.pendingIntercepts.add(token);
+    return () => {
+      this.pendingIntercepts.delete(token);
+      this.flushEarlyBlocked();
+    };
+  }
+
   /** Replays any blocked requests buffered while a handle was adding a route intercept. */
-  flushEarlyBlocked(): void {
+  private flushEarlyBlocked(): void {
     if (this.earlyBlocked.length === 0) return;
     const pending = this.earlyBlocked;
     this.earlyBlocked = [];
@@ -212,10 +224,9 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     return false;
   }
 
-  /** Whether any open handle currently has a `network.addIntercept` in flight. */
+  /** Whether any handle currently has a `network.addIntercept` in flight. */
   private anyPendingIntercept(): boolean {
-    for (const handle of this.handles) if (handle.network.pendingIntercept) return true;
-    return false;
+    return this.pendingIntercepts.size > 0;
   }
 
   /** Routes `network.beforeRequestSent` to the owning handle and continues unowned requests blocked only by route intercepts. */
@@ -279,6 +290,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     }
     this.browser = browser;
     this.removedIntercepts.clear();
+    this.pendingIntercepts.clear();
     this.earlyBlocked = [];
     try {
       await this.follow(browser);

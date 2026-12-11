@@ -5,6 +5,7 @@ import type { EngineStepFactory } from '@e2e-dev/core/engine';
 import { createBrowser } from '../../src/browser.ts';
 import { bidi } from '../../src/engine.ts';
 import { launchBrowser } from '../../src/launch/launch.ts';
+import { gotoNetworkIdle } from '../../src/network-fixture.ts';
 import type { BidiSurface } from '../../src/surface.ts';
 import { cleanup, deferred, fakeBrowser, listening, operation, signal, started, startedWorker, type Answer, type Heard } from './support/fake-browser.ts';
 
@@ -473,5 +474,120 @@ describe('bidi().doctor', () => {
     expect(headless?.message).toContain('headless shell');
     const [headed] = await engine.doctor!(doctorOptions(true));
     expect(headed?.message).not.toContain('headless shell');
+  });
+});
+
+describe('BidiSurface network and teardown edge cases', () => {
+  it('starts network detach even when disposal signal is already aborted', async () => {
+    const fake = fakeBrowser();
+    const worker = await startedWorker(fake);
+    const surface = await worker.openSurface(listening());
+    const steps: EngineStepFactory = (_options, run) => (...args) => run(operation(), ...args);
+    fake.answers.set('network.addIntercept', () => ({ result: { intercept: 'i1' } }));
+    const { members } = createBrowser(surface, steps, (url) => url);
+    await members.route('**/*', (route) => route.continue());
+    expect(fake.calls('network.addIntercept')).toHaveLength(1);
+
+    const aborted = new AbortController();
+    aborted.abort();
+    await surface.dispose({ signal: aborted.signal, timeoutMs: 0 });
+    await vi.waitFor(() => expect(fake.calls('network.removeIntercept')).toHaveLength(1));
+    expect(fake.calls('network.setCacheBehavior').at(-1)?.params['cacheBehavior']).toBe('default');
+  });
+
+  it('recognizes a stale intercept from a closing handle before replaying buffered requests for another handle', async () => {
+    const fake = fakeBrowser();
+    const worker = await startedWorker(fake);
+    const handleA = await worker.openSurface(listening());
+    const handleB = await worker.openSurface(listening());
+    const handleC = await worker.openSurface(listening());
+    const steps: EngineStepFactory = (_options, run) => (...args) => run(operation(), ...args);
+    const membersA = createBrowser(handleA, steps, (url) => url).members;
+    const membersC = createBrowser(handleC, steps, (url) => url).members;
+
+    let nextIntercept = 0;
+    const pendingA = deferred<Answer>();
+    fake.answers.set('network.addIntercept', () => {
+      nextIntercept += 1;
+      if (nextIntercept === 1) return { result: { intercept: 'Y' } };
+      return pendingA.promise;
+    });
+
+    // C installs active intercept Y; A starts adding intercept X.
+    await membersC.route('**/*', (route) => route.continue());
+    const addingA = membersA.route('**/*', (route) => route.continue());
+    await vi.waitFor(() => expect(fake.calls('network.addIntercept')).toHaveLength(2));
+
+    // Non-routing handle B sends a request blocked by both pending X and active Y.
+    const tabB = handleB.shownTab()!.context;
+    fake.emit('network.beforeRequestSent', {
+      context: tabB,
+      isBlocked: true,
+      intercepts: ['X', 'Y'],
+      navigation: null,
+      redirectCount: 0,
+      timestamp: 0,
+      request: { request: 'req-b', url: 'http://app.test/data', method: 'GET', headers: [], cookies: [], headersSize: 0, bodySize: null, destination: '', initiatorType: null, timings: {} },
+    });
+
+    // A closes before addIntercept resolves; once X resolves, B's buffered request must be continued.
+    await handleA.dispose(cleanup);
+    pendingA.resolve({ result: { intercept: 'X' } });
+    await addingA.catch(() => undefined);
+    await vi.waitFor(() => expect(fake.calls('network.continueRequest').map((each) => each.params['request'])).toContain('req-b'));
+  });
+
+  it('keeps route handler errors containing NS_BINDING_ABORTED on the rejection path during gotoNetworkIdle', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const steps: EngineStepFactory = (_options, run) => (...args) => run(operation(), ...args);
+    const { members } = createBrowser(surface, steps, (url) => url);
+    const tab = surface.shownTab()!.context;
+    fake.answers.set('network.addIntercept', () => ({ result: { intercept: 'i1' } }));
+    await members.route('**/*', async () => {
+      throw new Error('route boom: NS_BINDING_ABORTED');
+    });
+    const navDeferred = deferred<Answer>();
+    fake.answers.set('network.failRequest', () => {
+      navDeferred.resolve({ error: 'unknown error', message: 'NS_ERROR_ABORT' });
+      return { result: {} };
+    });
+    fake.answers.set('browsingContext.navigate', () => {
+      fake.emit('network.beforeRequestSent', {
+        context: tab,
+        isBlocked: true,
+        intercepts: ['i1'],
+        navigation: 'nav1',
+        redirectCount: 0,
+        timestamp: 0,
+        request: { request: 'doc-1', url: 'http://app.test/', method: 'GET', headers: [], cookies: [], headersSize: 0, bodySize: null, destination: 'document', initiatorType: null, timings: {} },
+      });
+      return navDeferred.promise;
+    });
+    await expect(gotoNetworkIdle(surface, 'http://app.test/', operation(2_000), 'context.goto')).rejects.toThrow('route boom: NS_BINDING_ABORTED');
+  });
+
+  it('waits on the navigated tab when a client redirect interrupts goto and another tab becomes shown', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const tabA = surface.shownTab()!;
+    const tabB = await surface.openTab(operation());
+    await surface.showTab(tabA, operation());
+
+    fake.answers.set('browsingContext.navigate', async () => {
+      // Another step activates tabB while tabA's navigation is superseded by a client redirect.
+      await surface.showTab(tabB, operation());
+      fake.emit('network.beforeRequestSent', {
+        context: tabA.context,
+        isBlocked: false,
+        navigation: null,
+        redirectCount: 0,
+        timestamp: 0,
+        request: { request: 'req-a', url: 'http://app.test/pending-on-a', method: 'GET', headers: [], cookies: [], headersSize: 0, bodySize: null, destination: '', initiatorType: null, timings: {} },
+      });
+      return { error: 'unknown error', message: 'NS_BINDING_ABORTED' };
+    });
+
+    await expect(gotoNetworkIdle(surface, 'http://app.test/', operation(300), 'context.goto')).rejects.toThrow('http://app.test/pending-on-a');
   });
 });

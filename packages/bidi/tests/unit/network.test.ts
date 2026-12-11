@@ -2,6 +2,7 @@
 
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import * as zlib from 'node:zlib';
 import { Deadline, type EngineCall, type EngineEvent, type EngineStepFactory } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
 import type { WebRoute } from '../../src/fixtures.ts';
@@ -19,7 +20,9 @@ interface Sent {
 }
 
 /** A browser that answers a command with its result in `answers`, any other with an empty result, and sends the events a test emits. */
-function fakeBrowser(answers: Readonly<Record<string, unknown>> = {}) {
+type FakeAnswer = { readonly result: unknown } | { readonly error: string; readonly message?: string };
+
+function fakeBrowser(answers: Readonly<Record<string, unknown>> = {}, onSend?: (method: string, params: Record<string, unknown>) => FakeAnswer | undefined) {
   const sent: Sent[] = [];
   let receive: (message: string) => void = () => undefined;
   /** Commands whose answer waits for the test to release it. */
@@ -28,8 +31,18 @@ function fakeBrowser(answers: Readonly<Record<string, unknown>> = {}) {
     send: (text) => {
       const { id, method, params } = JSON.parse(text) as { id: number; method: string; params: Record<string, unknown> };
       sent.push({ method, params });
-      const result = answers[method] ?? (method === 'network.addIntercept' ? { intercept: 'i1' } : method === 'network.addDataCollector' ? { collector: 'c1' } : {});
-      void (deferred.get(method) ?? Promise.resolve()).then(() => receive(JSON.stringify({ type: 'success', id, result })));
+      const custom = onSend?.(method, params);
+      const payload =
+        custom !== undefined
+          ? 'error' in custom
+            ? { type: 'error', id, error: custom.error, message: custom.message ?? custom.error }
+            : { type: 'success', id, result: custom.result }
+          : {
+              type: 'success',
+              id,
+              result: answers[method] ?? (method === 'network.addIntercept' ? { intercept: 'i1' } : method === 'network.addDataCollector' ? { collector: 'c1' } : {}),
+            };
+      void (deferred.get(method) ?? Promise.resolve()).then(() => receive(JSON.stringify(payload)));
     },
     onMessage: (handler) => {
       receive = handler;
@@ -61,9 +74,12 @@ function fakeBrowser(answers: Readonly<Record<string, unknown>> = {}) {
 async function setup(
   browserName = 'chromium',
   configuredHeadersFor?: (url: string) => Readonly<Record<string, string>> | undefined,
-  { answers, ...extra }: Pick<NetworkHost, 'sharedIntercept' | 'fetchHeadersFor' | 'bypassCache'> & { answers?: Readonly<Record<string, unknown>> } = {},
+  { answers, onSend, ...extra }: Pick<NetworkHost, 'sharedIntercept' | 'fetchHeadersFor' | 'bypassCache'> & {
+    answers?: Readonly<Record<string, unknown>>;
+    onSend?: (method: string, params: Record<string, unknown>) => FakeAnswer | undefined;
+  } = {},
 ) {
-  const browser = fakeBrowser(answers);
+  const browser = fakeBrowser(answers, onSend);
   const tab = new Tab(browser.connection, 'tab1');
   const events: Extract<EngineEvent, { type: 'network' | 'error' }>[] = [];
   const network = new BidiNetwork({
@@ -868,5 +884,147 @@ describe('requests', () => {
       { type: 'network', method: 'GET', url: 'http://app.test/missing', status: 404 },
       { type: 'network', method: 'GET', url: 'http://app.test/boom', status: 500 },
     ]);
+  });
+});
+
+describe('network edge cases', () => {
+  it('propagates collector startup failure to waitForResponse without hanging', async () => {
+    const browser = fakeBrowser();
+    const tab = new Tab(browser.connection, 'tab1');
+    const network = new BidiNetwork({
+      connection: () => {
+        throw new Error('browser disconnected');
+      },
+      tabOf: () => tab,
+      userContext: () => 'uc1',
+      browserName: () => 'chromium',
+      emit: () => undefined,
+    });
+    const members = createMembers(network);
+    await expect(members.waitForResponse('**/data', { timeout: 5_000 })).rejects.toThrow('browser disconnected');
+  });
+
+  it('does not activate a route whose registration aborted before addIntercept answered, and cleans up the late intercept', async () => {
+    const cacheCalls: boolean[] = [];
+    const { network, defer, calls, emit } = await setup('chromium', undefined, {
+      bypassCache: async (bypass) => {
+        cacheCalls.push(bypass);
+      },
+    });
+    const routes = new RouteTable(network);
+    const release = defer('network.addIntercept');
+    const controller = new AbortController();
+    let ran = false;
+    const pending = routes.add(
+      route(network, '**/*', async (each) => {
+        ran = true;
+        await each.abort();
+      }),
+      controller.signal,
+    );
+    await settle();
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+    release();
+    await waitUntil(() => calls('network.removeIntercept').length === 1);
+    expect(cacheCalls).toEqual([true, false]);
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/x', { blocked: true, intercepts: ['i1'] }));
+    await settle();
+    expect(ran).toBe(false);
+    expect(calls('network.continueRequest')).toHaveLength(1);
+  });
+
+  it('rolls back route registration and releases cache hold when addIntercept fails, while preserving hold for a later registration', async () => {
+    const cacheCalls: boolean[] = [];
+    let failAdd = true;
+    const { network, emit, calls } = await setup('chromium', undefined, {
+      bypassCache: async (bypass) => {
+        cacheCalls.push(bypass);
+      },
+      onSend: (method) => {
+        if (method === 'network.addIntercept' && failAdd) return { error: 'unknown error', message: 'intercept failed' };
+        return undefined;
+      },
+    });
+    const routes = new RouteTable(network);
+    let failedRan = false;
+    await expect(
+      routes.add(
+        route(network, '**/*', async (each) => {
+          failedRan = true;
+          await each.abort();
+        }),
+      ),
+    ).rejects.toThrow('intercept failed');
+    expect(cacheCalls).toEqual([true, false]);
+
+    failAdd = false;
+    let goodRan = false;
+    await routes.add(
+      route(network, '**/good', async (each) => {
+        goodRan = true;
+        await each.fulfill({ status: 200, body: 'ok' });
+      }),
+    );
+    emit('network.beforeRequestSent', requestEvent('r1', 'http://app.test/other', { blocked: true }));
+    emit('network.beforeRequestSent', requestEvent('r2', 'http://app.test/good', { blocked: true }));
+    await settle();
+    expect(failedRan).toBe(false);
+    expect(goodRan).toBe(true);
+    expect(calls('network.continueRequest')).toHaveLength(1);
+  });
+
+  it('retries a failed intercept removal on a subsequent unrouteAll and releases the cache hold once removed', async () => {
+    const cacheCalls: boolean[] = [];
+    let removeAttempts = 0;
+    const { network, calls } = await setup('chromium', undefined, {
+      bypassCache: async (bypass) => {
+        cacheCalls.push(bypass);
+      },
+      onSend: (method) => {
+        if (method === 'network.removeIntercept') {
+          removeAttempts += 1;
+          if (removeAttempts === 1) return { error: 'unknown error', message: 'remove failed' };
+        }
+        return undefined;
+      },
+    });
+    const routes = new RouteTable(network);
+    await routes.add(route(network, '**/*', (each) => each.continue()));
+    await expect(routes.remove(() => true)).rejects.toThrow('remove failed');
+    expect(cacheCalls).toEqual([true]);
+    await routes.remove(() => true);
+    expect(calls('network.removeIntercept')).toHaveLength(2);
+    expect(cacheCalls).toEqual([true, false]);
+  });
+
+  it.runIf(typeof zlib.zstdCompressSync === 'function')('strips content-encoding: zstd even when decoded bytes start with zstd magic bytes', async () => {
+    const inner = Buffer.from([0x28, 0xb5, 0x2f, 0xfd, 0x01, 0x02, 0x03]);
+    const compressed = zlib.zstdCompressSync(inner);
+    const server = createServer((_request, response) => {
+      response.writeHead(200, { 'content-encoding': 'zstd', 'content-length': String(compressed.length) });
+      response.end(compressed);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { network, emit } = await setup();
+      let resultHeaders: Record<string, string> | undefined;
+      let resultBody: Buffer | undefined;
+      await new RouteTable(network).add(
+        route(network, '**/*', async (each) => {
+          const response = await each.fetch();
+          resultHeaders = response.headers;
+          resultBody = await response.body();
+          await each.fulfill({ status: response.status, headers: response.headers, body: resultBody });
+        }),
+      );
+      emit('network.beforeRequestSent', requestEvent('r1', `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/`, { blocked: true }));
+      await waitUntil(() => resultBody !== undefined);
+      expect(resultBody!.equals(inner)).toBe(true);
+      expect(resultHeaders!['content-encoding']).toBeUndefined();
+      expect(resultHeaders!['content-length']).toBeUndefined();
+    } finally {
+      server.close();
+    }
   });
 });

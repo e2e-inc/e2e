@@ -64,9 +64,14 @@ export function parseFulfill(
   const file = path === undefined ? undefined : resolvePath(requireString('route.fulfill', 'path', path, true));
   if (file !== undefined) requireFile(file);
   const replied = requireHeaders('route.fulfill', headers, 'response') ?? {};
-  const type = contentType === undefined
-    ? Object.entries(replied).find(([name]) => name.toLowerCase() === 'content-type')?.[1]
-    : requireString('route.fulfill', 'contentType', contentType, true);
+  let type: string | undefined;
+  if (contentType === undefined) {
+    type = Object.entries(replied).find(([name]) => name.toLowerCase() === 'content-type')?.[1];
+  } else {
+    type = requireString('route.fulfill', 'contentType', contentType, true);
+    const problem = headerProblem('content-type', type);
+    if (problem !== undefined) throw new TestError('INVALID_ARGUMENT', `route.fulfill ${problem}`);
+  }
   return {
     status: (status as number | undefined) ?? 200,
     headers: replied,
@@ -163,10 +168,10 @@ function requireHeaders(api: string, value: unknown, kind: 'request' | 'response
   return Object.fromEntries(headers);
 }
 
-/** A fulfill body: a string as is, or bytes as a `Buffer` over the same memory, sent unchanged. */
+/** A fulfill body: a string as is, or a `Buffer` copy of the caller's bytes so reusing the array cannot alter it. */
 function requireBody(value: unknown): string | Buffer {
   if (typeof value === 'string') return value;
-  if (types.isUint8Array(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+  if (types.isUint8Array(value)) return Buffer.from(value);
   throw new TestError('INVALID_ARGUMENT', 'route.fulfill body must be a string, Buffer, or Uint8Array');
 }
 

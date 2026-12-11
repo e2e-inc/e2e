@@ -11,7 +11,8 @@
 import { readFileSync } from 'node:fs';
 import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
-import { TestError, type WebResponse } from '@e2e-dev/core/engine';
+import * as zlib from 'node:zlib';
+import { EngineError, isTimeoutReason, TestError, type WebResponse } from '@e2e-dev/core/engine';
 import { unsupported } from './errors.ts';
 import type { RouteContinueOverrides, RouteFulfillResponse, WebRequest, WebRoute } from './fixtures.ts';
 import { mediaTypeOf } from './media-types.ts';
@@ -61,24 +62,65 @@ const BROWSER_KEPT = new Set(['cookie', 'origin']);
 /** The routes one handle registered, oldest first, and the dispatch the network runs on each held request. */
 export class RouteTable {
   private routes: StoredRoute[] = [];
+  private readonly live = new Set<StoredRoute>();
 
   constructor(private readonly network: BidiNetwork) {}
 
-  /** Adds a route; the first one starts the intercept. */
-  async add(route: StoredRoute): Promise<void> {
+  /** Adds a route; the first one starts the intercept. Rolls back on failure or if `signal` aborts before installation completes. */
+  async add(route: StoredRoute, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) throw registrationAborted(signal);
     this.routes.push(route);
-    await this.network.startIntercepting((request) => this.dispatch(request));
+    this.live.add(route);
+    const starting = this.network.startIntercepting((request) => this.dispatch(request));
+    let onAbort: (() => void) | undefined;
+    let aborted = false;
+    try {
+      if (signal === undefined) {
+        await starting;
+      } else {
+        await new Promise<void>((resolve, reject) => {
+          onAbort = () => {
+            aborted = true;
+            this.dropRoute(route);
+            if (this.routes.length === 0) void this.network.stopIntercepting().catch(() => undefined);
+            void starting.catch(() => undefined);
+            reject(registrationAborted(signal));
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+          starting.then(resolve, reject);
+        });
+      }
+    } catch (cause) {
+      if (!aborted) {
+        this.dropRoute(route);
+        if (this.routes.length === 0) await this.network.stopIntercepting().catch(() => undefined);
+      }
+      throw cause;
+    } finally {
+      if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort);
+    }
   }
 
   /** Removes the routes `match` selects; with none left, requests go out without a stop. */
   async remove(match: (route: StoredRoute) => boolean): Promise<void> {
-    this.routes = this.routes.filter((route) => !match(route));
+    const kept: StoredRoute[] = [];
+    for (const route of this.routes) {
+      if (match(route)) this.live.delete(route);
+      else kept.push(route);
+    }
+    this.routes = kept;
     if (this.routes.length === 0) await this.network.stopIntercepting();
   }
 
   /** Drops every registered route without touching the browser (called when the handle disposes). */
   clear(): void {
     this.routes = [];
+    this.live.clear();
+  }
+
+  private dropRoute(route: StoredRoute): void {
+    if (!this.live.delete(route)) return;
+    this.routes = this.routes.filter((each) => each !== route);
   }
 
   /** Decides one held request: a CORS preflight for a routed request answered, else the routes newest first, else the network. */
@@ -95,12 +137,18 @@ export class RouteTable {
       return;
     }
     for (const route of this.routes.toReversed()) {
-      if (!this.routes.includes(route)) continue;
+      if (!this.live.has(route)) continue;
       if (!route.matches(record.url) || !routeMethodMatches(route.pattern, record.method)) continue;
       if ((await route.run(request)) === 'handled') return;
     }
     await this.network.continueRequest(record.id);
   }
+}
+
+function registrationAborted(signal: AbortSignal): EngineError {
+  return isTimeoutReason(signal.reason)
+    ? new EngineError('OPERATION_TIMEOUT', 'context.route timed out', { retryable: false })
+    : new EngineError('CANCELLED', 'context.route was cancelled', { retryable: false });
 }
 
 /** Builds the stored route that runs `handler`, whose failures fail a step of the handle that registers it and of no later one. */
@@ -333,7 +381,7 @@ async function fetchUpstream(record: RequestRecord, postBody: Buffer | undefined
   });
   const cookies = response.headers.getSetCookie();
   if (cookies.length > 0) read['set-cookie'] = cookies.join('\n');
-  if (decodedByFetch(record.method, response.status, read['content-encoding'], bytes)) {
+  if (decodedByFetch(record.method, response.status, read['content-encoding'])) {
     // The headers describe the body as it came, which a fulfill would hand the browser to decode again.
     delete read['content-encoding'];
     delete read['content-length'];
@@ -351,10 +399,14 @@ async function fetchUpstream(record: RequestRecord, postBody: Buffer | undefined
   };
 }
 
-/** The content codings Node's `fetch` decodes whatever the runtime, as undici reads them. */
-const FETCH_DECODES = new Set(['gzip', 'x-gzip', 'deflate', 'br']);
-/** A zstd frame's first bytes: a zstd body that still starts with them was not decoded, which a runtime without zstd leaves it. */
-const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+/** The content codings Node's `fetch` (undici) decodes in this runtime. */
+const FETCH_DECODES = new Set([
+  'gzip',
+  'x-gzip',
+  'deflate',
+  'br',
+  ...(typeof zlib.createZstdDecompress === 'function' ? ['zstd'] : []),
+]);
 /** Statuses whose response has no body, which `fetch` never decodes. */
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
@@ -363,10 +415,10 @@ const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
  * request other than `HEAD`, whose every content coding it knows (undici
  * decodes none when one is unknown, such as `identity`).
  */
-function decodedByFetch(method: string, status: number, contentEncoding: string | undefined, bytes: Buffer): boolean {
+function decodedByFetch(method: string, status: number, contentEncoding: string | undefined): boolean {
   if (contentEncoding === undefined || method === 'HEAD' || NULL_BODY_STATUSES.has(status)) return false;
   const codings = contentEncoding.toLowerCase().split(',').map((coding) => coding.trim());
-  return codings.every((coding) => FETCH_DECODES.has(coding) || (coding === 'zstd' && !bytes.subarray(0, ZSTD_MAGIC.length).equals(ZSTD_MAGIC)));
+  return codings.every((coding) => FETCH_DECODES.has(coding));
 }
 
 /** A protocol header with a text value. */

@@ -78,8 +78,8 @@ export interface NetworkHost {
   bypassCache?(bypass: boolean): Promise<void>;
   /** Called once a route intercept is removed, so a worker sharing one browser still recognizes late events for it. */
   onInterceptRemoved?(id: string): void;
-  /** Called once a pending `network.addIntercept` finishes, so a worker can replay buffered blocked events. */
-  onInterceptSettled?(): void;
+  /** Called when a `network.addIntercept` starts; the returned callback runs once the intercept is recorded or failed so a worker can replay buffered blocked events. */
+  onInterceptPending?(): () => void;
 }
 
 /** One request a page of the handle sent, as the browser reported it before it went out. */
@@ -183,7 +183,13 @@ export class BidiNetwork {
    * module's to continue.
    */
   private readonly removed = new Set<string>();
-  private intercepting: Promise<string> | undefined;
+  /** Intercepts whose removal failed and must be retried on cleanup without reactivating removed routes. */
+  private readonly unremovedIntercepts = new Set<string>();
+  private intercepting: Promise<{ readonly intercept: string; readonly staleRemoval?: Promise<void> }> | undefined;
+  /** Concurrent `startIntercepting` calls currently in flight. */
+  private interceptStarters = 0;
+  /** Whether this handle currently holds the worker's cache bypass for routing. */
+  private cacheHeld = false;
   /**
    * Blocked requests that came while `intercepting` was pending, naming an
    * intercept this module does not know: chromium-bidi installs the new
@@ -226,11 +232,6 @@ export class BidiNetwork {
     ];
   }
 
-  /** Whether this handle currently has a `network.addIntercept` in flight. */
-  get pendingIntercept(): boolean {
-    return this.intercepting !== undefined;
-  }
-
   /** Whether `id` is this handle's active or previously removed route intercept. */
   ownsIntercept(id: string): boolean {
     return this.isOwnIntercept(id);
@@ -259,12 +260,16 @@ export class BidiNetwork {
     this.running.clear();
     const intercept = this.intercept;
     const collector = this.collector;
+    const toRemove = new Set<string>(this.unremovedIntercepts);
+    if (intercept !== undefined) toRemove.add(intercept);
+    this.unremovedIntercepts.clear();
     this.intercept = undefined;
     this.intercepting = undefined;
+    this.cacheHeld = false;
     this.early = [];
     this.collector = undefined;
     this.collecting = undefined;
-    if (intercept !== undefined) this.host.onInterceptRemoved?.(intercept);
+    for (const id of toRemove) this.host.onInterceptRemoved?.(id);
     let connection: BidiConnection;
     try {
       connection = this.host.connection();
@@ -273,7 +278,7 @@ export class BidiNetwork {
       await this.host.bypassCache?.(false).catch(() => undefined);
       return;
     }
-    if (intercept !== undefined) await connection.send('network.removeIntercept', { intercept }).catch(() => undefined);
+    for (const id of toRemove) await connection.send('network.removeIntercept', { intercept: id }).catch(() => undefined);
     if (collector !== undefined) await connection.send('network.removeDataCollector', { collector }).catch(() => undefined);
     await this.host.bypassCache?.(false).catch(() => undefined);
   }
@@ -284,35 +289,61 @@ export class BidiNetwork {
   async startIntercepting(dispatch: InterceptDispatcher): Promise<void> {
     const attempt = this.attempts;
     this.dispatcher = dispatch;
-    await this.ensureCollector();
-    if (this.intercept !== undefined || attempt !== this.attempts) return;
-    await this.host.bypassCache?.(true);
-    // The handle closed while the cache answered: an intercept added now would linger.
-    if (this.intercept !== undefined || attempt !== this.attempts) return;
-    const intercepting = (this.intercepting ??= this.host
-      .connection()
-      .send('network.addIntercept', { phases: ['beforeRequestSent'] })
-      .then(({ intercept }) => intercept));
-    let intercept: string;
+    this.interceptStarters += 1;
+    let acquiredCache = false;
     try {
-      intercept = await intercepting;
-      if (attempt === this.attempts) this.intercept = intercept;
-    } finally {
-      if (attempt === this.attempts) {
-        this.intercepting = undefined;
-        const early = this.early;
-        this.early = [];
-        for (const event of early) this.requestSent(event);
+      await this.ensureCollector();
+      if (this.intercept !== undefined || attempt !== this.attempts || this.dispatcher === undefined) return;
+      this.cacheHeld = true;
+      acquiredCache = true;
+      await this.host.bypassCache?.(true);
+      // The handle closed or its last route went while the cache answered: an intercept added now would linger.
+      if (this.intercept !== undefined || attempt !== this.attempts || this.dispatcher === undefined) {
+        if (attempt === this.attempts && this.dispatcher === undefined && this.intercept === undefined && this.intercepting === undefined && this.interceptStarters === 1) {
+          await this.releaseCacheHold().catch(() => undefined);
+        }
+        return;
       }
-      this.host.onInterceptSettled?.();
-    }
-    // The handle closed before the browser answered: its detach removed no intercept, so this one goes now.
-    if (attempt !== this.attempts) {
-      this.host.onInterceptRemoved?.(intercept);
-      await this.removeStale((connection) => connection.send('network.removeIntercept', { intercept }));
-    } else if (this.dispatcher === undefined && this.intercept === intercept) {
-      // The last route went (`unrouteAll`) while the browser added the intercept, and found none to remove: it goes now, so requests go out without a stop and the cache answers again.
-      await this.stopIntercepting();
+      if (this.intercepting === undefined) {
+        const connection = this.host.connection();
+        const settled = this.host.onInterceptPending?.();
+        const pending = connection
+          .send('network.addIntercept', { phases: ['beforeRequestSent'] })
+          .then(({ intercept }) => {
+            if (attempt === this.attempts) {
+              this.intercept = intercept;
+              return { intercept };
+            }
+            // Record the stale intercept before `settled` replays buffered requests so the worker recognizes it.
+            this.host.onInterceptRemoved?.(intercept);
+            return { intercept, staleRemoval: this.removeStale((conn) => conn.send('network.removeIntercept', { intercept })) };
+          })
+          .finally(() => {
+            if (attempt === this.attempts && this.intercepting === pending) {
+              this.intercepting = undefined;
+              const early = this.early;
+              this.early = [];
+              for (const event of early) this.requestSent(event);
+            }
+            settled?.();
+          });
+        this.intercepting = pending;
+      }
+      const { intercept, staleRemoval } = await this.intercepting;
+      if (staleRemoval !== undefined) {
+        await staleRemoval;
+      } else if (attempt === this.attempts && this.dispatcher === undefined && this.intercept === intercept) {
+        // The last route went (`unrouteAll` or registration cancellation) while the browser added the intercept, and found none to remove: it goes now, so requests go out without a stop and the cache answers again.
+        await this.stopIntercepting();
+      }
+    } catch (cause) {
+      if (acquiredCache && attempt === this.attempts && this.intercept === undefined && this.intercepting === undefined && this.interceptStarters === 1) {
+        this.dispatcher = undefined;
+        await this.releaseCacheHold().catch(() => undefined);
+      }
+      throw cause;
+    } finally {
+      this.interceptStarters -= 1;
     }
   }
 
@@ -321,12 +352,42 @@ export class BidiNetwork {
     const intercept = this.intercept;
     this.intercept = undefined;
     this.dispatcher = undefined;
-    if (intercept === undefined) return;
-    this.removed.add(intercept);
-    this.host.onInterceptRemoved?.(intercept);
-    await this.host.connection().send('network.removeIntercept', { intercept });
+    if (intercept !== undefined) {
+      this.removed.add(intercept);
+      this.unremovedIntercepts.add(intercept);
+      this.host.onInterceptRemoved?.(intercept);
+    }
+    await this.flushUnremovedIntercepts();
     // A route added while the browser removed the intercept started its own, under the same cache hold: it is that route's to release.
-    if (this.dispatcher === undefined && this.intercept === undefined) await this.host.bypassCache?.(false);
+    if (this.dispatcher === undefined && this.intercept === undefined && this.intercepting === undefined) {
+      await this.releaseCacheHold();
+    }
+  }
+
+  private async flushUnremovedIntercepts(): Promise<void> {
+    if (this.unremovedIntercepts.size === 0) return;
+    let firstError: unknown;
+    for (const intercept of Array.from(this.unremovedIntercepts)) {
+      try {
+        await this.host.connection().send('network.removeIntercept', { intercept });
+        this.unremovedIntercepts.delete(intercept);
+      } catch (cause) {
+        if (cause instanceof BidiError && cause.error === 'no such intercept') {
+          this.unremovedIntercepts.delete(intercept);
+        } else if (firstError === undefined) {
+          firstError = cause;
+        }
+      }
+    }
+    if (firstError !== undefined) throw firstError;
+  }
+
+  private async releaseCacheHold(): Promise<void> {
+    if (!this.cacheHeld) return;
+    await this.host.bypassCache?.(false);
+    if (this.dispatcher === undefined && this.intercept === undefined && this.intercepting === undefined) {
+      this.cacheHeld = false;
+    }
   }
 
   /** Calls `listener` with every request a page of the handle sends, until the returned function is called. */
@@ -352,7 +413,14 @@ export class BidiNetwork {
     const userContext = this.host.userContext();
     if (userContext === undefined) return;
     const attempt = this.attempts;
-    const collector = await (this.collecting ??= this.addCollector());
+    const collecting = (this.collecting ??= this.addCollector());
+    let collector: string | undefined;
+    try {
+      collector = await collecting;
+    } catch (cause) {
+      if (this.collecting === collecting) this.collecting = undefined;
+      throw cause;
+    }
     if (attempt === this.attempts) this.collector = collector;
     // The handle closed before the browser answered, so its detach removed no collector: this one goes now, or it would keep bodies for the rest of the browser's life.
     else if (collector !== undefined) await this.removeStale((connection) => connection.send('network.removeDataCollector', { collector }));
@@ -424,6 +492,11 @@ export class BidiNetwork {
   /** Records that a route aborts a request, so a navigation that fails for it says so. */
   noteRouteAbort(record: RequestRecord): void {
     if (record.navigation && record.context === record.tab.context) this.routeAborts.set(record.tab, record.url);
+  }
+
+  /** Whether a route aborted the current document navigation on `tab`. */
+  wasRouteAborted(tab: Tab): boolean {
+    return this.routeAborts.has(tab);
   }
 
   /**

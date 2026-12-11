@@ -262,11 +262,10 @@ test.describe('page route', { platforms: ['web'], tags: ['playwright'] }, () => 
   });
 
   test('should fail navigation when aborting main resource', async ({ context }) => {
-    test.fail(onBidiFirefox, 'Firefox reports an aborted navigation as NS_ERROR_ABORT, not net::ERR_FAILED');
     await context.route('**/*', (route) => route.abort());
     const error = await context.goto(EMPTY_PAGE).catch((caught: Error) => caught);
     expect(error).toBeTruthy();
-    expect((error as Error).message).toContain('net::ERR_FAILED');
+    expect((error as Error).message).toContain(onBidiFirefox ? 'NS_ERROR_ABORT' : 'net::ERR_FAILED');
   });
 
   test('should not work with redirects', async ({ context }) => {

@@ -15,7 +15,7 @@ interface Sent {
 }
 
 /** What the fake browser answers a command with: a result, or a protocol error. */
-export type Answer = { readonly result: unknown } | { readonly error: string };
+export type Answer = { readonly result: unknown } | { readonly error: string; readonly message?: string };
 
 /**
  * A browser that answers each command, through `answers` where a test set
@@ -51,7 +51,7 @@ export function fakeBrowser(name: LaunchedBrowser['name'] = 'chromium') {
       if (method === 'input.performActions') landed.push(front);
       void Promise.resolve(answers.get(method)?.(params) ?? fallback(method, params)).then((answer) => {
         if (method === 'browsingContext.activate' && !('error' in answer)) front = String(params['context']);
-        receive(JSON.stringify('error' in answer ? { type: 'error', id, error: answer.error, message: '' } : { type: 'success', id, result: answer.result }));
+        receive(JSON.stringify('error' in answer ? { type: 'error', id, error: answer.error, message: answer.message ?? '' } : { type: 'success', id, result: answer.result }));
       });
     },
     onMessage: (handler) => {

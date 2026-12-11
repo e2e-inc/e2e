@@ -52,7 +52,7 @@ import { closedTab, invalidState, isGone, notActionable, stale, superseded, unre
 import { traverseHistory } from './history.ts';
 import { installPreloadScripts } from './page-lib.ts';
 import { BidiNetwork } from './network.ts';
-import type { BidiConnection, BidiEventParams } from './protocol/connection.ts';
+import { BidiError, type BidiConnection, type BidiEventParams } from './protocol/connection.ts';
 import { RouteTable } from './routes.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { captureState, readState, restoreState } from './state.ts';
@@ -64,6 +64,8 @@ import type { BidiWorker } from './worker.ts';
 const TRACE_READ_MS = 1_000;
 /** How long a tab gets to say its document's title, as a window of `@e2e-dev/electron` does. */
 const TITLE_MS = 1_000;
+/** How each browser says a navigation gave way to one the page started while it loaded. */
+const CONCURRENT_NAVIGATION = /canceled by concurrent navigation|navigation was aborted by another navigation|NS_BINDING_ABORTED/i;
 
 /** A top-level browsing context the browser reported created. */
 interface CreatedTab {
@@ -120,7 +122,7 @@ export class BidiSurface implements EngineDisposable {
       sharedIntercept: (id) => this.worker.isSharedIntercept(id),
       bypassCache: (bypass) => (bypass ? this.worker.cache.hold(this.cacheKey) : this.worker.cache.release(this.cacheKey)),
       onInterceptRemoved: (id) => this.worker.noteInterceptRemoved(id),
-      onInterceptSettled: () => this.worker.flushEarlyBlocked(),
+      onInterceptPending: () => this.worker.noteInterceptPending(),
     });
     this.routes = new RouteTable(this.network);
   }
@@ -163,7 +165,8 @@ export class BidiSurface implements EngineDisposable {
     this.ownContexts.clear();
     this.dialogs.close();
     this.routes.clear();
-    await raceAbort(() => this.network.detach(), options.signal, 'detaching network').catch(() => undefined);
+    const detaching = this.network.detach().catch(() => undefined);
+    await raceAbort(detaching, options.signal, 'detaching network').catch(() => undefined);
     this.worker.release(this);
     await this.worker.removeUserContexts(userContext, options.signal);
   }
@@ -449,7 +452,7 @@ export class BidiSurface implements EngineDisposable {
   }
 
   /** `goto()` and `navigate`: the call's tab navigates to `url` and the step named `label` ends once the page loaded (`complete`) or its DOM is parsed (`interactive`). */
-  async navigate(url: string, wait: 'complete' | 'interactive', call: EngineCall, label: string): Promise<Tab> {
+  async navigate(url: string, wait: 'complete' | 'interactive', call: EngineCall, label: string, options?: { readonly allowSuperseded?: boolean }): Promise<Tab> {
     this.failOnDialog();
     return await withBudget(call, label, async (budget) => {
       const tab = await this.tabToNavigate(call, budget);
@@ -459,6 +462,10 @@ export class BidiSurface implements EngineDisposable {
             try {
               await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait }));
             } catch (cause) {
+              // Recognize superseding navigation at the protocol boundary; keep route handler errors on the rejection path.
+              if (options?.allowSuperseded === true && cause instanceof BidiError && CONCURRENT_NAVIGATION.test(cause.message) && !this.network.wasRouteAborted(tab)) {
+                return;
+              }
               throw unreachable(cause);
             }
             tab.keyboard.reset();
