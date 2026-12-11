@@ -186,6 +186,41 @@ describe.skipIf(process.platform === 'win32')('Recorder', () => {
     await recorder.abandon();
     expect(existsSync(path.join(dir, 'video/video.webm'))).toBe(false);
   });
+
+  it('captures the newly shown tab on immediate stop before the follow tick', async () => {
+    let receive: (message: string) => void = () => undefined;
+    const capturedContexts: string[] = [];
+    const transport: BidiTransport = {
+      send: (message) => {
+        const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { context?: string } };
+        if (method === 'browsingContext.captureScreenshot' && params.context !== undefined) {
+          capturedContexts.push(params.context);
+          const payload = params.context === 'tab-1' ? '<tab-1>' : '<tab-2>';
+          setTimeout(() => receive(JSON.stringify({ type: 'success', id, result: { data: Buffer.from(payload).toString('base64') } })), 5);
+          return;
+        }
+        setTimeout(() => receive(JSON.stringify({ type: 'success', id, result: {} })), 5);
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const connection = new BidiConnection(transport);
+    const tab1 = new Tab(connection, 'tab-1');
+    const tab2 = new Tab(connection, 'tab-2');
+    let active: Tab = tab1;
+    const dir = tempDir();
+    const recorder = new Recorder(fakeFfmpeg(), { connection, shown: () => active, screencast: false }, dir, 'video/video.webm', size);
+    recorder.start();
+    await sleep(60);
+    active = tab2;
+    const segments = await recorder.stop();
+    expect(segments).toHaveLength(1);
+    expect(capturedContexts.at(-1)).toBe('tab-2');
+    expect(readFileSync(segments[0]!.file, 'utf8')).toContain('<tab-2>');
+  });
 });
 
 describe('ensureFfmpeg', () => {

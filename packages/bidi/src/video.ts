@@ -145,10 +145,10 @@ export class Recorder {
   }
 
   /** Adds the shown tab as it stands: a screencast sends a frame only when the page paints. */
-  private async snap(): Promise<void> {
-    const { source, encoder } = this;
-    if (source === undefined || encoder === undefined || source.tab.closed) return;
-    const shot = await answerWithin(capture(this.host.connection, source.tab, this.quality), CAPTURE_TIMEOUT_MS).catch(() => undefined);
+  private async snap(tab: Tab | undefined = this.source?.tab): Promise<void> {
+    const { encoder } = this;
+    if (tab === undefined || encoder === undefined || tab.closed) return;
+    const shot = await answerWithin(capture(this.host.connection, tab, this.quality), CAPTURE_TIMEOUT_MS).catch(() => undefined);
     if (shot !== undefined) await encoder.frame(shot);
   }
 
@@ -156,11 +156,20 @@ export class Recorder {
   async stop(): Promise<readonly RecordedVideo[]> {
     return await this.withinCloseTime(async () => {
       await this.settle();
-      const { source, encoder, startedAt } = this;
+      const shown = this.host.shown();
+      const current = shown !== undefined && !shown.closed ? shown : undefined;
+      const { source } = this;
+      if (this.encoder === undefined && current !== undefined) {
+        mkdirSync(path.dirname(this.absolute), { recursive: true });
+        this.startedAt = new Date().toISOString();
+        this.encoder = new FrameEncoder(this.ffmpeg, this.size, this.absolute);
+      }
+      const { encoder, startedAt } = this;
       if (encoder === undefined || startedAt === undefined) return [];
       try {
-        await this.snap();
-        await source?.stop();
+        if (source !== undefined && source.tab !== current) await source.stop();
+        await this.snap(current);
+        if (source !== undefined && source.tab === current) await source.stop();
       } finally {
         this.source = undefined;
         await encoder.close().catch((cause: unknown) => {
