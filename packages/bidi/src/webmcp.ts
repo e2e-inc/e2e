@@ -237,7 +237,7 @@ async function ask(surface: BidiSurface, tab: Tab, label: string, call: PageCall
       arguments: [{ type: 'string', value: JSON.stringify(call) }],
       awaitPromise: true,
       resultOwnership: 'none',
-      userActivation: true,
+      ...(commits ? { userActivation: true } : {}),
     });
   const result = commits ? await budget.send(send) : await send();
   if (result.type === 'exception') throw new EngineError('ENGINE_FAILURE', `${label}: the page could not be asked: ${result.exceptionDetails.text}`, { retryable: false });

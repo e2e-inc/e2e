@@ -76,7 +76,11 @@ describe('context.webmcp', () => {
     });
 
     await expect(webmcp.tools()).resolves.toEqual(tools);
+    expect(fake.calls('script.callFunction').at(-1)?.params.userActivation).toBeUndefined();
     await expect(webmcp.callTool('add', { a: 2, b: 40 })).resolves.toEqual({ sum: 42, input: { a: 2, b: 40 } });
+    const calls = fake.calls('script.callFunction');
+    expect(calls.at(-2)?.params.userActivation).toBeUndefined();
+    expect(calls.at(-1)?.params.userActivation).toBe(true);
     await expect(webmcp.callTool('empty')).resolves.toBeNull();
     await expect(webmcp.callTool('plain', null)).resolves.toBe('hello');
     await surface.dispose(cleanup);
