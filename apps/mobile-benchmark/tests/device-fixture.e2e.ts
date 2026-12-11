@@ -60,42 +60,39 @@ test.describe('device fixture', () => {
     expect(await context.clipboard()).toBe(text);
   });
 
-  // A serial group reruns whole on one worker, so a retry or `--last-failed`
-  // gives the second test the first one's starting locale.
-  test.describe('locale', { serial: true, platforms: ['ios'] }, () => {
-    // An iOS app reads its locale when it launches, so the app is closed and
-    // opened again after setLocale. The Device section prints the locale the
-    // app launched in. The app ships English only, so iOS keeps its language
-    // and takes the region: fr-FR reaches it as en-FR. The target region is
-    // picked to differ from the one the simulator starts in. iOS only for now.
-    let startingLocale: string | undefined;
+  // An iOS app reads its locale when it launches, so the app is closed and
+  // opened again after setLocale. The Device section prints the locale the
+  // app launched in. The app ships English only, so iOS keeps its language
+  // and takes the region: fr-FR reaches it as en-FR. The target region is
+  // picked to differ from the one the simulator starts in. iOS only for now.
+  let startingLocale: string | undefined;
 
-    test('setLocale relaunches the app in the new locale', async ({ context, screen }) => {
-      const locale = screen.getByTestId('locale');
-      await screen.getByTestId('tab-device').tap();
-      await expect(locale).toHaveText(/^locale: [a-z]{2,3}(-[A-Za-z0-9]+)*$/);
-      startingLocale = ((await locale.textContent()) ?? '').trim();
-      const [target, expected] = startingLocale === 'locale: en-FR' ? ['de-DE', 'en-DE'] : ['fr-FR', 'en-FR'];
-      await context.setLocale(target);
-      await context.closeApp();
-      await openScenario(context, 'Control Inventory');
-      await screen.getByTestId('tab-device').tap();
-      await expect(locale).toHaveText(`locale: ${expected}`);
-    });
+  test('setLocale relaunches the app in the new locale', { platforms: ['ios'] }, async ({ context, screen }) => {
+    const locale = screen.getByTestId('locale');
+    await screen.getByTestId('tab-device').tap();
+    await expect(locale).toHaveText(/^locale: [a-z]{2,3}(-[A-Za-z0-9]+)*$/);
+    startingLocale = ((await locale.textContent()) ?? '').trim();
+    const [target, expected] = startingLocale === 'locale: en-FR' ? ['de-DE', 'en-DE'] : ['fr-FR', 'en-FR'];
+    await context.setLocale(target);
+    await context.closeApp();
+    await openScenario(context, 'Control Inventory');
+    await screen.getByTestId('tab-device').tap();
+    await expect(locale).toHaveText(`locale: ${expected}`);
+  });
 
-    // This one starts on the device the test above changed, once e2e has
-    // restored its locale. Run alone (`--grep`), it has no starting locale to
-    // compare with and only checks that neither locale the test above sets is
-    // left behind, so a broken restore never passes as a skip.
-    test('the next test returns to the locale the device started in', async ({ screen }) => {
-      const locale = screen.getByTestId('locale');
-      await screen.getByTestId('tab-device').tap();
-      if (startingLocale === undefined) {
-        await expect(locale).not.toHaveText(/^locale: en-(FR|DE)$/);
-      } else {
-        await expect(locale).toHaveText(startingLocale);
-      }
-    });
+  // e2e restores the device's locale when the attempt above ends, so this
+  // attempt, a later one, starts on the restored device when it runs on the
+  // same worker, where `startingLocale` is set. On another worker, or run
+  // alone (`--grep`), there is no starting locale to compare with and it only
+  // checks that neither locale the test above sets is left behind.
+  test('the next test returns to the locale the device started in', { platforms: ['ios'] }, async ({ screen }) => {
+    const locale = screen.getByTestId('locale');
+    await screen.getByTestId('tab-device').tap();
+    if (startingLocale === undefined) {
+      await expect(locale).not.toHaveText(/^locale: en-(FR|DE)$/);
+    } else {
+      await expect(locale).toHaveText(startingLocale);
+    }
   });
 
   test('home leaves the app, openApp brings it back where it was', async ({ context, screen }) => {
