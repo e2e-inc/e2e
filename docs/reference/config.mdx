@@ -781,6 +781,13 @@ target's engine can grant.
   attempt, on any origin. Headless Chromium refuses a permission left out. See
   [Granting browser permissions](/web#granting-browser-permissions). `'all'`
   grants each name in the table below for its browser.
+- A `bidi()` target takes `'grant'`, `'deny'`, or `'reset'` and sets each
+  permission for `app.url`'s origin only. On `chromium`, it takes the
+  `chromium` names below except `midi-sysex` (`accelerometer`,
+  `ambient-light-sensor`, `gyroscope`, and `magnetometer` share one browser
+  setting and cannot conflict); on `firefox`, it takes `camera`,
+  `geolocation`, `microphone`, `midi`, `notifications`, `persistent-storage`,
+  `push`, and `screen-wake-lock`. See [WebDriver BiDi](/bidi).
 
 | Browser | Names |
 | --- | --- |
