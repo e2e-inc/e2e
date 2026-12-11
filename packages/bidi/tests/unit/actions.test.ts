@@ -156,6 +156,29 @@ describe('batched action ops', () => {
     expect(inputs).toEqual([]);
   });
 
+  it('re-checks box before swiping an element inside a frame after offsetOf resolves', async () => {
+    const calls: string[] = [];
+    const { tab, inputs } = scriptedTab(
+      (name) => {
+        calls.push(name);
+        if (name === 'probeActionable') return { value: { ok: true, x: 40, y: 30, box: { width: 80, height: 40 } } };
+        if (name === 'frameBox') return { value: { x: 10, y: 20, hit: true } };
+        if (name === 'box') return { value: null };
+        return { value: null };
+      },
+      () => ({ type: 'null' }),
+    );
+    tab.linkFrame('frame-1', 'top', 'iframe');
+    const framedHome = { tab, context: 'frame-1', pageId: 'n1' };
+    const context = { projectRoot: '.', home: () => framedHome };
+    await expect(performOnNode(context, framedHome, { kind: 'swipe', direction: 'down' }, budgetFor('swipe'))).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      message: expect.stringMatching(/no box on screen to swipe/),
+    });
+    expect(calls).toEqual(['probeActionable', 'frameBox', 'box']);
+    expect(inputs).toEqual([]);
+  });
+
   it('batches setValue and selectContents into prepareFill before insertText', async () => {
     const calls: string[] = [];
     const { tab, inputs } = scriptedTab(

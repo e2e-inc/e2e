@@ -522,8 +522,10 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
 
 async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   const target = await actionableTarget(step, false);
-  if (target.box === null) throw notActionable('the element has no box on screen to swipe');
-  await swipe(step.budget, step.home.tab, target.point, target.box, action);
+  // For an element inside a frame, `offsetOf` yielded after the probe; re-read its box before dispatching wheel input so detachment or collapse is still caught.
+  const box = step.home.context === step.home.tab.context ? target.box : await op(step, 'box');
+  if (box === null) throw notActionable('the element has no box on screen to swipe');
+  await swipe(step.budget, step.home.tab, target.point, box, action);
 }
 
 /** Scrolls the node's container to an edge, then waits for it to stay there, as content that loads on reaching the edge may move it. */
