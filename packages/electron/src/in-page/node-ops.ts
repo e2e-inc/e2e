@@ -211,6 +211,231 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (option.matches(':disabled')) return { ok: false, reason: `option ${JSON.stringify(option.label)} is disabled` };
     return { index };
   };
+  /**
+   * The element's box, and the part of it its overflow-clipping ancestors
+   * and the viewport leave in view, as the page renders them. An ancestor
+   * clips the box only when it contains it: any ancestor for a box in the
+   * flow, a positioned one for an absolute box, and for a fixed box only one
+   * a transform, a filter, or containment makes its containing block. The
+   * walk follows the tree as drawn, through a slotted element's slot (an
+   * open shadow root's: the isolated world it runs in sees no record of a
+   * closed one), and stops at an element in the top layer (a modal dialog,
+   * an open popover, a fullscreen element), which no ancestor clips or
+   * transforms. An ancestor
+   * that lays out no box of its own (`display: contents`, an svg shape or
+   * group) clips nothing, an inline one positions an absolute box but clips
+   * nothing and draws no transform, an svg viewport (a nested svg, a
+   * foreignObject) clips at its viewport as its own transforms place it,
+   * an outer svg clips at its content box, and one a transform scales,
+   * turns, or mirrors clips at its padding box as drawn.
+   */
+  const inView = (target: Element): { readonly box: DOMRect; readonly shown: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null } => {
+    const box = target.getBoundingClientRect();
+    let { left, top, right, bottom } = box;
+    // FIXME: a browser can compute two edges that meet through different 32-bit float math (Firefox does for SVG),
+    // so they differ by a step of a 32-bit float, as an svg's clip edge at 100.0000076 does from the edge at 100 of the
+    // link it holds whole. Edges within four such steps are the same edge: a clip edge the same as the box's own cuts
+    // nothing, and a box whose edges are the same has no area. A real edge is a layout unit or more from another, 1/64
+    // px in Chromium and 1/60 px in Firefox: at 100 px that is 0.0156 px against 0.00002, so only a transform that
+    // shrinks the box about a thousandfold could bring one that close.
+    const same = (one: number, other: number): boolean => Math.abs(one - other) <= 4 * 2 ** -24 * Math.max(1, Math.abs(one), Math.abs(other));
+    const clip = (by: { left: number; top: number; right: number; bottom: number }, x: boolean, y: boolean): void => {
+      if (x) [left, right] = [same(by.left, left) ? left : Math.max(left, by.left), same(by.right, right) ? right : Math.min(right, by.right)];
+      if (y) [top, bottom] = [same(by.top, top) ? top : Math.max(top, by.top), same(by.bottom, bottom) ? bottom : Math.min(bottom, by.bottom)];
+    };
+    const set = (value: unknown): value is string => typeof value === 'string' && value !== '' && value !== 'none';
+    // A transform, perspective, or containment on an inline box that is not replaced does not apply, so it holds no fixed box; a filter does.
+    const holdsFixed = (style: CSSStyleDeclaration, transformable: boolean): boolean => {
+      // A property name matches in any case, and a `-webkit-` name is the property it aliases.
+      const changing = style.willChange.split(',').map((token) => token.trim().toLowerCase().replace(/^-webkit-/, ''));
+      if ([style.filter, style.backdropFilter].some(set) || changing.some((token) => token === 'filter' || token === 'backdrop-filter')) return true;
+      if (!transformable) return false;
+      return (
+        [style.transform, style.translate, style.rotate, style.scale, style.perspective].some(set) ||
+        changing.some((token) => ['transform', 'translate', 'rotate', 'scale', 'perspective'].includes(token)) ||
+        style.contain.split(' ').some((token) => ['paint', 'layout', 'strict', 'content'].includes(token)) ||
+        style.contentVisibility === 'auto' ||
+        style.contentVisibility === 'hidden'
+      );
+    };
+    // `:modal` and `:popover-open` are not selectors before Chrome 114 (Electron 25), where `matches` throws on them:
+    // tried one at a time, an element that cannot match one is taken as outside the top layer.
+    const inTopLayer = (element: Element): boolean =>
+      [':modal', ':popover-open', ':fullscreen'].some((selector) => {
+        try {
+          return element.matches(selector);
+        } catch {
+          return false;
+        }
+      });
+    const chain: Element[] = [];
+    for (let at = target; !inTopLayer(at); ) {
+      const root = at.getRootNode();
+      const parent = at.assignedSlot ?? at.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+      if (parent === null) break;
+      chain.push(parent);
+      at = parent;
+    }
+    const AXES: Readonly<Record<string, string>> = { x: '1,0,0', y: '0,1,0', z: '0,0,1' };
+    // A computed value's components, split at the spaces outside parentheses: `calc(50% + 10px) 3px` is two.
+    const components = (value: string): string[] => {
+      const found: string[] = [];
+      let current = '';
+      let depth = 0;
+      for (const char of value) {
+        depth += char === '(' ? 1 : char === ')' ? -1 : 0;
+        if (char === ' ' && depth === 0) {
+          found.push(current);
+          current = '';
+        } else {
+          current += char;
+        }
+      }
+      return [...found, current];
+    };
+    // The transforms an element's own style draws it with, in the order they apply, about its transform origin; its
+    // offset only when `size` gives the box the offset's percentages are of. Null when it sets none.
+    const ownTransform = (style: CSSStyleDeclaration, size?: { readonly width: number; readonly height: number }): DOMMatrix | null => {
+      const parts: string[] = [];
+      if (size !== undefined && set(style.translate)) {
+        const [x = '0px', y = '0px', z = '0px'] = components(style.translate);
+        // A percentage, alone or in a `calc()`, is of the reference box; with it resolved, a matrix reads the rest.
+        const length = (value: string, of: number): string => value.replace(/(-?[\d.]+)%/g, (_, share: string) => `${(Number.parseFloat(share) / 100) * of}px`);
+        parts.push(`translate3d(${length(x, size.width)},${length(y, size.height)},${z})`);
+      }
+      if (set(style.rotate)) {
+        const rotation = components(style.rotate);
+        const axis = rotation.length === 1 ? AXES['z'] : rotation.length === 2 ? AXES[rotation[0] ?? ''] : rotation.slice(0, 3).join(',');
+        parts.push(`rotate3d(${axis ?? '0,0,1'},${rotation.at(-1) ?? '0deg'})`);
+      }
+      if (set(style.scale)) {
+        const [x = '1', y = x, z = '1'] = components(style.scale);
+        parts.push(`scale3d(${x},${y},${z})`);
+      }
+      if (set(style.transform)) parts.push(style.transform);
+      return parts.length === 0 ? null : new DOMMatrix(parts.join(' '));
+    };
+    // How each ancestor's box is drawn turned, mirrored, and scaled, by its own transform and those of the elements above it.
+    const drawnAt = new Map<Element, DOMMatrix>();
+    chain.reduceRight<DOMMatrix | null>((outside, parent) => {
+      const style = getComputedStyle(parent);
+      // A box that is not laid out, or an inline box that is not replaced, draws no transform of its own.
+      const own = style.display !== 'contents' && (style.display !== 'inline' || parent instanceof SVGElement) ? ownTransform(style) : null;
+      const drawn = own === null ? outside : (outside ?? new DOMMatrix()).multiply(own);
+      if (drawn !== null) drawnAt.set(parent, drawn);
+      return drawn;
+    }, null);
+    const near = (value: number): boolean => Math.abs(value) < 1e-9;
+    let position = getComputedStyle(target).position;
+    for (const parent of chain) {
+      const style = getComputedStyle(parent);
+      // An svg viewport (a nested svg, a foreignObject) has a box of its own; another svg element has none.
+      if (style.display === 'contents' || (parent instanceof SVGElement && !(parent instanceof SVGSVGElement) && !(parent instanceof SVGForeignObjectElement))) continue;
+      const transformable = style.display !== 'inline' || parent instanceof SVGElement;
+      const contains = parent instanceof SVGForeignObjectElement || (position === 'fixed' ? holdsFixed(style, transformable) : position !== 'absolute' || style.position !== 'static' || holdsFixed(style, transformable));
+      if (!contains) continue;
+      position = style.position;
+      const inner = parent.getBoundingClientRect();
+      const [clipsX, clipsY] = [style.overflowX !== 'visible', style.overflowY !== 'visible'];
+      const nearest = parent instanceof SVGSVGElement ? parent.ownerSVGElement : null;
+      const outer = parent.parentElement;
+      const outerCtm = nearest !== null && outer instanceof SVGGraphicsElement ? outer.getScreenCTM() : null;
+      if (parent instanceof SVGSVGElement && nearest !== null && outerCtm !== null) {
+        // A nested svg's viewport is its x, y, width, and height in the coordinates of the element above it, drawn by its
+        // own transforms: Chromium gives a nested svg the box of its content, so its own box tells nothing about where it
+        // clips, and the browsers disagree on whether its screen matrix holds its x and y. Its transform origin and
+        // offset's percentages are on its reference box, the nearest viewport's viewBox at the origin of the coordinates
+        // it sets (null in Firefox when it has none), or its own bounding box. Nothing is consolidated, which would
+        // rewrite the app's transform list, and a turned viewport clips at the box around all four corners.
+        const viewBox: SVGRect | null = nearest.viewBox.baseVal;
+        const reference =
+          style.transformBox === 'view-box'
+            ? { x: 0, y: 0, width: viewBox?.width || nearest.width.baseVal.value, height: viewBox?.height || nearest.height.baseVal.value }
+            : parent.getBBox();
+        const [x, y, width, height] = [parent.x.baseVal.value, parent.y.baseVal.value, parent.width.baseVal.value, parent.height.baseVal.value];
+        // Chrome 108 (Electron 22) draws no transform on a nested svg, from its style or its attribute, though its
+        // computed style holds one. The svg's screen matrix tells: without the transform it is the element above's,
+        // moved to the svg's x and y and fitted to its viewBox, and nothing more.
+        const drawsOwn = (): boolean => {
+          const placed = parent.getScreenCTM();
+          if (placed === null) return true;
+          const ownBox: SVGRect | null = parent.viewBox.baseVal;
+          const fitted = new DOMMatrix().translate(x, y);
+          if (ownBox !== null && ownBox.width > 0 && ownBox.height > 0) {
+            const { align, meetOrSlice } = parent.preserveAspectRatio.baseVal;
+            const stretched = align === SVGPreserveAspectRatio.SVG_PRESERVEASPECTRATIO_NONE;
+            const fit = (meetOrSlice === SVGPreserveAspectRatio.SVG_MEETORSLICE_SLICE ? Math.max : Math.min)(width / ownBox.width, height / ownBox.height);
+            const [scaleX, scaleY] = stretched ? [width / ownBox.width, height / ownBox.height] : [fit, fit];
+            // The alignments from xMinYMin to xMaxYMax step x through min, mid, and max within each of y's, each step
+            // half the room the fitted viewBox leaves.
+            const [column, row] = stretched ? [0, 0] : [(align - 2) % 3, Math.floor((align - 2) / 3)];
+            fitted.translateSelf((column / 2) * (width - ownBox.width * scaleX) - ownBox.x * scaleX, (row / 2) * (height - ownBox.height * scaleY) - ownBox.y * scaleY).scaleSelf(scaleX, scaleY);
+          }
+          const drawn = DOMMatrix.fromMatrix(placed).toFloat64Array();
+          return DOMMatrix.fromMatrix(outerCtm).multiply(fitted).toFloat64Array().some((value, index) => Math.abs(value - (drawn[index] ?? 0)) > 1e-3);
+        };
+        const own = ownTransform(style, reference);
+        const ctm = DOMMatrix.fromMatrix(outerCtm);
+        if (own !== null && drawsOwn()) {
+          const [originX = 0, originY = 0] = style.transformOrigin.split(' ').map((value) => Number.parseFloat(value));
+          const origin = new DOMMatrix().translate(reference.x + originX, reference.y + originY);
+          ctm.multiplySelf(origin).multiplySelf(own).multiplySelf(origin.inverse());
+        }
+        const corners = [new DOMPoint(x, y), new DOMPoint(x + width, y), new DOMPoint(x, y + height), new DOMPoint(x + width, y + height)].map((corner) => corner.matrixTransform(ctm));
+        const xs = corners.map((corner) => corner.x);
+        const ys = corners.map((corner) => corner.y);
+        clip({ left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys) }, clipsX, clipsY);
+        continue;
+      }
+      // An outer svg clips at its content box, as a replaced element does: inside its padding as well as its borders.
+      const outermost = parent instanceof SVGSVGElement && nearest === null;
+      // A foreignObject clips at its box as drawn, which its style can size and place as well as its attributes.
+      if (parent instanceof SVGElement && !outermost) {
+        clip(inner, clipsX, clipsY);
+        continue;
+      }
+      if (style.display === 'inline' && !outermost) continue;
+      if (parent === document.documentElement || parent === document.body) continue;
+      const width = parent instanceof HTMLElement ? parent.offsetWidth : parent.clientLeft + parent.clientWidth + Number.parseFloat(style.borderRightWidth);
+      const height = parent instanceof HTMLElement ? parent.offsetHeight : parent.clientTop + parent.clientHeight + Number.parseFloat(style.borderBottomWidth);
+      const matrix = drawnAt.get(parent) ?? { m11: 1, m12: 0, m21: 0, m22: 1 };
+      // An axis with `overflow: clip` clips `overflow-clip-margin` outside the box that names, its padding box unless it
+      // names another; an outer svg clips at its content box.
+      const margin = style.overflowClipMargin.split(' ');
+      const marginBox = margin.find((part) => part.endsWith('-box')) ?? 'padding-box';
+      const marginWidth = Number.parseFloat(margin.find((part) => !part.endsWith('-box')) ?? '') || 0;
+      const inset = (clipped: boolean, border: number, padding: number): number =>
+        outermost ? border + padding : !clipped ? border : (marginBox === 'border-box' ? 0 : border) + (marginBox === 'content-box' ? padding : 0) - marginWidth;
+      const [marginX, marginY] = [style.overflowX === 'clip', style.overflowY === 'clip'];
+      const borders = {
+        left: inset(marginX, parent.clientLeft, Number.parseFloat(style.paddingLeft)),
+        top: inset(marginY, parent.clientTop, Number.parseFloat(style.paddingTop)),
+        right: inset(marginX, width - parent.clientLeft - parent.clientWidth, Number.parseFloat(style.paddingRight)),
+        bottom: inset(marginY, height - parent.clientTop - parent.clientHeight, Number.parseFloat(style.paddingBottom)),
+      };
+      // The borders are drawn turned, mirrored, and scaled with the box, so along a screen axis the padding box starts and
+      // ends inside the drawn box by the borders' shares of that axis. A scale the styles do not show (an svg viewBox,
+      // `zoom`) is the drawn box's size over theirs, which `offsetWidth` and `offsetHeight` round to whole pixels: a
+      // difference within that rounding is no scale. The far edge is measured back from the drawn box's far edge, which
+      // a sum from the near edge overshoots by a hair at a fractional width.
+      const insets = (across: number, down: number, size: number): readonly [number, number] => {
+        const span = Math.abs(across) * width + Math.abs(down) * height;
+        const scale = span > 0 && Math.abs(size - span) > Math.abs(across) + Math.abs(down) ? size / span : 1;
+        return [
+          scale * ((across >= 0 ? across * borders.left : -across * borders.right) + (down >= 0 ? down * borders.top : -down * borders.bottom)),
+          scale * ((across >= 0 ? across * borders.right : -across * borders.left) + (down >= 0 ? down * borders.bottom : -down * borders.top)),
+        ];
+      };
+      const [startX, endX] = insets(matrix.m11, matrix.m21, inner.width);
+      const [startY, endY] = insets(matrix.m12, matrix.m22, inner.height);
+      // A box turned by other than a right angle clips at the box around its padding box, along a screen axis only
+      // where every axis of the box that runs along it clips: what one axis lets out reaches past the other's clip.
+      const clipsAlong = (across: number, down: number): boolean => (!near(across) || !near(down)) && (near(across) || clipsX) && (near(down) || clipsY);
+      clip({ left: inner.left + startX, top: inner.top + startY, right: inner.right - endX, bottom: inner.bottom - endY }, clipsAlong(matrix.m11, matrix.m21), clipsAlong(matrix.m12, matrix.m22));
+    }
+    clip({ left: 0, top: 0, right: innerWidth, bottom: innerHeight }, true, true);
+    return { box, shown: right > left && bottom > top && !same(left, right) && !same(top, bottom) ? { x: left, y: top, width: right - left, height: bottom - top } : null };
+  };
   const fire = (target: Element): void => {
     target.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
     target.dispatchEvent(new Event('change', { bubbles: true }));
@@ -423,27 +648,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     // Measured from the boxes rather than with an IntersectionObserver, which answers at the page's next frame: a
     // window the app keeps hidden draws none.
     viewportIntersection() {
-      const target = live();
-      const box = target.getBoundingClientRect();
+      const { box, shown } = inView(live());
       if (box.width <= 0 || box.height <= 0) return { intersects: false, ratio: 0 };
-      let { left, top, right, bottom } = box;
-      const clip = (by: { left: number; top: number; right: number; bottom: number }, x: boolean, y: boolean): void => {
-        if (x) [left, right] = [Math.max(left, by.left), Math.min(right, by.right)];
-        if (y) [top, bottom] = [Math.max(top, by.top), Math.min(bottom, by.bottom)];
-      };
-      // A fixed box is clipped by the window alone; an absolute one by the scrollers that position it.
-      let position = getComputedStyle(target).position;
-      for (let parent = target.parentElement ?? (target.getRootNode() as ShadowRoot).host ?? null; parent !== null && position !== 'fixed'; parent = parent.parentElement ?? (parent.getRootNode() as ShadowRoot).host ?? null) {
-        const style = getComputedStyle(parent);
-        if (position !== 'absolute' || style.position !== 'static') {
-          const inner = parent.getBoundingClientRect();
-          const edge = { left: inner.left + parent.clientLeft, top: inner.top + parent.clientTop, right: inner.left + parent.clientLeft + parent.clientWidth, bottom: inner.top + parent.clientTop + parent.clientHeight };
-          if (parent !== document.documentElement && parent !== document.body) clip(edge, style.overflowX !== 'visible', style.overflowY !== 'visible');
-          position = style.position;
-        }
-      }
-      clip({ left: 0, top: 0, right: innerWidth, bottom: innerHeight }, true, true);
-      const inside = Math.max(0, right - left) * Math.max(0, bottom - top);
+      const inside = shown === null ? 0 : shown.width * shown.height;
       const ratio = Math.min(1, inside / (box.width * box.height));
       return { intersects: inside > 0, ratio };
     },

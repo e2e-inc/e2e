@@ -2,7 +2,8 @@ import { defineConfig } from 'vitest/config';
 
 /**
  * Unit tests run offline and fully in parallel. Real browsers run through the
- * testbed: `pnpm --filter @e2e-dev/testbed test:bidi`.
+ * testbed (`pnpm --filter @e2e-dev/testbed test:bidi`) and the integration
+ * tests (`vitest.integration.config.ts`).
  */
 export default defineConfig({
   test: {
