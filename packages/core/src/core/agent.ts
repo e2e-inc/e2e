@@ -119,7 +119,7 @@ export function createAgent(session: Session, options: CreateAgentOptions & { re
 /** Creates an agent over `session` from options held in a variable; see `UncheckedAgent`. */
 export function createAgent(session: Session, options: CreateAgentOptions): UncheckedAgent;
 export function createAgent(session: Session, options: CreateAgentOptions): CachingAgent | CoreAgent | UncheckedAgent {
-  const internals = sessionInternals(session, 'createAgent');
+  const internals = sessionInternals(session);
   if (typeof options !== 'object' || options === null) throw new TestError('INVALID_ARGUMENT', 'createAgent options must be an object with a model');
   const { cache, ...entry } = options;
   const resolved = resolveAgentConfig(entry as AgentConfig, 'createAgent', { allowToolFactories: false });
@@ -127,13 +127,15 @@ export function createAgent(session: Session, options: CreateAgentOptions): Cach
   const cacheConfig = cache === undefined ? undefined : resolveAgentCache(cache, config.projectRoot);
   // A missing model fails the first call that needs one, as `MODEL_UNAVAILABLE`, never the construction.
   const models = new WorkerModels(() => undefined);
+  const tools = () => attempt.agentRuntime.withEngineTools(resolved.tools, 'createAgent');
   const selection: AgentSelection = {
     name: AGENT_NAME,
     config: resolved,
-    executor: resolved.executor ?? lazyBuiltInAgent(resolved, () => resolved.tools),
+    executor: resolved.executor ?? lazyBuiltInAgent(resolved, tools),
     customExecutor: resolved.executor !== undefined,
     judge: lazily(() => models.judge(resolved, AGENT_NAME, attempt.agentRuntime.attempt)),
     agentContext: resolved.context,
+    ...(resolved.executor === undefined ? { tools } : {}),
   };
   const base: AgentContext = {
     ...attempt.agentRuntime,

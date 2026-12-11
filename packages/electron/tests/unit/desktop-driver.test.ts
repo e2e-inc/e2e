@@ -1,10 +1,10 @@
-import { EngineError, type OperationContext } from '@e2e-dev/core/engine';
+import { EngineError, type EngineCall } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
 import { Budget } from '../../src/budget.ts';
 import { driverCall, requireAccessibility, type DesktopDriver } from '../../src/desktop-driver.ts';
 
-function operation(signal: AbortSignal = new AbortController().signal): OperationContext {
-  return { signal, timeoutMs: 5_000, runId: 'run', attemptId: 'attempt' } as OperationContext;
+function operation(signal: AbortSignal = new AbortController().signal): EngineCall {
+  return { signal, timeoutMs: 5_000, origin: 'test' } satisfies EngineCall;
 }
 
 /** A driver whose calls this test answers, recording the input ids it cancels. */
@@ -88,7 +88,7 @@ describe('driverCall', () => {
 
 describe('requireAccessibility', () => {
   it('refuses without the permission, since macOS drops the keys the driver would post', () => {
-    expect(() => requireAccessibility(fakeDriver(false), 'electron.menu')).toThrow(/Accessibility permission/);
-    expect(() => requireAccessibility(fakeDriver(true), 'electron.menu')).not.toThrow();
+    expect(() => requireAccessibility(fakeDriver(false), 'context.menu')).toThrow(/Accessibility permission/);
+    expect(() => requireAccessibility(fakeDriver(true), 'context.menu')).not.toThrow();
   });
 });

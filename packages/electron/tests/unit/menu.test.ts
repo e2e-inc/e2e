@@ -1,4 +1,4 @@
-import { type OperationContext } from '@e2e-dev/core/engine';
+import { type EngineCall } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
 import { Budget } from '../../src/budget.ts';
 import type { DesktopDriver, RawMenuItem, RawMenuLevelItem } from '../../src/desktop-driver.ts';
@@ -109,7 +109,7 @@ function scripted(reads: readonly (readonly RawMenuItem[])[], presses: readonly 
 }
 
 function budget(timeoutMs = 2_000): Budget {
-  return new Budget({ signal: new AbortController().signal, timeoutMs, runId: 'run', attemptId: 'attempt' } as OperationContext, 'electron.menu.click');
+  return new Budget({ signal: new AbortController().signal, timeoutMs, origin: 'test' } satisfies EngineCall, 'context.menu.click');
 }
 
 function refused(delivery: 'not_delivered' | 'delivered_unverified'): Envelope {

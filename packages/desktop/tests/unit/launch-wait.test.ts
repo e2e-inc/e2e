@@ -1,4 +1,4 @@
-import { EngineError, type OperationContext } from '@e2e-dev/core/engine';
+import { EngineError, type EngineCall } from '@e2e-dev/core/engine';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DriverFailure } from '../../src/driver.ts';
 import type { WindowsRead } from '../../src/launch-report.ts';
@@ -29,6 +29,7 @@ function screen(): ProjectedScreen {
     viewport: { width: 800, height: 600 },
     secureRects: [],
     truncated: false,
+    elided: false,
     cutShort: false,
     timedOut: false,
     rootUnread: false,
@@ -93,7 +94,7 @@ function fakeApp(reads: readonly ScriptedRead[], { foreground = false, attached 
 
 /** Runs the launch wait on the fake clock: `opened` when it resolves, else the error it threw. */
 async function waitFor(app: LaunchedApp, timeoutMs = 15_000): Promise<unknown> {
-  const operation: OperationContext = { signal: new AbortController().signal, timeoutMs, runId: 'run', attemptId: 'attempt', origin: 'test' };
+  const operation: EngineCall = { signal: new AbortController().signal, timeoutMs, origin: 'test' };
   const settled = windowReadable(operation, app).then(
     () => 'opened',
     (cause: unknown) => cause,

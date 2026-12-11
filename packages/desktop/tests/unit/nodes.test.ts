@@ -167,6 +167,29 @@ describe('projectSnapshot', () => {
     expect(ids(after, 'Done')).toEqual(ids(before, 'Done'));
   });
 
+  it('gives a row read without its content no identity, so it never takes the id of another row that scrolled out', () => {
+    const mint = minter();
+    const row = (name: string, unread: boolean) => ({ role: 'row', ref_id: `@s:${name}`, states: unread ? ['offscreen', 'unread'] : [], ...(unread ? {} : { name, children: [{ role: 'statictext', value: name }] }) });
+    const list = (a: boolean, b: boolean): RawSnapshot => ({ snapshot_id: 's', tree: { role: 'window', name: 'List', children: [{ role: 'table', name: 'Items', children: [row('A', a), row('B', b)] }] } });
+    const rows = (screen: ReturnType<typeof projectSnapshot>) => screen.root.children?.[0]?.children ?? [];
+    const [shownA, unreadB] = rows(projectSnapshot(list(false, true), mint));
+    const [unreadA, shownB] = rows(projectSnapshot(list(true, false), mint));
+    expect(unreadA?.ref.id).not.toBe(unreadB?.ref.id);
+    expect(unreadA?.states?.hidden).toBe(true);
+    // Back on screen, a row takes the id its content gave it before.
+    expect(rows(projectSnapshot(list(false, false), mint)).map((node) => node.ref.id)).toEqual([shownA?.ref.id, shownB?.ref.id]);
+  });
+
+  it('keeps a row read without its content among its look-alikes, so a sibling never takes over their shared id', () => {
+    const mint = minter();
+    const row = (ref: string, unread: boolean) => ({ role: 'row', ref_id: `@s:${ref}`, native_id: { kind: 'ax_identifier', value: 'item' }, states: unread ? ['offscreen', 'unread'] : [] });
+    const list = (...rows: ReturnType<typeof row>[]): RawSnapshot => ({ snapshot_id: 's', tree: { role: 'window', name: 'List', children: [{ role: 'table', name: 'Items', children: rows }] } });
+    const ids = (screen: ReturnType<typeof projectSnapshot>) => (screen.root.children?.[0]?.children ?? []).map((node) => node.ref.id);
+    const [alone] = ids(projectSnapshot(list(row('a', false)), mint));
+    const [, shown] = ids(projectSnapshot(list(row('a', true), row('b', false)), mint));
+    expect(shown).not.toBe(alone);
+  });
+
   it('keeps an unnamed field its id while it is typed into', () => {
     const mint = minter();
     const field = (value: string): RawSnapshot => ({ snapshot_id: 's', tree: { role: 'window', name: 'Form', children: [{ role: 'textfield', ref_id: '@s:e1', value }] } });
@@ -235,7 +258,7 @@ describe('projectSnapshot', () => {
   });
 
   it('reads everything under a hidden node as hidden, under a wrapper it leaves out too, and swipes none of it', () => {
-    const pane = (name: string, ref: string) => ({ role: 'scrollarea', name, ref_id: ref, available_actions: ['Scroll'], children: [{ role: 'button', name: `${name} item`, ref_id: `${ref}b` }] });
+    const pane = (name: string, ref: string) => ({ role: 'scrollarea', name, ref_id: ref, available_actions: ['Scroll'], scroll_axes: ['vertical'], children: [{ role: 'button', name: `${name} item`, ref_id: `${ref}b` }] });
     const screen = projectSnapshot(
       {
         snapshot_id: 's',
@@ -280,9 +303,9 @@ describe('projectSnapshot', () => {
           children: [
             { role: 'table', name: 'Filters', ref_id: '@s:e1', available_actions: ['Select'] },
             { role: 'list', name: 'Sidebar', ref_id: '@s:e2', available_actions: ['Select'] },
-            { role: 'scrollarea', name: 'Drawer', ref_id: '@s:e3', states: ['offscreen'], available_actions: ['Scroll'] },
-            { role: 'scrollarea', name: 'Archive', ref_id: '@s:e4', states: ['disabled'], available_actions: ['Scroll'] },
-            { role: 'group', name: 'Posts', ref_id: '@s:e5', available_actions: ['Scroll'] },
+            { role: 'scrollarea', name: 'Drawer', ref_id: '@s:e3', states: ['offscreen'], available_actions: ['Scroll'], scroll_axes: ['vertical', 'horizontal'] },
+            { role: 'scrollarea', name: 'Archive', ref_id: '@s:e4', states: ['disabled'], available_actions: ['Scroll'], scroll_axes: ['vertical', 'horizontal'] },
+            { role: 'group', name: 'Posts', ref_id: '@s:e5', available_actions: ['Scroll'], scroll_axes: ['vertical', 'horizontal'] },
           ],
         },
       },

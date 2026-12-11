@@ -1,6 +1,6 @@
 /**
- * `electron.menu`: the app's menu bar as the desktop driver reads it on
- * macOS, and the path of labels `electron.menu.click()` names, matched
+ * `context.menu`: the app's menu bar as the desktop driver reads it on
+ * macOS, and the path of labels `context.menu.click()` names, matched
  * against it.
  */
 
@@ -81,7 +81,7 @@ export async function matchMenuPath(readLevel: (labels: readonly string[]) => Pr
 }
 
 /**
- * `electron.menu.click(path)` within its budget: reads the menus on the path
+ * `context.menu.click(path)` within its budget: reads the menus on the path
  * until it names an enabled item that runs something, then presses it. The driver
  * checks each level against the read the path was matched on as it presses:
  * when the menu changed in between, it presses nothing, and the path is
@@ -105,7 +105,7 @@ export async function pressMenuPath(driver: DesktopDriver, budget: Budget, pid: 
         reason = cause.message;
         return false;
       }
-      if (match.kind === 'ambiguous') throw new TestError('INVALID_ARGUMENT', `electron.menu.click: ${match.reason}`);
+      if (match.kind === 'ambiguous') throw new TestError('INVALID_ARGUMENT', `context.menu.click: ${match.reason}`);
       if (match.kind === 'none') {
         reason = match.reason;
         return false;
@@ -120,6 +120,6 @@ export async function pressMenuPath(driver: DesktopDriver, budget: Budget, pid: 
       }
       return true;
     },
-    onTimeout: () => notActionable(`electron.menu.click: ${reason}`),
+    onTimeout: () => notActionable(`context.menu.click: ${reason}`),
   });
 }
