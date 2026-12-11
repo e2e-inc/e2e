@@ -21,7 +21,7 @@ export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExt
     pointerActions: { kinds: POINTER_ACTION_KINDS },
     readStyle: (ref, properties, call) => surface.readStyle(ref, properties, call),
     measureViewportIntersection: (ref, call) => surface.measureViewportIntersection(ref, call),
-    info: async () => surface.info(),
+    info: (call) => surface.info(call),
     // Resolved here, so every caller (`app.open`, the agent's `navigate`) meets the scheme rule `goto` does.
     navigate: async ({ url }, call) => surface.navigate(resolveUrl(url), 'complete', call, 'navigation'),
     back: (call) => surface.back(call),

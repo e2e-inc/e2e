@@ -17,9 +17,11 @@ import {
   type EngineStartOptions,
   type EngineWorker,
 } from '@e2e-dev/core/engine';
+import { firefoxPreferences } from './emulation.ts';
 import { invalidState, unsupported } from './errors.ts';
 import type { BidiExtension } from './fixtures.ts';
 import { sessionHandle } from './handle.ts';
+import { ConfiguredInitScripts } from './init-scripts.ts';
 import { ensureBrowser, installedExecutable, pinnedVersion } from './install/index.ts';
 import { launchBrowser, type LaunchedBrowser } from './launch/launch.ts';
 import type { ResolvedBidiOptions } from './options.ts';
@@ -64,6 +66,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
    * that shows another's take turns across handles.
    */
   readonly foreground: Foreground;
+  private readonly initScripts: ConfiguredInitScripts;
 
   private constructor(
     readonly options: ResolvedBidiOptions,
@@ -72,6 +75,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     private readonly launch: (signal: AbortSignal) => Promise<LaunchedBrowser>,
   ) {
     this.foreground = new Foreground(options.browser === 'firefox');
+    this.initScripts = new ConfiguredInitScripts(options.initScripts ?? []);
   }
 
   /** Launches the worker's browser: the pinned build, installed first when `prepare` did not run here, or `executablePath`. */
@@ -81,13 +85,29 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
         ? path.resolve(start.projectRoot, options.executablePath)
         : (installedExecutable(options.browser, start.headed, process.env) ?? (await ensureBrowser(options.browser, start.headed, { env: process.env, log: (message) => start.onEvent({ type: 'notice', message }), signal: start.signal })));
     const launch = (signal: AbortSignal): Promise<LaunchedBrowser> =>
-      launchBrowser({ browser: options.browser, executable, headed: start.headed, args: options.args, env: process.env, timeoutMs: LAUNCH_TIMEOUT_MS, signal });
+      launchBrowser({
+        browser: options.browser,
+        executable,
+        headed: start.headed,
+        args: options.args,
+        chromiumSandbox: options.chromiumSandbox,
+        firefoxPrefs: firefoxPreferences(options),
+        env: process.env,
+        timeoutMs: LAUNCH_TIMEOUT_MS,
+        signal,
+      });
     const worker = new BidiWorker(options, start.app, start.projectRoot, launch);
+    await worker.initScripts.load(start.projectRoot);
     const browser = await worker.run(() => launch(start.signal));
     if (options.executablePath === undefined && !browser.version.startsWith(pinnedVersion(options.browser).split('.')[0]!)) {
       start.onEvent({ type: 'notice', message: `${options.browser} reports version ${browser.version}` });
     }
     return worker;
+  }
+
+  /** The configured init scripts, read at start, which every handle's documents run first. */
+  configuredInitScripts(): readonly string[] {
+    return this.initScripts.forAttempt();
   }
 
   /** The browser's name and version. */

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { bidi } from '../../src/engine.ts';
+import { chromiumArgs, defaultChromiumSandbox } from '../../src/launch/flags.ts';
 import { resolveOptions, type BidiOptions } from '../../src/options.ts';
 
 describe('resolveOptions', () => {
@@ -19,12 +20,63 @@ describe('resolveOptions', () => {
   });
 
   it('accepts undefined for every option, as read from the environment', () => {
-    expect(resolveOptions({ browser: undefined, executablePath: undefined, args: undefined, viewport: undefined, testIdAttribute: undefined, settle: undefined })).toEqual(resolveOptions({}));
+    expect(
+      resolveOptions({
+        browser: undefined,
+        executablePath: undefined,
+        args: undefined,
+        viewport: undefined,
+        testIdAttribute: undefined,
+        settle: undefined,
+        initScripts: undefined,
+        locale: undefined,
+        timezoneId: undefined,
+        userAgent: undefined,
+        colorScheme: undefined,
+        reducedMotion: undefined,
+        deviceScaleFactor: undefined,
+        chromiumSandbox: undefined,
+      }),
+    ).toEqual(resolveOptions({}));
   });
 
-  it.each(['browser', 'executablePath', 'args', 'viewport', 'testIdAttribute', 'settle'])('refuses %s: null rather than taking the default', (key) => {
-    expect(() => resolveOptions({ [key]: null } as unknown as BidiOptions)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
+  it('accepts viewport: null, page emulation options, and chromiumSandbox', () => {
+    expect(resolveOptions({ viewport: null }).viewport).toBeNull();
+    expect(
+      resolveOptions({
+        locale: 'de-DE',
+        timezoneId: 'Europe/Berlin',
+        userAgent: 'TestAgent/1.0',
+        colorScheme: 'dark',
+        reducedMotion: 'reduce',
+        deviceScaleFactor: 2,
+        chromiumSandbox: true,
+      }),
+    ).toMatchObject({
+      locale: 'de-DE',
+      timezoneId: 'Europe/Berlin',
+      userAgent: 'TestAgent/1.0',
+      colorScheme: 'dark',
+      reducedMotion: 'reduce',
+      deviceScaleFactor: 2,
+      chromiumSandbox: true,
+    });
   });
+
+  it('defaults Chromium sandbox on outside Linux, off on Linux, and honors chromiumSandbox', () => {
+    expect(defaultChromiumSandbox('darwin')).toBe(true);
+    expect(defaultChromiumSandbox('win32')).toBe(true);
+    expect(defaultChromiumSandbox('linux')).toBe(false);
+    expect(chromiumArgs('/tmp/p', false, [], true)).not.toContain('--no-sandbox');
+    expect(chromiumArgs('/tmp/p', false, [], false)).toContain('--no-sandbox');
+  });
+
+  it.each(['browser', 'executablePath', 'args', 'testIdAttribute', 'settle', 'locale', 'timezoneId', 'userAgent', 'colorScheme', 'reducedMotion', 'deviceScaleFactor', 'chromiumSandbox', 'initScripts'])(
+    'refuses %s: null rather than taking the default',
+    (key) => {
+      expect(() => resolveOptions({ [key]: null } as unknown as BidiOptions)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
+    },
+  );
 
   it.each(['-user-data-dir=/tmp/x', ' --user-data-dir=/tmp/x', '--USER-DATA-DIR=/tmp/x', '--profile', '-PROFILE', '-remote-debugging-port=9222', '--Remote-Debugging-Pipe', '-headless'])(
     'refuses the engine-owned argument %j in any spelling both browsers read',
@@ -56,8 +108,24 @@ describe('resolveOptions', () => {
     [{ args: ['--remote-debugging-port=9222'] }, /opens the endpoint/],
     [{ args: ['--headless'] }, /--headed/],
     [{ viewport: { width: 0, height: 10 } }, /viewport/],
+    [{ viewport: { width: 800, height: 600, extra: 1 } }, /viewport/],
     [{ testIdAttribute: 'data test' }, /attribute name/],
     [{ settle: -1 }, /settle/],
+    [{ locale: '' }, /BCP 47/],
+    [{ locale: 'und' }, /BCP 47/],
+    [{ locale: 'not a tag!' }, /BCP 47/],
+    [{ timezoneId: '' }, /IANA time zone/],
+    [{ timezoneId: '+01:00' }, /IANA time zone/],
+    [{ timezoneId: 'europe/berlin' }, /IANA time zone/],
+    [{ timezoneId: 'Mars/Phobos' }, /IANA time zone/],
+    [{ userAgent: '' }, /non-empty string/],
+    [{ userAgent: 'bad\nagent' }, /control character/],
+    [{ colorScheme: 'sepia' }, /colorScheme/],
+    [{ reducedMotion: 'fast' }, /reducedMotion/],
+    [{ deviceScaleFactor: 0 }, /deviceScaleFactor/],
+    [{ deviceScaleFactor: Number.POSITIVE_INFINITY }, /deviceScaleFactor/],
+    [{ viewport: null, deviceScaleFactor: 2 }, /needs a viewport size/],
+    [{ chromiumSandbox: 'yes' }, /chromiumSandbox/],
     [{ unknownOption: true }, /unknownOption/],
   ])('refuses %j', (options, message) => {
     expect(() => resolveOptions(options as unknown as BidiOptions)).toThrow(message);
@@ -73,13 +141,16 @@ describe('bidi().validate', () => {
     expect(() => validate!({ url }, {})).not.toThrow();
     expect(() => validate!({}, {})).toThrow(refused(/needs app\.url/));
     expect(() => validate!({ url, bundleId: 'com.example' }, {})).toThrow(refused(/declares app\.bundleId/));
-    expect(() => validate!({ url, permissions: { geolocation: 'grant' } }, {})).toThrow(refused(/app\.permissions/));
+    expect(() => validate!({ url, permissions: 'all' }, {})).not.toThrow();
+    expect(() => validate!({ url, permissions: { geolocation: 'grant', notifications: 'deny', camera: 'reset' } }, {})).not.toThrow();
+    expect(() => validate!({ url, permissions: { unknown: 'grant' } }, {})).toThrow(refused(/app\.permissions on chromium/));
     expect(() => validate!({ url, linkBase: 'myapp://' }, {})).toThrow(refused(/app\.linkBase/));
     expect(() => validate!({ url, identity: 'shop', environment: 'staging' }, {})).not.toThrow();
     expect(() => validate!({ url, ulr: 'http://localhost:3001' }, {})).toThrow(refused(/app has unknown key "ulr"/));
   });
 
-  it('refuses a file app and basic-auth credentials rather than open the one or drop the other', () => {
+  it('refuses app.permissions on a file app, a file app itself, and basic-auth credentials', () => {
+    expect(() => validate!({ url: 'file:///tmp/site/index.html', permissions: 'all' }, { fileApp: true })).toThrow(refused(/sets app\.permissions for the app's origin/));
     expect(() => validate!({ url: 'file:///tmp/site/index.html' }, { fileApp: true })).toThrow(refused(/names a file for app\.url/));
     expect(() => validate!({ url, basicAuth: { username: 'ada', password: 'synthetic' } }, {})).toThrow(refused(/app\.basicAuth/));
   });

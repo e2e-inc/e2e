@@ -6,7 +6,7 @@
 
 import { ConfigurationError, rejectUnknownKeys } from '@e2e-dev/core/engine';
 import type { BrowserName } from './install/index.ts';
-
+import { PAGE_OPTION_KEYS, resolvePageOptions, type PageOptions, type ResolvedPageOptions } from './page-options.ts';
 /** A viewport size in CSS pixels. */
 export interface ViewportSize {
   readonly width: number;
@@ -17,7 +17,7 @@ export interface ViewportSize {
  * Options of the BiDi engine. Every optional value also accepts `undefined`,
  * so values read straight from `process.env` need no conditional spread.
  */
-export interface BidiOptions {
+export interface BidiOptions extends PageOptions {
   /** The browser to launch: `'chromium'` (Chrome for Testing, through the chromium-bidi mapper) or `'firefox'`. Default `'chromium'`. */
   readonly browser?: BrowserName | undefined;
   /**
@@ -27,8 +27,11 @@ export interface BidiOptions {
   readonly executablePath?: string | undefined;
   /** Extra command-line arguments for the browser. */
   readonly args?: readonly string[] | undefined;
-  /** The viewport of every attempt's tabs, in CSS pixels. Default 1280 by 720. */
-  readonly viewport?: ViewportSize | undefined;
+  /**
+   * The viewport of every context's tabs, in CSS pixels; default 1280 by 720.
+   * `null` leaves the window at its own size.
+   */
+  readonly viewport?: ViewportSize | null | undefined;
   /** The attribute `getByTestId` reads. Default `data-testid`. */
   readonly testIdAttribute?: string | undefined;
   /**
@@ -39,21 +42,24 @@ export interface BidiOptions {
   readonly settle?: number | false | undefined;
 }
 
-const OPTION_KEYS = Object.keys({
-  browser: true,
-  executablePath: true,
-  args: true,
-  viewport: true,
-  testIdAttribute: true,
-  settle: true,
-} satisfies Record<keyof BidiOptions, true>);
+const OPTION_KEYS = [
+  ...Object.keys({
+    browser: true,
+    executablePath: true,
+    args: true,
+    viewport: true,
+    testIdAttribute: true,
+    settle: true,
+  } satisfies Record<Exclude<keyof BidiOptions, keyof PageOptions>, true>),
+  ...PAGE_OPTION_KEYS,
+];
 
 /** The options with defaults applied. */
-export interface ResolvedBidiOptions {
+export interface ResolvedBidiOptions extends ResolvedPageOptions {
   readonly browser: BrowserName;
   readonly executablePath?: string;
   readonly args: readonly string[];
-  readonly viewport: ViewportSize;
+  readonly viewport: ViewportSize | null;
   readonly testIdAttribute: string;
   readonly settleMs: number;
 }
@@ -101,7 +107,7 @@ export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
   const owned = args.map(ownedArgument).find((reason) => reason !== undefined);
   if (owned !== undefined) throw new ConfigurationError('INVALID_CONFIG', `bidi({ args }) ${owned}`);
   const viewport = options.viewport === undefined ? DEFAULT_VIEWPORT : options.viewport;
-  if (!isSize(viewport)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ viewport }) takes { width, height }, whole CSS pixels above 0');
+  if (viewport !== null && !isSize(viewport)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ viewport }) takes { width, height }, whole CSS pixels above 0, or null');
   const testIdAttribute = options.testIdAttribute === undefined ? 'data-testid' : options.testIdAttribute;
   if (typeof testIdAttribute !== 'string' || !/^[A-Za-z_:][-A-Za-z0-9_:.]*$/.test(testIdAttribute)) throw new ConfigurationError('INVALID_CONFIG', 'bidi({ testIdAttribute }) takes an attribute name, such as "data-testid"');
   const settle = options.settle === undefined ? DEFAULT_SETTLE_MS : options.settle;
@@ -110,15 +116,17 @@ export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
     browser,
     ...(options.executablePath === undefined ? {} : { executablePath: options.executablePath }),
     args: [...args],
-    viewport: { width: viewport.width, height: viewport.height },
+    viewport: viewport === null ? null : { width: viewport.width, height: viewport.height },
     testIdAttribute,
     settleMs: settle === false ? 0 : settle,
+    ...resolvePageOptions(options),
   };
 }
 
 /** Whether a value is a size of whole CSS pixels above 0. */
 export function isSize(value: unknown): value is ViewportSize {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  if (Object.keys(value).some((key) => key !== 'width' && key !== 'height')) return false;
   const { width, height } = value as Record<string, unknown>;
   return Number.isInteger(width) && Number.isInteger(height) && (width as number) > 0 && (height as number) > 0;
 }

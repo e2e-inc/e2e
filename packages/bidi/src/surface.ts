@@ -45,10 +45,12 @@ import { Budget, answerOr, answerWithin, withBudget } from './budget.ts';
 import { screenshotPng, withPixels } from './capture.ts';
 import { deleteCookies, storeCookies, storedCookies, type BrowserCookie } from './cookie-store.ts';
 import { DialogRouter, type DialogHandler, type OpenedDialog } from './dialogs.ts';
+import { environmentFacts } from './environment.ts';
 import type { LocalValue } from './evaluation.ts';
 import { closedTab, invalidState, isGone, notActionable, stale, superseded, unreachable } from './errors.ts';
 import { traverseHistory } from './history.ts';
 import { installPreloadScripts } from './page-lib.ts';
+import { PageSetup } from './page-setup.ts';
 import type { BidiConnection } from './protocol/connection.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { captureState, readState, restoreState } from './state.ts';
@@ -84,7 +86,9 @@ export class BidiSurface implements EngineDisposable {
   private readonly ownContexts = new Set<string>();
   private readonly dialogs: DialogRouter;
   private nextId = 1;
-  private viewport: ViewportSize;
+  private viewport: ViewportSize | null;
+  /** The handle's document setup: init scripts, emulation, media, and permissions, replayed on each user context. */
+  readonly setup: PageSetup;
   /**
    * Bumped whenever the handle's user context changes hands: its close and
    * every replacement. Work that outlived its budget sees a newer count and
@@ -101,6 +105,13 @@ export class BidiSurface implements EngineDisposable {
   ) {
     this.viewport = worker.options.viewport;
     this.dialogs = new DialogRouter((error) => this.emit({ type: 'error', error }));
+    this.setup = new PageSetup(
+      worker.options,
+      { connection: () => this.connection(), userContext: () => this.userContext },
+      worker.configuredInitScripts(),
+      worker.projectRoot,
+      worker.app,
+    );
   }
 
   /** The app the worker was started for. */
@@ -141,10 +152,18 @@ export class BidiSurface implements EngineDisposable {
     if (unhandled !== undefined) throw unhandled;
   }
 
-  /** Facts about the browser, for the trace page. */
-  info(): Readonly<Record<string, string>> {
-    const { name, version } = this.worker.identity();
-    return { browser: `${name} ${version}` };
+  /** Facts about the browser and its user agent, for the trace page. */
+  async info(call: EngineCall): Promise<Readonly<Record<string, string>>> {
+    let identity: { readonly name: string; readonly version: string } | undefined;
+    let connection: BidiConnection | undefined;
+    try {
+      identity = this.worker.identity();
+      connection = this.connection();
+    } catch {
+      // Best effort: report whatever is still known.
+    }
+    const shown = this.tabs.shown;
+    return await environmentFacts(identity, connection, shown !== undefined && !shown.closed ? shown.context : undefined, call.signal);
   }
 
   /** One event to the handle's listener, which never fails what reported it. */
@@ -275,6 +294,8 @@ export class BidiSurface implements EngineDisposable {
     // From here the context is the surface's: whoever takes over removes it.
     this.userContext = userContext;
     await installPreloadScripts(this.connection(), userContext);
+    await this.setup.install(this.connection(), userContext);
+    if (generation !== this.generation) throw superseded();
     const tab = await this.newTab(generation);
     if (generation !== this.generation) throw superseded();
     this.tabs.startOver(tab);
@@ -329,7 +350,7 @@ export class BidiSurface implements EngineDisposable {
   }
 
   private async sizeTab(tab: Tab): Promise<void> {
-    await this.connection().send('browsingContext.setViewport', { context: tab.context, viewport: { width: this.viewport.width, height: this.viewport.height } });
+    await this.setup.sizeTab(tab.context, this.viewport);
   }
 
   /** Closes a tab, which stays one of the handle's when the browser refused: a close that did not happen is not reported as one. */
@@ -492,7 +513,7 @@ export class BidiSurface implements EngineDisposable {
   async observe(options: EngineObserveOptions, call: EngineCall): Promise<EngineSnapshot> {
     return await withBudget(call, 'observe', async (budget) => {
       const tab = this.readTab(call);
-      if (tab === undefined) return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'document' }, viewport: this.viewport };
+      if (tab === undefined) return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'document' }, viewport: this.viewport ?? { width: 0, height: 0 } };
       const snapshot = await observeTab(tab, this.readContext(), Date.now() + budget.deadline.remaining());
       return options.pixels === true ? await withPixels(tab, snapshot, options.fullPage === true) : snapshot;
     });

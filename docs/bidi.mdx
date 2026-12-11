@@ -80,12 +80,22 @@ needs chromedriver, geckodriver, or Playwright.
 | `browser` | `'chromium' \| 'firefox'` | `'chromium'` |
 | `executablePath` | `string`, absolute or from the project root | the pinned build |
 | `args` | `string[]`, extra browser arguments | `[]` |
-| `viewport` | `{ width, height }` in CSS pixels | `1280` by `720` |
+| `chromiumSandbox` | `boolean`, Chromium OS sandbox | `true` (`false` on Linux) |
+| `viewport` | `{ width, height }` in CSS pixels, or `null` for the window size | `1280` by `720` |
+| `deviceScaleFactor` | device pixels per CSS pixel (requires a viewport size) | `1` |
+| `locale` | BCP 47 language tag such as `'de-DE'` | the browser's own |
+| `timezoneId` | IANA time zone such as `'Europe/Berlin'` | the machine's |
+| `userAgent` | `User-Agent` string | the browser's own |
+| `colorScheme` | `'light' \| 'dark' \| 'no-preference'` | the browser's own |
+| `reducedMotion` | `'reduce' \| 'no-preference'` | the browser's own |
+| `initScripts` | array of source strings, `{ path }`, or functions run before page scripts | `[]` |
 | `testIdAttribute` | the attribute `getByTestId` reads | `'data-testid'` |
 | `settle` | ms to wait after an agent action, or `false` | `100` |
 
 `args` can't set the profile, the debugging endpoint, or headless mode: the
-engine owns those. Run with `--headed` to see the browser.
+engine owns those. `app.permissions` accepts `'all'` or a map of permission
+names to `'grant'`, `'deny'`, or `'reset'`. Run with `--headed` to see the
+browser.
 
 ## Write a test
 
@@ -113,12 +123,12 @@ members below.
 | Area | Members |
 | --- | --- |
 | Navigation | `goto`, `reload`, `back`, `forward`, `url`, `title`, `waitForURL` |
-| Page | `evaluate`, and `screen.locator` and `screen.frameLocator` on each screen |
+| Page | `evaluate`, `addInitScript`, and `screen.locator` and `screen.frameLocator` on each screen |
 | Input | `keyboard.press`, `down`, `up`, `type`; `mouse.move`, `wheel`, `down`, `up` |
 | Cookies | `cookies`, `setCookies`, `clearCookies` |
 | Dialogs | `onDialog` |
 | Screens | Each tab is a screen of the test's [`context`](/reference/context), as on the web engine: `context.screens()`, `waitForScreen()`, `newScreen()`, and `context.create()` for a second user |
-| Viewport | `setViewport` |
+| Viewport and media | `setViewport`, `emulateMedia` |
 | Matchers | `expect(context).toHaveURL`, `toHaveTitle`, `toHaveClass` |
 
 Sessions work too: a setup test's `session.save()` keeps the user context's
@@ -129,8 +139,7 @@ See [Authentication](/authentication).
 
 - `context.route()` and other network interception, `context.clock`, video,
   and downloads
-- `app.permissions`, `app.basicAuth`, emulation (geolocation, locale, color
-  scheme), and hosted browser providers
+- `app.basicAuth`, geolocation emulation, and hosted browser providers
 - An HTML drag starts in the page: the drag events it fires aren't trusted,
   so an app that checks `event.isTrusted` on them ignores the drop
 
@@ -143,6 +152,9 @@ Chromium can see a different result there:
 - After a tap opens a `<select>`, the next tap closes its list and reaches
   nothing else.
 - A key pressed while Alt is held still types its character.
+- `reducedMotion` applies to the whole run, and
+  `context.emulateMedia({ reducedMotion })` fails with
+  `UNSUPPORTED_CAPABILITY` unless it repeats that value.
 
 ## Next
 

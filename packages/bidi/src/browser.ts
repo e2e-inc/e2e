@@ -28,6 +28,8 @@ import type { BrowserCookie } from './cookie-store.ts';
 import type { DialogHandler } from './dialogs.ts';
 import type { BidiBrowser, BidiBrowserExpectation, BidiBrowserMembers, BidiBrowserTab, BidiMetadata, Cookie, CookieFilter } from './fixtures.ts';
 import { hasKey } from './input.ts';
+import { initScriptLabel, testInitScriptSource } from './init-scripts.ts';
+import { MEDIA_KEYS, mediaLabel, mediaProblem, type BidiMedia } from './media.ts';
 import { unsupported } from './errors.ts';
 import { isSize } from './options.ts';
 import { pageMembers, timeoutOption } from './page-members.ts';
@@ -207,6 +209,11 @@ export function createBrowser(surface: BidiSurface, step: EngineStepFactory, res
         });
       },
     ),
+    addInitScript: step({ name: 'context.addInitScript', label: (script) => initScriptLabel(script) }, async (call, script: unknown, ...rest: unknown[]) => {
+      const source = await testInitScriptSource(script, rest.length === 0 ? undefined : { arg: rest[0] }, (file) => surface.setup.projectPath(file));
+      surface.failOnDialog();
+      await surface.setup.addInitScript(source, call);
+    }) as BidiBrowser['addInitScript'],
     cookies: step({ name: 'context.cookies', label: cookieUrlsLabel }, async (call, urls?: string | readonly string[]) => {
       const targets = resolveCookieUrls(urls, resolveUrl);
       const all = await surface.cookies(call);
@@ -261,7 +268,18 @@ export function createBrowser(surface: BidiSurface, step: EngineStepFactory, res
       surface.failOnDialog();
       await surface.resize({ width: size.width, height: size.height }, call);
     }),
-    // A step, so the registration is recorded as `context.onDialog`.
+    emulateMedia: step({ name: 'context.emulateMedia', label: (media) => mediaLabel(media) }, async (call, media: BidiMedia) => {
+      if (typeof media !== 'object' || media === null) throw new TestError('INVALID_ARGUMENT', 'context.emulateMedia takes { colorScheme?, reducedMotion? }');
+      rejectUnknownOptions('context.emulateMedia', media, MEDIA_KEYS);
+      for (const key of MEDIA_KEYS) {
+        const problem = mediaProblem((name) => `context.emulateMedia({ ${name} })`, key, media[key]);
+        if (problem !== undefined) throw new TestError('INVALID_ARGUMENT', problem);
+      }
+      const { colorScheme, reducedMotion } = media;
+      const requested = { ...(colorScheme === undefined ? {} : { colorScheme }), ...(reducedMotion === undefined ? {} : { reducedMotion }) };
+      surface.failOnDialog();
+      await surface.setup.emulateMedia(requested, call);
+    }),
     onDialog: step({ name: 'context.onDialog' }, async (_call, handler: DialogHandler) => {
       if (handler !== 'accept' && handler !== 'dismiss' && typeof handler !== 'function') {
         throw new TestError('INVALID_ARGUMENT', "context.onDialog() takes 'accept', 'dismiss', or a function that answers the dialog");
