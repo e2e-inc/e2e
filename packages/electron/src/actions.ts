@@ -505,13 +505,15 @@ async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
  * A touch swipe on the node, centred on the part of its box on screen. The
  * box and the point the swipe starts at are read again until the node is
  * there to take it, with room for a pan, and nothing covers the start: an
- * overlay that passes is waited out, and a layout that moves the node moves
- * the path with it.
+ * overlay that passes is waited out, a node a sticky bar covers is scrolled
+ * to the window's centre, and a layout that moves the node moves the path
+ * with it.
  */
 async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   const { devtools, window, backendNodeId } = step;
   let reason = 'it never became actionable';
   let route: SwipePath | undefined;
+  let covered = false;
   await pollCondition({
     deadline: step.deadline,
     signal: step.operation.signal,
@@ -522,7 +524,9 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
         reason = state.reason;
         return false;
       }
-      await window.page.session.send('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => devtools.callOn(window.page, backendNodeId, 'scrollIntoView'));
+      // After a read where something covered the start, the node is scrolled to the window's centre, clear of sticky chrome at an edge.
+      if (covered) await devtools.callOn(window.page, backendNodeId, 'scrollIntoView');
+      else await window.page.session.send('DOM.scrollIntoViewIfNeeded', { backendNodeId }).catch(() => devtools.callOn(window.page, backendNodeId, 'scrollIntoView'));
       const box = await contentBox(step);
       const viewport = await window.page.evaluate(viewportSize);
       const area = box === undefined ? undefined : clip(box, viewport.width, viewport.height);
@@ -536,6 +540,7 @@ async function touchSwipeNode(step: Step, action: ActionOf<'swipe'>): Promise<vo
         return false;
       }
       const hit = await devtools.callOn(window.page, backendNodeId, 'hitTest', route.from.x, route.from.y);
+      covered = !hit.ok;
       if (!hit.ok) reason = `the swipe cannot start on it: ${hit.reason}`;
       return hit.ok;
     },

@@ -36,6 +36,11 @@ const COVERED_PAGE = `<title>Covered</title>
   document.addEventListener('touchstart', () => log.push('touchstart'), { capture: true, passive: true });
 </script>`;
 
+// A list wholly in the window whose lower part a fixed footer covers, in a page tall enough to scroll the list to the centre.
+const FOOTER_PAGE = `<title>Footer</title>
+<style>body { margin: 0 } #feed { margin-top: 150px; height: 150px; overflow: auto } #footer { position: fixed; bottom: 0; width: 100%; height: 120px }</style>
+<div id="feed" role="list" aria-label="Feed"><div style="height: 2000px">Rows</div></div><div style="height: 1000px"></div><div id="footer">Footer</div>`;
+
 function mainOf(page: string): string {
   return `const { app, BrowserWindow } = require('electron');
 app.on('window-all-closed', () => undefined);
@@ -163,6 +168,13 @@ describe('electron({ touchscreen: true })', () => {
     const { handle, find, heard } = await launch(true, mainOf(COVERED_PAGE));
     await expect(handle.perform!(await find('list', 'Feed'), { kind: 'swipe', direction: 'down' }, callOf(undefined, 2_000))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
     expect(await heard()).toEqual([]);
+  });
+
+  it('scrolls a list whose lower part a fixed footer covers to the window centre, then swipes it', async () => {
+    const { handle, screens, members, find } = await launch(true, mainOf(FOOTER_PAGE));
+    const [first] = await screens(1);
+    await handle.perform!(await find('list', 'Feed'), { kind: 'swipe', direction: 'down' }, callOf());
+    expect(await members(first!.id).evaluate(() => document.querySelector('#feed')!.scrollTop)).toBeGreaterThan(0);
   });
 
   it('holds a long press and drags with a finger', async () => {

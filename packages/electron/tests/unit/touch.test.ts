@@ -60,11 +60,12 @@ function context(touchscreen: boolean, devtools?: DevTools): ActionContext {
   return { touchscreen, devtools } as ActionContext;
 }
 
-/** The page side of a node, whose hit test answers `hit` at each point it is asked about. */
-function nodeOps(hit: (x: number, y: number) => { readonly ok: boolean; readonly reason?: string }): DevTools {
+/** The page side of a node, whose hit test answers `hit` at each point it is asked about, and which runs `onCentre` when the node is scrolled to the window's centre. */
+function nodeOps(hit: (x: number, y: number) => { readonly ok: boolean; readonly reason?: string }, onCentre = () => undefined): DevTools {
   const callOn = (_page: unknown, _backendNodeId: number, name: string, ...args: number[]) => {
     if (name === 'checkEnabled') return Promise.resolve({ ok: true });
     if (name === 'hitTest') return Promise.resolve(hit(args[0] ?? 0, args[1] ?? 0));
+    if (name === 'scrollIntoView') onCentre();
     return Promise.resolve(undefined);
   };
   return { callOn } as unknown as DevTools;
@@ -270,6 +271,21 @@ describe('a touchscreen', () => {
     const touches = touchesOf(sent);
     expect(touches[0]?.touchPoints).toEqual([{ x: 200, y: 260 }]);
     expect(touches.at(-2)?.touchPoints).toEqual([{ x: 200, y: 140 }]);
+  });
+
+  it('scrolls a node whose start a fixed footer covers to the window centre, and swipes from where it lands', async () => {
+    let box: Box = { x: 0, y: 100, width: 400, height: 200 };
+    const devtools = nodeOps(
+      (_x, y) => (y > 220 ? { ok: false, reason: 'another element (footer) would receive the click' } : { ok: true }),
+      () => {
+        box = { x: 0, y: 50, width: 400, height: 200 };
+      },
+    );
+    const { window, sent } = windowOf({ box: () => box });
+    await swipeOn(window, devtools);
+    const touches = touchesOf(sent);
+    expect(touches[0]?.touchPoints).toEqual([{ x: 200, y: 210 }]);
+    expect(touches.at(-2)?.touchPoints).toEqual([{ x: 200, y: 90 }]);
   });
 
   it('fails a node swipe whose start stays covered, and never puts the finger down', async () => {
