@@ -19,6 +19,24 @@ const CONSOLE_LEVELS: Readonly<Record<string, LogLevel>> = {
   verbose: 'debug',
 };
 
+/** The screen a page's console messages and errors belong to: its tab's id, and whether `FIRST_SCREEN` names that tab. */
+export interface PageScreen {
+  readonly id: string;
+  readonly first: boolean;
+}
+
+/**
+ * Console messages, and errors apart, that a page that may yet join the tabs
+ * holds, the oldest of each dropped first, so chatter never pushes an error out.
+ */
+const HELD_LOG_LIMIT = 500;
+
+/** What a page logs: a console message, or an error nothing caught. */
+type PageLogKind = 'console' | 'pageError';
+
+/** Hands on one console message or error with the screen of the tab it came from. */
+type DeliverLog = (screen: PageScreen | undefined) => void;
+
 /** Documents that are no place the app went: a fresh tab, an inline frame. */
 const NO_PLACE = new Set(['about:blank', 'about:srcdoc']);
 
@@ -28,8 +46,90 @@ export interface NavigationLog {
   readonly ownNavigation: (page: Page) => boolean;
   /** The tab the attempt shows; every other page is a tab in the background. */
   readonly testPage: () => Page | undefined;
-  /** Whether `page` is a tab a persistent browser had open beside its own: what it logs is no part of the attempt. */
-  readonly foreign: (page: Page) => boolean;
+  /**
+   * Hands `deliver` the screen of the tab `page` is or was, which its console
+   * message or error of `kind` names, once known; never for a page that is
+   * no part of the attempt.
+   */
+  readonly withScreen: (page: Page, kind: PageLogKind, deliver: DeliverLog) => void;
+}
+
+/**
+ * Which screen each page's console messages and errors name. What a page
+ * logs before it joins the tabs waits until it joins, is known not to, or
+ * closes. A tab a persistent browser had open beside its own is no part of
+ * the attempt, and what it logs is dropped.
+ */
+export class PageLogTracker {
+  /** The screen of each page that was one of the attempt's tabs, kept after the tab closes. */
+  private readonly screens = new WeakMap<Page, PageScreen>();
+  /** What each held page logged, until it joins, is known not to, or closes. */
+  private readonly held = new WeakMap<Page, { readonly kind: PageLogKind; readonly deliver: DeliverLog }[]>();
+  /** Tabs a persistent browser had open beside its own. */
+  private readonly foreign = new WeakSet<Page>();
+  /** The targets of those tabs, which a reconnect finds them by. */
+  private readonly foreignTargets = new Set<string>();
+
+  /**
+   * Hands `deliver` the screen of the tab `page` is or was: at once for a
+   * tab, and for a held page once it joins, is known not to, or closes.
+   * Undefined for a page that never joined; never called for a foreign tab.
+   */
+  withScreen(page: Page, kind: PageLogKind, deliver: DeliverLog): void {
+    const held = this.held.get(page);
+    if (held !== undefined) {
+      held.push({ kind, deliver });
+      if (held.filter((each) => each.kind === kind).length > HELD_LOG_LIMIT) {
+        held.splice(held.findIndex((each) => each.kind === kind), 1);
+      }
+      return;
+    }
+    if (!this.foreign.has(page)) deliver(this.screens.get(page));
+  }
+
+  /** Holds what `page` logs until it joins the tabs, is known not to, or closes. */
+  hold(page: Page): void {
+    if (this.held.has(page) || this.screens.has(page) || this.foreign.has(page)) return;
+    this.held.set(page, []);
+    page.once('close', () => { this.release(page); });
+  }
+
+  /** `page` joined the tabs as `screen`: what it held, and what it logs from now on, names it. */
+  assign(page: Page, screen: PageScreen): void {
+    this.screens.set(page, screen);
+    this.release(page);
+  }
+
+  /** Hands on what `page` logged while it was held, with its screen when it joined the tabs. */
+  release(page: Page): void {
+    const held = this.held.get(page);
+    if (held === undefined) return;
+    this.held.delete(page);
+    const screen = this.screens.get(page);
+    for (const { deliver } of held) deliver(screen);
+  }
+
+  /** Marks `page`, of the target `targetId`, as a tab a persistent browser had open beside its own. */
+  ignore(page: Page, targetId: string): void {
+    this.foreign.add(page);
+    this.foreignTargets.add(targetId);
+  }
+
+  /** After a reconnect, `to` is the page of the tab that was on `from`. */
+  remap(from: Page, to: Page): void {
+    const screen = this.screens.get(from);
+    if (screen !== undefined) this.screens.set(to, screen);
+  }
+
+  /** After a reconnect has remapped the tabs: hands on what `page` held, or drops it for a foreign tab. */
+  reconnected(page: Page, targetId: string): void {
+    if (!this.foreignTargets.has(targetId)) {
+      this.release(page);
+      return;
+    }
+    this.foreign.add(page);
+    this.held.delete(page);
+  }
 }
 
 /**
@@ -58,9 +158,15 @@ export function installAppLog(context: BrowserContext, emit: (event: EngineEvent
     }
   };
   const went = (line: string): void => report({ type: 'navigation', line });
-  /** Reports an event from `page`, unless it is a foreign tab's; a service worker's has no page. */
+  /** Reports an event from `page` with its screen's `screenId` and `firstScreen`; none for a service worker's, or a page that never joined the tabs. */
   const reportFrom = (page: Page | null, event: Extract<EngineEvent, { type: 'console' | 'pageError' }>): void => {
-    if (page === null || !navigation.foreign(page)) report(event);
+    if (page === null) {
+      report(event);
+      return;
+    }
+    navigation.withScreen(page, event.type, (known) => {
+      report(known === undefined ? event : { ...event, screenId: known.id, ...(known.first ? { firstScreen: true } : {}) });
+    });
   };
   context.on('console', (message) => {
     const text = message.text();
