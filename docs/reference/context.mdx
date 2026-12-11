@@ -67,7 +67,7 @@ engine's matchers, such as `toHaveURL` on a browser.
 | `electron()` | launch, main process, windows | [Electron](/reference/electron#context-members) |
 
 ```ts
-// web() only: bidi() has no waitForDownload.
+// web() and bidi().
 test('exports a report', async ({ app, screen, context }) => {
   await app.open('/reports');
   const file = await context.waitForDownload(() => screen.getByRole('button', 'Export').tap());

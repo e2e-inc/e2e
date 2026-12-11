@@ -45,11 +45,11 @@ export const PRISTINE = `(globalThis[${JSON.stringify(PRISTINE_KEY)}] ?? globalT
  * copy, so a page that replaces one does not break a locate or an action.
  */
 const PRISTINE_GLOBALS = [
-  'Array', 'Object', 'JSON', 'Math', 'Number', 'String', 'Symbol', 'Reflect', 'RegExp', 'Error', 'Promise',
+  'Array', 'Object', 'JSON', 'Math', 'Number', 'String', 'Symbol', 'Reflect', 'RegExp', 'Error', 'Promise', 'parseFloat', 'getComputedStyle',
   'Map', 'Set', 'WeakMap', 'WeakSet', 'WeakRef', 'URL', 'Event', 'DragEvent', 'DataTransfer', 'File', 'Uint8Array', 'atob', 'CSSStyleSheet',
   'Node', 'Document', 'DocumentFragment', 'ShadowRoot', 'Element', 'HTMLElement', 'HTMLAnchorElement', 'HTMLButtonElement',
   'HTMLImageElement', 'HTMLInputElement', 'HTMLOptionElement', 'HTMLSelectElement', 'HTMLSlotElement', 'HTMLTextAreaElement',
-  'SVGElement', 'SVGAElement', 'SVGTitleElement', 'MathMLElement',
+  'SVGElement', 'SVGAElement', 'SVGTitleElement', 'MathMLElement', 'XPathResult',
 ] as const;
 
 /**

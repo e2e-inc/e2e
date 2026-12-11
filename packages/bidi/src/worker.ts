@@ -202,12 +202,22 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     this.unremoved.delete(userContext);
   }
 
-  /** Asks again for every user context an earlier removal left, and for `userContext`, within `signal`. */
-  async removeUserContexts(userContext: string | undefined, signal: AbortSignal): Promise<void> {
+  /**
+   * Asks again for every user context an earlier removal left, and for
+   * `userContext`, within `signal`. Answers whether `userContext` is confirmed
+   * gone (or absent).
+   */
+  async removeUserContexts(userContext: string | undefined, signal: AbortSignal): Promise<boolean> {
     if (userContext !== undefined) this.unremoved.add(userContext);
-    if (this.unremoved.size === 0 || this.browser?.running !== true) return;
+    if (this.unremoved.size === 0 || this.browser?.running !== true) return userContext === undefined || !this.unremoved.has(userContext);
     const removals = Promise.allSettled([...this.unremoved].map((each) => this.removeUserContext(each)));
     await raceAbort(removals, signal, 'removing the user context').catch(() => undefined);
+    return userContext === undefined || !this.unremoved.has(userContext);
+  }
+
+  /** Retains download directories whose user context has not been confirmed removed yet, for sweeping on later teardown or browser close. */
+  deferDownloadDirs(dirs: readonly string[]): void {
+    for (const dir of dirs) this.unremovedDownloadDirs.add(dir);
   }
 
   /** Removes download directories of ended handles, keeping any the OS or browser still holds for the next sweep. */
@@ -218,7 +228,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
         rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
         this.unremovedDownloadDirs.delete(dir);
       } catch {
-        // Asked again at the next handle teardown, and when the worker closes the browser.
+        // Asked again at the next handle teardown, and when the browser closes.
       }
     }
   }

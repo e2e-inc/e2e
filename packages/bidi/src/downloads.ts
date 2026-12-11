@@ -119,7 +119,7 @@ export class DownloadTracker {
       entry.settle({ failure: new EngineError('ENGINE_FAILURE', `download failed: the browser canceled ${JSON.stringify(entry.download.suggestedFilename)}`, { retryable: false }) });
       return;
     }
-    const file = info.filepath ?? (this.dir === undefined ? undefined : path.join(this.dir, entry.download.suggestedFilename));
+    const file = info.filepath ?? safeFallbackPath(this.dir, entry.download.suggestedFilename);
     if (file === undefined) entry.settle({ failure: new EngineError('ENGINE_FAILURE', 'download failed: the browser named no file it saved', { retryable: false }) });
     else entry.settle({ file });
   }
@@ -136,7 +136,10 @@ export class DownloadTracker {
    */
   async allow(connection: BidiConnection, userContext: string): Promise<void> {
     this.attemptRefusal = undefined;
-    const destinationFolder = (this.dir ??= mkdtempSync(path.join(os.tmpdir(), 'e2e-bidi-downloads-')));
+    // Rotate the directory on every new user context so an older context whose removal failed cannot share it.
+    if (this.dir !== undefined) this.ended.add(this.dir);
+    const destinationFolder = mkdtempSync(path.join(os.tmpdir(), 'e2e-bidi-downloads-'));
+    this.dir = destinationFolder;
     try {
       await connection.send('browser.setDownloadBehavior', { downloadBehavior: { type: 'allowed', destinationFolder }, userContexts: [userContext] });
     } catch (cause) {
@@ -219,6 +222,19 @@ export class DownloadTracker {
     }
     return [...this.ended];
   }
+
+  /** Returns the directories of ended handles without removing them yet, for when a user context is still alive. */
+  retain(): readonly string[] {
+    return [...this.ended];
+  }
+}
+
+/** Safely joins a response-controlled suggested filename inside `dir`, refusing path separators, NULs, or traversal. */
+function safeFallbackPath(dir: string | undefined, suggestedFilename: string): string | undefined {
+  if (dir === undefined || suggestedFilename === '' || suggestedFilename === '.' || suggestedFilename === '..' || /[/\\\0]/.test(suggestedFilename)) return undefined;
+  const resolved = path.resolve(dir, suggestedFilename);
+  const root = path.resolve(dir);
+  return resolved.startsWith(`${root}${path.sep}`) ? resolved : undefined;
 }
 
 /** What `collectDownloads` needs of the handle. */

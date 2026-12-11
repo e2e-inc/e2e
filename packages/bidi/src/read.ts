@@ -93,7 +93,8 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
   if (typeof answer.href !== 'string') throw new EngineError('ENGINE_FAILURE', 'observation names no document', { retryable: false });
   // Decided right after the read, while the browser still shows the document read.
   let location = answer.href;
-  if (walk.mode === 'tree') {
+  const guardFileFrame = walk.context.site === undefined && (mainDocument?.startsWith('file:') === true || answer.href.startsWith('file:'));
+  if (walk.mode === 'tree' || (framePath.length > 0 && guardFileFrame)) {
     if (framePath.length === 0) {
       if (walk.context.site === undefined) location = observedLocation(answer.href, await frameUrl(walk.tab, browsingContext), undefined);
     } else {
@@ -130,7 +131,7 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     if (child === null || child === undefined) continue;
     walk.tab.linkFrame(child, browsingContext, raw.frameSelector);
     if (!walk.enterFrames) continue;
-    if (walk.mode === 'tree') {
+    if (walk.mode === 'tree' || (walk.context.site === undefined && main.startsWith('file:'))) {
       // Only a frame that is gone leaves the tree incomplete; a dead connection or another protocol failure fails the read.
       const url = await frameUrl(walk.tab, child).catch((cause: unknown) => {
         if (cause instanceof BidiError && cause.error === 'no such frame') return undefined;

@@ -497,9 +497,14 @@ async function setPayloads(step: Step, context: string, element: { sharedId: str
 
 /** Whether the file input a chooser or the node names takes a directory (`webkitdirectory`). */
 async function takesDirectory(step: Step, context: string, element: { sharedId: string }): Promise<boolean> {
-  const answer = await step.budget.send(() =>
-    step.home.tab.connection.send('script.callFunction', { functionDeclaration: TAKES_DIRECTORY, target: { context }, arguments: [element], awaitPromise: false, resultOwnership: 'none' }),
-  );
+  step.budget.check();
+  const answer = await step.home.tab.connection.send('script.callFunction', {
+    functionDeclaration: TAKES_DIRECTORY,
+    target: { context },
+    arguments: [element],
+    awaitPromise: false,
+    resultOwnership: 'none',
+  });
   return answer.type === 'success' && answer.result.type === 'boolean' && answer.result.value;
 }
 
