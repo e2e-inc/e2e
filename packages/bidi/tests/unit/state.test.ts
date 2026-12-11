@@ -52,7 +52,7 @@ describe('captureState', () => {
     expect(JSON.parse(await state.data.text())).toEqual({
       format: 'playwright-storage-state',
       version: 1,
-      data: { cookies: [], origins: [{ origin: 'http://localhost:3000', localStorage: [{ name: 'token', value: 'abc' }], indexedDB: [] }] },
+      state: { cookies: [], origins: [{ origin: 'http://localhost:3000', localStorage: [{ name: 'token', value: 'abc' }], indexedDB: [] }] },
     });
   });
 
@@ -60,7 +60,7 @@ describe('captureState', () => {
     const database = { name: 'firebaseLocalStorageDb', version: 1, stores: [{ name: 'firebaseLocalStorage', records: [{ value: { fbase_key: 'user', value: { uid: 'u1' } } }], indexes: [], autoIncrement: false, keyPath: 'fbase_key' }] };
     const connection = browserWith({ app: storageRead('http://localhost:3000', [], [database]) });
     const state = await captureState(connection, 'user', only(['app']));
-    expect((JSON.parse(await state.data.text()) as { data: unknown }).data).toMatchObject({ origins: [{ origin: 'http://localhost:3000', localStorage: [], indexedDB: [database] }] });
+    expect((JSON.parse(await state.data.text()) as { state: unknown }).state).toMatchObject({ origins: [{ origin: 'http://localhost:3000', localStorage: [], indexedDB: [database] }] });
   });
 
   it('reads an origin the handle loaded that no tab shows now in a seed tab, and closes it', async () => {
@@ -75,7 +75,7 @@ describe('captureState', () => {
     });
     expect(opened).toEqual(['seed']);
     expect(closed).toEqual(['seed']);
-    expect((JSON.parse(await state.data.text()) as { data: unknown }).data).toMatchObject({ origins: [{ origin: 'http://auth.localhost:4000', localStorage: [{ name: 'refresh', value: 'r1' }] }] });
+    expect((JSON.parse(await state.data.text()) as { state: unknown }).state).toMatchObject({ origins: [{ origin: 'http://auth.localhost:4000', localStorage: [{ name: 'refresh', value: 'r1' }] }] });
   });
 
   it('writes cookies the way the web engine saves them', async () => {
@@ -85,7 +85,7 @@ describe('captureState', () => {
       { name: 'bin', value: { type: 'base64', value: Buffer.from('é').toString('base64') }, domain: '.example.test', path: '/a', size: 4, httpOnly: false, secure: true, sameSite: 'none' },
     ];
     const state = await captureState(withCookies(connection, cookies), 'user', only([]));
-    expect((JSON.parse(await state.data.text()) as { data: unknown }).data).toEqual({
+    expect((JSON.parse(await state.data.text()) as { state: unknown }).state).toEqual({
       cookies: [
         { name: 'sid', value: 's', domain: 'localhost', path: '/', expires: 2_000_000_000, httpOnly: true, secure: false, sameSite: 'Lax' },
         { name: 'bin', value: 'é', domain: '.example.test', path: '/a', expires: -1, httpOnly: false, secure: true, sameSite: 'None' },
@@ -126,7 +126,7 @@ describe('captureState', () => {
       browser: 'chromium',
       tabs: { open: async () => 'seed', close: async () => undefined },
     });
-    expect((JSON.parse(await state.data.text()) as { data: { origins: unknown[] } }).data.origins).toEqual([]);
+    expect((JSON.parse(await state.data.text()) as { state: { origins: unknown[] } }).state.origins).toEqual([]);
   });
 });
 
@@ -152,7 +152,7 @@ describe('readState', () => {
       ],
       origins: [{ origin: 'http://localhost:3000', localStorage: [{ name: 'token', value: 'abc' }], indexedDB: [database] }],
     };
-    expect(readState(stored({ format: 'playwright-storage-state', version: 1, data: web }))).toEqual({
+    expect(readState(stored({ format: 'playwright-storage-state', version: 1, state: web }))).toEqual({
       cookies: [
         { name: 'sid', value: { type: 'string', value: 'secret-session' }, domain: 'localhost', path: '/', httpOnly: true, secure: false, sameSite: 'lax' },
         // SameSite=None without Secure, which no browser takes, is left to the browser's default.
@@ -174,11 +174,19 @@ describe('readState', () => {
   });
 
   it.each([
+    ['a payload under data instead of state', { cookies: [], origins: [] }],
+  ])('refuses a playwright-storage-state snapshot with %s', (_name, payload) => {
+    expect(() => readState(stored({ format: 'playwright-storage-state', version: 1, data: payload }))).toThrow(
+      expect.objectContaining({ code: 'INVALID_STATE' }),
+    );
+  });
+
+  it.each([
     ['a cookie with no expires', { cookies: [{ name: 'a', value: 'secret-session', domain: 'x', path: '/', httpOnly: false, secure: false, sameSite: 'Lax' }], origins: [] }],
     ['a storage entry that is a pair', { cookies: [], origins: [{ origin: 'http://a', localStorage: [['k', 'secret-session']] }] }],
     ['a database with no version', { cookies: [], origins: [{ origin: 'http://a', localStorage: [], indexedDB: [{ name: 'secret-session', stores: [] }] }] }],
-  ])('refuses a web snapshot with %s without echoing it', (_name, data) => {
-    expect(() => readState(stored({ format: 'playwright-storage-state', version: 1, data: data as never }))).toThrow(
+  ])('refuses a web snapshot with %s without echoing it', (_name, payload) => {
+    expect(() => readState(stored({ format: 'playwright-storage-state', version: 1, state: payload as never }))).toThrow(
       expect.objectContaining({ code: 'INVALID_STATE', message: expect.not.stringContaining('secret-session') }),
     );
   });

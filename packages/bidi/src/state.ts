@@ -62,11 +62,11 @@ export interface SavedOrigin {
   readonly indexedDB?: readonly unknown[];
 }
 
-/** The snapshot as JSON: its format and version, and its data. */
+/** The snapshot as JSON: its format and version, and its state (`playwright-storage-state`, matching `@e2e-dev/web`). */
 interface StoredEnvelope {
   readonly format: typeof STATE_FORMAT;
   readonly version: typeof STATE_VERSION;
-  readonly data: {
+  readonly state: {
     readonly cookies: readonly SavedCookie[];
     readonly origins: readonly SavedOrigin[];
   };
@@ -123,7 +123,7 @@ export async function captureState(connection: BidiConnection, userContext: stri
     }
     if (holdsStorage(found)) origins.set(origin, found);
   }
-  const data = {
+  const state = {
     cookies: cookies.map((cookie): SavedCookie => ({
       name: cookie.name,
       value: cookie.value.type === 'string' ? cookie.value.value : Buffer.from(cookie.value.value, 'base64').toString('utf8'),
@@ -136,7 +136,7 @@ export async function captureState(connection: BidiConnection, userContext: stri
     })),
     origins: [...origins.values()],
   };
-  const envelope: StoredEnvelope = { format: STATE_FORMAT, version: STATE_VERSION, data };
+  const envelope: StoredEnvelope = { format: STATE_FORMAT, version: STATE_VERSION, state };
   return { data: new Blob([JSON.stringify(envelope)], { type: 'application/json' }) };
 }
 
@@ -159,9 +159,8 @@ export function readState(bytes: Uint8Array): RestorableState {
   if (format !== STATE_FORMAT || version !== STATE_VERSION) {
     throw new EngineError('INVALID_STATE', `unsupported state format ${typeof format === 'string' ? format : 'unknown'}@${typeof version === 'number' ? String(version) : 'unknown'}`, { retryable: false });
   }
-  const payload = data ?? state;
-  if (!isSavedState(payload)) throw new EngineError('INVALID_STATE', 'the saved session is not a storage-state snapshot', { retryable: false });
-  return { cookies: payload.cookies.map(toPartialCookie), origins: payload.origins };
+  if (!isSavedState(state)) throw new EngineError('INVALID_STATE', 'the saved session is not a storage-state snapshot', { retryable: false });
+  return { cookies: state.cookies.map(toPartialCookie), origins: state.origins };
 }
 
 /**

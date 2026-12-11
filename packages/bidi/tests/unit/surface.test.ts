@@ -237,7 +237,9 @@ describe('BidiSurface handles', () => {
     const navigated = fake.calls('browsingContext.navigate').map((each) => each.params['url']);
     expect(navigated).toEqual(['https://idp.example/']);
     expect(JSON.parse(await saved.data.text())).toMatchObject({
-      data: { origins: [{ origin: 'https://idp.example', localStorage: [{ name: 'k', value: 'v' }] }] },
+      format: 'playwright-storage-state',
+      version: 1,
+      state: { origins: [{ origin: 'https://idp.example', localStorage: [{ name: 'k', value: 'v' }] }] },
     });
   });
 
