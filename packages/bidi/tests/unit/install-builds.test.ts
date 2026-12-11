@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { buildFor, buildName, cacheRoot, installDir, installedExecutableIn, type BuildName, type BuildRecord } from '../../src/install/builds.ts';
+import { buildFor, buildName, cacheRoot, exeExtractSpawn, installDir, installedExecutableIn, type BuildName, type BuildRecord } from '../../src/install/builds.ts';
 import { describeBrowser, ensureBrowser, installedExecutable, pinnedVersion } from '../../src/install/index.ts';
 
 const root = mkdtempSync(path.join(tmpdir(), 'e2e-bidi-builds-'));
@@ -171,5 +171,18 @@ describe('an unsupported host', () => {
     } finally {
       if (platform !== undefined) Object.defineProperty(process, 'platform', platform);
     }
+  });
+});
+
+describe('Windows Firefox .exe extraction', () => {
+  it('passes an unquoted /ExtractDir= argument and quoted argv0 with windowsVerbatimArguments so paths with spaces do not launch setup.exe', () => {
+    const archive = 'C:\\Users\\John Doe\\AppData\\Local\\e2e-bidi\\.download-firefox-161.0.1-abcd1234.exe';
+    const staging = 'C:\\Users\\John Doe\\AppData\\Local\\e2e-bidi\\.staging-firefox-161.0.1-abcd1234';
+    const invocation = exeExtractSpawn(archive, staging, { SYSTEMROOT: 'C:\\Windows' });
+    expect(invocation.command).toBe(archive);
+    expect(invocation.args).toEqual([`/ExtractDir=${staging}`]);
+    expect(invocation.options.argv0).toBe(`"${archive}"`);
+    expect(invocation.options.windowsVerbatimArguments).toBe(true);
+    expect(invocation.options.env).toEqual({ SYSTEMROOT: 'C:\\Windows', __COMPAT_LAYER: 'RunAsInvoker' });
   });
 });

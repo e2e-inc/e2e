@@ -5,7 +5,7 @@
  * download from a local server with a build record of their own.
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, type SpawnOptionsWithoutStdio } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { open } from 'node:fs/promises';
@@ -356,6 +356,40 @@ async function download(build: BuildRecord, file: string, signal: AbortSignal): 
   }
 }
 
+/**
+ * The spawn arguments for Mozilla's 7zstub `.exe` self-extractor.
+ * The stub splits argv0 from the command line, checks
+ * `switches.IsPrefixedBy_NoCase(L"/extractdir=")` without unquoting, and takes
+ * the rest of the line verbatim as the target directory. Node's default Windows
+ * quoting wraps the whole `/ExtractDir=...` argument when the path contains a
+ * space, making the stub miss the switch and launch `setup.exe`. Passing a
+ * quoted `argv0` with `windowsVerbatimArguments: true` keeps `CreateProcessW`'s
+ * executable path unquoted while handing the stub `"<exe>" /ExtractDir=<dir>`.
+ */
+export function exeExtractSpawn(
+  archive: string,
+  staging: string,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): {
+  readonly command: string;
+  readonly args: readonly string[];
+  readonly options: {
+    readonly argv0: string;
+    readonly windowsVerbatimArguments: true;
+    readonly env: NodeJS.ProcessEnv;
+  };
+} {
+  return {
+    command: archive,
+    args: [`/ExtractDir=${staging}`],
+    options: {
+      argv0: `"${archive}"`,
+      windowsVerbatimArguments: true,
+      env: { ...baseEnv, __COMPAT_LAYER: 'RunAsInvoker' },
+    },
+  };
+}
+
 /** Unpacks the checked archive into `staging`; a disk image is attached at `mountPoint` while its bundle is copied out. */
 async function unpack(build: BuildRecord, archive: string, staging: string, mountPoint: string, signal: AbortSignal): Promise<void> {
   const what = `unpack ${build.product} ${build.version}`;
@@ -371,7 +405,8 @@ async function unpack(build: BuildRecord, archive: string, staging: string, moun
   }
   if (build.archive === 'exe') {
     // The installer extracts itself into the directory and installs nothing; RunAsInvoker keeps Windows from asking to elevate it.
-    await run(archive, [`/ExtractDir=${staging}`], what, build, signal, { ...process.env, __COMPAT_LAYER: 'RunAsInvoker' });
+    const { command, args, options } = exeExtractSpawn(archive, staging);
+    await run(command, args, what, build, signal, options);
     return;
   }
   const bundle = build.bundle ?? '';
@@ -394,9 +429,16 @@ const KILL_GRACE_MS = 5000;
  * and naming it when it is not on PATH. Settles only once the tool has exited,
  * cancelled too, so the caller never removes files the tool is still writing.
  */
-function run(command: string, args: readonly string[], what: string, build: BuildRecord, signal?: AbortSignal, env?: NodeJS.ProcessEnv): Promise<void> {
+function run(
+  command: string,
+  args: readonly string[],
+  what: string,
+  build: BuildRecord,
+  signal?: AbortSignal,
+  extra?: Pick<SpawnOptionsWithoutStdio, 'env' | 'argv0' | 'windowsVerbatimArguments'>,
+): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, ...(signal === undefined ? {} : { signal }), ...(env === undefined ? {} : { env }) });
+    const child = spawn(command, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, ...(signal === undefined ? {} : { signal }), ...extra });
     let stderr = '';
     let failure: Error | undefined;
     child.stderr.setEncoding('utf8');
