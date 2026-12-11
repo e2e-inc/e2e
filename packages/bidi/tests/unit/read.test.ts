@@ -391,4 +391,34 @@ describe('locateInTab', () => {
     expect(nodes.map((found) => found.name)).toEqual(['Go']);
     expect(screen.truncated).toBe(true);
   });
+
+  it('enters a file: child frame for frameLocator in a file app while leaving the child document out of the returned snapshot', async () => {
+    const appHref = 'file:///tmp/site/index.html';
+    const siblingHref = 'file:///tmp/site/frame.html';
+    const fileContext: ReadContext = { ...readContext(), site: undefined };
+    const page = fakePage(
+      {
+        top: {
+          nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'iframe', ...IFRAME })],
+          ids: ['1', '2'],
+          href: appHref,
+          frames: ['frame-1'],
+          selected: { '#f': ['2'] },
+        },
+        'frame-1': {
+          nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'button', name: 'Inside' })],
+          ids: ['3', '4'],
+          href: siblingHref,
+          selected: { '#f': [] },
+        },
+      },
+      { top: appHref, 'frame-1': siblingHref },
+    );
+    const expression: LocatorExpression = { kind: 'custom', type: 'frame', value: '#f', source: button };
+    const { nodes, screen } = await locateInTab(new Tab(new BidiConnection(page), 'top'), fileContext, expression, Date.now() + 5_000);
+    expect(nodes.map((found) => found.name)).toEqual(['Inside']);
+    expect(screen.location).toBe(appHref);
+    expect(screen.root.children?.[0]?.role).toBe('iframe');
+    expect(screen.root.children?.[0]?.children).toBeUndefined();
+  });
 });

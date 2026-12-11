@@ -93,18 +93,15 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
   if (typeof answer.href !== 'string') throw new EngineError('ENGINE_FAILURE', 'observation names no document', { retryable: false });
   // Decided right after the read, while the browser still shows the document read.
   let location = answer.href;
-  const guardFileFrame = walk.context.site === undefined && (mainDocument?.startsWith('file:') === true || answer.href.startsWith('file:'));
-  if (walk.mode === 'tree' || (framePath.length > 0 && guardFileFrame)) {
-    if (framePath.length === 0) {
-      if (walk.context.site === undefined) location = observedLocation(answer.href, await frameUrl(walk.tab, browsingContext), undefined);
-    } else {
-      // A frame can navigate between the check on its URL and its read: it stays
-      // in only if the document read is the app's and the browser still shows it
-      // on the site, blank, or `srcdoc`.
-      const afterUrl = await frameUrl(walk.tab, browsingContext);
-      if (!(admitsFrame(answer.href, walk.context.site, mainDocument ?? '') && isOnSiteFrame(afterUrl, walk.context.site))) {
-        throw new OffSiteDocument();
-      }
+  if (framePath.length === 0) {
+    if (walk.context.site === undefined) location = observedLocation(answer.href, await frameUrl(walk.tab, browsingContext), undefined);
+  } else if (walk.mode === 'tree') {
+    // A frame can navigate between the check on its URL and its read: it stays
+    // in only if the document read is the app's and the browser still shows it
+    // on the site, blank, or `srcdoc`.
+    const afterUrl = await frameUrl(walk.tab, browsingContext);
+    if (!(admitsFrame(answer.href, walk.context.site, mainDocument ?? '') && isOnSiteFrame(afterUrl, walk.context.site))) {
+      throw new OffSiteDocument();
     }
   }
   const main = mainDocument ?? documentUrl(location);
@@ -131,7 +128,7 @@ async function capture(walk: Walk, browsingContext: string, framePath: readonly 
     if (child === null || child === undefined) continue;
     walk.tab.linkFrame(child, browsingContext, raw.frameSelector);
     if (!walk.enterFrames) continue;
-    if (walk.mode === 'tree' || (walk.context.site === undefined && main.startsWith('file:'))) {
+    if (walk.mode === 'tree') {
       // Only a frame that is gone leaves the tree incomplete; a dead connection or another protocol failure fails the read.
       const url = await frameUrl(walk.tab, child).catch((cause: unknown) => {
         if (cause instanceof BidiError && cause.error === 'no such frame') return undefined;
@@ -391,8 +388,13 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
     const known = pruned.get(scope);
     if (known !== undefined) return known;
     const prune = (node: SemanticNode): SemanticNode => {
-      const children = node.children?.filter((child) => read.documentOf.get(child.ref.id) === scope).map(prune);
-      return children === undefined ? node : { ...node, children };
+      if (node.children === undefined) return node;
+      const children = node.children.filter((child) => read.documentOf.get(child.ref.id) === scope).map(prune);
+      if (children.length === 0) {
+        const { children: _, ...rest } = node;
+        return rest;
+      }
+      return { ...node, children };
     };
     const made = roots.map(prune);
     pruned.set(scope, made);
@@ -502,6 +504,12 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
   const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', offTree, custom: answerIn(documentIn(resolved) ?? tab.context) });
   // A read cut at its node cap (or a frame that closed under it) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline.
   if (read.truncated && nodes.length === 0) throw stale(`the page was read only in part (more than ${MAX_LOCATE_NODES} elements, or a frame that changed under the read), so no match does not show the element is absent`);
-  const screen: EngineSnapshot = { location: read.answer.href, root: read.tree, viewport: read.answer.viewport, ...(read.truncated ? { truncated: true } : {}) };
+  // Leave child frame documents out of the snapshot handed to the trace: locate enters cross-site and sibling-file frames for the test's own frameLocator(), never to publish them.
+  const screen: EngineSnapshot = {
+    location: read.location,
+    root: framed ? documentRoots(tab.context, [read.tree])[0]! : read.tree,
+    viewport: read.answer.viewport,
+    ...(read.truncated ? { truncated: true } : {}),
+  };
   return { nodes, screen };
 }
