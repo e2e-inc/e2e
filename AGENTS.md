@@ -226,7 +226,8 @@ the way a user would.
   so `src/page-lib.ts`'s `LIBRARY` string is JavaScript no type checker
   sees (`tests/unit/page-lib.test.ts` parses it). An HTML drag from a
   `draggable` element runs trusted over Chromium's DevTools passthrough
-  (`src/html-drag.ts`); on Firefox it stays fired in the page, untrusted.
+  (`src/html-drag.ts`), falling back to untrusted in-page events if Chromium
+  refuses drag interception; on Firefox it stays fired in the page, untrusted.
   The testbed runs a subset of its suite on it with
   `pnpm --filter @e2e-dev/testbed test:bidi` (`E2E_BIDI_BROWSER=firefox` for
   Firefox); no CI job runs it yet.
