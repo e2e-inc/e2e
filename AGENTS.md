@@ -169,7 +169,10 @@ the way a user would.
   items (CI's `native` job fails on a difference). What a call resolves with is still
   written by hand in `driver.ts` and `nodes.ts`, named by `ts_return_type` in the crate. A release ships the addon in `@e2e-dev/desktop-darwin-arm64`,
   `@e2e-dev/desktop-darwin-x64`, and `@e2e-dev/desktop-win32-x64` (`packages/desktop/npm/<platform>`, where
-  every native addon's platform packages live), optional dependencies with `os`/`cpu` set,
+  every native addon's platform packages live), optional dependencies with `os`/`cpu` set
+  of the engine and, for the two Mac packages, of `@e2e-dev/electron`, which reads an app's menu bar
+  and presses native keys through the same addon (`menuBar`, `menuLevel`,
+  and `menuClick`, which the desktop engine does not call, and `press`),
   in a changesets `fixed` group with the engine, each with a
   `THIRD_PARTY_LICENSES.md` of the crates that platform's addon links. After a change under
   `crates/`, run `cargo clippy --workspace` and `cargo fmt --all --check` at the root (and
@@ -186,7 +189,14 @@ the way a user would.
   else, at run time: it starts the binary
   and speaks the DevTools protocol itself (`src/cdp/`, typed by
   `devtools-protocol`), never another engine or an automation library. What it needs from core becomes public
-  contract (`customLocator` and the custom `LocatorExpression` node came from it). `app.open()` launches the project's `electron`
+  contract (`customLocator` and the custom `LocatorExpression` node came from it). The one native exception:
+  on macOS, `context.menu` and `keyboard.press(key, { native: true })` load
+  the desktop engine's NAPI addon from its platform packages through the
+  loader in `src/desktop-driver.ts`, which passes over an addon that lacks
+  one of the calls. The packages are optional dependencies here, and the
+  desktop engine's JavaScript is never loaded. `DesktopDriver` there names the calls it makes, and
+  `tests/types/desktop-driver.ts` checks the generated
+  `packages/desktop/src/native.ts` against it. `app.open()` launches the project's `electron`
   package on `app.appPath` (or `executablePath`) with a private
   `--user-data-dir` per attempt; `prepare` downloads the Electron binary,
   since Electron 45 has no install script. Reads run the
@@ -404,11 +414,16 @@ the way a user would.
   TaskBoard (`app/macos-swiftui/TaskBoard.swift`, `build/TaskBoard.app`),
   for the surfaces AppKit's form has none of (sheets, alerts, popovers, a
   stepper, a toolbar menu, a lazy 200-row list, tabs, a window with no
-  focusable control). Its e2e suites on `@e2e-dev/desktop`: `tests/`
+  focusable control); and a menu bar app with no Dock icon and no window,
+  FocusTimer (`app/macos-menubar/main.swift`, `build/FocusTimer.app`): a
+  status item with a menu and a submenu, one named by its tooltip that shows
+  a popover (`tests-menubar/`, `e2e.menubar.config.ts`,
+  `pnpm test:menubar`). Its e2e suites on `@e2e-dev/desktop`: `tests/`
   locators only (`pnpm test`), `tests-swiftui/` TaskBoard
-  (`e2e.swiftui.config.ts`, `pnpm test:swiftui`; `pnpm test:all` runs both
-  whole, each into its own report), `tests-physical/` the physical pointer and
-  keyboard (`pnpm test:physical`, which moves your pointer), and
+  (`e2e.swiftui.config.ts`, `pnpm test:swiftui`; `pnpm test:all` runs those
+  and the menu bar suite whole, each into its own report), `tests-physical/`
+  the physical pointer and keyboard (`pnpm test:physical`, which moves your
+  pointer), and
   `tests-agent/` one `agent.act`. Hand-run on a Mac with Accessibility
   permission and the native driver built; no CI job runs them yet. For
   Windows, a Windows Forms sign-in form and controls window
@@ -422,7 +437,10 @@ the way a user would.
   `@e2e-dev/electron` (`tests/` deterministic, `tests-agent/` with a model).
   Its windows stay hidden unless `E2E_ELECTRON_HEADED=1`. The `electron`
   job in `spec.yml` runs it under xvfb, beside the package's integration tests
-  (`pnpm test:electron-testbed` by hand).
+  (`pnpm test:electron-testbed` by hand). On a Mac, `tests/menu.e2e.ts`
+  drives the desktop engine's native driver, which that command does not
+  build: run `pnpm --filter @e2e-dev/desktop build:native` first, and grant
+  Accessibility to the terminal.
 - `apps/dom-conformance` (`@e2e-dev/dom-conformance`, private) - the golden
   observations: the fixture pages read through `@e2e-dev/web`'s,
   `@e2e-dev/bidi`'s, and `@e2e-dev/electron`'s readers and compared (see
@@ -492,7 +510,7 @@ the way a user would.
   it generated and ran for `apps/testbed`: regenerate it when a playground
   route, label, or test it names changes.
 - `skills/migrate-to-e2e/`: a consumer skill that ports a Playwright,
-  Cypress, Selenium, Appium, Detox, Maestro, or TesterArmy suite one slice per session, the old
+  Cypress, Selenium, Appium, Detox, Maestro, XCUITest, or TesterArmy suite one slice per session, the old
   suite running beside the new one, with a `MIGRATION.md` progress file the next
   session resumes from. It routes to `docs/migrate/<runner>.mdx` for the
   API mapping, so a mapping change edits the guide, not the skill. Installed
@@ -509,7 +527,7 @@ the way a user would.
   `e2e guide`.
 - `.dev/skills/` — the skills we use to work on this repo (`authoring-docs`,
   `babysit`, `merge-risk`, `pr-review`, `pr-walkthrough`, `ship-pr`, `verify`,
-  `writing-pr`). `pr-review` is what the `e2e-oss-bot` account follows on its
+  `writing-changesets`, `writing-pr`). `pr-review` is what the `e2e-oss-bot` account follows on its
   scheduled runs: to change how the bot reviews, change that file.
   `npx skills add e2e-inc/e2e` offers only `skills/*`: its default scan never looks in `.dev/`, and it skips
   `.claude/skills/<name>`, the relative symlink to each that agents load
@@ -628,14 +646,13 @@ thread handled, and labeled `Ready for Human Review`. "It compiles" and
   the `e2e` MCP server (`.mcp.json`), a scratch project for `init`, the docs
   site. If you cannot verify something, say so; never imply you did.
 - The PR body is the source of truth for the change (`writing-pr` skill):
-  `## Why` first, in a newcomer's words, `## What` with user-facing
-  examples for any public API change (not implementation details) and the
-  changes for existing users, `## Trade-offs` one line each when you
-  weighed an alternative or took on a cost, `## How it works`, `## Issue`
-  when there is one, then `## Verified`. The
-  flow, file paths, and command output sit in `<details>` folds. It is the reviewer's context, not a review: at most
-  180 visible words, and never an inventory of the diff. It describes the
-  head commit. After every push to a branch with an open PR, whatever the
+  `## Why` first (1-2 short sentences), `## What` with user-facing
+  examples for test/config/CLI API changes and exported type/signature
+  diffs for public contract changes (such as `e2e/engine`), `## Trade-offs`
+  one line each when relevant, `## Issue` when there is one, then
+  `## Verified`. No `## How it works` file lists and no `## Checklist`;
+  command output sits in a `<details>` fold. At most 120 visible words with
+  short, scannable bullets. It describes the head commit. After every push to a branch with an open PR, whatever the
   task was, run the `writing-pr` skill's "After every push to an open PR"
   steps. A push that changes how the PR works, its scope, or a measured
   number edits the body in the same step, in place and never by appending,
@@ -1164,7 +1181,7 @@ trees, on both platforms, without a device.
   any prose an agent writes here; other agents install it with
   `npx skills add okwasniewski/dotfiles --skill unslop`.
 - Releases go through changesets: a user-visible change adds a `.changeset/`
-  entry. On `0.x` the bump is `patch` for a feature or fix; never
+  entry following `.dev/skills/writing-changesets/SKILL.md`. On `0.x` the bump is `patch` for a feature or fix; never
   pick `minor` on your own. A breaking change is a `minor` with the summary
   opening `**Breaking:**`; a `minor` or `major` for a release the maintainer
   calls opens `**Release:**` (`scripts/check-changeset-bumps.ts`, `pnpm check`). Peer ranges point one way only (engine -> `@e2e-dev/core` and optionally `e2e`, integration ->

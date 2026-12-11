@@ -171,7 +171,7 @@ This project is a pnpm monorepo. `packages/` holds what publishes to npm,
 - `docs/`: the documentation pages
 - `skills/e2e/`: the agent skill shipped with the package and installed by `e2e init`
 - `skills/create-verification-skill/`: the generator of a project-local `verify-<app>` skill, installed with `npx skills add e2e-inc/e2e --skill create-verification-skill`
-- `skills/migrate-to-e2e/`: ports an existing Playwright, Cypress, Selenium, Appium, Detox, Maestro, or TesterArmy suite one slice at a time, installed with `npx skills add e2e-inc/e2e --skill migrate-to-e2e`
+- `skills/migrate-to-e2e/`: ports an existing Playwright, Cypress, Selenium, Appium, Detox, Maestro, XCUITest, or TesterArmy suite one slice at a time, installed with `npx skills add e2e-inc/e2e --skill migrate-to-e2e`
 - `skills/desktop-computer-use/`: operates a desktop app on the user's computer over `e2e mcp` with no project, installed with `npx skills add e2e-inc/e2e --skill desktop-computer-use`
 - `plugins/e2e/`: the Claude Code, Codex, Cursor, and Devin plugin of the four skills, installed from this repository as a marketplace with `claude plugin marketplace add e2e-inc/e2e` or `codex plugin marketplace add e2e-inc/e2e`, or copied into `~/.cursor/plugins/local/` for Cursor, or added in Devin from this repository with the subdirectory `plugins/e2e`
 - `.dev/skills/`: the skills coding agents use to work on this repo, symlinked from `.claude/skills/` so `npx skills add e2e-inc/e2e` offers only `skills/*`
@@ -249,7 +249,9 @@ versions. It handles bumping the version based on semver, writing the
 changelog, and creating tags and GitHub releases.
 
 If your change affects `e2e`, `@e2e-dev/core`, `@e2e-dev/web`,
-`@e2e-dev/mobile`, `@e2e-dev/decision`, or `@e2e-dev/acp`, add a changeset:
+`@e2e-dev/mobile`, `@e2e-dev/decision`, or `@e2e-dev/acp`, add a changeset
+following the [`writing-changesets`](./.dev/skills/writing-changesets/SKILL.md)
+skill:
 
 ```sh
 pnpm changeset

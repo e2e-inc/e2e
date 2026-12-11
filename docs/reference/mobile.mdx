@@ -357,8 +357,6 @@ export default {
   - On an iOS simulator: each privacy service the runtime can set, with
     location `always`. The simulator refuses notifications, so accept that
     prompt with `context.alert('accept')`.
-- The open in [`prepare`](#boot-and-prepare) passes no launch argument and
-  touches no permission.
 - [`context.openApp(app, { relaunch: true, launchArguments, permissions })`](#openapp)
   does the same for one launch of any app.
 
@@ -373,27 +371,25 @@ Devices boot in `prepare`, once per run and before the run's clock starts,
 so a cold boot on CI is never charged against `launchTimeout`.
 
 - On iOS, `prepare` starts the automation runner on every device.
-- Then, on both platforms, it opens the target's `app.bundleId` once per
-  device. A build the suite installs itself comes up with the first
-  `app.open()`.
+- From `@e2e-dev/mobile` 0.14.0, `prepare` doesn't open the app and the
+  first `app.open()` launches it; earlier releases open the pinned app once
+  per device. Before that first `app.open()`, a screen read fails with
+  `APP_NOT_OPEN` on iOS and reads whatever is on screen on Android.
+- On a reused device, automatic video can show the previous foreground app
+  until `app.open()` runs.
 - A device that cannot boot, or a runner that is busy, wedged, or past its
   watchdog, ends the run in `prepare`.
 - A runner that does not start for another reason is logged and left to the
-  first attempt, and that device's app is not opened there.
+  first attempt.
 
 Each device logs one line of how long its prepare steps took, a failed step
-included: `boot`, `iOS runner` (the automation runner's start, on iOS only),
-and `open <app>`, which is missing where the open is skipped. A cold iOS
-simulator:
+included: `boot`, and `iOS runner` (the automation runner's start, on iOS
+only). A cold iOS simulator:
 
 ```text
 ℹ booting E93FA5E5-1592-43C7-9149-F1B5FE0AD5F5 (1 of 1)
-ℹ E93FA5E5-1592-43C7-9149-F1B5FE0AD5F5: boot 36.3s, iOS runner 61.6s, open dev.e2e.benchmark 9.2s
+ℹ E93FA5E5-1592-43C7-9149-F1B5FE0AD5F5: boot 36.3s, iOS runner 61.6s
 ```
-
-An ordinary app-open failure is logged on a line of its own,
-`<device>: <app> did not open (<reason>); the first attempt opens it`, and
-the run goes on.
 
 <Note>
 A pending tap, double tap, multi-tap, focus, check or uncheck is cancelled when
@@ -1189,16 +1185,20 @@ await context.keyboard.press('Enter');
 
 `locator.press` takes the same keys on a listed field. It taps the field
 first when the field has no focus, for any field `fill` types into except a
-picker `combobox`. It refuses `Backspace` on a control that is not an
-enabled, editable `textbox`, `searchbox`, or `combobox`, since the delete
-would land in whichever field kept focus. That includes an unclassified iOS
-element (role `other`, as Compose Multiplatform and Flutter fields read),
-which may be a container of text, not a field: use `fill` or `clear` on it.
+picker `combobox`. A tap gives such a field no focus when it is disabled, so `press` with a
+character, `Space`, or `Enter` on one that has none fails with
+`ACTION_FAILED` and sends nothing: the key would land in whichever field
+kept focus. For the same reason it refuses `Backspace` on a control that is
+not an enabled, editable `textbox`, `searchbox`, or `combobox`. That
+includes an unclassified iOS element (role `other`, as Compose Multiplatform
+and Flutter fields read), which may be a container of text, not a field: use
+`fill` or `clear` on it.
 
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | `type` gets anything but a string, or `press` gets a string outside the [key grammar](/reference/engine#keys). |
-| `UNSUPPORTED_CAPABILITY` | `press` gets a modifier or a named key other than `Enter`, `Space`, and `Backspace`, such as `Tab`, `Escape`, or an arrow. Or `press` gets `Backspace` on an Android device a cloud provider leases through agent-device (BrowserStack, TestMu AI, Revyl), where agent-device sends no delete key. Nothing is sent. On a Revyl iOS device, `type`, and `press` with a character, `Space`, or `Backspace`, fail too, because Revyl enters text only at a point; `locator.press` has then already tapped the field to focus it. |
+| `ACTION_FAILED` | `locator.press` with a character, `Space`, or `Enter` targets a disabled field it would tap first (any field `fill` types into except a picker `combobox`) that has no focus. Nothing is tapped or sent. `Backspace` there stays `UNSUPPORTED_CAPABILITY`. |
+| `UNSUPPORTED_CAPABILITY` | `press` gets a modifier or a named key other than `Enter`, `Space`, and `Backspace`, such as `Tab`, `Escape`, or an arrow. Or `press` gets `Backspace` on an Android device a cloud provider leases through agent-device (BrowserStack, TestMu AI, Revyl), where agent-device sends no delete key. Nothing is sent. Or `locator.press` gets `Backspace` on a control that is not an enabled, editable field; nothing is tapped or sent. On a Revyl iOS device, `type`, and `press` with a character, `Space`, or `Backspace`, fail too, because Revyl enters text only at a point; `locator.press` has then already tapped the field to focus it. |
 
 #### `clipboard`
 
