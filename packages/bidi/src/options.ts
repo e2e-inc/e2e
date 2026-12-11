@@ -140,7 +140,7 @@ export function isSize(value: unknown): value is ViewportSize {
 /** Validates `bidi({ screencast })`: an object with optional whole-pixel `size` and 0..100 `quality`. */
 function validateScreencast(screencast: unknown): BidiScreencastOptions | undefined {
   if (screencast === undefined) return undefined;
-  if (typeof screencast !== 'object' || screencast === null || Array.isArray(screencast)) {
+  if (!isPlainObject(screencast)) {
     throw new ConfigurationError('INVALID_CONFIG', 'bidi({ screencast }) takes { size?, quality? }');
   }
   rejectUnknownKeys('bidi({ screencast })', screencast as Record<string, unknown>, ['size', 'quality']);
@@ -148,11 +148,18 @@ function validateScreencast(screencast: unknown): BidiScreencastOptions | undefi
   if (size !== undefined && (!isSize(size) || Object.keys(size).length !== 2)) {
     throw new ConfigurationError('INVALID_CONFIG', 'bidi({ screencast: { size } }) takes { width, height }, whole pixels above 0');
   }
-  if (quality !== undefined && (typeof quality !== 'number' || !Number.isFinite(quality) || quality < 0 || quality > 100)) {
-    throw new ConfigurationError('INVALID_CONFIG', 'bidi({ screencast: { quality } }) takes a number from 0 to 100');
+  if (quality !== undefined && (typeof quality !== 'number' || !Number.isInteger(quality) || quality < 0 || quality > 100)) {
+    throw new ConfigurationError('INVALID_CONFIG', 'bidi({ screencast: { quality } }) takes a whole number from 0 to 100');
   }
   return {
     ...(size === undefined ? {} : { size: { width: size.width, height: size.height } }),
     ...(quality === undefined ? {} : { quality }),
   };
+}
+
+/** An object literal (or `Object.create(null)`): not an array, a Date/Map, or a primitive. */
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
 }

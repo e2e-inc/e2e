@@ -883,10 +883,21 @@ export class BidiSurface implements EngineDisposable {
   }
 
   /** Stops the recording and returns its segments as blobs; files are removed when this handle disposes. */
-  async stopVideo(): Promise<readonly VideoSegment[]> {
+  async stopVideo(call: EngineCall): Promise<readonly VideoSegment[]> {
     const recorder = this.recorder;
     this.recorder = undefined;
-    const recorded = (await recorder?.stop()) ?? [];
+    if (recorder === undefined) return [];
+    const recorded = await withBudget(call, 'video stop', async () => {
+      try {
+        return await recorder.stop();
+      } catch (cause) {
+        await recorder.abandon().catch(() => undefined);
+        throw cause;
+      }
+    }).catch(async (cause) => {
+      await recorder.abandon().catch(() => undefined);
+      throw cause;
+    });
     return await Promise.all(recorded.map(async ({ file, startedAt }) => ({ data: await openAsBlob(file, { type: 'video/webm' }), startedAt })));
   }
 }

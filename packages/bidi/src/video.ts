@@ -20,7 +20,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { EngineError, sleep } from '@e2e-dev/core/engine';
-import { answerWithin } from './budget.ts';
+import { answerOr, answerWithin } from './budget.ts';
 import type { BidiConnection } from './protocol/connection.ts';
 import type { Tab } from './tab.ts';
 
@@ -131,7 +131,8 @@ export class Recorder {
     }
     const encoder = this.encoder;
     let source = this.screencast ? await screencastSource(this.host.connection, tab, encoder, this.size, this.quality) : undefined;
-    if (this.screencast && source === undefined && !tab.closed) this.screencast = false;
+    const usedScreencast = source !== undefined;
+    if (this.screencast && !usedScreencast && !tab.closed) this.screencast = false;
     source ??= pollSource(this.host.connection, tab, encoder, this.quality);
     // The recording ended while the source started: it feeds no encoder that closed.
     if (this.stopped) {
@@ -139,8 +140,8 @@ export class Recorder {
       return;
     }
     this.source = source;
-    // A tab shown again repaints nothing: the video would hold the tab before it.
-    await this.snap();
+    // A screencast sends a frame only when the page paints; `pollSource` already captures immediately.
+    if (usedScreencast) await this.snap();
   }
 
   /** Adds the shown tab as it stands: a screencast sends a frame only when the page paints. */
@@ -244,13 +245,21 @@ function pollSource(connection: BidiConnection, tab: Tab, encoder: FrameEncoder,
  */
 async function screencastSource(connection: BidiConnection, tab: Tab, encoder: FrameEncoder, size: Size, quality: number): Promise<Source | undefined> {
   const cdp = (method: string, params: object, session: string): Promise<unknown> => connection.sendExtension('goog:cdp.sendCommand', { method, params, session });
+  const bounded = async <T>(work: Promise<T>): Promise<{ readonly ok: true; readonly value: T } | { readonly ok: false }> => {
+    const sentinel = Symbol('timeout');
+    const result = await answerOr<T | typeof sentinel>(work, CAPTURE_TIMEOUT_MS, sentinel);
+    return result === sentinel ? { ok: false } : { ok: true, value: result };
+  };
   let session: string | undefined;
   try {
     if (!subscribed.has(connection)) {
-      await connection.send('session.subscribe', { events: [SCREENCAST_FRAME] });
+      const sub = await bounded(connection.send('session.subscribe', { events: [SCREENCAST_FRAME] }));
+      if (!sub.ok) return undefined;
       subscribed.add(connection);
     }
-    const answer = await connection.sendExtension('goog:cdp.getSession', { context: tab.context });
+    const got = await bounded(connection.sendExtension('goog:cdp.getSession', { context: tab.context }));
+    if (!got.ok) return undefined;
+    const answer = got.value;
     session = typeof answer === 'object' && answer !== null && 'session' in answer && typeof answer.session === 'string' ? answer.session : undefined;
   } catch {
     return undefined;
@@ -264,7 +273,11 @@ async function screencastSource(connection: BidiConnection, tab: Tab, encoder: F
     void encoder.frame(Buffer.from(frame.data, 'base64')).then(ack).catch(() => undefined);
   });
   try {
-    await cdp('Page.startScreencast', { format: 'jpeg', quality, maxWidth: size.width, maxHeight: size.height }, cdpSession);
+    const started = await bounded(cdp('Page.startScreencast', { format: 'jpeg', quality, maxWidth: size.width, maxHeight: size.height }, cdpSession));
+    if (!started.ok) {
+      off();
+      return undefined;
+    }
   } catch {
     off();
     return undefined;

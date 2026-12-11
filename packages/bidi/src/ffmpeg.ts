@@ -7,7 +7,7 @@
  * uses no automation library that would.
  */
 
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -36,12 +36,15 @@ function cachedFfmpeg(env: Env): string {
 
 /** `ffmpeg` on the PATH when it encodes VP9, else null; probed once. */
 let systemFfmpeg: string | null | undefined;
+let systemProbe: Promise<string | null> | undefined;
 
-function encodesVp9(executable: string): boolean {
-  const result = spawnSync(executable, ['-hide_banner', '-encoders'], { encoding: 'utf8', timeout: 10_000 });
-  return result.status === 0 && result.stdout.includes('libvpx-vp9');
+function encodesVp9(executable: string): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile(executable, ['-hide_banner', '-encoders'], { encoding: 'utf8', timeout: 10_000 }, (error, stdout) => {
+      resolve(error === null && stdout.includes('libvpx-vp9'));
+    });
+  });
 }
-
 /** One download per process, shared by attempts that start recording together. */
 let downloading: Promise<string> | undefined;
 
@@ -54,7 +57,12 @@ export async function ensureFfmpeg(env: Env, signal: AbortSignal): Promise<strin
   if (configured !== undefined && configured !== '') return configured;
   const cached = cachedFfmpeg(env);
   if (existsSync(cached)) return cached;
-  if (systemFfmpeg === undefined) systemFfmpeg = encodesVp9('ffmpeg') ? 'ffmpeg' : null;
+  if (systemFfmpeg === undefined) {
+    systemProbe ??= encodesVp9('ffmpeg').then((ok) => (ok ? 'ffmpeg' : null)).finally(() => {
+      systemProbe = undefined;
+    });
+    systemFfmpeg = await raceAbort(systemProbe, signal, 'probing system ffmpeg');
+  }
   if (systemFfmpeg !== null) return systemFfmpeg;
   // Windows on Arm runs the x64 build.
   const platform = process.platform === 'win32' ? 'win32-x64' : `${process.platform}-${process.arch}`;
@@ -84,10 +92,10 @@ async function download(platform: string, sha256: string, target: string): Promi
   }
   const actual = createHash('sha256').update(archive).digest('hex');
   if (actual !== sha256) throw failed(`its SHA-256 is ${actual}, not the pinned ${sha256}`);
-  mkdirSync(path.dirname(target), { recursive: true });
   // Written beside the target and renamed over it, so another worker never runs half a file.
   const staged = `${target}.${process.pid}.tmp`;
   try {
+    mkdirSync(path.dirname(target), { recursive: true });
     writeFileSync(staged, gunzipSync(archive));
     chmodSync(staged, 0o755);
     renameSync(staged, target);

@@ -94,11 +94,39 @@ describe.skipIf(process.platform === 'win32')('Recorder', () => {
     const screenshots = (): number => methods.filter((method) => method === 'browsingContext.captureScreenshot').length;
     recorder.start();
     await sleep(500);
-    const first = screenshots();
+    expect(screenshots()).toBe(1);
     // Past two capture timeouts, each of which used to send another screenshot beside the unanswered one.
     await sleep(4_000);
-    expect(screenshots()).toBe(first);
+    expect(screenshots()).toBe(1);
     await recorder.abandon();
+  }, 15_000);
+
+  it('falls back to polling when Page.startScreencast hangs past the capture timeout', async () => {
+    let receive: (message: string) => void = () => undefined;
+    const methods: string[] = [];
+    const transport: BidiTransport = {
+      send: (message) => {
+        const { id, method, params } = JSON.parse(message) as { id: number; method: string; params: { method?: string } };
+        methods.push(method);
+        if (method === 'goog:cdp.sendCommand' && params.method === 'Page.startScreencast') return;
+        const result = method === 'goog:cdp.getSession' ? { session: 'cdp-1' } : method === 'browsingContext.captureScreenshot' ? { data: Buffer.from('<frame>').toString('base64') } : {};
+        setTimeout(() => receive(JSON.stringify({ type: 'success', id, result })), 5);
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const connection = new BidiConnection(transport);
+    const tab = new Tab(connection, 'tab');
+    const dir = tempDir();
+    const recorder = new Recorder(fakeFfmpeg(), { connection, shown: () => tab, screencast: true }, dir, 'video/video.webm', size);
+    recorder.start();
+    await sleep(2_500);
+    const segments = await recorder.stop();
+    expect(segments).toHaveLength(1);
+    expect(methods).toContain('browsingContext.captureScreenshot');
   }, 15_000);
 
   it('captures each frame at the quality given, 90 by default', async () => {

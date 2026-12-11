@@ -5,7 +5,12 @@ import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { ensureFfmpeg } from '../../src/ffmpeg.ts';
 
 // No ffmpeg on this machine's PATH encodes VP9, so the engine downloads its own.
-vi.mock('node:child_process', async (importOriginal) => ({ ...(await importOriginal<typeof import('node:child_process')>()), spawnSync: vi.fn(() => ({ status: 1, stdout: '' })) }));
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
+  execFile: vi.fn((_cmd: string, _args: readonly string[], _opts: unknown, cb: (error: Error | null, stdout: string) => void) => {
+    cb(new Error('not found'), '');
+  }),
+}));
 
 const cache = mkdtempSync(path.join(tmpdir(), 'bidi-ffmpeg-'));
 afterAll(() => {

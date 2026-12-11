@@ -63,6 +63,8 @@ describe('resolveOptions', () => {
     [{ screencast: { quality: 101 } }, /screencast/],
     [{ screencast: { quality: -1 } }, /screencast/],
     [{ screencast: { extra: 1 } }, /extra/],
+    [{ screencast: { quality: 50.5 } }, /screencast/],
+    [{ screencast: new Date() }, /screencast/],
     [{ unknownOption: true }, /unknownOption/],
   ])('refuses %j', (options, message) => {
     expect(() => resolveOptions(options as unknown as BidiOptions)).toThrow(message);
