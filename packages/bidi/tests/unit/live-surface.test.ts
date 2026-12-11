@@ -37,7 +37,7 @@ describe('surfaceOf', () => {
     const fake = fakeBrowser();
     const { engine, worker } = await startEngine(fake);
     const early = surfaceOf(engine)!;
-    for (const read of [() => early.context(), () => early.userContext(), () => early.send('browsingContext.getTree', {}), () => early.on('script.message', () => undefined)]) {
+    for (const read of [() => early.context(), () => early.userContext(), () => early.on('script.message', () => undefined)]) {
       try {
         read();
         throw new Error('expected INVALID_STATE');
@@ -47,10 +47,14 @@ describe('surfaceOf', () => {
         expect((error as EngineError).message).toContain('while a test runs on the target');
       }
     }
+    await expect(early.send('browsingContext.getTree', {})).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+      message: expect.stringContaining('while a test runs on the target'),
+    });
     const handle = await worker.open(listening());
     const sentBefore = fake.sent.length;
     expect(() => early.context()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
-    expect(() => early.send('browsingContext.getTree', {})).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    await expect(early.send('browsingContext.getTree', {})).rejects.toMatchObject({ code: 'INVALID_STATE' });
     expect(fake.sent.slice(sentBefore)).toEqual([]);
     await handle.dispose(cleanup);
     await worker.dispose(cleanup);
@@ -88,7 +92,7 @@ describe('surfaceOf', () => {
     // Bound to the closed first context: does not jump to `second`.
     expect(() => live.context()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
     expect(() => live.userContext()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
-    expect(() => live.send('browsingContext.getTree', {})).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    await expect(live.send('browsingContext.getTree', {})).rejects.toMatchObject({ code: 'INVALID_STATE' });
     expect(() => live.on('script.message', () => undefined)).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
 
     // Reading the engine again now sees the remaining open context.

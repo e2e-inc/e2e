@@ -74,7 +74,7 @@ function liveSurfaceFor(surface: BidiSurface): BidiLiveSurface {
   return {
     context: () => bound().requireShownTab().context,
     userContext: () => bound().liveUserContext(),
-    send: (method, params) => bound().liveConnection().send(method, params),
+    send: async (method, params) => await bound().liveConnection().send(method, params),
     on: (event, handler) => bound().followForHandle(event, handler),
   };
 }
@@ -99,7 +99,7 @@ export function surfaceOf(engine: unknown): BidiLiveSurface | undefined {
   return {
     context: missing,
     userContext: missing,
-    send: missing,
+    send: async () => missing(),
     on: missing,
   };
 }
