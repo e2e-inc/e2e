@@ -476,6 +476,102 @@ describe('device provider', () => {
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
   });
 
+  it('reports a release failure alongside the acquisition failure during rollback', async () => {
+    const cloud = provider({ failRelease: true });
+    const missing = new ConfigurationError('INVALID_CONFIG', 'token missing');
+    const device: DeviceProvider = {
+      ...cloud.impl,
+      acquire: (request) => request.slot === 1 ? Promise.reject(missing) : cloud.impl.acquire(request),
+    };
+    const log = vi.fn();
+    await expect(prepare(harness({ device }), 2, log)).rejects.toMatchObject({
+      code: 'INVALID_CONFIG',
+      cause: missing,
+      message: expect.stringMatching(/token missing[\s\S]*stop failed/),
+    });
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('stop failed'));
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
+  });
+
+  it('keeps the session close error and both lease ids and errors when two releases reject during rollback', async () => {
+    const releaseLease = vi.fn<DeviceProvider['release']>()
+      .mockRejectedValueOnce(new Error('access denied'))
+      .mockRejectedValueOnce(new Error('service unavailable'));
+    const h = harness({ device: { ...provider().impl, release: releaseLease } });
+    h.fake.respond('devices.boot', () => { throw new Error('boot refused'); });
+    h.fake.respond('sessions.close', () => { throw new Error('close refused'); });
+    const notice = vi.fn();
+    const detail = [
+      'lease cleanup failed',
+      'could not release device lease-0: access denied',
+      'could not release device lease-1: service unavailable',
+    ].join('\n');
+    await expect(prepare(h, 2, notice)).rejects.toThrow(`boot refused\na warmed session did not close: close refused\n${detail}`);
+    expect(notice).toHaveBeenCalledWith(detail);
+  });
+
+  it('reports the rollback timeout when a release ignores its signal', async () => {
+    const cloud = provider({ failSlot: 1 });
+    const releaseLease = vi.fn<DeviceProvider['release']>(() => new Promise(() => undefined));
+    const log = vi.fn();
+    const h = harness({ device: { ...cloud.impl, release: releaseLease } });
+    vi.useFakeTimers();
+    try {
+      const failure = expect(prepare(h, 2, log)).rejects.toMatchObject({
+        code: 'ENGINE_FAILURE',
+        cause: new Error('no capacity for slot 1'),
+        message: expect.stringMatching(/no capacity for slot 1[\s\S]*timed out/),
+      });
+      await vi.advanceTimersByTimeAsync(29_999);
+      const [lease, context] = releaseLease.mock.calls[0]!;
+      expect(lease.id).toBe('lease-0');
+      expect(context.signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await failure;
+      expect(context.signal.aborted).toBe(true);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('timed out'));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reports a rejected lease release alongside a sibling release timeout', async () => {
+    const cloud = provider({ failSlot: 2, failRelease: true });
+    const log = vi.fn();
+    const device: DeviceProvider = {
+      ...cloud.impl,
+      release: (lease, context) => lease.id === 'lease-1' ? new Promise(() => undefined) : cloud.impl.release(lease, context),
+    };
+    const notice = 'lease cleanup timed out after 30000ms\ncould not release device lease-0: stop failed';
+    vi.useFakeTimers();
+    try {
+      const failure = expect(prepare(harness({ device }), 3, log)).rejects.toMatchObject({
+        code: 'ENGINE_FAILURE',
+        message: expect.stringContaining(`no capacity for slot 2\n${notice}`),
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await failure;
+      expect(log).toHaveBeenCalledWith(notice);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('stops waiting when a prepared device release outlasts the dispose signal (close pending: %s)', async (closePending) => {
+    const cloud = provider();
+    const h = harness({ device: { ...cloud.impl, release: () => new Promise(() => undefined) } });
+    const prepared = await prepare(h, 1);
+    if (closePending) h.fake.respond('sessions.close', () => new Promise(() => undefined));
+    const abort = new AbortController();
+    const disposing = prepared.dispose!({ signal: abort.signal });
+    abort.abort();
+    await expect(disposing).rejects.toMatchObject({ code: 'CANCELLED' });
+    if (closePending) {
+      await expect(disposing).rejects.toThrow(workerData(prepared, 0).session);
+      await expect(disposing).rejects.toMatchObject({ message: expect.not.stringContaining('npx agent-device') });
+    }
+  });
+
   it('releases every lease when a warm-up fails after leasing', async () => {
     const cloud = provider();
     const h = harness({ device: cloud.impl });
@@ -486,6 +582,44 @@ describe('device provider', () => {
     await expect(prepare(h, 2)).rejects.toMatchObject({ message: expect.stringContaining('boot refused') });
     expect(h.fake.methods().filter((method) => method === 'sessions.close')).toHaveLength(2);
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
+  });
+
+  it('releases the lease when boot fails and bounds the pending session close', async () => {
+    const cloud = provider();
+    const h = harness({ device: cloud.impl });
+    h.fake.respond('devices.boot', () => { throw new Error('boot refused'); });
+    h.fake.respond('sessions.close', () => new Promise(() => undefined));
+    const log = vi.fn();
+    const timeout = `warmed session close timed out after 30000ms for "e2e-${OWNER}-run_1-${IOS_TARGET}-0"`;
+    vi.useFakeTimers();
+    try {
+      const failure = expect(prepare(h, 1, log)).rejects.toMatchObject({
+        code: 'ENGINE_FAILURE',
+        message: expect.stringContaining(`boot refused\n${timeout}`),
+      });
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(h.fake.methods()).toEqual(['devices.boot', 'sessions.close']);
+      expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
+      expect(cloud.releaseContexts[0]!.signal.aborted).toBe(false);
+      await Promise.all([failure, vi.advanceTimersByTimeAsync(1)]);
+      expect(log).toHaveBeenCalledWith(timeout);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a non-Error warm-up failure as the cause when release also fails', async () => {
+    const cloud = provider({ failRelease: true });
+    const h = harness({ device: cloud.impl });
+    h.fake.respond('sessions.close', () => { throw new Error('close refused'); });
+    const preparing = prepare(h, 1, (line) => {
+      if (line.startsWith('booting ')) throw 'warm-up interrupted';
+    });
+    await expect(preparing).rejects.toMatchObject({
+      cause: 'warm-up interrupted',
+      message: expect.stringMatching(/warm-up interrupted[\s\S]*close refused[\s\S]*stop failed/),
+    });
+    expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);
   });
 
   it('treats an acquire that throws before its first await like any other failed slot', async () => {

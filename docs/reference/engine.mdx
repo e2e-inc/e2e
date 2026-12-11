@@ -517,8 +517,8 @@ async prepare({ maxWorkers, signal, onEvent }) {
   refuses at compile time a `WorkerData` type JSON would lose, such as a
   function or a `URL`. Omit `workers` when the engine is unbounded and has
   nothing to hand over.
-- A `prepare` that throws part-way releases its own partial leases before it
-  rethrows.
+- A `prepare` that fails part-way attempts to release any leases it acquired
+  before it rethrows.
 - A run with nothing to run (the test filters left nothing, or
   `--pass-with-no-tests` on an empty selection) prepares no target.
 

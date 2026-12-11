@@ -423,6 +423,35 @@ describe('prepare', () => {
     ]);
   });
 
+  it.each(['mine', undefined])('names each session still closing at the rollback deadline once (session prefix: %s)', async (session) => {
+    const h = harness({ device: undefined, session });
+    h.fake.respond('devices.list', () => [booted('A'), booted('B'), booted('C')]);
+    h.fake.respond('devices.boot', (args) => {
+      if ((args as { udid?: string }).udid === 'C') throw new Error('boot refused');
+      return {};
+    });
+    h.fake.respond('sessions.close', vi.fn()
+      .mockResolvedValueOnce({})
+      .mockImplementation(() => new Promise(() => undefined)));
+    const lines: string[] = [];
+    const prefix = `${session ?? 'e2e'}-${OWNER}-run_1-${IOS_TARGET}`;
+    const pending = (slot: number) => session === undefined ? `"${prefix}-${slot}" (the close did not finish in time)` : `"${prefix}-${slot}"`;
+    const detail = session === undefined
+      ? `agent-device could not close session ${pending(1)}, ${pending(2)}. Release each held device with \`npx agent-device close --session <name>\``
+      : `warmed session close timed out after 30000ms for ${pending(1)}, ${pending(2)}`;
+    vi.useFakeTimers();
+    try {
+      const [failure] = await Promise.all([
+        h.prepare({ maxWorkers: 3, onEvent: (event) => lines.push(event.message) }).catch((cause: unknown) => cause),
+        vi.advanceTimersByTimeAsync(30_000),
+      ]);
+      expect(failure).toHaveProperty('message', `boot failed: boot refused\n${detail}`);
+      expect(lines.filter((line) => line.includes(`${prefix}-1`))).toEqual([session === undefined ? `cleanup after failed prepare: ${detail}` : detail]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('closes what a prepare that fails part-way warmed', async () => {
     const failing = harness({ device: undefined });
     failing.fake.respond('devices.list', () => [booted('E'), booted('F')]);
@@ -488,6 +517,12 @@ describe('prepare', () => {
     await vi.waitFor(() => expect(closedAfterBoot).toEqual([false]));
     boot.resolve({});
     await expect(preparing).rejects.toThrow(/cancelled/);
+    await expect(preparing).rejects.toMatchObject({
+      code: 'CANCELLED',
+      message: postBoot === 'refused'
+        ? expect.stringContaining(`agent-device could not close session "e2e-${OWNER}-run_1-${IOS_TARGET}-0" (late close refused). Release`)
+        : expect.not.stringContaining('did not close'),
+    });
     expect(closedAfterBoot).toEqual([false, true]);
     expect(lines).not.toContain('a warmed session did not close: early close refused');
     const rollback = lines.filter((line) => line.startsWith('cleanup after failed prepare:'));

@@ -298,12 +298,20 @@ async function acquireLease(provider: BrowserProvider, request: BrowserRequest):
 }
 
 /** Releases every lease, then reports the first failure; nothing is skipped because a sibling failed. */
-async function releaseAll(provider: BrowserProvider, leases: readonly BrowserLease[], context: BrowserReleaseContext): Promise<void> {
+async function releaseAll(provider: BrowserProvider, leases: readonly BrowserLease[], context: BrowserReleaseContext, onFailure?: (detail: string) => void): Promise<void> {
   if (leases.length === 0) return;
-  await allOrFirstFailure(
-    leases.map((lease) => () => provider.release(lease, context)),
+  const releases = allOrFirstFailure(
+    leases.map((lease) => async () => {
+      try {
+        await provider.release(lease, context);
+      } catch (cause) {
+        onFailure?.(`could not release browser ${lease.id}: ${message(cause)}`);
+        throw cause;
+      }
+    }),
     `browser provider "${provider.name}" could not release a browser`,
   );
+  await raceAbort(releases, context.signal, `releasing browsers of "${provider.name}"`);
   context.log(`released ${leases.length} browser(s)`);
 }
 
@@ -376,7 +384,22 @@ export async function prepareLeases(provider: BrowserProvider, options: EnginePr
       `browser provider "${provider.name}" could not lease a browser`,
     );
   } catch (cause) {
-    await releaseAll(provider, held.splice(0), releaseContext(AbortSignal.timeout(PARTIAL_RELEASE_MS))).catch(discard);
+    const deadline = new AbortController();
+    const failures: string[] = [];
+    // Keep the runner alive to report the failure even if the provider has no active handles.
+    const timer = setTimeout(() => deadline.abort(), PARTIAL_RELEASE_MS);
+    try {
+      await releaseAll(provider, held.splice(0), releaseContext(deadline.signal), (detail) => failures.push(detail));
+    } catch (cleanup) {
+      const summary = deadline.signal.aborted ? `lease cleanup timed out after ${PARTIAL_RELEASE_MS}ms` : 'lease cleanup failed';
+      const detail = failures.length === 0 && !deadline.signal.aborted
+        ? `${summary}: ${message(cleanup)}`
+        : [summary, ...failures].join('\n');
+      notice(detail);
+      if (cause instanceof EngineError) cause.message += `\n${detail}`;
+    } finally {
+      clearTimeout(timer);
+    }
     throw cause;
   }
   return { workers: leases.map((lease, slot) => worker(slot, lease)), dispose };

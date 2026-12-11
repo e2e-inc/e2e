@@ -21,7 +21,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import type { DeviceBootOptions } from 'agent-device';
-import { ConfigurationError, EngineError, obj, withinCleanupBudget, type EnginePrepareResult } from '@e2e-dev/core/engine';
+import { ConfigurationError, EngineError, obj, raceAbort, withinCleanupBudget, type EnginePrepareResult } from '@e2e-dev/core/engine';
 import {
   deviceKey,
   deviceLabel,
@@ -335,18 +335,23 @@ class PreparedRun implements PreparedRunLedger {
     return close.done;
   }
 
-  /**
-   * Closes every session `warm` opened and releases what the source
-   * acquired, concurrently, so a hung close does not delay a lease release.
-   * A session that is gone was closed by its worker first.
-   */
-  async dispose(signal: AbortSignal, timeoutMs: number | undefined): Promise<void> {
+  private closeSessions(): SessionClose[] {
     for (const [session, client] of this.warmed) this.track(session, closeWarmed(client));
     this.warmed.clear();
-    const closes = this.closes.splice(0);
+    return this.closes.splice(0);
+  }
+
+  private startFinishes(info: PoolFinishInfo): Promise<void>[] {
+    return this.finishes.splice(0).map(async (finish) =>
+      raceAbort(finish(info), info.signal, 'releasing prepared devices'),
+    );
+  }
+
+  /** Close and release concurrently so a hung session close cannot delay a lease release. */
+  async dispose(signal: AbortSignal, timeoutMs: number | undefined): Promise<void> {
+    const closes = this.closeSessions();
     const closed = waitForCloses(Promise.all(closes.map((close) => close.done)), signal, timeoutMs);
-    const finishes = this.finishes.splice(0);
-    const outcomes = await Promise.allSettled([closed, ...finishes.map(async (finish) => finish({ ...this.info, signal, timeoutMs }))]);
+    const outcomes = await Promise.allSettled([closed, ...this.startFinishes({ ...this.info, signal, timeoutMs })]);
     const failed = outcomes.find((outcome) => outcome.status === 'rejected');
     if (failed === undefined && !this.reportHeldDevices) {
       for (const { session, reason } of closes) {
@@ -354,21 +359,86 @@ class PreparedRun implements PreparedRunLedger {
       }
       return;
     }
-    const open = closes.filter((close) => close.reason !== undefined)
-      .map(({ session, reason }) => `"${session}" (${reason ?? 'the close did not finish in time'})`).join(', ');
-    if (open === '') {
+    const detail = this.unclosedSessions(closes);
+    if (detail === undefined) {
       if (failed !== undefined) throw failed.reason;
       return;
     }
-    const detail = `agent-device could not close session ${open}`;
-    const recovery = this.reportHeldDevices ? '. Release each held device with `npx agent-device close --session <name>`' : '';
     if (failed !== undefined) {
       const cause: unknown = failed.reason;
-      const summary = `${message(cause)}. ${detail}${recovery}`;
+      const summary = `${message(cause)}. ${detail}`;
       if (cause instanceof ConfigurationError) throw new ConfigurationError(cause.code, summary, { cause });
+      if (cause instanceof EngineError) throw new EngineError(cause.code, summary, { retryable: cause.retryable, cause });
       throw new EngineError('ENGINE_FAILURE', summary, { retryable: false, cause });
     }
-    throw new EngineError('ENGINE_FAILURE', detail + recovery, { retryable: false });
+    throw new EngineError('ENGINE_FAILURE', detail, { retryable: false });
+  }
+
+  private unclosedSessions(closes: readonly SessionClose[]): string | undefined {
+    const open = closes.filter((close) => close.reason !== undefined)
+      .map(({ session, reason }) => `"${session}" (${reason ?? 'the close did not finish in time'})`).join(', ');
+    if (open === '') return undefined;
+    const recovery = this.reportHeldDevices ? '. Release each held device with `npx agent-device close --session <name>`' : '';
+    return `agent-device could not close session ${open}${recovery}`;
+  }
+
+  private async rollbackReleases(signal: AbortSignal): Promise<string[]> {
+    const failures: string[] = [];
+    const outcomes = await Promise.allSettled(this.startFinishes({
+      ...this.info,
+      signal,
+      timeoutMs: FAILED_PREPARE_RELEASE_MS,
+      onReleaseFailure: (detail) => failures.push(detail),
+    }));
+    const rejected = outcomes.filter((outcome) => outcome.status === 'rejected');
+    if (rejected.length === 0) return [];
+    const summary = signal.aborted ? `lease cleanup timed out after ${FAILED_PREPARE_RELEASE_MS}ms` : 'lease cleanup failed';
+    if (failures.length === 0 && !signal.aborted) failures.push(...rejected.map(({ reason }) => message(reason)));
+    const details = [summary, ...failures];
+    this.info.log(details.join('\n'));
+    return details;
+  }
+
+  /**
+   * A local default-prefix session is named once with its recovery command.
+   * Any other session reports each refusal and one line for every close still
+   * pending at the rollback deadline.
+   */
+  private closeFailures(closes: readonly SessionClose[], pending: readonly SessionClose[]): string[] {
+    if (this.reportHeldDevices) {
+      // An abandoned close can have reported its refusal before rollback started.
+      const newlyHeld = this.unclosedSessions(pending);
+      if (newlyHeld !== undefined) this.info.log(`cleanup after failed prepare: ${newlyHeld}`);
+      const held = this.unclosedSessions(closes);
+      return held === undefined ? [] : [held];
+    }
+    const details = closes.flatMap(({ reason }) => typeof reason === 'string' ? [`a warmed session did not close: ${reason}`] : []);
+    const timedOut = closes.filter((close) => close.reason === null).map(({ session }) => `"${session}"`);
+    if (timedOut.length > 0) {
+      const timeout = `warmed session close timed out after ${FAILED_PREPARE_RELEASE_MS}ms for ${timedOut.join(', ')}`;
+      this.info.log(timeout);
+      details.push(timeout);
+    }
+    return details;
+  }
+
+  /** A failed prepare has no caller to supply a disposal deadline or report a cleanup failure. */
+  async rollback(): Promise<void> {
+    const deadline = new AbortController();
+    // Keep the runner alive to report the failure even if the provider has no active handles.
+    const timer = setTimeout(() => deadline.abort(), FAILED_PREPARE_RELEASE_MS);
+    try {
+      const closes = this.closeSessions();
+      const pending = closes.filter((close) => close.reason === null);
+      const [releases] = await Promise.all([
+        this.rollbackReleases(deadline.signal),
+        untilAborted(Promise.all(closes.map((close) => close.done)), deadline.signal),
+      ]);
+      const details = [...this.closeFailures(closes, pending), ...releases];
+      if (details.length > 0) throw new Error(details.join('\n'));
+    } finally {
+      clearTimeout(timer);
+    }
   }
 }
 
@@ -378,6 +448,13 @@ function waitForCloses(closes: Promise<unknown>, signal: AbortSignal, timeoutMs:
   if (timeoutMs <= 1) return Promise.resolve();
   const reserveMs = Math.min(250, Math.ceil(timeoutMs / 4));
   return withinCleanupBudget(closes, { signal, timeoutMs: timeoutMs - reserveMs });
+}
+
+/** Keeps the prepare failure, with its code and cause, and appends what its rollback could not undo. */
+function withCleanupFailure(cause: unknown, detail: string): Error {
+  if (cause instanceof Error && Reflect.set(cause, 'message', `${cause.message}\n${detail}`)) return cause;
+  const text = `${typeof cause === 'string' ? cause : message(cause)}\n${detail}`;
+  return new EngineError('ENGINE_FAILURE', text, { retryable: false, cause });
 }
 
 /** Resolves when `promise` settles or `signal` aborts, whichever is first; never rejects. */
@@ -532,9 +609,11 @@ export class DevicePool {
       const workers = await this.placeAll(run, source, { ...info, slots });
       return { workers, dispose: ({ signal, timeoutMs }) => run.dispose(signal, timeoutMs) };
     } catch (cause) {
-      await run.dispose(AbortSignal.timeout(FAILED_PREPARE_RELEASE_MS), FAILED_PREPARE_RELEASE_MS).catch((failure: unknown) => {
-        info.log(`cleanup after failed prepare: ${message(failure)}`);
-      });
+      try {
+        await run.rollback();
+      } catch (cleanup) {
+        throw withCleanupFailure(cause, message(cleanup));
+      }
       throw cause;
     }
   }
@@ -605,8 +684,11 @@ export class DevicePool {
     try {
       await this.warm(run, slot, bindings.length, binding, session, info, local);
     } catch (cause) {
-      if (cause instanceof TakenDevice && cause.passing) cause.kept = worker;
-      else await run.abandon(session, info.signal);
+      // A local slot may reuse its session name on another device. Rollback closes terminal failures.
+      if (cause instanceof TakenDevice) {
+        if (cause.passing) cause.kept = worker;
+        else await run.abandon(session, info.signal);
+      }
       throw cause;
     }
     return worker;
