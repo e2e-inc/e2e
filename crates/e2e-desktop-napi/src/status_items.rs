@@ -34,8 +34,9 @@ pub fn snapshot(request: Request) -> Outcome<Option<RawSnapshot>> {
     // Whether an item was left unread: a hole inside one item's menu cuts that item's children, not the menubar's.
     let mut cut = false;
     for item in &items {
-        // Each read of an item waits on the app: past the deadline the rest are left unread, and the read says so.
-        if walk.out_of_time() {
+        // Each read of an item waits on the app, and adds to the node budget: past the deadline, or with the budget
+        // spent by an earlier item's menu, the rest are left unread, and the read says so.
+        if walk.spent() {
             cut = true;
             break;
         }

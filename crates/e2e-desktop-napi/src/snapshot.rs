@@ -484,6 +484,17 @@ impl Walk {
         late
     }
 
+    /// Whether the walk can read nothing more: the deadline passed, or the node budget is spent. The snapshot then says
+    /// which: it ran out of time, or it was cut (`truncated`).
+    pub(crate) fn spent(&mut self) -> bool {
+        if self.out_of_time() {
+            return true;
+        }
+        let full = self.nodes >= MAX_NODES;
+        self.truncated |= full;
+        full
+    }
+
     /// Keeps the walk out of `element`: its parent reads as if it did not list it.
     pub(crate) fn leave_out(&mut self, element: Element) {
         self.left_out.push(element);
@@ -888,6 +899,11 @@ impl Walk {
             Err(ax::AX_CANNOT_COMPLETE) => (None, true),
             _ => (None, false),
         };
+        Self::focused_on(request, home, focused, focus_unknown)
+    }
+
+    /// A walk of elements at `home` whose app holds its focus in `focused`, or did not say where (`focus_unknown`).
+    fn focused_on(request: &Request, home: Home, focused: Option<Element>, focus_unknown: bool) -> Self {
         Self {
             pid: request.pid,
             home,
@@ -971,9 +987,26 @@ pub fn snapshot(request: Request, id: u32) -> Outcome<RawSnapshot> {
 
 #[cfg(test)]
 mod tests {
-    use super::{content_name, expanded, inner_clip, level_of, missed, outside, selected, shown_value, undrawn_row};
+    use super::{MAX_NODES, Request, Walk, content_name, expanded, inner_clip, level_of, missed, outside, selected, shown_value, undrawn_row};
     use crate::ax;
+    use crate::refs::Home;
     use crate::windows::Rect;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn spends_a_walk_at_the_node_budget_as_a_cut_read_and_at_the_deadline_as_a_late_one() {
+        let request = |deadline| Request { pid: 0, max_depth: 8, interactive: false, offscreen_items: false, deadline };
+        let mut walk = Walk::focused_on(&request(Instant::now() + Duration::from_secs(60)), Home::StatusItems, None, false);
+        assert!(!walk.spent());
+        walk.nodes = MAX_NODES - 1;
+        assert!(!walk.spent());
+        walk.nodes = MAX_NODES;
+        assert!(walk.spent());
+        assert!(walk.truncated && !walk.timed_out);
+        let mut late = Walk::focused_on(&request(Instant::now()), Home::StatusItems, None, false);
+        assert!(late.spent());
+        assert!(late.timed_out && !late.complete && !late.truncated);
+    }
 
     #[test]
     fn names_a_row_from_the_text_inside_it() {
