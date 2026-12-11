@@ -89,6 +89,8 @@ export class DownloadTracker {
   private eventsRefusal: string | undefined;
   /** Why the handle's user context cannot save downloads, once the browser refused the behavior: holds for the attempt only. */
   private attemptRefusal: string | undefined;
+  /** Bumped by every `allow` and `clear` so a superseded `allow` rejection never poisons a newer context. */
+  private allowGeneration = 0;
   /** The downloads that started in each context, with when, the navigation the browser names for each, and the URL: a navigation there may have turned into one. */
   private readonly startedIn = new Map<string, { readonly at: number; readonly navigation: string | null; readonly url: string }[]>();
 
@@ -136,6 +138,7 @@ export class DownloadTracker {
    * this attempt, and the handle goes on.
    */
   async allow(connection: BidiConnection, userContext: string): Promise<void> {
+    const generation = (this.allowGeneration += 1);
     this.attemptRefusal = undefined;
     // Rotate the directory on every new user context so an older context whose removal failed cannot share it.
     if (this.dir !== undefined) this.ended.set(this.dir.path, this.dir.userContext);
@@ -144,7 +147,9 @@ export class DownloadTracker {
     try {
       await connection.send('browser.setDownloadBehavior', { downloadBehavior: { type: 'allowed', destinationFolder }, userContexts: [userContext] });
     } catch (cause) {
-      this.attemptRefusal = `the browser cannot save downloads for the attempt (${cause instanceof Error ? cause.message : String(cause)})`;
+      if (generation === this.allowGeneration) {
+        this.attemptRefusal = `the browser cannot save downloads for the attempt (${cause instanceof Error ? cause.message : String(cause)})`;
+      }
     }
   }
 
@@ -196,6 +201,7 @@ export class DownloadTracker {
    * user context that saves into them is gone.
    */
   clear(): void {
+    this.allowGeneration += 1;
     this.attemptRefusal = undefined;
     for (const { settle } of this.pending.values()) settle({ failure: new EngineError('ENGINE_FAILURE', 'download failed: the attempt ended first', { retryable: false }) });
     this.pending.clear();

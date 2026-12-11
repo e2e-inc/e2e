@@ -252,6 +252,41 @@ describe('DownloadTracker', () => {
     tracker.clear();
   });
 
+  it('ignores a superseded allow() rejection after a replacement context configured downloads or clear() ran', async () => {
+    let receive: (message: string) => void = () => undefined;
+    const pending = new Map<string, number>();
+    const transport: BidiTransport = {
+      send: (message) => {
+        const { id, params } = JSON.parse(message) as { id: number; params: { userContexts: string[] } };
+        pending.set(params.userContexts[0]!, id);
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const connection = new BidiConnection(transport);
+    const tracker = newTracker(() => true);
+
+    const first = tracker.allow(connection, 'uc1');
+    const second = tracker.allow(connection, 'uc2');
+    // The replacement context succeeds first.
+    receive(JSON.stringify({ type: 'success', id: pending.get('uc2'), result: {} }));
+    await second;
+    // The superseded context rejects afterward: must not break watch() on uc2.
+    receive(JSON.stringify({ type: 'error', id: pending.get('uc1'), error: 'no such user context', message: 'gone' }));
+    await first;
+    tracker.watch(() => undefined)();
+
+    // A rejection arriving after clear() must not poison the tracker either.
+    const third = tracker.allow(connection, 'uc3');
+    tracker.clear();
+    receive(JSON.stringify({ type: 'error', id: pending.get('uc3'), error: 'no such user context', message: 'gone' }));
+    await third;
+    tracker.watch(() => undefined)();
+  });
+
   it('tells a navigation that turned into a download from one that failed', async () => {
     const tracker = newTracker(() => true);
     const since = Date.now();
