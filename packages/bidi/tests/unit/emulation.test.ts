@@ -51,20 +51,27 @@ describe('emulation', () => {
     expect(() => checkMediaChange({ reducedMotion: 'reduce' }, resolveOptions({}))).not.toThrow();
   });
 
-  it('replays media and viewport scale across user-context replacements, and skips setViewport for null', async () => {
+  it('applies viewport and scale on the user context, replays media and viewport across replacements, and skips setViewport for null', async () => {
     const { sent, connection } = recorder();
-    const setup = new PageSetup(resolveOptions({ colorScheme: 'dark', deviceScaleFactor: 2 }), { connection: () => connection, userContext: () => 'uc1' });
+    const setup = new PageSetup(resolveOptions({ viewport: { width: 560, height: 400 }, colorScheme: 'dark', deviceScaleFactor: 3 }), { connection: () => connection, userContext: () => 'uc1' });
     await setup.install(connection, 'uc1');
     await setup.emulateMedia({ reducedMotion: 'reduce' }, call);
-    await setup.install(connection, 'uc2');
-    await setup.sizeTab('tab1', { width: 800, height: 600 });
-    await setup.sizeTab('tab2', null);
+    await setup.install(connection, 'uc2', { width: 800, height: 600 });
+    await setup.sizeUserContext('uc2', { width: 640, height: 480 });
+    await setup.sizeUserContext('uc2', null);
     expect(sent).toEqual([
+      { method: 'browsingContext.setViewport', params: { userContexts: ['uc1'], viewport: { width: 560, height: 400 }, devicePixelRatio: 3 } },
       { method: 'emulation.setMediaFeaturesOverride', params: { features: { 'prefers-color-scheme': 'dark', 'prefers-reduced-motion': null }, userContexts: ['uc1'] } },
       { method: 'emulation.setMediaFeaturesOverride', params: { features: { 'prefers-color-scheme': 'dark', 'prefers-reduced-motion': 'reduce' }, userContexts: ['uc1'] } },
+      { method: 'browsingContext.setViewport', params: { userContexts: ['uc2'], viewport: { width: 800, height: 600 }, devicePixelRatio: 3 } },
       { method: 'emulation.setMediaFeaturesOverride', params: { features: { 'prefers-color-scheme': 'dark', 'prefers-reduced-motion': 'reduce' }, userContexts: ['uc2'] } },
-      { method: 'browsingContext.setViewport', params: { context: 'tab1', viewport: { width: 800, height: 600 }, devicePixelRatio: 2 } },
+      { method: 'browsingContext.setViewport', params: { userContexts: ['uc2'], viewport: { width: 640, height: 480 }, devicePixelRatio: 3 } },
     ]);
+
+    const nullViewport = recorder();
+    const unsized = new PageSetup(resolveOptions({ viewport: null }), { connection: () => nullViewport.connection, userContext: () => 'uc3' });
+    await unsized.install(nullViewport.connection, 'uc3');
+    expect(nullViewport.sent).toEqual([]);
   });
 
   it('serializes concurrent emulateMedia calls so neither feature is lost on replay', async () => {

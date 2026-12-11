@@ -114,7 +114,7 @@ describe('PageSetup', () => {
     await setup.install(connection, 'uc1');
     await setup.addInitScript('added()', call());
     await setup.install(connection, 'uc2');
-    expect(sent.map(({ params }) => [params['userContexts'], params['functionDeclaration']])).toEqual([
+    expect(sent.filter(({ method }) => method === 'script.addPreloadScript').map(({ params }) => [params['userContexts'], params['functionDeclaration']])).toEqual([
       [['uc1'], initScriptPreload('configured()')],
       [['uc1'], initScriptPreload('added()')],
       [['uc2'], initScriptPreload('configured()')],
@@ -148,6 +148,6 @@ describe('PageSetup', () => {
     expect(sentSources).not.toContain(initScriptPreload('cancelled()'));
     const { sent, connection } = recorder();
     await setup.install(connection, 'uc2');
-    expect(sent.map(({ params }) => params['functionDeclaration'])).toEqual([initScriptPreload('kept()')]);
+    expect(sent.filter(({ method }) => method === 'script.addPreloadScript').map(({ params }) => params['functionDeclaration'])).toEqual([initScriptPreload('kept()')]);
   });
 });

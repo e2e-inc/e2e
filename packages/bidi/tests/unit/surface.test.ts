@@ -361,18 +361,31 @@ describe('BidiSurface budgets', () => {
     expect(surface.openTabs().map((tab) => tab.context)).toEqual([shown]);
   });
 
-  it('sizes no more tabs once the step timed out', async () => {
+  it('sizes the user context in one command before tabs open and reports ACTION_MAY_HAVE_COMMITTED on timeout', async () => {
     const fake = fakeBrowser();
-    const surface = await started(fake);
+    const surface = await started(fake, { viewport: { width: 560, height: 400 }, deviceScaleFactor: 3 });
     await surface.openTab(operation());
+    // Popups inherit the user-context viewport/DPR without a post-creation setViewport call.
+    fake.emit('browsingContext.contextCreated', { context: 'popup', url: 'about:blank', userContext: 'uc1', parent: null, children: null, originalOpener: 'tab2' });
     const before = fake.calls('browsingContext.setViewport').length;
+    expect(before).toBe(1);
+    expect(fake.calls('browsingContext.setViewport')[0]!.params).toEqual({
+      userContexts: ['uc1'],
+      viewport: { width: 560, height: 400 },
+      devicePixelRatio: 3,
+    });
     const stalled = deferred<Answer>();
     fake.answers.set('browsingContext.setViewport', () => stalled.promise);
     await expect(surface.resize({ width: 800, height: 600 }, operation(BUDGET_MS))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     fake.answers.delete('browsingContext.setViewport');
     stalled.resolve({ result: {} });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await Promise.resolve();
     expect(fake.calls('browsingContext.setViewport')).toHaveLength(before + 1);
+    expect(fake.calls('browsingContext.setViewport')[before]!.params).toEqual({
+      userContexts: ['uc1'],
+      viewport: { width: 800, height: 600 },
+      devicePixelRatio: 3,
+    });
   });
 });
 

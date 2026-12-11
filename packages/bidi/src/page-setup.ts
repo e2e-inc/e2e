@@ -46,7 +46,7 @@ export class PageSetup {
   }
 
   /** Registers the handle's setup on a user context it just opened, before any tab of it loads a page. */
-  async install(connection: BidiConnection, userContext: string): Promise<void> {
+  async install(connection: BidiConnection, userContext: string, viewport: ViewportSize | null = this.options.viewport): Promise<void> {
     for (const declaration of this.configured.map(initScriptPreload)) {
       await connection.send('script.addPreloadScript', { functionDeclaration: declaration, userContexts: [userContext] });
     }
@@ -60,6 +60,7 @@ export class PageSetup {
         throw cause;
       }
     }
+    await this.applyViewport(connection, userContext, viewport);
     await applyEmulation(connection, userContext, this.options);
     await applyPermissions(connection, userContext, this.options.browser, this.app);
     await this.serializeMedia(async () => {
@@ -68,11 +69,15 @@ export class PageSetup {
       }
     });
   }
-  /** Sizes one tab: `viewport` in CSS pixels at the configured device pixel ratio, or the window's own size for null. */
-  async sizeTab(context: string, viewport: ViewportSize | null): Promise<void> {
+  /** Sizes a user context (its open tabs and every tab or popup opened after): `viewport` in CSS pixels at the configured device pixel ratio, or no override for `null`. */
+  async sizeUserContext(userContext: string, viewport: ViewportSize | null): Promise<void> {
+    await this.applyViewport(this.host.connection(), userContext, viewport);
+  }
+
+  private async applyViewport(connection: BidiConnection, userContext: string, viewport: ViewportSize | null): Promise<void> {
     if (viewport === null) return;
-    await this.host.connection().send('browsingContext.setViewport', {
-      context,
+    await connection.send('browsingContext.setViewport', {
+      userContexts: [userContext],
       viewport: { width: viewport.width, height: viewport.height },
       ...(this.options.deviceScaleFactor === undefined ? {} : { devicePixelRatio: this.options.deviceScaleFactor }),
     });
