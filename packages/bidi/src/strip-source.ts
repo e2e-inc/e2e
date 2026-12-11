@@ -35,12 +35,17 @@ function isDigit(code: number): boolean {
   return code >= 48 && code <= 57;
 }
 
+function isLineTerminator(ch: string | undefined): boolean {
+  return ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029';
+}
+
 /** Strips comments, blank lines, and indentation from a JavaScript source string. */
 export function stripJsSource(source: string): string {
   const out: string[] = [];
   const length = source.length;
   let index = 0;
   let regexAllowed = true;
+  let afterDot = false;
   let lastWord = '';
   // Tracks whether each open `(` is the condition header of `if`/`while`/`for`/`with`.
   const parenStack: boolean[] = [];
@@ -60,6 +65,7 @@ export function stripJsSource(source: string): string {
     flushSpace(text[0] ?? '');
     out.push(text);
     atLineStart = text.endsWith('\n');
+    afterDot = false;
   };
 
   const emitNewline = (): void => {
@@ -83,6 +89,7 @@ export function stripJsSource(source: string): string {
         out.push(source.slice(start, index));
         atLineStart = false;
         regexAllowed = false;
+        afterDot = false;
         lastWord = '';
         return;
       }
@@ -92,6 +99,7 @@ export function stripJsSource(source: string): string {
         atLineStart = false;
         templateBraceDepths.push(0);
         regexAllowed = true;
+        afterDot = false;
         lastWord = '';
         return;
       }
@@ -105,8 +113,8 @@ export function stripJsSource(source: string): string {
     const ch = source[index]!;
     const code = ch.charCodeAt(0);
 
-    // Line breaks
-    if (ch === '\r' || ch === '\n') {
+    // Line breaks (including Unicode line terminators U+2028 and U+2029)
+    if (isLineTerminator(ch)) {
       if (ch === '\r' && source[index + 1] === '\n') index += 2;
       else index += 1;
       emitNewline();
@@ -130,14 +138,14 @@ export function stripJsSource(source: string): string {
       const next = source[index + 1];
       if (next === '/') {
         index += 2;
-        while (index < length && source[index] !== '\n' && source[index] !== '\r') index += 1;
+        while (index < length && !isLineTerminator(source[index])) index += 1;
         continue;
       }
       if (next === '*') {
         index += 2;
         let sawNewline = false;
         while (index < length && !(source[index] === '*' && source[index + 1] === '/')) {
-          if (source[index] === '\n' || source[index] === '\r') sawNewline = true;
+          if (isLineTerminator(source[index])) sawNewline = true;
           index += 1;
         }
         index = Math.min(length, index + 2);
@@ -216,9 +224,10 @@ export function stripJsSource(source: string): string {
       index += 1;
       while (index < length && isIdentPart(source.charCodeAt(index))) index += 1;
       const word = source.slice(start, index);
+      const propertyName = afterDot;
       emitToken(word);
-      regexAllowed = REGEX_KEYWORDS.has(word);
-      lastWord = word;
+      regexAllowed = !propertyName && REGEX_KEYWORDS.has(word);
+      lastWord = propertyName ? '' : word;
       continue;
     }
 
@@ -311,10 +320,26 @@ export function stripJsSource(source: string): string {
       continue;
     }
 
+    // Spread/rest `...` vs property-access `.`
+    if (ch === '.') {
+      if (source[index + 1] === '.' && source[index + 2] === '.') {
+        index += 3;
+        emitToken('...');
+        regexAllowed = true;
+      } else {
+        index += 1;
+        emitToken('.');
+        regexAllowed = false;
+        afterDot = true;
+      }
+      lastWord = '';
+      continue;
+    }
+
     // All other single punctuators
     index += 1;
     emitToken(ch);
-    regexAllowed = ch !== '.';
+    regexAllowed = true;
     lastWord = '';
   }
 
