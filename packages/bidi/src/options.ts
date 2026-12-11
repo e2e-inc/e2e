@@ -93,7 +93,7 @@ function windowsTrim(argument: string): string {
 export function resolveOptions(options: BidiOptions): ResolvedBidiOptions {
   if (typeof options !== 'object' || options === null) throw new ConfigurationError('INVALID_CONFIG', 'bidi() takes an options object');
   if ('basicAuth' in options) {
-    throw new ConfigurationError('INVALID_CONFIG', "bidi({ basicAuth }) moved to the target's app: app: { url, basicAuth: { username, password } }");
+    throw new ConfigurationError('INVALID_CONFIG', "basicAuth belongs on the target's app, not bidi(): app: { url, basicAuth: { username, password } }");
   }
   rejectUnknownKeys('bidi()', options, OPTION_KEYS);
   const credentials = resolveCredentialOptions(options);

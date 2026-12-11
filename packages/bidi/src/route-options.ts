@@ -193,11 +193,14 @@ const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 /** Control characters a header value may not hold: every one but a tab, so no line break can start another header. */
 // oxlint-disable-next-line no-control-regex -- the control characters are the point
 const FIELD_VALUE_CONTROL = /[\u0000-\u0008\u000A-\u001F\u007F]/;
+/** Any character outside ISO-8859-1 (ByteString), which Node `Headers` and HTTP cannot send. */
+const NON_LATIN1 = /[\u0100-\uFFFF]/;
 
 /** What is wrong with one header, or undefined when the browser can send it. */
-function headerProblem(name: string, value: unknown): string | undefined {
+export function headerProblem(name: string, value: unknown): string | undefined {
   if (!HEADER_NAME.test(name)) return `has an invalid header name: "${name}"`;
   if (typeof value !== 'string') return `header "${name}" must be a string, got ${typeof value}`;
   if (FIELD_VALUE_CONTROL.test(value)) return `header "${name}" must not contain a control character`;
+  if (NON_LATIN1.test(value)) return `header "${name}" must hold only Latin-1 characters; encode other text, such as with encodeURIComponent`;
   return undefined;
 }

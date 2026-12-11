@@ -22,6 +22,7 @@ import { ConfigurationError } from '@e2e-dev/core/engine';
 import type { Network } from 'webdriver-bidi-protocol';
 import { withHeaders } from './network.ts';
 import type { BidiConnection } from './protocol/connection.ts';
+import { headerProblem } from './route-options.ts';
 
 /** Resolved HTTP basic-auth credentials passed by core to `EngineWorker.open`. */
 export interface ResolvedBasicAuth {
@@ -76,14 +77,6 @@ export interface ResolvedCredentialOptions {
   readonly credentialOrigins?: readonly string[];
 }
 
-/** An HTTP header field name: one or more `token` characters (RFC 9110). */
-const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
-/** A control character no HTTP field value may carry; a horizontal tab is the one the grammar allows. */
-// oxlint-disable-next-line no-control-regex -- the control characters are the point
-const FIELD_VALUE_CONTROL = /[\u0000-\u0008\u000A-\u001F\u007F]/;
-/** Any character outside ISO-8859-1 (ByteString), which Node `Headers` and HTTP cannot send. */
-const NON_LATIN1 = /[\u0100-\uFFFF]/;
-
 /**
  * Checks `headers` and `credentialOrigins` with `@e2e-dev/web`'s rules:
  * headers the browser can send and exact http(s) origins. Whether
@@ -110,15 +103,6 @@ export function resolveCredentialOptions(options: CredentialOptions): ResolvedCr
     ...(headers === undefined ? {} : { headers: Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value])) }),
     ...(credentialOrigins === undefined ? {} : { credentialOrigins: [...credentialOrigins] }),
   };
-}
-
-/** Why the browser could not send this header, or undefined when it can. */
-function headerProblem(name: string, value: unknown): string | undefined {
-  if (!HEADER_NAME.test(name)) return `has an invalid header name: "${name}"`;
-  if (typeof value !== 'string') return `header "${name}" must be a string, got ${typeof value}`;
-  if (FIELD_VALUE_CONTROL.test(value)) return `header "${name}" must not contain a control character`;
-  if (NON_LATIN1.test(value)) return `header "${name}" must hold only Latin-1 characters; encode other text, such as with encodeURIComponent`;
-  return undefined;
 }
 
 /**

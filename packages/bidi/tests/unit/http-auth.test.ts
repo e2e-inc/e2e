@@ -79,7 +79,7 @@ describe('credential options', () => {
     [{ headers: { 'x-a': 'a\r\nb' } }, 'bidi({ headers }) header "x-a" must not contain a control character'],
     [{ headers: { 'x-preview': '€ token' } }, 'bidi({ headers }) header "x-preview" must hold only Latin-1 characters; encode other text, such as with encodeURIComponent'],
     [{ headers: { 'x-preview': '😀' } }, 'bidi({ headers }) header "x-preview" must hold only Latin-1 characters; encode other text, such as with encodeURIComponent'],
-    [{ basicAuth: { username: 'a', password: 'p' } }, "bidi({ basicAuth }) moved to the target's app: app: { url, basicAuth: { username, password } }"],
+    [{ basicAuth: { username: 'a', password: 'p' } }, "basicAuth belongs on the target's app, not bidi(): app: { url, basicAuth: { username, password } }"],
     [{ headers: {}, credentialOrigins: ['https://a.example/path'] }, 'bidi({ credentialOrigins })[0] must be an origin such as "https://preview.example.com": an http or https URL with no credentials, path, query, or fragment'],
     [{ headers: {}, credentialOrigins: ['https://*.example'] }, 'bidi({ credentialOrigins })[0] must be an exact origin without wildcards: a wildcard matches no request, so list each origin'],
     [{ headers: {}, credentialOrigins: ['https://a.example:0'] }, 'bidi({ credentialOrigins })[0] must name the port requests use: port 0 matches no request'],
