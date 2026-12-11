@@ -268,14 +268,16 @@ export class BidiSurface implements EngineDisposable {
   private async openUserContext(generation: number): Promise<void> {
     if (generation !== this.generation || this.closed) throw superseded();
     const userContext = await this.worker.createUserContext();
-    if (generation !== this.generation || this.closed) {
+    try {
+      if (generation !== this.generation || this.closed) throw superseded();
+      await this.sizeUserContext(userContext, this.viewport);
+      if (generation !== this.generation || this.closed) throw superseded();
+    } catch (cause) {
       await this.worker.removeUserContext(userContext).catch(() => undefined);
-      throw superseded();
+      throw cause;
     }
-    // From here the context is the surface's: whoever takes over removes it.
+    // From here the context is sized and owned by the surface: whoever takes over removes it.
     this.userContext = userContext;
-    await this.sizeUserContext(userContext, this.viewport);
-    if (generation !== this.generation || this.closed) throw superseded();
     const tab = await this.newTab(generation);
     if (generation !== this.generation) throw superseded();
     this.tabs.startOver(tab);

@@ -437,6 +437,17 @@ describe('BidiSurface budgets', () => {
     expect(last.params['userContexts']).toEqual(['uc3']);
     expect(last.params['viewport']).toEqual({ width: 900, height: 700 });
   });
+
+  it('discards the user context when initial viewport sizing fails during reset', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    fake.answers.set('browsingContext.setViewport', () => ({ error: 'unknown error' }));
+    await expect(surface.reset(operation())).rejects.toThrow();
+    fake.answers.delete('browsingContext.setViewport');
+    expect(fake.calls('browser.removeUserContext').map((each) => each.params['userContext'])).toEqual(['uc1', 'uc3']);
+    // Subsequent tab creation cannot reuse the unsized context.
+    await expect(surface.openTab(operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+  });
 });
 
 describe('BidiSurface history', () => {
