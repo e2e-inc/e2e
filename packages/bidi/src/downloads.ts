@@ -23,7 +23,6 @@ import {
 } from '@e2e-dev/core/engine';
 import { waitDeadline } from './budget.ts';
 import { unsupported } from './errors.ts';
-import { mediaTypeOf } from './media-types.ts';
 import type { BidiConnection, BidiEventParams } from './protocol/connection.ts';
 
 /** The download events the worker follows for every user context. */
@@ -326,11 +325,11 @@ export async function collectDownloads(
       // The report reads a copy of its own, so a test that moves or deletes its file right away loses nothing.
       const copies = await sink.tracker.makeWorkDir('e2e-bidi-download-report-');
       const opened: Blob[] = [];
-      for (const [index, { absolutePath, suggestedFilename }] of files.entries()) {
+      for (const [index, { absolutePath }] of files.entries()) {
         requireOpen();
         const copy = path.join(copies, path.basename(absolutePath) || String(index + 1));
         await copyFile(absolutePath, copy);
-        opened.push(await openAsBlob(copy, { type: mediaTypeOf(suggestedFilename) }));
+        opened.push(await openAsBlob(copy));
       }
       requireOpen();
       for (const [index, { suggestedFilename }] of files.entries()) {

@@ -157,10 +157,7 @@ describe('DownloadTracker', () => {
     expect(files.map((file) => readFileSync(file.absolutePath, 'utf8'))).toEqual(['first', 'second']);
     // Removing the returned files leaves the emitted report Blobs intact.
     for (const file of files) rmSync(file.absolutePath);
-    expect(sink.emitted.map((event) => [event.suggestedFilename, event.data.type])).toEqual([
-      ['../a b.txt', 'text/plain'],
-      ['report.csv', 'text/csv'],
-    ]);
+    expect(sink.emitted.map((event) => event.suggestedFilename)).toEqual(['../a b.txt', 'report.csv']);
     expect(await Promise.all(sink.emitted.map((event) => event.data.text()))).toEqual(['first', 'second']);
   });
 
