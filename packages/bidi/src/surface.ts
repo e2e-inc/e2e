@@ -43,7 +43,6 @@ import {
   type ViewportSize,
 } from '@e2e-dev/core/engine';
 import { performAtPoint, performOnNode, pressKey, scrollTabTo, swipeTab, typeText, type ActionContext } from './actions.ts';
-import { appLogEvent } from './app-log.ts';
 import { Budget, answerOr, answerWithin, withBudget } from './budget.ts';
 import { screenshotPng, withPixels } from './capture.ts';
 import { deleteCookies, storeCookies, storedCookies, type BrowserCookie } from './cookie-store.ts';
@@ -53,7 +52,7 @@ import { closedTab, invalidState, isGone, notActionable, stale, superseded, unre
 import { traverseHistory } from './history.ts';
 import { installPreloadScripts } from './page-lib.ts';
 import { BidiNetwork } from './network.ts';
-import { BidiError, type BidiConnection, type BidiEventParams } from './protocol/connection.ts';
+import { BidiError, type BidiConnection } from './protocol/connection.ts';
 import { RouteTable } from './routes.ts';
 import { locateInTab, observeTab, type ReadContext } from './read.ts';
 import { captureState, readState, restoreState } from './state.ts';
@@ -286,9 +285,12 @@ export class BidiSurface implements EngineDisposable {
   }
 
   /** A log entry of one of the handle's documents: the console's, or an error nothing in the page caught. */
-  logged(entry: BidiEventParams<'log.entryAdded'>): void {
-    const event = appLogEvent(entry);
-    if (event !== undefined) this.emit(event);
+  logged(entry: { readonly type: string; readonly level: string; readonly text: string }): void {
+    if (entry.type === 'javascript') {
+      this.emit({ type: 'pageError', text: entry.text });
+      return;
+    }
+    this.emit({ type: 'console', level: entry.level === 'error' ? 'error' : entry.level === 'warn' ? 'warning' : 'info', text: entry.text });
   }
 
   /** The browser's connection closed: every call of the handle fails from now on. */
