@@ -122,6 +122,12 @@ members below.
 | Viewport | `setViewport` |
 | Matchers | `expect(context).toHaveURL`, `toHaveTitle`, `toHaveClass` |
 
+Video recording (`--video on`, `video` in the config, or `app.startRecording()`
+/ `app.stopRecording()`) follows the active tab and saves one `.webm`.
+Encoding needs ffmpeg with VP9: the engine finds one on `PATH` or downloads a
+pinned build from GitHub on the first recording. Set `E2E_FFMPEG_PATH` to use
+your own.
+
 Sessions work too: a setup test's `session.save()` keeps the user context's
 cookies and each open origin's `localStorage`, and a restore replaces them.
 See [Authentication](/authentication).
