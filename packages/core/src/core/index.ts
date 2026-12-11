@@ -14,6 +14,7 @@ export type { SessionEvent } from '../engine/session.ts';
 export type {
   ActionOptions,
   App,
+  AppError,
   AppScreenshotOptions,
   AppPermissionState,
   ClickOptions,
@@ -28,6 +29,10 @@ export type {
   LaunchArguments,
   Keyboard,
   Locator,
+  LogEntry,
+  LogLevel,
+  LogLocation,
+  LogStream,
   LongPressOptions,
   Point,
   PressSequentiallyOptions,

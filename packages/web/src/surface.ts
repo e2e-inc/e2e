@@ -136,6 +136,9 @@ const WEB_POINTER_ACTIONS: EnginePointerActions = { kinds: POINTER_ACTION_KINDS 
 export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   readonly actions = WEB_ACTIONS;
   readonly pointerActions = WEB_POINTER_ACTIONS;
+  /** `app-log.ts` reports each console message and uncaught error. */
+  readonly logs = true;
+  readonly errors = true;
   readonly keyboard: EngineKeyboard = {
     type: (options, call) => this.typeText(options, call),
     press: (options, call) => this.pressKey(options, call),
@@ -267,6 +270,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
         installAppLog(target, this.emit, {
           ownNavigation: (page) => this.navigates(page),
           testPage: () => this.openPage(),
+          foreign: (page) => session.isForeign(page),
         });
         await installConfiguredHeaders(target, worker.credentialScope, settings.headers);
         if (granted.length > 0) await grantPermissions(target, granted, permissions === 'all');
