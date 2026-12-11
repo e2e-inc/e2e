@@ -31,7 +31,7 @@ test.describe('navigation, history, matchers, and evaluate', () => {
   test('supports waitUntil domcontentloaded, server redirects, pushState, and waitForURL', async ({ app, screen, context }) => {
     await app.open('/navigation');
 
-    await context.goto('/slow?delay=250', { waitUntil: 'domcontentloaded' });
+    await context.goto('/slow', { waitUntil: 'domcontentloaded' });
     await expect(screen.getByRole('heading', 'Slow Page')).toBeVisible();
     await expect(screen.getByText('Finished streaming')).toBeVisible();
 

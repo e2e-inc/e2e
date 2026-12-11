@@ -33,7 +33,7 @@ pnpm --filter @e2e-dev/bidi-testbed test:headed
 AI_GATEWAY_API_KEY=... pnpm --filter @e2e-dev/bidi-testbed test:agent
 ```
 
-You can also pass `--target chromium` or `--target firefox` directly, or set `E2E_BIDI_BROWSER` to `chromium`, `firefox`, or `all`.
+To override targets with `--target` or `E2E_BIDI_BROWSER` (`chromium`, `firefox`, or `all`), run `pnpm --filter @e2e-dev/bidi-testbed test:all` (or the `e2e` CLI directly), since `test`, `test:chromium`, `test:firefox`, and `test:headed` pin their own `--target`.
 
 ## Pages and BiDi surfaces covered
 

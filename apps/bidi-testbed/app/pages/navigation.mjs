@@ -26,7 +26,7 @@ export function renderNavigation({ url }) {
           <a href="/navigation?step=alpha">Go to Alpha</a>
           <a href="/navigation?step=beta">Go to Beta</a>
           <a href="/redirect">Server redirect</a>
-          <a href="/slow?delay=250">Slow page</a>
+          <a href="/slow">Slow page</a>
         </div>
       </section>
 

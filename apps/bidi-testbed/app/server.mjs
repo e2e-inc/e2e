@@ -73,12 +73,12 @@ const mainServer = createServer(async (request, response) => {
   }
 
   if (url.pathname === '/slow') {
-    const delay = Math.min(2000, Math.max(0, Number(url.searchParams.get('delay') ?? 200)));
+    const SLOW_PAGE_DELAY_MS = 250;
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     response.write('<!doctype html><html lang="en"><head><meta charset="utf-8" /><title>Slow Page · BiDi Testbed</title></head><body><h1>Slow Page</h1><p id="slow-head">DOM ready early</p>');
     setTimeout(() => {
-      response.end('<p id="slow-tail">Finished streaming</p></body></html>');
-    }, delay);
+      if (!response.writableEnded) response.end('<p id="slow-tail">Finished streaming</p></body></html>');
+    }, SLOW_PAGE_DELAY_MS);
     return;
   }
 
@@ -96,7 +96,14 @@ const mainServer = createServer(async (request, response) => {
   }
 
   if (url.pathname === '/login' && request.method === 'POST') {
-    const params = new URLSearchParams(await readBody(request));
+    let body;
+    try {
+      body = await readBody(request);
+    } catch {
+      if (!response.writableEnded) response.destroy();
+      return;
+    }
+    const params = new URLSearchParams(body);
     const username = params.get('username') ?? '';
     const password = params.get('password') ?? '';
     if (USERS.get(username) === password) {
