@@ -1,4 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { aptCommand, distroOf, installSystemDependencies, systemPackages, type SystemDepsHost } from '../../src/install/system-deps.ts';
 
 const osRelease = (id: string, version?: string): string => `NAME="Some Linux"\nID=${id}\n${version === undefined ? '' : `VERSION_ID="${version}"\n`}`;
@@ -69,12 +73,10 @@ function fakeHost(overrides: Partial<SystemDepsHost> & { commands?: readonly str
 describe('installSystemDependencies', () => {
   const line = aptCommand(systemPackages(['firefox'], 'ubuntu24.04'));
 
-  it('runs apt-get through sudo, never asking a question, and forwards TERM to apt-get', async () => {
+  it('runs apt-get through sudo with the generated command', async () => {
     const { host, ran } = fakeHost();
     expect(await installSystemDependencies(['firefox'], host)).toBe(0);
     expect(ran).toEqual([['sudo', '--', 'sh', '-c', line]]);
-    expect(line).toContain("trap '[ -n \"$pid\" ] && kill -TERM \"$pid\" 2>/dev/null; exit 130' INT TERM");
-    expect(line).toMatch(/^exec 3<&0; .*apt-get update <&3 & pid=\$!; wait "\$pid" \|\| exit \$\?; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb .*libgtk-3-0t64 .* <&3 & pid=\$!; wait "\$pid"$/);
   });
 
   it('runs it directly as root, and through su without sudo', async () => {
@@ -119,5 +121,100 @@ describe('installSystemDependencies', () => {
     aborted.abort();
     expect(await installSystemDependencies(['chromium'], host, aborted.signal)).toBe(130);
     expect(ran).toEqual([]);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('aptCommand under sh', () => {
+  let workdir: string;
+
+  beforeEach(() => {
+    workdir = mkdtempSync(path.join(tmpdir(), 'e2e-apt-cmd-'));
+  });
+
+  afterEach(() => {
+    rmSync(workdir, { recursive: true, force: true });
+  });
+
+  /** Writes a stub `apt-get` on `PATH` and runs `aptCommand(packages)` under real `sh -c`. */
+  function runUnderSh(
+    packages: readonly string[],
+    stub: string,
+    options: { readonly stdin?: string; readonly keepStdinOpen?: boolean; readonly extraEnv?: NodeJS.ProcessEnv; readonly onStdout?: (chunk: string, child: ChildProcess) => void } = {},
+  ): Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }> {
+    const stubPath = path.join(workdir, 'apt-get');
+    writeFileSync(stubPath, `#!/bin/sh\n${stub}\n`);
+    chmodSync(stubPath, 0o755);
+    return new Promise((resolve, reject) => {
+      const { DEBIAN_FRONTEND: _ignored, ...baseEnv } = process.env;
+      const child = spawn('sh', ['-c', aptCommand(packages)], {
+        env: { ...baseEnv, ...options.extraEnv, PATH: `${workdir}:${baseEnv['PATH'] ?? '/usr/bin:/bin'}` },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => options.onStdout?.(chunk, child));
+      if (options.stdin !== undefined) child.stdin.end(options.stdin);
+      else if (options.keepStdinOpen !== true) child.stdin.end();
+      child.once('error', reject);
+      child.once('close', (code, signal) => resolve({ code, signal }));
+    });
+  }
+
+  it('runs update then noninteractive install, preserves stdin across both, and exits 0', async () => {
+    const logFile = path.join(workdir, 'apt.log');
+    const result = await runUnderSh(
+      ['xvfb', 'libnss3'],
+      [
+        'IFS= read -r line || line=""',
+        'cmd=$1',
+        'shift',
+        'printf "%s|%s|%s|%s\\n" "$cmd" "${DEBIAN_FRONTEND:-}" "$line" "$*" >> "$LOG"',
+      ].join('\n'),
+      { stdin: 'from-update\nfrom-install\n', extraEnv: { LOG: logFile } },
+    );
+    expect(result).toEqual({ code: 0, signal: null });
+    expect(readFileSync(logFile, 'utf8').trim().split('\n')).toEqual([
+      'update||from-update|',
+      'install|noninteractive|from-install|-y --no-install-recommends xvfb libnss3',
+    ]);
+  });
+
+  it('propagates a failing apt-get update exit code without running install', async () => {
+    const logFile = path.join(workdir, 'apt.log');
+    const result = await runUnderSh(
+      ['xvfb'],
+      'printf "%s\\n" "$1" >> "$LOG"\nif [ "$1" = "update" ]; then exit 42; fi',
+      { extraEnv: { LOG: logFile } },
+    );
+    expect(result).toEqual({ code: 42, signal: null });
+    expect(readFileSync(logFile, 'utf8').trim().split('\n')).toEqual(['update']);
+  });
+
+  it('propagates a failing apt-get install exit code', async () => {
+    const result = await runUnderSh(['xvfb'], 'if [ "$1" = "install" ]; then exit 100; fi');
+    expect(result).toEqual({ code: 100, signal: null });
+  });
+
+  it('forwards TERM to the active apt-get child and exits 130', async () => {
+    const termFile = path.join(workdir, 'termed');
+    let signalled = false;
+    const nodeScript = `const fs = require('node:fs'); process.on('SIGTERM', () => { fs.writeFileSync(process.env.TERM_FILE, 'termed\\n'); process.exit(143); }); process.stdout.write('ready\\n'); process.stdin.resume();`;
+    const result = await runUnderSh(
+      ['xvfb'],
+      `exec ${JSON.stringify(process.execPath)} -e ${JSON.stringify(nodeScript)}`,
+      {
+        keepStdinOpen: true,
+        extraEnv: { TERM_FILE: termFile },
+        onStdout: (chunk, child) => {
+          if (!signalled && chunk.includes('ready')) {
+            signalled = true;
+            child.kill('SIGTERM');
+            child.stdin?.end();
+          }
+        },
+      },
+    );
+    expect(result).toEqual({ code: 130, signal: null });
+    await expect.poll(() => existsSync(termFile)).toBe(true);
+    expect(readFileSync(termFile, 'utf8').trim()).toBe('termed');
   });
 });
