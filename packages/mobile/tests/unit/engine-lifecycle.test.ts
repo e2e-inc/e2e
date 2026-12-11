@@ -339,6 +339,19 @@ describe('lifecycle', () => {
     expect(() => harness({ snapshot: 'Full' } as never)).toThrow('got "Full"');
   });
 
+  it('takes coordinates on Android only, as dp or px', () => {
+    for (const [coordinates, shown] of [['DP', '"DP"'], ['pt', '"pt"'], [true, 'true'], [null, 'null']] as const) {
+      expect(() => harness({ platform: 'android', coordinates } as never)).toThrowError(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: `mobile: \`coordinates\` must be 'dp' or 'px', got ${shown}` }),
+      );
+    }
+    for (const coordinates of ['dp', 'px'] as const) {
+      expect(() => harness({ platform: 'ios', coordinates })).toThrowError(
+        expect.objectContaining({ code: 'INVALID_CONFIG', message: 'mobile: `coordinates` is Android only; iOS always uses points, so leave it out' }),
+      );
+    }
+  });
+
   it('rejects a link as the bundle id at config time, before prepare could open it on a device', () => {
     const { validate } = harness().engine;
     for (const link of ['file:///etc/passwd', 'https://example.com/verify?token=s3cret', 'myapp://orders/42']) {
@@ -357,7 +370,7 @@ describe('lifecycle', () => {
 
   it('takes undefined for every optional option, so env-driven configs need no conditional spreads', async () => {
     const h = harness(
-      { device: undefined, session: undefined, snapshot: undefined, settle: undefined, transition: undefined },
+      { device: undefined, session: undefined, snapshot: undefined, coordinates: undefined, settle: undefined, transition: undefined },
       false,
     );
     await openHandle(h);

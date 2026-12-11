@@ -10,7 +10,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { decodeSync, encodeSync } from '@swc/anyfiles-image';
 import { describe, expect, it } from 'vitest';
-import type { EngineObserveOptions, ObservationPixels, SemanticNode } from '@e2e-dev/core/lib/engine/index';
+import type { EngineObserveOptions, ObservationPixels, SemanticNode, ViewportSize } from '@e2e-dev/core/lib/engine/index';
 import type { E2EConfig } from '../../src/index.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
 import { createFakeEngine, FAKE_APP, FAKE_APP_URL, type FakeEngineHandle } from '../helpers/fake-engine.ts';
@@ -85,12 +85,14 @@ interface ScreenEngineOptions {
   readonly fullPage?: boolean;
   /** Declares screens, which screen members such as `frame()` need. */
   readonly screens?: boolean;
+  /** The viewport every observation reports, when not the fake's own. */
+  readonly viewport?: ViewportSize;
 }
 
 /** A fake engine whose screen is `current()`, recording every observe option it was asked for. */
 function screenEngine(
   current: () => ObservationPixels | undefined,
-  { tree = TREE, observe, fullPage = false, screens = false }: ScreenEngineOptions = {},
+  { tree = TREE, observe, fullPage = false, screens = false, viewport }: ScreenEngineOptions = {},
 ): { fake: FakeEngineHandle; asked: EngineObserveOptions[] } {
   const asked: EngineObserveOptions[] = [];
   const fake = createFakeEngine({
@@ -100,6 +102,7 @@ function screenEngine(
     ...(fullPage ? { fullPage: true } : {}),
     ...(screens ? { screens: {} } : {}),
     ...(observe === undefined ? {} : { observe }),
+    ...(viewport === undefined ? {} : { viewport }),
     locate: (expression) => {
       if (expression.kind === 'query' && expression.query.kind === 'role') return [tree.children![0]!];
       if (expression.kind === 'query' && expression.query.kind === 'testId') return [tree.children![1]!];
@@ -531,6 +534,71 @@ test('clipped', async ({ app, screen }) => {
         expect(rgbAt(top, BUTTON.x - 90, BUTTON.y)).toEqual([...BLUE]);
         expect(rgbAt(top, 310 - 90, 15)).toEqual([0, 255, 0]);
         expect(rgbAt(top, 0, 0)).toEqual([...WHITE]);
+      } finally {
+        project.cleanup();
+      }
+    },
+    30_000,
+  );
+
+  it(
+    'keeps an Android screen at 2.625 image pixels per dp at its 411x914 dp size, and cuts a clip to the bottom edge with the mask on its rows',
+    async () => {
+      // 1080x2400 physical pixels, 411.43x914.29 dp, which the engine reports as a 411x914 viewport.
+      const density = 2.625;
+      const band = { x: 0, y: 850, width: 411, height: 10 };
+      const bar = { x: 0, y: 900, width: 411, height: 14 };
+      const width = 1080;
+      const height = 2400;
+      const rgba = new Uint8Array(width * height * 4).fill(255);
+      for (let y = Math.round(band.y * density); y < Math.round((band.y + band.height) * density); y += 1) {
+        for (let x = 0; x < width; x += 1) rgba.set([...BLUE, 255], (y * width + x) * 4);
+      }
+      const pixels: ObservationPixels = {
+        data: new Uint8Array(encodeSync({ width, height, data: rgba }, { format: 'png' })),
+        mediaType: 'image/png',
+        width,
+        height,
+        scale: density,
+      };
+      const tree: SemanticNode = {
+        ref: { id: 'root', revision: '' },
+        role: 'document',
+        children: [
+          { ref: { id: 'band', revision: '' }, role: 'button', name: 'Band', rect: band, states: { hidden: false } },
+          { ref: { id: 'bar', revision: '' }, role: 'text', name: 'Bar', testId: 'clock', rect: bar, states: { hidden: false } },
+        ],
+      };
+      const { fake } = screenEngine(() => pixels, { tree, viewport: { width: 411, height: 914 } });
+      const test = `import { test, expect } from 'e2e';
+
+test('android', async ({ app, screen }) => {
+  await app.open('/');
+  await expect(screen).toHaveScreenshot('whole', { mask: [screen.getByTestId('clock')], maskColor: '#00ff00' });
+});
+
+test('android clip', async ({ app, screen }) => {
+  await app.open('/');
+  await expect(screen).toHaveScreenshot('bottom', { clip: { x: 0, y: 850, width: 411, height: 64 }, mask: [screen.getByTestId('clock')], maskColor: '#00ff00' });
+});
+`;
+      const { project } = await runProject({ 'tests/android.e2e.ts': test }, { appUrl: FAKE_APP_URL, config: fakeConfig(fake) });
+      try {
+        const directory = path.join(project.dir, 'tests', 'android.e2e.ts-snapshots');
+        const whole = readPng(path.join(directory, `whole${SUFFIX}.png`));
+        expect([whole.width, whole.height]).toEqual([411, 914]);
+        expect(rgbAt(whole, 200, 849)).toEqual([...WHITE]);
+        expect(rgbAt(whole, 200, 850)).toEqual([...BLUE]);
+        expect(rgbAt(whole, 200, 899)).toEqual([...WHITE]);
+        expect(rgbAt(whole, 200, 900)).toEqual([0, 255, 0]);
+        expect(rgbAt(whole, 200, 913)).toEqual([0, 255, 0]);
+
+        const bottom = readPng(path.join(directory, `bottom${SUFFIX}.png`));
+        expect([bottom.width, bottom.height]).toEqual([411, 64]);
+        expect(rgbAt(bottom, 200, 0)).toEqual([...BLUE]);
+        expect(rgbAt(bottom, 200, 49)).toEqual([...WHITE]);
+        expect(rgbAt(bottom, 200, 50)).toEqual([0, 255, 0]);
+        expect(rgbAt(bottom, 200, 63)).toEqual([0, 255, 0]);
       } finally {
         project.cleanup();
       }

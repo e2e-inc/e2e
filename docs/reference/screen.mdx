@@ -441,11 +441,18 @@ await screen.tapAt({ x: map.x + 360, y: map.y + 70 });
 await screen.tapAt({ x: '50%', y: '50%' });
 ```
 
-- Each coordinate is CSS pixels from the viewport's top-left corner, the
-  space `boundingBox()` reports in, or a
-  percentage of the viewport from `'0%'` through `'100%'`, rounded to the
-  nearest pixel (`'100%'` is the last one). They may mix: `{ x: '50%', y: 120 }`.
+- Each coordinate is a number from the viewport's top-left corner in the
+  same unit as [`boundingBox()`](#boundingbox), or a percentage of the
+  viewport from `'0%'` through `'100%'`, rounded to a whole unit (`'100%'`
+  is the last one). The unit is CSS pixels on the web, points on iOS and
+  macOS, and density-independent pixels (dp) on Android by default. Android
+  dp coordinates are available from `@e2e-dev/mobile` 0.14.0. Earlier
+  releases used physical pixels. They may mix: `{ x: '50%', y: 120 }`.
 - Nothing is resolved or waited for; the page decides what the tap lands on.
+  On Android in the default dp mode, a device that reports no display density
+  fails with `UNSUPPORTED_CAPABILITY` without sending input. Set
+  [`coordinates: 'px'`](/reference/mobile#coordinates) on `mobile()` to use
+  physical pixels instead.
 - Uses `config.actionTimeout`.
 - Prefer a locator when the tree lists the control, since a point moves with
   the layout. For a point inside a node, `tap({ position })` reads the node's
@@ -454,7 +461,7 @@ await screen.tapAt({ x: '50%', y: '50%' });
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | A negative or non-finite coordinate, or a string that is not a percentage from `'0%'` through `'100%'`. |
-| `UNSUPPORTED_CAPABILITY` | The engine does not list `tap` in its pointer actions. |
+| `UNSUPPORTED_CAPABILITY` | The engine does not list `tap` in its pointer actions, or an Android device reports no display density under the default `'dp'` [`coordinates`](/reference/mobile#coordinates) mode. |
 
 <Note>
 `tapAt` is not scoped: on a locator it still taps a viewport point.
@@ -472,7 +479,8 @@ doubleTapAt(point: ScreenPoint, options?: ActionOptions): Promise<void>;
 await screen.doubleTapAt({ x: 120, y: 240 }, { timeout: 1_000 });
 ```
 
-- Takes a `ScreenPoint`, pixels or percentages, as [`tapAt`](#screen-tapat) does.
+- Takes a `ScreenPoint` with numbers or percentages, using the same units as
+  [`tapAt`](#screen-tapat).
 - The page or device decides what receives the gesture. On web, this sends a primary-button double-click.
 - On a device, this sends two presses at the point, as `doubleTap()` does on a node. See [Known device limitations](/mobile#known-device-limitations) for their timing on iOS.
 - Defaults to `config.actionTimeout`.
@@ -480,7 +488,7 @@ await screen.doubleTapAt({ x: 120, y: 240 }, { timeout: 1_000 });
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | A negative or non-finite coordinate, a string that is not a percentage from `'0%'` through `'100%'`, or an unknown option. |
-| `UNSUPPORTED_CAPABILITY` | The engine does not list `doubleTap` in its pointer actions. |
+| `UNSUPPORTED_CAPABILITY` | The engine does not list `doubleTap` in its pointer actions, or an Android device reports no display density under the default `'dp'` [`coordinates`](/reference/mobile#coordinates) mode. |
 
 <Note>
 `doubleTapAt` is not scoped: on a locator it still double-taps a viewport point.
@@ -518,8 +526,8 @@ points: a touch swipe on a device, a pointer drag on a document platform.
 Use it to reveal a row action, dismiss a sheet, or drag a card between
 columns.
 
-- `from` and `to` are `ScreenPoint`s, pixels or percentages, as
-  [`tapAt`](#screen-tapat) takes.
+- `from` and `to` are `ScreenPoint`s with numbers or percentages, using the
+  same units as [`tapAt`](#screen-tapat).
 - `duration` is how long the gesture takes, an integer from 16 through
   10000 ms. Omitted, it is the engine's default.
 
@@ -529,7 +537,7 @@ Uses `config.actionTimeout` and takes no `timeout` option.
 | --- | --- |
 | `ACTION_FAILED` | The gesture is rejected. |
 | `INVALID_ARGUMENT` | A mix of the two shapes, an out-of-range duration, a coordinate off the plane or not a percentage from `'0%'` through `'100%'`, or a `timeout` key. |
-| `UNSUPPORTED_CAPABILITY` | The engine does not list `swipe` in its actions (a direction) or `swipeTo` in its pointer actions (a path). |
+| `UNSUPPORTED_CAPABILITY` | The engine does not list `swipe` in its actions (a direction) or `swipeTo` in its pointer actions (a path), or a `{ from, to }` path (or [`locator.swipe()`](#swipe)) runs on an Android device that reports no display density under the default `'dp'` [`coordinates`](/reference/mobile#coordinates) mode. |
 
 #### `screen.scrollUntilVisible`
 
@@ -624,7 +632,7 @@ inside the page, call it on the list: [`scrollTo`](#scrollto).
 | --- | --- |
 | `INVALID_ARGUMENT` | An edge it does not know, an option other than `timeout`, or a frame's screen. |
 | `ACTION_FAILED` | The edge was not reached before the timeout: `scrollTo('bottom') did not reach the edge within 30000ms (the content was still moving after 24 drags when the budget ran out)`. The parentheses hold the engine's reason. |
-| `UNSUPPORTED_CAPABILITY` | The engine does not list `scrollTo` in its actions, as the desktop engine does not. |
+| `UNSUPPORTED_CAPABILITY` | The engine does not list `scrollTo` in its actions, as the desktop engine does not, or an Android device reports no display density under the default `'dp'` [`coordinates`](/reference/mobile#coordinates) mode. |
 
 ### Screen reads
 
@@ -887,7 +895,7 @@ await screen.getByText('Shipping address').tap({ count: 3 });
   `Alt`, `Meta`, or `ControlOrMeta` (Control on Windows and Linux, Meta on
   macOS). The browser engine holds them.
 - `position`: an offset from the node's top-left corner, inside its border,
-  in CSS pixels. Without it the platform picks the point, usually the node's
+  in the same unit as [`boundingBox()`](#boundingbox). Without it the platform picks the point, usually the node's
   center. The engine scrolls the node into view when it lists
   `scrollIntoView`. The platform's other actionability checks (enabled, not
   covered) do not run.
@@ -897,7 +905,7 @@ await screen.getByText('Shipping address').tap({ count: 3 });
 | `INVALID_ARGUMENT` | An unknown or repeated modifier, `modifiers` beside `position`, a `count` that is not a positive safe integer, or a `count` above 1 beside `position`. |
 | `UNSUPPORTED_CAPABILITY` | `modifiers` on an engine whose `actions` do not declare `modifiers`, the mobile engine among them; thrown before it acts. |
 | `UNSUPPORTED_CAPABILITY` | A `count` of 3 or more on an engine without the `multiTap` action, or above the engine's limit (200 on the mobile engine); thrown before it acts. |
-| `UNSUPPORTED_CAPABILITY` | `position` on an engine without the `tap` pointer action. |
+| `UNSUPPORTED_CAPABILITY` | `position` on an engine without the `tap` pointer action, or on an Android device that reports no display density under the default `'dp'` [`coordinates`](/reference/mobile#coordinates) mode. |
 | `ACTION_FAILED` | `position` on a node the browser engine cannot bring into view; its scroll waits for visibility. Other engines fail as they report it. |
 | `LOCATOR_NOT_FOUND` | `position` on a node that resolves but never shows a visible box within the timeout. |
 
@@ -1374,10 +1382,19 @@ boundingBox(): Promise<{ x: number; y: number; width: number; height: number } |
 const map = (await screen.getByRole('image', 'Map').boundingBox())!;
 ```
 
-The box is relative to the viewport, in CSS pixels, and on a device in points (physical pixels on
-Android). It is `null` for a node that lays out no box
-(`display: none` on it or an ancestor). A `visibility: hidden` node keeps
-its box.
+The box is relative to the viewport, in CSS pixels on the web, points on iOS
+and macOS, and density-independent pixels (dp) on Android by default, or
+physical pixels with [`coordinates: 'px'`](/reference/mobile#coordinates).
+Android dp coordinates are available from `@e2e-dev/mobile` 0.14.0. Earlier
+releases used physical pixels. Under Android `'dp'` mode, each box comes
+from whole physical pixels divided by the display density, so a box can
+differ from the layout's dp values by a fraction of a dp. For example, at
+density 2.625, a 100 dp layout height reads 100.19. Compare Android dp box
+values with a tolerance that fits the density, such as
+`toBeCloseTo(value, 0)` at that density, because the default precision of
+`toBeCloseTo` is too strict. It is `null` for a node that lays out no box
+(`display: none` on it or an ancestor). A `visibility: hidden` node keeps its
+box.
 
 #### `screenshot`
 

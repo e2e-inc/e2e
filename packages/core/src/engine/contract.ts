@@ -248,10 +248,11 @@ export interface SemanticNode {
   /** Platform attributes, what `getAttribute` reads. */
   readonly attributes?: Readonly<Record<string, string>>;
   /**
-   * The node's box in the top-level viewport's CSS pixels (`ViewportPoint`
-   * space), for every node, including those inside nested documents: an
-   * engine that measures a child document against its own viewport shifts
-   * the boxes by the boundary element's before reporting them.
+   * The node's box in the top-level viewport's logical unit (the space of
+   * `ViewportSize` and `ViewportPoint`), for every node, including those
+   * inside nested documents: an engine that measures a child document
+   * against its own viewport shifts the boxes by the boundary element's
+   * before reporting them.
    */
   readonly rect?: {
     readonly x: number;
@@ -297,16 +298,21 @@ export interface SemanticNode {
 }
 
 /**
- * Viewport point in CSS pixels, origin at the top-left of the viewport: the
- * space `SemanticNode.rect` is in, and the space `Engine.performAt` dispatches in.
- * A point read off `ObservationPixels` is divided by its `scale` to get here.
+ * Viewport point in the platform's logical unit (see `ViewportSize`), with
+ * origin at the top-left of the viewport. `SemanticNode.rect` and
+ * `Engine.performAt` use this same space. Divide a point read from
+ * `ObservationPixels` by its `scale` to convert to this space.
  */
 export interface ViewportPoint {
   readonly x: number;
   readonly y: number;
 }
 
-/** Viewport size in CSS pixels: the box `SemanticNode.rect` and `ViewportPoint` are measured in. */
+/**
+ * Viewport size in the platform's logical unit: CSS pixels in a browser,
+ * points on iOS and macOS, dp or physical pixels on Android.
+ * `SemanticNode.rect`, `ViewportPoint`, and `Engine.performAt` use it.
+ */
 export interface ViewportSize {
   readonly width: number;
   readonly height: number;
@@ -333,16 +339,17 @@ export interface ViewportIntersection {
  * Masked viewport pixels captured for one observation revision.
  *
  * `width` and `height` MUST be the true dimensions of `data`, because they are
- * the space every coordinate read off the image refers to. `scale` relates that
- * space to the CSS pixels of `SemanticNode.rect`, which is the space actions
- * dispatch in: one image pixel is `1 / scale` CSS pixels.
+ * the space every coordinate read from the image refers to. `scale` relates
+ * that space to the logical unit of `SemanticNode.rect` (`ViewportSize`),
+ * which is the space actions dispatch in: one image pixel is `1 / scale`
+ * logical units.
  */
 export interface ObservationPixels {
   readonly data: Uint8Array;
   readonly mediaType: 'image/png';
   readonly width: number;
   readonly height: number;
-  /** Image pixels per CSS pixel; 1 for a CSS-scale capture. */
+  /** Image pixels per logical unit (see `ViewportSize`). Set to 1 when image pixels match logical units. */
   readonly scale: number;
   /**
    * How far the page is scrolled, in CSS pixels, on a capture of the whole

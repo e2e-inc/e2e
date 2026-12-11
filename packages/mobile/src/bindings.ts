@@ -28,9 +28,10 @@ export interface DeviceDaemon {
  * `leaseBackend`, `leaseProvider`), the `stateDir` of a daemon other than the
  * default one, provider options. JSON data only, since it travels to the
  * worker through the environment; `session`, `daemonBaseUrl`,
- * `daemonAuthToken`, and the transport are not part of it.
+ * `daemonAuthToken`, the transport, and `coordinateUnit` (which `mobile()`'s
+ * `coordinates` option sets) are not part of it.
  */
-export type DeviceClientConfig = Omit<AgentDeviceClientConfig, 'session' | 'daemonBaseUrl' | 'daemonAuthToken' | 'daemonTransport'>;
+export type DeviceClientConfig = Omit<AgentDeviceClientConfig, 'session' | 'daemonBaseUrl' | 'daemonAuthToken' | 'daemonTransport' | 'coordinateUnit'>;
 
 /** How a worker's agent-device client reaches its device: which daemon, and with what configuration. */
 export type DeviceConnection = Pick<SlotBinding, 'daemon' | 'client'>;
@@ -192,9 +193,10 @@ export function isSlotBinding(value: unknown): value is SlotBinding {
 
 /**
  * Reserved for the engine and the `daemon` field, where a provider's value would be
- * silently overruled; the transport is how the worker reaches the daemon, not a device fact.
+ * silently overruled; the transport is how the worker reaches the daemon, not a device fact,
+ * and the coordinate unit comes from `mobile()`'s `coordinates` option.
  */
-const RESERVED_CLIENT_KEYS: ReadonlySet<string> = new Set(['session', 'daemonBaseUrl', 'daemonAuthToken', 'daemonTransport']);
+const RESERVED_CLIENT_KEYS: ReadonlySet<string> = new Set(['session', 'daemonBaseUrl', 'daemonAuthToken', 'daemonTransport', 'coordinateUnit']);
 
 /** Plain JSON data with none of the reserved keys: what survives the environment and what the engine will not override. */
 function isClientConfig(value: unknown): value is DeviceClientConfig {

@@ -10,7 +10,7 @@ screen
                   group
                     group
                       group
-                        button "Navigate up"
+                        button "Navigate up" content-desc="Navigate up"
                         text "Stripe PaymentSheet"
                     text "Stripe test payment"
                     text "Complete the payment in Stripe’s native PaymentSheet."

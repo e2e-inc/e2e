@@ -182,6 +182,92 @@ describe('context device members', () => {
       expect(h.fake.methods().filter((method) => method === 'capture.screenshot')).toHaveLength(screenshotsBeforeRotation);
     });
 
+    it('returns a fractional iOS viewport in points as the device reports it, unrounded', async () => {
+      const h = harness();
+      // An iPad app window resized in Stage Manager can measure a fraction of a point.
+      h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 507.5, height: 694.5 } }));
+      await openHandle(h);
+
+      expect(await deviceFor(h).viewport()).toEqual({ width: 507.5, height: 694.5 });
+    });
+
+    it('returns the Android viewport in whole dp', async () => {
+      const h = harness({ platform: 'android' });
+      h.fake.respond('capture.snapshot', () => ({
+        nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 1080 / 2.625, height: 2400 / 2.625 } }],
+        viewport: { width: 1080 / 2.625, height: 2400 / 2.625 },
+        coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
+      }));
+      await openHandle(h);
+
+      expect(await deviceFor(h).viewport()).toEqual({ width: 411, height: 914 });
+    });
+
+    it('returns the viewport of an Android device that reports no density in physical pixels', async () => {
+      const h = harness({ platform: 'android' });
+      // Under dp agent-device labels the capture px, and the screenshot reports no logical size.
+      h.fake.respond('capture.snapshot', () => ({
+        nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 1080, height: 2400 } }],
+        viewport: { width: 1080, height: 2400 },
+        coordinates: { unit: 'px' as const },
+      }));
+      h.fake.respond('capture.screenshot', () => ({}));
+      await openHandle(h);
+
+      expect(await deviceFor(h).viewport()).toEqual({ width: 1080, height: 2400 });
+    });
+
+    it('fails to read the viewport of an Android capture in physical pixels with no bounds, rather than return the screenshot\'s size in dp', async () => {
+      const h = harness({ platform: 'android' });
+      h.fake.respond('capture.snapshot', () => ({
+        nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout' }],
+        coordinates: { unit: 'px' as const },
+      }));
+      h.fake.respond('capture.screenshot', () => ({ logicalWidth: 411, logicalHeight: 914 }));
+      await openHandle(h);
+
+      await expect(deviceFor(h).viewport()).rejects.toMatchObject({
+        code: 'ENGINE_FAILURE',
+        message: expect.stringContaining('the capture in physical pixels reported no screen bounds'),
+      });
+    });
+
+    it('reads the dp viewport off the screenshot for a capture with no bounds after one in physical pixels, not the physical pixel size', async () => {
+      const h = harness({ platform: 'android' });
+      h.fake.respond('capture.snapshot', () => ({
+        nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 1080, height: 2400 } }],
+        viewport: { width: 1080, height: 2400 },
+        coordinates: { unit: 'px' as const },
+      }));
+      h.fake.respond('capture.screenshot', () => ({ logicalWidth: 411, logicalHeight: 914 }));
+      await openHandle(h);
+      expect(await deviceFor(h).viewport()).toEqual({ width: 1080, height: 2400 });
+      h.fake.respond('capture.snapshot', () => ({
+        nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout' }],
+        coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
+      }));
+
+      expect(await deviceFor(h).viewport()).toEqual({ width: 411, height: 914 });
+    });
+
+    it('adopts a rotated Android window that leaves out a system bar, which the whole-display screenshot does not match', async () => {
+      const h = harness({ platform: 'android' });
+      const window = (width: number, height: number) => ({
+        nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width, height } }],
+        viewport: { width, height },
+        coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
+      });
+      h.fake.respond('capture.snapshot', () => window(411, 890));
+      // Under dp the screenshot reports the whole display, the navigation bar included.
+      h.fake.respond('capture.screenshot', () => ({ logicalWidth: 411, logicalHeight: 914 }));
+      await openHandle(h);
+      const device = deviceFor(h);
+      expect(await device.viewport()).toEqual({ width: 411, height: 890 });
+      h.fake.respond('capture.snapshot', () => window(914, 387));
+
+      expect(await device.viewport()).toEqual({ width: 914, height: 387 });
+    });
+
     it.each([
       { logicalWidth: 390, logicalHeight: 844, width: 1170, height: 2532, pixelDensity: 3 },
       { width: 1170, height: 2532, pixelDensity: 3 },

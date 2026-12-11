@@ -470,17 +470,18 @@ export interface ActionOptions {
 }
 
 /**
- * A point in CSS pixels. For `tap({ position })` the origin is the node's own
+ * A point in the viewport's unit: CSS pixels on the web, points on iOS,
+ * dp on Android. For `tap({ position })` the origin is the node's own
  * top-left corner, inside its border on a document platform. A `Point` is
  * also a `ScreenPoint`, whose origin is the viewport's top-left corner, the
  * space `boundingBox()` reports in.
  */
 export type Point = ViewportPoint;
 
-/** CSS pixels, or a percentage of the viewport's width (`x`) or height (`y`), `'0%'` through `'100%'`. */
+/** A number in the viewport's unit (see `Point`), or a percentage of the viewport's width (`x`) or height (`y`), `'0%'` through `'100%'`. */
 export type ScreenCoordinate = number | `${number}%`;
 
-/** A viewport point in pixels, percentages, or both: `{ x: '50%', y: 120 }`. */
+/** A point in the viewport's unit, percentages, or both: `{ x: '50%', y: 120 }`. */
 export interface ScreenPoint {
   readonly x: ScreenCoordinate;
   readonly y: ScreenCoordinate;
@@ -567,9 +568,9 @@ export interface Screen {
   getByDisplayValue(value: TextMatch, options?: TextMatchOptions): Locator;
   /** Creates a lazy test-id query: a string matches the whole id, case-sensitive; a RegExp tests it. An engine may also match an id without its platform's namespacing. */
   getByTestId(id: TextMatch, options?: { visible?: boolean }): Locator;
-  /** Taps a viewport point, in pixels or percentages, with no node behind it. */
+  /** Taps a point in the viewport's unit or percentages, with no node behind it. */
   tapAt(point: ScreenPoint, options?: ActionOptions): Promise<void>;
-  /** Double-taps a viewport point, in pixels or percentages, with no node behind it. */
+  /** Double-taps a point in the viewport's unit or percentages, with no node behind it. */
   doubleTapAt(point: ScreenPoint, options?: ActionOptions): Promise<void>;
   /** Performs a viewport-level swipe: in a direction, or along a path from one point to another. */
   swipe(options: SwipeOptions | SwipePathOptions): Promise<void>;
@@ -866,7 +867,7 @@ export interface App {
   stopRecording(): Promise<readonly [RecordedVideo, ...RecordedVideo[]]>;
 }
 
-/** A rectangle of a screenshot to keep, in CSS pixels from its top-left corner. */
+/** A rectangle of a screenshot to keep, in the viewport's unit (CSS pixels, points, or dp) from its top-left corner. */
 export interface ScreenshotClip {
   x: number;
   y: number;

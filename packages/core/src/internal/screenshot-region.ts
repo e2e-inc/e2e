@@ -59,18 +59,22 @@ export function describeClip(clip: ImageBox): string {
 }
 
 /**
- * Cuts the engine's screenshot at `file` to `box`, in the CSS pixels of a
- * viewport `viewportWidth` wide, at the screenshot's own pixel density, and
- * rewrites the file. Returns false, leaving the file as it was, when none of
- * the box is in the image. `api` names the caller when the engine's
- * screenshot is not a PNG. A `signal` aborted while the cut is encoded
- * leaves the file as it was.
+ * Cuts the engine's screenshot at `file` to `box`, in the logical unit of
+ * `viewport`, at the screenshot's own pixel density, and rewrites the file.
+ * Returns false, leaving the file as it was, when none of the box is in the
+ * image. `api` names the caller when the engine's screenshot is not a PNG. A
+ * `signal` aborted while the cut is encoded leaves the file as it was.
  */
-export async function cutScreenshotFile(file: string, viewportWidth: number, box: ImageBox, api: string, signal: AbortSignal): Promise<boolean> {
+export async function cutScreenshotFile(file: string, viewport: { readonly width: number; readonly height: number }, box: ImageBox, api: string, signal: AbortSignal): Promise<boolean> {
   const image = await decodeScreenshot(file, api);
-  // One scale for both axes, from the width, as the engines place their own masks.
-  const scale = image.width / viewportWidth;
-  const kept = clipBox(image, { x: box.x * scale, y: box.y * scale, width: box.width * scale, height: box.height * scale });
+  // The width gives the scale. A whole-unit viewport can be half a unit off
+  // per side, and the error grows by the aspect ratio on the height, so an
+  // image as tall as the viewport within that error gets the height's own
+  // scale, and a taller one shows a system bar.
+  const scale = image.width / viewport.width;
+  const rounding = 0.5 * (viewport.height / viewport.width + 1);
+  const scaleY = Math.abs(image.height / scale - viewport.height) <= rounding ? image.height / viewport.height : scale;
+  const kept = clipBox(image, { x: box.x * scale, y: box.y * scaleY, width: box.width * scale, height: box.height * scaleY });
   if (kept === undefined) return false;
   const png = await encodePng(cropImage(image, kept));
   signal.throwIfAborted();

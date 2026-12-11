@@ -41,10 +41,9 @@ function card(rect: NonNullable<SemanticNode['rect']>): SemanticNode {
   return { ref: { id: 'card', revision: '' }, role: 'group', name: 'Card', testId: 'card', rect };
 }
 
-/** The viewport at `scale` image pixels per viewport pixel, white, with `box` (in viewport pixels) red. */
-function screenImage(scale: number, box: NonNullable<SemanticNode['rect']>): RgbaImage {
-  const width = VIEWPORT.width * scale;
-  const height = VIEWPORT.height * scale;
+/** The viewport at `scale` image pixels per viewport pixel, or an image of `size`, white, with `box` (in viewport pixels) red. */
+function screenImage(scale: number, box: NonNullable<SemanticNode['rect']>, size = { width: VIEWPORT.width * scale, height: VIEWPORT.height * scale }): RgbaImage {
+  const { width, height } = size;
   const data = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
@@ -88,6 +87,16 @@ function isAll(image: RgbaImage, color: readonly number[]): boolean {
     if (color.some((channel, index) => image.data[at + index] !== channel)) return false;
   }
   return true;
+}
+
+/** How many rows of the image are red at column `x`, the middle one by default. */
+function redRows(image: RgbaImage, x = Math.floor(image.width / 2)): number {
+  let red = 0;
+  for (let row = 0; row < image.height; row += 1) {
+    const at = (row * image.width + x) * 4;
+    if (RED.every((channel, index) => image.data[at + index] === channel)) red += 1;
+  }
+  return red;
 }
 
 describe('locator.screenshot', () => {
@@ -145,6 +154,33 @@ describe('locator.screenshot', () => {
     const cut = await decodePng(readFileSync(await locator.screenshot()));
     expect({ width: cut.width, height: cut.height }).toEqual({ width: 60, height: 30 });
     expect(isAll(cut, RED)).toBe(true);
+  });
+
+  it.each([
+    // 411.43x914.29 dp, reported as 411x914.
+    { width: 1080, height: 2400, density: 2.625, viewport: { width: 411, height: 914 }, box: { x: 40, y: 800, width: 240, height: 100 } },
+    // 392.73x881.45 dp, reported as 393x881, with the box ending a dp above the bottom.
+    { width: 1080, height: 2424, density: 2.75, viewport: { width: 393, height: 881 }, box: { x: 40, y: 760, width: 240, height: 120 } },
+    // 411.43x960 dp, reported as 411x960: the width's rounding alone moves the height by a whole dp.
+    { width: 1080, height: 2520, density: 2.625, viewport: { width: 411, height: 960 }, box: { x: 40, y: 840, width: 240, height: 110 } },
+    // A 24 dp navigation bar below the 411x914 viewport, which the height keeps the width's scale for.
+    { width: 1080, height: 2465, density: 1080 / 411, viewport: { width: 411, height: 914 }, box: { x: 40, y: 800, width: 240, height: 100 } },
+  ])('cuts within a pixel on a $width x $height Android screen with a $viewport.width x $viewport.height dp viewport', async ({ width, height, density, viewport, box }) => {
+    const image = screenImage(density, box, { width, height });
+    const { screen } = await screenOver({
+      locate: (expression) => resolveExpression(expression, [card(box)]),
+      observe: () => snapshot([card(box)], { viewport }),
+      perform: () => undefined,
+      screenshot: () => pngOf(image),
+      artifactsDir,
+      timeoutMs: 2_000,
+    });
+
+    const cut = await decodePng(readFileSync(await screen.getByTestId('card').screenshot()));
+
+    // Within a pixel: at most one row of the card left out, and at most one row from around it.
+    expect(redRows(cut)).toBeGreaterThanOrEqual(redRows(image, Math.floor((box.x + box.width / 2) * density)) - 1);
+    expect(cut.height - redRows(cut)).toBeLessThanOrEqual(1);
   });
 
   it('leaves no file behind when the round fails after the capture', async () => {

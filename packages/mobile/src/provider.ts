@@ -218,7 +218,8 @@ function isDeviceLease(lease: Pick<DeviceLease, 'id'>): lease is DeviceLease {
   return isSlotBinding(declared) && (declared.daemon !== undefined || declared.client !== undefined);
 }
 
-const REJECTED_LEASE = 'returned a lease without an id and a daemon baseUrl or JSON client configuration (no `session` or daemon keys)';
+const REJECTED_LEASE =
+  'returned a lease without an id and a daemon baseUrl or JSON client configuration (no `session`, daemon keys, or `coordinateUnit`, which the engine sets from `mobile({ coordinates })`)';
 
 /** Runs every task, then reports the first failure: nothing is skipped because a sibling failed. */
 async function allOrFirstFailure<T>(tasks: readonly (() => Promise<T>)[], describe: string): Promise<T[]> {
