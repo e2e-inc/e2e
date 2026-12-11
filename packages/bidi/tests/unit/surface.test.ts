@@ -161,7 +161,7 @@ describe('BidiSurface handles', () => {
   it('always resets the window pointer on headed Firefox because physical cursor moves bypass Mouse', async () => {
     const fake = fakeBrowser('firefox');
     vi.mocked(launchBrowser).mockResolvedValue(fake.browser);
-    const worker = await BidiWorker.start(resolveOptions({ browser: 'firefox' }), {
+    const worker = await BidiWorker.start(resolveOptions({ browser: 'firefox', executablePath: process.execPath }), {
       projectRoot: process.cwd(),
       app: { declared: {} },
       headed: true,
