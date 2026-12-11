@@ -530,7 +530,7 @@ export class BidiSurface implements EngineDisposable {
   /** `storage.set`: a fresh user context with the snapshot's cookies and storage, replacing everything of the handle's. */
   async setStorage(storage: EngineStorageData, call: EngineCall): Promise<void> {
     const data = readState(new Uint8Array(await storage.data.arrayBuffer()));
-    await withBudget(call, 'state restore', async () => {
+    await withBudget(call, 'state restore', async (budget) => {
       await this.replaceUserContext();
       const generation = this.generation;
       const userContext = this.requireUserContext();
@@ -540,9 +540,17 @@ export class BidiSurface implements EngineDisposable {
           if (generation !== this.generation) throw superseded();
           return await this.createContext(true);
         },
-        close: async (context) => {
-          // Close the temporary seed tab with its own bounded gate so an expired restore budget never leaves it behind,
-          // and retain `ownContexts` bookkeeping until the browser confirms closure or the user context is removed.
+        close: async (context, failed) => {
+          if (failed !== true && budget.live()) {
+            // Keep waiting under the live restore budget so a slow close is confirmed before reporting success.
+            await budget
+              .gate(() => this.connection().send('browsingContext.close', { context, promptUnload: false }))
+              .catch((cause: unknown) => (closedTab(cause) ? undefined : Promise.reject(cause)));
+            this.ownContexts.delete(context);
+            return;
+          }
+          // After a failed or cancelled restore (or an already-spent budget), close the temporary seed tab with
+          // its own bounded gate and retain `ownContexts` until closure is confirmed or the user context is removed.
           const closeSignal = AbortSignal.timeout(SEED_CLOSE_MS);
           const gate = {
             signal: closeSignal,
@@ -555,7 +563,13 @@ export class BidiSurface implements EngineDisposable {
               .catch((cause: unknown) => (closedTab(cause) ? true : Promise.reject(cause))),
             SEED_CLOSE_MS,
           );
-          if (closed === true) this.ownContexts.delete(context);
+          if (closed === true) {
+            this.ownContexts.delete(context);
+            return;
+          }
+          if (failed !== true) {
+            throw new EngineError('OPERATION_TIMEOUT', 'closing the storage seed tab did not finish in time', { retryable: false });
+          }
         },
       });
     });

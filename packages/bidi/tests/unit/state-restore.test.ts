@@ -101,6 +101,21 @@ describe('restoreState', () => {
     expect(sent.find((command) => command.method === 'network.failRequest')?.params).toEqual({ request: 'r1' });
     expect(tabs.closed).toEqual(['seed']);
   });
+
+  it('propagates a seed-tab close failure after a successful write, but preserves the restore error when both fail', async () => {
+    const storage = new Map<string, string>();
+    const { connection: okConn } = fakeBrowser((sent) => (sent.method === 'script.callFunction' ? runInPage(sent, 'http://localhost:3000', storage) : {}));
+    const failingClose: SeedTabs = {
+      open: async () => 'seed',
+      close: async () => {
+        throw new Error('close failed');
+      },
+    };
+    await expect(restoreState(okConn, 'user', data, failingClose)).rejects.toThrow(/close failed/);
+
+    const { connection: badConn } = fakeBrowser((sent) => (sent.method === 'script.callFunction' ? runInPage(sent, 'https://elsewhere.example', storage) : {}));
+    await expect(restoreState(badConn, 'user', data, failingClose)).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringContaining('another origin') });
+  });
 });
 
 /** The bytes of a snapshot as `storage.get` hands it over. */

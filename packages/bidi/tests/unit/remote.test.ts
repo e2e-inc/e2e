@@ -696,4 +696,47 @@ describe('BidiWorker over remote browsers', () => {
     await handle.dispose(cleanup);
     await worker.dispose(cleanup);
   });
+
+  it('does not report a successful storage restore when closing the seed tab never completes within the restore budget', async () => {
+    let nextContext = 0;
+    let receive: (m: string) => void = () => undefined;
+    const transport: BidiTransport = {
+      send: (text) => {
+        const { id, method } = JSON.parse(text) as { id: number; method: string };
+        if (method === 'browsingContext.close') return;
+        const result =
+          method === 'browser.createUserContext'
+            ? { userContext: `uc${(nextContext += 1)}` }
+            : method === 'browsingContext.create'
+              ? { context: `tab${(nextContext += 1)}` }
+              : method === 'script.addPreloadScript'
+                ? { script: 'preload' }
+                : method === 'script.callFunction'
+                  ? { type: 'success', realm: 'r', result: { type: 'boolean', value: true } }
+                  : {};
+        void Promise.resolve().then(() => receive(JSON.stringify({ type: 'success', id, result })));
+      },
+      onMessage: (h) => {
+        receive = h;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const connection = new BidiConnection(transport);
+    vi.mocked(attachBrowser).mockResolvedValueOnce({
+      name: 'chromium',
+      version: '158.0.0.0',
+      connection,
+      lostReason: undefined,
+      running: true,
+      close: async () => connection.close(),
+    });
+    const engine = bidi({ connect: { cdpEndpoint: () => 'ws://127.0.0.1:9/1' } });
+    const worker = await engine.start(startOptions());
+    const handle = await worker.open({ signal });
+    const payload = new Blob([JSON.stringify({ format: 'e2e-bidi-storage', version: 1, data: { cookies: [], origins: [{ origin: 'https://seed.example', localStorage: [['k', 'v']] }] } })]);
+    await expect(handle.storage!.set({ data: payload }, { signal, timeoutMs: 40, origin: 'test' })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    await handle.dispose(cleanup);
+    await worker.dispose(cleanup);
+  });
 });

@@ -78,7 +78,8 @@ export function readState(bytes: Uint8Array): StoredState {
 /** What the browser needs to seed one origin's storage: a tab of the user context to load it in, and a way to close that tab. */
 export interface SeedTabs {
   open(): Promise<string>;
-  close(context: string): Promise<void>;
+  /** `failed` is true when restoring storage for the origin failed or timed out. */
+  close(context: string, failed?: boolean): Promise<void>;
 }
 
 /**
@@ -94,6 +95,8 @@ export async function restoreState(connection: BidiConnection, userContext: stri
   for (const { origin, localStorage } of data.origins) {
     if (localStorage.length === 0) continue;
     const context = await tabs.open();
+    let failed = false;
+    let closeError: { readonly cause: unknown } | undefined;
     try {
       await loadBlank(connection, context, `${origin}/`);
       // Writes only into the saved origin: loaded from the app's server, the page can have redirected elsewhere.
@@ -108,9 +111,17 @@ export async function restoreState(connection: BidiConnection, userContext: stri
       if (answer.result.type !== 'boolean' || !answer.result.value) {
         throw new EngineError('INVALID_STATE', `the saved session's storage was not written for ${origin}: loading ${origin}/ ended on another origin`, { retryable: false });
       }
+    } catch (cause) {
+      failed = true;
+      throw cause;
     } finally {
-      await tabs.close(context);
+      try {
+        await tabs.close(context, failed);
+      } catch (cause) {
+        closeError = { cause };
+      }
     }
+    if (closeError !== undefined) throw closeError.cause;
   }
 }
 
