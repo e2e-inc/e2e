@@ -69,11 +69,12 @@ function fakeHost(overrides: Partial<SystemDepsHost> & { commands?: readonly str
 describe('installSystemDependencies', () => {
   const line = aptCommand(systemPackages(['firefox'], 'ubuntu24.04'));
 
-  it('runs apt-get through sudo, never asking a question', async () => {
+  it('runs apt-get through sudo, never asking a question, and forwards TERM to apt-get', async () => {
     const { host, ran } = fakeHost();
     expect(await installSystemDependencies(['firefox'], host)).toBe(0);
     expect(ran).toEqual([['sudo', '--', 'sh', '-c', line]]);
-    expect(line).toMatch(/^apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb .*libgtk-3-0t64/);
+    expect(line).toContain("trap '[ -n \"$pid\" ] && kill -TERM \"$pid\" 2>/dev/null; exit 130' INT TERM");
+    expect(line).toMatch(/apt-get update & pid=\$!; wait "\$pid" \|\| exit \$\?; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb .*libgtk-3-0t64 .* & pid=\$!; wait "\$pid"$/);
   });
 
   it('runs it directly as root, and through su without sudo', async () => {

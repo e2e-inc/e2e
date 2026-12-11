@@ -107,9 +107,14 @@ export function systemPackages(browsers: readonly BrowserName[], distro: Distro)
   return [...new Set([...lists.tools, ...browsers.flatMap((browser) => lists[browser])])];
 }
 
-/** The shell line that installs `packages`: apt-get's index first, and never a question. */
+/**
+ * The shell line that installs `packages`: apt-get's index first, never a
+ * question, and trapping INT/TERM so cancelling the outer `sh`/`sudo`/`su`
+ * stops the active `apt-get` child without detaching from `/dev/tty`.
+ */
 export function aptCommand(packages: readonly string[]): string {
-  return `apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ${packages.join(' ')}`;
+  const install = `DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ${packages.join(' ')}`;
+  return `pid=; trap '[ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null; exit 130' INT TERM; apt-get update & pid=$!; wait "$pid" || exit $?; ${install} & pid=$!; wait "$pid"`;
 }
 
 /** What `installSystemDependencies` reads of the host and runs; tests replace it. */
@@ -170,13 +175,11 @@ function onPath(command: string): Promise<boolean> {
 function runInherited(command: string, args: readonly string[], signal?: AbortSignal): Promise<number> {
   if (signal?.aborted === true) return Promise.resolve(130);
   return new Promise((resolve) => {
-    const detached = process.platform !== 'win32';
-    const child = spawn(command, args, { stdio: 'inherit', detached });
+    // Stay in the caller's session so sudo/su keeps /dev/tty for password prompts; aptCommand's trap forwards SIGTERM to apt-get.
+    const child = spawn(command, args, { stdio: 'inherit' });
     const stop = (): void => {
-      if (child.pid === undefined) return;
       try {
-        if (detached) process.kill(-child.pid, 'SIGTERM');
-        else child.kill('SIGTERM');
+        child.kill('SIGTERM');
       } catch {
         // Already exited.
       }
