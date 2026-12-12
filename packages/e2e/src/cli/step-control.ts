@@ -336,8 +336,8 @@ function attachmentConnection(client: net.Socket, options: AttachmentSocketOptio
 
           requestIdToClear = requestId;
           calls.set(requestId, cancel);
-          const { errorCode, errorCategory, ...result } = await attached.call(name, args, cancel.signal);
-          write({ type: 'result', requestId, result, errorCode, errorCategory });
+          const { tool, errorCode, errorCategory, ...result } = await attached.call(name, args, cancel.signal);
+          write({ type: 'result', requestId, result, tool, errorCode, errorCategory });
 
           return;
         }

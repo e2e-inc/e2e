@@ -356,6 +356,7 @@ export function runSessionCall(
     const imageParts = reply.result.content.filter((part) => part.type === 'image');
     const savedImages: SavedImage[] = [];
     let imageIndex = 0;
+    let saveError: ReturnType<typeof classifyError> | undefined;
 
     const textLines: string[] = [];
     const jsonContent: Record<string, unknown>[] = [];
@@ -367,16 +368,22 @@ export function runSessionCall(
       } else if (json && flags.inlineImages === true && flags.out === undefined) {
         jsonContent.push({ type: 'image', mimeType: part.mimeType, data: part.data });
       } else {
-        const saved = saveImagePart(part, {
-          out: flags.out,
-          index: imageIndex,
-          total: imageParts.length,
-          sessionId: reply.sessionId,
-          outputDir: reply.outputDir,
-          fallbackDir,
-          cwd: process.cwd(),
-        });
-        imageIndex += 1;
+        let saved: SavedImage;
+        try {
+          saved = saveImagePart(part, {
+            out: flags.out,
+            index: imageIndex++,
+            total: imageParts.length,
+            sessionId: reply.sessionId,
+            outputDir: reply.outputDir,
+            fallbackDir,
+            cwd: process.cwd(),
+          });
+        } catch (cause) {
+          saveError ??= classifyError(cause);
+          textLines.push(redactError(codedMessage(cause)));
+          continue;
+        }
         savedImages.push(saved);
         textLines.push(formatSavedImageLine(saved));
         jsonContent.push({
@@ -389,8 +396,10 @@ export function runSessionCall(
       }
     }
 
-    const failed = reply.result.isError === true;
-    if (failed && reply.errorCode !== undefined) telemetry.failSession(reply.errorCode);
+    const failure = reply.result.isError === true
+      ? { code: reply.errorCode ?? 'ERROR', category: reply.errorCategory ?? 'test' }
+      : saveError;
+    if (failure !== undefined) telemetry.failSession(failure.code);
     // The daemon's copy of the name, redacted with the rest of the reply.
     const shared = {
       sessionId: reply.sessionId,
@@ -398,23 +407,22 @@ export function runSessionCall(
       content: jsonContent,
       ...(savedImages.length > 0 ? { savedImages } : {}),
     };
-    if (json && failed) {
+    if (json && failure !== undefined) {
       writeJson({
         ok: false,
-        code: reply.errorCode ?? 'ERROR',
-        category: reply.errorCategory ?? 'test',
+        code: failure.code,
+        category: failure.category,
         message: textLines.join('\n') || `${reply.tool} failed`,
         ...shared,
       });
     } else if (json) {
       writeJson({ ok: true, ...shared });
     } else if (textLines.length > 0) {
-      const stream = failed ? process.stderr : process.stdout;
+      const stream = failure !== undefined ? process.stderr : process.stdout;
       stream.write(`${textLines.join('\n')}\n`);
     }
 
-    if (!failed) return 0;
-    return exitCodeForCategory(reply.errorCategory ?? 'test');
+    return failure === undefined ? 0 : exitCodeForCategory(failure.category);
   });
 }
 

@@ -60,6 +60,8 @@ export interface SessionClose {
 
 /** Tool call result plus session metadata and classified error details. */
 export interface CallResultWithMeta {
+  /** An attached worker redacts the name with the held test's secrets. */
+  readonly tool?: string;
   readonly sessionId: string;
   readonly outputDir?: string | undefined;
   readonly result: McpToolResult;

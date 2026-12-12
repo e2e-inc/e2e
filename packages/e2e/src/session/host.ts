@@ -401,7 +401,7 @@ export class SessionHost {
       live.usage.called(name, live.attachment.opening.projectTools.includes(name));
 
       return live.attachment.call(name, args, extra.signal).then(
-        ({ errorCode, errorCategory, ...result }) => {
+        ({ tool, errorCode, errorCategory, ...result }) => {
           if (result.isError === true || errorCode !== undefined) {
             live.usage.failed(errorCode);
           }
@@ -409,6 +409,7 @@ export class SessionHost {
           return {
             sessionId: live.id,
             result,
+            ...(tool === undefined ? {} : { tool }),
             ...(errorCode === undefined ? {} : { errorCode }),
             ...(errorCategory === undefined ? {} : { errorCategory }),
           };

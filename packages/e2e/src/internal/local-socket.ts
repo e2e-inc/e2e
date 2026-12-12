@@ -145,7 +145,7 @@ export function parseLine<T>(line: string, schema: z.ZodType<T>): T | undefined 
 }
 
 /** Delivers complete lines even when split across chunks. Return false from receive to stop reading. */
-export function readSocketLines(socket: Socket, receive: (line: string) => boolean): void {
+export function readSocketLines(socket: Socket, receive: (line: string, buffered: string) => boolean): void {
   let buffer = '';
   socket.setEncoding('utf8');
 
@@ -156,7 +156,7 @@ export function readSocketLines(socket: Socket, receive: (line: string) => boole
       const line = buffer.slice(0, end);
       buffer = buffer.slice(end + 1);
 
-      if (receive(line)) {
+      if (receive(line, buffer)) {
         continue;
       }
 

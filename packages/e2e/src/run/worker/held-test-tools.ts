@@ -135,6 +135,7 @@ export class HeldTestTools {
 
               return {
                 kind: 'call',
+                tool: redact(request.name),
                 result: redactResult(output, redact),
                 errorCode: store?.errorCode,
                 ...(store?.errorCategory === undefined ? {} : { errorCategory: store.errorCategory }),
@@ -144,6 +145,7 @@ export class HeldTestTools {
             const classified = classifyError(cause);
             return {
               kind: 'call',
+              tool: redact(request.name),
               result: redactResult(errorResult(cause), redact),
               errorCode: redact(classified.code),
               errorCategory: classified.category,
@@ -315,14 +317,15 @@ export class HeldTestTools {
     throw unavailableSessionTool(this.options.runtime.target.name, catalog, name, attachment.gateway);
   }
 
-  /** Runs one call at a time and releases its queue slot as soon as it is cancelled. */
+  /** Cancellation answers the caller immediately. The queue waits for the body, even if it ignores the signal. */
   private async run<T>(requestId: string, attachment: Attachment, body: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const request = new AbortController();
     attachment.requests.set(requestId, request);
     const signal = AbortSignal.any([attachment.signal, request.signal]);
 
     try {
-      return await attachment.queue.run(async () => {
+      const queued = attachment.queue.run(async () => {
+        if (signal.aborted) throw abortError(signal, cancelledError);
         const call = {
           signal,
           running: true,
@@ -332,12 +335,13 @@ export class HeldTestTools {
         attachment.running = true;
 
         try {
-          return await heldTestToolCallScope.run(call, () => withAbort(() => body(signal), signal, cancelledError));
+          return await heldTestToolCallScope.run(call, () => body(signal));
         } finally {
           call.running = false;
           attachment.running = false;
         }
       });
+      return await withAbort(queued, signal, cancelledError);
     } finally {
       attachment.requests.delete(requestId);
     }

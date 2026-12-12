@@ -55,7 +55,7 @@ export default {
   secrets: { toolKey: '${TOOL_SECRET}' },
   agents: { default: { tools: {
     lookup_${TOOL_SECRET}: defineTool(
-      { description: 'Look up one record.', inputSchema: z.object({ query: z.string().describe('the ${TOOL_SECRET} value') }), execute: async () => 'found' },
+      { description: 'Look up one record.', inputSchema: z.object({ query_${TOOL_SECRET}: z.string().describe('the ${TOOL_SECRET} value') }), execute: async () => 'found' },
       { mutates: false },
     ),
   } } },
@@ -249,6 +249,13 @@ describe('e2e session CLI gateway', () => {
     expect(shot.stdout).toContain(`Saved screenshot: ${shotPath}`);
     expect(fs.statSync(shotPath).size).toBeGreaterThan(100);
 
+    const unsaved = await runCli(['session', 'call', 'screenshot', '--out', project.dir, '--json'], { cwd: project.dir, env });
+    expect(unsaved.status).toBe(3);
+    expect(JSON.parse(unsaved.stdout)).toMatchObject({
+      ok: false, code: 'ARTIFACT_WRITE_FAILED', category: 'infrastructure', sessionId: openData.sessionId,
+      tool: 'screenshot', content: expect.arrayContaining([expect.objectContaining({ type: 'text' })]),
+    });
+
     const code = await runCli(['session', 'call', 'run_code', '--file', 'code=-'], {
       cwd: project.dir,
       env,
@@ -419,15 +426,15 @@ describe('e2e session CLI gateway', () => {
       const { tools } = JSON.parse(listed.stdout) as { tools: { name: string; project: boolean; inputSchema: { properties: Record<string, unknown> } }[] };
       const lookup = tools.find((tool) => tool.project);
       expect(lookup?.name).toBe('lookup_<secret:toolKey>');
-      expect(lookup?.inputSchema.properties).toEqual({ query: { type: 'string', description: 'the <secret:toolKey> value' } });
+      expect(lookup?.inputSchema.properties).toEqual({ 'query_<secret:toolKey>': { type: 'string', description: 'the <secret:toolKey> value' } });
 
       const detail = await runCli(['session', 'tools', `lookup_${TOOL_SECRET}`, ...config, '--json'], { cwd: project.dir, env });
       expect(detail.status, detail.stderr).toBe(0);
       expect(detail.stdout).not.toContain(TOOL_SECRET);
-      expect(JSON.parse(detail.stdout)).toMatchObject({ tool: { name: 'lookup_<secret:toolKey>', inputSchema: { properties: { query: { description: 'the <secret:toolKey> value' } } } } });
+      expect(JSON.parse(detail.stdout)).toMatchObject({ tool: { name: 'lookup_<secret:toolKey>', inputSchema: { required: ['query_<secret:toolKey>'], properties: { 'query_<secret:toolKey>': { description: 'the <secret:toolKey> value' } } } } });
 
       // call --json names the tool as the daemon redacted it, on success and on failure.
-      const called = await runCli(['session', 'call', `lookup_${TOOL_SECRET}`, JSON.stringify({ query: 'x' }), ...config, '--json'], { cwd: project.dir, env });
+      const called = await runCli(['session', 'call', `lookup_${TOOL_SECRET}`, JSON.stringify({ [`query_${TOOL_SECRET}`]: 'x' }), ...config, '--json'], { cwd: project.dir, env });
       expect(called.status, called.stderr).toBe(0);
       expect(called.stdout).not.toContain(TOOL_SECRET);
       expect(JSON.parse(called.stdout)).toMatchObject({ ok: true, tool: 'lookup_<secret:toolKey>' });
@@ -778,6 +785,36 @@ describe('e2e session CLI gateway', () => {
     } finally {
       await runCli(['session', 'close', '--all'], { cwd: project.dir, env });
     }
+  });
+
+  it.skipIf(process.platform === 'win32')('waits for a retiring daemon before applying a new session limit', async () => {
+    const sessionDir = makeSessionDir();
+    const env = baseEnv(sessionDir);
+    const cwd = project.dir;
+    const marker = path.join(sessionDir, 'retiring');
+    fs.writeFileSync(path.join(cwd, 'slow.config.ts'), `
+      import { existsSync, writeFileSync } from 'node:fs';
+      import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
+      const { engine } = createFakeEngine({ async onDispose() {
+        if (!existsSync(${JSON.stringify(marker)})) {
+          writeFileSync(${JSON.stringify(marker)}, '');
+          await new Promise(resolve => setTimeout(resolve, 2000));
+        }
+      } });
+      export default { targets: [{ name: 'fake', engine, app: FAKE_APP }] };
+    `);
+    const open = ['session', 'open', '--config', 'slow.config.ts', '--json'];
+    const first = await runCli(open, { cwd, env });
+    expect(first.status, first.stdout).toBe(0);
+    const { pid } = daemonMeta(sessionDir);
+    process.kill(pid, 'SIGTERM');
+    for (let i = 0; i < 100 && !fs.existsSync(marker); i++) await sleep(50);
+    expect(fs.existsSync(marker)).toBe(true);
+    const next = await runCli([...open, '--max-sessions', '2'], { cwd, env });
+    expect(next.status, next.stdout).toBe(0);
+    expect(daemonMeta(sessionDir).pid).not.toBe(pid);
+    expect(daemonMeta(sessionDir).maxSessions).toBe(2);
+    await runCli(['session', 'close', '--config', 'slow.config.ts'], { cwd, env });
   });
 
   it('opens again right after a close, while the old daemon is still shutting down', async () => {

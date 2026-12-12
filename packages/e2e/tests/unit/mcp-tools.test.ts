@@ -74,6 +74,15 @@ describe('describeToolDetail and toolJsonSchema', () => {
 });
 
 describe('invokeTool', () => {
+  it('renders the output with the id the tool received', async () => {
+    const tracked: ToolSet[string] = {
+      ...tap,
+      execute: async (_, { toolCallId }) => toolCallId,
+      toModelOutput: ({ toolCallId, output }: { toolCallId: string; output: unknown }) => ({ type: 'text' as const, value: toolCallId === output ? 'same' : 'different' }),
+    };
+    expect((await invokeTool('tap', tracked, { target: 'n4' }, extra, 'cli')).content).toEqual([{ type: 'text', text: 'same' }]);
+  });
+
   it('does not run a tool whose request was cancelled while queued', async () => {
     const execute = vi.fn(async () => 'never');
     const reason = new Error('cancelled before dispatch');

@@ -9,6 +9,7 @@ import { timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import { classifyError, ConfigurationError, errorMessage, exitCodeForCategory } from '@e2e-dev/core/lib/internal/errors';
+import { cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { processSecrets, redactError } from '@e2e-dev/core/lib/run/secrecy';
 import { claimSocket, isSocketListening, parseLine, readSocketLines } from '../../internal/local-socket.ts';
 import { onBun } from '../../internal/runtime.ts';
@@ -179,7 +180,7 @@ async function dispatchDaemonRequest(
         type: 'called',
         requestId: request.requestId,
         sessionId: called.sessionId,
-        tool: request.tool,
+        tool: called.tool ?? request.tool,
         ...(outputDir === undefined ? {} : { outputDir }),
         ...(called.errorCode === undefined ? {} : { errorCode: called.errorCode }),
         ...(called.errorCategory === undefined ? {} : { errorCategory: called.errorCategory }),
@@ -374,6 +375,12 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
 
       try {
         const reply = await output.duringCall(() => dispatchDaemonRequest(state, request, cancel.signal));
+        if (request.type === 'open' && reply.type === 'opened' && (cancel.signal.aborted || client.destroyed || client.writableEnded || client.readableEnded)) {
+          await state.host.close('cancelled by the user', reply.sessionId).catch(() => undefined);
+          state.updateMeta();
+          await writeReply(client, errorReply(cancelledError(), request.requestId));
+          return;
+        }
         await writeReply(client, reply);
       } catch (cause) {
         await writeReply(client, errorReply(cause, request.requestId));

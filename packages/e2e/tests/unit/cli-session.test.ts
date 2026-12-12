@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { tool, type ToolSet } from 'ai';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { classifyError } from '@e2e-dev/core/lib/internal/errors';
 import {
@@ -14,19 +16,25 @@ import {
   parseEngineOption,
   saveImagePart,
 } from '../../src/cli/session-args.ts';
+import { openOnDaemon, sendDaemonRequest } from '../../src/session/daemon/client.ts';
+import { serveSessionDaemon } from '../../src/session/daemon/daemon.ts';
+import { SessionHost } from '../../src/session/host.ts';
 import { sessionHints } from '../../src/session-tools/surface.ts';
 import { redactJsonValue, toolContract, unavailableSessionTool } from '../../src/session-tools/tools.ts';
 import {
+  daemonSocketPath,
   ensureSessionDir,
   findDaemonBySession,
   isPidAlive,
   pruneStaleMeta,
   readDaemonMeta,
   resolveSessionScope,
+  sessionAddress,
   writeDaemonMeta,
   type DaemonMeta,
 } from '../../src/session/daemon/socket.ts';
 import { ClientHello, DaemonReply, DaemonRequest, SESSION_PROTOCOL } from '../../src/session/daemon/wire.ts';
+import { gate } from '../helpers/gate.ts';
 
 const temps: string[] = [];
 
@@ -283,6 +291,94 @@ describe('wire schemas & socket metadata', () => {
     });
   });
 
+  it.each(['cancel', 'disconnect'])('closes an open that succeeded after a client %s', async (mode) => {
+    const cwd = makeTemp('e2e-late-');
+    const env = { E2E_SESSION_DIR: path.join(cwd, 'ipc') };
+    let onReady!: (meta: DaemonMeta) => void;
+    const ready = new Promise<DaemonMeta>((resolve) => { onReady = resolve; });
+    const started = gate();
+    const stop = new AbortController();
+    const open = vi.spyOn(SessionHost.prototype, 'open').mockImplementation(async (_, signal) => {
+      started.open();
+      await once(signal!, 'abort');
+      return { id: 'late', text: 'opened', target: 'fake', headed: false };
+    });
+    const close = vi.spyOn(SessionHost.prototype, 'close').mockResolvedValue({ closed: true, text: 'closed' });
+    const serving = serveSessionDaemon({ cwd, scope: cwd, env, version: 'test', signal: stop.signal, onReady });
+    const meta = await ready;
+    const socket = net.connect(meta.socket);
+    try {
+      socket.write(`${JSON.stringify({ type: 'hello', protocol: SESSION_PROTOCOL, version: 'test', token: meta.token })}\n`);
+      await once(socket, 'data');
+      socket.write('{"type":"open","requestId":"one","options":{}}\n');
+      await started.promise;
+      if (mode === 'disconnect') socket.destroy();
+      else {
+        socket.write('{"type":"cancel","requestId":"one"}\n');
+        const [chunk] = await once(socket, 'data') as [Buffer];
+        expect(JSON.parse(chunk.toString())).toMatchObject({ type: 'error', code: 'CANCELLED', requestId: 'one' });
+      }
+      await vi.waitFor(() => expect(close).toHaveBeenCalledWith('cancelled by the user', 'late'));
+    } finally {
+      socket.destroy();
+      stop.abort();
+      await serving;
+      open.mockRestore();
+      close.mockRestore();
+    }
+  });
+
+  it.each(['protocol', 'hello', 'extra hello', 'requestId'])('rejects a daemon reply with an unexpected %s', async (mode) => {
+    const cwd = makeTemp('e2e-wire-');
+    const address = sessionAddress(cwd, { E2E_SESSION_DIR: path.join(cwd, 'ipc') });
+    const socket = daemonSocketPath(address);
+    const hello = { type: 'hello', version: 'test', protocol: SESSION_PROTOCOL };
+    const server = net.createServer((client) => {
+      client.once('data', () => {
+        if (mode === 'extra hello') return client.end(`${JSON.stringify(hello)}\n${JSON.stringify(hello)}\n`);
+        client.write(`${JSON.stringify(mode === 'protocol' ? { ...hello, protocol: 0 } : hello)}\n`);
+        client.once('data', () => client.end(`${JSON.stringify(mode === 'hello' ? hello : { type: 'sessions', requestId: 'other', sessions: [], scope: cwd })}\n`));
+      });
+    });
+    server.listen(socket);
+    await once(server, 'listening');
+    try {
+      const meta = { ...address, socket, pid: process.pid, version: 'test', token: 'token', scope: cwd, cwd, startedAt: 'now', maxSessions: 1, sessions: [] };
+      await expect(sendDaemonRequest(meta, 'test', { type: 'list' })).rejects.toMatchObject({ code: 'SESSION_DAEMON_PROTOCOL' });
+    } finally {
+      server.close();
+    }
+  });
+
+  it('retries a rejected token only when the daemon metadata changes, with one connection per attempt', async () => {
+    const cwd = makeTemp('e2e-replaced-');
+    const env = { E2E_SESSION_DIR: path.join(cwd, 'ipc') };
+    const address = sessionAddress(cwd, env);
+    const socket = daemonSocketPath(address);
+    const meta = { ...address, socket, pid: process.pid, version: 'test', token: 'old', scope: cwd, cwd, startedAt: 'now', maxSessions: 1, sessions: [] };
+    writeDaemonMeta(address.meta, meta);
+    const tokens: string[] = [];
+    let connections = 0;
+    const server = net.createServer((client) => {
+      connections++;
+      client.once('data', (chunk: Buffer) => {
+        tokens.push(ClientHello.parse(JSON.parse(chunk.toString())).token);
+        writeDaemonMeta(address.meta, { ...meta, token: 'new' });
+        client.end('{"type":"error","category":"configuration","code":"POLICY_DENIED","message":"bad token"}\n');
+      });
+    });
+    server.listen(socket);
+    await once(server, 'listening');
+    try {
+      const options = { cwd, env, scope: cwd, version: 'test', closeAllCommand: 'close', signal: AbortSignal.timeout(2000) };
+      await expect(openOnDaemon(options, {})).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+      expect(tokens).toEqual(['old', 'new']);
+      expect(connections).toBe(2);
+    } finally {
+      server.close();
+    }
+  });
+
   it('refuses a session directory accessible by group or world on POSIX and indexes metadata by session ID', () => {
     const base = makeTemp('e2e-cli-sock-');
     const dir = path.join(base, 'sessions');
@@ -361,15 +457,31 @@ describe('wire schemas & socket metadata', () => {
 
   it('redacts a tool contract\'s name, description, signature, and schema strings', () => {
     const redact = (text: string): string => text.replaceAll('hunter2', '<secret:key>');
-    const tools: ToolSet = { lookup: tool({ description: 'Looks up hunter2.', inputSchema: z.object({ query: z.string().describe('the hunter2 value') }) }) };
+    const tools: ToolSet = { lookup: tool({ description: 'Looks up hunter2.', inputSchema: z.object({ hunter2: z.string().describe('the hunter2 value') }) }) };
     expect(toolContract('lookup_hunter2', tools['lookup']!, true, true, redact)).toEqual({
       name: 'lookup_<secret:key>',
       description: 'Looks up <secret:key>.',
-      signature: 'lookup_<secret:key> {query}',
+      signature: 'lookup_<secret:key> {<secret:key>}',
       readOnly: true,
       project: true,
-      inputSchema: expect.objectContaining({ properties: { query: { type: 'string', description: 'the <secret:key> value' } } }),
+      inputSchema: expect.objectContaining({ required: ['<secret:key>'], properties: { '<secret:key>': { type: 'string', description: 'the <secret:key> value' } } }),
     });
+  });
+
+  it('redacts schema keys in daemon replies, including nested literal data, while keeping keywords intact', () => {
+    const redact = (text: string) => text.replaceAll('key', '<secret:key>').replaceAll('properties', 'hidden');
+    const literal = { key: [{ key: 'key' }] };
+    const inputSchema = {
+      properties: { key: { default: literal, const: literal, enum: [literal], examples: [literal] } },
+      required: ['key'],
+      dependentRequired: { key: ['key'] },
+    };
+    const masked = { '<secret:key>': [{ '<secret:key>': '<secret:key>' }] };
+    expect(redactJsonValue({ inputSchema }, redact)).toEqual({ inputSchema: {
+      properties: { '<secret:key>': { default: masked, const: masked, enum: [masked], examples: [masked] } },
+      required: ['<secret:key>'],
+      dependentRequired: { '<secret:key>': ['<secret:key>'] },
+    } });
   });
 
   it.skipIf(process.platform === 'win32')('gives a symlinked config and its target one daemon scope', () => {

@@ -216,22 +216,35 @@ export function toolContract(
     signature: redact(toolSignature(name, tool)),
     readOnly,
     project,
-    inputSchema: redactJsonValue(toolJsonSchema(tool), redact) as JSONSchema7,
+    inputSchema: redactJsonValue(toolJsonSchema(tool), redact, undefined, 'schema') as JSONSchema7,
   };
 }
 
-/** Recursively redacts every string inside a JSON value, optionally skipping object keys matched by `skipKey`. */
+const SCHEMA_MAPS = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas', 'dependentRequired', 'dependencies']);
+const SCHEMA_VALUES = new Set(['default', 'const', 'enum', 'examples']);
+
+/** Keep wire fields and schema keywords intact. Schema maps and literal data have user-defined keys. */
 export function redactJsonValue(
   value: unknown,
   redact: (text: string) => string,
   skipKey?: (key: string, parent: Record<string, unknown>) => boolean,
+  mode: 'wire' | 'schema' | 'names' | 'data' = 'wire',
 ): unknown {
   if (typeof value === 'string') return redact(value);
-  if (Array.isArray(value)) return value.map((item) => redactJsonValue(item, redact, skipKey));
+  if (Array.isArray(value)) return value.map((item) => redactJsonValue(item, redact, skipKey, mode));
   if (typeof value === 'object' && value !== null) {
     const obj = value as Record<string, unknown>;
     return Object.fromEntries(
-      Object.entries(obj).map(([k, v]) => [k, skipKey?.(k, obj) === true ? v : redactJsonValue(v, redact, skipKey)]),
+      Object.entries(obj).map(([key, child]) => {
+        if (mode === 'wire' && skipKey?.(key, obj) === true) return [key, child];
+        const name = mode === 'names' || mode === 'data' ? redact(key) : key;
+        let next = mode;
+        if (mode === 'wire' && key === 'inputSchema') next = 'schema';
+        if (mode === 'names') next = 'schema';
+        if (mode === 'schema' && SCHEMA_MAPS.has(key)) next = 'names';
+        if (mode === 'schema' && SCHEMA_VALUES.has(key)) next = 'data';
+        return [name, redactJsonValue(child, redact, skipKey, next)];
+      }),
     );
   }
   return value;
@@ -288,7 +301,7 @@ export async function invokeTool(
     abortSignal: extra.signal,
     context: undefined,
   };
-  return resultFromOutput(tool, await resolveOutput(await tool.execute(input, options)), input);
+  return resultFromOutput(tool, await resolveOutput(await tool.execute(input, options)), input, options.toolCallId);
 }
 
 async function validateArgs(name: string, tool: ToolSet[string], args: Record<string, unknown>, gateway: SessionGateway): Promise<unknown> {
@@ -357,9 +370,9 @@ type ModelOutput = Awaited<ReturnType<NonNullable<Tool['toModelOutput']>>>;
  * text, and a `toModelOutput` that yields file parts as images. Anything
  * else is JSON, so a structured output is never lost.
  */
-export async function resultFromOutput(tool: ToolSet[string], output: unknown, input: unknown = undefined): Promise<McpToolResult> {
+export async function resultFromOutput(tool: ToolSet[string], output: unknown, input: unknown = undefined, toolCallId = 'mcp'): Promise<McpToolResult> {
   if (tool.toModelOutput !== undefined) {
-    const rendered = await tool.toModelOutput({ toolCallId: 'mcp', input, output });
+    const rendered = await tool.toModelOutput({ toolCallId, input, output });
     const content = contentFromModelOutput(rendered);
     if (content !== undefined) {
       return { content, ...(rendered.type === 'error-text' || rendered.type === 'error-json' ? { isError: true } : {}) };

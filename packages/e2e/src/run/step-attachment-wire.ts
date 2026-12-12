@@ -53,6 +53,7 @@ export const AttachReply = z.discriminatedUnion('type', [
   z.object({ type: z.literal('detail'), requestId, text: z.string(), tool: ToolContractSchema }),
   z.object({
     type: z.literal('result'),
+    tool: z.string().optional(),
     requestId,
     errorCode: z.string().optional(),
     errorCategory: z.enum(['configuration', 'infrastructure', 'test', 'internal', 'interrupted']).optional(),
@@ -84,6 +85,7 @@ export type AttachReply = z.infer<typeof AttachReply>;
 
 type AttachmentResult = Omit<Extract<AttachReply, { type: 'result' }>['result'], 'isError'> & {
   readonly isError?: boolean;
+  readonly tool?: string;
   /** The runner code of a failed call, when the worker reported one. */
   readonly errorCode?: string;
   /** The error category of a failed call, when the worker reported one. */

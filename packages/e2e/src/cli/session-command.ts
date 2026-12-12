@@ -88,7 +88,7 @@ export function registerSessionCommand(
     .option('--config <path>', 'config file (default: the nearest e2e.config.ts, .mts, .js, or .mjs)')
     .option('--target <name>', 'target name from the config; required when the config declares several')
     .option('--headed', 'show the UI while the session is open, when the engine supports it')
-    .option('--path <urlPath>', 'page of the app URL to open instead of its root, e.g. /settings')
+    .option('--path <urlPath>', 'page to open against the app URL or a device app.linkBase, e.g. /settings')
     .option('--test <spec>', 'run one test first (e.g. tests/checkout.e2e.ts:12) and stop on the screen where it ended')
     .option('--attach <id>', 'attach to a held test by the ID in its pause header; excludes other target flags')
     .option(

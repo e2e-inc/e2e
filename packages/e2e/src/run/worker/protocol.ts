@@ -359,7 +359,7 @@ type LogsReplyMessage = {
 export type StepAttachmentResponse =
   | { readonly kind: 'attach'; readonly opening: HeldTestOpening }
   | ({ readonly kind: 'detail' } & HeldTestToolDetail)
-  | { readonly kind: 'call'; readonly result: McpToolResult; readonly errorCode: string | undefined; readonly errorCategory?: SerializedError['category'] | undefined }
+  | { readonly kind: 'call'; readonly tool: string; readonly result: McpToolResult; readonly errorCode: string | undefined; readonly errorCategory?: SerializedError['category'] | undefined }
   | { readonly kind: 'detach'; readonly recording?: string }
   | { readonly kind: 'error'; readonly error: Pick<SerializedError, 'category' | 'code' | 'message'> };
 

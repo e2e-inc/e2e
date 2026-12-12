@@ -220,8 +220,10 @@ its session host, when the session closes or the open fails there. An open
 the CLI refuses for its flags sends none. It has the properties of `e2e_mcp_session`
 without `client` and `client_version`; `ended_by` is `agent` for
 `e2e session close`, `close --all` included, and `server` when the daemon
-shut down. The `e2e session` command itself sends `e2e_cli_session` like any
-other command.
+shuts down. The daemon honors `telemetry: false` in the project config.
+Foreground `e2e session` commands do not load that config. Each sends
+`e2e_cli_session` unless you [opt out](#opt-out) through the environment
+or your saved preferences.
 
 </Accordion>
 </AccordionGroup>

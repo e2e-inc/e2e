@@ -204,6 +204,7 @@ export class StepAttachmentRelay {
 
             return {
               ...call.result,
+              tool: call.tool,
               ...(call.errorCode === undefined ? {} : { errorCode: call.errorCode }),
               ...(call.errorCategory === undefined ? {} : { errorCategory: call.errorCategory }),
             };

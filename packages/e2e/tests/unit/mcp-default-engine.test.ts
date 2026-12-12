@@ -124,6 +124,7 @@ describe('loadEngine', () => {
       code: 'ENGINE_NOT_INSTALLED',
       message: expect.stringContaining(`npm install --prefix ${JSON.stringify(lookup.enginesDir)} @acme/absent e2e@${version} @e2e-dev/core@${version}\``),
     });
+    await expect(loadEngine({ package: '@acme/absent/web' }, { ...lookup, gateway: 'cli' })).rejects.toThrow('Then run e2e session open again.');
     install(lookup.cwd, 'engine', FACTORY);
     await expect(loadEngine({ package: 'engine', options: { device: { package: 'absent-cloud' } } }, lookup)).rejects.toMatchObject({
       code: 'ENGINE_NOT_INSTALLED',
@@ -138,6 +139,7 @@ describe('loadEngine', () => {
       cause: expect.objectContaining({ message: 'incompatible core' }),
       message: expect.stringContaining(`npm install --prefix ${JSON.stringify(lookup.enginesDir)} @acme/stale e2e@${version} @e2e-dev/core@${version}\``),
     });
+    await expect(loadEngine({ package: '@acme/stale/web' }, { ...lookup, gateway: 'cli' })).rejects.toThrow('Then run e2e session close --all and retry e2e session open.');
   });
 
   it('reports a package that is installed without a loadable entry, and looks no further for it', async () => {

@@ -111,12 +111,7 @@ test('completes checkout', async ({ ${fixtures} }) => {
 
 /** Runs one step command from the project directory. */
 function e2e(dir: string, ...args: string[]) {
-  const result = spawnSync(process.execPath, [CLI, ...args], {
-    cwd: dir,
-    env: ENV,
-    encoding: 'utf8',
-    timeout: 30_000,
-  });
+  const result = spawnSync(process.execPath, [CLI, ...args], { cwd: dir, env: ENV, encoding: 'utf8', timeout: 30_000 });
   expect(result.error).toBeUndefined();
   return result;
 }
@@ -241,17 +236,18 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
   });
 
   it('drives a held test through e2e session with CLI wording and the standalone tools --json shape', async () => {
-    const dir = project(`await screen.pause(); ${STEP}`);
+    const dir = project(`await screen.pause(); ${STEP}`, CONFIG.replace('secrets: {', "secrets: { key: 'checkout',"));
     const held = await pause(dir);
     const sessionDir = mkdtempSync(path.join(os.tmpdir(), 'e2e-attach-cli-'));
     chmodSync(sessionDir, 0o700);
     const env = { ...ENV, E2E_SESSION_DIR: sessionDir, E2E_TELEMETRY_DISABLED: '1', E2E_UPDATE_CHECK_DISABLED: '1' };
-    const session = (...args: string[]) => {
+    const run = (status: number, ...args: string[]) => {
       const result = spawnSync(process.execPath, [CLI, 'session', ...args], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
-      expect(result.status, `${args.join(' ')}\n${result.stdout}${result.stderr}`).toBe(0);
+      expect(result.status, `${args.join(' ')}\n${result.stdout}${result.stderr}`).toBe(status);
       return result.stdout;
     };
 
+    const session = (...args: string[]) => run(0, ...args);
     try {
       const { text } = JSON.parse(session('open', '--attach', held.id, '--json')) as { text: string };
       expect(text).toContain('Use e2e session close to detach.');
@@ -260,8 +256,14 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
 
       const listed = JSON.parse(session('tools', '--json')) as { tools: { name: string; project: boolean; readOnly: boolean }[] };
       expect(Object.keys(listed).toSorted()).toEqual(['ok', 'sessionId', 'target', 'tools']);
-      expect(listed.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['observe', 'tap', 'run_code', 'checkout_status']));
-      expect(listed.tools.find((tool) => tool.name === 'checkout_status')).toMatchObject({ project: true, readOnly: true });
+      expect(listed.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['observe', 'tap', 'run_code', '<secret:key>_status']));
+      expect(listed.tools.find((tool) => tool.name === '<secret:key>_status')).toMatchObject({ project: true, readOnly: true });
+
+      for (const suffix of ['status', 'unknown']) {
+        const reply = run(suffix === 'status' ? 0 : 2, 'call', `checkout_${suffix}`, '--json');
+        expect(reply).not.toContain('checkout');
+        expect(JSON.parse(reply)).toMatchObject({ ok: suffix === 'status', tool: `<secret:key>_${suffix}` });
+      }
 
       const detail = JSON.parse(session('tools', 'tap', '--json')) as { tool: { name: string; description: string; inputSchema: { properties: Record<string, unknown> } } };
       expect(Object.keys(detail).toSorted()).toEqual(['ok', 'sessionId', 'target', 'tool']);
@@ -438,6 +440,34 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
     }
   });
 
+  async function cancelStarted(client: Client, dir: string, session: string, tool: string, args: Record<string, unknown> = {}) {
+    const cancel = new AbortController();
+    const call = client.callTool({ name: 'call', arguments: { session, tool, args } }, { timeout: 25_000, signal: cancel.signal });
+    const cancelled = expect(call).rejects.toThrow();
+    try {
+      await vi.waitFor(() => expect(existsSync(path.join(dir, 'action-started'))).toBe(true), { timeout: 5_000 });
+    } finally {
+      cancel.abort();
+      await cancelled;
+    }
+  }
+
+  it('queues attached run_code until a cancelled project tool finishes', async () => {
+    const dir = project('await screen.pause();', CONFIG.replace("async () => 'ready'", `async (_, { abortSignal }) => {
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(new URL('./action-started', import.meta.url), '');
+      await new Promise(resolve => abortSignal.addEventListener('abort', resolve, { once: true }));
+      await new Promise(resolve => setTimeout(resolve, 300));
+      writeFileSync(new URL('./finished', import.meta.url), '');
+    }`));
+    const held = await pause(dir);
+    const { client } = await mcp(dir);
+    const { session } = await openSession(client, { attach: held.id });
+    await cancelStarted(client, dir, session, 'checkout_status');
+    const code = `return (await import('node:fs')).existsSync(${JSON.stringify(path.join(dir, 'finished'))});`;
+    expect((await invoke(client, 'call', { tool: 'run_code', args: { code } })).text).toContain('Returned: true');
+  });
+
   it('can observe the same session after cancelling an action in progress', async () => {
     const dir = project('await screen.pause();', `import { writeFileSync } from 'node:fs';
 ${CONFIG.replace('  video: true,', `  video: true,
@@ -457,20 +487,7 @@ ${CONFIG.replace('  video: true,', `  video: true,
       throw new Error(text);
     }
 
-    const cancel = new AbortController();
-    const call = client.callTool(
-      { name: 'call', arguments: { session, tool: 'tap', args: { target } } },
-      { timeout: 25_000, signal: cancel.signal },
-    );
-    const cancelled = expect(call).rejects.toThrow();
-
-    try {
-      await vi.waitFor(() => expect(existsSync(path.join(dir, 'action-started'))).toBe(true), { timeout: 5_000 });
-    } finally {
-      cancel.abort();
-      await cancelled;
-    }
-
+    await cancelStarted(client, dir, session, 'tap', { target });
     await vi.waitFor(() => expect(existsSync(path.join(dir, 'action-cancelled'))).toBe(true), { timeout: 5_000 });
     const observed = await invoke(client, 'call', { session, tool: 'observe' });
     expect(observed.isError, observed.text).toBe(false);

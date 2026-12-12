@@ -744,7 +744,7 @@ bunx e2e session close [--session <id>] [--all]
 | Subcommand | Description |
 | --- | --- |
 | `open` | Opens a session on a target from `e2e.config.ts`, a held test (`--attach <id>`), or an engine package without a config (`--engine` with `--url`, `--bundle-id`, `--app-path`, or `--app <json>`). Also accepts `--config`, `--target`, `--headed`, `--path`, `--test`, `--max-sessions`, and `--json`. |
-| `list` | Prints open sessions for the current scope, or across every live daemon with `--all`, which adds each session's scope (`SCOPE` column, `scope` in `--json`). `--all` excludes `--config`. |
+| `list` | Lists open sessions for the current scope. `list --json` includes `scope` for each session. `--all` queries every live daemon, adds a `SCOPE` column in text, and includes `skipped` in JSON if a daemon could not be queried. `--all` excludes `--config`. |
 | `tools [tool]` | Lists every tool available for the open session's config and engine, or prints one tool's full description and JSON Schema. Pass `--json` for machine-readable output. |
 | `call <tool> [args]` | Validates arguments against the tool's schema, runs the tool, and prints its redacted result. Pass a JSON object or `-` to read JSON from stdin; pass `--file <field=path>` (or `field=-` for stdin) for multi-line values such as `run_code`. Inline images from `screenshot` are saved to `--out <path>` or the session artifact directory and printed as file paths (pass `--inline-images` with `--json` to keep base64). |
 | `close` | Closes one session (or every open session with `--all`, which excludes `--session`), saving any running recording. A standalone session stops its engine, app processes, and services; an attached session detaches and leaves its test held. |
@@ -753,7 +753,7 @@ The daemon keeps the environment of the `open` that started it, so variables you
 
 With `--json`, every subcommand prints one JSON object with `ok`, on stdout. A failure, from the command, from its flags, or from the tool a `call` ran, is `{ "ok": false, "code", "category", "message" }`; a flag or argument the command rejects is `INVALID_ARGUMENT`. A `call` that failed once it reached an open session, its tool failing or not in the session's catalog, adds `sessionId`, `tool`, and `content`. `tools --json` prints `{ ok, sessionId, target, tools }`, or `{ ok, sessionId, target, tool }` for one tool, where each tool has `name`, `description`, `signature`, `readOnly`, `project`, and `inputSchema`. `close --json` prints `closed: false` when no session was open.
 
-A `SIGINT` during an in-flight `call` cancels only that call and exits `130`, leaving the session open. Tool action failures exit `1`; configuration, validation, or missing-session errors exit `2`; daemon or engine infrastructure failures exit `3`.
+A `SIGINT` during an in-flight `call` cancels only that call and exits `130`, leaving the session open. Tool action failures and JavaScript syntax errors in `run_code` (`INVALID_ARGUMENT`, category `test`) exit `1`. Configuration, argument validation, or missing-session errors exit `2`. Daemon or engine infrastructure failures exit `3`.
 
 #### `e2e run`
 
