@@ -300,6 +300,7 @@ workers: 4, // default: 1 in CI, else half the cores
 - 本地默认为 `max(1, floor(availableParallelism() / 2))`。
 - 引擎可能设置更低的上限。
 - 有多个工作进程时，根据[耗时历史](/ci#cache-the-timings-history)，每个测试目标中耗时最长的文件最先启动。使用 `--changed-since` 时，[最可能受影响的文件最先启动](/filters#start-the-likeliest-first)。
+- 自 `e2e` 0.27.0 起，当机器负载对于所运行的工作进程过高时，e2e 会发出警告。参阅[系统负载](/reference/reporters#system-load)。
 
 #### `fullyParallel`
 
@@ -472,6 +473,7 @@ targets: [
 | 选项 | 类型 | 默认值 |
 | --- | --- | --- |
 | [`url`](#url) | `string` | - |
+| [`basicAuth`](#basicauth) | `{ username: string; password: string \| Secret }` | - |
 | [`bundleId`](#bundleid) | `string` | - |
 | [`appPath`](#apppath) | `string` | - |
 | [`linkBase`](#linkbase) | `string` | - |
@@ -487,7 +489,7 @@ targets: [
 - `web()` 测试目标需要 `app.url`，不接受 `bundleId`、`appPath` 和 `launchArguments`。
 - `mobile()` 测试目标需要 `app.bundleId` 或 `app.appPath`。移动端测试目标尚不支持 `app.url`。
 - `desktop()` 测试目标需要 `app.bundleId` 或 `app.appPath`，不接受 `app.url` 和 `app.permissions`。同时设置两者时，它会启动 `appPath` 对应的构建产物，且 `bundleId` 必须指定该构建产物：在 macOS 上为其 bundle ID，在 Windows 上为其可执行文件名（带或不带 `.exe`，不区分大小写）。
-- `app.linkBase` 需要支持打开链接的引擎，例如 `mobile()`。
+- `app.linkBase` 用于 `mobile()`，由其进行校验；`web()`、`bidi()`、`electron()` 和 `desktop()` 会拒绝它。
 - `app` 或 `app.command` 中的未知键会导致失败，并提示可能想使用的键。
 
 <Note>
@@ -514,7 +516,30 @@ url: 'http://localhost:3000',
 | `INVALID_APP_URL` | 在 `127.0.0.1` 或 `[::1]` 之外的任何主机上使用端口 `0`，包括 `localhost`。 |
 | `INVALID_APP_URL` | 带有主机的 `file:` URL，或指向目录的 `file:` URL。 |
 | `INVALID_CONFIG` | `url` 使用端口 0，却没有要在该端口启动的内容（没有 `app.command`）。 |
-| `INVALID_CONFIG` | 在带有浏览器提供方、`connect`、`headers` 或 `basicAuth` 的 `web()` 测试目标上使用 `file:` URL，或在未声明 `fileApps` 的引擎上使用 `file:` URL。 |
+| `INVALID_CONFIG` | 在带有浏览器提供方、`connect`、`headers` 或 `basicAuth` 的 `web()` 测试目标上使用 `file:` URL，或在[拒绝文件](/reference/engine#validate)的引擎上使用 `file:` URL。 |
+
+#### `basicAuth`
+
+自 `e2e` 0.27.0 和 `@e2e-dev/web` 0.18.0 起可用。早期版本在引擎上设置：`web({ basicAuth })`，现在这会导致 `INVALID_CONFIG`。
+
+`url` 所在源的 HTTP Basic 凭据。浏览器收到该源的 `401` 质询时会使用它们应答。
+
+```ts
+import { secrets } from 'e2e';
+
+app: {
+  url: 'https://staging.example.com',
+  basicAuth: { username: 'staging', password: secrets.get('stagingPassword') },
+},
+```
+
+- `password` 是字符串或 [`secrets.get(name)`](#secrets-in-app-basicauth) 句柄。纯字符串会注册为机密值 `<target>.basicAuth.password`，因此会像已配置的机密值一样被脱敏。
+- 引擎在每个测试的上下文打开时获取解析后的密码，它转换成的 `Authorization` 请求头中的 base64 凭据也会被脱敏。
+- [`web()`](/reference/web#basicauth) 会发送该凭据，也会向 `credentialOrigins` 中的源发送。`bidi()` 会拒绝它。
+
+| 抛出的错误 | 触发条件 |
+| --- | --- |
+| `INVALID_CONFIG` | 没有 `url`、`file:` URL、`username` 为空或包含 `:`、`password` 为空、未知键、`secrets.get()` 的名称没有对应的 `secrets` 条目，或明文密码过短而无法脱敏。 |
 
 #### `bundleId`
 
@@ -524,7 +549,7 @@ url: 'http://localhost:3000',
 bundleId: 'com.example.app',
 ```
 
-设置为链接会导致 `INVALID_CONFIG`：测试应使用 `device.openLink` 打开链接。
+设置为链接会导致 `INVALID_CONFIG`：测试应使用 `context.openLink` 打开链接。
 
 #### `appPath`
 
@@ -546,23 +571,23 @@ linkBase: 'shopapp://', // app.open('/orders/42') opens shopapp://orders/42
 ```
 
 - 基址和路径之间用一个斜杠连接；纯协议（`shopapp://`）后不添加斜杠。
-- 传给 `app.open` 的绝对链接会按原样打开，包括自定义应用协议；`file:`、`data:`、`javascript:`、`view-source:`、`blob:` 和 `filesystem:` 链接会导致 `POLICY_DENIED`。
-- 没有 `linkBase` 时，设备上的 `app.open()` 只启动应用，不接受路径（`APP_URL_REQUIRED`）。
+- 传给 `app.open` 的绝对链接在 `http:`、`https:` 或链接基址自身的协议方案上按原样打开；其他任何协议方案都会导致 `POLICY_DENIED`。要打开其他应用的链接，请使用 [`context.openLink`](/reference/mobile#openlink)。
+- 没有 `linkBase` 时，设备上的 `app.open()` 启动应用，`app.open(path)` 仅接受网页 URL（传入路径会报 `APP_URL_REQUIRED`）。
 
 | 抛出的错误 | 触发条件 |
 | --- | --- |
-| `INVALID_CONFIG` | 引擎不支持打开链接（如 `web()` 测试目标）；值不是绝对 URL 或协议；包含查询或片段（包括空的 `?` 或 `#`）；有前导或尾随空白；或使用了 `file:`、`data:`、`javascript:`、`view-source:`、`blob:`、`filesystem:`。 |
-| `POLICY_DENIED` | `app.open` 收到了使用上述协议之一的绝对链接。 |
+| `INVALID_CONFIG` | 引擎不支持打开链接（如 `web()` 测试目标）；测试目标声明了 `app.url`；值不是绝对 URL 或协议；包含查询或片段（包括空的 `?` 或 `#`）；有前导或尾随空白；或使用了 `file:`、`data:`、`javascript:`、`view-source:`、`blob:`、`filesystem:`。 |
+| `POLICY_DENIED` | `app.open` 收到了使用除 `http:`、`https:` 和链接基址自身之外协议方案的链接，或包含凭据（`user:pass@`）的链接。 |
 
 #### `identity`
 
 用于生成回放缓存和会话条目键的稳定标识。
 
 ```ts
-identity: 'checkout-web', // default: the URL's origin and base path, else bundleId, else appPath
+identity: 'checkout-web', // default: the URL's origin and base path (a file: URL whole), else bundleId, else appPath
 ```
 
-设置稳定值，可以在不同预览 URL 或带版本的构建路径之间复用条目。使用[空闲端口](#free-ports)时，默认值根据声明中的 `:0` 推导，因此缓存和会话条目不会随端口变化。
+`file:` URL 没有源，因此其默认值为整个 URL。设置稳定值，可以在不同预览 URL 或带版本的构建路径之间复用条目。使用[空闲端口](#free-ports)时，默认值根据声明中的 `:0` 推导，因此缓存和会话条目不会随端口变化。
 
 <Note>
 不同应用必须使用不同标识。共享标识会让它们互相回放录制内容。
@@ -650,13 +675,13 @@ command: {
 | `log` | `'.e2e/logs/app.log'` | 丢弃输出 |
 | `reuseExisting` | `true` | `false` |
 
-- `executable` 通过 `PATH` 解析，绝不经过 shell 解释。
+- `executable` 通过 `PATH` 解析，绝不经过 shell 解释。在原生 Windows 上，这通常无法直接使用 `npm`、`npx` 和 `pnpm`：它们安装为 `.cmd` 命令垫片，只能通过 shell 启动。`executable: 'npm'` 会以 `spawn npm ENOENT` 失败，`'npm.cmd'` 则以 `spawn EINVAL` 失败。请使用 `node` 及其脚本启动服务器（例如 `executable: 'node', args: ['server.mjs']`），或按[快速开始](/quickstart)的建议在 WSL 中运行。
 - `args` 原样传递。`args` 和 `env` 值中的 `{port}` 会展开为 `url` 的端口。
 - `cwd` 相对于项目根目录解析。
 - 子进程仅继承 `PATH`、`HOME`、临时目录变量、`inheritEnv` 匹配的变量和 `command.env`。显式传入应用所需的内容。
 - `inheritEnv` 接受精确名称或以 `*` 结尾的前缀（`'STRIPE_*'`）。仅在变量已设置时复制它。`env` 优先于继承的值。
 - 每个 `args` 条目和 `env` 值都是字符串。值为 `undefined` 的 `env` 条目会被丢弃。
-- `env` 可以是接收 `{ services }` 的同步或异步函数，其中 `services` 与测试中可用的 [`services`](#services) 值相同（例如 `env: ({ services }) => ({ EMAIL_API_URL: services.email.url })`）。它在服务启动之后、任何应用命令启动之前调用：每次运行调用一次，每个 `e2e mcp` 会话调用一次，每个 `openHost` 宿主调用一次，共享该命令的所有测试目标只调用一次。其返回值按 `env` 对象的方式处理。
+- `env` 可以是接收 `{ services }` 的同步或异步函数，其中 `services` 与测试中可用的 [`services`](#services) 值相同（例如 `env: ({ services }) => ({ EMAIL_API_URL: services.email.url })`）。它在服务启动之后、任何应用命令启动之前调用：每次运行调用一次，每个 `e2e mcp` 会话调用一次，共享该命令的所有测试目标只调用一次。其返回值按 `env` 对象的方式处理。
 - 启用 `reuseExisting` 且进程已在运行时，该函数仍会执行，但该进程不会收到返回的变量，同时会打印一条提示。请为应用使用的服务分配固定端口，并以相同的值启动应用。
 - `startupTimeout` 先应用于 `env` 函数，再应用于 [`readyUrl`](#readyurl) 探测，两者各自享有完整时长。
 - `shutdownTimeout` 是强制终止前的宽限期。
@@ -708,13 +733,13 @@ app: { url: pathToFileURL('dist/index.html').href },
 
 - 导航仅允许打开该文件所在目录或其子目录中的 `file:` URL：`app.open('pages/about.html')`。该目录之外的文件以及任何目录都会在解析符号链接后返回 `POLICY_DENIED`。以 `/` 开头的路径指向磁盘根目录，因此请使用相对路径。
 - 该目录就是智能体可以读取的范围。请将该文件放在仅包含应用的文件夹中，不要放在与 `.env` 同级的项目根目录中。参阅[导航](/reference/security#navigation)。
-- 文件没有站点，也没有源。加载其他文档的框架不会出现在观察结果中，且 `environment` 默认为 `'test'`。
+- 文件没有站点，也没有源，且 `environment` 默认为 `'test'`。观察结果只在浏览器将框架显示为空白或 `srcdoc` 时才读取它，包括页面写入内容的空白框架（Firefox 会在页面 URL 下显示该框架，因此该处不会读取）；加载了其他文件的框架不会出现在观察结果中，即使它是在读取页面期间跳转到该文件的。
 - 智能体仅基于语义树工作：不会向其发送截图。`agent.assert` 使用 `vision: true` 时仅依据语义树判定，`vision: 'only'` 会返回 `POLICY_DENIED`，且 `agent.assert` 和失败时都不会保留截图。
 - 与文件应用配合使用的 `command` 需要配置 `readyUrl`，因为文件本身无法响应轮询。
-- 带有浏览器提供方或 `connect` 的 `web()` 测试目标会拒绝文件应用。引擎只有在[声明支持](/reference/engine#capabilities)时才会打开文件应用。
+- 带有浏览器提供方或 `connect` 的 `web()` 测试目标会拒绝文件应用，所有其他内置引擎也一样。自 `e2e` 0.27.0 起，核心对任何引擎都接受文件，并由引擎[拒绝自己无法打开的文件](/reference/engine#validate)：早期版本在引擎未声明 `fileApps` 时即拒绝。
 - `agent.act` 的录制内容以文件的绝对路径为键，因此仅在该文件位于同一路径时才会回放。
 
-浏览器引擎的 [`headers`](/reference/web#headers) 和 [`basicAuth`](/reference/web#basicauth) 作用域更窄，仅限 `url` 的源（协议、主机和端口，包括本次运行的空闲端口）以及你列出的源。参阅[请求凭据](/reference/security#request-credentials)。
+浏览器引擎的 [`headers`](/reference/web#headers) 和 [`basicAuth`](#basicauth) 作用域更窄，仅限 `url` 的源（协议、主机和端口，包括本次运行的空闲端口）以及你列出的源。参阅[请求凭据](/reference/security#request-credentials)。
 
 #### 空闲端口
 
@@ -754,7 +779,7 @@ output: 'test-results/e2e', // default: '.e2e'
 | `since-last-run.json` | 由 [`--since-last-run`](/reference/cli#since-last-run) 运行写入，即使排除了所有测试也会写入：记录每个通过或自行跳过的测试，以及对应的工作区状态。不带该标志的运行会移除它看到失败、未执行到或清理失败的测试 |
 | `videos/<session>/` | [`e2e mcp`](/reference/mcp#recording) 会话录制 |
 
-- 在测试开始前停止的运行不会在这里写入任何内容：`NO_TESTS`、收集错误、`UNSUPPORTED_ARTIFACT`、`NO_LAST_RUN`、应用命令无法启动，或被中断。只有 `since-last-run.json` 仍会写入。上次运行的 `report.json`、`ai-trace.json` 和 `results/` 保持不变，因此 `--last-failed` 仍读取最后一次实际执行过的运行。
+- 在测试开始前停止的运行不会在这里写入任何内容：`NO_TESTS`、收集错误、`NO_LAST_RUN`、应用命令无法启动，或被中断。只有 `since-last-run.json` 仍会写入。上次运行的 `report.json`、`ai-trace.json` 和 `results/` 保持不变，因此 `--last-failed` 仍读取最后一次实际执行过的运行。
 - `e2e mcp` 会话将其尝试的产物写入 `results/mcp/`，且从不清空该目录。
 - 无论 `output` 如何设置，回放缓存都保留在 [`cache.dir`](#dir) 中，因此移动结果目录不会移动录制内容。
 - `e2e init` 只为默认的 `.e2e/` 路径写入 `.gitignore` 条目。如果将 `output` 设为其他位置，请自行将该目录加入 `.gitignore`。
@@ -839,7 +864,7 @@ async putLink(link, { signal }) {
 | 产物 | 捕获时机 |
 | --- | --- |
 | 截图 | 只要引擎支持，失败的尝试都会捕获一张截图。内置的 `agent.assert` 无论判定结果如何都会捕获一张，除非设置了 `screenshot: false`。`app.screenshot('label')` 按需捕获整屏，`locator.screenshot('label')` 捕获单个元素。截图仅遮罩安全输入框。参阅[填入机密值后的截图](/reference/security#screenshots-after-a-secret-fill)。 |
-| 下载 | 通过 `browser.waitForDownload` 保存的文件，类型为 `download`，保留应用提供的原始内容。[下载](/reference/security#downloads)说明了运行器何时会遮罩其中的机密值。 |
+| 下载 | 通过 `context.waitForDownload` 保存的文件，类型为 `download`，保留应用提供的原始内容。[下载](/reference/security#downloads)说明了运行器何时会遮罩其中的机密值。 |
 | 视频 | 当 [`video`](#video) 模式录制该次尝试时。视频不遮罩任何内容。参阅[脱敏的边界](/reference/security#where-redaction-stops)。 |
 | 智能体记录 | 开启 [`--debug`](/reference/cli#debug-output) 时，每个规划执行的智能体步骤对应一份。 |
 
@@ -916,10 +941,10 @@ video: 'retain-on-failure', // default: 'off'
 
 #### 不支持录制的引擎
 
-任何测试开始之前，运行器都会评估每个测试目标。`video` 模式的设置位置决定不支持视频录制的引擎如何处理：
+在每次尝试的句柄打开时，`video` 模式的设置位置决定不支持视频录制的引擎如何处理：
 
-- 在配置顶层或通过 `--video` 设置：模式应用于引擎支持录制的测试目标。运行器会在规划阶段输出一条提示，列出不支持的测试目标，并在不录制视频的情况下运行它们。
-- 在测试目标上，或在将于该测试目标上运行的测试上设置：该模式是强制要求。如果测试目标的引擎不支持录制，运行会以 `UNSUPPORTED_ARTIFACT` 失败，并指出测试目标；如果是在测试上设置，还会指出测试。
+- 在配置顶层或通过 `--video` 设置：模式应用于句柄支持录制视频的测试目标；没有 `artifacts.startVideo` 的测试目标会在不录制视频的情况下运行，每个测试目标各输出一条提示。
+- 在测试目标上，或在将于该测试目标上运行的测试上设置：该模式是强制要求。没有 `artifacts.startVideo` 的句柄会使尝试以 `UNSUPPORTED_CAPABILITY` 失败。
 
 只有会在某次尝试中录制的模式才算提出了要求：如果所有测试的最终模式都是 `off`，或是 `retries: 0` 下的重试模式，运行就不会向引擎提出录制要求。
 
@@ -1253,7 +1278,6 @@ export default defineConfig({
 
 - `e2e run` 和 `e2e explore`：服务在所有应用命令启动之前按键顺序启动，并在应用命令停止之后按逆序停止。
 - `e2e mcp`：服务在某个配置文件的第一个会话启动时启动，并在该文件的最后一个会话关闭时停止。
-- `openHost`：服务在宿主打开时启动，并在 `host.close()` 中停止。
 
 如果某个服务启动失败，所有已启动的服务都会被停止。设为 `undefined` 的条目不会启动任何服务，其在测试中的值为 `undefined`。
 
@@ -1352,28 +1376,28 @@ secrets: {
 
 #### `secrets.get()`
 
-返回配置条目对应的不透明 `Secret`。
+按名称返回 `config.secrets` 中条目的不透明 `Secret` 引用。
 
 ```ts
 await screen.getByLabel('API key').fill(secrets.get('apiKey'));
 ```
 
-- 它没有明文访问器，只能传给 `locator.fill` 和 `agent.act` 的参数。
-- 运行器填充字段，在每次观察中遮罩该值，并在日志、追踪记录和报告中对其脱敏。
-- 未配置的名称会抛出 `SECRET_UNAVAILABLE`。
+- 它没有明文访问器，只能传给 `locator.fill`、`agent.act`、`agent.assert` 和 `agent.waitFor` 的参数，以及 `app.basicAuth.password`。
+- `locator.fill`、`agent.act` 和 `app.basicAuth` 会根据当前活动运行的 `config.secrets` 解析该引用，在每次观察中遮罩该值，并在日志、追踪记录和报告中对其脱敏。`agent.assert` 和 `agent.waitFor` 的参数仅校验该名称已配置；其机密值绝不会被填入。
+- 未配置的名称（包括凭据的密码，它应使用 `credentials.user(name).password`）在测试步骤中使用时会抛出 `SECRET_UNAVAILABLE`。
+- 将该引用转为字符串或 JSON（模板字面量、`String()`、`+`、`JSON.stringify`）会抛出 `INVALID_CONFIG`。
 
-#### 引擎选项中的机密值
+#### `app.basicAuth` 中的机密值
 
-在 `e2e.config.ts` 求值期间、任何运行开始之前，`secrets.get(name)` 返回按名称引用的对象，引擎选项可以持有它。
+`secrets.get(name)` 返回按名称引用的对象，[`app.basicAuth`](#basicauth) 可以持有它。
 
 ```ts
-engine: web({ basicAuth: { username, password: secrets.get('previewPassword') } }),
+app: { url, basicAuth: { username, password: secrets.get('previewPassword') } },
 ```
 
-- 引擎声明该引用。如果没有同名 `secrets` 条目，配置加载会以 `INVALID_CONFIG` 失败。凭据的密码不属于此类条目：请在 `secrets` 下声明引擎选项需要的值。
-- 引擎在每次尝试开始时解析该值，因此提供方每次都会重新运行。该值随后加入本次尝试的脱敏范围。它传给引擎而非页面，因此不受字段填充时的截图限制。
-- 摘要仅记录名称。
-- 引用不是值。将其转换为字符串（模板字面量、`String()`、`+`、`JSON.stringify`）会抛出 `INVALID_CONFIG`。将引用放在 `app.command` 的 `args` 条目或 `env` 值中也一样，这些位置只接受字符串和占位符。如果某个字符串需要实际值，例如应用的 API 密钥，请自行从 `process.env` 读取。
+- 如果没有同名 `secrets` 条目，配置加载会以 `INVALID_CONFIG` 失败。凭据的密码不属于此类条目：请在 `secrets` 下声明该值。
+- e2e 在每个测试的上下文打开时解析该值，因此提供方每次都会重新运行。该值随后加入本次尝试的脱敏范围。它传给引擎而非页面，因此不受字段填充时的截图限制。
+- `app.command` 的 `args` 条目或 `env` 值只接受字符串和占位符，因此在这些位置传入 `secrets.get()` 引用会抛出 `INVALID_CONFIG`。如果某个字符串需要实际值，例如应用的 API 密钥，请自行从 `process.env` 读取。
 
 ### cache
 
@@ -1447,7 +1471,7 @@ cache: { strict: true }, // default: false
 - `REPLAY_MISSING` 自 `e2e` 0.27.0 起可用：早期版本会实时运行没有可回放录制的步骤。
 - 与 `mode: 'off'` 同用会导致 `INVALID_CONFIG`。`--no-cache` 仍会覆盖设置了该选项的配置。
 - `agent.assert`、`agent.waitFor` 和 `agent.extract` 仍会调用模型。
-- 仅在使用缓存的场景生效：`e2e explore`、`e2e mcp` 会话（[`open_session {test}`](/reference/mcp#running-a-test) 除外）和 `openHost` 会话不使用缓存，因此它们仍会实时运行 `agent.act`。
+- 仅在使用缓存的场景生效：`e2e explore` 和 `e2e mcp` 会话（[`open_session {test}`](/reference/mcp#running-a-test) 除外）不使用缓存，因此它们仍会实时运行 `agent.act`。
 - 设置了 `cache: 'off'` 的[执行器](/executors)会让其 `act` 步骤以 `REPLAY_MISSING` 失败。
 
 参阅[录制内容过期时失败](/cache#fail-on-a-stale-recording)。
@@ -1478,7 +1502,7 @@ cache: { strict: true }, // default: false
 
 | 设置 | 顺序 |
 | --- | --- |
-| 基础 URL | 测试目标的 `app.url`，否则首次导航时抛出 `APP_URL_REQUIRED`。运行器不读取 `APP_URL`；脚手架生成的配置自行读取它 |
+| 基础 URL | 测试目标的 `app.url`，对 `web()` 和 `bidi()` 在加载配置时必填（缺失则报 `INVALID_CONFIG`）；没有 `app.url` 的设备上，`app.open(path)` 使用 [`app.linkBase`](#linkbase)；[`app.open()`](/reference/app#open) 可以在没有 URL 时启动固定的移动端、Electron 或桌面端应用 |
 | 内置智能体模型 | `agents.<name>.model`，否则获取 `agent` 时抛出 `MODEL_UNAVAILABLE` |
 | 自定义执行器模型 | `agents.<name>.model`，或执行器自带的模型；两个值不同时会导致 `INVALID_CONFIG` |
 | 模型凭据 | 提供方包自己的变量，或构建时传入的密钥，由提供方在首次模型调用时读取 |
@@ -1592,9 +1616,9 @@ export interface E2EConfig<Services = Readonly<Record<string, unknown>>> {
     toPass?: PassOptions;
     toHaveScreenshot?: Pick<ScreenshotOptions, 'threshold' | 'maxDiffPixels' | 'maxDiffPixelRatio'>;
   };
-  /** The older spelling of `expect.timeout`. */
+  /** @deprecated Use `expect.timeout`. */
   assertionTimeout?: number;
-  /** The older spelling of `expect.toPass`. */
+  /** @deprecated Use `expect.toPass`. */
   toPass?: PassOptions;
   cleanupTimeout?: number;
   retries?: number;

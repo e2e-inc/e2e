@@ -116,7 +116,7 @@ ngrok では `'ngrok-skip-browser-warning': '1'` を使います。
 `headers` を設定すると、ブラウザの HTTP キャッシュが無効になり、Service Worker がブロックされます。
 </Note>
 
-HTTP Basic 認証には `basicAuth` を使います。
+HTTP Basic 認証には `app.basicAuth` を設定します。
 ブラウザは、`app.url` のオリジンと `credentialOrigins` の各オリジンからの `401` チャレンジに応答します。
 WebKit では、これらのオリジンのいずれかがデフォルトポート（ポートを省略した `https://` URL など）を使うか、
 IPv6 ホストを持つ場合、どのオリジンからのチャレンジにも応答します。
@@ -130,10 +130,11 @@ import { web } from '@e2e-dev/web';
 export default {
   targets: [
     {
-      engine: web({
+      engine: web(),
+      app: {
+        url: 'https://staging.example.com',
         basicAuth: { username: 'preview', password: secrets.get('previewPassword') },
-      }),
-      app: { url: 'https://staging.example.com' },
+      },
     },
   ],
   secrets: { previewPassword: () => process.env.PREVIEW_PASSWORD ?? '' },
@@ -142,12 +143,12 @@ export default {
 
 エンジンは各試行の開始時にシークレットを解決し、ランナーはレポート、ログ、エージェントの入力からその値を除きます。
 未宣言の名前は、設定の読み込み時に `INVALID_CONFIG` で失敗します。
-通常の文字列のパスワードも使えますが、e2e が秘匿するのは `secrets.get` のパスワードだけです。
+通常の文字列のパスワードも使え、同じように秘匿されます。`e2e` 0.27.0 および `@e2e-dev/web` 0.18.0 より前では、`basicAuth` は `web()` のオプションでした。
 
 ## ビューポート
 
 ターゲットにビューポートを設定すると、そのサイズでスイートを実行できます。
-テスト中に `browser.setViewport()` を呼ぶこともできます。
+テスト中に `context.setViewport()` を呼ぶこともできます。
 エージェントは [`resize_viewport`](/reference/agent#action-tools) ツールでサイズを変更します。
 
 ### ターゲットごとに 1 つのサイズを設定する
@@ -201,11 +202,11 @@ headed 実行や、ライブビューの隅に 1280 × 720 のページが表示
 
 ローカルの headed 起動では、小さなウィンドウが開きます。
 ホスト型ブラウザでは、サービスに要求したウィンドウサイズを使います。
-`browser.setViewport` も引き続き使えます。
+`context.setViewport` も引き続き使えます。
 
 ### テスト中にサイズを変更する
 
-`browser.setViewport` は、試行の残りの期間でページのサイズを変更します。
+`context.setViewport` は、試行の残りの期間でページのサイズを変更します。
 `app.restart()` や `app.clearState()` の後も維持されます。
 1 つのテストでサイズ変更前後のレイアウトを確認するときに使います。
 
@@ -213,11 +214,11 @@ headed 実行や、ライブビューの隅に 1280 × 720 のページが表示
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('the menu collapses on a narrow screen', async ({ app, screen, browser }) => {
+test('the menu collapses on a narrow screen', async ({ app, screen, context }) => {
   await app.open('/');
   await expect(screen.getByRole('navigation')).toBeVisible();
 
-  await browser.setViewport({ width: 390, height: 844 });
+  await context.setViewport({ width: 390, height: 844 });
   await expect(screen.getByRole('button', 'Menu')).toBeVisible();
   await expect(screen.getByRole('navigation')).toBeHidden();
 });

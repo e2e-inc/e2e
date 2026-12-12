@@ -1,13 +1,13 @@
 ---
 title: 桌面端
-description: "@e2e-dev/desktop（原生 macOS 与 Windows 应用实验性引擎）的 API 参考，包含选项、desktop 测试夹具，以及输入、按键和窗口的行为说明。"
+description: "@e2e-dev/desktop（原生 macOS 与 Windows 应用实验性引擎）的 API 参考，包含选项、context 成员，以及输入、按键和窗口的行为说明。"
 keywords: [macOS, Mac, Windows, native app]
 ---
 
-`@e2e-dev/desktop` 是面向原生 macOS 和 Windows 应用的引擎。它通过辅助功能树读取并驱动应用，并提供 `desktop` 测试夹具。`agent`、`app`、`screen` 和 `expect` 的用法与其他平台一致；本页介绍桌面端测试目标特有的内容。
+`@e2e-dev/desktop` 是面向原生 macOS 和 Windows 应用的引擎。它通过辅助功能树读取并驱动应用，并向 `context` 添加成员，例如 `context.closeApp()` 和 `context.keyboard`。`agent`、`app`、`screen` 和 `expect` 的用法与其他平台一致；本页介绍桌面端测试目标特有的内容。
 
 <Warning>
-  **桌面端支持处于实验阶段**。在稳定之前，`desktop()` 选项、`desktop` 测试夹具以及引擎行为可能在任何版本（包括补丁版本）中发生变化。请在 `package.json` 中将 `@e2e-dev/desktop` 固定到精确版本（不要使用 `^`），并在升级前阅读[发布说明](https://github.com/e2e-inc/e2e/releases)。
+  **桌面端支持处于实验阶段**。在稳定之前，`desktop()` 选项、它添加到 `context` 的成员以及引擎行为可能在任何版本（包括补丁版本）中发生变化。请在 `package.json` 中将 `@e2e-dev/desktop` 固定到精确版本（不要使用 `^`），并在升级前阅读[发布说明](https://github.com/e2e-inc/e2e/releases)。
 </Warning>
 
 该引擎支持 macOS 13 及更高版本，以及 x64 架构的 Windows 10 及更高版本。它在 Mac 上读取 macOS 辅助功能树，在 Windows 上读取 UI Automation。其平台取决于配置加载时所在的操作系统（`macos` 或 `windows`）。包含桌面端测试目标的配置仍可在 Linux 上加载，使用 `--target` 选择其他测试目标时也能正常运行。如果运行包含桌面端测试目标，在任何测试开始前就会以 `UNSUPPORTED_CAPABILITY` 停止。
@@ -65,7 +65,6 @@ desktop({ physicalInput: true, maxDepth: 32 });
 | `INVALID_CONFIG` | `settle` 不是非负整数毫秒数或 `false`。 |
 | `INVALID_CONFIG` | `maxDepth` 不是 1 到 50 之间的整数。 |
 | `INVALID_CONFIG` | `attach` 不是布尔值。 |
-| `INVALID_CONFIG` | 在测试运行中将 `attach` 设为 `true`：仅不运行测试的 `e2e mcp` 会话支持此选项。在工作进程启动时失败。 |
 | `INVALID_CONFIG` | 在 Windows 上将 `attach` 设为 `true`（Windows 尚不支持附加到已运行实例）。在工作进程启动时失败。 |
 
 #### `snapshot`
@@ -131,22 +130,22 @@ readonly attach?: boolean | undefined;
 }
 ```
 
-仅用于 macOS 上的 `e2e mcp` 会话。`app.open()` 会附加到你已经运行的应用实例（保留你的文档和已登录账号），而不会启动新实例。
+仅限 macOS。`app.open()` 会附加到你已经运行的应用实例（保留你的文档和已登录账号），而不会启动新实例。自 `@e2e-dev/desktop` 0.2.0 起，测试运行也接受此选项：早期版本在 `e2e mcp` 会话之外会拒绝它。
 
-- 该实例保持原样：不会被置前，也不会传入任何启动参数或环境变量。
-- 关闭会话后，该实例会继续运行。`desktop.closeApp()` 会拒绝退出它，后续运行的清理逻辑也不会终止它。
+- 该实例不会被置前，也不会传入任何启动参数或环境变量。
+- 关闭会话或结束测试后，该实例会继续运行。`context.closeApp()` 会拒绝退出它，后续运行的清理逻辑也不会终止它。
 - 如果当前没有实例在运行，`app.open()` 会像未设置 `attach` 时一样启动一个新实例，并在会话关闭时退出它。
-- 没有任何打开窗口的实例会以空屏幕打开。
+- 对于没有打开窗口的实例（例如访达），当它是该应用唯一运行的实例时，会收到与点击其程序坞图标相同的重新打开事件。应用保持在后台，会话会在它显示的窗口上打开。其他情况下，或对于不打开窗口的实例（例如菜单栏应用），会话会不带窗口打开，仅包含该应用的[状态栏项目](#status-items)。
 - 如果有多个实例同时运行，会附加到位于前台的那个；如果都不在前台，则以 `INVALID_STATE` 失败。
 - 对于 `appPath` 测试目标，只有从该应用包启动的实例才符合条件。对于 `bundleId` 测试目标，任何具有该 bundle ID 的实例均符合条件。
 - 由其他 e2e 运行或会话启动的实例绝不计入：它们会在各自运行结束时退出。
-- 测试运行（`e2e run`、`openHost`、`open_session {test}`）会拒绝此选项：测试必须从引擎启动的全新实例开始，避免任何测试读取或修改你自己的应用实例及其数据。
+- 使用附加模式的测试会读取并修改你自己的应用实例及其数据。请勿将其用于 CI，也不要放入期望全新应用的测试套件中。
 
 | 抛出错误 | 触发条件 |
 | --- | --- |
 | `INVALID_STATE` | `app.open()`：有多个实例正在运行且没有一个位于前台；或者已有实例正在运行且测试目标声明了 `launchArguments`（无法向已运行的实例传入启动参数）。 |
-| `ENGINE_FAILURE` | `app.open()`：屏幕处于锁定状态、会话等待窗口期间该实例退出，或该实例在 10 秒内未能显示辅助功能可读的窗口。 |
-| `UNSUPPORTED_CAPABILITY` | 对会话附加的实例调用 `desktop.closeApp()`。 |
+| `ENGINE_FAILURE` | `app.open()`：屏幕处于锁定状态、会话等待窗口期间该实例退出，或它启动的实例、或它附加到的带有打开窗口的实例在 10 秒内未能显示辅助功能可读的窗口。附加到的无窗口实例则会改为在空屏幕上打开。 |
+| `UNSUPPORTED_CAPABILITY` | 对会话附加的实例调用 `context.closeApp()`。 |
 
 与智能体观察的任何屏幕一样，模型会读取所附加实例显示的内容（例如你的消息和文档）。详见[安全](/reference/security#attached-desktop-apps)。
 
@@ -170,10 +169,11 @@ export default {
 - [`app.bundleId`](/reference/config#bundleid) 指定已安装的应用。在 macOS 上是其 bundle ID 或名称，例如 `com.apple.calculator`。在 Windows 上是可执行文件名称（可带或不带 `.exe`），例如 `mspaint`：引擎会依次在注册表的 App Paths 和应用获得的 `PATH` 中查找。
 - 同时指定两者时，会启动 `appPath` 对应的构建产物，且 `bundleId` 必须指向该产物：在 macOS 上为其 bundle ID，在 Windows 上为其文件名（不区分大小写）。
 - 在 Windows 上，支持由启动器（launcher）启动应用后自身退出的模式。引擎每 50 毫秒查找一次窗口：先检查启动进程自身，再检查它直接或间接启动的子进程。最先找到窗口的进程即被视为被测应用。因此，如果启动器自身显示窗口（如启动画面）或启动了显示窗口的其他程序（如更新程序），该进程会被当作被测应用。
-- [`app.launchArguments`](/reference/config#launcharguments) 会传入每次启动。与 iOS 一样，对象条目会被转换为 `-name value`，因此在 macOS 上 `{ AppleLanguages: ['fr'] }` 会以法语打开应用。
+- [`app.launchArguments`](/reference/config#launcharguments) 会传入每次启动。在 macOS 上，与 iOS 一样，对象条目会被转换为 `-name value`，因此 `{ AppleLanguages: ['fr'] }` 会以法语打开应用。Windows 测试目标只接受列表；传入对象在加载配置时会报 `INVALID_CONFIG`。
 - 在 macOS 上，每次启动还会首先附加 `-ApplePersistenceIgnoreState YES`，避免恢复应用上次退出时保存的窗口或文档。Windows 没有类似开关，因此会恢复窗口的应用仍会按自身行为恢复。
 - `app.open()` 会先退出引擎此前启动的实例，再重新启动应用。除非使用 `--headed` 运行或开启了 [`physicalInput`](#physicalinput)，否则应用会保持在后台运行。
-- 你手动打开的应用实例不会被干扰，引擎也不会读取或驱动它，除非是在启用了 [`attach`](#attach) 的 `e2e mcp` 会话中。对于单实例应用，启动请求会转交给已运行的实例，因此 `app.open()` 会失败并指出该实例：请先手动退出它，或从测试目标未配置 `launchArguments` 的 `e2e mcp` 会话中附加到该实例。
+- 在 macOS 上，没有程序坞图标的应用一旦其[状态栏项目](#status-items)可读即视为已打开，无需窗口。自 `@e2e-dev/desktop` 0.2.0 起可用：早期版本在应用未列出任何窗口时会失败。
+- 你手动打开的应用实例不会被干扰，引擎也不会读取或驱动它，除非启用了 [`attach`](#attach)。对于单实例应用，启动请求会转交给已运行的实例，因此 `app.open()` 会失败并指出该实例：请先手动退出它，或从未配置 `launchArguments` 的测试目标附加到该实例。
 - 每个测试结束时都会退出应用，并一并结束由应用启动且仍在运行的子进程（例如辅助工具）。在 macOS 上通过 LaunchServices（`NSWorkspace`、`open`）打开的其他应用，或在 Windows 上通过其他已运行进程打开的应用，均不在其列，会继续运行。
 - 暂不支持 `app.clearState()` 和 `app.back()`。
 
@@ -182,7 +182,7 @@ export default {
 | `INVALID_CONFIG` | 加载配置时：设置了 `app.url`；`app.bundleId` 和 `app.appPath` 均未设置；`app.appPath` 既不以 `.app` 结尾也不以 `.exe` 结尾；或设置了 `app.permissions`。 |
 | `UNSUPPORTED_CAPABILITY` | 在 macOS 和 Windows 以外的操作系统上运行包含此测试目标的任务。会在任何测试开始前失败。 |
 | `ENGINE_FAILURE` | 启动工作进程时：启动 e2e 的宿主应用没有辅助功能权限；原生驱动加载失败；或 `appPath` 指向的构建产物无法启动（另一操作系统的构建、bundle ID 与 `bundleId` 不一致的应用包、因构建中断导致可执行文件缺失或复制时丢失执行权限的应用包，或非文件或名称与 `bundleId` 不一致的 `.exe`）。 |
-| `ENGINE_FAILURE` | 调用 `app.open()` 时：找不到对应 `bundleId` 或 `appPath` 的应用、应用启动后立即退出、10 秒内未出现任何窗口、屏幕处于锁定状态，或无法通过辅助功能读取其窗口。 |
+| `ENGINE_FAILURE` | 调用 `app.open()` 时：找不到对应 `bundleId` 或 `appPath` 的应用、macOS 拒绝为始终运行的应用（例如访达）启动第二个实例（消息会提示附加到正在运行的实例）、应用启动后立即退出、10 秒内未出现任何窗口（在 macOS 上，对于无程序坞图标的应用：既没有窗口也没有状态栏项目）、屏幕处于锁定状态，或无法通过辅助功能读取其窗口。 |
 
 #### 环境变量
 
@@ -220,20 +220,22 @@ macOS 自带应用、Mac App Store 应用以及带有 `restrict` 签名标志的
 | `keyboard` | 向当前获得焦点的控件发送 `type` 和 `press`。[`screen.keyboard`](/reference/screen#keyboard) 会先将该屏幕对应的窗口设为应用的主键窗口。详见[按键](#keys)。 |
 | `screens` | 每个窗口都是测试 [`context` 的一个屏幕](/reference/context)：支持 `context.screens()` 和 `context.waitForScreen()`，以及每个屏幕上的 `title`、`isClosed`、`isActive`、`activate` 和 `close`。不支持 `newScreen` 和 `context.create()`：引擎每个测试只运行一个应用。 |
 | `locate` | 除 `getByPlaceholder` 外的全部 `screen` 查询。 |
-| `validateApp` | 详见[被测应用](#the-app-under-test)。 |
-| `session` | 仅支持 `restart`。没有 `open`：`app.open()` 通过 `restart` 实现全新启动。 |
-| `artifacts` | 支持截图，且会将密码字段涂黑。不支持视频：收集测试时会拒绝 `video: 'on'`。 |
-| `state` | 未声明。收集测试时会拒绝 `test.setup` 会话，因为引擎不保存状态。 |
+| `validate` | 详见[被测应用](#the-app-under-test)。 |
+| `restart` | 唯一的导航成员。`app.open()` 通过 `restart` 实现全新启动。 |
+| `artifacts` | 支持截图，且会将密码字段涂黑。不支持视频：在测试目标或测试上设置 `video` 模式会使尝试以 `UNSUPPORTED_CAPABILITY` 失败。 |
+| `storage` | 未声明。收集测试时会拒绝 `test.setup` 会话，因为引擎不保存状态。 |
 | 工作进程 | 每个桌面端测试目标使用单个工作进程。 |
 
-### desktop 测试夹具
+### 上下文成员
 
-`desktop` 用于对桌面和应用本身执行操作，而非操作屏幕上的单个控件。
+自 `@e2e-dev/desktop` 0.2.0 起可用。早期版本将这些成员放在 `desktop` 测试夹具上，该夹具仍可使用（已弃用），并具有相同的成员和 `platform`。
+
+桌面端测试目标的 `context` 用于对桌面和应用本身执行操作，而非操作屏幕上的单个控件。
 
 ```ts
-test('quits and reopens', async ({ app, desktop, screen }) => {
+test('quits and reopens', async ({ app, screen, context }) => {
   await app.open();
-  await desktop.closeApp();
+  await context.closeApp();
   await app.open();
   await expect(screen.getByRole('button', 'Sign in')).toBeVisible();
 });
@@ -242,13 +244,13 @@ test('quits and reopens', async ({ app, desktop, screen }) => {
 | 成员 | 返回值 |
 | --- | --- |
 | [`platform`](#platform) | `'macos' \| 'windows'` |
-| [`windows`](#windows) | `Promise<readonly DesktopWindow[]>` |
-| [`waitForWindow`](#waitforwindow) | `Promise<DesktopWindow>` |
-| [`window`](#window) | `Promise<DesktopWindow>` |
+| `metadata` | `DesktopMetadata`：`{ driverVersion }` |
 | [`keyboard`](#keyboard) | `{ press, type }` |
 | [`closeApp`](#closeapp) | `Promise<void>` |
 
-每个异步成员都会记录为一个名为 `desktop.<method>` 的步骤，受 [`actionTimeout`](/reference/config#actiontimeout) 限制。`waitForWindow` 和 `window` 接受以毫秒为单位的 `timeout` 选项以覆盖该超时。相关类型定义见[类型](#types)。
+每个异步成员都会记录为一个名为 `context.<method>` 的步骤，受 [`actionTimeout`](/reference/config#actiontimeout) 限制。相关类型定义见[类型](#types)。
+
+已弃用的 `desktop` 测试夹具还包含 [`windows`](#windows)、[`waitForWindow`](#waitforwindow) 和 [`window`](#window)，这些成员不在 `context` 上：屏幕已替代它们。它们记录为 `desktop.<method>`，`waitForWindow` 和 `window` 接受以毫秒为单位的 `timeout` 选项以替代 `actionTimeout`。
 
 | 抛出错误 | 触发条件 |
 | --- | --- |
@@ -262,7 +264,7 @@ readonly platform: DesktopPlatform;
 ```
 
 ```ts
-expect(desktop.platform).toBe('macos'); // 'windows' on Windows
+expect(context.platform).toBe('macos'); // 'windows' on Windows
 ```
 
 #### `windows`
@@ -271,14 +273,14 @@ expect(desktop.platform).toBe('macos'); // 'windows' on Windows
 windows(): Promise<readonly DesktopWindow[]>;
 ```
 
-自 `@e2e-dev/desktop` 0.2.0 起已弃用：请改用 [`context.screens()`](/reference/context#screens)。最早将于 2027 年 6 月 7 日移除。
+仅存在于已弃用的 `desktop` 测试夹具上，自 `@e2e-dev/desktop` 0.2.0 起已弃用：请改用 [`context.screens()`](/reference/context#screens)。最早将于 2027 年 6 月 7 日移除。
 
 ```ts
 const windows = await desktop.windows();
 ```
 
 - 列出引擎所启动或[附加](#attach)的应用实例的所有窗口；应用未运行时返回空数组。
-- 只要窗口保持打开，同一窗口始终对应同一个对象。
+- 在同一次测试中，只要窗口保持打开，同一窗口始终对应同一个对象。
 - 当窗口处于录制或共享状态时，macOS 27 会在标题栏放置一个窗口共享按钮及其专属小窗口。引擎不会读取这两者：按钮属于窗口边框控件，小窗口也不会被列入。
 - 窗口支持的方法见[窗口与活动窗口](#windows-and-the-active-window)。
 
@@ -288,7 +290,7 @@ const windows = await desktop.windows();
 waitForWindow(trigger: () => Promise<void>, options?: { readonly timeout?: number }): Promise<DesktopWindow>;
 ```
 
-自 `@e2e-dev/desktop` 0.2.0 起已弃用：请改用 [`context.waitForScreen()`](/reference/context#waitforscreen)，当需要 `desktop.keyboard` 或智能体作用于该窗口时再调用其 `activate()`。最早将于 2027 年 6 月 7 日移除。
+仅存在于已弃用的 `desktop` 测试夹具上，自 `@e2e-dev/desktop` 0.2.0 起已弃用：请改用 [`context.waitForScreen()`](/reference/context#waitforscreen)，当需要 `context.keyboard` 或智能体作用于该窗口时再调用其 `activate()`。最早将于 2027 年 6 月 7 日移除。
 
 ```ts
 const settings = await desktop.waitForWindow(() =>
@@ -311,7 +313,7 @@ const settings = await desktop.waitForWindow(() =>
 window(which: WindowMatcher, options?: { readonly timeout?: number }): Promise<DesktopWindow>;
 ```
 
-自 `@e2e-dev/desktop` 0.2.0 起已弃用：请改用 [`context.waitForScreen({ title })`](/reference/context#waitforscreen)。最早将于 2027 年 6 月 7 日移除。
+仅存在于已弃用的 `desktop` 测试夹具上，自 `@e2e-dev/desktop` 0.2.0 起已弃用：请改用 [`context.waitForScreen({ title })`](/reference/context#waitforscreen)。最早将于 2027 年 6 月 7 日移除。
 
 ```ts
 const main = await desktop.window({ title: 'My App' });
@@ -337,19 +339,19 @@ readonly keyboard: {
 ```
 
 ```ts
-await desktop.keyboard.press('ControlOrMeta+2');
-await desktop.keyboard.type('hello');
+await context.keyboard.press('ControlOrMeta+2');
+await context.keyboard.type('hello');
 ```
 
-- 定位器的 `press` 需要一个可接收键盘焦点的控件。对于没有焦点控件的应用（例如计算器），请使用 `desktop.keyboard.press()`。
+- 定位器的 `press` 需要一个可接收键盘焦点的控件。对于没有焦点控件的应用（例如计算器），请使用 `context.keyboard.press()`。
 - `type` 会在焦点输入框现有内容后追加文本，不会先清空。
 - `press` 支持的按键及投递目标见[按键](#keys)。
 
 | 抛出错误 | 触发条件 |
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | `press`：按键不在按键语法中、当前操作系统上没有对应按键（如 macOS 上的 `Insert`、`+` 或 `!`、`é` 等字符）、在 Windows 后台应用上需要真实键盘，或属于引擎拒绝的快捷键。 |
-| `APP_NOT_OPEN` | `press` 或 `type`：应用未运行。请先调用 `app.open()`。 |
-| `ACTION_FAILED` | `press`：应用正在运行但没有窗口；或者未开启 `physicalInput` 时，活动窗口不是应用的主键窗口（key window），或（在 macOS 上，自 `@e2e-dev/desktop` 0.2.0 起）应用处于后台时该快捷键对应的菜单项已禁用。此时未发送任何输入。 |
+| `APP_NOT_OPEN` | `press` 或 `type`：应用未运行。请先调用 `app.open()`。自 `@e2e-dev/desktop` 0.2.0 起，也包括按键送达驱动前上下文已关闭的 `press`；此时未发送任何输入。 |
+| `ACTION_FAILED` | `press`：应用正在运行但没有窗口；或者未开启 `physicalInput` 时，活动窗口不是应用的主键窗口（key window），或（在 macOS 上，自 `@e2e-dev/desktop` 0.2.0 起）应用处于后台时该快捷键对应的菜单项已禁用，或（在 Windows 上）对话框使窗口一直禁用直到超时。在 macOS 上自 `@e2e-dev/desktop` 0.2.0 起，也包括没有选中文本、没有已复制内容或位于密码字段时的[后台复制、剪切或粘贴](#keys)，或焦点字段移到应用另一窗口的后台编辑。此时未发送任何输入。 |
 | `INVALID_ARGUMENT` | `type`：`text` 不是字符串。 |
 | `ACTION_FAILED` | `type`：没有任何字段拥有键盘焦点、焦点控件不接受文本输入，或文本包含 NUL 字符。此时未发送任何输入。 |
 
@@ -360,7 +362,7 @@ closeApp(): Promise<void>;
 ```
 
 ```ts
-await desktop.closeApp();
+await context.closeApp();
 await app.open(); // launches it again
 ```
 
@@ -372,9 +374,9 @@ await app.open(); // launches it again
 
 在整个测试期间，`screen` 始终读取应用的第一个窗口，即启动时显示的窗口。其他所有窗口都是测试 [`context`](/reference/context) 的屏幕，`context.screens()` 会按顺序返回它们，首个窗口排在第一位。
 
-`desktop` 测试夹具和智能体作用于单个活动窗口，优先级如下：
+`context.keyboard` 和智能体作用于单个活动窗口，优先级如下：
 
-1. 测试通过 `waitForWindow` 或 `activate()` 设为活动的窗口，直到该窗口关闭或应用退出。
+1. 测试通过 `activate()` 设为活动的窗口，直到该窗口关闭或应用退出。
 2. 否则为应用当前获得焦点的窗口，因此智能体无需额外步骤即可读取获取焦点的对话框。打开了工作表（sheet）的窗口也视作获得焦点。
 3. 否则为应用的主窗口。
 4. 否则为第一个可见窗口。
@@ -412,8 +414,9 @@ expect(await main.isActive()).toBe(true);
 未开启 [`physicalInput`](#physicalinput) 时，应用在后台运行，你的鼠标和键盘不受占用。不会在后台打开窗口的应用（例如文档类应用）需要 `--headed` 或 `physicalInput: true`。
 
 - 对已禁用的控件执行 `tap`、`doubleTap`、`secondaryTap`、`check`、`uncheck`、`fill`、`clear` 或 `selectOption` 时，会在操作超时内等待应用启用该控件，超时后以 `ACTION_FAILED` 失败，且不发送任何输入。
+- 在 Windows 上，被 Win32、Windows Forms 或 WPF 模态对话框禁用的窗口中的控件会读取为已禁用。对其执行除悬停和滚动外的任何操作都会以相同方式等待对话框关闭。
 - 如果复选框已处于 `check` 或 `uncheck` 要求的状态，则保持不变。
-- 对隐藏节点执行 `tap`、`secondaryTap`、`check` 或 `uncheck` 时，会先将其滚动到视图中，否则拒绝操作。滚动之后发生的失败会作为可能已生效的操作以 `ACTION_FAILED` 失败，且不会重试。
+- 对隐藏节点执行 `tap`、`secondaryTap`、`check` 或 `uncheck` 时，会先将其滚动到视图中，否则拒绝操作。滚动之后发生的失败会作为可能已生效的操作以 `ACTION_FAILED` 失败，且不会重试。在 macOS 上，滚出列表可视区域的行中的控件根本不会被找到（[可见性](#visibility)）。
 - `scrollTo(edge)` 会以 `UNSUPPORTED_CAPABILITY` 失败。请改用 `scrollUntilVisible`。
 - 在 Windows 上，应用窗口会保持非活动状态（标题栏呈灰色），你的窗口仍保留前台和键盘焦点，但应用窗口仍可能位于其打开时所在的你的窗口上方。由 Windows 辅助功能代理提供服务的控件（Win32 和 .NET Framework Windows Forms）通过窗口消息和 `IAccessible` 驱动。少数情况仍会走 UI Automation 并可能将应用窗口置前：聚焦没有独立窗口句柄的元素、在以管理员身份运行的应用中聚焦，以及滚动忽略滚动消息的控件。自行提供 UI Automation 的应用（WPF、WinUI、.NET 8 Windows Forms）通过 UI Automation 驱动，同样可能被置前。
 
@@ -432,7 +435,7 @@ expect(await main.isActive()).toBe(true);
 
 - `press` 支持命名按键、字母、数字以及 ``, . / ; ' [ ] \ - = ` ``。Mac 键盘上没有 `Insert` 键，因此仅 Windows 支持按下它。其他字符（例如 `!` 或 `é`）会被拒绝。
 - `ControlOrMeta` 在 macOS 上是 Command，在 Windows 上是 Control。`Meta` 在 macOS 上是 Command，在 Windows 上是 Windows 键。
-- 引擎会拒绝用于退出应用、注销、强制退出或锁定会话的快捷键，在 Windows 上还会拒绝切换离开当前应用的快捷键（无论是否附带其他修饰键）。请使用 [`desktop.closeApp()`](#closeapp) 关闭应用。
+- 引擎会拒绝用于退出应用、注销、强制退出或锁定会话的快捷键，在 Windows 上还会拒绝切换离开当前应用的快捷键（无论是否附带其他修饰键）。请使用 [`context.closeApp()`](#closeapp) 关闭应用。
 
   | 操作系统 | 被拒绝的快捷键 |
   | --- | --- |
@@ -440,8 +443,23 @@ expect(await main.isActive()).toBe(true);
   | Windows | 所有带 `Meta`（Windows 键）的快捷键、`Alt+F4`、`Alt+Tab`、`Alt+Escape`、`Control+Alt+Delete`、`Control+Shift+Escape` |
 - 单独传入大写字母会输入大写，等同于 `Shift+a`。配合 `ControlOrMeta`、`Meta`、`Control` 或 `Alt` 使用时，字母大小写不敏感（与网页端一致）：`ControlOrMeta+A` 等同于 `ControlOrMeta+a`。如果快捷键需要 Shift，请显式加上 `Shift`。
 - 在 macOS 上，快捷键中的字母遵循 Mac 当前的键盘布局，因此在 AZERTY 布局上 `ControlOrMeta+a` 同样是全选。带数字或标点的快捷键要求当前布局无需 Shift 即可输入该字符：在 AZERTY 布局上，`ControlOrMeta+2` 会因不支持而失败。
-- 在 macOS 上未开启 `physicalInput` 时，`ControlOrMeta` 快捷键只会发送到应用菜单栏。菜单项处于启用状态时其快捷键可以工作。后台应用会禁用作用于窗口内容的菜单项（如加粗、关闭、保存），因此 `press` 会以 `ACTION_FAILED` 失败、指出该菜单项名称，且不发送任何输入。它最多先用 1 秒读取菜单栏；如果在此时限内无法完整读取，或菜单及菜单项数量超过检查范围，则会发送按键。该行为自 `@e2e-dev/desktop` 0.2.0 起可用：早期版本会直接发送按键且 `press` 返回成功但无效果。可使用 `--headed` 运行（将应用置前且不占用指针），或开启 `physicalInput: true`。由焦点控件或主键窗口处理的快捷键（如复制、粘贴、全选、SwiftUI 按钮的 `.keyboardShortcut`）不会产生效果，且 `press` 仍会返回成功。需要这些快捷键时请开启 `physicalInput: true`。
+- 在 macOS 上未开启 `physicalInput` 时，`ControlOrMeta` 快捷键只会发送到应用菜单栏。菜单项处于启用状态时其快捷键可以工作。后台应用会禁用作用于窗口内容的菜单项（如加粗、关闭、保存），因此 `press` 会以 `ACTION_FAILED` 失败、指出该菜单项名称，且不发送任何输入。它最多先用 1 秒读取菜单栏；如果在此时限内无法完整读取，或菜单及菜单项数量超过检查范围，则会发送按键。该行为自 `@e2e-dev/desktop` 0.2.0 起可用：早期版本会直接发送按键且 `press` 返回成功但无效果。可使用 `--headed` 运行（将应用置前且不占用指针），或开启 `physicalInput: true`。由焦点控件或主键窗口处理的快捷键（例如 SwiftUI 按钮的 `.keyboardShortcut`）不会产生效果，且 `press` 仍会返回成功。需要这些快捷键时请开启 `physicalInput: true`。
+- 在 macOS 上未开启 `physicalInput` 时，全选、复制、剪切和粘贴（`ControlOrMeta+a`、`+c`、`+x` 和 `+v`）可在后台应用获得焦点的文本框中工作，且应用保持在后台。它们绝不使用系统剪贴板：复制和剪切会将选中的文本保留给当前测试（或 `e2e mcp` 会话），粘贴则会插入通过此方式上次复制或剪切的文本。文本为无格式的纯文本。无事可做时，每个操作都会以 `ACTION_FAILED` 失败且不发送任何输入：未选中文本时的复制和剪切、没有已复制内容时的粘贴，以及密码字段中的这三项操作。当焦点控件的文本无法通过此方式读取或修改时，以及应用位于前台时，按键会按上述方式发送到应用菜单，此时的复制、剪切和粘贴使用系统剪贴板；会话结束时 e2e 会放回复制或剪切覆盖的原始内容（参阅[剪贴板](#clipboard)）。此行为自 `@e2e-dev/desktop` 0.2.0 起可用：早期版本直接发送按键，在后台不产生效果。
 - 在 Windows 上未开启 `physicalInput` 时，按键和文本会进入焦点控件的消息队列，应用保持在后台。带修饰键的快捷键需要真实键盘，因此即使应用位于前台也会以 `UNSUPPORTED_CAPABILITY` 失败且不发送任何输入。唯一例外是 `Shift` 加字母，会作为大写字母发送。开启 `physicalInput: true` 时，应用会被置前，并在发送快捷键前立即检查窗口状态，因此当时刚好切到前台的窗口仍可能收到完整快捷键。
+
+### 剪贴板
+
+在 macOS 上，会话中的复制或剪切快捷键在会话结束后会将你的剪贴板恢复原状。在 `press` 发送 `ControlOrMeta+c` 或 `ControlOrMeta+x` 之前，e2e 会保存剪贴板上的全部内容。快捷键复制的内容可在测试或 `e2e mcp` 会话内粘贴，会话结束时 e2e 会放回你原有的内容。在后台应用中，文本框内的复制和剪切不会发送按键，也不会改动剪贴板；对于其他控件，快捷键是否复制取决于应用本身：参阅[按键](#keys)。自 `@e2e-dev/desktop` 0.2.0 起可用：早期版本会将本次会话复制的内容留在剪贴板上。
+
+- 如果你在会话运行期间复制了某些内容，你的内容会被保留：一旦最后写入剪贴板的不是会话的快捷键，e2e 就不会放回先前保存的内容。
+- 发送快捷键后，e2e 最多等待一秒让应用完成复制，并将该秒内的首次复制视为应用的复制。应用稍后进行的复制会留在剪贴板上，而你在那一秒内进行的复制会在会话结束时被替换。如果你在发送快捷键前的瞬间（e2e 检查应用期间）进行了复制，`press` 会失败且不发送任何输入。
+- 同一进程中的多个会话（例如同一个 `e2e mcp` 服务器的多个会话）共享保存的内容，并在最后一个执行过复制的会话结束时放回。它们一次只能有一个执行复制：新的复制或剪切会等待另一个会话拿到其应用的复制结果。
+- 会话结束时，e2e 最多花费清理超时的一半来等待恢复剪贴板，以确保仍有时间退出它启动的应用。
+- 仅覆盖快捷键。“复制”菜单项、上下文菜单或应用中执行复制的按钮仍会替换你的剪贴板。
+- 剪贴板管理器仍可能记录会话复制的内容。放回你的剪贴板同样是一次新的复制，因此延迟清空已复制密码的密码管理器可能会将其留在剪贴板上。
+- 如果工作进程被强制终止，不会放回任何内容。
+- e2e 仅在内存中保存备份内容，绝不会将其写入日志或报告。
+- 在 Windows 上，复制或剪切会替换你的剪贴板。
 
 ### 选择项
 
@@ -459,13 +477,41 @@ expect(await main.isActive()).toBe(true);
 
 单次读取是单个窗口的一份快照：`screen` 对应首个窗口，其他屏幕对应各自窗口，智能体对应活动窗口。其中包含工作表（sheet）以及已打开的上下文菜单或弹出菜单，因此 `getByRole('menuitem', 'Copy')` 可以找到菜单项。窗口边框控件（关闭、最小化、缩放）会被排除。
 
-- 只有应用没有任何打开窗口时才会读取为空。无法读取的窗口永远不会视为空，因此 `not.toBeVisible()` 不会在其上误通过。
-- 在调用 `app.open()` 之前或 [`desktop.closeApp()`](#closeapp) 之后，定位器会立即以 `APP_NOT_OPEN` 失败，因此反向断言不会在未运行的应用上误通过。
+- 只有应用没有任何打开窗口（且在 macOS 上没有任何[状态栏项目](#status-items)）时才会读取为空。无法读取的窗口永远不会视为空，因此 `not.toBeVisible()` 不会在其上误通过。
+- 在调用 `app.open()` 之前或 [`context.closeApp()`](#closeapp) 之后，定位器会立即以 `APP_NOT_OPEN` 失败，因此反向断言不会在未运行的应用上误通过。
 - 单次读取最多向下遍历 [`maxDepth`](#maxdepth) 层，最多采集 8,000 个元素。
 - 如果读取时发现屏幕处于锁定状态，会立即以 `ENGINE_FAILURE` 失败，绝不会返回空屏幕。请解锁后重试。
-- 如果窗口树深度超过 `maxDepth` 或元素数量超过 8,000，定位器会持续重试直到超时而不会返回假阴性结果，且对该窗口的截图也会被拒绝。
-- 暂不支持读取应用菜单栏。请使用快捷键（`press`）触发菜单项。
+- 如果窗口树深度超过 `maxDepth`，或在长列表之外窗口的元素数量超过 8,000，定位器会持续重试直到超时而不会返回假阴性结果，且对该窗口的截图也会被拒绝。
+- 在超过 100 项的列表、表格或大纲视图中，可视区域之外的项目会在窗口其余部分之后读取。智能体读取的观察结果会省略这些项目，并在列表行中计入数量（`(1125 more out of view)`），使工具栏、列标题、搜索框以及屏幕上的行始终能够完整容纳。定位器会在 8,000 个元素的预算内继续读取它们。当仍有部分项目未读取时，定位器只有在不会命中这些项目的情况下才会返回结果：`getByRole`，以及带 `{ visible: true }` 的 `getByText` 或 `getByTestId`（因为它们都不匹配可视区域之外的项目）；由它们构成的 `.first()`、`.nth()`、`.last()` 和 `.or()`；位于同样可返回结果的作用域内的这些定位器；以及仅当所有候选项都不包含此类列表时带 `has`、`hasNot`、`hasText` 或 `hasNotText` 的 `.filter()`。其他定位器（例如不带 `visible` 的 `getByText` 和 `getByTestId`）会持续重试直到超时，因为未读取的项目可能包含更多匹配项。请在应用中对列表排序、筛选或滚动以读取更多内容。自 `@e2e-dev/desktop` 0.2.0 起在 macOS 上可用：早期版本按顺序读取项目并在达到 8,000 个元素时停止，导致包含超长表格的窗口只能读取一部分。
+- 暂不支持读取应用自身的菜单（“文件”、“编辑”）。请使用快捷键（`press`）触发菜单项。应用的[状态栏项目](#status-items)支持读取。
 - 不支持浏览器窗口、Electron 应用和 WebView。测试网页应用请使用 [`@e2e-dev/web`](/reference/web)，测试 Electron 应用请使用 [`@e2e-dev/electron`](/reference/electron)。
+
+### 状态栏项目
+
+自 `@e2e-dev/desktop` 0.2.0 起可用。
+
+在 macOS 上，每次读取屏幕都会包含应用的状态栏项目，即应用通过 `NSStatusItem` 放在菜单栏右侧的图标。它们是窗口根节点的最后一个子节点，表现为一个 `menubar`，每个状态栏项目是其中的一个 `menuitem`。没有窗口的应用会读取为仅包含该 `menubar`。
+
+```ts
+const focus = screen.getByRole('menuitem', 'Focus');
+await focus.tap();
+await expect(focus).toBeExpanded();
+await screen.getByRole('menuitem', 'Duration').tap();
+await screen.getByRole('menuitem', '50 minutes').tap();
+```
+
+- 状态栏项目按其标题命名，否则按其图像的无障碍描述，再否则按其工具提示。
+- `tap` 会打开项目的菜单，对已打开的菜单再次调用则会关闭它。没有菜单的项目会收到一次按压操作，触发其动作（例如显示弹出框）。
+- 已打开菜单的菜单项会读取在状态栏项目下，弹出框中的控件也是如此。已关闭菜单的菜单项不会被读取。点击父菜单项打开子菜单后，子菜单项才会被读取。其中的长列表按窗口中长列表的规则读取：观察结果省略可视区域外的项，定位器则会读取它们。
+- 点击菜单项会选中它并关闭菜单。
+- 应用保持在后台运行：以上操作均不需要 `physicalInput`。
+- 无论哪个窗口处于活动状态或最小化状态，状态栏项目、其菜单和弹出框都不属于任何窗口。`press`、逐键输入、`hover` 和 `doubleTap` 需要经过窗口，因此在这些节点上会失败。`fill` 可以正常工作，因为它通过辅助功能设置值。
+- 截图针对窗口拍摄：不会显示状态栏项目，且在没有窗口的应用上会失败。
+- 当窗口最小化时，其根节点处于隐藏状态，而 `menubar` 位于其下。折叠的 [`e2e mcp` 观察结果](/reference/mcp#observe)会将状态栏项目与窗口的隐藏节点一起计数，不会列出它们。定位器读取每个节点自身的状态，因此 `getByRole` 和 `toBeVisible` 仍能找到状态栏项目。
+- 带有程序坞图标的应用仍必须打开窗口，`app.open()` 才会通过。
+- 菜单项上的勾选标记暂未读取为 `checked`。
+- 在 Windows 上，不读取应用在通知区域的图标。
+- macOS 整个系统同一时间只显示一个菜单。其他应用打开菜单（例如第二个桌面端测试目标，或你自己手动打开菜单）会关闭当前菜单。
 
 ### 角色与名称
 
@@ -512,6 +558,10 @@ expect(await main.isActive()).toBe(true);
 
 最小化的窗口以及滚出列表可视区域的行会被读取为隐藏状态，因此 `getByRole` 会跳过它们。`getByText` 和 `getByTestId` 仍会匹配隐藏节点。
 
+在 macOS 上，当列表报告滚出可视区域的行未绘制任何内容时（AppKit 表格和 SwiftUI 列表均如此），该行会在不包含其内容的情况下被读取。在该行进入屏幕前，无法找到其中的文本和控件，因此针对它们的定位器会等待，而 `toBeHidden()` 会通过。请使用 `scrollUntilVisible` 将其滚入视图。这能让长列表（例如仅在读取时才构建行内容的 SwiftUI `List`）的读取保持快速。自 `@e2e-dev/desktop` 0.2.0 起可用：早期版本会读取每一行的内容。
+
+行的节点 ID 来自其文本，因此两行文本相同且没有测试 ID 的行在滚入和滚出视图时可能会互换 ID。滚动后，请重新定位行，而不要操作滚动前读取到的 ID。
+
 ### 不支持的功能
 
 `getByPlaceholder`、`toBeInViewport`、`toBeEmpty`、`blur`、`longPress`、`dragTo`、`setInputFiles`、点击 `modifiers` 以及 `selectOption({ index })` 均会失败并给出明确的不支持提示。
@@ -524,11 +574,11 @@ expect(await main.isActive()).toBe(true);
 
 ## 类型
 
-`@e2e-dev/desktop` 导出 `DesktopEngine`、`DesktopOptions`、`DesktopPlatform`、`Desktop`、`DesktopFixtures`、`DesktopContext`、`DesktopWindow` 和 `WindowMatcher`。运行时导出包括 `desktop`（也是默认导出）以及带有 `desktop` 测试夹具类型、并将 `context` 和 `screen` 类型设为 [`WindowContext` 和 `WindowScreen`](/reference/context#types) 的 `test`、`describe`、`beforeEach`、`afterEach`、`beforeAll` 和 `afterAll`。
+`@e2e-dev/desktop` 导出 `DesktopEngine`、`DesktopOptions`、`DesktopPlatform`、`Desktop`、`DesktopMembers`、`DesktopMetadata`、`DesktopFixtures`、`DesktopContext`、`DesktopContextMembers`、`DesktopWindow` 和 `WindowMatcher`。运行时导出包括 `desktop`（也是默认导出）以及将 `context` 和 `screen` 类型设为 [`DesktopContext` 和 `WindowScreen`](/reference/context#types) 的 `test`、`describe`、`beforeEach`、`afterEach`、`beforeAll` 和 `afterAll`。
 
 `@e2e-dev/desktop/engine` 仅导出 `desktop` 和类型定义（不含 `test`），供使用 [`@e2e-dev/core`](/reference/core) 驱动桌面应用的程序使用。未安装 `e2e` 时，`desktop()` 仍可正常加载，但使用主入口导出的 `test` 会抛出 `RUNNER_NOT_INSTALLED`。
 
-`DesktopOptions` 的各个成员声明见[选项](#options)，`Desktop` 的各个成员声明见 [desktop 测试夹具](#context-members)。
+`DesktopOptions` 的各个成员声明见[选项](#options)，`Desktop` 的各个成员声明见[上下文成员](#context-members)。`DesktopMembers` 是不含 `platform` 的 `Desktop`，平铺在 `context` 上。
 
 ```ts
 export type DesktopPlatform = 'macos' | 'windows';

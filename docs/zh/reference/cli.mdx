@@ -620,13 +620,13 @@ e2e run [files...]
 | 选项 | 说明 |
 | --- | --- |
 | `--headed` | 引擎支持时显示 UI。 |
-| `--device <name>` | 本次运行中，所选移动测试目标改在指定的模拟器或真机上运行，覆盖其 `device` 选项。可以用设备名称、iOS 模拟器 UDID 或 Android 模拟器序列号（`emulator-5554`）指定。它只作用于选中的测试目标中可以指定设备的那一个；其他选中的测试目标（`web()`，或由提供方租用设备的测试目标）仍按配置运行。选中了多个可以指定设备的测试目标时，用 `--target` 选出一个，否则运行以 `TARGET_REQUIRED` 失败。一个都没有时，它是 `UNSUPPORTED_CAPABILITY`。`e2e login --device` 是另一个参数。 |
+| `--device <name>` | 本次运行中，移动测试目标改在指定的模拟器或真机上运行，覆盖其 `device` 选项。可以用设备名称、iOS 模拟器 UDID 或 Android 模拟器序列号（`emulator-5554`）指定。它会设置 [`E2E_DEVICE`](/reference/environment#engines)，所有 `mobile()` 测试目标都会读取它；其他测试目标（`web()`，或由提供方租用设备的测试目标）仍按配置运行。所有选中的移动测试目标都会读取该变量，无论 iOS 还是 Android，因此在选中了多个移动测试目标时，请用 `--target` 选出一个：给 Android 测试目标传入模拟器名称会找不到设备并导致运行失败。测试内的 `launch(mobile())` 也会读取它，但它在独立会话下驱动，agent-device 会避开运行占用的设备：传入 `--device` 时会因没有空闲设备而失败，未传入时会使用另一台空闲设备。`context.create()` 会从测试目标自身的 `device` 选项或已启动的设备中选取另一台空闲设备。自 `e2e` 0.27.0 起：更早版本将其作用于单个选中的测试目标，否则以 `TARGET_REQUIRED` 或 `UNSUPPORTED_CAPABILITY` 失败。`e2e login --device` 是另一个参数。 |
 | `--agent <names>` | 让未固定智能体的测试针对每个所选智能体运行一次，以逗号分隔或重复传入。默认：`default`。对于带有 `{ agent }` 的测试，如果名称有交集，则选择共同名称，否则保留测试自身的设置。未知名称会报 `INVALID_CONFIG`。 |
 | `--retries <n>` | 替代 `config.retries`；范围为 0–10 的整数。默认：配置值。 |
 | `--workers <n>` | 替代 `config.workers`；范围为 1–1024 的整数。默认：配置值。 |
 | `--fully-parallel` | 在每个测试目标上并行运行同一文件中的测试，覆盖配置和测试目标上的 [`fullyParallel`](/reference/config#fullyparallel)。 |
 | `--action-timeout <ms>` | 替代本次运行的 [`actionTimeout`](/reference/config#actiontimeout)；范围为 1–2147483647 的整数，其他值属于用法错误，退出码为 2。默认：配置值，否则为 `30000`。调用自身的 `timeout` 仍优先。 |
-| `--assertion-timeout <ms>` | 替代本次运行的 [`assertionTimeout`](/reference/config#assertiontimeout)；范围为 1–2147483647 的整数，其他值属于用法错误，退出码为 2。默认：配置值，否则为 `5000`。匹配器自身的 `timeout` 仍优先。 |
+| `--assertion-timeout <ms>` | 替代本次运行的 [`expect.timeout`](/reference/config#expect-timeout)；范围为 1–2147483647 的整数，其他值属于用法错误，退出码为 2。默认：配置值，否则为 `5000`。匹配器自身的 `timeout` 仍优先。 |
 | `--max-failures <n>` | 当失败或超时的测试达到此数量（至少为 1）时停止运行。其他工作进程中正在运行的测试以 `interrupted` 结束。尚未启动的测试，包括触发限制的测试所在文件中的其余测试，都会被跳过，原因为 `failure-limit`，说明为 `run stopped after 3 failures (--max-failures 3)`。以失败自身的退出码 1 退出，而不是 130。 |
 | `--max-duration <ms>` | 覆盖单次运行的 [`maxDuration`](/reference/config#maxduration)；范围为 1–2147483647 的整数。默认：配置值。以退出码 1 退出，而不是 130。 |
 | `--repeat-each <n>` | 将每个所选测试运行指定次数，至少为 1。默认：`1`。每次运行都有独立结果，`repeat` 从 0 到 `n - 1`，并有独立的 `id`。list 报告器将后续运行标为 `(repeat #1)`、`(repeat #2)`，并将产物放入 `repeat-<n>` 目录。准备测试只运行一次。启用回放缓存时，首次运行会录制，后续运行会回放；添加 `--no-cache` 可在每次运行时调用模型。`list` 摘要会添加 `Repeats` 行（`1 of 2 tests passed all 5 runs`），并为未能每次都通过的测试各列一行，指出失败的运行。`markdown` 页面显示相同统计。 |
@@ -648,7 +648,7 @@ e2e run [files...]
 | `--debug` | 运行后将阶段耗时和智能体步骤表输出到 stderr；参阅[调试输出](#debug-output)。 |
 | `--ai-trace` | 将每次模型调用记录到 `<output>/ai-trace.json`；参阅[输出](#output)。 |
 | `--trace [mode]` | 哪些测试保留追踪记录页面（`<output>/results/<test>/trace.md`）：`off`、`on`、`retain-on-failure`、`on-first-retry` 或 `on-all-retries`。默认：配置值。`--trace off` 不会为未单独设置 `trace` 的测试写入页面。参阅 [trace](/reference/config#trace)。 |
-| `--video [mode]` | 哪些尝试录制视频（浏览器引擎使用 WebM，设备引擎使用 MP4），模式与 `--trace` 相同。默认：配置值。只有引擎支持录制的测试目标才会获得视频；运行会在一条通知中列出其他测试目标。参阅 [video](/reference/config#video)。 |
+| `--video [mode]` | 哪些尝试录制视频（浏览器引擎使用 WebM，设备引擎使用 MP4），模式与 `--trace` 相同。默认：配置值。只有引擎支持录制的测试目标才会获得视频；运行会为其他每个测试目标各输出一条通知。参阅 [video](/reference/config#video)。 |
 
 `--trace` 和 `--video` 覆盖配置和每个测试目标的值；测试自身的 `trace` 或 `video` 仍优先。只传标志等同于 `on`：单独传 `--trace` 会为每个测试保留页面。该值可选，但会贪婪读取：`--trace tests/a.e2e.ts` 会将文件当作模式读取并失败。请写成 `--trace=<mode>`，或将测试文件放在标志之前。
 
@@ -733,7 +733,7 @@ $ npx e2e run --debug
 - [`trace`](/reference/config#trace) 模式保留的追踪记录页面，位于 `results/` 下各测试的目录中；
 - 报告旁的报告器文件。
 
-在测试开始前停止的运行不会写入上述文件，并保留上次运行的文件。包括配置或收集错误、`NO_TESTS`、`NO_LAST_RUN`、`UNSUPPORTED_ARTIFACT`、应用命令启动失败，以及中断。其错误通过终端和退出码体现。无法写入 `junit.xml`、`summary.md` 或 `ctrf.json` 时，只会在 stderr 输出一行，绝不会成为运行错误。
+在测试开始前停止的运行不会写入上述文件，并保留上次运行的文件。包括配置或收集错误、`NO_TESTS`、`NO_LAST_RUN`、应用命令启动失败，以及中断。其错误通过终端和退出码体现。无法写入 `junit.xml`、`summary.md` 或 `ctrf.json` 时，只会在 stderr 输出一行，绝不会成为运行错误。
 
 `list`、`dot` 和 `line` 报告器在 `Run Errors` 下输出运行错误。不使用其中任何一个，也没有其他[交互式](/reference/reporters#interactive)报告器时，每个运行错误都会以 `CODE: message` 输出到 stderr，使用 `json` 时也如此。
 

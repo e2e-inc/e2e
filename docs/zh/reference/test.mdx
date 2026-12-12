@@ -52,7 +52,7 @@ describe('checkout', { tags: ['billing'] }, () => {
 `describe` 和四个钩子也作为顶层导出提供，与 `test.describe`、`test.beforeEach` 等是相同的函数：`import { describe, beforeEach, test } from 'e2e'`。
 
 - 从 `e2e` 导入的单测试钩子使用所有引擎都有的[内置测试夹具](#fixtures)类型。
-- `@e2e-dev/web`、`@e2e-dev/mobile`、`@e2e-dev/desktop` 和 `@e2e-dev/electron` 导出 `test`、`describe` 和全部四个钩子，类型包含各自的 `browser`、`device`、`desktop` 或 `electron` 测试夹具，因此测试文件通过一次导入即可注册。
+- `@e2e-dev/web`、`@e2e-dev/mobile`、`@e2e-dev/desktop` 和 `@e2e-dev/electron` 导出 `test`、`describe` 和全部四个钩子，类型包含各自的 `context`（例如网页端的 `context.cookies()` 或设备端的 `context.setLocale()`）和 `screen`，因此测试文件通过一次导入即可注册。
 - 使用自己的测试夹具扩展的 `test`，可通过 `test.beforeEach` 注册能访问这些测试夹具的钩子。
 
 在模块求值之外注册测试、分组或钩子会抛出 `COLLECTION_ERROR`。完整声明见[类型](#types)。
@@ -65,9 +65,9 @@ describe('checkout', { tags: ['billing'] }, () => {
 import { describe, test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('app opens', async ({ app, browser }) => {
+test('app opens', async ({ app, context }) => {
   await app.open();
-  await expect(browser).toHaveURL('/');
+  await expect(context).toHaveURL('/');
 });
 
 test('checks out', { tags: ['billing'], retries: 2, timeout: 60_000 }, async ({ app }) => {
@@ -382,16 +382,16 @@ export interface SetupSession {
 
 ```ts
 import { test as base } from 'e2e';
-import type { Device } from '@e2e-dev/mobile';
+import type { MobileFixtures } from '@e2e-dev/mobile';
 
-export const test = base.extend<{ device: Device }>(); // types only
+export const test = base.extend<MobileFixtures>(); // types only
 ```
 
 - 不传参数时，`extend` 只细化类型：返回同一个运行时 `test`，类型包含引擎提供的内置测试夹具。它们在运行时仍从测试目标的引擎解析。这样可为设备端、桌面端或网页端接口提供类型，无需全局 `declare module` 扩展。
 - 传入定义时，添加你自己的测试夹具。参阅[自己的测试夹具](#your-own-fixtures)。
 - 类型参数依次为：
   1. 测试作用域的测试夹具。
-  2. [工作进程测试夹具](#worker-fixtures)，可在 `beforeAll` 和 `afterAll` 中使用。`@e2e-dev/mobile` 中的 `device`、`app` 和 `screen` 在此处提供类型。
+  2. [工作进程测试夹具](#worker-fixtures)，可在 `beforeAll` 和 `afterAll` 中使用。
   3. 配置的类型（`typeof config`），用于为配置中的测试夹具提供类型。参阅[跨测试目标的引擎测试夹具](#engine-fixtures-across-targets)。
 
 #### `describe`
@@ -528,9 +528,8 @@ test.afterEach(async ({ app }) => {
 注册测试套件实例的准备钩子。每个测试套件实例在首次进入该作用域时执行一次。
 
 ```ts
-test.beforeAll(async ({ database, device }) => {
+test.beforeAll(async ({ database }) => {
   await database.seed();
-  await device.setPermission('camera', 'deny'); // a mobile target
 });
 ```
 
@@ -538,12 +537,10 @@ test.beforeAll(async ({ database, device }) => {
 
 它只接收[工作进程测试夹具](#worker-fixtures)：
 
-- 在测试目标上作用域为工作进程的[内置测试夹具](#fixtures)：`platform`、`services`，以及移动端测试目标上的 `device`、`app` 和 `screen`。
+- 作用域为工作进程的[内置测试夹具](#fixtures)：`platform` 和 `services`。
 - 注册它所用的 `test` 的工作进程测试夹具。其中，它列出的测试夹具会被准备，用 `auto: true` 声明的测试夹具也会被准备。
 
-在浏览器测试目标上，`browser`、`app` 和 `screen` 是测试作用域的测试夹具。请把 UI 准备放在 `beforeEach` 中。
-
-在移动端测试目标上，`beforeAll` 和 `afterAll` 钩子不会启动任何内容。当引擎无法为它们打开，或运行被中断时，钩子仍会运行。此时读取 `device`、`app` 或 `screen` 会抛出带有原因的错误。打开失败是 `launch` 阶段的一条运行错误。
+在每个测试目标上，`app`、`screen` 和 `context` 都是测试作用域的测试夹具，因此测试套件钩子绝不会打开应用。请将 UI 准备放在 `beforeEach` 中，或使用 [`test.setup`](#test-setup) 保存它构建的状态。自 `e2e` 0.27.0 起：更早版本会向移动端的 `beforeAll` 和 `afterAll` 钩子提供 `device`、`app` 和 `screen`。
 
 测试套件钩子执行的步骤不属于任何测试的记录。失败时会指出钩子的作用域。
 
@@ -752,7 +749,7 @@ test('checkout', { video: 'on' }, async ({ agent }) => {
 
 | 抛出 | 条件 |
 | --- | --- |
-| `UNSUPPORTED_ARTIFACT` | 在任何测试开始之前，错误会指出测试名称：模式要求在某次尝试中录制，但测试目标的引擎无法录制视频。 |
+| `UNSUPPORTED_CAPABILITY` | 打开需要录制视频的尝试时，句柄未实现 `artifacts.startVideo`。 |
 
 #### `serial`
 
@@ -831,37 +828,35 @@ test.setup('authenticate', { sessions: ['member', 'admin'] }, async ({ session }
 
 ### 测试夹具
 
-内置测试夹具是 `test` 不需要 `test.extend` 就有的测试夹具：所有引擎都有的七个，以及测试目标的引擎提供的测试夹具。每个内置测试夹具在每个引擎上都有一个作用域。
+内置测试夹具是 `test` 在不使用 `test.extend` 时在每个引擎上都有的八个测试夹具。引擎额外提供的能力会直接扁平地挂在 `context` 和 `screen` 上：网页端和 BiDi 上是 `context.cookies()`，移动端上是 `context.setLocale()`，桌面端上是 `context.closeApp()`，Electron 上是 `context.launch()`。
 
-| 内置测试夹具 | 类型 | 网页端 | 移动端 |
-| --- | --- | --- | --- |
-| [`agent`](/reference/agent) | `Agent` | 测试 | 测试 |
-| [`app`](/reference/app) | `App` | 测试 | 工作进程 |
-| [`screen`](/reference/screen) | `Screen` | 测试 | 工作进程 |
-| [`context`](/reference/context) | `Context` | 测试 | 测试 |
-| `platform` | `string` | 工作进程 | 工作进程 |
-| [`request`](/reference/request) | `APIRequest` | 测试 | 测试 |
-| [`services`](#services) | `Record<string, unknown>` | 工作进程 | 工作进程 |
-| [`session`](#test-setup) | `SetupSession` | 测试 | 测试 |
-| [`browser`](/reference/web) | `Browser` | 测试 | - |
-| [`device`](/reference/mobile#device) | `Device` | - | 工作进程 |
+| 内置测试夹具 | 类型 | 作用域 |
+| --- | --- | --- |
+| [`agent`](/reference/agent) | `Agent` | 测试 |
+| [`app`](/reference/app) | `App` | 测试 |
+| [`screen`](/reference/screen) | `Screen` | 测试 |
+| [`context`](/reference/context) | `Context` | 测试 |
+| `platform` | `string` | 工作进程 |
+| [`request`](/reference/request) | `APIRequest` | 测试 |
+| [`services`](#services) | `Record<string, unknown>` | 工作进程 |
+| [`session`](#test-setup) | `SetupSession` | 测试 |
+
+自 `e2e` 0.27.0 起，原先 `browser`、`device`、`desktop` 和 `electron` 测试夹具的功能都已移至 `context`，且 `app` 和 `screen` 在移动端也属于测试作用域的测试夹具。在对应引擎仍保留它们的测试目标上，这四个测试夹具依然可用（已弃用）：`async ({ browser })` 得到的对象与 `context` 拥有相同的成员。它们都是内置名称，因此测试夹具名称拼写错误仍会在收集阶段失败。用 `test.extend()` 覆盖其中之一会替换该测试夹具本身，而不会替换 `context`。
 
 作用域决定哪些代码可以使用内置测试夹具：
 
 - 测试作用域的测试夹具属于一次测试尝试。测试主体、`beforeEach` 和 `afterEach` 可以得到它。
 - 工作进程测试夹具比测试存在得更久。`beforeAll`、`afterAll` 和[工作进程测试夹具](#worker-fixtures)也可以得到它。
 
-你自己的引擎通过 [`isolation`](/reference/engine#lifecycle) 设置作用域。
-
 `session` 仅用于 `test.setup` 主体。[`TestFixtures`](#testfixtures) 描述了每个核心测试夹具。其余测试夹具都是[你自己的测试夹具](#your-own-fixtures)。
 
-在引擎没有该测试夹具的测试目标上，引擎测试夹具为 `undefined`。参阅[跨测试目标的引擎测试夹具](#engine-fixtures-across-targets)。
+在引擎未添加该成员的测试目标上，对应的 `context` 成员为 `undefined`；引擎未保留的已弃用别名（例如 `device`）也是如此。参阅[跨测试目标的引擎测试夹具](#engine-fixtures-across-targets)。
 
 测试主体、钩子和测试夹具函数通过解构第一个参数来列出它们使用的测试夹具：`async ({ app, screen }) => {}`。[`test.each`](#test-each) 或 [`test.for`](#test-for) 的主体在行之后的那个参数中列出它们。
 
 | 抛出 | 条件 |
 | --- | --- |
-| `COLLECTION_ERROR` | 在某个测试目标上运行的测试或它的钩子列出了配置中任何测试目标都没有的测试夹具。此时不会运行任何测试。 |
+| `COLLECTION_ERROR` | `beforeAll` 或 `afterAll` 钩子、或工作进程测试夹具列出了测试作用域的测试夹具（例如 `app`、`screen` 或 `context`）。或者任何代码列出了既非内置测试夹具、已弃用别名，也非[你自己的测试夹具](#your-own-fixtures)的名称（例如拼写错误）。此时不会运行任何测试。 |
 | `COLLECTION_ERROR` | 测试主体、钩子或测试夹具函数接收整个对象（`async (fixtures) => {}`）、剩余属性（`{ app, ...rest }`）或计算属性，或者是无法读取参数的绑定函数（`fn.bind()`）。 |
 
 <Note>
@@ -908,9 +903,9 @@ test('signing up sends one welcome email', async ({ app, screen, services }) => 
 import { test as base } from '@e2e-dev/web';
 
 export const test = base.extend<{ workspace: Workspace }>({
-  workspace: async ({ browser }, use) => {
+  workspace: async ({ context }, use) => {
     const workspace = await createWorkspace();
-    await signIn(browser, workspace);
+    await signIn(context, workspace);
     await use(workspace); // the hooks and the body run here
     await workspace.cleanup(); // teardown, after the body even when it failed
   },
@@ -970,23 +965,17 @@ export const test = base.extend<{}, { database: Database }>({
 - 测试或测试套件钩子第一次列出它，或第一次列出某个列出了它的测试夹具时，准备就会运行，并计入该测试或钩子的超时。准备失败会使该测试或钩子失败，下一个测试或钩子会重新准备这个测试夹具。
 - `[fn, { scope: 'worker', auto: true }]` 会为通过它的 `test` 注册的第一个测试或测试套件钩子准备它，无论是否被列出。
 - 清理在工作进程结束时、引擎释放之前运行，最后准备的最先清理。每次清理都有 `cleanupTimeout`。抛出异常的清理是 `cleanup` 阶段的一条运行错误。
-- 它只能看到工作进程测试夹具：在测试目标上作用域为工作进程的[内置测试夹具](#fixtures)、它所扩展的 `test` 的工作进程测试夹具，以及同一次调用中声明的工作进程测试夹具。列出测试作用域的测试夹具会产生 `COLLECTION_ERROR`。
-- 在移动端测试目标上，它的 `device`、`app` 和 `screen` 会在它调用它们时正在运行的测试或钩子中执行操作。当该测试夹具列出了其中之一时，它的清理仍可操作设备。
+- 它只能看到工作进程测试夹具：`platform`、`services`、它所扩展的 `test` 的工作进程测试夹具，以及同一次调用中声明的工作进程测试夹具。列出测试作用域的测试夹具（例如 `app` 或 `context`）会产生 `COLLECTION_ERROR`。
 - 将共享的工作进程测试夹具放在测试文件导入的模块中。在 Node.js 上，请保持测试夹具注册为同步执行，以便运行器在失败后或为注册钩子重新加载模块时复用其值。测试夹具模块或其某个依赖项中的顶层 `await` 可能会导致在重新加载时再次准备，而先前的实例仍处于活动状态。请在测试夹具函数内部等待异步准备。只有测试夹具的值会被保留，模块的变量不会：注册钩子的模块会为每个导入它的测试文件重新求值，因此请通过测试夹具的值向测试传递共享状态。
 - 列出另一个工作进程测试夹具的工作进程测试夹具，会为每个使用 `extend` 覆盖该测试夹具（直接覆盖或通过中间测试夹具覆盖）的 `test` 获得独立实例。基于 `account` 构建的 `client` 会为 `test` 准备一次，也会为 `adminTest = test.extend({ account })` 准备一次，每个测试都会获得各自账户的客户端。链中共享它所列出的所有测试夹具的测试会共享同一个实例。
-- 在 Node.js 上，带不同 URL 查询参数或片段的同一 ES 模块导入各自获得独立的工作进程测试夹具实例。如果同一进程中的旧版本 e2e 先注册了模块加载器，工作进程测试夹具会按文件路径区分，这些导入可能会共享同一个实例。对于使用 0.25.0 或更高版本的旧版 e2e 中的 `test.extend` 声明的测试夹具也是如此，无论哪个版本注册了加载器。如果 0.18.0 或更高版本的旧版 e2e 在当前版本的加载器已注册时加载配置，且在其之后注册的模块 `resolve` 钩子自行响应了配置文件的导入（`shortCircuit: true`），之后再次加载配置时会保留首次加载时该配置导入的文件。
+- 在 Node.js 上，带不同 URL 查询参数或片段的同一 ES 模块导入各自获得独立的工作进程测试夹具实例。
 - 在 Node.js 上，如果另一个模块 `resolve` 钩子在前后两次加载中以不同方式修改了模块的 URL，可能会导致先前的实例仍处于活动状态时再次准备该测试夹具。每个列出它的工作进程测试夹具也会再次准备。运行器在重新加载模块时会添加自己的查询参数，因此注册在运行器加载器之后的钩子如果对没有查询参数的 URL 追加 `?name=1`、对已有查询参数的 URL 追加 `&name=1`，就会在两次加载之间改变 `./db.ts#primary` 的片段。请通过 `URL.searchParams` 设置参数，这会将参数保留在片段之前。
 - 在 Bun 上，请在导入的辅助模块中声明工作进程测试夹具。在测试文件中声明的工作进程测试夹具会在 Bun 每次重新加载该文件时获得新实例，而旧实例会一直保持已准备状态直到工作进程结束。
 - 不带类型参数的 `extend({ ... })` 只会推断出测试作用域的测试夹具。
 
 #### 跨测试目标的引擎测试夹具
 
-在网页端，`device` 为 `undefined`，因此使用 `device` 的测试也可以在网页端运行。在网页端，`device` 的作用域为：
-
-- 如果每个提供该测试夹具的引擎都设置了 `isolation: 'worker'`，则为 `worker`。
-- 否则为 `test`。
-
-所有测试目标的测试夹具类型都通过 [`test.extend`](#test-extend) 的第三个类型参数提供：
+在网页端，`context.clearKeychain` 为 `undefined`，因此检查该成员的测试也可以在网页端运行。所有测试目标的测试夹具类型都通过 [`test.extend`](#test-extend) 的第三个类型参数提供：
 
 ```ts
 import { test as base } from 'e2e';
@@ -994,19 +983,18 @@ import type config from '../e2e.config.ts';
 
 export const test = base.extend<{}, {}, typeof config>();
 
-test('signs out', async ({ app, platform, device }) => {
-  if (platform === 'ios') {
-    await device.clearKeychain();
+test('signs out', async ({ app, context }) => {
+  if (context.platform === 'ios') {
+    await context.clearKeychain();
   }
 
   await app.clearState();
 });
 ```
 
-- 测试夹具的类型是一个联合类型，每个测试目标对应一个成员，通过 `platform` 区分。每个成员都包含该测试目标对应引擎的测试夹具。只有其他测试目标才有的测试夹具类型为 `undefined`。
-- 如果测试目标的引擎设置了 `isolation: 'worker'`，该测试目标的引擎测试夹具、`app` 和 `screen` 为工作进程测试夹具，否则为测试作用域的测试夹具。
-- 如果某个测试目标的平台类型是 `string`（例如引擎工厂将其类型标注为 `string`），检查 `platform` 不会收窄测试夹具类型。请改为检查测试夹具本身（`device !== undefined`）。
-- 在测试上设置 `platforms` 时，其测试夹具会按实际运行该测试的测试目标来提供类型。设置 `platforms: ['ios']` 时，`device` 的类型为 `Device`。在 `describe` 上设置 `platforms` 不会改变类型。
+- 测试夹具的类型是一个联合类型，每个测试目标对应一个成员，通过 `platform` 和 `context.platform` 区分。每个成员都包含该测试目标对应引擎的 `context` 和 `screen`，因此在调用仅部分测试目标才有的成员之前，请先检查 `context.platform`。已弃用的测试夹具（例如 `device`）在对应引擎的测试目标上保留原类型，在其他测试目标上为 `undefined`：请改用 `context.<method>()`。
+- 如果某个测试目标的平台类型是 `string`（例如引擎工厂将其类型标注为 `string`），检查 `platform` 不会收窄测试夹具类型。请改为检查成员本身（`'clearKeychain' in context`）。
+- 在测试上设置 `platforms` 时，其测试夹具会按实际运行该测试的测试目标来提供类型。设置 `platforms: ['ios']` 时，`context` 具有 `Device` 成员。在 `describe` 上设置 `platforms` 不会改变类型。
 - 如果使用类似 `const config: E2EConfig` 的类型注解，`typeof config` 就是普通的 `E2EConfig`。用该类型调用 `test.extend<{}, {}, typeof config>()` 会产生类型错误，因为测试目标类型未被推断。请改用 `as const satisfies E2EConfig` 或 `defineConfig` 以保留配置推断出的类型。
 
 #### 扩展测试夹具
@@ -1024,8 +1012,9 @@ export const test = base.extend({
 
 - 在函数内部，它自己的名称指被扩展的测试夹具：内置测试夹具，或更早的同名测试夹具。不列出自身名称的函数会替换该测试夹具。
 - 列出该测试夹具的测试、钩子和其他测试夹具，会得到传给 `use` 的值。运行器自身对内置测试夹具的使用不变。
+- 对 `app`、`screen` 或 `agent` 的覆盖也会成为测试自身 [`context`](/reference/context#app-screen-agent) 持有的值，列出 `context` 的代码会触发其准备。当其中某个覆盖本身也列出了 `context` 时，该 `context` 仅持有它自身列出的覆盖，其余仍为内置测试夹具。列出 `context` 的测试夹具不会获得依赖它的覆盖，因此它可以包装 `app` 覆盖所用的 `context` 成员。
 - 与其他测试夹具一样，它的作用域和 `auto` 由它的选项决定。不带选项时，它是测试作用域的测试夹具，只为列出它的代码准备，即使它扩展的是工作进程测试夹具或 `auto` 测试夹具。
-- 要让 `device` 的覆盖在每个工作进程中运行一次并在 `beforeAll` 中使用，请传入 `{ scope: 'worker' }`。与任何工作进程测试夹具一样，它不能使用测试作用域的测试夹具，因此在被扩展的测试夹具属于测试作用域的测试目标上（例如网页端上的 `app`）会失败。
+- 对测试作用域测试夹具（例如 `app`）的覆盖不能设为工作进程测试夹具：工作进程测试夹具不能使用测试作用域的测试夹具。
 - 它也沿用类型。定义时不要传类型参数：`extend` 的类型参数用于新的测试夹具。
 - 如果只有部分测试目标拥有该测试夹具，该函数在其他测试目标上仍会被调用，对应测试夹具名称的值为 `undefined`。
 - 在同时添加新测试夹具的 `extend` 调用中，工作进程测试夹具的覆盖需要声明 `{ scope: 'worker' }`。

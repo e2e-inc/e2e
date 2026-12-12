@@ -90,7 +90,7 @@ OpenCode Console 服务账户 API 密钥或 OpenCode Go 订阅 API 密钥。`ope
 | `TERM` | `TERM=dumb` | value | `dumb` 让 `e2e init` 显示静态标志，不播放动画，与 CI 中一样 |
 | `GITHUB_SHA`、`GITHUB_HEAD_REF`、`GITHUB_REF_NAME` | `GITHUB_REF_NAME=main` | value | 当 `git` 无法读取项目根目录时，报告在 `run.git` 下记录的提交和分支（`e2e` 0.27.0 之前为 `run.vcs`）。`GITHUB_HEAD_REF` 优先于 `GITHUB_REF_NAME` |
 | `GITHUB_ACTIONS`、`GITLAB_CI`、`CIRCLECI`、`BUILDKITE` | `GITLAB_CI=true` | `true` | 报告在 `run.ci` 下记录的 CI 提供方，包含从该提供方自身变量读取的运行 ID、作业、运行页面和拉取请求（PR），在 GitHub Actions 上还包含运行尝试次数。`run-started` 也会携带它。自 `e2e` 0.27.0 起可用 |
-| `NODE_DEBUG` | `NODE_DEBUG=child_process` | value | Node 自身的调试输出。启用 `child_process` 时，Node 会输出运行所启动的每个进程的环境变量；启用 `net` 时，会输出 `node:http` 请求的请求头（包括 API 密钥）。在 e2e 写入的输出中，机密值和[提供方密钥](/reference/security#provider-keys)会被脱敏，其余内容不会；调用 `openHost` 的程序保留自己的 stderr。`e2e run`、`e2e mcp` 和 `openHost` 会在 stderr 上警告一次并继续。`acp()` 启动的智能体绝不会收到此变量 |
+| `NODE_DEBUG` | `NODE_DEBUG=child_process` | value | Node 自身的调试输出。启用 `child_process` 时，Node 会输出运行所启动的每个进程的环境变量；启用 `net` 时，会输出 `node:http` 请求的请求头（包括 API 密钥）。在 e2e 写入的输出中，机密值和[提供方密钥](/reference/security#provider-keys)会被脱敏，其余内容不会。`e2e run` 和 `e2e mcp` 会在 stderr 上警告一次并继续。`acp()` 启动的智能体绝不会收到此变量 |
 
 `--debug` 和 `--ai-trace` 是标志，不是变量；参阅 [CLI](/reference/cli#e2e-run)。
 
@@ -148,6 +148,7 @@ OpenCode Console 服务账户 API 密钥或 OpenCode Go 订阅 API 密钥。`ope
 
 | 变量 | 示例 | 读取条件 | 作用 |
 | --- | --- | --- | --- |
+| `E2E_DEVICE` | `E2E_DEVICE=emulator-5554` | value | 所有 `mobile()` 测试目标共同运行的本地模拟器或真机，按名称或 ID 指定，覆盖其 `device` 选项。由提供方租用设备的测试目标会忽略它。`e2e run --device` 会设置此变量。自 `@e2e-dev/mobile` 0.14.0 起可用 |
 | `PLAYWRIGHT_BROWSERS_PATH` | `PLAYWRIGHT_BROWSERS_PATH=~/.cache/ms-playwright` | value | Playwright 的浏览器缓存，引擎的 `prepare` 钩子会遵循此设置 |
 | `PLAYWRIGHT_SKIP_BROWSER_GC` | `PLAYWRIGHT_SKIP_BROWSER_GC=0` | value | 引擎安装浏览器时默认为 `1`，保留缓存中的其他浏览器。`0` 允许安装过程移除它们 |
 | `KERNEL_API_KEY` | `KERNEL_API_KEY=<key>` | value | `@e2e-dev/kernel` 的 `kernel()` 创建浏览器所用的 API 密钥。未设置时，浏览器租用失败。参阅 [Kernel](/integrations/kernel) |
@@ -169,8 +170,6 @@ OpenCode Console 服务账户 API 密钥或 OpenCode Go 订阅 API 密钥。`ope
 | `E2B_DOMAIN` | `E2B_DOMAIN=e2b.example.com` | value | 提供方创建沙箱所用的 E2B 域名。默认 `e2b.app`。使用专用 E2B 集群时设置 |
 | `E2B_API_URL` | `E2B_API_URL=<url>` | value | 提供方调用的 E2B API URL。默认 `https://api.<E2B_DOMAIN>` |
 | `E2B_SANDBOX_URL` | `E2B_SANDBOX_URL=<url>` | value | 提供方发送沙箱命令和上传内容的 URL。默认由 E2B SDK 根据 `E2B_DOMAIN` 构建。如果启动 e2e 的 shell 设置了它，运行环境必须设置相同的值，否则租用失败并报 `INVALID_CONFIG` |
-| `E2E_WEB_BROWSERS_<TARGET>_<digest>` | - | value | 由 `@e2e-dev/web` 为其工作进程设置。不要手动设置 |
-| `E2E_AGENT_DEVICE_POOL_<TARGET>_<digest>` | - | value | 由 `@e2e-dev/mobile` 为其工作进程设置。不要手动设置 |
 
 #### `EXPO_TOKEN`
 
@@ -183,4 +182,4 @@ OpenCode Console 服务账户 API 密钥或 OpenCode Go 订阅 API 密钥。`ope
 
 应用的 `command` 会接收 `PATH`、`HOME`、`TMPDIR`、`TMP`、`TEMP`、`SystemRoot` 和 `COMSPEC`，以及 `command.inheritEnv` 匹配的变量和 `command.env` 设置的所有变量。
 
-读取 `APP_URL` 的是脚手架生成的配置模块，而不是运行器。如果开发服务器也需要它，请通过 `command.env` 传入。
+读取 `APP_URL` 的是通用网页端脚手架，而不是运行器。当 `e2e init` 能够启动检测到的 Next.js 或 Vite 应用时，它会改为写入字面量 `app.url`。如果开发服务器需要 `APP_URL`，请通过 `command.env` 传入。

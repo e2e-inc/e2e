@@ -59,7 +59,7 @@ bunx add-mcp --global --name testerarmy https://tester.army/mcp
 | TesterArmy | e2e |
 | --- | --- |
 | 网页端项目的 `url` | `web()` 测试目标上的 `app: { url }` |
-| 移动端项目及其上传的构建产物 | 设置了 `app: { bundleId, appPath }` 的 `mobile({ platform })` 测试目标。你负责构建应用，`device.installApp()` 负责安装，参阅[移动端](/mobile) |
+| 移动端项目及其上传的构建产物 | 设置了 `app: { bundleId, appPath }` 的 `mobile({ platform })` 测试目标。你负责构建应用，`context.installApp()` 负责安装，参阅[移动端](/mobile) |
 | 静态环境（Staging、QA） | 每个环境对应一个测试目标，各自设置 `app.url`。`--target staging` 只运行一个测试目标 |
 | PR 预览环境 | 在 CI 作业中将 `app.url` 设为预览 URL，参阅[受保护的预览](/web#protected-previews) |
 | `login` 凭据 | 一个 `credentials` 条目。TesterArmy 从不返回密码或 TOTP 机密值，因此应从环境变量读取，参阅[身份验证](/authentication#credentials) |
@@ -135,7 +135,7 @@ TesterArmy 会在第一个步骤之前打开项目 URL。在 e2e 中，页面不
 | `login` 步骤 | 在 `test.setup` 中登录并调用 `session.save()`，然后在每个测试上设置 `{ session }`，参阅[身份验证](/authentication) |
 | 网页端的 `files` 步骤、步骤中的 `@receipt.jpg` | 在目标中使用文件在代码仓库中的路径：`agent.act('attach tests/fixtures/receipt.jpg')`，或使用 `locator.setInputFiles()` |
 | `screenshot` 步骤 | `app.screenshot('label')` |
-| `javascript` 步骤 | `browser.evaluate()`。只有代码抛出错误时它才会失败，因此需要用 `expect` 检查 `{ success: false }` 返回值 |
+| `javascript` 步骤 | `context.evaluate()`。只有代码抛出错误时它才会失败，因此需要用 `expect` 检查 `{ success: false }` 返回值 |
 | 设置了 `disabled: true` 的步骤 | 省略该步骤 |
 | 已禁用的测试 | `test.skip` |
 | 分组 | 带有 `tags` 的 `describe`，通过 `npx e2e run --tag <tag>` 运行 |
@@ -155,7 +155,7 @@ TesterArmy 会在第一个步骤之前打开项目 URL。在 e2e 中，页面不
 | TesterArmy | 当前可用方案 |
 | --- | --- |
 | `inbox` 凭据、使用 `temporaryEmail` 的 `login` | 从[测试夹具](/fixtures)调用你自己的测试收件箱 |
-| 移动端的 `files` 步骤（照片图库） | 在 iOS 模拟器上，在 `app.open()` 前运行 `xcrun simctl addmedia`，然后在系统选择器中选取照片；Android 尚未验证。参阅[设备测试夹具](/mobile#control-the-device)下的“为选择器测试准备照片” |
+| 移动端的 `files` 步骤（照片图库） | 在 iOS 模拟器上，在 `app.open()` 前运行 `xcrun simctl addmedia`，然后在系统选择器中选取照片；Android 尚未验证。参阅[控制设备](/mobile#control-the-device)下的“为选择器测试准备照片” |
 | `accessibilityAuditEnabled` | - |
 
 ### 尚未支持

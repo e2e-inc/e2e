@@ -103,7 +103,7 @@ ignoreSnapshots: process.platform !== 'linux',
 
 ## 比較が失敗した場合
 
-マッチャーは、一致するスクリーンショットが得られるか、アサーションのタイムアウト（`assertionTimeout`、5 秒）に達するまで撮影を続けます。一致しなかった場合、失敗メッセージには、異なるピクセル数と、テスト結果に保存された 3 枚の画像（変化したピクセルを赤で示す `-diff`、`-actual`、`-expected`）が示されます。
+マッチャーは、一致するスクリーンショットが得られるか、アサーションのタイムアウト（[`expect.timeout`](/reference/config#expect-timeout)、5 秒）に達するまで撮影を続けます。一致しなかった場合、失敗メッセージには、異なるピクセル数と、テスト結果に保存された 3 枚の画像（変化したピクセルを赤で示す `-diff`、`-actual`、`-expected`）が示されます。
 
 ```text
 2173 pixels (0.24% of the image) differ from tests/home.e2e.ts-snapshots/screen-web-darwin.png; run with --update-snapshots to keep this run's
@@ -130,7 +130,7 @@ await expect(screen).toHaveScreenshot('dashboard.png', {
 | `maxDiffPixelRatio` | `0` | 異なっていてよいピクセルの割合。0〜1 |
 | `mask` | なし | 実行ごとに変わる内容を比較前に塗りつぶすロケーター |
 | `maskColor` | `#ff00ff` | マスク領域の色 |
-| `timeout` | `assertionTimeout` | アサーションの制限時間。ミリ秒単位 |
+| `timeout` | `expect.timeout` | アサーションの制限時間。ミリ秒単位 |
 
 すべての呼び出しに許容差を設定するには、設定ファイルに記述します（`e2e` 0.27.0 から利用できます）。呼び出し側で指定したオプションが優先されます。
 

@@ -59,6 +59,8 @@ bunx e2e mcp [--config <path>] [--target <name>] [--headed] [--max-sessions <n>]
 
 - デフォルトでは、`e2e run` と同じくヘッドレスです。
 
+`--headless` は非推奨です。セッションはデフォルトでヘッドレスのため何も行わず、警告を表示します。2027 年 4 月 1 日より前に削除されることはありません。
+
 #### `--max-sessions`
 
 同時に開けるセッション数で、1〜16 を指定できます。[Bun](/reference/cli#bun) では 1 です。[複数のセッション](#several-sessions)を参照してください。
@@ -98,7 +100,7 @@ open_session {target: "web", headed: true}
 | `target` | string | いいえ | 開くターゲットです。省略時は `--target`、それもなければ唯一のターゲットを使います。 |
 | `config` | string（パス） | いいえ | このセッションの設定です。絶対パスか、サーバーの作業ディレクトリ（クライアントの MCP 設定の `cwd`）からの相対パスを指定します。省略時は `--config`、それもなければ `e2e run` と同じ方法で検出します。 |
 | `headed` | boolean | いいえ | `true` はこのセッションのブラウザやシミュレーターを表示し、`false` は非表示にします。省略時は `--headed` に従います。 |
-| `path` | string | いいえ | アプリの URL のルートの代わりに開く場所です。たとえば `/settings/members` です。最初の観察はそのページになります。`test` とは併用できません。 |
+| `path` | string | いいえ | アプリのルートの代わりに開く場所です（例: `/settings/members`）。アプリの URL 上、またはデバイスでは [`app.linkBase`](/reference/config#linkbase) の下で開きます。セッションはそのページで開きます。`test` とは併用できません。 |
 | `test` | string | いいえ | 最初に実行する 1 つのテストです。`e2e run` の位置引数と同じ形式で指定します。セッションはテストが止まった場所で停止します。[テストの実行](#running-a-test)を参照してください。 |
 | `engine` | string または object | いいえ | 設定ファイルのないディレクトリで使うセッションのエンジンです。パッケージ名、または `{package, export, options}` を指定します。[設定ファイルなしで使う](#without-a-config)を参照してください。 |
 | `app` | object | いいえ | `engine` セッションのテスト対象アプリです。`url`、`bundleId`、`appPath` で指定します。 |
@@ -183,7 +185,7 @@ close_session {session: "<id>"}
 | --- | --- |
 | ノード ID | 最新の観測から指定します。 |
 | 値、キー、`checked` 状態、方向、ドロップ先、プロジェクト相対または `sample:` の `files`、URL、`width` と `height`、シークレット名 | 各動詞が必要とするものを指定します。 |
-| `modifiers`（省略可能） | エンジンが `tapModifiers` を宣言している場合に、`tap`、`double_tap`、`right_click` で使えます。クリック中に押す `Shift`、`Control`、`Alt`、`Meta`、`ControlOrMeta` のリストです。 |
+| `modifiers`（省略可能） | エンジンの `actions` が `modifiers` を宣言している場合に、`tap`、`double_tap`、`right_click` で使えます。クリック中に押す `Shift`、`Control`、`Alt`、`Meta`、`ControlOrMeta` のリストです。 |
 
 - エンジンが宣言していない動詞はカタログに含めません。
 - `upload` は、プロジェクト外のパス、隠しファイル、隠しディレクトリ内のファイルを `POLICY_DENIED` で拒否します。`sample:` ファイルではテスト行を生成しません。生成するには、プロジェクト内にファイルを保存してください。
@@ -224,7 +226,7 @@ call {tool: "run_code", args: {code: "const rows = screen.getByRole('listitem');
 
 | 入力 | 動作 |
 | --- | --- |
-| `code` | 非同期関数の本体です。`screen`、`app`、`expect`、`credentials`、`secrets`、`services`、`console`、エンジンのフィクスチャ（`browser`、`device`、`desktop`、または `electron`）をスコープ内で使えます。一時停止中のテストにアタッチしたセッションでも同様です。 |
+| `code` | 非同期関数の本体です。`screen`、`app`、`expect`、`credentials`、`secrets`、`services`、`console`、およびエンジンのメンバーをフラットに持つ `context`（`context.cookies()`、`context.setLocale()`）をスコープ内で使えます。一時停止中のテストにアタッチしたセッションでも同様です。`e2e` 0.27.0 からの挙動で、それ以前のリリースでは代わりに `browser`、`device`、`desktop`、または `electron` がスコープ内にあります。それらの名前も非推奨ながら同じメンバーで引き続き動作し、コードが記録するテスト行には `context.<method>()` が書かれます。 |
 | `timeout` | 省略可能です。`screen` に対する各操作またはマッチャーのデフォルトの待機時間を、1〜120000 ミリ秒で指定します。 |
 
 ```txt
@@ -243,16 +245,16 @@ Test lines: 2, 1 failed.
    LOCATOR_NOT_FOUND: locator matched no nodes within getByRole("button", name: "Save")
 ```
 
-- コードは、サーバーの Node プロセスで動く通常の JavaScript です。スコープ内のオブジェクトは、テスト本体が受け取るものと同じです。呼び出しの待機、照合、失敗はテストと同じで、`browser.route` のハンドラーのように渡した関数も、テストと同じように呼び出します。
+- コードは、サーバーの Node プロセスで動く通常の JavaScript です。スコープ内のオブジェクトは、テスト本体が受け取るものと同じです。呼び出しの待機、照合、失敗はテストと同じで、`context.route` のハンドラーのように渡した関数も、テストと同じように呼び出します。
 - JSON の値を `return` すると、その値が返ります。`console.log` の行も返ります。
 - 失敗した行は、テストで発生するエラーを `code` 付きで投げます。捕捉しなければコードは停止し、結果はエラー結果になります。アプリは成功した行の実行後の状態に残します。
 - 各行を `await` してください。`await` のない行は同時に開始され、順番には実行されないため、読み取りが直前のタップより先に終わることがあります。どこでも `await` していない失敗は、呼び出しを失敗させます。コードが放置して拒否されたプロミスや、`setTimeout` のコールバックが投げたエラーも同じで、呼び出しはそこで終了します。呼び出しの終了後にハンドラーが残したエラーは、サーバーのログに警告として出力します。
 - 結果には実行した行を一覧表示します。コードが何も返さず、何もログに出さない場合、読み取りの値もそこに表示します。それ以外では、値を `return` してください。
-- 成功した行は、読み取りを除き、実行順に [`test_lines`](#test_lines) の下書きへ追加します。読み取りとは、`screen` またはロケーターに対する、値で解決する呼び出しです。`app` やエンジンのフィクスチャに対する呼び出しは、操作も行う可能性があるため、何を返しても下書きに残します。サーバーが呼び出す関数（ルートハンドラーなど）の中での呼び出しは、重ねて下書きに追加しません。新しいタブのように、呼び出しが解決して得たオブジェクトには、名前を付ける `const` の行を追加します。
+- 成功した行は、読み取りを除き、実行順に [`test_lines`](#test_lines) の下書きへ追加します。読み取りとは、`screen` またはロケーターに対する、値で解決する呼び出しです。`app` や `context` のエンジンメンバーに対する呼び出しは、操作も行う可能性があるため、何を返しても下書きに残します。サーバーが呼び出す関数（ルートハンドラーなど）の中での呼び出しは、重ねて下書きに追加しません。新しいタブのように、呼び出しが解決して得たオブジェクトには、名前を付ける `const` の行を追加します。
 - 呼び出しが返った後も実行中のコード（開始して `await` しなかった非同期関数など）は、アプリの操作を続けます。その操作は結果にも下書きにも含まれません。
 - `expect.soft` は失敗を呼び出しの終わりまで保持し、呼び出しはその失敗で終わります。
 - 関数を渡す行は、関数のテキストとコメント付きで下書きに入ります。関数が使う変数はテスト内で宣言してください。成功した `expect(value)` は行を残しません。
-- `screen` に対する各操作とマッチャーは、デフォルトで `timeout` だけ待機します。行自身のオプションの `timeout` はこれを置き換えます。`timeout` を省略すると 5000 ミリ秒、設定の [`actionTimeout`](/reference/config#actiontimeout) または [`assertionTimeout`](/reference/config#assertiontimeout) がより短ければそちらだけ待機します。`await import()` には Node の組み込みモジュールかファイルの絶対パスを渡します。相対パスはプロジェクトではなく e2e のインストール先から解決します。`app` とエンジンのフィクスチャは、テストと同じように待機します。
+- `screen` に対する各操作とマッチャーは、デフォルトで `timeout` だけ待機します。行自身のオプションの `timeout` はこれを置き換えます。`timeout` を省略すると 5000 ミリ秒、設定の [`actionTimeout`](/reference/config#actiontimeout) または [`expect.timeout`](/reference/config#expect-timeout) がより短ければそちらだけ待機します。`await import()` には Node の組み込みモジュールかファイルの絶対パスを渡します。相対パスはプロジェクトではなく e2e のインストール先から解決します。`app` とエンジンのメンバーは、テストと同じように待機します。
 - 呼び出し全体は 5 分まで実行できます。`while (true) {}` のように制御を返さないコードは、サーバーをブロックします。
 - 結果では、設定済みのシークレットの値の代わりに `<secret:name>` を表示します。
 
@@ -302,7 +304,7 @@ Test line: await screen.getByRole("button", "Sign in").tap();
 | 一覧にある 2 つのコントロール間の `drag_at` | `dragTo(locator)` |
 | `swipe_at` | ビューポートのピクセルでの `screen.swipe({ from, to })`。同様のコメント付き |
 
-行を生成しない操作は、対象のない `type` または `press`、`times` が 1 を超える `press`、`scroll`、テキストへの `scroll_to`、`dismiss_keyboard`、`resize_viewport`（サイズはエンジンの組み込みフィクスチャで設定します。Web では `browser.setViewport`）、`switch_tab` と `close_tab`（`context.screens()` から得た画面の `activate()` と `close()`）、ノードがキーボード経由で受け取った `type`、および上の表にない座標操作（座標での `hover_at`、`drag_at`、一覧にない対象への入力やキー押下）です。
+行を生成しない操作は、対象のない `type` または `press`、`times` が 1 を超える `press`、`scroll`、テキストへの `scroll_to`、`dismiss_keyboard`、`resize_viewport`（サイズはエンジンのメンバーで設定します。Web では `context.setViewport`）、`switch_tab` と `close_tab`（`context.screens()` から得た画面の `activate()` と `close()`）、ノードがキーボード経由で受け取った `type`、および上の表にない座標操作（座標での `hover_at`、`drag_at`、一覧にない対象への入力やキー押下）です。
 
 #### `screenshot`
 
@@ -467,7 +469,7 @@ open_session {engine: "@e2e-dev/desktop", app: {bundleId: "com.apple.calculator"
   ```
 
   上記の呼び出しは `mobile({ platform: 'ios', device: limrun({ region: 'eu' }) })` を組み立てます。プロバイダーはサーバーの環境から API キーを読み取ります。
-- **検索先。** サーバーは各パッケージを、プロジェクト、実行中の `e2e` と同じ場所、`~/.e2e/engines` の順に探します。どこにもなければ、全プロジェクトで使えるようにインストールするコマンドをエラーに示します。例: `npm install --prefix ~/.e2e/engines @e2e-dev/web`。ネットワークのないサンドボックス内など、そのコマンドを実行できないエージェントは、ユーザーに実行を依頼します。
+- **検索先。** サーバーは各パッケージを、プロジェクト、実行中の `e2e` と同じ場所、`~/.e2e/engines` の順に探します。パッケージがない場合、全プロジェクトで使えるようにインストールするコマンドをエラーに示します。`e2e` 0.27.0 からは、`npm install --prefix ~/.e2e/engines @e2e-dev/web e2e@<version> @e2e-dev/core@<version>` のように、コマンドが `e2e` と `@e2e-dev/core` をサーバーのバージョンに固定します。それ以前のバージョンでは、これらの依存関係の選択を npm に任せます。同じく `e2e` 0.27.0 からは、`~/.e2e/engines` からのインポートに失敗した場合も、インストールを更新するための同じコマンドを示します。実行後はサーバーを再起動してください。ネットワークのないサンドボックス内など、そのコマンドを実行できないエージェントは、ユーザーに実行を依頼します。
 - **`app`** は、[`launchArguments`](/reference/config#launcharguments)、[`permissions`](/reference/config#permissions)、[`command`](/reference/config#command) など、ターゲットの [`app`](/reference/config#the-app-under-test) が受け取るすべてのキーを受け取り、同じ方法で検証します。`@e2e-dev/web` には `url`、`@e2e-dev/mobile` と `@e2e-dev/desktop` には `bundleId` または `appPath` が必要です。`@e2e-dev/electron` には `appPath` が必要ですが、`options: {executablePath}` でパッケージ済みアプリを指定する場合は不要です。
 - **ファイル。** プロジェクトルートはサーバーの作業ディレクトリで、セッションはそこに `.e2e/` を書き込みます。
 - **テスト。** `e2e run` と `open_session {test}` には設定が必要です。セッションのテスト行をテストとして保存するには、[`e2e init`](/reference/cli#e2e-init) で設定を作成してください。
@@ -529,7 +531,7 @@ open_session {attach: "k3f9"}
 
 Enter を押すか `npx e2e run --step next` を実行すると、テストが再開し、アタッチはすぐに終わります。録画中の動画はバックグラウンドで保存します。ランナーは保存したパスかエラーをログに出します。MCP サーバーも、まだ接続していれば同じ結果をログに出します。
 
-[`run_code`](#run_code) は、通常のセッションのコードと同様に、一時停止中のテストのアプリに対するエンジンのフィクスチャを受け取るため、そこでデスクトップウィンドウの `activate()` を呼ぶと、再開後にテストが読み取るウィンドウが切り替わります。
+[`run_code`](#run_code) は、通常のセッションのコードと同様に、一時停止中のテストのアプリに対するエンジンのメンバーを受け取るため、そこでデスクトップウィンドウの `activate()` を呼ぶと、再開後にテストが読み取るウィンドウが切り替わります。
 
 レポートとトレースには、テスト自身のステップを記録します。アタッチしたセッションからの呼び出しによるアプリのログや画面の更新は、呼び出しの終了後に届いた場合、トレースに現れることがあります。
 
@@ -552,7 +554,7 @@ On screen, closest to what the locator asked for:
 ```
 
 - **選択。** `test` は `e2e run` の位置引数と同じものを受け取ります。宣言行を `:line` で指定したファイル、ファイル、ディレクトリ、glob、名前です。セッションのターゲット上で、ちょうど 1 つのテストを選ぶ必要があります。行番号は `test(` 呼び出しの行です。テストの本体内の行では何も選びません。
-- **実行内容。** テストの `beforeAll` フック、`test.extend()` のフィクスチャ、`beforeEach` フック、本体を実行します。フィクスチャ、ロケーター、`expect`、`timeout`、`actionTimeout`、`assertionTimeout` は通常の実行と同じです。セッションは先にアプリの URL を開いたり、指定アプリを起動したりしません。テスト自身がアプリを開きます。
+- **実行内容。** テストの `beforeAll` フック、`test.extend()` のフィクスチャ、`beforeEach` フック、本体を実行します。フィクスチャ、ロケーター、`expect`、`timeout`、`actionTimeout`、`expect.timeout` は通常の実行と同じです。セッションは先にアプリの URL を開いたり、指定アプリを起動したりしません。テスト自身がアプリを開きます。
 - **停止位置。** 最初の失敗、または本体の終了で止まります。後処理はしません。最初のテキストには、成功か失敗かを先に示します。失敗時はコード、メッセージ、失敗行と周辺コード、URL、一致しなかったロケーターに最も近いノード、最後の 15 ステップを含めます。その後にセッションのサマリー、カタログ、画面を続けます。
 - **テスト行。** テスト自身のステップは[テスト行](#test_lines)を出力しません。セッションの行はエージェントの最初の操作から始まり、`test_lines` はテストの続きを書く行として返します。
 - **後処理。** `afterEach` フック、フィクスチャの後処理、`afterAll` フックは、`close_session` またはセッションの自動終了時に実行します。失敗は `Cleanup (afterEach)` と `Cleanup (afterAll)` の行で表示します。

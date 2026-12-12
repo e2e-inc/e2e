@@ -1,18 +1,17 @@
 ---
 title: "@e2e-dev/core"
-description: "テストランナーを使わずにブラウザ、デバイス、または Mac アプリを操作するプログラム向けの @e2e-dev/core API リファレンス。launch、ホスト、セッション、保存済みの状態、createAgent を説明します。"
+description: "テストランナーを使わずにブラウザ、デバイス、または Mac アプリを操作するプログラム向けの @e2e-dev/core API リファレンス。launch、コンテキスト、ストレージ、シークレット、エージェントを説明します。"
 ---
 
-`@e2e-dev/core` は、テストランナーを使わずにブラウザ、デバイス、または Mac アプリを操作するプログラム向けの API です。`launch` がホストを返し、ホストがセッションを開き、`createAgent` がそのセッションを操作するエージェントを作成します。それぞれの使い方は[ガイド](/core)で紹介しています。
+`@e2e-dev/core` は、テストランナーを使わずにブラウザ、デバイス、または Mac アプリを操作するプログラム向けの API です。`launch` がコンテキストを返し、コンテキストの `create()` が追加のコンテキストを開き、`context.agent` がそのコンテキストを操作します。それぞれの使い方は[ガイド](/core)で紹介しています。
 
 ```ts title="prices.ts"
 import { launch } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
-await using shop = await launch(web(), { app: { url: 'https://shop.example.com' } });
-await using session = await shop.newSession();
-await session.app.open('/products/A-1001');
-console.log(await session.screen.getByTestId('sale-price').textContent());
+await using context = await launch(web(), { app: { url: 'https://shop.example.com' } });
+await context.app.open('/products/A-1001');
+console.log(await context.screen.getByTestId('sale-price').textContent());
 ```
 
 ## リファレンス
@@ -21,8 +20,8 @@ console.log(await session.screen.getByTestId('sale-price').textContent());
 
 | インポート | インポート元 |
 | --- | --- |
-| [`launch`](#launch), [`SessionState`](#sessionstate), `isE2EError` | `@e2e-dev/core` |
-| [`createAgent`](#createagent), `defineTool` | `@e2e-dev/core/agent` |
+| [`launch`](#launch), [`secrets`](#secrets), `isE2EError` | `@e2e-dev/core` |
+| `defineTool`, `defineExecutor`, `builtInAgent` | `@e2e-dev/core/agent` |
 | `web` | `@e2e-dev/web/engine` |
 | `mobile` | `@e2e-dev/mobile/engine` |
 | `desktop` | `@e2e-dev/desktop/engine` |
@@ -35,15 +34,19 @@ console.log(await session.screen.getByTestId('sale-price').textContent());
 
 | 関数 | 戻り値 |
 | --- | --- |
-| [`launch`](#launch) | `Promise<Host>` |
+| [`launch`](#launch) | `Promise<Context>` |
+| [`secrets`](#secrets) | `{ get(name): Secret }` |
 
 #### `launch`
 
-エンジンを準備し、そのエンジンでセッションを開くためのホストを返します。`web()` の初回起動時にはブラウザをダウンロードします。
+`@e2e-dev/core` 0.27.0 から利用できます。それ以前のリリースでは、`newSession()` でセッションを開く `Host` を返していました。
+
+エンジンを準備してワーカーを起動し、最初のコンテキストを返します。`web()` の初回起動時にはブラウザをダウンロードします。
 
 ```ts
-const shop = await launch(web(), {
+await using context = await launch(web(), {
   app: { url: 'https://shop.example.com' },
+  agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
   timeout: 10_000,
   artifactsDir: 'artifacts',
 });
@@ -51,232 +54,232 @@ const shop = await launch(web(), {
 
 | オプション | 型 | デフォルト |
 | --- | --- | --- |
-| [`app`](#app) | `LaunchApp` | - |
-| `secrets` | `Record<string, string>` | - |
+| [`app`](#app) | `AppConfig` | - |
+| `secrets` | `SecretsConfig` | - |
+| `storage` | `Blob` | - |
+| `agents` | `AgentsConfig` | - |
+| `cache` | `CacheConfig \| CacheMode` | `'off'` |
 | `headed` | `boolean` | `false` |
 | [`timeout`](#timeout) | `number` | 操作ごとに異なります |
 | `signal` | `AbortSignal` | - |
-| `handleSignals` | `boolean` | `true` |
 | `artifactsDir` | `string` | 一時ディレクトリ |
 | `cwd` | `string` | `process.cwd()` |
-| `env` | `NodeJS.ProcessEnv` | `process.env` |
-| `onNotice` | `(message: string) => void` | - |
+| [`onEvent`](#onevent) | `(event: SessionEvent) => void` | - |
 
-- `secrets`: 名前に対応する値です。各値は 6 文字以上必要です。[シークレットを渡す](/core#pass-secrets)を参照してください。
+- `secrets`: `config.secrets` と同様に、名前に対応する各 6 文字以上の値、または値を返す関数です。[`secrets.get(name)`](#secrets) で読み取ります。ここで指定した値は `E2E_SECRET_<NAME>` 環境変数より優先されます。値が `undefined` のエントリーはその環境変数を読み取ります。
+- `storage`: 同じエンジンとアプリのコンテキストで [`context.storage.get()`](#storage) が読み取った内容を、最初のコンテキストへ復元します。同じプロセス内の同じ `Blob` オブジェクトは、[`storage.set`](#storage) と同様に検証されます。
+- `agents`: [`context.agent`](#agent) が実行するエージェントを、[`agents` エントリー](/reference/config#agents)と同様に `{ default: { model } }` の形式で宣言します。`defineTool` の値は直接渡します。ツールファクトリーを受け付けるのはランナーの設定だけです。AI SDK は最初のエージェント呼び出し時に読み込まれます。
+- `cache`: [設定の `cache`](/reference/config) と同様に宣言する、`agent.act` のリプレイキャッシュです。[記録したステップをリプレイする](/core#replay-recorded-steps)を参照してください。
 - `headed`: ブラウザのウィンドウを表示するか、デスクトップアプリを開いたときに前面へ移動します。デバイスでは無視されます。
-- `signal`: 起動と、ホスト上のすべてのセッションおよび操作をキャンセルします。
-- `handleSignals`: SIGINT、SIGTERM、SIGHUP を受け取るとホストを閉じます。その後、プログラム自身がそのシグナルを監視していなければ、シグナルによってプログラムを終了させます。
-- `artifactsDir`: スクリーンショット、ダウンロード、録画の保存先です。`cwd` を基準に解決します。デフォルトのディレクトリはホストを閉じると削除されます。
-- `cwd`: アップロードするファイルのパス、`artifactsDir`、エージェントのキャッシュディレクトリを解決する基準です。
-- `onNotice`: ブラウザのダウンロードやデバイスのリースなど、操作の外で発生する進捗を通知します。
+- `signal`: 起動と、その上のすべてのコンテキストおよび操作をキャンセルします。
+- `artifactsDir`: スクリーンショット、ダウンロード、録画の保存先です。`cwd` を基準に解決します。デフォルトのディレクトリは最初のコンテキストを閉じると削除されます。
+- `cwd`: アップロードするファイルのパス、`artifactsDir`、キャッシュディレクトリを解決する基準です。
+- `onEvent`: 起動した任意のコンテキストで操作の外部で発生したイベントを受け取ります。[`onEvent`](#onevent) を参照してください。
 
-| エラー | 発生条件 |
+`launch` はシグナルハンドラーを登録しません。自分の `SIGINT` ハンドラー内でコンテキストを閉じてください。
+
+| 送出エラー | 条件 |
 | --- | --- |
-| `INVALID_ARGUMENT` | 第 1 引数がエンジンではない場合、または未知のオプションや `app` のキーがある場合。 |
-| `INVALID_CONFIG` | エンジンがアプリの設定を受け付けない場合。`web()` で `app.url` がない場合、`mobile()` や `desktop()` で `app.bundleId` と `app.appPath` のどちらもない場合、`desktop()` で `app.url`、`app.permissions`、または `.app` バンドルではない `app.appPath` を指定した場合など。 |
-| `WORKER_PROTOCOL` | 別のホストがこのエンジンインスタンスを所有している場合。`launch(web())` のようにファクトリーをもう一度呼び出してください。 |
+| `INVALID_ARGUMENT` | 第 1 引数がエンジンでない、未知のオプションがある、`storage` が `Blob` でない、`signal` が `AbortSignal` でない、または `app` に `command`、`readyUrl`、`environment` が含まれている。 |
+| `SESSION_MISMATCH` | `storage` が、このプロセスで別のエンジン、エンジンバージョン、またはアプリから読み取った `Blob` である。 |
+| `SESSION_EXPIRED` | `storage` が、このプロセスで読み取った期限切れのストレージ `Blob` である。 |
+| `SESSION_INVALID` | `storage` にエンジンが書き出したストレージが含まれていない。 |
+| `INVALID_CONFIG` | エンジンがアプリを拒否した場合。`app.url` のない `web()`、`app.bundleId` も `app.appPath` もない `mobile()` または `desktop()`、`app.url`・`app.permissions`・`.app` バンドルでない `app.appPath` を指定した `desktop()`、またはエンジンが受け付けない `app` キーが該当します。 |
 
 <a id="app" />
 
 ##### `app`
 
-`app.open()` がブラウザで開く対象、またはデバイスや Mac で起動する対象を指定します。
+ブラウザ上で `app.open()` が開く対象、またはデバイスや Mac で起動するアプリです。
 
 | フィールド | 対象 | 意味 |
 | --- | --- | --- |
-| `url` | `web()` | アプリの URL。`app.open(path)` はこれを基準にパスを解決します。 |
+| `url` | `web()` | アプリの URL。`app.open(path)` はこれを基準に解決します。 |
+| `basicAuth` | `web()` | `url` のオリジンに対する HTTP Basic 認証情報。[設定](/reference/config#basicauth)を参照してください。 |
 | `bundleId` | `mobile()`, `desktop()` | 起動するインストール済みアプリ。 |
-| `appPath` | `mobile()`, `desktop()` | プログラムが操作するアプリのビルド。`.app` または `.apk`（`desktop()` は `.app` のみ）。[設定](/reference/config#apppath)を参照してください。 |
-| `linkBase` | `mobile()` | `app.open(path)` がパスを結合し、リンクとして開く際のベース。[設定](/reference/config#linkbase)を参照してください。 |
-| `identity` | すべて | 保存済みの状態や録画で使うアプリ名。デフォルトは、HTTP(S) の `url` ならそのオリジンとベースパス、`file:` の `url` ならそのファイルの URL、`url` がなければ `bundleId`、それもなければ `appPath`。[設定](/reference/config#identity)を参照してください。 |
-| `launchArguments` | `mobile()`, `desktop()` | アプリの起動引数。リストまたはオブジェクトで指定します。[設定](/reference/config#launcharguments)を参照してください。 |
-| `permissions` | `web()`, `mobile()` | 許可または拒否する権限。`'all'` は、エンジンが付与できるすべての権限を付与します。[設定](/reference/config#permissions)を参照してください。 |
+| `appPath` | `mobile()`, `desktop()` | プログラムが対象にするアプリビルド（`.app` または `.apk`、`desktop()` は `.app` のみ）。[設定](/reference/config#apppath)を参照してください。 |
+| `linkBase` | `mobile()` | `app.open(path)` がパスを結合してリンクとして開くベース URL。[設定](/reference/config#linkbase)を参照してください。 |
+| `identity` | すべて | 記録に使うアプリ名。デフォルトは、HTTP(S) の `url` ならそのオリジンとベースパス、`file:` の `url` ならファイルの URL、`url` がなければ `bundleId`、それもなければ `appPath` です。[設定](/reference/config#identity)を参照してください。 |
+| `launchArguments` | `mobile()`, `desktop()` | アプリの起動時に渡す引数（リストまたはオブジェクト）。[設定](/reference/config#launcharguments)を参照してください。 |
+| `permissions` | `web()`, `mobile()` | 許可または拒否する権限、あるいはエンジンが許可できるすべてを許可する `'all'`。[設定](/reference/config#permissions)を参照してください。 |
 
 <a id="timeout" />
+<a id="setdefaulttimeout" />
 
 ##### `timeout`
 
-1 回の操作のデフォルトタイムアウトをミリ秒で指定します。省略した場合は次の値になります。
+1 回の操作のデフォルトタイムアウト（ミリ秒）です。省略した場合は次の値が使われます。
 
 | 操作 | デフォルト |
 | --- | --- |
 | アクション、待機、読み取り | 30000 |
-| `app.open()`, `app.restart()`, `app.clearState()` | 120000 |
-| エージェントのステップ | 120000、または呼び出し時に指定した `timeout` |
+| `app.open()`、`app.restart()`、`context.storage.*` | 120000 |
+| アプリの起動 | 60000 |
+| エージェントステップ | 120000、または呼び出し自身の `timeout` |
 
-`timeout` で設定されるのは最初の 2 行です。セッション自体に期限はありません。
+`timeout` は最初の 3 行を設定します。アプリの起動時間は、操作やエージェントステップのタイムアウトを消費しません。コンテキスト全体の期限はありません。
 
-### ホスト
+<a id="onevent" />
 
-| メンバー | 戻り値 |
-| --- | --- |
-| `platform` | `string` |
-| [`newSession`](#newsession) | `Promise<Session>` |
-| [`secret`](#secret) | `Secret` |
-| [`close`](#close) | `Promise<void>` |
+##### `onEvent`
 
-`platform` は `web`、`ios`、`android`、またはカスタムエンジン独自のラベルです。
+起動した任意のコンテキストで操作の外部で発生したイベントを、`@e2e-dev/core` がエクスポートする `SessionEvent` として受け取ります。
 
-#### `newSession`
-
-セッションを開きます。ブラウザでは分離されたコンテキストを 1 つ作成し、デバイスではアプリを開きます。ホストが同時に保持できるセッションは 1 つです。
-
-```ts
-const session = await shop.newSession({ state, signal: AbortSignal.timeout(60_000) });
-```
-
-| オプション | 型 | デフォルト |
+| `type` | フィールド | 意味 |
 | --- | --- | --- |
-| `state` | [`SessionState`](#sessionstate) | - |
-| `signal` | `AbortSignal` | - |
+| `notice` | `message` | ブラウザのダウンロードやデバイスのリースなどの進行状況。シークレットは秘匿されます。 |
+| `console` | `level`, `text` | アプリのコンソール出力の 1 行。 |
+| `pageError` | `text` | アプリ内で捕捉されなかったエラー。 |
+| `network` | `method`, `url`, `status?`, `error?` | 失敗したリクエスト、またはエラーステータスが返されたリクエスト。 |
+| `system` | `level`, `text` | クラッシュなど、アプリが動作しているシステムからの 1 行。 |
+| `navigation` | `line` | アプリが自律的に遷移した先。 |
+| `error` | `error` | 例外を投げるルートハンドラーなど、どの呼び出しも await していない経路での失敗。次の呼び出しではなく、コンテキストの `close()` もこのエラーで失敗します。 |
 
-| エラー | 発生条件 |
-| --- | --- |
-| `WORKER_PROTOCOL` | ホストにセッションが開いている場合、またはホストが閉じている場合。 |
-| `SESSION_MISMATCH` | `state` が別のエンジン、プラットフォーム、アプリで保存された場合。 |
-| `SESSION_EXPIRED` | `state` の有効期限が切れている場合。 |
-
-#### `secret`
-
-`launch` に渡したシークレットのハンドルを返します。`fill` やエージェントのパラメーターで使えます。未知の名前を指定すると `SECRET_UNAVAILABLE` をスローします。
+すべてのイベントは `app.basicAuth` のパスワードを含むシークレットを秘匿した状態で届きます。`error` は、メッセージとスタックを秘匿し `cause` を取り除いたエラーのコピーとして届きます。`onEvent` がスローした例外や、返した Promise の reject は無視されます。
 
 ```ts
-await session.screen.getByLabel('Password').fill(shop.secret('SHOP_PASSWORD'));
+await using context = await launch(web(), {
+  app: { url: 'http://localhost:3000' },
+  onEvent: (event) => {
+    if (event.type === 'notice') console.log(event.message);
+    if (event.type === 'error') console.error(event.error);
+  },
+});
 ```
 
-#### `close`
+`@e2e-dev/core` 0.27.0 から利用できます。それ以前のリリースでは代わりに `onNotice(message)` を受け取り、アプリイベントや `error` はありませんでした。
 
-開いているセッションを閉じてから、エンジンを閉じます。2 回目以降の呼び出しは何もしません。ホストは破棄にも対応しているため、`await using` でも閉じられます。クリーンアップに失敗すると、それらの失敗をまとめた `AggregateError` をスローします。
+<a id="secret" />
 
-### セッション
+#### `secrets`
+
+`@e2e-dev/core` 0.27.0 から利用できます。
+
+`secrets.get(name)` は、`launch` に渡したシークレットのハンドルを返します。`fill`、`app.basicAuth`、またはエージェントのパラメーターに使います。`launch` に渡していない名前を指定したステップは `SECRET_UNAVAILABLE` をスローします。
+
+```ts
+import { secrets } from '@e2e-dev/core';
+
+await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
+```
+
+### Context
+
+`@e2e-dev/core` 0.27.0 から利用できます。
+
+`launch()` と `create()` は `Context<Engine>` を返します。TypeScript がエンジンを推論するため、`launch(web())` では `context.cookies()`、`launch(mobile(...))` では `context.setLocale()` を利用できます。すべてのエンジンで動作するヘルパーには `@e2e-dev/core` から `Context` をインポートし、ブラウザ固有のメソッドが必要な場合は `Context<WebEngine>` を使います。
+
+[テストフィクスチャ](/reference/context#types)は `e2e` の `Context` を使います。こちらには `name` と `target` があり、`create()` は必須の `name` と省略可能な保存済みセッションを受け取ります。`storage` を公開するのは起動したコンテキストだけです。
 
 | メンバー | 戻り値 |
 | --- | --- |
 | `screen` | [`Screen`](/reference/screen) |
 | `app` | [`App`](/reference/app) |
-| [`context`](#context) | `SessionContext` |
+| [`agent`](#agent) | [`Agent`](/reference/agent) |
 | `platform` | `string` |
-| `browser` | `web()` の場合は [`Browser`](/reference/web) |
-| `device` | `mobile()` の場合は [`Device`](/reference/mobile) |
-| `desktop` | `desktop()` の場合は [`Desktop`](/reference/desktop) |
-| [`saveState`](#savestate) | `Promise<SessionState>` |
-| [`setDefaultTimeout`](#setdefaulttimeout) | `void` |
-| `close` | `Promise<void>` |
+| `metadata` | エンジン固有 |
+| [`storage`](#storage) | `ContextStorage` |
+| [`create`](#create) | `Promise<Context>` |
+| [`close`](#close) | `Promise<void>` |
 
-`close` は `await using` と同じくセッションを終了します。実行中の呼び出しは `CANCELLED` で失敗し、`close` の後のすべての操作も同様に失敗します。
+- `platform` は `web`、`ios`、`android`、または独自のエンジン固有のラベルです。
+- タブやウィンドウを持つエンジンでは、`screens()`、`waitForScreen()`、`newScreen()` で他のスクリーンを取得します。`context.screen` は最初のスクリーンのままです。
 
 <Note>
-  すべての呼び出しを await してください。await していない呼び出しは、セッションが閉じたときに未処理の reject になり、Node.js はそこでプログラムを終了します。
+  すべての呼び出しを await してください。await されていない呼び出しはコンテキストが閉じるときに未処理の reject となり、Node.js がその場でプログラムを終了します。
 </Note>
 
-#### `context`
+#### `agent`
 
-`@e2e-dev/core` 0.27.0 から利用できます。
-
-セッションを [`context`](/reference/context) として扱います。`name`、`target`、`app`、`screen` に加え、タブやウィンドウをサポートするエンジンでは `screens()` と `waitForScreen()` を持ちます。`session.screen` は最初のタブまたはウィンドウのままです。
+`launch` で名前を付けてエージェントを設定します。プログラムでもテストでも同じ[エージェントのメソッド](/reference/agent)が使えます。別のエージェントを選ばない限り `default` が使われます。モデルのない組み込みエージェントは `MODEL_UNAVAILABLE` をスローします。
 
 ```ts
-const receipt = await session.context.waitForScreen(() => session.screen.getByRole('link', 'Receipt').tap());
-```
-
-その型である `SessionContext` には `agent`、`create()`、`close()` がありません。
-
-| 代わりに | 使用するもの |
-| --- | --- |
-| `context.agent` | `@e2e-dev/core/agent` の [`createAgent(session)`](#createagent) |
-| `context.create()` | 2 つ目の `launch()` ホスト上の [`newSession()`](#newsession) |
-| `context.close()` | `session.close()` |
-
-#### `saveState`
-
-セッションの Cookie とストレージをメモリーに保存します。`mobile()` のように保存できる状態がないエンジンは、`UNSUPPORTED_CAPABILITY` をスローします。
-
-```ts
-const state = await session.saveState();
-```
-
-#### `setDefaultTimeout`
-
-この呼び出し以降に開始する操作のデフォルトタイムアウトを、ミリ秒で設定します。アクション、待機、読み取り、アプリを開く操作と再起動が対象です。
-
-```ts
-session.setDefaultTimeout(5_000);
-```
-
-### SessionState
-
-| メンバー | 戻り値 |
-| --- | --- |
-| `engine` | `string` |
-| `platform` | `string` |
-| [`export`](#export) | `Promise<Uint8Array>` |
-| [`SessionState.import`](#sessionstate-import) | `Promise<SessionState>` |
-
-#### `export`
-
-32 バイトの鍵で状態を暗号化し（AES-256-GCM）、ディスクに書き込めるバイト列を返します。平文でのエクスポートはできません。
-
-```ts
-const bytes = await state.export({ key });
-```
-
-バイト列には、エンジン、プラットフォーム、シークレットの名前が平文で含まれます。Cookie、ストレージ、シークレットの値は暗号化されます。
-
-#### `SessionState.import`
-
-`export` が出力したバイト列を復号します。
-
-```ts
-const state = await SessionState.import(bytes, { key });
-```
-
-| エラー | 発生条件 |
-| --- | --- |
-| `SESSION_INVALID` | 鍵が異なる場合、バイトが改変された場合、または `export` が出力したバイト列ではない場合。 |
-| `SESSION_EXPIRED` | 状態の有効期限が切れている場合。 |
-| `INVALID_ARGUMENT` | 鍵が 32 バイトではない場合。 |
-
-### エージェント
-
-| 関数 | 戻り値 |
-| --- | --- |
-| [`createAgent`](#createagent) | エージェント |
-
-#### `createAgent`
-
-1 つのセッションを操作するエージェントを作成します。`assert`、`waitFor`、`extract` は[エージェントフィクスチャ](/reference/agent)と同じです。`act` には 1 点違いがあり、`cache` を使う場合は `cacheKey` を受け取ります。
-
-```ts
-const agent = createAgent(session, {
-  model: gateway('anthropic/claude-sonnet-5-5'),
-  cache: { dir: '.shop-bot/cache' },
+await using root = await launch(web(), {
+  app: { url },
+  agents: { shopper: { model } },
+  cache: 'read-write',
 });
-const step = await agent.act('Add the item to the cart', { cacheKey: 'add-to-cart' });
+await using cart = await root.create({ name: 'add-to-cart' });
+await cart.app.open('/products/A-1001');
+await cart.agent.act('Add the item to the cart', { agent: 'shopper' });
+await cart.screen.getByText('View cart').waitFor();
+```
+
+<a id="createagent" />
+
+`@e2e-dev/core` 0.27.0 以降では、`createAgent` のオプションを `launch({ agents })` に移し、`cache` を `launch` に設定します。`act` の `cacheKey` はコンテキストの `name` に置き換えてください。
+
+<a id="sessionstate" />
+<a id="savestate" />
+<a id="export" />
+<a id="sessionstate-import" />
+
+#### `storage`
+
+コンテキストの永続ストレージを 1 つの `Blob` として扱います（ブラウザでは Cookie とローカルストレージ）。
+
+| メソッド | 戻り値 |
+| --- | --- |
+| `get()` | `Promise<Blob>` |
+| `set(storage)` | `Promise<void>` |
+| `clear()` | `Promise<void>` |
+
+`set` はストレージ全体を `get()` が返した内容で置き換え、`clear` は空にします。どちらを実行したあとも `app.open()` でアプリを開き直してください。この Blob には認証情報が平文で含まれるため、ログやバージョン管理には含めないでください。同じプロセス内で復元する場合、`get()` が返した同じ `Blob` オブジェクトは、読み取り元のコンテキストが認識していたシークレットの値を秘匿し、別のエンジン、エンジンバージョン、またはアプリのコンテキストでは `SESSION_MISMATCH` で拒否され、保持しているストレージが期限切れの場合は `SESSION_EXPIRED` で拒否されます。コピー（`blob.slice()`、`new Blob([blob])`）やディスクから読み込んだバイト列にはこれらの情報が含まれないため、復元先のコンテキストでシークレットを設定してください。エンジンが書き出したストレージを含まない Blob は `SESSION_INVALID` で拒否されます。`web()` では、このエラーが起きても開いているタブとそのストレージはそのまま保たれます（`@e2e-dev/web` 0.18.0 から利用できます）。`mobile()` のように読み取るストレージを持たないエンジンでは、`get` と `set` が `UNSUPPORTED_CAPABILITY` をスローします。
+
+```ts
+const storage = await context.storage.get();
+await using next = await launch(web(), { app, storage });
+```
+
+<a id="newsession" />
+
+#### `create`
+
+同じワーカー上に独自のストレージを持つ別のコンテキスト（2 人目のユーザー）を開きます。複数コンテキストに対応したエンジンでは、同時にいくつでも開けます。
+
+```ts
+await using second = await context.create({ storage, signal: AbortSignal.timeout(60_000) });
 ```
 
 | オプション | 型 | デフォルト |
 | --- | --- | --- |
-| `model`、`judge`、`context` など | [`agents` のエントリー](/reference/config#agents) | - |
-| [`cache`](#cache) | `AgentCacheOptions` | キャッシュなし |
+| `name` | `string` | 名前なし |
+| `storage` | `Blob` | - |
+| `signal` | `AbortSignal` | - |
 
-オプションの型は `CreateAgentOptions` です。プログラムはサービスを起動せず、ツールファクトリーは設定ファイル内でのみ動作するため、`tools` には `defineTool` の値のみを受け取ります。
+`ContextOptions.name` はフローごとに記録を分離します。1〜64 文字の ASCII 英数字、アンダースコア、ドット、またはハイフンを使ってください。ドットのみの名前、および大文字・小文字を区別しない `default`、`video`、`launch-<n>` は予約されています。ルートコンテキストと名前なしのコンテキストはデフォルトのリプレイスコープを共有します。e2e テスト内では、この名前はステップと動画のラベルにも使われます。同じテスト内で開いているコンテキストは、大文字・小文字を区別せずに一意の名前である必要があります。名前を省略すると、レポートは `context-<n>` を割り当てます。
 
-<a id="cache" />
+| 送出エラー | 条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | 未知のオプションがある、`name` が `context.create()` の規則に合わないかテスト内で開いているコンテキストと重複している、`storage` が `Blob` でない、または `signal` が `AbortSignal` でない。 |
+| `SESSION_MISMATCH` | `storage` が、このプロセスで別のエンジン、エンジンバージョン、またはアプリから読み取った `Blob` である。 |
+| `SESSION_EXPIRED` | `storage` が、このプロセスで読み取った期限切れのストレージ `Blob` である。 |
+| `SESSION_INVALID` | `storage` にエンジンが書き出したストレージが含まれていない。 |
+| `CANCELLED` | `create()` を呼び出したコンテキストまたは `launch` が返したコンテキストが閉じている、あるいは `signal` が中止された。 |
+| `UNSUPPORTED_CAPABILITY` | エンジンが開いているコンテキストに加えて別のコンテキストを開けない。 |
 
-##### `cache`
+<a id="dispose" />
+
+#### `close`
+
+コンテキストを終了し、その上でまだ実行中の呼び出しをキャンセルします。キャンセルされた呼び出しも、それ以降のすべての操作も `CANCELLED` で失敗します。`launch` が返したコンテキストで呼び出すと、`create()` で作成したすべてのコンテキストを閉じたあとにエンジンを閉じます。2 回目の呼び出しは何もしません。コンテキストは破棄可能であり、`await using` は `close()` を呼び出します。クリーンアップが失敗した場合は、それらの失敗をまとめた `AggregateError` をスローします。
+
+#### `cache`
+
+モード文字列または `CacheConfig` オブジェクトを `launch` に渡します。`cache` を省略するとリプレイは無効になります。すべてのコンテキストが `launch` の設定を使います。
 
 | フィールド | 型 | デフォルト |
 | --- | --- | --- |
-| `dir` | `string` | `.e2e/cache` |
-| `mode` | `'read-write' \| 'read-only'` | `'read-write'` |
+| `dir` | `string` | `E2E_CACHE_DIR`、未設定なら `.e2e/cache` |
+| `mode` | `'read-write' \| 'read-only' \| 'off'` | `'read-write'`、`CI` 設定時は `'read-only'` |
 | `strict` | `boolean` | `false` |
 | `store` | [`CacheStore`](/cache) | ファイルストア |
 
-`cache` を使う場合、各 `act` に `{ cacheKey: '<name>' }` を渡します。キャッシュを使わずに実行する場合は `{ cache: false }` を渡します。記録が保存されるタイミングは[記録したステップをリプレイする](/core#replay-recorded-steps)で説明しています。
+記録のキー付けと保存のタイミングは[記録したステップをリプレイする](/core#replay-recorded-steps)で説明しています。
 
 ## 関連項目
 
 - [@e2e-dev/core ガイド](/core)
-- [screen](/reference/screen)、[app](/reference/app)、[agent](/reference/agent): セッションとエージェントが提供する API。
+- [screen](/reference/screen)、[context](/reference/context)、[agent](/reference/agent): コンテキストとエージェントが提供する API。
 - [エラー](/reference/errors): すべてのエラーコード。
 - [エンジン](/engines): 独自のエンジンの作成方法。

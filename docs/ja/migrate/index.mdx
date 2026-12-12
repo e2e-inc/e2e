@@ -1,7 +1,7 @@
 ---
 title: e2e への移行
 sidebarTitle: 概要
-description: Playwright、Cypress、Selenium、Appium、Detox、Maestro、TesterArmy のスイートを、テストごとに e2e へ移行します。
+description: Playwright、Cypress、Selenium、Appium、Detox、Maestro、XCUITest、TesterArmy のスイートを、テストごとに e2e へ移行します。
 ---
 
 移行ガイドでは、各テストランナーの設定、API、コマンドと e2e の対応関係を説明します。
@@ -29,6 +29,9 @@ e2e にまだない機能についても、実装予定のもの、時期が未�
   </Card>
   <Card title="Maestro" icon="/images/integrations/maestro.svg" href="/migrate/maestro">
     モバイル向け。YAML のフローを TypeScript のテストに書き換えます。
+  </Card>
+  <Card title="XCUITest" icon="/images/integrations/xcuitest.png" href="/migrate/xcuitest">
+    iOS 向け。既存の `.app` ビルドと識別子をそのまま使い、Swift の UI テストを TypeScript のテストに書き換えます。
   </Card>
   <Card title="TesterArmy" icon="/images/integrations/testerarmy.png" href="/migrate/testerarmy">
     Web・モバイル向け。保存済みのテストを、リポジトリ内のエージェントステップに移します。

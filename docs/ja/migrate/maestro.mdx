@@ -41,7 +41,7 @@ e2e は Maestro の YAML フローを TypeScript のテストに置き換えま�
 | Maestro | e2e |
 | --- | --- |
 | 各フロー冒頭の `appId` | ターゲットの `app: { bundleId: 'com.example.app' }`。`app.open()` が起動するアプリ |
-| フローごとに異なる `appId`、フロー途中の別のアプリ | テスト内の `device.openApp(id)`、またはアプリごとに別の設定 |
+| フローごとに異なる `appId`、フロー途中の別のアプリ | テスト内の `context.openApp(id)`、またはアプリごとに別の設定 |
 | `--platform`, `--device` | `mobile({ platform: 'ios', device: 'iPhone 17' })`。プラットフォームごとに 1 ターゲット。`device` のリストはプール。1 回の実行だけなら `e2e run --target ios --device 'iPhone 17'` |
 | `.maestro/config.yaml` の `flows`、`'!helper.yaml'` | `tests: ['tests/**/*.e2e.ts', '!tests/helpers/**']` |
 | `tags`, `--include-tags`, `--exclude-tags` | テストやグループの `{ tags: [...] }`。CLI の `--tag`、`--exclude-tag` |
@@ -90,7 +90,7 @@ test('asks for the email', async ({ app, agent, screen }) => {
 
 ## 各コマンドの対応付け
 
-`device` の呼び出しはデバイスでのみ実行できるため、使用するテストに `platforms: ['ios', 'android']` を宣言します。
+`context` のデバイス呼び出しはデバイスでのみ実行できるため、使用するテストに `platforms: ['ios', 'android']` を宣言します。
 他のターゲットはそのテストをスキップします。シグネチャは
 [screen](/reference/screen)、[expect](/reference/expect)、[test](/reference/test)、
 [モバイルエンジン](/reference/mobile)を参照してください。
@@ -102,12 +102,17 @@ test('asks for the email', async ({ app, agent, screen }) => {
 | --- | --- |
 | `launchApp` | `app.open()`。ターゲットのアプリを新しく起動。自動では起動しません |
 | `clearState`, `launchApp: { clearState: true }` | `app.clearState()` |
-| `launchApp: { stopApp: false }` | `relaunch` なしの `device.openApp(id)` |
-| `launchApp: { arguments }` | ターゲットの `app.launchArguments`。マップではなく文字列リスト。1 回の起動には `device.openApp(app, { relaunch: true, launchArguments })` |
-| `launchApp: { permissions }`, `setPermissions` | ターゲットの `app.permissions`、または 1 回の起動用の `device.openApp(app, { relaunch: true, permissions })`。`allow`、`deny`、`unset` に対して `grant`、`deny`、`reset`。`app.open()` の前に `device.setPermission(name, state)` |
-| `stopApp`, `killApp` | 強制停止する `device.closeApp()`。停止して再起動するには `app.restart()` |
-| `clearKeychain`, `openLink`, `setLocation`, `setAirplaneMode`, `setOrientation`, `setClipboard` | `device.openLink(url)` など、`device` の同名メソッド。`clearKeychain` は iOS シミュレーターのみ、`setAirplaneMode(true)` は Android 11 以降。`travel` には `device.setLocation` を繰り返す |
-| `back`, `pressKey: Home`, `hideKeyboard`, `setDarkMode` | `app.back()`、`device.home()`、`device.dismissKeyboard()`、`device.setAppearance('dark')` |
+| `launchApp: { stopApp: false }` | `relaunch` なしの `context.openApp(id)` |
+| `launchApp: { arguments }` | ターゲットの `app.launchArguments`（同じキー、または `ProcessInfo.processInfo.arguments` を読む iOS アプリ向けの文字列リスト。オブジェクトは `UserDefaults` 形式で書きます: `false` は `NO`、`a b` や `-1` は引用符で囲む）。1 回の起動には `context.openApp(app, { relaunch: true, launchArguments })` |
+| `launchApp: { permissions }`, `setPermissions` | ターゲットの `app.permissions`、または 1 回の起動用の `context.openApp(app, { relaunch: true, permissions })`。`allow`、`deny`、`unset` に対して `grant`、`deny`、`reset`。`app.open()` の前に `context.setPermission(name, state)` |
+| `permissions: { all: allow }` | `app.permissions: 'all'` |
+| `stopApp`, `killApp` | 強制停止する `context.closeApp()`。停止して再起動するには `app.restart()` |
+| `clearKeychain`, `openLink`, `setLocation`, `setAirplaneMode`, `setOrientation`, `setClipboard` | `context.openLink(url)` など、`context` の同名メソッド。`clearKeychain` は iOS シミュレーターのみ、`setAirplaneMode(true)` は Android 11 以降。`travel` には `context.setLocation` を繰り返す |
+| `back`, `pressKey: Home`, `hideKeyboard`, `setDarkMode` | `app.back()`、`context.home()`、`context.dismissKeyboard()`、`context.setAppearance('dark')` |
+| `pressKey: lock` | Android 11 以降または iOS シミュレーターでは [`context.lock()`](/reference/mobile#lock)。戻すには [`context.unlock()`](/reference/mobile#unlock) |
+| `pressKey: Remote Dpad Up`, `Down`, `Left`, `Right`, `Remote Dpad Center` | `context.pressRemote('up')`、`'down'`、`'left'`、`'right'`、`'select'` |
+| `pressKey: Remote Media Play Pause`, `Remote Media Stop`, `Remote Media Next`, `Remote Media Previous`, `Remote Media Rewind`, `Remote Media Fast Forward`, `Remote Menu` | `context.pressRemote('play-pause')`、`'stop'`、`'next'`、`'previous'`、`'rewind'`、`'fast-forward'`、`'menu'`。その他は [リモコンキー](/reference/engine#keys) の一覧を参照 |
+| `pressKey: volume up`, `volume down`, `power` | [`context.pressButton('volume-up')`](/reference/mobile#pressbutton)、`'volume-down'`、`'power'`（iOS シミュレーターでは利用不可） |
 
 </Accordion>
 <Accordion title="タップ、入力、スワイプ">
@@ -116,16 +121,16 @@ test('asks for the email', async ({ app, agent, screen }) => {
 | --- | --- |
 | `tapOn: "Text"`, `tapOn: { id: x }` | `screen.getByText('Text').tap()`、`screen.getByTestId('x').tap()`。[セレクターの書き換え](#rewrite-selectors)を参照 |
 | `index: 2`, `containsDescendants`, `childOf` | `.nth(2)`、`.filter({ has: other })`、`parent.getByText('Text')` |
-| プラットフォーム固有のセレクター | `device.locator('role=text label="..."')`。agent-device のセレクター項目 |
-| `tapOn: { point: "x,y" }` | `screen.tapAt({ x, y })`。ノード内では `.tap({ position: { x, y } })` |
+| プラットフォーム固有のセレクター | `context.locator('role=text label="..."')`。agent-device のセレクター項目 |
+| `tapOn: { point: "x,y" }`, `point: "50%,50%"` | `screen.tapAt({ x, y })`、`screen.tapAt({ x: '50%', y: '50%' })`。ノード内では `.tap({ position: { x, y } })` |
 | `doubleTapOn`, `longPressOn` | `.doubleTap()`、`.longPress({ duration })` |
 | `tapOn` 後の `inputText`、`pressKey: Enter` | フィールドのロケーターに対する `.fill('text')`、`.press('Enter')` |
 | `eraseText: N`, `pressKey: backspace` | フィールドのロケーターに対する `.press('Backspace')`（`eraseText: N` は N 回）。引数なしの `eraseText` は最大 50 文字を削除します。`.clear()` はフィールド全体を空にします。BrowserStack、TestMu AI、Revyl の Android デバイスおよび Revyl の iOS では、Backspace は [`UNSUPPORTED_CAPABILITY`](/reference/mobile#keyboard) になるため、代わりに短くしたテキストを `.fill()` で入力してください |
-| フィールド指定なしの `inputText`、`pressKey` | `device.keyboard.type('text')`、`device.keyboard.press('Enter')`、`device.keyboard.press('Backspace')` |
+| フィールド指定なしの `inputText`、`pressKey` | `context.keyboard.type('text')`、`context.keyboard.press('Enter')`、`context.keyboard.press('Backspace')` |
 | `inputRandomEmail`, `inputRandomText`, `faker` | `act` の params の値を `unique()` で囲むと、キャッシュを引き続き再生できます。それ以外は任意の npm の faker |
 | `copyTextFrom`, `pasteText` | `await locator.textContent()` の後に `.fill(text)` |
 | `swipe: { direction: UP }`, `scroll` | `screen.swipe({ direction: 'down' })`。Maestro は指が動く方向、e2e はコンテンツをスクロールする方向を指定 |
-| `swipe: { start, end }`, `scrollUntilVisible` | ピクセル単位の `screen.swipe({ from, to })`、`screen.scrollUntilVisible(locator, { direction })` |
+| `swipe: { start, end }`, `scrollUntilVisible` | ピクセルまたは割合の `screen.swipe({ from, to })`、`screen.scrollUntilVisible(locator, { direction })` |
 
 </Accordion>
 <Accordion title="アサーションとフロー">
@@ -138,9 +143,10 @@ test('asks for the email', async ({ app, agent, screen }) => {
 | `assertScreenshot: { path, thresholdPercentage }` | `await expect(screen).toHaveScreenshot(name, { maxDiffPixelRatio })`。[画像比較](/visual-testing)を参照 |
 | `takeScreenshot`, `takeScreenshot: { cropOn }`, `startRecording`, `stopRecording` | `app.screenshot('label')`、`locator.screenshot('label')`、[`app.startRecording()`、`app.stopRecording()`](/reference/app#startrecording) |
 | `assertWithAI`, `assertNoDefectsWithAI`, `extractTextWithAI` | `agent.assert('...', { vision: true })`、`agent.extract('...', { schema })` |
+| コマンドの `label` | 呼び出しを [`test.step('label', fn)`](/reference/test#test-step) で囲む。レポートではラベルの下に呼び出しが表示される |
 | `runFlow: file.yaml`, `onFlowStart`, `onFlowComplete` | 関数または `test.extend` フィクスチャ。`beforeEach`、`afterEach` |
 | `runFlow: { when: { visible } }` | `if (await locator.isVisible()) { ... }`。[セレクターの書き換え](#rewrite-selectors)を参照 |
-| `repeat`, `runScript`, `evalScript`, `${output.x}`, `http.get` | テスト内の TypeScript: ループ、変数、Node の `fetch`。[API](/api-testing)を参照 |
+| `repeat`, `runScript`, `evalScript`, `${output.x}`, `http.get` | テスト内の TypeScript: ループ、変数、`request` フィクスチャ。[API](/api-testing)を参照 |
 
 </Accordion>
 </AccordionGroup>
@@ -167,17 +173,14 @@ test('asks for the email', async ({ app, agent, screen }) => {
 
 | Maestro | 現在使える方法 |
 | --- | --- |
-| `permissions: { all }`、すべて付与するデフォルト動作、`bluetooth` や `storage` などの名前 | `app.permissions` に権限を個別に指定するか、`device.alert('accept')` でプロンプトを許可 |
-| `point: "50%,50%"`、`swipe` の割合指定の `start` と `end` | 全画面ノードの `boundingBox()` からピクセル値を計算 |
+| すべて付与するデフォルト動作、`bluetooth` や `storage` などの名前 | `app.permissions: 'all'`（Android ではアプリが宣言するすべての実行時権限を付与）、または `context.alert('accept')` でプロンプトを許可 |
 | `pressKey: tab` | 次のフィールドをタップ |
-| `addMedia` | iOS シミュレーターでは `app.open()` の前に `xcrun simctl addmedia`。Android は未検証。[device フィクスチャ](/mobile#control-the-device)の「ピッカーのテスト用の写真」を参照 |
-| コマンドの `label` | `-`。各ステップ名は呼び出しから付けられます |
+| `addMedia` | iOS シミュレーターでは `app.open()` の前に `xcrun simctl addmedia`。Android は未検証。[デバイスを制御する](/mobile#control-the-device) の「ピッカーのテスト用の写真」を参照 |
 | `scrollUntilVisible: { centerElement, visibilityPercentage }` | 完全に対応する機能はありません。完了後に `boundingBox()` を読み、ノードが中央からずれていれば `screen.swipe({ direction, momentum: 'slow' })` |
 | 失敗に添付されるデバイスログやクラッシュレポート | フィクスチャで `adb logcat` または `xcrun simctl spawn <udid> log stream` を収集 |
 | ターミナルコマンドとしての `maestro hierarchy` | `screen.debug()` を呼ぶ 1 行のテスト |
-| `--device-locale` | iOS では `app.launchArguments: ['-AppleLanguages', '(de)', '-AppleLocale', 'de_DE']`。[別の言語でアプリを実行する](/mobile#run-the-app-in-another-language)を参照。Android は実行前にデバイスの言語を設定 |
+| `--device-locale` | `app.open()` の前に `context.setLocale('de-DE')`（`@e2e-dev/mobile` 0.14.0 から）。[別の言語でアプリを実行する](/mobile#run-the-app-in-another-language)を参照 |
 | Maestro Cloud | [ホスト型デバイスプロバイダー](/mobile#hosted-devices)を使う自身の [CI](/ci) |
-| `pressKey: lock`, `power`, `volume up`, `volume down` | [`unstable_raw`](/reference/mobile#unstable_raw) の `client.command.hardwareButton`。Android では電源と音量、iPhone 実機では音量 |
 | JUnit の `properties`、`--output` による JUnit のパス | タグやタイトルに ID を含める。実行後に `.e2e/junit.xml` をコピー |
 
 ### 未対応
@@ -187,9 +190,9 @@ test('asks for the email', async ({ app, agent, screen }) => {
 | `optional: true` | `if (await locator.isVisible())` または try/catch。レポートに警告は表示されません |
 | `executionOrder` | 各フローを関数として呼ぶ 1 つの `describe(..., { serial: true })` |
 | `retry: { maxRetries, commands }` | try/catch を含む `for` ループ。値には `expect.poll`、テスト全体には `{ retries }` |
-| `killApp` による Android のプロセス終了 | `device.home()`、`adb shell am kill <package>`、`device.openApp(id)` の順 |
+| `killApp` による Android のプロセス終了 | `context.home()`、`adb shell am kill <package>`、`context.openApp(id)` の順 |
 | `assertDarkMode`, `assertLightMode` | テーマに応じたコントロールを検証、または `toHaveScreenshot` |
-| TV リモコンのキー | `-` |
+| `Remote System Navigation Up`, `Down`, `Remote Button A`, `B` | `-` |
 
 ### 実装予定なし
 
@@ -198,7 +201,7 @@ test('asks for the email', async ({ app, agent, screen }) => {
 | 正規表現のテキスト・ID、先頭一致の採用 | `RegExp` と `.first()`。[セレクターの書き換え](#rewrite-selectors)を参照 |
 | `retryTapIfNoChange` | 結果を検証し、テスト内で再度タップ。無条件の 2 回目のタップは、コントロールを二重に実行するおそれがあります |
 | `waitToSettleTimeoutMs` | 操作の後に、独自の `timeout` を指定したアサーション。そのアサーションが待機を担います |
-| `toggleAirplaneMode`, `toggleDarkMode` | 目的の状態を指定: `device.setAirplaneMode(true)`、`device.setAppearance('dark')` |
+| `toggleAirplaneMode`, `toggleDarkMode` | 目的の状態を指定: `context.setAirplaneMode(true)`、`context.setAppearance('dark')` |
 | Maestro Studio | [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) 経由のコーディングエージェント、または `screen.debug()` と `npx e2e run --watch` や `--step` |
 | `waitForAnimationToEnd` | アニメーション終了時に現れる要素への `await expect(locator).toBeVisible()` |
 | `below`, `above`, `leftOf`, `rightOf` | `getByLabel`、テスト ID、共通コンテナーの `filter({ has })`、または `agent.act` のゴール |
@@ -207,9 +210,8 @@ test('asks for the email', async ({ app, agent, screen }) => {
 
 - Maestro はアプリ起動時にすべての権限を付与します。e2e は指定した権限以外を付与しないため、
   移行したフローでは Maestro で表示されなかったシステムプロンプトが現れます。
-  [`app.permissions`](/mobile#launch-arguments-and-permissions) に権限を個別に指定してください。
-  Maestro の `allow`、`deny`、`unset` に対して、`grant`、`deny`、`reset` を使います。
-- [`device.unstable_raw`](/reference/mobile#unstable_raw) 経由の呼び出しはステップではありません。
+  [`app.permissions: 'all'`](/mobile#launch-arguments-and-permissions) を設定するか、Maestro の `allow`、`deny`、`unset` に対して、`grant`、`deny`、`reset` で権限を個別に指定してください。iOS シミュレーターでは、シミュレーターが設定を拒否するため `'all'` に通知は含まれません。そのプロンプトは `context.alert('accept')` で許可してください。
+- [`context.unstable_raw`](/reference/mobile#unstable_raw) 経由の呼び出しはステップではありません。
   レポート、トレース、エージェントキャッシュ、機密値の除去の対象外です。
 - デバイスには `test.setup` や `{ session }` はありません。[Web との違い](/mobile#what-differs-from-the-web)を参照してください。
 

@@ -400,7 +400,7 @@ e2e 为 ACP 会话提供一个临时工作目录，且不提供 ACP 文件系统
 
 <AccordionGroup>
   <Accordion title="测试如何运行">
-一个智能体会话服务于一次测试尝试。第一个无法从缓存回放的智能体步骤会启动会话。之后每个步骤都是同一对话中的一条新消息，会话在尝试结束时关闭，或在出现 `POLICY_DENIED` 步骤时提前关闭。
+一个智能体会话服务于一次测试尝试。第一个无法从缓存回放的智能体步骤会启动会话。之后每个步骤都是同一对话中的一条新消息，会话在尝试结束时关闭，或在出现 `POLICY_DENIED` 步骤时提前关闭。如果某个步骤向 `agent.act` 传入了会话未列出的工具，就会启动一个列出该工具的新会话。会话按 `defineTool` 的值匹配工具，因此请定义一次工具，并在每个步骤中传入同一个值。每次调用重新构建值都会每次启动新会话。限定在其他平台上的工具不会被列出，也不会启动新会话。
 
 每条消息包含步骤、非机密值参数、此前完成的步骤，以及当前屏幕。操作结果说明屏幕发生了哪些变化，`screenshot` 则以图像形式传给智能体。
 
@@ -409,7 +409,7 @@ e2e 为 ACP 会话提供一个临时工作目录，且不提供 ACP 文件系统
   <Accordion title="限制">
   - Agent Client Protocol 不报告模型请求。每轮提示词按一次模型调用计入 `maxModelCalls`；智能体提供 token 用量和费用时，也会记录。`maxSteps` 和步骤超时限制该轮交互。
   - `waitFor` 和 `extract` 在 agents 条目配置了 `judge` 或 `model` 时使用它们运行。否则，智能体会在每次测试尝试的第二个无工具会话中回答它们。在该模式下，`vision` 需要支持在提示词中接收图像的智能体。
-  - 包含 `executor` 的 agents 条目不接受 `tools`，因此智能体无法获得通过 `defineTool` 定义的项目工具。
+  - 包含 `executor` 的 agents 条目不接受 `tools`，因此智能体无法获得通过 `defineTool` 定义的项目工具。自 `@e2e-dev/acp` 0.1.6 与 `e2e` 0.27.0 起，请改为将其传入 [`agent.act`](/tools#pass-a-tool-to-one-call)，并且每个工具都需要使用 `z.object()` 作为 `inputSchema`。
   </Accordion>
 </AccordionGroup>
 

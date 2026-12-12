@@ -1,18 +1,17 @@
 ---
 title: "@e2e-dev/core"
-description: "@e2e-dev/core API 参考，包含 launch、宿主、会话、已保存状态和 createAgent，适用于不使用测试运行器而直接操作浏览器、设备或 Mac 应用的程序。"
+description: "@e2e-dev/core API 参考，包含 launch、上下文、存储、机密值和智能体，适用于不使用测试运行器而直接操作浏览器、设备或 Mac 应用的程序。"
 ---
 
-`@e2e-dev/core` 为不使用测试运行器而直接操作浏览器、设备或 Mac 应用的程序提供 API。`launch` 返回宿主，宿主打开会话，`createAgent` 在会话上创建智能体。[指南](/core)展示了它们的用法。
+`@e2e-dev/core` 为不使用测试运行器而直接操作浏览器、设备或 Mac 应用的程序提供 API。`launch` 返回上下文，上下文的 `create()` 可打开更多上下文，`context.agent` 在上下文上执行操作。[指南](/core)展示了它们的用法。
 
 ```ts title="prices.ts"
 import { launch } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
-await using shop = await launch(web(), { app: { url: 'https://shop.example.com' } });
-await using session = await shop.newSession();
-await session.app.open('/products/A-1001');
-console.log(await session.screen.getByTestId('sale-price').textContent());
+await using context = await launch(web(), { app: { url: 'https://shop.example.com' } });
+await context.app.open('/products/A-1001');
+console.log(await context.screen.getByTestId('sale-price').textContent());
 ```
 
 ## 参考
@@ -21,8 +20,8 @@ console.log(await session.screen.getByTestId('sale-price').textContent());
 
 | 导入 | 来源 |
 | --- | --- |
-| [`launch`](#launch)、[`SessionState`](#sessionstate)、`isE2EError` | `@e2e-dev/core` |
-| [`createAgent`](#createagent)、`defineTool` | `@e2e-dev/core/agent` |
+| [`launch`](#launch)、[`secrets`](#secrets)、`isE2EError` | `@e2e-dev/core` |
+| `defineTool`、`defineExecutor`、`builtInAgent` | `@e2e-dev/core/agent` |
 | `web` | `@e2e-dev/web/engine` |
 | `mobile` | `@e2e-dev/mobile/engine` |
 | `desktop` | `@e2e-dev/desktop/engine` |
@@ -35,15 +34,19 @@ console.log(await session.screen.getByTestId('sale-price').textContent());
 
 | 函数 | 返回值 |
 | --- | --- |
-| [`launch`](#launch) | `Promise<Host>` |
+| [`launch`](#launch) | `Promise<Context>` |
+| [`secrets`](#secrets) | `{ get(name): Secret }` |
 
 #### `launch`
 
-准备引擎并返回可在其上打开会话的宿主。首次启动 `web()` 时会下载浏览器。
+自 `@e2e-dev/core` 0.27.0 起提供。更早版本返回的是 `Host`，需要通过其 `newSession()` 打开会话。
+
+准备引擎，在其上启动工作进程，并返回第一个上下文。首次启动 `web()` 时会下载浏览器。
 
 ```ts
-const shop = await launch(web(), {
+await using context = await launch(web(), {
   app: { url: 'https://shop.example.com' },
+  agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
   timeout: 10_000,
   artifactsDir: 'artifacts',
 });
@@ -51,30 +54,37 @@ const shop = await launch(web(), {
 
 | 选项 | 类型 | 默认值 |
 | --- | --- | --- |
-| [`app`](#app) | `LaunchApp` | - |
-| `secrets` | `Record<string, string>` | - |
+| [`app`](#app) | `AppConfig` | - |
+| `secrets` | `SecretsConfig` | - |
+| `storage` | `Blob` | - |
+| `agents` | `AgentsConfig` | - |
+| `cache` | `CacheConfig \| CacheMode` | `'off'` |
 | `headed` | `boolean` | `false` |
 | [`timeout`](#timeout) | `number` | 按操作而定 |
 | `signal` | `AbortSignal` | - |
-| `handleSignals` | `boolean` | `true` |
 | `artifactsDir` | `string` | 临时目录 |
 | `cwd` | `string` | `process.cwd()` |
-| `env` | `NodeJS.ProcessEnv` | `process.env` |
-| `onNotice` | `(message: string) => void` | - |
+| [`onEvent`](#onevent) | `(event: SessionEvent) => void` | - |
 
-- `secrets`：按名称提供的值，每个至少 6 个字符。参阅[传入机密值](/core#pass-secrets)。
+- `secrets`：按名称提供的值（每个至少 6 个字符）或返回此类值的函数，写法与 `config.secrets` 相同。通过 [`secrets.get(name)`](#secrets) 读取。此处传入的值优先于 `E2E_SECRET_<NAME>` 环境变量；值为 `undefined` 的条目会读取该环境变量。
+- `storage`：在同一引擎和应用的上下文上通过 [`context.storage.get()`](#storage) 读取的存储，会恢复到第一个上下文中。同一进程内的同一个 `Blob` 对象会按 [`storage.set`](#storage) 的规则进行检查。
+- `agents`：[`context.agent`](#agent) 运行的智能体，声明方式与 [`agents` 条目](/reference/config#agents)相同：`{ default: { model } }`。请直接使用 `defineTool` 的值；只有运行器配置接受工具工厂。AI SDK 在首次调用智能体时加载。
+- `cache`：`agent.act` 的回放缓存，声明方式与[配置的 `cache`](/reference/config) 相同。参阅[回放已记录的步骤](/core#replay-recorded-steps)。
 - `headed`：显示浏览器窗口，或在打开桌面应用时将其置于前台。设备会忽略此选项。
-- `signal`：取消启动，以及宿主上的所有会话和操作。
-- `handleSignals`：收到 SIGINT、SIGTERM 和 SIGHUP 时关闭宿主，然后让信号结束程序，除非程序自身监听了该信号。
-- `artifactsDir`：截图、下载文件和录制文件的存放位置，相对于 `cwd` 解析。默认目录会在宿主关闭时删除。
-- `cwd`：上传路径、`artifactsDir` 和智能体缓存目录的解析基准。
-- `onNotice`：操作之外的进度信息，例如浏览器下载或设备租用。
+- `signal`：取消启动，以及其上的所有上下文和操作。
+- `artifactsDir`：截图、下载文件和录制文件的存放位置，相对于 `cwd` 解析。默认目录会在第一个上下文关闭时删除。
+- `cwd`：上传路径、`artifactsDir` 和缓存目录的解析基准。
+- `onEvent`：本次启动的任意上下文在操作之外发生的事件。参阅 [`onEvent`](#onevent)。
+
+`launch` 不会安装信号处理函数：请在你自己的 `SIGINT` 处理函数中关闭上下文。
 
 | 抛出 | 条件 |
 | --- | --- |
-| `INVALID_ARGUMENT` | 第一个参数不是引擎，或存在未知选项或 `app` 键。 |
-| `INVALID_CONFIG` | 引擎不接受该应用配置：`web()` 缺少 `app.url`，`mobile()` 或 `desktop()` 缺少 `app.bundleId` 和 `app.appPath`，或 `desktop()` 使用了 `app.url`、`app.permissions` 或不是 `.app` 包的 `app.appPath`。 |
-| `WORKER_PROTOCOL` | 另一个宿主已占用此引擎实例。重新调用工厂函数：`launch(web())`。 |
+| `INVALID_ARGUMENT` | 第一个参数不是引擎、存在未知选项、`storage` 不是 `Blob`、`signal` 不是 `AbortSignal`，或 `app` 包含 `command`、`readyUrl` 或 `environment`。 |
+| `SESSION_MISMATCH` | `storage` 是当前进程在另一个引擎、引擎版本或应用上读取的 `Blob`。 |
+| `SESSION_EXPIRED` | `storage` 是当前进程读取的 `Blob`，且其存储已过期。 |
+| `SESSION_INVALID` | `storage` 中不包含引擎写入的存储内容。 |
+| `INVALID_CONFIG` | 引擎不接受该应用配置：`web()` 缺少 `app.url`，`mobile()` 或 `desktop()` 缺少 `app.bundleId` 和 `app.appPath`，`desktop()` 使用了 `app.url`、`app.permissions` 或不是 `.app` 包的 `app.appPath`，或包含引擎不接受的 `app` 键。 |
 
 <a id="app" />
 
@@ -85,14 +95,16 @@ const shop = await launch(web(), {
 | 字段 | 适用对象 | 含义 |
 | --- | --- | --- |
 | `url` | `web()` | 应用的 URL。`app.open(path)` 以此为基准解析路径。 |
+| `basicAuth` | `web()` | `url` 所在源的 HTTP Basic 凭据。参阅[配置](/reference/config#basicauth)。 |
 | `bundleId` | `mobile()`、`desktop()` | 要启动的已安装应用。 |
 | `appPath` | `mobile()`、`desktop()` | 程序运行所用的应用构建产物，为 `.app` 或 `.apk`（`desktop()` 仅接受 `.app`）。参阅[配置](/reference/config#apppath)。 |
 | `linkBase` | `mobile()` | `app.open(path)` 将路径拼接到此值后作为链接打开。参阅[配置](/reference/config#linkbase)。 |
-| `identity` | 全部 | 保存状态和录制内容时使用的应用名称。默认值：HTTP(S) 的 `url` 为其源和基础路径；`file:` 的 `url` 为该文件的 URL；没有 `url` 时为 `bundleId`，否则为 `appPath`。参阅[配置](/reference/config#identity)。 |
+| `identity` | 全部 | 录制内容使用的应用名称。默认值：HTTP(S) 的 `url` 为其源和基础路径；`file:` 的 `url` 为该文件的 URL；没有 `url` 时为 `bundleId`，否则为 `appPath`。参阅[配置](/reference/config#identity)。 |
 | `launchArguments` | `mobile()`、`desktop()` | 应用启动时使用的参数，为列表或对象。参阅[配置](/reference/config#launcharguments)。 |
 | `permissions` | `web()`、`mobile()` | 要授予或拒绝的权限，或 `'all'` 授予引擎能授予的所有权限。参阅[配置](/reference/config#permissions)。 |
 
 <a id="timeout" />
+<a id="setdefaulttimeout" />
 
 ##### `timeout`
 
@@ -101,178 +113,173 @@ const shop = await launch(web(), {
 | 操作 | 默认值 |
 | --- | --- |
 | 操作、等待或读取 | 30000 |
-| `app.open()`、`app.restart()`、`app.clearState()` | 120000 |
+| `app.open()`、`app.restart()`、`context.storage.*` | 120000 |
+| 应用启动 | 60000 |
 | 智能体步骤 | 120000，或调用自身的 `timeout` |
 
-`timeout` 设置前两行的值。会话没有截止时间。
+`timeout` 设置前三行的值。应用启动不占用操作或智能体步骤的超时时间。上下文没有截止时间。
 
-### 宿主
+<a id="onevent" />
 
-| 成员 | 返回值 |
-| --- | --- |
-| `platform` | `string` |
-| [`newSession`](#newsession) | `Promise<Session>` |
-| [`secret`](#secret) | `Secret` |
-| [`close`](#close) | `Promise<void>` |
+##### `onEvent`
 
-`platform` 为 `web`、`ios`、`android`，或自定义引擎自身的标签。
+本次启动的任意上下文在操作之外发生的事件，类型为从 `@e2e-dev/core` 导出的 `SessionEvent`：
 
-#### `newSession`
-
-打开一个会话：一个隔离的浏览器上下文，或设备上的应用。一个宿主同一时间只能持有一个会话。
-
-```ts
-const session = await shop.newSession({ state, signal: AbortSignal.timeout(60_000) });
-```
-
-| 选项 | 类型 | 默认值 |
+| `type` | 字段 | 含义 |
 | --- | --- | --- |
-| `state` | [`SessionState`](#sessionstate) | - |
-| `signal` | `AbortSignal` | - |
+| `notice` | `message` | 进度信息，例如浏览器下载或设备租用。机密值已脱敏。 |
+| `console` | `level`、`text` | 应用控制台输出的一行内容。 |
+| `pageError` | `text` | 应用中未被捕获的错误。 |
+| `network` | `method`、`url`、`status?`、`error?` | 失败的请求，或返回错误状态码的请求。 |
+| `system` | `level`、`text` | 应用所在系统输出的一行内容，例如崩溃信息。 |
+| `navigation` | `line` | 应用自行导航到的位置。 |
+| `error` | `error` | 在未被任何调用 `await` 的路径上发生的失败，例如抛出异常的路由处理函数。上下文的 `close()` 也会因此失败，而不是下一次调用。 |
 
-| 抛出 | 条件 |
-| --- | --- |
-| `WORKER_PROTOCOL` | 宿主上已有打开的会话，或宿主已关闭。 |
-| `SESSION_MISMATCH` | `state` 来自其他引擎、平台或应用。 |
-| `SESSION_EXPIRED` | `state` 已过期。 |
-
-#### `secret`
-
-返回传给 `launch` 的机密值句柄，供 `fill` 或智能体的参数使用。未知名称会抛出 `SECRET_UNAVAILABLE`。
+每个事件到达时都会对机密值进行脱敏，包括 `app.basicAuth` 的密码。`error` 会以副本形式到达，其消息和堆栈已脱敏且不含 `cause`。`onEvent` 抛出的异常或其返回的 Promise 的拒绝都会被忽略。
 
 ```ts
-await session.screen.getByLabel('Password').fill(shop.secret('SHOP_PASSWORD'));
+await using context = await launch(web(), {
+  app: { url: 'http://localhost:3000' },
+  onEvent: (event) => {
+    if (event.type === 'notice') console.log(event.message);
+    if (event.type === 'error') console.error(event.error);
+  },
+});
 ```
 
-#### `close`
+自 `@e2e-dev/core` 0.27.0 起提供。更早版本接受 `onNotice(message)`，且没有应用事件或 `error`。
 
-先关闭打开的会话，再关闭引擎。第二次调用不执行任何操作。宿主也支持自动释放：`await using` 会将其关闭。如果清理失败，会抛出包含各项失败的 `AggregateError`。
+<a id="secret" />
 
-### 会话
+#### `secrets`
+
+自 `@e2e-dev/core` 0.27.0 起提供。
+
+`secrets.get(name)` 返回传给 `launch` 的机密值句柄，供 `fill`、`app.basicAuth` 或智能体的参数使用。如果步骤收到的名称未传给 `launch`，会抛出 `SECRET_UNAVAILABLE`。
+
+```ts
+import { secrets } from '@e2e-dev/core';
+
+await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
+```
+
+### 上下文
+
+自 `@e2e-dev/core` 0.27.0 起提供。
+
+`launch()` 和 `create()` 返回 `Context<Engine>`。TypeScript 会自动推断引擎类型，因此 `launch(web())` 会提供 `context.cookies()`，`launch(mobile(...))` 会提供 `context.setLocale()`。如果辅助函数适用于所有引擎，请从 `@e2e-dev/core` 导入 `Context`；如果需要浏览器方法，请使用 `Context<WebEngine>`。
+
+[测试夹具](/reference/context#types)使用的是来自 `e2e` 的 `Context`。它带有 `name` 和 `target`，其 `create()` 接受必填名称和可选的已保存会话。只有通过 `launch` 启动的上下文才暴露 `storage`。
 
 | 成员 | 返回值 |
 | --- | --- |
 | `screen` | [`Screen`](/reference/screen) |
 | `app` | [`App`](/reference/app) |
-| [`context`](#context) | `SessionContext` |
+| [`agent`](#agent) | [`Agent`](/reference/agent) |
 | `platform` | `string` |
-| `browser` | 使用 `web()` 时为 [`Browser`](/reference/web) |
-| `device` | 使用 `mobile()` 时为 [`Device`](/reference/mobile) |
-| `desktop` | 使用 `desktop()` 时为 [`Desktop`](/reference/desktop) |
-| [`saveState`](#savestate) | `Promise<SessionState>` |
-| [`setDefaultTimeout`](#setdefaulttimeout) | `void` |
-| `close` | `Promise<void>` |
+| `metadata` | 引擎自身定义的类型 |
+| [`storage`](#storage) | `ContextStorage` |
+| [`create`](#create) | `Promise<Context>` |
+| [`close`](#close) | `Promise<void>` |
 
-`close` 会结束会话，`await using` 也一样。仍在运行的调用会以 `CANCELLED` 失败，`close` 之后的所有操作也是如此。
+- `platform` 为 `web`、`ios`、`android`，或自定义引擎自身的标签。
+- 在支持标签页或窗口的引擎上，`screens()`、`waitForScreen()` 和 `newScreen()` 用于访问其他标签页或窗口。`context.screen` 始终停留在第一个上。
 
-#### `context`
+<Note>
+  请对每次调用使用 `await`。未被等待的调用在其上下文关闭时会触发未处理的拒绝，Node.js 会就此终止程序。
+</Note>
 
-自 `@e2e-dev/core` 0.27.0 起提供。
+#### `agent`
 
-以 [`context`](/reference/context) 形式表示的会话：包含其 `name`、`target`、`app` 和 `screen`，以及在支持标签页或窗口的引擎上的 `screens()` 和 `waitForScreen()`。`session.screen` 始终停留在第一个标签页或窗口上。
-
-```ts
-const receipt = await session.context.waitForScreen(() => session.screen.getByRole('link', 'Receipt').tap());
-```
-
-其类型 `SessionContext` 不包含 `agent`、`create()` 或 `close()`：
-
-| 要替代 | 请改用 |
-| --- | --- |
-| `context.agent` | 来自 `@e2e-dev/core/agent` 的 [`createAgent(session)`](#createagent) |
-| `context.create()` | 在第二个 `launch()` 宿主上调用 [`newSession()`](#newsession) |
-| `context.close()` | `session.close()` |
-
-#### `saveState`
-
-将会话的 Cookie 和存储捕获到内存中。没有可捕获状态的引擎（例如 `mobile()`）会抛出 `UNSUPPORTED_CAPABILITY`。
+在 `launch` 中按名称配置智能体。程序和测试中使用相同的[智能体方法](/reference/agent)。除非另行选择，否则调用默认使用 `default`。未配置模型的内置智能体会抛出 `MODEL_UNAVAILABLE`。
 
 ```ts
-const state = await session.saveState();
-```
-
-#### `setDefaultTimeout`
-
-设置此后开始的操作的默认超时，以毫秒为单位，适用于操作、等待、读取，以及应用打开和重启。
-
-```ts
-session.setDefaultTimeout(5_000);
-```
-
-### SessionState
-
-| 成员 | 返回值 |
-| --- | --- |
-| `engine` | `string` |
-| `platform` | `string` |
-| [`export`](#export) | `Promise<Uint8Array>` |
-| [`SessionState.import`](#sessionstate-import) | `Promise<SessionState>` |
-
-#### `export`
-
-使用 32 字节密钥（AES-256-GCM）将状态加密为可写入磁盘的字节。不支持明文导出。
-
-```ts
-const bytes = await state.export({ key });
-```
-
-这些字节以明文记录引擎、平台和机密值名称。Cookie、存储和机密值本身均已加密。
-
-#### `SessionState.import`
-
-解密 `export` 写出的字节。
-
-```ts
-const state = await SessionState.import(bytes, { key });
-```
-
-| 抛出 | 条件 |
-| --- | --- |
-| `SESSION_INVALID` | 密钥不同、字节被修改，或字节并非由 `export` 写出。 |
-| `SESSION_EXPIRED` | 状态已过期。 |
-| `INVALID_ARGUMENT` | 密钥不是 32 字节。 |
-
-### 智能体
-
-| 函数 | 返回值 |
-| --- | --- |
-| [`createAgent`](#createagent) | 智能体 |
-
-#### `createAgent`
-
-在一个会话上创建智能体。`assert`、`waitFor` 和 `extract` 与[智能体测试夹具](/reference/agent)相同。`act` 有一处区别：启用 `cache` 时，它接受 `cacheKey`。
-
-```ts
-const agent = createAgent(session, {
-  model: gateway('anthropic/claude-sonnet-5-5'),
-  cache: { dir: '.shop-bot/cache' },
+await using root = await launch(web(), {
+  app: { url },
+  agents: { shopper: { model } },
+  cache: 'read-write',
 });
-const step = await agent.act('Add the item to the cart', { cacheKey: 'add-to-cart' });
+await using cart = await root.create({ name: 'add-to-cart' });
+await cart.app.open('/products/A-1001');
+await cart.agent.act('Add the item to the cart', { agent: 'shopper' });
+await cart.screen.getByText('View cart').waitFor();
+```
+
+<a id="createagent" />
+
+自 `@e2e-dev/core` 0.27.0 起，请将 `createAgent` 选项移入 `launch({ agents })`，并在 `launch` 上设置 `cache`。用上下文的 `name` 替代 `act` 的 `cacheKey`。
+
+<a id="sessionstate" />
+<a id="savestate" />
+<a id="export" />
+<a id="sessionstate-import" />
+
+#### `storage`
+
+上下文的持久化存储，以单个 `Blob` 表示：在浏览器上为 Cookie 和本地存储。
+
+| 方法 | 返回值 |
+| --- | --- |
+| `get()` | `Promise<Blob>` |
+| `set(storage)` | `Promise<void>` |
+| `clear()` | `Promise<void>` |
+
+`set` 使用 `get()` 返回的内容替换整个存储，`clear` 会清空存储。调用任一方法后请用 `app.open()` 重新打开应用。该 blob 以明文保存凭据：不要将其写入日志或提交到版本控制中。在同一进程内恢复时，`get()` 返回的同一个 `Blob` 对象会对读取它的上下文已知的机密值进行脱敏；由其他引擎、引擎版本或应用的上下文恢复时会以 `SESSION_MISMATCH` 拒绝，存储过期后会以 `SESSION_EXPIRED` 拒绝。副本（`blob.slice()`、`new Blob([blob])`）或从磁盘加载的字节不携带这些信息，因此请在恢复上下文上配置机密值。不包含引擎写入的存储内容的 blob 会以 `SESSION_INVALID` 拒绝。在 `web()` 上，该错误会保留已打开的标签页及其存储不变。自 `@e2e-dev/web` 0.18.0 起可用。没有可读取存储的引擎（例如 `mobile()`）在调用 `get` 和 `set` 时会抛出 `UNSUPPORTED_CAPABILITY`。
+
+```ts
+const storage = await context.storage.get();
+await using next = await launch(web(), { app, storage });
+```
+
+<a id="newsession" />
+
+#### `create`
+
+在同一工作进程上打开另一个带有独立存储的上下文：相当于第二个用户。在支持多上下文的引擎上，可以同时打开任意数量。
+
+```ts
+await using second = await context.create({ storage, signal: AbortSignal.timeout(60_000) });
 ```
 
 | 选项 | 类型 | 默认值 |
 | --- | --- | --- |
-| `model`、`judge`、`context` 及其余选项 | [`agents` 条目](/reference/config#agents) | - |
-| [`cache`](#cache) | `AgentCacheOptions` | 无缓存 |
+| `name` | `string` | 未命名 |
+| `storage` | `Blob` | - |
+| `signal` | `AbortSignal` | - |
 
-选项类型为 `CreateAgentOptions`。其 `tools` 仅接受 `defineTool` 值，因为程序不会启动服务，工具工厂只在配置中有效。
+`ContextOptions.name` 用于按流程区分录制记录。请使用 1 到 64 个 ASCII 字母、数字、下划线、点或连字符。不区分大小写时，仅由点组成的名称以及 `default`、`video` 和 `launch-<n>` 为保留名称。根上下文和未命名上下文共享默认回放作用域。在 e2e 测试内部，该名称还用于标记步骤和视频。同一测试中同时打开的上下文名称必须互不相同（不区分大小写）。省略名称时，报告会分配 `context-<n>`。
 
-<a id="cache" />
+| 抛出 | 条件 |
+| --- | --- |
+| `INVALID_ARGUMENT` | 存在未知选项、`name` 不符合 `context.create()` 的规则或已被测试中已打开的上下文占用、`storage` 不是 `Blob`，或 `signal` 不是 `AbortSignal`。 |
+| `SESSION_MISMATCH` | `storage` 是当前进程在另一个引擎、引擎版本或应用上读取的 `Blob`。 |
+| `SESSION_EXPIRED` | `storage` 是当前进程读取的 `Blob`，且其存储已过期。 |
+| `SESSION_INVALID` | `storage` 中不包含引擎写入的存储内容。 |
+| `CANCELLED` | 调用 `create()` 的上下文或 `launch` 返回的上下文已关闭，或 `signal` 已中止。 |
+| `UNSUPPORTED_CAPABILITY` | 引擎无法在已打开的上下文之外再打开另一个上下文。 |
 
-##### `cache`
+<a id="dispose" />
+
+#### `close`
+
+结束上下文并取消其上仍在运行的所有调用：每个调用都会以 `CANCELLED` 失败，此后的每次操作也是如此。在 `launch` 返回的上下文上调用时，会先关闭所有通过 `create()` 创建的上下文，再关闭引擎。第二次调用不执行任何操作。上下文支持自动释放：`await using` 会调用 `close()`。如果清理失败，会抛出包含各项失败的 `AggregateError`。
+
+#### `cache`
+
+向 `launch` 传入模式字符串或 `CacheConfig` 对象。省略 `cache` 可禁用回放。所有上下文共用本次启动的设置。
 
 | 字段 | 类型 | 默认值 |
 | --- | --- | --- |
-| `dir` | `string` | `.e2e/cache` |
-| `mode` | `'read-write' \| 'read-only'` | `'read-write'` |
+| `dir` | `string` | `E2E_CACHE_DIR`，否则为 `.e2e/cache` |
+| `mode` | `'read-write' \| 'read-only' \| 'off'` | `'read-write'`，设置了 `CI` 时为 `'read-only'` |
 | `strict` | `boolean` | `false` |
 | `store` | [`CacheStore`](/cache) | 文件存储 |
 
-启用 `cache` 后，每次 `act` 都需传入 `{ cacheKey: '<name>' }`，或传入 `{ cache: false }` 以实时执行。[回放已记录的步骤](/core#replay-recorded-steps)说明了记录何时保存。
+[回放已记录的步骤](/core#replay-recorded-steps)说明了录制记录如何生成键以及何时保存。
 
 ## 相关内容
 
 - [@e2e-dev/core 指南](/core)
-- [screen](/reference/screen)、[app](/reference/app) 和 [agent](/reference/agent)：会话和智能体包含的成员。
-- [错误](/reference/errors)：所有错误码。
-- [引擎](/engines)：编写自己的引擎。
+- [screen](/reference/screen)、[context](/reference/context) 与 [agent](/reference/agent)：上下文和智能体提供的成员。
+- [错误](/reference/errors)：全部错误码。
+- [引擎](/engines)：编写你自己的引擎。

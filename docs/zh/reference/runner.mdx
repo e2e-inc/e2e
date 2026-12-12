@@ -59,11 +59,11 @@ process.exitCode = result.exitCode;
 | `cwd` | `'apps/web'` | `string` | 当前工作目录 |
 | `config` | `'e2e.ci.config.ts'` | `string \| E2EConfig` | 自动发现的 `e2e.config.ts` |
 | `files` | `['tests/signup.e2e.ts:12']` | `readonly string[]` | 配置的测试套件 |
-| `changedSince` | `'origin/main'` | `string` | - |
-| `sinceLastRun` | `true` | `boolean` | - |
+| `targets`、`tags`、`grep` 及其他 [`list` 选项](#list) | `{ grep: [/checkout/] }` | 同 `list` | - |
 | `interruptSignal` | `controller.signal` | `AbortSignal` | - |
 | `onEvent` | `(event) => {}` | `RunEventSink` | - |
 
+- `run` 支持使用所有 [`list` 选项](#list)选择测试，名称与含义均相同。除 `files`、`changedSince` 和 `sinceLastRun` 之外的选项自 `e2e` 0.27.0 起可用。
 - `files` 接受路径、glob 模式、文件名或 `file:line`。
 - `changedSince` 与 [`--changed-since`](/filters) 的行为相同。
 - `sinceLastRun` 与 [`--since-last-run`](/reference/cli#since-last-run) 的行为相同。自 `e2e` 0.27.0 起可用。
@@ -156,7 +156,7 @@ console.log(result.status, result.explore.ended, result.explore.findings.length)
 | `explore.steps` | 智能体规划并执行的每个步骤及其状态：`passed`、`failed`、`blocked` 或 `exhausted`。 |
 | `explore.findings` | 每项发现：`kind`、1 至 5 的 `severity`、`title`、`expected`、`actual` 和 `reproduction`。`issue` 会使运行失败，`warning` 不会。 |
 
-探索开始后，发现、失败和中断都会兑现 Promise，其状态包含在报告中。无法启动探索的选项或配置会提前拒绝 Promise，与对应的 `e2e explore` 标志一致。使用 [`isE2EError`](#ise2eerror) 识别这些错误。
+探索开始后，发现、失败和中断都会兑现 Promise，其状态包含在报告中。无法启动探索的选项或配置会提前拒绝 Promise，与对应的 `e2e explore` 标志一致。使用 [`isE2EError`](#ise2eerror) 识别这些错误。这些错误经过脱敏且不携带原始 `cause`。
 
 | 抛出错误 | 发生条件 |
 | --- | --- |
@@ -271,6 +271,6 @@ if (isE2EError(error) && error.code === 'NO_TESTS') process.exitCode = 0;
 | `ExploreOptions`、`ExploreResult` | [`explore`](#explore) 的选项和结果 |
 | `RunEventSink` | `onEvent` 回调 |
 | `ListOptions`、`ListResult`、`ListedPair` | [`list`](#list) 的选项、结果和单个组合 |
-| `StepProgress`、`StepRecord` | 单个 `onStep` 进度事件，以及 `steps()` 返回的单个步骤 |
-| `SerializedError` | `close()` 返回的单个失败 |
+| `StepProgress` | 通过 `onEvent` 传递的单个步骤进度负载 |
+| `SerializedError` | 通过 `onEvent` 或报告传递的单个序列化错误负载 |
 

@@ -3,7 +3,7 @@ title: context
 description: "e2e の context フィクスチャの API リファレンス。テスト専用のアプリクライアント、スクリーンとしてのタブやウィンドウ、2 人目のユーザー向けの context.create() を説明します。"
 ---
 
-`context` フィクスチャは、アプリに対する 1 つの分離されたクライアントを表します。Web ではブラウザコンテキスト、Electron とデスクトップではアプリプロセス、デバイスではアプリそのものです。テストが受け取る `app`、`screen`、`agent` を保持し、タブやウィンドウを持つエンジンではアプリが開いた他のすべてのスクリーンも管理します。
+`context` フィクスチャは、アプリに対する 1 つの分離されたクライアントを表します。Web ではブラウザコンテキスト、Electron とデスクトップではアプリプロセス、デバイスではアプリそのものです。テストが受け取る `app`、`screen`、`agent` に加え、エンジンが追加するメンバー（ブラウザの `context.cookies()`、デバイスの `context.setLocale()`）を保持し、タブやウィンドウを持つエンジンではアプリが開いた他のすべてのスクリーンも管理します。
 
 `e2e` 0.27.0 以降で、`@e2e-dev/web` 0.18.0、`@e2e-dev/electron` 0.2.0、`@e2e-dev/desktop` 0.2.0、または `@e2e-dev/mobile` 0.14.0 と組み合わせて利用できます。それ以前のリリースには `context` がなく、`screen` はアクティブなタブやウィンドウに追従します。
 
@@ -28,7 +28,10 @@ test('pays in the checkout popup', async ({ app, screen, context }) => {
 | メンバー | 戻り値 |
 | --- | --- |
 | [`name`, `target`](#name-target) | `string` |
+| [`platform`](#platform) | `string`、ターゲットのプラットフォームラベル |
+| [`metadata`](#metadata) | エンジン固有（`WebMetadata` など） |
 | [`app`, `screen`, `agent`](#app-screen-agent) | `App`, `Screen`, `Agent` |
+| [エンジンのメンバー](#engine-members) | エンジン固有 |
 | [`screens`](#screens) | `Promise<readonly WindowScreen[]>` |
 | [`waitForScreen`](#waitforscreen) | `Promise<WindowScreen>` |
 | [`newScreen`](#newscreen) | `Promise<WebScreen>`、bidi では `Promise<BidiScreen>` |
@@ -37,16 +40,66 @@ test('pays in the checkout popup', async ({ app, screen, context }) => {
 
 `screens`、`waitForScreen`、`newScreen` は、[それらを備えるエンジン](#what-each-engine-has) でのみ存在します。
 
+#### エンジンのメンバー
+
+`e2e` 0.27.0 から利用できます。それ以前のリリースでは独立したフィクスチャ（`async ({ browser }) => {}`）に置かれています。
+
+ターゲットのエンジンがコンテキストへフラットに追加するメンバーです。ブラウザの `context.cookies()` やデバイスの `context.setLocale()` のように、`screen` とは別にプラットフォームを決定論的に制御します。`expect(context)` では、ブラウザの `toHaveURL` など、エンジンのマッチャーを利用できます。
+
+| エンジン | メンバー | リファレンス |
+| --- | --- | --- |
+| `web()`, `bidi()` | ルート、Cookie、ダイアログ、ダウンロード、ページコード | [ブラウザ](/reference/web#the-browser) |
+| `mobile()` | デバイス設定、アプリ、ハードウェアキー | [デバイス](/reference/mobile#device) |
+| `desktop()` | ウィンドウ、キー、アプリの終了 | [デスクトップ](/reference/desktop#context-members) |
+| `electron()` | 起動、メインプロセス、ウィンドウ | [Electron](/reference/electron#context-members) |
+
+```ts
+// web() only: bidi() has no waitForDownload.
+test('exports a report', async ({ app, screen, context }) => {
+  await app.open('/reports');
+  const file = await context.waitForDownload(() => screen.getByRole('button', 'Export').tap());
+  expect(file.suggestedFilename).toBe('report.csv');
+});
+```
+
+エンジンがそのメンバーを追加しないターゲットでは、メンバーは `undefined` になります。[`create`](#create) で作成したコンテキストも自身のメンバーを持ちます。複数のエンジンのターゲットがある設定では、[`platform`](#platform) をチェックして `context` を 1 つのエンジンのメンバーに絞り込みます。
+
+`browser`、`device`、`desktop`、`electron` の各フィクスチャも非推奨ながら引き続き動作し、それぞれのエンジン上で `context` と同じメンバーを持ちます。それを保持しないエンジンのターゲットでは `undefined` になります。[`launch()` セッション](/reference/core)の `session.browser` なども同様です。
+
+#### `platform`
+
+ターゲットのプラットフォームラベルです（`web`、`ios`、`android`、`electron`、`macos`、`windows`、またはエンジン独自の文字列）。複数のエンジンのターゲットがある設定でこれをチェックすると、`context` をそのエンジンのメンバーに絞り込めます。
+
+```ts
+if (context.platform === 'ios' || context.platform === 'android') {
+  await context.setLocale('fr-FR');
+}
+```
+
+#### `metadata`
+
+エンジンが報告する、コンテキストの実行環境に関する情報です。読み取るたびに最新の値を返すため、ブラウザのバージョンなどエンジンが後から知る値も、判明し次第取得できます。
+
+| エンジン | `metadata` |
+| --- | --- |
+| `web()`, `bidi()` | `{ browser, version }`: `'chromium'`、`'firefox'`、`'webkit'` と、実行中のブラウザが報告するバージョン |
+| `mobile()` | `{ deviceId, deviceName, session }`: シミュレーターの UDID または Android のシリアル、デバイス名、agent-device セッション |
+| `desktop()` | `{ driverVersion }`: ドライバーのバージョン |
+| `electron()` | `{ version, chromium }`: Electron と Chromium のバージョン（判明するまでは `undefined`） |
+
+何も報告しないエンジンでは空になります。
+
 #### `name`, `target`
 
 `name` はテスト自身のコンテキストでは `default`、テストが [`create`](#create) で作成したコンテキストでは指定した名前になります。`target` はそのコンテキストが実行されている設定ターゲットの名前です。
 
 #### `app`, `screen`, `agent`
 
-そのコンテキスト自身の [`app`](/reference/app)、[`screen`](/reference/screen)、[`agent`](/reference/agent) です。テスト自身のコンテキストでは、同名のフィクスチャと同一のオブジェクトです。
+そのコンテキスト自身の [`app`](/reference/app)、[`screen`](/reference/screen)、[`agent`](/reference/agent) です。テスト自身のコンテキストでは、[`test.extend()` による上書き](/reference/test#extending-a-fixture)も含めて同名のフィクスチャと同一のオブジェクトです。`context` を指定したコードは、そのコード自体を必要とする上書きを除き、3 つすべての上書きをそれらを直接指定したかのようにセットアップします。そのため、`context` のメンバーをラップするフィクスチャと、そのフィクスチャを参照する `app` の上書きは循環せず、そのフィクスチャのコンテキストには組み込みの `app` が入ります。[`create`](#create) で作成したコンテキストは自身のものを保持し、上書きは適用されません。
 
 ```ts
-test('same objects', async ({ screen, context }) => {
+test('same objects', async ({ app, screen, context }) => {
+  expect(context.app === app).toBe(true);
   expect(context.screen === screen).toBe(true);
 });
 ```
@@ -125,11 +178,14 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
 | --- | --- | --- |
 | `name` | `string` | 必須 |
 | `session` | `string` | - |
+| `storage` | `Blob` | - |
+| `signal` | `AbortSignal` | - |
 
 - `name` はレポート上でコンテキストを識別する名前です。1〜64 文字の ASCII 英数字、`_`、`.`、`-` で構成し、そのテストで開いているコンテキストの中で一意である必要があります。大文字・小文字は区別されないため `Reviewer` と `reviewer` は同じ名前として扱われ、`default`、`video`、`launch-<n>` は拒否されます。
-- `session` はセットアップテストが保存したセッションです。セットアップテストを先に実行するため、テストの [`sessions`](/reference/test#sessions) または `session` オプションにその名前を列挙しておく必要があります。`session` を省略するとサインアウト状態で開始します。
-- Web エンジンでは、テスト自身のブラウザ内に 2 つ目のブラウザコンテキストを作成します。新しいブラウザは起動せず、ブラウザプロバイダーからのリースも発生しません。bidi では 2 つ目のブラウザ、Electron では 2 つ目のアプリプロセスになります。ターゲットに設定されたアプリをそのまま使用し、アプリ起動コマンドは新たに実行しません。
-- 独自の `app`、`screen`、`agent` を持ち、テストのコンテキストと同じスクリーンメンバーを備えます。`browser` や `electron` フィクスチャは持たないため、各スクリーンの `url` や `evaluate`（Web ではさらに `goto`）を使ってください。
+- `session` はセットアップテストが保存したセッションです。セットアップテストを先に実行するため、テストの [`sessions`](/reference/test#sessions) または `session` オプションにその名前を列挙しておく必要があります。`session` も `storage` も指定しない場合はサインアウト状態で開始します。
+- `e2e` 0.27.0 以降では、`storage` で同じエンジンとアプリの[ストレージ Blob](/reference/core#storage)を復元できます。`storage` と `session` の両方を渡すと `INVALID_ARGUMENT` をスローします。オープン処理と以降の操作をキャンセルするには `signal` を使います。
+- Web エンジンでは、テスト自身のブラウザ内に 2 つ目のブラウザコンテキストを作成します。新しいブラウザは起動せず、`'worker'` スコープのブラウザプロバイダーからのリースも発生しません。`'attempt'` スコープのプロバイダーはそのコンテキスト用に新しいブラウザをリースし、`app` 付きの [smol](/integrations/smol) のように各ブラウザの隣でアプリを起動するプロバイダーは専用のアプリコピーを用意します。bidi ではテストのブラウザ内に 2 つ目のユーザーコンテキスト、Electron では 2 つ目のアプリプロセス、モバイルではターゲットのプール内の別の空きデバイスを使います。ターゲットに設定されたアプリをそのまま使用し、アプリ起動コマンドは新たに実行しません。
+- 独自の `app`、`screen`、`agent`、エンジンメンバーを持ち、テストのコンテキストと同じスクリーンメンバーを備えます。
 - レポートではそのコンテキストのステップが `name` の下に一覧表示されます。テストで動画を録画している場合、動画は `video/<name>.webm`（後続パートは `video/<name>~part<n>.webm`）として保存されます。エージェントステップのリプレイ記録も個別に保持されます。
 - コンテキストを閉じたあとに同じ名前を再利用した場合、ファイルが混ざらないよう `<name>~2`、`<name>~3` のように分けて保存されます。
 - テストの終了時に自動で閉じます。[`close`](#close) で先に閉じることもできます。
@@ -138,7 +194,7 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
 | --- | --- |
 | `INVALID_ARGUMENT` | 上記のルールに違反する、またはすでに開いているコンテキストと重複する `name`、未知のオプション、あるいは名前として不正な `session`。 |
 | `INVALID_CONFIG` | `session` に指定されたセッション名が、テストの `sessions` にも `session` にも含まれていない。 |
-| `UNSUPPORTED_CAPABILITY` | テストあたり 1 コンテキストのみ対応のエンジン（デスクトップ、モバイル、および `connect.reconnectEndpoint` を使う Web ターゲット、`scope: 'attempt'` のブラウザプロバイダー、または `app` 付きの [smol](/integrations/smol) のように各ブラウザの隣でアプリを起動するプロバイダー）。また、`beforeAll`・`afterAll` フック内、およびテストによるクローズが行われない `e2e mcp` や [`openHost`](/reference/runner) セッションでも発生します。 |
+| `UNSUPPORTED_CAPABILITY` | テストあたり 1 コンテキストのみ対応のエンジン（デスクトップ、プールに別の空きデバイスがないかリースプールを使うモバイル、および `connect.reconnectEndpoint` を使う Web ターゲット）。また、`beforeAll`・`afterAll` フック内、およびテストによるクローズが行われない `e2e mcp` セッションでも発生します。 |
 
 #### `close`
 
@@ -204,15 +260,15 @@ Web、bidi、Electron 専用です。ページの現在の URL を返します�
 
 #### `screen.goto`
 
-Web と bidi 専用です。[`browser.goto`](/reference/web#goto) がアクティブなタブを遷移させるのと同じオプションで、このタブを遷移させます。
+Web と bidi 専用です。[`context.goto`](/reference/web#goto) がアクティブなタブを遷移させるのと同じオプションで、このタブを遷移させます。
 
 #### `screen.locator`
 
-Web、bidi、Electron 専用です。ロール、ラベル、テキスト、テスト ID のいずれでも指定できない要素に対する、このスクリーン上の CSS ロケーターを返します。Web では [`browser.locator`](/reference/web#locator) と同様に XPath と `{ within }` も受け取ります。
+Web、bidi、Electron 専用です。ロール、ラベル、テキスト、テスト ID のいずれでも指定できない要素に対する、このスクリーン上の CSS ロケーターを返します。Web では XPath と `{ within }` も受け取ります（[`locator`](/reference/web#locator) を参照）。テスト自身の `screen` では `@e2e-dev/web` 0.18.0 から利用でき、それ以前のリリースでは `browser.locator()` を使います。
 
 #### `screen.evaluate`
 
-Web、bidi、Electron 専用です。このスクリーンのページ内で信頼済みテストコードを実行し、JSON で値を受け渡します。Web では [`browser.evaluate`](/reference/web#evaluate)、Electron では [ウィンドウの `evaluate`](/reference/electron#windows-and-the-active-window) のルールに従います。
+Web、bidi、Electron 専用です。このスクリーンのページ内で信頼済みテストコードを実行し、JSON で値を受け渡します。Web では [`context.evaluate`](/reference/web#evaluate)、Electron では [ウィンドウの `evaluate`](/reference/electron#windows-and-the-active-window) のルールに従います。
 
 #### `screen.reload`
 
@@ -226,19 +282,20 @@ const theme = await popup.evaluate(() => localStorage.getItem('theme'));
 
 - `screen` と `app` はテスト全体を通じて最初のスクリーン（直近の起動、再起動、または `app.clearState()` のあとにアプリが最初に表示したタブやウィンドウ）に固定されます。ポップアップや 2 つ目のウィンドウが開いても移動しません。別のスクリーンがアクティブなときに `screen` 上のロケーターやアサーションが要素を見つけられなかった場合、エラーメッセージに `context.waitForScreen()` と `context.screens()` を案内するヒントが含まれます。
 - `context.screens()`、`waitForScreen()`、`newScreen()` から得たスクリーンは、どのスクリーンがアクティブかに関係なく、常にそのスクリーン自身を読み取り・操作します。
-- エージェント、エンジン固有のフィクスチャ（`browser`、`electron`、`desktop`）、およびそれらに対するマッチャー（`expect(browser).toHaveURL()` など）はアクティブなスクリーンを対象に動作します。`activate()` またはエージェントの `switch_tab` で切り替えない限り、最初のスクリーンがアクティブです。
+- エージェント、`context` 上のエンジンメンバー（`context.evaluate()` や `context.keyboard` など）、およびマッチャー（`expect(context).toHaveURL()` など）はアクティブなスクリーンを対象に動作します。`activate()` またはエージェントの `switch_tab` で切り替えない限り、最初のスクリーンがアクティブです。
 - 他のスクリーンが開いている状態で最初のスクリーンが閉じると、`screen` と `app` の呼び出しは `ACTION_FAILED` で失敗します。代わりに別のスクリーンを読み取ることはありません。`app.restart()` を呼ぶと新しい最初のスクリーンが開始されます。他のスクリーンをすべて閉じた場合も同様で、次に開くスクリーンが新しい最初のスクリーンになります。
-- ロケーターはそれを作成したスクリーンに属します。別のスクリーンのメソッドに渡すと `INVALID_LOCATOR` になります。`browser.locator()` のようにエンジンフィクスチャから作成したロケーターはどのスクリーンでも使えます。
+- ロケーターはそれを作成したスクリーンに属します。別のスクリーンのメソッドに渡すと `INVALID_LOCATOR` になります。非推奨の `electron.locator()` のようにエンジンメンバーから作成したロケーターはどのスクリーンでも使えます。
+- エンジンメンバーのロケーターとスクリーンのロケーターから `filter({ has })` や `or()` で組み立てたロケーターは、そのスクリーンを読み取ります。たとえば `electron.locator('span').or(screen.getByTestId('box'))` は、別のスクリーンがアクティブでも最初のスクリーンを読み取ります。異なる 2 つのスクリーンの部品を組み合わせると `INVALID_LOCATOR` になります。
 
-エンジンフィクスチャのタブ・ウィンドウ操作ハンドルは `e2e` 0.27.0 で非推奨となり、2027 年 6 月 7 日より前に削除されることはありません。
+エンジン固有のタブ・ウィンドウ操作メソッドは `e2e` 0.27.0 で非推奨となり、2027 年 6 月 7 日より前に削除されることはありません。これらは非推奨の `browser`、`electron`、`desktop` フィクスチャにのみ存在し、`context` にはありません。
 
 | 非推奨 | 代わりに使う API |
 | --- | --- |
-| `browser.tabs()`, `electron.windows()`, `desktop.windows()` | `context.screens()` |
-| `browser.waitForPopup()`, `electron.waitForWindow()`, `desktop.waitForWindow()` | `context.waitForScreen(trigger)`（エージェントやエンジンフィクスチャで操作する必要がある場合は続けて `activate()`） |
-| `electron.window()`, `desktop.window()` | `context.waitForScreen({ title, url })` |
-| `browser.newTab()` | `context.newScreen()`、続けて `activate()` |
-| `electron.activeWindow()` | スクリーン上の `isActive()` |
+| `tabs()` (web), `windows()` (Electron, desktop) | `context.screens()` |
+| `waitForPopup()` (web), `waitForWindow()` (Electron, desktop) | `context.waitForScreen(trigger)`（エージェントやエンジンメンバーで操作する必要がある場合は続けて `activate()`） |
+| `window()` (Electron, desktop) | `context.waitForScreen({ title, url })` |
+| `newTab()` (web) | `context.newScreen()`、続けて `activate()` |
+| `activeWindow()` (Electron) | スクリーン上の `isActive()` |
 | `BrowserTab`, `ElectronWindow`, `DesktopWindow`, `WindowMatcher` | `WebScreen`, `ElectronScreen`, `WindowScreen`, `ScreenMatcher` |
 
 タブやウィンドウを待つ非推奨の呼び出しは、対象を自動的にアクティブにします。`context.waitForScreen()` はアクティブにしません。
@@ -262,7 +319,7 @@ await agent.act('Pay with the saved card');
 | スクリーン上の `goto` | あり | - | - | - |
 | スクリーン上の `reload` | - | あり | - | - |
 | スクリーン上の [`keyboard.dismiss`](/reference/screen#screen-keyboard-dismiss) | - | - | - | あり |
-| `context.create` | あり | あり | - | - |
+| `context.create` | あり | あり | - | あり |
 | `context.create({ session })` | あり | - | - | - |
 
 エンジンのパッケージから `test` をインポートしている場合、`-` のメンバーは型エラーになります。例外として `context.create({ session })` は Electron でもコンパイルは通りますが、Electron ではセットアップテストでセッションを保存できません。新しいブラウザコンテキストを作れない Web ターゲットでの `context.create()` や、テスト自身のコンテキストに対する `close()` はコンパイルは通り、実行時に失敗します。
@@ -271,15 +328,20 @@ await agent.act('Pay with the saved card');
 
 ## 型定義
 
+テストフィクスチャの型には `e2e` から `Context` をインポートします。ランナーは同じ型を `TestContext` としてもエクスポートしています。[`launch()`](/reference/core#context) が返すコンテキストには、`@e2e-dev/core` から `Context` をインポートします。
+
 ```ts
-export interface Context {
+export interface Context<Platform extends string = string, Metadata = object> {
   readonly name: string;
   readonly target: string;
+  readonly platform: Platform;
+  readonly metadata: Metadata;
   readonly app: App;
   readonly agent: Agent;
   readonly screen: Screen;
   create(options: ContextOptions): Promise<this>;
   close(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
 }
 
 export interface ContextOptions {
@@ -287,7 +349,11 @@ export interface ContextOptions {
   session?: string;
 }
 
-export interface WindowContext<S extends WindowScreen = WindowScreen> extends Context {
+export interface WindowContext<
+  S extends WindowScreen = WindowScreen,
+  Platform extends string = string,
+  Metadata = object,
+> extends Context<Platform, Metadata> {
   readonly screen: S;
   screens(match?: ScreenMatcher): Promise<readonly S[]>;
   waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<S>;
@@ -308,8 +374,8 @@ export interface ScreenMatcher {
 }
 ```
 
-`@e2e-dev/web` は `WebContext` と `WebScreen`、`@e2e-dev/bidi` は `BidiContext` と `BidiScreen`、`@e2e-dev/electron` は `ElectronContext` と `ElectronScreen`、`@e2e-dev/desktop` は `DesktopContext`、`@e2e-dev/mobile` は `MobileContext`、`MobileScreen`、`MobileKeyboard` をエクスポートします。
+`@e2e-dev/web` は `WebContext` と `WebScreen`、`@e2e-dev/bidi` は `BidiContext` と `BidiScreen`、`@e2e-dev/electron` は `ElectronContext` と `ElectronScreen`、`@e2e-dev/desktop` は `DesktopContext`、`@e2e-dev/mobile` は `MobileContext`、`MobileScreen`、`MobileKeyboard` をエクスポートします。各エンジンのコンテキスト型は `Context` を拡張し、`WebContext` が `WebContextMembers` を追加するように、プラットフォームラベル、`metadata`、およびメンバーを加えます。
 
 ## 関連ページ
 
-すべてのスクリーン共通のクエリとアクションは [`screen`](/reference/screen) を参照してください。`browser` フィクスチャのタブメソッドは [タブ](/reference/web#tabs)、2 人目のユーザーを使う例は [認証](/authentication#two-users-in-one-test) にあります。
+すべてのスクリーン共通のクエリとアクションは [`screen`](/reference/screen) を参照してください。ブラウザのタブメソッドは [タブ](/reference/web#tabs)、2 人目のユーザーを使う例は [認証](/authentication#two-users-in-one-test) にあります。

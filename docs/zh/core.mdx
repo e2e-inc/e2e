@@ -21,7 +21,8 @@ import { VideoCard } from '../snippets/video-card.jsx';
 | 编写测试，在本地和 CI 中运行并生成报告 | `e2e`。参阅[快速开始](/quickstart)。 |
 | 让编码智能体在你的应用上拥有实时会话 | [MCP 服务器](/coding-agents#let-the-agent-use-the-app) |
 | 从你自己的程序操作应用：脚本、爬虫、机器人、测试数据准备 | `@e2e-dev/core` |
-| 在测试中打开第二个浏览器或设备 | `@e2e-dev/core`。参阅[在测试中打开宿主](#open-a-host-inside-a-test)。 |
+| 在 Playwright Test、Vitest 或其他测试运行器中驱动 e2e 的引擎和智能体 | `@e2e-dev/core`。参阅[在其他测试运行器中使用](#use-in-another-test-runner)。 |
+| 在测试中打开第二个浏览器或设备 | `@e2e-dev/core`。参阅[在测试中启动](#launch-inside-a-test)。 |
 
 ## 安装
 
@@ -49,58 +50,70 @@ bun add @e2e-dev/core @e2e-dev/web
 
 ## 操作浏览器
 
-`launch` 准备引擎并返回宿主。会话是该宿主上一个隔离的浏览器上下文，包含内置测试夹具 `screen`、`app` 和 `platform`，以及引擎提供的测试夹具，此处为 `browser`。
+`launch` 准备引擎并返回一个上下文：一个隔离的浏览器上下文，或设备上的应用。它包含 `screen`、`agent`、`storage` 和 `platform`，引擎添加的成员也直接平铺在它上面，此处为浏览器成员，例如 `context.cookies()`。
 
 ```ts title="prices.ts"
 import { launch } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
-await using shop = await launch(web(), { app: { url: 'https://shop.example.com' } });
+await using root = await launch(web(), { app: { url: 'https://shop.example.com' } });
 
 for (const sku of ['A-1001', 'B-2040']) {
-  await using session = await shop.newSession();
-  await session.app.open(`/products/${sku}`);
-  const soldOut = session.screen.getByText('Sold out', { exact: false, visible: true });
+  await using context = await root.create({ name: sku });
+  await context.app.open(`/products/${sku}`);
+  const soldOut = context.screen.getByText('Sold out', { exact: false, visible: true });
   if (await soldOut.isVisible()) continue;
-  const price = await session.screen.getByTestId('sale-price').textContent();
+  const price = await context.screen.getByTestId('sale-price').textContent();
   console.log(sku, price);
 }
 ```
 
 用 `node prices.ts` 运行。Node.js 无需构建步骤即可运行 `.ts` 文件。
 
-`screen` 和 `app` 与测试中的 API 相同：参阅 [screen](/reference/screen) 和 [app](/reference/app)。`await using` 在代码块结束时关闭每个会话，在文件末尾关闭宿主及其浏览器。它需要 Node.js 24 或 Bun。在 Node.js 22 上，请在 `finally` 中调用 `close()`：
+自 `@e2e-dev/core` 0.27.0 起，`launch` 直接返回上下文。更早版本返回的是宿主，需要通过其 `newSession()` 打开会话。
+
+`screen` 与测试中的 API 相同：参阅 [screen](/reference/screen)。`await using` 会在代码块结束时释放上下文及其浏览器。它需要 Node.js 24 或 Bun。在 Node.js 22 上，请在 `finally` 中调用 `close()`：
 
 ```ts
-const shop = await launch(web(), { app: { url: 'https://shop.example.com' } });
+const context = await launch(web(), { app: { url: 'https://shop.example.com' } });
 try {
-  const session = await shop.newSession();
-  await session.app.open('/products/A-1001');
+  await context.app.open('/products/A-1001');
 } finally {
-  await shop.close(); // closes the open session too
+  await context.close(); // closes every context create() made too
 }
 ```
 
 | 规则 | 行为 |
 | --- | --- |
-| 所有权 | 每次调用 `launch(web())` 都传入新的引擎实例；复用实例会失败。 |
-| 会话 | 一个宿主同一时间只能有一个活跃会话。调用 `newSession()` 前先关闭它，或启动另一个宿主以并行执行。 |
-| 设备 | 每个 `mobile()` 宿主会占用各自的设备会话。参阅[多个宿主操作设备](#several-hosts-on-devices)。 |
-| 超时 | 操作、等待和读取默认 30 秒；`app.open()` 和 `app.restart()` 默认 120 秒。可通过 `launch({ timeout })` 或 `session.setDefaultTimeout(ms)` 覆盖。 |
-| 取消 | 向 `launch({ signal })` 或 `newSession({ signal })` 传入 `AbortSignal`。 |
-| Ctrl-C | 宿主会在收到 SIGINT、SIGTERM 和 SIGHUP 时正常关闭，避免残留浏览器和设备。使用 `handleSignals: false` 可禁用此行为。 |
+| 引擎实例 | 多个上下文可以共享同一个引擎实例：每次 `launch()` 都会启动各自的工作进程，例如各自的浏览器。 |
+| 更多上下文 | `context.create()` 在同一工作进程上打开另一个带有独立存储的上下文：相当于第二个用户。可以同时打开任意数量。在 `desktop()` 上调用会抛出 `UNSUPPORTED_CAPABILITY`：桌面端工作进程一次只驱动一个上下文。 |
+| 设备 | 每次 `mobile()` 启动会占用各自的设备会话。参阅[多次启动操作设备](#several-launches-on-devices)。 |
+| 超时 | 操作、等待和读取默认 30 秒；`app.open()` 和 `app.restart()` 默认 120 秒。可通过 `launch({ timeout })` 覆盖。 |
+| 取消 | 向 `launch({ signal })` 或 `create({ signal })` 传入 `AbortSignal`。 |
+| Ctrl-C | `launch` 不会安装信号处理函数。请在你自己的 `SIGINT` 处理函数中中止其 `signal`，以免浏览器和设备残留（见下文）。 |
 | 文件 | 截图和下载文件存放在临时文件夹中，`close()` 时删除。传入 `artifactsDir` 可保留它们。 |
+
+在脚本中，将 Ctrl-C 绑定到该信号。被中止的调用会抛出 `CANCELLED`，且 `await using` 仍会关闭上下文：
+
+```ts
+const stop = new AbortController();
+process.once('SIGINT', () => stop.abort());
+process.once('SIGTERM', () => stop.abort());
+await using context = await launch(web(), { app: { url: 'https://shop.example.com' }, signal: stop.signal });
+```
 
 [参考](/reference/core)列出了全部选项。
 
-### 多个宿主操作设备
+<a id="several-hosts-on-devices" />
 
-未指定 `session` 选项时，每个 `mobile()` 宿主会在各自的 agent-device 会话下驱动设备，会话名称由测试目标和随机令牌组成（`e2e-ios-<token>-0`）。宿主绝不会抢占已被其他会话（无论是另一个宿主还是 `e2e run` 的工作进程）占用的设备。
+### 多次启动操作设备
 
-- 为每个宿主启动一台空闲设备。在测试内部，运行的工作进程会优先占用设备：默认情况下，本地运行会驱动与其工作进程数和测试文件数相当的已启动设备。使用 `--workers` 留出一台空闲设备，或在测试目标的 `device` 选项中指定运行使用的设备。
-- 未指定 `device` 选项时，同时打开的两个宿主可能会将同一台已启动设备视为空闲。未抢到的宿主会自动切换到下一台空闲设备；如果没有剩余设备，其启动就会失败。设置了 `appPath` 的测试目标仍可能发生冲突，见下一条。
-- 宿主从打开应用的那一刻起占用设备。仅指定 `appPath` 的测试目标在启动时不会打开应用，因此在第一个宿主打开应用前启动的第二个宿主可能会选中同一台设备。在启动下一个宿主之前，先在当前宿主的会话上调用 `device.installApp()` 和 `app.open()`，或者在每个宿主的 `device` 选项中明确指定设备。
-- 如果程序在打开应用后未关闭宿主就退出（`process.exit()`、被强制终止），或宿主的会话关闭失败（其 `close()` 会抛出包含会话名称的错误），设备就会一直保持占用状态。后续宿主和 `e2e run` 会跳过该设备，直到你关闭错误中提到的会话。将 `SESSION` 替换为该名称：
+未指定 `session` 选项时，每次 `mobile()` 启动会在各自的 agent-device 会话下驱动设备，会话名称以本次启动自己的运行 ID 命名（`e2e-h<host>-p<pid>-<run id>-t<target>-0`）。一次启动绝不会抢占已被其他会话（无论是另一次启动还是 `e2e run` 的工作进程）占用的设备。
+
+- 为每次启动准备一台空闲设备。在测试内部，运行的工作进程会优先占用设备：默认情况下，本地运行会驱动与其工作进程数和测试文件数相当的已启动设备。使用 `--workers` 留出一台空闲设备，或在测试目标的 `device` 选项中指定运行使用的设备。
+- 未指定 `device` 选项时，同时打开的两次启动可能会将同一台已启动设备视为空闲。未抢到的那次会自动切换到下一台空闲设备；如果没有剩余设备，其启动就会失败。设置了 `appPath` 的测试目标仍可能发生冲突，见下一条。
+- 一次启动从打开应用的那一刻起占用设备。仅指定 `appPath` 的应用在 `context.app.open()` 时才打开，因此在那之前开始的第二次启动可能会选中同一台设备。在发起下一次启动之前，先在当前上下文上调用 `context.installApp()` 和 `context.app.open()`，或者在每次启动的 `device` 选项中明确指定设备。
+- 如果程序被强制终止，下一次运行会自动关闭其所属进程 PID 已消失的孤立本地会话。如果仍在运行的进程中有上下文的 `close()` 未能关闭其会话，它会抛出包含该会话名称的错误；后续运行会跳过该设备，直到该进程退出或你手动关闭该会话。将 `SESSION` 替换为该名称：
 
 <CodeGroup>
 ```bash npm
@@ -125,80 +138,69 @@ bunx agent-device close --session "SESSION"
 import { launch } from '@e2e-dev/core';
 import { mobile } from '@e2e-dev/mobile/engine';
 
-await using shopApp = await launch(mobile({ platform: 'ios' }), {
+await using context = await launch(mobile({ platform: 'ios' }), {
   app: { bundleId: 'com.example.shop', linkBase: 'https://shop.example.com' },
 });
-await using session = await shopApp.newSession();
-await session.app.open('/products/A-1001');
+await context.app.open('/products/A-1001');
 ```
 
 `app.linkBase` 让 `app.open(path)` 在应用中打开链接：此处以通用链接的方式打开 `https://shop.example.com/products/A-1001`；设置 `linkBase: 'shopapp://'` 时则打开 `shopapp://products/A-1001`。未设置时，`app.open()` 启动应用，不接受路径。`linkBase` 也可用于 `e2e.config.ts` 的测试目标中；参阅[配置](/reference/config#linkbase)。
 
-iOS 模拟器可能会在打开自定义协议链接时显示“Open in ...?”提示。出现时，点击其 `Open` 按钮：`session.screen.getByRole('button', 'Open')`。
+iOS 模拟器可能会在打开自定义协议链接时显示“Open in ...?”提示。出现时，点击其 `Open` 按钮：`context.screen.getByRole('button', 'Open')`。
 
 ## 操作桌面应用
 
-传入 `desktop()` 和一个 Mac 或 Windows 应用：已构建的 `.app` 包或 `.exe` 使用 `appPath`，已安装的应用使用 `bundleId`。会话除了 `screen` 和 `app` 外，还会提供一个 `desktop` 测试夹具。
+传入 `desktop()` 和一个 Mac 或 Windows 应用：已构建的 `.app` 包或 `.exe` 使用 `appPath`，已安装的应用使用 `bundleId`。桌面成员（例如 `closeApp()`）直接位于上下文上，与 `screen` 和 `app` 并列。
 
 ```ts title="sign-in.ts"
 import { launch } from '@e2e-dev/core';
 import { desktop } from '@e2e-dev/desktop/engine';
 
-await using myApp = await launch(desktop(), { app: { appPath: 'build/MyApp.app' } });
-await using session = await myApp.newSession();
-await session.app.open();
-await session.screen.getByRole('textbox', 'Username').fill('ada');
-await session.screen.getByRole('button', 'Sign in').tap();
-const windows = await session.desktop.windows();
-console.log(await Promise.all(windows.map((window) => window.title())));
+await using context = await launch(desktop(), { app: { appPath: 'build/MyApp.app' } });
+await context.app.open();
+await context.screen.getByRole('textbox', 'Username').fill('ada');
+await context.screen.getByRole('button', 'Sign in').tap();
+await context.closeApp();
 ```
 
 <Note>
 桌面引擎目前处于[实验阶段](/desktop)，支持 macOS 13 及以上版本和 Windows 10 及以上版本（x64）。在 macOS 上，启动脚本的程序需要辅助功能（Accessibility）和屏幕录制（Screen Recording）权限：参阅[桌面端](/desktop#set-up)。Core 本身不需要 `e2e` 包；只有该页面中的 `e2e doctor` 检查需要用到它。
 </Note>
 
-除非向 `launch` 传入 `headed: true`，否则 `app.open()` 会在后台启动应用。在后台不打开窗口的应用（例如基于文档的应用）需要 `headed: true` 或 `desktop({ physicalInput: true })`。[desktop 测试夹具](/desktop#control-the-app)介绍了窗口和键盘输入。
+除非向 `launch` 传入 `headed: true`，否则 `context.app.open()` 会在后台启动应用。在后台不打开窗口的应用（例如基于文档的应用）需要 `headed: true` 或 `desktop({ physicalInput: true })`。[`context`](/desktop#control-the-app) 介绍了窗口和键盘输入。
 
 ## 保留登录状态
 
-`session.saveState()` 将浏览器会话的 Cookie 和存储捕获到内存中，关闭第一个会话后即可传给 `newSession({ state })`。（移动设备不支持。）
+`context.storage.get()` 将浏览器上下文的 Cookie 和本地存储读取为单个 `Blob`。将其传给 `create({ storage })`，或在后续运行中传给 `launch({ storage })`，即可在启动时保持登录状态。`storage.set(blob)` 会替换已打开上下文的存储，`storage.clear()` 会清空存储。没有可读取存储的引擎（例如 `mobile()`）会抛出 `UNSUPPORTED_CAPABILITY`。
 
 ```ts
-const state = await session.saveState();
-await session.close();
-await using next = await shop.newSession({ state });
+const storage = await context.storage.get();
+await using next = await context.create({ storage });
 ```
 
-要在多次程序运行之间保留状态，请使用自己保管的 32 字节密钥加密，例如将密钥存入机密存储。不提供明文导出。
+该 blob 以明文保存凭据：不要将其写入日志或提交到版本控制中；如果要写入磁盘，请自行加密。它只能恢复到同一引擎和应用的上下文上。
 
-```ts
-import { randomBytes } from 'node:crypto';
-import { SessionState } from '@e2e-dev/core';
-
-const key = randomBytes(32);
-const bytes = await state.export({ key }); // write these to disk
-const restored = await SessionState.import(bytes, { key });
-```
-
-保存的状态只能恢复到使用相同引擎、平台和应用的宿主上（如果地址不同，例如 `localhost` 和 `127.0.0.1`，请设置相同的 `app.identity`）。宿主不匹配、密钥错误或字节被篡改都会导致恢复失败。
+在同一进程中传递时，该 blob 会携带读取它的上下文所知的机密值：即使恢复上下文自身的 `secrets` 中未包含这些机密值，它仍会对它们进行脱敏。该 blob 还会携带读取它的引擎、引擎版本、应用以及存储过期时间：将其恢复到其他引擎、引擎版本或应用会抛出 `SESSION_MISMATCH`，超过过期时间则会抛出 `SESSION_EXPIRED`。只有同一个 `Blob` 对象本身携带这三项信息：副本（`blob.slice()`、`new Blob([blob])`）或从磁盘加载的 blob 都不携带它们，因此请将应用可能会显示的机密值传给恢复用的上下文。
 
 ## 传入机密值
 
-将机密值传给 `launch`，然后按名称填入。
+将机密值传给 `launch`，然后用 `secrets.get()` 按名称填入。
 
 ```ts
-await using shop = await launch(web(), {
+import { launch, secrets } from '@e2e-dev/core';
+
+await using context = await launch(web(), {
   app: { url: 'https://shop.example.com' },
   secrets: { SHOP_PASSWORD: process.env.SHOP_PASSWORD! },
 });
-await session.screen.getByLabel('Password').fill(shop.secret('SHOP_PASSWORD'));
+await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
 ```
 
-这些值绝不会出现在会话抛出的错误、`screen.tree()` 或智能体读取的内容中。代码主动请求的读取（例如 `textContent()`）会原样返回页面文本。导出的状态会加密保存会话已知的值，因此即使启动宿主时未传入这些值，也仍会对它们脱敏。
+这些值绝不会出现在上下文抛出的错误、`screen.tree()` 或智能体读取的内容中。代码主动请求的读取（例如 `textContent()`）会原样返回页面文本。
 
-程序中的每个会话都会对所有已打开宿主的值脱敏。
+程序中的每个上下文都会对所有已打开启动的机密值脱敏。
 
-智能体通过参数按名称获取机密值：`agent.act('Sign in with {password}', { params: { password: shop.secret('SHOP_PASSWORD') } })`。
+智能体通过参数按名称获取机密值：`context.agent.act('Sign in with {password}', { params: { password: secrets.get('SHOP_PASSWORD') } })`。
 
 ## 处理错误
 
@@ -208,7 +210,7 @@ await session.screen.getByLabel('Password').fill(shop.secret('SHOP_PASSWORD'));
 import { isE2EError } from '@e2e-dev/core';
 
 try {
-  await session.screen.getByRole('button', 'Add to cart').tap();
+  await context.screen.getByRole('button', 'Add to cart').tap();
 } catch (error) {
   if (isE2EError(error) && error.code === 'LOCATOR_NOT_FOUND') console.log('not on sale');
   else throw error;
@@ -221,41 +223,38 @@ try {
 | `LOCATOR_AMBIGUOUS` | 定位器匹配到多个节点。 |
 | `ACTION_FAILED` | 操作未完成。它可能已经到达应用，因此不要重复支付。 |
 | `APP_UNREACHABLE` | 应用的 URL 没有响应。 |
-| `CANCELLED` | `signal` 中止了操作，或会话已关闭。 |
-| `WORKER_PROTOCOL` | 在宿主上创建第二个会话、在同一引擎实例上创建第二个宿主，或宿主已关闭。 |
+| `CANCELLED` | `signal` 中止了操作，或上下文已释放。 |
+| `WORKER_PROTOCOL` | 某个上下文的清理失败（导致其工作进程停用）后调用 `create()`。 |
 
 [错误](/reference/errors)列出了全部错误码。
 
 ## 让智能体执行操作
 
-`@e2e-dev/core/agent` 中的 `createAgent` 为一个会话创建智能体。它的 `act`、`assert`、`waitFor` 和 `extract` 与[测试](/reference/agent)中的行为相同。智能体需要 AI SDK，示例还使用 `zod` 读取带类型的结果：安装引擎时一并安装 `ai` 和 `zod`。
+`context.agent` 使用你传给 `launch` 的 `agents`（声明方式与 `e2e.config.ts` 相同）在上下文上执行操作。它的 `act`、`assert`、`waitFor` 和 `extract` 与[测试](/reference/agent)中的行为相同。智能体需要 AI SDK（在首次调用时加载），示例还使用 `zod` 读取带类型的结果：安装引擎时一并安装 `ai` 和 `zod`。
 
 ```ts title="checkout.ts"
 import { launch } from '@e2e-dev/core';
-import { createAgent } from '@e2e-dev/core/agent';
 import { web } from '@e2e-dev/web/engine';
 import { gateway } from 'ai';
 import { z } from 'zod';
 
-await using shop = await launch(web(), { app: { url: 'https://shop.example.com' } });
-await using session = await shop.newSession();
-await session.app.open('/products/A-1001');
-
-const agent = createAgent(session, {
-  model: gateway('anthropic/claude-sonnet-5-5'),
-  cache: { dir: '.shop-bot/cache' },
+await using root = await launch(web(), {
+  app: { url: 'https://shop.example.com' },
+  agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
+  // An explicit mode records in CI too, where a defaulted one only replays.
+  cache: { dir: '.shop-bot/cache', mode: 'read-write' },
 });
+await using context = await root.create({ name: 'best-coupon' });
+await context.app.open('/products/A-1001');
 
-await agent.act('Add the item to the cart and apply the coupon with the largest discount', {
-  cacheKey: 'cart-best-coupon',
-});
+await context.agent.act('Add the item to the cart and apply the coupon with the largest discount');
 // A check after the step lets the cache keep its recording.
-await session.screen.getByRole('button', /pay now/i).waitFor();
+await context.screen.getByRole('button', /pay now/i).waitFor();
 
-const order = await agent.extract('the order total', { schema: z.object({ total: z.number() }) });
+const order = await context.agent.extract('the order total', { schema: z.object({ total: z.number() }) });
 if (order.total <= 39_000) {
   try {
-    await session.screen.getByRole('button', /pay now/i).tap();
+    await context.screen.getByRole('button', /pay now/i).tap();
   } catch (error) {
     // A failed tap may still have reached the server:
     // check the order list, never retry the payment.
@@ -267,42 +266,132 @@ if (order.total <= 39_000) {
 }
 ```
 
-`createAgent` 接受与 [`agents` 条目](/reference/config#agents)相同的选项（`model`、`judge`、`maxSteps`、`context`），外加 `cache`。其 `CreateAgentOptions` 类型的 `tools` 仅接受 `defineTool` 值，因为程序不会启动服务，工具工厂只在配置中有效。没有默认模型，因此请始终传入一个模型。`agent.act` 默认超时 120 秒（可通过每次调用的 `timeout` 覆盖）。
+没有默认模型，因此请始终传入一个模型。`agent.act` 默认超时 120 秒（可通过每次调用的 `timeout` 覆盖）。
+
+要使用其他模型或工具集，请在 [`agents`](/reference/config#agents) 下添加一个具名条目，并在调用时通过 `{ agent: 'reviewer' }` 选择它。请直接传入 `defineTool` 定义的工具。只有测试运行器会为工具工厂启动服务。
 
 ### 回放已记录的步骤
 
-传入 `cache` 可记录通过的 `agent.act` 步骤，并在后续运行中零模型调用地回放它们。此时每次 `act` 调用都必须指定 `cacheKey` 或 `cache: false`。条目的键由 `cacheKey`、指令、参数、应用以及会话发起该调用的次数决定。
+在 `launch` 上设置 `cache` 可记录通过的 `agent.act` 步骤，并在后续运行中零模型调用地回放它们。使用 `root.create({ name: 'best-coupon' })` 为每个流程分配稳定的上下文名称。缓存还会结合应用、智能体名称、指令、参数以及该上下文中的出现次序。根上下文和未命名上下文共享默认作用域。
 
-只要步骤之后有 `locator.waitFor()`、`agent.assert()` 或 `agent.waitFor()` 等检查通过，录制记录就会在会话或宿主关闭时保存。智能体步骤失败会丢弃未确认的录制记录，而你自己定位器代码中的失败（例如 `waitFor` 超时）不会丢弃任何记录。关于回放和自修复的工作原理，参阅[缓存](/cache)。
+只要步骤之后有 `locator.waitFor()`、`agent.assert()` 或 `agent.waitFor()` 等检查通过，录制记录就会在上下文释放时保存。智能体步骤失败会丢弃未确认的录制记录，而你自己定位器代码中的失败（例如 `waitFor` 超时）不会丢弃任何记录。关于回放和自修复的工作原理，参阅[缓存](/cache)。
 
 | 选项 | 默认值 | 含义 |
 | --- | --- | --- |
-| `dir` | `.e2e/cache` | 缓存目录（相对于 `launch` 的 `cwd`）。 |
-| `mode` | `read-write` | 设为 `read-only` 可只回放、不写入。 |
+| `dir` | `E2E_CACHE_DIR`，否则为 `.e2e/cache` | 缓存目录（相对于 `launch` 的 `cwd`）。 |
+| `mode` | `read-write`，设置了 `CI` 时为 `read-only` | 设为 `read-only` 可只回放、不写入，或设为 `off`。也可以直接以字符串形式传入模式，例如 `cache: 'read-write'`。 |
 | `strict` | `false` | 录制记录过期或缺失时直接失败，不调用模型。缺失记录失败自 `@e2e-dev/core` 0.27.0 起生效；更早版本会实时运行。 |
 | `store` | - | 使用自定义 [`CacheStore`](/cache) 替代本地文件。 |
 
-## 在测试中打开宿主
+## 在其他测试运行器中使用
 
-测试可以为另一个用户或设备打开第二个会话。如果要在测试自身的网页端、bidi 或 Electron 测试目标上添加第二个用户，[`context.create()`](/authentication#two-users-in-one-test) 更简洁，且在网页端和 bidi 上可按名称恢复已保存的会话。在这个浏览器示例中，[准备测试](/authentication)将发送方的登录状态保存为 `sender`，接收方则在指向同一应用的独立宿主上登录。请使用测试账号以及专为测试保留的对话。
+你可以继续使用 Playwright Test、Vitest 或其他测试运行器负责测试收集、重试、断言和报告，同时通过 `@e2e-dev/core` 驱动 e2e 的引擎和智能体。每个工作进程或测试文件启动一个上下文。
+
+<Tabs>
+  <Tab title="Playwright Test">
+    每个工作进程启动一个浏览器。使用 Playwright 的测试 ID 为每个测试分配独立的上下文和录制记录。在关闭上下文前附加失败截图。
+
+    ```ts title="tests/fixtures.ts"
+    import { test as base } from '@playwright/test';
+    import { launch, type Context } from '@e2e-dev/core';
+    import { web, type WebEngine } from '@e2e-dev/web/engine';
+    import { gateway } from 'ai';
+
+    type Shop = Context<WebEngine>;
+
+    export const test = base.extend<{ shop: Shop }, { root: Shop }>({
+      root: [async ({}, use) => {
+        await using root = await launch(web(), {
+          app: { url: 'http://127.0.0.1:3000' },
+          agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
+          cache: { dir: '.e2e/cache' },
+        });
+        await use(root);
+      }, { scope: 'worker' }],
+
+      shop: async ({ root }, use, testInfo) => {
+        await using shop = await root.create({ name: testInfo.testId });
+        await use(shop);
+        if (testInfo.status !== testInfo.expectedStatus) {
+          const shot = await shop.app.screenshot('failure');
+          await testInfo.attach('e2e screenshot', { path: shot, contentType: 'image/png' });
+        }
+      },
+    });
+    ```
+
+    ```ts title="tests/settings.spec.ts"
+    import { test } from './fixtures.ts';
+
+    test('turns on dark mode', async ({ shop }) => {
+      await shop.app.open('/');
+      await shop.agent.act('open settings and turn on dark mode');
+      await shop.screen.getByRole('switch', 'Dark mode', { checked: true }).waitFor();
+    });
+    ```
+  </Tab>
+  <Tab title="Vitest">
+    使用文件作用域测试夹具为每个文件启动一个浏览器，并使用 Vitest 的 `signal` 为每个测试创建一个上下文，以便测试超时时取消正在运行的操作。此处用测试标题作为上下文名称。如果标题包含空格，请使用符合[名称规则](/reference/core#create)的稳定 ID。
+
+    ```ts title="tests/checkout.test.ts"
+    import { expect, test as base } from 'vitest';
+    import { launch, type Context } from '@e2e-dev/core';
+    import { web, type WebEngine } from '@e2e-dev/web/engine';
+    import { gateway } from 'ai';
+
+    const test = base.extend<{ shop: Context<WebEngine> }>({
+      shop: [async ({}, use) => {
+        await using shop = await launch(web(), {
+          app: { url: 'http://127.0.0.1:3000' },
+          agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
+          cache: { dir: '.e2e/cache' },
+        });
+        await use(shop);
+      }, { scope: 'file' }],
+    });
+
+    test('applies-a-coupon', async ({ shop, signal, task }) => {
+      await using context = await shop.create({ name: task.name, signal });
+      await context.app.open('/products/A-1001');
+      await context.agent.act('add the item to the cart and apply SAVE10');
+      await context.screen.getByRole('button', /pay now/i).waitFor();
+      const total = await context.screen.getByTestId('order-total').textContent();
+      expect(total).toContain('$90');
+    });
+    ```
+  </Tab>
+</Tabs>
+
+| 规则 | 原因 |
+| --- | --- |
+| 每个工作进程或文件一次启动 | 每次 `launch()` 都会启动自己的浏览器或占用自己的设备。在浏览器上，`create()` 为每个测试提供全新的上下文；在设备上，使用 `storage.clear()` 重置应用。 |
+| 信号 | `launch` 不会安装信号处理函数，因此你的测试运行器的 `SIGINT` 和 `SIGTERM` 处理以及测试夹具清理逻辑仍保持主导权。 |
+| 取消与超时 | 将运行器的 `AbortSignal`（例如 Vitest 的 `signal`）传给 `create({ signal })`。在 Playwright Test 中，请省略 `signal`，以便测试夹具清理仍有独立的时间预算来捕获失败截图。`launch({ timeout })` 用于设置每次操作的默认超时。 |
+| 确认已缓存的步骤 | 为每个测试分配稳定的上下文名称。在 `agent.act()` 后紧跟 `locator.waitFor()` 等检查，使录制记录在 `close()` 时保存。 |
+| 保留产物 | 向 `launch()` 传入 `artifactsDir` 以在 `close()` 后保留截图和录制文件，或在测试清理期间趁上下文仍然打开时将它们附加到报告中。 |
+
+<a id="open-a-host-inside-a-test" />
+
+## 在测试中启动
+
+测试可以为另一个用户或设备启动第二个上下文。如果要在测试自身的网页端、bidi 或 Electron 测试目标上添加第二个用户，[`context.create()`](/authentication#two-users-in-one-test) 更简洁，且在网页端和 bidi 上可按名称恢复已保存的会话。在这个浏览器示例中，[准备测试](/authentication)将发送方的登录状态保存为 `sender`，接收方则在指向同一应用的独立启动上登录。请使用测试账号以及专为测试保留的对话。
 
 ```ts title="tests/chat.e2e.ts"
 import { randomUUID } from 'node:crypto';
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import { launch } from '@e2e-dev/core';
+import { launch, secrets } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
 test('delivers a message to the recipient', { session: 'sender' }, async ({ app, screen }) => {
   const message = `Hello ${randomUUID()}`;
-  await using host = await launch(web(), {
+  await using recipient = await launch(web(), {
     app: { url: app.baseUrl },
     secrets: { RECIPIENT_PASSWORD: process.env.RECIPIENT_PASSWORD ?? '' },
   });
-  const recipient = await host.newSession();
   await recipient.app.open('/login');
   await recipient.screen.getByLabel('Email').fill('recipient@example.test');
-  await recipient.screen.getByLabel('Password').fill(host.secret('RECIPIENT_PASSWORD'));
+  await recipient.screen.getByLabel('Password').fill(secrets.get('RECIPIENT_PASSWORD'));
   await recipient.screen.getByRole('button', 'Sign in').tap();
   await recipient.screen.getByRole('heading', 'Chat').waitFor();
   await app.open('/chat');
@@ -314,28 +403,28 @@ test('delivers a message to the recipient', { session: 'sender' }, async ({ app,
 });
 ```
 
-如果你已经通过 core 会话上的 `saveState()` 捕获了接收方的登录状态，可以在相同应用、引擎和平台的宿主上使用 [`newSession({ state })`](/reference/core#newsession) 恢复它。通过 `session.save()` 保存的具名运行器会话则通过运行器的 `session` 选项恢复。
+要让接收方在启动时保持登录状态，可将 `context.storage.get()` 读取的存储传给同一应用和引擎的 [`launch({ storage })`](/reference/core#launch)。通过 `session.save()` 保存的具名运行器会话则通过运行器的 `session` 选项恢复。
 
-测试报告会涵盖该会话：
+测试报告会涵盖该启动的上下文：
 
 | 报告内容 | 行为 |
 | --- | --- |
-| 步骤 | 会话的每个步骤，按测试打开各会话的顺序记在 `launch-1`、`launch-2` 名下。 |
+| 步骤 | 该上下文的每个步骤，按测试调用 `launch()` 的顺序记在 `launch-1`、`launch-2` 名下。由 `create()` 创建的上下文使用其 `name`，未指定时记为 `context-1`、`context-2`，并跳过测试中已用于命名其他上下文的名称。同一测试中同时打开的两个上下文不能共用名称。 |
 | 模型用量 | 计入测试的用量。 |
 | 截图 | 附加到测试的尝试以及捕获它们的步骤，与测试自身的截图并列（设置 `artifactsDir` 时也是如此）。 |
-| 视频 | 测试录制视频时，与测试的视频一起保存为 `video/launch-1.webm`。会话必须在测试中打开，录制期间对它调用 `app.startRecording()` 会失败。 |
-| 机密值 | 宿主会对配置中的机密值脱敏，报告在测试结束前会对宿主的机密值脱敏。 |
-| 测试打开的宿主或会话 | 若仍未关闭，测试结束时关闭。由 worker 测试夹具或 `beforeAll` 钩子打开的会保持开启，也不录制视频。 |
-| 仍在运行的调用 | 如果测试结束时仍有步骤、`launch` 或 `newSession` 正在运行，测试会以 `STEP_NOT_AWAITED` 失败：步骤对应的会话会被关闭，正在打开的操作会被取消。已经失败且错误被测试捕获的调用不会导致测试失败。 |
+| 视频 | 测试录制视频时，与测试的视频一起保存为 `video/launch-1.webm`。上下文必须在测试中打开，录制期间对它调用 `app.startRecording()` 会失败。 |
+| 机密值 | 上下文会对配置中的机密值脱敏，报告在测试结束前会对启动的机密值脱敏。 |
+| 测试打开的上下文 | 若仍未关闭，测试结束时释放。由工作进程测试夹具或 `beforeAll` 钩子打开的会保持开启，也不录制视频。 |
+| 仍在运行的调用 | 如果测试结束时仍有步骤、`launch` 或 `create` 正在运行，测试会以 `STEP_NOT_AWAITED` 失败：步骤对应的上下文会被释放，正在打开的操作会被取消。已经失败且错误被测试捕获的调用不会导致测试失败。 |
 
 ## 下一步
 
 <CardGroup cols={2}>
   <Card title="@e2e-dev/core 参考" href="/reference/core">
-    `launch`、会话、已保存状态和 `createAgent` 的全部选项。
+    `launch`、上下文、智能体与回放的全部选项。
   </Card>
   <Card title="screen" href="/reference/screen">
-    会话提供的全部查询和操作。
+    上下文的 screen 提供的全部查询和操作。
   </Card>
   <Card title="智能体" href="/reference/agent">
     `act`、`assert`、`waitFor` 和 `extract` 的参数与返回值。

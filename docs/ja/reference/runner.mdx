@@ -59,11 +59,11 @@ process.exitCode = result.exitCode;
 | `cwd` | `'apps/web'` | `string` | 現在の作業ディレクトリ |
 | `config` | `'e2e.ci.config.ts'` | `string \| E2EConfig` | 検出した `e2e.config.ts` |
 | `files` | `['tests/signup.e2e.ts:12']` | `readonly string[]` | 設定済みのスイート |
-| `changedSince` | `'origin/main'` | `string` | - |
-| `sinceLastRun` | `true` | `boolean` | - |
+| `targets`、`tags`、`grep`、およびその他の [`list` のオプション](#list) | `{ grep: [/checkout/] }` | `list` と同じ | - |
 | `interruptSignal` | `controller.signal` | `AbortSignal` | - |
 | `onEvent` | `(event) => {}` | `RunEventSink` | - |
 
+- `run` はすべての [`list` のオプション](#list)を同じ名前・同じ意味で受け取り、テストを選択します。`files`、`changedSince`、`sinceLastRun` 以外のオプションは `e2e` 0.27.0 から利用できます。
 - `files` はパス、glob、ファイル名だけの指定、`file:line` を受け取ります。
 - `changedSince` は [`--changed-since`](/filters) と同じように動きます。
 - `sinceLastRun` は [`--since-last-run`](/reference/cli#since-last-run) と同じように動きます。`e2e` 0.27.0 から利用できます。
@@ -156,7 +156,7 @@ console.log(result.status, result.explore.ended, result.explore.findings.length)
 | `explore.steps` | エージェントが計画して実行した各ステップと、その状態です。状態は `passed`、`failed`、`blocked`、`exhausted` のいずれかです。 |
 | `explore.findings` | 各発見事項です。`kind`、1〜5 の `severity`、`title`、`expected`、`actual`、`reproduction` を持ちます。`issue` は実行を失敗にし、`warning` は失敗にしません。 |
 
-探索が始まった後は、発見事項、失敗、中断も、それぞれの状態をレポートに含めて resolve します。オプションや設定に問題があって探索を開始できない場合は、対応する `e2e explore` フラグと同じように、開始前に reject します。[`isE2EError`](#ise2eerror) で判別できます。
+探索が始まった後は、発見事項、失敗、中断も、それぞれの状態をレポートに含めて resolve します。オプションや設定に問題があって探索を開始できない場合は、対応する `e2e explore` フラグと同じように、開始前に reject します。[`isE2EError`](#ise2eerror) で判別できます。秘匿され、生の `cause` は含みません。
 
 | 投げるエラー | 発生条件 |
 | --- | --- |
@@ -271,6 +271,6 @@ if (isE2EError(error) && error.code === 'NO_TESTS') process.exitCode = 0;
 | `ExploreOptions`, `ExploreResult` | [`explore`](#explore) のオプションと結果 |
 | `RunEventSink` | `onEvent` コールバック |
 | `ListOptions`, `ListResult`, `ListedPair` | [`list`](#list) のオプション、結果、1 つの組 |
-| `StepProgress`, `StepRecord` | 1 つの `onStep` 進捗イベントと、`steps()` が返す 1 ステップ |
-| `SerializedError` | `close()` が返す 1 つの失敗 |
+| `StepProgress` | `onEvent` を通じて渡される 1 つのステップ進捗ペイロード |
+| `SerializedError` | `onEvent` またはレポートを通じて渡される 1 つのシリアライズ済みエラーペイロード |
 

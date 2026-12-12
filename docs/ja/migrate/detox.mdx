@@ -142,18 +142,18 @@ test('shows the home screen', async ({ agent, app, screen }) => {
 | Detox | e2e |
 | --- | --- |
 | `device.launchApp({ newInstance: true })` | `app.restart()` |
-| `beforeAll` 内の `device.launchApp()` | `beforeAll` 内の `app.open()`。`beforeAll` は `device`、`app`、`screen` を受け取る |
-| `device.launchApp({ newInstance: false })` | `relaunch` なしの `device.openApp(id)` |
-| `device.launchApp({ launchArgs, permissions })` | `device.openApp(id, { relaunch: true, launchArguments, permissions })` |
+| `beforeAll` 内の `device.launchApp()` | `beforeEach` 内の `app.open()`。`beforeAll` が受け取るのはワーカーフィクスチャのみ |
+| `device.launchApp({ newInstance: false })` | `relaunch` なしの `context.openApp(id)` |
+| `device.launchApp({ launchArgs, permissions })` | `context.openApp(id, { relaunch: true, launchArguments, permissions })` |
 | `device.resetAppState()` | `app.clearState()` |
-| `device.launchApp({ delete: true })` | `device.installApp(path, { reinstall: true })` の後に `app.open()` |
-| `device.uninstallApp()` | `device.uninstallApp(id)`。ID を省略すると固定したアプリ |
-| `device.launchApp({ url })`, `device.openURL({ url })` | `device.openLink(url)` |
-| `device.terminateApp()`, `sendToHome()`, `pressBack()` | `device.closeApp()`、`home()`、`back()` |
-| `device.setLocation(lat, lon)`, `setOrientation('landscape')` | `device.setLocation({ latitude, longitude })`、`setOrientation('landscape-left')` |
-| `device.shake()` | `device.shake()`（ローカルのシミュレーターまたはエミュレーター） |
-| `device.setBiometricEnrollment(true)` | `device.enrollBiometrics('faceid', true)` |
-| `device.matchFace()`, `unmatchFace()`, `matchFinger()`, `unmatchFinger()` | `device.setBiometrics('faceid' \| 'touchid', 'match' \| 'nonmatch')` |
+| `device.launchApp({ delete: true })` | `context.installApp(path, { reinstall: true })` の後に `app.open()` |
+| `device.uninstallApp()` | `context.uninstallApp(id)`。ID を省略すると固定したアプリ |
+| `device.launchApp({ url })`, `device.openURL({ url })` | `context.openLink(url)` |
+| `device.terminateApp()`, `sendToHome()`, `pressBack()` | `context.closeApp()`、`home()`、`back()` |
+| `device.setLocation(lat, lon)`, `setOrientation('landscape')` | `context.setLocation({ latitude, longitude })`、`setOrientation('landscape-left')` |
+| `device.shake()` | `context.shake()`（ローカルのシミュレーターまたはエミュレーター） |
+| `device.setBiometricEnrollment(true)` | `context.enrollBiometrics('faceid', true)` |
+| `device.matchFace()`, `unmatchFace()`, `matchFinger()`, `unmatchFinger()` | `context.setBiometrics('faceid' \| 'touchid', 'match' \| 'nonmatch')` |
 | `device.takeScreenshot()`, `element.takeScreenshot(name)` | `app.screenshot('label')`、`locator.screenshot('label')`。比較には [`toHaveScreenshot`](/visual-testing) |
 | `device.getPlatform()` | `platform` フィクスチャ |
 | テスト名の `:ios:` / `:android:` | テストの `{ platforms: ['ios'] }` |
@@ -167,13 +167,13 @@ test('shows the home screen', async ({ agent, app, screen }) => {
 | Detox | 現在使える方法 |
 | --- | --- |
 | `artifacts.plugins.log`, `--record-logs` | CI ステップで `adb logcat` または `xcrun simctl spawn booted log stream` |
-| `by.id('x').and(by.text('y'))` | `.filter({ hasText })`、または `device.locator('id=x label="y"')` |
-| `system.element(by.system.label('Allow'))` | `device.alert('accept' \| 'dismiss')`、またはプロンプトを出さないための `app.permissions` |
+| `by.id('x').and(by.text('y'))` | `.filter({ hasText })`、または `context.locator('id=x label="y"')` |
+| `system.element(by.system.label('Allow'))` | `context.alert('accept' \| 'dismiss')`、またはプロンプトを出さないための `app.permissions` |
 | `.longPressAndDrag()`、`.swipe()` の移動量 | `.dragTo(target)`、`screen.swipe({ from, to })` |
 | `.setDatePickerDate()`, `.setColumnToValue()`, `.adjustSliderToPosition()` | `agent.act` のゴール、またはスライダー上の `screen.swipe({ from, to })` |
-| `health`、`homekit`、`speech`、`faceid`、`userTracking` の `permissions`、値 `always`、`inuse`、`limited` | プロンプトのボタンをタップするか、`device.alert('accept')` |
+| `health`、`homekit`、`speech`、`faceid`、`userTracking` の `permissions`、値 `always`、`inuse`、`limited` | プロンプトのボタンをタップするか、`context.alert('accept')` |
 | `device.sendUserNotification()`, `.pinch()` | [`unstable_raw`](/reference/mobile#unstable_raw) の `client.apps.push()`、`client.interactions.pinch()` |
-| `launchApp({ languageAndLocale })` | iOS では `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`。[別の言語でアプリを実行する](/mobile#run-the-app-in-another-language)を参照 |
+| `launchApp({ languageAndLocale })` | `app.open()` の前に `context.setLocale('fr-FR')`（`@e2e-dev/mobile` 0.14.0 から）。[別の言語でアプリを実行する](/mobile#run-the-app-in-another-language)を参照 |
 | `device.reverseTcpPort()` | CI ステップで `adb reverse` |
 | `.getAttributes()` | `.textContent()`、`.inputValue()`、`.getAttribute()`、`.isEnabled()`、`.isVisible()`、`.isChecked()`、`.boundingBox()` |
 | `device.setStatusBar()` | `xcrun simctl status_bar`。`toHaveScreenshot` はステータスバーを固定します |
@@ -184,7 +184,7 @@ test('shows the home screen', async ({ agent, app, screen }) => {
 | --- | --- |
 | `.toBeVisible(50)` と 75% のデフォルト値 | `.toBeVisible()` は面積ではなくプラットフォームのフラグを確認します。`.boundingBox()` を比較 |
 | `web.element(by.web.cssSelector('x'))` | WebView のアクセシビリティテキストとラベル、または `agent.act` のゴール |
-| `device.resetContentAndSettings()` | `app.clearState()`。iOS では `device.clearKeychain()` も使用 |
+| `device.resetContentAndSettings()` | `app.clearState()`。iOS では `context.clearKeychain()` も使用 |
 | 値がラベルと重複する非編集の Android ノードでの `.toHaveValue(v)` | `.toHaveText(v)` |
 | `device: { type, os }`, `headless`, `bootArgs` | CI ステップでデバイスを作成して起動 |
 
@@ -195,10 +195,10 @@ test('shows the home screen', async ({ agent, app, screen }) => {
 | `device.reloadReactNative()` | `app.restart()`。リロードにはアプリ内の Detox フレームワークが必要 |
 | `device.disableSynchronization()`, `enableSynchronization()` | 呼び出しを削除。無効にする同期処理はありません |
 | `device.setURLBlacklist()` | 呼び出しを削除。ネットワーク通信が操作をブロックすることはありません |
-| 初期化時のインストール、`behavior.init.reinstallApp`、`--reuse` | `auto: true` を付けたワーカーフィクスチャ内の `device.installApp()` |
+| 初期化時のインストール、`behavior.init.reinstallApp`、`--reuse` | `auto: true` を付けたフィクスチャ内でデバイスごとに 1 回 `context.installApp()` |
 | `apps.<name>.build`, `detox build` | `e2e run` の前に通常のビルドを実行 |
 | 正確な移動量を指定する `.scroll()` | `screen.swipe({ from, to })` |
-| `by.type('RCTImageView')` | `device.locator('role=image')`、または `testID` |
+| `by.type('RCTImageView')` | `context.locator('role=image')`、または `testID` |
 | Jest のレポーター、Allure | `junit` レポーター、またはカスタムレポーター |
 
 ## 意図的な違い
@@ -206,7 +206,7 @@ test('shows the home screen', async ({ agent, app, screen }) => {
 - e2e はアプリがアイドル状態になるのを待ちません。操作は待機し、アサーションは再試行します。
   コントロールの表示に時間がかかる場合は [`transition`](/reference/mobile#transition) を、
   エージェントの操作では [`settle`](/reference/mobile#settle) を増やしてください。
-- エンジンは自動では何もインストールしません。`device.installApp()` を呼んでください。
+- エンジンは自動では何もインストールしません。`context.installApp()` を呼んでください。
 - [ロケーター](/reference/screen)は厳密です。複数一致への操作は `LOCATOR_AMBIGUOUS` で失敗します。
   `.filter()`、`.first()`、`.nth()` で絞り込んでください。
 - デバイスには `test.setup` や `{ session }` はありません。[Web との違い](/mobile#what-differs-from-the-web)を参照してください。
@@ -218,6 +218,6 @@ test('shows the home screen', async ({ agent, app, screen }) => {
     アプリとデバイスを設定します。
   </Card>
   <Card title="モバイルエンジンリファレンス" icon="book" href="/reference/mobile">
-    すべてのオプション、`device` フィクスチャ、ツールパックを確認できます。
+    すべてのオプション、`context` のデバイスメソッド、ツールパックを確認できます。
   </Card>
 </CardGroup>

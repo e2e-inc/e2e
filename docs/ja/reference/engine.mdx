@@ -1,41 +1,55 @@
 ---
 title: e2e/engine
-description: "`e2e/engine` の API リファレンスです。`defineEngine`、観測、操作、ライフサイクルフック、フィクスチャを備えたエンジン構築の契約を解説します。"
+description: "`e2e/engine` の API リファレンスです。`defineEngine`、観測、アクション、`prepare`・`start`・`open` のライフサイクル、拡張機能を備えたエンジン構築の契約を解説します。"
 "og:image": "https://e2e.com/docs/images/og/reference/engine.png?v=d82cf186db"
 "twitter:image": "https://e2e.com/docs/images/og/reference/engine.png?v=d82cf186db"
 ---
 
-`e2e/engine` は、ブラウザやシミュレーターなどのユーザーインターフェースを操作するエンジンが実装する契約です。[`defineEngine`](#defineengine) が実装を、設定の `targets` に渡すハンドルに変換します。ランナーは、自身のプロセス内で[エンジンプロトコル](/reference/engine)を通して操作します。[エンジン](/engines)を参照してください。API やデータベースなど UI の外にあるリソースには、`test.extend` のフィクスチャを使います。`@e2e-dev/core/engine` も同じモジュールです。公開するエンジンはそこからインポートし、`@e2e-dev/core` を peer 依存にすることで、ランナーでも [@e2e-dev/core](/core) でも動きます。
+`e2e/engine` は、ブラウザやシミュレーターなどのユーザーインターフェースを操作するエンジンが実装する契約です。[`defineEngine`](#defineengine) が実装を、設定の `targets` に渡すハンドルに変換します。ランナーはワーカープロセス内でエンジンを直接呼び出します。[エンジン](/engines)を参照してください。API やデータベースなど UI の外にあるリソースには、`test.extend` のフィクスチャを使います。`@e2e-dev/core/engine` も同じモジュールです。公開するエンジンはそこからインポートし、`@e2e-dev/core` を peer 依存にすることで、ランナーでも [@e2e-dev/core](/core) でも動きます。
 
-次の例は、プラットフォーム用の `connect` アダプターがあることを前提にしています。
+<Note>
+このページでは、`e2e` 0.27.0 から利用できるエンジン契約 2 を説明します。それ以前のリリースでは契約 1 向けに作られたエンジンのみを受け付け、フックやメンバーが異なります。
+</Note>
+
+次の例は、セッションが `dispose` メソッドを持つプラットフォーム用の `connect` アダプターがあることを前提にしています。
 
 ```ts title="src/index.ts"
 import { defineEngine, resolveExpression, type EngineHandle } from 'e2e/engine';
 import { connect } from './client.ts';
 
-export interface KioskEngine extends EngineHandle {}
+export interface KioskEngine extends EngineHandle<undefined, 'kiosk'> {}
 
 export function kiosk(options: { host: string }): KioskEngine {
-  const client = connect(options.host);
   return defineEngine({
     name: 'kiosk',
     version: '1.0.0',
-    spiVersion: 1,
     platform: 'kiosk',
-    async observe() {
-      const screen = await client.snapshot();
+    async start({ signal }) {
+      const client = await connect(options.host, { signal });
       return {
-        root: { ref: { id: 'root', revision: '' }, role: 'window', children: screen.nodes },
-        viewport: screen.viewport,
+        async open() {
+          const session = await client.openSession();
+          return {
+            async observe() {
+              const screen = await session.snapshot();
+              return {
+                root: { ref: { id: 'root', revision: '' }, role: 'window', children: screen.nodes },
+                viewport: screen.viewport,
+              };
+            },
+            async locate(expression) {
+              const screen = await session.snapshot();
+              return resolveExpression(expression, screen.nodes);
+            },
+            actions: { kinds: ['tap'] },
+            async perform(ref) {
+              await session.tap(ref.id);
+            },
+            dispose: () => session.dispose(),
+          };
+        },
+        dispose: () => client.close(),
       };
-    },
-    async locate(expression) {
-      const screen = await client.snapshot();
-      return resolveExpression(expression, screen.nodes);
-    },
-    actions: ['tap'],
-    async perform(ref) {
-      await client.tap(ref.id);
     },
   });
 }
@@ -54,220 +68,195 @@ export default {
 
 ### defineEngine
 
-エンジン仕様を検証して凍結し、[対応機能](#capabilities)を計算して、専用の型識別情報を持つハンドルを返します。`isEngineHandle` で、そのハンドルと他の値を区別できます。
+エンジンを検証して凍結し、専用の型識別情報を持つハンドルを返します。`isEngineHandle` で、そのハンドルと他の値を区別できます。ターゲットが何を実行できるかは、この時点ではまだ分かりません。ランナーは各[セッションハンドル](#enginesessionhandle)が開くときにそれを読み取ります。
 
 ```ts
 import { defineEngine, isEngineHandle, type EngineHandle } from 'e2e/engine';
 
 export function defineEngine<
-  Fixtures extends object = {},
+  WorkerData = undefined,
   Platform extends string = string,
-  Isolation extends EngineIsolation = EngineIsolation,
->(spec: Engine & { readonly platform: Platform; readonly isolation?: Isolation }): EngineHandle<Fixtures, Platform, Isolation>;
+  Extension extends AnyEngineExtension = EngineExtension<{}, {}, {}>,
+>(engine: Engine<WorkerData, Platform, Extension>): EngineHandle<WorkerData, Platform, Extension>;
 export function isEngineHandle(value: unknown): value is EngineHandle;
 
 export interface EngineHandle<
-  Fixtures extends object = {},
+  WorkerData = unknown,
   Platform extends string = string,
-  Isolation extends EngineIsolation = EngineIsolation,
-> extends Engine {
-  readonly capabilities: ReadonlySet<EngineCapability>;
-  readonly platform: Platform;
-  readonly isolation?: Isolation;
-}
+  Extension extends AnyEngineExtension = EngineExtension<{}, {}, {}>,
+> extends Engine<WorkerData, Platform, Extension> {}
 ```
 
-ハンドルの各関数は元の仕様に束縛されるため、オブジェクトリテラルだけでなく、クラスインスタンスも本体として使えます。
+エンジンの各関数は元のオブジェクトに束縛されるため、オブジェクトリテラルだけでなくクラスインスタンスも本体として使えます。
 
-`Fixtures` は、`{ browser: Browser }` のように、エンジンの [`fixtures`](#extensions) が提供するものを型付けします。コンパイラーは、そこで名前を挙げた各フィクスチャに対して、同じ型を返すファクトリーが `fixtures` にあることを要求します。`screen`、`app`、`platform` は全セッションにあるため不要です。実行時の検査はありません。これにより、[`@e2e-dev/core`](/core) の `launch` は、型引数を手書きしなくてもセッションのフィクスチャを型付けできます。ファクトリーから `defineEngine<{ device: Device }>(...)` を返してください。
-
-`Platform` と `Isolation` は、仕様の `platform` と `isolation` に対するリテラル型です（`'ios'` や `'worker'` など）。[設定のフィクスチャを型付けするとき](/reference/test#engine-fixtures-across-targets)にターゲットを区別するために必要です。`Fixtures` を渡す場合は、リテラル型を保つため 3 つすべてを渡してください（`defineEngine<{ device: Device }, 'ios', 'worker'>(...)`）。そして仕様に同じ `platform` を設定し、`'worker'` の場合は `isolation: 'worker'` を設定します。
-
-ファクトリーからは、上の `KioskEngine` のように独自のインターフェースを返してください。型を推論する設定ファイルは、その型をあなたのパッケージ名で参照できます。`EngineHandle` をそのまま返すと、`declaration: true` を設定した pnpm プロジェクトが TS2883 で失敗することがあります。
-
-インターフェース上でリテラル型を保つには、`WebEngine` や `MobileEngine` のように、デフォルト値が `string` と `EngineIsolation` の `Platform`・`Isolation` 型パラメーターを持たせます。そしてファクトリーの戻り値型にリテラルを指定します（`web(): WebEngine<'web', 'attempt'>`）。
-
-仕様が次のルールに違反すると、`defineEngine` は `INVALID_CONFIG` を投げます。
-
-| メンバー | 拒否する条件 |
+| パラメーター | 型 |
 | --- | --- |
-| 仕様全体 | オブジェクトでない。 |
-| `name` | ない、または空。 |
-| `version` | ない、または空。 |
-| `spiVersion` | `1` 以外。 |
-| `platform` | ない、または空。 |
-| `workers` | 正の安全な整数でない。 |
-| `observe`, `readStyle`, `viewportIntersection`, `locate`, `perform`, `performAt`, `prepare`, `finish`, `doctor`, `init`, `startAttempt`, `settleAttempt`, `endAttempt`, `dispose`, `validateApp` | 関数でない。 |
-| その他の最上位キー | オブジェクトリテラルでは `app` も含めて拒否。アプリはターゲットに宣言し、`validateApp` で検証します。クラスインスタンス自身のフィールドは検査しません。 |
-| `readStyle`, `perform`, `locate`, `performAt`, `keyboard` | `observe` なしで宣言。 |
-| `viewportIntersection` | `locate` なしで宣言。 |
-| `perform`, `actions` | 片方しかない。`actions` が空、種類が重複、または `KNOWN_LOCATOR_ACTION_KINDS` にない種類を含む。 |
-| `performAt`, `pointerActions` | 片方しかない。`pointerActions` が空、種類が重複、または `POINTER_ACTION_KINDS` にない種類を含む。 |
-| `tapModifiers` | 真偽値でない、または `perform` がないのに `true`。 |
-| `selectsDevice` | 真偽値でない、または `prepare` がないのに `true`。 |
-| `grantsAllPermissions` | 真偽値でない。 |
-| `launchArgumentValues` | 真偽値でない。 |
-| `fileApps` | 真偽値でない。 |
-| `fullPageScreenshots` | 真偽値でない、または `artifacts` がないのに `true`。 |
-| `isolation` | `'attempt'` と `'worker'` 以外の値。 |
-| `keyboard`, `state`, `artifacts`, `session` | 未知のキーや関数でないメンバーがある。`keyboard` に `type` と `press` がない、`state` に `capture` と `restore` の両方がない、`artifacts` に `screenshot` がない、`startVideo` と `stopVideo` の片方しかない。 |
-| `secrets` | `secrets.get()` ハンドルの配列でない。 |
-| `fixtures` | オブジェクトでない、フィクスチャがファクトリー関数でない、名前が lowerCamelCase の識別子でない、または `agent`、`app`、`screen`、`platform`、`request`、`services`、`session` を隠してしまう。 |
+| `WorkerData` | [`prepare`](#prepare) が各ワーカーに渡す 1 件分のデータであり、[`start`](#start) が受け取ります。 |
+| `Platform` | `'ios'` のような `platform` のリテラル型です。[設定のフィクスチャに型を付ける](/reference/test#engine-fixtures-across-targets)ときにターゲットを区別するために使われ、`context.platform` の型になります。 |
+| `Extension` | ハンドルの [`extend`](#extensions) が返す `EngineExtension<Context, Metadata, Aliases, ScreenMembers, Windowed, AppType>` です。これがあると、[`@e2e-dev/core`](/core) の `launch` や `test.extend` が手書きの型引数なしで `context` に型を付けられます。型専用であり、実行時にはチェックされません。 |
 
-<Note>
-`artifacts.startTrace` と `artifacts.stopTrace` は契約に含まれません。これらを宣言するエンジンも検証は通りますが、ランナーは呼び出しません。
-</Note>
+`defineEngine` はこれらの型をエンジンから推論します。web エンジンのように独自の型名を付けたい場合は、`defineEngine<WebWorkerData, 'web', WebExtension>(...)` のように明示的に渡してください。
+
+上記の `KioskEngine` のように、ファクトリーからは独自のインターフェースを返してください。そうすることで、型を推論する設定ファイルがそのパッケージ名を参照できます。素の `EngineHandle` だと、`declaration: true` を設定した pnpm プロジェクトで TS2883 エラーになることがあります。インターフェースにリテラル型のプラットフォームを保持するには、`MobileEngine` のようにデフォルト `string` の `Platform` 型パラメーターを持たせ、ファクトリーの戻り値型にリテラルを指定します。
+
+エンジンが次のいずれかのルールに違反すると、`defineEngine` は `INVALID_CONFIG` をスローします。
+
+| メンバー | 拒否される条件 |
+| --- | --- |
+| エンジン本体 | オブジェクトでない場合。 |
+| `name` | 未指定または空の場合。 |
+| `version` | 未指定または空の場合。 |
+| `platform` | 未指定または空の場合。 |
+| `validate`、`doctor`、`prepare`、`start` | 関数でない場合。 |
+| `observe` や `extend` などの操作 | オブジェクトリテラル上で宣言されている場合。操作は `worker.open()` が返すハンドルのメンバーです。 |
+| その他のトップレベルキー | `app` を含め、オブジェクトリテラル上にある場合。アプリはターゲット側で宣言し、`validate` で検証してください。ツールはエージェント側か `extend().agentTools` に置きます。クラスインスタンスの独自フィールドはチェックされません。 |
 
 ### Engine
 
-ひとつのターゲットの本体です。`name`、`version`、`spiVersion`、`platform` 以外はすべて任意です。実装したメンバーによって[対応機能](#capabilities)が決まります。
+1 つのターゲットの本体で、静的情報、実行のセットアップ、および `start` を持ちます。`name`、`version`、`platform` 以外のすべてのメンバーは省略可能です。`start` を持たないエンジンは `dispose` のみを宣言するハンドルを開き、UI を操作しないテスト向けに使えます。
+
+```ts
+const empty = defineEngine({ name: 'empty', version: '1.0.0', platform: 'none' });
+```
 
 | メンバー | 型 |
 | --- | --- |
 | `name` | `string` |
 | `version` | `string` |
-| `spiVersion` | `1` |
 | `platform` | `string` |
-| `workers` | `number` |
-| [`observe`](#observation) | メソッド |
-| [`readStyle`](#rendered-node-properties) | メソッド |
-| [`viewportIntersection`](#viewport-intersection) | メソッド |
-| [`perform`, `actions`](#actions) | メソッド、種類 |
-| [`locate`](#capabilities) | メソッド |
-| [`performAt`, `pointerActions`](#pointer-actions) | メソッド、種類 |
-| [`tapModifiers`](#capabilities) | `boolean` |
-| [`selectsDevice`](#capabilities) | `boolean` |
-| [`grantsAllPermissions`](#capabilities) | `boolean` |
-| [`launchArgumentValues`](#engineapp) | `boolean` |
-| [`fileApps`](#capabilities) | `boolean` |
-| [`fullPageScreenshots`](#capabilities) | `boolean` |
-| [`keyboard`](#keyboard) | `EngineKeyboard` |
-| [`screens`](#screens) | `EngineScreens` |
-| [`fixtures`](#extensions) | ファクトリー |
-| [`members`](#context-and-screen-members) | ファクトリー |
-| [`sibling`](#open) | メソッド |
-| [`isolation`](#lifecycle) | `'attempt' \| 'worker'` |
-| [`state`](#storage) | `EngineStateCapability` |
-| [`artifacts`](#artifacts) | `EngineArtifacts` |
-| [`validateApp`](#app) | メソッド |
-| [`secrets`](#open) | `Secret[]` |
-| [`session`](#navigation) | `EngineSession` |
-| [`prepare`, `finish`, `doctor`, `init`, `startAttempt`, `settleAttempt`, `endAttempt`, `dispose`](#lifecycle) | フック |
+| [`validate`](#validate) | メソッド |
+| [`doctor`](#doctor) | メソッド |
+| [`prepare`](#prepare) | メソッド |
+| [`start`](#start) | メソッド |
 
 ```ts
-export interface Engine {
+export interface Engine<WorkerData = undefined, Platform extends string = string, Extension extends AnyEngineExtension = EngineExtension<{}, {}, {}>> {
   readonly name: string;
   readonly version: string;
-  readonly spiVersion: EngineSpiVersion;
-  readonly platform: string;
-  readonly workers?: number;
-  observe?(context: OperationContext, options?: EngineObserveOptions): Promise<EngineSnapshot>;
-  readStyle?(ref: NodeRef, properties: readonly ComputedStyleProperty[], context: OperationContext): Promise<ComputedStyleValues>;
-  viewportIntersection?(ref: NodeRef, context: OperationContext): Promise<ViewportIntersection>;
-  perform?(ref: NodeRef, action: LocatorAction, context: OperationContext): Promise<void>;
-  readonly actions?: readonly LocatorActionKind[];
-  locate?(
-    expression: LocatorExpression,
-    context: OperationContext,
-  ): Promise<readonly SemanticNode[]>;
-  performAt?(point: ViewportPoint, action: PointerAction, context: OperationContext): Promise<void>;
-  readonly pointerActions?: readonly PointerActionKind[];
-  readonly tapModifiers?: boolean;
-  readonly selectsDevice?: boolean;
-  readonly grantsAllPermissions?: boolean;
-  readonly launchArgumentValues?: boolean;
-  readonly fileApps?: boolean;
-  readonly fullPageScreenshots?: boolean;
-  readonly keyboard?: EngineKeyboard;
-  readonly screens?: EngineScreens;
-  readonly fixtures?: Readonly<Record<string, EngineFixtureFactory>>;
-  readonly members?: {
-    readonly context?: EngineFixtureFactory;
-    readonly screen?: EngineFixtureFactory;
-  };
-  sibling?(): EngineHandle;
-  readonly isolation?: EngineIsolation;
-  readonly state?: EngineStateCapability;
-  readonly artifacts?: EngineArtifacts;
-  validateApp?(app: EngineAppDeclaration, info: EngineAppCheckInfo): void;
-  readonly secrets?: readonly Secret[];
-  readonly session?: EngineSession;
-  prepare?(info: EnginePrepareInfo): Promise<void | EnginePrepareResult>;
-  finish?(info: EngineFinishInfo): Promise<void>;
-  doctor?(info: EngineDoctorInfo): Promise<readonly EngineDoctorCheck[]>;
-  init?(info: EngineInitInfo): Promise<void>;
-  startAttempt?(context: EngineAttemptContext): Promise<void>;
-  settleAttempt?(context: EngineCleanupContext): Promise<void>;
-  endAttempt?(context: EngineCleanupContext): Promise<void>;
-  dispose?(context: EngineDisposeContext): Promise<void>;
+  readonly platform: Platform;
+  validate?(app: EngineAppDeclaration, options: EngineValidateOptions): EngineValidateResult | void;
+  doctor?(options: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]>;
+  prepare?(options: EnginePrepareOptions): Promise<EnginePrepareResult<WorkerData>>;
+  start?(options: EngineStartOptions<WorkerData>): Promise<EngineWorker<Extension>>;
 }
 ```
 
-独立したセクションのないメンバーは次のとおりです。
+個別セクションのないメンバーは次のとおりです。
 
 | メンバー | 説明 |
 | --- | --- |
 | `name` | 診断出力に表示されます。 |
-| `version` | レポートとセッションに記録されます。保存済みセッションは異なるエンジンバージョン間では復元されません。キャッシュされたトレースはバージョンをまたいで再生され、ノードを再検索します。 |
-| `spiVersion` | 契約のバージョンです。任意メンバーの追加では増えませんが、必須の動作変更で上がります。 |
-| `platform` | プラットフォームのラベル（`web`、`ios`、`android`、またはエンジン独自の名前）です。テストは `platforms` で絞り込み、ツールパックもこれで範囲を決めます。ハーネス自体は値に特別な意味を持たせません。ターゲットはこの値を引き継ぎます。 |
-| `workers` | このターゲットに割り当てられるワーカーの最大数です（プール内のデバイス数など）。`config.workers` がより大きくてもこの上限が適用されます。同時実行数の上限がないエンジンでは省略します。 |
-| `locate` | 1 つの式を、その時点で一致するノード群に 1 回だけ解決します。ポーリング、厳密性、ノードの失効はハーネス側が担います。 |
+| `version` | レポートとセッションに記録されます。保存済みセッションはエンジンバージョンをまたいで復元されません。キャッシュ済みトレースはバージョンをまたいでリプレイされ、ノードを再検索します。 |
+| `platform` | `web`、`ios`、`android`、またはエンジン独自のプラットフォームラベルです。テストは `platforms` でこれを使って絞り込み、`context.platform` で読み取り、ツールパックのスコープにも使われます。ハーネス自体は特定の値に意味を持たせません。ターゲットがこれを継承します。 |
 
-#### `OperationContext`
+### EngineSessionHandle
 
-すべてのエンジン呼び出しが受け取る情報です。予算、実行 ID と試行 ID、操作主体を含みます。
+[`worker.open()`](#open) が返す独立した 1 つのハンドルと、その上のすべての操作です。必須なのは `dispose` のみで、実装しているメンバーによってハンドルが開いている間にターゲットが実行できること（[対応機能](#capabilities)）が決まります。カメラを持たない 2 台目のデバイスのように、同じエンジンの 2 つのハンドルで対応機能が異なっても構いません。すべての操作は最後の引数に [`EngineCall`](#enginecall) を受け取ります。
+
+| メンバー | 型 |
+| --- | --- |
+| [`observe`](#observation) | メソッド |
+| `locate` | メソッド |
+| [`perform`、`actions`](#actions) | メソッド、`EngineActions` |
+| [`performAt`、`pointerActions`](#pointer-actions) | メソッド、`EnginePointerActions` |
+| [`readStyle`](#rendered-node-properties) | メソッド |
+| [`measureViewportIntersection`](#viewport-intersection) | メソッド |
+| [`info`](#info) | メソッド |
+| [`navigate`、`back`、`resize`、`restart`、`reset`](#navigation) | メソッド |
+| [`flush`](#flush) | メソッド |
+| [`keyboard`](#keyboard) | `EngineKeyboard` |
+| [`screens`](#screens) | `EngineScreens` |
+| [`storage`](#storage) | `EngineStorage` |
+| [`artifacts`](#artifacts) | `EngineArtifacts` |
+| [`extend`](#extensions) | メソッド |
+| [`dispose`](#dispose) | メソッド |
 
 ```ts
-export interface OperationContext {
+export interface EngineSessionHandle<Extension extends AnyEngineExtension = AnyEngineExtension> extends EngineDisposable {
+  observe?(options: EngineObserveOptions, call: EngineCall): Promise<EngineSnapshot>;
+  locate?(expression: LocatorExpression, call: EngineCall): Promise<readonly SemanticNode[]>;
+  perform?(ref: NodeRef, action: LocatorAction, call: EngineCall): Promise<void>;
+  readonly actions?: EngineActions;
+  performAt?(point: ViewportPoint, action: PointerAction, call: EngineCall): Promise<void>;
+  readonly pointerActions?: EnginePointerActions;
+  readStyle?(ref: NodeRef, properties: readonly ComputedStyleProperty[], call: EngineCall): Promise<ComputedStyleValues>;
+  measureViewportIntersection?(ref: NodeRef, call: EngineCall): Promise<ViewportIntersection>;
+  info?(call: EngineCall): Promise<Readonly<Record<string, string>>>;
+  navigate?(options: EngineNavigateOptions, call: EngineCall): Promise<void>;
+  back?(call: EngineCall): Promise<void>;
+  resize?(size: ViewportSize, call: EngineCall): Promise<void>;
+  restart?(call: EngineCall): Promise<void>;
+  reset?(call: EngineCall): Promise<void>;
+  flush?(call: EngineCall): Promise<void>;
+  readonly keyboard?: EngineKeyboard;
+  readonly screens?: EngineScreens;
+  readonly storage?: EngineStorage;
+  readonly artifacts?: EngineArtifacts;
+  extend?(step: EngineStepFactory, screen: Screen): Extension;
+}
+```
+
+`locate` は 1 つの式を、その瞬間に一致するノード群へ 1 回だけ解決します。ポーリング、厳密性、古い参照の扱いはハーネスが担います。
+
+ランナーはハンドルが開くときに宣言内容を読み取り、各メンバーをハンドル上で呼び出すため、クラスインスタンスでも動作します。`dispose` メソッドを持つオブジェクトでないハンドルは試行を `ENGINE_FAILURE` で失敗させます。機能を中途半端に宣言しているハンドルも同様で、ハーネスによって破棄されます。具体的には、1 つ以上の種別を持つ `actions` がない `perform`、1 つ以上の種別を持つ `pointerActions` がない `performAt`（またはメソッドを欠くいずれかのグループ）、`type` と `press` がない `keyboard`、`list`・`focus`・`close` がない `screens`、`get` と `set` がない `storage`、`screenshot` がない `artifacts`、`stopVideo` のない `startVideo` が該当します。
+
+#### `EngineCall`
+
+すべての操作が最後の引数として受け取るオブジェクトで、予算、操作主体、対象スクリーンを伝えます。
+
+```ts
+export interface EngineCall {
   readonly signal: AbortSignal;
   readonly timeoutMs: number;
-  readonly runId: string;
-  readonly attemptId: string;
   readonly origin: 'test' | 'agent';
-  readonly screen?: string;
+  readonly screenId?: string;
 }
+
+export function isTimeoutReason(reason: unknown): boolean;
 ```
 
 | フィールド | 説明 |
 | --- | --- |
-| `screen` | 呼び出しが読み取りまたは操作する [screen](#screens)。`screens.list` が返した ID、または `FIRST_SCREEN`。省略された場合、呼び出しはアクティブな screen に送られます。`screens` を宣言するエンジンだけに渡されます。 |
-| `signal` | 試行、または呼び出しを実行中のフックが終わると中断されます。`timeoutMs` では中断されないため、各呼び出しはその予算内に収まるようエンジン側で制御してください。 |
-| `timeoutMs` | 呼び出し開始時点の残りの操作予算です。待機中の呼び出しにおける最後の検索や読み取りには、残り時間より長い予算（これまでに最も時間がかかった 1 回分）が与えられることがあります。 |
-| `origin` | テスト自身の決定論的なステップなら `'test'`、観測した画面上でエージェントが操作しているなら `'agent'` です。決定論的なステップは `expect` で結果を検証するため、エンジンは対象が静止した時点で操作できます。エージェントは操作直後に画面を読み取るため、エンジンは遷移が終わるまで待ってから戻せます。 |
+| `signal` | 呼び出しの予算が尽きたとき、および試行やその呼び出しを実行中のフックがキャンセルされたときに中断されます。タイムアウト時の `reason` は `OPERATION_TIMEOUT` の `EngineError` であり、`isTimeoutReason` は契約のどのコピー由来でもそれを認識します。両者を区別しつつ、入力がすでに送出されていた場合は `ACTION_MAY_HAVE_COMMITTED` をスローしてください。 |
+| `timeoutMs` | 呼び出し開始時点の残り予算で、ミリ秒タイムアウトを受け取る API 向けのヒントです。待機を伴う呼び出しの最後の `locate` や読み取りには、期限の残り時間より長い時間（それまでに確認した最も遅い呼び出しと同じ長さ）が与えられることがあります。常に有限値で、最大 2147483647 ms です。 |
+| `origin` | テスト自身の決定論的ステップでは `'test'`、観測したスクリーンに対してエージェントが操作するときは `'agent'` になります。決定論的ステップは結果を `expect` で検証するため、ターゲットが静止した時点で操作して構いません。エージェントは操作直後にスクリーンを読み取るため、遷移が終わるまで待ってから返しても構いません。 |
+| `screenId` | 読み取りや操作の対象となる[スクリーン](#screens)です。`screens.list` が返した ID または `FIRST_SCREEN` です。省略時はフォーカス中のスクリーンが対象になります。`screens` を宣言しているハンドルだけが受け取ります。 |
+
+```ts
+const reason = call.signal.reason;
+throw isTimeoutReason(reason)
+  ? new EngineError('OPERATION_TIMEOUT', 'the tap did not finish in time', { retryable: false })
+  : new EngineError('CANCELLED', 'the tap was cancelled', { retryable: false });
+```
 
 ### 対応機能
 
-実装したメンバーによって、エンジンの対応機能が決まります。未実装の機能を必要とする `screen`、`Locator`、`app` の呼び出しは、`UNSUPPORTED_CAPABILITY` で失敗します。各 API が必要とするメンバーは[テスト API](#test-apis)に記載しています。次の 2 ケースは異なる扱いになります。
+セッションハンドルが実装しているメンバーによってターゲットの対応機能が決まり、ハンドルが開くときに読み取られます。不足しているメンバーを必要とする `screen`、`Locator`、`app` の呼び出しは `UNSUPPORTED_CAPABILITY` で失敗します。どの API にどのメンバーが必要かは[テスト API](#test-apis)に一覧があります。次の 2 つの不足はハンドルが開く時点で検出されます。
 
-- `state` のないエンジンで、選択したテストが `test.setup` のセッションを使う場合、セットアップ実行前に収集エラーになります。
-- 録画できないエンジンへの `video` モード指定は、通知を表示し、動画を記録しません。
+- `storage` のないハンドルで `test.setup` セッションを使うテストは、`UNSUPPORTED_CAPABILITY` で試行が失敗します。
+- 動画録画に対応していないハンドルで `video` モードがターゲットまたはテストから指定された場合は試行が失敗し、設定や `--video` から指定された場合は動画が録画されません。
 
-| メンバー | 機能名 | 必須のメンバー | 有効になる機能 |
-| --- | --- | --- | --- |
-| `observe` | `observation` | - | 判定、プロンプト用スナップショット、トレースの再生、表示領域の swipe に使うルート。 |
-| `readStyle` | `computed-style` | `observe` | 読み取り専用プロジェクトツール向けの、許可リスト内の描画プロパティ。 |
-| `perform` + `actions` | `actions` | `observe` | 宣言した種類のノード操作と、プラットフォームの操作可否の検査。 |
-| `locate` | `location` | `observe` | `screen`、`Locator`、`expect(locator)`。 |
-| `viewportIntersection` | `viewport-intersection` | `locate` | `expect(locator).toBeInViewport()`。 |
-| `tapModifiers: true` | - | `perform` | `tap`、`doubleTap`、`multiTap`、`secondaryTap` の `modifiers`。 |
-| `selectsDevice: true` | - | `prepare` | `e2e run --device`。`prepare` が割り当てるデバイスを指定します。宣言がない場合、ランナーは何も準備する前にそのターゲットへのフラグを拒否します。 |
-| `grantsAllPermissions: true` | - | - | `app.permissions: 'all'`。エンジンは `EngineAppInfo.allPermissions` として受け取ります。宣言がない場合、設定読み込み時に `'all'` を拒否します。 |
-| `launchArgumentValues: true` | - | - | オブジェクト形式の `app.launchArguments`。`EngineAppInfo.launchArgumentValues` で受け取ります。 |
-| `fileApps: true` | - | - | `app.url` が `file:` URL のターゲット。ハーネスを実行するマシンのディスクから読み込みます。`validateApp` には `fileApp: true` が渡されます。宣言がない場合、設定読み込み時にファイルの `app.url` を拒否します。 |
-| `fullPageScreenshots: true` | - | `artifacts` | ページ上のすべての機密フィールドをマスキングした上での `app.screenshot({ fullPage })` と `expect(screen).toHaveScreenshot({ fullPage })`。ビューポートの `clip` にはこのフラグは不要で、ハーネスが切り出します。`e2e` 0.27.0 から利用できます。 |
-| `performAt` + `pointerActions` | `pointer` | `observe` | 対応するノードのないビューポート座標でのポインター操作。 |
-| `keyboard.{type,press,dismiss?}` | `keyboard` | `observe` | フォーカス中の対象への入力。 |
-| `screens.{list,activate,close,open?}` | `screens` | `observe` | `context.screens()`、`context.waitForScreen()`、各 screen のウィンドウメンバー、および `open` がある場合は `context.newScreen()`。[スクリーン](#screens)を参照してください。 |
-| `fixtures.<name>` | `<name>` | - | エンジンが提供するフィクスチャ。 |
-| `state` | `state` | - | `test.setup` のセッションと `session:` オプション。 |
-| `artifacts` | `artifacts` | - | スクリーンショットと動画。 |
-| `validateApp` | - | - | 設定読み込み時のターゲットの `app` の検証。 |
-| `session` | - | - | `app` の操作メソッドと、エージェントの `navigate`、`back`、`resize_viewport`、`switch_tab`、`close_tab`。 |
+| メンバー | 依存先 | 有効になる機能 |
+| --- | --- | --- |
+| `observe` | - | ジャッジ層、プロンプト用スナップショット、トレースリプレイ、ビューポートスワイプのルート。 |
+| `readStyle` | `observe` | 読み取り専用プロジェクトツール向けの許可リスト済み描画プロパティ。 |
+| `perform` + `actions` | `observe` | 宣言された種別のノードアクション（プラットフォームの操作可能性チェック付き）。 |
+| `actions.modifiers: true` | `perform` | `tap`、`doubleTap`、`multiTap`、`secondaryTap` の `modifiers`。 |
+| `locate` | `observe` | `screen`、`Locator`、`expect(locator)`。 |
+| `measureViewportIntersection` | `locate` | `expect(locator).toBeInViewport()`。 |
+| `performAt` + `pointerActions` | `observe` | 背後にノードがないビューポート座標での単一ポインターアクション。 |
+| `keyboard.{type,press,dismiss?}` | `observe` | フォーカスを持つ対象への入力。 |
+| `screens.{list,focus,close,open?}` | `observe` | `context.screens()`、`context.waitForScreen()`、各スクリーンのウィンドウメンバー、および `open` がある場合の `context.newScreen()`。[スクリーン](#screens)を参照してください。 |
+| `storage.{get,set}` | - | `test.setup` セッションと `session:` オプション。 |
+| `artifacts` | - | スクリーンショットと動画。 |
+| `navigate`、`back`、`resize`、`restart`、`reset` | - | `app` の制御メソッドと、エージェントの `navigate`・`back`・`resize_viewport` 動詞。[ナビゲーション](#navigation)を参照してください。 |
+| `flush` | - | 判定前にバックグラウンドハンドラーの完了を待つ処理。[`flush`](#flush) を参照してください。 |
+| `info` | - | トレースページに表示されるハンドル情報。 |
+| `extend` | - | `context` や各スクリーンのメンバー、およびエージェントツール。[拡張機能](#extensions)を参照してください。 |
 
-#### ノードの描画プロパティ
+#### 描画ノードのプロパティ
 
-`readStyle(ref, properties, context)` は、アプリの状態を変えずに、指定したプロパティの計算済み CSS 文字列を返します。`ref` は最新の観測から取得します。要求された各プロパティに文字列を返してください。ノードを解決できなくなっていれば、リトライ可能な `NODE_STALE` を投げます。ハーネスは、ツールに返す前に値を秘匿します。
+`readStyle(ref, properties, call)` は、アプリの状態を変更せずに要求されたプロパティの計算済み CSS 文字列を返します。`ref` は最新の観測から得られたものです。要求されたすべてのプロパティについて文字列を返してください。ノードがすでに結び付いていない場合はリトライ可能な `NODE_STALE` をスローします。ハーネスはツールに返す前に値を秘匿します。
 
 ```ts
 export type ComputedStyleProperty =
@@ -277,11 +266,11 @@ export type ComputedStyleProperty =
 export type ComputedStyleValues = Readonly<Partial<Record<ComputedStyleProperty, string>>>;
 ```
 
-`COMPUTED_STYLE_PROPERTIES` は、許可リストを凍結した配列としてエクスポートします。`validateComputedStyleProperties(properties)` は重複を除いたコピーを返し、空リストや許可リスト外のプロパティには `INVALID_ARGUMENT` を投げます。ページへのアクセス前に呼び出してください。`ToolContext.read` については[プロジェクトツール](/tools#read-a-nodes-computed-style)を参照してください。
+`COMPUTED_STYLE_PROPERTIES` は許可リストを凍結配列としてエクスポートします。`validateComputedStyleProperties(properties)` は重複を除いたコピーを返し、空のリストや許可リスト外のプロパティに対して `INVALID_ARGUMENT` をスローします。ページへアクセスする前に呼び出してください。`ToolContext.read` については[プロジェクトツール](/tools#read-a-nodes-computed-style)を参照してください。
 
 #### ビューポートとの交差
 
-`viewportIntersection(ref, context)` は、スクロールやアプリの状態変更を行わずに、[`toBeInViewport`](/reference/expect#tobeinviewport) のために、特定したノードがビューポート内にどれだけ入っているかを測定します。ビューポートのほか、スクロールコンテナー、`overflow: hidden`、フレームなど、クリッピングを行うすべての祖先でボックスを切り抜いてください。
+`measureViewportIntersection(ref, call)` は、[`toBeInViewport`](/reference/expect#tobeinviewport) のために、スクロールやアプリの状態変更を行わずに特定済みノードのうちどれだけビューポート内にあるかを測定します。ボックスはビューポートと、スクロールコンテナー、`overflow: hidden`、フレームなどのすべてのクリッピング祖先でクリップしてください。
 
 ```ts
 export interface ViewportIntersection {
@@ -290,247 +279,222 @@ export interface ViewportIntersection {
 }
 ```
 
-`intersects` は、ボックスの正の面積が内側に入っているかどうかを示します。ボックスがないノードや面積が空のノードは `false` です。`ratio` は、ボックス全体に対する内側部分の面積比（0 から 1）です。プラットフォームがボックスの可視部分しか報告しない場合は省略してください。
+`intersects` はボックスの正の面積が内側にあるかどうかで、ボックスがないノードや空のボックスでは `false` です。`ratio` はボックス全体に占める内側領域の割合（0 から 1）です。プラットフォームがボックスの可視部分しか報告しない場合は省略してください。
 
-`ratio` がない場合、`ratio > 0` を指定した `toBeInViewport` は `UNSUPPORTED_CAPABILITY` で失敗します。ノードを解決できなくなっていればリトライ可能な `NODE_STALE` を投げ、プラットフォームがノードの境界や画面位置を報告できない場合は `UNSUPPORTED_CAPABILITY` を投げてください。`ratio` が `0` より大きいのは、`intersects` が `true` のときだけです。この形状外の応答に対して、ハーネスは `ENGINE_FAILURE` でステップを失敗させます。
+`ratio` がない場合、`ratio > 0` を指定した `toBeInViewport` は `UNSUPPORTED_CAPABILITY` で失敗します。ノードがすでに結び付いていない場合はリトライ可能な `NODE_STALE` を、プラットフォームがノードの境界や画面位置を報告できない場合は `UNSUPPORTED_CAPABILITY` をスローしてください。`ratio` は `intersects` が `true` のときに限り `0` より大きくなります。この形状を外れた応答に対して、ハーネスはステップを `ENGINE_FAILURE` で失敗させます。
 
-#### エージェントの操作
+#### エージェントの動詞
 
-エージェントは、エンジンの宣言で有効になる操作だけをモデルに提供します。宣言していない操作はツールセットに含まれません。
+エージェントは、ハンドルの宣言によって有効になった動詞だけをモデルに提示します。未宣言の動詞はツールセットに含まれません。
 
-| 操作 | 必要なもの |
+| 動詞 | 必要な宣言 |
 | --- | --- |
-| `tap` | `actions` 内の `tap` |
+| `tap` | `actions.kinds` の `tap` |
 | `double_tap` | `doubleTap` |
 | `long_press` | `longPress` |
 | `right_click` | `secondaryTap` |
 | `hover` | `hover` |
-| `type` | `fill`。対象指定なしでは `keyboard` |
+| `type` | `fill`（ターゲットなしの場合は `keyboard`） |
 | `type_secret` | `fill` |
-| `press` | `press`。対象指定なしでは `keyboard` |
+| `press` | `press`（ターゲットなしの場合は `keyboard`） |
 | `select` | `selectOption` |
-| `check` | 状態を反転するのではなく設定するため、`check` と `uncheck` の両方 |
-| `scroll`, `scroll_to({ text })` | `swipe` |
+| `check` | 反転ではなく状態を設定するため `check` と `uncheck` の両方 |
+| `scroll`、`scroll_to({ text })` | `swipe` |
 | `scroll_to({ target })` | `scrollIntoView` |
 | `drag` | `dragTo` |
 | `upload` | `setInputFiles` |
-| `navigate` | `session.open` |
-| `back` | `session.back` |
-| `resize_viewport` | `session.resize` |
-| `switch_tab` | `session.switchTab` |
-| `close_tab` | `session.closeTab` |
-| `tap_at`, `hover_at` | `actions` または `pointerActions` 内の `tap` または `hover` |
-| `drag_at` | `actions` または `pointerActions` 内の `dragTo` |
-| `swipe_at` | `pointerActions` 内に `swipeTo` があり、`dragTo` がないこと。`e2e` 0.27.0 から利用できます |
+| `navigate` | `navigate` |
+| `back` | `back` |
+| `resize_viewport` | `resize` |
+| `switch_tab`、`close_tab` | `screens` |
+| `tap_at`、`hover_at` | `actions.kinds` または `pointerActions.kinds` の `tap` または `hover` |
+| `drag_at` | `actions.kinds` または `pointerActions.kinds` の `dragTo` |
+| `swipe_at` | `pointerActions.kinds` に `swipeTo` があり、そこに `dragTo` がないこと（`e2e` 0.27.0 から利用可能） |
 | `type_at` | `fill` または `keyboard` |
 | `press_at` | `press` または `keyboard` |
 | `select_at` | `selectOption` |
 | `dismiss_keyboard` | `keyboard.dismiss` |
 
-- `clear` と `focus` はエージェントの操作を追加しません。
-- `tap_at` と `hover_at` は、`performAt`（ポインターの `tap`、`hover`）を通ります。その種類がない場合、座標がツリー内のノード上にあれば `perform` を通ります。
-- `drag_at` は、ポインターの `dragTo` と第 2 座標を `target` として `performAt` を通ります。その種類がない場合、両座標が異なる列挙済みノード上にあれば `perform` を通ります。
-- `swipe_at` は、ポインターの `swipeTo` と第 2 座標を `target` として `performAt` を通ります。ポインターの `dragTo` も宣言しているエンジンには、`drag_at` だけが提供されます。
-- `type_at`、`press_at`、`select_at` は、座標がツリー内のノード上なら `perform` を通ります。それ以外では、`type_at` と `press_at` は `keyboard` にフォールバックします。
+- `clear` と `focus` はどの動詞も有効にしません。
+- `tap_at` と `hover_at` は `performAt`（ポインター種別の `tap` と `hover`）を通ります。その種別がない場合、座標がツリーに記載されたノード上に乗れば `perform` を通ります。
+- `drag_at` は `dragTo` ポインター種別と 2 点目の座標を `target` として `performAt` を通ります。その種別がない場合、2 点がそれぞれ別の記載済みノード上に乗れば `perform` を通ります。
+- `swipe_at` は `swipeTo` ポインター種別と 2 点目の座標を `target` として `performAt` を通ります。`dragTo` ポインター種別も宣言しているエンジンでは `drag_at` のみが有効になります。
+- `type_at`、`press_at`、`select_at` は、座標がツリーに記載されたノード上に乗れば `perform` を通ります。それ以外では `type_at` と `press_at` は `keyboard` にフォールバックします。
+- `switch_tab` と `close_tab` は `screens.list` が返す順序でタブを数え、`screens.focus` と `screens.close` を通ります。
 
 #### テスト API
 
-各エンジンメンバーが支える、テスト向け API の一覧です。未宣言の種類の `screen` や `Locator` メソッド、または `tapModifiers` なしで `modifiers` を指定した呼び出しは、エンジンに届く前に `UNSUPPORTED_CAPABILITY` で失敗します。
+各ハンドルメンバーが支えるテスト向け API です。未宣言の種別に対する `screen` や `Locator` のメソッド呼び出し、および `actions.modifiers` を持たないハンドルでの `modifiers` 付き呼び出しは、エンジンに届く前に `UNSUPPORTED_CAPABILITY` で失敗します。
 
-| API | 必要なもの |
+| API | 必要なメンバー |
 | --- | --- |
-| `screen`, `Locator`, `expect(locator)` | `locate` |
-| `screen` と `Locator` の操作 | `perform`。各操作は `actions` に列挙した種類だけ |
-| `screen.swipe()` | 観測のルートに対する `swipe` 対応の `perform` |
-| タップの `modifiers`（`row.click({ modifiers: ['Shift'] })`） | `tapModifiers: true`。クリック中にキーを押した状態にする |
-| `screen.tapAt`, `tap({ position })` | ポインターの `tap` 対応の `performAt` |
-| `screen.doubleTapAt` | ポインターの `doubleTap` 対応の `performAt` |
-| `screen.swipe({ from, to })` | ポインターの `swipeTo` 対応の `performAt` |
-| `locator.pressSequentially` | `focus` 操作と `keyboard`。ハーネスが `focus`、`keyboard.type` の順に組み合わせる |
-| `test.setup` のセッション、`session:` オプション | `state` |
-| `app.screenshot()`、アサーションの証拠、失敗時スクリーンショット | `artifacts` |
-| `locator.screenshot()` | `artifacts` と `observe`、`locate`（宣言していれば `scrollIntoView` 操作も使用） |
-| `app.screenshot({ clip })` | `artifacts` と `observe`。`e2e` 0.27.0 から利用できます |
-| `app.screenshot({ fullPage })`, `toHaveScreenshot({ fullPage })` | `fullPageScreenshots: true`。`e2e` 0.27.0 から利用できます |
-| 全体設定、ターゲット、テスト、`--video` で指定する `off` 以外のすべての [`video` モード](/reference/config#recording) | `artifacts` |
-| `app.open()` | `session.open`。アプリ URL のないターゲットでは `session.restart`、`app.linkBase` のあるターゲットでパスを指定した場合は `session.openLink` |
-| `app.back()` | `session.back` |
-| `app.restart()` | `session.restart` |
-| `app.clearState()` | `session.reset` |
-
-#### `engine.capabilities`
-
-導出された機能名の `ReadonlySet` です。
-
-```ts
-const engine = kiosk({ host: 'kiosk.local' });
-engine.capabilities.has('location'); // true: the engine implements locate
-```
-
-```ts
-export type EngineCapability =
-  | 'observation'
-  | 'computed-style'
-  | 'viewport-intersection'
-  | 'actions'
-  | 'location'
-  | 'pointer'
-  | 'keyboard'
-  | 'state'
-  | 'artifacts'
-  | (string & {});
-```
+| `screen`、`Locator`、`expect(locator)` | `locate` |
+| `screen` と `Locator` のアクション | `perform`（`actions.kinds` に列挙された種別のみ） |
+| `screen.swipe()` | 観測ルートに対する `swipe` 付きの `perform` |
+| タップの `modifiers`（`row.click({ modifiers: ['Shift'] })`） | `actions.modifiers: true`（クリック中キーを押し下げます） |
+| `screen.tapAt`、`tap({ position })` | `tap` ポインター種別付きの `performAt` |
+| `screen.doubleTapAt` | `doubleTap` ポインター種別付きの `performAt` |
+| `screen.swipe({ from, to })` | `swipeTo` ポインター種別付きの `performAt` |
+| `locator.pressSequentially` | `focus` アクションと `keyboard`（ハーネスが `focus` の後に `keyboard.type` を組み合わせます） |
+| `test.setup` セッション、`session:` オプション | `storage` |
+| `app.screenshot()`、アサーションの証跡、失敗時のスクリーンショット | `artifacts` |
+| `locator.screenshot()` | `artifacts`（`observe` および `locate` と併用。宣言されていれば `scrollIntoView` アクションも使用） |
+| `app.screenshot({ clip })` | `artifacts`（`observe` と併用。`e2e` 0.27.0 から利用可能） |
+| `app.screenshot({ fullPage })`、`toHaveScreenshot({ fullPage })` | ページ全体をキャプチャできる `artifacts`。非対応のエンジンは `UNSUPPORTED_CAPABILITY` をスローします（`e2e` 0.27.0 から利用可能） |
+| 設定、ターゲット、テスト、または `--video` で指定する `off` 以外のすべての [`video` モード](/reference/config#recording) | `artifacts` |
+| `app.open()` | `navigate`（アプリ URL を持たないターゲットでは `restart`）。`app.open(path)` は常に `navigate` |
+| `app.back()` | `back` |
+| `app.restart()` | `restart` |
+| `app.clearState()` | `reset` |
 
 #### キーボード
 
 ```ts
 export interface EngineKeyboard {
-  type(text: string, options: { readonly replace: boolean }, context: OperationContext): Promise<void>;
-  press(key: string, context: OperationContext): Promise<void>;
-  dismiss?(context: OperationContext): Promise<void>;
+  type(options: EngineTypeOptions, call: EngineCall): Promise<void>;
+  press(options: EnginePressOptions, call: EngineCall): Promise<void>;
+  dismiss?(call: EngineCall): Promise<void>;
+}
+
+export interface EngineTypeOptions {
+  readonly text: string;
+  readonly replace?: boolean;
+}
+
+export interface EnginePressOptions {
+  readonly key: string;
+  readonly modifiers?: readonly KeyModifier[];
 }
 ```
 
-対応するノードを持たず、フォーカス中の対象に入力します。フォーカスはアプリ側が保持しており、ハーネスが先にタップしたか、すでにフォーカスがあるとモデルが判断した状態です。
+背後にノードを伴わず、フォーカスを持つ対象へ入力を送ります。フォーカスはアプリ側の状態であり、ハーネスが先にタップしたか、モデルがすでにフォーカスがあると判断した状態です。
 
 | メンバー | 説明 |
 | --- | --- |
-| `type` | プラットフォームのキーボード経路を通じ、人が打つように `text` をフォーカス中のフィールドに入力します。キーイベントがあるプラットフォームでは、アプリがそれを受け取る必要があります。`locator.pressSequentially` やエージェントの `type` はユーザー操作と同じ反応を前提とするため、キー入力なしで値を直接設定する実装は契約に反します。`replace` が `true` の場合は先にフィールドをクリアします。 |
-| `press` | [キーの文法](#keys)の 1 キーをフォーカス中の対象に送ります。キーの形式はハーネス側で検証済みです。 |
-| `dismiss` | 画面上のキーボードを閉じます。キーボードのないプラットフォームでは未定義にします。 |
+| `type` | 人がタイピングするのと同じように、プラットフォームのキーボード経路を通じてフォーカス中のフィールドへ `options.text` を入力します。キーイベントがあるプラットフォームでは、アプリがキーイベントを受け取る必要があります。`locator.pressSequentially` やエージェントの `type` はユーザー入力と同じ反応を前提としているため、キー入力なしで値を直接設定する実装は準拠しません。`replace` が指定された場合は先にフィールドをクリアします。 |
+| `press` | [キー文法](#keys)の 1 キーを、`modifiers` を押し下げた状態でフォーカス中の対象へ送ります。キーの形式はハーネスが検証済みです。 |
+| `dismiss` | オンスクリーンキーボードを閉じます。オンスクリーンキーボードのないプラットフォームでは未定義のままにしてください。 |
 
-| 発生するエラー | 条件 |
+| スローするエラー | 条件 |
 | --- | --- |
-| `NOT_ACTIONABLE` | テキストを受け付ける対象にフォーカスがない状態での `type`。 |
-| `UNSUPPORTED_CAPABILITY` | 対象環境で送れないキーを指定した `press`。 |
+| `NOT_ACTIONABLE` | テキストを受け付ける対象にフォーカスがない状態で `type` が呼ばれた場合。 |
+| `UNSUPPORTED_CAPABILITY` | サーフェスが送出できないキーで `press` が呼ばれた場合。 |
 
 ### ライフサイクル
 
-ランナーがワーカーや試行の前後で呼び出すフックです。すべて任意です。各フックの契約は下の各項目に記載しています。
+すべてのエントリーポイント（`e2e run`、`e2e mcp`、`@e2e-dev/core` の `launch`）は、同じ段階でエンジンを駆動します。実行ごとに 1 回の `prepare`、ワーカーまたはホストごとに 1 回の `start`、独立したハンドルごとに 1 回の `open` です。各段階は自身を片付けるためのオブジェクトを返します。
 
-`init` と `startAttempt` は `launchTimeout` 以内で実行します。`finish`、`settleAttempt`、`endAttempt`、`dispose` は `cleanupTimeout` 以内です。`prepare` にタイムアウトはありません。両方の制限時間は[設定](/reference/config)から取得します。
+```ts
+const prepared = await engine.prepare?.({ maxWorkers, ...options }); // { workers?, dispose? }
+const worker = await engine.start({ worker: prepared?.workers?.[i], ...options }); // { open, dispose }
+const handle = await worker.open({ onEvent, signal }); // a test's context
+await handle.observe?.({}, call); // every operation is a handle member, call last
+await handle.dispose({ signal });
+await worker.dispose({ signal });
+await prepared?.dispose?.({ signal });
+```
 
-| フック | 実行タイミング |
-| --- | --- |
-| [`prepare(info)`](#prepare) | ターゲットごとに 1 回、全ワーカーの開始前 |
-| [`finish(info)`](#dispose) | ターゲットの最後のワーカーが終了した後 |
-| [`doctor(info)`](#doctor) | `e2e doctor` でターゲットごとに 1 回。通常の実行では呼ばない |
-| [`init(info)`](#start) | ワーカーごとに 1 回、最初のステップ前 |
-| [`startAttempt(context)`](#open) | 各試行の前 |
-| [`settleAttempt(context)`](#flush) | テスト本体の後と後処理の後 |
-| [`endAttempt(context)`](#dispose) | 各試行の後 |
-| [`dispose(context)`](#dispose) | ワーカー終了時 |
+| フック | 実行タイミング | 予算 |
+| --- | --- | --- |
+| [`prepare(options)`](#prepare) | ターゲットごとに 1 回、どのワーカーよりも前 | なし |
+| [`doctor(options)`](#doctor) | `e2e doctor` でターゲットごとに 1 回、テスト実行では呼ばれない | 30 秒 |
+| [`start(options)`](#start) | ワーカーまたはホストごとに 1 回、最初のハンドルより前 | `launchTimeout` |
+| [`worker.open(options)`](#open) | 各試行の前、および各 `context.create()` のたび | `launchTimeout` |
+| [`handle.flush(call)`](#flush) | テスト本体の後、およびティアダウンの後にもう一度 | `cleanupTimeout` |
+| [`handle.dispose(options)`](#dispose) | 各試行または作成したコンテキストの終了後 | `cleanupTimeout` |
+| [`worker.dispose(options)`](#dispose) | ワーカーまたはホストの終了時 | `cleanupTimeout` |
+| [`prepared.dispose(options)`](#dispose) | そのターゲットの最後のワーカーが終了した後 | `cleanupTimeout` |
+
+どちらの予算も[設定](/reference/config)から取得されます。
 
 #### `prepare`
 
-収集後、ワーカー、アプリコマンド、実行時間の計測が始まる前に、ランナープロセスでターゲットごとに 1 回実行します。
+オーケストレータープロセス内で、テスト収集後かつワーカー・アプリコマンド・実行タイマーの開始前にターゲットごとに 1 回実行されます。1 プロセスで動くホスト（`launch`、`e2e mcp`）も `maxWorkers: 1` で呼び出します。
 
 ```ts
-async prepare(info) {
-  if (info.slots === 0) return; // nothing runs on this target
-  info.log('booting devices');
-  const devices = await pool.boot(info.slots, { signal: info.signal });
-  return { workers: devices.length, env: { KIOSK_DEVICES: devices.join(',') } };
+async prepare({ maxWorkers, signal, onEvent }) {
+  onEvent({ type: 'notice', message: 'booting devices' });
+  const devices = await pool.boot(maxWorkers, { signal });
+  return {
+    workers: devices.map((device) => ({ udid: device.udid })),
+    dispose: ({ signal }) => pool.release({ signal }),
+  };
 },
 ```
 
-- 依存関係のダウンロードやデバイスの起動をここで行い、`info.log` で進捗を報告してください。
-- 実行対象がない場合（テストフィルターで何も残らなかった場合や、空の選択に対する `--pass-with-no-tests`）はどのターゲットも準備されず、`finish` も呼ばれません。
+- 依存関係のダウンロード、デバイスの起動、クラウドリソースのリースをここで行い、進捗は `onEvent` から `notice` イベントとして報告してください。
+- エンジンが担当できるワーカーごとに 1 つの `workers` エントリーを返します。コアはワーカー `n` にエントリー `n` を [`start({ worker })`](#start) として渡し、リストの長さがそのターゲットのワーカー上限になります。`maxWorkers` を超えるエントリーは通知付きで切り捨てられます。
+- 各エントリーはワーカープロセスへ渡されるため、JSON である必要があります。`defineEngine` は関数や `URL` のように JSON 化で失われる `WorkerData` 型をコンパイル時に拒否します。上限がなく渡すデータもない場合は `workers` を省略してください。
+- `prepare` が途中でスローする場合は、再スローする前に確保済みの部分的なリースを自身で解放してください。
+- 実行対象がない実行（フィルターでテストが 0 件になった場合や、空の選択に対する `--pass-with-no-tests`）では、どのターゲットも `prepare` しません。
 
-失敗すると、テスト実行前に終了します。
+失敗するとテスト開始前に実行全体が終了します。
 
-| 投げたもの | 結果 |
+| スローされた値 | 変換後 |
 | --- | --- |
-| エンジンが扱えないオプションに対する `ConfigurationError` など、ランナーのエラークラス | 同じコード。 |
-| コードが `CANCELLED` の `EngineError` | キャンセル。 |
-| その他の `EngineError` または通常の `Error` | インフラ障害の `ENGINE_FAILURE`。 |
+| エンジンが満たせないオプションに対する `ConfigurationError` などのランナーエラークラス | 同じエラーコード。 |
+| コード `CANCELLED` の `EngineError` | キャンセル扱い。 |
+| その他の `EngineError` または通常の `Error` | インフラストラクチャの `ENGINE_FAILURE`。 |
+| `{ workers?, dispose? }` 以外の結果、または空の `workers` リスト | インフラストラクチャの `ENGINE_FAILURE`。 |
 
 ```ts
-export interface EnginePrepareResult {
-  readonly workers?: number;
-  readonly env?: Readonly<Record<string, string>>;
-}
-
-export interface EngineHostIdentity {
-  readonly hostId?: string | undefined;
-}
-
-export interface EnginePrepareInfo extends EngineHostIdentity {
+export interface EnginePrepareOptions {
   readonly runId: string;
   readonly targetName: string;
+  readonly app: EngineApp;
   readonly projectRoot: string;
-  readonly app: EngineAppInfo;
-  readonly slots: number;
-  readonly env: Readonly<Record<string, string | undefined>>;
-  readonly signal: AbortSignal;
   readonly headed: boolean;
-  readonly device?: string;
-  readonly log: (line: string) => void;
+  readonly maxWorkers: number;
+  readonly signal: AbortSignal;
+  readonly onEvent: (event: EngineNoticeEvent) => void;
+}
+
+export interface EngineNoticeEvent {
+  readonly type: 'notice';
+  readonly message: string;
+}
+
+export interface EnginePrepareResult<WorkerData> extends Partial<EngineDisposable> {
+  readonly workers?: readonly WorkerData[];
 }
 ```
 
 | フィールド | 説明 |
 | --- | --- |
-| `result.workers` | この実行におけるターゲットのワーカー上限を `1` から `info.slots` の範囲で引き下げます。 |
-| `result.env` | 実行の環境変数に加えて、このターゲットの全ワーカーを起動する際に渡す環境変数です。`prepare` が用意したものを各ワーカーの `init` へ引き渡す仕組みです。衝突時は実行側の環境変数が優先されます。 |
-| `info.hostId` | `launch()` ホストがターゲットを保持するときに設定される、他のホストとは重複しないトークンです。ホスト間でターゲット名が同じになることがあるため、デバイスセッションなどターゲット名で資源を識別するエンジンはこれを加えて区別します。`init` と `finish` にも渡されます。 |
-| `info.projectRoot` | 設定内の相対パスを解決する基準ディレクトリです（[`init`](#start) と同じ）。 |
-| `info.app` | ターゲットが宣言したアプリです（`init` が受け取るものと同じ）。デバイスがここでインストールやウォームアップする対象です。 |
-| `info.slots` | このターゲット用に起動するワーカースロット数（`0` から `slots - 1`）です。実行のワーカー上限、エンジンが宣言した `workers`、ターゲット向けに選択された作業単位数の最小値になります。他ターゲットに作業がありこのターゲットに何もない場合は `0` です。このスロット数分だけ準備しておけば、`init` がそのまま使えます。 |
-| `info.env` | 実行の環境変数で、全ワーカーの起動に使われます。ホストがランナープロセス自身とは異なる環境を渡すことがあるため、`process.env` ではなくこれに対して解決・起動してください。 |
-| `info.signal` | 中断時のみアボートされます。 |
-| `info.headed` | 画面表示（`--headed`）が要求されたかどうか。 |
-| `info.device` | `e2e run --device` がこのターゲットに指定したデバイス（名前または ID）です。設定されたものの代わりにこれを割り当てます。`selectsDevice` を宣言したエンジンだけに渡されます。 |
-| `info.log` | 進捗を 1 行報告します。ランナーは `notice` 実行イベントとしてレポーターとすべてのホストシンクにストリーム配信します。 |
-
-#### `finish`
-
-ターゲットの全ワーカーが終了した後、1 回の実行につきターゲットごとに 1 回、ランナープロセスで呼ばれます。リースしたクラウドデバイスなど、`prepare` が実行用に取得したものを解放してください。`prepare` が呼ばれていればあらゆる終了経路で実行され、中断でキャンセルされることはありません。失敗するとクリーンアップフェーズの実行エラーになります。
-
-```ts
-async finish(info) {
-  await pool.release({ signal: info.signal });
-},
-```
-
-準備済みの全ターゲットの `finish` フックで、ひとつの `cleanupTimeout` を共有します。
-
-```ts
-export interface EngineFinishInfo extends EngineCleanupContext, EngineHostIdentity {
-  readonly runId: string;
-  readonly targetName: string;
-  readonly env: Readonly<Record<string, string | undefined>>;
-  readonly log: (line: string) => void;
-}
-```
-
-`info.env` は `prepare` が受け取ったものと同じ実行の環境変数です。`info.log` は `prepare` と同様に 1 行の進捗をストリーム配信します。
+| `runId` | クラウドプロバイダーのビルド名や掃除台帳に使う不透明な実行 ID です。 |
+| `targetName` | クラウドプロバイダーのタグやログに使う、準備中のターゲット名です。 |
+| `app` | ターゲットが宣言したアプリです（[`EngineApp`](#engineapp) を参照）。デバイスがここでインストールやウォームアップする対象です。 |
+| `projectRoot` | 設定内の相対パスを解決する基準ディレクトリです（設定ファイルのディレクトリ、プログラム設定では実行時の `cwd`）。インストールするビルドなどファイルを指すエンジンオプションはここで解決し、インプロセス実行では変更されない `process.cwd()` に対して解決しないでください。 |
+| `headed` | 可視サーフェス（`--headed`）が要求されているかどうかです。 |
+| `maxWorkers` | このターゲットに対して実行が起動する最大ワーカー数です（実行のワーカー上限と選択された作業単位数の小さい方）。最大でもこの数までプロビジョニングしてください。 |
+| `signal` | 割り込み時のみ中断されます。 |
+| `onEvent` | `{ type: 'notice', message }` として 1 行の進捗を報告します。ランナーはそれを `notice` 実行イベントとしてレポーターおよび各ホストシンクへストリーミングします。 |
+| `result.workers` | ワーカーごとの `WorkerData`（最大 `maxWorkers` 件）。 |
+| `result.dispose` | `prepare` がプロビジョニングしたリソースを解放します。[`dispose`](#dispose) を参照してください。 |
 
 #### `doctor`
 
-[`e2e doctor`](/reference/cli#e2e-doctor) がプロジェクトを確認するとき、ターゲットごとに 1 回実行します。通常の実行では呼びません。このマシンでの実行に必要なものと、それがあるかを報告してください。各検出結果は、ターゲット配下のチェックになります。フックがなければ、ターゲットにステータス `skip` の `engine` チェックを 1 つ追加します。
+[`e2e doctor`](/reference/cli#e2e-doctor) がプロジェクトを検査するときにターゲットごとに 1 回実行され、テスト実行中には決して呼ばれません。このマシンでの実行に必要なものが揃っているかを報告します。各結果はそのターゲット配下のチェック項目になります。このフックがない場合、ターゲットにはステータス `skip` の `engine` チェックが 1 つ付きます。
 
 ```ts
-async doctor(info) {
-  const sdk = await findToolchain(info.env);
+async doctor({ signal }) {
+  const sdk = await findToolchain({ signal });
   if (sdk === undefined) return [{ id: 'toolchain', status: 'fail', message: 'install the toolchain' }];
   return [{ id: 'toolchain', status: 'pass', message: `toolchain ${sdk.version}` }];
 },
 ```
 
-読み取り専用かつ高速に保ってください。調べて済むものをインストール、起動、リース、開始してはいけません。`prepare` も呼び出さないでください。判別できないチェックは推測せず、何も報告しないようにします。
+読み取り専用かつ高速に保ってください。調べるだけで済むものをインストール、起動、リース、開始してはいけませんし、`prepare` も呼ばないでください。判別できない項目は推測せず何も報告しないでください。
 
-`e2e doctor` は、プロトコルエンジンのサーバー起動も含めて、フックに 30 秒を与えます。例外、タイムアウト、`EngineDoctorCheck` でない結果、または `e2e doctor` 自身が使う ID（`node`、`config`、`engine`、`model`）を持つ結果は、ステータス `fail` の `engine` チェックになります。`info.signal` は 30 秒経過時、または `e2e doctor` の中断時にアボートされます。そこから 5 秒以内に戻してください（そこで接続が閉じられます）。
+`e2e doctor` はこのフックに 30 秒を与えます。例外のスロー、タイムアウト、`EngineDoctorCheck` でない結果、`e2e doctor` 自身が使う ID（`node`、`config`、`engine`、`model`）を持つ結果は、ステータス `fail` の `engine` チェックになります。`signal` は 30 秒経過時または `e2e doctor` の中断時にアボートされます。そこから 5 秒以内に返してください。
 
 ```ts
-export interface EngineDoctorInfo {
-  readonly targetName: string;
+export interface EngineDoctorOptions {
+  readonly app: EngineApp;
   readonly projectRoot: string;
-  readonly app: EngineAppInfo;
-  readonly env: Readonly<Record<string, string | undefined>>;
   readonly headed: boolean;
   readonly signal: AbortSignal;
-  readonly log: (line: string) => void;
+  readonly onEvent: (event: EngineNoticeEvent) => void;
 }
 
 export interface EngineDoctorCheck {
@@ -542,166 +506,189 @@ export interface EngineDoctorCheck {
 
 | フィールド | 説明 |
 | --- | --- |
-| `info.projectRoot` | 設定内の相対パスを解決する基準ディレクトリです（[`init`](#start) と同じ）。 |
-| `info.app` | ターゲットが宣言したアプリです（`prepare` が受け取るものと同じ）。 |
-| `info.env` | 実行が開始される環境変数です。 |
-| `info.headed` | 実行で画面を表示するか（`--headed`）。 |
-| `info.log` | 進捗を 1 行報告します。`e2e doctor` が stderr に出力します。 |
-| `id` | チェック対象（ケバブケース：`browser`、`toolchain` など）。 |
-| `status` | `pass`、`warn`（初回ダウンロードのように実行側で自動対処できるが遅くなるもの）、`fail`（実行を止めるもの）、`skip`（このターゲットに該当しないチェック）。 |
-| `message` | 1 行の説明。検出結果と、`pass` 以外なら対処方法を記します。 |
+| `app` | `prepare` が受け取るものと同じ、ターゲットが宣言したアプリです。 |
+| `projectRoot` | [`prepare`](#prepare) と同じく、設定内の相対パスを解決する基準ディレクトリです。 |
+| `headed` | 実行時にサーフェスを表示するかどうか（`--headed`）です。 |
+| `onEvent` | `{ type: 'notice', message }` として 1 行の進捗を報告します。`e2e doctor` はこれを stderr に出力します。 |
+| `id` | `browser`、`toolchain` のようなケバブケースの検査対象名です。 |
+| `status` | `pass`、初回ダウンロードのように実行自体は自動で対処できるが遅くなる場合の `warn`、実行を止める問題の `fail`、このターゲットに該当しない検査の `skip`。 |
+| `message` | 1 行のメッセージ。見つかった内容と、`pass` 以外の場合は対処方法を書きます。 |
 
-#### `init`
+#### `start`
 
-ワーカーごとに 1 回、最初のステップより前に実行します。デバイスの起動はステップの予算内ではなく、ここで行ってください。
+1 つのブラウザプロセスや 1 つのデバイススロットなど、1 つのワーカーまたはホストのスコープを起動します。コアはワーカープロセスごと、または `launch` ホストや MCP セッションごとに、最初のハンドルが開く前に 1 回呼び出します。デバイスの起動はステップの予算ではなくここで行ってください。
 
 ```ts
-async init(info) {
-  const device = info.env.KIOSK_DEVICES?.split(',')[info.workerSlot];
-  info.log(`slot ${info.workerSlot}: ${device}`);
+async start({ worker, signal, onEvent }) {
+  const device = await connectDevice(worker?.udid, { signal });
+  onEvent({ type: 'notice', message: `driving ${device.name}` });
+  return {
+    open: (options) => openHandle(device, options), // resolves to an EngineSessionHandle
+    dispose: ({ signal }) => device.disconnect({ signal }),
+  };
 },
 ```
 
-`init` にアプリ URL は渡りません。URL が届くのは `session.open` だけです。失敗はインフラエラーになります。同じハンドルは `dispose` の後に再び起動されることがあるため、`init` は破棄後のエンジンでも新規のエンジンと同様に動く必要があります。
+- 起動タイムアウト内で実行され、ステップの予算には計上されません。その `signal` は割り込み時に中断され、個別テストの期限では中断されません。
+- 失敗はワーカー単位でメモ化され、そのワーカー上のすべての試行が同じ原因で失敗し、リトライされません。
+- `start` に開くべき URL が渡されることはありません。URL は [`navigate`](#navigation) のみを通じて渡されます。
+- `prepare` がプロビジョニングした内容は `process.env` ではなく `worker` から読み取ってください。インプロセスワーカーはランナーや他のすべてのターゲットと同じプロセスを共有します。
+
+| スローするエラー | 条件 |
+| --- | --- |
+| `ENGINE_FAILURE`（ハーネスから） | `start` が `{ open, dispose }` 以外の値を返した場合。 |
+| `LAUNCH_TIMEOUT`（ハーネスから） | `start` が起動タイムアウトを超過した場合。 |
 
 ```ts
-export interface EngineInitInfo extends EngineHostIdentity {
-  readonly runId: string;
-  readonly targetName: string;
+export interface EngineStartOptions<WorkerData> {
+  readonly app: EngineApp;
   readonly projectRoot: string;
-  readonly app: EngineAppInfo;
-  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly worker?: WorkerData;
   readonly headed: boolean;
-  readonly liveSession?: boolean | undefined;
-  readonly workerSlot: number;
   readonly signal: AbortSignal;
-  readonly log: (line: string) => void;
+  readonly onEvent: (event: EngineNoticeEvent) => void;
+}
+
+export interface EngineWorker<Extension extends AnyEngineExtension = AnyEngineExtension> extends EngineDisposable {
+  open(options: EngineOpenOptions): Promise<EngineSessionHandle<Extension>>;
 }
 ```
 
 | フィールド | 説明 |
 | --- | --- |
-| `projectRoot` | 設定内の相対パスを解決する基準ディレクトリです（設定ファイルのディレクトリ、またはプログラム設定では実行時の `cwd`）。インストールするビルドなど、ファイル名を受け取るエンジンオプションは必ずこれを基準に解決し、インプロセス実行で変更されない `process.cwd()` は使わないでください。 |
-| `app` | ターゲットが宣言したアプリです。[`EngineAppInfo`](#engineapp) を参照してください。 |
-| `env` | このワーカーの環境変数です。実行の環境変数に、このターゲットの `prepare` が結果の `env` で返した値を加えたものです。`prepare` が用意した値は `process.env` ではなくここから読み取ってください（インプロセスワーカーはランナーや他ターゲットとプロセスを共有します）。 |
-| `headed` | 画面表示（`--headed`）が要求されたかどうか。 |
-| `liveSession` | ワーカーがコーディングエージェントの操作するライブセッション（`e2e mcp`）を提供しているときに `true` になり、テスト実行（`e2e run`、`openHost`、`launch()` ホスト、または先にテストを実行する `open_session {test}`）では `true` になりません。ユーザーがすでに開いているアプリを操作するなど、テストでは許可すべきでない機能をセッションに提供できます。古いハーネスでは省略されるため、未設定の場合はテスト実行として扱ってください。`e2e` 0.27.0 から利用できます。 |
-| `workerSlot` | ターゲットのワーカー内における 0 始まりのスロット番号です。ワーカー起動時点で空いている最小のスロットになるため、終了したワーカーの代わりは同じスロットを引き継ぎます。複数デバイスを持つエンジンではスロットごとに割り当てます。到達し得る上限は `config.workers` です。 |
-| `signal` | 中断時や `init` が起動タイムアウトを超えたときにアボートされます。`init` は速やかに停止する必要があります。 |
-| `log` | 進捗を 1 行報告します。ランナーはターゲット名とワーカースロットを先頭に付けた `notice` 実行イベントとしてレポーターとすべてのホストシンクにストリーム配信します。ホスト型ブラウザの視聴 URL など、ワーカー起動後にしか決まらない事実を伝える用途に使います。`init` の後にログ出力した行もワーカーが生存している間は配信され、終了後は破棄されます。行はそのまま表示されるため、トークンやその他のシークレットを含めないでください。 |
+| `app` | ターゲットが宣言したアプリです（[`EngineApp`](#engineapp) を参照）。 |
+| `projectRoot` | [`prepare`](#prepare) と同じく、設定内の相対パスを解決する基準ディレクトリです。 |
+| `worker` | `prepare` が返した `workers` のうち、このワーカーに対応するエントリーです。代替ワーカーも同じものを受け取ります。`prepare` が何も返さなかった場合は省略されます。 |
+| `headed` | 可視サーフェス（`--headed`）が要求されているかどうかです。 |
+| `signal` | 割り込み時、および `start` が起動タイムアウトを超過したときに中断されます。`start` は速やかに停止する必要があります。 |
+| `onEvent` | `{ type: 'notice', message }` として 1 行の進捗を報告します。ランナーはターゲット名付きの `notice` 実行イベントとしてレポーターおよび各ホストシンクへストリーミングします。`e2e run` では `worker 1: booted` のように行頭にワーカーのスロットが付きます。ホスト型ブラウザの視聴 URL のようにワーカー起動後に初めて判明する情報に使ってください。行はそのまま表示されるため、トークンやその他のシークレットを含めないでください。 |
 
-#### `startAttempt`
+#### `open`
 
-各試行の前に実行し、[`endAttempt`](#dispose) で片付けるテストごとの分離環境を準備します。
+`worker.open(options)` は、独自の Cookie・ストレージ・アプリデータを持つブラウザコンテキストやアプリインスタンスなど、独立したクライアントハンドルを 1 つ開き、それを操作する [`EngineSessionHandle`](#enginesessionhandle) を返します。コアは各試行につき 1 つ、また `context.create()` ごとに 1 つ開き、1 つのワーカー上で複数のハンドルが同時に開いていることがあります。コアは各コンテキストの終了時にそれぞれを破棄します。
 
 ```ts
-async startAttempt(context) {
-  const password = await context.resolveSecret(options.password);
-  await client.openContext({ password, signal: context.signal });
-  context.environment({ device: 'Kiosk 2', os: 'KioskOS 4.1' });
+open: async ({ basicAuth, onEvent, signal }) => {
+  const session = await client.openSession({ basicAuth, signal });
+  session.on('console', (line) => onEvent?.({ type: 'console', level: line.level, text: line.text }));
+  session.on('handlerError', (error) => onEvent?.({ type: 'error', error }));
+  return {
+    observe: (options, call) => session.snapshot(call.signal),
+    dispose: ({ signal }) => session.close({ signal }),
+  };
 },
 ```
 
-失敗やタイムアウトでは、`context.signal` が中断され、`endAttempt` が実行されます。
-
-Basic 認証のパスワードなど、エンジンのオプションが保持する `secrets.get()` ハンドルは仕様の `secrets` に列挙してください。設定読み込み時にそれぞれが設定済みシークレットを指すか検証し、そうでなければ `INVALID_CONFIG` で失敗します。`context.resolveSecret` で解決できるのはここに列挙したものだけです。
-
-<Warning>
-`resolveSecret` の値は、テキストとしてだけ保護されます。レポート、ログ、観測では秘匿され、試行のテキストダウンロードも書き換えますが、ページが機密フィールド外に表示した値はスクリーンショットでマスキングされません。
-</Warning>
+- コアは開いた時点で返されたハンドルを検査します。[ハンドルのルール](#enginesessionhandle)に違反するものは `ENGINE_FAILURE` になります。
+- 失敗またはタイムアウト時には `signal` が中断され、コアは何も破棄しません。`open` が返さなかったハンドルはエンジン側で解放する責任があります。
+- これ以上ハンドルを開けない場合は `UNSUPPORTED_CAPABILITY` をスローしてください。これにより `context.create()` がそのコードで失敗します。
 
 ```ts
-export interface EngineAttemptContext {
-  readonly attemptId: string;
-  readonly artifactsDir: string;
-  readonly resolveSecret: (secret: Secret, options?: ResolveSecretOptions) => Promise<string>;
+export interface EngineOpenOptions {
+  readonly attemptId?: string;
+  readonly basicAuth?: { readonly username: string; readonly password: string };
+  readonly traced?: boolean;
+  readonly onEvent?: (event: EngineEvent) => void;
   readonly signal: AbortSignal;
-  readonly appLog: (entry: AppLogEntry) => void;
-  readonly navigation: (line: string) => void;
-  readonly screen?: (snapshot: EngineSnapshot) => void;
-  readonly environment: (facts: Readonly<Record<string, string>>) => void;
-}
-
-export interface AppLogEntry {
-  readonly source: 'console' | 'error' | 'network' | 'system';
-  readonly level: 'error' | 'warning' | 'info';
-  readonly text: string;
-}
-
-export interface ResolveSecretOptions {
-  readonly derived?: (plaintext: string) => readonly string[] | Promise<readonly string[]>;
 }
 ```
 
 | フィールド | 説明 |
 | --- | --- |
-| `artifactsDir` | この試行の全アーティファクトを書き出す絶対パスディレクトリです。 |
-| `resolveSecret` | エンジンが `secrets` に宣言したシークレットの平文を解決します（エンジン自身がアプリに渡すオプション用）。プロバイダーは呼び出しごとに再実行されます。その値と `options.derived` が計算したすべての値は、呼び出しが解決する前に試行の秘匿対象に加わります。 |
-| `options.derived` | 元の値の代わりにアプリが受け取る形式を返し、同じシークレット名で秘匿対象にします。たとえば `Authorization: Basic` ヘッダーの base64 エンコードされた `user:password` など、リクエストヘッダーをそのまま表示するページから漏れないようにする用途です。 |
-| `signal` | 試行終了時、および `startAttempt` が失敗するか起動タイムアウトを超えた瞬間にアボートされます。その時点でまだ実行中のフックは停止する必要があります。 |
-| `appLog` | 試行中にアプリが自発的に起こした事象（コンソール出力、未捕捉例外、失敗したリクエスト）を報告します。ハーネスはテキストを秘匿し、実行中だったステップとともにトレースページへ表示します。`startAttempt` 開始から `endAttempt` までの間に呼び出してください。試行ごとの上限を超えたエントリーは破棄されます。 |
-| `entry.source` | アプリの `console`、未捕捉の `error`、`network`、またはクラッシュや OS ログなどアプリが動作する `system`。 |
-| `entry.text` | `GET /api/todos 500` のような 1 行。ハーネスが長さを切り詰めます。 |
-| `navigation` | エンジンが開始していないナビゲーション、タブ、フレームなど、アプリが自発的に遷移した先を `navigated to /login` のような 1 行で報告します。実行中だったステップの下に表示されます。 |
-| `screen` | トレース用の画面をハーネスに渡します（`locate` が一致させたキャプチャや、操作直後の読み取りなど）。操作の経路上にあるため、時間に上限を設け、コストが高い場合は省略してください。これにより操作が失敗することはありません。含まれる参照は `perform` には使えません。試行がトレースを残さない場合は未定義です。 |
-| `environment` | `{ device: 'iPhone 16', os: 'iOS 26.0' }` のように、トレースページ向けに試行の実行環境を報告します。後続の呼び出しはそれまでの情報を追加・上書きします。 |
+| `attemptId` | このハンドルが担当する試行の ID です。クラウドブラウザやプロバイダー録画など、マシン外でリース・記録するリソースの名前付けに使ってください。テストや直列グループのハンドルには `report.json` 上の試行の `id` が渡されます。`context.create()` や `launch()` のハンドルには新しい独自の ID が渡され、作成されたコンテキストのステップは親の試行の下に記録されます。コアは常に渡しますが、省略されていた場合は自身で生成してください。 |
+| `basicAuth` | ターゲットのアプリが [`basicAuth`](/reference/config#the-app-under-test) を宣言している場合の、`app.origin` 向け解決済み HTTP Basic 認証情報です。ハーネスはパスワードと `username:password` の base64 表現を秘匿対象としてすでに登録しているため、リクエストヘッダーをそのまま表示するページも秘匿されます。機密フィールドの外にパスワードを表示するページはスクリーンショット上でマスキングされません。 |
+| `traced` | ハンドルがトレースを保持していることを示します。エンジンは `snapshot` イベントを発行できます。 |
+| `onEvent` | アプリが自発的に行った動作、進捗、およびどのステップも await していない経路での失敗を報告します。[イベント](#events)を参照してください。 |
+| `signal` | 試行の中断時、および `open` が起動タイムアウトを超過したときに中断されます。 |
 
-| 発生するエラー | 条件 |
-| --- | --- |
-| `SECRET_UNAVAILABLE` | エンジンが宣言していないシークレットを `resolveSecret` に渡した。 |
+#### イベント
 
-#### `settleAttempt`
-
-テスト本体の処理が完了した後と、後処理の後、判定の前に実行します。リクエストインターセプターやネイティブダイアログハンドラーなど、どのステップも待機しなかった経路の失敗を報告します。実行中のものがあれば完了を待ち、そのエラーを投げてください。試行はステップと同様に失敗し、すでに分類済みのエラーはコードを保ちます。各失敗は 1 回だけ報告します。
+`onEvent` は、ハンドルが開いている間にアプリが自発的に行った動作を報告します。`open` の開始時点からハンドルが破棄されるまで呼び出せます。ハーネスはすべてのテキストを秘匿し、実行中だったステップとともにトレースページに表示します。
 
 ```ts
-async settleAttempt() {
+export type EngineEvent =
+  | EngineNoticeEvent
+  | { readonly type: 'console'; readonly level: 'error' | 'warning' | 'info'; readonly text: string }
+  | { readonly type: 'pageError'; readonly text: string }
+  | {
+      readonly type: 'network';
+      readonly method: string;
+      readonly url: string;
+      readonly status?: number;
+      readonly statusText?: string;
+      readonly error?: string;
+    }
+  | { readonly type: 'system'; readonly level: 'error' | 'warning' | 'info'; readonly text: string }
+  | { readonly type: 'navigation'; readonly line: string }
+  | { readonly type: 'download'; readonly data: Blob; readonly suggestedFilename?: string }
+  | { readonly type: 'snapshot'; readonly snapshot: EngineSnapshot }
+  | { readonly type: 'error'; readonly error: unknown };
+```
+
+| イベント | 報告内容 |
+| --- | --- |
+| `notice` | デバイスのリースなどの 1 行の進捗です。`start` の通知と同じ出力先に送られ、`e2e run` では同じワーカー接頭辞が付き、セッションのシークレットで先に秘匿されます。 |
+| `console` | アプリのコンソール出力の 1 行です。 |
+| `pageError` | アプリ内で捕捉されなかったエラーです。 |
+| `network` | 失敗したリクエスト（`error`）またはエラーステータスを受け取ったリクエストです。アプリログにはメソッド、URL、エラーまたはステータス（ある場合は HTTP リーズンフレーズ `statusText` を含む）が表示されます。400 以上のステータスは警告、500 以上のステータスおよび失敗したリクエストはエラーになります。 |
+| `system` | クラッシュや OS ログなど、アプリが動作しているシステムからの情報です。 |
+| `navigation` | エンジンが開始したのではない遷移、タブ、フレームなど、アプリが自発的に移動した先を `navigated to /login` のような 1 行で示します。実行中だったステップの下に表示されます。 |
+| `download` | アプリがダウンロードしたファイル（`Blob`）です。コアは試行フォルダーに書き込み、テキストファイルは先に秘匿します（[秘匿](#redaction)を参照）。`node:fs` の `openAsBlob(file)` を使えば、メモリに読み込まずにディスク上のファイルを渡せます。ハンドルが破棄されるまでファイルを保持してください。コアは `suggestedFilename` の既知の拡張子のみを保持します。 |
+| `snapshot` | トレース用のスクリーンです。`locate` が照合したキャプチャ、またはアクション直後に読み取ったキャプチャです。後者の読み取りはアクションの経路上で走るため、時間を制限し、高コストな環境では省略してください。アクション自体を失敗させてはいけません。ここに含まれる ref は `perform` には使えません。`traced` が設定されている場合のみ発行します。 |
+| `error` | どのステップも await していない経路での失敗です。[`flush`](#flush) を参照してください。 |
+
+- 上記以外の形状のイベントや空白のテキストは破棄されます。
+- 試行ごとの上限を超えたログエントリーは破棄されます（エラーと警告は 200 件、`info` 行は別枠で 100 件。大量の通常ログがエラーを押し出さないようにするためです）。
+- `launch({ onEvent })` でセッションを開いたプログラムも、`download` と `snapshot` を除くすべてのイベントを受け取ります。
+
+#### `flush`
+
+`error` イベントは、例外をスローするリクエストインターセプター、ダイアログハンドラー、未処理のネイティブダイアログなど、どのステップも await していない経路での失敗を報告します。試行はステップの失敗と同様に最初の 1 件で失敗し、すでに分類済みのエラーはそのコードを保持します。各失敗は 1 回だけ報告してください。
+
+`flush(call)` は実行中のハンドラーが完了するのを待ち、それらが報告する失敗をコアが失敗証跡の取得と判定確定を行う前に届くようにします。コアはテスト本体の完了後、およびティアダウン後にもう一度、クリーンアップ予算内で呼び出します。失敗は `flush` からスローするのではなく `error` イベントとして報告してください。
+
+```ts
+async flush() {
   const running = [...dialogHandlers];
   dialogHandlers.clear();
-  await Promise.all(running); // rethrows a handler's failure
+  await Promise.allSettled(running); // each handler reported its failure as an error event
 },
 ```
 
-#### `endAttempt`
+#### `info`
 
-各試行の後に実行し、`startAttempt` が準備したものを片付けます。失敗するとクリーンアップ失敗になりますが、テストのステータスは維持します。冪等であり、失敗した `startAttempt` の後でも安全に呼べる必要があります。
-
-```ts
-async endAttempt(context) {
-  await client.closeContext({ signal: context.signal });
-},
-```
+`info(call)` は、トレースページ向けに `{ device: 'iPhone 16', os: 'iOS 26.0' }` や `{ browser: 'chromium 141' }` のようなハンドルの実行環境情報を返します。コアは `open` 直後と各試行の完了時に再度呼び出すため、ページのユーザーエージェントのようにアプリが動いてから判明する情報もトレースに反映されます。後の値が前の値を置き換えます。各呼び出しの制限時間は 5 秒で、失敗や遅延した場合は情報が省略されます。ハーネスは値を秘匿・切り詰めし、最大 8 件を保持します。
 
 #### `dispose`
 
-`init` が呼ばれたワーカーごとに 1 回実行します。`init` が失敗した場合にも呼ばれるため、部分的に初期化されたエンジンを許容する必要があります。`init` を呼ばなかったワーカーでは `dispose` も呼ばれません。失敗は実行エラーになります。
-
-有効な `context.reuseSignal` は、実行が所有する再利用可能なリソース（`prepare` と `finish` が管理するもの）を後続ワーカーのために保持することを許可します。未指定または中断済みの場合は最終的なクリーンアップが必要です。最終終了、強制中断、親との切断で許可は取り消されるため、破棄が完了するまで取り消しを監視してください。`reuseSignal` はクリーンアップ自体をキャンセルするものではなく、引き続き `context.signal` と `context.timeoutMs` の範囲内で実行します。
-
-クリーンアップは、その制限時間内で可能な限り行います。ワーカーの終了後や、再利用が許可された状態で破棄が完了した後のクリーンアップは、ランナーは保証しません。
+すべての段階は `dispose(options)` で終了します。`open` が返したハンドル、`start` が返したワーカー、`prepare` が返したリザルトの 3 つです。いずれもべき等であり、途中までしか起動できなかった場合でも安全に呼べる必要があります。
 
 ```ts
-async dispose(context) {
-  await client.shutdown({ signal: context.signal });
-},
-```
-
-```ts
-export interface EngineCleanupContext {
-  readonly signal: AbortSignal;
-  readonly timeoutMs: number;
+export interface EngineDisposable {
+  dispose(options: EngineDisposeOptions): Promise<void>;
 }
 
-export interface EngineDisposeContext extends EngineCleanupContext {
+export interface EngineDisposeOptions {
+  readonly signal: AbortSignal;
+  readonly timeoutMs?: number;
   readonly reuseSignal?: AbortSignal;
 }
 ```
 
-`EngineCleanupContext` は 1 つのクリーンアップフック（`settleAttempt`、`endAttempt`、`dispose`）の予算です。`signal` はクリーンアップ予算を使い切るとアボートされ、`timeoutMs` は呼び出し開始時点の残りの予算です。
+| 破棄対象 | 呼び出しタイミング | 失敗時の扱い |
+| --- | --- | --- |
+| ハンドル | 担当する試行や作成されたコンテキストの終了時、およびハンドルが開いた後に起動が失敗した場合。 | クリーンアップ失敗として記録されます。テスト自体のステータスは変わりません。 |
+| ワーカー | `start` が解決済みのワーカーまたはホストの終了時。`start` が失敗したワーカーは何も保持していないため呼ばれません。 | 実行エラーになります。 |
+| `prepare` の結果 | `prepare` が `dispose` を返していた場合、すべての終了経路でそのターゲットの最後のワーカーが終了した後。割り込みでキャンセルされることはありません。 | クリーンアップ段階の実行エラーになります。 |
+
+- 各呼び出しは `cleanupTimeout` 内で実行されます。全ターゲットの `prepare` 結果は 1 つの予算を共有します。`signal` は予算が尽きたとき、または 2 回目の Ctrl+C で中断されます。`signal` を無視する `dispose` は期限到達時に `CLEANUP_TIMEOUT` で打ち切られます。
+- `timeoutMs` は `dispose` 開始時点の残り予算であり、遅いステップの後にリース解放用の時間を確保するなど予算配分に使えます。コアは常にこれを渡します。
+- `reuseSignal` は、リース済みクラウドデバイスなど同じ `WorkerData` を引き継ぐ代替ワーカーのためにワーカーを再利用するときに渡されます。中断されていない間は、背後のリースを解放せずにローカル接続だけを閉じてください。再利用許可が取り消されたとき（実行終了、2 回目の Ctrl+C、親プロセスの切断）に中断されるため、`dispose` が完了するまで監視し、中断されたらリースを解放してください。クリーンアップ自体はキャンセルしません。最終終了時には渡されません。
+- クリーンアップはクリーンアップ予算内でのベストエフォートです。ランナーはワーカー終了後のクリーンアップを保証しません。
 
 ### 観測
 
-`observe` は、テスト対象 UI の新しいセマンティックスナップショットを 1 つ返します。
+`observe(options, call)` は、テスト対象サーフェスの最新のセマンティックスナップショットを 1 つ返します。
 
 | フィールド | 型 |
 | --- | --- |
@@ -710,16 +697,16 @@ export interface EngineDisposeContext extends EngineCleanupContext {
 | `viewport` | `ViewportSize` |
 | [`truncated`](#truncated-trees) | `boolean` |
 | `keyboardVisible` | `boolean` |
-| `tabs` | `{ count, active }` |
+| `screens` | `{ count, active }` |
 | [`treeUnavailable`](#pixel-fallback) | `true` |
 | `pixels` | `ObservationPixels` |
 | `maskedRegionCount` | `number` |
 
-`tabs` は、複数のタブがある場合に、数を示す `count` と、`root` が読み取るタブの位置を報告します。位置はタブを開いた順の 0 始まりです。タブがひとつなら省略してください。
+その瞬間のサーフェスの状態をそのまま返してください。ランナーがリビジョンを発行してすべての ref に付与し、シークレットの秘匿と観測のバイト予算も管理します。有効な空ツリーでは、子を持たないルートを返しつつ `pixels` を含めることができます。
 
-UI の現在の状態をそのまま返してください。ランナーがリビジョンを作成してすべての参照に付け、シークレットの秘匿と観測のバイト予算も担います。有効な空ツリーは、子のないルートを持ち、`pixels` を含めてもかまいません。
+`screens` は省略可能です。複数スクリーンを扱うエンジンは、2 つ以上のスクリーンが開いているときに `count` と、[`screens.list`](#screens) が返す順序での `root` の対象スクリーンの 0 始まり位置 `active` を設定します。開いているスクリーンが 1 つだけのときは省略してください。モバイルのような単一スクリーンエンジンは設定しません。ハーネスがこれを埋めるためにスクリーン一覧を取得することはないため、`screens` グループを宣言してこれを省略したエンジンでもモデルに `switch_tab` と `close_tab` は提供されますが、`tab N of M` 行や新しいタブが開いた通知は表示されません（`e2e` 0.27.0 から利用可能）。
 
-`maskedRegionCount` はスクリーンショット内でマスキングした領域数で、ハーネスがすべての機密ノードを覆っているか確認します。ピクセルを要求された際に画面上の全機密ノードをマスキングできないエンジンは、`pixels` を省略しつつマスキングできた領域数を報告します。`pixels` のないカウントは、ツリーに機密ノードがない場合でも常に「ピクセル提供保留」として扱われます（部分的に読み取ったツリーが機密ノードを見落とす可能性があるため）。その結果、`toHaveScreenshot` は `POLICY_DENIED` で失敗し、エージェントにはスクリーンショット欠落ではなく `MASKING_UNPROVEN` が伝わります。
+`maskedRegionCount` はスクリーンショット内でマスキングした領域の数です。ハーネスはすべての機密ノードを覆っているかを検証します。ピクセルを求められたものの画面上のすべての機密ノードをマスキングできないエンジンは、`pixels` を省略したうえでマスキングできた領域数を報告してください。ツリーの一部しか読めなかった場合に見落としがあり得るため、ツリーに機密ノードがなくても `pixels` のないカウントは常に「差し止め」と解釈されます。これにより `toHaveScreenshot` は `POLICY_DENIED` で失敗し、エージェントはスクリーンショット欠落ではなく `MASKING_UNPROVEN` として認識します。
 
 ```ts
 export interface EngineSnapshot {
@@ -728,10 +715,18 @@ export interface EngineSnapshot {
   readonly viewport: ViewportSize;
   readonly truncated?: boolean;
   readonly keyboardVisible?: boolean;
-  readonly tabs?: { readonly count: number; readonly active: number };
+  readonly screens?: { readonly count: number; readonly active: number };
   readonly treeUnavailable?: true;
   readonly pixels?: ObservationPixels;
   readonly maskedRegionCount?: number;
+}
+
+export interface ObservationPixels {
+  readonly data: Uint8Array;
+  readonly mediaType: 'image/png';
+  readonly logicalWidth?: number;
+  readonly scale?: number;
+  readonly scroll?: { readonly x: number; readonly y: number };
 }
 
 export interface EngineObserveOptions {
@@ -744,25 +739,28 @@ export interface EngineObserveOptions {
 
 | フィールド | 説明 |
 | --- | --- |
-| `location` | プラットフォームが解釈する不透明なアドレスとしての現在地です（ドキュメントプラットフォームの URL、デバイスのフォアグラウンド画面やアクティビティ、デスクトップの最前面ウィンドウ）。ハーネスはモデルとレポートに表示し、トレース再生の基準にし、URL として解釈できる場合のみオリジンポリシーを適用します。現在地の概念がないプラットフォームでは省略します。 |
-| `root` | エンジンが生成した 1 つのルート配下のツリーです。ルートの ID は観測をまたいで安定している必要があります。`perform(root, swipe)` がビューポートのスワイプであり、ハーネスは `restart` や `reset` の前に取った過去の観測から参照することがあるため、ルートのスワイプはその観測時点のライブハンドルに依存してはいけません。デバイスのウィンドウ群など複数の最上位要素を持つプラットフォームは、独自のルートで包みます。 |
-| `viewport` | `SemanticNode.rect` と `ViewportPoint` の基準となるビューポート（CSS ピクセル）。 |
-| `keyboardVisible` | `root` とは別にエンジンが測定した、画面上キーボードの表示有無です。表示されていないと測定した場合は `false` を設定し、測定していない場合だけ省略します。 |
-| `pixels` | 要求され、生成できた場合のマスキング済みピクセル。それ以外は省略します。 |
-| `options.pixels` | ツリーと同じリビジョンの、ビューポート（`fullPage` 時はページ全体）のマスキング済みピクセルを要求します。 |
-| `options.pixelFallback` | [画像へのフォールバック](#pixel-fallback)を許可します。 |
-| `options.comparable` | ピクセルを保存済みスクリーンショットと比較します。可能なプラットフォームでは、ステータスバーの時計やバッテリーなどのシステム UI を固定状態にしてください。 |
-| `options.fullPage` | `pixels` と併用し、ビューポートではなくスクロール可能なページ全体を対象にします。ページ上のすべての機密フィールドをマスキングし、`maskedRegionCount` にすべて計上してください。ハーネスはその件数をツリー内の機密ノード数と照合するため、ビューポート内しか読んでいないツリーではそれより下の安全性を証明できません。`fullPageScreenshots` を宣言したエンジンだけに渡されます。`e2e` 0.27.0 から利用できます。 |
+| `location` | プラットフォームが解釈する不透明なアドレスとしてのサーフェスの現在位置です（ドキュメントプラットフォームでは URL、デバイスではフォアグラウンドの画面やアクティビティ、デスクトップでは前面ウィンドウ）。ハーネスはモデルとレポートに表示し、トレースリプレイの基準とし、URL としてパースできる場合にのみオリジンポリシーを適用します。現在ロケーションの概念がないプラットフォームでは省略してください。 |
+| `root` | エンジンが発行した 1 つのルート配下のツリーです。ルートの ID は観測をまたいでそのサーフェス上で安定している必要があります。`perform(root, swipe)` はビューポートスワイプであり、ハーネスは `restart` や `reset` より前の観測から参照することがあるため、ルートスワイプはその観測時点のライブハンドルに依存してはいけません。デバイスの複数ウィンドウのようにトップレベル要素が複数あるプラットフォームでは、独自のルートで包んでください。 |
+| `viewport` | `SemanticNode.rect` や `ViewportPoint` の基準となる CSS ピクセル単位のビューポートです。 |
+| `keyboardVisible` | エンジンが `root` とは別に測定した、オンスクリーンキーボードの表示状態です。非表示を測定した場合は `false` を設定し、測定しなかった場合のみ省略してください。 |
+| `pixels` | 要求されかつ生成できた場合のマスキング済みピクセルです。それ以外は省略します。 |
+| `pixels.data` | PNG のバイト列です。e2e は PNG ヘッダーから画像サイズを読み取ります。読み取り可能な PNG ヘッダーを持たないバイト列は観測を `ENGINE_FAILURE` で失敗させます。 |
+| `pixels.logicalWidth` | 画像の幅を表す論理単位数（Web では CSS ピクセル、ネイティブではポイント）です。e2e は画像のピクセル幅をこれで割ってスケールを求めます。デフォルトは `viewport.width` です（`e2e` 0.27.0 から利用可能）。 |
+| `pixels.scale` | ディスプレイのスケール係数など、比率を直接知っているエンジン向けの論理単位あたりの画像ピクセル数です。有限の正の数を設定した場合、e2e は `logicalWidth` を読みません。`e2e` 0.27.0 から省略可能になりました（それ以前のリリースでは `width`、`height`、`scale` が必須です）。 |
+| `options.pixels` | ツリーと同じリビジョンに対するビューポート（`fullPage` 指定時はページ全体）のマスキング済みピクセルを要求します。 |
+| `options.pixelFallback` | [ピクセルフォールバック](#pixel-fallback)を許可します。 |
+| `options.comparable` | ピクセルが保存済みスクリーンショットと比較されることを示します。プラットフォームが可能な範囲で、ステータスバーの時計やバッテリーなどのシステムクロームを固定状態に保ってください。 |
+| `options.fullPage` | `pixels` と併用し、ビューポートではなくスクロール可能なページ全体を対象にします。ページ上のすべての機密フィールドをマスキングし、その総数を `maskedRegionCount` に数えてください。ハーネスはその件数をツリー上の機密ノードと突き合わせるため、ビューポート内しか読んでいないツリーではそれより下の安全性を証明できません。ビューポート外をキャプチャできないサーフェスでは `UNSUPPORTED_CAPABILITY` をスローしてください（`e2e` 0.27.0 から利用可能）。 |
 
-フルページのピクセルでは、`ObservationPixels.scroll` にページのスクロール量（CSS ピクセル）を、`scale` にページの 1 CSS ピクセルあたりの画像ピクセル数を設定します。ハーネスは各ノードの矩形を `scroll` 分だけずらしてページ上にマスクを配置します。
+フルページピクセルでは、`ObservationPixels.scroll` にページのスクロール量（論理単位）を、そして `logicalWidth` にページ幅（または `scale` にページの論理単位あたりの画像ピクセル数）を設定します。ハーネスはページ上にマスクを配置するため、すべてのノードの `rect` を `scroll` 分ずらします。
 
-#### 省略されたツリー
+#### 切り詰められたツリー
 
-ノード数の上限や深さ制限で読み取りを打ち切った場合や、子ドキュメントに入れなかった場合など、UI 上のノードが `root` から抜け落ちているときは `truncated` を設定します。ハーネスは一覧が不完全であることをモデルに伝え、その画面を「変化なし」とはみなしません。ツリー全体を読み取った場合は省略するか `false` を設定します。
+ノード数上限や深さ制限で読み取りを打ち切った場合や、子ドキュメントに入れなかった場合など、サーフェス上のノードが `root` から抜け落ちているときは `truncated` を設定してください。ハーネスは一覧が不完全であることをモデルに伝え、そのようなスクリーンを「変化なし」と判定しません。ツリー全体を読み取れた場合は省略するか `false` にしてください。
 
-#### 画像へのフォールバック
+#### ピクセルフォールバック
 
-セマンティックな取得がタイムアウトした場合、エンジンはツリーの代わりにマスキング済み画像を返せます。ただし、`pixelFallback` が true で、その取得に頼らずスクリーンショットのマスキングを証明できる場合に限ります。
+セマンティック取得がタイムアウトした際、`pixelFallback` が `true` であり、かつセマンティック取得なしにスクリーンショットのマスキングを証明できる場合に限り、エンジンはツリーの代わりにマスキング済みピクセルを返すことができます。
 
 ```ts
 return {
@@ -773,59 +771,72 @@ return {
 };
 ```
 
-- `treeUnavailable: true`、最新の `pixels`、固定の `ref` だけを持つ `root` を返します。この参照は表示領域の操作に使えますが、セマンティックノードの証拠は提供しません。それ以前のノード参照は無効にしてください。
-- このフラグは、セマンティックな証拠の欠落と、有効な空ツリーを区別します。フラグから要素の不在を推論してはいけません。
-- 許可、画像、独立したマスキングの証明のいずれかがない場合は、取得の失敗をそのまま伝えます。キャンセル、ポリシーによる拒否、エンジンの重大な失敗も同様です。
-- ランナーは `act` と、`vision: true` または `'only'` の判定でフォールバックを許可します。最初の観測がツリーだけを要求していても、スクリーンショットを含めます。
-- セマンティックな証拠を失ったステップは、記録も、トレースの再生による完了もできません。
-- マスキングがセマンティックな取得に依存するエンジンでは、このフォールバックを提供できません。
+- `treeUnavailable: true`、最新の `pixels`、および安定した `ref` のみを持つ `root` を返してください。その `ref` はビューポートアクションに対応しますが、セマンティックノードの証跡は提供しません。それ以前のノード ref は失効させてください。
+- このフラグは、セマンティック証跡の欠落を有効な空ツリーと区別するためのものです。これをもって要素の不在を推論してはいけません。
+- 許可、ピクセル、または独立したマスキング証明のいずれかが欠けている場合は、取得失敗をそのまま伝播してください。キャンセル、ポリシー拒否、深刻なエンジン障害も同様に伝播します。
+- ランナーは `act`、および `vision: true` または `'only'` のジャッジに対してフォールバックを許可します。初回の観測がツリーのみを要求していた場合でもスクリーンショットを含めます。
+- セマンティック証跡を失ったステップは、トレースを記録することも、トレースのリプレイで完了させることもできません。
+- マスキングをセマンティック取得に依存するエンジンは、このフォールバックを提供できません。
 
-ランナーは実行時に構造を検証します。
+ランナーは実行時に形状を検証します。
 
-| 発生するエラー | 条件 |
+| スローするエラー | 条件 |
 | --- | --- |
-| `UNSUPPORTED_CAPABILITY` | 許可された画像のないフォールバック。 |
-| `INVALID_STATE` | フォールバックのルートがセマンティックなフィールドを持つ。 |
+| `UNSUPPORTED_CAPABILITY` | 許可されたピクセルを伴わないフォールバック。 |
+| `INVALID_STATE` | セマンティックフィールドを持つ `root` を伴うフォールバック。 |
 
-### 操作
+### アクション
 
-`perform` はノードに対してひとつの `LocatorAction` を実行し、`performAt` はビューポートの座標に対してひとつの `PointerAction` を実行します。エンジンは、対応する種類を `actions` と `pointerActions` に宣言します。
-
-| 種類 | フィールド | `actions` | `pointerActions` |
-| --- | --- | --- | --- |
-| `tap` | ノードでは `modifiers?` | 対応 | 対応 |
-| `doubleTap` | ノードでは `modifiers?` | 対応 | 対応 |
-| `multiTap` | `count`（3 以上）、`modifiers?`。`tap({ count })` | 対応 | - |
-| `secondaryTap` | ノードでは `modifiers?` | 対応 | 対応 |
-| `longPress` | `durationMs?` | 対応 | 対応 |
-| `fill` | `value`, `sensitive` | 対応 | - |
-| `clear` | - | 対応 | - |
-| `press` | `key` | 対応 | - |
-| `check` | - | 対応 | - |
-| `uncheck` | - | 対応 | - |
-| `focus` | - | 対応 | - |
-| `blur` | - | 対応 | - |
-| `hover` | - | 対応 | 対応 |
-| `scrollIntoView` | - | 対応 | - |
-| `selectOption` | `value` | 対応 | - |
-| `setInputFiles` | `paths`。空なら入力をクリア | 対応 | - |
-| `setInputFilePayloads` | `name`、`mimeType`、`Uint8Array` の `buffer` を持つ `files`。空の `files` 配列は入力をクリアします。エンジンが `setInputFiles` なしでこの操作を宣言している場合、ランナーはクリアにこれを使います。 | 対応 | - |
-| `dragTo` | `target`: `NodeRef` または `ViewportPoint` | 対応 | 対応 |
-| `swipe` | `direction`, `momentum?` | 対応 | 対応 |
-| `scrollTo` | `edge`: `'top'`、`'bottom'`、`'left'`、`'right'`。SPI v1 にはないため明示的に列挙してください。 | 対応 | - |
-| `swipeTo` | `target`, `durationMs?` | - | 対応 |
-
-操作の種類は固定です。それ以外は、エージェント側の `defineTool` で提供します。
-
-#### ロケーター操作
+`perform` はノードに対して 1 つの `LocatorAction` を実行し、`performAt` はビューポート座標に対して 1 つの `PointerAction` を実行します。ハンドルは対応する種別を `actions.kinds` と `pointerActions.kinds` で宣言します。
 
 ```ts
-async perform(ref, action, context) {
+export interface EngineActions {
+  readonly kinds: readonly LocatorActionKind[];
+  readonly modifiers?: boolean;
+}
+
+export interface EnginePointerActions {
+  readonly kinds: readonly PointerActionKind[];
+}
+```
+
+`actions.modifiers` は、タップ系種別（`tap`、`doubleTap`、`multiTap`、`secondaryTap`）が `modifiers` に対応することを示します。これを持たないハンドルでは、ハーネスがディスパッチ前に `modifiers` を拒否します。
+
+| 種別 | フィールド | `actions.kinds` | `pointerActions.kinds` |
+| --- | --- | --- | --- |
+| `tap` | ノード上では `modifiers?` | はい | はい |
+| `doubleTap` | ノード上では `modifiers?` | はい | はい |
+| `multiTap` | `count`（3 以上）、`modifiers?`（`tap({ count })`） | はい | - |
+| `secondaryTap` | ノード上では `modifiers?` | はい | はい |
+| `longPress` | `durationMs?` | はい | はい |
+| `fill` | `value`、`sensitive` | はい | - |
+| `clear` | - | はい | - |
+| `press` | `key` | はい | - |
+| `check` | - | はい | - |
+| `uncheck` | - | はい | - |
+| `focus` | - | はい | - |
+| `blur` | - | はい | - |
+| `hover` | - | はい | はい |
+| `scrollIntoView` | - | はい | - |
+| `selectOption` | `value` | はい | - |
+| `setInputFiles` | `paths`（空で入力をクリア） | はい | - |
+| `setInputFilePayloads` | `name`、`mimeType`、`Uint8Array` の `buffer` を持つ `files`。空の `files` 配列で入力をクリアします。エンジンが `setInputFiles` なしでこのアクションを宣言している場合、ランナーはクリアにこれを使います。 | はい | - |
+| `dragTo` | `target`: `NodeRef` または `ViewportPoint` | はい | はい |
+| `swipe` | `direction`、`momentum?` | はい | はい |
+| `scrollTo` | `edge`: `'top'`、`'bottom'`、`'left'`、`'right'`。`LOCATOR_ACTION_KINDS` には含まれないため明示的に列挙してください。 | はい | - |
+| `swipeTo` | `target`、`durationMs?` | - | はい |
+
+この文法は閉じています。これを超える操作はエージェント側の `defineTool`、またはエンジンが [`extend`](#agent-tools) で追加するエージェントツールとして実装します。
+
+#### ロケーターアクション
+
+```ts
+async perform(ref, action, call) {
   switch (action.kind) {
     case 'tap':
-      return client.tap(ref.id, { signal: context.signal });
+      return session.tap(ref.id, { signal: call.signal });
     case 'swipe':
-      return client.scroll(ref.id === rootId ? undefined : ref.id, action.direction);
+      return session.scroll(ref.id === rootId ? undefined : ref.id, action.direction);
     default:
       throw new EngineError('UNSUPPORTED_CAPABILITY', `kiosk cannot ${action.kind}`, { retryable: false });
   }
@@ -897,28 +908,28 @@ export const LOCATOR_ACTION_KINDS = [
 export const KNOWN_LOCATOR_ACTION_KINDS = [...LOCATOR_ACTION_KINDS, 'blur', 'setInputFilePayloads', 'multiTap', 'scrollTo'] as const satisfies readonly LocatorActionKind[];
 ```
 
-- `perform` は、プラットフォームの操作可否チェックを伴って、最新の観測または `locate` から得た参照に対して操作します。エージェントツールとロケーター操作の双方がこれを呼びます。
-- 観測のルートに対する `swipe` はビューポートをスワイプします。エージェントの `scroll` 操作も `screen.swipe()` も、`perform(root, swipe)` として届きます。
-- `multiTap` は `count` 回の連続タップです。ブラウザでは 1 回のマルチクリック、デバイスではデバイスの間隔での押下になります。2 回タップは `doubleTap` です。
-- `scrollTo` は、コンテナーを指定した端（`edge`）まで限界までスクロールします。ノードに対しては、そのノード自体が `edge` の軸方向にスクロール可能ならそのノード、そうでなければ最も近いスクロール可能な祖先を対象にします。どのノードがスクロールするか判定できないエンジンは、ノード自身のボックス内でドラッグします。観測のルートに対しては、画面の主要なスクロールコンテンツ、またはビューポート中央の下にある要素を対象にします。`edge` 方向へそれ以上スクロールできなくなった時点で完了とし、すでに端にある場合やその軸でスクロールするものがない場合は即座に完了します。操作の予算が尽きたら停止してください。
-- `LOCATOR_ACTION_KINDS` は SPI v1 の種類を保持します。それ以降の種類は明示的に列挙してください。`KNOWN_LOCATOR_ACTION_KINDS` はこのバージョンの core が理解するすべての種類を保持します。種類の検査にはこちらを使ってください。
+- `perform` は最新の観測または `locate` から得た ref に対し、プラットフォームの操作可能性チェックを伴って作用します。エージェントツールもロケーターアクションもこれを呼び出します。
+- 観測ルートに対する `swipe` はビューポートをスワイプします。エージェントの `scroll` 動詞と `screen.swipe()` はどちらも `perform(root, swipe)` として届きます。
+- `multiTap` は連続した `count` 回のタップです（ブラウザではマルチクリック、デバイスではそのデバイスの間隔での連打）。2 回のタップは `doubleTap` です。
+- `scrollTo` はコンテナーを指定した端まで限界までスクロールします。ノード上では、そのノードが `edge` の軸方向にスクロールするならそのノード自身、そうでなければスクロールする最も近い祖先を対象とします。どのノードがスクロールするか判別できないエンジンは、ノード自身のボックス内でドラッグします。観測ルート上では画面のメインスクロールコンテンツ、それがなければビューポート中央の下にある要素を対象とします。コンテナーが `edge` 方向へそれ以上スクロールできなくなった時点で解決し、すでに端に到達しているかその軸にスクロールする要素がない場合は即座に解決し、操作の予算が尽きたら停止してください。
+- `LOCATOR_ACTION_KINDS` には契約バージョン 1 の種別が収められているため、新しい種別は明示的に列挙してください。`KNOWN_LOCATOR_ACTION_KINDS` はこのバージョンのコアが理解するすべての種別を保持しており、種別の検証に使えます。
 
-| 発生するエラー | 条件 |
+| スローするエラー | 条件 |
 | --- | --- |
-| `NODE_STALE`（リトライ可能） | 参照がすでに無効。 |
-| `ACTION_MAY_HAVE_COMMITTED` | 入力がアプリに届いた可能性がある。ランナーはそのような操作を再実行しないため、トレースの再生が安全に保たれます。 |
-| `UNSUPPORTED_CAPABILITY` | 宣言済みの種類だが、その特定ノードには実行できない（状態が不明なトグルに対する `check` など）。 |
+| `NODE_STALE`（リトライ可能） | ref がすでに結び付いていない場合。 |
+| `ACTION_MAY_HAVE_COMMITTED` | 入力がアプリに届いた可能性がある場合。ランナーはこのようなアクションを再実行しないため、トレースリプレイの安全性が保たれます。 |
+| `UNSUPPORTED_CAPABILITY` | 状態が不明なトグルに対する `check` のように、宣言済みの種別であってもその特定のノードでは実行できない場合。 |
 
-#### ポインター操作
+#### ポインターアクション
 
-セマンティックノードを使えない場合、ポインター操作はビューポート座標を使います。
+ポインターアクションは、セマンティックノードを利用できないときにビューポート座標を使います。
 
 - `dragTo` は別の座標で終了します。
 - `swipe` は指定座標からスクロールジェスチャーを開始します。
-- `swipeTo` は、ノード形式のない唯一の種類です。指定座標から `target` までの指の経路を表し、デバイスではタッチスワイプ、ドキュメントのプラットフォームではポインターのドラッグです。プラットフォームが押したまま待ってからドラッグする `dragTo` とは異なります。
-- 座標は `SemanticNode.rect` と同じ CSS ピクセルです。与えられた座標にそのままポインターを送ってください（ハーネスがエージェントの座標をビューポート内に収め、テストの座標も検証済みです）。
-- 宣言済みの種類でも、その座標では対象環境が実行できない場合は `UNSUPPORTED_CAPABILITY` を投げてください。
-- `POINTER_ACTION_KINDS` はポインター操作の種類の固定リストです。
+- `swipeTo` はノード版を持たない唯一の種別で、指定座標から `target` までの指の軌跡（デバイスではタッチスワイプ、ドキュメントプラットフォームではポインタードラッグ）を表します。ドラッグ前に長押しするプラットフォームがある `dragTo` とは異なります。
+- 座標は `SemanticNode.rect` と同じ CSS ピクセル単位です。エージェントの座標はハーネスがビューポート内にクランプし、テストの座標は検証済みであるため、渡された座標どおりにポインターを送出してください。
+- 宣言済みの種別であってもその特定の座標でサーフェスが送出できない場合は `UNSUPPORTED_CAPABILITY` をスローしてください。
+- `POINTER_ACTION_KINDS` はポインター種別の閉じたリストです。
 
 ```ts
 export type PointerAction =
@@ -952,7 +963,7 @@ export const POINTER_ACTION_KINDS = [
 
 #### キー
 
-すべてのエンジンで共通する `press` のキー文法と、そのパーサーです。
+すべてのエンジンで共有される `press` のキー文法と、そのパーサーです。
 
 ```ts
 parseKey('Control+a'); // { modifiers: ['Control'], key: { kind: 'char', char: 'a' } }
@@ -1003,54 +1014,68 @@ export interface ParsedKey {
 export function parseKey(key: string): ParsedKey | undefined;
 ```
 
-- キーは 0 個以上の修飾キーと 1 つのキーを `+` でつないだ形式です（`Control+a`、`Shift+Tab`、`Enter`、`$`）。
-- 修飾キーは `KEY_MODIFIERS` に含まれるものです。`ControlOrMeta` は Windows と Linux では Control、macOS では Meta になります。
-- キー本体は `KEY_NAMES` の名前、または 1 文字の印字可能文字（`a`、`A`、`1`、`$`）で、そのまま入力されます。
-- そのキーを持たないプラットフォームでは、別のキーに割り当てるか `UNSUPPORTED_CAPABILITY` を投げてください。表記を独自に解釈し直してはいけません。
-- `parseKey` は唯一のパーサーであり、エンジンごとに自前で持つ必要はありません。`ParsedKey.modifiers` は書かれた順序を保ちます。
+- キーは 0 個以上の修飾キーと 1 つのキーを `+` で結んだものです（`Control+a`、`Shift+Tab`、`Enter`、`$`）。
+- 修飾キーは `KEY_MODIFIERS` にあるものです。`ControlOrMeta` は Windows と Linux では Control、macOS では Meta になります。
+- キー本体は `KEY_NAMES` に含まれる名前、または単一の印字可能文字（`a`、`A`、`1`、`$`）で、その文字のまま入力されます。
+- そのキーを持たないプラットフォームでは、マッピングするか `UNSUPPORTED_CAPABILITY` をスローしてください。表記を独自に再解釈してはいけません。
+- `parseKey` が唯一のパーサーであるため、各エンジンが独自にパーサーを持つ必要はありません。`ParsedKey.modifiers` は記述された順序を保持します。
 
 ### アプリ
 
-テスト対象アプリはターゲットに宣言し（`targets: [{ engine, app }]`、[テスト対象アプリ](/reference/config#the-app-under-test)を参照）、エンジンはそれを操作するだけです。ハーネスが各フィールドの形式を検証した後、設定読み込み時に宣言を [`validateApp`](#validate) へ渡します。
+テスト対象アプリはターゲット側で宣言します（`targets: [{ engine, app }]`、[テスト対象アプリ](/reference/config#the-app-under-test)を参照）。エンジンはそれを操作するだけです。ハーネスはすべてのフィールドの形状を検査したあと、設定読み込み時に宣言を [`validate`](#validate) へ渡します。
 
-| ターゲットのフィールド | エンジンへの渡され方 |
+| ターゲットフィールド | エンジンへの渡り方 |
 | --- | --- |
-| `url` | `validateApp` のみ。ハーネスが `session.open` で開きます。 |
-| 実行時のポートを使った `url` のオリジン | `prepare` と `init` の `info.app.origin` |
-| `url` のサイト | `prepare` と `init` の `info.app.site` |
-| `bundleId`, `appPath`, `launchArguments`, `permissions` | ターゲットの宣言どおりに、`validateApp` と、`prepare`・`init` の `info.app`（オブジェクト形式で宣言された `launchArguments` は `launchArgumentValues` として届きます） |
-| `command`, `readyUrl` | 渡しません。ランナーがアプリを起動します。 |
+| `url` | `validate` および `app.declared.url`。ハーネスが `navigate` を通じて開きます。 |
+| 実行ポート上の `url` のオリジン | `prepare`、`start`、`doctor` の `app.origin` |
+| `url` のサイト | `prepare`、`start`、`doctor` の `app.site` |
+| `basicAuth` | `validate`、および [`open`](#open) で解決済みとして渡される |
+| `bundleId`、`appPath`、`linkBase`、`launchArguments`、`permissions` | `validate`、およびターゲットが宣言したそのままの `app.declared` |
+| `command`、`readyUrl` | 渡されません。ランナーがアプリを起動します。 |
 
-`CommandConfig` は `e2e/engine` ではなく `e2e` からエクスポートします。
+`CommandConfig` は `e2e/engine` ではなく `e2e` からエクスポートされます。
 
-#### `validateApp`
+#### `validate`
 
 設定読み込み時に、宣言されたアプリを同期的に検証します。
 
 ```ts
-validateApp(app, { targetName }) {
-  if (app.url === undefined) {
-    throw new ConfigurationError('INVALID_CONFIG', `target "${targetName}" needs app.url`);
-  }
+validate(app, { fileApp }) {
+  if (app.url === undefined) throw new ConfigurationError('INVALID_CONFIG', 'kiosk needs app.url');
+  if (fileApp) throw new ConfigurationError('INVALID_CONFIG', 'kiosk cannot open a file from this machine');
 },
 ```
 
-- エンジンが担当する全ターゲットで実行します。`app` のないターゲットには `{}` を渡します。
-- `@e2e-dev/web` には `url` が必要です。`@e2e-dev/mobile` には `bundleId` または `appPath` が必要で、`url` は拒否します。
-- アプリの `url` がランナーのディスク上のファイルを指す場合、`info.fileApp` が設定されます。これが渡されるのは `fileApps` を宣言したエンジンだけです。ハーネスはすべてのファイルナビゲーションをそのディスクに対して検証するため、別マシンのブラウザなどローカルディスクを読めない対象環境ではここで拒否するか、`fileApps` を宣言しないでください。
+- エンジンが担当するすべてのターゲットに対して実行され、`app` を宣言しないターゲットには `{}` が渡されます。コアが先に `url`、`basicAuth`、および各フィールドの形状を検査します。プラットフォームが何を必要とするかを判断するのはエンジンの責務です。
+- ここで渡される `basicAuth.password` はプレースホルダーであり、エラーメッセージに実値が出ることはありません。パスワード本体は [`open`](#lifecycle) に渡されます。
+- `@e2e-dev/web` は `url` を必須とし、`@e2e-dev/mobile` は `bundleId` または `appPath` を必須として `url` を拒否します。
+- `options.fileApp` は、アプリの `url` がランナーのディスク上のファイルを指しているときに設定されます。コアはデフォルトでこれを許可し、すべてのファイル遷移をそのディスクに対して検査するため、別マシン上のブラウザなどそのディスクを読めないサーフェスではここで拒否してください。ハーネスが検査するのはスナップショットの `location` のみであるため、`observe` は読み取ったトップレベルドキュメントのロケーションを報告し、子ドキュメントについては読み取ったドキュメントと読み取り後のブラウザ上の URL の両方がアプリのものである場合に限り含める必要があります。読み取り前に取得した URL では判定できません。
+- `launchArguments` はターゲットが書いたとおりのリストまたはオブジェクトとして、`permissions` はマップまたは `'all'` として渡されます。プラットフォームが満たせない形式は拒否してください。
+- アプリに `url` がない場合、保存済みセッションやキャッシュ済みトレースを結び付けるために `{ appIdentity }` を返します（バンドル ID や解決済みビルドパスのような、安定していて機密でない識別子）。ターゲット自身の `app.identity`、次いでその URL が優先されます。
+- ハーネスはエラーメッセージの先頭にターゲット名を付けます。ランナーエラーはそのコードを保持し、それ以外は `INVALID_CONFIG` になります。
 
-| 発生するエラー | 条件 |
+| スローするエラー | 条件 |
 | --- | --- |
-| `INVALID_CONFIG` | プラットフォームに必要なフィールドがない、またはエンジンが扱えないフィールドがある。メッセージに `info.targetName` を含めてください。 |
+| `INVALID_CONFIG` | プラットフォームに必要なフィールドが欠けている、またはエンジンが扱えない値である場合。ハーネスからは、`appIdentity` が空でない文字列でない場合。 |
 
 ```ts
-export type EngineAppDeclaration = EngineAppInfo & {
+export interface EngineAppDeclaration {
   readonly url?: string;
-};
+  readonly basicAuth?: EngineBasicAuth;
+  readonly [field: string]: unknown;
+}
 
-export interface EngineAppCheckInfo {
-  readonly targetName: string;
+export interface EngineBasicAuth {
+  readonly username: string;
+  readonly password: string | Secret;
+}
+
+export interface EngineValidateOptions {
   readonly fileApp?: boolean;
+}
+
+export interface EngineValidateResult {
+  readonly appIdentity?: string;
 }
 
 export type AppPermissionState = 'grant' | 'deny' | 'reset';
@@ -1064,104 +1089,93 @@ export type LaunchArgumentValues = Readonly<Record<string, LaunchArgumentValue>>
 export type ResolvedLaunchArguments = readonly string[] | LaunchArgumentValues;
 ```
 
-#### `EngineAppInfo`
+| フィールド | 説明 |
+| --- | --- |
+| `bundleId` | 起動するインストール済みアプリです。 |
+| `appPath` | `projectRoot` からの相対パスで指定する、インストール対象のビルドです。 |
+| `launchArguments` | 文字列のリスト、または `undefined` プロパティをすべて除いた `LaunchArgumentValue` のオブジェクトです。iOS や macOS のエンジンはオブジェクトを [`appleUserDefaults`](#appleuserdefaults) で整形し、他のプラットフォームのエンジンは独自に整形します。 |
+| `permissions` | アプリに付与する権限の名前別マップです。`'grant'` は許可、`'deny'` は拒否、`'reset'` は未確認状態（OS が再度確認する状態）を表します。各状態の意味はプラットフォームごとのエンジンに委ねられ、デバイスは新規起動の前に設定します。`'all'` はエンジンが付与できるすべての権限を許可します。 |
 
-`EnginePrepareInfo.app` と `EngineInitInfo.app` として渡される、解決済みアプリです。URL のオリジンとサイト、およびターゲットが宣言したままのデバイス用フィールドを持ちます。エンジンが注入する認証情報は、完全に一致するオリジンに限定してください。観測するフレームには、[`sameSite`](#site-helpers) でサイトを適用します。
+#### `EngineApp`
+
+`prepare`、`start`、`doctor` が受け取る解決済みアプリです。正規化された URL、そのオリジンとサイト、および `validate` が受理した宣言（相対パスは記述どおり）を含みます。テストが書いた URL は `base` に対して解決してください。エンジンが注入する認証情報は正確なオリジンに限定してください。観測したフレームへのサイト判定には [`sameSite`](#site-helpers) を使います。
 
 ```ts
-if (new URL(request.url).origin === info.app.origin) request.headers.set('x-api-key', key);
+const { url } = resolveNavigationUrl(written, app.base);
+if (new URL(request.url).origin === app.origin) request.headers.set('x-api-key', key);
 ```
 
 ```ts
-export interface EngineAppInfo {
+export interface EngineApp {
   readonly origin?: string;
+  readonly base?: NormalizedBaseUrl;
   readonly site?: string;
-  readonly bundleId?: string;
-  readonly appPath?: string;
-  readonly launchArguments?: readonly string[];
-  readonly launchArgumentValues?: LaunchArgumentValues;
-  readonly permissions?: Readonly<Record<string, AppPermissionState>>;
-  readonly allPermissions?: true;
+  readonly declared: EngineAppDeclaration;
+}
+
+export interface NormalizedBaseUrl {
+  readonly href: string;
+  readonly origin: string;
+  readonly basePath: string;
 }
 ```
 
 | フィールド | 説明 |
 | --- | --- |
-| `origin` | 実行時のポートを使ったアプリ URL のオリジン（`URL.origin` がシリアライズする `scheme://host:port`）。アプリに URL がない場合、URL がファイルの場合、および実行でまだ割り当てられていない空きポート（`e2e doctor`）の場合は未定義です。 |
-| `site` | `siteOf` が読み取るアプリ URL の登録可能ドメイン。アプリに URL がない場合、または URL がファイルの場合は未定義です。 |
-| `bundleId` | 起動するインストール済みアプリ。 |
-| `appPath` | インストールするビルド（`projectRoot` からの相対パス）。 |
-| `permissions` | アプリが保持する権限を名前ごとに示します。`'grant'` は許可済み、`'deny'` は拒否済み、`'reset'` は未確認（OS が再確認する状態）です。プラットフォーム上で各状態が何を意味するかはエンジン側が決めます。デバイスでは新規起動ごとに設定します。 |
-| `allPermissions` | `app.permissions: 'all'`。`permissions` の代わりに、エンジンが許可できるすべての権限を付与します。 |
-
-ハーネスは `launchArguments` と `launchArgumentValues` のどちらか一方だけを設定し、両方同時に設定することはありません。`launchArgumentValues: true` のないエンジンにオブジェクトを渡すと、設定読み込み時に `INVALID_CONFIG` で失敗します。両方を受け付けるエンジンは、存在する方を読み取り、オブジェクトをプラットフォームの起動コマンド形式に変換します。iOS や macOS のエンジンでは [`appleUserDefaults`](#appleuserdefaults) で変換します。
+| `base` | コアが実行ポート上で正規化したアプリの `url` で、[`resolveNavigationUrl`](#resolvenavigationurl) が相対 URL を解決する基準です。ファイルアプリにも存在し、`origin` は `file://` になります。アプリに URL がない場合や、実行がまだ割り当てていない空きポートの場合は省略されます。 |
+| `origin` | 実行ポート上のアプリ URL のオリジン（`URL.origin` のシリアライズ形式 `scheme://host:port`）です。アプリに URL がない場合、URL がファイルの場合、またはまだ割り当てられていない空きポート（`e2e doctor`）の場合は省略されます。 |
+| `site` | `siteOf` で読み取ったアプリ URL の登録可能ドメインです。アプリに URL がない場合や URL がファイルの場合は省略されます。 |
+| `declared` | [`validate`](#validate) が受理した宣言です。 |
 
 ```ts
-const launchArguments = info.app.launchArgumentValues ?? info.app.launchArguments;
-const args = launchArguments === undefined ? [] : appleUserDefaults(launchArguments);
+const declared = app.declared.launchArguments as ResolvedLaunchArguments | undefined;
+const args = declared === undefined ? [] : appleUserDefaults(declared);
 ```
 
-他のプラットフォームのエンジンでは、オブジェクトを自前で変換してください。
+### ナビゲーション
 
-### セッション
+共通の `app` フィクスチャと、エージェントの `navigate`・`back`・`resize_viewport` 動詞を支える制御フックです。
 
-共通の `app` フィクスチャと、エージェントの `navigate`、`back`、`resize_viewport`、`switch_tab`、`close_tab` を支える操作フックです。
-
-| フック | 対応する操作 |
+| フック | 支える API |
 | --- | --- |
-| `open(url)` | `app.open()`、エージェントの `navigate`、`restart` と `reset` 後の再オープン |
-| `openLink(url)` | `app.linkBase` を持つターゲットの `app.open(path)` |
-| `back()` | `app.back()`、エージェントの `back` |
-| `resize(size)` | エージェントの `resize_viewport` |
-| `switchTab(index)` | エージェントの `switch_tab` |
-| `closeTab(index)` | エージェントの `close_tab` |
-| `restart()` | `app.restart()` |
-| `reset()` | `app.clearState()` |
+| `navigate({ url }, call)` | `app.open()`、`app.open(path)`、エージェントの `navigate` 動詞、`restart` や `reset` 後の再オープン |
+| `back(call)` | `app.back()`、エージェントの `back` 動詞 |
+| `resize(size, call)` | エージェントの `resize_viewport` 動詞 |
+| `restart(call)` | `app.restart()`、およびアプリ URL を持たないターゲットでの `app.open()` |
+| `reset(call)` | `app.clearState()` |
 
 ```ts
-session: {
-  async back(context) { await client.back({ signal: context.signal }); },
-  async restart(context) { await client.relaunch(bundleId, { signal: context.signal }); },
+async back(call) {
+  await session.back({ signal: call.signal });
+},
+async restart(call) {
+  await session.relaunch(bundleId, { signal: call.signal });
 },
 ```
 
 ```ts
-export interface EngineSession {
-  open?(url: string, context: OperationContext): Promise<void>;
-  openLink?(url: string, context: OperationContext): Promise<void>;
-  back?(context: OperationContext): Promise<void>;
-  resize?(size: ViewportSize, context: OperationContext): Promise<void>;
-  switchTab?(index: number, context: OperationContext): Promise<void>;
-  closeTab?(index: number, context: OperationContext): Promise<void>;
-  restart?(context: OperationContext): Promise<void>;
-  reset?(context: OperationContext): Promise<void>;
+export interface EngineNavigateOptions {
+  readonly url: string;
 }
 ```
 
 | フック | 説明 |
 | --- | --- |
-| `open` | ベース URL とオリジンポリシーでハーネスが解決済みの URL を 1 つ開きます。アドレス指定できるロケーションがない環境では省略します。 |
-| `openLink` | ディープリンクやユニバーサルリンクのように、テスト対象アプリでリンクを開きます。リンクは結合済みで、スキームも検証された状態で届きます。デバイスエンジン向けのフックであり、これを持たないエンジンのターゲットは `linkBase` を宣言できません。 |
-| `back` | 履歴を 1 つ戻ります。 |
-| `resize` | このページと、この試行で以降に開くすべてのページのビューポートを CSS ピクセル単位の `size` に設定します。 |
-| `switchTab` | `EngineSnapshot.tabs` と同じ、タブを開いた順の 0 始まりの `index` にあるタブを表示します。以降の観測と操作はそのタブに対して行います。スナップショットの `tabs` と合わせて宣言してください。 |
-| `closeTab` | `switchTab` と同じ数え方で `index` にあるタブを閉じます。表示中のタブだった場合は、そのタブを開いた元のタブなど別のタブを表示します。 |
-| `restart` | 永続化された状態を保ったまま実行コンテキストを作り直します。 |
-| `reset` | 永続化されたクライアント状態を消去し、実行コンテキストを作り直します。 |
+| `navigate` | テストやエージェントが書いたままの `url`（パス、絶対 URL、またはテスト対象アプリへのリンク）を開きます。エンジンはそれを解決して独自のスキームポリシーを適用します（ブラウザエンジンは [`resolveNavigationUrl`](#resolvenavigationurl)、デバイスエンジンはリンクベースに対して解決）。解決基準のないパスには `APP_URL_REQUIRED`、拒否対象スキームには `POLICY_DENIED` をスローしてください。アドレス指定可能なロケーションを持たないサーフェスでは省略してください。 |
+| `back` | サーフェスの履歴で 1 つ前に戻ります。 |
+| `resize` | このスクリーンと以降に開くすべてのスクリーンのビューポートを CSS ピクセル単位の `size` に設定します。 |
+| `restart` | 永続ストレージを保持したまま、アプリの実行を再作成します。 |
+| `reset` | 永続ストレージを消去し、アプリの実行を再作成します。 |
 
-- アドレス指定できる環境では、`restart` と `reset` は何も開きません。ロケーションが空の新しい状態で終了し、ターゲットにアドレスがあればハーネスが `open` でアプリを開き直します。
-- 固定のアプリを持つデバイスなど `open` のない環境では、`restart` と `reset` の中でアプリを再起動します。
-- ノード操作はここには置かず、`perform` で実装します。
-
-| 発生するエラー | 条件 |
-| --- | --- |
-| `ACTION_FAILED`（モデルが読み取る） | 開いているタブがないインデックスへの `switchTab`・`closeTab`、または最後のタブに対する `closeTab`。 |
+- アドレス指定可能なサーフェスでは、`restart` と `reset` は何も開いてはいけません。ロケーションが表示されていないまっさらなサーフェスで終了し、ターゲットにアドレスがあればハーネスが `navigate` でアプリを開き直します。
+- 固定アプリを持つデバイスのように `navigate` を持たないサーフェスでは、`restart` と `reset` 自身がアプリを再起動します。
+- ノードアクションはここではなく `perform` に属します。
 
 ### スクリーン
 
-`e2e` 0.27.0 から利用できます。
+`e2e` 0.27.0 から利用可能です。
 
-タブやウィンドウを持つエンジンは `screens` を宣言することで、テストが [`context`](/reference/context) を通じて各画面を指定できるようにします。すべて任意かつ追加的な拡張であり、`spiVersion` は `1` のままです。
+タブやウィンドウを持つハンドルは `screens` を宣言することで、テストが [`context`](/reference/context) を通じて各スクリーンを個別に指定できるようになります。
 
 ```ts
 export const FIRST_SCREEN = 'first';
@@ -1170,83 +1184,55 @@ export interface EngineScreen {
   readonly id: string;
   readonly title: string;
   readonly location?: string;
-  readonly active: boolean;
+  readonly focused: boolean;
   readonly first: boolean;
 }
 
+export interface EngineScreenTarget {
+  readonly id: string;
+}
+
 export interface EngineScreens {
-  list(context: OperationContext): Promise<readonly EngineScreen[]>;
-  activate(id: string, context: OperationContext): Promise<void>;
-  close(id: string, context: OperationContext): Promise<void>;
-  open?(context: OperationContext): Promise<EngineScreen>;
+  list(call: EngineCall): Promise<readonly EngineScreen[]>;
+  focus(options: EngineScreenTarget, call: EngineCall): Promise<void>;
+  close(options: EngineScreenTarget, call: EngineCall): Promise<void>;
+  open?(call: EngineCall): Promise<EngineScreen>;
 }
 ```
 
 | フック | 動作 |
 | --- | --- |
-| `list` | 開いている screen を開いた順に返します。まだ何も表示していないセッションでは空配列を返します。 |
-| `activate(id)` | 指定した screen をアクティブにし、前面の概念があるプラットフォームでは最前面に出します。 |
-| `close(id)` | 指定した screen を閉じます。それがアクティブだった場合、エンジンが次のアクティブな screen を選びます。 |
-| `open` | 空の screen を開きます。これはアクティブにも最初の screen にもなりません。アプリだけが screen を開くプラットフォームでは省略します。 |
+| `list` | 開いているスクリーンを開いた順に返します。まだ何も表示していないハンドルは空リストを返します。 |
+| `focus({ id })` | 指定したスクリーンをフォーカス状態にし、前面の概念があるプラットフォームでは最前面に出します。 |
+| `close({ id })` | 指定したスクリーンを閉じます。それがフォーカス中だった場合はエンジンが別のスクリーンにフォーカスを移します。 |
+| `open` | 空白のスクリーンを開きます。これはフォーカス状態にも最初のスクリーンにもなりません。アプリしかスクリーンを開けない環境では省略してください。 |
 
-- `screens` を宣言するエンジンは、screen を読み取りまたは操作するすべての呼び出しで `OperationContext.screen` を尊重し、その screen をアクティブにせずに処理します。再起動や状態キャプチャなど、特定の screen に紐づかない呼び出しでは無視します。
-- `FIRST_SCREEN` は、最後の起動、再起動、またはリセット以降にアプリが最初に表示した screen を指します。テストの `screen` と `app` はすべての呼び出しでこれを送信します。各 `id` パラメーターでもこれを受け付けます。
-- `id` は 1 回の試行内で再利用されず、`FIRST_SCREEN` の値である `first` にもなりません。
-- 最初の screen がいったん閉じると、セッションに開いている screen がなくなった後にナビゲーション、または開いている screen がない状態での `open` によって新しい screen が開くまで閉じたままになります。`open` が返す screen が最初の screen になることはありません。
+- `screens` を宣言するハンドルは、スクリーンを読み取ったり操作したりするすべての呼び出しで `EngineCall.screenId` を尊重し、そのスクリーンへフォーカスを移さずに実行する必要があります。再起動やストレージ読み取りなど特定のスクリーンに属さない呼び出しでは無視してください。
+- `FIRST_SCREEN` は、最後の起動・`restart`・`reset` 以降にアプリが最初に表示したスクリーンを指します。テストの `screen` と `app` はすべての呼び出しでこれを送ります。すべての `id` パラメーターでも受け付けます。
+- `id` は 1 つのハンドル内で再利用してはならず、`FIRST_SCREEN` の値である `first` を使ってはいけません。
+- 最初のスクリーンが閉じられると、開いているスクリーンが 0 個になってから遷移するか空の状態で `open` が呼ばれるまで、最初のスクリーンは閉じたままになります。`open` が返すスクリーンが最初のスクリーンになることはありません。
+- 読み取り中にウィンドウが閉じた場合など、`list` がリトライ可能なエラーをスローした間、ハーネスは呼び出し予算が残っている限り `list` をリトライします。
 
-| 発生するエラー | 条件 |
+| スローするエラー | 条件 |
 | --- | --- |
-| `ACTION_FAILED` | 呼び出しが開いていない screen を指定した場合。代わりに別の screen を読み取らないでください。 |
-| `ENGINE_FAILURE` | ハーネスから送出。`list` または `open` が `id` が `first` の screen を返した場合。 |
-| `INVALID_CONFIG` | `defineEngine` から送出。`observe` なしで `screens` を宣言した、または `screens` なしで `members.screen` を宣言した場合。 |
-
-#### context と screen のメンバー
-
-`members` は、新しいフィクスチャの代わりにコアの `context` と各 `screen` にメソッドを追加します（ブラウザの screen 上の `url` や `goto` など）。`context.newScreen()` はメンバーではなく [`screens.open`](#screens) から提供されます。
-
-```ts title="src/index.ts"
-members: {
-  screen: (context) =>
-    context.fixture('screen', {
-      url: () => client.url(context.operation()),
-    }, { url: { kind: 'resource' } }),
-},
-```
-
-- 各ファクトリーは、[フィクスチャ](#extensions)と同様に `context.fixture('context', ...)` または `context.fixture('screen', ...)` でメンバーを宣言します。
-- `screen` は各 screen ごとに 1 回実行され、そこでの `context.operation()` はその screen を指定します。`screens` の宣言が必要です。
-- コアのメンバーと同名のメンバーは `INVALID_CONFIG` で失敗します。
-- 型を付けるには、`defineEngine` およびパッケージの `test` のフィクスチャ型に `context` と `screen` を追加します。
-
-#### `sibling`
-
-`sibling()` は、同じオプションを持つ同じエンジンの新しいハンドルを返します。その上のホストはこのホストと Cookie、ストレージ、アプリデータを共有せず、両方が同時に動作します。`context.create()` は作成したコンテキストをその上でホストします。`sibling` がない場合、`context.create()` は `UNSUPPORTED_CAPABILITY` で失敗します。ハンドルは、Web エンジンの兄弟ハンドルが最初のハンドルのブラウザ上に新しいブラウザコンテキストを開くように、両者を分離したまま共有できるものを借りてもかまいません。
-
-```ts title="src/index.ts"
-export function hyperdrive(options: HyperdriveOptions = {}) {
-  return defineEngine({
-    // ...
-    sibling: () => hyperdrive(options),
-  });
-}
-```
-
-これはハンドルを保持するプロセス内で実行され、[エンジンプロトコル](/reference/engine)越しには実行されません（`connectEngine` に渡してください）。エンジン名、バージョン、またはプラットフォームが異なる兄弟ハンドルは `INVALID_CONFIG` です。
+| `ACTION_FAILED` | 開いていないスクリーンを指定した呼び出し。代わりに別のスクリーンを読んではいけません。ハーネスからは、該当するタブがないインデックスへの `switch_tab`・`close_tab`、または最後の 1 タブに対する `close_tab`。 |
+| `ENGINE_FAILURE` | ハーネスから：`list` または `open` が `id` に `first` を持つスクリーンを返した場合。 |
+| `ENGINE_FAILURE` | ハーネスから（ハンドルが開くとき）：`observe` なしで `screens` を宣言した場合。 |
 
 ### エラー
 
-エンジンは、固定されたコードのいずれかで `EngineError` を投げます。ランナーは各コードを、テストに見えるエラーへ変換します。
+エンジンは、閉じた集合に含まれるいずれかのコードを持つ `EngineError` をスローします。ランナーは各コードをテスト側に見えるエラーへマッピングします。
 
-| コード | ランナーでの変換先 | リトライ可能 |
+| コード | ランナーによるマッピング | リトライ可能 |
 | --- | --- | --- |
-| `NODE_STALE` | 再解決後、`LOCATOR_NOT_FOUND` | はい |
-| `FRAME_NOT_FOUND` | 再解決後、`LOCATOR_NOT_FOUND` | はい |
+| `NODE_STALE` | 再解決し、見つからなければ `LOCATOR_NOT_FOUND` | はい |
+| `FRAME_NOT_FOUND` | 再解決し、見つからなければ `LOCATOR_NOT_FOUND` | はい |
 | `FRAME_AMBIGUOUS` | `LOCATOR_AMBIGUOUS` | いいえ |
-| `NOT_ACTIONABLE`, `ACTION_MAY_HAVE_COMMITTED`, `OPERATION_TIMEOUT` | `ACTION_FAILED` | いいえ |
-| `CANCELLED` | インフラの `CANCELLED` | いいえ |
+| `NOT_ACTIONABLE`、`ACTION_MAY_HAVE_COMMITTED`、`OPERATION_TIMEOUT` | `ACTION_FAILED` | いいえ |
+| `CANCELLED` | インフラストラクチャの `CANCELLED` | いいえ |
 | `UNSUPPORTED_CAPABILITY` | 設定の `UNSUPPORTED_CAPABILITY` | いいえ |
 | `INVALID_STATE` | `APP_NOT_OPEN` | いいえ |
-| `ENGINE_FAILURE`、`EngineError` 以外 | インフラの `ENGINE_FAILURE` | いいえ |
+| `ENGINE_FAILURE`、および `EngineError` 以外すべて | インフラストラクチャの `ENGINE_FAILURE` | いいえ |
 
 #### `EngineError`
 
@@ -1282,34 +1268,34 @@ export const RETRYABLE_ENGINE_ERROR_CODES: ReadonlySet<EngineErrorCode> = new Se
 ]);
 ```
 
-`retryable` は、ランナーが再解決とリトライをしてよいかを示します。リトライ可能にできるのは `RETRYABLE_ENGINE_ERROR_CODES` のコードだけです（どちらも再実行可能な読み取りを表すため）。それ以外のコードでリトライ可能を主張すると、リトライ不可の `ENGINE_FAILURE` に変換されます。
+`retryable` はランナーが再解決してリトライしてよいかを示します。どちらも再実行可能な読み取りを表すため、`RETRYABLE_ENGINE_ERROR_CODES` に含まれるコードだけがリトライ可能になれます。それ以外のコードでリトライ可能を指定した場合は、リトライ不可の `ENGINE_FAILURE` へ強制変換されます。
 
 #### 期限間際のタイムアウト
 
-1 回以上完了した検索・読み取りの後に、待機中の呼び出しの期限までの残り時間が 100 ms 未満、またはこれまでに完了した最も遅い検索・読み取りの所要時間未満で開始された検索・読み取りが `OPERATION_TIMEOUT` になった場合、そこで待機を終えます。
+すでに 1 回完了した後に、待機呼び出しの期限残りが 100 ms 未満、またはそれまでに完了した最も遅い `locate`・読み取り時間未満の状態で開始した `locate` や読み取りが `OPERATION_TIMEOUT` になった場合、タイムアウトではなく待機終了として扱われます。
 
-| 待機中の呼び出し | 失敗コード |
+| 待機呼び出し | 失敗コード |
 | --- | --- |
-| 操作、`waitFor` | タイムアウトを原因とする `LOCATOR_NOT_FOUND` |
-| アサーション | タイムアウトを原因とする `ASSERTION_FAILED` |
+| アクション、`waitFor` | `LOCATOR_NOT_FOUND`（タイムアウトを `cause` に保持） |
+| アサーション | `ASSERTION_FAILED`（タイムアウトを `cause` に保持） |
 
-[`pollCondition`](#pollcondition) はこのルールでポーリングします。
+[`pollCondition`](#pollcondition) はこのルールに従ってポーリングします。
 
-#### ランナーのエラークラス
+#### ランナーエラークラス
 
-追加フィクスチャのメソッドが投げた `EngineError` は、上の表で変換されます。そのため、終了済みセッションに対するフィクスチャは、観測と同じように `APP_NOT_OPEN` を報告します。メソッドは、同じエントリーからエクスポートされるランナー自身のエラークラスでもステップを失敗させられます。
+[`extend`](#extensions) で作ったステップがスローした `EngineError` は上の表に従ってマッピングされるため、閉じたハンドルに対するメンバー呼び出しは観測と同じように `APP_NOT_OPEN` を報告します。ステップは同じエントリーからエクスポートされているランナー自身のエラークラスで失敗させることもできます。
 
 ```ts
 throw new TestError('ASSERTION_FAILED', 'expected the receipt to print');
 ```
 
-`E2EError` 自体はエクスポートしません。3 つのクラスのいずれかを作成してください。`category` が終了コードを決め、`code` が原因を表します。
+`E2EError` 自体はエクスポートされていないため、次の 3 つのいずれかを生成してください。`category` が終了コードを決め、`code` が原因名になります。
 
 | クラス | 用途 |
 | --- | --- |
-| `TestError` | テストの失敗（`ASSERTION_FAILED`、`INVALID_LOCATOR`、`ACTION_FAILED` など）。 |
+| `TestError` | テスト失敗（`ASSERTION_FAILED`、`INVALID_LOCATOR`、`ACTION_FAILED` など）。 |
 | `ConfigurationError` | `POLICY_DENIED`、`APP_URL_REQUIRED`、`UNSUPPORTED_CAPABILITY` など。 |
-| `InfrastructureError` | 対象環境自体の失敗（`BROWSER_INSTALL_FAILED` など）。 |
+| `InfrastructureError` | サーフェス自体の障害（`BROWSER_INSTALL_FAILED` など）。 |
 
 ```ts
 declare class E2EError extends Error {
@@ -1329,7 +1315,7 @@ export class InfrastructureError extends E2EError {
 }
 ```
 
-捕捉したエラーを検査するには `isE2EError` を使い、`category` と `code` を読み取ってください。デバイスプロバイダーパッケージが読み込んだ別コピーの `@e2e-dev/core` から投げられたエラーは、`instanceof` では判別できません。
+捕捉したエラーを判定するときは `isE2EError` を使って `category` と `code` を読んでください。デバイスプロバイダーパッケージが読み込んだ別コピーの `@e2e-dev/core` からスローされたエラーは `instanceof` では拾えません。
 
 ```ts
 import { isE2EError } from '@e2e-dev/core/engine';
@@ -1337,32 +1323,33 @@ import { isE2EError } from '@e2e-dev/core/engine';
 if (isE2EError(error) && error.category === 'configuration') throw error;
 ```
 
-### 共通の振る舞い
+### 共通セマンティクス
 
-すべてのエンジンが再現する振る舞いのヘルパーです。コピーを持たず、インポートして使ってください。
+すべてのエンジンが再現するセマンティクス向けのヘルパー群です。独自にコピーを持たずインポートして使ってください。
 
 | エクスポート | 戻り値 |
 | --- | --- |
-| [`matchesText`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `TextPattern`, `string` |
-| [`resolveExpression`, `expressionSelectors`](#resolveexpression) | `SemanticNode[]`, `readonly string[]` |
+| [`matchesText`、`toTextPattern`、`describePattern`](#text-patterns) | `boolean`、`TextPattern`、`string` |
+| [`resolveExpression`](#resolveexpression) | `SemanticNode[]` |
 | [`shownText`](#showntext) | `string \| undefined` |
 | [`urlMatches`](#urlmatches) | `boolean` |
-| [`siteOf`, `sameSite`](#site-helpers) | `string`, `boolean` |
+| [`resolveNavigationUrl`](#resolvenavigationurl) | `{ url }` |
+| [`siteOf`、`sameSite`](#site-helpers) | `string`、`boolean` |
 | [`isRefusedLinkScheme`](#isrefusedlinkscheme) | `boolean` |
-| [`pollCondition`, `Deadline`](#pollcondition) | `Promise<void>`, `Deadline` |
+| [`pollCondition`、`Deadline`](#pollcondition) | `Promise<void>`、`Deadline` |
 | [`validateJsonValue`](#validatejsonvalue) | `void` |
 | [`rejectUnknownKeys`](#rejectunknownkeys) | `void` |
 | [`checkLaunchArguments`](#checklauncharguments) | `ResolvedLaunchArguments \| undefined` |
 | [`appleUserDefaults`](#appleuserdefaults) | `readonly string[]` |
 | [`rejectUnknownOptions`](#rejectunknownoptions) | `void` |
 | [`obj`](#obj) | `WithoutUndefined<T>` |
-| [`raceAbort`, `withTimeout`, `sleep`, `withinCleanupBudget`](#timing-helpers) | `Promise<T>`, `Promise<T>`, `Promise<void>`, `Promise<void>` |
+| [`raceAbort`、`withTimeout`、`sleep`、`stepTimeout`、`withinCleanupBudget`](#timing-helpers) | `Promise<T>`、`Promise<T>`、`Promise<void>`、`number \| undefined`、`Promise<void>` |
 | [`isSecret`](#issecret) | `boolean` |
-| [`isProviderRecording`, `stopProviderRecording`](#provider-recordings) | `boolean`, `Promise<VideoSegment>` |
+| [`isProviderRecording`、`stopProviderRecording`](#provider-recordings) | `boolean`、`Promise<VideoSegment>` |
 
 #### テキストパターン
 
-`locate` とテキストマッチャー用の `TextPattern` 照合です。
+`locate` やテキストマッチャー向けの `TextPattern` 照合です。
 
 ```ts
 export function toTextPattern(match: TextMatch, options?: { exact?: boolean }): TextPattern;
@@ -1376,13 +1363,13 @@ matchesText('Order total', pattern); // true
 describePattern(pattern); // '/total/i'
 ```
 
-| 発生するエラー | 条件 |
+| スローするエラー | 条件 |
 | --- | --- |
-| `INVALID_ARGUMENT` | `toTextPattern` の `match` が文字列でも `RegExp` でもない。 |
+| `INVALID_ARGUMENT` | `toTextPattern` に文字列でも `RegExp` でもない `match` が渡された場合。 |
 
 #### `resolveExpression`
 
-`locate` の参照実装です。セマンティックツリーに対して、ひとつの `LocatorExpression` をドキュメント順で解決します。
+リファレンス実装の `locate` です。1 つの `LocatorExpression` をセマンティックツリー上でドキュメント順に解決します。
 
 ```ts
 export function resolveExpression(
@@ -1391,29 +1378,38 @@ export function resolveExpression(
   options?: ResolveExpressionOptions,
 ): SemanticNode[];
 
-export function expressionSelectors(expression: LocatorExpression): readonly string[];
+export interface ResolveExpressionOptions {
+  readonly custom?: (
+    expression: CustomLocatorExpression,
+    candidates: readonly SemanticNode[],
+    resolve: (expression: LocatorExpression) => readonly SemanticNode[],
+  ) => readonly SemanticNode[];
+  readonly textQuery?: 'nameOrText' | 'text';
+  readonly offTree?: (node: SemanticNode) => boolean;
+  readonly labels?: (node: SemanticNode) => readonly string[] | undefined;
+}
 ```
 
 ```ts
 async locate(expression) {
-  const screen = await client.snapshot();
+  const screen = await session.snapshot();
   return resolveExpression(expression, screen.nodes);
 },
 ```
 
-- `text` はノードの `text` に一致し、`text` が省略または空欄の場合は `name` に一致します（[`shownText`](#showntext)）。`label` は `name` に一致します。
-- `filter` の `hasText` は `name`、`text`、`value` を読み取るため、`text` 検索が飛ばすノードも残します。
-- コンテナーが子孫のテキストを繰り返す場合、`text` と `label` は最も内側の一致を返します。
-- `textQuery: 'text'` を指定すると、すべての要素のテキストを持つツリー向けに、`text` 検索がブラウザと同様に `text` のみに一致します。スコープ付きテキスト検索では、そのテキストがスコープ要素自身のものであればスコープ要素も返します。
-- `offTree` を指定すると、`role` 検索はこのオプションが `true` を返す各ノード（Web の `aria-hidden` 配下など、アクセシビリティツリー外にあるが描画されているノード）を除外します。他の種類の検索や `visible` では引き続き保持されます。`e2e` 0.27.0 から利用できます。
-- ツリーが情報のすべてを表すエンジン（デバイス、デスクトップアプリ）はこれを呼びます。ブラウザエンジンは独自の検索エンジンで応答し、`text` はアクセシブル名ではなくテキストコンテンツを読み取ります。
-- `selector` 式には、同期的に応答する `selector` オプションが必要です。`scope` がある場合、このオプションにはスコープの一致要素の子孫が 1 回の呼び出しで渡されます。セレクター言語が非同期のエンジン（DevTools クエリ、デバイスデーモン）は、まず `expressionSelectors(expression)` が返すスコープを含むすべてのセレクターを問い合わせ、その結果から応答します。
-- `frame` 式は `FRAME_NOT_FOUND` になります。
-- `union` 式は、どちらかの分岐に一致するノードを、重複なしでドキュメント順に返します。
+- `text` はノードの `text` に一致し、`text` が未指定または空白のときは `name` に一致します（[`shownText`](#showntext)）。`label` は `name` に一致します。
+- `filter` の `hasText` は `name`、`text`、`value` を読むため、`text` クエリがスキップするノードも残ります。
+- コンテナーが子孫のテキストをそのまま持つ場合、`text` と `label` は最も内側の一致を返します。
+- `textQuery: 'text'` を指定すると、すべての要素のテキストを持つツリー向けに、ブラウザと同様に `text` クエリが `text` のみに一致します。スコープ付きテキストクエリでは、そのテキストがスコープ要素自身のものである場合にスコープ要素も返します。
+- `offTree` を指定すると、`role` クエリはコールバックが `true` を返すノード（Web の `aria-hidden` 配下のようにアクセシビリティツリー外だが描画はされているノード）を除外します。他のクエリ種別や `visible` では引き続き保持されます（`e2e` 0.27.0 から利用可能）。
+- `labels` を指定すると、`label` クエリは `name` の代わりにコールバックがそのノードについて返した文字列群と照合します。Web では `aria-label`、各 `aria-labelledby` 対象、および関連付けられた各 `<label>` が含まれるため、自身のテキストで命名されたボタンは一致しません。また最も内側だけでなくすべての一致を保持します。`labels` がない場合、`label` クエリは `name` に一致します（デバイスやデスクトップアプリではアクセシビリティラベルに当たります）（`e2e` 0.27.0 から利用可能）。
+- ツリーが唯一の真実源であるエンジン（デバイス、デスクトップアプリ）はこれを呼び出します。ブラウザエンジンは、`text` がアクセシブル名ではなくテキストコンテンツだけを読む独自のクエリエンジンで応答します。
+- [`custom`](#queries) ノードには `custom` オプションが必要で、`candidates` の中から対象ノードをドキュメント順で同期的に返します。`candidates` はノードの `scope` が一致した要素の子孫（1 回の呼び出しで渡されます）、`scope` がない場合は範囲全体です。`resolve` は同じ範囲でノードの `source` などの別の式を解決します。このオプションがない場合、カスタムノードは `UNSUPPORTED_CAPABILITY` になります。
+- `union` 式は、重複ノードなしでいずれかの分岐に一致するノードをドキュメント順で返します。
 
 #### `shownText`
 
-`text` 検索がノードの読み取りに使う文字列です。ノードの `text`、または `text` が省略・空欄の場合は `name` を返します。
+`text` クエリがノードを読み取る文字列（`text`、または `text` が未指定・空白のときは `name`）を返します。
 
 ```ts
 export function shownText(node: Pick<SemanticNode, 'name' | 'text'>): string | undefined;
@@ -1424,11 +1420,11 @@ shownText({ name: 'Words', text: '5' }); // '5'
 shownText({ name: 'Close' }); // 'Close'
 ```
 
-テキスト照合を自前で行うエンジンはこれを呼び出すことで、`getByText` の結果を `resolveExpression` と一致させられます。
+独自にテキスト照合を行うエンジンもこれを呼び出すことで、`getByText` の挙動を `resolveExpression` と一致させられます。
 
 #### `urlMatches`
 
-現在の URL と期待する URL を、`toHaveURL` と同じ方法で比較します。
+現在の URL と期待する URL を `toHaveURL` 方式で比較します。
 
 ```ts
 export function urlMatches(
@@ -1443,15 +1439,35 @@ export function urlMatches(
 urlMatches('https://shop.test/cart', '/cart', 'https://shop.test/'); // true
 ```
 
-`ignoreCase` はロケーターマッチャーと同じように動きます。
+`ignoreCase` はロケーターマッチャーと同じように動作します。
 
-| 発生するエラー | 条件 |
+| スローするエラー | 条件 |
 | --- | --- |
-| `INVALID_ARGUMENT` | `toTextPattern` と同様に、`expected` が文字列でも `RegExp` でもない。 |
+| `INVALID_ARGUMENT` | `toTextPattern` と同様に、`expected` が文字列でも `RegExp` でもない場合。 |
 
-#### サイトのヘルパー
+#### `resolveNavigationUrl`
 
-`siteOf` は、ホスト名から登録可能ドメインを取得します。これは `EngineAppInfo.site` の形式です。`sameSite` は、URL がそのサイトに属するかを判定します。
+`navigate` および `browser.goto` のように独自に遷移するメンバー向けの、テストやエージェントが遷移する URL のブラウザルールです。`input` をアプリのベース URL（[`EngineApp.base`](#engineapp)）に対して解決し、完全一致の `about:blank` を除き `http:` と `https:` 以外のすべてのスキームを拒否します。
+
+```ts
+export function resolveNavigationUrl(input: string, base: NormalizedBaseUrl | undefined): { url: string };
+```
+
+```ts
+const { url } = resolveNavigationUrl('/cart', app.base);
+```
+
+- 任意の `http(s)` オリジンが許可されます（クリックでも同様に到達できるためです）。
+- `file:` URL は、ベース自体がファイルであり、かつそのファイルのディレクトリまたはその配下のファイル（ディレクトリ自体は不可）である場合にのみ通過します。
+
+| スローするエラー | 条件 |
+| --- | --- |
+| `APP_URL_REQUIRED` | `base` がない状態で相対 `input` が渡された場合。 |
+| `POLICY_DENIED` | 不正な URL、拒否対象スキーム、または許可範囲外のファイルの場合。 |
+
+#### サイトヘルパー
+
+`siteOf` はホスト名の登録可能ドメイン（`EngineApp.site` が取る形式）を読み取ります。`sameSite` は URL が指定のサイト上にあるかを判定します。
 
 ```ts
 export function siteOf(hostname: string): string;
@@ -1460,7 +1476,7 @@ export function sameSite(url: string | URL, site: string): boolean;
 
 #### `isRefusedLinkScheme`
 
-リンクのスキームが、アプリリンクに許されない `file:`、`data:`、`javascript:`、`view-source:`、`blob:`、`filesystem:` のいずれかかを判定します。アプリリンクを開くエンジン（`session.openLink`）は、`app.linkBase` を使う `app.open` と同様に、これらを `POLICY_DENIED` で拒否します。
+リンクのスキームがアプリリンクとして許可されないもの（`file:`、`data:`、`javascript:`、`view-source:`、`blob:`、`filesystem:`）かどうかを判定します。アプリリンクを開くエンジンは、`app.open` が `app.linkBase` に対して行うのと同様に、これらを `POLICY_DENIED` で拒否してください。
 
 ```ts
 export function isRefusedLinkScheme(protocol: string): boolean;
@@ -1472,30 +1488,34 @@ if (isRefusedLinkScheme(new URL(link).protocol)) throw new ConfigurationError('P
 
 #### `pollCondition`
 
-アサーションのポーリングです。読み取りで条件が成立するまで（否定時は不成立になるまで）待機します。
+アサーション用のポーリングで、読み取り結果が条件を満たすまで（否定時は満たさなくなるまで）待機します。
 
 ```ts
 export function pollCondition(options: PollConditionOptions): Promise<void>;
 ```
 
 ```ts
-const deadline = new Deadline(context.timeouts.assertion);
-await pollCondition({
-  deadline,
-  signal: context.signal,
-  negated: false,
-  evaluate: async () => (await read(context.operation(deadline.remaining()))) === 'Paid',
-  onTimeout: (cause) => new TestError('ASSERTION_FAILED', 'status never became Paid', { cause }),
+const toHaveStatus = step({ name: 'kiosk.toHaveStatus', kind: 'assertion', timeout: 'assertion' }, async (call, expected: string) => {
+  const deadline = new Deadline(call.timeoutMs);
+  await pollCondition({
+    deadline,
+    signal: call.signal,
+    negated: false,
+    evaluate: async () => (await read({ ...call, timeoutMs: Math.max(1, deadline.remaining()) })) === expected,
+    onTimeout: (cause) => new TestError('ASSERTION_FAILED', `status never became ${expected}`, { cause }),
+  });
 });
 ```
 
-- `evaluate` が行う各読み取りは `deadline` で制限します（`context.operation(deadline.remaining())`）。操作タイムアウトを使うと、アサーション自身の期限を超える可能性があります。
-- 開始から 0、20、50 ms で読み取り、その後は 100 ms の倍数で読み取ります。操作と `waitFor` も同じ方法でノードを待ちます。
-- `evaluate` の `OPERATION_TIMEOUT` は、[期限間際のタイムアウト](#timeouts-at-a-deadline)のルールでポーリングを終了します。`onTimeout(cause)` がそれを使って失敗を作成します。
+- `evaluate` が行う各読み取りは `deadline` で制限してください。アクションタイムアウト上の読み取りはアサーション自身のタイムアウトを超過する恐れがあります。
+- まだ条件を評価できない場合、`evaluate` は `undefined` を返せます。否定の有無にかかわらずポーリングは待機を続けます。
+- 開始から 0、20、50 ms の時点で読み取り、その後は 100 ms ごとに読み取ります。アクションや `waitFor` がノードを待つ動作も同じ間隔です。
+- `evaluate` からの `OPERATION_TIMEOUT` は[期限間際のタイムアウト](#timeouts-at-a-deadline)のルールに従ってポーリングを終了させ、`onTimeout(cause)` がそれを原因とする失敗を生成します。
+- 1 回以上読み取りが完了した後に呼び出しの予算切れで `signal` が中断された場合も、素のタイムアウトではなく `onTimeout` で終了します。呼び出しの `signal` は同じ予算の `Deadline` が切れる瞬間に中断されます。
 
 #### `validateJsonValue`
 
-値が通常の JSON として表せるかを検証します。
+値がプレーンな JSON であることを検証します。
 
 ```ts
 export function validateJsonValue(value: unknown, label: string, rules?: JsonValueRules): void;
@@ -1505,17 +1525,17 @@ export function validateJsonValue(value: unknown, label: string, rules?: JsonVal
 validateJsonValue(result, 'kiosk.evaluate result', { maxDepth: 32 });
 ```
 
-- 最上位の `undefined` は許可します。
-- `rules.onSecret` は、`Secret` による `POLICY_DENIED` を独自のエラーに置き換えます。`rules.maxDepth` は入れ子の深さを制限します。
+- トップレベルの `undefined` は通過します。
+- `rules.onSecret` を指定すると、`Secret` が引き起こす `POLICY_DENIED` を独自のエラーに置き換えられます。`rules.maxDepth` はネストの深さを制限します。
 
-| 発生するエラー | 条件 |
+| スローするエラー | 条件 |
 | --- | --- |
-| `INVALID_ARGUMENT` | 非有限数、循環参照、通常のオブジェクトや配列ではないオブジェクト、または内部の関数、symbol、bigint、`undefined`。メッセージには `label` が含まれます。 |
-| `POLICY_DENIED` | `Secret` がある。ただし `rules.onSecret` が独自のエラーを投げる場合を除く。 |
+| `INVALID_ARGUMENT` | 非有限の数値、循環参照、プレーンオブジェクト・配列以外のオブジェクト、または内部の関数・シンボル・bigint・`undefined`。メッセージには `label` が含まれます。 |
+| `POLICY_DENIED` | `Secret` が含まれている場合（`rules.onSecret` が独自のエラーをスローしない限り）。 |
 
 #### `rejectUnknownKeys`
 
-`value` 自身のキーで `keys` に含まれない最初のものに対して例外を投げます。ランナーが設定オブジェクトに行う検査を、エンジンファクトリーのオプションに使えます。
+`value` が `keys` に含まれない自身のキーを持つ場合、最初のキーでスローします。ランナーが自身の設定オブジェクトに対して行う検査であり、エンジンファクトリーのオプション検証に使います。
 
 ```ts
 export function rejectUnknownKeys(
@@ -1531,10 +1551,12 @@ rejectUnknownKeys('web()', options, ['browser', 'viewport']);
 // web() has unknown key "viewprt"; did you mean "viewport"?
 ```
 
-- 入力ミスと考えられる近いキーがあれば、メッセージにそのキーを示します。なければ既知のキーを示します。
-- テストからフィクスチャメソッドに渡すオブジェクトでは、`code` に `'INVALID_ARGUMENT'` を指定します。
+- もっともらしいタイポと思われる既知キーがあればそれを提示し、そうでなければ既知キーの一覧をメッセージに示します。
+- テストが拡張メンバーに渡すオブジェクトを検証するときは、`code` に `'INVALID_ARGUMENT'` を渡してください。
 
 #### `checkLaunchArguments`
+
+ランナーがターゲットの `app.launchArguments` に対して行う形状検査であり、`context.openApp(app, { launchArguments })` のようにテストが手動で起動を要求するときに使います。オブジェクト内の `undefined` プロパティをすべて除いた引数を返すか、スローします。リスト内の `undefined` 要素は他の非文字列と同じく拒否されます。
 
 ```ts
 export function checkLaunchArguments(
@@ -1549,7 +1571,13 @@ const launchArguments = checkLaunchArguments('device.openApp({ launchArguments }
 // device.openApp({ launchArguments }).env must be a string, number, boolean, or array of strings, got null
 ```
 
+- リストには文字列のみが入ります。オブジェクトは空でない名前を、文字列、絶対値 2^53 未満の有限数値、真偽値、または文字列のリストに対応付けます。名前には制御文字や内部スペース以外の空白を含められません。どの値にも NUL 文字は含められません。
+- オブジェクトの引数名はハイフンで始めてはいけません（`-AppleLocale` ではなく `AppleLocale` と書きます）。ハイフンはエンジンが付けるため、ハイフン付きの名前は失敗します。
+- エンジンはこの検査の後に、同じ `code` でプラットフォーム固有のルールを追加してください。
+
 #### `appleUserDefaults`
+
+起動引数を iOS や macOS アプリのプロセス引数として整形します。リストはそのまま残ります。オブジェクトは各エントリーを `NSUserDefaults` が読み取る `-name value` 形式に変換します。結果を起動コマンドへ渡してください。
 
 ```ts
 export function appleUserDefaults(launchArguments: ResolvedLaunchArguments): readonly string[];
@@ -1560,9 +1588,12 @@ appleUserDefaults({ AppleLanguages: ['fr', 'en-GB'], e2e: true, offset: -1, mode
 // ['-AppleLanguages', '(fr, en-GB)', '-e2e', 'YES', '-offset', '"-1"', '-mode', '"(draft)"']
 ```
 
+- 真偽値は `YES` または `NO` になります。リストは旧形式の plist 配列になります。
+- 文字列または数値が英数字と `_ $ / : . -` のみを含み、`-` や `//` で始まらない場合は引用符なしで出力されます。それ以外の値は `\` と `"` をエスケープして引用符で囲まれます。同じルールがリストの各要素にも適用されるため、`{ cdn: ['//cdn.example'] }` は `-cdn ("//cdn.example")` になります。
+
 #### `rejectUnknownOptions`
 
-フィクスチャメソッドやマッチャーが受け付けないオプションキーを拒否します。JavaScript の呼び出し元が未対応オプションを渡しても、デフォルトのまま動かず、失敗するようにします。
+拡張メンバーやマッチャーが受け付けないオプションキーを拒否し、JavaScript 呼び出し側の非対応オプションがデフォルト値で黙って動くのを防ぎます。
 
 ```ts
 export function rejectUnknownOptions(
@@ -1577,19 +1608,19 @@ export function rejectUnknownOptions(
 rejectUnknownOptions('kiosk.print', options, ['copies']);
 ```
 
-- ロケーターオプションでは、`code` に `INVALID_LOCATOR` を渡します。
-- `options` は通常のオブジェクトまたは `undefined` でなければなりません。クラスインスタンスや配列は拒否します。
-- 列挙不可の自身のキーも検査対象です。
+- ロケーターのオプションを検証する場合は `code` に `INVALID_LOCATOR` を渡してください。
+- `options` はプレーンオブジェクトまたは `undefined` である必要があり、クラスインスタンスや配列は拒否されます。
+- 列挙不可の独自キーもキーとして数えられます。
 
 #### `obj`
 
-値が `undefined` のキーを取り除き、任意の入力から作った結果が exact optional property types を満たすようにします。
+値が `undefined` のキーを取り除き、省略可能な入力から組み立てた結果が `exactOptionalPropertyTypes` を満たすようにします。
 
 ```ts
 obj({ a: 1, b: undefined, c: 3 }); // { a: 1, c: 3 }
 ```
 
-#### 時間制御のヘルパー
+#### タイミングヘルパー
 
 ```ts
 export function raceAbort<T>(work: Promise<T> | (() => Promise<T>), signal: AbortSignal, label: string): Promise<T>;
@@ -1603,114 +1634,111 @@ export function withinCleanupBudget(
 ```
 
 ```ts
-await raceAbort(() => client.tap(ref.id), context.signal, 'kiosk tap');
-const operation = context.operation(stepTimeout(options?.timeout, 'kiosk.print'));
+await raceAbort(() => session.tap(ref.id), call.signal, 'kiosk tap');
+const print = step({ name: 'kiosk.print', timeout: (_text: string, options?: { timeout?: number }) => stepTimeout(options?.timeout, 'kiosk.print') }, run);
 ```
 
-- `raceAbort` は `signal` の中断で待機をやめます。処理を送出する前にキャンセルを確認するには、遅延実行する関数を渡してください。
-- `withTimeout` は Promise とタイムアウトを競合させ、`onTimeout` が作ったエラーを投げます。
-- `sleep` は `ms` ミリ秒待機し、`signal` が中断されると即座に reject します（中断理由がランナーのエラーならそのエラー、それ以外は `CANCELLED`）。条件の待機には `pollCondition` を使ってください。
-- `stepTimeout` は、呼び出し自身の `timeout` オプションを `context.operation` の制限時間に変換します。`0` はテストのタイムアウトまで、`afterEach` では `cleanupTimeout` まで待ちます。負数、`NaN`、無限大は `INVALID_ARGUMENT` です。
-- `withinCleanupBudget` は reject しません。失敗を含めて Promise が完了したとき、`signal` が中断したとき、`timeoutMs` を過ぎたときに resolve します。
+- `raceAbort` は `signal` が中断されたときに待機を打ち切ります。送出前にキャンセルを確認するにはサンクを渡してください。
+- `withTimeout` は Promise とタイムアウトを競合させ、超過時に `onTimeout` が生成したエラーをスローします。
+- `sleep` は `ms` ミリ秒待機し、`signal` が中断され次第即座にリジェクトします（中断理由がランナーエラーであればそのエラー、そうでなければ `CANCELLED`）。条件待ちには代わりに `pollCondition` を使ってください。
+- `stepTimeout` は、呼び出し独自の `timeout` オプションを[ステップ](#steps)の `timeout` 関数向け予算へ変換します。`0` はテストタイムアウト（`afterEach` では `cleanupTimeout`）まで待機、`undefined` はアクションタイムアウトを使用、負数・`NaN`・無限大は `INVALID_ARGUMENT` になります。
+- `withinCleanupBudget` は決してリジェクトしません。Promise が完了（失敗を含む）したとき、`signal` が中断されたとき、または `timeoutMs` が経過したときに解決します。
 
 #### `isSecret`
 
-文字列とハンドルの両方を受け付けるオプションで、`secrets.get()` のハンドルを文字列と区別します。
+`secrets.get()` のハンドルと通常の文字列を区別します。背後にフィールドがないテキスト入力など、保護できない箇所でシークレットを拒否するメンバーで使います。
 
 ```ts
-const password = isSecret(options.password)
-  ? await context.resolveSecret(options.password)
-  : options.password;
+if (isSecret(text)) throw new ConfigurationError('POLICY_DENIED', 'kiosk.keyboard.type cannot take a secret: fill it into a field');
 ```
 
-### 状態
+### ストレージ
 
-`test.setup` のセッションと `session:` オプションを支える、プラットフォーム共通の状態取得と復元です。
+`test.setup` セッションと `session:` オプションを支える、プラットフォーム非依存の永続ストレージです。
 
 | メンバー | 動作 |
 | --- | --- |
-| `capture(context)` | UI の永続状態を `EngineState` として取得します。 |
-| `restore(state, context)` | UI の永続状態全体を `state` に置き換えます。 |
+| `get(call)` | ハンドルの永続ストレージを `EngineStorageData` として読み取ります。 |
+| `set(storage, call)` | ハンドルの永続ストレージ全体を、`get` が返した内容で置き換えます。 |
 
 ```ts
-state: {
-  async capture(context) {
-    return { format: 'kiosk-storage', version: 1, data: await client.exportStorage(context) };
+storage: {
+  async get(call) {
+    const bytes = await session.exportStorage({ signal: call.signal });
+    return { data: new Blob([bytes]) };
   },
-  async restore(state, context) {
-    await client.replaceStorage(state.data, context);
+  async set(storage, call) {
+    await session.replaceStorage(new Uint8Array(await storage.data.arrayBuffer()), { signal: call.signal });
   },
 },
 ```
 
 <Warning>
-スナップショットは、テスト対象アプリを認証する Cookie、トークン、ストレージを含む認証情報です。エンジン自身が永続化、キャッシュ、ログ出力したり、エラーメッセージに内容を含めたりしてはいけません。復元したセッションが次の試行に漏れないよう、`restore` はマージではなく必ず置き換えとして扱ってください。
+ストレージはテスト対象アプリを認証する Cookie、トークン、アプリデータなどの認証情報です。エンジンは独自に永続化・キャッシュ・ログ出力をしてはならず、エラーメッセージに内容を出力してもいけません。また、復元されたセッションが次の試行に漏れないよう、`set` はマージではなく必ず置換として扱ってください。
 </Warning>
 
 ```ts
-export interface EngineState {
-  readonly format: string;
-  readonly version: number;
-  readonly data: unknown;
+export interface EngineStorageData {
+  readonly data: Blob;
   readonly expiresAt?: string;
 }
 
-export interface EngineStateCapability {
-  capture(context: OperationContext): Promise<EngineState>;
-  restore(state: EngineState, context: OperationContext): Promise<void>;
+export interface EngineStorage {
+  get(call: EngineCall): Promise<EngineStorageData>;
+  set(storage: EngineStorageData, call: EngineCall): Promise<void>;
 }
 ```
 
-セットアップテストがスナップショットを取得し、通常のテストが起動時にそれを復元します。`capture` が戻った瞬間から、スナップショットはハーネスが管理します。ハーネスは保存時に暗号化し、実行・ターゲット・エンジン・アプリの識別子に紐づけ、実行終了時に削除します。ログ出力、レポート記載、ダイジェスト計算、モデルへの送信は一切行いません。
+セットアップテストがストレージを読み取り、通常テストはハンドルが開いた直後に起動予算内で復元します。`get` が返した瞬間からバイト列はハーネスの管理下に入ります。ハーネスは実行ごとの鍵で静止時暗号化し、エンジン・そのバージョン・プラットフォーム・アプリ識別子に紐付けて保管し、実行終了時に削除します。ログ出力、レポート記載、ダイジェスト計算、モデルへの送信は一切行いません。
 
 | フィールド | 説明 |
 | --- | --- |
-| `format` | エンジンが定義する形式名。 |
-| `version` | 形式のバージョン。`format` と組み合わせ、読み取れなくなったスナップショットをエンジンが拒否できるようにします。 |
-| `data` | ハーネスが中身を検査しない不透明な JSON。 |
-| `expiresAt` | エンジンが把握している場合、状態が無効になる最も早い時刻。 |
+| `data` | ハーネスが中身を検査しない不透明なバイト列の `Blob` です。エンジンが読めなくなった形式のストレージを拒否できるよう、内部にフォーマット識別子を入れておいてください。 |
+| `expiresAt` | エンジンが有効期限を把握している場合、ストレージが無効になる ISO-8601 時刻です。セッションストアはその時刻以降にストレージを拒否します。 |
 
 ### アーティファクト
 
-証拠を取得します。スクリーンショットは試行のディレクトリに、動画は同じ場所またはプロバイダー側に保存します。
+証跡のキャプチャ（スクリーンショット、およびエンジンが録画またはプロバイダーが保持する動画）です。
 
 | メンバー | 戻り値 |
 | --- | --- |
-| `screenshot(label, context, options?)` | `Promise<string>` |
-| [`startVideo(context)`](#videos) | `Promise<void>` |
-| [`stopVideo(context)`](#videos) | `Promise<readonly VideoSegment[]>` |
+| `screenshot(options, call)` | `Promise<Blob>` |
+| [`startVideo(call)`](#videos) | `Promise<void>` |
+| [`stopVideo(call)`](#videos) | `Promise<readonly VideoSegment[]>` |
 
-`screenshot` は必須で、書き込んだファイルのパスを返します。スクリーンショットは秘匿済みである必要があり、機密フィールドは取得元でマスキングしてください。すべてのパスは、`startAttempt` で受け取った試行のアーティファクトディレクトリからの相対パスです。
-`options` が渡されるのは `e2e` 0.27.0 以降で `fullPageScreenshots` を宣言したエンジンだけです。ビューポートのスクリーンショットと同じ解像度でページ全体を取得し、ページの CSS ピクセル単位の `clip` で切り抜きます。ビューポート内だけでなくページ上のすべての機密フィールドをマスキングし、`clip` がページにまったく重ならない場合は `TestError('INVALID_ARGUMENT')` を投げてください。
+`screenshot` は必須で、`image/png` 型の PNG を `Blob` として返します。ファイル名の決定と書き出しはハーネスが行います。スクリーンショットは秘匿対象であり、発生源で機密フィールドをマスキングしてください。`e2e` 0.27.0 以降、`options.fullPage` が指定された場合はビューポートスクリーンショットと同じ密度でページ全体をキャプチャし、`options.clip` が指定されていればページの CSS ピクセル単位で切り抜いてください。ビューポート内だけでなくページ上のすべての機密フィールドをマスキングしてください。ビューポートの `clip` は `fullPage` なしで届き、ハーネスが切り抜きます。
+
+| スローするエラー | 条件 |
+| --- | --- |
+| `UNSUPPORTED_CAPABILITY` | サーフェスが `fullPage` をキャプチャできない場合。 |
+| `INVALID_ARGUMENT`（`TestError` として） | `clip` がページとまったく重ならない場合。 |
+| `ENGINE_FAILURE`（ハーネスから） | `screenshot` が空でない `Blob` 以外を返した場合。 |
 
 ```ts
 artifacts: {
-  async screenshot(_label, context) {
-    // The label comes from test code, so it never becomes part of the path.
-    shots += 1;
-    const path = `screenshots/${String(shots).padStart(3, '0')}.png`;
-    await client.capture(join(artifactsDir, path), context);
-    return path;
+  async screenshot(_options, call) {
+    const png = await session.capturePng({ signal: call.signal });
+    return new Blob([png], { type: 'image/png' });
   },
 },
 ```
 
 ```ts
 export interface EngineArtifacts {
-  screenshot(label: string | undefined, context: OperationContext, options?: EngineScreenshotOptions): Promise<string>;
-  startVideo?(context: OperationContext): Promise<void>;
-  stopVideo?(context: OperationContext): Promise<readonly VideoSegment[]>;
+  screenshot(options: EngineScreenshotOptions, call: EngineCall): Promise<Blob>;
+  startVideo?(call: EngineCall): Promise<void>;
+  stopVideo?(call: EngineCall): Promise<readonly VideoSegment[]>;
 }
 
 export interface EngineScreenshotOptions {
-  readonly fullPage: true;
+  readonly fullPage?: boolean;
   readonly clip?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 }
 
 export type VideoSegment = VideoFile | VideoLink;
 
 export interface VideoFile {
-  readonly path: string;
+  readonly data: Blob;
   readonly startedAt: string;
 }
 
@@ -1723,41 +1751,41 @@ export interface VideoLink {
 
 #### 動画
 
-ランナーは、[動画モード](/reference/config#video)が録画を指定する試行と、各 [`app.startRecording()`](/reference/app#startrecording) に対して `startVideo` を呼びます。そのため、1 試行で開始と停止を複数回行うことがあります。録画中に新たに開始することはありません。次の開始前に、停止処理が返したファイルを移動します。
+ランナーは録画を行う[動画モード](/reference/config#video)の試行に対して、および各 [`app.startRecording()`](/reference/app#startrecording) に対して `startVideo` を呼び出すため、1 つのハンドルで重複せずに複数回の開始・停止が行われることがあります。停止が返した動画は次の開始の前に書き出されます。
 
-- `startVideo` は `startAttempt` とセッション復元の後、起動の制限時間内で実行します。
-- `stopVideo` は `endAttempt` の前、クリーンアップの制限時間内で実行します。
-- 動画モードを明示した場合、`startVideo` の失敗は起動失敗、`stopVideo` の失敗はクリーンアップ失敗になります。デフォルトのモードでは、どちらが失敗しても通知せず動画を破棄します。
-- どの録画を残すかはランナーが決め、試行で残さないファイルは削除します。
-- ページがまだ開いていないなど表示するものが何もない環境では、表示が始まるまで録画開始を遅らせられます。各セグメントに開始時刻を含めてください。
-- `stopVideo` は書き出したすべてのセグメントを順に返します。通常は 1 セグメントです。録画がページに紐づく環境では、再起動や状態リセットで新しいページが開くため、試行中に表示したページごとに 1 つ返します。何も表示しなかった試行では空配列を返します。
+- `startVideo` は `open` とセッション復元の後、起動予算内で実行されます。
+- `stopVideo` はハンドルが破棄される前、クリーンアップ予算内で実行されます。
+- 動画モードが明示的に指定されている場合、`startVideo` の失敗は起動失敗、`stopVideo` の失敗はクリーンアップ失敗になります。デフォルトモードではどちらの失敗も動画を静かに破棄します。
+- どの録画を保持するかはランナーが決定し、試行が保持しないファイルは削除します。
+- ページが開いていないなどまだ表示する内容がないサーフェスでは、表示されるまでキャプチャ開始を遅延できます。各セグメントが開始時刻を報告します。
+- `stopVideo` は書き出されたすべてのセグメントを順序どおりに返します。通常は 1 セグメントです。ページ単位で録画するサーフェスでは、`restart` やストレージのリセットで新しいページが開くため、ハンドルが表示したページごとに 1 セグメントを返します。何も表示しなかったハンドルは空配列を返します。
 
 | セグメントのフィールド | 説明 |
 | --- | --- |
-| `path` | `VideoFile` のパス（試行のアーティファクトディレクトリからの相対パス）。絶対パスやディレクトリ外へ出るパスは、停止処理を `ENGINE_FAILURE` で失敗させます。 |
-| `url` | ホスト型サービスが保持する録画の `VideoLink` 用 `http(s)` URL。レポートがリンクを張り、ランナーはダウンロードしません。 |
-| `mediaType` | URL が返すメディアタイプ（`video/mp4`、またはプレイヤーページなら `text/html`）。 |
-| `startedAt` | セグメントの録画開始時刻（ISO タイムスタンプ）。最初のフレームはこの時刻か直後になります。 |
+| `data` | `VideoFile` の動画データ（型は `video/webm` または `video/mp4` で、ファイル拡張子を決定します）。ハーネスが試行フォルダーへ書き出します。`node:fs` の `openAsBlob(file, { type: 'video/webm' })` を使うと、メモリに読み込まずにディスク上のファイルを渡せます。ハンドルが破棄されるまでファイルを保持してください。 |
+| `url` | ホスト型サービスが保持する録画向けの、`VideoLink` の `http(s)` URL です。レポートはここへリンクし、ランナーがダウンロードすることはありません。 |
+| `mediaType` | URL が配信するメディアタイプ（`video/mp4`、またはプレイヤーページ向けの `text/html`）。 |
+| `startedAt` | セグメントの録画開始時刻（ISO タイムスタンプ）。最初のフレームはこの時刻以降になります。 |
 
-#### プロバイダーによる録画
+#### プロバイダー録画
 
-ホスト型サービスからブラウザやデバイスを借りるエンジンは、自身で取得する代わりに、サービス側で試行を録画できます。[`BrowserProvider.record`](/reference/web#recording-on-the-provider) と [`DeviceProvider.record`](/mobile#hosted-devices) はこの仕組みです。`stopProviderRecording` がプロバイダーの録画を `VideoSegment` に変換します。
+ホスト型サービスからブラウザやデバイスをリースするエンジンは、[`BrowserProvider.record`](/reference/web#recording-on-the-provider) や [`DeviceProvider.record`](/mobile#hosted-devices) のように、独自のキャプチャの代わりにサービス側で試行を録画できます。`stopProviderRecording` がプロバイダーの録画を `VideoSegment` に変換します。
 
 ```ts
-async stopVideo(context) {
-  if (recording === undefined) return [];
-  return [await stopProviderRecording(recording, { artifactsDir, provider: 'browser provider "kernel"', leaseId, signal: context.signal })];
+async stopVideo(call) {
+  if (session.recording === undefined) return [];
+  return [await stopProviderRecording(session.recording, { dir: session.videoDir, provider: 'browser provider "kernel"', leaseId, signal: call.signal })];
 },
 ```
 
-- `isProviderRecording(value)` は、プロバイダーの `record` が返した値が録画かを判定します。解析可能な `startedAt` と `stop` が必要です。録画を保持する前にこれで確認し、不正な録画は停止時ではなく開始時に、プロバイダー名を示すエラーで失敗させてください。
-- `stopProviderRecording` は、試行の `video` ディレクトリを作成し、それを渡して `stop` を呼びます。ファイルはそのディレクトリに実在する単純なファイル名、リンクはメディアタイプ付きの `http(s)` URL である必要があります。
-- `stopVideo` が返せるよう、`{ path: 'video/<file>', startedAt }` または `{ url, mediaType, startedAt }` を返します。
-- target 引数の型は `ProviderRecordingTarget` としてエクスポートします。
+- `isProviderRecording(value)` は、プロバイダーの `record` が返した値が正当な録画オブジェクト（パース可能な `startedAt` と `stop` を持つか）を判定します。不正な録画を停止時ではなく開始時に名前付きで失敗させるため、保持する前に確認してください。
+- `stopProviderRecording` は `target.dir` を作成して `stop` に渡します。ファイルの場合はそのディレクトリ内に実在する単純なファイル名、リンクの場合はメディアタイプ付きの `http(s)` URL である必要があります。
+- `stopVideo` が返せるように、`target.dir` 内のファイルをディスクから読み込んだ `Blob` を持つ `{ data, startedAt }`、または `{ url, mediaType, startedAt }` を返します。
+- `target` 引数の型は `ProviderRecordingTarget` としてエクスポートされています。
 
-| 発生するエラー | 条件 |
+| スローするエラー | 条件 |
 | --- | --- |
-| `ENGINE_FAILURE` | `stop` が例外を投げるか、上記以外を返す。メッセージにはプロバイダーとリースが含まれます。 |
+| `ENGINE_FAILURE` | `stop` がスローした、または上記以外の値を返した場合。メッセージにはプロバイダー名とリース ID が含まれます。 |
 
 ```ts
 export interface ProviderRecordContext {
@@ -1787,7 +1815,7 @@ export function isProviderRecording(value: unknown): value is ProviderRecording;
 export function stopProviderRecording(
   recording: ProviderRecording,
   target: {
-    readonly artifactsDir: string;
+    readonly dir: string;
     readonly provider: string;
     readonly leaseId: string;
     readonly signal: AbortSignal;
@@ -1797,173 +1825,208 @@ export function stopProviderRecording(
 
 | フィールド | 説明 |
 | --- | --- |
-| `ProviderRecordContext` | 動画を録画する試行ごとに 1 回、プロバイダーの `record` に渡されます。`env` はプロバイダーの `acquire` が受け取ったものと同じ実行の環境変数です。`signal` は試行がキャンセルされたとき、または起動予算を使い切ったときにアボートされます。 |
-| `ProviderRecording.startedAt` | 録画開始時刻（ISO タイムスタンプ）。最初のフレームはこの時刻か直後になります。 |
-| `ProviderRecordingStopContext` | 録画ごとに 1 回、`stop` に渡されます。`dir` はファイルとして書き出す録画の保存先となる作成済みの絶対パスディレクトリです。`signal` はクリーンアップ予算を使い切ったときにアボートされます。 |
-| `target.artifactsDir` | 試行のアーティファクトディレクトリの絶対パス。 |
-| `target.provider` | エラーメッセージで示すプロバイダー名（`browser provider "kernel"` など）。 |
+| `ProviderRecordContext` | 動画を録画する試行ごとに 1 回、プロバイダーの `record` に渡されます。`env` はプロバイダーの `acquire` が受け取ったものと同じ実行環境です。`signal` は試行がキャンセルされたとき、または起動予算が尽きたときに中断されます。 |
+| `ProviderRecording.startedAt` | 録画の開始時刻（ISO タイムスタンプ）。最初のフレームはこの時刻以降になります。 |
+| `ProviderRecordingStopContext` | 録画ごとに 1 回 `stop` に渡されます。`dir` はファイル録画の保存先となる作成済みの絶対ディレクトリパスです。`signal` はクリーンアップ予算が尽きたときに中断されます。 |
+| `target.dir` | ファイル録画の保存先となるエンジン独自の絶対ディレクトリパスです。ハーネスが試行フォルダーへ読み込むため、ハンドルが破棄されるまでファイルを保持してください。 |
+| `target.provider` | エラーメッセージで使われるプロバイダー名（例：`browser provider "kernel"`）。 |
 
 #### 秘匿
 
 - 動画はマスキングされず、`redaction: 'incomplete'` が付きます。
-- エンジンが添付する `download` は、アプリが返したバイト列です。セッションがシークレットの値を把握している場合、ランナーはテキスト形式（`.txt`、`.csv`、`.json`、`.html`）をシークレットの台帳を通して書き換え、`complete` を付けます。
-- それ以外のダウンロードはバイト列をそのまま保ち、`redaction: 'incomplete'` を付けます。
+- `download` イベントが報告するファイルはアプリが出力したバイト列そのままです。セッションがシークレット値を知っている場合、ランナーはテキストファイル（`.txt`、`.csv`、`.json`、`.html`）を書き換えて `complete` ラベルを付けます。
+- それ以外のダウンロードファイルはバイト列をそのまま保持し、`redaction: 'incomplete'` が付きます。
 
-### エンジンが提供するフィクスチャ
+### 拡張機能
 
-エンジンは `fixtures` を通して、名前付きの操作インターフェースをテストのフィクスチャに追加します。各キーがフィクスチャ名と機能名になります。テストから見ると、`app` や `screen` と並ぶ[組み込みフィクスチャ](/reference/test#fixtures)です。
+ハンドルの `extend(step, screen)` は、プラットフォーム固有のメンバーをテストの `context` や各スクリーンに追加し、`context.metadata` に情報を載せ、エージェントにツールを追加します。
 
 ```ts title="src/index.ts"
-fixtures: {
-  printer: (context) =>
-    context.fixture(
-      'printer',
-      {
-        async print(text: string): Promise<void> {
-          await client.print(text, context.operation());
-        },
+import { defineEngine } from 'e2e/engine';
+
+defineEngine({
+  // ...
+  async start() {
+    return {
+      async open() {
+        const session = await openKiosk();
+        return {
+          // ...operations
+          extend(step) {
+            return {
+              context: {
+                print: step({ name: 'kiosk.print', label: (text: string) => text }, (call, text: string) => session.print(text, { signal: call.signal })),
+              },
+              metadata: { kiosk: session.model },
+            };
+          },
+          dispose: () => session.close(),
+        };
       },
-      { print: { kind: 'resource', label: (text) => text } },
-    ),
-},
-```
-
-```ts title="tests/receipt.e2e.ts"
-import { test as base } from 'e2e';
-
-const test = base.extend<{ printer: { print(text: string): Promise<void> } }>();
-
-test('prints a receipt', { platforms: ['kiosk'] }, async ({ printer }) => {
-  await printer.print('Order 42');
+      dispose: async () => {},
+    };
+  },
 });
 ```
 
-ファクトリーは試行ごとに 1 回、`EngineFixtureContext` とともに実行します。
+```ts title="tests/receipt.e2e.ts"
+test('prints a receipt', { platforms: ['kiosk'] }, async ({ context }) => {
+  await context.print('Order 42');
+});
+```
 
-| メンバー | 用途 |
-| --- | --- |
-| `targetName` | フィクスチャが担当するターゲット。 |
-| [`fixture(name, surface, operations)`](#steps) | どのメソッドをステップとして記録するか宣言します。 |
-| `app` | 解決済みアプリと、ベース URL に対して遷移先を解決する `resolveUrl(url)`。 |
-| `timeouts` | `test`、`action`、`assertion` の予算。 |
-| `signal` | 実行中フェーズのシグナル。`beforeEach` とテスト本体では試行のシグナル、各 `afterEach` フックでは新しいシグナルになるため、本体がタイムアウトした後も後処理でアプリを操作できます。呼び出しごとに読み取ってください。ファクトリーで一度だけ保持すると、後処理時には失効しています。 |
-| `operation(timeoutMs?)` | 呼び出しごとの `OperationContext`（操作タイムアウトまたは指定値と、試行のシグナル）。 |
-| `attachArtifact(kind, relativePath)` | 現在のステップが試行のアーティファクトディレクトリ配下に作成したファイルを登録します。絶対パスやディレクトリ外へ出るパスは `ENGINE_FAILURE` を投げます。 |
-| `attachViewport(viewport)` | 現在のステップが設定したビューポートを記録します。 |
-| `locator(expression)` | プラットフォームのセレクターなど、生の式から公開ロケーターを作成します。 |
-| `expressionOf(api, locator)` | テストのロケーターの背後にある式を読み取ります。`e2e` 0.27.0 から利用できます。 |
-| `screen(scope)` | 入れ子のドキュメントなど、すべての検索を `scope` で包む screen のスコープを作成します。 |
-| [`expectable(target, factory)`](#expectations) | `expect(fixture)` がマッチャーを返すようにします。 |
-
-| 発生するエラー | 条件 |
-| --- | --- |
-| `INVALID_CONFIG` | ファクトリーが `context.fixture` で宣言したものではなく、通常の操作オブジェクトを返す。テストが初めて参照した時点で発生します。 |
-| `APP_URL_REQUIRED` | URL を宣言していないターゲットでの `app.resolveUrl`。 |
-| `POLICY_DENIED` | `app.resolveUrl` に `http:` と `https:` 以外のスキームを指定（`about:blank` を除く）。 |
-| `INVALID_LOCATOR` | `expressionOf` に e2e のロケーターではない値、または別ターゲットの screen や別エンジンセッションのロケーターを渡した。メッセージに `api` を含めます。 |
+コアは 1 回の試行内、および再利用ハンドルが担当する複数の試行をまたいで `extend` を複数回呼び出すことがあるため、状態は `extend` 内ではなくハンドル上に保持してください。そこに渡される `step` は、その呼び出しのステップ記録器と予算に束縛されています。`screen` は呼び出し実行時点のコンテキストのフォーカス中スクリーンであり、`context` メンバーはモバイルの `context.locator()` がデバイスのスクリーンを読むように [`customLocator`](#context-and-screen-members) を使ってその上のロケーターを構築できます。
 
 ```ts
-export type EngineFixtureFactory = (context: EngineFixtureContext) => object;
-
-export interface EngineFixtureContext {
-  readonly targetName: string;
-  fixture<T extends object>(name: string, surface: T, operations: FixtureOperations<T>): T;
-  readonly app: EngineAppInfo & {
-    resolveUrl(url: string): string;
-  };
-  readonly timeouts: {
-    readonly test: number;
-    readonly action: number;
-    readonly assertion: number;
-  };
-  readonly signal: AbortSignal;
-  operation(timeoutMs?: number): OperationContext;
-  attachArtifact(
-    kind: 'screenshot' | 'video' | 'download' | 'log',
-    relativePath: string,
-  ): void;
-  attachViewport(viewport: { width: number; height: number; scale: number }): void;
-  locator(expression: LocatorExpression): Locator;
-  expressionOf(api: string, locator: Locator): LocatorExpression;
-  screen(scope: (expression: LocatorExpression) => LocatorExpression): Screen;
-  expectable<T extends object, E extends object>(target: T, factory: () => E): T & Expectable<E>;
+export interface EngineExtension<
+  Context extends object = Record<string, unknown>,
+  Metadata extends object = Readonly<Record<string, unknown>>,
+  Aliases extends EngineContextAliases = EngineContextAliases,
+  ScreenMembers extends object = {},
+  Windowed extends EngineWindowing = EngineWindowing,
+  AppType extends App = App,
+> {
+  readonly context?: Context;
+  readonly metadata?: Metadata;
+  readonly screen?: (screen: Screen, info: EngineScreen, step: EngineStepFactory) => Record<string, unknown>;
+  readonly agentTools?: Readonly<Record<string, AgentTool>>;
+  readonly aliases?: Aliases;
 }
+
+export type EngineContextAliases = Partial<Readonly<Record<'browser' | 'device' | 'electron' | 'desktop', object>>>;
+export type EngineWindowing = boolean | 'opens';
+export type AnyEngineExtension = EngineExtension<object, object, EngineContextAliases, object, EngineWindowing, App>;
 ```
 
-#### フィクスチャの分離
+| メンバー | 説明 |
+| --- | --- |
+| `context` | `context.cookies()` や `context.setLocale()` のように、テストの `context` および `launch()` セッションの `context` にフラットにコピーされるメンバーです。[`expectable`](#expectations) で付与したアサーションサーフェスもそのまま引き継がれるため、`expect(context)` から到達できます。 |
+| `metadata` | `context.metadata` が読み取る、`{ browser: 'chromium', version: '141.0' }` のようなコンテキスト実行環境の情報です。ゲッターはアクセスのたびに評価されるため、後から判明する情報も最新値になります。省略時、`context.metadata` は `{}` です。 |
+| [`screen`](#context-and-screen-members) | ハンドルの各スクリーンにコピーされるメンバーです。 |
+| [`agentTools`](#agent-tools) | 組み込み文法と並べてエージェントに提供するプラットフォーム固有のツールです。 |
+| `aliases` | メンバーが `context` へ移行する前に書かれたテスト向けにエンジンが維持する非推奨のトップレベルフィクスチャです。`{ browser }` を返すと `({ browser })` と `session.browser` がそのオブジェクトを参照します。指定できるのは `browser`、`device`、`electron`、`desktop` のみで、新しいエンジンでは宣言しません。維持していないエイリアスは `undefined` になります。 |
 
-`isolation` は、ある試行で行った操作の結果が次の試行に残るかどうかを宣言します。エンジンが支える組み込みフィクスチャ、つまりエンジンが提供するフィクスチャ、`app`、`screen` のスコープを決めます。
+| スローするエラー | 条件 |
+| --- | --- |
+| `ENGINE_FAILURE` | `extend` がオブジェクト以外を返した場合、`context`・`metadata`・`agentTools`・`aliases` がプレーンオブジェクトでない場合、`screen` が関数でない場合、または 4 種類以外のエイリアスやオブジェクトでないエイリアスを返した場合。 |
+| `INVALID_CONFIG` | `platform`、`metadata`、`screens`、`create`、`close` などのコアメンバーと同名のメンバーがある場合、`screen` がオブジェクト以外を返した場合、またはエージェントツールがプロジェクトツール向けの検査に失敗した場合。 |
 
-```ts
-defineEngine({ name: 'device', /* ... */ isolation: 'worker' });
-```
+設定のテストや `launch` セッションからメンバーの型を参照できるよう、`defineEngine` の `Extension` 型パラメーターで型付けしてください。[ターゲットをまたぐエンジンフィクスチャ](/reference/test#engine-fixtures-across-targets)を参照してください。後ろの 3 つの型パラメーターは実体メンバーを持たない型専用パラメーターです。
 
-| 値 | 意味 | フィクスチャのスコープ |
-| --- | --- | --- |
-| `'attempt'`（デフォルト） | `startAttempt` が、ブラウザコンテキストのような新しい操作対象を試行ごとに用意します。 | テストフィクスチャ。`beforeAll` と `afterAll` からは読み取れません。 |
-| `'worker'` | 試行で行った操作の結果が残ります。デバイスは権限とインストール済みアプリを保持します。 | [ワーカーフィクスチャ](/reference/test#worker-fixtures)。`beforeAll`、`afterAll`、ワーカーフィクスチャが受け取ります。 |
+| パラメーター | 説明 |
+| --- | --- |
+| `ScreenMembers` | `screen` が追加するメンバーなど、各スクリーンが `Screen` に加えて持つメンバーです。 |
+| `Windowed` | ハンドルがアプリの開くウィンドウを保持し、`context` が `screens()`・`waitForScreen()` を持ち各スクリーンが `WindowScreen` になるときは `true`、`context.newScreen()` も使えるときは `'opens'`、単一スクリーンの場合は `false` または未指定にします。 |
+| `AppType` | `baseUrl` が常に設定される `app` など、テストが読み取る `app` の型です。 |
 
-`@e2e-dev/mobile` は `'worker'` を宣言しています。そのようなエンジンでは、次のように動作します。
+#### ステップ
 
-- スイートのフックは、一通り実行するたびに、その回専用の短い試行（`startAttempt`、続いて `endAttempt`）の中で実行します。ワーカー終了時のワーカーフィクスチャの後処理も同様です。`startAttempt` では何も起動しないように実装してください。
-- 直列実行グループ、または `e2e mcp` セッションが実行するテストでは、フックはすでに開いている試行の上で実行します。エンジンが同時に実行する試行は 1 つだけです。
-- 試行を開けない場合や、実行が中断された場合、フックはそれらの組み込みフィクスチャなしで実行します。[`beforeAll`](/reference/test#beforeall) を参照してください。
-
-```ts
-export type EngineIsolation = 'attempt' | 'worker';
-```
-
-#### 操作を宣言する
-
-`context.fixture(name, surface, operations)` は、どのメソッドをステップとして記録するか宣言します。各操作には次を指定します。
-
-| フィールド | 値 | デフォルト |
-| --- | --- | --- |
-| `kind` | `'resource'` または `'assertion'` | 必須 |
-| `label` | `(...args) => string` | なし |
-| `timeout` | ミリ秒、引数から求める関数、またはメソッド自身が期限を管理する場合の `false` | `actionTimeout` |
-| `verifies` | `boolean` | アサーションでは `true` |
-
-- 宣言された非同期メソッドだけが記録されます。同期アクセサーは変更されず、同一性を保ちます。
-- 引数は `label` を通してのみレポートに入ります。
-- 待機メソッドも `verifies` を設定できます。
-- 入れ子のマップで名前空間を表します。
-- 記録機能はオブジェクト自体を装飾するため、ファクトリー呼び出しごとに新しい操作オブジェクトを作ってください。
-- ランナーは、宣言済みメソッドを呼ぶ前にステップを開きます。同期・非同期のどちらの処理でも、添付と失敗は同じステップに付きます。ステップが閉じた後に届いた処理は、後続のステップに添付できません。
-- フィクスチャは `test.extend<{ name: Type }>()` で型付けします。
+`step(options, run)` は、呼び出しごとに 1 つのステップを記録するメンバーを構築します。ステップは `run` の開始前に開かれるため、同期処理・非同期処理の添付データや失敗はそのステップに記録されます。`run` はステップの予算で制限された [`EngineCall`](#enginecall) に続けて、メンバーの引数を受け取ります。
 
 ```ts
-export interface FixtureOperation<Args extends unknown[] = unknown[]> {
-  readonly kind: 'resource' | 'assertion';
+export type EngineStepFactory = <Args extends unknown[], Result>(
+  options: EngineStepOptions<Args>,
+  run: (call: EngineCall, ...args: Args) => Promise<Result>,
+) => (...args: Args) => Promise<Result>;
+
+type EngineStepBudget = 'action' | 'assertion' | 'test' | number | false;
+
+export interface EngineStepOptions<Args extends unknown[]> {
+  readonly name: string;
+  readonly kind?: 'resource' | 'assertion';
   readonly label?: (...args: Args) => string;
-  readonly timeout?: number | false | ((...args: Args) => number | undefined);
+  readonly viewport?: (...args: Args) => { readonly width: number; readonly height: number; readonly scale: number } | undefined;
+  readonly timeout?: EngineStepBudget | ((...args: Args) => EngineStepBudget | undefined);
   readonly verifies?: boolean;
 }
-
-export type FixtureOperations<T extends object> = {
-  readonly [Key in keyof T]?: T[Key] extends (...args: infer Args) => Promise<unknown>
-    ? FixtureOperation<Args>
-    : T[Key] extends object ? FixtureOperations<T[Key]> : never;
-};
 ```
+
+| オプション | 値 | デフォルト |
+| --- | --- | --- |
+| `name` | `browser.goto` のようなドット区切りのローワーキャメル識別子 | 必須 |
+| `kind` | `'resource'` または `'assertion'` | `'resource'` |
+| `label` | `(...args) => string` | なし |
+| `viewport` | 成功後に記録するビューポートまたは `undefined` を返す、引数の関数 | なし |
+| `timeout` | `'action'`、`'assertion'`、`'test'`、ミリ秒、`false`、または `(url, options) => options?.timeout ?? 'test'` のようにそれらを返す引数の関数 | `'action'` |
+| `verifies` | `boolean` | アサーションでは `true` |
+
+- 呼び出し側がステップを実行すると、コアは `viewport` を読み取り `width`、`height`、`scale` だけをコピーします。両辺が正の整数で `scale` が有限の正の数であれば、成功したステップにそのコピーを記録します。コールバックがスローした、または不正なビューポートを返した場合、ステップはビューポートメタデータなしで実行されます。
+- `name` はレポートやトレースに表示されるステップの API 名です。形式外の値は `step` 呼び出し時に `INVALID_CONFIG` になります。
+- `timeout: false` はステップ自身が期限を管理することを意味し、実行中フェーズの期限だけが上限になります。関数が `undefined` を返した場合はアクションタイムアウトになります。
+- 1 文字ごとの入力遅延のように引数によってアクション時間に追加の時間が必要になるステップでは、`timeout` 関数から `'test'` を返してください。
+- 予算を超過したステップは `ACTION_FAILED` で失敗し、試行によってキャンセルされたステップは `CANCELLED` で失敗します。スローされた `EngineError` は[エラー対応表](#errors)に従ってマッピングされます。
+- `step` を使わずに作ったメンバーは記録されません。同期アクセサーはそのまま透過します。
+- 待機処理でも `verifies` を設定できます。
+
+#### コンテキストおよびスクリーンメンバー
+
+`screen(screen, info, step)` は、ブラウザのタブ上の `url` や `goto` のように各スクリーンにメンバーを追加します。スクリーンごとに 1 回実行され、そこで渡される `step` はすべての `EngineCall` にそのスクリーン名を設定します。コンテキスト自身のスクリーンには `info.id` として `FIRST_SCREEN` が渡され、`first` が設定されます。`context.newScreen()` はメンバーではなく [`screens.open`](#screens) によって提供されます。
+
+```ts title="src/index.ts"
+extend(step) {
+  return {
+    screen: (screen, info, step) => ({
+      url: step({ name: 'tab.url' }, (call) => session.url(call)),
+    }),
+  };
+},
+```
+
+- スクリーンメンバーは `screens` を宣言しているハンドルにのみ追加されます。
+- コアメンバーと同名のメンバーは `INVALID_CONFIG` で失敗します。
+
+`e2e/engine` からインポートする `customLocator` と `scopeScreen` は、CSS セレクターやフレーム内クエリのようなエンジン独自の [`custom`](#queries) 式ノード向けロケーターを構築します。
+
+```ts
+export function customLocator(screen: Screen, expression: CustomLocatorExpression): Locator;
+export function scopeScreen(screen: Screen, wrap: (expression: LocatorExpression) => CustomLocatorExpression): Screen;
+```
+
+```ts
+screen: (screen) => ({
+  locator: (selector: string) => customLocator(screen, { kind: 'custom', type: 'selector', value: selector }),
+  frameLocator: (selector: string) =>
+    scopeScreen(screen, (expression) => ({ kind: 'custom', type: 'frame', value: selector, source: expression })),
+}),
+```
+
+- `customLocator` は、`screen` がロケーターであればそのロケーターの配下で実行され、スコープ付きスクリーンであればそのスコープを通じて実行されます。
+- `scopeScreen` は、`screen` が持つ既存のスコープの上に `wrap` ですべてのクエリを包む新しいスクリーンを返します。
+
+| スローするエラー | 条件 |
+| --- | --- |
+| `INVALID_LOCATOR` | e2e が生成したスクリーンでもロケーターでもない値を `customLocator` または `scopeScreen` に渡した場合。 |
 
 #### アサーション
 
-`expectable` はアサーション用の操作インターフェースを付け、`expect(fixture)` がそれを返すようにします。マッチャーの記録は、`context.fixture('expect', matchers,
-operations)` で宣言します。ハーネスはすべてのマッチャー呼び出しを `expect.<matcher>` という名前のアサーションステップとして記録し、ファクトリーは各マッチャーの意味だけを決めます。
+`e2e/engine` からインポートする `expectable(target, matchers)` は、`expect(member)` が返すアサーションサーフェスを付与します。`matchers` は最初の `expect` 呼び出し時に 1 回だけ実行されます。すべての呼び出しがアサーションステップとして記録されるよう、各マッチャーは `step` と `kind: 'assertion'` を使って構築してください。
 
 ```ts
-const printer = context.expectable(surface, () =>
-  context.fixture('expect', matchers, { toHavePrinted: { kind: 'assertion' } }),
-);
-return context.fixture('printer', printer, { print: { kind: 'resource' } });
+const members = expectable({ print }, () => ({
+  toHavePrinted: step({ name: 'kiosk.toHavePrinted', kind: 'assertion', timeout: 'assertion' }, (call, text: string) => session.waitForPrint(text, call)),
+}));
+return { context: members }; // expect(context).toHavePrinted('Order 42')
 ```
 
-## 型
+```ts
+export function expectable<T extends object, E extends object>(target: T, matchers: () => E): T & Expectable<E>;
+```
 
-### エクスポートされる名前
+#### エージェントツール
 
-`EngineCleanupContext`、`EngineDisposeContext`、`OperationContext`、`TextPattern`、`SemanticQuery`、`LocatorExpression`、`NodeRef`、`SemanticNode`、`ViewportPoint`、`ViewportSize`、`ObservationPixels`、`LocatorAction`、`LocatorActionKind`、`PointerAction`、`PointerActionKind`、`ScrollDirection`、`ScrollEdge`、`Momentum`、`SelectOption`、`Key`、`KeyModifier`、`KeyName`、`ParsedKey`、`ENGINE_SPI_VERSION`、`FIRST_SCREEN`、`LOCATOR_ACTION_KINDS`、`KNOWN_LOCATOR_ACTION_KINDS`、`POINTER_ACTION_KINDS`、`KEY_MODIFIERS`、`KEY_NAMES`、`parseKey`、`ENGINE_ERROR_CODES`、`RETRYABLE_ENGINE_ERROR_CODES`、`Secret`、`isSecret`、`TextMatch`、`JsonValue`、`JsonValueRules`、`ResolveExpressionOptions`、`PollConditionOptions`、`WithoutUndefined`、`FixtureOperation`、`EngineIsolation`、`OBSERVED_NAME_LIMIT`、`OBSERVED_TEXT_LIMIT` は `e2e/engine` からエクスポートされます。[エンジンプロトコル](/reference/engine)の `connectEngine`、`serveEngine`、`describeEngine`、`spawnTransport`、`socketTransport`、`loopbackTransport`、`ENGINE_METHODS`、`ENGINE_PROTOCOL_VERSION` と、それぞれの型も含まれます。
+`agentTools` は、組み込み文法と並べてモデルが呼び出す名前ごとにプラットフォーム固有のツールをエージェントに提供します。値はエージェントの `tools` と同じく `defineTool` で作成し、それぞれプロジェクトツールと同じ検査を受けます。設定済みエージェントツールと名前が衝突する場合は `INVALID_CONFIG` になります。
+
+```ts
+extend() {
+  return { agentTools: { open_app: openAppTool(session) } };
+},
+```
+
+## 型定義
+
+### エクスポート名
+
+このページに記載された各インターフェースに加え、`e2e/engine` からは次の名前がエクスポートされています：`EngineCall`、`isTimeoutReason`、`TextPattern`、`QueryKind`、`SemanticQuery`、`LocatorExpression`、`CustomLocatorExpression`、`NodeRef`、`SemanticNode`、`ViewportPoint`、`ViewportSize`、`ViewportIntersection`、`ObservationPixels`、`LocatorAction`、`LocatorActionKind`、`PointerAction`、`PointerActionKind`、`ScrollDirection`、`ScrollEdge`、`Momentum`、`SelectOption`、`Key`、`KeyModifier`、`KeyName`、`ParsedKey`、`FIRST_SCREEN`、`LOCATOR_ACTION_KINDS`、`KNOWN_LOCATOR_ACTION_KINDS`、`POINTER_ACTION_KINDS`、`KEY_MODIFIERS`、`KEY_NAMES`、`parseKey`、`ENGINE_ERROR_CODES`、`RETRYABLE_ENGINE_ERROR_CODES`、`EngineErrorCode`、`JsonWorkerCheck`、`AgentTool`、`Expectable`、`Locator`、`Screen`、`Secret`、`isSecret`、`TextMatch`、`JsonValue`、`JsonValueRules`、`ResolveExpressionOptions`、`PollConditionOptions`、`Deadline`、`ReadWindow`、`WithoutUndefined`、`OBSERVED_NAME_LIMIT`、`OBSERVED_TEXT_LIMIT`。
 
 ### `SemanticNode`
 
@@ -2005,52 +2068,73 @@ export interface SemanticNode {
   readonly origin?: ViewportPoint;
   readonly selector?: string;
   readonly framePath?: readonly string[];
+  readonly childrenOutOfView?: number;
   readonly children?: readonly SemanticNode[];
 }
 ```
 
 | フィールド | 説明 |
 | --- | --- |
-| `ref` | 取得元の観測に対して有効な参照。 |
-| `value` | 現在の入力値。機密フィールドでは報告しません。 |
-| `selection` | プラットフォームが選択範囲を報告する、フォーカス中のフィールドや編集ホスト内の選択テキスト。選択が折りたたまれている場合は省略し、機密フィールドでは報告しません。 |
-| `testId` | プラットフォームが付与するテスト ID（ドキュメントプラットフォームではプロジェクトの test-id 属性値、iOS ではアクセシビリティ識別子、Android ではリソース ID、デスクトップではオートメーション ID）。`testId` 検索はこのフィールドに対して解決します。エンジンはプラットフォーム固有の名前空間を除いた ID にも一致させてかまいません。 |
-| `inputPurpose` | フィールドが受け取る内容。どのシークレットを入力できるかを決めます。 |
-| `states.pressed` | トグルボタンの押下状態。 |
-| `states.secure` | 値を観測しない機密フィールドを示します。 |
-| `states.expanded` | プラットフォームが展開状態を報告する場合にのみ設定します。省略は折りたたまれていることを意味せず、ノードが展開できないかプラットフォームが報告しないことを意味するため、Playwright のロールセレクターと同様にロール検索の `expanded: false` はこれをスキップします。モバイルエンジンは React Native の iOS アクセシビリティ値からのみこれを読み取るため、Android スピナーやネイティブ iOS のディスクロージャーには設定されません。 |
-| `states.readonly` | 読み取り専用状態を持つノードかつ Android のようにプラットフォームがそれを把握できる場合にのみ設定します。省略は `false` ではなく、読み取るべき読み取り専用状態がないことを意味します。Web では Playwright の `getReadonly` と同じ判定です（`input`、`textarea`、`select` は `readonly` 属性、`aria-readonly` を取る ARIA ロールの要素はその属性、その他の編集ホストは `false`）。 |
-| `states.empty` | ノードが空かどうか。Web では Playwright の `toBeEmpty` と同じ判定です（`input`・`textarea` は生の値、その他の要素は前後の空白を除いたテキストコンテンツ）。デバイスではテキストフィールドは値、その他のノードはサブツリー内のテキストと値で判定します。`locate` が返すノードにのみ報告し、観測や機密フィールドでは報告しません（省略はエンジンが判定を示さないことを意味します）。 |
-| `level` | 見出しノードのレベル（ドキュメントプラットフォームでは `1` から `6`）。それ以外では省略します。 |
-| `attributes` | `getAttribute` が読み取るプラットフォーム属性。 |
-| `rect` | すべてのノードについて、`ViewportPoint` と同じ空間である最上位ビューポートの CSS ピクセル単位のボックス。子ドキュメントを自身のビューポート基準で計測するエンジンは、境界要素の位置分だけボックスをずらしてから報告します。 |
-| `origin` | ノード内のオフセットを計測する基準点（`rect` の空間上）。`rect` の左上隅と異なる場合（ドキュメント要素のボーダー内側にあるパディングボックスや、フレームによって `rect` が切り抜かれたボックスの角など）に設定します。`tap({ position })` はこの点にオフセットを加算します。 |
-| `selector` | プラットフォームが持つ場合、同一ドキュメント内でノードを指すプラットフォームセレクター。セマンティックではなく構造的であり、ノード名が変わるコンテンツ変更に耐え、ランナーが後続の実行でノードを再発見するために保存できます。ノードの同一性の一部ではないため、解決先を使う前に必ず検証されます。ノード自身または祖先を識別する属性を起点にしてください。ドキュメントルートまで位置指定だけになる場合は、ノードより上への挿入でずれるため省略してください。 |
-| `framePath` | 入れ子ドキュメントの連鎖（各境界ノードのセレクターを外側から順に並べた配列）。メインドキュメント内のノードでは省略します。 |
+| `ref` | 生成元の観測に対して有効な参照です。 |
+| `value` | 現在の入力値です。機密フィールドでは決して報告しません。 |
+| `selection` | プラットフォームが選択範囲を報告するフォーカス中フィールドや編集ホスト内で選択されているテキストです。選択範囲が折りたたまれているときは省略し、機密フィールドでは決して報告しません。 |
+| `testId` | プラットフォームが付与するノードのテスト ID です（ドキュメントプラットフォームではプロジェクトの test-id 属性値、iOS ではアクセシビリティ識別子、Android ではリソース ID、デスクトップではオートメーション ID）。`testId` クエリはこのフィールドに対して解決します。エンジンはプラットフォーム固有の名前空間を除いた ID にも一致させて構いません。 |
+| `inputPurpose` | フィールドが受け取る入力の用途で、どのシークレットを入力できるかを決めます。 |
+| `states.pressed` | トグルボタンの押下状態です。 |
+| `states.secure` | 値を決して観測してはならないフィールドを示します。 |
+| `states.expanded` | プラットフォームが展開状態を報告する場合にのみ存在します。欠落は「展開できない」または「プラットフォームが報告しない」ことを意味し、決して「折りたたまれている」ことを意味しないため、Playwright のロールセレクターと同様に `role` クエリの `expanded: false` ではスキップされます。モバイルエンジンは React Native の iOS アクセシビリティ値からのみこれを読み取るため、Android のスピナーやネイティブ iOS のディスクロージャーには存在しません。 |
+| `states.readonly` | 読み取り専用状態を持ち、かつ Android のようにプラットフォームがそれを把握できるノードにのみ存在します。欠落は `false` ではなく読み取れる状態がないことを意味します。Web では Playwright の `getReadonly` の判定に従います（input・textarea・select は `readonly` 属性、ARIA ロールが `aria-readonly` を持つ要素はその属性、その他の編集ホストは `false`）。 |
+| `states.empty` | ノードが空であるかどうかです。Web では Playwright の `toBeEmpty` と同じ基準（input・textarea は生の値、その他の要素は前後空白を除いたテキストコンテンツ）です。デバイスではテキストフィールドはその値、その他のノードはサブツリー内のテキストと値で判定します。`locate` が返すノードにのみ報告し、観測や機密フィールドでは決して報告しません。欠落はエンジンが判定していないことを意味します。 |
+| `level` | 見出しノードのレベル（ドキュメントプラットフォームでは `1` から `6`）、またはリスト項目・行・ツリー項目が宣言するレベルです。それ以外では省略します。 |
+| `attributes` | `getAttribute` が読み取るプラットフォーム属性です。 |
+| `rect` | すべてのノードについて、`ViewportPoint` と同じ空間であるトップレベルビューポートの CSS ピクセル単位でのノードのボックスです。子ドキュメントを自身のビューポート基準で計測するエンジンは、報告前に境界要素の分だけボックスをずらしてください。 |
+| `origin` | ノード内オフセットの基準点が `rect` の左上隅でない場合の、`rect` 空間上の基準点です（ドキュメント要素のボーダー内側にあるパディングボックスや、フレームが `rect` をクリップした元のボックスの角など）。`tap({ position })` はこれにオフセットを加えます。 |
+| `selector` | プラットフォームが持つ場合、自身のドキュメント内でノードを指し示すプラットフォームセレクターです。意味的ではなく構造的であり、ノード名を変えるコンテンツ変更にも耐えるため、ランナーが後続実行でのノード再検索用に保存することがあります。ノードの同一性の一部ではないため、解決結果は使用前に必ず再検証されます。ノードまたはその祖先を識別する属性を起点とし、上に要素が挿入されるとずれるドキュメントルートからの位置パスは避けて省略してください。 |
+| `framePath` | 入れ子になったドキュメントを囲む境界ノードのセレクター列（外側から内側へ）。メインドキュメントのノードでは省略します。 |
+| `childrenOutOfView` | 長いリストのスクロール外の行のように、完全に画面外にあるためエンジンが `children` から省いた子要素の数です（スクロールすれば後続の観測に現れます）。読み取ったすべての子が列挙されている場合は省略します。ハーネスはノード行に `(1125 more out of view)` と表示し、モデルが列挙された行をリスト全体と誤認しないようにします（`e2e` 0.27.0 から利用可能）。 |
 
 ### 観測フィールドの上限
 
-| 定数 | 値 | 制限するフィールド |
+| 定数 | 値 | 切り詰め対象 |
 | --- | --- | --- |
 | `OBSERVED_NAME_LIMIT` | 256 | `name` |
-| `OBSERVED_TEXT_LIMIT` | 512 | `text` と、エンジンが切り詰める `value` や `selection` |
+| `OBSERVED_TEXT_LIMIT` | 512 | `text`、およびエンジンが切り詰める `value`・`selection` |
 
-- 観測フィールドを切り詰めるエンジンは、上限ちょうどで切ります。上限と同じ長さのフィールドは切り詰められた可能性があります。短いもの、またはエンジンが全体を残した長いものは完全です。
-- 先頭を残し、末尾を切ってください。
-- 単一ノードの読み取りに上限はなく、常に完全な値を返します。
+- 観測フィールドを切り詰めるエンジンは、ちょうどその上限で切り詰めてください。上限とちょうど同じ長さのフィールドは切り詰められた可能性があり、それより短いもの、またはエンジンがそのまま残した長いものは完全な値です。
+- 先頭を残して末尾を切り捨ててください。
+- 単一ノードの読み取りには上限がなく、常に完全な値を返します。
 
-### 検索
+### クエリ
 
-`selector` 式は、プラットフォーム固有のセレクター文字列を持ちます。`frame` は検索範囲を入れ子のドキュメント内に限定します。
-
-`scope` を持つ `selector` は、プラットフォームがセレクターを連鎖させるのと同じように、スコープが一致した各ノードを起点として実行されます。`scope` は `e2e` 0.27.0 から利用できます。Web エンジンは Playwright の `scope.locator(selector)` を使い、`resolveExpression` はスコープの子孫を検索します。`browser.locator(selector, { within })` は [`expressionOf`](#extensions) を通してこれを組み立てます。式を自前で解決するエンジンは `scope` を尊重する必要があります。無視すると画面全体に一致してしまいます。
+`LocatorExpression` は `query`、`filter`、`index`、`union` の各種別に加えて、プラットフォームセレクターや入れ子ドキュメント・WebView 内のクエリのように共通語彙に言葉がない対象のための拡張ノード `custom` を 1 つ持ちます。
 
 ```ts
 export type QueryKind = 'role' | 'label' | 'placeholder' | 'text' | 'displayValue' | 'testId';
+
+export interface CustomLocatorExpression {
+  readonly kind: 'custom';
+  readonly type: string;
+  readonly value: JsonValue;
+  readonly source?: LocatorExpression;
+  readonly scope?: LocatorExpression;
+}
 ```
 
-`visible: true` を持つ `SemanticQuery` は、`states.hidden` が false のノードだけに一致する必要があります。`getByText('x', { visible: true })` と `toBeVisible()` が食い違わないよう、`SemanticNode` に報告するのと同じ判定を使ってください。スコープ、フィルター、インデックスの下など、式のどこに検索があっても適用します。
+| フィールド | 説明 |
+| --- | --- |
+| `type` | `selector` や `frame` のような、この種別のノードに対するエンジン側の名前です。 |
+| `value` | JSON 形式のノードのペイロードです。 |
+| `source` | フレーム内や WebView 内のクエリなど、このノードが包む式です。 |
+| `scope` | このノードが実行されるスコープで、`scope` が一致した各ノードを起点にします。 |
 
-## 関連ページ
+- コアは `custom` ノードをそのまま `locate` に渡し、`type` や `value` は読みません。説明文の生成、秘匿、不在チェックのために `source` と `scope` は走査します。
+- `scope` を持つノードは、プラットフォームがセレクターを連結するのと同じように、`scope` が一致した各ノードを起点に実行されます。Web エンジンの `screen.locator(selector, { within })` は [`customLocator`](#context-and-screen-members) でこれを構築し、`resolveExpression` は `scope` の子孫を `custom` オプションへ渡します。
+- 式を独自に解決するエンジンはすべての `scope` を尊重する必要があります。無視すると画面全体に一致してしまいます。
 
-[エンジン](/engines)では実装方法を比較しています。[エンジンを作る](/writing-an-engine)では `defineEngine` を順に説明し、[エンジンサーバー](/reference/engine)では別のプロセス、マシン、言語で動かします。`@e2e-dev/web`（[リファレンス](/reference/web)）と `@e2e-dev/mobile`（[リファレンス](/reference/mobile)）は、同じ公開 `defineEngine` でこの契約を実装しています。
+`visible: true` を持つ `SemanticQuery` は、`states.hidden` が `false` のノードのみに一致させる必要があります。`getByText('x', { visible: true })` と `toBeVisible()` が食い違わないよう、エンジンが `SemanticNode` に報告するのと同じ述語を使ってください。スコープ、フィルター、インデックスの配下を含め、式中のどの位置にあるクエリにもこれを適用してください。
+
+## 関連項目
+
+[エンジン](/engines)ではエンジンの構築方法を比較しています。
+[エンジンの作成](/writing-an-engine)では `defineEngine` の手順を解説しています。
+`@e2e-dev/web`（[リファレンス](/reference/web)）と `@e2e-dev/mobile`（[リファレンス](/reference/mobile)）は、同じ公開 `defineEngine` でこの契約を実装しています。

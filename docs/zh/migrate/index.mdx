@@ -1,7 +1,7 @@
 ---
 title: 迁移到 e2e
 sidebarTitle: 概览
-description: "逐个测试将 Playwright、Cypress、Selenium、Appium、Detox、Maestro 或 TesterArmy 测试套件手动或借助编码智能体迁移到 e2e。"
+description: "逐个测试将 Playwright、Cypress、Selenium、Appium、Detox、Maestro、XCUITest 或 TesterArmy 测试套件手动或借助编码智能体迁移到 e2e。"
 ---
 
 迁移指南将某个测试运行器的配置、API 和命令映射到 e2e。它也会列出 e2e 尚未具备的功能：哪些已有计划、哪些没有时间表、哪些是 e2e 有意不提供的功能，并在存在替代方案时说明。没有替代方案的测试应保留在旧运行器中。逐个迁移测试时，保持旧测试套件已安装，让两个测试套件都始终通过。
@@ -26,6 +26,9 @@ description: "逐个测试将 Playwright、Cypress、Selenium、Appium、Detox�
   </Card>
   <Card title="Maestro" icon="/images/integrations/maestro.svg" href="/migrate/maestro">
     移动端。将 YAML 流程改为 TypeScript 测试。
+  </Card>
+  <Card title="XCUITest" icon="/images/integrations/xcuitest.png" href="/migrate/xcuitest">
+    iOS。将 Swift UI 测试改为 TypeScript 测试，保留现有的 `.app` 构建和标识符。
   </Card>
   <Card title="TesterArmy" icon="/images/integrations/testerarmy.png" href="/migrate/testerarmy">
     网页端和移动端。将已保存的测试改为仓库中的智能体步骤。

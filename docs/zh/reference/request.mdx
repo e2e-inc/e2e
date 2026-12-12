@@ -68,7 +68,7 @@ const found = await request.get('/api/orders?reference=r1');
 
 ### `WebResponse`
 
-`request` 返回的 HTTP 响应。网页端引擎的 `route.fetch()` 返回同一类型。[`browser.waitForResponse`](/reference/web#waitforresponse) 返回 `PageResponse`，它在 `WebResponse` 上增加 `request`。
+`request` 返回的 HTTP 响应。网页端引擎的 `route.fetch()` 返回同一类型。[`context.waitForResponse`](/reference/web#waitforresponse) 返回 `PageResponse`，它在 `WebResponse` 上增加 `request`。
 
 | 成员 | 类型 |
 | --- | --- |
@@ -80,8 +80,8 @@ const found = await request.get('/api/orders?reference=r1');
 | `json<T>()` | `Promise<T>` |
 
 - `redirect` 为 `'follow'` 时，`url` 是重定向后的 URL；为 `'manual'` 时，则是请求的 URL。
-- `headers` 的名称均为小写。多个 `set-cookie` 值以 `\n` 连接。`browser.waitForResponse` 会省略 Cookie 响应头。
-- 如果无法读取响应体，`request` 调用本身会以 `ACTION_FAILED` 拒绝。如果 `route.fetch()` 或 `browser.waitForResponse()` 返回的响应无法读取响应体，其 `body()`、`text()` 和 `json()` 方法会以 `ACTION_FAILED` 拒绝。`browser.waitForResponse()` 可能在响应体传输完成前返回，因此这些方法可能仍需等待。
+- `headers` 的名称均为小写。多个 `set-cookie` 值以 `\n` 连接。`context.waitForResponse` 会省略 Cookie 响应头。
+- 如果无法读取响应体，`request` 调用本身会以 `ACTION_FAILED` 拒绝。如果 `route.fetch()` 或 `context.waitForResponse()` 返回的响应无法读取响应体，其 `body()`、`text()` 和 `json()` 方法会以 `ACTION_FAILED` 拒绝。`context.waitForResponse()` 可能在响应体传输完成前返回，因此这些方法可能仍需等待。
 - `text()` 将响应体按 UTF-8 解码。如果响应体不是有效的 JSON，`json()` 会以 `SyntaxError` 拒绝。解析结果在未指定类型时类型为 `unknown`。指定的类型不会被检查，请使用 [`toMatchSchema`](/reference/expect#matching-a-schema) 验证。
 - 使用 [`toBeOK`](/reference/expect#tobeok) 检查 2xx 状态，或用值匹配器检查具体状态，例如 `expect(response.status).toBe(201)`。
 
@@ -91,7 +91,7 @@ const found = await request.get('/api/orders?reference=r1');
 
 - 以 `/` 开头的路径从源站根目录开始。若 `app.url` 为 `https://example.com/shop`，`/api/orders` 会访问 `https://example.com/api/orders`。要保留基础路径，请写 ``request.get(`${app.baseUrl}/api/orders`)``。
 - 调用在运行器进程中执行，使用运行器所在的网络。运行器无法访问的应用，`request` 也无法访问，例如位于虚拟机中、运行器只能操作其中浏览器的应用。
-- 网页端引擎的 `headers` 和 `basicAuth` 选项只作用于浏览器。请在调用的 `headers` 中传入相同的值。
+- 网页端引擎的 `headers` 和应用的 `basicAuth` 只作用于浏览器。请在调用的 `headers` 中传入相同的值。
 
 | 错误 | 触发条件 |
 | --- | --- |

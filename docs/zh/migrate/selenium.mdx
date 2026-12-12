@@ -61,13 +61,13 @@ assertEquals("Welcome back, admin!",
 import { test } from '@e2e-dev/web';
 import { expect, credentials } from 'e2e';
 
-test('signs in', async ({ app, screen, browser }) => {
+test('signs in', async ({ app, screen, context }) => {
   const admin = credentials.user('admin');
   await app.open('/login');
   await screen.getByLabel('Username').fill(admin.username);
   await screen.getByLabel('Password').fill(admin.password);
   await screen.getByRole('button', 'Sign in').tap();
-  await expect(browser).toHaveURL('/dashboard');
+  await expect(context).toHaveURL('/dashboard');
   await expect(screen.getByRole('status')).toHaveText('Welcome back, admin!');
 });
 ```
@@ -76,25 +76,27 @@ test('signs in', async ({ app, screen, browser }) => {
 
 | Selenium | e2e |
 | --- | --- |
-| `driver.get(url)`、`navigate().back()`、`.forward()`、`.refresh()` | `app.open(path)`、`app.back()`、`browser.forward()`、`browser.reload()` |
-| `getCurrentUrl()`、`getTitle()`、`manage().addCookie`、`getScreenshotAs` | `browser.url()`、`browser.title()`、`browser.setCookies`、`app.screenshot('label')` |
+| `driver.get(url)`、`navigate().back()`、`.forward()`、`.refresh()` | `app.open(path)`、`app.back()`、`context.forward()`、`context.reload()` |
+| `getCurrentUrl()`、`getTitle()`、`manage().addCookie`、`getScreenshotAs` | `context.url()`、`context.title()`、`context.setCookies`、`app.screenshot('label')` |
 | `element.getScreenshotAs()`、`getFullPageScreenshotAs()` | `locator.screenshot('label')`、`app.screenshot('label', { fullPage: true })`。`fullPage` 自 `e2e` 0.27.0 起可用，且需要 `@e2e-dev/web` 0.18.0 |
-| `By.id('x')` | `browser.locator('#x')`，ID 包含 `:`、`.`、`$` 或以数字开头时使用 `'[id="x"]'` |
-| `By.name`、`By.cssSelector`、`By.xpath` | `browser.locator('[name="x"]')`、`browser.locator('css or xpath')` |
+| `By.id('x')` | `screen.locator('#x')`，ID 包含 `:`、`.`、`$` 或以数字开头时使用 `'[id="x"]'` |
+| `By.name`、`By.cssSelector`、`By.xpath` | `screen.locator('[name="x"]')`、`screen.locator('css or xpath')` |
 | `By.linkText`、`By.partialLinkText` | `screen.getByRole('link', { name })`、`name: /part/` |
 | `findElements(...).size()`、`.get(n)` | `await locator.count()`、`locator.nth(n)` |
-| `element.findElement(By.cssSelector)`、WebdriverIO 的 `$('a').$('b')` | `browser.locator('b', { within: a })`，其中 `a` 是一个定位器，自 `e2e` 0.27.0 和 `@e2e-dev/web` 0.18.0 起可用。更早版本接受单个选择器：`browser.locator('a >> b')` |
+| `element.findElement(By.cssSelector)`、WebdriverIO 的 `$('a').$('b')` | `screen.locator('b', { within: a })`，其中 `a` 是一个定位器，自 `e2e` 0.27.0 和 `@e2e-dev/web` 0.18.0 起可用。更早版本在 `browser` 测试夹具上接受单个选择器：`browser.locator('a >> b')` |
 | `.click()`、`.clear()`、`Actions.moveToElement`、`Actions.dragAndDrop` | `.tap()`、`.clear()`、`.hover()`、`.dragTo(target)` |
 | `.sendKeys('text')` | `.fill('text')` 替换内容，`.pressSequentially('text')` 追加内容 |
 | `.sendKeys(Keys.ENTER)`、`Actions.keyDown(CONTROL).sendKeys('a')` | `.press('Enter')`、`.press('ControlOrMeta+a')` |
 | 文件输入框上的 `.sendKeys(path)`、`new Select(el).selectByVisibleText` | `.setInputFiles(path)`、`.selectOption({ label })` |
 | `.getText()`、`.isDisplayed()`、`.getDomAttribute(name)` | `.textContent()`、`.isVisible()`、`.getAttribute(name)` |
 | `.getAttribute('value')`、`.getAttribute('checked')` | `.inputValue()`、`.isChecked()`。e2e 的 `.getAttribute()` 读取 DOM 特性，而非属性 |
-| `wait.until(visibilityOf(...))`、`textToBe(...)`、`urlContains(...)` | `expect(locator).toBeVisible()`、`.toHaveText(...)`、`expect(browser).toHaveURL(/.../)` |
-| `switchTo().frame()`、`switchTo().alert().accept()` | `browser.frameLocator('#frame')`、在操作前调用 `browser.onDialog('accept')` |
+| `wait.until(visibilityOf(...))`、`textToBe(...)`、`urlContains(...)` | `expect(locator).toBeVisible()`、`.toHaveText(...)`、`expect(context).toHaveURL(/.../)` |
+| `switchTo().frame()`、`switchTo().alert().accept()` | `screen.frameLocator('#frame')`、在操作前调用 `context.onDialog('accept')` |
 | `switchTo().window(handle)`、`getWindowHandles()`、`switchTo().newWindow()` | 无需切换：每个标签页都是可以直接驱动的屏幕。使用 `context.screens()`、`context.newScreen()`，对于应用打开的标签页使用 `context.waitForScreen(() => trigger)`，参阅[标签页](/reference/web#tabs) |
 | 一个测试中使用两个驱动、WebdriverIO 的 `multiremote` | 在测试上设置 `sessions: ['reviewer']`，然后调用 `await context.create({ name: 'reviewer', session: 'reviewer' })`，参阅[在一个测试中模拟两个用户](/authentication#two-users-in-one-test) |
-| `executeScript(script, args)` | `browser.evaluate(fn, arg)`，输入和输出仅限 JSON |
+| `getCapabilities().getBrowserName()`、`getBrowserVersion()`、WebdriverIO 的 `browser.capabilities` | [`context.metadata.browser`](/reference/web#metadata)（值为 `chromium`、`firefox` 或 `webkit`，不包含浏览器品牌）以及 `context.metadata.version` |
+| `getCapabilities().getPlatformName()` | 运行器本机浏览器使用 `process.platform`；托管浏览器使用 `context.evaluate(() => navigator.platform)` |
+| `executeScript(script, args)` | `context.evaluate(fn, arg)`，输入和输出仅限 JSON |
 | 页面对象 | 通过 `test.extend` 定义的测试夹具，或 `agent.act` 的目标，参阅[页面对象](/page-object-model) |
 
 ## e2e 尚未提供的功能
@@ -105,19 +107,19 @@ test('signs in', async ({ app, screen, browser }) => {
 
 | Selenium | 当前替代方式 |
 | --- | --- |
-| `executeScript(script, element)`、`getDomProperty`、`getCssValue` | `.tap()` 或 `.scrollIntoView()` 等定位器操作，或配合 CSS 选择器使用 `browser.evaluate` |
+| `executeScript(script, element)`、`getDomProperty`、`getCssValue` | `.tap()` 或 `.scrollIntoView()` 等定位器操作，或配合 CSS 选择器使用 `context.evaluate` |
 | `ChromeOptions.addArguments`、`setBinary`、`Proxy`、`acceptInsecureCerts` | 使用这些标志启动 Chrome 或 Edge，再通过 `web({ connect })` 连接 |
 | `@BeforeSuite`、`@AfterSuite`、pytest 会话作用域测试夹具、WebdriverIO 的 `onPrepare` | 每次运行执行一次：`app.command` 启动的脚本，或包装 `e2e run` 的脚本。每个文件执行一次：`beforeAll` 和 `afterAll`。登录：保存会话的顶层 `test.setup` |
 | 网页端的 BrowserStack 或 Sauce Labs | 如果厂商提供 CDP 端点，使用你自己的[浏览器提供方](/reference/web#write-a-provider) |
-| `manage().logs()`、请求监听器、地理位置 | 在 `browser.addInitScript` 中修改页面，在 `browser.route` 中记录请求 |
-| `setNetworkConditions` | 离线场景可在 `browser.route` 中中止请求。不支持带宽限制或延迟，请将这些测试留在 Selenium 中 |
+| `manage().logs()`、请求监听器、地理位置 | 在 `context.addInitScript` 中修改页面，在 `context.route` 中记录请求 |
+| `setNetworkConditions` | 离线场景使用 [`context.setNetwork('offline')`](/reference/web#setnetwork)。不支持带宽限制或延迟，请将这些测试留在 Selenium 中 |
 
 ### 暂未提供
 
 | Selenium | 当前替代方式 |
 | --- | --- |
 | `new RemoteWebDriver(gridUrl)`、远程节点上的 Firefox 或 Safari | 使用 `web({ connect })` 连接 CDP 端点。在本地运行 `firefox` 和 `webkit` 测试目标 |
-| `getPageSource()`、`getLocalStorage()`、`getSessionStorage()` | `browser.evaluate`，例如 `() => localStorage.getItem('k')` |
+| `getPageSource()`、`getLocalStorage()`、`getSessionStorage()` | `context.evaluate`，例如 `() => localStorage.getItem('k')` |
 | Java、Python、C# 或 Ruby 绑定 | 测试使用 TypeScript 或 JavaScript |
 
 ### 不计划支持
@@ -126,7 +128,7 @@ test('signs in', async ({ app, screen, browser }) => {
 | --- | --- |
 | Cucumber 功能文件 | 将每个场景改写为测试。一个步骤通常适合对应一个 `agent.act` 目标 |
 | `Thread.sleep`、`Actions.pause`、`wait.until(elementToBeClickable(...))` | 对所等待的状态使用定位器断言。每个操作都会等待其节点 |
-| 对话框打开后调用 `switchTo().alert()`、`alertIsPresent()` | 在打开对话框的操作前调用 `browser.onDialog(handler)` |
+| 对话框打开后调用 `switchTo().alert()`、`alertIsPresent()` | 在打开对话框的操作前调用 `context.onDialog(handler)` |
 | 真正的 Safari、IE 模式 | `webkit` 是最接近 Safari 的构建。将 IE 模式测试留在 Selenium 中 |
 | `executeCdpCommand`、`DevTools.send`、接收驱动的 SDK | 将这些测试留在 Selenium 中。原始驱动调用不会被记录或脱敏 |
 | Allure 报告 | 将 `junit` 报告器的 XML 交给 Allure，或使用 `htmlReporter()` |
@@ -134,7 +136,7 @@ test('signs in', async ({ app, screen, browser }) => {
 ## 有意保留的差异
 
 - `findElement` 取第一个匹配项。e2e 在匹配多个节点时会以 `LOCATOR_AMBIGUOUS` 失败，因此请使用 `.filter()`、`.first()` 或 `.nth()` 缩小范围。
-- 没有隐式等待。操作和断言会自行等待，最长分别为 `actionTimeout` 和 `assertionTimeout`。
+- 没有隐式等待。操作和断言会自行等待，最长分别为 `actionTimeout` 和 [`expect.timeout`](/reference/config#expect-timeout)。
 - 每个测试都会获得新的浏览器上下文，而非共享驱动。要只登录一次，请使用 `test.setup` 和 `{ session }`，参阅[身份验证](/authentication)。
 - 页面尺寸来自 `web({ viewport })`，而非 `setSize` 或 `maximize()`。
 
