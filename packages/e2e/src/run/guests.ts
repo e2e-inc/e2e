@@ -8,7 +8,7 @@
 import { existsSync } from 'node:fs';
 import { copyFile, mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { hostedVideoUrl } from '@e2e-dev/core/lib/engine/recording';
+import { hostedVideoUrl } from '@e2e-dev/core/lib/internal/urls';
 import { markAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { classifyError, classifyErrors, InfrastructureError, TestError, withHint, type E2EError } from '@e2e-dev/core/lib/internal/errors';
 import { keeps, type Keep } from '@e2e-dev/core/lib/internal/recording-modes';

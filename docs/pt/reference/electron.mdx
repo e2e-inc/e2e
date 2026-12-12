@@ -257,7 +257,7 @@ Nenhuma das duas camadas pode definir `ELECTRON_RUN_AS_NODE` nem
 | `keyboard` | `type` e `press` no que estiver com o foco em uma janela: [`screen.keyboard`](/reference/screen#keyboard) na janela dessa tela, o agente na janela ativa. |
 | `screens` | Cada janela é uma [tela do `context` do teste](/reference/context): `context.screens()` e `context.waitForScreen()`, e em cada tela `title`, `url`, `locator`, `evaluate`, `isClosed`, `activate` e `close`. Sem `newScreen`: só o app abre uma janela. `context.create()` inicia um segundo processo do app com um diretório de dados do usuário próprio. |
 | `locate` | Toda consulta de `screen`, e seletores CSS por [`electron.locator`](#locator). |
-| `readStyle`, `viewportIntersection` | Declarados: valores CSS computados de um nó, e [`toBeInViewport`](/reference/expect#tobeinviewport). |
+| `measureViewportIntersection` | [`toBeInViewport`](/reference/expect#tobeinviewport). |
 | `validateApp` | Veja [O app em teste](#the-app-under-test). |
 | `session` | `back`, `restart`, `reset` e os verbos de aba do agente, que alternam entre janelas e fecham janelas. Sem `open`: `app.open()` é atendido com `restart`, uma nova inicialização. O agente não consegue fechar a única janela do app. |
 | `artifacts` | Capturas de tela da janela, ou, com `fullPage`, da página inteira, com os campos de senha pintados de preto, e vídeo como `video/video.webm`. Uma gravação que um teste inicia depois, na mesma tentativa, é `video/video-part<n>.webm`. |

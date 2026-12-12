@@ -141,7 +141,13 @@ mobile({ platform: 'ios', device: ['iPhone 17', 'iPhone 17 Pro'] });
   newest OS, then name order. A stopped Android emulator reports no OS
   version, so the name decides.
 - A `DeviceProvider` leases hosted devices instead, one per worker slot at
-  `prepare`, and holds each lease until the run ends.
+  `prepare`, and holds each lease until the run ends. If `prepare` fails
+  part-way, it closes the sessions it warmed and releases every lease
+  within 30 seconds. The error names each lease it could not release and
+  each session whose close did not finish; a session whose close was
+  refused is named only when `DeviceProvider.release()` failed too.
+  (Available from `@e2e-dev/mobile` 0.14.0; earlier releases
+  only logged them.)
 - `context.closeApp()` ends the agent-device session, so another session can
   take the device.
 - Two workers never drive the same device, as long as each `device` entry
@@ -235,7 +241,12 @@ moved. Raise it for slower transitions.
 
 - An unmoved control is acted on at once only when keyboard visibility is
   unchanged. Opening or closing the keyboard also uses the remaining budget.
-- A screen swipe in a test waits out the remaining budget before scrolling.
+- A screen swipe in a test waits out the remaining budget. Within one
+  `screen.scrollUntilVisible()` call, the first swipe uses that budget and
+  repeat swipes cap it at 500 ms. Checking for the target counts toward
+  the wait. Later taps still use `transition`. Available from
+  `@e2e-dev/mobile` 0.14.0 and `e2e` 0.27.0. Earlier versions used the full
+  budget for every swipe.
 
 If the control changes during the wait, the action finds it again within its timeout before acting.
 
@@ -1601,6 +1612,7 @@ export interface DeviceSelection {
 `MobileEngine`, `MobileOptions`, `MobilePlatform`, `DevicePermission`, `LaunchPermissions`,
 `PermissionState`, `DeviceClientConfig`, `DeviceConnection`, `DeviceDaemon`,
 `DeviceProvider`, `DeviceLease`, `DeviceReleaseContext`, `DeviceRequest`,
+`ProviderRecordContext`, `ProviderRecording`, `ProviderRecordingResult`, `ProviderRecordingStopContext`,
 `Device`, `DeviceSession`, `DeviceSessionClient`, `DeviceSelection`, `DeviceOrientation`, `BiometricSensor`, `ForegroundApp`,
 `FoldPose`, `InstallAppOptions`, `InstalledApp`, `OpenAppOptions`, `MobileContext`, `MobileMetadata`,
 `MobileScreen`, and `MobileKeyboard` are exported from

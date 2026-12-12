@@ -203,6 +203,7 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
       cleanupTimeout: options.config.cleanupTimeout,
       runErrors: this.runErrors,
       redactTitle: staticSecretLedger(options.config.allSecrets).redact,
+      activeConfig: options.config,
       debug: this.debug,
     });
     this.storedRecordings = storedRecordingsFor(options.config.cache);
