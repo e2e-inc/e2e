@@ -808,6 +808,7 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     '>=0.26.0 <=0.26.9',
     '>=0.28.0 <0.27.5',
     '0.26.0 || >1 <1',
+    '0.26.0 || >0.27.0 <0.27.1',
   ])('refuses to scaffold createTest when package.json pins an older or empty e2e range (%s)', async (spec) => {
     writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'old-app', type: 'module', devDependencies: { e2e: spec } }));
     expect(await init(dir, { yes: true, gateway: 'none', skills: [], mcp: [] })).toMatchObject({ exitCode: 2, result: 'invalid-project' });

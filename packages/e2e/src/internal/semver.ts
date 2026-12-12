@@ -110,30 +110,23 @@ export function specAdmitsAtLeast(spec: string, floor: Version): boolean | undef
   return false;
 }
 
+/**
+ * Test the first version allowed by every lower bound. If npm excludes
+ * that prerelease, the corresponding stable release is the next candidate.
+ */
 function setAdmitsAtLeast(set: readonly Comparator[], floor: Version): boolean {
-  let lower = floor;
-  let lowerInclusive = true;
-  for (const { operator, version: bound } of set) {
+  let first = floor;
+  for (const { operator, version } of set) {
     if (operator !== '>=' && operator !== '>' && operator !== '=') continue;
-    const order = compareVersions(bound, lower);
-    if (operator === '=' && (order < 0 || (order === 0 && !lowerInclusive))) return false;
-    if (order > 0) {
-      lower = bound;
-      lowerInclusive = operator !== '>';
-    } else if (order === 0 && operator === '>') {
-      lowerInclusive = false;
-    }
+    const candidate = operator === '>' ? nextVersion(version) : version;
+    if (compareVersions(candidate, first) > 0) first = candidate;
   }
-  for (const { operator, version: bound } of set) {
-    if (operator !== '<' && operator !== '<=' && operator !== '=') continue;
-    const order = compareVersions(bound, lower);
-    if (operator === '<') {
-      if (order <= 0) return false;
-    } else if (order < 0 || (order === 0 && !lowerInclusive)) {
-      return false;
-    }
-  }
-  return true;
+  return setSatisfies(first, set) || (first.prerelease.length > 0 && setSatisfies({ ...first, prerelease: [] }, set));
+}
+
+/** The immediate successor in SemVer order, including prereleases the set may admit. */
+function nextVersion({ major, minor, patch, prerelease }: Version): Version {
+  return prerelease.length === 0 ? release(major, minor, patch + 1, ['0']) : release(major, minor, patch, [...prerelease, '0']);
 }
 
 function parseComparatorSet(text: string): Comparator[] | undefined {
