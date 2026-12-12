@@ -323,16 +323,15 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
     this.extra.clear();
     for (const surface of [this.primary, ...extra]) this.runtime.open.delete(surface);
     const budget = options.timeoutMs === undefined ? options.signal : AbortSignal.any([options.signal, AbortSignal.timeout(options.timeoutMs)]);
-    try {
-      await Promise.all([
-        raceAbort(Promise.allSettled(this.pending), budget, 'stopping an open under way').catch(() => undefined),
-        ...extra.map((surface) => surface.dispose({ signal: options.signal, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }) }).catch(() => undefined)),
-        this.primary.dispose(options),
-      ]);
-    } finally {
-      const release = this.releaseClaim;
-      if (release !== undefined) this.primary.whenSettled(release);
-    }
+    const results = await Promise.allSettled([
+      raceAbort(Promise.allSettled(this.pending), budget, 'stopping an open under way').catch(() => undefined),
+      this.primary.dispose(options),
+      ...extra.map((surface) => surface.dispose({ signal: options.signal, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }) })),
+    ]);
+    const release = this.releaseClaim;
+    if (release !== undefined) this.primary.whenSettled(release);
+    const failed = results.find((result) => result.status === 'rejected');
+    if (failed) throw failed.reason;
   }
 }
 
