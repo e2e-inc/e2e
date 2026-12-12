@@ -25,7 +25,7 @@ import { ModelUsage, reasoningField, tokenFields } from './usage.ts';
  * node to become actionable before the failure goes back to the model. A tap
  * under a consent overlay would otherwise sit in the engine's actionability
  * retry for the whole `actionTimeout` before the model learns anything, when
- * the useful answer — what is in the way — is known within seconds.
+ * the useful answer - what is in the way - is known within seconds.
  * Navigation keeps the full budget: a slow page really can take that long to
  * load.
  */
@@ -39,8 +39,8 @@ export interface StepAccountingOptions {
   readonly maxModelCalls: number;
   /** Bytes of trusted agent context every model turn resends; a fixed cost the metrics carry. */
   readonly contextBytes: number;
-  /** Supply a per-call signal when accounting is shared across attachment calls. */
-  readonly callSignal?: () => AbortSignal;
+  /** Supply a per-call signal when accounting is shared across session or attachment calls. */
+  readonly callSignal?: () => AbortSignal | undefined;
 }
 
 export class StepAccounting {
@@ -114,7 +114,7 @@ export class StepAccounting {
 
   /**
    * Records the first hard stop. Timeout and cancellation also abort the step
-   * signal — there is nothing left for the executor to say. Budget exhaustion
+   * signal - there is nothing left for the executor to say. Budget exhaustion
    * does not: the executor may still catch it and conclude with its own
    * analysis (which the verdict mapping stamps with the runtime code), bounded
    * by the deadline either way.
@@ -215,7 +215,10 @@ export class StepAccounting {
 
   /** Every operation inside a replayed span is the test's, navigation included; outside it, the agent's. */
   private stamped(operation: EngineCall): EngineCall {
-    return this.inReplay ? { ...operation, origin: 'test' } : operation;
+    const perCall = this.callSignal?.();
+    const signal = perCall === undefined ? operation.signal : AbortSignal.any([operation.signal, perCall]);
+    const origin = this.inReplay ? ('test' as const) : operation.origin;
+    return signal === operation.signal && origin === operation.origin ? operation : { ...operation, signal, origin };
   }
 
   /** Marks the span in which the step's actions come from a recorded trace rather than the model. */

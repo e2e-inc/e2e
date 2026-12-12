@@ -2,8 +2,9 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -110,12 +111,7 @@ test('completes checkout', async ({ ${fixtures} }) => {
 
 /** Runs one step command from the project directory. */
 function e2e(dir: string, ...args: string[]) {
-  const result = spawnSync(process.execPath, [CLI, ...args], {
-    cwd: dir,
-    env: ENV,
-    encoding: 'utf8',
-    timeout: 30_000,
-  });
+  const result = spawnSync(process.execPath, [CLI, ...args], { cwd: dir, env: ENV, encoding: 'utf8', timeout: 30_000 });
   expect(result.error).toBeUndefined();
   return result;
 }
@@ -239,6 +235,55 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
     expect(await held.exited).toBe(0);
   });
 
+  it('drives a held test through e2e session with CLI wording and the standalone tools --json shape', async () => {
+    const dir = project(`await screen.pause(); ${STEP}`, CONFIG.replace('secrets: {', "secrets: { key: 'checkout',"));
+    const held = await pause(dir);
+    const sessionDir = mkdtempSync(path.join(os.tmpdir(), 'e2e-attach-cli-'));
+    chmodSync(sessionDir, 0o700);
+    const env = { ...ENV, E2E_SESSION_DIR: sessionDir, E2E_TELEMETRY_DISABLED: '1', E2E_UPDATE_CHECK_DISABLED: '1' };
+    const run = (status: number, ...args: string[]) => {
+      const result = spawnSync(process.execPath, [CLI, 'session', ...args], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
+      expect(result.status, `${args.join(' ')}\n${result.stdout}${result.stderr}`).toBe(status);
+      return result.stdout;
+    };
+
+    const session = (...args: string[]) => run(0, ...args);
+    try {
+      const { text } = JSON.parse(session('open', '--attach', held.id, '--json')) as { text: string };
+      expect(text).toContain('Use e2e session close to detach.');
+      expect(text).toContain('e2e session call observe lists its nodes.');
+      expect(text).not.toMatch(/open_session|close_session|call \{tool/);
+
+      const listed = JSON.parse(session('tools', '--json')) as { tools: { name: string; project: boolean; readOnly: boolean }[] };
+      expect(Object.keys(listed).toSorted()).toEqual(['ok', 'sessionId', 'target', 'tools']);
+      expect(listed.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(['observe', 'tap', 'run_code', '<secret:key>_status']));
+      expect(listed.tools.find((tool) => tool.name === '<secret:key>_status')).toMatchObject({ project: true, readOnly: true });
+
+      for (const suffix of ['status', 'unknown']) {
+        const reply = run(suffix === 'status' ? 0 : 2, 'call', `checkout_${suffix}`, '--json');
+        expect(reply).not.toContain('checkout');
+        expect(JSON.parse(reply)).toMatchObject({ ok: suffix === 'status', tool: `<secret:key>_${suffix}` });
+      }
+
+      const detail = JSON.parse(session('tools', 'tap', '--json')) as { tool: { name: string; description: string; inputSchema: { properties: Record<string, unknown> } } };
+      expect(Object.keys(detail).toSorted()).toEqual(['ok', 'sessionId', 'target', 'tool']);
+      expect(detail.tool.name).toBe('tap');
+      expect(detail.tool.description).not.toBe('');
+      expect(detail.tool.inputSchema.properties).toHaveProperty('target');
+
+      const runCode = session('tools', 'run_code');
+      expect(runCode).toContain('the ones e2e session open lists');
+      expect(runCode).not.toContain('open_session');
+
+      expect(session('call', 'start_recording')).toContain('e2e session close saves one still running.');
+      expect(JSON.parse(session('close', '--json'))).toMatchObject({ ok: true, closed: true });
+    } finally {
+      rmSync(sessionDir, { recursive: true, force: true });
+    }
+    expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
+    expect(await held.exited).toBe(0);
+  });
+
   it('redacts a displayed secret from the screen, tool results, and errors', async () => {
     const dir = project(`await app.open('/reset/${PASSWORD}'); await screen.pause();`);
     const held = await pause(dir);
@@ -358,6 +403,7 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
                 projectTools: [],
                 summary: '',
                 catalog: [],
+                tools: [],
                 observation: '',
               },
             };
@@ -394,6 +440,34 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
     }
   });
 
+  async function cancelStarted(client: Client, dir: string, session: string, tool: string, args: Record<string, unknown> = {}) {
+    const cancel = new AbortController();
+    const call = client.callTool({ name: 'call', arguments: { session, tool, args } }, { timeout: 25_000, signal: cancel.signal });
+    const cancelled = expect(call).rejects.toThrow();
+    try {
+      await vi.waitFor(() => expect(existsSync(path.join(dir, 'action-started'))).toBe(true), { timeout: 5_000 });
+    } finally {
+      cancel.abort();
+      await cancelled;
+    }
+  }
+
+  it('queues attached run_code until a cancelled project tool finishes', async () => {
+    const dir = project('await screen.pause();', CONFIG.replace("async () => 'ready'", `async (_, { abortSignal }) => {
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(new URL('./action-started', import.meta.url), '');
+      await new Promise(resolve => abortSignal.addEventListener('abort', resolve, { once: true }));
+      await new Promise(resolve => setTimeout(resolve, 300));
+      writeFileSync(new URL('./finished', import.meta.url), '');
+    }`));
+    const held = await pause(dir);
+    const { client } = await mcp(dir);
+    const { session } = await openSession(client, { attach: held.id });
+    await cancelStarted(client, dir, session, 'checkout_status');
+    const code = `return (await import('node:fs')).existsSync(${JSON.stringify(path.join(dir, 'finished'))});`;
+    expect((await invoke(client, 'call', { tool: 'run_code', args: { code } })).text).toContain('Returned: true');
+  });
+
   it('can observe the same session after cancelling an action in progress', async () => {
     const dir = project('await screen.pause();', `import { writeFileSync } from 'node:fs';
 ${CONFIG.replace('  video: true,', `  video: true,
@@ -413,20 +487,7 @@ ${CONFIG.replace('  video: true,', `  video: true,
       throw new Error(text);
     }
 
-    const cancel = new AbortController();
-    const call = client.callTool(
-      { name: 'call', arguments: { session, tool: 'tap', args: { target } } },
-      { timeout: 25_000, signal: cancel.signal },
-    );
-    const cancelled = expect(call).rejects.toThrow();
-
-    try {
-      await vi.waitFor(() => expect(existsSync(path.join(dir, 'action-started'))).toBe(true), { timeout: 5_000 });
-    } finally {
-      cancel.abort();
-      await cancelled;
-    }
-
+    await cancelStarted(client, dir, session, 'tap', { target });
     await vi.waitFor(() => expect(existsSync(path.join(dir, 'action-cancelled'))).toBe(true), { timeout: 5_000 });
     const observed = await invoke(client, 'call', { session, tool: 'observe' });
     expect(observed.isError, observed.text).toBe(false);
@@ -927,9 +988,9 @@ export default {
       expect(JSON.parse(reply)).toMatchObject({
         type: 'error',
         category: 'configuration',
-        message: expect.stringContaining(`e2e mcp (e2e 9.9.9) and e2e run (e2e ${version})`),
+        message: expect.stringContaining(`the session client (e2e 9.9.9) and e2e run (e2e ${version})`),
       });
-      expect(reply).toContain('Run the same e2e version for e2e mcp and e2e run.');
+      expect(reply).toContain('Run the same e2e version for both.');
     } finally {
       socket.destroy();
     }

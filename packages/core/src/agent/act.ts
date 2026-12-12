@@ -82,6 +82,8 @@ export interface DispatchSpec {
   readonly onAction?: ActionHook | undefined;
   /** Act only: the test's hook before each action. */
   readonly onBeforeAction?: BeforeActionHook | undefined;
+  /** Optional per-call cancellation signal when a host drives one step across independent calls. */
+  readonly callSignal?: (() => AbortSignal | undefined) | undefined;
 }
 
 /** Runs one `agent.act()` call as a harness-dispatched executor step. */
@@ -257,6 +259,7 @@ class ActDispatch {
         maxActions: resolveBoundedBudget(spec.maxSteps, agent.config.maxSteps, 'maxSteps'),
         maxModelCalls: resolveBoundedBudget(spec.maxModelCalls, agent.config.maxModelCalls, 'maxModelCalls'),
         contextBytes: new TextEncoder().encode(agent.agentContext ?? '').byteLength,
+        ...(spec.callSignal === undefined ? {} : { callSignal: spec.callSignal }),
       },
       observation: {
         // A file app's pixels can show a frame of another local file, which no tree lists and no rule can place.
@@ -339,7 +342,7 @@ class ActDispatch {
       ...(replayedPrefix === undefined ? {} : { replayedPrefix }),
       signal: this.accounting.signal,
       // Resolved on first read, so executors that bring their own model (or
-      // none) never pay for — or fail on — config model resolution.
+      // none) never pay for - or fail on - config model resolution.
       get model() {
         return dispatch.resolveModel();
       },
@@ -372,10 +375,10 @@ class ActDispatch {
   }
 
   /**
-   * Races the step body — cached replay first, then the executor on a miss or
-   * divergence — against the step deadline. An executor that ignores every
+   * Races the step body - cached replay first, then the executor on a miss or
+   * divergence - against the step deadline. An executor that ignores every
    * context call still cannot outlive the clock: the timer records the
-   * timeout as the hard stop, aborts the step signal, and settles the step —
+   * timeout as the hard stop, aborts the step signal, and settles the step -
    * the promise is abandoned, never awaited past the deadline.
    */
   async run(): Promise<StepVerdict> {

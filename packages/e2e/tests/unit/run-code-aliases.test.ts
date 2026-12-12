@@ -28,6 +28,7 @@ function aliasOnlyAttempt(aliases: Readonly<Record<string, object>>): ReturnType
 
 async function run(code: string, aliases: Readonly<Record<string, object>>): Promise<string> {
   const tool = runCodeTool({
+    gateway: 'mcp',
     attempt: () => aliasOnlyAttempt(aliases),
     context: { observe: async () => ({}) as never },
     screen: { update: () => 'screen' },
