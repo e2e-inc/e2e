@@ -563,7 +563,7 @@ export class DevicePool {
     const source = this.runSource();
     const slots = Math.min(info.slots, source.size ?? info.slots);
     if (slots <= 0) return {};
-    const run = new PreparedRun(info, isLocalSource(source) && this.options.session === undefined);
+    const run = new PreparedRun(info, this.drivesLocalDevices && this.options.session === undefined);
     try {
       const workers = await this.placeAll(run, source, { ...info, slots });
       return { workers, dispose: ({ signal, timeoutMs }) => run.dispose(signal, timeoutMs) };

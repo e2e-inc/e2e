@@ -683,6 +683,7 @@ Keep `snapshot` at its default, `'full'`; `'interactive'` is refused at config l
 because it omits the screen bounds and text inputs needed for screenshot masking.
 The driver cannot distinguish plain inputs from password inputs. Both are masked in
 screenshots, and their contents and internal labels are omitted from model observations.
+If the screen width changes between reading the UI and taking the screenshot, the engine withholds the image.
 HAP installation, launch arguments, permission presets, video recording,
 emulators and hosted devices are outside its supported scope.
 

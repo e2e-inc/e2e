@@ -680,22 +680,33 @@ function isArkInput(source: RawNode): boolean {
 function redactArkInputText(raw: readonly RawNode[], parents: readonly (number | undefined)[], inputs: readonly boolean[]): readonly RawNode[] {
   const privateNodes = new Set<number>();
   const privateText = new Set<string>();
+  const aggregateValues = new Set<number>();
   raw.forEach((source, position) => {
     const parent = parents[position];
     if (!inputs[position] && !(parent !== undefined && privateNodes.has(parent))) return;
     privateNodes.add(position);
-    for (const key of ARK_TEXT_KEYS) {
-      const text = source[key];
-      if (text) privateText.add(text);
+    // The driver borrows rendered text after trimming it. A field's label or hint can be a public caption.
+    for (const text of [source.value, source.text]) {
+      const term = text?.trim();
+      if (!term) continue;
+      privateText.add(term);
+      for (let ancestor = parent; ancestor !== undefined; ancestor = parents[ancestor]) {
+        const value = raw[ancestor]?.value;
+        if (value?.includes(term)) {
+          aggregateValues.add(ancestor);
+          privateText.add(value.trim());
+        }
+      }
     }
   });
   if (privateNodes.size === 0) return raw;
-  const terms = [...privateText];
   return raw.map((source, position) => {
     const copy = { ...source };
-    for (const key of ARK_TEXT_KEYS) {
-      const text = source[key];
-      if (privateNodes.has(position) || (text && terms.some((term) => text.includes(term)))) delete copy[key];
+    if (privateNodes.has(position)) {
+      for (const key of ARK_TEXT_KEYS) delete copy[key];
+    } else {
+      if (aggregateValues.has(position)) delete copy.value;
+      if (source.label && source.hittable !== false && privateText.has(source.label.trim())) delete copy.label;
     }
     return copy;
   });

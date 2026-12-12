@@ -102,7 +102,7 @@ describe('local HarmonyOS target', () => {
     const h = harness({ platform: 'harmonyos', device: phone.id, snapshot });
     h.fake.respond('devices.list', () => [phone]);
     let generation = 0;
-    const field = { index: 1, parentIndex: 0, depth: 1, type, password, ...(type === 'CustomCombo' ? { roleDescription: 'combo box' } : {}), value: 'secret-password' };
+    const field = { index: 1, parentIndex: 0, depth: 1, type, password, ...(type === 'CustomCombo' ? { roleDescription: 'combo box' } : {}), value: '  secret-password\n' };
     const root = { index: 0, depth: 0, type: 'Application', rect: { x: 0, y: 0, width: 2, height: 2 } };
     const button = { ref: '@e3', index: 3, parentIndex: 0, depth: 1, type: 'Button', value: 'Continue', rect: { x: 1, y: 1, width: 1, height: 1 } };
     h.fake.respond('capture.snapshot', (args) => {
@@ -111,7 +111,8 @@ describe('local HarmonyOS target', () => {
         refsGeneration: generation,
         nodes: (args as { interactiveOnly?: boolean }).interactiveOnly ? [button] : [
           { ...root, value: 'Form: ' + field.value },
-          { index: 6, parentIndex: 0, depth: 1, type: 'Button', label: field.value },
+          { index: 6, parentIndex: 0, depth: 1, type: 'Button', label: field.value.trim() },
+          { index: 7, parentIndex: 0, depth: 1, type: 'Button', label: ('Form: ' + field.value).trim() },
           { ...field, label: field.value, rect: { x: 0, y: 0, width: 1, height: 1 } },
           { index: 4, parentIndex: 1, depth: 2, type: 'Stack', label: field.value },
           { index: 5, parentIndex: 4, depth: 3, type: 'Text', value: field.value },
@@ -136,8 +137,8 @@ describe('local HarmonyOS target', () => {
     const observation = await h.handle.observe!({ pixels: true }, operation());
     expect(JSON.stringify(observation.root)).toContain('static caption');
     expect(JSON.stringify(treeOnly.root)).toContain('static caption');
-    expect(JSON.stringify(treeOnly.root)).not.toContain(field.value);
-    expect(JSON.stringify(observation.root)).not.toContain(field.value);
+    expect(JSON.stringify(treeOnly.root)).not.toContain(field.value.trim());
+    expect(JSON.stringify(observation.root)).not.toContain(field.value.trim());
     expect(observation.maskedRegionCount).toBe(1);
     const target = observation.root.children!.flatMap((node) => [node, ...(node.children ?? [])]).find((node) => node.name === 'Continue')!;
     await h.handle.perform!(target.ref, { kind: 'tap' }, operation());
@@ -146,6 +147,13 @@ describe('local HarmonyOS target', () => {
     for (const bytes of [observation.pixels!.data, new Uint8Array(await artifact.arrayBuffer())]) {
       expect([...decodePng(bytes).pixels.subarray(0, 8)]).toEqual([0, 0, 0, 255, 255, 255, 255, 255]);
     }
+    // Both captures are valid, but refer to different display widths across a fold.
+    h.fake.respond('capture.snapshot', () => ({ nodes: [
+      { ...root, rect: { ...root.rect, width: 1 } },
+      { ...field, rect: { x: 0, y: 0, width: 1, height: 1 } },
+    ] }));
+    expect((await h.handle.observe!({ pixels: true }, operation())).pixels).toBeUndefined();
+    await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     for (const unsafe of [
       { nodes: [root, field] },
       { nodes: [root, { ...field, rect: { x: 0, y: 0, width: 0, height: 1 } }] },
@@ -157,6 +165,32 @@ describe('local HarmonyOS target', () => {
       expect((await h.handle.observe!({ pixels: true }, operation())).pixels).toBeUndefined();
       await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'POLICY_DENIED' });
     }
+  });
+
+  it('keeps unrelated captions and button text when an input holds a short value', async () => {
+    const h = harness({ platform: 'harmonyos', device: phone.id });
+    h.fake.respond('devices.list', () => [phone]);
+    h.fake.respond('capture.snapshot', () => ({ nodes: [
+      { index: 0, type: 'Application' },
+      { index: 1, parentIndex: 0, type: 'TextInput', value: 'a', label: 'Account', placeholder: 'Name' },
+      { index: 2, parentIndex: 0, type: 'Text', value: 'Account' },
+      { index: 3, parentIndex: 0, type: 'Button', value: 'Save Name' },
+    ] }));
+    await h.start();
+    await h.open();
+    const tree = JSON.stringify((await h.handle.observe!({}, operation())).root);
+    expect(tree).toContain('Account');
+    expect(tree).toContain('Save Name');
+  });
+
+  it('reports a refused close for an engine-owned HarmonyOS session', async () => {
+    const h = harness({ platform: 'harmonyos', device: phone.id });
+    h.fake.respond('devices.list', () => [phone]);
+    const prepared = await h.prepare();
+    h.fake.respond('sessions.close', () => { throw new Error('daemon refused'); });
+    await expect(prepared.dispose!({ signal: new AbortController().signal })).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE', message: expect.stringContaining('daemon refused'),
+    });
   });
 
   it('reclaims a dead local owner and leaves a live owner alone', async () => {

@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, openAsBlob, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { readImageInfo } from '@swc/anyfiles-image';
 import { formatPinnedRef, type CaptureSnapshotResult } from 'agent-device';
 import {
   EngineError,
@@ -2265,12 +2266,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (this.options.platform === 'harmonyos' && (isTruncated(raw) || (raw.nodes ?? []).length === 0)) {
       throw new ConfigurationError('POLICY_DENIED', 'the ArkUI snapshot is incomplete, so the screenshot is withheld');
     }
-    const secure = secureBounds(this.project(raw), this.options.platform === 'harmonyos');
+    const projected = this.project(raw);
+    const harmony = this.options.platform === 'harmonyos';
+    const secure = secureBounds(projected, harmony);
     if (secure === undefined) {
       throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
     }
     const data = await this.rawScreenshot(operation.signal, {}, budget);
-    const masked = await redactSecure(data, secure, this.knownViewport);
+    const masked = await redactSecure(data, secure, harmony ? projected.viewport : this.knownViewport, harmony);
     if (masked === undefined) {
       throw new EngineError('ENGINE_FAILURE', 'the screenshot could not be read to mask the secure fields on screen; screenshot withheld', {
         retryable: false,
@@ -2302,7 +2305,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw cause;
       return undefined;
     }
-    const redacted = await redactSecure(raw, secure, viewport);
+    const harmony = this.options.platform === 'harmonyos';
+    const redacted = await redactSecure(raw, secure, harmony ? projected.viewport : viewport, harmony);
     // Masking runs off the event loop; a capture cancelled meanwhile is not returned.
     if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
     if (redacted === undefined) return undefined;
@@ -2338,9 +2342,12 @@ async function redactSecure(
   data: Uint8Array,
   secure: readonly Rect[],
   viewport: ViewportSize | undefined,
+  devicePixelBounds: boolean,
 ): Promise<{ data: Uint8Array; masked: number } | undefined> {
-  if (secure.length === 0) return { data, masked: 0 };
   try {
+    // HDC reports physical pixels. A width change between snapshot and capture can mean the phone folded.
+    if (devicePixelBounds && (await readImageInfo(data, { formats: ['png'] })).width !== viewport?.width) return undefined;
+    if (secure.length === 0) return { data, masked: 0 };
     return { data: await maskPng(data, secure, viewport?.width), masked: secure.length };
   } catch {
     return undefined;
