@@ -1673,8 +1673,8 @@ async locate(expression) {
   on its own, merged in document order (or over the whole range without a
   scope). When no scope matches or all scope matches are leaves, `resolve`
   still evaluates the inner expression once against an empty range so an
-  unsupported nested selector still throws. Without the option, a custom node
-  is `UNSUPPORTED_CAPABILITY`.
+  unsupported selector that evaluation reaches still throws. Without the
+  option, a custom node is `UNSUPPORTED_CAPABILITY`.
 - A `union` expression matches either branch in document order, without duplicate nodes.
 
 #### `urlMatches`
