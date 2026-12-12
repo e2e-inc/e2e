@@ -531,7 +531,8 @@ if (sampled && reads.cutOff(cause)) throw await notFound(cause);
       );
       return { node, count, stale, intersection };
     } catch (cause) {
-      if (asEngineError(cause)?.code === 'NODE_STALE') return { node, count, stale: true };
+      const engineError = asEngineError(cause);
+      if (engineError?.code === 'NODE_STALE' && engineError.retryable) return { node, count, stale: true };
       throw translateLocatorError(cause, expression);
     }
   }
