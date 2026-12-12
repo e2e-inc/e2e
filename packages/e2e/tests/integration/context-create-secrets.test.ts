@@ -83,32 +83,41 @@ test('cannot call launch inside a test', async () => {
 import { launch } from '@e2e-dev/core';
 import { createFakeEngine, FAKE_APP } from '../../../helpers/fake-engine.ts';
 
-const test = base.extend<{}, { launchedPlatform: string }>({
-  launchedPlatform: [async ({}, use) => {
+const test = base.extend<{}, { openStandalone: (path: string) => Promise<void> }>({
+  openStandalone: [async ({}, use) => {
     const launched = await launch(createFakeEngine().engine, { app: FAKE_APP });
     try {
-      await use(launched.platform);
+      await use(async (target) => { await launched.app.open(target); });
     } finally {
       await launched.close();
     }
   }, { scope: 'worker' }],
 });
 
-test('allows a launch-1 context and a worker fixture launch', async ({ app, context, launchedPlatform }) => {
+test('allows a launch-1 context and a worker fixture launch', async ({ app, context, openStandalone }) => {
   await app.open();
-  expect(launchedPlatform).toBe('fake');
+  await openStandalone('/standalone-1');
   const named = await context.create({ name: 'launch-1' });
   await named.app.open();
   await named.close();
+});
+
+test('keeps the worker fixture launch open across tests without mirroring its steps', async ({ app, openStandalone }) => {
+  await app.open();
+  await openStandalone('/standalone-2');
 });
 `,
       },
       { config: engineConfig(fake.engine) },
     );
     try {
-      const result = resultByTitle(outcome, 'allows a launch-1 context and a worker fixture launch');
-      expect(result.status, JSON.stringify(result.attempts[0]?.error)).toBe('passed');
-      expect(result.attempts[0]!.steps.some((step) => step.actor === 'launch-1')).toBe(true);
+      const first = resultByTitle(outcome, 'allows a launch-1 context and a worker fixture launch');
+      const second = resultByTitle(outcome, 'keeps the worker fixture launch open across tests without mirroring its steps');
+      expect(first.status, JSON.stringify(first.attempts[0]?.error)).toBe('passed');
+      expect(second.status, JSON.stringify(second.attempts[0]?.error)).toBe('passed');
+      expect(first.attempts[0]!.steps.some((step) => step.actor === 'launch-1')).toBe(true);
+      expect(first.attempts[0]!.steps.some((step) => step.label.includes('/standalone-1'))).toBe(false);
+      expect(second.attempts[0]!.steps.some((step) => step.label.includes('/standalone-2'))).toBe(false);
     } finally {
       project.cleanup();
     }
