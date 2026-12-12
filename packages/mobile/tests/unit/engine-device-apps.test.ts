@@ -735,6 +735,34 @@ describe('context apps and settings', () => {
     ]);
   });
 
+  it('fails an open, a clear-state, and a permission change of an app the device does not have as a setup error in e2e words', async () => {
+    const h = harness();
+    await openHandle(h);
+    const device = deviceFor(h);
+    const missing = () => {
+      throw new AppError('APP_NOT_INSTALLED', 'No app found matching "Settings"');
+    };
+    const notInstalled = (verb: string) =>
+      expect.objectContaining({
+        code: 'TEST_SETUP_FAILED',
+        message: expect.stringMatching(new RegExp(`^${verb} Settings failed: Settings is not installed on the device .*Install it on the device first .*context\\.installApp\\(\\)`)),
+      });
+    h.fake.respond('apps.open', missing);
+    const restart = await h.handle.restart!(operation()).then(() => undefined, (error: unknown) => error as Error);
+    expect(restart).toEqual(notInstalled('open'));
+    expect(restart?.message).not.toContain('Run install');
+    await expect(device.openApp('Settings', { relaunch: true })).rejects.toEqual(notInstalled('open'));
+    await expect(device.openLink('https://example.com/verify', { app: 'Settings' })).rejects.toEqual(notInstalled('open'));
+    h.fake.respond('settings.update', missing);
+    await expect(device.setPermission('camera', 'grant')).rejects.toEqual(notInstalled('permission camera grant for'));
+    await expect(h.handle.reset!(operation())).rejects.toEqual(notInstalled('clear app state of'));
+    // Any other launch failure is still the device's.
+    h.fake.respond('apps.open', () => {
+      throw new AppError('COMMAND_FAILED', 'Simulator device failed to launch Settings.');
+    });
+    await expect(device.openApp('Settings')).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+  });
+
   it('labels openApp and openLink steps without the link query and setClipboard by length, so a token never enters the report', async () => {
     const h = harness();
     await openHandle(h);
