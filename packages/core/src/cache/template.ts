@@ -23,9 +23,9 @@
  */
 
 import { canonicalDigest } from '../internal/ids.ts';
-import { normalizeText } from '../internal/text.ts';
+import { bound, boundIsAmbiguous, normalizeText } from '../internal/text.ts';
 import type { JsonValue } from '../types.ts';
-import { mapJsonText, mapTraceText, type ActionTrace } from './trace.ts';
+import { mapJsonText, mapTraceText, MAX_TRACE_INPUT_CHARS, type ActionTrace } from './trace.ts';
 
 /** One `unique()` param: its JSON Pointer in the params and this call's value. */
 export interface ParamTemplate {
@@ -218,8 +218,17 @@ export function templatesCollide(params: Readonly<Record<string, JsonValue>> | u
  * replaced whole; equal lengths order by pointer, so the result is stable.
  * Literal segments are tracked so a value never matches inside a placeholder
  * written a moment earlier (a parameter named `name` whose value is `name`).
+ *
+ * With `cap`, the length the recorder cut `text` to, a value the cut fell
+ * inside is a slot too: the text before the ellipsis ends with the start of
+ * a spelling, and that start becomes the whole placeholder. `expandTrace`
+ * cuts the filled text again, so it reads as the next run's screen does.
  */
-export function templateText(text: string, templates: readonly ParamTemplate[]): string {
+export function templateText(text: string, templates: readonly ParamTemplate[], cap?: number): string {
+  if (cap !== undefined && boundIsAmbiguous(text, cap)) {
+    const cut = cutSpelling(text.slice(0, -1), templates);
+    if (cut !== undefined) return `${templateText(cut.head, templates)}${cut.placeholder}…`;
+  }
   type Segment = { readonly literal: boolean; readonly text: string };
   let segments: Segment[] = [{ literal: true, text }];
   for (const spelling of spellings(templates)) {
@@ -238,6 +247,50 @@ export function templateText(text: string, templates: readonly ParamTemplate[]):
     segments = next;
   }
   return segments.map((segment) => segment.text).join('');
+}
+
+/**
+ * Fewest characters of a value a cut must keep to count as that value. The
+ * recorder cuts before staging sees the text, so a cut that ends with a
+ * value's first letter could as well be literal text that starts the same
+ * way; a short tail stays literal, as it would without a slot.
+ */
+const MIN_CUT_CHARS = 4;
+
+/**
+ * The spelling `body` ends partway through (or right at its end), with the
+ * text before it, when only one spelling can account for the cut. A cut
+ * that starts two spellings could be either: two parameters' values, or two
+ * encodings of one value that agree this far but may not next run (a slug
+ * stays lowercase when the value's case changes). Then there is no slot.
+ */
+function cutSpelling(body: string, templates: readonly ParamTemplate[]): { readonly head: string; readonly placeholder: string } | undefined {
+  let only: { readonly length: number; readonly placeholder: string } | undefined;
+  for (const spelling of spellings(templates)) {
+    const length = cutLength(body, spelling.text);
+    if (length === undefined) continue;
+    if (only !== undefined) return undefined;
+    only = { length, placeholder: spelling.placeholder };
+  }
+  return only === undefined ? undefined : { head: body.slice(0, body.length - only.length), placeholder: only.placeholder };
+}
+
+/** How much of the start of `text` ends `body`, at least `MIN_CUT_CHARS`, or undefined. */
+function cutLength(body: string, text: string): number | undefined {
+  for (let length = text.length; length >= MIN_CUT_CHARS; length -= 1) {
+    if (body.endsWith(text.slice(0, length))) return length;
+  }
+  return undefined;
+}
+
+/**
+ * The length a stored field counts against its cap: its literal text, each
+ * placeholder left out. A placeholder is usually longer than the value it
+ * stands for, so a field the recorder cut to its cap can outgrow the cap
+ * once templated; what replay compares is the filled text, cut again.
+ */
+export function literalLength(text: string): number {
+  return text.replace(PLACEHOLDER, '').length;
 }
 
 /**
@@ -268,8 +321,9 @@ export function expandText(text: string, values: ReadonlyMap<string, string>): s
  * The recording as stored: each template's value replaced by its placeholder
  * wherever the recorded text spelled it, or undefined when the recording
  * cannot be templated safely: the text already spelled a placeholder, which
- * could not be told from a written one at replay, or two marked params
- * share a spelling, so the text cannot say which one it came from.
+ * could not be told from a written one at replay, two marked params
+ * share a spelling, so the text cannot say which one it came from, or a
+ * templated field would be longer than `readTraceEntry` reads back.
  *
  * The verdict summary is kept as recorded. It is the model's prose about
  * the recording run, not a replay input or an anchor, and a value spelled
@@ -278,10 +332,14 @@ export function expandText(text: string, values: ReadonlyMap<string, string>): s
  */
 export function templateTrace(trace: ActionTrace, templates: readonly ParamTemplate[]): ActionTrace | undefined {
   if (!spellingsDistinct(templates)) return undefined;
-  let literalPlaceholder = false;
-  const templated = mapTraceText(trace, (text) => {
+  // The summary isn't templated (see above), so the size check skips it; a
+  // placeholder it already spells still makes it unreadable at replay.
+  let literalPlaceholder = trace.summary.includes(PLACEHOLDER_PREFIX);
+  const templated = mapTraceText({ ...trace, summary: '' }, (text, cap) => {
     if (text.includes(PLACEHOLDER_PREFIX)) literalPlaceholder = true;
-    return templateText(text, templates);
+    const out = templateText(text, templates, cap);
+    // `readTraceEntry` takes no text field longer than this.
+    return out.length > MAX_TRACE_INPUT_CHARS ? undefined : out;
   });
   return literalPlaceholder || templated === undefined ? undefined : { ...templated, summary: trace.summary };
 }
@@ -306,9 +364,14 @@ export function toolOutputDigest(output: JsonValue, templates: readonly ParamTem
 
 /**
  * The recording as replayed: placeholders filled from this call's templates,
- * or undefined when the entry names a parameter this call did not mark.
+ * or undefined when the entry names a parameter this call did not mark. A
+ * field the recorder cut is cut again once filled, the way the screen's
+ * text is cut before replay compares the two.
  */
 export function expandTrace(trace: ActionTrace, templates: readonly ParamTemplate[]): ActionTrace | undefined {
   const values = new Map(templates.map((template) => [template.pointer, template.value]));
-  return mapTraceText(trace, (text) => expandText(text, values));
+  return mapTraceText(trace, (text, cap) => {
+    const expanded = expandText(text, values);
+    return expanded === undefined || cap === undefined ? expanded : bound(expanded, cap);
+  });
 }
