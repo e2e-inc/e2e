@@ -46,14 +46,20 @@ export function resolveExpression(
       const source = new Set(resolveExpression(expression.source, index, platform));
       return index.filter((entry, position) => {
         if (!source.has(entry)) return false;
-        // Projection visits children immediately after their parent. All filters share this one contiguous subtree.
-        let end = position + 1;
-        while (end < index.length && isWithin(index[end]!, entry)) end++;
-        const within = index.slice(position + 1, end);
+        let descendants: ProjectedNode[] | undefined;
+        /** Share the subtree across filters, skipping it when the node's own text decides the match. */
+        const within = () => {
+          if (descendants !== undefined) return descendants;
+          // Projection visits children immediately after their parent.
+          let end = position + 1;
+          while (end < index.length && isWithin(index[end]!, entry)) end++;
+          descendants = index.slice(position + 1, end);
+          return descendants;
+        };
         if (expression.hasText !== undefined && !subtreeHasText(entry, within, expression.hasText)) return false;
         if (expression.hasNotText !== undefined && subtreeHasText(entry, within, expression.hasNotText)) return false;
-        if (expression.has !== undefined && resolveExpression(expression.has, within, platform).length === 0) return false;
-        if (expression.hasNot !== undefined && resolveExpression(expression.hasNot, within, platform).length > 0) return false;
+        if (expression.has !== undefined && resolveExpression(expression.has, within(), platform).length === 0) return false;
+        if (expression.hasNot !== undefined && resolveExpression(expression.hasNot, within(), platform).length > 0) return false;
         return true;
       });
     }
@@ -134,12 +140,12 @@ function descendantsOf(ancestors: readonly ProjectedNode[], index: readonly Proj
 /** Whether the node itself or any of its strict descendants contains the requested text. */
 function subtreeHasText(
   entry: ProjectedNode,
-  within: readonly ProjectedNode[],
-  pattern: NonNullable<Extract<LocatorExpression, { kind: 'filter' }>['hasText']>,
+  within: () => readonly ProjectedNode[],
+  pattern: TextPattern,
 ): boolean {
   const ownTexts = [entry.node.name, entry.node.text, entry.node.value];
   if (ownTexts.some((text) => text !== undefined && matchesText(text, pattern))) return true;
-  return within.some((child) =>
+  return within().some((child) =>
     [child.node.name, child.node.text, child.node.value].some((text) => text !== undefined && matchesText(text, pattern)),
   );
 }
