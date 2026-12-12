@@ -284,6 +284,19 @@ function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
   return Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1;
 }
 
+/** Whether a field's facts an input is authorized on changed between two reads: its purpose, and whether it is disabled, secure, or hidden. */
+function inputFactsChanged(was: SemanticNode, now: SemanticNode): boolean {
+  return was.inputPurpose !== now.inputPurpose ||
+    was.states?.disabled !== now.states?.disabled ||
+    was.states?.secure !== now.states?.secure ||
+    was.states?.hidden !== now.states?.hidden;
+}
+
+/** Whether a field a fill just cleared still takes text: as before an input, or an iOS `Other` the clear left with no value and no children. */
+function stillTakesText(node: SemanticNode): boolean {
+  return mayTakeText(node) || (node.role === 'other' && node.value === undefined && (node.children ?? []).length === 0);
+}
+
 const MAX_LOCATED_REFS = 2048;
 
 /** What one open handle on the surface carries: the events it reports and where its video lands. */
@@ -407,11 +420,41 @@ const MOBILE_OPTION_KEYS: readonly string[] = Object.keys({
   snapshot: true,
   settle: true,
   transition: true,
+  fillMode: true,
   videoTouches: true,
 } satisfies Record<keyof MobileOptions, true>);
 
 /** Every `snapshot` value, kept equal to `MobileOptions['snapshot']` by the compiler. */
 const SNAPSHOT_MODES: readonly string[] = Object.keys({ full: true, interactive: true } satisfies Record<NonNullable<MobileOptions['snapshot']>, true>);
+
+/** Every `fillMode` value, kept equal to `MobileOptions['fillMode']` by the compiler. */
+const FILL_MODES: readonly string[] = Object.keys({ targeted: true, focused: true } satisfies Record<NonNullable<MobileOptions['fillMode']>, true>);
+
+/** How `fill` replaces a field's value, from the `fillMode` option. */
+type FillMode = NonNullable<MobileOptions['fillMode']>;
+
+/**
+ * The pause between characters a `focused` fill types, in milliseconds: a
+ * field that moves focus to the next one on input needs the app to handle
+ * each character before the next arrives, or the next lands in the field
+ * focus is leaving.
+ */
+const KEYBOARD_FILL_DELAY_MS = 80;
+
+/**
+ * Device providers whose backend types text only at a screen point, never at
+ * the focus, so a `focused` fill is refused there before the field is cleared.
+ */
+const POINT_TEXT_PROVIDERS: ReadonlySet<string> = new Set(['revyl']);
+
+/**
+ * The node ref a value starts with, which agent-device's `type` refuses as a
+ * target (its first word, `@e` and a digit), else undefined.
+ */
+function leadingRef(value: string): string | undefined {
+  const word = value.trim().split(/\s+/, 1)[0];
+  return word !== undefined && /^@e\d/i.test(word) ? word : undefined;
+}
 
 /** Resolves the `transition` option: the default budget or a custom one. */
 function transitionMs(transition: MobileOptions['transition']): number {
@@ -454,6 +497,14 @@ function interactiveSnapshots(snapshot: MobileOptions['snapshot']): boolean {
   return snapshot === 'interactive';
 }
 
+/** Resolves the `fillMode` option; anything but `'targeted'` or `'focused'` is refused. */
+function fillModeOf(fillMode: MobileOptions['fillMode']): FillMode {
+  if (fillMode !== undefined && !FILL_MODES.includes(fillMode)) {
+    throw new ConfigurationError('INVALID_CONFIG', `mobile: \`fillMode\` must be ${FILL_MODES.map((mode) => `'${mode}'`).join(' or ')}, got ${JSON.stringify(fillMode)}`);
+  }
+  return fillMode ?? 'targeted';
+}
+
 /**
  * Resolves the `videoTouches` option to whether recordings hide the touch
  * overlay, which they do unless it is `true`. Anything but a boolean is
@@ -492,6 +543,8 @@ export interface SurfaceSettings {
   readonly interactiveSnapshots: boolean;
   /** Whether recordings hide the touch overlay, from the `videoTouches` option. */
   readonly hideTouches: boolean;
+  /** How `fill` replaces a field's value, from the `fillMode` option. */
+  readonly fillMode: FillMode;
 }
 
 /** Checks `mobile()`'s options and resolves the settings its surfaces share; `INVALID_CONFIG` for a bad one. */
@@ -502,6 +555,7 @@ export function surfaceSettings(options: MobileOptions): SurfaceSettings {
     transitionMs: transitionMs(options.transition),
     interactiveSnapshots: interactiveSnapshots(options.snapshot),
     hideTouches: hideTouches(options.videoTouches),
+    fillMode: fillModeOf(options.fillMode),
   };
 }
 
@@ -574,6 +628,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private readonly interactiveSnapshots: boolean;
   /** Whether recordings hide the touch overlay, from the `videoTouches` option. */
   private readonly hideTouches: boolean;
+  /** How `fill` replaces a field's value, from the `fillMode` option. */
+  private readonly fillMode: FillMode;
   /**
    * The screen's logical size as last learned from a snapshot with geometry
    * or from the device itself, so a snapshot without geometry (an empty
@@ -595,6 +651,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.transitionMs = settings.transitionMs;
     this.interactiveSnapshots = settings.interactiveSnapshots;
     this.hideTouches = settings.hideTouches;
+    this.fillMode = settings.fillMode;
   }
 
   /** Whether the target pins an app for `app.open()`, `app.restart()`, and `app.clearState()` to launch. */
@@ -1675,11 +1732,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const raw = await this.snapshotOrEmpty(operation, false, budget);
     const projected = this.project(raw);
     const found = this.refind(entry, projected.index);
-    if (input && (isTruncated(raw) || found === undefined ||
-      entry.node.inputPurpose !== found.node.inputPurpose ||
-      entry.node.states?.disabled !== found.node.states?.disabled ||
-      entry.node.states?.secure !== found.node.states?.secure ||
-      entry.node.states?.hidden !== found.node.states?.hidden)) {
+    if (input && (isTruncated(raw) || found === undefined || inputFactsChanged(entry.node, found.node))) {
       throw new EngineError('NODE_STALE', `input node ${entry.id} changed before mutation; observe and authorize it again`, { retryable: true });
     }
     if (found === undefined) {
@@ -1788,6 +1841,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         case 'hover':
           return input.send(() => client.interactions.hover(this.actionTarget(target)));
         case 'fill':
+          // A Secret keeps the targeted fill: typed at the focus, it could
+          // leave the field the step authorized, and split across fields no
+          // longer match the whole value the ledger redacts.
+          if (this.fillMode === 'focused' && action.value !== '' && !action.sensitive) {
+            return this.fillAtFocus(client, target, action.value, settle, operation, input, before);
+          }
           // oxlint-disable-next-line unicorn/no-array-fill-with-reference-type -- agent-device fill, not Array#fill
           return input.send(() => client.interactions.fill({ ...this.actionTarget(target), text: action.value, ...settle }));
         case 'clear':
@@ -1850,6 +1909,112 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       throw staleOr(cause, label, this.where);
     }
     this.markAction(before);
+  }
+
+  /**
+   * A `focused` fill: clears the field by its ref, makes sure it holds focus,
+   * then types the whole value at the focus in one command, a pause between
+   * characters, so a field that hands focus on as a character lands is
+   * followed rather than targeted again. Everything that would refuse the
+   * typing is checked before the clear, so a refusal leaves the field as it
+   * was. Once the clear has landed the action counts, even if the typing fails.
+   */
+  private async fillAtFocus(
+    client: AgentDeviceClient,
+    target: NodeBinding,
+    value: string,
+    settle: SettleOptions,
+    operation: EngineCall,
+    input: InputBudget,
+    before: ProjectedScreen | undefined,
+  ): Promise<unknown> {
+    const provider = this.device?.client?.leaseProvider;
+    if (provider !== undefined && POINT_TEXT_PROVIDERS.has(provider)) {
+      throw unsupported(`agent-device types only at a screen point on a device leased from ${provider}, so fillMode 'focused' cannot type at the focus; use fillMode 'targeted' on this target`);
+    }
+    const ref = leadingRef(value);
+    if (ref !== undefined) {
+      throw unsupported(`agent-device cannot type a value that starts with a node ref like "${ref}" at the focus; fill it with fillMode 'targeted'`);
+    }
+    const characters = Array.from(value).length;
+    const typingMs = (characters - 1) * KEYBOARD_FILL_DELAY_MS;
+    const typing = `fill types ${characters} characters ${KEYBOARD_FILL_DELAY_MS} ms apart, at least ${typingMs} ms`;
+    // The agent's clear waits for the screen to go quiet before it answers,
+    // so that window is spent before the typing starts.
+    const settleMs = 'settleQuietMs' in settle ? settle.settleQuietMs : 0;
+    const left = input.remainingMs();
+    if (typingMs + settleMs >= left) {
+      throw notActionable(`${typing}${settleMs > 0 ? ` after a ${settleMs} ms settle` : ''}, but only ${Math.max(0, Math.floor(left))} ms of its timeout are left; raise the timeout`);
+    }
+    const cancelled = (): void => {
+      if (operation.signal.aborted) throw new EngineError('CANCELLED', 'fill cancelled', { retryable: false });
+    };
+    // oxlint-disable-next-line unicorn/no-array-fill-with-reference-type -- agent-device fill, not Array#fill
+    await input.send((signal) => client.interactions.fill({ ...this.actionTarget(target), text: '', ...settle, signal }));
+    try {
+      cancelled();
+      // The value goes wherever focus is, so the field is read again, with the
+      // checks a fill makes before it types, and pressed unless it holds focus.
+      const cleared = await this.clearedField(target, operation, input);
+      if (cleared.node.states?.focused !== true) {
+        cancelled();
+        await input.press(client, { ...this.actionTarget(cleared), ...settle });
+      }
+      cancelled();
+      // The field is already cleared, so running out of time here is not a
+      // refusal: the step may have changed the field, and is never repeated.
+      const remaining = input.remainingMs();
+      if (typingMs >= remaining) {
+        throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `${typing}, but only ${Math.max(0, Math.floor(remaining))} ms of its timeout were left once the field was cleared; raise the timeout`, { retryable: false });
+      }
+      return await input.send((signal) => client.interactions.type({ text: value, delayMs: KEYBOARD_FILL_DELAY_MS, signal }));
+    } catch (cause) {
+      this.markAction(before);
+      // Once the clear has landed the field has changed, whatever fails next:
+      // a stale field would be retried, clearing whatever the locator finds
+      // next, and a refused press or typing would read as a fill that changed
+      // nothing. Only a cancel keeps its own code.
+      const failure = staleOr(cause, 'fill', this.where);
+      const code = failure instanceof EngineError ? failure.code : undefined;
+      if (code === 'CANCELLED' || code === 'ACTION_MAY_HAVE_COMMITTED') throw failure;
+      const step = code === 'NODE_STALE' ? 'could not find it again to type' : code === 'NOT_ACTIONABLE' ? 'could not focus it to type' : 'typing into it failed';
+      throw new EngineError('ACTION_MAY_HAVE_COMMITTED', `fill cleared the field, then ${step} (${failure.message}); observe the screen before you retry`, { retryable: false, cause: failure });
+    }
+  }
+
+  /**
+   * The field a focused fill just cleared, in a fresh snapshot. A field is
+   * found by name and text as before an input, unless the clear took one of
+   * them: Android names a field by its text, iOS an unlabeled one by its
+   * value. Such a field keeps only the role, test id, and whichever of name
+   * and text it was not named by, so a node still showing the old value, such
+   * as the next box of a code that holds the same digit, is never taken for
+   * it, wherever it moved; it is the one node with its test id, else the one
+   * exactly where it was. The input facts `relocated` checks must still hold, and it must
+   * still take text: an iOS `Other` that qualified by its value or text may
+   * be left with nothing, never with another control.
+   */
+  private async clearedField(entry: NodeBinding, operation: EngineCall, budget: InputBudget): Promise<NodeBinding> {
+    const raw = await this.snapshotOrEmpty(operation, false, budget);
+    const projected = this.project(raw);
+    const { name, text, value, testId } = entry.node;
+    const held = (was: string | undefined): boolean => value !== undefined && was === value;
+    let found: ProjectedNode | undefined;
+    if (held(name) || held(text)) {
+      const same = projected.index.filter((candidate) =>
+        candidate.node.role === entry.node.role &&
+        candidate.node.testId === testId &&
+        candidate.node.value !== value &&
+        (held(name) || candidate.node.name === name) &&
+        (held(text) || candidate.node.text === text));
+      found = testId !== undefined && same.length === 1 ? same[0] : same.find((candidate) => sameRect(candidate.node.rect, entry.node.rect));
+    } else {
+      found = this.refind(entry, projected.index);
+    }
+    if (isTruncated(raw) || found === undefined || inputFactsChanged(entry.node, found.node) || !stillTakesText(found.node)) {
+      throw new EngineError('NODE_STALE', `input node ${entry.id} changed after the clear`, { retryable: true });
+    }
+    return this.bind(found, projected);
   }
 
   /**
