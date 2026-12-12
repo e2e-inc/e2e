@@ -1033,8 +1033,10 @@ await screen.getByRole('checkbox', 'Remember me').check();
 ```
 
 On the web engine, a checkbox or radio hidden under its own label (as in
-Element Plus) is clicked through that label. Anything else on top of the
-point the click lands on still fails `ACTION_FAILED`.
+Element Plus), clipped by `sr-only` or `visually-hidden`, moved off screen
+inside the label, or set to `pointer-events: none` is clicked through that
+label. Anything else on top of the point the click lands on still fails
+`ACTION_FAILED`.
 
 #### `uncheck`
 
