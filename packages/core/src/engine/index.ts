@@ -171,7 +171,39 @@ export interface Engine<WorkerData = undefined, Platform extends string = string
  * leaves out fails with `UNSUPPORTED_CAPABILITY` when a test reaches for it.
  * Every operation takes its `EngineCall` last.
  */
-export interface EngineSessionHandle<Extension extends AnyEngineExtension = AnyEngineExtension> extends EngineDisposable {
+export type EngineSessionHandle<Extension extends AnyEngineExtension = AnyEngineExtension> = EngineSessionHandleBase & EngineSessionExtend<Extension>;
+
+/** `EngineSessionHandle.extend`: required when `Extension` promises required screen members, optional otherwise. */
+type EngineSessionExtend<Extension extends AnyEngineExtension> = Extension extends { readonly screen: (...args: never[]) => unknown }
+  ? {
+      /**
+       * Platform-specific test APIs (`context`, `metadata`, `screen`) and
+       * agent tools (`agentTools`), built over this handle for an attempt's
+       * fixtures. Core may call it more than once, within an attempt and across
+       * the attempts a reused handle serves, so it keeps no state of its own:
+       * state that must outlive one call lives on the handle. `step` is bound to
+       * that call's step recorder and budgets. `screen` is the focused screen,
+       * whichever it is when a call runs, as the context's members act on: build
+       * a locator over it with `customLocator`.
+       */
+      extend(step: EngineStepFactory, screen: Screen): Extension;
+    }
+  : {
+      /**
+       * Platform-specific test APIs (`context`, `metadata`, `screen`) and
+       * agent tools (`agentTools`), built over this handle for an attempt's
+       * fixtures. Core may call it more than once, within an attempt and across
+       * the attempts a reused handle serves, so it keeps no state of its own:
+       * state that must outlive one call lives on the handle. `step` is bound to
+       * that call's step recorder and budgets. `screen` is the focused screen,
+       * whichever it is when a call runs, as the context's members act on: build
+       * a locator over it with `customLocator`.
+       */
+      extend?(step: EngineStepFactory, screen: Screen): Extension;
+    };
+
+/** Base operations of an open handle, beside `extend`. */
+interface EngineSessionHandleBase extends EngineDisposable {
   /** One fresh semantic snapshot of the surface. */
   observe?(options: EngineObserveOptions, call: EngineCall): Promise<EngineSnapshot>;
   /**
@@ -262,21 +294,6 @@ export interface EngineSessionHandle<Extension extends AnyEngineExtension = AnyE
   readonly storage?: EngineStorage;
   /** Screenshots and videos. */
   readonly artifacts?: EngineArtifacts;
-
-  // ---- in-process JS extensions ----
-
-  /**
-   * Platform-specific test APIs (`context`, `metadata`, `screen`) and
-   * agent tools (`agentTools`), built over this handle for an attempt's
-   * fixtures. Core
-   * may call it more than once, within an attempt and across the attempts a
-   * reused handle serves, so it keeps no state of its own: state that must
-   * outlive one call lives on the handle. `step` is bound to that call's
-   * step recorder and budgets. `screen` is the focused screen, whichever it
-   * is when a call runs, as the context's members act on: build a locator
-   * over it with `customLocator`.
-   */
-  extend?(step: EngineStepFactory, screen: Screen): Extension;
 }
 
 // =====================================================================
@@ -856,11 +873,16 @@ export type EngineExtension<
   ScreenMembers extends object = {},
   Windowed extends EngineWindowing = EngineWindowing,
   AppType extends App = App,
-> = EngineExtensionMembers<Context, Metadata, Pick<ScreenMembers, Extract<keyof ScreenMembers, CoreScreenMember>>, Windowed, AppType>
-  & EngineScreenExtension<Omit<ScreenMembers, CoreScreenMember>>;
+> = EngineExtensionMembers<Context, Metadata, Pick<ScreenMembers, Extract<keyof ScreenMembers, CoreScreenMember<Windowed>>>, Windowed, AppType>
+  & EngineScreenExtension<Omit<ScreenMembers, CoreScreenMember<Windowed>>>;
 
 /** The members core builds on each screen: `EngineExtension.screen` adds none of these names. */
-type CoreScreenMember = keyof WindowScreen;
+type CoreScreenMember<Windowed extends EngineWindowing> =
+  EngineWindowing extends Windowed
+    ? keyof Screen
+    : [Windowed] extends [false]
+      ? keyof Screen
+      : keyof WindowScreen;
 
 /** What every `EngineExtension` may hold beside `screen`. */
 interface EngineExtensionMembers<Context extends object, Metadata extends object, CoreScreenTypes extends object, Windowed extends EngineWindowing, AppType extends App> {

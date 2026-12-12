@@ -171,7 +171,8 @@ export class OpenWindows {
    * the windows it hides, which is no proof that they closed.
    */
   see(windows: readonly RawWindow[]): void {
-    if (windows.every((window) => window.system === true)) {
+    const listed = windows.filter((window) => window.accessible !== false);
+    if (listed.length === 0) {
       if ((this.first !== undefined || this.firstClosed || this.ranks.size > 0) && !this.lock.locked()) this.reset();
       return;
     }
@@ -184,9 +185,7 @@ export class OpenWindows {
       this.first = undefined;
       this.firstClosed = true;
     }
-    // A window no test can name, a helper the app keeps, is not another one open beside the first: with only such left, the next
-    // window to open is the first. A locked screen lists the app's windows as unreadable, which is no proof that they closed.
-    if (this.firstClosed && !windows.some(isReadable) && !this.lock.locked()) this.firstClosed = false;
+    // `FIRST_SCREEN` only rebinds once every listed screen (accessible system dialogs included) has closed.
     if (this.first === undefined && !this.firstClosed) this.first = byPreference(windows).find(isReadable)?.id;
   }
 

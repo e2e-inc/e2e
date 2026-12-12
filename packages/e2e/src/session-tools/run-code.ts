@@ -19,6 +19,7 @@ import type { ToolExecutionOptions, ToolSet } from 'ai';
 import { z } from 'zod';
 import type { StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
+import { checkScreenMembers } from '@e2e-dev/core/lib/engine/results';
 import { asEngineError, classifyError, codedMessage, isE2EError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { cancelledError, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import { createScreen, type ScreenContext } from '@e2e-dev/core/lib/locator/screen';
@@ -294,7 +295,8 @@ function codeScreen(pinned: ScreenContext, attempt: Pick<RunCodeAttempt, 'sessio
   const { session } = attempt;
   const members: ScreenMembers = (screen, own, info) => {
     const step = engineStepFactory({ steps: attempt.agentRuntime.steps, budget: attempt.budget }, own.engine);
-    return session.extend(step, createScreen(own))?.screen?.(screen, info, step) ?? {};
+    const added = session.extend(step, createScreen(own))?.screen?.(screen, info, step);
+    return added === undefined ? {} : checkScreenMembers(added, 'engine');
   };
   return ownScreen(pinned, members).screen;
 }
