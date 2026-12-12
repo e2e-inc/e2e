@@ -332,10 +332,9 @@ export default {
   and more).
   Portable suites declare `platforms: ['ios', 'android']`; a check for one
   platform takes `{ platforms: ['ios'] }`.
-- If screens animate longer than lists take to settle, set
-  `mobile({ platform: 'ios', transition: 1_500, scrollInterval: 500 })`.
-  Only repeated swipes within one `screen.scrollUntilVisible()` use
-  `scrollInterval`. It defaults to `transition`.
+- Raising `mobile()`'s `transition` gives moving controls longer to settle.
+  Within one `screen.scrollUntilVisible()` call, repeat swipes cap that wait
+  at 500 ms. The first swipe and later taps keep the configured budget.
 - `selectOption`, `setInputFiles`, `scrollIntoView`, `secondaryTap`, and
   `modifiers` are `UNSUPPORTED_CAPABILITY` on a device. `setNetwork('offline')`
   and `setAirplaneMode(true)` are Android only.

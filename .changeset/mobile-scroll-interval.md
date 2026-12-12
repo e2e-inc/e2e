@@ -4,10 +4,4 @@
 'e2e': patch
 ---
 
-Add `scrollInterval` to `mobile()` so `screen.scrollUntilVisible()` can swipe again sooner without shortening the wait before a tap.
-
-```ts
-mobile({ platform: 'ios', transition: 1_500, scrollInterval: 500 });
-```
-
-See [scrollInterval](https://e2e.com/docs/reference/mobile#scrollinterval).
+Speed up `screen.scrollUntilVisible()` on mobile when `transition` exceeds 500 ms. Repeat swipes in one search cap the wait at 500 ms. The first swipe and subsequent taps keep the configured wait.

@@ -1011,7 +1011,7 @@ dispatch on a handle without it.
 | `setInputFiles` | `paths`; empty clears the input | yes | - |
 | `setInputFilePayloads` | `files` with `name`, `mimeType`, and `Uint8Array` `buffer`. An empty `files` array clears the input. The runner uses it to clear when the engine declares this action without `setInputFiles`. | yes | - |
 | `dragTo` | `target`: a `NodeRef` or a `ViewportPoint` | yes | yes |
-| `swipe` | `direction`, `momentum?` | yes | yes |
+| `swipe` | `direction`, `momentum?`, `continuation?` | yes | yes |
 | `scrollTo` | `edge`: `'top'`, `'bottom'`, `'left'`, or `'right'`. Not in `LOCATOR_ACTION_KINDS`, so list it explicitly. | yes | - |
 | `swipeTo` | `target`, `durationMs?` | - | yes |
 
@@ -1019,6 +1019,12 @@ The grammar is closed. Anything beyond it is an agent-side `defineTool`, or
 an agent tool an engine adds through [`extend`](#agent-tools).
 
 #### Locator actions
+
+On a viewport swipe, `continuation: true` means the same
+`screen.scrollUntilVisible()` call has already swiped and checked the target
+again. Engines can use it to shorten the wait between swipes. The first
+swipe, standalone swipes and agent replay omit it. Available from `e2e`
+0.27.0. Earlier versions sent no hint.
 
 ```ts
 async perform(ref, action, call) {
@@ -1068,6 +1074,7 @@ export type LocatorAction =
       readonly kind: 'swipe';
       readonly direction: ScrollDirection;
       readonly momentum?: Momentum;
+      readonly continuation?: true;
     }
   | {
       readonly kind: 'scrollTo';

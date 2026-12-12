@@ -40,7 +40,6 @@ export const ios = mobile({
   // and the default half second let a tap after scrollUntilVisible land on
   // the row still passing underneath on a loaded simulator.
   transition: 1_500,
-  scrollInterval: 500,
 });
 
 export const android = mobile({
@@ -51,7 +50,6 @@ export const android = mobile({
   // Modal Flow's modal slides in from below for about 700 ms on the emulator,
   // longer on a loaded CI one, and the default half second ended inside it.
   transition: 1_500,
-  scrollInterval: 500,
 });
 
 export default {

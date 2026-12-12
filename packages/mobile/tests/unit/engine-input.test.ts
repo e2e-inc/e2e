@@ -290,7 +290,7 @@ describe('deterministic actions', () => {
   });
 
   it('shortens only repeat swipes, counting the read and preserving the next transition', async () => {
-    const h = harness({ transition: 1_500, scrollInterval: 500 });
+    const h = harness({ transition: 1_500 });
     await openHandle(h);
     const screen = await screenRootOf(h);
     const swipe = { kind: 'swipe', direction: 'down' } as const;
@@ -304,8 +304,19 @@ describe('deterministic actions', () => {
     expect(Date.now() - start).toBe(3_500);
   });
 
+  it.each([0, 120, 500])('never extends a %i ms transition for a repeat swipe', async (transition) => {
+    const h = harness({ transition });
+    await openHandle(h);
+    const screen = await screenRootOf(h);
+    const swipe = { kind: 'swipe', direction: 'down' } as const;
+    await h.handle.perform!(screen.ref, swipe, test());
+    const start = Date.now();
+    await h.handle.perform!(screen.ref, { ...swipe, continuation: true }, test());
+    expect(Date.now() - start).toBe(transition);
+  });
+
   it('does not dispatch a repeat swipe when the remaining deadline cannot fit the interval', async () => {
-    const h = harness({ transition: 1_500, scrollInterval: 500 });
+    const h = harness({ transition: 1_500 });
     await openHandle(h);
     const screen = await screenRootOf(h);
     const swipe = { kind: 'swipe', direction: 'down' } as const;

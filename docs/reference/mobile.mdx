@@ -88,7 +88,6 @@ The app under test is the target's `app`, not an engine option; see
 | [`snapshot`](#snapshot) | `'full' \| 'interactive'` | `'full'` |
 | [`settle`](#settle) | `number \| false` | `150` |
 | [`transition`](#transition) | `number` | `500` |
-| [`scrollInterval`](#scrollinterval) | `number` | `transition` |
 | [`videoTouches`](#videotouches) | `boolean` | `false` |
 
 Every optional value also accepts `undefined`, so values read straight from
@@ -101,7 +100,7 @@ Every optional value also accepts `undefined`, so values read straight from
 | `INVALID_CONFIG` | `platform` is missing or not `'ios'` or `'android'`; the match is case-sensitive. |
 | `INVALID_CONFIG` | A provided `snapshot` value is not `'full'` or `'interactive'`, or a provided `videoTouches` value is not a boolean. |
 | `INVALID_CONFIG` | An option `mobile()` does not take, such as `mobile({ app })` and the other old app options. The message names the nearest known option for a likely typo, or lists every option. |
-| `INVALID_CONFIG` | `settle`, `transition`, or `scrollInterval` is not a non-negative integer of milliseconds (`settle` may also be `false`). |
+| `INVALID_CONFIG` | `settle` or `transition` is not a non-negative integer of milliseconds (`settle` may also be `false`). |
 
 #### `platform`
 
@@ -236,8 +235,12 @@ moved. Raise it for slower transitions.
 
 - An unmoved control is acted on at once only when keyboard visibility is
   unchanged. Opening or closing the keyboard also uses the remaining budget.
-- A screen swipe in a test waits out the remaining budget. For repeated
-  swipes in one search, see [`scrollInterval`](#scrollinterval).
+- A screen swipe in a test waits out the remaining budget. Within one
+  `screen.scrollUntilVisible()` call, the first swipe uses that budget and
+  repeat swipes cap it at 500 ms. Checking for the target counts toward
+  the wait. Later taps still use `transition`. Available from
+  `@e2e-dev/mobile` 0.14.0 and `e2e` 0.27.0. Earlier versions used the full
+  budget for every swipe.
 
 If the control changes during the wait, the action finds it again within its timeout before acting.
 
@@ -252,21 +255,6 @@ a fresh observation. Non-input targets return `UNSUPPORTED_CAPABILITY`. An
 iOS `other`, the type of an element the platform did not classify, is typed
 into when it holds a value or only text, as a custom-drawn field (Compose
 Multiplatform, Flutter) can.
-
-#### `scrollInterval`
-
-Available from `@e2e-dev/mobile` 0.14.0 and `e2e` 0.27.0.
-
-```ts
-mobile({ platform: 'ios', transition: 1_500, scrollInterval: 500 });
-```
-
-In one `screen.scrollUntilVisible()` call, wait this many milliseconds after
-each swipe before sending another. Checking for the target counts toward
-the interval. Keep it long enough for the list to stop moving.
-
-The first swipe, standalone swipes and the next tap still use
-[`transition`](#transition). Omit `scrollInterval` to use that budget throughout.
 
 #### `videoTouches`
 
