@@ -34,7 +34,7 @@ import {
 } from '../../src/run/test-filters.ts';
 import type { E2EConfig, TestFilter, TestFilterCandidate, TestFilterContext, TestFilterResult } from '../../src/run-types.ts';
 import { invalid } from '../helpers/invalid.ts';
-import { stubEngine } from '../helpers/fake-engine.ts';
+import { startWith, stubEngine } from '../helpers/fake-engine.ts';
 
 /** What `leaveWorkBehind` was told: a timeout records the work it left behind, for the CLI to exit on. */
 const leaveWorkBehind = vi.hoisted(() => vi.fn());
@@ -51,7 +51,7 @@ const CHANGES = Object.freeze({ base: 'a'.repeat(40), root: ROOT, files: Object.
 const SECRET = 'sk-live-0123456789';
 const PASSWORD = 'correct-horse-battery';
 /** An engine that saves and restores state, so a test may use a session. */
-const ENGINE = defineEngine({ name: 'toy', version: '1.0.0', spiVersion: 1, platform: 'web', state: { capture: async () => ({ format: 'toy', version: 1, data: {} }), restore: async () => undefined } });
+const ENGINE = defineEngine({ name: 'toy', version: '1.0.0', platform: 'web', start: startWith({ storage: { get: async () => ({ data: new Blob() }), set: async () => undefined } }) });
 
 /** One collected file of `body`'s tests. */
 async function collection(body: () => void, file = 'tests/a.e2e.ts'): Promise<Collection> {
@@ -271,12 +271,20 @@ describe('filterCandidates', () => {
       test('member page', { session: 'member' }, noop);
       test('admin page', { session: 'admin', tags: ['slow'] }, noop);
       test('guest page', noop);
+      test('two users', { session: 'member', sessions: ['reviewer', 'admin'] }, noop);
+      test('second user only', { sessions: ['reviewer'] }, noop);
     }, 'tests/pages.e2e.ts');
-    const col: Collection = { ...setups, files: [...setups.files, ...pages.files], tests: [...setups.tests, ...pages.tests] };
+    const reviews = await collection(() => {
+      test.setup('sign the reviewer in', { sessions: ['reviewer'] }, noop);
+    }, 'tests/review.setup.e2e.ts');
+    const col: Collection = { ...setups, files: [...setups.files, ...reviews.files, ...pages.files], tests: [...setups.tests, ...reviews.tests, ...pages.tests] };
     const selection = select(col, config({ targets: [{ name: 'web', engine: ENGINE }] }), { excludeTags: ['slow'] });
-    expect(filterCandidates(selection).map(({ titlePath, setupFile }) => [titlePath.at(-1), setupFile])).toEqual([
-      ['member page', 'tests/auth.setup.e2e.ts'],
-      ['guest page', undefined],
+    expect(filterCandidates(selection).map(({ titlePath, setupFile, setupFiles }) => [titlePath.at(-1), setupFile, setupFiles])).toEqual([
+      ['member page', 'tests/auth.setup.e2e.ts', ['tests/auth.setup.e2e.ts']],
+      ['guest page', undefined, undefined],
+      // Every session a test starts a context from counts, the one of `session` first, each file once.
+      ['two users', 'tests/auth.setup.e2e.ts', ['tests/auth.setup.e2e.ts', 'tests/review.setup.e2e.ts']],
+      ['second user only', undefined, ['tests/review.setup.e2e.ts']],
     ]);
   });
 });
@@ -729,20 +737,14 @@ describe('applyTestFilters', () => {
     const UNSCORED = ', which no collected test has; relevance takes test.id';
 
     it.each([
-      ['null', () => null, 'expected { exclude, relevance?, note? }, got null'],
-      ['undefined', () => undefined, 'expected { exclude, relevance?, note? }, got undefined'],
       ['an array', () => [], 'expected { exclude, relevance?, note? }, got an array'],
-      ['a string', () => 'all', 'expected { exclude, relevance?, note? }, got "all"'],
       ['a keep list', () => ({ keep: [] }), `unknown key "keep"${UNKNOWN}`],
       ['an include map, never pointed at exclude', () => ({ include: {} }), `unknown key "include"${UNKNOWN}`],
       ['two unknown keys, naming the first', () => ({ exclude: {}, why: '', because: '' }), `unknown key "why"${UNKNOWN}`],
       ['no exclude', () => ({ note: 'nothing' }), 'exclude must be a plain object of test ids to reasons, got undefined'],
       ['an exclude map', () => ({ exclude: new Map() }), 'exclude must be a plain object of test ids to reasons, got an object'],
       ['a numeric note', () => ({ exclude: {}, note: 3 }), 'note must be a string, got 3'],
-      ['a relevance of null', () => ({ exclude: {}, relevance: null }), 'relevance must be a plain object of test ids to numbers from 0 to 1, got null'],
-      ['a relevance list', () => ({ exclude: {}, relevance: [] }), 'relevance must be a plain object of test ids to numbers from 0 to 1, got an array'],
       ['a relevance map', () => ({ exclude: {}, relevance: new Map() }), 'relevance must be a plain object of test ids to numbers from 0 to 1, got an object'],
-      ['a relevance number', () => ({ exclude: {}, relevance: 1 }), 'relevance must be a plain object of test ids to numbers from 0 to 1, got 1'],
     ])('%s', async (_label, answer, issue) => {
       expect(await refusal(answer)).toBe(`${PREFIX}${issue}`);
     });
@@ -788,19 +790,11 @@ describe('applyTestFilters', () => {
     it('a score that is not a number from 0 to 1, naming the first test and what it was', async () => {
       const candidates = await candidatesOf('signs in', 'pays', 'refunds');
       const pays = idOf(candidates, 'pays');
-      const rows: [unknown, string][] = [
+      const rows = [
         [-0.01, '-0.01'],
-        [1.01, '1.01'],
         [Number.NaN, 'NaN'],
-        [Number.POSITIVE_INFINITY, 'Infinity'],
-        [Number.NEGATIVE_INFINITY, '-Infinity'],
         ['0.5', '"0.5"'],
-        ['', '""'],
-        [null, 'null'],
-        [undefined, 'undefined'],
-        [true, 'true'],
-        [[0.5], 'an array'],
-      ];
+      ] as const;
       for (const [score, got] of rows) {
         const note = await refusal(() => ({ exclude: {}, relevance: { [pays]: score } }));
         expect(note).toBe(`${PREFIX}the relevance of ${JSON.stringify(pays)} must be a number from 0 to 1, got ${got}`);

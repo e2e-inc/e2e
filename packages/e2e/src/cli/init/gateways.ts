@@ -10,6 +10,7 @@
  * names the release that first has it in `since`.
  */
 
+import { isRecord } from '@e2e-dev/core/lib/internal/objects';
 import { isLoopbackHost } from '@e2e-dev/core/lib/internal/urls';
 import { packageVersion, readJson } from '@e2e-dev/core/lib/internal/package-version';
 import { PROVIDER_KEY_VARIABLES } from '@e2e-dev/core/lib/run/secrecy';
@@ -58,10 +59,6 @@ export const LINE_BREAK = /[\p{Cc}\p{Zl}\p{Zp}]/u;
 const IMPORT_LINE = /^import \{ \w+ \} from '[^']+';$/u;
 const RUNNER_VERSION = parseVersion(packageVersion(import.meta.url, '../../../package.json', '0.0.0'));
 
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function isStrings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string');
 }
@@ -76,8 +73,8 @@ function runsSince(since: string): boolean {
 const PINNED_PACKAGE = /^(?:e2e|ai|zod)$/u;
 const PACKAGE = /^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/u;
 const RANGE = /^\^?\d+\.\d+\.\d+$/u;
-/** What every config names besides its engine imports: the type it satisfies, the CI flag of an app it starts, and the global it reads the environment from. */
-const SCAFFOLD_NAMES = new Set(['E2EConfig', 'ci', 'process']);
+/** What every config names besides its engine imports: the config helper, the CI flag of an app it starts, and the global it reads the environment from. */
+const SCAFFOLD_NAMES = new Set(['defineConfig', 'ci', 'process']);
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/u;
 /** The words an import cannot bind, which the pattern alone would let through into a config that does not parse. */
 const RESERVED = new Set(['arguments', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do', 'else', 'enum', 'eval', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'implements', 'import', 'in', 'instanceof', 'interface', 'let', 'new', 'null', 'package', 'private', 'protected', 'public', 'return', 'static', 'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield']);
