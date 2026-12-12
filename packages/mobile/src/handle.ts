@@ -49,31 +49,36 @@ async function operate<T>(
 
 /** The handle on `held`'s surface; disposing it revokes the surface and runs the worker's close once. */
 export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): MobileHandle {
+  const harmony = held.value.options.platform === 'harmonyos';
   const handle: MobileHandle = {
     observe: (options, call) => operate(held, 'observe', call, (surface, budget) => surface.observe(call, options, budget)),
     locate: (expression, call) => operate(held, 'locate', call, (surface, budget) => surface.locate(expression, call, budget)),
     measureViewportIntersection: (ref, call) => operate(held, 'viewport intersection', call, (surface, budget) => surface.viewportIntersection(ref, call, budget)),
     perform: (ref, action, call) => operate(held, action.kind, call, (surface, budget) => surface.perform(ref, action, call, budget)),
-    actions: { kinds: DEVICE_ACTIONS },
+    actions: { kinds: harmony ? ['tap'] : DEVICE_ACTIONS },
     performAt: (point, action, call) => operate(held, action.kind, call, (surface, budget) => surface.performAt(point, action, call, budget)),
-    pointerActions: { kinds: DEVICE_POINTER_ACTIONS },
+    pointerActions: { kinds: harmony ? ['tap'] : DEVICE_POINTER_ACTIONS },
     info: async () => held.value.info(),
     // A device app has no URL: `navigate` opens a link (a path joined on
     // `app.linkBase`, or a link) in the pinned app, as `context.openLink` would.
-    navigate: ({ url }, call) => operate(held, 'open link', call, (surface, budget) => surface.openLink(navigationLink(url, surface.linkBase), undefined, call.signal, budget)),
-    back: (call) => operate(held, 'back', call, (surface, budget) => surface.back(call, budget)),
+    ...(harmony ? {} : {
+      navigate: ({ url }, call) => operate(held, 'open link', call, (surface, budget) => surface.openLink(navigationLink(url, surface.linkBase), undefined, call.signal, budget)),
+      back: (call) => operate(held, 'back', call, (surface, budget) => surface.back(call, budget)),
+      reset: (call) => operate(held, 'reset', call, (surface) => surface.reset(call), true),
+      keyboard: {
+        type: ({ text, replace }, call) => operate(held, 'type', call, (surface, budget) => surface.typeText(text, { replace: replace === true }, call, budget)),
+        press: ({ key, modifiers }, call) =>
+          operate(held, 'press', call, (surface, budget) => surface.pressFocusedKey(modifiers === undefined || modifiers.length === 0 ? key : `${modifiers.join('+')}+${key}`, call, budget)),
+        dismiss: (call) => operate(held, 'keyboard dismiss', call, (surface, budget) => surface.dismissKeyboard(call.signal, budget)),
+      },
+    }),
     restart: (call) => operate(held, 'restart', call, (surface) => surface.restart(call), true),
-    reset: (call) => operate(held, 'reset', call, (surface) => surface.reset(call), true),
-    keyboard: {
-      type: ({ text, replace }, call) => operate(held, 'type', call, (surface, budget) => surface.typeText(text, { replace: replace === true }, call, budget)),
-      press: ({ key, modifiers }, call) =>
-        operate(held, 'press', call, (surface, budget) => surface.pressFocusedKey(modifiers === undefined || modifiers.length === 0 ? key : `${modifiers.join('+')}+${key}`, call, budget)),
-      dismiss: (call) => operate(held, 'keyboard dismiss', call, (surface, budget) => surface.dismissKeyboard(call.signal, budget)),
-    },
     artifacts: {
       screenshot: (options, call) => operate(held, 'screenshot', call, (surface, budget) => surface.screenshot(options, call, budget)),
-      startVideo: (call) => operate(held, 'start video', call, (surface) => surface.startVideo(call)),
-      stopVideo: (call) => operate(held, 'stop video', call, (surface) => surface.stopVideo(call)),
+      ...(harmony ? {} : {
+        startVideo: (call) => operate(held, 'start video', call, (surface) => surface.startVideo(call)),
+        stopVideo: (call) => operate(held, 'stop video', call, (surface) => surface.stopVideo(call)),
+      }),
     },
     extend: (step, screen) => {
       const device = createDevice(held, step, screen);

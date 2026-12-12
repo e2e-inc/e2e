@@ -161,6 +161,24 @@ interface LocalSource extends DeviceSource {
   candidates(signal: AbortSignal, taken: ReadonlySet<string>): Promise<readonly SlotBinding[]>;
 }
 
+/** Resolve the HDC serial before warm-up or direct worker initialization can open an app. */
+export async function harmonyPhone(client: AgentDeviceClient, binding: Pick<SlotBinding, 'device' | 'deviceId'> | undefined, session: string, signal: AbortSignal, reclaim?: (owner: string) => Promise<boolean>) {
+  const selected = binding?.deviceId ?? binding?.device;
+  const inventory = await runCommand('devices', () => client.devices.list({ platform: 'harmonyos' }), signal);
+  const connected = inventory.filter((item) => item.platform === 'harmonyos' && item.kind === 'device' && item.target === 'mobile' && item.booted);
+  const serialMatch = connected.find((item) => item.id === selected);
+  const matches = serialMatch ? [serialMatch] : connected.filter((item) => binding?.deviceId === undefined && (selected === undefined || item.name === selected));
+  if (matches.length !== 1) {
+    const reason = matches.length === 0 ? 'No connected HarmonyOS phone matches' : 'Multiple connected HarmonyOS phones match';
+    throw new EngineError('ENGINE_FAILURE', `${reason} ${selected ?? 'this target'}. Check hdc list targets and select one HDC serial with --device.`, { retryable: false });
+  }
+  const phone = matches[0]!;
+  if (phone.claimedBy && phone.claimedBy.session !== session && !(await reclaim?.(phone.claimedBy.session))) {
+    throw new EngineError('ENGINE_FAILURE', `HarmonyOS phone ${phone.id} is held by session "${phone.claimedBy.session}". Close that session before running this target.`, { retryable: false });
+  }
+  return phone;
+}
+
 /** Names the session slot `slot` of run `runId` drives on target `targetName`; see `DevicePool.sessionFor`. */
 type SessionNamer = (runId: string, slot: number, targetName: string) => string;
 
@@ -414,12 +432,21 @@ export class DevicePool {
 
   /** Whether the pool drives devices on this machine's own daemon, rather than a provider's leases. */
   get drivesLocalDevices(): boolean {
-    return isLocalSource(this.source);
+    return this.options.platform === 'harmonyos' || isLocalSource(this.source);
   }
 
   /** The source the `device` option names: a configured pool, the booted devices, or a provider's leases. */
   private sourceFor(device: MobileOptions['device']): DeviceSource {
     const { platform } = this.options;
+    if (platform === 'harmonyos') {
+      if (device !== undefined && typeof device !== 'string') throw new ConfigurationError('INVALID_CONFIG', 'A HarmonyOS target drives one local phone. Set device to its HDC serial or name.');
+      const selected = device === undefined ? undefined : namedDevice(device);
+      return { size: 1, bind: async (info) => {
+        const session = this.sessionFor(info.runId, 0, info.targetName);
+        const phone = await this.harmonyPhone(this.createClient(session), { device: selected }, session, info.signal);
+        return [{ deviceId: phone.id }];
+      } };
+    }
     if (device === undefined) return new BootedDevices(platform, this.inventory, (runId, slot, targetName) => this.sessionFor(runId, slot, targetName));
     if (typeof device === 'string') return new ConfiguredDevices([namedDevice(device)], platform, this.inventory);
     if (isDeviceList(device)) {
@@ -431,7 +458,7 @@ export class DevicePool {
       }
       return new ConfiguredDevices(device.map(namedDevice), platform, this.inventory);
     }
-    return new LeasedDevices(asDeviceProvider(device), this.options);
+    return new LeasedDevices(asDeviceProvider(device), { platform });
   }
 
   /**
@@ -443,7 +470,7 @@ export class DevicePool {
   private runSource(): DeviceSource {
     const named = process.env[DEVICE_VARIABLE];
     if (named === undefined || named.trim() === '' || this.source instanceof LeasedDevices) return this.source;
-    return new ConfiguredDevices([named], this.options.platform, this.inventory);
+    return this.sourceFor(named);
   }
 
   /**
@@ -481,6 +508,20 @@ export class DevicePool {
     return owned === undefined ? `${session}${context}` : `${this.prefix}-${OWNER}${owned.tail}${context}`;
   }
 
+  harmonyPhone(client: AgentDeviceClient, binding: Pick<SlotBinding, 'device' | 'deviceId'> | undefined, session: string, signal: AbortSignal) {
+    return harmonyPhone(client, binding, session, signal, (owner) => this.closeDeadSession(owner));
+  }
+
+  private async closeDeadSession(owner: string): Promise<boolean> {
+    if (!isDeadOwnedSession(owner, this.prefix)) return false;
+    try {
+      await this.createClient(owner).sessions.close();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private get prefix(): string {
     return this.options.session ?? 'e2e';
   }
@@ -496,18 +537,13 @@ export class DevicePool {
     if (!isLocalSource(this.source) || !ambientDaemonIsLocal()) return devices;
     const stale = new Set<string>();
     for (const device of devices) {
-      if (device.claimedBy !== undefined && isDeadOwnedSession(device.claimedBy, this.prefix)) stale.add(device.claimedBy);
+      if (device.claimedBy !== undefined) stale.add(device.claimedBy);
     }
     if (stale.size === 0) return devices;
     const freed = new Set<string>();
     await Promise.all(
       [...stale].map(async (session) => {
-        try {
-          await this.createClient(session).sessions.close();
-          freed.add(session);
-        } catch {
-          // Leave as claimed if closing failed.
-        }
+        if (await this.closeDeadSession(session)) freed.add(session);
       }),
     );
     if (freed.size === 0) return devices;
@@ -527,7 +563,7 @@ export class DevicePool {
     const source = this.runSource();
     const slots = Math.min(info.slots, source.size ?? info.slots);
     if (slots <= 0) return {};
-    const run = new PreparedRun(info, isLocalSource(source) && this.options.session === undefined);
+    const run = new PreparedRun(info, this.drivesLocalDevices && this.options.session === undefined);
     try {
       const workers = await this.placeAll(run, source, { ...info, slots });
       return { workers, dispose: ({ signal, timeoutMs }) => run.dispose(signal, timeoutMs) };
@@ -667,6 +703,13 @@ export class DevicePool {
    * caller's to release.
    */
   async acquire(session: string, skip: ReadonlySet<string>, signal: AbortSignal, log: (line: string) => void, { primary = false, reserve }: AcquireOptions = {}): Promise<SlotBinding | undefined> {
+    if (this.options.platform === 'harmonyos') {
+      if (!primary) return undefined;
+      const device = process.env[DEVICE_VARIABLE]?.trim() || this.options.device;
+      const phone = await this.harmonyPhone(this.createClient(session), typeof device === 'string' ? { device } : undefined, session, signal);
+      if (skip.has(phone.id) || (reserve !== undefined && !reserve(phone.id))) return undefined;
+      return { deviceId: phone.id, session };
+    }
     const source = primary ? this.runSource() : this.source;
     if (!isLocalSource(source)) return undefined;
     const held = await this.heldDevices(signal, new Set([session]));
@@ -717,7 +760,7 @@ export class DevicePool {
     let booted = false;
     let boot: Promise<unknown> | undefined;
     try {
-      await timed(took, 'boot', () => runCommand('boot', () => (boot = client.devices.boot(bootRequest(where))), info.signal, at));
+      if (this.options.platform !== 'harmonyos') await timed(took, 'boot', () => runCommand('boot', () => (boot = client.devices.boot(bootRequest(where))), info.signal, at));
       booted = true;
       if (this.options.platform === 'ios') await timed(took, 'iOS runner', () => prepareRunner(client, where, info, at, movable));
     } catch (cause) {

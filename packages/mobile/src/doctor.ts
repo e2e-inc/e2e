@@ -8,11 +8,11 @@ import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { obj, type EngineDoctorCheck } from '@e2e-dev/core/engine';
 import type { MobileApp } from './app.ts';
-import { runCommand } from './errors.ts';
+import { message, runCommand } from './errors.ts';
 import type { AgentDeviceClient, ClientFactory, MobileOptions } from './options.ts';
 import { deviceSelection, type SlotBinding } from './bindings.ts';
 import { parsePlistDict } from './plist.ts';
-import { bindConfiguredDevices, isDeviceList, listDevices } from './pool.ts';
+import { bindConfiguredDevices, harmonyPhone, isDeviceList, listDevices } from './pool.ts';
 import type { DeviceProvider } from './provider.ts';
 
 /** Checks that apply to the whole machine, reported once however many devices the target names. */
@@ -50,12 +50,22 @@ export async function mobileDoctor(options: MobileOptions, createClient: ClientF
   const build = await buildCheck(options, devices, client, info);
   const checks: EngineDoctorCheck[] = [...build];
   const reported = new Set<string>();
-  const bindings = await doctorBindings(devices, options, client, info.signal);
+  const bindings = options.platform === 'harmonyos' ? [] : await doctorBindings(devices, options, client, info.signal);
   for (const [index, name] of devices.entries()) {
     info.log(`agent-device doctor${name === undefined ? '' : ` for "${name}"`}`);
+    let binding: Pick<SlotBinding, 'device' | 'deviceId'> | undefined = bindings[index];
+    if (options.platform === 'harmonyos') {
+      try {
+        const phone = await harmonyPhone(client, name === undefined ? undefined : { device: name }, session, info.signal);
+        binding = { deviceId: phone.id };
+      } catch (cause) {
+        if (info.signal.aborted) throw cause;
+        return [...checks, { id: 'device', status: 'fail', message: message(cause) }];
+      }
+    }
     const result = await runCommand(
       'doctor',
-      () => client.command.doctor(obj({ ...deviceSelection(options.platform, bindings[index]), targetApp, signal: info.signal })),
+      () => client.command.doctor(obj({ ...deviceSelection(options.platform, binding), targetApp, signal: info.signal })),
       info.signal,
     );
     for (const check of result.checks) {

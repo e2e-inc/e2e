@@ -16,6 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, openAsBlob, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { readImageInfo } from '@swc/anyfiles-image';
 import { formatPinnedRef, type CaptureSnapshotResult } from 'agent-device';
 import {
   EngineError,
@@ -67,7 +68,7 @@ import {
 import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
-import { maskPng } from './png.ts';
+import { harmonyScreenshotPng, maskPng } from './png.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature } from './scroll-to.ts';
 import { deviceKey, deviceLabel, deviceSelection, pinnedApp, type DeviceSelection, type MobileWorkerData, type SlotBinding } from './bindings.ts';
 import { assertAppId } from './links.ts';
@@ -497,6 +498,9 @@ export interface SurfaceSettings {
 /** Checks `mobile()`'s options and resolves the settings its surfaces share; `INVALID_CONFIG` for a bad one. */
 export function surfaceSettings(options: MobileOptions): SurfaceSettings {
   rejectUnknownKeys('mobile()', options, MOBILE_OPTION_KEYS);
+  if (options.platform === 'harmonyos' && options.snapshot === 'interactive') {
+    throw new ConfigurationError('INVALID_CONFIG', 'mobile: HarmonyOS requires `snapshot: \'full\'` (the default); interactive snapshots omit the screen bounds and text inputs needed to mask screenshots');
+  }
   return {
     settleOptions: settleOptions(options.settle),
     transitionMs: transitionMs(options.transition),
@@ -719,6 +723,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     let boot: Promise<unknown> | undefined;
     let booted: Awaited<ReturnType<AgentDeviceClient['devices']['boot']>>;
     try {
+      if (this.options.platform === 'harmonyos') {
+        const phone = await this.pool.harmonyPhone(this.client, binding, session, signal);
+        this.device = { deviceId: phone.id };
+        this.bound = { session, deviceId: phone.id, deviceName: phone.name };
+        this.driving.devices.push(phone.id);
+        this.installedApp = binding.installedApp;
+        return;
+      }
       booted = await this.command('boot', (client) => (boot = client.devices.boot(bootRequest(this.selection()))), signal);
     } catch (cause) {
       // A boot cancelled before it settled can claim the device for the session as it lands or fails late, under this
@@ -1188,6 +1200,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * Other explicit paths must exist on the runner.
    */
   async installApp(appPath: string | undefined, options: InstallAppOptions, signal: AbortSignal): Promise<InstalledApp> {
+    if (this.options.platform === 'harmonyos') throw unsupported('device.installApp is unavailable on HarmonyOS. Install the signed app before the run and set app.bundleId.');
     const build = appPath ?? this.app.appPath;
     if (build === undefined) throw invalidState("installApp needs a build: pass a path, or name one with the target's app.appPath");
     const resolved = path.resolve(this.projectRoot, build);
@@ -1226,6 +1239,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * `app.open()` asks for an install instead of launching an app that is gone.
    */
   async uninstallApp(app: string | undefined, signal: AbortSignal): Promise<boolean> {
+    if (this.options.platform === 'harmonyos') throw unsupported('device.uninstallApp is unavailable on HarmonyOS. Install the signed app before the run and set app.bundleId.');
     const target = this.appArgument('uninstallApp', app);
     const result = await this.command(`uninstall ${target}`, (client) => client.apps.uninstall({ ...this.selection(), app: target }), signal);
     // agent-device resolves display names too: compare the id it removed, not only the string the caller passed.
@@ -1344,6 +1358,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private project(raw: RawSnapshot): ProjectedScreen {
     const projected = {
       ...projectSnapshot(raw.nodes ?? [], {
+        arkUI: this.options.platform === 'harmonyos',
         mintId: () => {
           this.idCounter += 1;
           return `n${this.idCounter}`;
@@ -1418,7 +1433,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
     const viewport = await this.viewportFor(projected.viewport, operation.signal, budget);
     const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected));
-    const capture = options?.pixels === true ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
+    const incompleteHarmonyTree = this.options.platform === 'harmonyos' && (isTruncated(raw) || (raw.nodes ?? []).length === 0);
+    const capture = options?.pixels === true && !incompleteHarmonyTree ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
     const keyboardVisible = measuredKeyboard(raw);
     return {
       root: screenRoot(projected.roots, viewport),
@@ -2209,7 +2225,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   /** Raw device pixels; cleanup follows the capture even when its caller abandons it. */
   private rawScreenshot(signal: AbortSignal, capture: ScreenshotCapture, budget: InputBudget): Promise<Uint8Array> {
-    return this.captureScreenshot(signal, async (shot, file) => new Uint8Array(readFileSync(shot.path ?? file)), capture, budget);
+    return this.captureScreenshot(signal, async (shot, file) => {
+      const bytes = readFileSync(shot.path ?? file);
+      return this.options.platform === 'harmonyos' ? harmonyScreenshotPng(bytes) : new Uint8Array(bytes);
+    }, capture, budget);
   }
 
   /**
@@ -2243,12 +2262,18 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * hold a credential must not leave the engine.
    */
   private async maskedScreenshot(operation: EngineCall, budget: InputBudget): Promise<{ data: Uint8Array; masked: number }> {
-    const secure = secureBounds(this.project(await this.snapshotOrEmpty(operation, false, budget)));
+    const raw = await this.snapshotOrEmpty(operation, false, budget);
+    if (this.options.platform === 'harmonyos' && (isTruncated(raw) || (raw.nodes ?? []).length === 0)) {
+      throw new ConfigurationError('POLICY_DENIED', 'the ArkUI snapshot is incomplete, so the screenshot is withheld');
+    }
+    const projected = this.project(raw);
+    const harmony = this.options.platform === 'harmonyos';
+    const secure = secureBounds(projected, harmony);
     if (secure === undefined) {
       throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
     }
     const data = await this.rawScreenshot(operation.signal, {}, budget);
-    const masked = await redactSecure(data, secure, this.knownViewport);
+    const masked = await redactSecure(data, secure, harmony ? projected.viewport : this.knownViewport, harmony);
     if (masked === undefined) {
       throw new EngineError('ENGINE_FAILURE', 'the screenshot could not be read to mask the secure fields on screen; screenshot withheld', {
         retryable: false,
@@ -2271,7 +2296,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     capture: ScreenshotCapture,
     budget: InputBudget,
   ): Promise<{ pixels?: ObservationPixels; masked: number } | undefined> {
-    const secure = secureBounds(projected);
+    const secure = secureBounds(projected, this.options.platform === 'harmonyos');
     if (secure === undefined) return { masked: 0 };
     let raw: Uint8Array;
     try {
@@ -2280,7 +2305,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw cause;
       return undefined;
     }
-    const redacted = await redactSecure(raw, secure, viewport);
+    const harmony = this.options.platform === 'harmonyos';
+    const redacted = await redactSecure(raw, secure, harmony ? projected.viewport : viewport, harmony);
     // Masking runs off the event loop; a capture cancelled meanwhile is not returned.
     if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
     if (redacted === undefined) return undefined;
@@ -2295,11 +2321,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
  * The bounds of every secure node on the screen, in logical points, or
  * undefined when one has none: no screenshot of that screen can be masked.
  */
-function secureBounds(projected: ProjectedSnapshot): readonly Rect[] | undefined {
+function secureBounds(projected: ProjectedSnapshot, requireArea: boolean): readonly Rect[] | undefined {
   const bounds: Rect[] = [];
   for (const entry of projected.index) {
     if (entry.node.states?.secure !== true) continue;
-    if (entry.node.rect === undefined) return undefined;
+    if (entry.node.rect === undefined || (requireArea && (entry.node.rect.width <= 0 || entry.node.rect.height <= 0))) return undefined;
     bounds.push(entry.node.rect);
   }
   return bounds;
@@ -2316,9 +2342,12 @@ async function redactSecure(
   data: Uint8Array,
   secure: readonly Rect[],
   viewport: ViewportSize | undefined,
+  devicePixelBounds: boolean,
 ): Promise<{ data: Uint8Array; masked: number } | undefined> {
-  if (secure.length === 0) return { data, masked: 0 };
   try {
+    // HDC reports physical pixels. A width change between snapshot and capture can mean the phone folded.
+    if (devicePixelBounds && (await readImageInfo(data, { formats: ['png'] })).width !== viewport?.width) return undefined;
+    if (secure.length === 0) return { data, masked: 0 };
     return { data: await maskPng(data, secure, viewport?.width), masked: secure.length };
   } catch {
     return undefined;

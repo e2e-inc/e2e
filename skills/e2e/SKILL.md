@@ -19,7 +19,7 @@ metadata:
 e2e runs UI and API tests that mix agent instructions (`agent.act`,
 `agent.assert`, `agent.waitFor`, `agent.extract`) with exact actions and
 checks (`screen`, `app`, `context`, `request`, `expect`). Engines:
-`@e2e-dev/web` (browsers), `@e2e-dev/mobile` (iOS/Android),
+`@e2e-dev/web` (browsers), `@e2e-dev/mobile` (iOS, Android, and local HarmonyOS phones),
 `@e2e-dev/desktop` (macOS and Windows, experimental), and `@e2e-dev/electron` (Electron
 apps, experimental).
 

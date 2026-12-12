@@ -82,7 +82,7 @@ The app under test is the target's `app`, not an engine option; see
 
 | Option | Type | Default |
 | --- | --- | --- |
-| [`platform`](#platform) | `'ios' \| 'android'` | required |
+| [`platform`](#platform) | `'ios' \| 'android' \| 'harmonyos'` | required |
 | [`device`](#device-option) | `string \| readonly string[] \| DeviceProvider` | every booted device |
 | [`session`](#session) | `string` | `'e2e'` |
 | [`snapshot`](#snapshot) | `'full' \| 'interactive'` | `'full'` |
@@ -97,8 +97,8 @@ Every optional value also accepts `undefined`, so values read straight from
 | --- | --- |
 | `INVALID_CONFIG` | An empty `device` list, a blank `device` name, or a blank or non-string list entry. |
 | `INVALID_CONFIG` | A `device` value that is neither a string, a list, nor a valid provider: a provider without a non-empty `name`, without `acquire()` or `release()`, or with a `record` that is not a function. |
-| `INVALID_CONFIG` | `platform` is missing or not `'ios'` or `'android'`; the match is case-sensitive. |
-| `INVALID_CONFIG` | A provided `snapshot` value is not `'full'` or `'interactive'`, or a provided `videoTouches` value is not a boolean. |
+| `INVALID_CONFIG` | `platform` is missing or outside `'ios'`, `'android'` and `'harmonyos'`; the match is case-sensitive. |
+| `INVALID_CONFIG` | A provided `snapshot` value is not `'full'` or `'interactive'`, HarmonyOS uses `'interactive'`, or a provided `videoTouches` value is not a boolean. |
 | `INVALID_CONFIG` | An option `mobile()` does not take, such as `mobile({ app })` and the other old app options. The message names the nearest known option for a likely typo, or lists every option. |
 | `INVALID_CONFIG` | `settle` or `transition` is not a non-negative integer of milliseconds (`settle` may also be `false`). |
 
@@ -111,6 +111,9 @@ readonly platform: MobilePlatform;
 ```ts
 mobile({ platform: 'android' });
 ```
+
+- Required. Choose `'ios'`, `'android'` or `'harmonyos'`.
+- A [local HarmonyOS phone](/mobile#local-harmonyos-phone) runs one worker against an installed app. Set `app.bundleId` and select a single phone by HDC serial or name. Available from `@e2e-dev/mobile` 0.14.0. Device tool packs return `UNSUPPORTED_CAPABILITY` on this target. The driver does not distinguish ArkUI password inputs, so text inputs are redacted in observations and screenshots.
 
 #### `device` option
 
@@ -201,6 +204,12 @@ mobile({ platform: 'android', snapshot: 'interactive' }); // default: 'full'
 What an observation captures. `'full'` includes static text, so judgments
 can read values. `'interactive'` keeps only actionable nodes and is cheaper
 on screens with long lists.
+
+HarmonyOS requires `'full'`, the default. Setting `'interactive'` throws
+`INVALID_CONFIG` when the config loads: the driver omits screen bounds and
+text inputs from interactive captures, so those captures cannot place screenshot
+masks correctly. TypeScript rejects `'interactive'` for `MobileOptions<'harmonyos'>`
+and for `mobile({ platform: 'harmonyos', snapshot: 'interactive' })`.
 
 #### `settle`
 
@@ -1592,9 +1601,9 @@ export interface DeviceSelection {
 | Field | Description |
 | --- | --- |
 | `DeviceSession.session` | `e2e-h<host>-p<pid>-<run id>-t<target>-<worker slot>`, or `<session>-h<host>-p<pid>-<run id>-t<target>-<worker slot>` with the [`session`](#session) option. |
-| `DeviceSession.deviceId` | A simulator UDID or an Android serial. |
+| `DeviceSession.deviceId` | A simulator UDID, an Android serial, or a HarmonyOS HDC serial. |
 | `DeviceSession.selection` | Spread it into a call that can run before `app.open()`. |
-| `DeviceSelection` | The platform, then one of `device` (a name), `udid` (a simulator UDID), or `serial` (an Android serial). |
+| `DeviceSelection` | The platform, then one of `device` (a name), `udid` (a simulator UDID), or `serial` (an Android or HDC serial). |
 
 ### Exported types
 

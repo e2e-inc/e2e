@@ -4,10 +4,11 @@ import { obj } from '@e2e-dev/core/engine';
 import type { SlotBinding } from '../../src/bindings.ts';
 import { createFakeClient } from '../helpers/fake-client.ts';
 
-const created = vi.hoisted(() => vi.fn());
+const { created, ensured } = vi.hoisted(() => ({ created: vi.fn(), ensured: vi.fn(async () => {}) }));
 vi.mock('agent-device', async (original) => ({
   ...await original<typeof import('agent-device')>(),
-  createAgentDeviceClient: (config: unknown) => { created(config); return createFakeClient().client; },
+  ensureDaemon: ensured,
+  createAgentDeviceClient: (config: unknown) => { created(config); return createFakeClient({ 'devices.list': () => [] }).client; },
 }));
 afterEach(() => { vi.unstubAllEnvs(); vi.clearAllMocks(); });
 
@@ -36,4 +37,16 @@ it.each([false, true])('keeps an explicit provider binding when ambient daemon s
     ...(remote ? {} : { daemonTransport: 'auto' }),
   });
   expect(process.env.AGENT_DEVICE_DAEMON_BASE_URL).toBe('http://127.0.0.1:1');
+});
+
+it('resolves HarmonyOS inventory on this host when an ambient remote daemon is configured', async () => {
+  vi.stubEnv('AGENT_DEVICE_DAEMON_BASE_URL', 'https://remote.example');
+  const engine = mobile({ platform: 'harmonyos' });
+  await expect(engine.prepare!({
+    runId: 'run', targetName: 'phone', projectRoot: '/project', app: { declared: { bundleId: 'counter' } },
+    maxWorkers: 1, headed: false, signal: new AbortController().signal, onEvent() {},
+  })).rejects.toThrow(/No connected HarmonyOS phone/);
+  expect(ensured).toHaveBeenCalledTimes(1);
+  expect(ensured.mock.invocationCallOrder[0]!).toBeLessThan(created.mock.invocationCallOrder[0]!);
+  expect(created).toHaveBeenCalledWith(expect.objectContaining({ daemonBaseUrl: '', daemonAuthToken: '', daemonTransport: 'auto' }));
 });

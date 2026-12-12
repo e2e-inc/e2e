@@ -283,8 +283,10 @@ provider packages, not the runner. `CI` switches CI defaults (topic
 ## Mobile targets
 
 `@e2e-dev/mobile` drives iOS simulators, Android emulators, and connected
-phones through [agent-device](https://github.com/callstack/agent-device);
-it needs Xcode with a simulator runtime or the Android SDK with an emulator.
+phones through [agent-device](https://github.com/callstack/agent-device).
+iOS simulators need Xcode with a simulator runtime. Android emulators need the Android SDK
+with an emulator. A local HarmonyOS phone needs HDC and the matching driver plugin:
+run `npx agent-device@0.22.0 plugins add @agent-device/harmonyos@0.22.0` with the engine's pinned CLI version.
 Run `npx e2e doctor` to check. Name a phone in `device` by the name or the id
 `npx agent-device devices` lists: its UDID on iOS, its adb serial on Android.
 Use the id to tell two phones of the same model apart. On an iPhone,
@@ -311,6 +313,11 @@ export default {
 } satisfies E2EConfig;
 ```
 
+- For an installed ArkUI app, use `mobile({ platform: 'harmonyos' })`
+  and set `app.bundleId`. Connect and unlock one phone, or select its HDC
+  serial with `--device` when several are connected. Use `app.open()`, tap
+  by role or test ID, and assert the updated text. Install the signed app
+  before the run.
 - `app.bundleId` is what `app.open()` launches fresh. `app.appPath` is the
   `.app` or `.apk` under test, but the engine installs nothing: a fixture
   with `auto: true` calls `context.installApp()` once per device,

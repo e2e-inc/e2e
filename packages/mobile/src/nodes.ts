@@ -660,6 +660,58 @@ function underKeyboard(rect: Rect | undefined, keyboard: Rect | undefined): bool
   return x >= keyboard.x && x <= keyboard.x + keyboard.width && y >= keyboard.y && y <= keyboard.y + keyboard.height;
 }
 
+const ARK_INPUT_KINDS = new Set(['text-input', 'text-area', 'search']);
+const ARK_TEXT_KEYS = ['value', 'text', 'label', 'contentDescription', 'placeholder'] as const;
+
+/** ArkUI reports editable text controls without reliably identifying password fields. */
+function isArkInput(source: RawNode): boolean {
+  const kind = kindOf(source);
+  const android = isAndroidClass(source.type);
+  const spelled = !android && kind === 'other' ? reactNativeValue(source.value)?.role : undefined;
+  const role = spelled ?? describedRole(source, false) ?? roleOf(kind, android, undefined);
+  return source.password === true || source.editable === true || SECURE_KINDS.has(kind) ||
+    ARK_INPUT_KINDS.has(kind) || (role !== undefined && TEXT_INPUT_ROLES.has(role));
+}
+
+/**
+ * An ArkUI row can copy input text into an ancestor's summary or a sibling's label.
+ * Gather the private text before projecting any nodes, including siblings listed before the input.
+ */
+function redactArkInputText(raw: readonly RawNode[], parents: readonly (number | undefined)[], inputs: readonly boolean[]): readonly RawNode[] {
+  const privateNodes = new Set<number>();
+  const privateText = new Set<string>();
+  const aggregateValues = new Set<number>();
+  raw.forEach((source, position) => {
+    const parent = parents[position];
+    if (!inputs[position] && !(parent !== undefined && privateNodes.has(parent))) return;
+    privateNodes.add(position);
+    // The driver borrows rendered text after trimming it. A field's label or hint can be a public caption.
+    for (const text of [source.value, source.text]) {
+      const term = text?.trim();
+      if (!term) continue;
+      privateText.add(term);
+      for (let ancestor = parent; ancestor !== undefined; ancestor = parents[ancestor]) {
+        const value = raw[ancestor]?.value;
+        if (value?.includes(term)) {
+          aggregateValues.add(ancestor);
+          privateText.add(value.trim());
+        }
+      }
+    }
+  });
+  if (privateNodes.size === 0) return raw;
+  return raw.map((source, position) => {
+    const copy = { ...source };
+    if (privateNodes.has(position)) {
+      for (const key of ARK_TEXT_KEYS) delete copy[key];
+    } else {
+      if (aggregateValues.has(position)) delete copy.value;
+      if (source.label && source.hittable !== false && privateText.has(source.label.trim())) delete copy.label;
+    }
+    return copy;
+  });
+}
+
 /**
  * Projects one snapshot. `mintId` is called once per node in document order,
  * so the surface's id space stays unique across observations. `viewport` is
@@ -675,16 +727,19 @@ function underKeyboard(rect: Rect | undefined, keyboard: Rect | undefined): bool
  * lag behind where it moved to.
  */
 export function projectSnapshot(
-  raw: readonly RawNode[],
+  nodes: readonly RawNode[],
   options: {
     readonly mintId: () => string;
+    readonly arkUI?: boolean;
     readonly viewport?: ViewportSize | undefined;
     readonly refsGeneration?: number | undefined;
     readonly keyboard?: Rect | undefined;
   },
 ): ProjectedSnapshot {
-  const viewport = options.viewport ?? viewportOf(raw);
-  const parents = parentPositions(raw);
+  const viewport = options.viewport ?? viewportOf(nodes);
+  const parents = parentPositions(nodes);
+  const arkInputs = options.arkUI ? nodes.map(isArkInput) : undefined;
+  const raw = arkInputs ? redactArkInputText(nodes, parents, arkInputs) : nodes;
   const echoes = echoedLinks(raw, parents);
   const echoedTexts = new Set(echoes.values());
   const children = new Map<number, number[]>();
@@ -714,17 +769,22 @@ export function projectSnapshot(
     const spelled = android || kind !== 'other' ? undefined : reactNativeValue(source.value);
     const role = editableRole(spelled?.role ?? describedRole(source, echoedTexts.has(position)) ?? roleOf(kind, android, containerKind(parent)), source.editable);
     const editable = source.editable === true || (role !== undefined && TEXT_INPUT_ROLES.has(role));
-    const value = showsHint(source, android, editable) ? '' : spelled === undefined ? source.value : spelled.value;
     // iOS names a secure field by class; UIAutomator flags a password
     // `EditText` by attribute, the class being the plain one.
-    const secure = SECURE_KINDS.has(kind) || source.password === true;
+    // ArkUI reports password and plain TextInput controls with the same type.
+    const arkInput = arkInputs?.[position] === true;
+    const secure = SECURE_KINDS.has(kind) || source.password === true || arkInput;
+    const value = arkInput || showsHint(source, android, editable) ? '' : spelled === undefined ? source.value : spelled.value;
     const checked = spelled?.states.checked ?? source.checked ?? checkedOf(role, value);
     const identifier = nonEmpty(source.identifier);
     const kids = children.get(position) ?? [];
     const blank = editable && !secure && (value === undefined || value === '') && nonEmpty(source.placeholder) === undefined;
     const folded = !android && blank ? foldedPlaceholder(source, kids, raw, children) : undefined;
+    // ArkUI exposes Button captions and Text content in value.
+    const arkText = options.arkUI && !secure && (kind === 'button' || kind === 'text') ? nonEmpty(value) : undefined;
     const label = folded === undefined ? nonEmpty(source.label) : folded.label;
-    const name = nonEmpty(source.contentDescription) ?? label;
+    const text = arkText ?? label;
+    const name = nonEmpty(source.contentDescription) ?? label ?? arkText;
     const placeholder = folded?.placeholder ?? nonEmpty(source.placeholder);
     const attributes = nodeAttributes(source, android, { identifier, placeholder });
     const projected: { node: SemanticNode | undefined } = { node: undefined };
@@ -765,13 +825,13 @@ export function projectSnapshot(
       // field answers `getByLabel` by that description and `getByText` by
       // what it shows. The model rendering elides `text` whenever it equals `name`.
       ...(name === undefined ? {} : { name }),
-      ...(label === undefined ? {} : { text: label }),
+      ...(text === undefined ? {} : { text }),
       // A secure field's value is never observed; the tree carries that it is
       // secure, not what it holds. Android echoes a text view's label as its
       // value, which would render every line twice, so that echo is dropped;
       // a field keeps a value equal to its label, since iOS names an
       // unlabeled field by its text and the value is what a test reads.
-      ...(secure || value === undefined || value === '' || (android && !editable && value === source.label)
+      ...(secure || value === undefined || value === '' || arkText === value || (android && !editable && value === source.label)
         ? {}
         : { value }),
       ...(secure ? { inputPurpose: 'password' as const } : {}),
