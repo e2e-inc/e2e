@@ -402,14 +402,18 @@ function readStates(document: unknown): readonly TraceAnchorState[] | undefined 
   return states.every((state, index) => index === 0 || states[index - 1]! < state) ? states : undefined;
 }
 
-/** A well-formed position: two safe integers with the index inside the count. */
+/** A well-formed position: two safe integers with the index inside the count, and a proven container when it says so. */
 function readPosition(document: unknown): TracePosition | undefined {
-  const { index, of } = readObject(document) ?? {};
+  const raw = readObject(document);
+  const { index, of } = raw ?? {};
   if (!Number.isSafeInteger(index) || !Number.isSafeInteger(of)) return undefined;
   // `of: 1` is an anonymous or minted-test-id target counted alone (`describePosition`); a named target never records a position under two.
   if ((of as number) < 1 || (of as number) > MAX_TRACE_POSITION_OF) return undefined;
   if ((index as number) < 0 || (index as number) >= (of as number)) return undefined;
-  return { index: index as number, of: of as number };
+  const sharedContainer = raw?.['sharedContainer'];
+  // The proof says the twins were not split across containers, which only a pair can be.
+  if (sharedContainer !== undefined && (sharedContainer !== true || (of as number) < 2)) return undefined;
+  return { index: index as number, of: of as number, ...(sharedContainer === true ? { sharedContainer: true } : {}) };
 }
 
 /** A SHA-256 digest in hex. */

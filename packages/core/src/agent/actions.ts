@@ -170,6 +170,26 @@ export function parentsOf(nodes: ReadonlyMap<string, RedactedNode>): ReadonlyMap
   return parents;
 }
 
+/**
+ * The id of the nearest container a node sits in, the container `containerKey`
+ * would name it by. Two twin controls under different containers are an order
+ * across rows or cards, not a place within one control set, so their recorded
+ * place cannot tell them apart when the rows reorder.
+ */
+export function nearestContainerId(
+  id: string,
+  nodes: ReadonlyMap<string, RedactedNode>,
+  parents: ReadonlyMap<string, string>,
+): string | undefined {
+  let cursor = parents.get(id);
+  while (cursor !== undefined) {
+    const container = nodes.get(cursor);
+    if (container !== undefined && CONTAINER_ROLES.has(container.role ?? '')) return cursor;
+    cursor = parents.get(cursor);
+  }
+  return undefined;
+}
+
 /** The first leaf's own text under a container, depth-first. */
 function firstLeafText(node: RedactedNode): string | undefined {
   for (const child of node.children ?? []) {

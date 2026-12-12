@@ -11,7 +11,7 @@ import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import type { TraceEntry } from '@e2e-dev/core/lib/cache/trace';
+import type { TraceEntry, TraceTargetDescriptor } from '@e2e-dev/core/lib/cache/trace';
 import { main } from '../../src/cli/index.ts';
 import type { E2EConfig } from '../../src/index.ts';
 import { loopCalls } from '../helpers/fake-loop-model.ts';
@@ -412,4 +412,82 @@ describe('trace cache: --repeat-each records on the first repeat and replays on 
     expectReplayed(onlyActStep(outcome, 'increments the counter', 1), 2);
     expect(readEntries(project)).toHaveLength(1);
   }, 120_000);
+});
+
+/** The "Reserve now" button before the label of `offer`'s row: the control leads the row. */
+function leadingReserveButtonFor(prompt: string, offer: string): string {
+  const lines = prompt.split('\n');
+  const label = lines.findIndex((line) => line.includes(`text="Offer ${offer}"`));
+  const button = lines.slice(0, label).findLast((line) => line.includes('button "Reserve now"'));
+  return /#(\S+)/u.exec(button!)![1]!;
+}
+
+/** A row whose first text is its repeated control: no row key can tell one button from another. */
+const LEADING_ROW: Flow = {
+  title: 'reserves the offer that leads its row',
+  open: () => '/row-leads',
+  body: `  await agent.act('reserve offer A');
+  await expect(screen.getByRole('status', { name: 'Picked' })).toHaveText('A');
+  await expect(screen.getByRole('status', { name: 'Picks' })).toHaveText('A');`,
+  script: {
+    'reserve offer A': {
+      act: (call) => [{ toolName: 'tap', input: { target: leadingReserveButtonFor(call.prompt, 'A') } }],
+      done: /"Picked" text="A"/u,
+    },
+  },
+  actions: [1],
+};
+
+describe('trace cache: a control that leads its row hands off before replaying on another row', () => {
+  let app: FixtureApp;
+  let project: FixtureProject;
+  let recorded: RunOutcome;
+  let strict: RunOutcome;
+  let replayed: RunOutcome;
+  let strictModelCalls = 0;
+  let recordedTarget: TraceTargetDescriptor | undefined;
+
+  beforeAll(async () => {
+    app = await startFixtureApp();
+    project = createProject({ [FLOWS_FILE]: flowsSuite([LEADING_ROW], 'record') });
+    recorded = await runExisting(project, { appUrl: app.url, config: cacheConfig(flowsModel([LEADING_ROW])) });
+    expectPassed(recorded);
+    const [entry] = entriesFor(project, LEADING_ROW.title);
+    const action = entry!.payload.actions[0]!;
+    recordedTarget = 'target' in action ? action.target : undefined;
+    writeFileSync(path.join(project.dir, FLOWS_FILE), flowsSuite([LEADING_ROW], 'replay'), 'utf8');
+    app.setVariant('b');
+    // Strict first: it keeps the entry it fails on, so the lenient run meets the same recording.
+    strict = await runExisting(project, {
+      appUrl: app.url,
+      config: cacheConfig(flowsModel([LEADING_ROW])),
+      runOptions: { strictCache: true },
+    });
+    strictModelCalls = loopCalls.length;
+    replayed = await runExisting(project, { appUrl: app.url, config: cacheConfig(flowsModel([LEADING_ROW])) });
+  }, 240_000);
+
+  afterAll(async () => {
+    project?.cleanup();
+    await app?.close();
+  });
+
+  it("records the leading control's place among rows, which replay refuses", () => {
+    expect(recordedTarget).toMatchObject({ role: 'button', name: 'Reserve now', position: { index: 0, of: 3 } });
+    expect(recordedTarget?.within).toBeUndefined();
+  });
+
+  it('fails the reordered strict replay with REPLAY_STALE before acting', () => {
+    expect(strict.exitCode).toBe(2);
+    expect(strictModelCalls).toBe(0);
+    const step = onlyActStep(strict, LEADING_ROW.title);
+    expect(step.error?.code).toBe('REPLAY_STALE');
+    expect(step.error?.message).toContain('target-ambiguous');
+    expect(step.cache).toMatchObject({ reason: 'target-ambiguous', replayedActions: 0 });
+  });
+
+  it('hands off before the first click, so only the recorded row is pressed', () => {
+    expectPassed(replayed);
+    expectMissed(onlyActStep(replayed, LEADING_ROW.title), 'target-ambiguous', 1);
+  });
 });

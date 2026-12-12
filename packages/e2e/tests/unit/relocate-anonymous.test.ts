@@ -19,8 +19,8 @@ function screen(...list: SemanticNode[]): ReadonlyMap<string, RedactedNode> {
 describe('an anonymous target', () => {
   it('records its place among the unnamed controls of its kind, named ones aside', () => {
     const form = screen(textbox('name'), textbox('site', 'https://example.com'), textbox('vat'));
-    expect(describePosition(form.get('name')!, undefined, form)).toEqual({ index: 0, of: 2 });
-    expect(describePosition(form.get('vat')!, undefined, form)).toEqual({ index: 1, of: 2 });
+    expect(describePosition(form.get('name')!, undefined, form)).toEqual({ index: 0, of: 2, sharedContainer: true });
+    expect(describePosition(form.get('vat')!, undefined, form)).toEqual({ index: 1, of: 2, sharedContainer: true });
     // The named one relocates by name and needs no position.
     expect(describePosition(form.get('site')!, undefined, form)).toBeUndefined();
   });
@@ -49,7 +49,7 @@ describe('an anonymous target', () => {
 
   it('still diverges when one of two unnamed twins in a named group is left, rather than taking it', () => {
     const group = (...fields: SemanticNode[]): SemanticNode[] => [{ ref: { id: 'g', revision: 'r' }, role: 'group', name: 'Billing', children: fields }, ...fields];
-    const recorded = { role: 'textbox', within: 'Billing', position: { index: 0, of: 2 } };
+    const recorded = { role: 'textbox', within: 'Billing', position: { index: 0, of: 2, sharedContainer: true as const } };
     expect(relocateDescriptor(recorded, screen(...group(textbox('a'), textbox('b'))))).toEqual({ kind: 'found', id: 'a' });
     expect(relocateDescriptor(recorded, screen(...group(textbox('b'))))).toEqual({ kind: 'failed', failure: 'target-ambiguous', candidates: ['b'] });
   });

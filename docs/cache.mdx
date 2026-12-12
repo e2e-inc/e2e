@@ -183,6 +183,13 @@ across preview URLs that share an `app.identity`.
 - Unnamed controls are matched by their position inside their named row,
   list item, or group. If a test ID changes, e2e falls back to role and name
   when that match is unambiguous.
+- Available from `e2e` 0.27.0, a recorded place is used only when the
+  recording proved its controls sat together: in one row, card, or group, or
+  with no container above them. A place counted across rows, or stored before
+  recordings carried that proof, hands the step off before acting. A point
+  tap does not fall back to the recorded pixel, a scroll does not fall back
+  to the viewport, and the step does not wait for a count that cannot make
+  the place safe.
 </Accordion>
 
 ## Why a step was not replayed
@@ -212,7 +219,7 @@ also says so on the step's line, on every run until the step changes:
 | `truncated` | Recording hit a size or action limit ([see below](#limits-and-gaps)). | Split the step into smaller goals, or pass secrets as `Secret` handles. |
 | `wrong-context` | App started on a different route than recorded. | Open the same screen before the step. |
 | `target-not-found` | A recorded control didn't appear within 15 seconds. For a tap, hover, or drag at a recorded point, that includes a control that stayed hidden or outside the viewport. | If the UI changed, the next passing run updates the cache. Give unnamed controls labels or put them in named containers. |
-| `target-ambiguous` | Multiple controls matched where the recording expected one (or the count of matching controls changed). | Give repeated controls distinct names or use unique test data. |
+| `target-ambiguous` | Multiple controls matched where the recording expected one (or the count of matching controls changed). | Give repeated controls distinct names, a row key before the control, or unique test data. |
 | `gap` | An action can't be replayed safely ([see below](#limits-and-gaps)). | Let the agent handle it live, or pass stable values via `params`. |
 | `action-failed` | The app rejected a replayed action. | Check the app. |
 | `action-uncertain` | A replayed action failed and may have taken effect; the agent checks the screen before acting. | Check the app. |

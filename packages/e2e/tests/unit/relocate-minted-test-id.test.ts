@@ -31,7 +31,7 @@ describe('describePosition for a target only a minted test id identifies', () =>
     const one = screen(canvasNode('a', A));
     expect(describePosition(one.get('a')!, undefined, one)).toEqual({ index: 0, of: 1 });
     const two = screen(canvasNode('a', A), canvasNode('b', B));
-    expect(describePosition(two.get('b')!, undefined, two)).toEqual({ index: 1, of: 2 });
+    expect(describePosition(two.get('b')!, undefined, two)).toEqual({ index: 1, of: 2, sharedContainer: true });
   });
 
   it('records nothing for a test id that only numbers its node, or a node its name identifies', () => {

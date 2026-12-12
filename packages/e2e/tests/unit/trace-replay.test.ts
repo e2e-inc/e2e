@@ -335,7 +335,7 @@ describe('replayTrace', () => {
       // The first look shows one unnamed textbox where the recording counted two; the form finishes rendering after that.
       return screen(captures < 3 ? row([unnamed('a')]) : row([unnamed('a'), unnamed('b')]));
     };
-    const outcome = await replayTrace(host, trace([{ name: 'type', summary: 'type "x" into textbox in "Shipping" (2 of 2)', target: { role: 'textbox', within: 'Shipping', position: { index: 1, of: 2 } }, value: 'x' }]));
+    const outcome = await replayTrace(host, trace([{ name: 'type', summary: 'type "x" into textbox in "Shipping" (2 of 2)', target: { role: 'textbox', within: 'Shipping', position: { index: 1, of: 2, sharedContainer: true } }, value: 'x' }]));
     expect(outcome).toMatchObject({ completed: true, executed: 1 });
     expect(host.calls).toEqual(['type']);
     // The retries between the backoff delays read the screen raw.
@@ -420,6 +420,129 @@ describe('replayTrace', () => {
   });
 });
 
+describe('replayTrace: a recorded place across containers', () => {
+  const row = (id: string, node: SemanticNode): SemanticNode[] => [{ ref: { id, revision: 'r1' }, role: 'row', children: [node] }, node];
+  const reserve = (id: string, x: number): SemanticNode => ({
+    ref: { id, revision: 'r1' },
+    role: 'button',
+    name: 'Reserve now',
+    rect: { x, y: 0, width: 200, height: 100 },
+  });
+
+  it('hands a point tap off at once instead of following the recorded pixel onto another row', async () => {
+    // Recorded as the first of two rows; the other row's control now covers the recorded point.
+    const host = makeHost({ nodes: [...row('r1', reserve('a', 0)), ...row('r2', reserve('b', 200))] });
+    const pin: RecordedAction = {
+      name: 'tapAt',
+      summary: 'tap the point (300, 50)',
+      point: { x: 300, y: 50 },
+      viewport: VIEWPORT,
+      within: { target: { role: 'button', name: 'Reserve now', position: { index: 0, of: 2 } }, fx: 0.5, fy: 0.5 },
+    };
+    expect(await replayTrace(host, trace([pin]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
+    expect(host.calls).toEqual([]);
+    // A place counted across containers cannot be settled by a look, so there is no wait to sit through.
+    expect(host.observations).toBe(1);
+  });
+
+  it('hands a batched press off when its count came from an earlier look across rows', async () => {
+    // One look queued an unrelated action and the first row's press; only the
+    // other row's same-named control is left on replay.
+    const host = makeHost({ nodes: [...row('r2', reserve('b', 200))] });
+    const press: RecordedAction = {
+      name: 'tap',
+      summary: 'tap button "Reserve now" (1 of 2)',
+      target: { role: 'button', name: 'Reserve now', position: { index: 0, of: 2 }, countedOnEarlierLook: true },
+    };
+    expect(await replayTrace(host, trace([press]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
+    expect(host.calls).toEqual([]);
+    expect(host.observations).toBe(1);
+  });
+
+  it('hands a batched press off when a changed test id leaves a lone semantic match', async () => {
+    // The recording counted two same-named controls in different rows; only
+    // the other row survives on replay, under a new test id.
+    const survivor = { ...reserve('b', 200), testId: 'reserve-b' };
+    const host = makeHost({ nodes: [...row('r2', survivor)] });
+    const press: RecordedAction = {
+      name: 'tap',
+      summary: 'tap button "Reserve now" (1 of 2)',
+      target: {
+        role: 'button',
+        name: 'Reserve now',
+        testId: 'reserve-a',
+        position: { index: 0, of: 2 },
+        twinsWithoutTestId: true,
+        countedOnEarlierLook: true,
+      },
+    };
+    expect(await replayTrace(host, trace([press]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
+    expect(host.calls).toEqual([]);
+    expect(host.observations).toBe(1);
+  });
+
+  it('hands a point tap off at once when the live matches split across rows at a new count', async () => {
+    // Recorded as one of two twins in a row; the row now holds two of the three matches.
+    const third = reserve('c', 600);
+    const host = makeHost({
+      nodes: [
+        ...row('r1', reserve('a', 0)),
+        { ref: { id: 'r2', revision: 'r1' }, role: 'row', children: [reserve('b', 200), third] },
+        reserve('b', 200),
+        third,
+      ],
+    });
+    const pin: RecordedAction = {
+      name: 'tapAt',
+      summary: 'tap the point (300, 50)',
+      point: { x: 300, y: 50 },
+      viewport: VIEWPORT,
+      within: { target: { role: 'button', name: 'Reserve now', position: { index: 1, of: 2, sharedContainer: true } }, fx: 0.5, fy: 0.5 },
+    };
+    expect(await replayTrace(host, trace([pin]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
+    expect(host.calls).toEqual([]);
+    expect(host.observations).toBe(1);
+  });
+
+  it('hands a scroll on a full-screen pane off instead of scrolling the viewport for it', async () => {
+    // Two live panes with the recorded name: the place matches at its count,
+    // but without a container proof it cannot tell them apart. Only the
+    // cross-container refusal stops the viewport scroll here; a lone list
+    // would be refused as a twin as well, masking it.
+    const panes: SemanticNode[] = [
+      { ref: { id: 'l1', revision: 'r1' }, role: 'list', name: 'Ledger', rect: { x: 0, y: 0, width: 1280, height: 600 } },
+      { ref: { id: 'l2', revision: 'r1' }, role: 'list', name: 'Ledger', rect: { x: 1280, y: 0, width: 1280, height: 600 } },
+    ];
+    const host = makeHost({ nodes: panes });
+    const scroll: RecordedAction = {
+      name: 'scroll',
+      summary: 'scroll down',
+      direction: 'down',
+      target: { role: 'list', name: 'Ledger', position: { index: 0, of: 2 } },
+      spans: 0.9,
+    };
+    expect(await replayTrace(host, trace([scroll]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
+    expect(host.calls).toEqual([]);
+    expect(host.observations).toBe(1);
+  });
+
+  it('hands a scrollUntil on a full-screen pane off instead of searching the whole screen for it', async () => {
+    const list: SemanticNode = { ref: { id: 'l2', revision: 'r1' }, role: 'list', name: 'Ledger', rect: { x: 0, y: 0, width: 1280, height: 600 } };
+    const host = makeHost({ nodes: [list] });
+    const scroll: RecordedAction = {
+      name: 'scrollUntil',
+      summary: 'scroll down until "Row 333" shows',
+      text: 'Row 333',
+      direction: 'down',
+      target: { role: 'list', name: 'Ledger', position: { index: 0, of: 2 } },
+      spans: 0.9,
+    };
+    expect(await replayTrace(host, trace([scroll]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
+    expect(host.calls).toEqual([]);
+    expect(host.observations).toBe(1);
+  });
+});
+
 describe('replayTrace: the recorded control is gone and a twin is left', () => {
   const setUp = (id: string, rect?: SemanticNode['rect'], testId?: string): SemanticNode => ({
     ref: { id, revision: 'r1' },
@@ -428,7 +551,7 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
     ...(rect === undefined ? {} : { rect }),
     ...(testId === undefined ? {} : { testId }),
   });
-  const placed = { role: 'button', name: 'Set up', position: { index: 0, of: 2 } };
+  const placed = { role: 'button', name: 'Set up', position: { index: 0, of: 2, sharedContainer: true as const } };
   const flagged = { role: 'button', name: 'Set up', testId: 'setup-primary', twinsWithoutTestId: true as const };
 
   it('hands off a point tap the twin now sits under, instead of tapping it', async () => {
@@ -444,7 +567,7 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
 
   it('hands off a scroll on a list that filled the screen when one of its twins is left, instead of scrolling the screen', async () => {
     const list: SemanticNode = { ref: { id: 'l2', revision: 'r1' }, role: 'list', name: 'Ledger', rect: { x: 0, y: 0, width: 1280, height: 500 } };
-    const target = { role: 'list', name: 'Ledger', position: { index: 0, of: 2 } };
+    const target = { role: 'list', name: 'Ledger', position: { index: 0, of: 2, sharedContainer: true as const } };
     const host = makeHost({ nodes: [list] });
     expect(await replayTrace(host, trace([{ name: 'scroll', summary: 'scroll down', direction: 'down', target, spans: 0.6 }]))).toMatchObject({
       completed: false,
@@ -460,7 +583,7 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
     const group: SemanticNode[] = [{ ref: { id: 'g', revision: 'r1' }, role: 'group', name: 'Tools', children: [icon] }, icon];
     const points: unknown[] = [];
     const host = makeHost({ nodes: group, onAction: (name, detail) => void (name === 'tapAt' && points.push(detail)) });
-    const target = { role: 'button', within: 'Tools', position: { index: 0, of: 2 } };
+    const target = { role: 'button', within: 'Tools', position: { index: 0, of: 2, sharedContainer: true as const } };
     const outcome = await replayTrace(host, trace([{ ...pin, within: { target, fx: 0.5, fy: 0.3 } }]));
     expect(outcome).toMatchObject({ completed: true, executed: 1 });
     expect(points).toEqual([{ x: 300, y: 60 }]);
@@ -488,7 +611,7 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
         // A form rendering in steps: the first button shows alone, its twin renders after it.
         return screen(captures < 2 ? [setUp('a')] : [setUp('a'), setUp('b')]);
       };
-      const outcome = await replayTrace(host, trace([{ name: 'tap', summary: 'tap button "Set up"', target: { ...placed, position: { index, of: 2 } } }]));
+      const outcome = await replayTrace(host, trace([{ name: 'tap', summary: 'tap button "Set up"', target: { ...placed, position: { index, of: 2, sharedContainer: true } } }]));
       expect(outcome, `index ${index}`).toMatchObject({ completed: true, executed: 1 });
       expect(taps, `index ${index}`).toEqual([{ id: index === 0 ? 'a' : 'b' }]);
     }
@@ -647,7 +770,7 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
   });
 
   it('holds a tap to the test id a look showed among too few controls, never tapping a look-alike without it', async () => {
-    const target = { role: 'button', name: 'Set up', testId: 'setup-primary', position: { index: 0, of: 2 } };
+    const target = { role: 'button', name: 'Set up', testId: 'setup-primary', position: { index: 0, of: 2, sharedContainer: true as const } };
     const tap: RecordedAction = { name: 'tap', summary: 'tap button "Set up"', target };
     // The first look lists one of the two recorded controls; the next lists two same-named controls without the test id.
     const host = makeHost({});
@@ -658,7 +781,7 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
   });
 
   it('holds a drag source to the test id a look showed among too few controls, never dragging from a look-alike without it', async () => {
-    const source = { role: 'button', name: 'Set up', testId: 'setup-primary', position: { index: 0, of: 2 } };
+    const source = { role: 'button', name: 'Set up', testId: 'setup-primary', position: { index: 0, of: 2, sharedContainer: true as const } };
     const drag: RecordedAction = { name: 'drag', summary: 'drag', target: source, destination: { role: 'textbox', name: 'Email' } };
     // The first look lists one of the two recorded controls; the next lists two same-named controls without the test id.
     const host = makeHost({});
@@ -716,7 +839,7 @@ describe('replayTrace: the recorded control is gone and a twin is left', () => {
 
   it('waits for the count when one is left of two controls that shared the recorded test id, for a tap and a drag', async () => {
     // Recorded as the first of two "Set up" buttons sharing one test id: the test id never named it alone.
-    const shared = { role: 'button', name: 'Set up', testId: 'setup', position: { index: 0, of: 2 }, twinsWithoutTestId: true as const };
+    const shared = { role: 'button', name: 'Set up', testId: 'setup', position: { index: 0, of: 2, sharedContainer: true as const }, twinsWithoutTestId: true as const };
     const sequence = (host: ReturnType<typeof makeHost>) => {
       let captures = 0;
       host.capture = async () => {

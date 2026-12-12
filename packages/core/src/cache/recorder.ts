@@ -411,6 +411,7 @@ function sameTarget(a: TraceTargetDescriptor | undefined, b: TraceTargetDescript
     DESCRIPTOR_FIELDS.every((field) => a[field] === b[field]) &&
     a.position?.index === b.position?.index &&
     a.position?.of === b.position?.of &&
+    a.position?.sharedContainer === b.position?.sharedContainer &&
     a.twinsWithoutTestId === b.twinsWithoutTestId &&
     a.countedOnEarlierLook === b.countedOnEarlierLook
   );

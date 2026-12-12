@@ -443,8 +443,14 @@ export async function replayTrace(
           }
           const relocated = await relocate(host, planned.list.descriptor, look);
           if (relocated.kind === 'found') await host.actions.scrollUntil(planned.text, planned.direction, { id: relocated.id });
-          else if ((planned.list.spans ?? 0) >= MAIN_LIST_SHARE) await host.actions.scrollUntil(planned.text, planned.direction);
-          else return stop(relocated.failure);
+          // A place counted across containers is no lost main list: searching
+          // the whole screen would page whichever list is there now.
+          else if (
+            (relocated.failure === 'target-ambiguous' && relocated.crossContainer === true) ||
+            (planned.list.spans ?? 0) < MAIN_LIST_SHARE
+          )
+            return stop(relocated.failure);
+          else await host.actions.scrollUntil(planned.text, planned.direction);
           break;
         }
         case 'drag': {
@@ -565,7 +571,7 @@ async function relocate(
       // id is gone from this look and may come back.
       if (waitingForBox && !refused && result.failure === 'target-ambiguous') {
         last = result;
-        return descriptor.position === undefined ? last : undefined;
+        return descriptor.position === undefined || result.crossContainer === true ? last : undefined;
       }
       const failed = refused && result.failure === 'target-ambiguous' ? { ...result, twinLeft: true as const } : result;
       if (failed.failure === 'target-ambiguous') last = { ...failed, screen };
@@ -652,7 +658,7 @@ async function relocateEnds(
     if (result.failure === 'target-ambiguous' && result.twinLeft === true) refused.add(descriptor);
     // A twin refusal keeps looking for the recorded test id, also for an end found without a usable box.
     if (result.failure === 'target-ambiguous' && !refused.has(descriptor) && waitingForBox.has(descriptor)) {
-      return { relocated: result, wait: descriptor.position !== undefined };
+      return { relocated: result, wait: descriptor.position !== undefined && result.crossContainer !== true };
     }
     const marked = refused.has(descriptor) && result.failure === 'target-ambiguous' ? { ...result, twinLeft: true as const } : result;
     return { relocated: marked.failure === 'target-ambiguous' ? { ...marked, screen } : marked, wait: retryable(marked, descriptor) };
@@ -766,11 +772,14 @@ function endsFailure(ends: Ends | undefined): RelocationFailure {
  * may come back, or the count catch up, as for two of three. A count that
  * catches up picks by order, so a twin that rendered ahead of the recorded
  * node takes its place; that is the price of not failing a form that renders
- * in steps. Other ambiguity never is: two matching nodes will not become one
- * by waiting, and acting on either would be a guess.
+ * in steps. A place recorded across containers (`crossContainer`) is not
+ * worth another look: the recorded order cannot tell the rows apart, and no
+ * count makes it. Other ambiguity never is: two matching nodes will not
+ * become one by waiting, and acting on either would be a guess.
  */
 function retryable(result: Extract<RelocationResult, { kind: 'failed' }>, descriptor: TraceTargetDescriptor): boolean {
   if (result.failure === 'target-not-found') return true;
+  if (result.crossContainer === true) return false;
   return result.twinLeft === true || descriptor.position !== undefined;
 }
 
@@ -889,8 +898,17 @@ function placeWithin(
     return box === undefined ? undefined : inside(box, relocated.screen.viewport);
   }
   // A named match refused as a twin of the recorded node is no choice to
-  // settle: the point may sit on the twin.
-  if (relocated.failure !== 'target-ambiguous' || relocated.twinLeft === true || relocated.screen === undefined) return undefined;
+  // settle: the point may sit on the twin. A place counted across containers
+  // is no choice either: the recorded pixel follows a layout the rows may
+  // have changed, so it may sit on another row's control.
+  if (
+    relocated.failure !== 'target-ambiguous' ||
+    relocated.twinLeft === true ||
+    relocated.crossContainer === true ||
+    relocated.screen === undefined
+  ) {
+    return undefined;
+  }
   const { viewport, nodes } = relocated.screen;
   if (viewport.width !== planned.viewport.width || viewport.height !== planned.viewport.height) return undefined;
   const boxes = relocated.candidates.map((id) => visibleBox(nodes.get(id)));
@@ -960,9 +978,11 @@ async function scrollOnce(
     return { kind: 'list' };
   }
   // A list refused as the twin of the recorded one is not lost: scrolling
-  // the screen would scroll the twin.
-  const twinLeft = relocated.failure === 'target-ambiguous' && relocated.twinLeft === true;
-  if (twinLeft || (list.spans ?? 0) < MAIN_LIST_SHARE) return { kind: 'failed', failure: relocated.failure };
+  // the screen would scroll the twin. A place counted across rows is no
+  // better: the screen scroll may scroll whichever twin is there now.
+  const refused =
+    relocated.failure === 'target-ambiguous' && (relocated.twinLeft === true || relocated.crossContainer === true);
+  if (refused || (list.spans ?? 0) < MAIN_LIST_SHARE) return { kind: 'failed', failure: relocated.failure };
   await host.actions.scroll(direction);
   return { kind: 'viewport' };
 }

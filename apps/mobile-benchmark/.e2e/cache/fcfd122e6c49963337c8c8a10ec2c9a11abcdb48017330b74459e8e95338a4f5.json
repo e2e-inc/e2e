@@ -17,7 +17,8 @@
               "name": "Pull down to refresh and reveal your reward",
               "position": {
                 "index": 1,
-                "of": 2
+                "of": 2,
+                "sharedContainer": true
               }
             },
             "fx": 0.4899,

@@ -27,7 +27,8 @@
               "name": "Swipe me left",
               "position": {
                 "index": 1,
-                "of": 2
+                "of": 2,
+                "sharedContainer": true
               }
             },
             "fx": 0.539,
