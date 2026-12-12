@@ -10,6 +10,7 @@
 import { createRequire } from 'node:module';
 import { createAgentDeviceClient, ensureDaemon } from 'agent-device';
 import { ConfigurationError, defineEngine, raceAbort, type Engine, type EngineExtension } from '@e2e-dev/core/engine';
+import { localHost } from './local-host.ts';
 import { obj } from './objects.ts';
 import { mobileApp, validateApp } from './app.ts';
 import type { MobileWorkerData } from './bindings.ts';
@@ -106,13 +107,8 @@ export function mobile<Platform extends MobilePlatform>(options: MobileOptions<P
     // A provider's local daemon must not inherit the user's remote-daemon connection.
     const local = connection?.client?.stateDir !== undefined && connection.daemon === undefined;
     return createAgentDeviceClient(
-      obj({
-        ...connection?.client,
-        session,
-        daemonBaseUrl: local ? '' : connection?.daemon?.baseUrl,
-        daemonAuthToken: local ? '' : connection?.daemon?.authToken,
-        daemonTransport: local ? 'auto' as const : undefined,
-      }),
+      obj({ ...connection?.client, session, daemonBaseUrl: connection?.daemon?.baseUrl, daemonAuthToken: connection?.daemon?.authToken }),
+      local ? { host: localHost() } : {},
     );
   };
   return buildEngine(mobileRuntime(options, factory, ensureLocalDaemon));
