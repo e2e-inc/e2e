@@ -504,10 +504,9 @@ export function sanitizeRecordedText(text: string): string {
  * strip terminal controls, redact again, then bound. Stripping can join the
  * halves of a value an escape split, so the second redaction is the one that
  * catches it; the first still catches a value the strip itself would mangle.
- * Every caller that records raw text spells the order through here, so a new
- * one cannot reintroduce the old one. A caller that re-records text already
- * serialized through `serializeError` has had the strip and needs only the
- * redaction.
+ * A caller that records raw text should go through here rather than spell the
+ * order itself. A caller that re-records text already serialized through
+ * `serializeError` has had the strip and needs only the redaction.
  */
 export function recordedText(text: string, redact: (text: string) => string, maxBytes?: number): string {
   const recorded = redact(sanitizeRecordedText(redact(text)));
