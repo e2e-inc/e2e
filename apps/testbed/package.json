@@ -32,17 +32,18 @@
     "@e2e-dev/notte": "workspace:*",
     "@e2e-dev/web": "workspace:*",
     "e2e": "workspace:*",
-    "resend": "6.42.0"
+    "resend": "6.43.1"
   },
   "devDependencies": {
-    "@ai-sdk/devtools": "1.0.95",
-    "@ai-sdk/otel": "1.0.191",
+    "@ai-sdk/devtools": "1.0.98",
+    "@ai-sdk/otel": "1.0.194",
     "@opentelemetry/api": "1.10.0",
     "@opentelemetry/otlp-transformer": "0.302.0",
+    "@opentelemetry/resources": "3.1.2",
     "@opentelemetry/sdk-trace": "3.1.2",
-    "@swc/anyfiles-image": "0.2.2",
-    "@types/node": "26.6.11",
-    "ai": "7.1.1",
+    "@swc/anyfiles-image": "0.3.1",
+    "@types/node": "26.6.12",
+    "ai": "7.1.4",
     "typescript": "7.0.2",
     "zod": "4.6.7"
   }

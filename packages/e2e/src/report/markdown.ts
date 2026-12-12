@@ -45,6 +45,7 @@ import {
 } from './failure-text.ts';
 import { cell, code, formatDuration, link, MAX_ID_CHARS, MAX_PATH_CHARS, MAX_TITLE_CHARS, plural } from './markdown-text.ts';
 import { outcome, type Outcome } from './outcome.ts';
+import { systemLoadWarnings } from './load-warnings.ts';
 import { isExploreVerdict } from './traces.ts';
 import { posixRelative } from './write.ts';
 import type { Reporter } from '../run-types.ts';
@@ -87,6 +88,7 @@ const MAX_BODY_CHARS = 60_000;
 /** Reader caps, not size guards: past these the page says how many more there are. */
 const MAX_FAILURE_BLOCKS = 30;
 const MAX_RUN_ERRORS = 20;
+const MAX_LOAD_WARNINGS = 10;
 const MAX_LISTED_TESTS = 400;
 const MAX_FOOTER_TARGETS = 8;
 const MAX_FINDINGS = 30;
@@ -217,6 +219,26 @@ function agentTotals(steps: readonly ReportStep[]): { steps: number; replayed: n
 }
 
 /**
+ * The input tokens of every model-backed step in the run, and the part of them
+ * the provider served from its prompt cache: the share the terminal shows.
+ * `run.usage.modelTokens` adds the output, so it is not the denominator. A
+ * serial member's steps live on its group's attempts, not on its result.
+ */
+function modelInput(run: ReportRun): { input: number; cached: number } {
+  const steps = [
+    ...run.results.flatMap((result) => result.attempts.flatMap((attempt) => attempt.steps)),
+    ...run.serialGroups.flatMap((group) => group.attempts.flatMap((attempt) => attempt.members.flatMap((member) => member.steps))),
+  ];
+  let input = 0;
+  let cached = 0;
+  for (const step of steps) {
+    input += step.model?.inputTokens ?? 0;
+    cached += step.model?.cacheReadTokens ?? 0;
+  }
+  return { input, cached };
+}
+
+/**
  * `41 agent steps · 12 replayed from cache · 128.4k tokens (62% cached) · $0.31`,
  * under the headline of a run that used the agent; a deterministic run has
  * nothing to say here.
@@ -228,8 +250,8 @@ function spendLine(run: ReportRun, entries: readonly Entry[]): string | undefine
   if (totals.replayed > 0) parts.push(`${totals.replayed} replayed from cache`);
   if (totals.calls > 0) parts.push(plural(totals.calls, 'model call'));
   if (run.usage.modelTokens > 0) {
-    const cached = run.usage.modelCachedTokens ?? 0;
-    const share = cached === 0 ? '' : ` (${Math.round((cached / run.usage.modelTokens) * 100)}% cached)`;
+    const { input, cached } = modelInput(run);
+    const share = cached === 0 || input === 0 ? '' : ` (${Math.round((cached / input) * 100)}% cached)`;
     parts.push(`${formatTokens(run.usage.modelTokens)} tokens${share}`);
   }
   if (run.usage.estimatedCostUsd !== undefined) parts.push(formatCost(run.usage.estimatedCostUsd));
@@ -594,6 +616,32 @@ function joinSections(sections: readonly (readonly string[])[]): string[] {
   return sections.filter((section) => section.length > 0).flatMap((section, index) => (index === 0 ? [...section] : ['', ...section]));
 }
 
+/**
+ * Selects up to `MAX_LOAD_WARNINGS` quote blocks that fit within `budget`
+ * characters so overloaded shards can never displace failure blocks.
+ */
+function boundedLoadWarnings(warnings: readonly string[], budget: number): string[][] {
+  if (warnings.length === 0 || budget <= 0) return [];
+  const cap = Math.min(warnings.length, MAX_LOAD_WARNINGS);
+  const overflow = (shown: number): string => `> and ${warnings.length - shown} more overloaded shards in report.json`;
+  const blocks: string[][] = [];
+  let used = 0;
+  for (let index = 0; index < cap; index += 1) {
+    const line = `> ⚠️ **Runner load:** ${cell(warnings[index]!)}`;
+    const sep = blocks.length === 0 ? 0 : 2;
+    const more = warnings.length > index + 1 ? 2 + overflow(index + 1).length : 0;
+    if (used + sep + line.length + more > budget) break;
+    blocks.push([line]);
+    used += sep + line.length;
+  }
+  if (blocks.length < warnings.length) {
+    const summary = overflow(blocks.length);
+    const sep = blocks.length === 0 ? 0 : 2;
+    if (used + sep + summary.length <= budget) blocks.push([summary]);
+  }
+  return blocks;
+}
+
 /** Renders the run as one markdown page: a pull request comment body, a job summary, or `summary.md`. */
 export function renderMarkdownReport(report: Report1Document, options: MarkdownReportOptions = {}): string {
   const run = report.run;
@@ -625,10 +673,10 @@ export function renderMarkdownReport(report: Report1Document, options: MarkdownR
 
   const spend = spendLine(run, entries);
   const head = [explore === undefined ? headline(run, selected, leftOut, options) : exploreHeadline(run, selected, explore, options), ...(spend === undefined ? [] : [spend]), ''];
-  const groups = fileGroups(entries);
-  const sections =
+  const tail = footer(run, targets, options);
+  const exploreIntro =
     explore === undefined
-      ? [errors, ...failures, flaky, repeatsSection(entries, manyTargets), filtersSection(run, manyTargets, leftOut), allTests(groups, selected.length, manyTargets)]
+      ? []
       : [
           [
             `**Goal:** ${cell(explore.goal, MAX_GOAL_CHARS)}  `,
@@ -637,14 +685,26 @@ export function renderMarkdownReport(report: Report1Document, options: MarkdownR
               : [`**Change:** ${plural(explore.change.files, 'file')} changed since ${code(shortCommit(explore.change.base))}  `]),
             `**Steps:** ${exploreSteps(explore)}`,
           ],
+        ];
+  // Reserve room for errors, failure blocks, and the truncation note before allocating load warnings.
+  const reserved = joinSections([...exploreIntro, errors, ...failures]);
+  const reservedChars = [...head, ...reserved, ...(reserved.length === 0 ? [] : ['']), TRUNCATED_NOTE, ...tail].join('\n').length + 1;
+  const loadWarnings = boundedLoadWarnings(systemLoadWarnings(run), MAX_BODY_CHARS - reservedChars - 2);
+  const groups = fileGroups(entries);
+  const sections =
+    explore === undefined
+      ? [errors, ...loadWarnings, ...failures, flaky, repeatsSection(entries, manyTargets), filtersSection(run, manyTargets, leftOut), allTests(groups, selected.length, manyTargets)]
+      : [
+          ...exploreIntro,
           errors,
+          ...loadWarnings,
           ...failures,
           flaky,
           findingsSection(run, explore, options),
           explore.summary === undefined ? [] : ['**Assessment**', '', cell(explore.summary, MAX_ASSESSMENT_CHARS)],
         ];
   const body = joinSections(sections);
-  return fit(head, body.length === 0 ? [] : [...body, ''], footer(run, targets, options));
+  return fit(head, body.length === 0 ? [] : [...body, ''], tail);
 }
 
 /** Options of the built-in `markdown` reporter. */
