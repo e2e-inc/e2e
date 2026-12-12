@@ -1,0 +1,264 @@
+/**
+ * Attempt-scoped session state lifecycle for `AgentDeviceSurface`.
+ *
+ * Coordinates one attached `StorageBackend` (a hosted `DeviceProvider.storage` or,
+ * when registered, a built-in local backend), tracks in-flight state hooks so
+ * cleanup drains them before checking dirty apps, and bounds multi-app cleanup
+ * under a single operation budget.
+ */
+
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { z } from 'zod';
+import {
+  EngineError,
+  raceAbort,
+  type EngineCall,
+  type EngineStorageData,
+} from '@e2e-dev/core/engine';
+import type { MobilePlatform } from '../options.ts';
+import {
+  clearLeaseStorage,
+  getLeaseStorage,
+  setLeaseStorage,
+  type DeviceLease,
+  type StorageDeviceProvider,
+} from '../provider.ts';
+import { cancelled, unsupported } from '../support.ts';
+
+/**
+ * Default budget for post-handle or retry scrubbing when `open` or `dispose`
+ * carries no explicit `timeoutMs`.
+ */
+const DEFAULT_CLEANUP_TIMEOUT_MS = 30_000;
+
+const SAFE_BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** True when `value` is a safe reverse-DNS bundle id or Android package name. */
+export function isValidAppId(value: string): boolean {
+  return SAFE_BUNDLE_ID.test(value) && value.includes('.') && !value.includes('..');
+}
+
+/** Identifies one prepared worker slot across worker replacements (including child processes). */
+export interface SlotTaintKey {
+  readonly runId: string;
+  readonly targetName: string;
+  readonly session: string;
+  readonly leaseId?: string | undefined;
+}
+
+const receipt = z.object({ appIds: z.array(z.string().refine(isValidAppId)), undrained: z.boolean() });
+
+function taintRunDir(runId: string, targetName: string): string {
+  const runHash = createHash('sha256').update(JSON.stringify([runId, targetName])).digest('hex');
+  return path.join(tmpdir(), 'e2e-mobile-storage-taint', runHash);
+}
+
+function taintFilePath(slot: SlotTaintKey): string {
+  const slotHash = createHash('sha256').update(JSON.stringify([slot.session, slot.leaseId ?? null])).digest('hex');
+  return path.join(taintRunDir(slot.runId, slot.targetName), `${slotHash}.json`);
+}
+
+/** Only a missing receipt proves that a replacement worker can start clean. */
+function readSlotTaint(slot: SlotTaintKey): string[] {
+  try {
+    const prior = receipt.parse(JSON.parse(readFileSync(taintFilePath(slot), 'utf8')));
+    if (!prior.undrained) return prior.appIds;
+  } catch (cause) {
+    if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') return [];
+  }
+  throw new EngineError('ENGINE_FAILURE', 'mobile storage slot has an unreadable receipt or an undrained operation; use a clean device in a new run', { retryable: false });
+}
+
+/** Replace the last complete receipt atomically, never exposing a partial update. */
+function writeSlotTaint(slot: SlotTaintKey, dirty: ReadonlySet<string>, undrained: boolean): void {
+  const file = taintFilePath(slot);
+  const temporary = file + '.' + randomUUID();
+  try {
+    if (!undrained && dirty.size === 0) {
+      rmSync(file, { force: true });
+      return;
+    }
+    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    writeFileSync(temporary, JSON.stringify({ appIds: [...dirty], undrained }), { flag: 'wx', mode: 0o600 });
+    renameSync(temporary, file);
+  } catch {
+    try { rmSync(temporary, { force: true }); } catch {}
+    throw new EngineError('ENGINE_FAILURE', 'could not persist the mobile storage cleanup receipt in the OS temporary directory', { retryable: false });
+  }
+}
+
+/** Removes any slot taint receipts left by one run when `prepare` finishes. */
+export function pruneDirtySlotLedger(runId: string, targetName: string): void {
+  try {
+    rmSync(taintRunDir(runId, targetName), { recursive: true, force: true });
+  } catch {
+    // Best-effort cleanup when the run ends.
+  }
+}
+
+/** Per-operation inputs passed to a `StateBackend` hook. */
+export interface StateBackendCall {
+  readonly appId: string;
+  readonly timeoutMs: number;
+  readonly signal: AbortSignal;
+  readonly onMutate?: () => void;
+}
+
+/** Unified storage read/replace/clear backend driven by `MobileStateLifecycle`. */
+export interface StorageBackend {
+  get(call: StateBackendCall): Promise<EngineStorageData>;
+  set(storage: EngineStorageData, call: StateBackendCall): Promise<void>;
+  clear(call: StateBackendCall): Promise<void>;
+}
+
+/** Bounds a session state operation by its timeout and caller abort signal, even if a hook ignores `signal`. */
+async function withOperationBudget<T>(
+  operation: Pick<EngineCall, 'timeoutMs' | 'signal'>,
+  label: string,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (operation.signal.aborted) throw cancelled(`${label} cancelled`);
+  const timeout = AbortSignal.timeout(Math.max(1, Math.ceil(operation.timeoutMs)));
+  const signal = AbortSignal.any([operation.signal, timeout]);
+  try {
+    return await raceAbort(() => run(signal), signal, label);
+  } catch (cause) {
+    if (operation.signal.aborted) throw cancelled(`${label} cancelled`);
+    if (timeout.aborted) throw new EngineError('OPERATION_TIMEOUT', `${label} timed out after ${operation.timeoutMs}ms`, { retryable: false });
+    throw cause;
+  }
+}
+
+/** Adapts a hosted `DeviceProvider.storage` and its travelled `DeviceLease` into a `StorageBackend`. */
+export function createLeaseStorageBackend(options: {
+  readonly provider: StorageDeviceProvider;
+  readonly lease: DeviceLease;
+  readonly platform: MobilePlatform;
+  readonly runId: string;
+  readonly targetName: string;
+  readonly env: Readonly<Record<string, string | undefined>>;
+}): StorageBackend {
+  const { provider, lease, ...context } = options;
+  return {
+    get: (call) => getLeaseStorage(provider, lease, { ...context, ...call }),
+    set: (storage, call) => setLeaseStorage(provider, lease, storage, { ...context, ...call }),
+    clear: (call) => clearLeaseStorage(provider, lease, { ...context, ...call }),
+  };
+}
+
+/**
+ * Owns session storage read, replace, dirty-app tracking, in-flight draining,
+ * and post-handle scrubbing for one worker surface.
+ */
+export class MobileStateLifecycle {
+  private backend: StorageBackend | undefined;
+  private slot: SlotTaintKey | undefined;
+  private pending = 0;
+  private readonly dirtyAppIds = new Set<string>();
+
+  constructor(
+    private readonly trackDeviceCommand: <T>(pending: Promise<T>) => Promise<T>,
+    private readonly settleDeviceCommands: (signal: AbortSignal) => Promise<void>,
+    private readonly onScreenMutated: () => void,
+  ) {}
+
+  /** True when a working storage backend is attached for this surface's booted device. */
+  get hasBackend(): boolean {
+    return this.backend !== undefined;
+  }
+
+  /** A clean surface can register its lease revocation listener without yielding. */
+  get needsCleanup(): boolean {
+    return this.pending > 0 || this.dirtyAppIds.size > 0;
+  }
+
+  /** Binds the active worker's storage backend and loads any uncleared taint left on this slot by a previous worker. */
+  attach(backend: StorageBackend | undefined, { slot }: { readonly slot: SlotTaintKey }): void {
+    this.backend = backend;
+    this.slot = backend === undefined ? undefined : slot;
+    if (this.slot !== undefined) {
+      for (const appId of readSlotTaint(this.slot)) this.dirtyAppIds.add(appId);
+    }
+  }
+
+  /** Late settlements after disposal must not overwrite a replacement worker's receipt. */
+  detach(): void {
+    this.backend = undefined;
+    this.slot = undefined;
+    this.dirtyAppIds.clear();
+  }
+
+  /** Publish before dispatch. The real hook, not the caller's deadline, owns the marker. */
+  private trackState<T>(run: () => Promise<T>): Promise<T> {
+    const slot = this.slot;
+    if (slot === undefined) throw unsupported('mobile session storage is unavailable on this device');
+    writeSlotTaint(slot, this.dirtyAppIds, true);
+    this.pending++;
+    return this.trackDeviceCommand(run().finally(() => {
+      this.pending--;
+      if (this.slot === slot) writeSlotTaint(slot, this.dirtyAppIds, this.pending > 0);
+    }));
+  }
+
+  /** Capture or restore marks the app dirty on success or at the first partial mutation. */
+  private operate<T>(
+    appId: string,
+    operation: EngineCall,
+    label: string,
+    run: (backend: StorageBackend, call: StateBackendCall) => Promise<T>,
+  ): Promise<T> {
+    const backend = this.backend;
+    if (backend === undefined) throw unsupported('mobile session storage is unavailable on this device');
+    return withOperationBudget(operation, label, (signal) => this.trackState(async () => {
+      let mutated = false;
+      const onMutate = (): void => {
+        mutated = true;
+        this.dirtyAppIds.add(appId);
+      };
+      try {
+        const result = await run(backend, { appId, timeoutMs: operation.timeoutMs, signal, onMutate });
+        this.dirtyAppIds.add(appId);
+        return result;
+      } finally {
+        if (mutated) this.onScreenMutated();
+      }
+    }));
+  }
+
+  /** Reads the app's persisted storage. */
+  capture(appId: string, operation: EngineCall): Promise<EngineStorageData> {
+    return this.operate(appId, operation, 'capturing mobile session state', (backend, call) => backend.get(call));
+  }
+
+  /** Replaces the app's persisted storage. */
+  restore(appId: string, state: EngineStorageData, operation: EngineCall): Promise<void> {
+    return this.operate(appId, operation, 'restoring mobile session state', async (backend, call) => {
+      await backend.set(state, call);
+      call.onMutate?.();
+    });
+  }
+
+  /** The surface tracks the actual hook promises, even after the caller times out. */
+  async drainAndScrub({ signal, timeoutMs = DEFAULT_CLEANUP_TIMEOUT_MS }: { readonly signal: AbortSignal; readonly timeoutMs?: number | undefined }): Promise<void> {
+    const backend = this.backend;
+    if (!this.needsCleanup || backend === undefined) return;
+    const deadline = Date.now() + timeoutMs;
+    try {
+      await withOperationBudget({ signal, timeoutMs }, 'clearing restored mobile session state', async (budgetSignal) => {
+        await this.settleDeviceCommands(budgetSignal);
+        for (const appId of this.dirtyAppIds) {
+          if (budgetSignal.aborted) return;
+          await this.trackState(async () => {
+            await backend.clear({ appId, timeoutMs: Math.max(1, deadline - Date.now()), signal: budgetSignal });
+            this.dirtyAppIds.delete(appId);
+          });
+        }
+      });
+    } finally {
+      this.onScreenMutated();
+    }
+  }
+}
