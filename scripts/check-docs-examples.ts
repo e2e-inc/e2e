@@ -34,7 +34,6 @@ const EXAMPLES: Record<string, string> = {
   'docs/examples/runner/run.ts': 'docs/reference/runner.mdx',
   'docs/examples/core/prices.ts': 'docs/core.mdx',
   'docs/examples/core/checkout.ts': 'docs/core.mdx',
-  'docs/examples/core/chat.e2e.ts': 'docs/core.mdx',
   'docs/examples/core/desktop.ts': 'docs/core.mdx',
   'docs/examples/core/playwright/fixtures.ts': 'docs/core.mdx',
   'docs/examples/core/playwright/settings.spec.ts': 'docs/core.mdx',

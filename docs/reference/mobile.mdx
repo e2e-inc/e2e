@@ -173,7 +173,7 @@ mobile({ platform: 'ios', session: 'checkout' }); // default: e2e
   session. A [`context.create()`](/reference/context#create)
   context beside it runs under the worker's session with `-ctx-<id>`
   added, owned by the worker's own pid.
-- Every run and every nested `launch()` host has a run id of its own, so
+- Every run and every `launch()` host has a run id of its own, so
   they never share a session even when `session` is set. If a process is
   killed and leaves an open session behind, the next run on the same
   machine closes sessions of exactly that shape whose owner pid is gone. A
