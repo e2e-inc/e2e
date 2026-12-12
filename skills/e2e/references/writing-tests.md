@@ -503,7 +503,9 @@ describe('dashboard', { session: 'admin' }, () => {
 - Setup tests are top-level, outside any `describe`; exactly one setup
   saves a given name, and its body saves every name it declares
   (`SESSION_CONTRACT` otherwise).
-- A session holds cookies, local storage, and IndexedDB for one run; server
+- A session holds cookies, local storage, and IndexedDB in browsers, or app
+  data (plus App Groups, preferences, and simulator keychain on iOS) on local
+  iOS simulators and local Android emulators/devices, for one run; server
   state is not part of it.
 - Credentials live in the config, values in the environment:
 
@@ -530,7 +532,7 @@ Full reference: docs/authentication.mdx.
 
 Begin each test as close to its screen as the app allows:
 
-- Declare `session` for auth on web (devices have no named sessions; sign in per test), open routes directly (`app.open('/projects/42/settings')`; on devices use `app.linkBase` or `context.openLink(...)`), and seed data via the app's API in a `test.extend` fixture (`context.cookies(url)` returns only the cookies the browser sends to that URL; check create and delete statuses).
+- Declare `session` for auth on web, local iOS simulators, local Android emulators/devices, and `DeviceProvider`s implementing `storage` (physical iOS devices on the built-in local backend and hosted providers without `storage` still sign in per test), open routes directly (`app.open('/projects/42/settings')`; on devices use `app.linkBase` or `context.openLink(...)`), and seed data via the app's API in a `test.extend` fixture (`context.cookies(url)` returns only the cookies the browser sends to that URL; check create and delete statuses).
 
 ```ts
 import { randomUUID } from 'node:crypto';
@@ -632,11 +634,12 @@ test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] 
 ```
 
 - `session` names a saved session, and the test must list it in `sessions`
-  (or `session`), else `INVALID_CONFIG`. Without it, browser and Electron
-  contexts start signed out; mobile takes another free device from the
-  pool with its existing app data (mobile and Electron save no sessions).
+  (or `session`), else `INVALID_CONFIG`. On supported mobile targets, it
+  restores app data on another free device in the local pool. Electron
+  doesn't support saved sessions.
 - `storage` restores a Blob from a launched context on the same app and engine.
-  Choose either `storage` or `session`. Omit both for a fresh context.
+  Choose either `storage` or `session`. Omit both to start signed out in a
+  browser or keep the device's existing app data on mobile.
 - `signal` cancels opening and operations on the new context.
 - `name` labels the context's steps and video in the report: 1 to 64
   letters, numbers, `_`, `-`, or `.`, unique in the test whatever the case,
