@@ -289,8 +289,8 @@ async function acquireLease(provider: BrowserProvider, request: BrowserRequest):
 /**
  * Releases every lease at once. Rejects once every release settled or
  * `context.signal` aborted, naming each lease that rejected and each still
- * pending; a provider's configuration error keeps its class when it is the
- * whole story.
+ * pending; a provider's configuration error keeps its class when every
+ * release failed with one.
  */
 async function releaseAll(provider: BrowserProvider, leases: readonly BrowserLease[], context: BrowserReleaseContext, timeoutMs: number | undefined): Promise<void> {
   if (leases.length === 0) return;
@@ -320,7 +320,7 @@ async function releaseAll(provider: BrowserProvider, leases: readonly BrowserLea
   ];
   const text = `browser provider "${provider.name}" ${details.join('; ')}`;
   const first = rejected[0]?.cause;
-  if (pending.size === 0 && isE2EError(first) && first.category === 'configuration') throw new ConfigurationError(first.code, text, { cause: first });
+  if (pending.size === 0 && isE2EError(first) && rejected.every(({ cause }) => isE2EError(cause) && cause.category === 'configuration')) throw new ConfigurationError(first.code, text, { cause: first });
   throw new EngineError('ENGINE_FAILURE', text, { retryable: false, ...(first === undefined ? {} : { cause: first }) });
 }
 

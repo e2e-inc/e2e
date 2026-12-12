@@ -665,6 +665,24 @@ describe('device provider', () => {
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0', 'lease-1']);
   });
 
+  it('reports ENGINE_FAILURE when a configuration error settles first but another release failed otherwise', async () => {
+    const cloud = provider();
+    const releaseLease = cloud.impl.release;
+    cloud.impl.release = async (lease, context) => {
+      await releaseLease(lease, context);
+      if (lease.id === 'lease-0') throw new ConfigurationError('INVALID_CONFIG', 'TOY_API_KEY was revoked');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      throw new Error('stop failed');
+    };
+    const prepared = await prepare(harness({ device: cloud.impl }), 2);
+    const rejection = release(prepared);
+    await expect(rejection).rejects.not.toBeInstanceOf(ConfigurationError);
+    await expect(rejection).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: 'device provider "toy-cloud" could not release device lease-0: TOY_API_KEY was revoked; could not release device lease-1: stop failed',
+    });
+  });
+
   it('accepts a session close refused after the provider releases its daemon', async () => {
     const cloud = provider();
     const h = harness({ device: cloud.impl });

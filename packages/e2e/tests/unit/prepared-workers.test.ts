@@ -86,6 +86,19 @@ describe('PreparedEngines.dispose', () => {
     expect(signal?.aborted).toBe(true);
   });
 
+  it('aborts the dispose signal as soon as dispose rejects, so work it started stops before the deadline', async () => {
+    const engines = new PreparedEngines();
+    let signal: AbortSignal | undefined;
+    await engines.prepare(targetDisposing(async (options) => {
+      signal = options.signal;
+      throw new Error('farm refused release');
+    }), 1, scope);
+    const failures: unknown[] = [];
+    await engines.dispose({ timeoutMs: 60_000, onFailure: (cause) => failures.push(cause) });
+    expect(failures).toEqual([expect.objectContaining({ message: expect.stringContaining('farm refused release') })]);
+    expect(signal?.aborted).toBe(true);
+  });
+
   it('abandons a dispose that ignores its signal with CLEANUP_TIMEOUT', async () => {
     const engines = new PreparedEngines();
     await engines.prepare(targetDisposing(() => new Promise(() => undefined)), 1, scope);

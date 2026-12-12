@@ -113,8 +113,8 @@ function acquireFailure(provider: DeviceProvider, cause: unknown): Error {
 /**
  * Releases every lease at once. Rejects once every release settled or
  * `context.signal` aborted, naming each lease that rejected and each still
- * pending; a provider's configuration error keeps its class when it is the
- * whole story.
+ * pending; a provider's configuration error keeps its class when every
+ * release failed with one.
  */
 async function releaseAll(provider: DeviceProvider, leases: readonly DeviceLease[], context: DeviceReleaseContext): Promise<void> {
   if (leases.length === 0) return;
@@ -144,7 +144,7 @@ async function releaseAll(provider: DeviceProvider, leases: readonly DeviceLease
   ];
   const text = `device provider "${provider.name}" ${details.join('; ')}`;
   const first = rejected[0]?.cause;
-  if (pending.size === 0 && isE2EError(first) && first.category === 'configuration') throw new ConfigurationError(first.code, text, { cause: first });
+  if (pending.size === 0 && isE2EError(first) && rejected.every(({ cause }) => isE2EError(cause) && cause.category === 'configuration')) throw new ConfigurationError(first.code, text, { cause: first });
   throw new EngineError('ENGINE_FAILURE', text, { retryable: false, ...(first === undefined ? {} : { cause: first }) });
 }
 

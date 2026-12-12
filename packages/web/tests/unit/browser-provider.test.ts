@@ -9,7 +9,7 @@ import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Browser, Page } from 'playwright-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EngineDisposeOptions, EnginePrepareOptions, EnginePrepareResult, ProviderRecordContext, ProviderRecording } from '@e2e-dev/core/engine';
+import { ConfigurationError, type EngineDisposeOptions, type EnginePrepareOptions, type EnginePrepareResult, type ProviderRecordContext, type ProviderRecording } from '@e2e-dev/core/engine';
 import { connectCdp } from '../../src/browser-connection.ts';
 import { web, type WebEngine } from '../../src/index.ts';
 import { WorkerLeases, type BrowserLease, type BrowserProvider, type BrowserReleaseContext, type BrowserRequest, type WebWorkerData } from '../../src/provider.ts';
@@ -369,6 +369,22 @@ describe('worker scope', () => {
     abort.abort();
     await expect(disposing).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: 'browser provider "toy-cloud" did not release browser lease-0 within 50ms' });
     expect(cloud.swept).toHaveLength(0);
+  });
+
+  it('reports ENGINE_FAILURE when a configuration error settles first but another release failed otherwise', async () => {
+    const cloud = provider();
+    const release: BrowserProvider['release'] = async (lease) => {
+      if (lease.id === 'lease-0') throw new ConfigurationError('INVALID_CONFIG', 'TOY_API_KEY was revoked');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      throw new Error('stop failed');
+    };
+    const { result } = await prepared({ ...cloud.impl, release }, 2);
+    const disposing = result.dispose!({ signal: new AbortController().signal, timeoutMs: 1000 });
+    await expect(disposing).rejects.not.toBeInstanceOf(ConfigurationError);
+    await expect(disposing).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: 'browser provider "toy-cloud" could not release browser lease-0: TOY_API_KEY was revoked; could not release browser lease-1: stop failed',
+    });
   });
 
   it('refuses a lease without an id and a cdpEndpoint, or with a reconnectEndpoint that is not one, and still releases nothing for it', async () => {

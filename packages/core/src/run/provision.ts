@@ -177,7 +177,8 @@ export class PreparedEngines {
 const DISPOSE_GRACE_MS = 100;
 
 /**
- * Runs `run` with a signal that aborts after `timeoutMs`. A `run` that
+ * Runs `run` with a signal that aborts after `timeoutMs`, or as soon as
+ * `run` rejects so work it started beside the failure stops. A `run` that
  * settles on the abort reports its own failure (the leases still pending,
  * say); one that ignores it is abandoned with `CLEANUP_TIMEOUT` once
  * `DISPOSE_GRACE_MS` more have passed.
@@ -186,6 +187,7 @@ async function disposeWithin(timeoutMs: number, label: string, run: (signal: Abo
   const budget = new AbortController();
   // A `then`, so a `run` that throws before its first await is a rejection like any other.
   const running = Promise.resolve().then(() => run(budget.signal));
+  running.catch(() => budget.abort());
   if (timeoutMs === Number.POSITIVE_INFINITY) return running;
   let timer: NodeJS.Timeout | undefined;
   const abandoned = new Promise<never>((_, reject) => {
