@@ -12,7 +12,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { secrets } from 'e2e';
-import type { Browser } from '../../src/browser.ts';
+import type { BrowserMembers } from '../../src/browser.ts';
 import { web } from '../../src/engine.ts';
 import type { WebOptions } from '../../src/options.ts';
 import type { PlaywrightSurface } from '../../src/surface.ts';
@@ -55,7 +55,7 @@ describe('init scripts', () => {
   });
 
   /** Starts one worker of `web(options)` and runs `body` on one handle with its `browser` fixture. */
-  async function attempt(options: WebOptions, body: (browser: Browser, surface: PlaywrightSurface) => Promise<void>): Promise<void> {
+  async function attempt(options: WebOptions, body: (browser: BrowserMembers, surface: PlaywrightSurface) => Promise<void>): Promise<void> {
     const { worker } = await startWorker(options, { projectRoot, app: appAt(`${url}/`) });
     try {
       const opened = await openHandle(worker);
@@ -69,7 +69,7 @@ describe('init scripts', () => {
     }
   }
 
-  const seenAtBoot = (browser: Browser) => browser.evaluate(() => window.seenAtBoot ?? null);
+  const seenAtBoot = (browser: BrowserMembers) => browser.evaluate(() => window.seenAtBoot ?? null);
 
   it('runs the configured scripts in order before the page, in frames, new tabs, and replaced contexts', async () => {
     const initScripts: WebOptions['initScripts'] = [

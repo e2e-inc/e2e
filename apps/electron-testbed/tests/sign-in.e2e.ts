@@ -326,15 +326,15 @@ test.describe('sign-in window', () => {
 });
 
 test.describe('an app that quits on its own', () => {
-  test('relaunches with app.restart() and ends the test cleanly', async ({ app, screen, context, electron }) => {
+  test('relaunches with app.restart() and ends the test cleanly', async ({ app, screen, context }) => {
     await app.open();
     await screen.getByTestId('username').fill('ada');
     await context.evaluate(({ app: main }) => setTimeout(() => main.quit(), 50));
-    await expect.poll(() => electron.windows().length).toBe(0);
+    await expect.poll(async () => (await context.screens()).length).toBe(0);
     await app.restart();
     await expect(screen.getByTestId('status')).toHaveText('Not signed in');
     await context.evaluate(({ app: main }) => setTimeout(() => main.quit(), 50));
-    await expect.poll(() => electron.windows().length).toBe(0);
+    await expect.poll(async () => (await context.screens()).length).toBe(0);
   });
 });
 
@@ -397,78 +397,65 @@ test.describe('screenshots', () => {
 });
 
 test.describe('windows', () => {
-  test('drives a second window the app opens', async ({ app, screen, context, electron }) => {
+  test('drives a second window the app opens', async ({ app, screen, context }) => {
     await app.open();
-    const settings = await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
+    const settings = await context.waitForScreen(() => screen.getByRole('button', 'Open settings').tap());
     expect(await settings.title()).toBe('Settings');
-    expect(settings.isActive()).toBe(true);
-    const settingsScreen = await context.waitForScreen({ title: 'Settings' });
-    expect((await context.screens({ url: /settings/ }))[0] === settingsScreen).toBe(true);
-    expect([await screen.isActive(), await settingsScreen.isActive()]).toEqual([false, true]);
-    await settingsScreen.getByRole('switch', 'Dark mode').check();
-    await expect(settingsScreen.getByTestId('theme')).toHaveText('Theme: dark');
-    // A reload of the screen starts its document over, and leaves the first window as it was.
-    await settingsScreen.reload();
-    await expect(settingsScreen.getByTestId('theme')).toHaveText('Theme: light');
-    await settingsScreen.getByRole('switch', 'Dark mode').check();
-    await expect(settingsScreen.getByTestId('theme')).toHaveText('Theme: dark');
-    const [main, second] = electron.windows();
+    // The window a trigger opens does not become the active one until the test activates it.
+    expect([await screen.isActive(), await settings.isActive()]).toEqual([true, false]);
+    await settings.activate();
     // The same window is the same object, however a test came by it.
-    expect(second).toBe(settings);
-    expect(await electron.window({ title: 'Settings' })).toBe(settings);
-    expect([await main!.title(), main!.isActive()]).toEqual(['Sign In', false]);
+    expect((await context.waitForScreen({ title: 'Settings' })) === settings).toBe(true);
+    expect((await context.screens({ url: /settings/ }))[0] === settings).toBe(true);
+    expect([await screen.isActive(), await settings.isActive()]).toEqual([false, true]);
+    await settings.getByRole('switch', 'Dark mode').check();
+    await expect(settings.getByTestId('theme')).toHaveText('Theme: dark');
+    // A reload of the screen starts its document over, and leaves the first window as it was.
+    await settings.reload();
+    await expect(settings.getByTestId('theme')).toHaveText('Theme: light');
+    await settings.getByRole('switch', 'Dark mode').check();
+    await expect(settings.getByTestId('theme')).toHaveText('Theme: dark');
+    const [main, second] = await context.screens();
+    expect(second === settings).toBe(true);
+    expect([await main!.title(), await main!.isActive()]).toEqual(['Sign In', false]);
     await main!.activate();
-    expect(settings.isActive()).toBe(false);
+    expect(await settings.isActive()).toBe(false);
     await expect(screen.getByTestId('status')).toHaveText('Not signed in');
-    const missing = await electron.window({ title: 'Preferences' }, { timeout: 1000 }).then(() => undefined, (error: unknown) => error);
-    expect(String(missing)).toContain('no window matches title Preferences; open: "Sign In", "Settings"');
-    // No matcher at all is the test's mistake, said as such, not a crash while the step is named.
-    // The test's own mistake, which fails the test, not the run's configuration.
-    expect(await electron.window(null as never).then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'INVALID_ARGUMENT', category: 'test' });
-    expect(await electron.waitForWindow(5 as never).then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'INVALID_ARGUMENT', category: 'test' });
-    // A title or url that is no string or RegExp is refused, not read as matching nothing or every window.
-    expect(await electron.window({ title: 123 as never }).then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'INVALID_ARGUMENT', category: 'test' });
-    expect(await electron.window({ url: 123 as never }).then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'INVALID_ARGUMENT', category: 'test' });
-    // Refused as well when the value cannot be printed, as the step is named.
-    expect(await electron.window({ title: { toString: null } as never }).then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'INVALID_ARGUMENT', category: 'test' });
+    const missing = await context.waitForScreen({ title: 'Preferences' }, { timeout: 1000 }).then(() => undefined, (error: unknown) => error);
+    expect(String(missing)).toContain('no screen with title "Preferences" was open in time; open: "Sign In", "Settings"');
     // A RegExp made in another realm is one too.
-    expect(await (await electron.window({ title: runInNewContext('/^Settings$/') as RegExp })).title()).toBe('Settings');
-    const none = await electron.waitForWindow(() => Promise.resolve(), { timeout: 500 }).then(() => undefined, (error: unknown) => error);
-    expect(none).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/no window opened within 500ms/) });
+    expect(await (await context.waitForScreen({ title: runInNewContext('/^Settings$/') as RegExp })).title()).toBe('Settings');
+    const none = await context.waitForScreen(() => Promise.resolve(), { timeout: 500 }).then(() => undefined, (error: unknown) => error);
+    expect(none).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('no new screen was open in time') });
     expect(await context.evaluate(() => (globalThis as unknown as { testbedState: { settingsOpened: number } }).testbedState.settingsOpened)).toBe(1);
-    // The wait includes the trigger's own time: a trigger still running when it ran out fails the wait, and the window
-    // it opened before then is not taken.
-    const late = await electron.waitForWindow(async () => {
-      await screen.getByRole('button', 'Open settings').tap();
-      await new Promise((resolve) => setTimeout(resolve, 800));
-    }, { timeout: 500 }).then(() => undefined, (error: unknown) => error);
-    expect(late).toMatchObject({ code: 'ACTION_FAILED', message: 'electron.waitForWindow exceeded its timeout of 500ms while its trigger ran' });
-    expect(main!.isActive()).toBe(true);
+    expect(await main!.isActive()).toBe(true);
   });
 
-  test('gives a window with no document title the OS window\'s, which is a title it is found by', async ({ app, context, electron }) => {
+  test('gives a window with no document title the OS window\'s, which is a title it is found by', async ({ app, context }) => {
     await app.open();
     await context.evaluate(({ BrowserWindow }) => {
       const untitled = new BrowserWindow({ show: false, title: 'Inspector' });
       untitled.on('page-title-updated', (event) => event.preventDefault());
       void untitled.loadURL('data:text/html,<h1>No title</h1>');
     });
-    const untitled = await electron.window({ title: 'Inspector' });
+    const untitled = await context.waitForScreen({ title: 'Inspector' });
     expect(await untitled.title()).toBe('Inspector');
-    expect(await electron.windows()[0]?.title()).toBe('Sign In');
+    expect(await (await context.screens())[0]?.title()).toBe('Sign In');
   });
 
-  test('closes a window from its handle, and the one active before it is active again', async ({ app, screen, electron }) => {
+  test('closes a window from its handle, and the one active before it is active again', async ({ app, screen, context }) => {
     await app.open();
-    const settings = await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
+    const settings = await context.waitForScreen(() => screen.getByRole('button', 'Open settings').tap());
+    await settings.activate();
     await settings.close();
-    expect(settings.isClosed()).toBe(true);
-    expect(electron.windows()).toHaveLength(1);
-    expect(electron.windows()[0]?.isActive()).toBe(true);
+    expect(await settings.isClosed()).toBe(true);
+    const open = await context.screens();
+    expect(open).toHaveLength(1);
+    expect(await open[0]?.isActive()).toBe(true);
     await expect(screen.getByTestId('status')).toHaveText('Not signed in');
     expect(await settings.activate().then(() => undefined, (error: unknown) => error)).toMatchObject({ code: 'ACTION_FAILED' });
     // A trigger that does not return its promise, as JavaScript allows: the window it opens is still waited for.
-    const unreturned = await electron.waitForWindow((() => {
+    const unreturned = await context.waitForScreen((() => {
       void screen.getByRole('button', 'Open settings').tap();
     }) as unknown as () => Promise<void>);
     expect(await unreturned.title()).toBe('Settings');

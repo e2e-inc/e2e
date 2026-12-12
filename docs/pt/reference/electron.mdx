@@ -256,7 +256,7 @@ Nenhuma das duas camadas pode definir `ELECTRON_RUN_AS_NODE` nem
 | `performAt` | `tap`, `doubleTap`, `secondaryTap`, `longPress`, `hover`, `dragTo`, `swipe` e `swipeTo` em um ponto da janela. |
 | `keyboard` | `type` e `press` no que estiver com o foco em uma janela: [`screen.keyboard`](/reference/screen#keyboard) na janela dessa tela, o agente na janela ativa. |
 | `screens` | Cada janela é uma [tela do `context` do teste](/reference/context): `context.screens()` e `context.waitForScreen()`, e em cada tela `title`, `url`, `locator`, `evaluate`, `isClosed`, `activate` e `close`. Sem `newScreen`: só o app abre uma janela. `context.create()` inicia um segundo processo do app com um diretório de dados do usuário próprio. |
-| `locate` | Toda consulta de `screen`, e seletores CSS por [`electron.locator`](#locator). |
+| `locate` | Toda consulta de `screen`, e seletores CSS por [`electron.locator`](#windows-and-the-active-window). |
 | `readStyle`, `viewportIntersection` | Declarados: valores CSS computados de um nó, e [`toBeInViewport`](/reference/expect#tobeinviewport). |
 | `validateApp` | Veja [O app em teste](#the-app-under-test). |
 | `session` | `back`, `restart`, `reset` e os verbos de aba do agente, que alternam entre janelas e fecham janelas. Sem `open`: `app.open()` é atendido com `restart`, uma nova inicialização. O agente não consegue fechar a única janela do app. |
@@ -280,13 +280,13 @@ test('opens on saved settings', async ({ electron, screen }) => {
 | [`userDataDir`](#userdatadir) | `string` |
 | [`launch`](#launch) | `Promise<void>` |
 | [`evaluate`](#evaluate) | `Promise<R>` |
-| [`windows`](#windows) | `readonly ElectronWindow[]` |
-| [`activeWindow`](#activewindow) | `ElectronWindow` |
-| [`waitForWindow`](#waitforwindow) | `Promise<ElectronWindow>` |
-| [`window`](#window) | `Promise<ElectronWindow>` |
+| [`windows`](#windows-and-the-active-window) | `readonly ElectronWindow[]` |
+| [`activeWindow`](#windows-and-the-active-window) | `ElectronWindow` |
+| [`waitForWindow`](#windows-and-the-active-window) | `Promise<ElectronWindow>` |
+| [`window`](#windows-and-the-active-window) | `Promise<ElectronWindow>` |
 | [`waitForDownload`](#waitfordownload) | `Promise<{ path, absolutePath, … }>` |
 | [`onDialog`](#ondialog) | `Promise<() => Promise<void>>` |
-| [`locator`](#locator) | `Locator` |
+| [`locator`](#windows-and-the-active-window) | `Locator` |
 | [`keyboard`](#keyboard) | `ElectronKeyboard` |
 | [`mouse`](#mouse) | `ElectronMouse` |
 | [`waitForURL`](#waitforurl) | `Promise<void>` |
@@ -832,7 +832,7 @@ Estes comportamentos valem em um alvo Electron e diferem dos de um alvo web.
 
 - Conteúdo dentro de um `iframe` ou `webview`. A página convidada de um
   `webview` é listada como uma janela, então
-  [`electron.window()`](#window) alcança essa página.
+  [`electron.window()`](#windows-and-the-active-window) alcança essa página.
 - Rotas e cookies. Use `session.defaultSession` em
   [`electron.evaluate()`](#evaluate) em vez disso.
 - Salvar e restaurar sessões.

@@ -1,7 +1,7 @@
 import { FIRST_SCREEN } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
 import type { RawWindow } from '../../src/driver.ts';
-import { OpenWindows, PointWindows } from '../../src/windows.ts';
+import { OpenWindows, PointWindows, byPreference } from '../../src/windows.ts';
 
 const MAIN: RawWindow = { id: '101', title: 'Main', is_focused: true };
 const PANEL: RawWindow = { id: '102', title: 'Panel' };
@@ -37,6 +37,16 @@ describe('OpenWindows', () => {
     const later = [{ id: '150' }, { id: '300' }, { id: '60', accessible: false }, { id: '200' }, MAIN];
     open.see(later);
     expect(open.inOrder(later).map(({ id }) => id)).toEqual(['101', '200', '300', '150']);
+  });
+
+  it('lists a system dialog accessibility reads for a test to name, though no call that names none reads it', () => {
+    const { open } = openWindows();
+    const listed = [{ id: '50', title: 'Siri', system: true, is_focused: true }, { id: '60', system: true, accessible: false }, { ...MAIN, is_focused: false }];
+    open.see(listed);
+    expect(open.firstId).toBe('101');
+    expect(open.inOrder(listed).map(({ id }) => id)).toEqual(['101', '50']);
+    expect(byPreference(listed).map(({ id }) => id)).toEqual(['101']);
+    expect(open.resolve('50', listed)).toEqual(window('50'));
   });
 
   it('resolves a call to the active window, a window by id, and the first window', () => {

@@ -7,7 +7,7 @@
 import type { EngineHandle } from '@e2e-dev/core/lib/engine/index';
 import type { targetAnnotation } from '@e2e-dev/core/lib/internal/brands';
 import type { FixtureScope, TestFixtures } from '@e2e-dev/core/lib/types';
-import type { EngineAliasesOf, EngineAppOf, EngineContextOf, EnginePlatformOf, EngineScreenOf } from '@e2e-dev/core/lib/types/fixtures';
+import type { EngineAppOf, EngineContextOf, EnginePlatformOf, EngineScreenOf } from '@e2e-dev/core/lib/types/fixtures';
 import type { ServiceValues } from './services.ts';
 
 /**
@@ -140,8 +140,7 @@ export type PickEach<Worker, Names extends PropertyKey> = Worker extends unknown
  * argument of `test.extend`. Each union member is one target, its `context`
  * with the target's `platform` and the members and `metadata` that target's
  * engine adds (`EngineExtension`), so checking `context.platform` narrows
- * to one engine's members. The deprecated fixtures the engine keeps
- * (`EngineExtension.aliases`) are test fixtures of their names.
+ * to one engine's members.
  *
  * `app`, `screen`, and `context` are test fixtures on every target.
  * `platform` is in both halves, so an intersection of members with
@@ -156,9 +155,6 @@ export type ConfigFixtures<Config, Half extends FixtureScope, Engine = ConfigEng
       & (Half extends 'test'
         ? { readonly app: EngineAppOf<Engine>; readonly screen: EngineScreenOf<Engine> }
           & { readonly context: TestFixtures['context'] & EngineContextOf<Engine> }
-          & EngineAliasesOf<Engine>
-          // Another target's aliases, as undefined here, so a test can destructure every alias of the config.
-          & { readonly [Name in Exclude<ConfigMemberNames<ConfigEngines<Config>>, keyof EngineAliasesOf<Engine>>]?: undefined }
         : {})
     : never;
 
@@ -167,7 +163,7 @@ export type ConfigFixtures<Config, Half extends FixtureScope, Engine = ConfigEng
  * this, a fixture typed on the base `test` would keep that type on every
  * target, whatever the target's engine adds.
  */
-export type ConfigBase<Base, Config> = {} extends Config ? Base : Omit<Base, 'app' | 'screen' | 'context' | 'services' | ConfigMemberNames<ConfigEngines<Config>>>;
+export type ConfigBase<Base, Config> = {} extends Config ? Base : Omit<Base, 'app' | 'screen' | 'context' | 'services'>;
 
 /** Mapped service values from `Config`, keyed by name. Empty when the config doesn't declare any services. */
 type ConfigServices<Config> = Config extends { readonly services?: infer Services } ? ServiceValues<NonNullable<Services>> : {};
@@ -224,6 +220,3 @@ type ConfigEngines<Config> = Config extends { readonly targets: readonly (infer 
     ? Engine
     : never
   : never;
-
-/** The names of the deprecated top-level fixtures any of `Engine` keeps. */
-type ConfigMemberNames<Engine> = Engine extends unknown ? keyof EngineAliasesOf<Engine> : never;

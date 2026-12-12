@@ -7,7 +7,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { surfaceOf, type Browser, type WebEngine, type WebMedia, type WebOptions } from '../../src/index.ts';
+import { surfaceOf, type BrowserMembers, type WebEngine, type WebMedia, type WebOptions } from '../../src/index.ts';
 import type { PlaywrightSurface } from '../../src/surface.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { appAt, browserOf, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
@@ -58,7 +58,7 @@ describe('media emulation', () => {
     await booted.worker.dispose({ signal: AbortSignal.timeout(30_000) });
   }
 
-  function fixtureOf(booted: Booted): Browser {
+  function fixtureOf(booted: Booted): BrowserMembers {
     return browserOf(booted.handle, [], { action: 30_000, test: 30_000 });
   }
 

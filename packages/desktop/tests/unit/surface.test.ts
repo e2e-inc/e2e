@@ -1162,38 +1162,9 @@ describe('DesktopSurface: windows', () => {
   });
 });
 
-describe('desktop fixture: windows', () => {
+describe('DesktopSurface: closing windows', () => {
   const mine = { id: 'w-mine', title: 'Sign In', is_focused: true };
   const panel = { id: 'w-panel', title: 'Controls' };
-
-  it('hands out one handle per window, which reads its title and whether it is active or closed', async () => {
-    const { surface } = await launched({ listWindows: [windows(() => [mine, panel])] });
-    const desktop = createDesktop({ value: surface }, steps()).desktop;
-    const [first, second] = await desktop.windows();
-    expect(await Promise.all([first!.title(), first!.isActive(), second!.title(), second!.isActive()])).toEqual(['Sign In', true, 'Controls', false]);
-    expect((await desktop.windows())[1]).toBe(second);
-    await second!.activate();
-    expect(await Promise.all([first!.isActive(), second!.isActive(), second!.isClosed()])).toEqual([false, true, false]);
-  });
-
-  it('reads a closed window as closed and not active, and refuses its title and activate()', async () => {
-    const both = windows(() => [mine, panel]);
-    const { surface } = await launched({ listWindows: [both, both, both, windows(() => [mine])] });
-    const desktop = createDesktop({ value: surface }, steps()).desktop;
-    const closed = (await desktop.windows())[1]!;
-    expect(await Promise.all([closed.isClosed(), closed.isActive()])).toEqual([true, false]);
-    await expect(closed.title()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/has closed/) });
-    await expect(closed.activate()).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/has closed/) });
-  });
-
-  it('closes a window through its handle, and leaves one that already closed alone', async () => {
-    const { surface, fake } = await launched({ listWindows: [windows(() => [mine, panel])], closeWindow: [ok({}), failure('WINDOW_NOT_FOUND', 'not_delivered', 'the app has no window')] });
-    const desktop = createDesktop({ value: surface }, steps()).desktop;
-    const controls = (await desktop.windows())[1]!;
-    await controls.close();
-    expect(fake.of('closeWindow').map((call) => call.args)).toEqual([[fake.pid, 'w-panel']]);
-    await controls.close();
-  });
 
   it('reports a window that stayed open as a close that may have landed, and refuses one with no close button or that accessibility cannot read', async () => {
     const { surface } = await launched({
@@ -1203,70 +1174,6 @@ describe('desktop fixture: windows', () => {
     await expect(surface.closeWindow('w-panel', operation())).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED', message: expect.stringMatching(/stayed open/) });
     await expect(surface.closeWindow('w-panel', operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/no accessibility element/) });
     await expect(surface.closeWindow('w-panel', operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/no close button/) });
-  });
-
-  it('waits for a window by its title, a string exactly or a RegExp, and leaves the active window as it is', async () => {
-    const alone = windows(() => [mine]);
-    const { surface, fake } = await launched({ listWindows: [alone, alone, alone, windows(() => [mine, panel])] });
-    const desktop = createDesktop({ value: surface }, steps()).desktop;
-    const found = await desktop.window({ title: 'Controls' });
-    expect(await found.title()).toBe('Controls');
-    expect(await desktop.window({ title: /^contr/i })).toBe(found);
-    expect(await found.isActive()).toBe(false);
-    await surface.observe(operation(), undefined);
-    expect(last(fake, 'snapshot')).toMatchObject({ windowId: 'w-mine' });
-  });
-
-  it('names the open windows when none gets the title in time, and refuses a matcher with no title', async () => {
-    const { surface } = await launched({ listWindows: [windows(() => [mine])] });
-    const desktop = createDesktop({ value: surface }, steps()).desktop;
-    await expect(desktop.window({ title: 'Controls' }, { timeout: 300 })).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'no window has the title "Controls"; open: "Sign In"' });
-    await expect(desktop.window({} as { title: string })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-  });
-
-  it('runs a trigger, waits for the window it opens, and makes that window active', async () => {
-    const alone = windows(() => [mine]);
-    let opened = false;
-    const { surface, fake } = await launched({ listWindows: [alone, alone, alone, (driver) => windows(() => (opened ? [mine, panel] : [mine]))(driver)] });
-    const desktop = createDesktop({ value: surface }, steps()).desktop;
-    const controls = await desktop.waitForWindow(async () => {
-      opened = true;
-    });
-    expect(await Promise.all([controls.title(), controls.isActive()])).toEqual(['Controls', true]);
-    await surface.observe(operation(), undefined);
-    expect(last(fake, 'snapshot')).toMatchObject({ windowId: 'w-panel' });
-  });
-
-  it('still looks for the window once, with a real read, when the trigger used up the wait', async () => {
-    const alone = windows(() => [mine]);
-    const { surface } = await launched({ listWindows: [alone, alone, alone, windows(() => [mine, panel], 50)] });
-    const desktop = createDesktop({ value: surface }, steps()).desktop;
-    const controls = await desktop.waitForWindow(() => new Promise((resolve) => setTimeout(resolve, 400)), { timeout: 300 });
-    expect(await controls.title()).toBe('Controls');
-  });
-
-  it('reads again when the app does not answer its window list while the window opens', async () => {
-    const alone = windows(() => [mine]);
-    const busy = failure('APP_UNRESPONSIVE', 'not_delivered', 'the app did not answer its window list in time', { retryable: true });
-    const { surface } = await launched({ listWindows: [alone, alone, alone, busy, windows(() => [mine, panel])] });
-    const desktop = createDesktop({ value: surface }, steps()).desktop;
-    expect(await (await desktop.waitForWindow(async () => undefined)).title()).toBe('Controls');
-  });
-
-  it('takes the new window of the app, not a dialog macOS put over it or a window accessibility cannot read', async () => {
-    const alone = windows(() => [mine]);
-    const after = windows(() => [{ id: 'w-siri', title: '', system: true }, { id: 'w-ghost', title: 'Ghost', accessible: false }, mine, panel]);
-    const { surface } = await launched({ listWindows: [alone, alone, alone, after] });
-    const desktop = createDesktop({ value: surface }, steps()).desktop;
-    expect(await (await desktop.waitForWindow(async () => undefined)).title()).toBe('Controls');
-  });
-
-  it('fails when the trigger opens no window in time, and reports a failing trigger as it is', async () => {
-    const { surface } = await launched({ listWindows: [windows(() => [mine])] });
-    const desktop = createDesktop({ value: surface }, steps()).desktop;
-    await expect(desktop.waitForWindow(async () => undefined, { timeout: 300 })).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringMatching(/^no window opened within 300ms; the trigger resolved after \d+ms$/) });
-    const thrown = new Error('the button is gone');
-    await expect(desktop.waitForWindow(() => Promise.reject(thrown))).rejects.toBe(thrown);
   });
 });
 

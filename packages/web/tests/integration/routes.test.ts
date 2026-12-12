@@ -21,7 +21,7 @@ import type { EventEmitter } from 'node:events';
 import type { Download, Page } from 'playwright-core';
 import { EngineError, TestError, type EngineStepFactory } from '@e2e-dev/core/engine';
 import type { PlaywrightSurface } from '../../src/surface.ts';
-import { createBrowser, type Browser, type WebRoute } from '../../src/browser.ts';
+import { createBrowser, type BrowserMembers, type WebRoute } from '../../src/browser.ts';
 import { urlResolver } from '../../src/page-members.ts';
 import { appAt, browserOf, call, openHandle, startWorker, testStep, type OpenedHandle, type RecordedStep } from '../helpers/harness.ts';
 import type { WebWorker } from '../../src/worker.ts';
@@ -103,7 +103,7 @@ describe('browser route and waitForResponse decisions', () => {
   /** A third port on the app's host, in `credentialOrigins`. */
   let listedOrigin: string;
   let page: Page;
-  let browser: Browser;
+  let browser: BrowserMembers;
 
   beforeAll(async () => {
     const [started, unlisted, listed] = await Promise.all([startCountingServer(hits), startCountingServer(hits), startCountingServer(hits)]);
@@ -224,7 +224,7 @@ describe('browser route and waitForResponse decisions', () => {
 
   it('hands timeout 0 to the operation as a budget only the test deadline caps, and refuses a negative one', async () => {
     const asked: RecordedStep[] = [];
-    const recording = createBrowser(surface, testStep(asked), urlResolver(surface.worker.app)).browser;
+    const recording = createBrowser(surface, testStep(asked), urlResolver(surface.worker.app)).members;
     await recording.goto(`${origin}/`, { timeout: 0 });
     await recording.waitForURL(`${origin}/`, { timeout: 0 });
     expect(asked.slice(0, 2).map((step) => step.timeoutMs)).toEqual([Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY]);
@@ -256,7 +256,7 @@ describe('browser route and waitForResponse decisions', () => {
     const budget = new AbortController();
     const step: EngineStepFactory = (_options, run) => (...args) =>
       run({ signal: budget.signal, timeoutMs: 5_000, origin: 'test' }, ...args);
-    const timing = createBrowser(surface, step, urlResolver(surface.worker.app)).browser;
+    const timing = createBrowser(surface, step, urlResolver(surface.worker.app)).members;
     const trigger = async (): Promise<void> => {
       budget.abort(new EngineError('OPERATION_TIMEOUT', 'the operation exceeded its 5000ms budget', { retryable: false }));
     };
@@ -471,7 +471,7 @@ describe('browser route and waitForResponse decisions', () => {
   });
 
   /** The `browser` fixture on a target with no `app.url`, whose base URL throws as the harness's does. */
-  const noAppUrlBrowser = () => createBrowser(surface, testStep(), urlResolver(appAt(undefined, { site: '127.0.0.1' }))).browser;
+  const noAppUrlBrowser = () => createBrowser(surface, testStep(), urlResolver(appAt(undefined, { site: '127.0.0.1' }))).members;
 
   it.each([
     ['an absolute URL', (): string | RegExp => `${origin}/api/quote`],

@@ -606,10 +606,8 @@ test('pays in the popup', async ({ app, screen, context }) => {
 - The agent and the engine members on `context` (`context.evaluate()`,
   `context.keyboard`, and the like) act on the active screen, which a popup
   does not become. Call `popup.activate()` before an `agent.act` that works
-  in it. The engine's own tab and window methods (`browser.tabs()`,
-  `browser.waitForPopup()`, `electron.window()`, `desktop.windows()`, and the
-  like) are deprecated and not on `context`: use `context.screens()` and
-  `context.waitForScreen()`.
+  in it. Tabs and windows are screens: `context.screens()` lists them and
+  `context.waitForScreen(trigger)` waits for the one a trigger opens.
   `context.waitForScreen({ title })` waits for a screen the app opens on its
   own.
 - A mobile target has one screen and none of these members. Its
@@ -658,8 +656,7 @@ Full reference: docs/reference/context.mdx.
 Prefer `app` and `screen`. On a web target, `context` also has what only a
 browser has, flat on it (`context.route()`, `context.cookies()`,
 `expect(context).toHaveURL()`), and a portable suite declares
-`platforms: ['web']` or checks `context.platform === 'web'`. The deprecated
-`browser` fixture has the same members: write `context`. Page methods act on the one
+`platforms: ['web']` or checks `context.platform === 'web'`. Page methods act on the one
 active tab, which is the first tab unless a test activates another. For a
 tab the app opens (`target="_blank"`), see "Popups, windows, and a second
 user".

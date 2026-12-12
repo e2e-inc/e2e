@@ -254,7 +254,7 @@ Tidak satu pun lapisan dapat mengatur `ELECTRON_RUN_AS_NODE` atau
 | `perform` | `tap`, `doubleTap`, `multiTap`, `secondaryTap`, `longPress`, `fill`, `clear`, `press`, `check`, `uncheck`, `focus`, `blur`, `hover`, `scrollIntoView`, `selectOption`, `setInputFiles` dengan jalur atau file in-memory, `dragTo`, dan `swipe`, dengan `modifiers` pada tap. `scrollTo` adalah `UNSUPPORTED_CAPABILITY`. `press` menerima tombol bernama dan karakter keyboard AS; karakter lain adalah `UNSUPPORTED_CAPABILITY`. |
 | `performAt` | `tap`, `doubleTap`, `secondaryTap`, `longPress`, `hover`, `dragTo`, `swipe`, dan `swipeTo` pada sebuah titik di jendela. |
 | `keyboard` | `type` dan `press` ke apa pun yang fokus di jendela aktif. |
-| `locate` | Setiap query `screen`, dan selector CSS lewat [`electron.locator`](#locator). |
+| `locate` | Setiap query `screen`, dan selector CSS lewat [`electron.locator`](#windows-and-the-active-window). |
 | `readStyle`, `viewportIntersection` | Dideklarasikan: nilai CSS hasil komputasi sebuah node, dan [`toBeInViewport`](/reference/expect#tobeinviewport). |
 | `validateApp` | Lihat [Aplikasi yang diuji](#the-app-under-test). |
 | `session` | `back`, `restart`, `reset`, dan verb tab agent, yang berpindah dan menutup jendela. Tanpa `open`: `app.open()` dilayani dengan `restart`, peluncuran baru. Agent tidak dapat menutup satu-satunya jendela aplikasi. |
@@ -278,13 +278,13 @@ test('opens on saved settings', async ({ electron, screen }) => {
 | [`userDataDir`](#userdatadir) | `string` |
 | [`launch`](#launch) | `Promise<void>` |
 | [`evaluate`](#evaluate) | `Promise<R>` |
-| [`windows`](#windows) | `readonly ElectronWindow[]` |
-| [`activeWindow`](#activewindow) | `ElectronWindow` |
-| [`waitForWindow`](#waitforwindow) | `Promise<ElectronWindow>` |
-| [`window`](#window) | `Promise<ElectronWindow>` |
+| [`windows`](#windows-and-the-active-window) | `readonly ElectronWindow[]` |
+| [`activeWindow`](#windows-and-the-active-window) | `ElectronWindow` |
+| [`waitForWindow`](#windows-and-the-active-window) | `Promise<ElectronWindow>` |
+| [`window`](#windows-and-the-active-window) | `Promise<ElectronWindow>` |
 | [`waitForDownload`](#waitfordownload) | `Promise<{ path, absolutePath, … }>` |
 | [`onDialog`](#ondialog) | `Promise<() => Promise<void>>` |
-| [`locator`](#locator) | `Locator` |
+| [`locator`](#windows-and-the-active-window) | `Locator` |
 | [`keyboard`](#keyboard) | `ElectronKeyboard` |
 | [`mouse`](#mouse) | `ElectronMouse` |
 | [`waitForURL`](#waitforurl) | `Promise<void>` |
@@ -721,7 +721,7 @@ await expect(electron).not.toHaveTitle('Sign in');
 Jendela bekerja seperti [tab pada tes browser](/reference/web#tabs). `screen`,
 `expect`, dan agent bertindak pada satu jendela aktif, dimulai dari jendela
 yang dimuat saat aplikasi diluncurkan. Jendela yang dibuka aplikasi tidak
-menjadi aktif dengan sendirinya: [`waitForWindow`](#waitforwindow) atau
+menjadi aktif dengan sendirinya: [`waitForWindow`](#windows-and-the-active-window) atau
 `activate()` menjadikannya aktif.
 
 ```ts
@@ -771,7 +771,7 @@ Hal-hal ini berlaku pada target Electron dan berbeda dari target web.
 
 | Area | Pada Electron |
 | --- | --- |
-| Menemukan elemen | Elemen di dalam subpohon `inert`, seperti halaman di balik modal, tidak punya role atau label: `getByRole` dan `getByLabel` tidak menemukannya. `getByText`, `getByTestId`, dan [`electron.locator()`](#locator) menemukannya, dan input ke elemen itu, seperti `tap()` atau `fill()`, gagal dengan `it is inert`. |
+| Menemukan elemen | Elemen di dalam subpohon `inert`, seperti halaman di balik modal, tidak punya role atau label: `getByRole` dan `getByLabel` tidak menemukannya. `getByText`, `getByTestId`, dan [`electron.locator()`](#windows-and-the-active-window) menemukannya, dan input ke elemen itu, seperti `tap()` atau `fill()`, gagal dengan `it is inert`. |
 | `aria-owns` | Elemen yang disebut `aria-owns` terbaca di bawah pemiliknya, sehingga hasil query, `.or()`, dan `first()` mengurutkannya di sana, bukan dalam urutan dokumen. |
 | Worker paralel | Setiap tes mendapat direktori data pengguna sendiri, sehingga tes berjalan paralel. Jika aplikasi Anda menimpa `app.setPath('userData', ...)`, atur `workers: 1`. |
 | Clipboard | Aplikasi memakai clipboard OS Anda, sehingga salinan dari tes menimpa milik Anda. Atur `workers: 1` untuk tes clipboard. |
@@ -785,7 +785,7 @@ Hal-hal ini berlaku pada target Electron dan berbeda dari target web.
 ### Belum didukung
 
 - Konten di dalam `iframe` atau `webview`. Tamu `webview` tercantum sebagai
-  jendela, jadi [`electron.window()`](#window) menjangkaunya.
+  jendela, jadi [`electron.window()`](#windows-and-the-active-window) menjangkaunya.
 - Route dan cookie. Gunakan `session.defaultSession` di
   [`electron.evaluate()`](#evaluate) sebagai gantinya.
 - Menyimpan dan memulihkan sesi.

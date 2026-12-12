@@ -69,12 +69,12 @@ test.describe('sign-in form on Windows', () => {
     await expect(username).toHaveValue('adagrace');
   });
 
-  test('starts every test from a fresh launch', async ({ screen, context, desktop }) => {
+  test('starts every test from a fresh launch', async ({ screen, context }) => {
     expect(context.platform).toBe('windows');
     await expect(screen.getByTestId('username')).toHaveValue('');
     await expect(screen.getByRole('checkbox', 'Remember me')).not.toBeChecked();
     await expect(screen.getByRole('combobox', 'Plan')).toHaveValue('Pro');
-    const windows = await desktop.windows();
+    const windows = await context.screens();
     expect(await Promise.all(windows.map((window) => window.title()))).toEqual(['Sign In']);
   });
 

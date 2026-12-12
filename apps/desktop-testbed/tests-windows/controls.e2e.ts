@@ -8,12 +8,12 @@ import { frontmost, TESTBED_APP } from './frontmost.ts';
  */
 const test = base.extend<{ controls: WindowScreen }>({
   controls: [
-    async ({ app, screen, context, desktop }, use) => {
+    async ({ app, screen, context }, use) => {
       await app.open();
-      // Through the deprecated `desktop.waitForWindow`, which makes the window active: `context.keyboard` and the window handles below act on the active one.
-      await desktop.waitForWindow(() => screen.getByRole('button', 'Controls…').tap());
-      const [controls] = await context.screens({ title: 'Controls' });
-      await use(controls!);
+      const controls = await context.waitForScreen(() => screen.getByRole('button', 'Controls…').tap());
+      // Active, so `context.keyboard` and the window handles below act on it.
+      await controls.activate();
+      await use(controls);
     },
     { auto: true },
   ],
@@ -25,22 +25,20 @@ const test = base.extend<{ controls: WindowScreen }>({
  * physical input, with the app in the background.
  */
 test.describe('controls window on Windows', () => {
-  test('reads the window the trigger opened as the active one, and switches back by title', async ({ screen, desktop }) => {
-    const signIn = await desktop.window({ title: /^Sign/ });
-    const controls = await desktop.window({ title: 'Controls' });
-    expect(await desktop.windows()).toHaveLength(2);
+  test('reads the window the fixture activated as the active one, and switches back by title', async ({ screen, context, controls }) => {
+    const signIn = await context.waitForScreen({ title: /^Sign/ });
+    expect(await context.screens()).toHaveLength(2);
     expect([await controls.isActive(), await signIn.isActive(), await controls.isClosed()]).toEqual([true, false, false]);
     await signIn.activate();
     expect([await controls.isActive(), await signIn.isActive()]).toEqual([false, true]);
     await expect(screen.getByRole('button', 'Sign in')).toBeVisible();
   });
 
-  test('closes the active window, and reads the focused one again', async ({ screen, desktop }) => {
-    const controls = await desktop.window({ title: 'Controls' });
+  test('closes the active window, and reads the focused one again', async ({ screen, context, controls }) => {
     await controls.close();
     expect(await controls.isClosed()).toBe(true);
     await expect(screen.getByRole('button', 'Sign in')).toBeVisible();
-    expect(await desktop.windows()).toHaveLength(1);
+    expect(await context.screens()).toHaveLength(1);
   });
 
   test('types into the focused field through the desktop keyboard', async ({ controls, context }) => {

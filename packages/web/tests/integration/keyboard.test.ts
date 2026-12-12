@@ -1,12 +1,12 @@
 /** Held keyboard input through the actual browser fixture and native DOM events. */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { Browser } from '../../src/browser.ts';
+import type { BrowserMembers } from '../../src/browser.ts';
 import { browserOf, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
 import type { WebWorker } from '../../src/worker.ts';
 describe('held keyboard input', () => {
   let worker: WebWorker;
   let opened: OpenedHandle;
-  let browser: Browser;
+  let browser: BrowserMembers;
   beforeAll(async () => {
     ({ worker } = await startWorker());
   });

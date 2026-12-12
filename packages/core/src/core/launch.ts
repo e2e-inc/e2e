@@ -473,7 +473,6 @@ async function openContext(
     // The engine's `context` members are built now: a failure there ends the context it would have opened.
     // Redacted while the session is open, so its secrets are still known; an engine's `extend` can quote one.
     context = await redactOpening(async () => {
-      opened.engineMembers();
       const built = opened.fixtures.context;
       if (!isLaunchedContext(built)) throw new InfrastructureError('WORKER_PROTOCOL', 'the context fixture of a launch() attempt is not a launched context');
       return built;

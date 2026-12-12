@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { Page } from 'playwright-core';
 import { withTimeout, type EngineStepFactory } from '@e2e-dev/core/engine';
 import type { PlaywrightSurface } from '../../src/surface.ts';
-import { createBrowser, type Browser, type PageResponse, type WebRequest } from '../../src/browser.ts';
+import { createBrowser, type BrowserMembers, type PageResponse, type WebRequest } from '../../src/browser.ts';
 import { urlResolver } from '../../src/page-members.ts';
 import { appAt, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
 import type { WebWorker } from '../../src/worker.ts';
@@ -128,7 +128,7 @@ describe('context.waitForResponse and waitForRequest', () => {
   let server: Server;
   let origin: string;
   let page: Page;
-  let browser: Browser;
+  let browser: BrowserMembers;
   let operationBudgetMs: number;
   /** The signal each `browser` call's operation carries: the step's, which a test can abort. */
   let stepSignal: AbortSignal;
@@ -149,7 +149,7 @@ describe('context.waitForResponse and waitForRequest', () => {
       const timeoutMs = typeof declared === 'number' ? declared : operationBudgetMs;
       return Promise.resolve().then(() => run({ signal: stepSignal, timeoutMs, origin: 'test' }, ...args));
     };
-    browser = createBrowser(surface, step, urlResolver(surface.worker.app)).browser;
+    browser = createBrowser(surface, step, urlResolver(surface.worker.app)).members;
   });
 
   afterEach(async () => {

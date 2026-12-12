@@ -178,11 +178,12 @@ test.describe('TaskBoard (SwiftUI)', () => {
     await expect(screen.getByRole('checkbox', 'Buy milk')).toBeHidden();
   });
 
-  test('sends keys to a window with no control that takes keyboard focus', async ({ screen, context, desktop }) => {
-    const keypad = await desktop.waitForWindow(() => screen.getByRole('button', 'Keypad').tap());
+  test('sends keys to a window with no control that takes keyboard focus', async ({ screen, context }) => {
+    const keypad = await context.waitForScreen(() => screen.getByRole('button', 'Keypad').tap());
+    // Active, so `context.keyboard` goes to it.
+    await keypad.activate();
     expect(await keypad.title()).toBe('Keypad');
-    const [keypadScreen] = await context.screens({ title: 'Keypad' });
-    const display = keypadScreen!.getByTestId('keypad-display');
+    const display = keypad.getByTestId('keypad-display');
     await expect(display).toHaveText('Empty');
     await context.keyboard.press('4');
     await context.keyboard.press('2');

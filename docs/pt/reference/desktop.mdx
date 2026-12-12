@@ -324,9 +324,9 @@ test('quits and reopens', async ({ app, desktop, screen }) => {
 | Membro | Retorna |
 | --- | --- |
 | [`platform`](#platform) | `'macos' \| 'windows'` |
-| [`windows`](#windows) | `Promise<readonly DesktopWindow[]>` |
-| [`waitForWindow`](#waitforwindow) | `Promise<DesktopWindow>` |
-| [`window`](#window) | `Promise<DesktopWindow>` |
+| [`windows`](#windows-and-the-active-window) | `Promise<readonly DesktopWindow[]>` |
+| [`waitForWindow`](#windows-and-the-active-window) | `Promise<DesktopWindow>` |
+| [`window`](#windows-and-the-active-window) | `Promise<DesktopWindow>` |
 | [`keyboard`](#keyboard) | `{ press, type }` |
 | [`closeApp`](#closeapp) | `Promise<void>` |
 
@@ -520,8 +520,9 @@ expect(await main.isActive()).toBe(true);
   para perguntar sobre alterações não salvas. Fechar uma janela que já fechou
   não faz nada.
 - Quando a janela ativa fecha, a janela em foco volta a ser a ativa.
-- O diálogo da Siri que o macOS 27 pode colocar sobre um app só é lido quando
-  um teste o torna ativo.
+- `context.screens()` lista o diálogo da Siri que o macOS 27 pode colocar
+  sobre um app. Ele só é lido quando um teste nomeia a tela dele ou a torna
+  ativa, então `screen` continua lendo a janela do próprio app.
 - Janelas em outro Espaço do macOS continuam legíveis. No Windows, uma janela
   em outra área de trabalho virtual não é listada.
 - [`DesktopWindow`](#types) traz a declaração.

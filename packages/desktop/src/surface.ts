@@ -497,7 +497,7 @@ export class DesktopSurface {
    */
   async activateWindow(id: string, operation: Pick<EngineCall, 'signal' | 'timeoutMs'>): Promise<void> {
     const windows = await this.ownWindows(operation);
-    if (!windows.some((window) => window.id === id)) throw notActionable('the window has closed; desktop.windows() lists the open ones');
+    if (!windows.some((window) => window.id === id)) throw notActionable('the window has closed; context.screens() lists the open ones');
     this.chosenWindow = id;
     // A point taken in the window read before is not in this one's coordinates: the next point action measures from the window now in use.
     this.points.forgetActive();
@@ -677,7 +677,7 @@ export class DesktopSurface {
     if (screen !== undefined) return screen;
     // Only a dialog macOS put over the app is open: no screen of the app's own, and no empty one either.
     if (candidates === 0 && windows.some((window) => window.system === true)) {
-      throw new EngineError('NODE_STALE', `only a system dialog is over ${this.appProcess.appName ?? 'the app'}; reading again (activate() on its window from desktop.windows() reads the dialog itself)`, { retryable: true, cause: UNREADABLE });
+      throw new EngineError('NODE_STALE', `only a system dialog is over ${this.appProcess.appName ?? 'the app'}; reading again (activate() on its screen from context.screens() reads the dialog itself)`, { retryable: true, cause: UNREADABLE });
     }
     if (candidates === 0) return undefined;
     // A locked screen still lists the app's windows, none of them readable: say so rather than that each closed.

@@ -12,9 +12,7 @@
  */
 
 import {
-  Deadline,
   FIRST_SCREEN,
-  pollCondition,
   sleep,
   TestError,
   validateComputedStyleProperties,
@@ -681,11 +679,6 @@ export class BidiSurface implements EngineDisposable {
     return this.tabs.open;
   }
 
-  /** The tab a call that names no screen reads, or undefined when none is shown. */
-  shownTab(): Tab | undefined {
-    return this.tabs.shown;
-  }
-
   /** Shows one of the handle's open tabs and brings it to the front. */
   async showTab(tab: Tab, call: EngineCall, name = 'the tab'): Promise<void> {
     this.failOnDialog();
@@ -704,45 +697,11 @@ export class BidiSurface implements EngineDisposable {
     );
   }
 
-  /** Opens a blank tab and shows it. */
-  async openTab(call: EngineCall): Promise<Tab> {
-    this.failOnDialog();
-    return await withBudget(call, 'new tab', async (budget) => {
-      const { generation } = this;
-      const tab = await this.newTab(generation, false, budget);
-      // As in `restart`: a teardown after the tab's last check leaves nothing to show.
-      if (generation !== this.generation) throw superseded();
-      this.tabs.show(tab);
-      return tab;
-    });
-  }
-
   /** Closes one tab, any one: the shown one next is the one before it. */
   async closeOne(tab: Tab, call: EngineCall): Promise<void> {
     this.failOnDialog();
     if (tab.closed) return;
     await withBudget(call, 'close tab', () => this.closeContext(tab));
-  }
-
-  /** Runs `trigger` and waits for a tab the app opens, then shows it. */
-  async waitForPopup(trigger: () => Promise<void>, call: EngineCall): Promise<Tab> {
-    const before = new Set(this.tabs.open);
-    const deadline = new Deadline(call.timeoutMs);
-    await trigger();
-    let opened: Tab | undefined;
-    await pollCondition({
-      deadline,
-      signal: call.signal,
-      negated: false,
-      evaluate: () => {
-        opened = this.tabs.open.find((tab) => !before.has(tab));
-        return Promise.resolve(opened !== undefined);
-      },
-      onTimeout: () => new TestError('ACTION_FAILED', `no tab opened within ${call.timeoutMs}ms`),
-    });
-    if (opened === undefined) throw invalidState('the tab was lost');
-    this.tabs.show(opened);
-    return opened;
   }
 
   /** `screens.list`: the open tabs as screens, in the order they opened. A tab that closes while it is read is left out. */

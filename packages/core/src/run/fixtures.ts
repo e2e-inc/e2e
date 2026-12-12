@@ -8,7 +8,8 @@ import type { AgentContext, AgentSelection } from '../agent/invocation.ts';
 import type { ExecutorAttempt, StepExecutor } from '../agent/executor.ts';
 import type { AgentCacheContext } from '../cache/context.ts';
 import type { WorkerModels } from './worker-models.ts';
-import type { EngineContextAliases, EngineExtension } from '../engine/index.ts';
+import type { EngineExtension } from '../engine/index.ts';
+import { checkScreenMembers } from '../engine/results.ts';
 import type { EngineCall, TargetSession } from '../engine/surface.ts';
 import type { DebugTrace } from '../internal/debug.ts';
 import { ConfigurationError, errorMessage, InfrastructureError, TestError } from '../internal/errors.ts';
@@ -20,10 +21,9 @@ import { sessionRecordings } from './recordings.ts';
 import { resolveSecretValue, sessionLedger } from './secrecy.ts';
 import { baseUrlOf } from '../internal/urls.ts';
 import { engineStepFactory } from './engine-steps.ts';
-import { createContext, createLaunchedContext, createSessionContext, ownScreen, type ContextMaker, type ContextOwnerParts, type ContextParts, type OwnerlessContext, type OwnScreen, type ScreenMembers } from './context.ts';
+import { createContext, createHeldContext, createLaunchedContext, ownScreen, type ContextMaker, type ContextOwnerParts, type ContextParts, type OwnerlessContext, type OwnScreen, type ScreenMembers } from './context.ts';
 import { createContextStorage } from './context-storage.ts';
 import { FIRST_SCREEN } from '../engine/contract.ts';
-import { DEPRECATED_CONTEXT_ALIASES } from '../internal/context-aliases.ts';
 import { createRequest } from './request.ts';
 import type { AttemptBudget } from './budget.ts';
 import { LocatorEngine } from '../locator/engine.ts';
@@ -144,10 +144,6 @@ export interface AttemptFixtures<Client extends TestContext | Context = TestCont
   readonly fixtures: Omit<TestFixtures, 'context'> & { readonly context: Client; readonly session: SetupSession };
   /** The runtime behind `fixtures.agent`, for a host that opens steps itself (`e2e mcp`). */
   readonly agentRuntime: AgentContext;
-  /** What the engine adds to `context` (`EngineExtension.context`), built on first read. */
-  readonly engineMembers: () => Readonly<Record<string, unknown>>;
-  /** The deprecated top-level fixtures the engine keeps (`EngineExtension.aliases`), built on first read. */
-  readonly engineAliases: () => EngineContextAliases;
 }
 
 /** What a screen over one engine session is wired to. */
@@ -260,8 +256,6 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
   const { engine } = screenContext;
   /** What the engine adds over the session (`Engine.extend`), built on first read, with its steps in this attempt. */
   const extension = lazily(() => environment.session.extend(engineStepFactory(environment, engine), createScreen(screenContext)));
-  const engineMembers = (): Readonly<Record<string, unknown>> => extension()?.context ?? {};
-  const engineAliases = (): EngineContextAliases => extension()?.aliases ?? {};
 
   /**
    * The agents this attempt can run with, resolved once each: the test's pin
@@ -343,12 +337,7 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
     environment, engine, screenContext, pinned, agentRuntime, fixtures, extension, screenMembers,
     builtInScreen: lazily(() => ownScreen(pinned, screenMembers)),
   };
-  // Not enumerable, so a spread of the fixtures leaves the deprecated aliases out. One the engine does not keep reads undefined, as ConfigFixtures types it.
-  for (const name of DEPRECATED_CONTEXT_ALIASES) {
-    Object.defineProperty(fixtures, name, { enumerable: false, get: () => engineAliases()[name] });
-  }
-
-  return { fixtures, agentRuntime, engineMembers, engineAliases };
+  return { fixtures, agentRuntime };
 }
 
 /** Installs every built-in getter before the fixture graph can read itself. */
@@ -388,19 +377,15 @@ interface CoreFixtureContext {
 type CoreFixtureValues = AttemptFixtures<TestContext | Context>['fixtures'];
 
 /**
- * What the engine adds to each window screen (`EngineExtension.screen`),
- * with the screen's steps naming it. A plain object, as `addMembers` copies
- * own properties only.
+ * What the engine adds to each screen (`EngineExtension.screen`), with the
+ * screen's steps naming it where the engine addresses screens. A plain
+ * object, as `addMembers` copies own properties only.
  */
 function engineScreenMembers(environment: Pick<AttemptEnvironment, 'steps' | 'budget' | 'target'>, extension: () => EngineExtension | undefined): ScreenMembers {
   return (screen, own, info) => {
     const declared = extension()?.screen;
     if (declared === undefined) return {};
-    const members: unknown = declared(screen, info, engineStepFactory(environment, own.engine));
-    if (typeof members !== 'object' || members === null) {
-      throw new ConfigurationError('INVALID_CONFIG', `engine ${environment.target.engine.name}: extend().screen must return an object of members`);
-    }
-    return members;
+    return checkScreenMembers(declared(screen, info, engineStepFactory(environment, own.engine)), environment.target.engine.name);
   };
 }
 
@@ -454,8 +439,7 @@ type CoreFixture<Value> = {
  * The fixtures every attempt has, whatever its engine: each one's name, its
  * scope, and how it is built. `createFixtures` builds them through this
  * table; everything else reads it through `builtInFixtures`. What an engine
- * adds is on `context` and each screen (`extend`); the deprecated fixtures
- * it keeps (`EngineExtension.aliases`) are test fixtures of their names.
+ * adds is on `context` and each screen (`extend`).
  */
 export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFixture<CoreFixtureValues[Name]> } = {
   agent: {
@@ -529,12 +513,12 @@ function coreFixture(name: string): CoreFixture<unknown> | undefined {
   return Object.hasOwn(CORE_FIXTURE, name) ? CORE_FIXTURE[name] : undefined;
 }
 
-/** Every built-in fixture name: the core ones and the deprecated aliases. */
-const BUILT_IN_NAMES: readonly string[] = [...Object.keys(CORE_FIXTURES), ...DEPRECATED_CONTEXT_ALIASES];
+/** Every built-in fixture name. */
+const BUILT_IN_NAMES: readonly string[] = Object.keys(CORE_FIXTURES);
 
-/** How long the built-in `name` lives; an alias lives as long as `context`. */
+/** How long the built-in `name` lives. */
 function builtInScope(name: string): FixtureScope | undefined {
-  return coreFixture(name)?.scope ?? ((DEPRECATED_CONTEXT_ALIASES as readonly string[]).includes(name) ? 'test' : undefined);
+  return coreFixture(name)?.scope;
 }
 
 /** Returns true when reading `name` requires an attempt, which is every fixture except core fixtures derived from the target or worker. */
@@ -590,10 +574,17 @@ export const DECLARED_BUILT_INS: Omit<BuiltInFixtures, 'attemptless'> = {
   missing: (name) => `no fixture is called "${name}"`,
 };
 
-/** Fixtures other runners hand out, each pointed at the e2e way of doing the same thing. */
+/** Where a platform fixture e2e no longer hands out went: what it held is on `context`. */
+const onContext = (fixture: string, what: string): string => `there is no ${fixture} fixture any more: what only ${what} does is on context, as the engine adds it`;
+
+/** Fixtures other runners, or earlier e2e versions, hand out, each pointed at the e2e way of doing the same thing. */
 const FOREIGN_FIXTURE_HINTS: Readonly<Record<string, string>> = {
   page: 'there is no Playwright page: open the app with app.open() and find elements through screen; what only a browser does is on context, as the engine adds it',
   driver: 'there is no WebDriver session: drive the device through app, screen, and what the engine adds to context',
+  browser: onContext('browser', 'a browser'),
+  device: onContext('device', 'a device'),
+  electron: onContext('electron', 'an Electron app'),
+  desktop: `${onContext('desktop', 'a desktop app')}, and its windows are context.screens()`,
 };
 
 /**
@@ -610,28 +601,16 @@ function unknownFixtureMessage(target: BuiltInTarget, property: string, availabl
 /** What an engine's context members are built from: the session, and the step recorder and budget their calls run under. */
 type EngineMemberEnvironment = Pick<AttemptEnvironment, 'config' | 'target' | 'session' | 'steps' | 'budget' | 'runId' | 'attemptId' | 'artifacts'>;
 
-/** A context over one session, outside any attempt's fixtures. */
-export interface EngineMembers {
-  /**
-   * The session's context as a `launch()` session holds it: `platform`,
-   * `metadata`, `app`, `screen`, the other screens where the engine has
-   * them, and what the engine adds (`EngineExtension.context`), with its
-   * expectation surface.
-   */
-  readonly context: OwnerlessContext;
-  /** The deprecated top-level fixtures the engine keeps (`EngineExtension.aliases`). */
-  readonly aliases: EngineContextAliases;
-}
-
 /**
- * A context over one session, with what the engine adds to it and the
- * aliases it keeps, its calls recorded in `environment.steps` under
+ * A context over one session, outside any attempt's fixtures, with what the
+ * engine adds to it, its calls recorded in `environment.steps` under
  * `environment.budget`. `e2e mcp` gives it to the code of a session
  * attached to a held test, whose calls are not the test's steps. What a
  * member changes lives in the session, so the held test sees it. `app` is
- * the session's, on the first screen as a test's is.
+ * the session's, on the first screen as a test's is, and the context is
+ * named `default` on its target, as the held test's own context is.
  */
-export function createEngineMembers(environment: EngineMemberEnvironment, app: App): EngineMembers {
+export function createEngineContext(environment: EngineMemberEnvironment, app: App): OwnerlessContext {
   const { config, target } = environment;
   const ledger = sessionLedger(environment.session, config.allSecrets);
   const screenContext = createScreenContext({
@@ -648,7 +627,7 @@ export function createEngineMembers(environment: EngineMemberEnvironment, app: A
   });
   const extension = environment.session.extend(engineStepFactory(environment, screenContext.engine), createScreen(screenContext));
   const screenMembers = engineScreenMembers(environment, () => extension);
-  const context = createSessionContext({
+  return createHeldContext({
     name: DEFAULT_CONTEXT,
     target: target.name,
     platform: target.platform,
@@ -659,7 +638,6 @@ export function createEngineMembers(environment: EngineMemberEnvironment, app: A
     metadata: () => extension?.metadata,
     screenMembers,
   });
-  return { context, aliases: extension?.aliases ?? {} };
 }
 
 /**

@@ -75,10 +75,7 @@ export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): Mobile
       startVideo: (call) => operate(held, 'start video', call, (surface) => surface.startVideo(call)),
       stopVideo: (call) => operate(held, 'stop video', call, (surface) => surface.stopVideo(call)),
     },
-    extend: (step, screen) => {
-      const device = createDevice(held, step, screen);
-      return { context: device, metadata: deviceMetadata(held), aliases: { device } };
-    },
+    extend: (step, screen) => ({ context: createDevice(held, step, screen), metadata: deviceMetadata(held) }),
     dispose: (options) => held.dispose(options),
   };
   surfaces.set(handle, held);

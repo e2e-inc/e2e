@@ -312,8 +312,7 @@ flag also get `-E2EDesktopLaunch=<token>` as their last launch argument.
 ### Context members
 
 Available from `@e2e-dev/desktop` 0.2.0. Earlier releases have these members
-on the `desktop` fixture, which still works, deprecated, with the same
-members and `platform`.
+on the `desktop` fixture, which is gone.
 
 A desktop target's `context` holds what a test asks of the desktop itself,
 not of a control on screen.
@@ -338,11 +337,9 @@ Every async member is a recorded step named `context.<method>`, bounded by
 [`actionTimeout`](/reference/config#actiontimeout). The types the entries use
 are under [Types](#types).
 
-The deprecated `desktop` fixture also has [`windows`](#windows),
-[`waitForWindow`](#waitforwindow), and [`window`](#window), which are not on
-`context`: screens replace them. They are recorded as `desktop.<method>`,
-and `waitForWindow` and `window` take a `timeout` option, in milliseconds,
-that replaces `actionTimeout`.
+The `desktop` fixture's `windows`, `waitForWindow`, and `window` are gone:
+screens replace them, as
+[Windows and the active window](#windows-and-the-active-window) shows.
 
 | Throws | When |
 | --- | --- |
@@ -358,77 +355,6 @@ readonly platform: DesktopPlatform;
 ```ts
 expect(context.platform).toBe('macos'); // 'windows' on Windows
 ```
-
-#### `windows`
-
-```ts
-windows(): Promise<readonly DesktopWindow[]>;
-```
-
-On the deprecated `desktop` fixture only, deprecated from `@e2e-dev/desktop` 0.2.0: use [`context.screens()`](/reference/context#screens). It will be removed no earlier than June 7, 2027.
-
-```ts
-const windows = await desktop.windows();
-```
-
-- It lists the windows of the copy of the app the engine launched or
-  [attached](#attach) to, and none while that app is not running.
-- Within one test, the same window is the same object for as long as it stays open.
-- While a window is recorded or shared, macOS 27 puts a Window sharing
-  button, and a small window of its own, in its title bar. Neither is read:
-  the button is window chrome, and the window isn't listed.
-- [Windows](#windows-and-the-active-window) lists what a window can do.
-
-#### `waitForWindow`
-
-```ts
-waitForWindow(trigger: () => Promise<void>, options?: { readonly timeout?: number }): Promise<DesktopWindow>;
-```
-
-On the deprecated `desktop` fixture only, deprecated from `@e2e-dev/desktop` 0.2.0: use [`context.waitForScreen()`](/reference/context#waitforscreen), then `activate()` on the screen when `context.keyboard` or the agent must act on it. It will be removed no earlier than June 7, 2027.
-
-```ts
-const settings = await desktop.waitForWindow(() =>
-  screen.getByRole('button', 'Settings…').tap(),
-);
-```
-
-- It takes the first window that was not open before the trigger ran. A
-  dialog macOS puts over the app does not count.
-- The window stays active, whichever window has focus, until it closes.
-  `screen` stays on the first window: read the new one through
-  [`context.waitForScreen()`](/reference/context#waitforscreen) or
-  `context.screens()`.
-- The wait includes the trigger's own time. A trigger that throws fails with
-  its own error.
-
-| Throws | When |
-| --- | --- |
-| `INVALID_ARGUMENT` | `trigger` is not a function. |
-| `ACTION_FAILED` | No window opened in time. The message is `no window opened within <n>ms; the trigger resolved after <m>ms`. |
-
-#### `window`
-
-```ts
-window(which: WindowMatcher, options?: { readonly timeout?: number }): Promise<DesktopWindow>;
-```
-
-On the deprecated `desktop` fixture only, deprecated from `@e2e-dev/desktop` 0.2.0: use [`context.waitForScreen({ title })`](/reference/context#waitforscreen). It will be removed no earlier than June 7, 2027.
-
-```ts
-const main = await desktop.window({ title: 'My App' });
-await main.activate();
-```
-
-- `title` takes an exact string or a `RegExp`. The first open window that
-  matches wins.
-- The window does not become active: call `activate()`.
-- Use it for a window the app opens by itself.
-
-| Throws | When |
-| --- | --- |
-| `INVALID_ARGUMENT` | `which.title` is not a string or a `RegExp`. |
-| `ACTION_FAILED` | No window matched in time. The message names the title and lists the titles of the open windows. |
 
 #### `keyboard`
 
@@ -498,15 +424,19 @@ first one first.
 3. Otherwise the app's main window.
 4. Otherwise the first visible window.
 
-The window handle below, `DesktopWindow`, is deprecated from
-`@e2e-dev/desktop` 0.2.0: a window's [screen](/reference/context#which-screen-a-call-goes-to)
-has every method of it. It will be removed no earlier than June 7, 2027.
+A window that opens doesn't become active on its own: call `activate()` on
+its screen when `context.keyboard` or the agent must act on it.
 
 ```ts
-const main = await desktop.window({ title: 'My App' });
-await main.activate();
-expect(await main.isActive()).toBe(true);
+const settings = await context.waitForScreen(() =>
+  screen.getByRole('button', 'Settings…').tap(),
+);
+await settings.activate();
+expect(await settings.isActive()).toBe(true);
 ```
+
+A window's screen has the whole [`screen` API](/reference/screen) and these
+methods:
 
 | Method | Returns |
 | --- | --- |
@@ -516,18 +446,24 @@ expect(await main.isActive()).toBe(true);
 | `activate()` | `Promise<void>` |
 | `close()` | `Promise<void>` |
 
-- Each method is a recorded step named `window.<method>`, bounded by
-  `actionTimeout`.
+- `context.screens()` lists the windows of the copy of the app the engine
+  launched or [attached](#attach) to, and none while that app isn't running.
+- Within one test, the same window is the same screen for as long as it
+  stays open.
+- `context.waitForScreen(trigger)` takes the first window that wasn't open
+  before the trigger ran, a dialog macOS puts over the app included.
 - `close()` presses the window's close button (on Windows, it sends the
   window's Close command), so it fails on a window that stays open to ask
-  about unsaved changes. Closing a window that already
-  closed does nothing.
+  about unsaved changes. Closing a window that already closed does nothing.
 - When the active window closes, the focused window is active again.
-- The Siri dialog macOS 27 can put over an app is read only when a test makes
-  it active.
+- While a window is recorded or shared, macOS 27 puts a Window sharing
+  button, and a small window of its own, in its title bar. Neither is read:
+  the button is window chrome, and the window isn't listed.
+- `context.screens()` lists the Siri dialog macOS 27 can put over an app.
+  It's read only when a test names its screen or makes it active, so
+  `screen` keeps reading the app's own window.
 - Windows on another macOS Space stay readable. On Windows, a window on
-  another virtual desktop is not listed.
-- [`DesktopWindow`](#types) has the declaration.
+  another virtual desktop isn't listed.
 
 | Throws | When |
 | --- | --- |
@@ -886,10 +822,9 @@ fail with a message that says so.
 
 ## Types
 
-`DesktopEngine`, `DesktopOptions`, `DesktopPlatform`, `Desktop`,
-`DesktopMembers`, `DesktopMetadata`, `DesktopFixtures`, `DesktopContext`,
-`DesktopContextMembers`, `DesktopWindow`, and `WindowMatcher`
-are exported from `@e2e-dev/desktop`. The runtime exports are `desktop`, also the default
+`DesktopEngine`, `DesktopOptions`, `DesktopPlatform`, `DesktopMembers`,
+`DesktopMetadata`, `DesktopFixtures`, `DesktopContext`, and
+`DesktopContextMembers` are exported from `@e2e-dev/desktop`. The runtime exports are `desktop`, also the default
 export, and `test`, `describe`, `beforeEach`, `afterEach`, `beforeAll`, and
 `afterAll`, typed with `context` and `screen` as
 [`DesktopContext` and `WindowScreen`](/reference/context#types).
@@ -900,24 +835,11 @@ Without `e2e` installed, `desktop()` still loads, and `test` from the main
 entry throws `RUNNER_NOT_INSTALLED` when used.
 
 Each `DesktopOptions` member is declared in its
-[Options](#options) entry, and each `Desktop` member in its
-[Context members](#context-members) entry. `DesktopMembers` is `Desktop`
-without `platform`, flat on `context`.
+[Options](#options) entry, and each `DesktopMembers` member in its
+[Context members](#context-members) entry.
 
 ```ts
 export type DesktopPlatform = 'macos' | 'windows';
-
-export interface DesktopWindow {
-  title(): Promise<string>;
-  isActive(): Promise<boolean>;
-  isClosed(): Promise<boolean>;
-  activate(): Promise<void>;
-  close(): Promise<void>;
-}
-
-export interface WindowMatcher {
-  readonly title: string | RegExp;
-}
 ```
 
 ## Related

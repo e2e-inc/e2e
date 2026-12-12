@@ -3,7 +3,6 @@
  * fails where the engine produced it, not as a missing member later.
  */
 
-import { DEPRECATED_CONTEXT_ALIASES } from '../internal/context-aliases.ts';
 import { EngineError } from './contract.ts';
 import type { EngineExtension, EngineSessionHandle, EngineStorageData } from './index.ts';
 import type { ViewportIntersection } from './surface.ts';
@@ -29,26 +28,36 @@ export function checkStorage(value: EngineStorageData, engineName: string): Engi
 /** An ISO-8601 date and time with a zone, as `Date.prototype.toISOString` and most engines write it. */
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
 
+/** What `extend` may return. */
+const EXTENSION_KEYS = ['context', 'metadata', 'screen', 'agentTools'] as const satisfies readonly (keyof EngineExtension)[];
+
 /** An `extend` result held to its shape, so a wrong one fails where the engine built it, not as a missing member later. */
 export function checkExtension(value: unknown, engineName: string): EngineExtension {
   const invalid = (what: string): never => {
     throw new EngineError('ENGINE_FAILURE', `engine ${engineName}: extend() ${what}`, { retryable: false });
   };
-  if (typeof value !== 'object' || value === null) return invalid('must return an object of { context, metadata, screen, agentTools, aliases }');
-  const { context, metadata, screen, agentTools, aliases } = value as Partial<Record<keyof EngineExtension, unknown>>;
+  if (!isPlainObject(value)) return invalid('must return a plain object of { context, metadata, screen, agentTools }');
+  const { context, metadata, screen, agentTools } = value as Partial<Record<keyof EngineExtension, unknown>>;
+  // An engine built for an older contract fails here instead of losing what core no longer reads, a hidden or symbol key included.
+  const unknown = Reflect.ownKeys(value).find((key) => typeof key !== 'string' || !(EXTENSION_KEYS as readonly string[]).includes(key));
+  if (unknown !== undefined) invalid(`returned ${String(unknown)}, which is not one of ${EXTENSION_KEYS.join(', ')}`);
   if (context !== undefined && !isPlainObject(context)) invalid('context must be a plain object of members');
   if (metadata !== undefined && !isPlainObject(metadata)) invalid('metadata must be a plain object of facts');
   if (screen !== undefined && typeof screen !== 'function') invalid('screen must be a function that returns the members of one screen');
   if (agentTools !== undefined && !isPlainObject(agentTools)) invalid('agentTools must be an object of defineTool values by name');
-  if (aliases !== undefined) {
-    if (!isPlainObject(aliases)) invalid('aliases must be a plain object of deprecated fixtures by name');
-    const known: readonly string[] = DEPRECATED_CONTEXT_ALIASES;
-    for (const [name, alias] of Object.entries(aliases as Record<string, unknown>)) {
-      if (!known.includes(name)) invalid(`aliases.${name} is not a deprecated fixture; aliases takes ${known.join(', ')}`);
-      if (typeof alias !== 'object' || alias === null) invalid(`aliases.${name} must be an object`);
-    }
-  }
   return value as EngineExtension;
+}
+
+/**
+ * What `extend().screen` returned for one screen, held to a plain object:
+ * core copies its own properties onto the screen, so a class instance would
+ * lose its prototype's methods there.
+ */
+export function checkScreenMembers(value: unknown, engineName: string): Record<string, unknown> {
+  if (!isPlainObject(value)) {
+    throw new EngineError('ENGINE_FAILURE', `engine ${engineName}: extend().screen must return a plain object of members`, { retryable: false });
+  }
+  return value;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

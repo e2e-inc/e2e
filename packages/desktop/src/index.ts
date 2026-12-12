@@ -16,9 +16,8 @@ export { default } from './engine-entry.ts';
 
 /**
  * `test` typed with this engine's `context`, with the desktop's members
- * flat on it (`context.closeApp()`), and `screen`. `desktop` is a fixture
- * too, deprecated: use `context.<method>()`. The same runtime `test` as
- * `e2e`'s; only the fixture types differ.
+ * flat on it (`context.closeApp()`), and `screen`. The same runtime `test`
+ * as `e2e`'s; only the fixture types differ.
  */
 export const test: TestAPI<Omit<TestFixtures, 'context'> & DesktopFixtures, WorkerFixtures> = runnerTest().extend<DesktopFixtures>();
 

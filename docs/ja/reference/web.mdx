@@ -369,7 +369,7 @@ await app.open('/raffle');
 - スクリプトは JavaScript ソース、プロジェクトルートからの相対パスを指定する `{ path }`、または関数のいずれかです。
 - 関数はテストの変数をクロージャーで参照できません。代わりに JSON の `arg` を渡してください。
 - ページが開いた後に追加したスクリプトは、次の遷移または再読み込みから実行します。
-- `browser.addInitScript` は同じ 3 形式に加え、関数と JSON の `arg` を受け付けます。オーバーロードは [`Browser`](#browser-interface) にあります。
+- `browser.addInitScript` は同じ 3 形式に加え、関数と JSON の `arg` を受け付けます。オーバーロードは [`Browser`](#browsermembers-interface) にあります。
 
 ```ts
 export type WebInitScript = string | { readonly path: string } | (() => unknown);

@@ -36,6 +36,22 @@ interface DefaultSurface {
   readonly app: App;
 }
 
+/**
+ * What each screen of an engine has beyond `Screen`, from its handle's type:
+ * what its `screen` returns, and the core members its type narrows (the
+ * `screen` of `engineSurfaceTypes`). What `screen` returns is optional where
+ * the extension's type leaves `screen` optional, since a handle may then
+ * add none.
+ */
+type ScreenMembersOf<Engine> = (ExtensionOf<Engine> extends { readonly screen: (...args: never[]) => infer Members }
+  ? KnownMembers<Members>
+  : ExtensionOf<Engine> extends { readonly screen?: ((...args: never[]) => infer Members) | undefined }
+    ? Partial<KnownMembers<Members>>
+    : {}) & (SurfaceOf<Engine> extends { readonly screen: infer Narrowed } ? KnownMembers<Narrowed> : {});
+
+/** `Members`, or nothing when an untyped extension leaves them `unknown`. */
+type KnownMembers<Members> = unknown extends Members ? {} : Members;
+
 /** Whether an engine's handle holds more than one screen, from its handle's type: an engine that leaves it unset holds one. */
 type WindowedOf<Engine, Windowed = SurfaceOf<Engine>['windowed']> = EngineWindowing extends Windowed ? false : [Windowed] extends [false] ? false : true;
 
@@ -44,7 +60,7 @@ type WindowedOf<Engine, Windowed = SurfaceOf<Engine>['windowed']> = EngineWindow
  * engine with tabs or windows, with what the engine adds to each screen
  * (`EngineExtension.screen`).
  */
-export type EngineScreenOf<Engine> = (WindowedOf<Engine> extends true ? WindowScreen : Screen) & SurfaceOf<Engine>['screen'];
+export type EngineScreenOf<Engine> = (WindowedOf<Engine> extends true ? WindowScreen : Screen) & ScreenMembersOf<Engine>;
 
 /** An engine's `app`, from its handle's type: `App`, or the engine's own, such as the web's with `baseUrl` always set. */
 export type EngineAppOf<Engine> = SurfaceOf<Engine>['app'];
@@ -70,15 +86,6 @@ export type EngineContextOf<Engine, Platform extends string = EnginePlatformOf<E
   readonly metadata: ExtensionMember<Engine, 'metadata', Readonly<Record<string, unknown>>>;
   readonly app: EngineAppOf<Engine>;
 } & EngineScreensOf<Engine> & ExtensionMember<Engine, 'context', {}>;
-
-/**
- * The top-level fixtures kept so tests written before an engine's members
- * moved onto `context` still run. Use `context.<fn>()`.
- */
-export type DeprecatedContextAlias = 'browser' | 'device' | 'electron' | 'desktop';
-
-/** The deprecated top-level fixtures an engine keeps (`EngineExtension.aliases`), from its handle's type. */
-export type EngineAliasesOf<Engine> = Readonly<Pick<ExtensionMember<Engine, 'aliases', {}>, Extract<keyof ExtensionMember<Engine, 'aliases', {}>, DeprecatedContextAlias>>>;
 
 /** The platform label of an engine, from its handle's type. */
 export type EnginePlatformOf<Engine> = Engine extends { readonly platform: infer Platform extends string } ? Platform : string;

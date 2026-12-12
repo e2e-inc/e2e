@@ -369,7 +369,7 @@ await app.open('/raffle');
 - 脚本可以是 JavaScript 源码、相对于项目根目录的文件 `{ path }`，或一个函数。
 - 函数不能通过闭包引用测试变量。请改为传入 JSON `arg`。
 - 页面打开后添加的脚本，会从下次导航或重新加载开始运行。
-- `browser.addInitScript` 接受相同的三种形式，或函数及其 JSON `arg`。重载见 [`Browser`](#browser-interface)。
+- `browser.addInitScript` 接受相同的三种形式，或函数及其 JSON `arg`。重载见 [`Browser`](#browsermembers-interface)。
 
 ```ts
 export type WebInitScript = string | { readonly path: string } | (() => unknown);

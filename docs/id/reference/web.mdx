@@ -472,7 +472,7 @@ await app.open('/raffle');
 - Skrip yang ditambahkan setelah halaman terbuka berjalan mulai dari navigasi
   atau reload berikutnya.
 - `browser.addInitScript` menerima tiga bentuk yang sama, atau fungsi beserta
-  `arg` JSON-nya. Overload-nya ada di [`Browser`](#browser-interface).
+  `arg` JSON-nya. Overload-nya ada di [`Browser`](#browsermembers-interface).
 
 ```ts
 export type WebInitScript = string | { readonly path: string } | (() => unknown);

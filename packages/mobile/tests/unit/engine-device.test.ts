@@ -13,12 +13,11 @@ afterEach(() => {
 describe('context device members', () => {
   const { steps, labelOf, deviceFor } = recordedDevices();
 
-  it('adds the device members to context flat, names the device in metadata, and keeps device as the deprecated alias', async () => {
+  it('adds the device members to context flat and names the device in metadata', async () => {
     const h = harness();
     await openHandle(h);
     const extension = h.handle.extend!(stepFactory(), UNREAD_SCREEN);
     expect(typeof extension.context?.setLocale).toBe('function');
-    expect(extension.aliases?.device).toBe(extension.context);
     const raw = extension.context!.unstable_raw;
     expect({ ...extension.metadata }).toEqual({ deviceId: raw.deviceId, deviceName: raw.deviceName, session: raw.session });
   });

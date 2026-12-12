@@ -15,7 +15,7 @@ import { abortError, cancelledError, Deadline, withAbort, withTimeout } from '@e
 import { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
 import { createAttemptArtifacts, writeScreenshot, type AttemptArtifacts } from '@e2e-dev/core/lib/run/artifacts';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
-import { createApp, createEngineMembers, pinnedEngine } from '@e2e-dev/core/lib/run/fixtures';
+import { createApp, createEngineContext, pinnedEngine } from '@e2e-dev/core/lib/run/fixtures';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
 import { sessionRecordings } from '@e2e-dev/core/lib/run/recordings';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
@@ -424,15 +424,14 @@ export class HeldTestTools {
       const attemptId = this.attemptId;
       // On the first screen, as `run_code`'s `screen` is, so `app.open()` and `screen` never act on two windows.
       const app = createApp({ config, steps, target, session, artifacts }, pinnedEngine(locator));
-      const members = createEngineMembers({ config, target, session, steps, budget: statementBudget, runId, attemptId, artifacts }, app);
+      const context = createEngineContext({ config, target, session, steps, budget: statementBudget, runId, attemptId, artifacts }, app);
       return {
         agentRuntime: { ...runtime, engine: locator, steps },
         budget: statementBudget,
         session,
         runId,
         attemptId,
-        engineAliases: () => members.aliases,
-        fixtures: { app, services: this.options.services, context: members.context },
+        fixtures: { app, services: this.options.services, context },
       };
     };
     let codeAttempt: ReturnType<typeof buildCodeAttempt> | undefined;

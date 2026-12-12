@@ -49,7 +49,7 @@ test.describe('context.menu', () => {
     expect(itemAt(items, 'Testbed')?.submenu?.map((item) => item.label)).toEqual(['Count', 'Open Settings…', 'Unavailable', 'Remember Me', 'Advanced']);
   });
 
-  test.skipIf(process.platform !== 'darwin')('clicks an item by its path, a string or a RegExp per level, with the window hidden', async ({ app, context, electron }) => {
+  test.skipIf(process.platform !== 'darwin')('clicks an item by its path, a string or a RegExp per level, with the window hidden', async ({ app, context }) => {
     await app.open();
     await context.menu.click(['Testbed', 'Count']);
     await context.menu.click([/^Test/, 'Advanced', /twice/i]);
@@ -57,7 +57,7 @@ test.describe('context.menu', () => {
     await context.menu.click(['Testbed', 'Remember Me']);
     // Electron updates the mark a moment after the click.
     await expect.poll(async () => itemAt(await context.menu.items(), 'Testbed', 'Remember Me')?.checked).toBe(true);
-    const opened = await electron.waitForWindow(() => context.menu.click(['Testbed', /^Open Settings/]));
+    const opened = await context.waitForScreen(() => context.menu.click(['Testbed', /^Open Settings/]));
     expect(await opened.title()).toBe('Settings');
   });
 

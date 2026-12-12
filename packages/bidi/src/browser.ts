@@ -1,6 +1,6 @@
 /**
  * The browser members on `context`: what a test asks of the browser rather than of a
- * control on the page. Each call is a `browser.<method>` step bounded by the
+ * control on the page. Each call is a `context.<method>` step bounded by the
  * action timeout, or by the test's for a navigation.
  */
 
@@ -27,7 +27,7 @@ import { waitDeadline, type Budget } from './budget.ts';
 import { cookieMatchesUrl, cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls, validateCookies } from './cookies.ts';
 import type { BrowserCookie } from './cookie-store.ts';
 import type { DialogHandler } from './dialogs.ts';
-import type { BidiBrowser, BidiBrowserExpectation, BidiBrowserMembers, BidiBrowserTab, BidiMetadata, Cookie, CookieFilter } from './fixtures.ts';
+import type { BidiBrowserExpectation, BidiBrowserMembers, BidiMetadata, Cookie, CookieFilter } from './fixtures.ts';
 import { hasKey } from './input.ts';
 import { unsupported } from './errors.ts';
 import { isSize } from './options.ts';
@@ -50,34 +50,16 @@ interface PollCall {
 
 type Options = { timeout?: number } | undefined;
 
-/** Builds the browser members on `context` for one handle. */
-/** What a bidi handle adds over a context: its flat members, its metadata, and the deprecated `browser` fixture. */
+/** What a bidi handle adds over a context: its flat members and its metadata. */
 export interface BidiBrowserParts {
   readonly members: BidiBrowserMembers;
   readonly metadata: BidiMetadata;
-  readonly browser: BidiBrowser;
 }
 
-/** Builds what a bidi handle adds over a context: the members `context` and the deprecated `browser` share. */
+/** Builds what a bidi handle adds over a context. */
 export function createBrowser(surface: BidiSurface, step: EngineStepFactory, resolveUrl: (url: string) => string): BidiBrowserParts {
-  /** One object per tab, so the same tab is the same object for the context. */
-  const handles = new WeakMap<Tab, BidiBrowserTab>();
   /** The tab a call that names no screen goes to, which a browser member never names. */
   const shown = (call: EngineCall): Tab => surface.tabFor(call);
-  const handle = (tab: Tab): BidiBrowserTab => {
-    const known = handles.get(tab);
-    if (known !== undefined) return known;
-    const made: BidiBrowserTab = {
-      url: step({ name: 'tab.url' }, (call) => surface.currentUrl(tab, call)),
-      title: step({ name: 'tab.title' }, (call) => surface.titleOf(tab, call)),
-      isActive: () => !tab.closed && surface.openTabs().includes(tab) && surface.shownTab() === tab,
-      isClosed: () => tab.closed,
-      activate: step({ name: 'tab.activate' }, (call) => surface.showTab(tab, call)),
-      close: step({ name: 'tab.close' }, (call) => surface.closeOne(tab, call)),
-    };
-    handles.set(tab, made);
-    return made;
-  };
 
   /** Relative URLs and URL matching need the configured base; resolving the empty reference yields it, or raises `APP_URL_REQUIRED`. */
   const baseHref = (): string => resolveUrl('');
@@ -200,7 +182,7 @@ export function createBrowser(surface: BidiSurface, step: EngineStepFactory, res
     },
   );
 
-  const members: Omit<BidiBrowser, 'name' | 'version' | keyof Expectable<BidiBrowserExpectation>> = {
+  const members: Omit<BidiBrowserMembers, keyof Expectable<BidiBrowserExpectation>> = {
     ...pageMembers(surface, step, resolveUrl, 'context'),
     reload: navigation('reload', (tab, call) => surface.reload(tab, call)),
     back: navigation('back', (tab, call) => surface.traverse(tab, -1, call)),
@@ -278,16 +260,6 @@ export function createBrowser(surface: BidiSurface, step: EngineStepFactory, res
         return Promise.resolve();
       };
     }),
-    tabs: () => surface.openTabs().map(handle),
-    waitForPopup: step(
-      { name: 'browser.waitForPopup', timeout: (_trigger, options) => timeoutOption(options) },
-      async (call, trigger: () => Promise<void>, options?: Options) => {
-        rejectUnknownOptions('browser.waitForPopup', options, ['timeout']);
-        if (typeof trigger !== 'function') throw new TestError('INVALID_ARGUMENT', 'browser.waitForPopup() takes the function that opens the tab');
-        return handle(await surface.waitForPopup(trigger, { ...call, timeoutMs: waitDeadline(call.timeoutMs).remaining() }));
-      },
-    ),
-    newTab: step({ name: 'browser.newTab' }, async (call) => handle(await surface.openTab(call))),
     keyboard: {
       press: step({ name: 'context.keyboard.press', label: (key) => String(key) }, (call, key: string) => surface.pressKey(plainText(key, 'press'), call)),
       down: input('keyboard.down', (key: string) => String(key), (tab, budget, key) => {
@@ -318,26 +290,13 @@ export function createBrowser(surface: BidiSurface, step: EngineStepFactory, res
   };
   const metadata: BidiMetadata = {
     get browser() {
-      return surface.identity().name as BidiBrowser['name'];
+      return surface.identity().name as BidiMetadata['browser'];
     },
     get version() {
       return surface.identity().version;
     },
   };
-  const browser = expectable(
-    {
-      get name() {
-        return metadata.browser;
-      },
-      get version() {
-        return metadata.version;
-      },
-      ...members,
-    },
-    () => expectation(false),
-  );
-  const { tabs: _tabs, newTab: _newTab, waitForPopup: _waitForPopup, ...contextMembers } = members;
-  return { members: expectable(contextMembers, () => expectation(false)), metadata, browser };
+  return { members: expectable(members, () => expectation(false)), metadata };
 }
 
 /**

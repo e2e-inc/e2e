@@ -2,9 +2,9 @@
  * Compile-time assertions for `context.clearCookies`, the filters it takes,
  * each a string or RegExp, and for the URLs `context.cookies` takes.
  */
-import type { Browser, Cookie, CookieFilter } from '../../src/index.ts';
+import type { BrowserMembers, Cookie, CookieFilter } from '../../src/index.ts';
 
-declare const browser: Browser;
+declare const browser: BrowserMembers;
 const filter: CookieFilter = { name: /session/, domain: 'localhost', path: '/' };
 void (browser.clearCookies(filter) satisfies Promise<void>);
 void browser.clearCookies();

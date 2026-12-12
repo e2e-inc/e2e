@@ -66,9 +66,8 @@ test('signs in', async ({ app, screen }) => {
   screen, and topmost at its point.
 - **Windows.** The agent sees them as tabs. `context` has
   `launch` (per-test arguments and environment), `userDataDir`, `evaluate`
-  (main process), `windows`, `activeWindow`, `waitForWindow`, `window`,
-  `waitForDownload`, `onDialog`, `locator` (CSS), `keyboard`, `mouse`,
-  `menu` (the menu bar, on macOS), and `waitForURL`. A window has `evaluate` (its page) and `reload`.
+  (main process), `waitForDownload`, `onDialog`, `keyboard`, `mouse`,
+  `menu` (the menu bar, on macOS), and `waitForURL`.
   `expect(context)` asserts the active window's URL and title, and an
   element's class. Each window is also a screen of the test's `context`:
   `screen` stays on the first window, `context.screens()` lists every

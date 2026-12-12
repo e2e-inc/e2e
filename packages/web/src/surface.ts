@@ -330,15 +330,14 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     return environmentFacts(identity, this.openPage(), call.signal);
   }
 
-  /** What the browser does, flat on `context`, its metadata, the deprecated `browser`, and `locator` and `frameLocator` on each screen, all over this handle. */
+  /** What the browser does, flat on `context`, its metadata, and `locator` and `frameLocator` on each screen, all over this handle. */
   extend(step: EngineStepFactory): WebExtension {
     const resolveUrl = urlResolver(this.worker.app);
-    const { members, metadata, browser } = createBrowser(this, step, resolveUrl);
+    const { members, metadata } = createBrowser(this, step, resolveUrl);
     return {
       context: members,
       metadata,
-      aliases: { browser },
-      screen: (screen, _info, screenStep) => ({ ...screenMembers(this, screen, screenStep, resolveUrl) }),
+      screen: (screen, _info, screenStep) => screenMembers(this, screen, screenStep, resolveUrl),
     };
   }
 
@@ -582,37 +581,6 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   }
 
   // --- tabs shared with the browser fixture ---
-
-  /** The attempt's open tabs, in the order they opened. */
-  tabs(): readonly AttemptTab[] {
-    this.latch.throwPending();
-    return this.requireSession().openTabs();
-  }
-
-  /** The tab the attempt shows, if one is open. */
-  shownTab(): AttemptTab | undefined {
-    return this.session?.shownTab();
-  }
-
-  /** Shows one of the attempt's tabs (`BrowserTab.activate`). */
-  showTab(tab: AttemptTab, operation: EngineCall): Promise<void> {
-    return this.guard(operation, 'tab', () => this.requireSession().showTab(tab));
-  }
-
-  /** Opens a blank tab in the attempt's context and shows it (`browser.newTab`). */
-  newTab(operation: EngineCall): Promise<AttemptTab> {
-    return this.guard(operation, 'tab', () => this.requireSession().newTab());
-  }
-
-  /** Closes one of the attempt's tabs (`BrowserTab.close`); the tab shown next is shown before it resolves. */
-  closeTab(tab: AttemptTab, operation: EngineCall): Promise<void> {
-    return this.guard(operation, 'tab', () => this.requireSession().closeTab(tab));
-  }
-
-  /** Waits for the next tab the app opens and shows it (`browser.waitForPopup`). */
-  nextPopup(signal: AbortSignal): ReturnType<AttemptSession['nextPopup']> {
-    return this.requireSession().nextPopup(signal);
-  }
 
   /**
    * Sets the viewport for the agent's `resize` verb, as `context.setViewport`

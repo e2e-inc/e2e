@@ -27,10 +27,6 @@ export type MobileContextMembers = Device;
 export type MobileExtension = EngineExtension<
   MobileContextMembers,
   MobileMetadata,
-  {
-    /** @deprecated Use `context.<method>()` instead, such as `context.setLocale()`. */
-    readonly device: Device;
-  },
   { readonly keyboard: MobileKeyboard }
 >;
 

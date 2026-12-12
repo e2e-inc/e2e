@@ -242,9 +242,9 @@ test('quits and reopens', async ({ app, desktop, screen }) => {
 | 成员 | 返回值 |
 | --- | --- |
 | [`platform`](#platform) | `'macos' \| 'windows'` |
-| [`windows`](#windows) | `Promise<readonly DesktopWindow[]>` |
-| [`waitForWindow`](#waitforwindow) | `Promise<DesktopWindow>` |
-| [`window`](#window) | `Promise<DesktopWindow>` |
+| [`windows`](#windows-and-the-active-window) | `Promise<readonly DesktopWindow[]>` |
+| [`waitForWindow`](#windows-and-the-active-window) | `Promise<DesktopWindow>` |
+| [`window`](#windows-and-the-active-window) | `Promise<DesktopWindow>` |
 | [`keyboard`](#keyboard) | `{ press, type }` |
 | [`closeApp`](#closeapp) | `Promise<void>` |
 
@@ -398,7 +398,7 @@ expect(await main.isActive()).toBe(true);
 - 每个方法都会记录为一个名为 `window.<method>` 的步骤，受 `actionTimeout` 限制。
 - `close()` 会点击窗口的关闭按钮（在 Windows 上会发送窗口的 Close 命令），因此如果窗口弹出未保存更改提示而保持打开，该方法会失败。关闭已关闭的窗口不会执行任何操作。
 - 当活动窗口关闭时，获得焦点的窗口会重新成为活动窗口。
-- macOS 27 可能会在应用上方显示 Siri 对话框，只有测试显式激活它时才会被读取。
+- `context.screens()` 会列出 macOS 27 可能在应用上方显示的 Siri 对话框。只有测试指定其屏幕或将其激活时才会读取它，因此 `screen` 仍读取应用自己的窗口。
 - 位于其他 macOS 空间（Space）中的窗口仍然可读。在 Windows 上，位于其他虚拟桌面上的窗口不会被列出。
 - 声明见 [`DesktopWindow`](#types)。
 

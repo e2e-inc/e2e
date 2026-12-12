@@ -10,11 +10,11 @@ import { existsSync } from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
 import { firefox, webkit } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { Browser, BrowserName } from '../../src/index.ts';
+import type { BrowserMembers, BrowserName } from '../../src/index.ts';
 import type { PlaywrightSurface } from '../../src/surface.ts';
 import type { WebWorker } from '../../src/worker.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, browserOf, call, openHandle, startWorker } from '../helpers/harness.ts';
+import { appAt, browserOf, call, focusOpened, openHandle, startWorker } from '../helpers/harness.ts';
 
 const operation = () => call({ timeoutMs: 30_000 });
 
@@ -47,7 +47,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
   });
 
   /** Runs `body` on a handle of its own on the worker's one browser, as the runner runs each test. */
-  async function attempt(body: (browser: Browser, handle: PlaywrightSurface) => Promise<void>): Promise<void> {
+  async function attempt(body: (browser: BrowserMembers, handle: PlaywrightSurface) => Promise<void>): Promise<void> {
     const opened = await openHandle(worker);
     try {
       await body(browserOf(opened.handle, [], { action: 30_000, test: 30_000 }), opened.handle);
@@ -57,7 +57,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
   }
 
   /** Runs `script` in the page, for a page that changes its own history. */
-  async function inPage(browser: Browser, script: string): Promise<void> {
+  async function inPage(browser: BrowserMembers, script: string): Promise<void> {
     await browser.evaluate(`(() => { ${script}; return null; })()`);
   }
 
@@ -66,7 +66,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
    * WebKit keep the `about:blank` the engine's tab opens on as an entry
    * before the app's.
    */
-  async function atFirstEntry(browser: Browser): Promise<string> {
+  async function atFirstEntry(browser: BrowserMembers): Promise<string> {
     await browser.goto('/');
     if ((await browser.evaluate(() => history.length)) > 1) await browser.back();
     return browser.url();
@@ -77,7 +77,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
    * on a 1 ms interval from now on. Browsers run the interval about every
    * 4 ms, and WebKit ignores the calls past 100 in 10 seconds.
    */
-  async function keepReplacingState(browser: Browser): Promise<void> {
+  async function keepReplacingState(browser: BrowserMembers): Promise<void> {
     await inPage(browser, "setInterval(() => history.replaceState(history.state, ''), 1)");
   }
 
@@ -117,18 +117,18 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
     });
 
     it.skipIf(!installed)('back in a tab a target="_blank" link opened fails and leaves the URL', async () => {
-      await attempt(async (browser) => {
+      await attempt(async (browser, handle) => {
         await browser.goto('/');
-        await browser.waitForPopup(() => inPage(browser, "Object.assign(document.body.appendChild(document.createElement('a')), { href: '/form', target: '_blank' }).click()"));
+        await focusOpened(handle, () => inPage(browser, "Object.assign(document.body.appendChild(document.createElement('a')), { href: '/form', target: '_blank' }).click()"));
         await expect(browser.back()).rejects.toMatchObject(NO_PAGE_BEFORE);
         expect(await browser.url()).toBe(`${app.url}/form`);
       });
     });
 
     it.skipIf(!installed)('back in a tab window.open(url) opened fails and leaves the URL', async () => {
-      await attempt(async (browser) => {
+      await attempt(async (browser, handle) => {
         await browser.goto('/');
-        await browser.waitForPopup(() => inPage(browser, "window.open('/form')"));
+        await focusOpened(handle, () => inPage(browser, "window.open('/form')"));
         await expect(browser.back()).rejects.toMatchObject(NO_PAGE_BEFORE);
         expect(await browser.url()).toBe(`${app.url}/form`);
       });

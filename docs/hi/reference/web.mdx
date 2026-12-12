@@ -458,7 +458,7 @@ await app.open('/raffle');
 - कोई फ़ंक्शन टेस्ट के वेरिएबल को क्लोज़ ओवर नहीं कर सकता। उसकी जगह JSON `arg` पास करें।
 - पेज खुलने के बाद जोड़ी गई स्क्रिप्ट अगले नेविगेशन या रीलोड से चलती है।
 - `browser.addInitScript` वही तीनों रूप लेता है, या अपने JSON `arg` के साथ एक फ़ंक्शन।
-  इसके ओवरलोड [`Browser`](#browser-interface) पर हैं।
+  इसके ओवरलोड [`Browser`](#browsermembers-interface) पर हैं।
 
 ```ts
 /** JavaScript source, a file relative to the project root, or a function. */
@@ -1288,7 +1288,7 @@ await browser.keyboard.type('hello');
 
 - `type(text)` सिर्फ़ सादा टेक्स्ट टाइप करता है, कभी `Secret` नहीं।
 - जब टारगेट मौजूद हो, तो `locator.press` और `locator.fill` को प्राथमिकता दें।
-- [`Browser`](#browser-interface) में हर मेथड के बारे में बताया गया है।
+- [`Browser`](#browsermembers-interface) में हर मेथड के बारे में बताया गया है।
 
 #### `mouse`
 
@@ -1301,7 +1301,7 @@ await browser.mouse.move(320, 240);
 await browser.mouse.up();
 ```
 
-[`Browser`](#browser-interface) में हर मेथड के बारे में बताया गया है, `wheel` समेत।
+[`Browser`](#browsermembers-interface) में हर मेथड के बारे में बताया गया है, `wheel` समेत।
 
 #### WebMCP
 

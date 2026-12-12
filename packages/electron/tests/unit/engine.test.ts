@@ -119,14 +119,13 @@ describe('electron()', () => {
     expect(existsSync(directory)).toBe(false);
   });
 
-  it('adds the app members to context flat, its versions to metadata, and keeps electron as the deprecated alias', async () => {
+  it('adds the app members to context flat and its versions to metadata', async () => {
     const worker = await startWorker();
     const handle = await worker.open({ signal });
     const extension = handle.extend!(testSteps(1_000), {} as Screen);
     expect(typeof extension.context?.launch).toBe('function');
-    // The deprecated alias keeps the window members and locator; context leaves them out.
-    expect(typeof extension.aliases?.electron.windows).toBe('function');
-    expect(typeof extension.aliases?.electron.locator).toBe('function');
+    expect(Object.keys(extension).toSorted()).toEqual(['context', 'metadata', 'screen']);
+    // Windows are screens, and a CSS locator queries one of them.
     expect(extension.context && 'windows' in extension.context).toBe(false);
     expect(extension.context && 'locator' in extension.context).toBe(false);
     // Before the app first launched, only an installed binary's version is known.

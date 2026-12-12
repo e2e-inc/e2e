@@ -1,7 +1,7 @@
 /** Compile-time assertions for `context.clock`: Playwright's arguments, a time as a number, string, or Date and ticks as a number or string. */
-import type { Browser } from '../../src/index.ts';
+import type { BrowserMembers } from '../../src/index.ts';
 
-declare const browser: Browser;
+declare const browser: BrowserMembers;
 void browser.clock.install();
 void browser.clock.install({ time: new Date('2024-02-02T08:00:00') });
 void browser.clock.install({ time: '2024-02-02T08:00:00' });

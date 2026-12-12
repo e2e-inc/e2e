@@ -2,7 +2,7 @@
  * What engine-level tests drive the web engine through, as core drives it:
  * a worker started from `web()`, a handle it opens with the events and
  * background errors it reports, a call like the one core makes, and a step
- * builder for `context.browser` and screen members that records each step.
+ * builder for the `context` and screen members that records each step.
  */
 
 import {
@@ -15,7 +15,7 @@ import {
   type EngineStartOptions,
   type EngineStepFactory,
 } from '@e2e-dev/core/engine';
-import { createBrowser, type Browser } from '../../src/browser.ts';
+import { createBrowser, type BrowserMembers } from '../../src/browser.ts';
 import { web, type WebEngine } from '../../src/engine.ts';
 import type { WebOptions } from '../../src/options.ts';
 import type { WebWorkerData } from '../../src/provider.ts';
@@ -147,7 +147,27 @@ export function testStep(steps: RecordedStep[] = [], timeouts: StepTimeouts = {}
   };
 }
 
-/** The deprecated `browser` over `handle`, whose members `context` shares, its steps recorded in `steps`. */
-export function browserOf(handle: PlaywrightSurface, steps: RecordedStep[] = [], timeouts: StepTimeouts = {}): Browser {
-  return createBrowser(handle, testStep(steps, timeouts), urlResolver(handle.worker.app)).browser;
+/**
+ * Runs `trigger`, waits for the tab it opens, and focuses it, as a test
+ * does with `context.waitForScreen()` and `activate()`. Resolves with its
+ * screen id.
+ */
+export async function focusOpened(handle: PlaywrightSurface, trigger: () => Promise<void>): Promise<string> {
+  const before = new Set((await handle.screens.list(call())).map(({ id }) => id));
+  await trigger();
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const opened = (await handle.screens.list(call())).find(({ id }) => !before.has(id));
+    if (opened !== undefined) {
+      await handle.screens.focus({ id: opened.id }, call());
+      return opened.id;
+    }
+    if (Date.now() > deadline) throw new Error('no tab opened');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+/** The members `context` has over `handle`, their steps recorded in `steps`. */
+export function browserOf(handle: PlaywrightSurface, steps: RecordedStep[] = [], timeouts: StepTimeouts = {}): BrowserMembers {
+  return createBrowser(handle, testStep(steps, timeouts), urlResolver(handle.worker.app)).members;
 }

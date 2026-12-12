@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { firefox, webkit } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { Browser } from '../../src/browser.ts';
+import type { BrowserMembers } from '../../src/browser.ts';
 import type { BrowserName } from '../../src/index.ts';
 import { appAt, browserOf, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
 import type { WebWorker } from '../../src/worker.ts';
@@ -27,7 +27,7 @@ describe.each(browsers)('context.cookies(urls) in $name', ({ name, installed }) 
   const projectRoot = mkdtempSync(path.join(tmpdir(), 'e2e-cookies-url-'));
   let worker: WebWorker;
   let opened: OpenedHandle;
-  let browser: Browser;
+  let browser: BrowserMembers;
 
   beforeAll(async () => {
     if (!installed) return;

@@ -694,6 +694,9 @@ ${CONFIG.replace('  video: true,', `  video: true,
     expect(ran.isError, ran.text).toBe(false);
     expect(ran.text).toContain('Returned: "poked attached"');
     expect((await invoke(client, 'call', { tool: 'test_lines' })).text).toContain("await context.gadget.poke('attached');");
+    // Named as the held test's own context is, still without the members only the test's owner has.
+    const named = await invoke(client, 'call', { tool: 'run_code', args: { code: "return [context.name, context.target, typeof context.create, typeof context.agent].join(' ');" } });
+    expect(named.text).toContain('Returned: "default fake undefined undefined"');
 
     expect(e2e(dir, 'run', '--step', 'next').status).toBe(0);
     expect(await held.exited).toBe(0);

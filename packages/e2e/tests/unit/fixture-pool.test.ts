@@ -234,7 +234,7 @@ describe('planning', () => {
     const chain = [logged([], 'a', 'A', { uses: ['b'] }), logged([], 'b', 'B', { uses: ['c'] }), logged([], 'c', 'C', { uses: ['a'] }), logged([], 'd', 'D', { uses: ['d'] })];
     expect(() => planAttempt(toyTarget(), testNaming(chain, ['b']), [])).toThrow(planError('fixtures depend on each other in a cycle: "b" -> "c" -> "a" -> "b"'));
     // A fixture that names itself extends the one before it, and here there is none.
-    expect(() => planAttempt(toyTarget(), testNaming(chain, ['d']), [])).toThrow(planError('fixture "d" names "d": target "toy" has no "d" fixture; available: a, agent, app, b, browser, c, context, desktop, device, electron, platform, request, screen, services, session; did you mean "a"?'));
+    expect(() => planAttempt(toyTarget(), testNaming(chain, ['d']), [])).toThrow(planError('fixture "d" names "d": target "toy" has no "d" fixture; available: a, agent, app, b, c, context, platform, request, screen, services, session; did you mean "a"?'));
     // Found where the fixtures are declared too, before any target is known.
     expect(() => checkDeclaredFixtures(chain, chain)).toThrow(planError('cycle: "a" -> "b" -> "c" -> "a"'));
     // A cycle nothing names is not this test's.
@@ -358,9 +358,12 @@ describe('planning', () => {
   it('refuses a name a suite hook or worker fixture reads that no fixture has, with the nearest name or the e2e way', () => {
     const chain = [logged([], 'workspace', 'W', { scope: 'worker' })];
     expect(() => planSuiteHook(toyTarget(), suiteHook(chain, ['workspce']))).toThrow(
-      planError('beforeAll hook names "workspce": target "toy" has no "workspce" fixture; available: agent, app, browser, context, desktop, device, electron, platform, request, screen, services, session, workspace; did you mean "workspace"?'),
+      planError('beforeAll hook names "workspce": target "toy" has no "workspce" fixture; available: agent, app, context, platform, request, screen, services, session, workspace; did you mean "workspace"?'),
     );
     expect(() => planSuiteHook(toyTarget(), suiteHook(chain, ['page']))).toThrow(planError('there is no Playwright page: open the app with app.open()'));
+    for (const [name, what] of [['browser', 'a browser'], ['device', 'a device'], ['electron', 'an Electron app'], ['desktop', 'a desktop app']] as const) {
+      expect(() => planSuiteHook(toyTarget(), suiteHook(chain, [name]))).toThrow(planError(`; there is no ${name} fixture any more: what only ${what} does is on context, as the engine adds it`));
+    }
     expect(() => planSuiteHook(toyTarget(), suiteHook([logged([], 'a', 'A', { scope: 'worker', uses: ['nope'] })], ['a']))).toThrow(planError('worker fixture "a" names "nope": target "toy" has no "nope" fixture'));
   });
 
@@ -549,17 +552,6 @@ describe('fixtures that extend a built-in', () => {
     const eager = [wrapping([], 'app', 'override', { scope: undefined, auto: true })];
     expect(() => checkDeclaredFixtures(eager, eager)).not.toThrow();
     expect(planAttempt(toyTarget(), testNaming(eager, []), []).order.map((planned) => planned.definition)).toEqual(eager);
-  });
-
-  it('extends an engine member, which the attempt holds under its own name, and hands the override to everyone', async () => {
-    const log: string[] = [];
-    const chain = [wrapping(log, 'device', 'override')];
-    expect(planAttempt(toyTarget(), testNaming(chain, ['app']), []).order).toEqual([]);
-    expect(() => checkDeclaredFixtures(chain, chain)).not.toThrow();
-    expect(plannedNames(planAttempt(toyTarget(), testNaming(chain, ['device']), []))).toEqual(['device']);
-    const bound = attempt(chain, ['device'], { builtIns: { platform: 'toy', device: 'engine device' } });
-    await bound.setUp();
-    expect(await bound.body()).toEqual({ device: { wraps: 'engine device', by: 'override' } });
   });
 });
 

@@ -750,23 +750,21 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
   );
 
   it(
-    'reads a deprecated alias the engine does not keep as undefined, as a config\'s types have it on other targets',
+    'refuses a removed platform alias as an unknown fixture before anything opens',
     async () => {
       const fake = createFakeEngine();
       const file = `import { test } from 'e2e';
 
-test('reads browser', async ({ app, browser }) => {
-  if (browser !== undefined) throw new Error('expected no browser on the fake target');
-  await app.open('/');
-});
+test('reads browser', async ({ app, browser }: { app: unknown; browser: unknown }) => void [app, browser]);
 `;
       const { outcome, project } = await runProject(
         { 'tests/no-browser.e2e.ts': file },
         { appUrl: APP_URL, config: engineConfig(fake.engine) },
       );
-      // A deprecated alias is a built-in name, so it passes collection on every target.
-      expect(outcome.report.run.errors).toEqual([]);
-      expect(resultByTitle(outcome, 'reads browser').status).toBe('passed');
+      expect(outcome.report.run.errors).toEqual([
+        expect.objectContaining({ code: 'COLLECTION_ERROR', message: expect.stringMatching(/test "reads browser" names "browser": target "fake" has no "browser" fixture; available: .*; there is no browser fixture any more: what only a browser does is on context, as the engine adds it$/) }),
+      ]);
+      expect(fake.opens).toEqual([]);
       project.cleanup();
     },
     60_000,
@@ -832,7 +830,7 @@ test('reads the member on context', async ({ context }: { context: { gadget: Gad
       assertValidReport(read.outcome.report);
       read.project.cleanup();
 
-      // An engine member is never a fixture of its own name, only a deprecated alias the engine keeps is; any other is a typo before anything opens.
+      // An engine member is never a fixture of its own name; naming one is a typo before anything opens.
       const named = createFakeEngine({ gadget: true, platform: 'gadgets' });
       const fixture = `import { test } from 'e2e';
 

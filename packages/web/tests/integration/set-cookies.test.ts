@@ -11,7 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import type { Browser, Cookie } from '../../src/browser.ts';
+import type { BrowserMembers, Cookie } from '../../src/browser.ts';
 import { appAt, browserOf, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
 import type { WebWorker } from '../../src/worker.ts';
 
@@ -32,7 +32,7 @@ describe('context.setCookies', () => {
   let opened: OpenedHandle;
   let server: Server;
   let origin: string;
-  let browser: Browser;
+  let browser: BrowserMembers;
 
   beforeAll(async () => {
     const started = await startServer();

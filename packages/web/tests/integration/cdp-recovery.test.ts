@@ -5,13 +5,13 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { chromium, type Page } from 'playwright-core';
 import { FIRST_SCREEN, type EngineCall } from '@e2e-dev/core/engine';
-import { web, type WebConnectOptions, type WebEngine, type WebOptions, type Browser } from '../../src/index.ts';
+import { web, type WebConnectOptions, type WebEngine, type WebOptions, type BrowserMembers } from '../../src/index.ts';
 import type { PlaywrightSurface } from '../../src/surface.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { interceptDocumentReads } from '../helpers/document-reads.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { decodePng } from '../helpers/png.ts';
-import { appAt, browserOf, call, openHandle, startWorker } from '../helpers/harness.ts';
+import { appAt, browserOf, call, openHandle, startWorker, testStep } from '../helpers/harness.ts';
 
 /** One operation's budget, independent of model calls or the runner's test timeout. */
 function operation(timeoutMs = 10_000, signal = new AbortController().signal): EngineCall {
@@ -59,7 +59,7 @@ describe('CDP session recovery', () => {
   }
 
   /** `context.browser` with the same operation budget as its caller. */
-  function fixtureOf(handle: PlaywrightSurface, timeoutMs = 10_000): Browser {
+  function fixtureOf(handle: PlaywrightSurface, timeoutMs = 10_000): BrowserMembers {
     return browserOf(handle, [], { action: timeoutMs, assertion: timeoutMs, test: timeoutMs });
   }
 
@@ -161,8 +161,8 @@ describe('CDP session recovery', () => {
     const reported = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json() as { Browser: string };
     const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
     // One fixture, as a test body keeps it across the reconnect.
-    const fixture = fixtureOf(handle);
-    const identity = () => ({ name: fixture.name, version: fixture.version });
+    const metadata = handle.extend(testStep()).metadata!;
+    const identity = () => ({ name: metadata.browser, version: metadata.version });
     try {
       expect(identity()).toEqual({ name: 'chromium', version: reported.Browser.split('/')[1] });
       const dropped = handle.requireContext().browser()!;
@@ -338,14 +338,15 @@ describe('CDP session recovery', () => {
     const remote = await host();
     const { handle } = await start({ cdpEndpoint: () => remote.endpoint, reconnectEndpoint: () => remote.endpoint });
     const browser = fixtureOf(handle);
+    const listed = async () => (await handle.screens.list(operation())).map(({ id, focused }) => ({ id, focused }));
     await browser.evaluate(`void window.open(${JSON.stringify(`${app.url}/login`)}, '_blank')`);
-    await expect.poll(() => browser.tabs().length).toBe(2);
-    const [own, background] = browser.tabs();
+    await expect.poll(async () => (await listed()).length).toBe(2);
+    const before = await listed();
+    expect(before.map(({ focused }) => focused)).toEqual([true, false]);
     await handle.requireContext().browser()!.close();
     await handle.observe({}, operation());
-    expect(browser.tabs()).toEqual([own, background]);
-    expect(own!.isActive()).toBe(true);
-    await background!.activate();
+    expect(await listed()).toEqual(before);
+    await handle.screens.focus({ id: before[1]!.id }, operation());
     expect(await browser.url()).toBe(`${app.url}/login`);
   }, 60_000);
 

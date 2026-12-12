@@ -8,7 +8,6 @@ import path from 'node:path';
 import type { ExecutorAttempt } from '../agent/executor.ts';
 import type { AgentContext } from '../agent/invocation.ts';
 import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
-import type { EngineContextAliases } from '../engine/index.ts';
 import type { TargetSession } from '../engine/surface.ts';
 import type { DebugTrace } from '../internal/debug.ts';
 import { classifyError, ConfigurationError, InfrastructureError, serializeError, TestTimeoutError, type E2EError, type SerializedError } from '../internal/errors.ts';
@@ -76,10 +75,6 @@ export interface StandaloneAttempt {
   readonly attemptId: string;
   readonly fixtures: ReturnType<typeof createFixtures>['fixtures'];
   readonly agentRuntime: AgentContext;
-  /** What the engine adds to `context` (`AttemptFixtures.engineMembers`). */
-  readonly engineMembers: () => Readonly<Record<string, unknown>>;
-  /** The deprecated top-level fixtures the engine keeps (`AttemptFixtures.engineAliases`). */
-  readonly engineAliases: () => EngineContextAliases;
   readonly session: TargetSession;
   readonly steps: StepRecorder;
   readonly budget: AttemptBudget;
@@ -284,7 +279,7 @@ export async function launchAttempt(
     return ending;
   };
   return {
-    runId, attemptId, fixtures: acquired.fixtures, agentRuntime: acquired.agentRuntime, engineMembers: acquired.engineMembers, engineAliases: acquired.engineAliases,
+    runId, attemptId, fixtures: acquired.fixtures, agentRuntime: acquired.agentRuntime,
     session: opened, steps, budget, artifacts, artifactsDir: artifacts.dir, fixtureBase, signal: attemptSignal, redact, cancel, close,
     videos: () => artifacts.records.flatMap((artifact): SessionVideo[] => {
       if (artifact.kind !== 'video') return [];

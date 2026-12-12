@@ -1376,36 +1376,21 @@ configTest('narrows on context.platform', async ({ context }) => {
 });
 // Each target's context carries its engine's metadata.
 interface PaneMetadata { readonly browser: string; readonly version: string }
-// A deprecated fixture the engine keeps (browser, device, electron, desktop) is a test fixture of its name; the members are flat on context.
+// The members are flat on context, and its metadata is the engine's.
 const browserEngine = defineEngine({
   name: 'browser', version: '1.0.0', platform: 'web',
-  start: startExtending(() => ({ context: createPane(), metadata: { browser: 'toy', version: '1' } as PaneMetadata, aliases: { browser: createPane() } })),
+  start: startExtending(() => ({ context: createPane(), metadata: { browser: 'toy', version: '1' } as PaneMetadata })),
 });
 const browserConfig = { targets: [{ engine: browserEngine }] } satisfies E2EConfig;
 const browserTest = test.extend<{}, {}, typeof browserConfig>();
-browserTest('reads the alias as a fixture', async ({ browser, context }) => {
-  void (browser satisfies Pane);
-  void (browser.goto === context.goto);
+browserTest('reads the members on context', async ({ context }) => {
+  void (context.goto satisfies Pane['goto']);
   void (context.metadata.version satisfies string);
-  // @ts-expect-error the alias is a top-level fixture only
-  void context.browser;
 });
 // @ts-expect-error a member is the context's alone
 browserTest('reads a member as a fixture', async ({ goto }) => { await goto('/'); });
-// On a config with targets of several engines, each alias is undefined on the other targets, so a test destructures every one.
-const deviceEngine = defineEngine({
-  name: 'device', version: '1.0.0', platform: 'ios',
-  start: startExtending(() => ({ context: { closeApp: async () => {} }, aliases: { device: { closeApp: async () => {} } } })),
-});
-const aliasesConfig = { targets: [{ engine: browserEngine }, { engine: deviceEngine }] } satisfies E2EConfig;
-test.extend<{}, {}, typeof aliasesConfig>()('reads every alias', async ({ browser, device }) => {
-  void (browser satisfies Pane | undefined);
-  await device?.closeApp();
-  // @ts-expect-error an alias another target keeps may be undefined on this one
-  void (browser satisfies Pane);
-});
-// @ts-expect-error an alias is a test fixture, which never reaches a suite hook
-browserTest.beforeAll(async ({ browser }) => { void browser; });
+// @ts-expect-error no engine adds a fixture of its own name
+browserTest('reads a removed alias', async ({ browser }) => { void browser; });
 // Every target's context keeps the core members.
 configTest('reads the core context', async ({ context }) => { void (context.screen satisfies Screen); });
 // @ts-expect-error handset is missing on the web target
@@ -2264,10 +2249,10 @@ const gadgetSibling = await gadgetSession.create({ name: 'second', storage: new 
 await gadgetSibling.gadget.poke('typed on a sibling too');
 // @ts-expect-error a launched context has no test-only name
 void gadgetSession.name;
-// A deprecated fixture the engine keeps is a test fixture only.
 const browserSession = await launch(browserEngine);
+void (browserSession.goto satisfies Pane['goto']);
 void (browserSession.metadata.browser satisfies string);
-// @ts-expect-error the alias is no member of a launched context
+// @ts-expect-error no engine adds a member of a removed fixture's name
 void browserSession.browser;
 const steppedSession = await launch(steppedEngine);
 void (steppedSession.poke('typed') satisfies Promise<void>);
@@ -2446,7 +2431,7 @@ test.extend<{}, {}, typeof webConfig>()('reads the web screens', async ({ app, c
   void guest.storage;
 });
 // An engine whose app opens windows, as desktop() and electron() hold them: screens() and waitForScreen(), but no newScreen().
-declare const windowsWorker: EngineWorker<EngineExtension<{}, {}, {}, {}, true>>;
+declare const windowsWorker: EngineWorker<EngineExtension<{}, {}, {}, true>>;
 const windowsEngine = defineEngine({ name: 'windows', version: '1.0.0', platform: 'macos', start: async () => windowsWorker });
 const windowsSession = await launch(windowsEngine);
 void ((await windowsSession.screens()) satisfies readonly WindowScreen[]);

@@ -1,4 +1,3 @@
-import type { Screen } from '@e2e-dev/core/engine';
 import { describe, expect, it, vi } from 'vitest';
 import { electronExtension } from '../../src/electron.ts';
 import type { ElectronSurface } from '../../src/surface.ts';
@@ -8,7 +7,7 @@ import { testSteps } from './helpers/steps.ts';
 function members() {
   const surface = { pressKey: vi.fn((_key: string) => Promise.resolve()), pressNativeKey: vi.fn((_key: string) => Promise.resolve()), clickMenu: vi.fn(() => Promise.resolve()) };
   // The keyboard and the menu read no locator, so the focused screen is never read.
-  return { surface, context: electronExtension(surface as unknown as ElectronSurface, testSteps(5_000), {} as Screen).context! };
+  return { surface, context: electronExtension(surface as unknown as ElectronSurface, testSteps(5_000)).context! };
 }
 
 describe('context.keyboard.press({ native })', () => {

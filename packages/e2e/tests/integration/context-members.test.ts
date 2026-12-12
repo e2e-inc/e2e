@@ -1,8 +1,7 @@
 /**
  * What an engine adds to `context` (`EngineExtension`): its members called
  * on context itself, its metadata and platform, its expectations through
- * `expect(context)`, the same on a `context.create()` child, and a
- * deprecated alias fixture whose calls are the context's.
+ * `expect(context)`, and the same on a `context.create()` child.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -18,24 +17,23 @@ const check = (what, actual, expected) => {
   if (actual !== expected) throw new Error(what + ': ' + JSON.stringify(actual) + ' is not ' + JSON.stringify(expected));
 };
 
-test('calls the engine on context', async ({ app, context, device }) => {
+test('calls the engine on context', async ({ app, context }) => {
   await app.open();
   check('platform', context.platform, 'bell');
   check('metadata', context.metadata.handle, 0);
   check('no nested member', context.bell, undefined);
   await context.ring('context');
-  await device.ring('alias');
-  await expect(context).toHaveRung(2);
+  await expect(context).toHaveRung(1);
   const child = await context.create({ name: 'child' });
   check('child platform', child.platform, 'bell');
   check('child metadata', child.metadata.handle, 1);
   await child.ring('child');
-  await expect(child).toHaveRung(3);
+  await expect(child).toHaveRung(2);
 });
 `;
 
 describe('context members', () => {
-  it('flattens what the engine adds onto context and its children, and keeps the deprecated alias', async () => {
+  it('flattens what the engine adds onto context and its children', async () => {
     const fake = createFakeEngine({
       platform: 'bell',
       extend: (calls) => (handle, step) => {
@@ -52,15 +50,15 @@ describe('context members', () => {
             }),
           }),
         );
-        return { context: members, metadata: { handle: handle.index }, aliases: { device: members } };
+        return { context: members, metadata: { handle: handle.index } };
       },
     });
     const { outcome, project } = await runProject({ 'tests/bell.e2e.ts': SUITE }, { appUrl: FAKE_APP_URL, config: engineConfig(fake.engine) });
     const result = resultByTitle(outcome, 'calls the engine on context');
     expect(result.attempts[0]?.error).toBeUndefined();
     expect(result.status).toBe('passed');
-    expect(fake.extensionCalls).toEqual(['ring:context', 'ring:alias', 'ring:child']);
-    expect(result.attempts[0]!.steps.filter((step) => step.api === 'bell.ring').map((step) => step.label)).toEqual(['context', 'alias', 'child']);
+    expect(fake.extensionCalls).toEqual(['ring:context', 'ring:child']);
+    expect(result.attempts[0]!.steps.filter((step) => step.api === 'bell.ring').map((step) => step.label)).toEqual(['context', 'child']);
     assertValidReport(outcome.report);
     project.cleanup();
   }, 60_000);

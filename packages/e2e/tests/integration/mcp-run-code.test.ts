@@ -248,12 +248,11 @@ return (await context.reload()) === undefined;`);
     expect(drafted.text).toContain('async ({ app, screen, context }) => { ... }');
   });
 
-  it('gives the code the deprecated browser alias too, written down as a context call', async () => {
-    const result = await runCode("await browser.reload();\nreturn [typeof context.reload, typeof context.browser, context.platform, typeof context.metadata.browser].join(' ');");
+  it('gives the code no browser alias, and writes context.reload down as a test line', async () => {
+    const result = await runCode("await context.reload();\nreturn [typeof browser, typeof context.reload, typeof context.browser, context.platform, typeof context.metadata.browser].join(' ');");
     expect(result.isError, result.text).toBe(false);
-    expect(result.text).toMatch(/^Returned: "function undefined web string"\n/);
+    expect(result.text).toMatch(/^Returned: "undefined function undefined web string"\n/);
     expect(result.text).toContain('await context.reload();\n');
-    expect(result.text).not.toMatch(/^(?:\d+\. )?await browser\./m);
     const drafted = await runCode('await expect(context).toHaveURL(/./);');
     expect(drafted.isError, drafted.text).toBe(false);
   });
@@ -264,12 +263,12 @@ return (await context.reload()) === undefined;`);
     expect(result.text).toMatch(/^Returned: "Run code title true false function"\n/);
   });
 
-  it('keeps the alias for a member only the alias has, where context. would name nothing', async () => {
-    const result = await runCode('const tab = await browser.newTab();\nawait tab.close();\nreturn typeof context.newTab;');
+  it('opens a tab through context.newScreen, with no tab helper left on context', async () => {
+    const result = await runCode('const tab = await context.newScreen();\nawait tab.close();\nreturn [typeof browser, typeof context.newTab].join(\' \');');
     expect(result.isError, result.text).toBe(false);
-    expect(result.text).toMatch(/^Returned: "undefined"\n/);
-    expect(result.text).toMatch(/const (newTab\d+) = await browser\.newTab\(\);\n(?:\d+\. )?await \1\.close\(\);\n/);
-    expect(result.text).not.toContain('context.newTab');
+    expect(result.text).toMatch(/^Returned: "undefined undefined"\n/);
+    expect(result.text).toMatch(/const (newScreen\d+) = await context\.newScreen\(\);\n(?:\d+\. )?await \1\.close\(\);\n/);
+    expect(result.text).not.toContain('browser.');
   });
 
   it('drafts a page script that may change the page', async () => {

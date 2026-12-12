@@ -1,7 +1,7 @@
 /** Compile-time assertions for `context.setNetwork`: the states it takes. */
-import type { Browser } from '../../src/index.ts';
+import type { BrowserMembers } from '../../src/index.ts';
 
-declare const browser: Browser;
+declare const browser: BrowserMembers;
 void browser.setNetwork('offline');
 void browser.setNetwork('online');
 

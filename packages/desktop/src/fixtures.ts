@@ -2,7 +2,7 @@
 
 import type { WindowScreen } from '@e2e-dev/core';
 import type { EngineExtension, TestWindowContext } from '@e2e-dev/core/engine';
-import type { Desktop, DesktopMembers, DesktopMetadata } from './desktop.ts';
+import type { DesktopMembers, DesktopMetadata } from './desktop.ts';
 import type { DesktopPlatform } from './options.ts';
 
 /** What the engine's `extend` adds to a test's `context`, flat: the desktop itself rather than a control on screen, its windows, its keyboard, and quitting the app. */
@@ -12,10 +12,6 @@ export type DesktopContextMembers = DesktopMembers;
 export type DesktopExtension = EngineExtension<
   DesktopContextMembers,
   DesktopMetadata,
-  {
-    /** @deprecated Use `context.<method>()` instead, such as `context.closeApp()`. */
-    readonly desktop: Desktop;
-  },
   {},
   true
 >;
@@ -35,9 +31,4 @@ export interface DesktopFixtures {
   readonly context: DesktopContext;
   /** The app's first window, for the whole test. */
   readonly screen: WindowScreen;
-  /**
-   * The desktop itself. `desktop.platform` is `context.platform`.
-   * @deprecated Use `context.<method>()` directly, such as `context.closeApp()`.
-   */
-  readonly desktop: Desktop;
 }

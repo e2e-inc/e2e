@@ -14,7 +14,8 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { chromium, firefox } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { web, type Browser, type BrowserName, type BrowserProvider, type WebEngine, type WebOptions } from '../../src/index.ts';
+import { FIRST_SCREEN } from '@e2e-dev/core/engine';
+import { web, type BrowserMembers, type BrowserName, type BrowserProvider, type WebEngine, type WebOptions } from '../../src/index.ts';
 import { webmcpLaunch } from '../../src/webmcp.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { appAt, browserOf, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
@@ -151,8 +152,8 @@ describe('context.webmcp', () => {
     await booted.worker.dispose({ signal: AbortSignal.timeout(30_000) });
   }
 
-  /** The engine's `context.browser`; `timeoutMs` is each step's budget. */
-  function fixtureOf(booted: Booted, timeoutMs = 30_000): Browser {
+  /** The members the engine adds to `context`; `timeoutMs` is each step's budget. */
+  function fixtureOf(booted: Booted, timeoutMs = 30_000): BrowserMembers {
     return browserOf(booted.opened.handle, [], { action: timeoutMs, test: 30_000 });
   }
 
@@ -163,7 +164,7 @@ describe('context.webmcp', () => {
 
   describe.each(browsers)('with web({ webmcp: true }) in $name', ({ name, installed }) => {
     let engine: Booted;
-    let browser: Browser;
+    let browser: BrowserMembers;
 
     beforeAll(async () => {
       if (!installed) return;
@@ -298,14 +299,15 @@ describe('context.webmcp', () => {
     });
 
     it.skipIf(!installed)('lists no tools on a page that registers none, and follows the active tab', async () => {
-      const first = browser.tabs()[0]!;
-      const tab = await browser.newTab();
+      const { screens } = engine.opened.handle;
+      const tab = await screens.open!(operation());
+      await screens.focus({ id: tab.id }, operation());
       await open(engine, `${origin}/plain`);
       expect(await browser.webmcp.tools()).toEqual([]);
       await expect(browser.webmcp.callTool('add', { a: 1, b: 1 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-      await first.activate();
+      await screens.focus({ id: FIRST_SCREEN }, operation());
       expect((await browser.webmcp.tools()).length).toBeGreaterThan(0);
-      await tab.close();
+      await screens.close({ id: tab.id }, operation());
     });
 
     it.skipIf(!installed)('says the page is not a secure context when it is served over plain http', async () => {
@@ -359,7 +361,7 @@ describe('context.webmcp', () => {
     });
 
     /** Attaches an engine to a Chromium started with `args`, and opens the tools page in it. */
-    async function attach(args: readonly string[]): Promise<{ engine: Booted; browser: Browser }> {
+    async function attach(args: readonly string[]): Promise<{ engine: Booted; browser: BrowserMembers }> {
       const remote = await launchRemoteChrome(args);
       remotes.push(remote);
       const engine = await boot({ connect: { cdpEndpoint: () => remote.endpoint } });

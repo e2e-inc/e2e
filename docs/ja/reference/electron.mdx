@@ -204,7 +204,7 @@ export default {
 | `performAt` | ウィンドウ上の座標に対する `tap`、`doubleTap`、`secondaryTap`、`longPress`、`hover`、`dragTo`、`swipe`、`swipeTo`。 |
 | `keyboard` | ウィンドウ内でフォーカスされている要素への `type` と `press`（[`screen.keyboard`](/reference/screen#keyboard) はその screen のウィンドウ、エージェントはアクティブウィンドウ）。 |
 | `screens` | 各ウィンドウは[テストの `context` の screen](/reference/context) です。`context.screens()` と `context.waitForScreen()`、および各 screen の `title`、`url`、`locator`、`evaluate`、`isClosed`、`activate`、`close` を提供します。ウィンドウを開くのはアプリだけのため `newScreen` はありません。`context.create()` は専用のユーザーデータディレクトリで 2 つ目のアプリプロセスを起動します。 |
-| `locate` | すべての `screen` クエリ、および [`electron.locator`](#locator) 経由の CSS セレクター。 |
+| `locate` | すべての `screen` クエリ、および [`electron.locator`](#windows-and-the-active-window) 経由の CSS セレクター。 |
 | `readStyle`, `viewportIntersection` | 宣言済み。ノードの計算済み CSS 値、および [`toBeInViewport`](/reference/expect#tobeinviewport)。 |
 | `validateApp` | [テスト対象アプリ](#the-app-under-test) を参照してください。 |
 | `session` | `back`、`restart`、`reset`、およびウィンドウを切り替え・閉じるエージェントのタブ動詞。`open` はなく、`app.open()` は新規起動の `restart` として処理されます。エージェントはアプリの唯一のウィンドウを閉じることはできません。 |
@@ -227,13 +227,13 @@ test('opens on saved settings', async ({ electron, screen }) => {
 | [`userDataDir`](#userdatadir) | `string` |
 | [`launch`](#launch) | `Promise<void>` |
 | [`evaluate`](#evaluate) | `Promise<R>` |
-| [`windows`](#windows) | `readonly ElectronWindow[]` |
-| [`activeWindow`](#activewindow) | `ElectronWindow` |
-| [`waitForWindow`](#waitforwindow) | `Promise<ElectronWindow>` |
-| [`window`](#window) | `Promise<ElectronWindow>` |
+| [`windows`](#windows-and-the-active-window) | `readonly ElectronWindow[]` |
+| [`activeWindow`](#windows-and-the-active-window) | `ElectronWindow` |
+| [`waitForWindow`](#windows-and-the-active-window) | `Promise<ElectronWindow>` |
+| [`window`](#windows-and-the-active-window) | `Promise<ElectronWindow>` |
 | [`waitForDownload`](#waitfordownload) | `Promise<{ path, absolutePath, … }>` |
 | [`onDialog`](#ondialog) | `Promise<() => Promise<void>>` |
-| [`locator`](#locator) | `Locator` |
+| [`locator`](#windows-and-the-active-window) | `Locator` |
 | [`keyboard`](#keyboard) | `ElectronKeyboard` |
 | [`mouse`](#mouse) | `ElectronMouse` |
 | [`waitForURL`](#waitforurl) | `Promise<void>` |
@@ -666,7 +666,7 @@ await window.reload();
 
 ### 未対応の機能
 
-- `iframe` や `webview` 内のコンテンツ。`webview` ゲストはウィンドウとして一覧されるため、[`electron.window()`](#window) で到達できます。
+- `iframe` や `webview` 内のコンテンツ。`webview` ゲストはウィンドウとして一覧されるため、[`electron.window()`](#windows-and-the-active-window) で到達できます。
 - ルートと Cookie。代わりに [`electron.evaluate()`](#evaluate) 内で `session.defaultSession` を使用してください。
 - セッションの保存と復元。
 - テストからのアプリコンソール読み取り。

@@ -427,7 +427,7 @@ timeout; the next attempt waits for them to finish.
 A device target's `context` holds deterministic device management. A test
 calls it directly to arrange or assert device state. Available from
 `@e2e-dev/mobile` 0.14.0: earlier releases have these methods on the
-`device` fixture, which still works, deprecated, with the same members.
+`device` fixture, which is gone.
 `context.metadata` names the device: `{ deviceId, deviceName, session }`,
 a simulator UDID or Android serial, its name, and its agent-device session.
 The platform is `context.platform`.

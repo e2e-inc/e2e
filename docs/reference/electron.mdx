@@ -265,8 +265,7 @@ Neither layer can set `ELECTRON_RUN_AS_NODE` or `NODE_OPTIONS`.
 ### Context members
 
 Available from `@e2e-dev/electron` 0.2.0. Earlier releases have these members
-on the `electron` fixture, which still works, deprecated, with the same
-members.
+on the `electron` fixture, which is gone.
 
 An Electron target's `context` holds what a test asks of the app itself, not
 of a control in a window.
@@ -307,13 +306,9 @@ Every async member is a recorded step named `context.<method>`. The
 - `userDataDir` is not a step.
 - Every `timeout` option is in milliseconds.
 
-The deprecated `electron` fixture also has [`windows`](#windows),
-[`activeWindow`](#activewindow), [`waitForWindow`](#waitforwindow),
-[`window`](#window), and [`locator`](#locator), which are not on `context`:
-screens and [`screen.locator()`](/reference/context#screen-locator) replace
-them. `waitForWindow` and `window` are recorded as `electron.<method>` and
-take a `timeout` option that replaces `actionTimeout`; `windows`,
-`activeWindow`, and `locator` are not steps.
+The `electron` fixture's `windows`, `activeWindow`, `waitForWindow`,
+`window`, and `locator` are gone: screens replace them, as
+[Windows and the active window](#windows-and-the-active-window) shows.
 
 The types the entries use are under [Types](#types).
 
@@ -421,97 +416,6 @@ await context.evaluate(({ dialog }, filePath) => {
 | `UNSUPPORTED_CAPABILITY` | The main process opened no inspector, as a packaged app built with the `EnableNodeCliInspectArguments` fuse off does. |
 | `APP_NOT_OPEN` | The app is not running, or quit while `fn` ran. |
 
-#### `windows`
-
-```ts
-windows(): readonly ElectronWindow[];
-```
-
-On the deprecated `electron` fixture only, deprecated from `@e2e-dev/electron` 0.2.0: use [`context.screens()`](/reference/context#screens). It will be removed no earlier than June 7, 2027.
-
-```ts
-const [main] = electron.windows();
-await main.activate();
-```
-
-- Windows are listed in the order the engine registered them: each once it
-  has a renderer, after it started loading its first page, not when that page
-  finished loading. This is not strictly the order they started loading: a
-  window that starts loading late can come after one opened after it, and two
-  windows that start loading at about the same time can come in either order.
-- A window is a `BrowserWindow`, a `WebContentsView`, or a `<webview>` guest.
-  A DevTools window the app opens is not listed.
-- Within one test, the same window is the same object for as long as the app runs.
-- [Windows](#windows-and-the-active-window) lists what a window can do.
-
-#### `activeWindow`
-
-```ts
-activeWindow(): ElectronWindow;
-```
-
-On the deprecated `electron` fixture only, deprecated from `@e2e-dev/electron` 0.2.0: use [`isActive()`](/reference/context#screen-isactive) on a screen. It will be removed no earlier than June 7, 2027.
-
-```ts
-const window = electron.activeWindow();
-```
-
-| Throws | When |
-| --- | --- |
-| `INVALID_STATE` | The app is not running or has no open window. |
-
-#### `waitForWindow`
-
-```ts
-waitForWindow(trigger: () => Promise<void>, options?: { readonly timeout?: number }): Promise<ElectronWindow>;
-```
-
-On the deprecated `electron` fixture only, deprecated from `@e2e-dev/electron` 0.2.0: use [`context.waitForScreen()`](/reference/context#waitforscreen), then `activate()` on the screen when `context` or the agent must act on it. It will be removed no earlier than June 7, 2027.
-
-```ts
-const settings = await electron.waitForWindow(() =>
-  screen.getByRole('button', 'Open settings').tap(),
-);
-```
-
-- It takes the first window that was not open before the trigger ran.
-- `screen` stays on the first window: read the new one through
-  [`context.waitForScreen()`](/reference/context#waitforscreen) or
-  `context.screens()`.
-- The wait includes the trigger's own time. A trigger that throws fails with
-  its own error.
-
-| Throws | When |
-| --- | --- |
-| `INVALID_ARGUMENT` | `trigger` is not a function. |
-| `ACTION_FAILED` | No window opened in time. The message is `no window opened within <n>ms; the trigger resolved after <m>ms`, or `electron.waitForWindow exceeded its timeout of <n>ms while its trigger ran`. |
-
-#### `window`
-
-```ts
-window(which: WindowMatcher, options?: { readonly timeout?: number }): Promise<ElectronWindow>;
-```
-
-On the deprecated `electron` fixture only, deprecated from `@e2e-dev/electron` 0.2.0: use [`context.waitForScreen({ title, url })`](/reference/context#waitforscreen). It will be removed no earlier than June 7, 2027.
-
-```ts
-const main = await electron.window({ title: 'My App' });
-await main.activate();
-const docs = await electron.window({ url: /\/docs\// });
-```
-
-- `title` and `url` each take an exact string or a `RegExp`. With both, a
-  window must match both. The first open window that matches wins.
-- The window does not become active: call `activate()`.
-- `title` matches the document's title or the OS window's.
-- When the main process opened no inspector, `title` matches document titles
-  only.
-
-| Throws | When |
-| --- | --- |
-| `INVALID_ARGUMENT` | `which` has neither `title` nor `url`, or one of them is neither a string nor a `RegExp`. |
-| `ACTION_FAILED` | No window matched in time. The message lists the titles of the open windows at a URL `url` takes, or the URLs of the open windows when `which` has no `title` or no window is at such a URL. |
-
 #### `waitForDownload`
 
 ```ts
@@ -586,31 +490,6 @@ The other errors surface on the next step, not on `onDialog`:
 | `APP_NOT_OPEN` | No handler took the dialog, or a function handler answered neither way. |
 | `ASSERTION_FAILED` | The handler's `expect` failed. |
 | `ENGINE_FAILURE` | The handler threw an unclassified error. |
-
-#### `locator`
-
-```ts
-locator(selector: string): Locator;
-```
-
-On the deprecated `electron` fixture only: use
-[`screen.locator()`](/reference/context#screen-locator), on the screen of
-the window to query.
-
-```ts
-await screen.locator('.toolbar [data-action="export"]').tap();
-```
-
-- The selector matches in the window: in its document and in each shadow
-  root, one root at a time: an open one, or a closed one a script attached.
-  It never enters a frame. `electron.locator()` matches the same way in the
-  active window.
-- Use it for an element no role, label, text, or test id names.
-
-| Throws | When |
-| --- | --- |
-| `INVALID_ARGUMENT` | `selector` is not a string, or is blank. |
-| `INVALID_LOCATOR` | The selector is not valid CSS. Thrown when the locator is used. |
 
 #### `keyboard`
 
@@ -839,51 +718,66 @@ and each other window is a screen of the test's
 [`context`](/reference/context), from `context.waitForScreen()` or
 `context.screens()`.
 
-The window handle below, `ElectronWindow`, is deprecated from
-`@e2e-dev/electron` 0.2.0: a window's [screen](/reference/context#which-screen-a-call-goes-to)
-has every method of it, with `isActive()` and `isClosed()` async there. It will be removed no earlier than June 7, 2027.
-
 ```ts
-const window = electron.activeWindow();
-const theme = await window.evaluate((key) => localStorage.getItem(key), 'theme');
-await window.reload();
+const settings = await context.waitForScreen(() =>
+  screen.getByRole('button', 'Open settings').tap(),
+);
+await settings.activate();
+const theme = await settings.evaluate((key) => localStorage.getItem(key), 'theme');
+await settings.reload();
 ```
+
+A window's screen has the whole [`screen` API](/reference/screen) and these
+methods:
 
 | Method | Returns |
 | --- | --- |
 | `title()` | `Promise<string>` |
 | `url()` | `Promise<string>` |
-| `isActive()` | `boolean` |
-| `isClosed()` | `boolean` |
+| `isActive()` | `Promise<boolean>` |
+| `isClosed()` | `Promise<boolean>` |
 | `activate()` | `Promise<void>` |
+| `locator(selector)` | `Locator` |
 | `evaluate(fn, arg?)` | `Promise<R>` |
 | `reload()` | `Promise<void>` |
 | `close()` | `Promise<void>` |
 
+- `context.screens()` lists the windows in the order the engine registered
+  them: each once it has a renderer, after it started loading its first
+  page. Two windows that start loading at about the same time can come in
+  either order.
+- A window is a `BrowserWindow`, a `WebContentsView`, or a `<webview>` guest.
+  A DevTools window the app opens isn't listed.
+- Within one test, the same window is the same screen for as long as the app
+  runs.
 - `title()` returns the document's title, or the OS window's when the
-  document has none or does not answer.
+  document has none or doesn't answer. `context.screens({ title })` and
+  `context.waitForScreen({ title })` match what `title()` returns: the
+  document's title when it isn't empty, the OS window's title only when it
+  is.
+- `locator()` takes a CSS selector for an element no role, label, text, or
+  test id names. It matches in the window's document and in each shadow
+  root, one root at a time: an open one, or a closed one a script attached.
+  It never enters a frame.
 - `evaluate()` runs `fn` in the window's page, where the app's own globals
   are. It follows the rules of [`context.evaluate`](#evaluate): `fn` is sent
   as text, and `arg` and the result are plain JSON.
 - `reload()` resolves once the document has loaded again. A `beforeunload`
-  guard that cancels the unload is not bypassed, and `reload()` times out
+  guard that cancels the unload isn't bypassed, and `reload()` times out
   with `ACTION_FAILED`.
 - `close()` closes the window past any `beforeunload` guard, the app's last
   window too. Closing a window that already closed does nothing.
 - When the active window closes, the window that opened it is active again,
   else the one active before it that is still open, else the newest.
 - The agent sees windows as tabs and switches between them on its own.
-- The async methods are recorded steps named `window.<method>`, bounded by
-  `actionTimeout`.
-- [`ElectronWindow`](#types) has the declaration.
-- A window's screen, from `context.screens()`, has these methods too, and
-  takes `screen` queries. Its `title`, `url`, `evaluate`, and `reload` fail
-  with `ACTION_FAILED` once the window has closed, and on `screen` while the
-  app has no open window or is not running.
+- `title`, `url`, `evaluate`, and `reload` fail with `ACTION_FAILED` once
+  the window has closed, and on `screen` while the app has no open window or
+  isn't running.
 
 | Throws | When |
 | --- | --- |
 | `ACTION_FAILED` | `activate`, `evaluate`, or `reload` on a window that has closed. |
+| `INVALID_LOCATOR` | `locator` with a selector that isn't valid CSS, when the locator is used. |
 | `POLICY_DENIED` | `evaluate` with an `arg` that is or holds a secret. |
 | `INVALID_ARGUMENT` | `evaluate` with an `arg` that is not JSON, or an `fn` that is not a function or cannot be sent as source text. |
 | `EVALUATE_FAILED` | The function `evaluate` ran threw. |
@@ -947,10 +841,11 @@ These hold on an Electron target and differ from a web target.
 
 ## Types
 
-`ElectronEngine`, `ElectronOptions`, `Electron`, `ElectronFixtures`,
-`ElectronWindow`, `ElectronContext`, `ElectronContextMembers`,
-`ElectronMetadata`, `ElectronScreen`, `ElectronKeyboard`, `ElectronPressOptions`,
-`ElectronMouse`, `ElectronMenu`, `ElectronMenuItem`, `ElectronExpectation`, `ElectronLaunchOptions`, `ElectronMainModule`, `WindowMatcher`, `Dialog`, and
+`ElectronEngine`, `ElectronOptions`, `ElectronFixtures`, `ElectronContext`,
+`ElectronContextMembers`, `ElectronMetadata`, `ElectronScreen`,
+`ElectronKeyboard`, `ElectronPressOptions`, `ElectronMouse`, `ElectronMenu`,
+`ElectronMenuItem`, `ElectronExpectation`, `ElectronLaunchOptions`,
+`ElectronMainModule`, `Dialog`, and
 `DialogHandler` are exported from `@e2e-dev/electron`. The runtime exports
 are `electron`, also the default export, and `test`, `describe`,
 `beforeEach`, `afterEach`, `beforeAll`, and `afterAll`, typed with
@@ -964,28 +859,10 @@ still loads, and `test` from the main entry throws `RUNNER_NOT_INSTALLED`
 when used.
 
 Each `ElectronOptions` member is declared in its
-[Options](#options) entry, and each `Electron` member in its
-[Context members](#context-members) entry. `ElectronContextMembers` is
-`Electron`, flat on `context`.
+[Options](#options) entry, and each `ElectronContextMembers` member in its
+[Context members](#context-members) entry.
 
 ```ts
-export interface ElectronWindow {
-  title(): Promise<string>;
-  url(): Promise<string>;
-  isActive(): boolean;
-  isClosed(): boolean;
-  activate(): Promise<void>;
-  evaluate<R>(fn: () => R | Promise<R>): Promise<R>;
-  evaluate<R, A>(fn: (arg: A) => R | Promise<R>, arg: A): Promise<R>;
-  reload(): Promise<void>;
-  close(): Promise<void>;
-}
-
-export interface WindowMatcher {
-  readonly title?: string | RegExp;
-  readonly url?: string | RegExp;
-}
-
 export type ElectronMainModule = typeof import('electron');
 
 export interface ElectronLaunchOptions {

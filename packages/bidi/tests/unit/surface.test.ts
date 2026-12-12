@@ -5,7 +5,6 @@ import type { EngineStepFactory } from '@e2e-dev/core/engine';
 import { createBrowser } from '../../src/browser.ts';
 import { bidi } from '../../src/engine.ts';
 import { launchBrowser } from '../../src/launch/launch.ts';
-import type { BidiSurface } from '../../src/surface.ts';
 import { resolveOptions } from '../../src/options.ts';
 import { BidiWorker } from '../../src/worker.ts';
 import { cleanup, deferred, fakeBrowser, listening, operation, signal, started, startedWorker, type Answer, type Heard } from './support/fake-browser.ts';
@@ -21,11 +20,11 @@ afterEach(() => {
 const topLevel = (context: string, userContext: string, url = 'about:blank') => ({ context, parent: null, url, userContext, children: null, clientWindow: 'w', originalOpener: null });
 
 describe('BidiSurface handles', () => {
-  it('changes nothing once its handle closed under a new tab, a restart, or a clear', async () => {
+  it('changes nothing once its handle closed under a restart or a clear', async () => {
     const fake = fakeBrowser();
     const worker = await startedWorker(fake);
-    // The handle closes right after `newTab` made its last check, before its caller resumes: nothing is shown.
-    for (const run of [(surface: BidiSurface) => surface.openTab(operation()), (surface: BidiSurface) => surface.restart(operation())]) {
+    {
+      // The handle closes right after `newTab` made its last check, before `restart` resumes: nothing is shown.
       const surface = await worker.openSurface(listening());
       const inner = surface as unknown as { newTab: (generation?: number) => Promise<unknown> };
       const original = inner.newTab.bind(surface);
@@ -35,9 +34,8 @@ describe('BidiSurface handles', () => {
         ending = surface.dispose(cleanup);
         return tab;
       };
-      await expect(run(surface)).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      await expect(surface.restart(operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
       await ending;
-      expect(surface.shownTab()).toBeUndefined();
       expect(() => surface.tabFor({})).toThrow(/no app page is open/);
     }
 
@@ -49,7 +47,7 @@ describe('BidiSurface handles', () => {
     fake.answers.delete('browser.createUserContext');
     await surface.dispose(cleanup);
     const next = await worker.openSurface(listening());
-    const shown = next.shownTab()!.context;
+    const shown = next.tabFor({}).context;
     created.resolve({ result: { userContext: 'late' } });
     await vi.waitFor(() => expect(fake.calls('browser.removeUserContext').map((each) => each.params['userContext'])).toContain('late'));
     expect(fake.calls('browsingContext.create').map((each) => each.params['userContext'])).not.toContain('late');
@@ -182,21 +180,13 @@ describe('BidiSurface handles', () => {
     await handle.dispose(cleanup);
   });
 
-  it('adds the browser members to context flat, names the browser in metadata, and keeps browser as the deprecated alias', async () => {
+  it('adds the browser members to context flat and names the browser in metadata', async () => {
     const surface = await started(fakeBrowser());
     const steps: EngineStepFactory = (_options, run) => (...args) => run(operation(), ...args);
-    const { members, metadata, browser } = createBrowser(surface, steps, (url) => url);
-    expect(Object.keys(members)).not.toContain('name');
-    expect(Object.keys(members)).not.toContain('version');
-    // Deprecated on arrival: screens replace them on `context`, so only the alias keeps them.
-    for (const deprecated of ['tabs', 'newTab', 'waitForPopup']) expect(Object.keys(members)).not.toContain(deprecated);
-    expect(browser.newTab).toBeTypeOf('function');
-    expect(members.cookies).toBe(browser.cookies);
-    expect({ ...metadata }).toEqual({ browser: browser.name, version: browser.version });
-    expect(metadata.browser).toBe(surface.identity().name);
-    // `expect(context)` and `expect(browser)` reach the same matchers.
-    const brand = Symbol.for('e2e.expectation.v1');
-    expect(Object.keys(Reflect.get(members, brand) as object).toSorted()).toEqual(Object.keys(Reflect.get(browser, brand) as object).toSorted());
+    const { members, metadata } = createBrowser(surface, steps, (url) => url);
+    for (const absent of ['name', 'version', 'tabs', 'newTab', 'waitForPopup']) expect(Object.keys(members)).not.toContain(absent);
+    expect({ ...metadata }).toEqual({ browser: surface.identity().name, version: surface.identity().version });
+    expect(Reflect.get(members, Symbol.for('e2e.expectation.v1'))).toBeTypeOf('object');
     await surface.dispose(cleanup);
   });
 
@@ -204,7 +194,7 @@ describe('BidiSurface handles', () => {
     const fake = fakeBrowser();
     const surface = await started(fake);
     const own = (surface as unknown as { ownContexts: Set<string> }).ownContexts;
-    await surface.openTab(operation());
+    await surface.openScreen(operation());
     fake.emit('browsingContext.contextDestroyed', topLevel('tab3', 'uc1'));
     expect([...own]).toEqual(['tab2']);
     await surface.dispose(cleanup);
@@ -229,7 +219,7 @@ describe('BidiSurface handles', () => {
     const surface = await started(fake);
     const created = deferred<Answer>();
     fake.answers.set('browsingContext.create', () => created.promise);
-    const opening = surface.openTab(operation());
+    const opening = surface.openScreen(operation());
     await vi.waitFor(() => expect(fake.calls('browsingContext.create')).toHaveLength(2));
     fake.emit('browsingContext.contextCreated', topLevel('popup', 'uc1'));
     fake.emit('browsingContext.contextDestroyed', topLevel('popup', 'uc1'));
@@ -317,8 +307,7 @@ describe('BidiSurface handles', () => {
     const fake = fakeBrowser();
     const surface = await started(fake);
     const steps: EngineStepFactory = (_options, run) => (...args) => run(operation(), ...args);
-    // The members `context` gets flat, which the deprecated `browser` shares.
-    const browser = createBrowser(surface, steps, (url) => new URL(url, 'http://app/').href).browser;
+    const browser = createBrowser(surface, steps, (url) => new URL(url, 'http://app/').href).members;
     // Waits for the decline, not a flush: a flush would report the failure instead of leaving it to the next step.
     const unanswered = async (message: string) => {
       const declined = fake.calls('browsingContext.handleUserPrompt').length;
@@ -334,12 +323,12 @@ describe('BidiSurface handles', () => {
     await unanswered('before the list');
     await expect(surface.listScreens(operation())).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'unhandled alert dialog: before the list' });
 
-    // The cookie calls and a new tab, each once: the step after the one it failed goes on.
+    // The cookie calls and a new screen, each once: the step after the one it failed goes on.
     for (const [message, run, method] of [
       ['before the cookies', () => browser.cookies(), 'storage.getCookies'],
       ['before setting cookies', () => browser.setCookies([{ name: 'a', value: 'b', url: 'http://app/' }]), 'storage.setCookie'],
       ['before clearing cookies', () => browser.clearCookies(), 'storage.deleteCookies'],
-      ['before the new tab', () => browser.newTab(), 'browsingContext.create'],
+      ['before the new screen', () => surface.openScreen(operation()), 'browsingContext.create'],
     ] as const) {
       await unanswered(message);
       const sent = fake.calls(method).length;
@@ -354,7 +343,7 @@ describe('BidiSurface handles', () => {
     const surface = await started(fake, {}, listening(heard));
     (fake.browser.connection as unknown as { shutDown(reason: string): void }).shutDown('the browser crashed');
     expect(heard.events).toContainEqual({ type: 'system', level: 'error', text: 'the browser went away: the browser crashed' });
-    await expect(surface.openTab(operation())).rejects.toMatchObject({ code: 'INVALID_STATE', message: /the browser crashed/ });
+    await expect(surface.openScreen(operation())).rejects.toMatchObject({ code: 'INVALID_STATE', message: /the browser crashed/ });
   });
 });
 
@@ -362,7 +351,7 @@ describe('BidiSurface tabs', () => {
   it('keeps the shown tab when the one being shown closes', async () => {
     const fake = fakeBrowser();
     const surface = await started(fake);
-    await surface.openTab(operation());
+    await surface.focusScreen((await surface.openScreen(operation())).id, operation());
     const activated = deferred<Answer>();
     fake.answers.set('browsingContext.activate', () => activated.promise);
     const switching = surface.showTab(surface.openTabs()[0]!, operation());
@@ -370,7 +359,7 @@ describe('BidiSurface tabs', () => {
     fake.emit('browsingContext.contextDestroyed', topLevel('tab2', 'uc1'));
     activated.resolve({ error: 'no such frame' });
     await expect(switching).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-    expect(surface.shownTab()!.context).toBe('tab3');
+    expect(surface.tabFor({}).context).toBe('tab3');
   });
 });
 
@@ -426,21 +415,21 @@ describe('BidiSurface budgets', () => {
   it('shows and keeps no tab a restart opened after its step timed out', async () => {
     const fake = fakeBrowser();
     const surface = await started(fake);
-    const shown = surface.shownTab()!.context;
+    const shown = surface.tabFor({}).context;
     const created = deferred<Answer>();
     fake.answers.set('browsingContext.create', () => created.promise);
     await expect(surface.restart(operation(BUDGET_MS))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     fake.answers.delete('browsingContext.create');
     created.resolve({ result: { context: 'late' } });
     await vi.waitFor(() => expect(fake.calls('browsingContext.close').map((each) => each.params['context'])).toContain('late'));
-    expect(surface.shownTab()!.context).toBe(shown);
+    expect(surface.tabFor({}).context).toBe(shown);
     expect(surface.openTabs().map((tab) => tab.context)).toEqual([shown]);
   });
 
   it('sizes the user context in one command and reports ACTION_MAY_HAVE_COMMITTED on timeout', async () => {
     const fake = fakeBrowser();
     const surface = await started(fake);
-    await surface.openTab(operation());
+    await surface.openScreen(operation());
     const before = fake.calls('browsingContext.setViewport').length;
     expect(before).toBe(1);
     expect(fake.calls('browsingContext.setViewport')[0]!.params['userContexts']).toEqual(['uc1']);
@@ -492,7 +481,7 @@ describe('BidiSurface budgets', () => {
     fake.answers.delete('browsingContext.setViewport');
     expect(fake.calls('browser.removeUserContext').map((each) => each.params['userContext'])).toEqual(['uc1', 'uc3']);
     // Subsequent tab creation cannot reuse the unsized context.
-    await expect(surface.openTab(operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await expect(surface.openScreen(operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });
 
   it('removes the created user context if open is cancelled while setViewport is still pending', async () => {
@@ -528,7 +517,7 @@ describe('BidiSurface history', () => {
       if (declaration.includes('popstate')) return { result: { type: 'success', result: { type: 'undefined' }, realm: 'r' } };
       return { result: { type: 'success', result: { type: 'string', value: states.shift() ?? 'complete' }, realm: 'r' } };
     });
-    await surface.traverse(surface.shownTab()!, -1, operation());
+    await surface.traverse(surface.tabFor({}), -1, operation());
     expect(states).toEqual([]);
     expect(fake.calls('browsingContext.traverseHistory')).toHaveLength(1);
   });
@@ -544,7 +533,7 @@ describe('BidiSurface history', () => {
     const fake = fakeBrowser();
     const surface = await started(fake);
     fake.answers.set('browsingContext.traverseHistory', () => ({ error: 'no such history entry' }));
-    await expect(surface.traverse(surface.shownTab()!, 1, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/no page to go forward to/) });
+    await expect(surface.traverse(surface.tabFor({}), 1, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/no page to go forward to/) });
   });
 });
 

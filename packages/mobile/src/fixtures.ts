@@ -32,9 +32,4 @@ export interface MobileContext<Platform extends MobilePlatform = MobilePlatform>
 export interface MobileFixtures {
   readonly context: MobileContext;
   readonly screen: MobileScreen;
-  /**
-   * Deterministic device management on the context's device.
-   * @deprecated Use `context.<method>()` directly, such as `context.setLocale()`.
-   */
-  readonly device: Device;
 }

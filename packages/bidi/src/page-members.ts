@@ -22,12 +22,12 @@ import {
   type Screen,
 } from '@e2e-dev/core/engine';
 import { decodeEvaluation, evaluationDeclaration, localValue, pageFunctionSource } from './evaluation.ts';
-import type { BidiBrowser, BidiScreenMembers, FrameScreen } from './fixtures.ts';
+import type { BidiBrowserMembers, BidiScreenMembers, FrameScreen } from './fixtures.ts';
 import type { BidiSurface } from './surface.ts';
 
-export type PageMembers = Pick<BidiBrowser, 'url' | 'goto' | 'evaluate'>;
+export type PageMembers = Pick<BidiBrowserMembers, 'url' | 'goto' | 'evaluate'>;
 
-type GotoOptions = NonNullable<Parameters<BidiBrowser['goto']>[1]>;
+type GotoOptions = NonNullable<Parameters<BidiBrowserMembers['goto']>[1]>;
 
 /** The timeout a call's options name, for a step whose budget they may set. */
 export function timeoutOption(options: unknown): number | undefined {

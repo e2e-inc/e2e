@@ -1,7 +1,7 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { test } from '@e2e-dev/electron';
+import { test, type ElectronContext, type ElectronScreen } from '@e2e-dev/electron';
 import { credentials, expect } from 'e2e';
 
 /** The page's document, as far as these tests read it: the project compiles without the DOM library. */
@@ -12,6 +12,13 @@ interface PageGlobals {
 /** What a rejected step threw, for checking its code. */
 function failure(promise: Promise<unknown>): Promise<unknown> {
   return promise.then(() => undefined, (error: unknown) => error);
+}
+
+/** Runs `trigger` and makes the window it opens the active one, the one `context.keyboard` and `context.mouse` act on. */
+async function openActive(context: ElectronContext, trigger: () => Promise<void>): Promise<ElectronScreen> {
+  const opened = await context.waitForScreen(trigger);
+  await opened.activate();
+  return opened;
 }
 
 test.describe('electron.launch', () => {
@@ -65,14 +72,8 @@ test.describe('electron.launch', () => {
 });
 
 test.describe('the app not running', () => {
-  test('has no active window to hand out', async ({ electron }) => {
-    let thrown: unknown;
-    try {
-      electron.activeWindow();
-    } catch (error) {
-      thrown = error;
-    }
-    expect(thrown).toMatchObject({ code: 'INVALID_STATE' });
+  test('has no window to read', async ({ screen }) => {
+    expect(await failure(screen.url())).toMatchObject({ code: 'ACTION_FAILED' });
   });
 });
 
@@ -106,9 +107,9 @@ test.describe('electron.keyboard and a window\'s page', () => {
     expect(await failure(context.keyboard.type(credentials.user('ada').password as never))).toMatchObject({ code: 'POLICY_DENIED' });
   });
 
-  test('carries held keys and mouse buttons across windows, and releases them on up or window close', async ({ screen, context, electron }) => {
-    const first = electron.activeWindow();
-    const settings = await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
+  test('carries held keys and mouse buttons across windows, and releases them on up or window close', async ({ screen, context }) => {
+    const first = screen;
+    const settings = await openActive(context, () => screen.getByRole('button', 'Open settings').tap());
     const watchPointer = (window: typeof first): Promise<void> =>
       window.evaluate(() => {
         const win = globalThis as unknown as {
@@ -159,7 +160,7 @@ test.describe('electron.keyboard and a window\'s page', () => {
     expect(await first.evaluate(() => (globalThis as { lastMove?: [number, boolean] }).lastMove)).toEqual([0, false]);
 
     // Presses queued behind delayed typing on a window that closes before they run reject without leaving input held.
-    const reopened = await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
+    const reopened = await openActive(context, () => screen.getByRole('button', 'Open settings').tap());
     const slowTyping = failure(context.keyboard.type('abcdefghij', { delay: 120 }));
     const queuedShift = failure(context.keyboard.down('Shift'));
     const queuedMouse = failure(context.mouse.down());
@@ -172,7 +173,7 @@ test.describe('electron.keyboard and a window\'s page', () => {
     expect(await first.evaluate(() => (globalThis as { lastMove?: [number, boolean] }).lastMove)).toEqual([0, false]);
 
     // Releases queued on a closing window reject and still release, as one keyboard and mouse would.
-    const closingForUp = await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
+    const closingForUp = await openActive(context, () => screen.getByRole('button', 'Open settings').tap());
     await first.activate();
     await context.keyboard.down('Shift');
     await context.mouse.down();
@@ -189,9 +190,9 @@ test.describe('electron.keyboard and a window\'s page', () => {
     expect(await first.evaluate(() => (globalThis as { lastMove?: [number, boolean] }).lastMove)).toEqual([0, false]);
 
     // If the window that held input also closes before a pending release on another window rejects, nothing revives.
-    const holder = await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
+    const holder = await openActive(context, () => screen.getByRole('button', 'Open settings').tap());
     await first.activate();
-    const releaser = await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
+    const releaser = await openActive(context, () => screen.getByRole('button', 'Open settings').tap());
     await holder.activate();
     await context.keyboard.down('Shift');
     await context.mouse.down();
@@ -208,9 +209,9 @@ test.describe('electron.keyboard and a window\'s page', () => {
     expect(await first.evaluate(() => (globalThis as { lastMove?: [number, boolean] }).lastMove)).toEqual([0, false]);
   });
 
-  test('runs code in the active window\'s page, with its argument and its own error', async ({ electron }) => {
-    const window = electron.activeWindow();
-    expect(window.isActive()).toBe(true);
+  test('runs code in the active window\'s page, with its argument and its own error', async ({ screen }) => {
+    const window = screen;
+    expect(await window.isActive()).toBe(true);
     expect(await window.evaluate(() => (globalThis as unknown as PageGlobals).document.title)).toBe('Sign In');
     expect(await window.evaluate((name: string) => (globalThis as unknown as PageGlobals).document.querySelector(`[name=${name}]`)?.type, 'password')).toBe('password');
     expect(await window.evaluate(async () => await Promise.resolve({ nested: [1, 2] }))).toEqual({ nested: [1, 2] });
@@ -229,7 +230,7 @@ test.describe('electron.keyboard and a window\'s page', () => {
     expect(await window.evaluate(() => (globalThis as unknown as { document: { readyState: string } }).document.readyState)).toBe('complete');
   });
 
-  test('moves, presses, and scrolls with the mouse where the test points it', async ({ screen, context, electron }) => {
+  test('moves, presses, and scrolls with the mouse where the test points it', async ({ screen, context }) => {
     const box = await screen.getByRole('button', 'Add one').boundingBox();
     if (box === null) throw new Error('the button has no box');
     await context.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -240,7 +241,7 @@ test.describe('electron.keyboard and a window\'s page', () => {
     await context.mouse.down({ button: 'right' });
     await context.mouse.up({ button: 'right' });
     await expect(screen.getByTestId('count')).toHaveText('1');
-    const scrolled = (): Promise<number> => electron.activeWindow().evaluate(() => (globalThis as unknown as { scrollY: number }).scrollY);
+    const scrolled = (): Promise<number> => screen.evaluate(() => (globalThis as unknown as { scrollY: number }).scrollY);
     const before = await scrolled();
     await context.mouse.wheel(0, 200);
     await expect.poll(scrolled).toBeGreaterThan(before);
@@ -254,8 +255,8 @@ test.describe('expect(context) and the fixture\'s waits', () => {
     await app.open();
   });
 
-  test('waits for the active window\'s URL and title, and says what it saw when they never come', async ({ context, electron }) => {
-    const here = await electron.activeWindow().url();
+  test('waits for the active window\'s URL and title, and says what it saw when they never come', async ({ screen, context }) => {
+    const here = await screen.url();
     const controls = here.replace(/index\.html$/, 'controls.html');
     await expect(context).toHaveURL(/app\/index\.html$/);
     await expect(context).toHaveURL(here);
@@ -292,17 +293,17 @@ test.describe('expect(context) and the fixture\'s waits', () => {
     expect(await failure(expect(context).toHaveTitle('x', { ignoreCase: true } as never))).toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 
-  test('reads the OS window\'s title for a document with none', async ({ context, electron }) => {
+  test('reads the OS window\'s title for a document with none', async ({ context }) => {
     await context.evaluate(({ BrowserWindow }) => {
       const untitled = new BrowserWindow({ show: false, title: 'Inspector' });
       untitled.on('page-title-updated', (event) => event.preventDefault());
       void untitled.loadURL('data:text/html,<h1>No title</h1>');
     });
-    await (await electron.window({ title: 'Inspector' })).activate();
+    await (await context.waitForScreen({ title: 'Inspector' })).activate();
     await expect(context).toHaveTitle('Inspector');
   });
 
-  test('waits for the OS window\'s title when the main process answers late', async ({ context, electron }) => {
+  test('waits for the OS window\'s title when the main process answers late', async ({ context }) => {
     await context.evaluate(({ BrowserWindow }) => {
       const untitled = new BrowserWindow({ show: false, title: 'Inspector' });
       untitled.on('page-title-updated', (event) => event.preventDefault());
@@ -321,19 +322,19 @@ test.describe('expect(context) and the fixture\'s waits', () => {
       };
       void untitled.loadURL('data:text/html,<h1>No title</h1>');
     });
-    await (await electron.window({ title: 'Inspector' })).activate();
+    await (await context.waitForScreen({ title: 'Inspector' })).activate();
     await context.evaluate(() => (globalThis as unknown as { slowTitleOnce: () => void }).slowTitleOnce());
     // The main process answers after a second and a half: until then the window has no title to compare, not an empty one.
     expect(await failure(expect(context).not.toHaveTitle('Inspector', { timeout: 3000 }))).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining('observed: title "Inspector"') });
   });
 
-  test('reads the title of the window that is active when the read answers', async ({ context, electron }) => {
+  test('reads the title of the window that is active when the read answers', async ({ screen, context }) => {
     await context.evaluate(({ BrowserWindow }) => {
       void new BrowserWindow({ show: false, title: 'Secondary' }).loadURL('data:text/html,<title>Secondary</title>');
     });
-    const secondary = await electron.window({ title: 'Secondary' });
+    const secondary = await context.waitForScreen({ title: 'Secondary' });
     // The first window's title takes 800 ms to read, and is the one asked for.
-    await electron.activeWindow().evaluate(() => {
+    await screen.evaluate(() => {
       Object.defineProperty((globalThis as unknown as { document: object }).document, 'title', {
         get: () => {
           const until = Date.now() + 800;
@@ -348,13 +349,13 @@ test.describe('expect(context) and the fixture\'s waits', () => {
     expect(await waiting).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining('observed: title "Secondary"') });
   });
 
-  test('reads the window that became active without waiting for the read of the one before', async ({ context, electron }) => {
+  test('reads the window that became active without waiting for the read of the one before', async ({ screen, context }) => {
     await context.evaluate(({ BrowserWindow }) => {
       void new BrowserWindow({ show: false, title: 'Secondary' }).loadURL('data:text/html,<title>Secondary</title>');
     });
-    const secondary = await electron.window({ title: 'Secondary' });
+    const secondary = await context.waitForScreen({ title: 'Secondary' });
     // The first window's title takes longer to read than the whole assertion may take.
-    await electron.activeWindow().evaluate(() => {
+    await screen.evaluate(() => {
       Object.defineProperty((globalThis as unknown as { document: object }).document, 'title', {
         get: () => {
           const until = Date.now() + 3000;
@@ -368,8 +369,8 @@ test.describe('expect(context) and the fixture\'s waits', () => {
     await waiting;
   });
 
-  test('fails on a dialog nothing answered, as any step does', async ({ context, electron }) => {
-    await electron.activeWindow().evaluate(() => {
+  test('fails on a dialog nothing answered, as any step does', async ({ screen, context }) => {
+    await screen.evaluate(() => {
       setTimeout(() => (globalThis as unknown as { confirm(message: string): boolean }).confirm('Sure?'), 0);
     });
     await expect.poll(async () => String(await failure(expect(context).toHaveURL(/index\.html$/)))).toContain('unhandled confirm dialog: Sure?');
@@ -389,10 +390,10 @@ test.describe('expect(context) and the fixture\'s waits', () => {
     await waiting;
   });
 
-  test('fails a wait on a dialog that opens under it', async ({ context, electron }) => {
+  test('fails a wait on a dialog that opens under it', async ({ screen, context }) => {
     const started = Date.now();
     const waiting = failure(expect(context).toHaveTitle('Never', { timeout: 10_000 }));
-    await electron.activeWindow().evaluate(() => {
+    await screen.evaluate(() => {
       setTimeout(() => (globalThis as unknown as { confirm(message: string): boolean }).confirm('Later?'), 0);
     });
     expect(String(await waiting)).toContain('unhandled confirm dialog: Later?');
@@ -414,8 +415,8 @@ test.describe('expect(context) and the fixture\'s waits', () => {
     await expect(context).toHaveTitle('Sign In', { timeout: 5000 });
   });
 
-  test('fails on a dialog that opens while the title is read', async ({ context, electron }) => {
-    await electron.activeWindow().evaluate(() => {
+  test('fails on a dialog that opens while the title is read', async ({ screen, context }) => {
+    await screen.evaluate(() => {
       const page = globalThis as unknown as { document: object; Document: { prototype: object }; confirm(message: string): boolean };
       const real = Object.getOwnPropertyDescriptor(page.Document.prototype, 'title');
       let asked = false;
@@ -442,7 +443,7 @@ test.describe('expect(context) and the fixture\'s waits', () => {
     expect(Date.now() - started).toBeLessThan(10_000);
   });
 
-  test('waits for an element\'s class', async ({ screen, context, electron }) => {
+  test('waits for an element\'s class', async ({ screen, context }) => {
     await context.evaluate(() => (globalThis as unknown as { testbedOpen: (page: string) => Promise<void> }).testbedOpen('controls.html'));
     await expect(screen.getByRole('heading', 'Controls')).toBeVisible();
     const scan = screen.getByTestId('glyph-button');
@@ -452,7 +453,7 @@ test.describe('expect(context) and the fixture\'s waits', () => {
     // An element with no class attribute has no class list, which the empty one does not match.
     expect(await failure(expect(context).toHaveClass(scan, '', { timeout: 300 }))).toMatchObject({ code: 'ASSERTION_FAILED', message: expect.stringContaining('observed: no class attribute') });
     // It polls: the page sets the class a moment later.
-    await electron.activeWindow().evaluate(() => {
+    await screen.evaluate(() => {
       const page = globalThis as unknown as { document: { querySelector(selector: string): { className: string } } };
       setTimeout(() => {
         page.document.querySelector('[data-testid="glyph-button"]').className = 'dimmed  busy';

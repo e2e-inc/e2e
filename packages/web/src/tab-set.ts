@@ -11,7 +11,7 @@ import type { AttemptTab } from './attempt-session.ts';
 import { invalidState } from './support.ts';
 import { NO_PAGE_OPEN } from './tab-target.ts';
 
-/** Who opened a tab: the attempt (its own page, `newTab`, `screens.open`), or the app (`window.open`, a link with a target). */
+/** Who opened a tab: the attempt (its own page, `screens.open`), or the app (`window.open`, a link with a target). */
 export type TabOrigin = 'attempt' | 'app';
 
 /** The failure of a call that names a tab that closed, or an id that names none: the two read the same once a tab is forgotten. */

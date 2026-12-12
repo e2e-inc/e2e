@@ -11,7 +11,7 @@
 import { existsSync } from 'node:fs';
 import { firefox, webkit } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { surfaceOf, type Browser, type BrowserName } from '../../src/index.ts';
+import { surfaceOf, type BrowserMembers, type BrowserName } from '../../src/index.ts';
 import type { PlaywrightSurface } from '../../src/surface.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { appAt, browserOf, call, openHandle, startWorker } from '../helpers/harness.ts';
@@ -43,7 +43,7 @@ describe.each(browsers)('context.setNetwork in $name', ({ name, installed }) => 
   });
 
   /** Runs `body` on a handle of its own on the worker's one browser, as the runner runs each test. */
-  async function attempt(body: (browser: Browser) => Promise<void>): Promise<void> {
+  async function attempt(body: (browser: BrowserMembers) => Promise<void>): Promise<void> {
     const opened = await openHandle(worker);
     handle = opened.handle;
     try {
@@ -146,7 +146,7 @@ describe.each(browsers)('context.setNetwork in $name', ({ name, installed }) => 
       await expect(browser.goto('/')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
       await handle.reset(operation());
       await expect(browser.goto('/')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-      await browser.newTab();
+      await handle.screens.focus(await handle.screens.open!(operation()), operation());
       await expect(browser.goto('/')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
       await browser.setNetwork('online');
       await browser.goto('/');

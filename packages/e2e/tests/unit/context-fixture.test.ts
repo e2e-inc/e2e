@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { FIRST_SCREEN, type EngineExtension, type EngineStepFactory } from '@e2e-dev/core/lib/engine/index';
 import type { Locator, TestWindowContext as WindowContext, WindowScreen } from '@e2e-dev/core/lib/types';
 import { locatorInternals } from '@e2e-dev/core/lib/locator/screen';
+import { Deadline } from '@e2e-dev/core/lib/internal/time';
+import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
+import { createEngineContext } from '@e2e-dev/core/lib/run/fixtures';
 import type { ScreenshotContext } from '@e2e-dev/core/lib/run/screenshots';
 import { parseScreenshotCall } from '../../src/expect/screenshot-call.ts';
 import { ATTEMPT_TARGET, attemptFixtures } from '../helpers/attempt-fixtures.ts';
@@ -65,6 +68,16 @@ describe('the context fixture', () => {
     const fake = createFakeEngine({ screens: {} });
     const { fixtures } = await attemptFixtures(fake.engine, { config: { agents: { default: { model } } } });
     expect(fixtures.context.agent).toBe(fixtures.agent);
+  });
+
+  it('names the context run_code gets on a held test as the test\'s own, without the members only an owner has', async () => {
+    const { fixtures, config, session, steps } = await attemptFixtures(createFakeEngine().engine);
+    const budget = new AttemptBudget(new AbortController().signal, new Deadline(10_000));
+    const artifacts = { dir: '/tmp', register: () => 'artifact', link: () => 'artifact' };
+    const held = createEngineContext({ config, target: config.targets[0]!, session, steps, budget, runId: 'run', attemptId: 'attempt', artifacts }, fixtures.app);
+    expect([held.name, held.target]).toEqual(['default', ATTEMPT_TARGET]);
+    expect(held.app).toBe(fixtures.app);
+    expect(['agent', 'create', 'close'].filter((name) => name in held)).toEqual([]);
   });
 
   it('has no screens of its own on an engine that declares none', async () => {
@@ -530,5 +543,60 @@ describe('engine members', () => {
     const colliding = () => (): EngineExtension => (where === 'context' ? { context: member } : { screen: () => member });
     const { fixtures } = await windowed({ extend: colliding });
     expect(await failure(() => fixtures.context)).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining(message) });
+  });
+
+  it('refuses screen members that are no plain object, whose prototype methods core would not copy', async () => {
+    class Members {
+      async whoami(): Promise<string> {
+        return 'lost';
+      }
+    }
+    const { fake, fixtures } = await windowed({ extend: () => (): EngineExtension => ({ screen: () => new Members() }) });
+    expect(await failure(() => fixtures.screen)).toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: `engine ${fake.engine.name}: extend().screen must return a plain object of members`,
+    });
+  });
+
+  it('keeps symbol-keyed screen and context members, and their getters', async () => {
+    const tag = Symbol('tag');
+    const extend = () => (): EngineExtension => ({
+      context: { [tag]: 'context tag' },
+      screen: (_screen, info) => ({
+        [tag]: info.id,
+        get live() {
+          return `read ${info.id}`;
+        },
+      }),
+    });
+    const { fixtures, windows } = await windowed({ extend });
+    windows.add('Popup');
+    const own = fixtures.context as WindowContext & { [tag]: string };
+    expect(own[tag]).toBe('context tag');
+    const screen = fixtures.screen as WindowScreen & { [tag]: string; live: string };
+    expect(screen[tag]).toBe(FIRST_SCREEN);
+    expect(Object.getOwnPropertyDescriptor(screen, 'live')?.get).toBeTypeOf('function');
+    expect(screen.live).toBe(`read ${FIRST_SCREEN}`);
+    const [, popup] = await own.screens();
+    expect((popup as WindowScreen & { [tag]: string })[tag]).not.toBe(FIRST_SCREEN);
+  });
+
+  it('adds screen members to the one screen of an engine without screens', async () => {
+    const tag = Symbol('tag');
+    const fake = createFakeEngine({ extend: () => () => ({ screen: (_screen, info) => ({ [tag]: info.id, first: () => info.first }) }) });
+    const { fixtures } = await attemptFixtures(fake.engine);
+    const screen = fixtures.screen as typeof fixtures.screen & { [tag]: string; first(): boolean };
+    expect([screen[tag], screen.first()]).toEqual([FIRST_SCREEN, true]);
+    expect(fixtures.context.screen).toBe(screen);
+  });
+
+  it('refuses a context or screen member named then, which would make it a thenable', async () => {
+    // oxlint-disable-next-line unicorn/no-thenable -- the engine's thenable member is the case under test
+    const thenable = { then: () => undefined };
+    for (const where of ['context', 'screen'] as const) {
+      const extend = () => (): EngineExtension => (where === 'context' ? { context: thenable } : { screen: () => thenable });
+      const { fixtures } = await windowed({ extend });
+      expect(await failure(() => fixtures.context)).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining(`the engine's ${where} member "then" would make the ${where} a thenable`) });
+    }
   });
 });

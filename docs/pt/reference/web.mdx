@@ -481,7 +481,7 @@ await app.open('/raffle');
 - Um script adicionado depois que a página abriu roda a partir da próxima
   navegação ou recarga.
 - `browser.addInitScript` aceita as mesmas três formas, ou uma função com o
-  próprio `arg` JSON. As sobrecargas estão em [`Browser`](#browser-interface).
+  próprio `arg` JSON. As sobrecargas estão em [`Browser`](#browsermembers-interface).
 
 ```ts
 export type WebInitScript = string | { readonly path: string } | (() => unknown);

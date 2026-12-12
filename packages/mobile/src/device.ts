@@ -397,12 +397,12 @@ export function deviceMetadata(held: RevocableHandle<AgentDeviceSurface>): Mobil
 }
 
 /**
- * Builds what a mobile handle adds to `context`, flat, and the deprecated
- * `device` fixture, one object. Every method but `locator` is a
- * `context.<method>` step `step` records and bounds by the action timeout;
- * `screen` is the context's screen (`extend` gives it), which `locator` queries.
- * Each call reads the handle's surface, so a `device` kept past its handle's
- * dispose fails with `INVALID_STATE` rather than driving the next handle.
+ * Builds what a mobile handle adds to `context`, flat. Every method but
+ * `locator` is a `context.<method>` step `step` records and bounds by the
+ * action timeout; `screen` is the context's screen (`extend` gives it),
+ * which `locator` queries. Each call reads the handle's surface, so a
+ * member kept past its handle's dispose fails with `INVALID_STATE` rather
+ * than driving the next handle.
  */
 export function createDevice(held: RevocableHandle<AgentDeviceSurface>, step: EngineStepFactory, screen: Screen): Device {
   const resource = <Args extends unknown[], Result>(

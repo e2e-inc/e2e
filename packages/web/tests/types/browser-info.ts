@@ -1,18 +1,22 @@
-/** Compile-time assertions for `browser.name` and `browser.version`. */
-import type { Browser, BrowserName } from '../../src/index.ts';
+/** Compile-time assertions for `context.metadata.browser` and `context.metadata.version`. */
+import type { BrowserMembers, BrowserName, WebMetadata } from '../../src/index.ts';
 
-declare const browser: Browser;
-const name: BrowserName = browser.name;
-const version: string = browser.version;
+declare const metadata: WebMetadata;
+const name: BrowserName = metadata.browser;
+const version: string = metadata.version;
 void name;
 void version;
-if (browser.name === 'firefox') void browser.version.split('.');
+if (metadata.browser === 'firefox') void metadata.version.split('.');
 
 // @ts-expect-error a brand is not an engine name.
-if (browser.name === 'chrome') void 0;
+if (metadata.browser === 'chrome') void 0;
 // @ts-expect-error the identity is read-only.
-browser.name = 'webkit';
+metadata.browser = 'webkit';
 // @ts-expect-error the identity is read-only.
-browser.version = '1.0';
+metadata.version = '1.0';
 // @ts-expect-error the version is a property, not a method.
-void browser.version();
+void metadata.version();
+
+declare const members: BrowserMembers;
+// @ts-expect-error the browser's identity is `context.metadata`, not a member
+void members.name;

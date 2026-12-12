@@ -202,7 +202,7 @@ export default {
 | `performAt` | 在窗口坐标处执行 `tap`、`doubleTap`、`secondaryTap`、`longPress`、`hover`、`dragTo`、`swipe` 和 `swipeTo`。 |
 | `keyboard` | 向窗口中当前获得焦点的元素发送 `type` 和 `press`：[`screen.keyboard`](/reference/screen#keyboard) 作用于该屏幕对应的窗口，智能体作用于活动窗口。 |
 | `screens` | 每个窗口都是测试 [`context` 的一个屏幕](/reference/context)：提供 `context.screens()` 和 `context.waitForScreen()`，并在每个屏幕上提供 `title`、`url`、`locator`、`evaluate`、`isClosed`、`activate` 和 `close`。不提供 `newScreen`：只有应用自身能打开窗口。`context.create()` 会在独立的用户数据目录上启动第二个应用进程。 |
-| `locate` | 全部 `screen` 查询，以及通过 [`electron.locator`](#locator) 使用 CSS 选择器。 |
+| `locate` | 全部 `screen` 查询，以及通过 [`electron.locator`](#windows-and-the-active-window) 使用 CSS 选择器。 |
 | `readStyle`, `viewportIntersection` | 已声明：可读取节点的计算 CSS 样式，并支持 [`toBeInViewport`](/reference/expect#tobeinviewport)。 |
 | `validateApp` | 详见[被测应用](#the-app-under-test)。 |
 | `session` | `back`、`restart`、`reset`，以及用于切换和关闭窗口的智能体标签页动词。没有 `open`：`app.open()` 通过 `restart` 实现全新启动。智能体无法关闭应用的唯一窗口。 |
@@ -225,13 +225,13 @@ test('opens on saved settings', async ({ electron, screen }) => {
 | [`userDataDir`](#userdatadir) | `string` |
 | [`launch`](#launch) | `Promise<void>` |
 | [`evaluate`](#evaluate) | `Promise<R>` |
-| [`windows`](#windows) | `readonly ElectronWindow[]` |
-| [`activeWindow`](#activewindow) | `ElectronWindow` |
-| [`waitForWindow`](#waitforwindow) | `Promise<ElectronWindow>` |
-| [`window`](#window) | `Promise<ElectronWindow>` |
+| [`windows`](#windows-and-the-active-window) | `readonly ElectronWindow[]` |
+| [`activeWindow`](#windows-and-the-active-window) | `ElectronWindow` |
+| [`waitForWindow`](#windows-and-the-active-window) | `Promise<ElectronWindow>` |
+| [`window`](#windows-and-the-active-window) | `Promise<ElectronWindow>` |
 | [`waitForDownload`](#waitfordownload) | `Promise<{ path, absolutePath, … }>` |
 | [`onDialog`](#ondialog) | `Promise<() => Promise<void>>` |
-| [`locator`](#locator) | `Locator` |
+| [`locator`](#windows-and-the-active-window) | `Locator` |
 | [`keyboard`](#keyboard) | `ElectronKeyboard` |
 | [`mouse`](#mouse) | `ElectronMouse` |
 | [`waitForURL`](#waitforurl) | `Promise<void>` |
@@ -664,7 +664,7 @@ await window.reload();
 
 ### 暂不支持
 
-- `iframe` 或 `webview` 内部的内容。`webview` 客体页会作为窗口列出，因此可以通过 [`electron.window()`](#window) 访问。
+- `iframe` 或 `webview` 内部的内容。`webview` 客体页会作为窗口列出，因此可以通过 [`electron.window()`](#windows-and-the-active-window) 访问。
 - 路由拦截和 Cookie。请改在 [`electron.evaluate()`](#evaluate) 中使用 `session.defaultSession`。
 - 会话保存与恢复。
 - 在测试中读取应用控制台输出。

@@ -1,5 +1,5 @@
 /** Compile-time assertions for `context.webmcp` and the `webmcp` option. */
-import type { Browser, WebMcpTool, WebOptions } from '../../src/index.ts';
+import type { BrowserMembers, WebMcpTool, WebOptions } from '../../src/index.ts';
 import type { JsonValue } from '@e2e-dev/core';
 
 /** True only when A and B are the same type: `any`, `unknown`, and a dropped `readonly` all fail it. */
@@ -9,7 +9,7 @@ function assertTrue<T extends true>(): T | undefined {
   return undefined;
 }
 
-type WebMcp = Browser['webmcp'];
+type WebMcp = BrowserMembers['webmcp'];
 
 assertTrue<Equal<WebMcpTool, {
   readonly name: string;
@@ -26,7 +26,7 @@ assertTrue<Equal<ReturnType<WebMcp['tools']>, Promise<readonly WebMcpTool[]>>>()
 assertTrue<Equal<Parameters<WebMcp['callTool']>, [name: string, input?: { readonly [key: string]: JsonValue } | null | undefined]>>();
 assertTrue<Equal<ReturnType<WebMcp['callTool']>, Promise<JsonValue>>>();
 
-declare const browser: Browser;
+declare const browser: BrowserMembers;
 declare const tools: Awaited<ReturnType<WebMcp['tools']>>;
 declare const tool: WebMcpTool;
 
@@ -49,7 +49,7 @@ tools.push(tool);
 tool.name = 'renamed';
 // @ts-expect-error the hint is `readOnly`, not the spec's `readOnlyHint`
 void tool.annotations?.readOnlyHint;
-declare const other: Browser;
+declare const other: BrowserMembers;
 // @ts-expect-error the member cannot be replaced
 browser.webmcp = other.webmcp;
 

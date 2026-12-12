@@ -1033,11 +1033,8 @@ on every engine. What an engine adds goes on `context` and `screen`, flat:
 
 From `e2e` 0.27.0, what the `browser`, `device`, `desktop`, and `electron`
 fixtures did is on `context`, and `app` and `screen` are test fixtures on
-mobile too. Those four fixtures still work, deprecated, on the targets whose
-engine keeps them: `async ({ browser })` gets an object with the same members
-as `context`. Each is a built-in name, so a typo in a fixture name still
-fails at collection. A `test.extend()` override of one replaces the fixture,
-not `context`.
+mobile too. Those four fixtures are gone: a test that names one fails at
+collection, as any unknown fixture does.
 
 The scope decides which code can use a built-in fixture:
 
@@ -1050,8 +1047,7 @@ The scope decides which code can use a built-in fixture:
 describes each core one. Every other fixture is one of
 [your own](#your-own-fixtures).
 
-A `context` member is `undefined` on a target whose engine doesn't add it,
-and so is a deprecated alias, such as `device`, the engine doesn't keep.
+A `context` member is `undefined` on a target whose engine doesn't add it.
 See [Engine fixtures across targets](#engine-fixtures-across-targets).
 
 A test body, a hook, and a fixture function name the fixtures they use by
@@ -1061,7 +1057,7 @@ destructuring their first parameter: `async ({ app, screen }) => {}`. A
 
 | Throws | When |
 | --- | --- |
-| `COLLECTION_ERROR` | A `beforeAll` or `afterAll` hook, or a worker fixture, names a test fixture (such as `app`, `screen`, or `context`). Or anything names a fixture that is neither a built-in, a deprecated alias, nor one of [your own](#your-own-fixtures), such as a typo. No test runs. |
+| `COLLECTION_ERROR` | A `beforeAll` or `afterAll` hook, or a worker fixture, names a test fixture (such as `app`, `screen`, or `context`). Or anything names a fixture that is neither a built-in nor one of [your own](#your-own-fixtures), such as a typo. No test runs. |
 | `COLLECTION_ERROR` | A test body, a hook, or a fixture function takes the whole object (`async (fixtures) => {}`), a rest property (`{ app, ...rest }`), or a computed property, or is a bound function (`fn.bind()`), whose parameters cannot be read. |
 
 <Note>
@@ -1272,9 +1268,7 @@ test('signs out', async ({ app, context }) => {
 - The fixtures are typed as a union with one member per target, told apart
   by `platform` and `context.platform`. Each member has the `context` and
   `screen` of the target's engine, so check `context.platform` before you
-  call a member only some targets have. A deprecated fixture, such as
-  `device`, is typed on its engine's targets and `undefined` on the others:
-  call `context.<method>()` instead.
+  call a member only some targets have.
 - If a target's platform type is `string`, for example when the engine
   factory types it as `string`, a `platform` check does not narrow
   fixtures. Check the member instead (`'clearKeychain' in context`).

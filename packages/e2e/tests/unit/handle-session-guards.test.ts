@@ -83,6 +83,34 @@ describe('HandleSession operations', () => {
   });
 });
 
+describe('HandleSession.extend', () => {
+  const extendingWith = async (extension: unknown): Promise<unknown> => {
+    const session = await openOver({ extend: (() => extension) as never });
+    try {
+      return session.extend((() => noop) as never, {} as never);
+    } catch (error) {
+      return error;
+    }
+  };
+  const KEYS = 'which is not one of context, metadata, screen, agentTools';
+
+  it.each([
+    ['an unknown key', { context: {}, aliases: { browser: {} } }, `returned aliases, ${KEYS}`],
+    ['a non-enumerable unknown key', Object.defineProperty({ context: {} }, 'aliases', { value: { browser: {} } }), `returned aliases, ${KEYS}`],
+    ['a symbol key', { context: {}, [Symbol('aliases')]: {} }, `returned Symbol(aliases), ${KEYS}`],
+    ['a class instance', new (class Extension { context = {}; })(), 'must return a plain object of { context, metadata, screen, agentTools }'],
+    ['an array', [], 'must return a plain object of { context, metadata, screen, agentTools }'],
+    ['null', null, 'must return a plain object of { context, metadata, screen, agentTools }'],
+  ])('refuses %s', async (_name, extension, problem) => {
+    expect(await extendingWith(extension)).toMatchObject({ code: 'ENGINE_FAILURE', message: `engine toy: extend() ${problem}` });
+  });
+
+  it('takes a plain object of the known keys, one with a null prototype too', async () => {
+    const extension = Object.assign(Object.create(null) as object, { context: {}, metadata: {} });
+    expect(await extendingWith(extension)).toBe(extension);
+  });
+});
+
 describe('HandleSession.captureState', () => {
   it('reads a file-backed storage blob into memory, so it stays readable once the engine deletes the file', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'e2e-storage-'));

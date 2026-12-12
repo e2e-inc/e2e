@@ -258,15 +258,16 @@ test.describe('controls page', () => {
     expect(refused).toMatchObject({ code: 'POLICY_DENIED' });
   });
 
-  test('says a window\'s renderer crashed, and reads it again once the app reloads it', async ({ screen, context, electron }) => {
+  test('says a window\'s renderer crashed, and reads it again once the app reloads it', async ({ screen, context }) => {
     await context.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.forcefullyCrashRenderer());
     // The crash is known once the OS lets go of the renderer, which a core dump handler holds for over a second.
     const crashed = await failure(screen.getByRole('heading', 'Controls').waitFor({ timeout: 5000 }));
     expect(crashed).toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringContaining('renderer crashed') });
     // The crashed window is still one of the app's windows; its document cannot answer, so its title is the OS window's.
-    const [crashedWindow] = electron.windows();
-    expect(electron.windows()).toHaveLength(1);
-    expect(crashedWindow?.isActive()).toBe(true);
+    const windows = await context.screens();
+    expect(windows).toHaveLength(1);
+    expect(await windows[0]?.isActive()).toBe(true);
+    const [crashedWindow] = windows;
     expect(await crashedWindow?.title()).toBe('Controls');
     await context.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.reload());
     await expect(screen.getByRole('heading', 'Controls')).toBeVisible({ timeout: 5000 });
@@ -283,23 +284,24 @@ test.describe('controls page', () => {
 });
 
 test.describe('a shown window that closes', () => {
-  test('reads the window shown before it at once, though its close event comes later', async ({ app, screen, context, electron }) => {
+  test('reads the window shown before it at once, though its close event comes later', async ({ app, screen, context }) => {
     await app.open();
-    await electron.waitForWindow(() => screen.getByRole('button', 'Open settings').tap());
-    // The deprecated `electron.locator` reads the active window, which is what falls back; `screen` stays on the first window throughout.
-    await expect(electron.locator('#dark')).toBeVisible();
+    const settings = await context.waitForScreen(() => screen.getByRole('button', 'Open settings').tap());
+    await settings.activate();
+    await expect(settings.locator('#dark')).toBeVisible();
     await context.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows().find((window) => window.getTitle() === 'Settings')?.destroy();
     });
-    await expect(electron.locator('[data-testid="status"]')).toHaveText('Not signed in', { timeout: 2000 });
+    // `expect(context)` reads the active window, which is what falls back; `screen` stays on the first window throughout.
+    await expect(context).toHaveTitle('Sign In', { timeout: 2000 });
   });
 });
 
 test.describe('an app that quits on its own', () => {
-  test('says so, rather than that it was never opened', async ({ app, screen, context, electron }) => {
+  test('says so, rather than that it was never opened', async ({ app, screen, context }) => {
     await app.open();
     await context.evaluate(({ app: main }) => setTimeout(() => main.quit(), 50));
-    await expect.poll(() => electron.windows().length).toBe(0);
+    await expect.poll(async () => (await context.screens()).length).toBe(0);
     expect(await failure(screen.getByRole('button', 'Sign in').tap({ timeout: 1000 }))).toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringContaining('quit on its own') });
   });
 });

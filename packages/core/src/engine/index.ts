@@ -57,10 +57,7 @@ export { isRefusedLinkScheme, resolveNavigationUrl, sameSite, siteOf, urlMatches
 export { obj, type WithoutUndefined } from '../internal/objects.ts';
 export { customLocator, expectable, scopeScreen, type CustomLocatorOptions } from './extend.ts';
 import type { NormalizedBaseUrl } from '../internal/urls.ts';
-import type { AgentTool, App, Screen, Secret } from '../types.ts';
-import type { DeprecatedContextAlias } from '../types/fixtures.ts';
-
-export type { DeprecatedContextAlias } from '../types/fixtures.ts';
+import type { AgentTool, App, Screen, Secret, WindowScreen } from '../types.ts';
 import type {
   CustomLocatorExpression,
   EngineCall,
@@ -106,7 +103,7 @@ export { isSecret } from '../secrets.ts';
  * target can do is graded from the handle `worker.open()` returns, so one
  * engine may open handles that differ (a second device without a camera).
  */
-export interface Engine<WorkerData = undefined, Platform extends string = string, Extension extends AnyEngineExtension = EngineExtension<{}, {}, {}>> {
+export interface Engine<WorkerData = undefined, Platform extends string = string, Extension extends AnyEngineExtension = EngineExtension<{}, {}>> {
   // ---- static: read at config load ----
 
   /** Engine name, for diagnostics. */
@@ -269,9 +266,9 @@ export interface EngineSessionHandle<Extension extends AnyEngineExtension = AnyE
   // ---- in-process JS extensions ----
 
   /**
-   * Platform-specific test APIs (`context`, `metadata`, `screen`,
-   * `aliases`) and agent tools (`agentTools`), built over this handle for
-   * an attempt's fixtures. Core
+   * Platform-specific test APIs (`context`, `metadata`, `screen`) and
+   * agent tools (`agentTools`), built over this handle for an attempt's
+   * fixtures. Core
    * may call it more than once, within an attempt and across the attempts a
    * reused handle serves, so it keeps no state of its own: state that must
    * outlive one call lives on the handle. `step` is bound to that call's
@@ -832,15 +829,8 @@ export interface VideoLink {
 // Engine extensions (in-process JS engines)
 // =====================================================================
 
-/**
- * The deprecated top-level fixtures an engine may keep (`browser`,
- * `device`, `electron`, `desktop`), each the object tests read before its
- * members moved onto `context`.
- */
-export type EngineContextAliases = Partial<Readonly<Record<DeprecatedContextAlias, object>>>;
-
 /** What any engine's `extend` returns: the bound of an engine's `Extension` type. */
-export type AnyEngineExtension = EngineExtension<object, object, EngineContextAliases, object, EngineWindowing, App>;
+export type AnyEngineExtension = EngineExtension<object, object, object, EngineWindowing, App>;
 
 /**
  * How many screens an engine's handle holds, as its types read it: `false`
@@ -853,19 +843,27 @@ export type EngineWindowing = boolean | 'opens';
 /**
  * What `handle.extend(step, screen)` returns. `Context` is what the engine
  * adds to the test's `context`, `Metadata` what `context.metadata` reads,
- * and `Aliases` the deprecated top-level fixtures it keeps. The rest are
- * types only, for `launch` and `test.extend`: `ScreenMembers` is what
- * each screen has beyond `Screen`, as `screen` adds it, `Windowed` the screens the handle holds
- * (`EngineWindowing`), and `AppType` the `app` its tests read.
+ * and `ScreenMembers` what each screen has beyond `Screen`: `screen` adds
+ * them, and is required once one of them is. A member named as a core one
+ * (`CoreScreenMember`) only narrows its type, such as a `keyboard` with
+ * `dismiss()`: core builds it, and `screen` may not add it. `Windowed` (the
+ * screens the handle holds, `EngineWindowing`) and `AppType` (the `app` its
+ * tests read) are types only, for `launch` and `test.extend`.
  */
-export interface EngineExtension<
+export type EngineExtension<
   Context extends object = Record<string, unknown>,
   Metadata extends object = Readonly<Record<string, unknown>>,
-  Aliases extends EngineContextAliases = EngineContextAliases,
   ScreenMembers extends object = {},
   Windowed extends EngineWindowing = EngineWindowing,
   AppType extends App = App,
-> {
+> = EngineExtensionMembers<Context, Metadata, Pick<ScreenMembers, Extract<keyof ScreenMembers, CoreScreenMember>>, Windowed, AppType>
+  & EngineScreenExtension<Omit<ScreenMembers, CoreScreenMember>>;
+
+/** The members core builds on each screen: `EngineExtension.screen` adds none of these names. */
+type CoreScreenMember = keyof WindowScreen;
+
+/** What every `EngineExtension` may hold beside `screen`. */
+interface EngineExtensionMembers<Context extends object, Metadata extends object, CoreScreenTypes extends object, Windowed extends EngineWindowing, AppType extends App> {
   /**
    * Members copied onto the test's `context`, flat: `context.cookies()`,
    * `context.setLocale()`. A member may not shadow a core one
@@ -880,27 +878,32 @@ export interface EngineExtension<
    */
   readonly metadata?: Metadata;
   /**
-   * Members copied onto each screen of the handle, built once per screen.
-   * `step` there is bound to that screen's `screenId`. Requires `screens`.
-   * The context's own screen gets `info.id` `FIRST_SCREEN`, with `first` set.
-   */
-  readonly screen?: (screen: Screen, info: EngineScreen, step: EngineStepFactory) => Record<string, unknown>;
-  /**
    * Platform-specific tools offered to the agent beside the built-in grammar,
    * by the name the model calls each one: `defineTool` values, as an agent's
    * `tools` are. A name a configured agent tool holds too is `INVALID_CONFIG`.
    */
   readonly agentTools?: Readonly<Record<string, AgentTool>>;
-  /**
-   * The deprecated top-level fixtures the engine keeps for tests written
-   * before its members moved onto `context`: `{ browser }` makes
-   * `({ browser })` and `session.browser` read that object. Only the names
-   * in `DeprecatedContextAlias`; a new engine declares none.
-   */
-  readonly aliases?: Aliases;
   /** Type only: no extension carries a value under it. */
-  readonly [engineSurfaceTypes]?: { readonly screen: ScreenMembers; readonly windowed: Windowed; readonly app: AppType };
+  readonly [engineSurfaceTypes]?: { readonly screen: CoreScreenTypes; readonly windowed: Windowed; readonly app: AppType };
 }
+
+/**
+ * Members copied onto each screen of the handle, built once per screen.
+ * `step` there is bound to that screen's `screenId` where the handle
+ * declares `screens`. The context's own screen gets `info.id`
+ * `FIRST_SCREEN`, with `first` set, the only one on a handle without
+ * `screens`.
+ */
+type EngineScreenExtender<ScreenMembers extends object> = (screen: Screen, info: EngineScreen, step: EngineStepFactory) => ScreenMembers;
+
+/**
+ * `EngineExtension.screen`: optional while every member of `ScreenMembers`
+ * is, required once one is not, so an engine whose type promises a member on
+ * each screen cannot leave out what adds it.
+ */
+type EngineScreenExtension<ScreenMembers extends object> = {} extends ScreenMembers
+  ? { readonly screen?: EngineScreenExtender<ScreenMembers> }
+  : { readonly screen: EngineScreenExtender<ScreenMembers> };
 
 /**
  * The step builder `extend` and `EngineExtension.screen` receive, bound to
@@ -946,7 +949,7 @@ export type { CustomLocatorExpression };
  * `context` without a hand-written argument; it is a type only, and no
  * engine carries a value under `engineExtension`.
  */
-export interface EngineHandle<WorkerData = unknown, Platform extends string = string, Extension extends AnyEngineExtension = EngineExtension<{}, {}, {}>> extends Engine<WorkerData, Platform, Extension> {
+export interface EngineHandle<WorkerData = unknown, Platform extends string = string, Extension extends AnyEngineExtension = EngineExtension<{}, {}>> extends Engine<WorkerData, Platform, Extension> {
   /** The engine's `start`, or one whose worker opens handles that declare nothing when the engine left it out. */
   start(options: EngineStartOptions<WorkerData>): Promise<EngineWorker<Extension>>;
   readonly [engineBrand]: true;

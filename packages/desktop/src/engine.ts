@@ -150,8 +150,8 @@ function openHandle(surface: DesktopSurface, physical: boolean): DesktopHandle {
       close: async ({ id }, call) => held.value.closeScreen(id, call),
     },
     extend: (step) => {
-      const made = createDesktop(held, step);
-      return { context: made.members, metadata: made.metadata, aliases: { desktop: made.desktop } };
+      const { members, metadata } = createDesktop(held, step);
+      return { context: members, metadata };
     },
     dispose: (options) => held.dispose(options),
   };

@@ -1,5 +1,5 @@
 /** Owns one attempt's live binding, its tabs, recovery, references, and recordings. */
-import type { Browser, BrowserContext, BrowserContextOptions, Page, Request } from 'playwright-core';
+import type { Browser, BrowserContext, BrowserContextOptions, Page } from 'playwright-core';
 import { EngineError, FIRST_SCREEN, raceAbort, TestError, withinCleanupBudget, type EngineCall, type VideoSegment, type ViewportSize } from '@e2e-dev/core/engine';
 import { attachPersistent, recoveryFailed, targetIdentity, type CdpEndpointResolver, type SessionBinding, type TargetIdentity } from './cdp-recovery.ts';
 import { connectionAbort, withConnectionBudget, withOperationDeadline, type ConnectionBudget, type OperationBound } from './operation-budget.ts';
@@ -106,9 +106,7 @@ export class AttemptSession {
    * has finished; never rejects. Every operation waits for it first.
    */
   private tabWork: Promise<void> = Promise.resolve();
-  /** Waiting for the next tab the app opens (`browser.waitForPopup`), each told the tab and the work that shows it. */
-  private readonly popupWaiters = new Set<(tab: AttemptTab, shown: Promise<void>) => void>();
-  /** Pages the attempt is opening itself (its own page, `newTab`); every other page of its context is one the app opened. */
+  /** Pages the attempt is opening itself (its own page, `screens.open`); every other page of its context is one the app opened. */
   private readonly creating = new Set<Promise<Page>>();
   private readonly ownPages = new WeakSet<Page>();
   /** Pages the app opened that are already joining the tabs, from their opener's `popup` or as an orphan. */
@@ -435,21 +433,6 @@ export class AttemptSession {
     }, true);
   }
 
-  /** Opens a new tab in the attempt's context, as a test asks, and shows it. */
-  async newTab(): Promise<AttemptTab> {
-    const page = await this.createPage(this.current().context);
-    const tab = this.adopt(page, undefined, undefined, 'attempt');
-    try {
-      await this.inTurn(() => this.show(tab), true);
-    } catch (cause) {
-      // Closed as a tab, so a screen already moved to it moves back.
-      await page.close().catch(() => undefined);
-      await this.tabsSettled();
-      throw cause;
-    }
-    return tab;
-  }
-
   /**
    * Opens a blank tab in the background (`EngineScreens.open`): it is
    * neither shown nor the first. With no tab open the attempt's own page
@@ -483,45 +466,6 @@ export class AttemptSession {
   /** Settles once every tab change queued so far has finished. */
   tabsSettled(): Promise<void> {
     return this.tabWork;
-  }
-
-  /**
-   * Waits for the next tab the app opens and shows it: `opened` resolves
-   * with the tab once it is shown, or with it closed when the app closed it
-   * first. `loading` names the page a tab is still loading meanwhile, which
-   * the browser has not reported as a tab yet, for a wait that times out.
-   */
-  nextPopup(signal: AbortSignal): { readonly opened: Promise<AttemptTab>; readonly loading: () => string | undefined } {
-    let waiter!: (tab: AttemptTab, shown: Promise<void>) => void;
-    const opened = new Promise<AttemptTab>((resolve) => {
-      waiter = (tab, shown) => {
-        this.popupWaiters.delete(waiter);
-        resolve(shown.then(() => tab));
-      };
-    });
-    this.popupWaiters.add(waiter);
-    const loading = new Set<Request>();
-    const started = (request: Request): void => { if (opensTab(request)) loading.add(request); };
-    const ended = (request: Request): void => { loading.delete(request); };
-    const answered = (response: { request(): Request }): void => { ended(response.request()); };
-    const { context } = this.current();
-    context.on('request', started);
-    context.on('response', answered);
-    context.on('requestfailed', ended);
-    const forget = () => {
-      this.popupWaiters.delete(waiter);
-      context.off('request', started);
-      context.off('response', answered);
-      context.off('requestfailed', ended);
-    };
-    signal.addEventListener('abort', forget, { once: true });
-    return {
-      opened: raceAbort(opened, signal, 'popup').finally(() => {
-        forget();
-        signal.removeEventListener('abort', forget);
-      }),
-      loading: () => [...loading].at(-1)?.url(),
-    };
   }
 
   /** Records a page as one of the attempt's tabs and watches it for the tabs it opens and for its own close. */
@@ -579,8 +523,7 @@ export class AttemptSession {
 
   /**
    * Adds a page the app opened to the tabs once it has a document. It stays
-   * in the background, as the attempt's screen stays on its tab, unless
-   * `browser.waitForPopup` is waiting for it: then it is shown.
+   * in the background, as the attempt's screen stays on its tab.
    */
   private join(popup: Page, opener: AttemptTab | undefined, target?: TargetIdentity): void {
     if (this.state.kind === 'pending') {
@@ -606,10 +549,7 @@ export class AttemptSession {
       targetIdentity(popup).then((read) => { this.join(popup, opener, read); }, () => undefined);
       return;
     }
-    const tab = this.adopt(popup, opener, target, 'app');
-    if (this.popupWaiters.size === 0) return;
-    const shown = this.inTurn(() => this.show(tab));
-    for (const waiter of this.popupWaiters) waiter(tab, shown);
+    this.adopt(popup, opener, target, 'app');
   }
 
   /**
@@ -870,19 +810,5 @@ export class AttemptSession {
     } catch (cause) {
       throw translatePwError(cause, label);
     }
-  }
-}
-
-/**
- * The first request of a tab being opened: a navigation Playwright has no
- * frame for yet, since the page it loads in is not reported.
- */
-function opensTab(request: Request): boolean {
-  if (!request.isNavigationRequest() || !/^https?:/.test(request.url())) return false;
-  try {
-    request.frame();
-    return false;
-  } catch {
-    return true;
   }
 }

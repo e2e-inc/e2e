@@ -1,7 +1,7 @@
 /** Compile-time assertions for held keys: `context.keyboard.down` and `up` take a key name. */
-import type { Browser } from '../../src/index.ts';
+import type { BrowserMembers } from '../../src/index.ts';
 
-declare const browser: Browser;
+declare const browser: BrowserMembers;
 void (browser.keyboard.down('Shift') satisfies Promise<void>);
 void (browser.keyboard.up('Shift') satisfies Promise<void>);
 // @ts-expect-error key names must be strings

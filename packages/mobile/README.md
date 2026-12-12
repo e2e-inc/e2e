@@ -126,8 +126,7 @@ replay gap.
 Deterministic device management on the context's device, flat on `context`
 and recorded as `device.<method>` steps. Import `test` from this package to
 have it typed. `context.metadata` names the device (`deviceId`,
-`deviceName`). The `device` fixture still works, deprecated, with the same
-members.
+`deviceName`).
 `context.create()` opens another context on another free device of the
 target's pool, and fails with `UNSUPPORTED_CAPABILITY` when none is free.
 

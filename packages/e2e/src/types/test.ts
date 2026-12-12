@@ -361,7 +361,7 @@ export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> exten
    * not set up:
    *
    *   export const test = base.extend<{ workspace: Workspace }>({
-   *     workspace: async ({ browser }, use) => {
+   *     workspace: async ({ context }, use) => {
    *       const workspace = await createWorkspace();
    *       await use(workspace);
    *       await workspace.cleanup();

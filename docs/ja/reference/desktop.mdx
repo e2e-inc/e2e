@@ -246,9 +246,9 @@ test('quits and reopens', async ({ app, desktop, screen }) => {
 | メンバー | 戻り値 |
 | --- | --- |
 | [`platform`](#platform) | `'macos' \| 'windows'` |
-| [`windows`](#windows) | `Promise<readonly DesktopWindow[]>` |
-| [`waitForWindow`](#waitforwindow) | `Promise<DesktopWindow>` |
-| [`window`](#window) | `Promise<DesktopWindow>` |
+| [`windows`](#windows-and-the-active-window) | `Promise<readonly DesktopWindow[]>` |
+| [`waitForWindow`](#windows-and-the-active-window) | `Promise<DesktopWindow>` |
+| [`window`](#windows-and-the-active-window) | `Promise<DesktopWindow>` |
 | [`keyboard`](#keyboard) | `{ press, type }` |
 | [`closeApp`](#closeapp) | `Promise<void>` |
 
@@ -403,7 +403,7 @@ expect(await main.isActive()).toBe(true);
 - 各メソッドは `window.<method>` という名前のステップとして記録され、`actionTimeout` で制限されます。
 - `close()` はウィンドウの閉じるボタンを押す（Windows ではウィンドウの Close コマンドを送信する）ため、未保存変更の確認などで開いたまま残るウィンドウでは失敗します。すでに閉じているウィンドウに対しては何もしません。
 - アクティブウィンドウが閉じると、再びフォーカス中ウィンドウがアクティブになります。
-- macOS 27 がアプリの上に表示することがある Siri ダイアログは、テストが明示的にアクティブにした場合のみ読み取られます。
+- macOS 27 がアプリの上に表示することがある Siri ダイアログは `context.screens()` に含まれます。読み取られるのは、テストがそのスクリーンを指定するかアクティブにした場合のみで、`screen` はアプリ自身のウィンドウを読み続けます。
 - 別の macOS 操作スペース（Space）にあるウィンドウも読み取れます。Windows では、別の仮想デスクトップ上にあるウィンドウは一覧に含まれません。
 - 型宣言は [`DesktopWindow`](#types) を参照してください。
 

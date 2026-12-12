@@ -122,8 +122,7 @@ downloads, keyboard and mouse, the page clock (`context.clock`), plus
 XPath selectors and frames are on the screen: `screen.locator()` and
 `screen.frameLocator()`. Import `test` from this package to have it typed; it is
 the same runtime `test` as `e2e`'s. `context.metadata` names the browser and
-its version. The `browser` fixture still works, deprecated, with the same
-members.
+its version.
 
 ```ts
 import { test } from '@e2e-dev/web';

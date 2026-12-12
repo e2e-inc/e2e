@@ -21,7 +21,7 @@ import {
   type SemanticNode,
 } from '@e2e-dev/core/engine';
 import { createScreen, locatorInternals, type ScreenContext } from '@e2e-dev/core/lib/locator/screen';
-import type { Browser } from '../../src/browser.ts';
+import type { BrowserMembers } from '../../src/browser.ts';
 import { screenMembers, urlResolver } from '../../src/page-members.ts';
 import type { WebScreen } from '../../src/index.ts';
 import type { PlaywrightSurface } from '../../src/surface.ts';
@@ -113,7 +113,7 @@ describe('screens', () => {
 
   interface Opened {
     readonly handle: PlaywrightSurface;
-    readonly browser: Browser;
+    readonly browser: BrowserMembers;
     readonly members: (screen: string) => Members;
     /** The screens the trace was told an action left. */
     readonly traced: EngineSnapshot[];
@@ -452,7 +452,7 @@ describe('screens', () => {
       const popup = await openPopup(handle);
       await focus(handle, popup.id);
       expect(await browser.url()).toBe(`${url}/popup`);
-      expect(browser.tabs().map((tab) => tab.isActive())).toEqual([false, true]);
+      expect((await list(handle)).map((screen) => screen.focused)).toEqual([false, true]);
       await focus(handle, FIRST_SCREEN);
       expect(await browser.url()).toBe(`${url}/opener`);
       await focus(handle, popup.id);

@@ -49,8 +49,8 @@ void (sibling.viewport() satisfies Promise<ViewportSize>);
 void sibling.screens();
 // @ts-expect-error launched contexts have no test name
 void sibling.name;
-// The deprecated `device` fixture has the same members.
-void (fixtures.device.viewport() satisfies Promise<ViewportSize>);
+// @ts-expect-error the device's members are on `context`: there is no `device` fixture
+void fixtures.device;
 
 type Exact<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 void (true satisfies Exact<ReturnType<Device['viewport']>, Promise<ViewportSize>>);
@@ -95,9 +95,8 @@ void device.lock(5);
 void (fixtures.context.screen satisfies MobileFixtures['screen']);
 // A second context drives another free device of the target's pool.
 void (fixtures.context.create({ name: 'second' }) satisfies Promise<MobileFixtures['context']>);
-test('a mobile context drives its device through its own members', async ({ context, screen, device: deprecated }) => {
+test('a mobile context drives its device through its own members', async ({ context, screen }) => {
   void (context satisfies Device);
-  void (deprecated satisfies Device);
   void (screen satisfies MobileFixtures['screen']);
   await context.setLocale('pl-PL');
   const second = await context.create({ name: 'second' });
@@ -112,7 +111,7 @@ const mobileConfig = { targets: [{ engine: mobile({ platform: 'ios' }) }] } as c
 const configTest = baseTest.extend<{}, {}, typeof mobileConfig>();
 configTest('reads the mobile context', async ({ context }) => { void (context.screen satisfies MobileFixtures['screen']); });
 configTest.beforeAll(async ({ platform }) => { void platform; });
-// @ts-expect-error the deprecated device alias is a test fixture too: a suite hook does not get it
-configTest.beforeAll(async ({ device: workerDevice }) => { await workerDevice.lock(); });
+// @ts-expect-error there is no device fixture: its members are on `context`
+configTest('reads no device', async ({ device: removed }) => { void removed; });
 // @ts-expect-error context is a test fixture: a suite hook does not get it
 configTest.beforeAll(async ({ context }) => { void context.name; });

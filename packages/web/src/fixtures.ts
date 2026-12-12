@@ -2,7 +2,7 @@
 
 import type { App, JsonValue, Locator, Screen, WindowScreen } from '@e2e-dev/core';
 import type { EngineExtension, TestWindowContext } from '@e2e-dev/core/engine';
-import type { Browser, BrowserMembers, WebMetadata } from './browser.ts';
+import type { BrowserMembers, WebMetadata } from './browser.ts';
 import type { GotoOptions } from './page-members.ts';
 
 /** `app` on a web target. A `web()` target always declares `app.url`, so `baseUrl` is always set. */
@@ -62,10 +62,6 @@ export type WebContextMembers = BrowserMembers;
 export type WebExtension = EngineExtension<
   WebContextMembers,
   WebMetadata,
-  {
-    /** @deprecated Use `context.<method>()` instead, such as `context.goto()` and `expect(context).toHaveURL()`. */
-    readonly browser: Browser;
-  },
   WebScreenMembers,
   'opens',
   WebApp
@@ -92,10 +88,4 @@ export interface WebFixtures {
   readonly app: WebApp;
   readonly context: WebContext;
   readonly screen: WebScreen;
-  /**
-   * The browser this context drives. `browser.name` and `browser.version`
-   * are `context.metadata.browser` and `context.metadata.version`.
-   * @deprecated Use `context.<method>()` directly, such as `context.goto()` and `expect(context).toHaveURL()`.
-   */
-  readonly browser: Browser;
 }

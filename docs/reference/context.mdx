@@ -80,10 +80,9 @@ that [`create`](#create) made has its own. In a config with targets of
 several engines, check [`platform`](#platform) to narrow `context` to one
 engine's members.
 
-The `browser`, `device`, `desktop`, and `electron` fixtures still work,
-deprecated: each has the same members as `context` on its engine. On a
-target whose engine doesn't keep one, it is `undefined`. The same holds for
-`session.browser` and the others on a [`launch()` session](/reference/core).
+The `browser`, `device`, `desktop`, and `electron` fixtures are gone: use
+`context`, which has the same members. A context that
+[`launch()`](/reference/core) returns has them too.
 
 #### `platform`
 
@@ -387,20 +386,13 @@ const theme = await popup.evaluate(() => localStorage.getItem('theme'));
   place. `app.restart()` starts a new first screen. So does closing the
   other screens: the next one to open is then the first.
 - A locator belongs to the screen that made it. Passing it to a method of
-  another screen is `INVALID_LOCATOR`. A locator from the engine's members,
-  such as the deprecated `electron.locator()`, goes with any screen.
-- A locator built from an engine member's locator and one from a screen,
-  with `filter({ has })` or `or()`, reads that screen:
-  `electron.locator('span').or(screen.getByTestId('box'))` reads the first
-  screen while another one is active. Parts from two different screens are
-  `INVALID_LOCATOR`.
+  another screen is `INVALID_LOCATOR`. Parts from two different screens,
+  joined with `filter({ has })` or `or()`, are `INVALID_LOCATOR` too.
 
-The engine's own tab and window methods are deprecated from `e2e` 0.27.0,
-and will be removed no earlier than June 7, 2027. They are on the
-deprecated `browser`, `electron`, and `desktop` fixtures only, not on
-`context`:
+The engine's own tab and window methods are gone from `e2e` 0.27.0, along
+with the `browser`, `electron`, and `desktop` fixtures that had them:
 
-| Deprecated | Use |
+| Removed | Use |
 | --- | --- |
 | `tabs()` (web), `windows()` (Electron, desktop) | `context.screens()` |
 | `waitForPopup()` (web), `waitForWindow()` (Electron, desktop) | `context.waitForScreen(trigger)`, then `activate()` when the agent or the engine's members must act on it |
@@ -409,8 +401,8 @@ deprecated `browser`, `electron`, and `desktop` fixtures only, not on
 | `activeWindow()` (Electron) | `isActive()` on a screen |
 | `BrowserTab`, `ElectronWindow`, `DesktopWindow`, `WindowMatcher` | `WebScreen`, `ElectronScreen`, `WindowScreen`, `ScreenMatcher` |
 
-The deprecated calls that wait for a tab or window also make it the active
-one. `context.waitForScreen()` does not.
+The removed calls that waited for a tab or window also made it the active
+one. `context.waitForScreen()` doesn't.
 
 To let the agent work in a popup, activate it first:
 

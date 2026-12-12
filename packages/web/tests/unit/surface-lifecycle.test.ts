@@ -86,7 +86,7 @@ it.each(['dialog', 'route'] as const)('keeps a late %s failure on the handle tha
     surface.dialogs.add(async () => { await waiting; throw new Error('old handler failed'); });
     pending = surface.dialogs.dispatch({ type: () => 'confirm', message: () => 'old', dismiss: async () => undefined } as unknown as Dialog);
   } else {
-    const fixture = createBrowser(surface, testStep(), (url) => url).browser;
+    const fixture = createBrowser(surface, testStep(), (url) => url).members;
     await fixture.route('**/*', async () => { await waiting; throw new Error('old handler failed'); });
     pending = registered!({
       request: () => ({ postData: () => null, url: () => 'https://example.test/', method: () => 'GET', headers: () => ({}) }),

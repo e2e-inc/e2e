@@ -12,4 +12,4 @@ export default defineConfig({
 });
 ```
 
-Supports `screen` locators/actions, frames, `agent` steps, masked screenshots, sessions, and core `browser` methods (`locator`, `frameLocator`, `evaluate`, keyboard/mouse, cookies, `setViewport`, tabs, `onDialog`, `expect(browser)`). Routes, clock, video, downloads, permissions, and browser providers are not supported yet.
+Supports `screen` locators/actions, frames, `agent` steps, masked screenshots, sessions, and browser members on `context` (`evaluate`, keyboard/mouse, cookies, `setViewport`, `onDialog`, `expect(context)`), with `locator` and `frameLocator` on each screen and tabs as `context.screens()`. Routes, clock, video, downloads, permissions, and browser providers are not supported yet.

@@ -53,7 +53,6 @@ import { menuItems, pressMenuPath } from './menu.ts';
 import { nativeCombo } from './native-keys.ts';
 import { locateIn, readWindow, snapshotOf, type ReadContext, type WindowRead } from './locate.ts';
 import type { ElectronApp, ResolvedElectronOptions } from './options.ts';
-import type { WindowMatcher } from './fixtures.ts';
 import { Recorder } from './video.ts';
 import { closedScreen, ROOT_ID, Windows, type AppWindow } from './windows.ts';
 
@@ -550,12 +549,7 @@ export class ElectronSurface {
 
   // --- what the fixture asks ---
 
-  /** The app's open windows, in the order they were registered (see `Windows.open`). */
-  openWindows(): readonly AppWindow[] {
-    return this.windowList.open();
-  }
-
-  /** `electron.activeWindow()`: the window a call that names none goes to. */
+  /** The window a call that names none goes to. */
   shownWindow(): AppWindow {
     if (!this.app.running) throw this.app.notRunning();
     return this.windowList.require();
@@ -569,7 +563,7 @@ export class ElectronSurface {
   async activateWindow(window: AppWindow, operation: EngineCall): Promise<void> {
     this.failOnDialog();
     await withBudget(operation, 'activate window', async (budget) => {
-      // A call cancelled meanwhile (a waitForWindow whose trigger outlasted the step) shows no other window, one cancelled
+      // A call cancelled meanwhile shows no other window, one cancelled
       // while the window is raised included: the shown window changes last.
       budget.check();
       await window.page.bringToFront().catch(() => undefined);
@@ -607,47 +601,10 @@ export class ElectronSurface {
     await withBudget(operation, api, (budget) => budget.send(() => window.page.reload()));
   }
 
-  /** `electron.window()`: the first open window `which` matches, waited for until the operation's deadline. */
-  async findWindow(which: WindowMatcher, operation: EngineCall): Promise<AppWindow> {
-    this.failOnDialog();
-    if (!this.app.running) throw this.app.notRunning();
-    return await this.windowList.find(which, (page) => this.app.windowTitle(page), operation);
-  }
-
   /**
-   * `electron.waitForWindow()`: runs `trigger`, waits for a window that was
-   * not open before it, and makes that window the active one. The trigger is
-   * test code: its error is reported as it is.
-   */
-  async waitForWindow(trigger: () => Promise<void>, operation: EngineCall): Promise<AppWindow> {
-    this.failOnDialog();
-    if (!this.app.running) throw this.app.notRunning();
-    const before = new Set(this.windowList.open());
-    const deadline = waitDeadline(operation.timeoutMs);
-    const triggerMs = await runTrigger(trigger, deadline, 'electron.waitForWindow', operation);
-    const timedOut = (): TestError => new TestError('ACTION_FAILED', `no window opened within ${operation.timeoutMs}ms; the trigger resolved after ${triggerMs}ms`);
-    // The wait includes the trigger's own time: a window it opened after that ran out is not taken.
-    if (deadline.expired()) throw timedOut();
-    let opened: AppWindow | undefined;
-    await raceCall(() => pollCondition({
-      deadline,
-      signal: operation.signal,
-      negated: false,
-      evaluate: () => {
-        opened = this.windowList.open().find((window) => !before.has(window));
-        return Promise.resolve(opened !== undefined);
-      },
-      onTimeout: timedOut,
-    }), operation.signal, 'electron.waitForWindow');
-    if (opened === undefined) throw invalidState('the window was lost');
-    await this.activateWindow(opened, operation);
-    return opened;
-  }
-
-  /**
-   * `window.title()`: the document's title, else the OS window's for a
-   * document with none, or one that does not answer as a crashed renderer's
-   * does not. Either is a title `electron.window({ title })` matches.
+   * A screen's title: the document's, else the OS window's for a document
+   * with none, or one that does not answer as a crashed renderer's does
+   * not.
    */
   async windowTitle(window: AppWindow, operation: EngineCall): Promise<string> {
     const startedMs = Date.now();

@@ -22,16 +22,10 @@ export interface BidiFixtures {
   readonly app: BidiApp;
   readonly context: BidiContext;
   readonly screen: BidiScreen;
-  /**
-   * The browser this context drives. `browser.name` and `browser.version`
-   * are `context.metadata.browser` and `context.metadata.version`.
-   * @deprecated Use `context.<method>()` directly, such as `context.goto()` and `expect(context).toHaveURL()`.
-   */
-  readonly browser: BidiBrowser;
 }
 
 /** What a bidi target adds to each screen: `url`, `goto`, and `evaluate` as `context` has them, and selector queries. */
-export interface BidiScreenMembers extends Pick<BidiBrowser, 'url' | 'goto' | 'evaluate'> {
+export interface BidiScreenMembers extends Pick<BidiBrowserMembers, 'url' | 'goto' | 'evaluate'> {
   /** Creates a CSS or XPath locator on this screen. */
   locator(selector: string): Locator;
   /** Creates a screen query scope inside one iframe of this screen. */
@@ -45,13 +39,6 @@ export interface BidiScreenMembers extends Pick<BidiBrowser, 'url' | 'goto' | 'e
  * whichever one is active.
  */
 export interface BidiScreen extends WindowScreen, BidiScreenMembers {}
-
-/**
- * What a bidi target adds to `context`, flat: every `BidiBrowser` member but
- * `name` and `version`, which `context.metadata` holds, and the tab calls
- * `context.screens()`, `context.newScreen()`, and `context.waitForScreen()` replace.
- */
-export type BidiBrowserMembers = Omit<BidiBrowser, 'name' | 'version' | 'tabs' | 'newTab' | 'waitForPopup'>;
 
 /** What a bidi target adds to `context`: its navigation, cookies, dialogs, keyboard, and mouse, and `expect(context)`'s matchers. */
 export type BidiContextMembers = BidiBrowserMembers;
@@ -68,10 +55,6 @@ export interface BidiMetadata {
 export type BidiExtension = EngineExtension<
   BidiContextMembers,
   BidiMetadata,
-  {
-    /** @deprecated Use `context.<method>()` instead, such as `context.goto()` and `expect(context).toHaveURL()`. */
-    readonly browser: BidiBrowser;
-  },
   BidiScreenMembers,
   'opens',
   BidiApp
@@ -118,7 +101,7 @@ export interface CookieFilter {
   path?: string | RegExp;
 }
 
-/** The `expect(context)` matchers, which `expect(browser)` has too. */
+/** The `expect(context)` matchers. */
 export interface BidiBrowserExpectation {
   /** Inverts the matcher. */
   readonly not: BidiBrowserExpectation;
@@ -143,43 +126,16 @@ export interface FrameScreen extends Screen {
 }
 
 /**
- * One tab of the context: its first, one the app opened, or one
- * `browser.newTab` opened. The same tab is the same object for the whole
- * context.
- * @deprecated Use the tab as a screen: `context.screens()`, `context.waitForScreen()`, and `context.newScreen()` give a `BidiScreen`. Removed no earlier than June 7, 2027.
+ * What a bidi target adds to `context`, flat: what the browser context
+ * does over WebDriver BiDi. Navigation, reads, `evaluate`, the keyboard and
+ * mouse, and `expect(context)` act on the active tab, while `screen` stays
+ * on the first one; cookies and dialog handlers cover every tab of the
+ * context. Tabs are screens: `context.screens()`,
+ * `context.waitForScreen()`, and `context.newScreen()`. Selector queries
+ * are each screen's: `screen.locator` and `screen.frameLocator`. The
+ * browser's name and version are in `context.metadata`.
  */
-export interface BidiBrowserTab {
-  /** Returns the tab's current URL. */
-  url(): Promise<string>;
-  /** Returns the tab's current title. */
-  title(): Promise<string>;
-  /** Whether this is the active tab, the one `expect(context)`, the agent, and the browser's page methods act on. */
-  isActive(): boolean;
-  /** Whether the tab has closed. */
-  isClosed(): boolean;
-  /** Makes this the active tab. Rejects with `ACTION_FAILED` when it has closed. */
-  activate(): Promise<void>;
-  /** Closes the tab. When it was the active tab, the tab before it becomes active. */
-  close(): Promise<void>;
-}
-
-/**
- * The deprecated `browser` fixture: the browser a context drives over
- * WebDriver BiDi, showing one active tab. Its members are on `context`
- * itself, and `name` and `version` are in `context.metadata`.
- * Navigation, reads, `evaluate`, the keyboard and
- * mouse, and `expect(context)` act on the active tab, while `screen`
- * stays on the first one; cookies and dialog handlers cover every tab of the
- * context. A tab the app opens joins `tabs()` but does not become active on
- * its own: `waitForPopup` makes the tab its trigger opens active, and
- * `activate` any other. Selector queries are each screen's:
- * `screen.locator` and `screen.frameLocator`.
- */
-export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
-  /** The browser the engine launched: the `bidi({ browser })` value. */
-  readonly name: BrowserName;
-  /** The version the running browser reports, such as `158.0.8127.107`. */
-  readonly version: string;
+export interface BidiBrowserMembers extends Expectable<BidiBrowserExpectation> {
   /** Navigates to an allowed URL; resolves once the page loaded, or once its DOM is parsed with `waitUntil: 'domcontentloaded'`. */
   goto(url: string, options?: { waitUntil?: 'load' | 'domcontentloaded'; timeout?: number }): Promise<void>;
   /** Reloads the current document. */
@@ -212,21 +168,6 @@ export interface BidiBrowser extends Expectable<BidiBrowserExpectation> {
   setViewport(size: { width: number; height: number }): Promise<void>;
   /** Registers a context-scoped dialog handler and returns an unsubscribe function. */
   onDialog(handler: DialogHandler): Promise<() => Promise<void>>;
-  /**
-   * Returns the open tabs, in the order they opened.
-   * @deprecated Use `context.screens()`. Removed no earlier than June 7, 2027.
-   */
-  tabs(): readonly BidiBrowserTab[];
-  /**
-   * Runs a trigger and waits for the tab it opens, then resolves with that tab once it is the active tab.
-   * @deprecated Use `context.waitForScreen()`, and `activate()` on the screen it gives when the agent or `context` must act on it. Removed no earlier than June 7, 2027.
-   */
-  waitForPopup(trigger: () => Promise<void>, options?: { timeout?: number }): Promise<BidiBrowserTab>;
-  /**
-   * Opens a blank tab of the context, sharing its cookies and storage, and makes it the active tab.
-   * @deprecated Use `context.newScreen()`, and `activate()` on the screen it gives. Removed no earlier than June 7, 2027.
-   */
-  newTab(): Promise<BidiBrowserTab>;
   /** Viewport-level keyboard, for whatever has focus. */
   readonly keyboard: {
     /** Sends one key, with its modifiers: `'Escape'`, `'ControlOrMeta+A'`, `'Shift+Tab'`. */

@@ -1,6 +1,6 @@
 /** Compile-time contracts for collecting a batch from one download trigger. */
-import type { Browser } from '../../src/index.ts';
-declare const browser: Browser;
+import type { BrowserMembers } from '../../src/index.ts';
+declare const browser: BrowserMembers;
 void (browser.waitForDownloads(async () => undefined, { count: 2 }) satisfies Promise<readonly { path: string; absolutePath: string; suggestedFilename: string }[]>);
 // @ts-expect-error a batch must name the expected count
 void browser.waitForDownloads(async () => undefined, {});

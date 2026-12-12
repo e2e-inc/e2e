@@ -151,7 +151,7 @@ export function electronHandle(surface: ElectronSurface): EngineSessionHandle<El
       startVideo: (call) => surface.startVideo(call),
       stopVideo: () => surface.stopVideo(),
     },
-    extend: (step, screen) => electronExtension(surface, step, screen),
+    extend: (step) => electronExtension(surface, step),
     dispose: (disposeOptions) => surface.dispose(disposeOptions),
   };
 }

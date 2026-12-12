@@ -8,7 +8,7 @@
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineCall } from '@e2e-dev/core/engine';
-import { surfaceOf, type Browser, type BrowserClock, type WebEngine } from '../../src/index.ts';
+import { surfaceOf, type BrowserMembers, type BrowserClock, type WebEngine } from '../../src/index.ts';
 import { selectorNode } from '../../src/locators.ts';
 import type { PlaywrightSurface } from '../../src/surface.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
@@ -34,7 +34,7 @@ describe('context.clock', () => {
 
   /** Runs `body` on one handle of a fresh worker, with no page open yet. */
   async function inAttempt(
-    body: (engine: WebEngine, handle: PlaywrightSurface, clock: BrowserClock, browser: Browser) => Promise<void>,
+    body: (engine: WebEngine, handle: PlaywrightSurface, clock: BrowserClock, browser: BrowserMembers) => Promise<void>,
     timeoutMs = 30_000,
   ): Promise<void> {
     const { engine, worker } = await startWorker({}, { app: appAt(`${app.url}/`) });

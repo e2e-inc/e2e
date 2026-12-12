@@ -104,6 +104,25 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     expect(fake.stats()).toMatchObject({ opens: 1, closes: 1, disposes: 1 });
   });
 
+  it('refuses an engine\'s context member named then, which would hijack await launch()', async () => {
+    const fake = createFakeEngine({
+      scene: shop,
+      // oxlint-disable-next-line unicorn/no-thenable -- the engine's thenable member is the case under test
+      extend: () => () => ({ context: { then: () => undefined } }),
+    });
+    await expect(host(fake.engine, { app: FAKE_APP })).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('the engine\'s context member "then" would make the context a thenable') });
+  });
+
+  it('adds the engine\'s screen members to the one screen of an engine without screens, and refuses a then there', async () => {
+    const framed = createFakeEngine({ scene: shop, extend: () => () => ({ screen: (_screen, info) => ({ frame: () => info.first }) }) });
+    const context = await host(framed.engine, { app: FAKE_APP }) as FakeContext & { screen: { frame(): boolean } };
+    expect(context.screen.frame()).toBe(true);
+    await context.close();
+    // oxlint-disable-next-line unicorn/no-thenable -- the engine's thenable member is the case under test
+    const thenable = createFakeEngine({ scene: shop, extend: () => () => ({ screen: () => ({ then: () => undefined }) }) });
+    await expect(host(thenable.engine, { app: FAKE_APP })).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('the engine\'s screen member "then" would make the screen a thenable') });
+  });
+
   it('retires the worker when a launch whose fixtures failed cannot end its attempt', async () => {
     const fake = createFakeEngine({ onClose: () => { throw new Error('isolation did not close'); }, platform: 'kiosk' });
     const resolved = resolveProjectConfig({ targets: [{ name: 'kiosk', engine: fake.engine, app: FAKE_APP }] }, { projectRoot: dir, env: {} });

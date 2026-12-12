@@ -1,7 +1,7 @@
 /** Compile-time assertions for media emulation: the features and values `web()` and `context.emulateMedia` take. */
-import { web, type Browser } from '../../src/index.ts';
+import { web, type BrowserMembers } from '../../src/index.ts';
 
-declare const browser: Browser;
+declare const browser: BrowserMembers;
 void browser.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
 void browser.emulateMedia({ reducedMotion: 'no-preference' });
 void browser.emulateMedia({});

@@ -1,6 +1,6 @@
 /** Compile-time assertions for the handle `electron()` returns. */
 import { expect, test as baseTest } from 'e2e';
-import { electron, test, type Electron, type ElectronContextMembers, type ElectronScreen } from '../../src/index.ts';
+import { electron, test, type ElectronContextMembers, type ElectronScreen } from '../../src/index.ts';
 
 // A literal platform keeps a config-typed `test` narrowing on `platform`: a
 // `string` one would widen every target's `platform` to `string`.
@@ -16,7 +16,7 @@ test('a window the app opens on its own is a screen, waited for by title or URL'
 
 test('what the app does is flat on context', async ({ context }) => {
   void (context satisfies ElectronContextMembers);
-  // @ts-expect-error deprecated on arrival: `context.screens()` replaces it, so only the deprecated `electron` has it
+  // @ts-expect-error windows are screens: `context.screens()`
   void context.windows();
   // @ts-expect-error a CSS locator queries one window: `screen.locator()`
   void context.locator('#id');
@@ -29,11 +29,8 @@ test('what the app does is flat on context', async ({ context }) => {
   void context.electron;
 });
 
-test('the electron fixture keeps the same members, deprecated', async ({ electron: alias, context }) => {
-  void (alias satisfies Electron);
-  void (alias.launch === context.launch);
-  await expect(alias).toHaveURL(/index/);
-});
+// @ts-expect-error there is no electron fixture: its members are on `context`
+test('reads no electron fixture', async ({ electron: removed }) => void removed);
 
 // `context` is a test fixture, on the engine's own `test` and inferred from a config.
 // @ts-expect-error context is a test fixture: a suite hook does not get it

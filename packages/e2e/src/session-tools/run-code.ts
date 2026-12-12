@@ -2,9 +2,7 @@
  * The session's `run_code`: JavaScript run against the live app, in the
  * server's own Node process, on the objects a test body gets. `screen`,
  * `app`, `expect`, `credentials`, `secrets`, `services`, and `context` with
- * what the engine adds to it, flat (and a deprecated `browser`, `device`,
- * `electron`, or `desktop` fixture the engine keeps, as a test body still
- * gets it) are the real ones, so a line waits,
+ * what the engine adds to it, flat, are the real ones, so a line waits,
  * matches, and fails as it does in a test, and a line that passes here is
  * one a test can hold. `code-recorder.ts` stands between the code and those
  * objects only to write down the test line each call spells, for the result
@@ -46,7 +44,7 @@ const PROGRAM_TIMEOUT_MS = 300_000;
 const FILENAME = 'run_code';
 
 /** The parts of the attempt the code's objects are built from. */
-type RunCodeAttempt = Pick<StandaloneAttempt, 'agentRuntime' | 'budget' | 'session' | 'runId' | 'attemptId' | 'engineAliases'> & {
+type RunCodeAttempt = Pick<StandaloneAttempt, 'agentRuntime' | 'budget' | 'session' | 'runId' | 'attemptId'> & {
   readonly fixtures: Pick<StandaloneAttempt['fixtures'], 'app' | 'services'> & {
     /** The session's context, as a test body's: `platform`, `metadata`, `app`, `screen`, and what the engine adds (`EngineSessionHandle.extend`). */
     readonly context?: object;
@@ -170,9 +168,6 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const soft = new SoftFailures();
   const plain = (value: unknown): unknown => redacted(value, redact, (item) => recorder.textOf(item));
   const own = { ...objects(options, attempt, args.timeout, recorder, soft), console: logging(logs, plain), queueMicrotask: queueRunCodeMicrotask };
-  // In scope, but never named to the code: what it is told it has is `context`.
-  const aliases = memberAliases(own, attempt, recorder);
-  const scope = { ...aliases, ...own };
   // Aborted when the call ends the code itself, at its timeout or an error nothing caught; with the caller's cancel it is what ends the operation the code is in the middle of.
   const stop = new AbortController();
   const cut = signal === undefined ? stop.signal : AbortSignal.any([signal, stop.signal]);
@@ -186,13 +181,13 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   // The limit holds for the lines the code left running too, which the call waits for after the code returned.
   const deadline = setTimeout(() => stop.abort(), PROGRAM_TIMEOUT_MS);
   try {
-    const body = compile(args.code, Object.keys(own), Object.keys(aliases));
+    const body = compile(args.code, Object.keys(own));
     const call = asRunCodeCall(
       (cause) => {
         stray.push({ cause });
         strayed(cause);
       },
-      () => body(scope),
+      () => body(own),
     );
     end = call.end;
     // The code is left behind at a cancel, the timeout, or a stray error: it may never settle.
@@ -289,25 +284,6 @@ function objects(options: RunCodeSession, attempt: RunCodeAttempt, timeout: numb
 }
 
 /**
- * Each deprecated fixture the engine keeps (`EngineExtension.aliases`, such
- * as `browser`) under its own name, as a test body still gets it, for code
- * written that way. A member the context has too is spelled
- * `context.<method>()`, the way a test should write it now; one only the
- * alias has (`browser.newTab()`) keeps the alias, the one name it runs under.
- */
-function memberAliases(scope: Readonly<Record<string, unknown>>, attempt: RunCodeAttempt, recorder: Recorder): Record<string, unknown> {
-  const aliases: Record<string, unknown> = {};
-  const scoped = scope['context'];
-  // An engine that keeps only aliases adds nothing to `context`, which the code then does not get: each alias is spelled as itself.
-  const context = typeof scoped === 'object' && scoped !== null ? scoped : undefined;
-  for (const [name, alias] of Object.entries(attempt.engineAliases())) {
-    if (alias === undefined || Object.hasOwn(scope, name)) continue;
-    aliases[name] = recorder.wrap(alias, context === undefined ? name : 'context', false, (key) => (context !== undefined && key in context ? 'context' : name));
-  }
-  return aliases;
-}
-
-/**
  * The code's `screen`, built as a test's is (`ownScreen`): where the engine
  * addresses screens, a window screen on the first one, its `title()` and the
  * rest with it, and what the engine adds to a screen (`EngineExtension.screen`),
@@ -363,12 +339,10 @@ const HEAD_LINES = 3;
 /**
  * The code as an async function of its scope. Strict, so an assignment to a
  * name it never declared throws and leaves nothing on the server's globals.
- * `names` are declared where the code runs; `outer` (the deprecated
- * fixtures the engine keeps) a block outside it, so the code may declare
- * one, as `const browser = context`, without a clash.
+ * `names` are declared where the code runs.
  */
-function compile(code: string, names: readonly string[], outer: readonly string[] = []): (scope: Record<string, unknown>) => Promise<unknown> {
-  const head = `'use strict';${outer.length === 0 ? '' : ` const { ${outer.join(', ')} } = __scope;`} { const { ${names.join(', ')} } = __scope;`;
+function compile(code: string, names: readonly string[]): (scope: Record<string, unknown>) => Promise<unknown> {
+  const head = `'use strict'; { const { ${names.join(', ')} } = __scope;`;
   const body = `${head}\n${code}\n}`;
   try {
     return new AsyncFunction('__scope', body);

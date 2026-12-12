@@ -15,7 +15,7 @@ import type { ProjectedScreen } from './nodes.ts';
  * which macOS 27 shows over an app after a press in a SwiftUI sheet, and
  * lists first) is left out, though it may take focus: read in place of an
  * unreadable window of the app, it would let a negative assertion pass.
- * `activate()` on its window still picks it.
+ * `context.screens()` lists it, and `activate()` on its screen reads it.
  */
 export function byPreference(windows: readonly RawWindow[]): RawWindow[] {
   const rank = (window: RawWindow): number => (window.is_focused === true ? 0 : window.is_main === true ? 1 : window.visible !== false ? 2 : 3);
@@ -214,9 +214,14 @@ export class OpenWindows {
     throw closedWindow(screen);
   }
 
-  /** The windows a test can name, the first one first and the rest in the order they opened. */
+  /**
+   * The windows a test can name, the first one first and the rest in the
+   * order they opened. A dialog macOS put over the app that accessibility
+   * reads is one: `byPreference` never reads it on its own, so naming it is
+   * how a test reads or dismisses it. One only the window server lists is not.
+   */
   inOrder(windows: readonly RawWindow[]): RawWindow[] {
     const rank = (window: RawWindow): number => (window.id === this.first ? 0 : (this.ranks.get(window.id) ?? Number.MAX_SAFE_INTEGER));
-    return windows.filter(isReadable).toSorted((a, b) => rank(a) - rank(b));
+    return windows.filter((window) => window.accessible !== false).toSorted((a, b) => rank(a) - rank(b));
   }
 }

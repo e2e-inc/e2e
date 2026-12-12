@@ -41,8 +41,7 @@ test('checkout summary', async ({ screen }) => {
 
 - `context` gets the matchers its engine attaches, such as
   `expect(context).toHaveURL()` on a browser, through
-  [`expectable`](/reference/engine#expectations). The deprecated `browser`
-  and `electron` fixtures get the same ones.
+  [`expectable`](/reference/engine#expectations).
 - Every other argument gets the value matchers, a promise included. Await a
   promise before passing its result to `expect`, or check what it settles
   with through [`resolves` and `rejects`](#resolves-and-rejects).

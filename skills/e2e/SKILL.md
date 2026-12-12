@@ -113,8 +113,8 @@ examples live at https://github.com/e2e-inc/e2e/tree/main/examples.
   `secrets` from `e2e`; import `test`, `describe`, and hooks from
   `@e2e-dev/web`, `@e2e-dev/mobile`, or `@e2e-dev/desktop` when using what
   their engine adds to `context`, flat (`context.cookies()`,
-  `context.setLocale()`, `context.closeApp()`). The `browser`, `device`,
-  `desktop`, and `electron` fixtures are deprecated: write `context`.
+  `context.setLocale()`, `context.closeApp()`). There are no
+  `browser`, `device`, `desktop`, or `electron` fixtures: write `context`.
 - **Secrets:** never put secrets in test code. Declare them under
   `credentials` or `secrets` and pass `credentials.user(name).password` or
   `secrets.get(name)` only to `fill()` or `agent.act` `params`.

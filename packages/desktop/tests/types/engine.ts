@@ -1,7 +1,7 @@
 /** Compile-time assertions for the handle `desktop()` returns. */
 import { launch, type WindowScreen } from '@e2e-dev/core';
 import { test as e2eTest, type E2EConfig } from 'e2e';
-import { desktop, test, type Desktop, type DesktopFixtures } from '../../src/index.ts';
+import { desktop, test, type DesktopFixtures } from '../../src/index.ts';
 
 void (desktop().platform satisfies 'macos' | 'windows' | undefined);
 
@@ -13,18 +13,14 @@ void (fixtures.context.platform satisfies 'macos' | 'windows');
 void (fixtures.context.metadata.driverVersion satisfies string);
 // @ts-expect-error the members are flat: there is no `context.desktop`
 void fixtures.context.desktop;
-// @ts-expect-error deprecated on arrival: `context.screens()` replaces it, so only the deprecated `desktop` has it
+// @ts-expect-error the windows are screens: `context.screens()`
 void fixtures.context.windows();
 // @ts-expect-error the platform is `context.platform`, not metadata
 void fixtures.context.metadata.platform;
 // @ts-expect-error a desktop worker serves one context at a time, so its context has no create().
 void fixtures.context.create({ name: 'second' });
-// The desktop is a fixture too, deprecated: its members are on `context`.
-void (fixtures.desktop satisfies Desktop);
-test('the desktop fixture keeps the same members, deprecated', async ({ desktop: alias, context }) => {
-  void (alias satisfies Desktop);
-  void (alias.closeApp === context.closeApp);
-});
+// @ts-expect-error there is no desktop fixture: its members are on `context`
+void fixtures.desktop;
 test('a desktop context has no create()', async ({ context }) => {
   await context.keyboard.press('Enter');
   await context.close();
@@ -36,6 +32,7 @@ const launched = await launch(desktop());
 void ((await launched.screens()) satisfies readonly WindowScreen[]);
 void ((await launched.waitForScreen({ title: 'Settings' })) satisfies WindowScreen);
 void (launched.screen satisfies WindowScreen);
+void (launched.closeApp() satisfies Promise<void>);
 // @ts-expect-error the app opens its windows: a desktop context opens none of its own
 void launched.newScreen();
 const config = { targets: [{ engine: desktop(), app: { bundleId: 'com.apple.TextEdit' } }] } satisfies E2EConfig;

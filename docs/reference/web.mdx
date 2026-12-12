@@ -466,7 +466,7 @@ await app.open('/raffle');
 - A script added after the page opened runs from the next navigation or
   reload.
 - `context.addInitScript` takes the same three forms, or a function with its
-  JSON `arg`. Its overloads are on [`Browser`](#browser-interface).
+  JSON `arg`. Its overloads are on [`BrowserMembers`](#browsermembers-interface).
 
 ```ts
 export type WebInitScript = string | { readonly path: string } | (() => unknown);
@@ -585,8 +585,7 @@ A web target's `context` is the whole browser, showing one active tab. Its
 members hold the browser-only work: routes, dialogs, downloads, cookies, and
 code that runs in the page. For navigation, interactions, and checks, use
 `screen`, `app`, and `expect`. Available from `@e2e-dev/web` 0.18.0: earlier
-releases have these members on the `browser` fixture, which still works,
-deprecated, with the same members and `name` and `version`.
+releases have these members on the `browser` fixture, which is gone.
 
 - What reads or acts on a page acts on the active tab: `goto`, `reload`,
   `back`, `forward`, `url`, `title`, `waitForURL`, `evaluate`, `keyboard`,
@@ -670,8 +669,7 @@ test('exports a PDF', async ({ app, context }) => {
 ```
 
 - `metadata.browser` is `'chromium'`, `'firefox'`, or `'webkit'`, the value
-  of the [`browser`](#browser) option. The deprecated `browser` fixture has
-  the same values as `browser.name` and `browser.version`.
+  of the [`browser`](#browser) option.
 - A browser attached with [`connect`](#connect) or leased from a provider is
   always `'chromium'`: Chrome, Edge, and a CDP server that isn't Chromium,
   such as [Lightpanda](/integrations/lightpanda).
@@ -1249,59 +1247,15 @@ active tab stays where it was. When the active tab closes, the tab that
 opened it is active again, or the open tab that was active most recently
 when the opener is gone too.
 
-`tabs()`, `waitForPopup()`, `newTab()`, and `BrowserTab` are on the
-deprecated `browser` fixture only, not on `context`, and deprecated from `@e2e-dev/web` 0.18.0:
-use [`context.screens()`](/reference/context#screens),
+The screencast records the active tab, one video segment per change. A tab
+that closes itself keeps no segment. A provider's own recording covers every
+tab.
+
+The `browser` fixture's `tabs()`, `waitForPopup()`, `newTab()`, and
+`BrowserTab` are gone: use [`context.screens()`](/reference/context#screens),
 [`context.waitForScreen()`](/reference/context#waitforscreen), and
 [`context.newScreen()`](/reference/context#newscreen), and `activate()` on a
-screen to make it the active tab. They will be removed no earlier than
-June 7, 2027. They change the active tab:
-
-```ts
-const popup = await browser.waitForPopup(() =>
-  screen.getByRole('button', 'Open verification tab').tap(),
-);
-await expect(context).toHaveTitle('Verification'); // the popup is active
-await popup.close(); // the opener is active again
-```
-
-- `waitForPopup(trigger)` runs the trigger and resolves with the tab it
-  opens once that tab is active. `screen` still reads the first tab: take
-  the popup from `context.waitForScreen()` to read it. It takes the first tab the app opens
-  after the wait starts, which can be one an earlier action opened whose
-  page loaded only now.
-- `tabs()` returns the open tabs in the order they opened, the same
-  `BrowserTab` for a tab the whole attempt. A tab joins once its first page
-  loads, so two tabs one action opens are listed in the order their pages
-  load. A tab that never gets a page is never listed: a `target="_blank"`
-  link to a download, to a `mailto:` address, or to a response with no
-  content.
-- `tab.activate()` makes a tab active without closing the others. It does
-  not move `screen`.
-  `tab.close()` closes it, and when it was active, waits until the next one
-  is.
-- `newTab()` opens a blank tab in the same browser context, with the same
-  cookies and storage, and makes it active. Navigate it with `goto`.
-- A tab whose opener closed before the tab loaded is listed too, on
-  Chromium. A page a test opens through `surfaceOf(engine)` is not.
-- The screencast records the active tab, one video segment per change. A tab
-  that closes itself keeps no segment. A provider's own recording covers
-  every tab.
-
-```ts
-export interface BrowserTab {
-  url(): Promise<string>;
-  title(): Promise<string>;
-  isActive(): boolean;
-  isClosed(): boolean;
-  activate(): Promise<void>;
-  close(): Promise<void>;
-}
-```
-
-| Throws | When |
-| --- | --- |
-| `ACTION_FAILED` | `waitForPopup`: no tab opened in time. A trigger that resolved in time fails with `no tab opened within <n>ms; the trigger resolved after <m>ms`, or with `the tab the app opened did not load <url> within <n>ms` when a tab was still loading its first page. `activate`: the tab has closed. |
+screen to make it the active tab.
 
 #### `waitForDownload`
 
@@ -1934,24 +1888,21 @@ export interface WebOptions {
 }
 ```
 
-### `Browser` interface
+### `BrowserMembers` interface
 
-A web target's `context` has every member of `Browser` but `name` and
-`version` (`WebContextMembers`), which it reads from `metadata`, and the
-deprecated tab calls, which screens replace. The deprecated `browser`
-fixture is the whole `Browser`.
+A web target's `context` has every member of `BrowserMembers`
+(`WebContextMembers`). It reads the browser's name and version from
+`metadata`.
 
 ```ts
-export type WebContextMembers = Omit<Browser, 'name' | 'version' | 'tabs' | 'newTab' | 'waitForPopup'>;
+export type WebContextMembers = BrowserMembers;
 
 export interface WebMetadata {
   readonly browser: BrowserName;
   readonly version: string;
 }
 
-export interface Browser extends Expectable<BrowserExpectation> {
-  readonly name: BrowserName;
-  readonly version: string;
+export interface BrowserMembers extends Expectable<BrowserExpectation> {
   goto(
     url: string,
     options?: {
@@ -1993,9 +1944,6 @@ export interface Browser extends Expectable<BrowserExpectation> {
   emulateMedia(media: WebMedia): Promise<void>;
   setNetwork(state: 'online' | 'offline'): Promise<void>;
   onDialog(handler: DialogHandler): Promise<() => Promise<void>>;
-  tabs(): readonly BrowserTab[];
-  waitForPopup(trigger: () => Promise<void>, options?: { timeout?: number }): Promise<BrowserTab>;
-  newTab(): Promise<BrowserTab>;
   waitForDownload(
     trigger: () => Promise<void>,
     options?: { timeout?: number },

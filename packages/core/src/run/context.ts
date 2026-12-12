@@ -69,20 +69,27 @@ export type OwnScreen =
 
 /**
  * Copies an engine's members onto a core object, refusing one that would
- * replace a core member. Own properties only: `members` is a plain object
- * (`EngineExtension`), and what a prototype holds stays behind. An
- * expectation surface `expectable` attached comes along, so `expect()` of
- * the core object reaches it.
+ * replace a core member. Own properties only, symbol keys and getters
+ * included: `members` is a plain object (`EngineExtension`), and what a
+ * prototype holds stays behind. An expectation surface `expectable`
+ * attached comes along, so `expect()` of the core object reaches it.
  */
 function addMembers<T extends object>(core: T, members: object, what: string, reserved: readonly string[] = []): T {
-  for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(members))) {
-    if (name in core || reserved.includes(name)) {
-      throw new ConfigurationError('INVALID_CONFIG', `the engine's ${what} member "${name}" would replace the core one of that name; rename it`);
+  for (const key of Reflect.ownKeys(members)) {
+    const descriptor = Object.getOwnPropertyDescriptor(members, key)!;
+    if (key === expectationBrand) {
+      Object.defineProperty(core, key, descriptor);
+      continue;
     }
-    Object.defineProperty(core, name, descriptor);
+    // A `then` makes the object a thenable: `await launch()` or `await context.newScreen()` would call it instead of resolving with the object.
+    if (key === 'then') {
+      throw new ConfigurationError('INVALID_CONFIG', `the engine's ${what} member "then" would make the ${what} a thenable that await never resolves with; rename it`);
+    }
+    if (key in core || (typeof key === 'string' && reserved.includes(key))) {
+      throw new ConfigurationError('INVALID_CONFIG', `the engine's ${what} member "${String(key)}" would replace the core one of that name; rename it`);
+    }
+    Object.defineProperty(core, key, descriptor);
   }
-  const expectation = Object.getOwnPropertyDescriptor(members, expectationBrand);
-  if (expectation !== undefined) Object.defineProperty(core, expectationBrand, expectation);
   return core;
 }
 
@@ -124,11 +131,15 @@ function windowScreen(context: ScreenContext, info: EngineScreen, members: Scree
   return members === undefined ? built : addMembers(built, members(built, context, info), 'screen');
 }
 
-/** The own screen of the context over `pinned`, the screen context that names the first screen where the engine addresses screens. */
+/**
+ * The own screen of the context over `pinned`, the screen context that names
+ * the first screen where the engine addresses screens. What the engine adds
+ * to a screen is on it either way: an engine with one screen has that one.
+ */
 export function ownScreen(pinned: ScreenContext, members: ScreenMembers | undefined): OwnScreen {
-  return pinned.engine.session.windows.addressable
-    ? { windowed: true, screen: windowScreen(pinned, PINNED_SCREEN, members) }
-    : { windowed: false, screen: createScreen(pinned) };
+  if (pinned.engine.session.windows.addressable) return { windowed: true, screen: windowScreen(pinned, PINNED_SCREEN, members) };
+  const screen = createScreen(pinned);
+  return { windowed: false, screen: members === undefined ? screen : addMembers(screen, members(screen, pinned, PINNED_SCREEN), 'screen') };
 }
 
 const MATCHED = ['title', 'url'] as const satisfies readonly (keyof ScreenMatcher)[];
@@ -268,8 +279,8 @@ export function withHeldOverrides<Built extends object>(context: Built, override
   return view;
 }
 
-/** Builds the `context` of a session a `launch()` host opens. */
-export function createSessionContext(parts: ContextParts): OwnerlessContext {
+/** Builds the context `run_code` gets on a held test: named as the test's own, without the members only an owner has. */
+export function createHeldContext(parts: ContextParts): OwnerlessContext {
   const context: OwnerlessContext = {
     name: parts.name,
     target: parts.target,

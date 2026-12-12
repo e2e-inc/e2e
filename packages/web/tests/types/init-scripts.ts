@@ -1,7 +1,7 @@
 /** Compile-time assertions for `context.addInitScript`: the scripts it takes, and an argument only beside a function. */
-import type { Browser } from '../../src/index.ts';
+import type { BrowserMembers } from '../../src/index.ts';
 
-declare const browser: Browser;
+declare const browser: BrowserMembers;
 void browser.addInitScript('window.x = 1');
 void browser.addInitScript({ path: 'shim.js' });
 void browser.addInitScript(() => undefined);

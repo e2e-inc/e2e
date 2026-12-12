@@ -48,12 +48,11 @@ export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExt
       screenshot: (options, call) => surface.screenshot(options, call),
     },
     extend(step) {
-      const { members, metadata, browser } = createBrowser(surface, step, resolveUrl);
+      const { members, metadata } = createBrowser(surface, step, resolveUrl);
       return {
         context: members,
         metadata,
-        aliases: { browser },
-        screen: (screen, _info, screenStep) => ({ ...screenMembers(surface, screen, screenStep, resolveUrl) }),
+        screen: (screen, _info, screenStep) => screenMembers(surface, screen, screenStep, resolveUrl),
       };
     },
     dispose: (options) => surface.dispose(options),

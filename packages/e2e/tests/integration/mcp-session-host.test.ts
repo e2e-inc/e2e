@@ -647,18 +647,18 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(summaries[0]).toMatchObject({ projectToolCalls: 2, failedCalls: 1, errorCodes: new Map([['CANCELLED', 1]]) });
   });
 
-  it("gives run_code an engine's deprecated alias by name and its members through context, and lists none of core's own", async () => {
-    const fake = createFakeEngine({ screens: { open: true }, extend: () => () => ({ context: { default: 'kept', 'my-api': 'kept too', gadget: 'gadget' }, aliases: { device: { name: 'device' } } }) });
+  it("gives run_code an engine's members through context, and lists none of core's own", async () => {
+    const fake = createFakeEngine({ screens: { open: true }, extend: () => () => ({ context: { default: 'kept', 'my-api': 'kept too', gadget: 'gadget' } }) });
     const coded = host(() => fake);
     const opened = await coded.open({});
     const line = /^ {2}context: a test body's context: (.*); what the engine adds: (.*)\.$/m.exec(opened);
     expect(line?.[1]).toBe('platform, metadata, app, screen, screens(), waitForScreen(), newScreen()');
     expect(line?.[2]?.split(', ').toSorted()).toEqual(['default', 'gadget', 'my-api']);
     const id = sessionId(opened);
-    const ran = await coded.call(id, 'run_code', { code: "return [typeof newScreen, typeof gadget, device.name, context.default, context['my-api'], context.platform].join(' ');" }, { signal: new AbortController().signal });
+    const ran = await coded.call(id, 'run_code', { code: "return [typeof newScreen, typeof gadget, typeof device, context.default, context['my-api'], context.platform].join(' ');" }, { signal: new AbortController().signal });
     const text = ran.content.map((part) => ('text' in part ? part.text : '')).join('\n');
     expect(ran.isError === true, text).toBe(false);
-    expect(text).toMatch(/^Returned: "undefined undefined device kept kept too fake"\n/);
+    expect(text).toMatch(/^Returned: "undefined undefined undefined kept kept too fake"\n/);
     await coded.close('done');
   });
 

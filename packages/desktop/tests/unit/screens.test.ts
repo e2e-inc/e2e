@@ -288,14 +288,30 @@ describe('DesktopSurface: keys to a named window', () => {
 });
 
 describe('DesktopSurface: screens', () => {
-  it('lists the readable windows with the first one first and the rest in the order they opened', async () => {
+  it('lists the readable windows, a system dialog among them, with the first one first and the rest in the order they opened', async () => {
     const { surface, app } = await launched([{ ...PANEL, id: '99' }, MAIN, { id: '50', title: 'Siri', system: true }, { id: '60', title: 'Ghost', accessible: false }]);
     const main = { id: '101', title: 'Main', location: 'SpikeForm › Main', focused: true, first: true };
+    const siri = { id: '50', title: 'Siri', location: 'SpikeForm › Siri', focused: false, first: false };
     const panel = { id: '99', title: 'Panel', location: 'SpikeForm › Panel', focused: false, first: false };
-    expect(await surface.screens(operation())).toEqual([main, panel]);
+    expect(await surface.screens(operation())).toEqual([main, siri, panel]);
     // A window that opens later comes last whatever its place in the listing, and the others keep theirs.
     app.open = [{ id: '103' }, { ...PANEL, id: '99' }, MAIN];
     expect(await surface.screens(operation())).toEqual([main, panel, { id: '103', title: '', location: 'SpikeForm', focused: false, first: false }]);
+  });
+
+  it('reads a system dialog only once a test names it or makes its screen active, never in place of the focused window', async () => {
+    const siri = { id: '50', title: 'Siri', system: true };
+    const { surface, fake } = await launched([MAIN, { ...siri, is_focused: true }]);
+    expect((await surface.screens(operation())).map(({ id, focused }) => [id, focused])).toEqual([['101', true], ['50', false]]);
+    await surface.observe(operation(), undefined);
+    expect(read(fake)).toBe('101');
+    await surface.observe(operation('50'), undefined);
+    expect(read(fake)).toBe('50');
+    await surface.observe(operation(), undefined);
+    expect(read(fake)).toBe('101');
+    await surface.activateScreen('50', operation());
+    await surface.observe(operation(), undefined);
+    expect(read(fake)).toBe('50');
   });
 
   it('places the window an observation read among the listed ones from the listing that found it, and leaves out one window alone', async () => {

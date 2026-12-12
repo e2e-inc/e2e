@@ -1,6 +1,6 @@
 /** Compile-time assertions for route decisions: the options each one takes, and the ones it refuses at runtime too. */
 import type { WebResponse as CoreWebResponse } from '@e2e-dev/core/engine';
-import type { Browser, Dialog, PageResponse, RouteContinueOverrides, RouteFulfillResponse, RouteMatcher, WebRequest, WebResponse, WebRoute } from '../../src/index.ts';
+import type { BrowserMembers, Dialog, PageResponse, RouteContinueOverrides, RouteFulfillResponse, RouteMatcher, WebRequest, WebResponse, WebRoute } from '../../src/index.ts';
 
 ({ json: { ok: true }, contentType: 'application/vnd.quote+json' }) satisfies RouteFulfillResponse;
 ({ path: 'fixtures/quote.json', status: 201 }) satisfies RouteFulfillResponse;
@@ -30,7 +30,7 @@ import type { Browser, Dialog, PageResponse, RouteContinueOverrides, RouteFulfil
 // @ts-expect-error a route pattern takes no extra matchers
 ({ method: 'POST', url: '**/api/orders', times: 1 }) satisfies RouteMatcher;
 
-declare const browser: Browser;
+declare const browser: BrowserMembers;
 void (browser.waitForDownload(async () => {}).then(file => file.absolutePath) satisfies Promise<string>);
 void (browser.unrouteAll() satisfies Promise<void>);
 void (browser.route({ method: 'POST', url: '**/api/orders' }, () => {}) satisfies Promise<void>);

@@ -218,24 +218,20 @@ describe('desktop(): worker and handles', () => {
     await expect(handle.restart?.(call({ signal: spent }))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
   });
 
-  it('adds the desktop members to context flat, whose calls run on the open handle, and keeps desktop as the deprecated alias', async () => {
+  it('adds the desktop members to context flat, whose calls run on the open handle', async () => {
     const { worker, fake } = await started();
     const handle = await worker.open({ signal });
     await handle.restart?.(call());
     // Desktop builds no locator over the focused screen, so it never reads the one `extend` gets.
     const extension = handle.extend?.(steps, {} as Screen);
     const context = extension?.context;
-    expect(context).not.toHaveProperty('platform');
-    // Deprecated on arrival: screens replace them on `context`, so only the alias keeps them.
-    for (const deprecated of ['windows', 'window', 'waitForWindow']) expect(context).not.toHaveProperty(deprecated);
-    expect(extension?.aliases?.desktop.windows).toBeTypeOf('function');
+    expect(Object.keys(context ?? {}).toSorted()).toEqual(['closeApp', 'keyboard']);
+    expect(Object.keys(extension ?? {}).toSorted()).toEqual(['context', 'metadata']);
     expect({ ...extension?.metadata }).toEqual({ driverVersion: expect.any(String) });
-    expect(extension?.aliases?.desktop.platform).toBe('macos');
-    expect(extension?.aliases?.desktop.closeApp).toBe(context?.closeApp);
     await context?.keyboard.press('Enter');
     expect(fake.of('press').at(-1)?.args[0]).toMatchObject({ combo: 'return' });
     await handle.dispose({ signal });
-    await expect(extension?.aliases?.desktop.windows()).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await expect(context?.closeApp()).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });
 });
 
