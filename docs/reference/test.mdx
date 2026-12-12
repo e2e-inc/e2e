@@ -495,7 +495,7 @@ Returns a `test` function tied to `config`, typed with the test and worker
 fixtures of every target and [`services`](/reference/config#services) entry in
 `config`.
 
-```ts title="tests/e2e.ts"
+```ts title="tests/e2e-fixtures.ts"
 import { createTest } from 'e2e';
 import config from '../e2e.config.js';
 
@@ -509,11 +509,15 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
   `as const satisfies E2EConfig` so the target types stay inferred.
 - Chain `.extend(...)` on the returned `test` to add custom fixtures on top of
   the inferred engine and service fixtures.
-- Ties the fixture module to one config file: collecting tests or hooks
-  created from it under a different `--config` file (including a variant config
-  such as `e2e.ci.config.ts` that spreads a base config) throws
-  `COLLECTION_ERROR`. Keep CI and local differences in one config through
-  `process.env.CI` instead of variant config files.
+- If you publish the fixture from a shared package, list `@e2e-dev/core` in
+  its `dependencies` or `peerDependencies`. TypeScript can then name the
+  engine types in the package's declarations with pnpm.
+- If `--config` loads a different config, collecting tests or hooks from this
+  fixture throws `COLLECTION_ERROR`. This includes a CI config that spreads
+  the original into a new object. Avoid mutating and re-exporting the same
+  object from another file. The runner can't distinguish the two exports,
+  and the fixture types can then disagree with the target that runs.
+  Use `process.env.CI` inside one config for CI overrides.
 - In a long-lived `e2e/runner` process, restart after a mismatch error or a run
   with an inline config before running with the matching config file (this does
   not affect the CLI, `--watch`, or `e2e mcp`).
@@ -1291,7 +1295,7 @@ can run there too. The fixtures of every target are inferred from
 `e2e.config.ts` by [`createTest`](#createtest) (available from `e2e` 0.27.0) or
 the third type argument of [`test.extend`](#test-extend):
 
-```ts title="tests/e2e.ts"
+```ts title="tests/e2e-fixtures.ts"
 import { createTest } from 'e2e';
 import config from '../e2e.config.js';
 
@@ -1300,7 +1304,7 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
 ```
 
 ```ts title="tests/sign-out.e2e.ts"
-import { test } from './e2e.js';
+import { test } from './e2e-fixtures.js';
 
 test('signs out', async ({ app, context }) => {
   if (context.platform === 'ios') {

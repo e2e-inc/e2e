@@ -61,7 +61,7 @@ already has the e2e plugin, pass `--skills none --mcp none`, since the
 plugin gives both.
 
 Init adds dependencies and a `test:e2e` script to `package.json`, writes
-`e2e.config.ts` (using `defineConfig`), `tests/e2e.ts` (using
+`e2e.config.ts` (using `defineConfig`), `tests/e2e-fixtures.ts` (using
 `createTest(config)`), and example test file(s) under `tests/`, updates
 `.gitignore`, and leaves existing configs and tests alone. Re-running is safe: beside
 an existing config it writes no fixture or example test and adds the engine and

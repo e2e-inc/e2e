@@ -1,5 +1,5 @@
 import { expect } from 'e2e';
-import { test } from './e2e.js';
+import { test } from './e2e-fixtures.js';
 
 test('app opens', async ({ app, screen }) => {
   await app.open('/');

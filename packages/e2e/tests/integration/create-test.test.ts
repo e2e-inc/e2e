@@ -75,7 +75,7 @@ describe('createTest', () => {
   });
 
   it.each([1, 2])(
-    'evaluates e2e.config.ts once per process when tests/e2e.ts imports it (workers=%i)',
+    'evaluates e2e.config.ts once per process when tests/e2e-fixtures.ts imports it (workers=%i)',
     async (workers) => {
       linkWorkspacePackages(dir, 'e2e', 'core');
       const countFile = path.join(dir, 'eval-log.txt');
@@ -94,21 +94,21 @@ export default defineConfig({
   }],
 });
 `,
-        'tests/e2e.ts': `import { createTest } from 'e2e';
+        'tests/e2e-fixtures.ts': `import { createTest } from 'e2e';
 import config from '../e2e.config.js';
 
 export const test = createTest(config);
 export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
 `,
         'tests/a.e2e.ts': `import { expect } from 'e2e';
-import { test } from './e2e.js';
+import { test } from './e2e-fixtures.js';
 
 test('runs a', () => {
   expect(1).toBe(1);
 });
 `,
         'tests/b.e2e.ts': `import { expect } from 'e2e';
-import { test } from './e2e.js';
+import { test } from './e2e-fixtures.js';
 
 test('runs b', () => {
   expect(2).toBe(2);
@@ -126,7 +126,7 @@ test('runs b', () => {
     },
   );
 
-  it('evaluates tests/e2e.ts and helper modules once per process across list and run, preserving instanceof, worker fixtures, and module state', async () => {
+  it('evaluates tests/e2e-fixtures.ts and helper modules once per process across list and run, preserving instanceof, worker fixtures, and module state', async () => {
     linkWorkspacePackages(dir, 'e2e', 'core');
     const evalLog = path.join(dir, 'fixture-evals.txt');
     const helperEvalLog = path.join(dir, 'helper-evals.txt');
@@ -144,7 +144,7 @@ export default defineConfig({
   }],
 });
 `,
-      'tests/e2e.ts': `import { appendFileSync } from 'node:fs';
+      'tests/e2e-fixtures.ts': `import { appendFileSync } from 'node:fs';
 import { createTest } from 'e2e';
 import config from '../e2e.config.js';
 
@@ -172,7 +172,7 @@ export const test = createTest(config).extend({
 });
 `,
       'tests/helper.ts': `import { appendFileSync } from 'node:fs';
-import { Client, nextCounter, test } from './e2e.js';
+import { Client, nextCounter, test } from './e2e-fixtures.js';
 
 appendFileSync(${JSON.stringify(helperEvalLog)}, \`\${process.pid}\\n\`);
 
@@ -207,7 +207,7 @@ defineSharedTest('file c');
       return pids;
     };
 
-    // 1. e2e list evaluates tests/e2e.ts and tests/helper.ts once in the process.
+    // 1. e2e list evaluates tests/e2e-fixtures.ts and tests/helper.ts once in the process.
     const listed = await execFileAsync(process.execPath, [CLI, 'list'], { cwd: dir });
     expect(listed.stdout).toContain('file a');
     expect(listed.stdout).toContain('file c');
@@ -230,6 +230,27 @@ defineSharedTest('file c');
     assertOncePerProcess(evalLog);
     assertOncePerProcess(helperEvalLog);
     expect(assertOncePerProcess(workerSetupLog)).toHaveLength(2);
+  });
+
+  it('leaves the caller\'s config imports alone after list() returns', async () => {
+    linkWorkspacePackages(dir, 'e2e', 'core');
+    write({
+      'e2e.config.mjs': `import { defineEngine } from 'e2e/engine';
+export default { targets: [{ engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: ${STUB_START} }) }] };
+`,
+      'tests/example.e2e.ts': `import { createTest } from 'e2e';
+import config from '../e2e.config.mjs';
+createTest(config)('example', () => {});
+`,
+      'host.mjs': `import assert from 'node:assert/strict';
+import { list } from 'e2e/runner';
+const original = await import('./e2e.config.mjs');
+const result = await list();
+assert.equal(result.pairs.length, 1);
+assert.equal(await import('./e2e.config.mjs'), original);
+`,
+    });
+    await execFileAsync(process.execPath, ['host.mjs'], { cwd: dir });
   });
 
   it('reuses the committed config when a user resolve hook appends a query to the config URL', async () => {
@@ -258,13 +279,13 @@ export default defineConfig({
   }],
 });
 `,
-      'tests/e2e.ts': `import { createTest } from 'e2e';
+      'tests/e2e-fixtures.ts': `import { createTest } from 'e2e';
 import config from '../e2e.config.js';
 
 export const test = createTest(config);
 `,
       'tests/example.e2e.ts': `import { expect } from 'e2e';
-import { test } from './e2e.js';
+import { test } from './e2e-fixtures.js';
 
 test('works with user resolve hook', () => {
   expect(true).toBe(true);
@@ -280,7 +301,7 @@ test('works with user resolve hook', () => {
     expect(stdout).toContain('1 passed');
   });
 
-  it('reuses the committed config when tests/e2e.ts imports it through a package #imports alias', async () => {
+  it('reuses the committed config when tests/e2e-fixtures.ts imports it through a package #imports alias', async () => {
     linkWorkspacePackages(dir, 'e2e', 'core');
     write({
       'package.json': JSON.stringify({
@@ -297,13 +318,13 @@ export default defineConfig({
   }],
 });
 `,
-      'tests/e2e.ts': `import { createTest } from 'e2e';
+      'tests/e2e-fixtures.ts': `import { createTest } from 'e2e';
 import config from '#e2e-config';
 
 export const test = createTest(config);
 `,
       'tests/example.e2e.ts': `import { expect } from 'e2e';
-import { test } from './e2e.js';
+import { test } from './e2e-fixtures.js';
 
 test('works with #imports alias', () => {
   expect(true).toBe(true);
@@ -339,13 +360,13 @@ export default defineConfig({
   }],
 });
 `,
-      'tests/e2e.ts': `import { createTest } from 'e2e';
+      'tests/e2e-fixtures.ts': `import { createTest } from 'e2e';
 import config from '../e2e.config.js';
 
 export const test = createTest(config);
 `,
       'tests/example.e2e.ts': `import { expect } from 'e2e';
-import { test } from './e2e.js';
+import { test } from './e2e-fixtures.js';
 
 test('runs under alternate config', () => {
   expect(true).toBe(true);
@@ -387,12 +408,12 @@ export default defineConfig({
   }],
 });
 `,
-      'tests/e2e.ts': `import { createTest } from 'e2e';
+      'tests/e2e-fixtures.ts': `import { createTest } from 'e2e';
 import config from '../e2e.config.js';
 
 export const test = createTest(config);
 `,
-      'tests/example.e2e.ts': `import { test } from './e2e.js';
+      'tests/example.e2e.ts': `import { test } from './e2e-fixtures.js';
 
 test('runs under mcp config', () => {});
 `,
@@ -431,14 +452,14 @@ export default defineConfig({
     write({
       'package.json': JSON.stringify({ type: 'module' }),
       'e2e.config.ts': makeConfig('first'),
-      'tests/e2e.ts': `import { createTest } from 'e2e';
+      'tests/e2e-fixtures.ts': `import { createTest } from 'e2e';
 import config from '../e2e.config.js';
 
 export const targetName = config.targets[0]!.name;
 export const test = createTest(config);
 export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
 `,
-      'tests/example.e2e.ts': `import { targetName, test } from './e2e.js';
+      'tests/example.e2e.ts': `import { targetName, test } from './e2e-fixtures.js';
 
 test(\`collects \${targetName}\`, () => {});
 `,
@@ -460,7 +481,7 @@ test(\`collects \${targetName}\`, () => {});
     expect(collected2.tests.map((entry) => entry.title)).toEqual(['collects second']);
   });
 
-  it('recovers across fresh graphs (watch / mcp), keeps tests/e2e.ts and helpers at one eval across repeated list() and run(), and allows inline configs without configPath', async () => {
+  it('recovers across fresh graphs (watch / mcp), keeps tests/e2e-fixtures.ts and helpers at one eval across repeated list() and run(), and allows inline configs without configPath', async () => {
     linkWorkspacePackages(dir, 'e2e', 'core');
     const makeConfig = (name: string) => `import { defineConfig } from 'e2e';
 import { defineEngine } from 'e2e/engine';
@@ -478,7 +499,7 @@ export default defineConfig({
       'package.json': JSON.stringify({ type: 'module' }),
       'e2e.config.ts': makeConfig('primary'),
       'e2e.other.config.ts': makeConfig('other'),
-      'tests/e2e.ts': `import { appendFileSync } from 'node:fs';
+      'tests/e2e-fixtures.ts': `import { appendFileSync } from 'node:fs';
 import { createTest } from 'e2e';
 import config from '../e2e.config.js';
 
@@ -492,7 +513,7 @@ export const test = createTest(config).extend({
 export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
 `,
       'tests/helper.ts': `import { appendFileSync } from 'node:fs';
-import { test } from './e2e.js';
+import { test } from './e2e-fixtures.js';
 
 appendFileSync(${JSON.stringify(helperEvalLog)}, \`\${process.pid}\\n\`);
 
@@ -526,7 +547,7 @@ register('collects b from fixture');
     const recovered = await collect(resolvedPrimaryGraph, [], 'recover-2');
     expect(recovered.tests.map((entry) => entry.title)).toEqual(['collects a from fixture', 'collects b from fixture']);
 
-    // Default graph: repeated list() followed by run() with the same config evaluate tests/e2e.ts and tests/helper.ts once in this process.
+    // Default graph: repeated list() followed by run() with the same config evaluate tests/e2e-fixtures.ts and tests/helper.ts once in this process.
     rmSync(evalLog, { force: true });
     rmSync(helperEvalLog, { force: true });
     const listed1 = await list({ cwd: dir, config: primaryPath });
@@ -602,12 +623,12 @@ export default defineConfig({
       'package.json': JSON.stringify({ type: 'module' }),
       'e2e.config.ts': makeConfig('primary'),
       'e2e.other.config.ts': makeConfig('other'),
-      'tests/e2e.ts': `import { createTest } from 'e2e';
+      'tests/e2e-fixtures.ts': `import { createTest } from 'e2e';
 import config from '../e2e.config.js';
 
 export const test = createTest(config);
 `,
-      'tests/auth.setup.e2e.ts': `import { test } from './e2e.js';
+      'tests/auth.setup.e2e.ts': `import { test } from './e2e-fixtures.js';
 
 test.setup('sign in', { sessions: ['auth'] }, async ({ session }) => {
   await session.save('auth');
@@ -640,6 +661,43 @@ test.setup('sign in', { sessions: ['auth'] }, async ({ session }) => {
     );
   });
 
+  it('preserves sibling context types for consumers of emitted fixture declarations', async () => {
+    await execFileAsync(
+      process.execPath,
+      [CLI, 'init', '--yes', '--engine', 'web', '--gateway', 'none', '--skills', 'none', '--mcp', 'none', '--no-install'],
+      { cwd: dir },
+    );
+    linkWorkspacePackages(dir, 'e2e', 'core', 'web');
+    linkPackageModules(dir, '@types');
+    write({
+      'tests/extended.ts': `import { test as base } from 'e2e';
+import type config from '../e2e.config.js';
+
+export const test = base.extend<{}, {}, typeof config>();
+`,
+    });
+    const compiler = [TSC_BIN, '--strict', '--skipLibCheck', '--types', 'node', '--module', 'NodeNext', '--target', 'ES2023'];
+    await execFileAsync(process.execPath, [
+      ...compiler, '--declaration', '--emitDeclarationOnly', '--outDir', 'dist', 'tests/e2e-fixtures.ts', 'tests/extended.ts',
+    ], { cwd: dir });
+
+    // A recursive type can become `any` only when TypeScript writes the .d.ts.
+    for (const fixture of ['e2e-fixtures', 'extended']) {
+      write({
+        'consumer.ts': `import { test } from './dist/tests/${fixture}.js';
+
+test('guest', async ({ context }) => {
+  const guest = await context.create({ name: 'guest' });
+  await guest.cookies();
+  // @ts-expect-error a web context has no mobile device controls
+  await guest.setLocale('fr');
+});
+`,
+      });
+      await execFileAsync(process.execPath, [...compiler, '--noEmit', 'consumer.ts'], { cwd: dir });
+    }
+  });
+
   it.each([
     { name: 'bundler', module: 'ESNext', moduleResolution: 'bundler' },
     { name: 'nodenext', module: 'NodeNext', moduleResolution: 'NodeNext' },
@@ -664,7 +722,7 @@ test.setup('sign in', { sessions: ['auth'] }, async ({ session }) => {
         include: ['e2e.config.ts', 'tests/**/*.ts'],
       }),
       'tests/cross-engine.e2e.ts': `import { expect } from 'e2e';
-import { test } from './e2e.js';
+import { test } from './e2e-fixtures.js';
 
 test('narrows fixtures across engines', async ({ app, context, platform, screen }) => {
   await app.open();

@@ -82,7 +82,7 @@ import { isLoopbackHost } from '@e2e-dev/core/lib/internal/urls';
 import { planAgentInstructions } from './init/agent-instructions.ts';
 import { findRegisteredMcpFiles, linkOnPath, planMcpRegistration } from './init/mcp-config.ts';
 import { addDependencies, addScripts, declaresDependency, describeManifestError, readPackage, serializePackage } from './init/package.ts';
-import { createScaffold, runnerDependency, type NonEmpty, type ScaffoldModel } from './init/scaffold.ts';
+import { createScaffold, runnerDependency, TEST_FIXTURE_NAME, type NonEmpty, type ScaffoldModel } from './init/scaffold.ts';
 import { planGitignore, writeChanges, type PlannedFile } from './init/write.ts';
 import { MISSING_SKILL_MESSAGE, readSkillFiles } from './skill.ts';
 import { playWordmark } from './wordmark.ts';
@@ -383,7 +383,7 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
     clack.log.warn(`Found ${framework.framework}, but ${framework.reason}; set app.url and app.command in e2e.config.ts, see ${DOCS_URL}${framework.docs}`);
   }
   // The typed test fixture and examples belong to a new config: beside an existing one, files that are gone were deleted on purpose.
-  const fixturePath = path.join(cwd, 'tests', 'e2e.ts');
+  const fixturePath = path.join(cwd, 'tests', `${TEST_FIXTURE_NAME}.ts`);
   const fixtureRelative = posixRelative(cwd, fixturePath);
   const testsDir = path.dirname(fixturePath);
   if (example === undefined && newEngines !== undefined) {
@@ -411,9 +411,9 @@ export async function init(root: string, options: InitOptions = {}): Promise<Ini
         return done('invalid-project', 2);
       }
     }
-    // Check sibling extensions (`e2e.tsx`, `e2e.js`, `e2e.jsx`, etc.) too: writing `tests/e2e.ts` beside them breaks `./e2e.js` resolution on Node and Bun.
-    for (const name of ['e2e.ts', 'e2e.tsx', 'e2e.js', 'e2e.jsx', 'e2e.mts', 'e2e.mjs', 'e2e.cts', 'e2e.cjs']) {
-      const candidate = path.join(testsDir, name);
+    // A sibling with another extension can change which module the generated examples import.
+    for (const extension of ['ts', 'tsx', 'js', 'jsx', 'mts', 'mjs', 'cts', 'cjs']) {
+      const candidate = path.join(testsDir, `${TEST_FIXTURE_NAME}.${extension}`);
       if (existsSync(candidate) || linkOnPath(cwd, candidate) !== undefined) {
         clack.log.error(`${posixRelative(cwd, candidate)} already exists; move or remove it before running e2e init`);
         return done('invalid-project', 2);

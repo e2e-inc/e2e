@@ -117,6 +117,7 @@ const freshness = freshnessSlot.get(globalThis) ?? {
 };
 freshnessSlot.set(globalThis, freshness);
 const { atWork, keys, graphs } = freshness;
+
 /** Active `loadConfigModule` scope: captures the canonical resolved entry URL. */
 interface LoadingConfigScope {
   readonly key: string;
@@ -219,6 +220,7 @@ export function importFreshModule(absolutePath: string, key: string, graph: stri
   return atWork.run(key, () => import(url.href));
 }
 
+/** Resolves symlinks for a config's cache key, keeping the absolute path if the file is gone. */
 function realFileOrSame(file: string): string {
   try {
     return realpathSync(file);
@@ -230,7 +232,7 @@ function realFileOrSame(file: string): string {
 /**
  * Evaluates a config module afresh and returns a `commit` callback that
  * records its resolved URL once default-export validation succeeds, so project
- * files (such as `tests/e2e.ts`) importing that exact config file receive
+ * files (such as `tests/e2e-fixtures.ts`) importing that exact config file receive
  * the same module instance instead of evaluating it a second time.
  */
 export function importFreshConfigModule(
@@ -269,7 +271,8 @@ function reuseLoadedConfig(specifier: string, parentURL: string | undefined, gra
     }
     return resolution;
   }
-  if (loadedConfigs.byFile.size === 0 || parentURL?.startsWith('file:') !== true || !resolution.url.startsWith('file:')) return resolution;
+  // The hooks stay installed after list() or run() returns. Leave the host's own imports alone.
+  if (atWork.getStore() === undefined || loadedConfigs.byFile.size === 0 || parentURL?.startsWith('file:') !== true || !resolution.url.startsWith('file:')) return resolution;
   // A leading `#` is a package subpath import (`#e2e-config`), not a URL fragment.
   if (specifier.includes('?') || specifier.indexOf('#', 1) !== -1) return resolution;
   const child = new URL(resolution.url);

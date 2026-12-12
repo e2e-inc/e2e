@@ -314,13 +314,13 @@ export default defineConfig({
   }],
 });
 `,
-      'tests/e2e.ts': `import { createTest } from 'e2e';
+      'tests/e2e-fixtures.ts': `import { createTest } from 'e2e';
 import config from '../e2e.config.js';
 
 export const test = createTest(config);
 `,
       'tests/example.e2e.ts': `import { expect } from 'e2e';
-import { test } from './e2e.js';
+import { test } from './e2e-fixtures.js';
 
 test('runs under matching config on Bun', ({ platform }) => {
   expect(platform).toBe('test');
@@ -355,13 +355,13 @@ export default defineConfig({
   }],
 });
 `,
-      'tests/e2e.ts': `import { createTest } from 'e2e';
+      'tests/e2e-fixtures.ts': `import { createTest } from 'e2e';
 import config from '../e2e.config.js';
 
 export const test = createTest(config);
 `,
       'tests/example.e2e.ts': `import { expect } from 'e2e';
-import { test } from './e2e.js';
+import { test } from './e2e-fixtures.js';
 
 test('runs under alternate config on Bun', () => {
   expect(true).toBe(true);

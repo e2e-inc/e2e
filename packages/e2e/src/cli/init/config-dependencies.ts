@@ -101,7 +101,7 @@ const CREATE_TEST_SINCE = parseVersion('0.27.0')!;
 /**
  * Returns the pinned `e2e` spec when `manifest` declares a semver range that
  * admits no release `>= 0.27.0` (predating `createTest()`), so `e2e init`
- * refuses to scaffold `tests/e2e.ts` against an incompatible runner.
+ * refuses to scaffold `tests/e2e-fixtures.ts` against an incompatible runner.
  * Non-semver specs (`workspace:*`, `latest`, git URLs) and ranges admitting
  * `>= 0.27.0` return undefined.
  */

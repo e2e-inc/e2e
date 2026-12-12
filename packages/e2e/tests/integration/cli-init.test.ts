@@ -130,6 +130,16 @@ describe('initializing standalone projects', () => {
     expect(readFileSync(path.join(dir, '.mcp.json'), 'utf8')).toBe(original);
   });
 
+  it('collects the generated example when bare imports also resolve against the tests directory', async () => {
+    mkdirSync(path.join(dir, 'tests'));
+    writeFileSync(path.join(dir, 'tests/tsconfig.json'), JSON.stringify({ compilerOptions: { paths: { '*': ['./*'] } } }));
+    await execFileAsync(process.execPath, [CLI, 'init', '--yes', '--gateway', 'none', '--skills', 'none', '--mcp', 'none', '--no-install'], { cwd: dir });
+    linkPackages('e2e', 'web');
+
+    const { stdout } = await execFileAsync(process.execPath, [CLI, 'list'], { cwd: dir });
+    expect(stdout).toContain('app opens');
+  });
+
   it.each([undefined, 'http://localhost:4173'])(
     'loads the generated config and collects its example with APP_URL=%s',
     async (appUrl) => {
@@ -182,7 +192,7 @@ describe('initializing standalone projects', () => {
     writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', devDependencies: scaffold.dependencies }));
     writeFileSync(path.join(dir, 'e2e.config.ts'), scaffold.config);
     mkdirSync(path.join(dir, 'tests'));
-    writeFileSync(path.join(dir, 'tests', 'e2e.ts'), scaffold.fixture);
+    writeFileSync(path.join(dir, 'tests', 'e2e-fixtures.ts'), scaffold.fixture);
     for (const test of scaffold.tests) writeFileSync(path.join(dir, 'tests', `${test.name}.e2e.ts`), test.content);
     linkPackages('e2e', 'mobile');
     linkModules('ai');
@@ -209,7 +219,7 @@ describe('initializing standalone projects', () => {
     writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', devDependencies: scaffold.dependencies }));
     writeFileSync(path.join(dir, 'e2e.config.ts'), scaffold.config);
     mkdirSync(path.join(dir, 'tests'));
-    writeFileSync(path.join(dir, 'tests', 'e2e.ts'), scaffold.fixture);
+    writeFileSync(path.join(dir, 'tests', 'e2e-fixtures.ts'), scaffold.fixture);
     for (const test of scaffold.tests) writeFileSync(path.join(dir, 'tests', `${test.name}.e2e.ts`), test.content);
     linkPackages('e2e', 'web', 'mobile');
 

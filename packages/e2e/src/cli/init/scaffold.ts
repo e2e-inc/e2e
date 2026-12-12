@@ -109,21 +109,29 @@ function targetsConfig(engines: NonEmpty<EnginePreset>, app: ScaffoldApp | undef
   ].join('\n');
 }
 
+/** A local e2e.ts would shadow the e2e package under a wildcard tsconfig path mapping. */
+export const TEST_FIXTURE_NAME = 'e2e-fixtures';
+
 /**
  * The example tests. One engine writes `tests/example.e2e.ts`; several write
  * one file per engine, each test scoped to its engine's platform so the other
  * engines' targets skip it.
  */
 function exampleTests(engines: NonEmpty<EnginePreset>, ai: boolean): ScaffoldTest[] {
-  const [engine, ...others] = engines;
-  if (others.length === 0) return [{ name: 'example', content: engine.example('') + (ai ? engine.aiExample('') : '') }];
+  const imports = `import { expect } from 'e2e';
+import { test } from './${TEST_FIXTURE_NAME}.js';
+
+`;
   return engines.map((preset) => {
-    const options = `{ platforms: ['${preset.platform}'] }, `;
-    return { name: preset.file, content: preset.example(options) + (ai ? preset.aiExample(options) : '') };
+    const options = engines.length === 1 ? '' : `{ platforms: ['${preset.platform}'] }, `;
+    return {
+      name: engines.length === 1 ? 'example' : preset.file,
+      content: imports + preset.example(options) + (ai ? preset.aiExample(options) : ''),
+    };
   });
 }
 
-/** The local typed `test` module written to `tests/e2e.ts`. */
+/** The local typed `test` module written to `tests/e2e-fixtures.ts`. */
 const TEST_FIXTURE = `import { createTest } from 'e2e';
 import config from '../e2e.config.js';
 
