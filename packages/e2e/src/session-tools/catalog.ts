@@ -27,7 +27,7 @@ import { grammarTools } from '@e2e-dev/core/lib/agent/primitives';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { LocatorExpression, SemanticNode, TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
-import { relativeToProjectRoot } from '@e2e-dev/core/lib/internal/paths';
+import { projectEntry } from '@e2e-dev/core/lib/internal/paths';
 import { artifactFile, requireScreenshot } from '@e2e-dev/core/lib/run/artifacts';
 import { describeExpression, roleQuery, testIdQuery, textQuery } from '@e2e-dev/core/lib/locator/expression';
 import type { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
@@ -146,20 +146,24 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
 /**
  * Saves the engine's masked screenshot, the one `app.screenshot` keeps, to
  * `file` resolved against the project root, and returns the absolute path.
- * As with `upload`, a path outside the project or under a hidden directory
- * is refused.
+ * As with `upload`, the path is checked as the filesystem spells it
+ * (`projectEntry`) and the file is written to that spelling; a path outside
+ * the project or under a hidden directory is refused.
  */
 async function saveScreenshot(
   options: Pick<CatalogOptions, 'projectRoot' | 'session' | 'locator' | 'redaction'>,
   attemptDir: string,
   file: string,
 ): Promise<string> {
-  const destination = path.resolve(options.projectRoot, file);
-  const relative = relativeToProjectRoot(options.projectRoot, destination);
-  if (relative === undefined) throw new ConfigurationError('POLICY_DENIED', `${JSON.stringify(file)} is outside the project root; screenshots are saved inside the project`);
-  if (relative.split(path.sep).some((segment) => segment.startsWith('.'))) {
+  const found = projectEntry(options.projectRoot, path.resolve(options.projectRoot, file));
+  if (found === 'outside') throw new ConfigurationError('POLICY_DENIED', `${JSON.stringify(file)} is outside the project root; screenshots are saved inside the project`);
+  if (found === 'unresolvable') {
+    throw new ConfigurationError('INVALID_ARGUMENT', `${JSON.stringify(file)} cannot be resolved under the project root (a symlink loop, an unreadable directory, or a malformed name)`);
+  }
+  if (found === 'hidden') {
     throw new ConfigurationError('POLICY_DENIED', `${JSON.stringify(file)} is a hidden file or sits under a hidden directory; screenshots are never saved there`);
   }
+  const { onDisk: destination, relative } = found;
   if (options.redaction.redact(relative) !== relative) {
     throw new ConfigurationError('POLICY_DENIED', 'screenshot paths cannot contain a secret value');
   }
