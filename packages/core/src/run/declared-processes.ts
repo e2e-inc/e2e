@@ -14,6 +14,8 @@ export interface DeclaredCommand {
   readonly command: SpawnedCommand;
   /** The readiness probe of the first declaring target; a shared server is up when it answers. */
   readonly readyUrl: string;
+  /** The first target's assigned port when its app URL asked for port 0. */
+  readonly assignedPort?: number;
   /** The command's identity: how it spawns, not where it is probed. A URL declared with port 0 spawns with its allocated port, so each allocation is its own. */
   readonly key: string;
   /** Every target whose work depends on this command. */
@@ -29,7 +31,7 @@ export function declaredCommands(targets: readonly ResolvedTarget[], envs: Reado
   const commands = new Map<string, DeclaredCommand & { targetNames: string[] }>();
 
   for (const target of targets) {
-    const { command: declared, readyUrl } = target.app;
+    const { command: declared, readyUrl, portRequest } = target.app;
 
     if (declared === undefined || readyUrl === undefined) {
       continue;
@@ -43,7 +45,8 @@ export function declaredCommands(targets: readonly ResolvedTarget[], envs: Reado
     if (existing !== undefined) {
       existing.targetNames.push(target.name);
     } else {
-      commands.set(key, { label: `target "${target.name}" command`, command, readyUrl, key, targetNames: [target.name] });
+      const assignedPort = portRequest?.port;
+      commands.set(key, { label: `target "${target.name}" command`, command, readyUrl, key, targetNames: [target.name], ...(assignedPort === undefined ? {} : { assignedPort }) });
     }
   }
 

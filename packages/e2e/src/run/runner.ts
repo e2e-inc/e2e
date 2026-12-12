@@ -44,7 +44,7 @@ import { failureLine } from '../report/format.ts';
 import { foldLastRun } from '../report/fold.ts';
 import { writeJsonReport } from '../report/write.ts';
 import { toEventAttempt, toEventResult, type CollectedTestInfo, type RunEventSink, type RunExitCode, type RunStatus, type RunEventFact, type SetupOutcome, type SetupStep } from './events.ts';
-import { allocateAppPorts } from './app-ports.ts';
+import { allocateAppPorts, type AllocatedPorts } from './app-ports.ts';
 import { inProcessSpawner } from './in-process.ts';
 import { cleanupErrorsOf, someSkippedAfterFailure, tracedResultIds, type ResultRecord, type RunError, type SerialGroupRecord } from '@e2e-dev/core/lib/run/records';
 import { runUnits, type TargetFailure } from './scheduler.ts';
@@ -547,12 +547,18 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   const reserveStdoutFor = (reporters: readonly Reporter[]): void => {
     if (reporters.some((reporter) => builtinId(reporter) === 'json')) processOutput?.reserveStdout();
   };
+  let allocation: AllocatedPorts<ResolvedRunConfig> | undefined;
+  /** Releases reservations even when the run exits before entering its execution body. */
+  const releaseAppPorts = (): void => allocation?.release();
+  using appPorts = { [Symbol.dispose]: releaseAppPorts, release: releaseAppPorts };
   const loadConfig = async (): Promise<ResolvedRunConfig> => {
     const config = await loadRunConfig(options, cwd, env, runCli, graph);
     // Before what the config printed while it loaded is released.
     reserveStdoutFor(config.reporters);
     registerStaticSecrets(config.allSecrets);
-    return allocateAppPorts(config);
+    const signals = [options.interruptSignal, options.forceSignal].filter((signal) => signal !== undefined);
+    allocation = await allocateAppPorts(config, AbortSignal.any(signals));
+    return allocation.config;
   };
   const loaded = await debug
     .time('config.load', () => (processOutput === undefined ? loadConfig() : processOutput.withholdDuring(loadConfig)))
@@ -938,6 +944,10 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   // Settled once, before the header: the header names what --target
   // selected, and an unknown --target fails the run once it begins.
   const selected = selectRunTargets(config.targets, options.targetIds);
+  const selectedNames = new Set(selected.targets?.map((target) => target.name));
+  for (const [name, reservation] of allocation?.reservations ?? []) {
+    if (!selectedNames.has(name)) reservation.release();
+  }
   emit({
     type: 'run-started',
     runId,
@@ -1194,8 +1204,11 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       const serviceValues = copyServiceValues(services.wire, services.call);
       // The in-memory tests' agents replace the config's of the same name, as `explore` replaces the one it explores as.
       checkAgentTools(options.tests?.agents === undefined ? config.agents : new Map([...config.agents, ...options.tests.agents]), serviceValues);
-      processes = await startDeclaredProcesses(targets, config.projectRoot, processHooks, interrupted, debug, { services: serviceValues });
+      processes = await startDeclaredProcesses(targets, config.projectRoot, processHooks, interrupted, debug, {
+        services: serviceValues, reservations: allocation?.reservations,
+      });
     }
+    appPorts.release();
 
     // A run cancelled while the app was starting runs no test: the interrupt
     // alone decides the outcome.
@@ -1380,6 +1393,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       await executeRun();
     } catch (cause) {
       recordFailure(cause);
+    } finally {
+      appPorts.release();
     }
     for (const result of pendingNonRun) recordResult(result);
     // Engines finish first: every worker is gone, and what `prepare` leased

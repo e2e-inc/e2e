@@ -51,6 +51,7 @@ describe('declaredCommands', () => {
         label: 'target "t0" command',
         command: { executable: 'pnpm', args: ['dev', '--port', '4321'], env: { PORT: '4321' } },
         readyUrl: 'http://127.0.0.1:4321/',
+        assignedPort: 4321,
         key: expect.any(String),
         targetNames: ['t0', 't1'],
       },

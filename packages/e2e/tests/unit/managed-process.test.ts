@@ -1,5 +1,6 @@
 /** ManagedProcess: the readiness wait honours the run's interrupt, `reuseExisting` attaches. */
 
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -10,7 +11,72 @@ import { ManagedProcess, stopsSettled } from '@e2e-dev/core/lib/run/managed-proc
 import type { SpawnedCommand } from '@e2e-dev/core/lib/config/command';
 import { freePort } from '../helpers/free-port.ts';
 
+vi.mock('node:child_process', { spy: true });
+
 describe('ManagedProcess', () => {
+  it('skips preflight on the held endpoint and releases it before spawn', async () => {
+    const spawnSpy = vi.mocked(spawn).mockClear();
+    let held = true;
+    const release = vi.fn(() => { held = false; });
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response());
+    const app = new ManagedProcess('app.command', {
+      executable: process.execPath,
+      args: ['-e', 'setInterval(() => {}, 1000)'],
+      shutdownTimeout: 1_000,
+    }, process.cwd(), { readyUrl: 'http://127.0.0.1:4321/health' }, {
+      assignedPort: 4321,
+      reservations: [{ host: '127.0.0.1', port: 4321, get held() { return held; }, release }],
+    });
+    try {
+      await app.start();
+      expect(app.spawned).toBe(true);
+      expect(release).toHaveBeenCalledExactlyOnceWith();
+      expect(spawnSpy).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledBefore(spawnSpy);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(spawnSpy).toHaveBeenCalledBefore(fetch);
+    } finally {
+      fetch.mockRestore();
+      await app.stop();
+    }
+  });
+
+  it.each([
+    ['http://127.0.0.1:4322/', false],
+    ['http://127.0.0.2:4321/', false],
+    ['https://example.test:4321/', false],
+    ['http://[::1]:4321/', false],
+    ['http://[::ffff:127.0.0.1]:4321/', true],
+    ['http://localhost:4321/', true],
+    ['http://localhost.:4321/', true],
+  ])(
+    'preflights a different readiness endpoint %s and reports the runner-picked port',
+    async (readyUrl, sharesListener) => {
+      const release = vi.fn();
+      const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response());
+      const app = new ManagedProcess('app.command', { executable: process.execPath }, process.cwd(), { readyUrl }, {
+        ci: true,
+        assignedPort: 4321,
+        reservations: [{ host: '127.0.0.1', port: 4321, held: true, release }],
+      });
+      try {
+        await expect(app.start()).rejects.toMatchObject({
+          code: 'APP_ALREADY_RUNNING',
+          message: `${readyUrl} answered before app.command started. Another process or a service of this run is serving it. e2e picked app port 4321 for this target. Check that readyUrl points to the intended app.`,
+        });
+        expect(app.spawned).toBe(false);
+        if (sharesListener) {
+          expect(release).toHaveBeenCalledBefore(fetch);
+        } else {
+          expect(release).not.toHaveBeenCalled();
+        }
+      } finally {
+        fetch.mockRestore();
+        await app.stop();
+      }
+    },
+  );
+
   it('does not report planned shutdown or a successful one-shot command as an unexpected exit', async () => {
     const unexpectedExit = vi.fn();
     const ready = vi.fn();

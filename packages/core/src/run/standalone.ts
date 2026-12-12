@@ -12,7 +12,7 @@ import { classifyError, InfrastructureError, serializeError, type SerializedErro
 import { uuidv7 } from '../internal/ids.ts';
 import { WorkerEngine, type WorkerEngineOptions } from './worker-engine.ts';
 import type { SessionEvent } from '../engine/session.ts';
-import type { AppProcesses } from './managed-process.ts';
+import type { AppProcesses, PortReservation } from './managed-process.ts';
 import { outputLayout } from './output.ts';
 import type { ProcessPool } from './process-pool.ts';
 import { PreparedEngines, startDeclaredProcesses, type ProcessHooks } from './provision.ts';
@@ -30,6 +30,7 @@ export interface StandaloneHostOptions {
   readonly env: NodeJS.ProcessEnv;
   readonly signal: AbortSignal;
   readonly processes?: ProcessPool | undefined;
+  readonly reservations?: ReadonlyMap<string, PortReservation> | undefined;
   /**
    * Service values passed to `app.command.env` as `services` and exposed by
    * the `services` fixture. Empty unless set.
@@ -186,7 +187,9 @@ async function startWorker<Engine extends WorkerEngine>(options: StandaloneHostO
       // A session on the dead process fails its next step; the notice says why, with recent output when the command sets `log`.
       commandExited: (_targets, cause) => notice('app', cause.message, 'warning'),
     };
-    processes = await startDeclaredProcesses([target], config.projectRoot, hooks, signal, debug, { services: options.services, pool: options.processes });
+    processes = await startDeclaredProcesses([target], config.projectRoot, hooks, signal, debug, {
+      services: options.services, pool: options.processes, reservations: options.reservations,
+    });
     if (signal.aborted) throw cancelled();
     const worker = workers?.[0];
     engine = policy.engine({
