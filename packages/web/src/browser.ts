@@ -17,7 +17,7 @@ import { openAsBlob } from 'node:fs';
 import { copyFile, mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import type { Download, Page, Request, Response, Route } from 'playwright-core';
-import type { ActionOptions, Expectable, JsonValue, Locator, TextMatch, WebResponse } from '@e2e-dev/core';
+import type { ActionOptions, JsonValue, Locator, TextMatch } from '@e2e-dev/core';
 import {
   describePattern,
   EngineError,
@@ -32,7 +32,10 @@ import {
   urlMatches,
   withTimeout,
   type EngineCall,
+  type Expectable,
+  type WebResponse,
   type EngineStepFactory,
+  type ViewportSize,
 } from '@e2e-dev/core/engine';
 import { classifyInputError } from './actions.ts';
 import {
@@ -50,7 +53,7 @@ import { cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls, validateCookies }
 import type { AttemptTab } from './attempt-session.ts';
 import type { DialogHandler } from './dialogs.ts';
 import { onDownloads, saveDownloadsTo, saveFromBrowser, saveLocally } from './downloads.ts';
-import { isTestErrorCode, message as causeMessage, sanitizeFilename, translatePwError } from './support.ts';
+import { isTestErrorCode, message as causeMessage, sanitizeFilename, translatePwError, traverseHistory } from './support.ts';
 import { callTimedOut, pageMembers, timeoutOption, waitDeadline, type GotoOptions } from './page-members.ts';
 import { initScriptLabel, testInitScriptSource } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaLabel, mediaProblem, type WebMedia } from './media.ts';
@@ -149,7 +152,7 @@ export interface RouteMatcher {
 }
 
 /** The response type `request` returns too, defined in core so the shapes cannot drift. */
-export type { WebResponse } from '@e2e-dev/core';
+export type { WebResponse } from '@e2e-dev/core/engine';
 
 /**
  * Reads the body once the response is known and keeps the outcome: a body
@@ -1056,11 +1059,16 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
     });
   };
 
+  const resize = step<[size: ViewportSize], void>(
+    { name: 'context.setViewport', viewport: (size) => ({ ...size, scale: surface.worker.settings.deviceScaleFactor ?? 1 }) },
+    (call, size) => surface.guard(call, 'setViewport', () => surface.setViewport(size)),
+  );
+
   const members: Omit<Browser, 'name' | 'version' | keyof Expectable<BrowserExpectation>> = {
     ...pageMembers(surface, step, resolveUrl, 'context'),
     reload: navigation('reload', (page, call) => page.reload({ waitUntil: 'load', timeout: call.timeoutMs })),
-    back: navigation('back', (page, call) => page.goBack({ waitUntil: 'load', timeout: call.timeoutMs })),
-    forward: navigation('forward', (page, call) => page.goForward({ waitUntil: 'load', timeout: call.timeoutMs })),
+    back: navigation('back', (page, call) => traverseHistory(page, 'back', surface.browserName, call)),
+    forward: navigation('forward', (page, call) => traverseHistory(page, 'forward', surface.browserName, call)),
     title: step({ name: 'context.title' }, (call) => currentTitle(call)),
     waitForURL: step<[url: string | RegExp, options?: Options], void>(
       { name: 'context.waitForURL', label: (pattern) => patternLabel(pattern), verifies: true, timeout: (_url, options) => timeoutOption(options) ?? 'test' },
@@ -1186,8 +1194,7 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
       }
       return surface.guard(call, 'clearCookies', () => surface.requireContext().clearCookies(options));
     }),
-    setViewport: step({ name: 'context.setViewport' }, (call, size: { width: number; height: number }) =>
-      surface.guard(call, 'setViewport', () => surface.setViewport(size))),
+    setViewport: (size) => resize(typeof size === 'object' && size !== null ? { width: size.width, height: size.height } : size),
     emulateMedia: step({ name: 'context.emulateMedia', label: (media) => mediaLabel(media) }, async (call, media: WebMedia) => {
       if (typeof media !== 'object' || media === null) {
         throw new TestError('INVALID_ARGUMENT', 'context.emulateMedia takes { colorScheme?, reducedMotion? }');

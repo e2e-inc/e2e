@@ -197,6 +197,7 @@
               "migrate/detox",
               "migrate/espresso",
               "migrate/maestro",
+              "migrate/xcuitest",
               "migrate/testerarmy"
             ]
           },
