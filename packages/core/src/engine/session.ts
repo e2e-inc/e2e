@@ -30,6 +30,7 @@ import { screenPixels } from './screen-pixels.ts';
 import type {
   EngineDisposeOptions,
   EngineEvent,
+  EngineOpenOptions,
   EngineHandle,
   EngineNavigateOptions,
   EngineObserveOptions,
@@ -78,6 +79,8 @@ export interface HandleSessionOptions {
   readonly artifactsDir: string;
   /** Whether the attempt keeps a trace; without one, no screen is taken for it, from the engine or an observation. */
   readonly traced?: boolean;
+  /** The runner's phase collector, only when debugging. */
+  readonly onTiming?: EngineOpenOptions['onTiming'];
   /**
    * A program's own ear on the handle (`launch({ onEvent })`), besides the
    * session's routes. A download is the attempt's artifact and a snapshot
@@ -787,9 +790,14 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       if (action.kind === 'dragTo') rejectSupersededLocate(action.target, operation);
       await performRaw(operation, ref, action);
     },
-    async swipe(direction, momentum, operation) {
+    async swipe(direction, momentum, operation, continuation) {
       if (!declared.actions.has('swipe')) unsupported('swipe gestures');
-      const swipe = { kind: 'swipe', direction, ...(momentum === undefined ? {} : { momentum }) } as const;
+      const swipe: LocatorAction = {
+        kind: 'swipe',
+        direction,
+        ...(momentum === undefined ? {} : { momentum }),
+        ...(continuation ? { continuation: true } : {}),
+      };
       const { root } = memory(operation);
       if (root !== undefined) return performRaw(operation, root, swipe);
       const startedMs = Date.now();
@@ -887,6 +895,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
           ...(openOptions.attemptId === undefined ? {} : { attemptId: openOptions.attemptId }),
           ...(openOptions.basicAuth === undefined ? {} : { basicAuth: openOptions.basicAuth }),
           ...(traced ? { traced: true } : {}),
+          ...(options.onTiming === undefined ? {} : { onTiming: options.onTiming }),
           onEvent: route,
           signal: openOptions.signal,
         });

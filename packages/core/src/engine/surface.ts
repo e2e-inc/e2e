@@ -315,6 +315,7 @@ export interface TargetSession {
     direction: ScrollDirection,
     momentum: Momentum | undefined,
     operation: EngineCall,
+    continuation?: boolean,
   ): Promise<void>;
   /**
    * The observation root's ref, which a screen-wide action such as

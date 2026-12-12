@@ -287,6 +287,7 @@ export class WorkerEngine {
       targetName: this.target.name,
       artifactsDir,
       traced: plan.recordings.trace !== undefined,
+      ...(this.debug.enabled ? { onTiming: this.debug.record.bind(this.debug) } : {}),
       onEvent: (event) => {
         if (event.type === 'notice') this.notice(event.message);
         else this.options.onEvent?.(event);

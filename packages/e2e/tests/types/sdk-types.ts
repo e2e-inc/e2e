@@ -988,6 +988,12 @@ test.describe.only('asynchronous', async () => {});
 // @ts-expect-error only is true or false, never a reason
 test.describe('checkout', { only: 'debugging' }, () => {});
 
+type SwipeAction = Extract<import('../../src/engine/index.ts').LocatorAction, { kind: 'swipe' }>;
+({ kind: 'swipe', direction: 'down' }) satisfies SwipeAction;
+({ kind: 'swipe', direction: 'down', continuation: true }) satisfies SwipeAction;
+// @ts-expect-error Only a repeat swipe carries the hint.
+({ kind: 'swipe', direction: 'down', continuation: false }) satisfies SwipeAction;
+
 declare const payloadUploadAction: Extract<import('../../src/engine/index.ts').LocatorAction, { kind: 'setInputFilePayloads' }>;
 payloadUploadAction.files[0]!.buffer satisfies Uint8Array;
 // Existing engines can keep reading paths after narrowing the original action kind.

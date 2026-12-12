@@ -173,7 +173,7 @@ mobile({ platform: 'ios', session: 'checkout' }); // default: e2e
   session. A [`context.create()`](/reference/context#create)
   context beside it runs under the worker's session with `-ctx-<id>`
   added, owned by the worker's own pid.
-- Every run and every nested `launch()` host has a run id of its own, so
+- Every run and every `launch()` host has a run id of its own, so
   they never share a session even when `session` is set. If a process is
   killed and leaves an open session behind, the next run on the same
   machine closes sessions of exactly that shape whose owner pid is gone. A
@@ -235,7 +235,12 @@ moved. Raise it for slower transitions.
 
 - An unmoved control is acted on at once only when keyboard visibility is
   unchanged. Opening or closing the keyboard also uses the remaining budget.
-- A screen swipe in a test waits out the remaining budget before scrolling.
+- A screen swipe in a test waits out the remaining budget. Within one
+  `screen.scrollUntilVisible()` call, the first swipe uses that budget and
+  repeat swipes cap it at 500 ms. Checking for the target counts toward
+  the wait. Later taps still use `transition`. Available from
+  `@e2e-dev/mobile` 0.14.0 and `e2e` 0.27.0. Earlier versions used the full
+  budget for every swipe.
 
 If the control changes during the wait, the action finds it again within its timeout before acting.
 
