@@ -533,3 +533,118 @@ describe('the loop guard waits longer on the built-in observe only', () => {
     expect(writes).toHaveLength(5);
   });
 });
+
+describe('the failure-streak warning', () => {
+  beforeAll(() => loadAiSdk());
+
+  it('warns a new streak after a success, as it warned the first', async () => {
+    const { context } = fakeExecutorContext({ secrets: [] });
+    const boom = defineTool({ inputSchema: z.object({ attempt: z.number() }), execute: async () => { throw new Error('boom'); } }, { mutates: false });
+    const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looked' }, { mutates: false });
+    const executor = createToolLoopExecutor({ name: 'custom', buildPrompt: () => 'go', tools: (ctx) => createProjectTools(ctx, { boom, peek }) });
+    // Turns 1-3 fail, turn 4 succeeds, turns 5-7 fail again, turn 8 concludes.
+    // Each failing call differs, so only the failure streak can warn.
+    const model = installFakeLoopModel(({ turn }) => {
+      if (turn === 4) return [{ toolName: 'peek', input: {} }];
+      if (turn <= 7) return [{ toolName: 'boom', input: { attempt: turn } }];
+      return [{ toolName: 'complete_step', input: { status: 'failed', summary: 'boom keeps failing' } }];
+    });
+    await executor.runStep({ ...context, model });
+    const notice = 'the last 3 actions failed in a row';
+    // A notice joins the history as a new user message, so count the turns that added one.
+    const warned = loopCalls.filter((call, index) => index > 0 && call.userMessages > loopCalls[index - 1]!.userMessages && call.lastPrompt.includes(notice));
+    expect(warned.map((call) => call.turn)).toEqual([4, 8]);
+  });
+
+  it('warns a new streak after a success when the provider reuses one call id every turn', async () => {
+    const { context } = fakeExecutorContext({ secrets: [] });
+    const boom = defineTool({ inputSchema: z.object({ attempt: z.number() }), execute: async () => { throw new Error('boom'); } }, { mutates: false });
+    const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looked' }, { mutates: false });
+    const executor = createToolLoopExecutor({ name: 'custom', buildPrompt: () => 'go', tools: (ctx) => createProjectTools(ctx, { boom, peek }) });
+    const model = installFakeLoopModel(({ turn }) => {
+      if (turn === 4) return [{ toolName: 'peek', input: {}, toolCallId: 'call_0' }];
+      if (turn <= 7) return [{ toolName: 'boom', input: { attempt: turn }, toolCallId: 'call_0' }];
+      return [{ toolName: 'complete_step', input: { status: 'failed', summary: 'boom keeps failing' }, toolCallId: 'call_0' }];
+    });
+    await executor.runStep({ ...context, model });
+    const warned = loopCalls.filter((call) => call.endsOnUser && call.lastPrompt.includes('actions failed in a row'));
+    expect(warned.map((call) => call.turn)).toEqual([4, 8]);
+  });
+
+  it('warns a new streak after a success the executor trimmed away before an overflow resend', async () => {
+    const { context } = fakeExecutorContext({ secrets: [] });
+    const boom = defineTool({ inputSchema: z.object({ attempt: z.number() }), execute: async () => { throw new Error('boom'); } }, { mutates: false });
+    const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looked' }, { mutates: false });
+    const executor = createToolLoopExecutor({
+      name: 'custom',
+      // Long enough that the overflow retry has something to shrink.
+      buildPrompt: () => `go\n${'row '.repeat(10_000)}`,
+      tools: (ctx) => createProjectTools(ctx, { boom, peek }),
+      // Drops every exchange before the fifth request, the success included.
+      prepareMessages: (messages, { stepNumber }) => (stepNumber === 4 ? [messages[0]!] : messages),
+    });
+    // Calls 1-3 fail, 4 succeeds, 5 overflows and is sent again as 6, 6-8 fail, 9 concludes.
+    const model = installFakeLoopModel(({ turn }) => {
+      if (turn === 4) return [{ toolName: 'peek', input: {} }];
+      if (turn === 5) throw new Error('prompt is too long: 300000 tokens > 200000 maximum');
+      if (turn <= 8) return [{ toolName: 'boom', input: { attempt: turn } }];
+      return [{ toolName: 'complete_step', input: { status: 'failed', summary: 'boom keeps failing' } }];
+    });
+    await executor.runStep({ ...context, model });
+    const warned = loopCalls.filter((call) => call.endsOnUser && call.lastPrompt.includes('actions failed in a row'));
+    expect(warned.map((call) => call.turn)).toEqual([4, 9]);
+  });
+
+  it('warns a streak again as it grows, then stops it', async () => {
+    const { context } = fakeExecutorContext({ secrets: [] });
+    const boom = defineTool({ inputSchema: z.object({ attempt: z.number() }), execute: async () => { throw new Error('boom'); } }, { mutates: false });
+    const executor = createToolLoopExecutor({ name: 'custom', buildPrompt: () => 'go', tools: (ctx) => createProjectTools(ctx, { boom }) });
+    // Every call fails, each with a different input, so only the failure streak applies.
+    const model = installFakeLoopModel(({ turn }) =>
+      turn <= 5
+        ? [{ toolName: 'boom', input: { attempt: turn } }]
+        : [{ toolName: 'complete_step', input: { status: 'failed', summary: 'boom keeps failing' } }],
+    );
+    await executor.runStep({ ...context, model });
+    // A notice joins the history as a new user message: read the streak length each one names.
+    const notices = loopCalls
+      .filter((call, index) => index > 0 && call.userMessages > loopCalls[index - 1]!.userMessages)
+      .map((call) => [call.turn, /the last (\d+) actions failed in a row/.exec(call.lastPrompt)?.[1]]);
+    expect(notices).toEqual([
+      [4, '3'],
+      [5, '4'],
+      [6, '5'],
+    ]);
+    expect(loopCalls.at(-1)!.lastPrompt).toContain('Loop guard: the last 5 actions failed in a row');
+  });
+
+  // S succeeds, F fails, R is a blocked verdict without an errorCode, which the loop refuses.
+  it.each([
+    ['one streak, then a refused verdict', 'SSFFFR', [6]],
+    ['a new streak after a success', 'SSFFFSFFF', [6, 10]],
+  ])('warns %s once per streak when the executor keeps only the last 5 exchanges', async (_name, script, expected) => {
+    const { context } = fakeExecutorContext({ secrets: [] });
+    const boom = defineTool({ inputSchema: z.object({ attempt: z.number() }), execute: async () => { throw new Error('boom'); } }, { mutates: false });
+    const peek = defineTool({ inputSchema: z.object({ attempt: z.number() }), execute: async () => 'looked' }, { mutates: false });
+    const executor = createToolLoopExecutor({
+      name: 'custom',
+      buildPrompt: () => 'go',
+      tools: (ctx) => createProjectTools(ctx, { boom, peek }),
+      // Keeps the opening message and everything from the fifth-newest model turn on.
+      prepareMessages: (messages) => {
+        const turns = messages.flatMap((message, index) => (message.role === 'assistant' ? [index] : []));
+        return turns.length <= 5 ? messages : [messages[0]!, ...messages.slice(turns.at(-5))];
+      },
+    });
+    const model = installFakeLoopModel(({ turn }) => {
+      const move = script[turn - 1];
+      if (move === 'S') return [{ toolName: 'peek', input: { attempt: turn } }];
+      if (move === 'F') return [{ toolName: 'boom', input: { attempt: turn } }];
+      if (move === 'R') return [{ toolName: 'complete_step', input: { status: 'blocked', summary: 'stuck' } }];
+      return [{ toolName: 'complete_step', input: { status: 'failed', summary: 'boom keeps failing' } }];
+    });
+    await executor.runStep({ ...context, model });
+    const warned = loopCalls.filter((call) => call.endsOnUser && call.lastPrompt.includes('actions failed in a row'));
+    expect(warned.map((call) => call.turn)).toEqual(expected);
+  });
+});

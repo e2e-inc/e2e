@@ -25,6 +25,8 @@ export interface LoopCall {
   readonly lastPrompt: string;
   /** Number of user messages in the request; more than one means carried history or a notice. */
   readonly userMessages: number;
+  /** Whether the request ends on a user message: a notice the loop appended this turn, after the first. */
+  readonly endsOnUser: boolean;
   /** Text outputs of every executed tool so far, oldest first. */
   readonly toolResults: readonly string[];
   /** The newest tool result, or '' on the first turn. */
@@ -46,6 +48,8 @@ export interface LoopCall {
 export interface LoopToolCall {
   readonly toolName: string;
   readonly input: Record<string, unknown>;
+  /** The call's id; by default a new one per call. Some providers reuse ids across turns, such as `call_0`. */
+  readonly toolCallId?: string;
   /** Provider metadata on the call, such as a thought signature the provider needs back. */
   readonly providerMetadata?: Record<string, Record<string, unknown>>;
 }
@@ -100,6 +104,7 @@ export function installFakeLoopModel(respond: LoopResponder): ModelInstance {
       imageParts: countImages(options.prompt),
       lastPrompt: lastUserText(options.prompt),
       userMessages: options.prompt.filter((message) => message.role === 'user').length,
+      endsOnUser: options.prompt.at(-1)?.role === 'user',
       toolResults,
       lastToolResult: toolResults[toolResults.length - 1] ?? '',
       system: options.prompt
@@ -138,7 +143,7 @@ export function installFakeLoopModel(respond: LoopResponder): ModelInstance {
     const answer = respond(call);
     const toPart = (toolCall: LoopToolCall) => ({
       type: 'tool-call' as const,
-      toolCallId: `scripted_${(callCounter += 1)}`,
+      toolCallId: toolCall.toolCallId ?? `scripted_${(callCounter += 1)}`,
       toolName: toolCall.toolName,
       input: JSON.stringify(toolCall.input),
       ...(toolCall.providerMetadata === undefined ? {} : { providerMetadata: toolCall.providerMetadata }),
