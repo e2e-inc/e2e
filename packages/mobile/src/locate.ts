@@ -8,7 +8,6 @@
 import {
   EngineError,
   matchesText,
-  shownText,
   type LocatorExpression,
   type SemanticNode,
   type SemanticQuery,
@@ -206,4 +205,9 @@ function matchesQuery(entry: ProjectedNode, query: SemanticQuery, withoutPackage
         (withoutPackage ? matchesWithoutPackage(node.testId, query.value) : matchesText(node.testId, query.value))
       );
   }
+}
+
+/** What a `text` query reads, as core's `resolveExpression` does: the node's text, or its name when it has no text of its own. */
+function shownText(node: Pick<SemanticNode, 'name' | 'text'>): string | undefined {
+  return node.text !== undefined && /\S/u.test(node.text) ? node.text : node.name;
 }

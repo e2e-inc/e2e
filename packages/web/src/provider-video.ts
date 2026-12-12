@@ -9,8 +9,9 @@ import { randomUUID } from 'node:crypto';
 import { rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
 import type { Page } from 'playwright-core';
-import { EngineError, stopProviderRecording, type VideoSegment } from '@e2e-dev/core/engine';
+import { EngineError, type VideoSegment } from '@e2e-dev/core/engine';
 import { connectionAbort } from './operation-budget.ts';
+import { stopProviderRecording } from './provider-recording.ts';
 import type { LeaseRecording } from './provider.ts';
 import type { AttemptVideo } from './video.ts';
 

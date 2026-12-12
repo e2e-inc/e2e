@@ -23,7 +23,6 @@ import {
   EngineError,
   expectable,
   matchesText,
-  obj,
   pollCondition,
   raceAbort,
   rejectUnknownOptions,
@@ -37,6 +36,7 @@ import {
   type EngineStepFactory,
   type ViewportSize,
 } from '@e2e-dev/core/engine';
+import { obj } from './objects.ts';
 import { classifyInputError } from './actions.ts';
 import {
   clockInstallLabel,

@@ -19,7 +19,7 @@ import type { AttemptRecord, RunError } from './records.ts';
 import { adoptSecrets, registerDerivedSecrets, releaseSessionLedger, resolveSecretValue, sessionLedger, type SavedSecrets } from './secrecy.ts';
 import { targetIdentity, type SessionIdentity, type SessionStore } from './sessions.ts';
 import { EngineError } from '../engine/contract.ts';
-import { hostedVideoUrl } from '../engine/recording.ts';
+import { hostedVideoUrl } from '../internal/urls.ts';
 import { sessionRecordings } from './recordings.ts';
 
 /** What a worker's engine needs: the target, its config, and the worker's entry of what the engine prepared. */

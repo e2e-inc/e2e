@@ -17,11 +17,11 @@ import { existsSync, mkdtempSync, openAsBlob, readFileSync, renameSync, rmSync }
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { formatPinnedRef, type CaptureSnapshotResult } from 'agent-device';
+import type { LaunchArguments } from '@e2e-dev/core';
 import {
   EngineError,
   raceAbort,
   rejectUnknownKeys,
-  stopProviderRecording,
   type EngineCall,
   type EngineDisposeOptions,
   type EngineEvent,
@@ -29,14 +29,11 @@ import {
   type EngineScreenshotOptions,
   type EngineOpenOptions,
   type EngineSnapshot,
-  type LaunchArguments,
-  type ResolvedLaunchArguments,
   type LocatorAction,
   type LocatorExpression,
   type NodeRef,
   type ObservationPixels,
   type PointerAction,
-  type ProviderRecording,
   type ScrollEdge,
   type VideoSegment,
   type SemanticNode,
@@ -50,7 +47,8 @@ import type { MobileApp } from './app.ts';
 import { isAppNotRunning, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
-import { launchArgumentList, launchArgumentsForOpen } from './launch-arguments.ts';
+import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
+import { launchArgumentList, launchArgumentsForOpen, type ResolvedLaunchArguments } from './launch-arguments.ts';
 import {
   isWithin,
   keyboardElementsTop,

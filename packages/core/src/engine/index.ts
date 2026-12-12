@@ -28,7 +28,7 @@ import { engineBrand } from '../internal/brands.ts';
 import type { engineExtension, engineSurfaceTypes } from '../internal/brands.ts';
 import type { ComputedStyleProperty, ComputedStyleValues } from './computed-style.ts';
 
-export { COMPUTED_STYLE_PROPERTIES, validateComputedStyleProperties } from './computed-style.ts';
+export { validateComputedStyleProperties } from './computed-style.ts';
 export type { ComputedStyleProperty, ComputedStyleValues } from './computed-style.ts';
 
 // Semantics the spec requires every engine to reproduce exactly, exported so
@@ -38,31 +38,18 @@ export type { ComputedStyleProperty, ComputedStyleValues } from './computed-styl
 // and the unknown-key check config options get.
 export { ConfigurationError, InfrastructureError, isE2EError, TestError } from '../internal/errors.ts';
 export { rejectUnknownKeys, rejectUnknownOptions } from '../internal/options.ts';
-export { appleUserDefaults, checkLaunchArguments } from '../internal/launch-arguments.ts';
 export { validateJsonValue, type JsonValueRules } from '../internal/json-value.ts';
 export { describePattern, matchesText, toTextPattern } from '../internal/text.ts';
-export { resolveExpression, shownText, type ResolveExpressionOptions } from './resolve.ts';
+export { resolveExpression, type ResolveExpressionOptions } from './resolve.ts';
 export type { TestContext, TestWindowContext, TextMatch } from '../types.ts';
 export { raceAbort } from './timing.ts';
-export { isProviderRecording, stopProviderRecording } from './recording.ts';
-export type {
-  ProviderRecordContext,
-  ProviderRecording,
-  ProviderRecordingResult,
-  ProviderRecordingStopContext,
-  ProviderRecordingTarget,
-} from './recording.ts';
-export { Deadline, pollCondition, ReadWindow, sleep, stepTimeout, withTimeout, withinCleanupBudget, type PollConditionOptions } from '../internal/time.ts';
-export { isRefusedLinkScheme, resolveNavigationUrl, sameSite, siteOf, urlMatches, type NormalizedBaseUrl } from '../internal/urls.ts';
-export { obj, type WithoutUndefined } from '../internal/objects.ts';
+export { Deadline, pollCondition, sleep, withTimeout, withinCleanupBudget, type PollConditionOptions } from '../internal/time.ts';
+export { resolveNavigationUrl, sameSite, urlMatches, type NormalizedBaseUrl } from '../internal/urls.ts';
 export { customLocator, expectable, scopeScreen, type CustomLocatorOptions } from './extend.ts';
 import type { NormalizedBaseUrl } from '../internal/urls.ts';
 import type { AgentTool, App, Screen, Secret } from '../types.ts';
 import type { DeprecatedContextAlias } from '../types/fixtures.ts';
-
-export type { DeprecatedContextAlias } from '../types/fixtures.ts';
 import type {
-  CustomLocatorExpression,
   EngineCall,
   KeyModifier,
   LocatorAction,
@@ -78,23 +65,45 @@ import type {
   ViewportSize,
 } from './contract.ts';
 
-export type * from './contract.ts';
+export type {
+  CustomLocatorExpression,
+  EngineCall,
+  EngineErrorCode,
+  Key,
+  KeyModifier,
+  KeyName,
+  LocatorAction,
+  LocatorActionKind,
+  LocatorExpression,
+  Momentum,
+  NodeRef,
+  ObservationPixels,
+  ParsedKey,
+  PointerAction,
+  PointerActionKind,
+  QueryKind,
+  ScrollDirection,
+  ScrollEdge,
+  SelectOption,
+  SemanticNode,
+  SemanticQuery,
+  TextPattern,
+  ViewportIntersection,
+  ViewportPoint,
+  ViewportSize,
+} from './contract.ts';
 export {
-  ENGINE_ERROR_CODES,
   FIRST_SCREEN,
   EngineError,
-  KEY_MODIFIERS,
   KEY_NAMES,
-  KNOWN_LOCATOR_ACTION_KINDS,
   LOCATOR_ACTION_KINDS,
   OBSERVED_NAME_LIMIT,
   OBSERVED_TEXT_LIMIT,
   POINTER_ACTION_KINDS,
-  RETRYABLE_ENGINE_ERROR_CODES,
   isTimeoutReason,
   parseKey,
 } from './contract.ts';
-export type { AgentTool, AppPermissionState, Expectable, JsonValue, LaunchArgumentValue, LaunchArgumentValues, LaunchArguments, Locator, ResolvedLaunchArguments, Screen, Secret, WebResponse } from '../types.ts';
+export type { AppPermissionState, Expectable, JsonValue, Locator, Screen, Secret, WebResponse } from '../types.ts';
 export { isSecret } from '../secrets.ts';
 
 // =====================================================================
@@ -940,8 +949,6 @@ export interface EngineStepOptions<Args extends unknown[]> {
   readonly verifies?: boolean;
 }
 
-export type { CustomLocatorExpression };
-
 /**
  * A validated engine: branded and frozen. `Extension` is what its handles'
  * `extend` returns, so `launch` from `@e2e-dev/core` and `test.extend` type
@@ -955,5 +962,5 @@ export interface EngineHandle<WorkerData = unknown, Platform extends string = st
   readonly [engineExtension]?: Extension;
 }
 
-export { defineEngine, isEngineHandle, type JsonWorkerCheck } from './manifest.ts';
+export { defineEngine } from './manifest.ts';
 export { revocableHandle, type RevocableHandle } from './revocable.ts';

@@ -1301,7 +1301,7 @@ dois. Um objeto em uma engine sem `launchArgumentValues: true` falha no
 carregamento da configuração com `INVALID_CONFIG`. Uma engine que aceita as duas
 formas lê o que estiver presente e converte um objeto para o comando de
 inicialização da plataforma. Uma engine de iOS ou macOS converte o objeto com
-[`appleUserDefaults`](#appleuserdefaults):
+`appleUserDefaults`:
 
 ```ts
 const launchArguments = info.app.launchArgumentValues ?? info.app.launchArguments;
@@ -1597,20 +1597,20 @@ funções em vez de manter uma cópia própria.
 | --- | --- |
 | [`matchesText`, `toTextPattern`, `describePattern`](#text-patterns) | `boolean`, `TextPattern`, `string` |
 | [`resolveExpression`, `expressionSelectors`](#resolveexpression) | `SemanticNode[]`, `readonly string[]` |
-| [`shownText`](#showntext) | `string \| undefined` |
+| `shownText` | `string \| undefined` |
 | [`urlMatches`](#urlmatches) | `boolean` |
 | [`siteOf`, `sameSite`](#site-helpers) | `string`, `boolean` |
-| [`isRefusedLinkScheme`](#isrefusedlinkscheme) | `boolean` |
+| `isRefusedLinkScheme` | `boolean` |
 | [`pollCondition`, `Deadline`](#pollcondition) | `Promise<void>`, `Deadline` |
 | [`validateJsonValue`](#validatejsonvalue) | `void` |
 | [`rejectUnknownKeys`](#rejectunknownkeys) | `void` |
-| [`checkLaunchArguments`](#checklauncharguments) | `ResolvedLaunchArguments \| undefined` |
-| [`appleUserDefaults`](#appleuserdefaults) | `readonly string[]` |
+| `checkLaunchArguments` | `ResolvedLaunchArguments \| undefined` |
+| `appleUserDefaults` | `readonly string[]` |
 | [`rejectUnknownOptions`](#rejectunknownoptions) | `void` |
-| [`obj`](#obj) | `WithoutUndefined<T>` |
+| `obj` | `WithoutUndefined<T>` |
 | [`raceAbort`, `withTimeout`, `sleep`, `withinCleanupBudget`](#timing-helpers) | `Promise<T>`, `Promise<T>`, `Promise<void>`, `Promise<void>` |
 | [`isSecret`](#issecret) | `boolean` |
-| [`isProviderRecording`, `stopProviderRecording`](#provider-recordings) | `boolean`, `Promise<VideoSegment>` |
+| `isProviderRecording`, `stopProviderRecording` | `boolean`, `Promise<VideoSegment>` |
 
 #### Padrões de texto
 
@@ -1655,7 +1655,7 @@ async locate(expression) {
 ```
 
 - `text` corresponde ao `text` de um nó, ou ao `name` dele quando `text` é
-  omitido ou vazio ([`shownText`](#showntext)); `label` corresponde ao `name`.
+  omitido ou vazio (`shownText`); `label` corresponde ao `name`.
 - Em um `filter`, o `hasText` lê `name`, `text` e `value`, então mantém um nó
   que uma consulta `text` ignora.
 - `text` e `label` respondem com a correspondência mais interna quando um

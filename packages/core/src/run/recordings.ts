@@ -10,7 +10,7 @@
 
 import { mkdirSync, renameSync } from 'node:fs';
 import path from 'node:path';
-import { hostedVideoUrl } from '../engine/recording.ts';
+import { hostedVideoUrl } from '../internal/urls.ts';
 import { EngineError, type EngineCall, type SessionVideoSegment, type TargetSession } from '../engine/surface.ts';
 import { ConfigurationError, TestError } from '../internal/errors.ts';
 import type { RecordedVideo } from '../types.ts';
