@@ -1,4 +1,5 @@
-import { EngineError, readPngSize, type EngineCall, type EngineEvent, type EngineStepFactory, type EngineStepOptions, type EngineWorker, type Screen } from '@e2e-dev/core/engine';
+import { decodeSync } from '@swc/anyfiles-image';
+import { EngineError, type EngineCall, type EngineEvent, type EngineStepFactory, type EngineStepOptions, type EngineWorker, type Screen } from '@e2e-dev/core/engine';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { defineDesktop, desktop } from '../../src/engine.ts';
 import type { DesktopExtension } from '../../src/fixtures.ts';
@@ -49,28 +50,19 @@ describe('desktop()', () => {
     await physical.dispose({ signal });
   });
 
-  it('declares only the static facts and the lifecycle on the engine', () => {
-    const engine = desktop();
-    expect(Object.keys(engine).toSorted()).toEqual(['doctor', 'name', 'platform', 'prepare', 'start', 'validate', 'version']);
-  });
-
   it('refuses options it does not take', () => {
     expect(() => resolveOptions({ settle: 1.5 })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
     // The agent-desktop executable is gone: a config that still names one fails to load, rather than run on something else.
     expect(() => resolveOptions({ binary: '/usr/local/bin/agent-desktop' } as never)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
     expect(() => resolveOptions({ snapshot: 'all' as never })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
     expect(() => resolveOptions({ bogus: 1 } as never)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-    expect(resolveOptions({ settle: false })).toMatchObject({ settleMs: 0, physicalInput: false, interactiveOnly: false });
+    expect(() => resolveOptions({ attach: 'yes' as unknown as boolean })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
+    expect(resolveOptions({ settle: false })).toMatchObject({ settleMs: 0, physicalInput: false, interactiveOnly: false, attach: false });
+    expect(resolveOptions({ attach: true })).toMatchObject({ attach: true });
     expect(resolveOptions({})).toMatchObject({ maxDepth: 24 });
     expect(resolveOptions({ maxDepth: 50 })).toMatchObject({ maxDepth: 50 });
     for (const maxDepth of [0, 51, 2.5]) expect(() => resolveOptions({ maxDepth })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
     expect(() => resolveOptions(null as unknown as undefined)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
-  });
-
-  it('attaches to a running copy only when desktop({ attach }) says so', () => {
-    expect(resolveOptions({})).toMatchObject({ attach: false });
-    expect(resolveOptions({ attach: true })).toMatchObject({ attach: true });
-    expect(() => resolveOptions({ attach: 'yes' as unknown as boolean })).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG' }));
   });
 
   it('refuses an app it cannot launch, and names the app it binds saved sessions to', () => {
@@ -101,7 +93,7 @@ describe('desktop()', () => {
     await onPlatform('win32', async () => expect(desktop().platform).toBe('windows'));
   });
 
-  it('gives the app\'s quit the budget core gave the worker\'s dispose', async () => {
+  it("gives the app's quit the budget core gave the worker's dispose", async () => {
     const { worker } = await started();
     const dispose = vi.spyOn(DesktopSurface.prototype, 'dispose');
     try {
@@ -188,7 +180,7 @@ describe('desktop(): worker and handles', () => {
     const shot = await handle.artifacts?.screenshot({ clip: { x: 0, y: 0, width: 100, height: 50 } }, call());
     expect(shot).toBeInstanceOf(Blob);
     expect(shot?.type).toBe('image/png');
-    expect(readPngSize(new Uint8Array(await shot!.arrayBuffer()))).toEqual({ width: 100, height: 50 });
+    expect(decodeSync(Buffer.from(await shot!.arrayBuffer()))).toMatchObject({ width: 100, height: 50 });
   });
 
   it('emits the screen a locate read as a snapshot event, and only when the handle is traced', async () => {

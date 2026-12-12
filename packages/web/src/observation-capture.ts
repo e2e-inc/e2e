@@ -3,7 +3,7 @@
 import type { Page } from 'playwright-core';
 import { EngineError, type EngineObserveOptions, type EngineSnapshot, type EngineCall } from '@e2e-dev/core/engine';
 import { CaptureScope } from './capture-scope.ts';
-import { captureDocument, ROOT_NODE_ID } from './observation.ts';
+import { captureDocument, ROOT_NODE_ID, type CaptureDeps } from './observation.ts';
 import { capturePixels } from './observe.ts';
 import { RefRegistry, type CapturedObservation, type ListedTarget } from './refs.ts';
 import { connectionAbort } from './operation-budget.ts';
@@ -16,10 +16,7 @@ const SETTLE_TIMEOUT_MS = 5_000;
 /** Leave time for a fresh masked screenshot after semantic capture expires. */
 const PIXEL_FALLBACK_RESERVE_MS = 2_000;
 
-export interface CaptureSettings {
-  readonly testIdAttribute: string;
-  readonly site: string | undefined;
-}
+export type CaptureSettings = Pick<CaptureDeps, 'testIdAttribute' | 'site' | 'base64Transfer'>;
 
 /** Captures under one deadline, retaining no refs from a failed or abandoned document. */
 export async function captureObservation(
@@ -45,7 +42,7 @@ export async function captureObservation(
       : deadline;
     // The initial image is independent of the reader. A fallback always takes a fresh one.
     const pixelCapture = options?.pixels === true
-      ? capturePixels(page, { ...operation, timeoutMs: semanticDeadline - Date.now() }, viewport, capture).catch(() => undefined)
+      ? capturePixels(page, { ...operation, timeoutMs: semanticDeadline - Date.now() }, capture).catch(() => undefined)
       : Promise.resolve(undefined);
     let snapshot: EngineSnapshot;
     try {
@@ -78,7 +75,7 @@ export async function captureObservation(
       const fallbackViewport = await currentViewport(page);
       const pixels = await capturePixels(page, {
         ...operation, timeoutMs: deadline - Date.now(),
-      }, fallbackViewport, capture);
+      }, capture);
       if (!pixels.maskingProven) throw cause;
       snapshot = {
         location: page.url(),

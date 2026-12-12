@@ -78,7 +78,7 @@ import { installReaderScripts } from './document-scripts.ts';
 import { scrollToEdge } from './scroll-to.ts';
 import type { WebMedia } from './media.ts';
 import { applyClockCall, readClockNow, type ClockCall } from './clock.ts';
-import { locatedNode, readSemanticsFunction, SECURE_FIELD_SELECTOR, type LocatedFrame, type RawNodeData } from '@e2e-dev/dom';
+import { locatedNode, prefersBase64Transfer, readSemanticsFunction, SECURE_FIELD_SELECTOR, type LocatedFrame, type RawNodeData } from '@e2e-dev/dom';
 import { readSelector, takeReadsFunction } from './read-selector.ts';
 import { httpCredentials, installConfiguredHeaders, configuredHeadersFor } from './protected-app.ts';
 import { RefRegistry } from './refs.ts';
@@ -98,6 +98,7 @@ import {
   pageScriptFailure,
   staleOr,
   translatePwError,
+  traverseHistory,
 } from './support.ts';
 
 /** Default budget Playwright applies to context operations that carry no explicit timeout. */
@@ -158,8 +159,8 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   readonly dialogs: DialogRouter;
   readonly browserName: BrowserName;
   readonly testIdAttribute: string;
-  /** Opaque id the provider's per-handle lease and recording are named by. */
-  private readonly attemptId = randomUUID();
+  /** The attempt's id, or an opaque one: the provider's per-handle lease and recording are named by it. */
+  private readonly attemptId: string;
   private session: AttemptSession | undefined;
   /** The browser a provider leased for this handle alone, released when it closes. */
   private lease: BrowserLease | undefined;
@@ -195,6 +196,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     const { settings } = worker;
     this.browserName = settings.browserName;
     this.testIdAttribute = settings.testIdAttribute;
+    this.attemptId = options.attemptId ?? randomUUID();
     this.latch = new ErrorLatch((error) => this.emit({ type: 'error', error }));
     this.dialogs = new DialogRouter(this.latch);
     this.documentSetup = worker.configuredInitScripts().map((script) => ({ script }));
@@ -208,7 +210,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     };
     if (!isPersistent(settings)) this.storage = storageOf(this);
     this.trace = options.traced === true
-      ? new TraceFeed((snapshot) => this.emit({ type: 'snapshot', snapshot }), (screen) => this.openTarget(screen), { testIdAttribute: this.testIdAttribute, site: worker.app.site })
+      ? new TraceFeed((snapshot) => this.emit({ type: 'snapshot', snapshot }), (screen) => this.openTarget(screen), { testIdAttribute: this.testIdAttribute, site: worker.app.site, base64Transfer: prefersBase64Transfer(this.browserName) })
       : undefined;
   }
 
@@ -559,7 +561,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
 
   back(operation: EngineCall): Promise<void> {
     return this.acted(operation, this.guard(operation, 'navigation', (currentOperation) =>
-      this.navigating(currentOperation, (page) => page.goBack({ waitUntil: 'load', timeout: currentOperation.timeoutMs })),
+      this.navigating(currentOperation, (page) => traverseHistory(page, 'back', this.browserName, currentOperation)),
     ));
   }
 
@@ -1171,7 +1173,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     const { refs, page } = tab;
     const capture = refs.beginCapture();
     const captured = await captureObservation(page, refs, {
-      testIdAttribute: this.testIdAttribute, site: this.worker.app.site,
+      testIdAttribute: this.testIdAttribute, site: this.worker.app.site, base64Transfer: prefersBase64Transfer(this.browserName),
     }, operation, options);
     const { snapshot, generation } = captured;
     try {
@@ -1179,7 +1181,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       tab.check();
       refs.publish(capture, captured);
       tab.observed();
-      return snapshot;
+      return withScreens(snapshot, this.requireSession(), tab.tab);
     } catch (cause) {
       RefRegistry.dispose(generation);
       throw cause;
@@ -1192,6 +1194,13 @@ function frameScope(page: Page, expression: LocatorExpression): Page | FrameLoca
   let scope: Page | FrameLocator = page;
   for (const selector of frameSelectors(expression)) scope = scope.frameLocator(selector);
   return scope;
+}
+
+/** The snapshot with the open tabs, two or more, and the place of the one observed, read off the session: no tab's page is asked anything. */
+function withScreens(snapshot: EngineSnapshot, session: AttemptSession, observed: AttemptTab): EngineSnapshot {
+  const open = session.openTabs().filter((tab) => session.isOpen(tab));
+  const active = open.indexOf(observed);
+  return open.length >= 2 && active >= 0 ? { ...snapshot, screens: { count: open.length, active } } : snapshot;
 }
 
 /** The frame a request belongs to; undefined for a popup's first navigation, which Playwright issues before the popup's frame exists. */

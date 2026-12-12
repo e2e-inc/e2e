@@ -672,7 +672,7 @@ export interface EngineWorker<Extension extends AnyEngineExtension = AnyEngineEx
 | `worker` | This worker's entry of `prepare`'s `workers`. A replacement worker gets the same one. Absent when `prepare` returned none. |
 | `headed` | Whether the run asked for a visible surface (`--headed`). |
 | `signal` | Aborts on interrupt and when `start` exceeds the launch timeout; `start` must stop promptly. |
-| `onEvent` | Reports one line of progress as `{ type: 'notice', message }`. The runner streams it as a `notice` run event, prefixed with the target, to the reporter and every host sink. Use it for a fact that only exists once the worker is up, such as the URL a hosted browser can be watched at. The line is shown as is, so keep tokens and other secrets out of it. |
+| `onEvent` | Reports one line of progress as `{ type: 'notice', message }`. The runner streams it as a `notice` run event that names the target, to the reporter and every host sink. In `e2e run` the line starts with the worker's slot, as in `worker 1: booted`. Use it for a fact that only exists once the worker is up, such as the URL a hosted browser can be watched at. The line is shown as is, so keep tokens and other secrets out of it. |
 
 #### `open`
 
@@ -703,8 +703,10 @@ open: async ({ basicAuth, onEvent, signal }) => {
 
 ```ts
 export interface EngineOpenOptions {
+  readonly attemptId?: string;
   readonly basicAuth?: { readonly username: string; readonly password: string };
   readonly traced?: boolean;
+  readonly onTiming?: (phase: string, durationMs: number) => void;
   readonly onEvent?: (event: EngineEvent) => void;
   readonly signal: AbortSignal;
 }
@@ -712,8 +714,10 @@ export interface EngineOpenOptions {
 
 | Field | Description |
 | --- | --- |
+| `attemptId` | The id of the attempt the handle serves. Name what the handle leases or records outside the machine by it (a cloud browser, a provider recording). A test's or serial group's handle gets the attempt's `id` in `report.json`. A handle from `context.create()` or `launch()` gets a fresh id of its own; a made context's steps record under its parent attempt. Core always passes it; generate one when it is absent. |
 | `basicAuth` | Resolved HTTP Basic credentials for `app.origin`, when the target's app declares [`basicAuth`](/reference/config#the-app-under-test). The harness has already registered the password and the base64 forms of `username:password` for redaction, so a page echoing its request headers is redacted too. A page that shows the password outside a secure field is not masked in screenshots. |
 | `traced` | The handle keeps a trace: the engine may emit `snapshot` events. |
+| `onTiming` | With [`--debug`](/reference/cli#debug-output), records one completed phase in milliseconds. Use a fixed name such as `mobile.snapshot`. Keep arguments and app content out of phase names. |
 | `onEvent` | Reports what the app did on its own, progress, and failures on a path no step awaited. See [Events](#events). |
 | `signal` | Aborts with the attempt, and when `open` exceeds the launch timeout. |
 
@@ -734,6 +738,7 @@ export type EngineEvent =
       readonly method: string;
       readonly url: string;
       readonly status?: number;
+      readonly statusText?: string;
       readonly error?: string;
     }
   | { readonly type: 'system'; readonly level: 'error' | 'warning' | 'info'; readonly text: string }
@@ -745,10 +750,10 @@ export type EngineEvent =
 
 | Event | Reports |
 | --- | --- |
-| `notice` | One line of progress, such as a device lease. It goes where `start`'s notices go, prefixed with the target, and is redacted with the session's secrets first. |
+| `notice` | One line of progress, such as a device lease. It goes where `start`'s notices go, with the same worker prefix in `e2e run`, and is redacted with the session's secrets first. |
 | `console` | A line of the app's console. |
 | `pageError` | An error nothing in the app caught. |
-| `network` | A request that failed (`error`) or was answered with an error status. One line of method, URL, and outcome: a warning from status 400, an error from 500 or on `error`. |
+| `network` | A request that failed (`error`) or received an error status. The app log shows the method, URL, and error or status, including the HTTP reason phrase (`statusText`) when present. Statuses from 400 are warnings. Statuses from 500 and failed requests are errors. |
 | `system` | The system the app runs on, such as a crash or an OS log. |
 | `navigation` | Where the app went on its own, as one line such as `navigated to /login`: a navigation the engine did not start, a tab, a frame. Shown under the step that was running. |
 | `download` | A file the app downloaded, as a `Blob`. Core writes it into the attempt's folder, a text file redacted first; see [Redaction](#redaction). `openAsBlob(file)` from `node:fs` hands over a file on disk without reading it into memory; keep the file until the handle is disposed. Core keeps only a known extension of `suggestedFilename`. |
@@ -845,6 +850,7 @@ surface under test.
 | `viewport` | `ViewportSize` |
 | [`truncated`](#truncated-trees) | `boolean` |
 | `keyboardVisible` | `boolean` |
+| `screens` | `{ count, active }` |
 | [`treeUnavailable`](#pixel-fallback) | `true` |
 | `pixels` | `ObservationPixels` |
 | `maskedRegionCount` | `number` |
@@ -852,8 +858,16 @@ surface under test.
 Return the surface as it is right now. The runner mints the revision and
 stamps it onto every ref; it also owns secret redaction and the observation
 byte budget. A valid empty tree may have a childless root and include
-`pixels`. The harness reads open tabs from [`screens.list`](#screens), not
-from the snapshot.
+`pixels`.
+
+`screens` is optional. A multi-screen engine sets it when two or more
+screens are open: `count`, and `active`, the zero-based place of the screen
+`root` reads in the order [`screens.list`](#screens) gives them. Leave it out
+with one screen open; a single-screen engine, such as mobile, never sets it.
+The harness never lists screens to fill it in, so an engine that declares
+the `screens` group and leaves this out still gives the model `switch_tab`
+and `close_tab`, but no `tab N of M` line and no note that a tab opened.
+Available from `e2e` 0.27.0.
 
 `maskedRegionCount` is the number of regions masked in the screenshot; the
 harness checks that it covers every secure node. An engine asked for pixels
@@ -870,9 +884,18 @@ export interface EngineSnapshot {
   readonly viewport: ViewportSize;
   readonly truncated?: boolean;
   readonly keyboardVisible?: boolean;
+  readonly screens?: { readonly count: number; readonly active: number };
   readonly treeUnavailable?: true;
   readonly pixels?: ObservationPixels;
   readonly maskedRegionCount?: number;
+}
+
+export interface ObservationPixels {
+  readonly data: Uint8Array;
+  readonly mediaType: 'image/png';
+  readonly logicalWidth?: number;
+  readonly scale?: number;
+  readonly scroll?: { readonly x: number; readonly y: number };
 }
 
 export interface EngineObserveOptions {
@@ -890,15 +913,18 @@ export interface EngineObserveOptions {
 | `viewport` | The viewport `SemanticNode.rect` and `ViewportPoint` are measured in, in CSS pixels. |
 | `keyboardVisible` | Whether an on-screen keyboard is showing, as the engine measured it apart from `root`. Set `false` when it measured none; omit it only when the engine did not measure it. |
 | `pixels` | Masked pixels, when requested and producible; omitted otherwise. |
+| `pixels.data` | The PNG bytes. e2e reads the image's size from the PNG header; bytes without a readable PNG header fail the observation with `ENGINE_FAILURE`. |
+| `pixels.logicalWidth` | How many logical units (CSS pixels on web, points on native) wide the image is. e2e divides the image's pixel width by it for the scale. Defaults to `viewport.width`. Available from `e2e` 0.27.0. |
+| `pixels.scale` | Image pixels per logical unit, for an engine that knows the ratio, such as a display's scale factor. When set to a finite positive number, e2e doesn't read `logicalWidth`. Optional from `e2e` 0.27.0; earlier releases require `width`, `height`, and `scale`. |
 | `options.pixels` | Requests masked pixels of the viewport, or of the whole page with `fullPage`, for the same revision as the tree. |
 | `options.pixelFallback` | Permits the [pixel fallback](#pixel-fallback). |
 | `options.comparable` | The pixels are compared against a stored screenshot: hold system chrome, such as a status bar's clock and battery, in a fixed state where the platform can. |
 | `options.fullPage` | With `pixels`, the whole scrollable page rather than the viewport. Mask every secure field on the page and count them all in `maskedRegionCount`: the harness checks the count against the tree's secure nodes, so a tree read only to the viewport proves nothing below it. Throw `UNSUPPORTED_CAPABILITY` when the surface cannot capture beyond the viewport. Available from `e2e` 0.27.0. |
 
 Full-page pixels set `ObservationPixels.scroll` to how far the page is
-scrolled, in CSS pixels, and `scale` to image pixels per CSS pixel of the
-page. The harness moves every node rect by `scroll` to place masks on the
-page.
+scrolled, in logical units, and `logicalWidth` to the page's width, or `scale`
+to image pixels per logical unit of the page. The harness moves every node rect by
+`scroll` to place masks on the page.
 
 #### Truncated trees
 
@@ -1585,7 +1611,6 @@ carrying a copy.
 | [`rejectUnknownOptions`](#rejectunknownoptions) | `void` |
 | [`obj`](#obj) | `WithoutUndefined<T>` |
 | [`raceAbort`, `withTimeout`, `sleep`, `stepTimeout`, `withinCleanupBudget`](#timing-helpers) | `Promise<T>`, `Promise<T>`, `Promise<void>`, `number \| undefined`, `Promise<void>` |
-| [`readPngSize`](#readpngsize) | `{ width, height } \| undefined` |
 | [`isSecret`](#issecret) | `boolean` |
 | [`isProviderRecording`, `stopProviderRecording`](#provider-recordings) | `boolean`, `Promise<VideoSegment>` |
 
@@ -1629,6 +1654,7 @@ export interface ResolveExpressionOptions {
   ) => readonly SemanticNode[];
   readonly textQuery?: 'nameOrText' | 'text';
   readonly offTree?: (node: SemanticNode) => boolean;
+  readonly labels?: (node: SemanticNode) => readonly string[] | undefined;
 }
 ```
 
@@ -1651,6 +1677,13 @@ async locate(expression) {
 - With `offTree`, a `role` query leaves out each node the option answers
   `true` for: one out of the accessibility tree that still renders, as under
   `aria-hidden` on the web. Other query kinds and `visible` still keep it.
+  Available from `e2e` 0.27.0.
+- With `labels`, a `label` query matches the strings the callback returns for
+  a node instead of its `name`. On the web, that includes `aria-label`, each
+  `aria-labelledby` target, and each associated `<label>`, so a button named
+  by its own text doesn't match. It also keeps every match instead of only the
+  innermost one. Without `labels`, a `label` query matches `name`, which on a
+  device or desktop app is the accessibility label.
   Available from `e2e` 0.27.0.
 - An engine whose tree is the whole truth (a device, a desktop app) calls
   it. A browser engine answers with its own query engine, where `text` reads
@@ -1945,16 +1978,6 @@ const print = step({ name: 'kiosk.print', timeout: (_text: string, options?: { t
   and a negative, `NaN`, or infinite one is `INVALID_ARGUMENT`.
 - `withinCleanupBudget` never rejects. It resolves when the promise settles,
   failures included, when `signal` aborts, or when `timeoutMs` passes.
-
-#### `readPngSize`
-
-```ts
-export function readPngSize(data: Uint8Array): { readonly width: number; readonly height: number } | undefined;
-```
-
-Reads a PNG's pixel size from its header, for `ObservationPixels.width` and
-`height`: the size must be that of the bytes, since the model's coordinates
-are relative to them. Returns `undefined` for bytes that are not a PNG.
 
 #### `isSecret`
 
@@ -2289,7 +2312,7 @@ The last three parameters are types only, with no member behind them:
 #### Steps
 
 `step(options, run)` builds a member that records one step per call. The step
-opens before any engine code runs, so attachments and failures from
+opens before `run` starts, so attachments and failures from
 synchronous and asynchronous work land on it. `run` receives an
 [`EngineCall`](#enginecall) bounded by the step's budget, then the member's
 arguments.
@@ -2306,6 +2329,7 @@ export interface EngineStepOptions<Args extends unknown[]> {
   readonly name: string;
   readonly kind?: 'resource' | 'assertion';
   readonly label?: (...args: Args) => string;
+  readonly viewport?: (...args: Args) => { readonly width: number; readonly height: number; readonly scale: number } | undefined;
   readonly timeout?: EngineStepBudget | ((...args: Args) => EngineStepBudget | undefined);
   readonly verifies?: boolean;
 }
@@ -2316,12 +2340,17 @@ export interface EngineStepOptions<Args extends unknown[]> {
 | `name` | dotted lower-camel identifiers, such as `browser.goto` | required |
 | `kind` | `'resource'` or `'assertion'` | `'resource'` |
 | `label` | `(...args) => string` | none |
+| `viewport` | A function of the arguments that returns the viewport to record after success, or `undefined` | none |
 | `timeout` | `'action'`, `'assertion'`, `'test'`, milliseconds, `false`, or a function of the arguments returning one, such as `(url, options) => options?.timeout ?? 'test'` | `'action'` |
 | `verifies` | `boolean` | `true` for assertions |
 
+- When the caller invokes the step, core reads `viewport` and copies only
+  `width`, `height`, and `scale`. A successful step records the copy if both
+  dimensions are positive integers and the scale is a finite positive number.
+  If the callback throws or returns an invalid viewport, the step runs without
+  viewport metadata.
 - `name` is the step's API name in reports and traces. Anything else is
   `INVALID_CONFIG` when `step` is called.
-- Arguments enter reports only through `label`.
 - `timeout: false` means the step owns its deadline; only the running
   phase's bounds it. A function that returns `undefined` takes the action
   timeout.

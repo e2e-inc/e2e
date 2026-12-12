@@ -4,7 +4,6 @@ import { attemptBrand } from '../internal/brands.ts';
 import { InfrastructureError, type TestError } from '../internal/errors.ts';
 import { realmSlot } from '../internal/realm-slot.ts';
 import type { AttemptBudget } from '../run/budget.ts';
-import type { AttemptGuests } from '../run/guest-steps.ts';
 import type { PassOptions } from '../types.ts';
 import type { TimeoutChange, TimeoutUpdate } from '../internal/test-timeout.ts';
 import type { SoftFailures } from './soft.ts';
@@ -15,10 +14,10 @@ export interface PublishedAttempt {
   readonly testKind: 'test' | 'setup';
   /** The config default for a poll's `timeout`. */
   readonly assertionTimeout: number;
-  /** Config defaults for `toPass`. Absent in an older runner's slot. */
-  readonly toPass?: Readonly<Required<PassOptions>>;
+  /** Config defaults for `toPass`. */
+  readonly toPass: Readonly<Required<PassOptions>>;
   /** Callback for the last failed assertion when the phase timeout is the primary error. */
-  readonly recordSecondaryError?: (error: TestError) => void;
+  readonly recordSecondaryError: (error: TestError) => void;
   /** Read at call time: the running phase's signal and deadline. */
   readonly budget: AttemptBudget;
   /** Where `expect.soft` keeps its failures until the body settles. */
@@ -34,13 +33,6 @@ export interface PublishedAttempt {
   readonly setTimeout?: (update: TimeoutUpdate) => TimeoutChange;
   /** Runs `body` as one named step of the attempt (`test.step`); absent where the attempt runs no e2e test. */
   readonly step?: <T>(title: string, body: () => T | Promise<T>) => Promise<T>;
-  /**
-   * Takes in the other sessions the test drives beside its own, the ones a
-   * `launch()` host opens: their steps are recorded with the attempt's own.
-   * A suite's attempt offers it; an `e2e mcp` test attempt does not yet, so a
-   * session used there tells nobody.
-   */
-  readonly guests?: AttemptGuests;
 }
 
 /**

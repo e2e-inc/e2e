@@ -361,10 +361,7 @@ confirm the runner collects and executes the intended test.
   Await setup inside the fixture function. A Node.js reload keeps the
   fixture's value, not the module's variables, so pass shared state to tests
   through the value. ES module imports with different URL queries or
-  fragments get separate instances, unless an older e2e version in the same
-  process registered the loader first, or `test.extend` from an older
-  version, 0.25.0 or later, declares the fixture: then fixtures go by file
-  path and those imports can share one.
+  fragments get separate instances.
 - **Typing across targets:** `as const satisfies E2EConfig` on the config,
   then `base.extend<{}, {}, typeof config>()`. Passing `typeof config` also
   types the `services` fixture.
@@ -635,18 +632,26 @@ test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] 
 ```
 
 - `session` names a saved session, and the test must list it in `sessions`
-  (or `session`), else `INVALID_CONFIG`. Without it the context starts
-  signed out. Electron saves no sessions.
+  (or `session`), else `INVALID_CONFIG`. Without it, browser and Electron
+  contexts start signed out; mobile takes another free device from the
+  pool with its existing app data (mobile and Electron save no sessions).
+- `storage` restores a Blob from a launched context on the same app and engine.
+  Choose either `storage` or `session`. Omit both for a fresh context.
+- `signal` cancels opening and operations on the new context.
 - `name` labels the context's steps and video in the report: 1 to 64
   letters, numbers, `_`, `-`, or `.`, unique in the test whatever the case,
-  never `default`, `video`, or `launch-<n>`.
+  never `default` or `video`.
 - It closes with the test, or earlier with `reviewer.close()`.
 - `UNSUPPORTED_CAPABILITY` on desktop, on mobile with no other free device
   or a leased pool, and on a web target on `connect.reconnectEndpoint`. An
-  attempt-scoped provider leases a fresh browser for each context. Where it
-  fails, open a host with
-  `launch` from `@e2e-dev/core`: see the
-  [chat example](https://e2e.com/docs/core#open-a-host-inside-a-test).
+  attempt-scoped provider leases a fresh browser for each context.
+- `launch()` runs independently even inside a test. Close the context with
+  `await using` or `await context.close()`. Use the test's `context.create()`
+  to include steps and video in the report.
+- Import `Context` from `e2e` for the test fixture and from `@e2e-dev/core`
+  for `launch()`. Only launched contexts expose `storage`.
+  On `web()`, if `context.storage.set(blob)` fails with `SESSION_INVALID`,
+  the open tabs and their storage stay intact.
 
 Full reference: docs/reference/context.mdx.
 

@@ -135,6 +135,21 @@ describe('launch', () => {
     await expect.poll(() => Promise.all(windows.open().map((window) => window.page.title()))).toEqual(['Host', 'Guest']);
   });
 
+  it('names the OS window of a window\'s own page, and none for a view inside it, which a native key would miss', async () => {
+    const { app, windows, launch } = appWith(`app.whenReady().then(() => {
+      const window = new BrowserWindow({ show: false });
+      const view = new WebContentsView();
+      window.contentView.addChildView(view);
+      window.loadURL(${dataUrl('<title>Host</title>')});
+      view.webContents.loadURL(${dataUrl('<title>View</title>')});
+    });`);
+    await launch();
+    await expect.poll(() => Promise.all(windows.open().map((window) => window.page.title()))).toEqual(expect.arrayContaining(['Host', 'View']));
+    const ids = Object.fromEntries(await Promise.all(windows.open().map(async (window) => [await window.page.title(), await app.osWindowId(window.page)] as const)));
+    expect(ids['Host']).toMatch(/^\d+$/);
+    expect(ids['View']).toBeUndefined();
+  });
+
   it('opens an app with a view that loads nothing', async () => {
     const { windows, launch } = appWith(`app.whenReady().then(() => { const window = new BrowserWindow({ show: false }); window.contentView.addChildView(new WebContentsView()); window.loadURL('data:text/html,<title>Loaded</title>'); });`);
     await launch();
@@ -1438,9 +1453,9 @@ describe('pixels', () => {
     const window = windows.require();
     const devtools = new DevTools();
     const { pixels } = await withPixels(devtools, await readWindow(devtools, window, 'tree', { testIdAttribute: 'data-testid' }), { root: { ref: { id: 'window', revision: '' }, role: 'document' }, viewport: { width: 0, height: 0 } });
-    const rgba = decodeSync(pixels!.data).data;
+    const { data: rgba, width, height } = decodeSync(pixels!.data);
     let red = 0;
-    for (let at = 0; at < rgba.length; at += rgba.length / (pixels!.width * pixels!.height)) if (rgba[at]! > 200 && rgba[at + 1]! < 50) red += 1;
+    for (let at = 0; at < rgba.length; at += rgba.length / (width * height)) if (rgba[at]! > 200 && rgba[at + 1]! < 50) red += 1;
     expect(red).toBe(0);
   });
 
@@ -1452,9 +1467,9 @@ describe('pixels', () => {
     const devtools = new DevTools();
     const { pixels, maskedRegionCount } = await withPixels(devtools, await readWindow(devtools, window, 'tree', { testIdAttribute: 'data-testid' }), { root: { ref: { id: 'window', revision: '' }, role: 'document' }, viewport: { width: 0, height: 0 } });
     if (pixels === undefined) return { pixels: false, red: 0, masked: maskedRegionCount };
-    const rgba = decodeSync(pixels.data).data;
+    const { data: rgba, width, height } = decodeSync(pixels.data);
     let red = 0;
-    for (let at = 0; at < rgba.length; at += rgba.length / (pixels.width * pixels.height)) if (rgba[at]! > 200 && rgba[at + 1]! < 50) red += 1;
+    for (let at = 0; at < rgba.length; at += rgba.length / (width * height)) if (rgba[at]! > 200 && rgba[at + 1]! < 50) red += 1;
     return { pixels: true, red, masked: maskedRegionCount };
   }
 
@@ -1525,8 +1540,9 @@ describe('pixels', () => {
     const raw = await readWindow(new DevTools(), window, 'tree', { testIdAttribute: 'data-testid' });
     const { pixels } = await withPixels(new DevTools(), raw, { root: { ref: { id: 'window', revision: '' }, role: 'document' }, viewport: { width: 0, height: 0 } });
     const size = await window.page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
-    expect(pixels).toMatchObject({ width: size.width, height: size.height, scale: 1 });
-    const rgba = decodeSync(pixels!.data).data;
+    const image = decodeSync(pixels!.data);
+    expect([image.width, image.height]).toEqual([size.width, size.height]);
+    const rgba = image.data;
     const channels = rgba.length / (size.width * size.height);
     const middle = (Math.floor(size.height / 2) * size.width + Math.floor(size.width / 2)) * channels;
     // Scrolled into the green half: the document's top, which a clip that ignored the scroll would show, is red.
@@ -1562,10 +1578,13 @@ describe('pixels', () => {
     await window.page.evaluate(() => scrollTo(0, 2500));
     const raw = await readWindow(new DevTools(), window, 'tree', { testIdAttribute: 'data-testid' });
     const { pixels } = await withPixels(new DevTools(), raw, { root: { ref: { id: 'window', revision: '' }, role: 'document' }, viewport: { width: 0, height: 0 } }, { fullPage: true });
-    expect(pixels).toMatchObject({ height: 4000, scale: 1, scroll: { x: 0, y: 2500 } });
-    const rgba = decodeSync(pixels!.data).data;
-    const channels = rgba.length / (pixels!.width * pixels!.height);
-    const at = (y: number): number[] => [...rgba.subarray(y * pixels!.width * channels, y * pixels!.width * channels + 3)];
+    expect(pixels).toMatchObject({ scroll: { x: 0, y: 2500 } });
+    const { data: rgba, width, height } = decodeSync(pixels!.data);
+    const contentWidth = await window.page.evaluate(() => document.documentElement.clientWidth);
+    // One image pixel per CSS pixel: as wide as the page itself.
+    expect([pixels!.logicalWidth, width, height]).toEqual([contentWidth, contentWidth, 4000]);
+    const channels = rgba.length / (width * height);
+    const at = (y: number): number[] => [...rgba.subarray(y * width * channels, y * width * channels + 3)];
     expect(at(10)).toEqual([255, 0, 0]);
     expect(at(3990)).toEqual([0, 128, 0]);
     // The capture paints past the viewport without moving it.
@@ -1625,7 +1644,9 @@ describe('pixels', () => {
     expect([clipped.width, clipped.height, clipped.at(10, 10)]).toEqual([150, 60, [0, 0, 0]]);
     const raw = await readWindow(new DevTools(), window, 'tree', { testIdAttribute: 'data-testid' });
     const { pixels } = await withPixels(new DevTools(), raw, { root: { ref: { id: 'window', revision: '' }, role: 'document' }, viewport: { width: 0, height: 0 } }, { fullPage: true });
-    expect(pixels).toMatchObject({ width: 200, height: 1580, scale: 1 });
+    const image = decodeSync(pixels!.data);
+    expect(pixels).toMatchObject({ logicalWidth: 200 });
+    expect([image.width, image.height]).toEqual([200, 1580]);
   });
 
   it('refuses a whole-page capture past the pixels Electron paints in one screenshot, and takes a clip of it', async () => {
