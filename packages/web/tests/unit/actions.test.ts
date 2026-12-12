@@ -204,6 +204,15 @@ describe('classifyActionError', () => {
     );
   });
 
+  it('reports any later Playwright blocker over an earlier missing option', () => {
+    for (const blocker of ['option being selected is not enabled', 'element is inert']) {
+      const later = selectTimeout(['did not find some options', 'retrying select option action', blocker, 'retrying select option action']);
+      expect(classifyActionError(later, select('Poland')).message).toBe(
+        `selectOption did not become actionable in time: elementHandle.selectOption: Timeout 5000ms exceeded. ${blocker}`,
+      );
+    }
+  });
+
   it('rounds only the timeout headline when reporting a missing option', () => {
     const missing = selectTimeout(["waiting for getByText('cart.total: Timeout 1.5ms exceeded')", 'did not find some options'], 1100.25);
     expect(classifyActionError(missing, select('Poland')).message).toBe(

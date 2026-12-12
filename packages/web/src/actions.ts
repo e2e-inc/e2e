@@ -480,8 +480,9 @@ function redactSensitive(text: string, action: LocatorAction): string {
   return text.replaceAll(action.value, '[redacted]');
 }
 
-/** A call-log line naming what kept a node from being acted on: an element over it, or a state it never reached. */
-const BLOCKER_PATTERN = /^element is (?:not (?:visible|enabled|stable|editable)|outside of the viewport)$| intercepts pointer events$/i;
+/** A call-log line naming what kept a node from being acted on: an element over it, a state it never reached, or a disabled option to select. */
+const BLOCKER_PATTERN =
+  /^element is (?:not (?:visible|enabled|stable|editable)|outside of the viewport|inert)$|^option being selected is not enabled$| intercepts pointer events$/i;
 
 /**
  * A fractional timeout in the headline Playwright writes for an API call,
