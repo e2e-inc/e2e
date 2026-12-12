@@ -507,3 +507,29 @@ describe('activeUnder', () => {
     expect(activeUnder(doc as unknown as Node, closed as unknown as WeakMap<Element, ShadowRoot>)).toBe(inner);
   });
 });
+
+describe('sr-only checkbox label fallback', () => {
+  it('aims at the associated label for a 1x1 clipped sr-only checkbox', async () => {
+    const checkbox = new FakeInput(doc);
+    checkbox.type = 'checkbox';
+    const label = new FakeBox(doc);
+    label.rect = { left: 120, top: 60, width: 80, height: 24 };
+    Object.assign(label, { checkVisibility: () => true });
+    Object.assign(checkbox, {
+      labels: [label],
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 1, bottom: 1, width: 1, height: 1 }),
+      getClientRects: () => [{ x: 0, y: 0, width: 1, height: 1 }],
+    });
+    vi.stubGlobal('getComputedStyle', (element: FakeElement) =>
+      element === checkbox
+        ? { position: 'absolute', overflow: 'hidden', overflowX: 'hidden', overflowY: 'hidden', clip: 'rect(0px, 0px, 0px, 0px)', clipPath: 'none', pointerEvents: 'auto' }
+        : { position: 'static', overflowX: 'visible', overflowY: 'visible' },
+    );
+    Object.assign(doc, { visibilityState: 'hidden' });
+
+    await expect(nodeOp(asNode(checkbox), 'stableBox', [])).resolves.toEqual({
+      box: { x: 159.5, y: 71.5, width: 1, height: 1 },
+      moving: false,
+    });
+  });
+});

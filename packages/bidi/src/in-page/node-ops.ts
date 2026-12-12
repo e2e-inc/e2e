@@ -196,11 +196,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     target.dispatchEvent(new Event('change', { bubbles: true }));
   };
 
-  /** The label that draws a checkbox or radio with no box of its own: the first of its labels shown with a box. */
+  /** The label that draws a checkbox or radio hidden or clipped away (such as `display: none` or `.sr-only`): the first of its labels shown with a box. */
   const drawingLabel = (element: Element): Element | null => {
     if (!(element instanceof HTMLInputElement) || (element.type !== 'checkbox' && element.type !== 'radio')) return null;
     const own = element.getBoundingClientRect();
-    if (own.width > 0 && own.height > 0) return null;
+    const style = own.width > 0 && own.height > 0 ? getComputedStyle(element) : undefined;
+    const clippedHidden =
+      style !== undefined &&
+      (style.pointerEvents === 'none' ||
+        style.clip === 'rect(0px, 0px, 0px, 0px)' ||
+        style.clip === 'rect(0px 0px 0px 0px)' ||
+        /^inset\(\s*(?:50%|100%)\s*\)$/.test(style.clipPath ?? '') ||
+        (own.width <= 1 && own.height <= 1 && (style.overflow === 'hidden' || style.overflow === 'clip' || style.overflowX === 'hidden' || style.overflowX === 'clip')));
+    if (own.width > 0 && own.height > 0 && !clippedHidden) return null;
     for (const label of element.labels ?? []) {
       if (!label.checkVisibility({ visibilityProperty: true })) continue;
       const box = label.getBoundingClientRect();
@@ -432,8 +440,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const element = live();
       // Picked again in each frame: a checkbox can lay out a box of its own as it scrolls in, and its label can hide or leave.
       const read = () => {
-        const own = ops.box();
-        const drawn = own === null ? drawingLabel(element) : element;
+        const label = drawingLabel(element);
+        const own = label === null ? ops.box() : null;
+        const drawn = label ?? (own === null ? null : element);
         if (drawn === null) return null;
         const { left, top, width, height } = drawn.getBoundingClientRect();
         return { own, left, top, width, height };
