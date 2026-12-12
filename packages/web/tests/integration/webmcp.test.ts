@@ -119,17 +119,24 @@ const RELOADING_PAGE = `<!doctype html>
 <script src="/reloading.js"></script>
 <iframe srcdoc="<p>frame</p>"></iframe>`;
 
-/** The reloading page's script, which registers the same tools in each copy. */
+/** Only the replacement document registers ping, so the original cannot satisfy either assertion. */
 const RELOADING_SCRIPT = `
   const context = document.modelContext ?? navigator.modelContext;
   context?.registerTool({
     name: 'restart', description: 'Reloads the page once it has answered', inputSchema: { type: 'object' },
-    execute: async () => { setTimeout(() => { location.href = '/reloading?slow'; }, 0); return { content: [{ type: 'text', text: 'reloading' }] }; },
+    execute: async () => {
+      // Firefox can finish the next listing before navigation commits. Keep it in flight until the document is replaced.
+      context.getTools = () => new Promise(() => {});
+      setTimeout(() => { location.href = '/reloading?slow'; }, 0);
+      return { content: [{ type: 'text', text: 'reloading' }] };
+    },
   });
-  context?.registerTool({
-    name: 'ping', description: 'Answers pong', inputSchema: { type: 'object' },
-    execute: async () => ({ content: [{ type: 'text', text: 'pong' }] }),
-  });
+  if (location.search === '?slow') {
+    context?.registerTool({
+      name: 'ping', description: 'Answers pong', inputSchema: { type: 'object' },
+      execute: async () => ({ content: [{ type: 'text', text: 'pong' }] }),
+    });
+  }
 `;
 
 /** How long the server takes to send the reloading page's copy, and the script that registers its tools. */
