@@ -513,6 +513,29 @@ describe('BidiSurface history', () => {
   });
 });
 
+describe('Firefox client window sizing', () => {
+  it('grows the Firefox client window when a viewport plus browser chrome exceeds the window bounds', async () => {
+    const fake = fakeBrowser();
+    fake.answers.set('browser.getClientWindows', () => ({
+      result: { clientWindows: [{ active: true, clientWindow: 'win-1', state: 'maximized', x: 0, y: 0, width: 1366, height: 768 }] },
+    }));
+    fake.answers.set('browser.setClientWindowState', () => ({ result: {} }));
+    const surface = await started(fake, { browser: 'firefox' });
+    expect(fake.calls('browser.setClientWindowState').map((c) => c.params)).toEqual([{ clientWindow: 'win-1', state: 'normal', width: 1366, height: 880 }]);
+
+    // A smaller viewport does not shrink or issue another resize.
+    await surface.resize({ width: 800, height: 600 }, operation());
+    expect(fake.calls('browser.setClientWindowState')).toHaveLength(1);
+
+    // A larger viewport grows the window further.
+    await surface.resize({ width: 1440, height: 900 }, operation());
+    expect(fake.calls('browser.setClientWindowState').map((c) => c.params)).toEqual([
+      { clientWindow: 'win-1', state: 'normal', width: 1366, height: 880 },
+      { clientWindow: 'win-1', state: 'normal', width: 1480, height: 1060 },
+    ]);
+  });
+});
+
 describe('bidi().doctor', () => {
   const doctorOptions = (headed: boolean) => ({ app: { declared: {} }, projectRoot: process.cwd(), headed, signal, onEvent: () => undefined });
 
