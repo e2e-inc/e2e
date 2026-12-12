@@ -1,13 +1,52 @@
 /** LocatorExpression -> Playwright locator projection. */
 
 import type { FrameLocator, Locator as PwLocator, Page } from 'playwright-core';
-import { EngineError, type LocatorExpression, type SemanticQuery, type TextPattern } from '@e2e-dev/core/engine';
+import { EngineError, TestError, type CustomLocatorExpression, type LocatorExpression, type SemanticQuery, type TextPattern } from '@e2e-dev/core/engine';
 import { SEARCH_ROOTS_SELECTOR_ENGINE } from './closed-shadow.ts';
 import { exactLabelSelector } from './label-selector.ts';
-import { SECURE_FIELD_SELECTOR } from './read-node.ts';
+import { SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import { SHOWN_SELECTOR } from './shown-selector.ts';
 
 type PwScope = Page | FrameLocator | PwLocator;
+
+// The web engine's own locator nodes (`{ kind: 'custom' }`): `selector`, a
+// CSS or XPath selector chained from each match of its `scope`, and `frame`,
+// its `source` resolved inside the one iframe the selector matches.
+
+/** A `selector` node: the platform's CSS or XPath, within `scope` when given. */
+export function selectorNode(selector: string, scope?: LocatorExpression): CustomLocatorExpression {
+  return scope === undefined ? { kind: 'custom', type: 'selector', value: selector } : { kind: 'custom', type: 'selector', value: selector, scope };
+}
+
+/** A `frame` node: `source` inside the iframe `selector` matches. */
+export function frameNode(selector: string, source: LocatorExpression): CustomLocatorExpression {
+  return { kind: 'custom', type: 'frame', value: selector, source };
+}
+
+/**
+ * Reads one of this engine's nodes: its type, its selector, and what it
+ * wraps. A type it does not define, a value that is no selector, or a frame
+ * with no query inside it or a scope around it is refused, since core passes
+ * the node through unread.
+ */
+function webNode(expression: CustomLocatorExpression):
+  | { readonly type: 'selector'; readonly selector: string; readonly scope: LocatorExpression | undefined }
+  | { readonly type: 'frame'; readonly selector: string; readonly source: LocatorExpression } {
+  const { type, value } = expression;
+  if (type !== 'selector' && type !== 'frame') {
+    throw new EngineError('UNSUPPORTED_CAPABILITY', `the web engine has no locator node of type ${JSON.stringify(type)}`, { retryable: false });
+  }
+  if (typeof value !== 'string' || value === '') throw new TestError('INVALID_LOCATOR', `a ${type} locator node takes a nonempty selector string`);
+  if (type === 'selector') {
+    if (expression.source !== undefined) throw new TestError('INVALID_LOCATOR', 'a selector locator node wraps no source expression');
+    return { type, selector: value, scope: expression.scope };
+  }
+  if (expression.source === undefined) throw new TestError('INVALID_LOCATOR', 'a frame locator node needs the source expression it resolves inside the frame');
+  if (expression.scope !== undefined) {
+    throw new EngineError('UNSUPPORTED_CAPABILITY', 'a frame locator node runs from the page, never within a scope', { retryable: false });
+  }
+  return { type, selector: value, source: expression.source };
+}
 
 function patternToPw(pattern: TextPattern): string | RegExp {
   if (pattern.kind === 'regexp') return selectorSafeRegExp(new RegExp(pattern.source, pattern.flags));
@@ -95,19 +134,47 @@ const GLYPH_OR_SPACE = '[\\s\\p{Co}]';
 /**
  * A role query's string name as a pattern for the name the browser
  * computes, which keeps the private-use glyphs of an icon font the tree
- * drops (`in-page/read-semantics.ts`): "Login" matches the browser's
+ * drops (`@e2e-dev/dom`): "Login" matches the browser's
  * "\uf090 Login", the button a person reads as Login. A glyph may stand
  * wherever the name has a space or begins or ends. Exact is whole and
  * case-sensitive, else a case-insensitive substring, as Playwright matches a
  * string name.
  */
 function glyphTolerantName(name: string, exact: boolean): RegExp {
-  const body = name
+  return tolerantPattern(name, exact, GLYPH_OR_SPACE);
+}
+
+/**
+ * A string placeholder query as a pattern for the raw attribute, which
+ * Playwright compares as written: core compares both sides after whitespace
+ * normalization (`compileTextMatcher`), so each run of whitespace in the query
+ * matches any run, and an exact query may have whitespace at either end.
+ * Exact is whole and case-sensitive (`u`), else a case-insensitive substring
+ * with Unicode case folding (`iu`), routed through `selectorSafeRegExp`.
+ */
+function whitespaceTolerantText(text: string, exact: boolean): RegExp {
+  return tolerantPattern(text, exact, '\\s');
+}
+
+/**
+ * Compiles a string query into a `u`/`iu` selector-safe RegExp whose words
+ * tolerate `gap` runs between words and at either end when `exact` is true.
+ * An empty or whitespace-only exact query collapses to a single `gap*` to
+ * avoid quadratic backtracking on whitespace runs.
+ */
+function tolerantPattern(text: string, exact: boolean, gap: string): RegExp {
+  const body = escapedWords(text).join(`${gap}+`);
+  if (!exact) return selectorSafeRegExp(new RegExp(body, 'iu'));
+  const anchored = body === '' ? `^${gap}*$` : `^${gap}*${body}${gap}*$`;
+  return selectorSafeRegExp(new RegExp(anchored, 'u'));
+}
+
+/** The words of `text` between runs of whitespace, each escaped to match itself in a RegExp. */
+function escapedWords(text: string): string[] {
+  return text
     .trim()
-    .split(/\s+/)
-    .map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
-    .join(`${GLYPH_OR_SPACE}+`);
-  return selectorSafeRegExp(exact ? new RegExp(`^${GLYPH_OR_SPACE}*${body}${GLYPH_OR_SPACE}*$`, 'u') : new RegExp(body, 'iu'));
+    .split(/\s+/u)
+    .map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'));
 }
 
 /**
@@ -145,8 +212,11 @@ function candidatesOf(query: SemanticQuery, testIdAttribute: string): Candidates
             selector: exactLabelSelector({ value: query.value.value, testIdAttribute, secureFieldSelector: SECURE_FIELD_SELECTOR }),
           }
         : { kind: 'playwright', locate: (roots) => roots.getByLabel(patternToPw(query.value), { exact: false }) };
-    case 'placeholder':
-      return { kind: 'playwright', locate: (roots) => roots.getByPlaceholder(patternToPw(query.value), { exact: patternExact(query.value) }) };
+    case 'placeholder': {
+      const value = query.value;
+      const pattern = value.kind === 'string' ? whitespaceTolerantText(value.value, value.exact) : patternToPw(value);
+      return { kind: 'playwright', locate: (roots) => roots.getByPlaceholder(pattern) };
+    }
     case 'text':
       return { kind: 'playwright', locate: (roots) => roots.getByText(patternToPw(query.value), { exact: patternExact(query.value) }) };
     case 'displayValue':
@@ -281,7 +351,8 @@ const DISPLAY_VALUE_COMPOSITION_MESSAGE =
  * Every semantic query searches its scope and the closed shadow roots under
  * it (see `Candidates`), so a scope, a `has` filter, and an index reach
  * across a closed boundary. Two compositions stay Playwright's own and stop
- * at one: a `selector` expression is the platform's CSS or XPath, and
+ * at one: a `selector` node is the platform's CSS or XPath, chained
+ * from each of its scope's matches with Playwright's `locator.locator`, and
  * `filter({ hasText, hasNotText })` reads an element's text as Playwright
  * does, light DOM and open roots, so text inside a closed root does not count
  * toward an element outside it.
@@ -294,8 +365,8 @@ const DISPLAY_VALUE_COMPOSITION_MESSAGE =
  * recorded as a step and applied after filtering; a filter that follows a
  * position is recorded the same way and checked on the selected element. Two
  * compositions need the predicate inside Playwright's own chain and stay
- * unsupported: a display-value query as the scope of a child query, and as a
- * `has` filter.
+ * unsupported: a display-value query as the scope of a child query or
+ * selector, and as a `has` filter.
  */
 function project(scope: PwScope, expression: LocatorExpression, options: ProjectionOptions): ProjectedLocator {
   switch (expression.kind) {
@@ -333,7 +404,12 @@ function project(scope: PwScope, expression: LocatorExpression, options: Project
         filter.hasNot = requireComposable(project(scope, expression.hasNot, options));
       }
       if (source.steps.length > 0) {
-        return { ...source, steps: [...source.steps, { kind: 'filter', options: filter }] };
+        return {
+          ...source,
+          // A scope or `has` composes this locator, so it carries the filter too.
+          composable: source.composable === null ? null : source.composable.filter(filter),
+          steps: [...source.steps, { kind: 'filter', options: filter }],
+        };
       }
       return {
         ...source,
@@ -353,10 +429,12 @@ function project(scope: PwScope, expression: LocatorExpression, options: Project
       }
       return plain(positioned(source.locator, expression.index));
     }
-    case 'selector':
-      return plain(scope.locator(expression.selector));
-    case 'frame':
-      return project(scope.frameLocator(expression.selector), expression.source, options);
+    case 'custom': {
+      const node = webNode(expression);
+      if (node.type === 'frame') return project(scope.frameLocator(node.selector), node.source, options);
+      const inner = node.scope === undefined ? scope : requireComposable(project(scope, node.scope, options));
+      return plain(inner.locator(node.selector));
+    }
   }
 }
 
@@ -432,9 +510,10 @@ export function frameSelectors(expression: LocatorExpression): string[] {
     case 'filter':
     case 'index':
       return frameSelectors(expression.source);
-    case 'selector':
-      return [];
-    case 'frame':
-      return [expression.selector, ...frameSelectors(expression.source)];
+    case 'custom': {
+      const node = webNode(expression);
+      if (node.type === 'frame') return [node.selector, ...frameSelectors(node.source)];
+      return node.scope === undefined ? [] : frameSelectors(node.scope);
+    }
   }
 }

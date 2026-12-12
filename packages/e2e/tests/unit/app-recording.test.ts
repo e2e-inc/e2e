@@ -8,11 +8,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import type { OperationContext, TargetSession, VideoSegment } from '@e2e-dev/core/lib/engine/surface';
+import { defineEngine, type EngineEvent } from '@e2e-dev/core/lib/engine/index';
+import type { EngineCall, SessionVideoSegment, TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import { sessionRecordings } from '@e2e-dev/core/lib/run/recordings';
 import type { ArtifactSink } from '@e2e-dev/core/lib/run/fixtures';
+import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
 
-const operation: OperationContext = { signal: new AbortController().signal, timeoutMs: 1_000, runId: 'run', attemptId: 'attempt', origin: 'test' };
+const operation: EngineCall = { signal: new AbortController().signal, timeoutMs: 1_000, origin: 'test' };
 
 describe('app recordings', () => {
   let dir: string;
@@ -33,7 +35,7 @@ describe('app recordings', () => {
                 calls.push('start');
                 if (failStart) throw new Error('device refused to record');
               },
-              stopVideo: async (): Promise<readonly VideoSegment[]> => {
+              stopVideo: async (): Promise<readonly SessionVideoSegment[]> => {
                 calls.push('stop');
                 return written.map((relative) => {
                   if (relative.startsWith('https://')) return { url: relative, mediaType: 'video/mp4', startedAt: '2026-10-27T10:00:00.000Z' };
@@ -104,6 +106,17 @@ describe('app recordings', () => {
     expect(registered).toEqual([]);
   });
 
+  it('refuses a span with a file outside the attempt directory before moving any of its files', async () => {
+    // Climbs out of the attempt directory and back in: the file is inside, the path is not.
+    written = ['video/video.webm', `../${path.basename(dir)}/video/video-part2.webm`];
+    const recordings = sessionRecordings(session(), 'web');
+    await recordings.startSpan('escape', operation);
+    await expect(recordings.stopSpan(operation, sink())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    expect(existsSync(path.join(dir, 'video', 'video.webm'))).toBe(true);
+    expect(existsSync(path.join(dir, 'recordings'))).toBe(false);
+    expect(registered).toEqual([]);
+  });
+
   it("refuses a span while the attempt's video holds the recorder, and leaves the attempt's video alone", async () => {
     const recordings = sessionRecordings(session(), 'web');
     await recordings.startAttemptVideo(operation);
@@ -151,5 +164,59 @@ describe('app recordings', () => {
     await recordings.startSpan(undefined, operation);
     await expect(recordings.stopSpan(operation, sink())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     expect(recordings.spanRunning).toBe(false);
+  });
+});
+
+describe('app.stopRecording with a failure the engine reported', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(os.tmpdir(), 'e2e-app-recording-'));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('saves and registers the recording, then fails the step with the failure', async () => {
+    let report: ((event: EngineEvent) => void) | undefined;
+    const broke = new Error('unhandled alert dialog: saved');
+    const engine = defineEngine({
+      name: 'toy',
+      version: '1.0.0',
+      platform: 'toy',
+      start: async () => ({
+        open: async (options) => {
+          report = options.onEvent;
+          return {
+            artifacts: {
+              screenshot: async () => new Blob(['png'], { type: 'image/png' }),
+              startVideo: async () => undefined,
+              stopVideo: async () => {
+                report?.({ type: 'error', error: broke });
+                return [{ data: new Blob(['webm'], { type: 'video/webm' }), startedAt: '2026-12-12T10:00:00.000Z' }];
+              },
+            },
+            dispose: async () => undefined,
+          };
+        },
+        dispose: async () => undefined,
+      }),
+    });
+    const registered: { kind: string; path: string }[] = [];
+    const artifacts: ArtifactSink = {
+      dir,
+      register: (kind, relative) => {
+        registered.push({ kind, path: relative });
+        return `artifact-${String(registered.length)}`;
+      },
+      link: () => 'link',
+    };
+    const { fixtures, steps } = await attemptFixtures(engine, { artifacts });
+    await fixtures.app.startRecording({ name: 'span' });
+    await expect(fixtures.app.stopRecording()).rejects.toBe(broke);
+    expect(registered).toEqual([{ kind: 'video', path: path.join('recordings', '001-span.webm') }]);
+    expect(readFileSync(path.join(dir, 'recordings', '001-span.webm'), 'utf8')).toBe('webm');
+    expect(steps.completed().at(-1)).toMatchObject({ api: 'app.stopRecording', status: 'failed', artifacts: ['artifact-1'] });
   });
 });

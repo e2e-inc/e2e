@@ -28,7 +28,7 @@ describe('secret fill stale retry', () => {
       const origins: string[] = [];
       const fake = createFakeEngine({
         tree,
-        onStartAttempt: () => { tree.children = [field]; },
+        onOpen: () => { tree.children = [field]; },
         locate: () => tree.children.filter((node) => node.role === 'status'),
         perform: (_ref, action, operation) => {
           if (action.kind !== 'fill') throw new Error('expected fill');
@@ -53,7 +53,7 @@ describe('secret fill stale retry', () => {
       const project = createProject({ 'tests/input.e2e.ts': SUITE });
       const options = {
         config: {
-          targets: [{ name: 'fake', platform: 'fake', engine: fake.engine }],
+          targets: [{ name: 'fake', engine: fake.engine }],
           agents: { default: { executor } },
           credentials: { member: { username: 'example', password: 'private-fixture-value' } },
           cache: 'read-write' as const,

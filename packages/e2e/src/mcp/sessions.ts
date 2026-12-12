@@ -31,10 +31,9 @@ interface Entry<S> {
   phase: Phase<S>;
   /**
    * The config the session loads, as a message names it: `config <path>`, or
-   * the engine defaults of a session opened without one. Credentials and
-   * secrets resolve through one process-wide registry, so every session
-   * shares one config; claimed before the file evaluates, since its top-level
-   * code resolves secrets against the registry an open session installed.
+   * the engine defaults of a session opened without one. Credentials resolve
+   * through one process-wide registry, so every session shares one config;
+   * claimed before the file evaluates so concurrent opens cannot split it.
    */
   config: string | undefined;
   /** The target's engine instance, which runs one attempt at a time. */
@@ -95,8 +94,8 @@ export class SessionRegistry<S extends NamedSession> {
   }
 
   /** Claims the target's engine instance for an opening session, or refuses one another session is driving. */
-  claimEngine(id: string, target: string, engine: EngineHandle | undefined): void {
-    const holder = this.others(id).find(([, entry]) => engine !== undefined && entry.engine === engine);
+  claimEngine(id: string, target: string, engine: EngineHandle): void {
+    const holder = this.others(id).find(([, entry]) => entry.engine === engine);
     if (holder !== undefined) {
       const [holderId] = holder;
       throw new ConfigurationError(

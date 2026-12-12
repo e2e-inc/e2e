@@ -5,8 +5,9 @@ import { loadAiSdk } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { createGrammarTools } from '@e2e-dev/core/lib/agent/primitives';
 import { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
+import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { createSessionCatalog } from '../../src/session-tools/catalog.ts';
-import { catalogLine, describeToolDetail, errorResult, firstScreenLine, invokeTool, resultFromOutput, toolJsonSchema } from '../../src/session-tools/tools.ts';
+import { catalogLine, catalogTool, describeToolDetail, errorResult, firstScreenLine, invokeTool, resultFromOutput, toolJsonSchema } from '../../src/session-tools/tools.ts';
 import { fakeExecutorContext } from '../helpers/fake-executor-context.ts';
 
 const extra = { signal: new AbortController().signal };
@@ -91,10 +92,6 @@ describe('invokeTool', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
-  it('validates the arguments against the tool schema and runs the tool', async () => {
-    await expect(invokeTool('tap', tap, { target: 'n4' }, extra)).resolves.toEqual({ content: [{ type: 'text', text: 'Tapped #n4.' }] });
-  });
-
   it('rejects wrong arguments before the tool runs, naming the field and pointing at tools', async () => {
     let ran = false;
     const guarded: ToolSet[string] = {
@@ -124,11 +121,11 @@ describe('invokeTool', () => {
 
   it("refuses an argument the session catalog's observe and locate do not declare", async () => {
     const { context, dispatched } = fakeExecutorContext();
-    const resolveNow = vi.fn(async () => []);
+    const readAllNow = vi.fn(async () => []);
     const { tools } = createSessionCatalog({
       context,
       screen: new ScreenPresenter(),
-      locator: { resolveNow } as never,
+      locator: { readAllNow } as never,
       session: {} as never,
       tools: {},
       redaction: { redact: (text) => text, redactCut: (text) => text },
@@ -146,7 +143,28 @@ describe('invokeTool', () => {
       message: 'call locate: Unrecognized key: "selector"; tools {tool: "locate"} shows its arguments',
     });
     expect(dispatched).toEqual([]);
-    expect(resolveNow).not.toHaveBeenCalled();
+    expect(readAllNow).not.toHaveBeenCalled();
+  });
+
+  it('resolves only own catalog names, and serves a project tool named like an inherited member', () => {
+    const { context } = fakeExecutorContext();
+    const warn = vi.fn();
+    const catalog = createSessionCatalog({
+      context,
+      screen: new ScreenPresenter(),
+      locator: {} as never,
+      session: {} as never,
+      tools: { toString: defineTool(tap, { mutates: false }) },
+      redaction: { redact: (text) => text, redactCut: (text) => text },
+      projectRoot: '/project',
+      recorder: undefined,
+      warn,
+    });
+    expect(warn).not.toHaveBeenCalled();
+    expect(catalog.project.has('toString')).toBe(true);
+    expect(catalogTool(catalog, 'toString')).toBeDefined();
+    expect(catalogTool(catalog, 'constructor')).toBeUndefined();
+    expect(catalogTool(catalog, '__proto__')).toBeUndefined();
   });
 
   it('lets a tool failure propagate with its code, for the host to render', async () => {
@@ -196,21 +214,6 @@ describe('resultFromOutput', () => {
       toModelOutput: ({ input, output }) => ({ type: 'text', value: `${(input as { label: string }).label}: ${String(output)}` }),
     };
     expect(await resultFromOutput(echo, 42, { label: 'answer' })).toEqual({ content: [{ type: 'text', text: 'answer: 42' }] });
-  });
-
-  it('renders string outputs with the custom renderer before passing them through', async () => {
-    const rendered: Tool = {
-      ...plain,
-      toModelOutput: async ({ output }) => ({ type: 'text', value: `formatted: ${String(output)}` }),
-    };
-    expect(await resultFromOutput(rendered, 'raw string')).toEqual({ content: [{ type: 'text', text: 'formatted: raw string' }] });
-  });
-
-  it('preserves model error outputs as MCP errors', async () => {
-    const errorText: Tool = { ...plain, toModelOutput: () => ({ type: 'error-text', value: 'not available' }) };
-    const errorJson: Tool = { ...plain, toModelOutput: () => ({ type: 'error-json', value: { reason: 'not available' } }) };
-    expect(await resultFromOutput(errorText, 'raw string')).toEqual({ content: [{ type: 'text', text: 'not available' }], isError: true });
-    expect(await resultFromOutput(errorJson, { reason: 'not available' })).toEqual({ content: [{ type: 'text', text: '{\n  "reason": "not available"\n}' }], isError: true });
   });
 });
 

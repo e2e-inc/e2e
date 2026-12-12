@@ -145,6 +145,32 @@ export const CASES = [
     },
   },
   {
+    name: 'redact/stream',
+    description: 'StreamRedactor over the same text in 256-character writes, with an already-redacted marker on every 20th line',
+    warmup: 100,
+    iterations: 100,
+    async load(root) {
+      const { SecretLedger, StreamRedactor } = await load(root, 'packages/core/dist/internal/redact.js');
+      const ledger = new SecretLedger(SECRETS);
+      // Output that echoes redacted text, such as a runner log, carries markers the redactor must leave as they are.
+      const input = screenText()
+        .split('\n')
+        .map((line, index) => (index % 20 === 0 ? `<secret:apiKey> ${line}` : line))
+        .join('\n');
+      const writes = [];
+      for (let at = 0; at < input.length; at += 256) writes.push(input.slice(at, at + 256));
+      return {
+        run: () => {
+          const stream = new StreamRedactor(ledger);
+          let out = '';
+          for (const write of writes) out += stream.push(write);
+          return out + stream.flush();
+        },
+        check: checkRedacted,
+      };
+    },
+  },
+  {
     name: 'locate/catalog',
     description: 'resolveExpression: a role, a text, and a filtered query over a 400-card tree',
     warmup: 15,
@@ -169,6 +195,32 @@ export const CASES = [
       return {
         run: () => expressions.map((expression) => resolveExpression(expression, tree).length),
         check: (counts) => assert.deepEqual(counts, [1, 22, 1]),
+      };
+    },
+  },
+  {
+    name: 'mobile/row-queries',
+    description: 'Resolve echoed labels, scoped text and a descendant filter over 400 mobile rows',
+    warmup: 10,
+    iterations: 15,
+    async load(root) {
+      const { projectSnapshot } = await load(root, 'packages/mobile/dist/nodes.js');
+      const { resolveExpression } = await load(root, 'packages/mobile/dist/locate.js');
+      const rows = Array.from({ length: 400 }, (_, i) => [
+        { index: 2 * i, type: 'Cell', label: 'Details' },
+        { index: 2 * i + 1, parentIndex: 2 * i, type: 'StaticText', label: 'Details' },
+      ]);
+      let id = 0;
+      const { index } = projectSnapshot(rows.flat(), { mintId: () => String(++id) });
+      const cells = { kind: 'query', query: { kind: 'role', value: text('listitem') } };
+      const expressions = [
+        { kind: 'query', query: { kind: 'label', value: text('Details') } },
+        { kind: 'query', query: { kind: 'role', value: text('text') }, scope: cells },
+        { kind: 'filter', source: cells, hasText: text('Sold out') },
+      ];
+      return {
+        run: () => expressions.map((expression) => resolveExpression(expression, index, 'ios').length),
+        check: (counts) => assert.deepEqual(counts, [400, 400, 0]),
       };
     },
   },

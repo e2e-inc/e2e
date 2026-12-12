@@ -24,6 +24,7 @@ const TOKEN = 'user-output-token-42';
 const KIOSK = `import { createFakeEngine } from '../../helpers/fake-engine.ts';
 
 export const kiosk = createFakeEngine({
+  platform: 'kiosk',
   tree: { ref: { id: 'root', revision: '' }, role: 'root', children: [
     { ref: { id: 'k-1', revision: '' }, role: 'button', name: 'Start order', states: { hidden: false } },
   ] },
@@ -39,7 +40,7 @@ const token = '${TOKEN}';
 console.log(\`config top level: \${token}\`);
 
 export default {
-  targets: [{ name: 'kiosk', platform: 'kiosk', engine: kiosk.engine }],
+  targets: [{ name: 'kiosk', engine: kiosk.engine }],
   secrets: { apiToken: token },
   agents: { default: {
     tools: {
@@ -128,7 +129,7 @@ describe('e2e mcp redacts what user code prints', { timeout: 120_000 }, () => {
     });
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [CLI, 'mcp', '--headless'],
+      args: [CLI, 'mcp'],
       cwd: project.dir,
       env: Object.fromEntries(Object.entries({ ...(process.env as Record<string, string>), CI: '' }).filter(([name]) => name !== 'GROQ_API_KEY' && name !== 'MISTRAL_API_KEY')),
       stderr: 'pipe',

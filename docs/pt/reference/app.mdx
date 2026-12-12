@@ -1,6 +1,6 @@
 ---
 title: app
-description: A fixture portátil do ciclo de vida do app, disponível em todas as plataformas.
+description: "Referência da API da fixture app, em todas as plataformas, que abre, reinicia e redefine o app em teste e faz capturas de tela e gravações."
 "og:image": "https://e2e.com/docs/images/og/reference/app.png?v=0b63e99aab"
 "twitter:image": "https://e2e.com/docs/images/og/reference/app.png?v=0b63e99aab"
 ---
@@ -8,6 +8,10 @@ description: A fixture portátil do ciclo de vida do app, disponível em todas a
 A fixture `app` abre, reinicia e redefine o app em teste, e faz capturas de
 tela e gravações. Ela está disponível em todo alvo. Um método que a engine não consegue
 realizar falha com `UNSUPPORTED_CAPABILITY`.
+
+Em uma engine com abas ou janelas, `open`, `back` e `screenshot` agem sobre
+a [primeira tela](/reference/context#which-screen-a-call-goes-to), a que
+`screen` lê, seja qual for a aba ou a janela ativa.
 
 ```ts title="tests/billing.e2e.ts"
 import { expect, test } from 'e2e';
@@ -131,11 +135,30 @@ await app.back();
 ### `screenshot`
 
 Faz uma captura de tela de evidência, com dados sensíveis ocultados, e retorna
-o caminho do arquivo.
+o caminho do arquivo: do viewport, da página inteira ou de uma parte de um dos
+dois.
 
 ```ts
 const shot = await app.screenshot('after-checkout');
+const page = await app.screenshot('receipt', { fullPage: true });
+const header = await app.screenshot({ clip: { x: 0, y: 0, width: 1280, height: 80 } });
 ```
+
+| Opção | Tipo | Padrão |
+| --- | --- | --- |
+| `fullPage` | `boolean` | `false` |
+| `clip` | `{ x, y, width, height }` | - |
+
+- `fullPage` e `clip` estão disponíveis a partir do `e2e` 0.27.0. `fullPage`
+  também precisa do `@e2e-dev/web` 0.18.0 ou do `@e2e-dev/electron` 0.2.0.
+- `fullPage` captura a página rolável inteira. A opção precisa de uma engine
+  que declare [`fullPageScreenshots`](/reference/engine#capabilities): as
+  engines web e Electron declaram, as engines mobile e desktop não.
+- `clip` mantém um retângulo em pixels CSS, medido a partir do canto superior
+  esquerdo do viewport, ou da página com `fullPage`. A parte fora da captura
+  de tela fica de fora. Um recorte do viewport não precisa de flag: o e2e o
+  recorta da captura de tela da engine na densidade da própria captura, em
+  qualquer engine que observa e salva capturas de tela em PNG.
 
 - O arquivo é um artefato da tentativa em `screenshots/`. O caminho retornado é
   absoluto. O relatório registra o caminho relativo à raiz dos artefatos.
@@ -148,7 +171,8 @@ const shot = await app.screenshot('after-checkout');
 
 | Lança | Quando |
 | --- | --- |
-| `UNSUPPORTED_CAPABILITY` | A engine não faz capturas de tela. |
+| `INVALID_ARGUMENT` | Uma opção desconhecida, um `clip` que não é um retângulo de tamanho positivo, ou um `clip` sem nada dentro do viewport ou da página. |
+| `UNSUPPORTED_CAPABILITY` | A engine não faz capturas de tela, `fullPage` em uma engine que não declara `fullPageScreenshots`, `clip` em uma engine sem `observe` ou cuja captura de tela não é PNG, ou, no Electron, uma página inteira com mais de 16.384 pixels de imagem em um dos lados (recorte a captura). |
 | `POLICY_DENIED` | No iOS e no Android, um campo seguro na tela não informa os limites (a área) a mascarar. |
 | `ENGINE_FAILURE` | A captura falhou. |
 
@@ -173,10 +197,11 @@ test('the dialog slides in', { video: 'off' }, async ({ app, screen }) => {
 });
 ```
 
-- Uma gravação por vez. A engine tem um único gravador, então defina
-  `video: 'off'` no teste: iniciar uma gravação falha enquanto o
-  [vídeo](/reference/config#video) do teste grava. Isso inclui `--video`,
-  `retain-on-failure` e as novas tentativas que `on-first-retry` grava.
+- Uma gravação por vez. Defina `video: 'off'` no teste: iniciar uma gravação
+  falha enquanto o [vídeo](/reference/config#video) do teste grava. Isso
+  inclui `--video`, `retain-on-failure` e as novas tentativas que
+  `on-first-retry` grava.
+- `name` é o radical do nome do arquivo, `recording` por padrão.
 - Uma gravação ainda em andamento quando o teste termina é encerrada e mantida.
 - Como o vídeo do teste, uma gravação não mascara nada.
 
@@ -200,6 +225,9 @@ if ('path' in video) console.log(video.path);
 - Há um único vídeo. Já o screencast da web gera um por página exibida:
   um novo começa quando a aba ativa muda ou a página é substituída
   (`app.restart()`, `app.clearState()`).
+- Cada vídeo tem `startedAt`, um timestamp ISO de quando começou a ser
+  gravado. Um vídeo `url` é uma URL `http(s)` com um `mediaType`:
+  `video/mp4`, ou `text/html` para uma página de player.
 - No trace, o passo traz um link para cada vídeo.
 
 | Lança | Quando |
@@ -211,71 +239,43 @@ if ('path' in video) console.log(video.path);
 
 ```ts
 export interface App {
-  /**
-   * The resolved base URL of the target's app, with the port the run
-   * allocated when `app.url` declared port 0 and no trailing slash, so
-   * `${app.baseUrl}/api/users` joins with one slash; undefined for a target
-   * that declares no `app.url`.
-   */
   readonly baseUrl: string | undefined;
-  /**
-   * Opens the app: the declared URL, a path relative to it, or any absolute
-   * http(s) URL. On a device target, which has no URL, it launches the pinned
-   * app fresh; a path opens as a link in it when the target declares
-   * `app.linkBase`.
-   */
   open(path?: string): Promise<void>;
-  /**
-   * Recreates the execution context while preserving persisted state, then
-   * reopens the app at its base URL when the target declares one.
-   */
   restart(): Promise<void>;
-  /**
-   * Clears persisted client state, recreates the execution context, then
-   * reopens the app at its base URL when the target declares one.
-   */
   clearState(): Promise<void>;
-  /** Navigates back once. */
   back(): Promise<void>;
-  /** Captures a redacted evidence screenshot and returns its absolute path. */
-  screenshot(label?: string): Promise<string>;
-  /**
-   * Starts recording the screen, until `stopRecording`. One recording at a
-   * time, and none while the test's `video` records: set `{ video: 'off' }`
-   * on the test.
-   */
+  screenshot(label?: string, options?: AppScreenshotOptions): Promise<string>;
+  screenshot(options: AppScreenshotOptions): Promise<string>;
   startRecording(options?: RecordingOptions): Promise<void>;
-  /**
-   * Stops the recording and returns its videos in play order: one, or on the
-   * web one per page it showed: a tab switch or a replaced page starts another.
-   */
   stopRecording(): Promise<readonly [RecordedVideo, ...RecordedVideo[]]>;
 }
 
-/** How `app.startRecording` names its file. */
+export interface ScreenshotClip {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface AppScreenshotOptions {
+  fullPage?: boolean;
+  clip?: ScreenshotClip;
+}
+
 export interface RecordingOptions {
-  /** File name stem, `recordings/001-<name>.<ext>`; defaults to `recording`. */
   readonly name?: string;
 }
 
-/** One video `app.stopRecording` returns: a file, or a link to a recording a hosted service keeps. */
 export type RecordedVideo = RecordedVideoFile | RecordedVideoLink;
 
-/** A video file under the attempt's `recordings/` directory. */
 export interface RecordedVideoFile {
-  /** Absolute path of the file. */
   readonly path: string;
-  /** When it started recording, as an ISO timestamp. */
   readonly startedAt: string;
 }
 
-/** A recording a hosted browser or device service keeps, by URL. */
 export interface RecordedVideoLink {
-  /** `http(s)` URL of the recording. */
   readonly url: string;
-  /** Media type of what the URL serves: `video/mp4`, or `text/html` for a player page. */
   readonly mediaType: string;
-  /** When it started recording, as an ISO timestamp. */
   readonly startedAt: string;
 }
 ```

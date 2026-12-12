@@ -59,6 +59,13 @@ Once a day, community PRs open for more than a month with fewer than 2
 positive reactions (👍 ❤️ 🎉 🚀) and no maintainer approval are closed too.
 If one was closed by mistake, say so on the PR.
 
+A maintainer adds the `needs:maintainer-decision` label when a PR waits on
+them to accept its issue or set its direction, and comments on the PR with
+what is undecided. While the label is on, the month-old close skips the PR
+and it cannot get `Ready for Human Review`. The 72-hour close still applies:
+fix anything the check flagged. Then wait until a maintainer decides and
+removes the label.
+
 ### Maintainer takeover
 
 A maintainer may finish a community PR themselves, for example when it is
@@ -79,13 +86,16 @@ removes the label.
 The PR description is the source of truth for the change. Reviewers read it
 before the diff, so it follows the template:
 
-- `## What`: the change as a user or caller meets it.
-- `## Why`: the problem that led to it.
-- `## How it works`: numbered steps a reviewer can follow through the diff.
-- `## Verified`: evidence that it works. The command you ran and what you
-  saw; `main` beside your branch for a fix; the `pnpm bench:ab` table for a
-  speedup; a `pnpm record:terminal` recording when the terminal output or UI
-  changes.
+- `## Why`: what's broken for a user or what this enables, in 1-2 plain
+  sentences.
+- `## What`: new or changed API as a code sample, then a few short,
+  high-level bullets on what changed.
+- `## Verified`: 1-2 short lines on what you checked locally (plus a
+  screenshot, GIF, or video for visual/CLI changes, or `pnpm bench:ab` for
+  perf, runner, agent, or engine changes). Skip raw terminal log dumps.
+
+Keep it to at most 120 words outside code and folds, and do not list what the
+diff touches.
 
 Keep it true to the latest commit: when a push changes the behavior, the
 scope, or a number, edit the description too.
@@ -104,7 +114,8 @@ Contributors cannot add labels. When the PR is ready, its author comments
 exactly `/ready`, alone in the comment. A workflow adds the label, or replies
 with what is missing, when all of these hold:
 
-- No merge conflict, not a draft, and no `needs:compliance` label.
+- No merge conflict, not a draft, and no `needs:compliance` or
+  `needs:maintainer-decision` label.
 - Checks have reported on the latest commit, and none is failing or still
   running. On your first PR here a maintainer has to approve the CI run
   before it starts.
@@ -114,7 +125,8 @@ with what is missing, when all of these hold:
   opened does not count if you resolved it without replying.
 
 The label vouches for one commit. A push, a merge conflict, a maintainer's
-review that requests changes, or a move back to draft removes it; comment `/ready` again
+review that requests changes, a move back to draft, or the
+`needs:maintainer-decision` label removes it; comment `/ready` again
 once the PR is back in shape. Do not ask for the label while review feedback
 is still open.
 
@@ -131,8 +143,8 @@ places, and a change to any of them is a contract change:
   session, agent judgment, agent tool), each with a valid and an invalid
   fixture. A wire change edits the producer, the schema, and both fixtures in
   one review.
-- Security invariants are the list in [`SECURITY.md`](./SECURITY.md) and the
-  Gotchas section of [`AGENTS.md`](./AGENTS.md), enforced by
+- Security invariants are the list in [`SECURITY.md`](./SECURITY.md) and
+  [`AGENTS.md`](./AGENTS.md), enforced by
   `tests/integration/agent-policy.test.ts` and the secret-ledger unit tests.
 
 Where the docs and the code disagree, the code wins and the docs are a bug.
@@ -155,8 +167,9 @@ This project is a pnpm monorepo. `packages/` holds what publishes to npm,
 - `docs/`: the documentation pages
 - `skills/e2e/`: the agent skill shipped with the package and installed by `e2e init`
 - `skills/create-verification-skill/`: the generator of a project-local `verify-<app>` skill, installed with `npx skills add e2e-inc/e2e --skill create-verification-skill`
-- `skills/migrate-to-e2e/`: ports an existing Playwright, Cypress, Selenium, Appium, Detox, Maestro, or TesterArmy suite one slice at a time, installed with `npx skills add e2e-inc/e2e --skill migrate-to-e2e`
-- `plugins/e2e/`: the Claude Code, Codex, Cursor, and Devin plugin of the three skills, installed from this repository as a marketplace with `claude plugin marketplace add e2e-inc/e2e` or `codex plugin marketplace add e2e-inc/e2e`, or copied into `~/.cursor/plugins/local/` for Cursor, or added in Devin from this repository with the subdirectory `plugins/e2e`
+- `skills/migrate-to-e2e/`: ports an existing Playwright, Cypress, Selenium, Appium, Detox, Maestro, XCUITest, or TesterArmy suite one slice at a time, installed with `npx skills add e2e-inc/e2e --skill migrate-to-e2e`
+- `skills/desktop-computer-use/`: operates a desktop app on the user's computer over `e2e mcp` with no project, installed with `npx skills add e2e-inc/e2e --skill desktop-computer-use`
+- `plugins/e2e/`: the Claude Code, Codex, Cursor, and Devin plugin of the four skills, installed from this repository as a marketplace with `claude plugin marketplace add e2e-inc/e2e` or `codex plugin marketplace add e2e-inc/e2e`, or copied into `~/.cursor/plugins/local/` for Cursor, or added in Devin from this repository with the subdirectory `plugins/e2e`
 - `.dev/skills/`: the skills coding agents use to work on this repo, symlinked from `.claude/skills/` so `npx skills add e2e-inc/e2e` offers only `skills/*`
 
 On Windows, enable Developer Mode and clone with
@@ -204,7 +217,7 @@ pnpm bench:ab -- tests-agent/control-inventory.e2e.ts --config e2e.agent.config.
 ```
 
 It prints a markdown table to paste into the PR, and lists first any test
-whose behavior changed. `AGENTS.md` describes the output.
+whose behavior changed (see `scripts/bench-ab.ts` for options).
 
 ### Commit message convention
 
@@ -232,7 +245,9 @@ versions. It handles bumping the version based on semver, writing the
 changelog, and creating tags and GitHub releases.
 
 If your change affects `e2e`, `@e2e-dev/core`, `@e2e-dev/web`,
-`@e2e-dev/mobile`, `@e2e-dev/decision`, or `@e2e-dev/acp`, add a changeset:
+`@e2e-dev/mobile`, `@e2e-dev/decision`, or `@e2e-dev/acp`, add a changeset
+following the [`writing-changesets`](./.dev/skills/writing-changesets/SKILL.md)
+skill:
 
 ```sh
 pnpm changeset
@@ -278,7 +293,7 @@ is public, npm also attaches provenance automatically: the "built and signed
 on GitHub Actions" badge on npmjs (skipped while the repository is private).
 npm has no org-wide setting for this; every package is connected one by one.
 The `release` job must stay on a GitHub-hosted runner: npm rejects OIDC
-tokens from self-hosted runners, Blacksmith included.
+tokens from self-hosted runners, third-party runner services included.
 
 When adding a new public package:
 
@@ -329,8 +344,10 @@ git checkout -- packages .changeset
 The first script writes a changeset that bumps every public package, versions
 them as `<next version>-canary-<datetime>`, and builds, the desktop engine's
 native driver for both Mac architectures included: run it on a Mac with
-[rustup](https://rustup.rs) installed. The second publishes
-with `--tag canary`; it is a separate step because npm's two-factor prompt
+[rustup](https://rustup.rs) installed. A Mac cannot build the Windows driver:
+build it on Windows and copy it into `packages/desktop/npm/win32-x64` with its
+`.build.json`, or the second script stops before it publishes anything. The
+second publishes with `--tag canary`; it is a separate step because npm's two-factor prompt
 (a hardware key, for instance) has to be answered at the terminal. Bumping all
 of them together is what keeps the engines installable: their peer ranges are
 rewritten to the runner's exact canary version, and `init` pins the engine

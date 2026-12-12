@@ -12,8 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { SemanticNode } from '@e2e-dev/core/engine';
 import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '../../src/closed-shadow.ts';
 import { captureDocument } from '../../src/observation.ts';
-import { readSemanticsFunction } from '../../src/in-page/read-semantics.ts';
-import { SECURE_FIELD_SELECTOR } from '../../src/read-node.ts';
+import { readSemanticsFunction, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import { SHOWN_SELECTOR_ENGINE_SOURCE } from '../../src/shown-selector.ts';
 
 let browser: Browser;
@@ -236,7 +235,7 @@ describe('visibility across shadow boundaries, in the flat tree', () => {
     let nextId = 1;
     const { tree } = await captureDocument(
       {
-        testIdAttribute: 'data-testid',
+        testIdAttribute: 'data-testid', base64Transfer: true,
         site: undefined,
         reserveIds: (count) => { const first = nextId; nextId += count; return first; },
         commit: () => undefined,
@@ -286,7 +285,7 @@ describe('visibility across shadow boundaries, in the flat tree', () => {
     let nextId = 1;
     await captureDocument(
       {
-        testIdAttribute: 'data-testid',
+        testIdAttribute: 'data-testid', base64Transfer: true,
         site: undefined,
         reserveIds: (count) => { const first = nextId; nextId += count; return first; },
         commit: () => undefined,
@@ -356,7 +355,7 @@ describe('visibility across shadow boundaries, in the flat tree', () => {
     let nextId = 1;
     await captureDocument(
       {
-        testIdAttribute: 'data-testid',
+        testIdAttribute: 'data-testid', base64Transfer: true,
         site: undefined,
         reserveIds: (count) => { const first = nextId; nextId += count; return first; },
         commit: () => undefined,
@@ -412,7 +411,7 @@ describe('visibility across shadow boundaries, in the flat tree', () => {
     let nextId = 1;
     const { tree } = await captureDocument(
       {
-        testIdAttribute: 'data-testid',
+        testIdAttribute: 'data-testid', base64Transfer: true,
         site: undefined,
         reserveIds: (count) => { const first = nextId; nextId += count; return first; },
         commit: () => undefined,
@@ -439,7 +438,7 @@ describe('visibility across shadow boundaries, in the flat tree', () => {
     let nextId = 1;
     await captureDocument(
       {
-        testIdAttribute: 'data-testid',
+        testIdAttribute: 'data-testid', base64Transfer: true,
         site: undefined,
         reserveIds: (count) => { const first = nextId; nextId += count; return first; },
         commit: () => undefined,

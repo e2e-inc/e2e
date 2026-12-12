@@ -12,6 +12,10 @@
  */
 
 import { executorRedactors, redactToolResult } from './redaction.ts';
+import { redactStepText } from './provider-keys.ts';
+import { maskToolDescriptions } from './tool-definitions.ts';
+import { RECORDED_BY_HARNESS } from './action-names.ts';
+import { toolGaps } from './step-execution.ts';
 import { processSecrets, redactProviderKeys } from '../run/secrecy.ts';
 import type { StepTurn } from '../run/steps.ts';
 import type { AssistantModelMessage, ModelMessage, StepResult, Tool, ToolCallPart, ToolExecutionOptions, ToolSet } from 'ai';
@@ -22,10 +26,13 @@ import type { ProviderOptions } from '../types.ts';
 import { failureHint, isAbort, isModelRefusal, modelRefusalError, TRANSPORT_RETRIES, unservedModelError } from './model/sdk.ts';
 import { isContextOverflow } from './model/overflow.ts';
 import {
+  forcedToolChoiceRefusal,
   isForcedToolCallMismatched,
   isForcedToolCallSkipped,
   isForcedToolChoiceDowngraded,
-  isForcedToolChoiceRejected,
+  prefersAutoToolChoice,
+  rememberAutoToolChoice,
+  type ForcedToolChoiceRefusal,
 } from './model/tool-choice.ts';
 import { missingCredentialError, withMissingCredentialNamed } from './model/missing-credential.ts';
 import { withStallGuard } from './model/stall.ts';
@@ -90,14 +97,6 @@ interface LoopTurn extends StepTurn {
   /** Loop events after the turn (a resent request, a shrunk history), each prefixed with `LOOP_NOTE`. */
   notes: string[];
 }
-
-/**
- * Models that refused a forced tool choice once. The loop asks every model
- * for a tool call on each turn; a model that answers HTTP 400 to that request
- * shape gets `auto` for the rest of the process, so the refusal costs one
- * round trip per model, not one per step.
- */
-const FREE_TOOL_CHOICE_MODELS = new WeakSet<object>();
 
 /** How the loop asks for tool calls: the SDK's forced modes, or `auto` for a model that rejects them. */
 type ToolChoiceMode = 'required' | 'auto';
@@ -266,6 +265,8 @@ class LoopRun {
   private noticedLowClock = false;
   /** A turn asked again (a refused forced choice, an overflow) resends the request that already carries the notice. */
   private noticedWindDown = false;
+  /** The first forced turn left out the reasoning made under the full tool list; a repair turn keeps its own. */
+  private narrowedTools = false;
   /** Every turn that ran, oldest first: the debug transcript is rendered from it, the report keeps the tail. */
   private readonly turns: LoopTurn[] = [];
   /** Loop notes from before the first turn. */
@@ -293,6 +294,8 @@ class LoopRun {
   private toolChoice: ToolChoiceMode;
   /** The last turn that ran, for continuing after a reply without tool calls. */
   private lastStep: StepResult<ToolSet> | undefined;
+  /** Whether the turn's response carried a forced-choice downgrade, which `wrapGenerate` took out of the warnings the SDK logs. */
+  private downgraded = false;
   /** `model` as the loop sends requests to it: each one bounded, so a stalled response is sent again. */
   private readonly requestModel: SdkLanguageModel;
   /** The tool calls of the current turn's reply, in the order the model sent them; empty before the reply. */
@@ -313,7 +316,9 @@ class LoopRun {
     private readonly model: SdkLanguageModel,
   ) {
     this.conclusion = createVerdictTool(context.step.kind);
-    this.toolChoice = FREE_TOOL_CHOICE_MODELS.has(model) ? 'auto' : 'required';
+    this.toolChoice = prefersAutoToolChoice(model, options.providerOptions ?? context.providerOptions)
+      ? 'auto'
+      : 'required';
     this.requestModel = ai.wrapLanguageModel({
       model: withStallGuard(ai, withMissingCredentialNamed(ai, model), (stallMs) => {
         this.note(`turn ${String(this.turnsUsed + 1)} got no response in ${String(stallMs / 1000)}s: sending it again`);
@@ -325,10 +330,17 @@ class LoopRun {
           const result = await doGenerate();
           this.sentCalls = result.content.flatMap((part) =>
             part.type === 'tool-call' && part.providerExecuted !== true ? [{ toolCallId: part.toolCallId, toolName: part.toolName }] : []);
-          return result;
+          // The SDK logs exactly the warnings returned here, so a downgrade the
+          // loop handles is taken out before it prints; every other warning,
+          // and every call a custom tool makes, reaches the logger as before.
+          if (!result.warnings.some(isForcedToolChoiceDowngraded)) return result;
+          this.downgraded = true;
+          return { ...result, warnings: result.warnings.filter((warning) => !isForcedToolChoiceDowngraded(warning)) };
         },
         transformParams: async ({ params }) => ({
           ...params,
+          // The tools go out with every request, like the instructions, and their descriptions are read through the same redactor.
+          ...(params.tools === undefined ? {} : { tools: maskToolDescriptions(params.tools, (text) => redactStepText(context, text)) }),
           prompt: params.prompt.map(message => message.role === 'assistant' ? redactAssistantText(message, executorRedactors.get(context)) : message.role !== 'tool' ? message : {
             ...message,
             content: message.content.map(part => {
@@ -382,7 +394,7 @@ class LoopRun {
             this.lastStep = step;
             this.recordTurn(step);
             tracker.onStepEnd(step);
-            this.noticeToolChoiceDowngrade(step);
+            this.noticeToolChoiceDowngrade();
           },
         });
         if (result.finishReason === 'content-filter' && !this.conclusion.concluded()) {
@@ -469,12 +481,16 @@ class LoopRun {
         recorded[name] = tool;
         continue;
       }
+      // A tool the executor added to its own loop never reaches `budgets.runTool`, so nothing records its call.
+      // It is recorded here as a gap: a value the tool returned is this run's data, and replay hands over before it.
       recorded[name] = {
         ...tool,
         execute: (input: never, options: ToolExecutionOptions<unknown>) => {
           if (this.callsBefore(options.toolCallId).some((call) => call.toolName === 'complete_step')) {
             return Promise.resolve(`${name} did not run: complete_step came before it in this turn, and nothing after a verdict runs.`);
           }
+          // Read per call, like the handler: one replaced after the tools were built no longer records itself.
+          if ((tool as { readonly [RECORDED_BY_HARNESS]?: unknown })[RECORDED_BY_HARNESS] !== tool.execute) toolGaps.get(this.context.budgets)?.(name);
           let result: unknown;
           try {
             // Read per call: a handler replaced after the tools were built is the one that runs.
@@ -637,22 +653,26 @@ class LoopRun {
    * the request changes. So is one whose reply had no
    * tool call under a forced choice: the SDK throws `ToolChoiceViolationError`
    * for it, which happens when the provider downgraded the choice to `auto`
-   * and the model answered in prose. Either way the model is remembered, so
-   * later steps start in that mode.
+   * and the model answered in prose. Either way the refusal is remembered:
+   * for the whole model when its message names the model, else for these
+   * `providerOptions`, so later steps that match start in that mode.
    */
   private freeToolChoiceRetry(cause: unknown, tracker: ModelCallTracker): ModelMessage[] | undefined {
     if (this.toolChoice === 'auto' || this.lastRequest === undefined) return undefined;
     if (this.context.signal.aborted || this.hardStop !== undefined) return undefined;
+    let refusal: ForcedToolChoiceRefusal;
     if (isForcedToolCallSkipped(cause)) {
       this.recordThrownTurn(tracker, [], skippedReplyText(cause.content));
       this.note(`turn ${String(this.turnsUsed)} answered without the forced tool call: retrying with auto`);
-    } else if (isForcedToolChoiceRejected(cause)) {
-      this.note(`the model rejected a forced tool choice before turn ${String(this.turnsUsed + 1)}: retrying with auto`);
+      refusal = 'options';
     } else {
-      return undefined;
+      const rejected = forcedToolChoiceRefusal(cause);
+      if (rejected === undefined) return undefined;
+      this.note(`the model rejected a forced tool choice before turn ${String(this.turnsUsed + 1)}: retrying with auto`);
+      refusal = rejected;
     }
     this.toolChoice = 'auto';
-    FREE_TOOL_CHOICE_MODELS.add(this.model);
+    rememberAutoToolChoice(this.model, this.options.providerOptions ?? this.context.providerOptions, refusal);
     this.turnOffset = this.turnsUsed;
     return this.lastRequest;
   }
@@ -661,13 +681,17 @@ class LoopRun {
    * A provider that downgraded a forced choice to `auto` on its own (a
    * `toolChoice` warning on a turn that otherwise succeeded) is treated like
    * one that refused it: the rest of the step asks with `auto` under the
-   * tool-calls-only rule, and the model is remembered, so later steps start
-   * in that mode.
+   * tool-calls-only rule. The downgrade is remembered for these
+   * `providerOptions`, since the warning does not say whether the model or
+   * the options caused it, so later steps with the same options start in
+   * that mode.
    */
-  private noticeToolChoiceDowngrade(step: StepResult<ToolSet>): void {
-    if (this.toolChoice === 'auto' || step.warnings?.some(isForcedToolChoiceDowngraded) !== true) return;
+  private noticeToolChoiceDowngrade(): void {
+    const downgraded = this.downgraded;
+    this.downgraded = false;
+    if (!downgraded || this.toolChoice === 'auto') return;
     this.toolChoice = 'auto';
-    FREE_TOOL_CHOICE_MODELS.add(this.model);
+    rememberAutoToolChoice(this.model, this.options.providerOptions ?? this.context.providerOptions, 'options');
     this.note(`the provider sent auto in place of a forced tool choice on turn ${String(this.turnsUsed)}: continuing with auto`);
   }
 
@@ -714,7 +738,8 @@ class LoopRun {
           return 'The step is already concluding; no further actions run.';
         }
         try {
-          return redactToolResult(this.context, await body());
+          // Numbers stay as they are for a tool's `toModelOutput`; the request redacts them in what it renders (`transformParams`).
+          return redactToolResult(this.context, await body(), { numbers: false });
         } catch (cause) {
           if (isAgentError(cause) && RUNTIME_CODES.has(cause.code)) {
             this.hardStop ??= cause;
@@ -731,7 +756,8 @@ class LoopRun {
    * Per-turn policy, in order: the executor's history preparation, the loop guards,
    * inject the wind-down notice, and — near the budget or after a guard stop —
    * offer only the conclusion tool. Two forced turns, not one, so a rejected
-   * verdict (blocked without a code) can be repaired.
+   * verdict (blocked without a code) can be repaired. The switch to the
+   * conclusion tool drops earlier reasoning where the provider binds it.
    */
   private async prepareTurn(
     messages: ModelMessage[],
@@ -859,6 +885,14 @@ class LoopRun {
     }
 
     const forced = turnsLeft <= FORCED_CONCLUSION_TURNS || this.guardStop !== undefined || lowClock;
+    if (forced && !this.narrowedTools) {
+      const withoutReasoning = this.hints.afterEdit(prepared, 0);
+      if (withoutReasoning !== prepared) {
+        this.note(`before turn ${String(stepNumber + 1)}: only complete_step is offered, so the earlier reasoning is not sent again`);
+        prepared = withoutReasoning;
+      }
+      this.narrowedTools = true;
+    }
     // The cache breakpoint rides on the newest message, whatever the turn
     // added; the history the SDK carries forward keeps it there until the
     // next turn moves it again.
@@ -919,15 +953,17 @@ class LoopRun {
    */
   private recordTurn(step: StepResult<ToolSet>): void {
     this.turnsUsed += 1;
+    // Redacted before each cut: half a secret is no longer a match for the report's own redaction.
+    const redact = (value: string): string => redactStepText(this.context, value);
     const text = step.text.trim();
     this.turns.push({
       index: this.turnsUsed,
-      calls: step.toolCalls.map((call) => `${call.toolName}(${truncate(safeJson(call.input), MAX_TURN_CALL_CHARS)})`),
+      calls: step.toolCalls.map((call) => `${call.toolName}(${truncate(redact(safeJson(call.input)), MAX_TURN_CALL_CHARS)})`),
       outcome: [
-        ...(text === '' ? [] : [`assistant: ${truncate(text, MAX_TURN_TEXT_CHARS)}`]),
+        ...(text === '' ? [] : [`assistant: ${truncate(redact(text), MAX_TURN_TEXT_CHARS)}`]),
         ...step.content.flatMap((part) => {
-          if (part.type === 'tool-result') return [`[${part.toolName}] ${truncate(describeOutput(part.output), MAX_TURN_RESULT_CHARS)}`];
-          if (part.type === 'tool-error') return [`[${part.toolName}] error: ${truncate(String(part.error), MAX_TURN_RESULT_CHARS)}`];
+          if (part.type === 'tool-result') return [`[${part.toolName}] ${truncate(redact(describeOutput(part.output)), MAX_TURN_RESULT_CHARS)}`];
+          if (part.type === 'tool-error') return [`[${part.toolName}] error: ${truncate(redact(String(part.error)), MAX_TURN_RESULT_CHARS)}`];
           return [];
         }),
       ].join('\n'),
@@ -996,7 +1032,10 @@ function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
  * are preliminary; the iterable is relayed value by value, so the problem
  * settles only when the SDK has read it to the end.
  */
-function trackOutcome(name: string, result: unknown): { readonly result: unknown; readonly problem: Promise<string | undefined> } {
+function trackOutcome(
+  name: string,
+  result: unknown,
+): { readonly result: unknown; readonly problem: Promise<string | undefined> } {
   if (isPromiseLike(result)) {
     return { result, problem: Promise.resolve(result).then((output) => callProblem(name, output), () => 'failed') };
   }
@@ -1008,7 +1047,10 @@ function trackOutcome(name: string, result: unknown): { readonly result: unknown
   return { result: relayOutputs(name, result, settle), problem };
 }
 
-/** Yields every value of a tool's async iterable, settling the call's problem from the last one, or as failed when it throws. */
+/**
+ * Yields every value of a tool's async iterable, settling the call's problem
+ * from the last one, or as failed when it throws.
+ */
 async function* relayOutputs(
   name: string,
   source: AsyncIterable<unknown>,

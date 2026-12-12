@@ -23,8 +23,10 @@
     "examples/**",
     // Symlinks into .dev/skills, which is linted at its real path.
     ".claude/skills/babysit/**",
+    ".claude/skills/pr-walkthrough/**",
     ".claude/skills/ship-pr/**",
     ".claude/skills/verify/**",
+    ".claude/skills/writing-changesets/**",
     ".claude/skills/writing-pr/**"
   ],
   "rules": {

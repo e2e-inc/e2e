@@ -1,12 +1,20 @@
 ---
 title: "@e2e-dev/core"
 sidebarTitle: Otomatisasi
-description: Kendalikan browser atau aplikasi native dari kode biasa, dengan agent opsional tanpa runner tes.
+description: "Otomatiskan browser, aplikasi iOS atau Android, atau aplikasi Mac dari skrip Anda sendiri dengan @e2e-dev/core, memakai engine e2e, screen, dan agent AI opsional, tanpa test runner."
 ---
 
-`@e2e-dev/core` mengendalikan browser atau aplikasi iOS maupun Android dari
-kode biasa. Paket ini menggunakan engine e2e, `screen`, dan agent tanpa runner
-tes: tidak ada file konfigurasi, laporan, atau `expect`.
+import { VideoCard } from '../snippets/video-card.jsx';
+
+`@e2e-dev/core` mengendalikan browser, aplikasi iOS atau Android, atau aplikasi
+Mac dari kode biasa. Paket ini menggunakan engine e2e, `screen`, dan agent
+tanpa runner tes: tidak ada file konfigurasi, laporan, atau `expect`.
+
+<VideoCard
+  id="2YTREHZxrr4"
+  title="Otomatisasi Browser & Mobile Berbasis Agent dengan e2e core"
+  subtitle="Padukan agent AI dengan otomatisasi klasik yang deterministik dalam satu skrip, dengan satu API untuk browser, iOS, Android, dan macOS. Bawa model Anda sendiri, atau langganan yang sudah Anda bayar."
+/>
 
 ## Kapan menggunakannya
 
@@ -15,7 +23,7 @@ tes: tidak ada file konfigurasi, laporan, atau `expect`.
 | Menulis tes dan menjalankannya secara lokal maupun di CI, dengan laporan | `e2e`. Lihat [panduan cepat](/quickstart). |
 | Memberi coding agent sesi langsung di aplikasi Anda | [MCP server](/coding-agents#let-the-agent-use-the-app) |
 | Mengendalikan aplikasi dari program sendiri: skrip, scraper, bot, atau penyiapan data tes | `@e2e-dev/core` |
-| Membuka browser atau perangkat kedua di dalam tes | `@e2e-dev/core`. Lihat [Membuka host di dalam tes](#open-a-host-inside-a-test). |
+| Membuka browser atau perangkat kedua di dalam tes | [`context.create()`](/reference/context#create) |
 
 ## Instalasi
 
@@ -36,8 +44,9 @@ bun add @e2e-dev/core @e2e-dev/web
 </CodeGroup>
 
 Pasang `@e2e-dev/mobile` sebagai pengganti atau bersama `@e2e-dev/web` untuk
-mengendalikan perangkat mobile. `@e2e-dev/core` tidak memerlukan runner tes
-`e2e` dan berjalan pada Node.js 22.22.3+ atau 24.8+.
+mengendalikan perangkat mobile, atau `@e2e-dev/desktop` untuk mengendalikan
+aplikasi Mac. `@e2e-dev/core` tidak memerlukan runner tes `e2e` dan berjalan
+pada Node.js 22.22.3+ atau 24.8+.
 
 <Note>
 Selalu impor engine melalui subpath `/engine` (seperti
@@ -170,6 +179,40 @@ opsi ini, `app.open()` meluncurkan aplikasi tanpa menerima jalur.
 Simulator iOS dapat menghentikan tautan dengan skema khusus pada prompt
 "Open in ...?". Jika prompt ini muncul, tap tombol `Open`:
 `session.screen.getByRole('button', 'Open')`.
+
+## Kendalikan aplikasi desktop
+
+Berikan `desktop()` dan sebuah aplikasi Mac: `appPath` untuk bundle `.app`
+yang sudah dibangun, atau `bundleId` untuk aplikasi yang terpasang. Sesi
+memiliki fixture `desktop` di samping `screen` dan `app`.
+
+```ts title="sign-in.ts"
+import { launch } from '@e2e-dev/core';
+import { desktop } from '@e2e-dev/desktop/engine';
+
+await using myApp = await launch(desktop(), { app: { appPath: 'build/MyApp.app' } });
+await using session = await myApp.newSession();
+await session.app.open();
+await session.screen.getByRole('textbox', 'Username').fill('ada');
+await session.screen.getByRole('button', 'Sign in').tap();
+const windows = await session.desktop.windows();
+console.log(await Promise.all(windows.map((window) => window.title())));
+```
+
+<Note>
+Engine desktop bersifat [eksperimental](/desktop) dan hanya berjalan di macOS
+13 atau lebih baru. Program yang memulai skrip Anda memerlukan izin
+Accessibility dan Screen Recording: lihat [Desktop](/desktop#set-up). Core
+tidak memerlukan paket `e2e`; hanya pemeriksaan `e2e doctor` di halaman itu
+yang memakainya.
+</Note>
+
+`app.open()` meluncurkan aplikasi di latar belakang, kecuali Anda memberikan
+`headed: true` ke `launch`. Aplikasi yang tidak membuka jendela di latar
+belakang, seperti aplikasi berbasis dokumen, memerlukan `headed: true` atau
+`desktop({ physicalInput: true })`.
+[Fixture desktop](/desktop#control-the-app) membahas jendela dan input
+keyboard.
 
 ## Simpan status masuk
 
@@ -322,57 +365,6 @@ dikonfirmasi, sedangkan kegagalan pada kode locator Anda sendiri (seperti
 | `mode` | `read-write` | Atur ke `read-only` agar dapat memutar ulang tanpa menulis. |
 | `strict` | `false` | Gagal saat rekaman sudah usang alih-alih beralih ke model. |
 | `store` | - | [`CacheStore`](/cache) khusus sebagai pengganti file lokal. |
-
-## Buka host di dalam tes
-
-Tes dapat membuka sesi kedua untuk pengguna atau perangkat lain. Pada contoh
-browser ini, [tes penyiapan](/authentication) menyimpan sesi masuk pengirim
-sebagai `sender`. Penerima masuk pada host terpisah yang menunjuk ke aplikasi
-yang sama. Gunakan akun tes dan percakapan yang dikhususkan untuk tes.
-
-```ts title="tests/chat.e2e.ts"
-import { randomUUID } from 'node:crypto';
-import { test } from '@e2e-dev/web';
-import { expect } from 'e2e';
-import { launch } from '@e2e-dev/core';
-import { web } from '@e2e-dev/web/engine';
-
-test('delivers a message to the recipient', { session: 'sender' }, async ({ app, screen }) => {
-  const message = `Hello ${randomUUID()}`;
-  await using host = await launch(web(), {
-    app: { url: app.baseUrl },
-    secrets: { RECIPIENT_PASSWORD: process.env.RECIPIENT_PASSWORD ?? '' },
-  });
-  const recipient = await host.newSession();
-  await recipient.app.open('/login');
-  await recipient.screen.getByLabel('Email').fill('recipient@example.test');
-  await recipient.screen.getByLabel('Password').fill(host.secret('RECIPIENT_PASSWORD'));
-  await recipient.screen.getByRole('button', 'Sign in').tap();
-  await recipient.screen.getByRole('heading', 'Chat').waitFor();
-  await app.open('/chat');
-
-  await screen.getByLabel('Message').fill(message);
-  await screen.getByRole('button', 'Send').tap();
-
-  await expect(recipient.screen.getByText(message, { exact: true })).toBeVisible();
-});
-```
-
-Jika Anda sudah menyimpan sesi masuk penerima dengan `saveState()` pada sesi
-core, pulihkan menggunakan [`newSession({ state })`](/reference/core#newsession)
-pada host dengan aplikasi, engine, dan platform yang sama. Sesi bernama milik
-runner dari `session.save()` dipulihkan melalui opsi `session` pada runner.
-
-Laporan tes juga mencakup sesi tersebut:
-
-| Di laporan | Perilaku |
-| --- | --- |
-| Langkah | Setiap langkah sesi, di bawah `launch-1`, `launch-2`, mengikuti urutan sesi dibuka oleh tes. |
-| Penggunaan model | Dihitung bersama penggunaan model oleh tes. |
-| Video | Disimpan di samping video tes jika tes merekam video, sebagai `video/launch-1.webm`. Sesi harus dibuka di dalam tes; `app.startRecording()` pada sesi tersebut gagal jika sesi sedang merekam. |
-| Secret | Host menyamarkan secret dari konfigurasi, dan laporan menyamarkan secret host sampai tes berakhir. |
-| Host atau sesi yang dibuka tes | Ditutup saat tes berakhir jika masih terbuka. Host atau sesi yang dibuka oleh fixture worker atau hook `beforeAll` dibiarkan terbuka dan tidak merekam video. |
-| Panggilan yang masih berjalan | Jika langkah, `launch`, atau `newSession` masih berjalan saat tes berakhir, tes gagal dengan `STEP_NOT_AWAITED`: sesi suatu langkah ditutup dan proses pembukaan dibatalkan. Panggilan yang gagal tetapi error-nya ditangkap oleh tes tidak membuat tes gagal. |
 
 ## Selanjutnya
 

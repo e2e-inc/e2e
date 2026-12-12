@@ -39,20 +39,25 @@ import { createScriptedInstance, scriptedResult } from '../../helpers/scripted-m
 const checked = defineEngine({
   name: 'checked',
   version: '1.0.0',
-  spiVersion: 1,
   platform: 'fake',
-  observe: async () => ({ root: { ref: { id: 'root', revision: '' }, role: 'root' }, viewport: { width: 1, height: 1 } }),
+  start: async () => ({
+    open: async () => ({
+      observe: async () => ({ root: { ref: { id: 'root', revision: '' }, role: 'root' }, viewport: { width: 1, height: 1 } }),
+      dispose: async () => undefined,
+    }),
+    dispose: async () => undefined,
+  }),
   async doctor(info) {
     if (process.env.TOOLCHAIN === 'throw') throw new Error('toolchain probe crashed');
     if (process.env.TOOLCHAIN === 'malformed') return [{ id: 'Bad Id', status: 'ok' }] as never;
     if (process.env.TOOLCHAIN === 'reserved') return [{ id: 'model', status: 'pass' }];
     if (process.env.TOOLCHAIN === 'hang') {
-      info.log('checking');
+      info.onEvent({ type: 'notice', message: 'checking' });
       return new Promise((resolve) => info.signal.addEventListener('abort', () => resolve([])));
     }
     if (process.env.TOOLCHAIN === 'leak') return [{ id: 'toolchain', status: 'fail', message: 'token sk_live_generic_4242 rejected' }];
     const status = process.env.TOOLCHAIN === 'missing' ? 'fail' : 'pass';
-    return [{ id: 'toolchain', status, message: \`\${info.targetName} headed=\${String(info.headed)}\` }];
+    return [{ id: 'toolchain', status, message: \`headed=\${String(info.headed)}\` }];
   },
 });
 const answering = createScriptedInstance('scripted', 'answers', async () => scriptedResult([{ type: 'text', text: 'OK' }], 'stop'));
@@ -77,7 +82,7 @@ export default {
   secrets: { 'stripe-key': 'sk_live_generic_4242' },
   targets: [
     { name: 'checked', engine: checked, app: FAKE_APP },
-    { name: 'plain', platform: 'fake', engine: createFakeEngine({}).engine, app: FAKE_APP },
+    { name: 'plain', engine: createFakeEngine({}).engine, app: FAKE_APP },
   ],
   ${agents}
 } satisfies E2EConfig;
@@ -118,7 +123,7 @@ describe('e2e doctor', () => {
       { id: 'engine', status: 'skip', target: 'plain' },
       { id: 'model', status: 'skip' },
     ]);
-    expect(report.checks.find((check) => check.id === 'toolchain')?.message).toBe('checked headed=true');
+    expect(report.checks.find((check) => check.id === 'toolchain')?.message).toBe('headed=true');
     expect(report.checks.find((check) => check.id === 'config')?.targets).toEqual([
       { name: 'checked', platform: 'fake', engine: 'checked' },
       { name: 'plain', platform: 'fake', engine: 'fake' },
@@ -132,7 +137,7 @@ describe('e2e doctor', () => {
     expect(thrown.report.checks.find((check) => check.target === 'checked')).toMatchObject({ id: 'engine', status: 'fail', message: 'toolchain probe crashed' });
     const list = doctor({ 'e2e.config.ts': config() }, [], { TOOLCHAIN: 'missing' });
     expect(list.exitCode).toBe(2);
-    expect(list.stdout).toContain('✗ toolchain  [checked] checked headed=false');
+    expect(list.stdout).toContain('✗ toolchain  [checked] headed=false');
     expect(list.stdout).toContain('1 check failed');
   });
 
@@ -165,7 +170,6 @@ export default defineConfig({
   targets: [
     {
       name: 'plain',
-      platform: 'fake',
       engine: createFakeEngine({}).engine,
       app: {
         url: 'http://127.0.0.1:4000',
@@ -245,7 +249,7 @@ export default defineConfig({
     const keyless = doctorJson(files, [], { AI_GATEWAY_API_KEY: '', VERCEL_OIDC_TOKEN: '' });
     expect(keyless.exitCode).toBe(0);
     expect(keyless.report.ok).toBe(true);
-    const warning = 'AI_GATEWAY_API_KEY is not set: agent steps that call the model fail with MODEL_PROVIDER_FAILED, unless the model signs in another way; --check-model calls it';
+    const warning = 'AI_GATEWAY_API_KEY is not set: agent steps that call the model fail with MODEL_UNAVAILABLE, unless the model signs in another way; --check-model calls it';
     expect(keyless.report.checks.filter((check) => check.id === 'model').map(({ agent, status, message }) => ({ agent, status, message }))).toEqual([
       { agent: 'default', status: 'warn', message: warning },
       { agent: 'split', status: 'warn', message: warning },
@@ -276,12 +280,12 @@ export default defineConfig({
       exitCode: 0,
       status: 'warn',
       code: undefined,
-      message: 'OPENROUTER_API_KEY is not set: agent steps that call the model fail with MODEL_PROVIDER_FAILED, unless the model signs in another way; --check-model calls it',
+      message: 'OPENROUTER_API_KEY is not set: agent steps that call the model fail with MODEL_UNAVAILABLE, unless the model signs in another way; --check-model calls it',
     });
     expect(model({ OPENROUTER_API_KEY: undefined }, ['--check-model'])).toEqual({
       exitCode: 2,
       status: 'fail',
-      code: 'MODEL_PROVIDER_FAILED',
+      code: 'MODEL_UNAVAILABLE',
       message: 'the model has no credential: OPENROUTER_API_KEY is not set, so no request was sent. Set OPENROUTER_API_KEY, or pass the key where the model is constructed',
     });
     // OpenRouter sends an empty variable as the key, so the provider answers and doctor cannot tell how.

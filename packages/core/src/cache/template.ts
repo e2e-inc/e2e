@@ -22,9 +22,10 @@
  * as a miss.
  */
 
+import { canonicalDigest } from '../internal/ids.ts';
 import { normalizeText } from '../internal/text.ts';
 import type { JsonValue } from '../types.ts';
-import { mapTraceText, type ActionTrace } from './trace.ts';
+import { mapJsonText, mapTraceText, type ActionTrace } from './trace.ts';
 
 /** One `unique()` param: its JSON Pointer in the params and this call's value. */
 export interface ParamTemplate {
@@ -40,7 +41,8 @@ export function paramPointer(parent: string, key: string | number): string {
 /**
  * Placeholder grammar: `{{param:<pointer>}}` for the value as given and
  * `{{param:<pointer>|<encoding>}}` for one of its other spellings, closed
- * by the first `}}`. One codec owns both directions.
+ * by the first `}}`. Inside a pointer, `~2` spells a pipe and `~3` spells
+ * a brace that would otherwise begin the closing delimiter.
  *
  * A value typed into a search box comes back in the address bar as
  * `?search=E2E+abc` or `/companies/E2E%20abc`; a recorded path that kept
@@ -49,7 +51,7 @@ export function paramPointer(parent: string, key: string | number): string {
  * encoding to apply when it is filled.
  */
 const PLACEHOLDER_PREFIX = '{{param:';
-const PLACEHOLDER = /\{\{param:(.*?)\}\}/gu;
+const PLACEHOLDER = /\{\{param:(.*?)\}\}/gsu;
 
 /**
  * How a value may be spelled in recorded text: as given, percent-encoded,
@@ -83,15 +85,28 @@ function encode(encoding: Encoding, value: string): string | undefined {
 }
 
 function placeholder(pointer: string, encoding?: Encoding): string {
-  return `${PLACEHOLDER_PREFIX}${pointer}${encoding === undefined ? '' : `|${encoding}`}}}`;
+  return `${PLACEHOLDER_PREFIX}${spellPointer(pointer)}${encoding === undefined ? '' : `|${encoding}`}}}`;
+}
+
+/**
+ * JSON Pointer already escapes literal tildes, leaving ~2 and ~3 available.
+ * Preserve a single internal brace so existing unambiguous recordings still match.
+ */
+function spellPointer(pointer: string): string {
+  return pointer.replaceAll('|', '~2').replaceAll(/\}(?=\}|$)/gu, '~3');
+}
+
+/** Decodes `spellPointer` back to the JSON Pointer. */
+function readPointer(spelled: string): string {
+  return spelled.replaceAll('~2', '|').replaceAll('~3', '}');
 }
 
 /** The pointer and encoding a placeholder names; undefined for an encoding this codec does not know. */
 function parsePlaceholder(inner: string): { readonly pointer: string; readonly encoding: Encoding | undefined } | undefined {
   const bar = inner.lastIndexOf('|');
-  if (bar === -1) return { pointer: inner, encoding: undefined };
+  if (bar === -1) return { pointer: readPointer(inner), encoding: undefined };
   const encoding = inner.slice(bar + 1);
-  return encoding in ENCODERS ? { pointer: inner.slice(0, bar), encoding: encoding as Encoding } : undefined;
+  return Object.hasOwn(ENCODERS, encoding) ? { pointer: readPointer(inner.slice(0, bar)), encoding: encoding as Encoding } : undefined;
 }
 
 /** One spelling of a template's value and the placeholder that stands for it. */
@@ -269,6 +284,24 @@ export function templateTrace(trace: ActionTrace, templates: readonly ParamTempl
     return templateText(text, templates);
   });
   return literalPlaceholder || templated === undefined ? undefined : { ...templated, summary: trace.summary };
+}
+
+/**
+ * The digest a recorded `callTool` keeps of what the tool returned: of the
+ * output with each text that is a whole spelling of a template's value
+ * replaced by its placeholder, so a tool that echoes this run's `unique()`
+ * value returns the recorded output again. A value inside a longer text
+ * (`order-1234`) stays literal, so that output differs on the next run and
+ * replay hands over at the call: a value the agent made of part of it, such
+ * as the last four digits, has no slot and would replay stale. Undefined
+ * when the output already spells a placeholder, which could not be told
+ * from a templated value, or two templates share a spelling.
+ */
+export function toolOutputDigest(output: JsonValue, templates: readonly ParamTemplate[]): string | undefined {
+  if (!spellingsDistinct(templates)) return undefined;
+  const slots = new Map(spellings(templates).map((spelling) => [spelling.text, spelling.placeholder]));
+  const templated = mapJsonText(output, (text) => (text.includes(PLACEHOLDER_PREFIX) ? undefined : (slots.get(text) ?? text)));
+  return templated === undefined ? undefined : canonicalDigest(templated);
 }
 
 /**

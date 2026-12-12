@@ -1,11 +1,13 @@
 /** Public expect() dispatcher (spec api/e2e.d.ts). */
 
 import { Any, Anything, ArrayContaining, ObjectContaining, StringContaining, StringMatching } from '@vitest/expect';
-import type { AsymmetricMatcher, AsyncExpectation, Class, Expect, Expectable, Locator, PassExpectation, Screen, ScreenExpectation, SoftValueExpectation, ValueExpectation } from '@e2e-dev/core/lib/types';
+import type { Expectable, Locator, Screen } from '@e2e-dev/core/lib/types';
+import type { AsymmetricMatcher, AsyncExpectation, Class, Expect, PassExpectation, ScreenExpectation, SoftValueExpectation, ValueExpectation } from '../types/expect.ts';
 import { expectationBrand } from '@e2e-dev/core/lib/internal/brands';
 import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
 import { locatorInternals, screenInternals } from '@e2e-dev/core/lib/locator/screen';
 import { createAsyncExpectation } from './async.ts';
+import { CloseTo } from './close-to.ts';
 import { createPollExpectation } from './poll.ts';
 import { createScreenExpectation } from './screenshot.ts';
 import { soften } from '@e2e-dev/core/lib/expect/soft';
@@ -59,4 +61,5 @@ export const expect: Expect = Object.assign(dispatch, {
   arrayContaining: (sample: readonly unknown[]): AsymmetricMatcher => new ArrayContaining([...sample]),
   stringContaining: (sample: string): AsymmetricMatcher => new StringContaining(sample),
   stringMatching: (sample: string | RegExp): AsymmetricMatcher => new StringMatching(sample),
+  closeTo: (expected: number, digits?: number): AsymmetricMatcher => new CloseTo(expected, digits),
 });
