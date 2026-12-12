@@ -22,12 +22,13 @@ export const DAY_MONTH_DATE = new RegExp(String.raw`\b${DAY}\s+${MONTH}(?:,?\s+\
  * A numeric date with a four-digit year, year first (`2026/11/15`, Korean
  * `2026. 11. 15.`) or year last (`15.11.2026`, Czech `15. 11. 2026`, `11/15/2026`,
  * Dutch `15-11-2026`). A compact year-first dotted date needs a final
- * period to distinguish it from a version like `2024.10.1`.
+ * period that no ASCII word character follows, to distinguish it from a
+ * version like `2024.10.1` or a file name like `2024.10.1.zip`.
  * It checks both edges of the whole number, so the date-like run inside a
  * longer value (`v1.2026.11.15`, `2024.10.1.3`, `2024/10/1/3`, `2026/11/15abc`)
  * is not one.
  */
-export const NUMERIC_DATE = /(?<![\w./-])(?:\d{4}(\/|\.\s)\d{1,2}\1\d{1,2}|\d{4}\.\d{1,2}\.\d{1,2}(?=\.)|\d{1,2}(\/|\.\s?|-)\d{1,2}\2\d{4})(?![./-]?\d|\w)/;
+export const NUMERIC_DATE = /(?<![\w./-])(?:\d{4}(\/|\.\s)\d{1,2}\1\d{1,2}|\d{4}\.\d{1,2}\.\d{1,2}(?=\.(?!\w))|\d{1,2}(\/|\.\s?|-)\d{1,2}\2\d{4})(?![./-]?\d|\w)/;
 
 /**
  * A Chinese, Japanese or Korean month and day, with or without the year

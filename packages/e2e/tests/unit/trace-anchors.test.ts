@@ -535,6 +535,14 @@ describe('deltaMismatch', () => {
     expect(holds([{ role: 'alert', text: 'Driver 2024.10.1.3 installed' }], [alert('a', 'Driver 2024.10.2.3 installed')])).toBe(false);
     expect(holds([{ role: 'alert', text: 'Build 15.11.2026.3 failed' }], [alert('a', 'Build 16.11.2026.3 failed')])).toBe(false);
     expect(holds([{ role: 'alert', text: 'Due 15.11.2026' }], [alert('a', 'Due 16.11.2026')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'Downloaded 2024.10.1.zip' }], [alert('a', 'Downloaded 2024.10.2.zip')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Downloaded 2024.10.1.tar.gz' }], [alert('a', 'Downloaded 2024.10.2.tar.gz')])).toBe(false);
+    expect(holds([{ role: 'alert', text: '2026.11.15.까지' }], [alert('a', '2027.1.2.까지')])).toBe(true);
+  });
+
+  it('matches an old recording of a dated alert on a new date, but not a dated anchor of any other role', () => {
+    expect(holds([{ role: 'alert', text: 'Due 15.11.2026' }], [node('a', { role: 'alert', text: 'Due 16.11.2026' })])).toBe(true);
+    expect(holds([{ text: 'Due 15.11.2026' }], [node('d', { text: 'Due 16.11.2026' })])).toBe(false);
   });
 
   it('skips a date with an ordinal suffix as volatile when the step has a stable result', () => {
@@ -568,7 +576,7 @@ describe('deltaMismatch', () => {
     }
     const counts = nodes([heading, node('s', { role: 'status', text: 'Task created' }), node('m', { text: '3月' }), node('v', { text: 'v1.2.2026' })]);
     expect(describeDelta(before, counts, false).appeared).toEqual([{ role: 'status', text: 'Task created' }, { text: '3月' }, { text: 'v1.2.2026' }]);
-    for (const text of ['Ref 2026/11/155', 'Ref 15.11.20261', 'Ref 15. 11. 20261', 'Ref 123月15日', 'Ref 123時30分', 'Release 2024.10.1', 'Release 15.11.26', 'Release v1.2026.11.15 deployed', 'Driver 2024.10.1.3', 'Build 15.11.2026.3', 'Path 2024/10/1/3', 'Ref 2026/11/15abc']) {
+    for (const text of ['Ref 2026/11/155', 'Ref 15.11.20261', 'Ref 15. 11. 20261', 'Ref 123月15日', 'Ref 123時30分', 'Release 2024.10.1', 'Release 15.11.26', 'Release v1.2026.11.15 deployed', 'Driver 2024.10.1.3', 'Build 15.11.2026.3', 'Path 2024/10/1/3', 'Ref 2026/11/15abc', 'Download 2024.10.1.zip', 'Download 2024.10.1.tar.gz']) {
       const after = nodes([heading, node('s', { role: 'status', text: 'Task created' }), node('r', { text })]);
       expect(describeDelta(before, after, false).appeared, text).toHaveLength(2);
     }
