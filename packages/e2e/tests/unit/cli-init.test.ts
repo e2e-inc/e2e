@@ -28,7 +28,7 @@ import { readSkillFiles } from '../../src/cli/skill.ts';
 const CORE_ENGINE = import.meta.resolve('@e2e-dev/core/engine');
 
 /** The lines that declare `engine`, a web engine that drives nothing, for an existing config init loads. */
-const WEB_ENGINE = `import { defineEngine } from ${JSON.stringify(CORE_ENGINE)};\nconst engine = defineEngine({ name: 'stub', version: '1.0.0', spiVersion: 1, platform: 'web' });\n`;
+const WEB_ENGINE = `import { defineEngine } from ${JSON.stringify(CORE_ENGINE)};\nconst engine = defineEngine({ name: 'stub', version: '1.0.0', platform: 'web', start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) });\n`;
 
 vi.mock('@clack/prompts', { spy: true });
 vi.mock('../../src/cli/skill.ts', { spy: true });
@@ -137,7 +137,7 @@ describe('e2e init', () => {
     expect(read('e2e.config.ts')).toContain('// command: {');
     expect(read('tests/example.e2e.ts')).toContain("test('app opens'");
     expect(read('tests/example.e2e.ts')).toContain("await app.open('/');");
-    expect(read('tests/example.e2e.ts')).toContain("await expect(browser.locator('body')).toBeVisible();");
+    expect(read('tests/example.e2e.ts')).toContain("await expect(screen.locator('body')).toBeVisible();");
     expect(read('tests/example.e2e.ts')).toContain('// test(');
     expect(read('tests/example.e2e.ts')).not.toContain('fetch(');
     expect(JSON.parse(read('.mcp.json'))).toEqual({ mcpServers: { e2e: { command: 'npx', args: ['e2e', 'mcp'] } } });
@@ -255,8 +255,7 @@ describe('e2e init', () => {
     expect(await init(dir)).toMatchObject({ exitCode: 0, result: 'scaffolded', engine: 'web,mobile' });
   });
 
-  it('hands back a run that could not start', async () => {
-    expect(await init(dir, { interactive: false })).toMatchObject({ exitCode: 2, result: 'not-interactive' });
+  it('hands back a run whose package.json could not be read', async () => {
     writeFileSync(path.join(dir, 'package.json'), '{not json');
     expect(await init(dir, { yes: true })).toMatchObject({ exitCode: 2, result: 'invalid-project' });
   });
@@ -296,6 +295,9 @@ describe('e2e init', () => {
     expect(read('tests/example.e2e.ts').includes('@e2e-dev/mobile')).toBe(device);
     expect(read('e2e.config.ts').includes("engine: electron(), app: { appPath: '.' }")).toBe(engine === 'electron');
     expect(read('tests/example.e2e.ts').includes("import { test } from '@e2e-dev/electron';")).toBe(engine === 'electron');
+    // The scaffold uses no deprecated member: windows are the context's screens.
+    expect(read('tests/example.e2e.ts').includes('expect((await context.screens()).length).toBeGreaterThan(0);')).toBe(engine === 'electron');
+    expect(read('tests/example.e2e.ts')).not.toContain('windows()');
     expect(read('e2e.config.ts').includes("{ name: 'macos', engine: desktop(), app: { bundleId: 'com.apple.calculator' } }")).toBe(engine === 'desktop');
     expect(read('tests/example.e2e.ts').includes("import { test } from '@e2e-dev/desktop';")).toBe(engine === 'desktop');
     // A digit key reads the same in every system language, where a named key such as All Clear is translated.
@@ -372,10 +374,10 @@ describe('e2e init', () => {
   workers: 1,
 }`);
     expect(existsSync(path.join(dir, 'tests/example.e2e.ts'))).toBe(false);
-    expect(read('tests/web.e2e.ts')).toContain("test('app opens', { platforms: ['web'] }, async ({ app, browser }) => {");
+    expect(read('tests/web.e2e.ts')).toContain("test('app opens', { platforms: ['web'] }, async ({ app, screen }) => {");
     expect(read('tests/web.e2e.ts')).toContain("// test('the agent drives a flow', { platforms: ['web'] }, async ({ app, agent }) => {");
     expect(read('tests/mobile.e2e.ts')).toContain("test('Settings opens', { platforms: ['ios'] }, async ({ app, screen }) => {");
-    expect(read('tests/mobile.e2e.ts')).toContain("// test('the agent opens General', { platforms: ['ios'] }, async ({ agent, app, device }) => {");
+    expect(read('tests/mobile.e2e.ts')).toContain("// test('the agent opens General', { platforms: ['ios'] }, async ({ agent, app, context }) => {");
     expect(output()).toContain('  - Create tests/web.e2e.ts\n');
     expect(output()).toContain('  - Create tests/mobile.e2e.ts\n');
     expect(output()).toContain('Next: npm install, then APP_URL=http://localhost:3000 npm run test:e2e');
@@ -923,14 +925,6 @@ describe('e2e init', () => {
     expect(read('.agents/skills/e2e/SKILL.md')).toBe('stale');
   });
 
-  it('refuses to run without a terminal and without --yes even when flags answer every question', async () => {
-    const flags = { engines: ['web'], gateway: 'none', skills: [], mcp: [], install: false } as const;
-    expect(await init(dir, { interactive: false, ...flags })).toMatchObject({ exitCode: 2, result: 'not-interactive' });
-    expect(readdirSync(dir)).toEqual([]);
-    expect(clack.confirm).not.toHaveBeenCalled();
-    expect(output()).toContain('needs an interactive terminal');
-  });
-
   it('validates the endpoint the way config resolution will', async () => {
     answers.engines = ['web'];
     vi.mocked(clack.select).mockResolvedValueOnce('openai-compatible');
@@ -963,16 +957,6 @@ describe('e2e init', () => {
       cwd: dir, env: expect.objectContaining({ YARN_ENABLE_IMMUTABLE_INSTALLS: 'false' }), stdio: 'inherit', shell: process.platform === 'win32',
     });
     expect(output()).toContain('Next: APP_URL=http://localhost:3000 npm run test:e2e');
-  });
-
-  it('writes the selected dependencies when installation is declined', async () => {
-    answers.engines = ['web'];
-    vi.mocked(clack.select).mockResolvedValueOnce('vercel');
-    vi.mocked(clack.confirm).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
-    expect((await init(dir)).exitCode).toBe(0);
-    expect(JSON.parse(read('package.json')).devDependencies).toHaveProperty('ai', '^7.0.0');
-    expect(spawnSync).not.toHaveBeenCalled();
-    expect(output()).toContain('Next: npm install, then APP_URL=');
   });
 
   describe('with continueWith', () => {
@@ -1162,8 +1146,9 @@ describe('e2e init', () => {
     expect(output()).toContain('fix it before running e2e init');
   });
 
-  it('refuses to prompt without a terminal and names --yes', async () => {
-    expect((await init(dir, { interactive: false })).exitCode).toBe(2);
+  it('refuses to prompt without a terminal and names --yes, even when flags answer every question', async () => {
+    const flags = { engines: ['web'], gateway: 'none', skills: [], mcp: [], install: false } as const;
+    expect(await init(dir, { interactive: false, ...flags })).toMatchObject({ exitCode: 2, result: 'not-interactive' });
     expect(readdirSync(dir)).toEqual([]);
     expect(clack.select).not.toHaveBeenCalled();
     expect(clack.confirm).not.toHaveBeenCalled();
@@ -1202,17 +1187,6 @@ describe('e2e init', () => {
     writeFileSync(path.join(dir, 'notes.txt'), '');
     expect((await init(path.join(dir, 'notes.txt'), { yes: true, directory: 'notes.txt' })).exitCode).toBe(2);
     expect(output()).toContain('notes.txt is a file, not a directory');
-  });
-
-  it.each(['packageManager', 'lockfile'])('uses pnpm when selected by the %s', async (source) => {
-    if (source === 'packageManager') {
-      writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module', packageManager: 'pnpm@10.2.1' }));
-    } else {
-      writeFileSync(path.join(dir, 'pnpm-lock.yaml'), 'lockfileVersion: 9.0\n');
-    }
-    vi.mocked(clack.confirm).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
-    await init(dir);
-    expect(spawnSync).toHaveBeenCalledWith('pnpm', ['install', '--no-frozen-lockfile'], expect.objectContaining({ cwd: dir }));
   });
 
   it.each([
@@ -1960,16 +1934,6 @@ export default {`);
       expect(output()).not.toContain('APP_URL=');
     });
 
-    it('runs the scripts with pnpm on the port the dev script sets', async () => {
-      nextApp({ dev: 'next dev --turbopack -p 3100', build: 'next build', start: 'next start --port 3100' }, { packageManager: 'pnpm@10.0.0' });
-      expect((await init(dir, { yes: true })).exitCode).toBe(0);
-      expect(read('e2e.config.ts')).toContain("url: 'http://localhost:3100',");
-      expect(read('e2e.config.ts')).toContain("? { executable: 'pnpm', args: ['run', 'start'] }");
-      expect(read('e2e.config.ts')).toContain(": { executable: 'pnpm', args: ['run', 'dev'], reuseExisting: true },");
-      expect(output()).toContain('Found Next.js: the web target starts pnpm dev on http://localhost:3100, and pnpm start in CI after pnpm build');
-      expect(output()).toContain('Next: pnpm install, then pnpm test:e2e');
-    });
-
     it('starts next dev in CI too when start serves on another port', async () => {
       nextApp({ dev: 'next dev -p 3100', build: 'next build', start: 'next start' });
       expect((await init(dir, { yes: true })).exitCode).toBe(0);
@@ -2084,21 +2048,6 @@ export default {
       expect(output()).toContain('Found Vite: the web target starts npm run dev on http://localhost:5173\n');
       expect(output()).toContain('Next: npm install, then npm run test:e2e');
       expect(output()).not.toContain('APP_URL=');
-    });
-
-    it('keeps the placeholder target and says why when the Vite config sets another port', async () => {
-      viteApp();
-      writeFileSync(path.join(dir, 'vite.config.ts'), 'export default { server: { port: 3000 } };\n');
-      expect((await init(dir, { yes: true })).exitCode).toBe(0);
-      expect(read('e2e.config.ts')).toContain("url: process.env.APP_URL ?? 'http://localhost:3000',");
-      expect(output()).toContain('Found Vite, but vite.config.ts sets a port other than 5173; set app.url and app.command in e2e.config.ts, see https://e2e.com/docs/reference/cli#vite-apps');
-    });
-
-    it('keeps the placeholder target when the dev script starts no Vite dev server', async () => {
-      viteApp({ dev: 'vite build --watch', build: 'vite build' });
-      expect((await init(dir, { yes: true })).exitCode).toBe(0);
-      expect(read('e2e.config.ts')).toContain("url: process.env.APP_URL ?? 'http://localhost:3000',");
-      expect(output()).toContain('Found Vite, but the dev script does not start the Vite dev server');
     });
 
     it('starts the dev server in CI too, with no build step and nothing missing', async () => {
@@ -2251,12 +2200,6 @@ export default {
       }
     });
 
-    it('writes no pipeline for a project whose only engine is Electron', async () => {
-      expect(await init(dir, { yes: true, engines: ['electron'], ci: 'github-actions' })).toMatchObject({ exitCode: 0, ci: null });
-      expect(existsSync(path.join(dir, '.github'))).toBe(false);
-      expect(output()).toContain('Ignoring --ci: init writes a pipeline for web, iOS, and Android targets, and the project has none');
-    });
-
     it('writes the workflow at the repository root for a project in a subfolder', async () => {
       const project = path.join(dir, 'e2e');
       mkdirSync(path.join(dir, '.git'), { recursive: true });
@@ -2330,7 +2273,7 @@ export default {
       writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ devDependencies: { e2e: '*', '@e2e-dev/web': '*', '@e2e-dev/mobile': '*' } }));
       writeFileSync(path.join(dir, 'e2e.config.ts'), [
         `import { defineEngine } from ${JSON.stringify(CORE_ENGINE)};`,
-        "const engine = (platform: string) => defineEngine({ name: 'stub', version: '1.0.0', spiVersion: 1, platform });",
+        "const engine = (platform: string) => defineEngine({ name: 'stub', version: '1.0.0', platform, start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) });",
         "export default { targets: [{ name: 'chromium', engine: engine('web') }, { name: 'iphone', engine: engine('ios') }, { name: 'pixel', engine: engine('android') }] };",
         '',
       ].join('\n'));

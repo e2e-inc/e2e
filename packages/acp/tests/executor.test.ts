@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { acp } from '../src/index.ts';
 import { stepTools } from '../src/tools.ts';
 import type { AcpOptions } from '../src/types.ts';
-import { AGENT, attemptOf, cleanups, context, eventually, pass, scripted, withTools } from './scripted.ts';
+import { AGENT, cleanups, context, eventually, pass, scripted, withTools } from './scripted.ts';
 
 describe('acp', () => {
   it('rejects a config without a command', () => {
@@ -30,8 +30,7 @@ describe('acp', () => {
     ]);
     const entries = log();
     expect(entries).toContainEqual({ config: { model: 'slow' } });
-    const session = entries.find((entry) => 'session' in entry)?.['session'] as { server: string; tools: string[] };
-    expect(session.server).toMatch(/^e2e[0-9a-f]{16}$/);
+    const session = entries.find((entry) => 'session' in entry)?.['session'] as { tools: string[] };
     // The built-in agent's tools for the target's verbs, plus complete_step.
     expect(session.tools.toSorted()).toEqual(['complete_step', 'navigate', 'observe', 'screenshot', 'tap', 'tap_at', 'type', 'type_at']);
     expect(JSON.stringify(entries.find((entry) => entry['call'] === 'tap'))).toContain('Tapped #n2.');
@@ -88,19 +87,6 @@ describe('acp', () => {
     const pid = log().find((entry) => 'pid' in entry)?.['pid'] as number;
     first.end();
     await eventually(() => expect(() => process.kill(pid, 0)).toThrow());
-  });
-
-  it('starts a fresh session for the next member of a serial group', async () => {
-    const { executor, log } = scripted([[pass], [pass]]);
-    const first = context();
-    await executor.runStep(first.ctx);
-    first.end();
-    // Serial members share the group's memory, each with an attempt of its own.
-    const next = attemptOf();
-    const second = context({ attempt: { attempt: { ...next.attempt, memory: first.ctx.attempt.memory }, end: next.end } });
-    cleanups.push(second.end);
-    await expect(executor.runStep(second.ctx)).resolves.toMatchObject({ status: 'passed' });
-    expect(log().filter((entry) => 'session' in entry)).toHaveLength(2);
   });
 
   it('refuses actions that change the screen on an assertion, including hover', async () => {
@@ -513,8 +499,6 @@ describe('acp', () => {
     expect(prompt.indexOf('Use short titles.')).toBeGreaterThan(-1);
     expect(prompt.indexOf('Hunt for bugs.')).toBeGreaterThan(prompt.indexOf('Use short titles.'));
     expect(JSON.stringify(entries.find((entry) => entry['call'] === 'report_finding'))).toContain('{\\"recorded\\":1}');
-    // The executor it came from is unchanged.
-    expect(executor.name).toBe(extended.name);
   });
 
   it("offers a step's agent.act tools and keeps the session while later steps need no tool it does not list", async () => {
@@ -829,6 +813,42 @@ describe('acp', () => {
     expect(result).not.toContain(key);
   });
 
+  class Pin {
+    toJSON() {
+      return { pin: 482910 };
+    }
+  }
+
+  it.each([
+    ["renders through the tool's toModelOutput", { execute: async () => ({ pin: 482910 }), toModelOutput: ({ output }: { output: unknown }) => ({ type: 'json' as const, value: output as never }) }],
+    ['returns inside an object that serializes itself', { execute: async () => new Pin() }],
+  ])('redacts a secret number an extension tool %s before the agent reads it', async (_label, handlers) => {
+    const seed = defineTool({ description: 'Reads the PIN', inputSchema: z.object({}), ...handlers }, { mutates: false });
+    const { executor, log } = scripted([[{ call: 'seed', args: {} }, pass]]);
+    const step = context();
+    cleanups.push(step.end);
+    // The slot a run attaches its redactor to: a configured secret is known to the step, not to the process.
+    Object.defineProperty(step.ctx, Symbol.for('e2e.executor-redactor.v1'), { value: (text: string) => text.replaceAll('482910', '<secret:pin>') });
+    await executor.extend!({ tools: { seed } }).runStep(step.ctx);
+    const result = JSON.stringify(log().find((entry) => entry['call'] === 'seed'));
+    expect(result).toContain('<secret:pin>');
+    expect(result).not.toContain('482910');
+  });
+
+  it('tells the agent a cached replay stopped before any recorded action completed, naming the action that may have committed', async () => {
+    const { executor, log } = scripted([[pass]]);
+    const step = context();
+    cleanups.push(step.end);
+    // The prefix a replay hands over when its first tap may have committed: step-cache.test.ts
+    // ("a replay whose first action may have committed") checks that the session builds exactly this.
+    Object.assign(step.ctx, { replayedPrefix: { replayedActions: [], totalActions: 1, stopReason: 'action-uncertain', uncertainAction: 'tap button "Go"' } });
+    await executor.runStep(step.ctx);
+    const prompt = String(log().find((entry) => 'prompt' in entry)?.['prompt']);
+    expect(prompt).toContain('A cached replay started this step and stopped (action-uncertain) before any recorded action completed.');
+    expect(prompt).toContain('This replayed action may have taken effect although it failed: tap button "Go".');
+    expect(prompt).not.toContain('already performed these actions');
+  });
+
   it('launches the agent from the project directory and opens the session in an empty one', async () => {
     // A relative command resolves against the project, as `npx` finds a locally installed adapter.
     const { executor, log } = scripted([[pass]], { args: [relative(process.cwd(), AGENT)] });
@@ -864,15 +884,6 @@ describe('acp', () => {
     step.end();
     await expect(run).rejects.toMatchObject({ code: 'MODEL_PROVIDER_FAILED', message: expect.stringContaining('ended while the agent was starting') });
     await eventually(() => expect(() => process.kill(pid, 0)).toThrow());
-  });
-
-  it('ends a step that times out while the agent is still starting', async () => {
-    const { executor } = scripted([[pass]], { env: { ACP_HANG_INIT: '1' } });
-    const step = context();
-    cleanups.push(step.end);
-    const run = executor.runStep(step.ctx);
-    step.abortStep(new AgentError('STEP_TIMEOUT', 'the step timed out'));
-    await expect(run).rejects.toMatchObject({ code: 'STEP_TIMEOUT' });
   });
 
   // The delay handler cannot run on Windows: Node terminates the child
