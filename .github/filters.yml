@@ -15,6 +15,7 @@ runner: &runner
   - '.github/scripts/agent-device.cjs'
   - 'packages/e2e/**'
   - 'packages/core/**'
+  - 'packages/otel/**'
   - '!packages/*/tests/**'
   - '!**/*.md'
   - 'package.json'

@@ -12,7 +12,7 @@ import type { TestTargetPair } from '../../collect/select.ts';
 import { loadConfigModule } from '../../config/load.ts';
 import { assignPorts, resolveProjectConfig } from '@e2e-dev/core/lib/config/resolve';
 import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
-import { type AiTraceRecorder, registerAiTraceRecorder } from '@e2e-dev/core/lib/internal/ai-trace';
+import { type AiTraceRecorder, registerAiTraceRecorder } from '../ai-trace.ts';
 import { DebugTrace } from '@e2e-dev/core/lib/internal/debug';
 import { classifyError, ConfigurationError, serializeError } from '@e2e-dev/core/lib/internal/errors';
 import { StreamRedactor } from '@e2e-dev/core/lib/internal/redact';

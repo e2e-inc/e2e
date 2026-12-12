@@ -128,12 +128,8 @@
     "@ai-sdk/google": "^4.0.0",
     "@ai-sdk/openai": "^4.0.0",
     "@ai-sdk/openai-compatible": "^3.0.0",
-    "@ai-sdk/otel": "^1.0.194",
     "@ai-sdk/xai": "^5.0.0",
-    "@opentelemetry/api": "^1.10.0",
-    "@opentelemetry/otlp-transformer": ">=0.300.0 <0.400.0",
-    "@opentelemetry/resources": "^3.0.0",
-    "@opentelemetry/sdk-trace": "^3.0.0",
+    "@e2e-dev/otel": ">=0.0.0 <1",
     "ai": "^7.0.0"
   },
   "peerDependenciesMeta": {
@@ -149,22 +145,10 @@
     "@ai-sdk/openai-compatible": {
       "optional": true
     },
-    "@ai-sdk/otel": {
-      "optional": true
-    },
     "@ai-sdk/xai": {
       "optional": true
     },
-    "@opentelemetry/api": {
-      "optional": true
-    },
-    "@opentelemetry/otlp-transformer": {
-      "optional": true
-    },
-    "@opentelemetry/resources": {
-      "optional": true
-    },
-    "@opentelemetry/sdk-trace": {
+    "@e2e-dev/otel": {
       "optional": true
     },
     "ai": {
@@ -176,14 +160,13 @@
     "@ai-sdk/google": "4.0.137",
     "@ai-sdk/openai": "4.0.133",
     "@ai-sdk/openai-compatible": "3.0.103",
-    "@ai-sdk/otel": "1.0.194",
     "@ai-sdk/xai": "5.0.60",
+    "@e2e-dev/otel": "workspace:*",
     "@e2e-dev/web": "workspace:*",
     "@modelcontextprotocol/client": "2.5.0",
     "@openrouter/ai-sdk-provider": "3.1.0",
     "@opentelemetry/api": "1.10.0",
     "@opentelemetry/otlp-transformer": "0.302.0",
-    "@opentelemetry/resources": "3.1.2",
     "@opentelemetry/sdk-trace": "3.1.2",
     "@swc/anyfiles-image": "0.3.1",
     "@types/node": "26.6.12",

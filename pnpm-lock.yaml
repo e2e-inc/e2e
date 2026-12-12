@@ -362,6 +362,9 @@ importers:
       '@e2e-dev/notte':
         specifier: workspace:*
         version: link:../../packages/notte
+      '@e2e-dev/otel':
+        specifier: workspace:*
+        version: link:../../packages/otel
       '@e2e-dev/web':
         specifier: workspace:*
         version: link:../../packages/web
@@ -375,21 +378,6 @@ importers:
       '@ai-sdk/devtools':
         specifier: 1.0.98
         version: 1.0.98(zod@4.6.7)
-      '@ai-sdk/otel':
-        specifier: 1.0.194
-        version: 1.0.194(zod@4.6.7)
-      '@opentelemetry/api':
-        specifier: 1.10.0
-        version: 1.10.0
-      '@opentelemetry/otlp-transformer':
-        specifier: 0.302.0
-        version: 0.302.0(@opentelemetry/api@1.10.0)
-      '@opentelemetry/resources':
-        specifier: 3.1.2
-        version: 3.1.2(@opentelemetry/api@1.10.0)
-      '@opentelemetry/sdk-trace':
-        specifier: 3.1.2
-        version: 3.1.2(@opentelemetry/api@1.10.0)
       '@swc/anyfiles-image':
         specifier: 0.3.1
         version: 0.3.1
@@ -632,21 +620,6 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
-      '@ai-sdk/otel':
-        specifier: 1.0.194
-        version: 1.0.194(zod@4.6.7)
-      '@opentelemetry/api':
-        specifier: 1.10.0
-        version: 1.10.0
-      '@opentelemetry/otlp-transformer':
-        specifier: 0.302.0
-        version: 0.302.0(@opentelemetry/api@1.10.0)
-      '@opentelemetry/resources':
-        specifier: 3.1.2
-        version: 3.1.2(@opentelemetry/api@1.10.0)
-      '@opentelemetry/sdk-trace':
-        specifier: 3.1.2
-        version: 3.1.2(@opentelemetry/api@1.10.0)
       '@types/node':
         specifier: 26.6.12
         version: 26.6.12
@@ -847,12 +820,12 @@ importers:
       '@ai-sdk/openai-compatible':
         specifier: 3.0.103
         version: 3.0.103(zod@4.6.7)
-      '@ai-sdk/otel':
-        specifier: 1.0.194
-        version: 1.0.194(zod@4.6.7)
       '@ai-sdk/xai':
         specifier: 5.0.60
         version: 5.0.60(zod@4.6.7)
+      '@e2e-dev/otel':
+        specifier: workspace:*
+        version: link:../otel
       '@e2e-dev/web':
         specifier: workspace:*
         version: link:../web
@@ -868,9 +841,6 @@ importers:
       '@opentelemetry/otlp-transformer':
         specifier: 0.302.0
         version: 0.302.0(@opentelemetry/api@1.10.0)
-      '@opentelemetry/resources':
-        specifier: 3.1.2
-        version: 3.1.2(@opentelemetry/api@1.10.0)
       '@opentelemetry/sdk-trace':
         specifier: 3.1.2
         version: 3.1.2(@opentelemetry/api@1.10.0)
@@ -1145,6 +1115,40 @@ importers:
       vitest:
         specifier: 5.1.2
         version: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1))
+
+  packages/otel:
+    dependencies:
+      '@ai-sdk/otel':
+        specifier: 1.0.194
+        version: 1.0.194(zod@4.6.7)
+      '@e2e-dev/core':
+        specifier: workspace:*
+        version: link:../core
+      '@opentelemetry/api':
+        specifier: 1.10.0
+        version: 1.10.0
+      '@opentelemetry/otlp-transformer':
+        specifier: 0.302.0
+        version: 0.302.0(@opentelemetry/api@1.10.0)
+      '@opentelemetry/resources':
+        specifier: 3.1.2
+        version: 3.1.2(@opentelemetry/api@1.10.0)
+      '@opentelemetry/sdk-trace':
+        specifier: 3.1.2
+        version: 3.1.2(@opentelemetry/api@1.10.0)
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.12
+        version: 26.6.12
+      ai:
+        specifier: 7.1.4
+        version: 7.1.4(zod@4.6.7)
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@26.6.12)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@1.21.7)(terser@5.51.4)(yaml@2.9.1))
 
   packages/revyl:
     dependencies:
