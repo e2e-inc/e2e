@@ -261,6 +261,11 @@ const GESTURE_STEADY_MS = 2_000;
 /** Pause between the reads that confirm a control stopped moving after a gesture. */
 const GESTURE_STEADY_POLL_MS = 100;
 
+/** Pause between the reads that confirm a toggle took the state a check or uncheck tapped it into. */
+const CHECKED_POLL_MS = 100;
+/** Time left below which a read-back stops, so the last read is not begun just to be cut off. */
+const CHECKED_MARGIN_MS = 50;
+
 /** How one screenshot is taken. */
 interface ScreenshotCapture {
   /** The status bar in a fixed state (time, battery, signal), for a screenshot compared against a stored one (`comparable`). */
@@ -282,6 +287,34 @@ function centreOf(rect: Rect): { x: number; y: number } {
 function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
   if (a === undefined || b === undefined) return false;
   return Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1;
+}
+
+/**
+ * The toggle a check or uncheck tapped, in a read taken after the tap, or
+ * `undefined` when the screen cannot tell it (the caller counts that as
+ * replaced and confirms nothing). The tree holds no identity, so only a
+ * toggle that stood alone before the tap is followed: the one node with its
+ * role and test id, else the one with its role, test id, name and text. It
+ * is then looked up by its test id when it has one, wherever it stands and
+ * whatever it reads, else by role, name and text at its old bounds. With
+ * lookalikes on the screen nothing is confirmed, since a row that left, moved
+ * or was refilled cannot be told from the tapped one. Nor can a lookalike
+ * that takes its place at its bounds, or a control on the next screen that
+ * has its test id.
+ */
+function findTapped(entry: NodeBinding, index: readonly ProjectedNode[], before: readonly ProjectedNode[]): ProjectedNode | undefined {
+  const { role, testId, name, text, rect } = entry.node;
+  const named = (nodes: readonly ProjectedNode[]): ProjectedNode[] =>
+    nodes.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId);
+  const alike = (nodes: readonly ProjectedNode[]): ProjectedNode[] =>
+    named(nodes).filter((candidate) => candidate.node.name === name && candidate.node.text === text);
+  if (testId !== undefined && named(before).length === 1) {
+    const now = named(index);
+    return now.length === 1 ? now[0] : undefined;
+  }
+  const here = alike(index);
+  if (alike(before).length !== 1 || here.length !== 1) return undefined;
+  return sameRect(here[0]?.node.rect, rect) ? here[0] : undefined;
 }
 
 const MAX_LOCATED_REFS = 2048;
@@ -1804,7 +1837,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
             throw unsupported(`agent-device cannot read whether node ${target.id} is checked; tap it instead`);
           }
           if (checked === wanted) return undefined;
-          return input.press(client, { ...this.actionTarget(target, true), ...settle });
+          if (!wanted && target.node.role === 'radio') {
+            throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
+          }
+          await input.press(client, { ...this.actionTarget(target, true), ...settle });
+          // The tap went out whatever the reads find, and the next control's
+          // transition counts from it, not from the end of the reads.
+          this.markAction(before);
+          return this.confirmChecked(target, wanted, operation, input);
         }
         case 'press':
           return this.pressKey(client, target, action.key, settle, input);
@@ -1849,7 +1889,64 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     } catch (cause) {
       throw staleOr(cause, label, this.where);
     }
-    this.markAction(before);
+    // A check or uncheck marks its tap itself, before it reads the state back,
+    // and one that found the control already set sent nothing to mark.
+    if (action.kind !== 'check' && action.kind !== 'uncheck') this.markAction(before);
+  }
+
+  /**
+   * Re-reads a toggle after the tap of a check or uncheck until it reports
+   * the wanted state, as the web engine does after its click: a tap the app
+   * ignores, or one that lands beside the control, fails at the end of the
+   * budget instead of passing. A control the screen no longer shows (an app
+   * that replaces a picked option, removes a row, or navigates on change) took
+   * the tap, or cannot be told from a lookalike, so nothing is confirmed and
+   * the action is done, as it was before the read-back; only a control found
+   * still in its old state fails. Reads go on
+   * until the budget is nearly spent, each bounded by what is left of it. Nothing here is retryable: the tap went out, and a
+   * retry reading a state the app has not reported yet would tap it again
+   * and flip it back.
+   */
+  private async confirmChecked(entry: NodeBinding, wanted: boolean, operation: EngineCall, budget: InputBudget): Promise<void> {
+    const verb = wanted ? 'check' : 'uncheck';
+    const unchanged = (detail = '', cause?: unknown): EngineError => {
+      const error = notActionable(`${verb} tapped node ${entry.id} but its checked state did not change${detail}`);
+      return cause === undefined ? error : new EngineError(error.code, error.message, { retryable: false, cause });
+    };
+    for (;;) {
+      let found: ProjectedNode | undefined;
+      let truncated = false;
+      let unreadable: unknown;
+      try {
+        const raw = await this.snapshot(operation.signal, false, budget);
+        const index = this.project(raw).index;
+        truncated = isTruncated(raw);
+        found = findTapped(entry, index, this.screenBeforeAction?.index ?? []);
+      } catch (cause) {
+        if (operation.signal.aborted) throw cause;
+        // A read the deadline cut off is a toggle that did not change in time.
+        if (cause instanceof EngineError && (cause.code === 'ACTION_MAY_HAVE_COMMITTED' || cause.code === 'OPERATION_TIMEOUT')) {
+          throw unchanged(' before the device answered the last read', cause);
+        }
+        // A capture the app is still drawing says nothing about the toggle.
+        if (!isUnreadableCapture(cause)) throw cause;
+        unreadable = cause;
+        truncated = true;
+      }
+      const remainingMs = budget.remainingMs();
+      if (unreadable !== undefined && remainingMs <= 0) throw unreadable;
+      // A truncated or sparse capture may simply omit the control, so a miss
+      // there says nothing about replacement: read again.
+      if (found === undefined && !truncated) return;
+      if (found?.node.states?.checked === wanted) return;
+      // Read again while a read can still start with a margin to spare: each
+      // read is bounded by the budget, so a slow one cannot overrun it, and
+      // the last one is not begun just to be cut off.
+      if (remainingMs <= CHECKED_MARGIN_MS) throw unchanged('', unreadable);
+      const sleepMs = Math.min(CHECKED_POLL_MS, remainingMs - CHECKED_MARGIN_MS);
+      await sleep(sleepMs, operation.signal);
+      if (operation.signal.aborted) throw new EngineError('CANCELLED', `${verb} cancelled`, { retryable: false });
+    }
   }
 
   /**
