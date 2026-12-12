@@ -41,11 +41,11 @@ import { toCombo } from './keys.ts';
 import { checkAppPath, inheritedEnv, sleep, sweepStateDirectories } from './launch-ownership.ts';
 import { desktopApp, launchArgumentList, type DesktopApp } from './app.ts';
 import type { WindowsRead } from './launch-report.ts';
-import { QUIT, windowReadable } from './launch-wait.ts';
+import { QUIT, STATUS_ITEMS_UNREAD, windowReadable } from './launch-wait.ts';
 import { ancestors, bounded, holds, pressable, sameNode, sameRects, wholeInReadWithItemsOutOfView } from './node-checks.ts';
-import { ROOT_ID, projectSnapshot, type NodeBinding, type ProjectedScreen, type RawSnapshot, type Rect } from './nodes.ts';
+import { ROOT_ID, projectSnapshot, withStatusItems, type NodeBinding, type ProjectOptions, type ProjectedScreen, type RawSnapshot, type Rect } from './nodes.ts';
 import type { DesktopPlatform, ResolvedDesktopOptions } from './options.ts';
-import { cropTo, describeCapture, encodePng, windowImage } from './png.ts';
+import { describeCapture, windowPng } from './png.ts';
 import { AppProcess, NOT_SENT, type LaunchTarget } from './app-process.ts';
 import { OpenWindows, PointWindows, UNKNOWN_SHEET, UNREADABLE, byPreference, closedWindow, isReadable, lockedScreen, pointIn, sameSheet, sheetKey, type CallWindow, type WindowListing } from './windows.ts';
 
@@ -65,6 +65,9 @@ const READ_ANSWER_MARGIN_MS = 200;
 
 /** How many node bindings stay usable; the oldest go first. */
 const MAX_BINDINGS = 4096;
+
+/** The scope of the node identities of the app's status items, which are in no window; a window's is its id, a number. */
+const STATUS_ITEMS = 'status-items';
 
 /** Codes a read fails with while the app has no window to read: not launched yet, still opening, or just closed. */
 const NO_WINDOW_CODES = new Set(['APP_NOT_FOUND', 'WINDOW_NOT_FOUND']);
@@ -181,6 +184,11 @@ export class DesktopSurface {
   private readonly appProcess = new AppProcess({ driver: () => this.driver, requireDriver: () => this.requireDriver(), onGone: () => this.forget() });
   /** The one handle a desktop worker serves at a time: two would share one screen and one app. */
   private handle: OpenHandle | undefined;
+  /**
+   * The text the handle last copied or cut from an app in the background, which the driver does through accessibility
+   * and keeps off the system clipboard; a Paste into an app in the background inserts it. Never logged or reported.
+   */
+  private copied: string | undefined;
   /** The window a test made active with `window.activate()`, which every read and command then uses until it closes or the app quits. */
   private chosenWindow: string | undefined;
   /** Where a point is measured, for calls that name no screen and for each window a call named. */
@@ -271,6 +279,7 @@ export class DesktopSurface {
       throw unsupported('a desktop worker drives one app on one screen, so it serves one context at a time; close the open one first');
     }
     this.handle = { traced: options.traced === true, ...(options.onEvent === undefined ? {} : { onEvent: options.onEvent }) };
+    this.copied = undefined;
     this.forget();
   }
 
@@ -286,6 +295,7 @@ export class DesktopSurface {
    */
   async close(signal: AbortSignal, timeoutMs = QUIT_CEILING_MS): Promise<void> {
     this.handle = undefined;
+    this.copied = undefined;
     this.forget();
     await this.releaseClipboard(signal, timeoutMs);
     await this.appProcess.quit(signal, timeoutMs);
@@ -301,6 +311,7 @@ export class DesktopSurface {
       await this.appProcess.close(quit);
       this.driver = undefined;
       this.handle = undefined;
+      this.copied = undefined;
       this.forget();
     }
   }
@@ -411,7 +422,7 @@ export class DesktopSurface {
   /**
    * Sends an attached copy that shows no window the reopen event a click on its Dock icon sends, in the background, so
    * the session opens on a window it can use: Finder, and an app that runs on with its last window closed, open one. One
-   * that opens none (a menu bar app) opens on the empty screen, as before. A reopen the driver could not send, or could
+   * that opens none (a menu bar app) opens with no window, on its status items alone. A reopen the driver could not send, or could
    * not confirm, opens on what the app shows and says which in the progress line; running out of time or being cancelled
    * fails the open. On a locked screen nothing is sent: the open fails there anyway.
    */
@@ -435,7 +446,7 @@ export class DesktopSurface {
       // A call that ended after `open` ran may have delivered the event, so the line never claims it did not.
       this.notice(
         cause.notDelivered
-          ? `${app} shows no window, and the session could not send it the reopen event that opens one (${cause.message}); it opens on an empty screen`
+          ? `${app} shows no window, and the session could not send it the reopen event that opens one (${cause.message}); it opens with no window`
           : `${app} shows no window, and the reopen event the session sent may or may not have reached it (${cause.message}); it opens on the screen it shows now`,
       );
       return;
@@ -444,7 +455,7 @@ export class DesktopSurface {
     this.notice(
       reopened.window
         ? `${app} showed no window, so the session sent it the reopen event a click on its Dock icon sends, and it opened one in the background`
-        : `${app} showed no window and opened none on the reopen event a click on its Dock icon sends; the session opens on an empty screen`,
+        : `${app} showed no window and opened none on the reopen event a click on its Dock icon sends; the session opens with no window`,
     );
   }
 
@@ -461,6 +472,7 @@ export class DesktopSurface {
         return read;
       },
       readable: (read) => this.readable(read),
+      inDock: () => this.inDock(),
       exited: async () => {
         if (this.appProcess.pid === undefined || (await this.appProcess.running(this.appProcess.pid))) return false;
         this.forget();
@@ -597,34 +609,35 @@ export class DesktopSurface {
   }
 
   /**
-   * Projects a snapshot of one window, its node identities scoped to that
-   * window. An identity of that window a complete snapshot no longer has is
-   * retired: a control that went, or now has a look-alike sibling, never
-   * passes its id on to another. A snapshot cut short retires only the
-   * identities it saw a look-alike take. Another window's identities stay, so
-   * its controls keep their ids when it is read again. A snapshot that left
-   * out items of a long list out of view retires as a complete one does: it
-   * cannot tell an item that went from one out of view, and an item's id
-   * kept for a later read could pass on to a new item named the same.
+   * Projects a snapshot, its node identities scoped to `scope`: the window
+   * read, or the status items. An identity of that scope a complete snapshot
+   * no longer has is retired: a control that went, or now has a look-alike
+   * sibling, never passes its id on to another. A snapshot cut short retires
+   * only the identities it saw a look-alike take. Another scope's identities
+   * stay, so its controls keep their ids when it is read again. A snapshot
+   * that left out items of a long list out of view retires as a complete one
+   * does: it cannot tell an item that went from one out of view, and an
+   * item's id kept for a later read could pass on to a new item named the
+   * same.
    */
-  private projectWindow(raw: RawSnapshot, minimized: boolean, interactive: boolean, offscreenItems: boolean): ProjectedScreen {
+  private project(raw: RawSnapshot, scope: string, options: Pick<ProjectOptions, 'minimized' | 'origin' | 'offscreenItems'> & { readonly interactive: boolean }): ProjectedScreen {
     // An interactive read prunes the tree, a whole one does not: each keeps its own identities, so one never retires the other's ids.
-    const scope = `${raw.window?.id ?? ''}|${interactive ? 'i' : 'w'}|`;
+    const prefix = `${scope}|${options.interactive ? 'i' : 'w'}|`;
     const used = new Set<string>();
     const shared = new Set<string>();
     const screen = projectSnapshot(
       raw,
       (identity) => {
         if (identity === undefined) return this.idFor(undefined);
-        const scoped = `${scope}${identity}`;
+        const scoped = `${prefix}${identity}`;
         used.add(scoped);
         return this.idFor(scoped);
       },
-      { minimized, interactive, offscreenItems, onLookAlike: (identity) => shared.add(`${scope}${identity}`), priorIdOf: (identity) => this.ids.get(`${scope}${identity}`) },
+      { ...options, onLookAlike: (identity) => shared.add(`${prefix}${identity}`), priorIdOf: (identity) => this.ids.get(`${prefix}${identity}`) },
     );
     // A read that ran out of time saw only part of the window: what it did not reach may still be there, so only an identity it saw a twin take retires.
     const partial = raw.complete === false || raw.truncated === true;
-    for (const identity of this.ids.keys()) if (identity.startsWith(scope) && !used.has(identity) && (!partial || shared.has(identity))) this.ids.delete(identity);
+    for (const identity of this.ids.keys()) if (identity.startsWith(prefix) && !used.has(identity) && (!partial || shared.has(identity))) this.ids.delete(identity);
     return screen;
   }
 
@@ -644,9 +657,11 @@ export class DesktopSurface {
    * of a long list that are out of view (`offscreenItems`, which defaults to
    * `whole`), after the rest of the window: an observation leaves them out, so
    * what the window shows (its toolbar, column headers, search field, and the
-   * rows on screen) fits the node budget however long the list is.
+   * rows on screen) fits the node budget however long the list is. A read of
+   * the screen in use (no `windowId`, not `forMask`) has the app's status
+   * items beside the window, and alone for an app with no window.
    * Undefined, an empty screen, before
-   * `app.open()` and while the running app has no window; a copy of the app
+   * `app.open()` and while the running app shows neither; a copy of the app
    * the engine did not launch is never read. A read that fails is no empty
    * screen, which would let a negative assertion pass: an app that quit is
    * `INVALID_STATE`, a locked screen is `ENGINE_FAILURE`, and windows none of
@@ -679,15 +694,20 @@ export class DesktopSurface {
     if (windows.length === 0 && this.appProcess.pid !== undefined) this.unlessLocked();
     // A window the list no longer has is closed: its identities go, so windows opened and closed one after another do not pile them up.
     const open = new Set(windows.map((window) => window.id));
-    for (const identity of this.ids.keys()) if (!open.has(identity.slice(0, identity.indexOf('|')))) this.ids.delete(identity);
+    for (const identity of this.ids.keys()) {
+      const scope = identity.slice(0, identity.indexOf('|'));
+      if (scope !== STATUS_ITEMS && !open.has(scope)) this.ids.delete(identity);
+    }
     this.points.keep(open);
     const candidates = target === undefined ? byPreference(windows) : windows.filter((window) => window.id === target);
     const read = { windows, candidates: candidates.length, where };
     const failures: DriverFailure[] = [];
     const { pid } = this.appProcess;
+    if (pid === undefined) return { ...read, failures };
+    const interactive = this.options.interactiveOnly && !forMask && !whole;
+    let screen: ProjectedScreen | undefined;
     for (const window of candidates) {
-      if (pid === undefined || window.accessible === false) continue;
-      const interactive = this.options.interactiveOnly && !forMask && !whole;
+      if (window.accessible === false) continue;
       // A mask needs only what is drawn, and an item out of view is not.
       const offscreen = offscreenItems && !forMask;
       try {
@@ -695,13 +715,14 @@ export class DesktopSurface {
           (driver, timeoutMs) => driver.snapshot({ pid, windowId: window.id, maxDepth: this.options.maxDepth, interactive, offscreenItems: offscreen, timeoutMs }),
           { label: 'snapshot', input: false, signal: operation.signal, timeoutMs: operation.timeoutMs },
         );
-        if (!forMask) {
-          const projected = this.projectWindow(raw, window.minimized === true, interactive, offscreen);
-          const sheet = sheetKey(window);
-          return { ...read, failures, screen: sheet === undefined ? projected : { ...projected, sheet } };
+        if (forMask) {
+          let scratch = 0;
+          return { ...read, failures, screen: projectSnapshot(raw, () => `mask${(scratch += 1)}`) };
         }
-        let scratch = 0;
-        return { ...read, failures, screen: projectSnapshot(raw, () => `mask${(scratch += 1)}`) };
+        const projected = this.project(raw, raw.window?.id ?? window.id, { minimized: window.minimized === true, interactive, offscreenItems: offscreen });
+        const sheet = sheetKey(window);
+        screen = sheet === undefined ? projected : { ...projected, sheet };
+        break;
       } catch (cause) {
         // A panel accessibility cannot read, or a window that just closed: try the next one.
         if (cause instanceof DriverFailure && NO_WINDOW_CODES.has(cause.code)) {
@@ -711,7 +732,28 @@ export class DesktopSurface {
         throw translate(cause, 'snapshot', false);
       }
     }
-    return { ...read, failures };
+    // The status items belong to the screen in use, not to one window asked for by its id, and not to a window's pixels.
+    // With no window of the app's own to read they are the screen, but under a system dialog only for an app with no
+    // Dock icon: one with a Dock icon has a window coming, and its status items alone must not pass for its screen.
+    const alone = screen === undefined && candidates.length === 0 && (!windows.some((window) => window.system === true) || !this.inDock());
+    if (windowId === undefined && !forMask && (screen !== undefined || alone)) {
+      const reading = { label: 'status items', input: false as const, signal: operation.signal, timeoutMs: operation.timeoutMs };
+      const raw = await this.read((driver, timeoutMs) => driver.statusItems({ pid, maxDepth: this.options.maxDepth, interactive, offscreenItems, timeoutMs }), reading).catch((cause: unknown) => {
+        const error = translate(cause, reading.label, false);
+        throw screen === undefined && error instanceof EngineError && error.code === 'NODE_STALE' ? new EngineError('NODE_STALE', error.message, { retryable: true, cause: STATUS_ITEMS_UNREAD }) : error;
+      });
+      // An app that shows none any more has none of their identities left to keep.
+      if (raw === null) for (const identity of this.ids.keys()) if (identity.startsWith(`${STATUS_ITEMS}|`)) this.ids.delete(identity);
+      const items = raw === null ? undefined : this.project(raw, STATUS_ITEMS, { interactive, offscreenItems, ...(screen === undefined ? {} : { origin: screen.window }) });
+      screen = screen === undefined || items === undefined ? (screen ?? items) : withStatusItems(screen, items);
+    }
+    return { ...read, failures, ...(screen === undefined ? {} : { screen }) };
+  }
+
+  /** Whether the launched app shows in the Dock. One that does not, such as a menu bar app, may never open a window: its status items alone are its screen. */
+  private inDock(): boolean {
+    const { pid } = this.appProcess;
+    return pid === undefined || this.requireDriver().inDock(pid) !== false;
   }
 
   /** Throws `lockedScreen` while the screen is locked. */
@@ -774,6 +816,10 @@ export class DesktopSurface {
       return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'window' }, viewport: { width: 0, height: 0 } };
     }
     this.remember(screen.bindings.values());
+    // The listing that found the window also places it among the ones `screens` lists: no second listing, and placed before
+    // the capture, whose own listings can drop a window that closed since and reorder the rest.
+    const listed = this.openWindows.inOrder(read.windows);
+    const active = listed.findIndex((window) => window.id === screen.windowId);
     let withheld = false;
     const pixels = options?.pixels === true ? await this.pixelsFor(screen, operation).catch((cause: unknown) => {
       // Out of time or cancelled is no screenshot at all, and the observation with it.
@@ -786,6 +832,7 @@ export class DesktopSurface {
     // Pixels withheld for their secure fields still report the regions masked, none, so the harness reads masking it could not prove (MASKING_UNPROVEN), not a missing screenshot.
     return {
       ...this.snapshotOf(screen),
+      ...(listed.length >= 2 && active >= 0 ? { screens: { count: listed.length, active } } : {}),
       ...(pixels === undefined ? (withheld ? { maskedRegionCount: 0 } : {}) : { pixels: pixels.pixels, maskedRegionCount: pixels.masked }),
     };
   }
@@ -857,11 +904,13 @@ export class DesktopSurface {
   private binding(ref: NodeRef, where: CallWindow): NodeBinding {
     const binding = this.bindings.get(ref.id);
     if (binding === undefined) throw new EngineError('NODE_STALE', `node ${ref.id} is not on the screen`, { retryable: true });
-    if (where.kind === 'pendingFirst' || (where.kind === 'window' && binding.windowId !== where.id)) {
+    // A status item's node is in no window: it is on every screen, the first one too while the app has no window.
+    if (binding.windowId !== undefined && (where.kind === 'pendingFirst' || (where.kind === 'window' && binding.windowId !== where.id))) {
       throw new EngineError('NODE_STALE', `node ${ref.id} is in another window than the one the call names`, { retryable: true });
     }
     // A node read before a test made another window active is not on the screen in use: the harness locates it again there.
-    if (where.kind === 'active' && this.chosenWindow !== undefined && binding.windowId !== this.chosenWindow) {
+    // A status item's node is in no window, and on the screen whichever window is active.
+    if (where.kind === 'active' && this.chosenWindow !== undefined && binding.windowId !== undefined && binding.windowId !== this.chosenWindow) {
       throw new EngineError('NODE_STALE', `node ${ref.id} is in another window than the active one`, { retryable: true });
     }
     return binding;
@@ -924,6 +973,8 @@ export class DesktopSurface {
 
   async perform(ref: NodeRef, action: LocatorAction, context: EngineCall): Promise<void> {
     const operation = withDeadline(context);
+    // Taken before the first wait: a key this call sends belongs to the handle open when it began.
+    const owner = this.handle;
     // Only a call that names a window lists them here: one that names none acts on the node's own window, as read.
     const listed = operation.screenId === undefined ? undefined : await this.ownWindows(operation, 'appMustRun');
     const where: CallWindow = listed === undefined ? { kind: 'active' } : this.named(operation, listed);
@@ -995,7 +1046,7 @@ export class DesktopSurface {
         // A key the engine cannot press is refused before focus moves, and so is one this Mac's keyboard layout cannot type (a digit shortcut on AZERTY).
         const combo = toCombo(action.key, this.platform);
         const window = binding.windowId;
-        if (window === undefined) throw notActionable(`node ${binding.id} was read in no window to press a key into`);
+        if (window === undefined) throw notActionable(`node ${binding.id} belongs to a status item, in no window, and a key goes through a window; fill() sets a field's text there`);
         await this.read((driver) => driver.checkCombo(combo), { label: 'press', input: false, signal: operation.signal, timeoutMs: operation.timeoutMs }).catch((cause: unknown) => Promise.reject(translate(cause, 'press', false)));
         // With `physicalInput` the key goes through the real keyboard to the window in front: the control's window comes forward
         // first, so a control in a window a test made active while another held the keyboard can take focus. The checks
@@ -1016,7 +1067,7 @@ export class DesktopSurface {
             throw notActionable(`node ${binding.id} is in a window that cannot be shown to be the app's key window, so the key could land in another window`);
           }
           // Focusing can hand focus on (a dialog it opens): the driver sends the key only while the control's own element still holds it.
-          await this.sendKey(combo, window, `press ${action.key}`, operation, binding.ref);
+          await this.sendKey(combo, window, `press ${action.key}`, operation, owner, binding.ref);
         } catch (cause) {
           // The focus already moved: a retry of the whole press would focus the control a second time, which an app's focus handler sees.
           if (cause instanceof EngineError && cause.retryable) {
@@ -1228,6 +1279,7 @@ export class DesktopSurface {
     // Refused before anything is sent: with replace, the select-all and delete would already have emptied the field.
     if (text.includes('\0')) throw notActionable('a NUL character cannot be typed');
     const operation = withDeadline(context);
+    const owner = this.handle;
     // A call that names a window types into that one: it is made the key window before its focused field is read.
     const where = await this.keyWindow('type', operation);
     if (where.kind === 'pendingFirst') await this.noWindowForKey();
@@ -1241,16 +1293,16 @@ export class DesktopSurface {
     if (!focused.actions.includes('TypeText')) {
       throw notActionable(`the ${focused.role ?? 'control'}${focused.name === undefined ? '' : ` "${focused.name}"`} that has keyboard focus takes no text; tap or focus a text field first`);
     }
+    if (focused.windowId === undefined) throw notActionable('the field that has keyboard focus belongs to a status item, in no window, and typing goes through a window; fill() sets its text');
     // Keystrokes, so the app's key handlers run; with `physicalInput` they go through the real keyboard.
     const type = (): Promise<unknown> => this.tryRef('type', focused, operation, { value: text, physical: this.options.physicalInput });
     if (options.replace) {
       // Cleared as on a keyboard, select all and then delete: the app's key handlers see the delete, and a field that takes keys but refuses an accessibility write is cleared too.
-      const window = focused.windowId ?? (where.kind === 'window' ? where.id : (await this.ownWindow(operation))?.id);
-      if (window === undefined) throw invalidState('the app is not running; open it with app.open()');
-      await this.selectAll(focused, window, operation);
+      const window = focused.windowId;
+      await this.selectAll(focused, window, operation, owner);
       // The app may move focus on select all, and the delete's handler on from an emptied field: the driver sends the
       // delete, and then types, only while the field's own element still holds the app's focus, and never focuses it back.
-      await afterChange('delete the selection', () => this.sendKey('backspace', window, 'delete the selection', operation, focused.ref));
+      await afterChange('delete the selection', () => this.sendKey('backspace', window, 'delete the selection', operation, owner, focused.ref));
       await afterChange('type', type);
     } else await type().catch((cause: unknown) => Promise.reject(translate(cause, 'type', true)));
     await this.settle(operation);
@@ -1264,7 +1316,7 @@ export class DesktopSurface {
    * selection cannot be set gets the key only with `physicalInput`, through
    * the real keyboard; without it, nothing is sent.
    */
-  private async selectAll(focused: NodeBinding, window: string, operation: EngineCall): Promise<void> {
+  private async selectAll(focused: NodeBinding, window: string, operation: EngineCall, owner: OpenHandle | undefined): Promise<void> {
     try {
       await this.tryRef('selectAll', focused, operation);
     } catch (cause) {
@@ -1272,18 +1324,19 @@ export class DesktopSurface {
       if (!this.options.physicalInput) {
         throw notActionable("the focused field's text cannot be selected through accessibility, and Select All sent to an app in the background selects nothing; use fill(), or set desktop({ physicalInput: true })");
       }
-      await this.sendKey(toCombo('ControlOrMeta+a', this.platform), window, 'select all', operation, focused.ref);
+      await this.sendKey(toCombo('ControlOrMeta+a', this.platform), window, 'select all', operation, owner, focused.ref);
     }
   }
 
   /** One key to whatever holds focus in the app's window. */
   async pressKey(key: string, context: EngineCall): Promise<void> {
     const operation = withDeadline(context);
+    const owner = this.handle;
     const combo = toCombo(key, this.platform);
     const where = await this.keyWindow(`press ${key}`, operation);
     const window = where.kind === 'window' ? where.id : where.kind === 'active' ? (await this.ownWindow(operation))?.id : undefined;
     if (window === undefined) await this.noWindowForKey();
-    else await this.sendKey(combo, window, `press ${key}`, operation);
+    else await this.sendKey(combo, window, `press ${key}`, operation, owner);
     // As after every other agent action: the app reacts to the key before the agent reads the screen again.
     await this.settle(operation);
   }
@@ -1312,24 +1365,39 @@ export class DesktopSurface {
    * the key goes into the process's event queue, which hands it to its key
    * window, so the driver sends it only while the window named is that one.
    * With `physicalInput`, the driver brings the window forward and presses the key
-   * on the real keyboard. On macOS, a Copy or Cut first saves the user's
-   * clipboard, which `releaseClipboard` puts back.
+   * on the real keyboard.
+   *
+   * On macOS without `physicalInput`, Select All, Copy, Cut, and Paste into an app in the background are done on its
+   * focused text through accessibility: the text a Copy or Cut takes is kept in `copied`, and a Paste inserts it. A Copy
+   * or Cut sent as a key first saves the user's clipboard, which `releaseClipboard` puts back.
+   *
+   * `owner` is the handle open when the call began, taken before its first wait: once another handle took its place,
+   * nothing is sent.
    */
-  private async sendKey(combo: string, window: string, label: string, operation: EngineCall, focusedRef?: string): Promise<void> {
+  private async sendKey(combo: string, window: string, label: string, operation: EngineCall, owner: OpenHandle | undefined, focusedRef?: string): Promise<void> {
     const pid = this.appProcess.pid;
     if (pid === undefined) throw invalidState('the app is not running; open it with app.open()');
     const physical = this.options.physicalInput;
     // As for `tryRef`: a key still unsent once the call is given up is never sent.
     const inputId = this.requireDriver().inputId();
+    // The handle the call began under closed during its reads: its key, and a Paste of its text, must not reach the
+    // app the next handle uses, nor a Copy fill that handle's buffer.
+    if (this.handle !== owner) throw invalidState(`${label}: the context that asked for the key closed before the key went to the driver; nothing was sent`);
+    const paste = this.copied;
     try {
-      const optional = { ...(focusedRef === undefined ? {} : { focusedRef }), ...(this.clipboardHolder === undefined ? {} : { clipboardHolder: this.clipboardHolder }) } satisfies Partial<PressOptions>;
-      await this.input((driver, timeoutMs) => driver.press({ pid, windowId: window, combo, physical, inputId, timeoutMs, ...optional }), {
+      const optional = {
+        ...(focusedRef === undefined ? {} : { focusedRef }),
+        ...(this.clipboardHolder === undefined ? {} : { clipboardHolder: this.clipboardHolder }),
+        ...(paste === undefined ? {} : { paste }),
+      } satisfies Partial<PressOptions>;
+      const pressed = await this.input((driver, timeoutMs) => driver.press({ pid, windowId: window, combo, physical, backgroundEdits: true, inputId, timeoutMs, ...optional }), {
         label,
         input: true,
         signal: operation.signal,
         timeoutMs: operation.timeoutMs,
         onCutOff: () => this.driver?.cancelInput(inputId),
       });
+      if (pressed.copied !== undefined && this.handle === owner) this.copied = pressed.copied;
     } catch (cause) {
       if (cause instanceof DriverFailure && cause.notDelivered && cause.details.cause === 'exact_window_focus_unconfirmed') {
         throw notActionable(`${label}: the window is not the app's key window, so a key sent to the app would land in another; nothing was sent`);
@@ -1365,10 +1433,10 @@ export class DesktopSurface {
    * the window's points, keeps that part of the masked image.
    */
   private async pixelsFor(observed: ProjectedScreen, operation: EngineCall, clip?: EngineScreenshotOptions['clip']): Promise<{ pixels: ObservationPixels & { readonly data: Uint8Array<ArrayBuffer> }; masked: number }> {
-    if (observed.windowId === undefined) throw notActionable('the observed surface has no window to capture');
+    if (observed.windowId === undefined) throw notActionable(`${this.appProcess.appName ?? 'the app'} has no window to capture: a screenshot is of a window, and its status items are in none`);
     const unmasked = (reason: string): ConfigurationError => new ConfigurationError('POLICY_DENIED', `${reason}, so the screenshot is withheld`, { cause: UNMASKED });
     // The secure fields come from a whole read of the window, never an interactive one, which can leave a secure node out.
-    const screen = this.options.interactiveOnly ? await this.capture(operation, observed.windowId, true) : observed;
+    const screen = this.options.interactiveOnly ? await this.capture(operation, observed.windowId, true) : (observed.windowRead ?? observed);
     if (screen?.windowId === undefined) throw new EngineError('ENGINE_FAILURE', 'the window closed before it could be captured', { retryable: false });
     const windowId = screen.windowId;
     // The image goes out beside the observed tree: a window that changed size since that read would pair it with the wrong viewport and boxes.
@@ -1410,20 +1478,19 @@ export class DesktopSurface {
       const raw = new Uint8Array(await readFile(file));
       const expected = { width: Math.round(screen.viewport.width * scale), height: Math.round(screen.viewport.height * scale) };
       const rects: Rect[] = secure.map((rect) => ({ x: rect.x * scale, y: rect.y * scale, width: rect.width * scale, height: rect.height * scale }));
-      const image = await windowImage(raw, expected, rects);
-      if (image === undefined) {
+      const scaledClip = clip === undefined ? undefined : { x: clip.x * scale, y: clip.y * scale, width: clip.width * scale, height: clip.height * scale };
+      const result = await windowPng(raw, expected, rects, scaledClip);
+      if (result.kind === 'mismatch') {
         const mismatch = `the window capture (${await describeCapture(raw)}) does not match the window's ${expected.width}x${expected.height} pixels`;
         if (rects.length > 0) throw unmasked(`${mismatch}, so its secure fields cannot be placed`);
         throw new EngineError('ENGINE_FAILURE', mismatch, { retryable: false });
       }
-      const kept = clip === undefined ? image : cropTo(image, { x: clip.x * scale, y: clip.y * scale, width: clip.width * scale, height: clip.height * scale });
-      if (kept === undefined) {
+      if (result.kind === 'outside') {
         throw new TestError('INVALID_ARGUMENT', `the clip (${clip?.width}x${clip?.height} at ${clip?.x}, ${clip?.y}) is outside the ${screen.viewport.width}x${screen.viewport.height} window`);
       }
-      const data = await encodePng(kept);
       // Masking runs off the event loop; a capture cancelled meanwhile is not returned.
       if (operation.signal.aborted) throw abortError(operation.signal, 'screenshot');
-      return { pixels: { data, mediaType: 'image/png', width: kept.width, height: kept.height, scale }, masked: rects.length };
+      return { pixels: { data: result.data, mediaType: 'image/png', scale }, masked: rects.length };
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

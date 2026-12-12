@@ -1,5 +1,5 @@
 // Written by `node scripts/native/build-native.ts desktop --types` from crates/e2e-desktop-napi. Do not edit.
-import type { Envelope, Launched, RawWindow, Reopened, RunningCopy } from './driver.ts';
+import type { Envelope, Launched, Pressed, RawMenuItem, RawMenuLevelItem, RawWindow, Reopened, RunningCopy } from './driver.ts';
 import type { RawSnapshot } from './nodes.ts';
 
 /** One action on the element a ref names. */
@@ -38,6 +38,12 @@ export declare function focusWindow(pid: number, windowIdText: string, inputId?:
 export declare function forgetProcess(pid: number): void
 
 /**
+ * Whether the app shows in the Dock; `null` when no app runs as `pid`. An app that does not, such as a menu bar app,
+ * may run with no window at all.
+ */
+export declare function inDock(pid: number): boolean | null
+
+/**
  * A fresh id for one call's input (`act`, `press`, `pointer`, `launch`, `reopen`, `focusWindow`, `closeWindow`), unique in the process: every Node worker
  * thread shares the addon, and with it the ids `cancelInput` reaches.
  */
@@ -65,6 +71,36 @@ export interface LaunchOptions {
 /** The windows of a process. */
 export declare function listWindows(pid: number): Promise<Envelope<readonly RawWindow[]>>
 
+/** Every item of an app's menu bar, with their submenus, read with the menus closed. */
+export declare function menuBar(pid: number, timeoutMs: number): Promise<Envelope<readonly RawMenuItem[]>>
+
+/** Presses the menu item a path of titles names, as choosing it from the open menu does, with the menus closed. */
+export declare function menuClick(options: MenuClickOptions): Promise<Envelope<unknown>>
+
+export interface MenuClickOptions {
+  pid: number
+  /** One title per level from the menu bar down, each matched exactly: `["File", "Save"]`. */
+  path: Array<string>
+  /** Per level of `path`, the titles of every item the caller read there; a level that reads otherwise now is refused. */
+  titles: Array<Array<string>>
+  /** Names this press, so `cancelInput` can stop it before the item is pressed. */
+  inputId?: number
+  timeoutMs: number
+}
+
+/**
+ * The items of one menu of an app's menu bar, the one a path of titles opens, read with the menus closed and without
+ * reading any other menu.
+ */
+export declare function menuLevel(options: MenuLevelOptions): Promise<Envelope<readonly RawMenuLevelItem[]>>
+
+export interface MenuLevelOptions {
+  pid: number
+  /** One title per level from the menu bar down, each matched exactly; empty for the menu bar's own items. */
+  path: Array<string>
+  timeoutMs: number
+}
+
 /**
  * Physical pointer input at a point on screen: `tap`, `doubleTap`, `secondaryTap`, or `hover`. `inputId` names it, so
  * `cancelInput` stops what it has yet to send. With `target`, no click goes once another window, a new sheet, or
@@ -87,8 +123,11 @@ export interface PointerTarget {
   content?: boolean
 }
 
-/** Presses a key combo into a window. */
-export declare function press(options: PressOptions): Promise<Envelope<unknown>>
+/**
+ * Presses a key combo into a window. A Copy or Cut done in an app in the background answers the text it took as
+ * `copied`, which is never put on the system clipboard.
+ */
+export declare function press(options: PressOptions): Promise<Envelope<Pressed>>
 
 export interface PressOptions {
   pid: number
@@ -98,6 +137,14 @@ export interface PressOptions {
   physical: boolean
   /** A ref whose element must still hold the app's focus when the key goes: a locator's control. */
   focusedRef?: string
+  /**
+   * Whether Select All, Copy, Cut, and Paste into an app in the background are done on its focused text through
+   * accessibility, without physical input on macOS. The press then answers the text a Copy or Cut took as `copied`,
+   * which the caller keeps for a later `paste`. Off unless set: a caller that keeps no copied text gets the key.
+   */
+  backgroundEdits?: boolean
+  /** The text a Paste into an app in the background inserts: what the session copied last. The system clipboard is never read. */
+  paste?: string
   /** Names this press, so `cancelInput` can stop it before it sends the key. */
   inputId?: number
   /**
@@ -178,4 +225,23 @@ export declare function status(): Status
 export interface Status {
   accessibility: boolean
   screenRecording: boolean
+}
+
+/**
+ * The app's status items in the menu bar, as a snapshot of their own: an `application` holding a `menubar` of one
+ * node per item, with its open menu or the popover it shows. `null` when the app shows none, as every app on Windows
+ * does: its notification area icons are not read.
+ */
+export declare function statusItems(options: StatusItemsOptions): Promise<Envelope<RawSnapshot | null>>
+
+export interface StatusItemsOptions {
+  pid: number
+  maxDepth: number
+  interactive: boolean
+  /**
+   * Read the items of a long list in an open menu or popover that are out of view too, as `SnapshotOptions` does
+   * for a window; without it they are left out and counted (`elided`).
+   */
+  offscreenItems: boolean
+  timeoutMs: number
 }

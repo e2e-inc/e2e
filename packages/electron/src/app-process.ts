@@ -8,7 +8,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
-import { Deadline, EngineError, pollCondition, TestError, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
+import { Deadline, EngineError, pollCondition, raceAbort, TestError, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
 import { holdNewWindows, startWithReaderScripts } from './devtools.ts';
 import { answerWithin, Budget } from './budget.ts';
 import type { Connection, Session } from './cdp/connection.ts';
@@ -16,7 +16,7 @@ import { HeldInput } from './cdp/input.ts';
 import { consoleText } from './console-text.ts';
 import type { DialogRouter } from './dialogs.ts';
 import type { ElectronMainModule } from './fixtures.ts';
-import { closedWindow, invalidState, raceCall, unsupported } from './errors.ts';
+import { closedWindow, invalidState, unsupported } from './errors.ts';
 import { appDirectory } from './file-bound.ts';
 import { ElectronProcess, type ProcessExit } from './launcher.ts';
 import { EvaluateError } from './evaluate.ts';
@@ -218,14 +218,14 @@ export class AppProcess {
     try {
       // Any window counts, not the first one opened: a splash screen may close, or never finish loading, before the app's real window is there.
       const open = (): PageTarget[] => this.windows.open().map((window) => window.page);
-      const window = (): Promise<PageTarget> => raceCall(() => Promise.race([loaded(open, deadline, operation.signal), quitEarly]), operation.signal, 'waiting for the first window to load');
+      const window = (): Promise<PageTarget> => raceAbort(() => Promise.race([loaded(open, deadline, operation.signal), quitEarly]), operation.signal, 'waiting for the first window to load');
       let first = await window();
       opened = true;
       // Still inside the launch: an app that quits here, or a caller that stopped waiting, fails it. A window that loaded
       // as the wait for one ran out still gets the operation's time to connect its main process and place its downloads:
       // with none left, an app with an inspector would be taken for one with none, and save downloads where it likes.
       const left = (): number => Math.max(1, budget.waits.remaining());
-      const reported = await raceCall(() => Promise.race([this.setUp(app, setup, left), quitEarly]), operation.signal, 'setting up the app');
+      const reported = await raceAbort(() => Promise.race([this.setUp(app, setup, left), quitEarly]), operation.signal, 'setting up the app');
       // A splash screen can close while the app is set up: the launch ends on a window that is there.
       while (first.isClosed()) first = await window();
       const { appPath } = setup.app;
@@ -484,6 +484,25 @@ export class AppProcess {
     return (await main.evaluate(osWindowTitle, page.targetId)) ?? '';
   }
 
+  /** The id of the running app's main process, which owns its menu bar and its OS windows. */
+  pid(): number {
+    const pid = this.app?.process.pid;
+    if (pid === undefined) throw this.notRunning();
+    return pid;
+  }
+
+  /**
+   * The OS window id of the `BrowserWindow` that shows a page, as the native
+   * driver names windows (the window server's id on macOS), read in the main
+   * process; undefined for a page in no window of its own.
+   */
+  async osWindowId(page: PageTarget): Promise<string | undefined> {
+    const app = this.app;
+    if (app === undefined) throw this.notRunning();
+    const source = await (await this.main(app)).evaluate(mediaSourceId, page.targetId);
+    return source === undefined ? undefined : /^window:(\d+):/.exec(source)?.[1];
+  }
+
   /** Closes one window, past any `beforeunload` guard, and resolves once it is gone. */
   async closeWindow(page: PageTarget): Promise<void> {
     const app = this.app;
@@ -632,6 +651,19 @@ function describeExit({ code, signal }: ProcessExit): string {
 function osWindowTitle({ BrowserWindow, webContents }: ElectronMainModule, targetId: string): string | undefined {
   const contents = webContents.fromDevToolsTargetId(targetId);
   return contents === undefined ? undefined : BrowserWindow.fromWebContents(contents)?.getTitle();
+}
+
+/**
+ * Runs in the main process: the media source id of the `BrowserWindow` whose
+ * own page a DevTools target is (`window:<id>:0`), undefined for a view.
+ * `fromWebContents` also answers the window a `WebContentsView` sits in,
+ * where an OS key goes to whichever page has focus, not to the view.
+ */
+function mediaSourceId({ BrowserWindow, webContents }: ElectronMainModule, targetId: string): string | undefined {
+  const contents = webContents.fromDevToolsTargetId(targetId);
+  if (contents === undefined) return undefined;
+  const window = BrowserWindow.fromWebContents(contents);
+  return window?.webContents.id === contents.id ? window.getMediaSourceId() : undefined;
 }
 
 async function readVersions(app: RunningApp, main: MainProcess | undefined): Promise<{ electron: string; chromium: string }> {
