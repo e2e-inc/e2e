@@ -564,6 +564,29 @@ describe('perform', () => {
     await expect(h.handle.perform!(second.ref, { kind: 'check' }, { ...operation(), timeoutMs: 1_000 })).resolves.toBeUndefined();
   });
 
+  it('fails a switch that ignores the tap after a lookalike left during the transition before it', async () => {
+    autoAdvanceTimers();
+    const base = SETTINGS_NODES.filter((node) => node.label !== 'Airplane Mode');
+    const row = (ref: string, index: number, y: number) => ({
+      ref, index, parentIndex: 0, depth: 1, type: 'switch', label: 'Complete', value: '0', rect: { x: 0, y, width: 390, height: 44 },
+    });
+    const h = harness({ transition: 500 });
+    let collapsed = false;
+    h.fake.respond('capture.snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [...base, row('@e6', 6, 170), ...(collapsed ? [] : [row('@e7', 7, 214)])],
+    }));
+    await openHandle(h);
+    const { root } = await h.handle.observe!({}, operation());
+    const first = [...walk(root)].find((node) => node.role === 'switch')!;
+    collapsed = true;
+    await expect(h.handle.perform!(first.ref, { kind: 'check' }, { ...operation(), origin: 'test', timeoutMs: 1_500 })).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      message: expect.stringContaining('its checked state did not change'),
+    });
+    expect(h.fake.calls.filter((call) => call.method === 'interactions.press').map((call) => call.args)).toEqual([{ ref: '@e6' }]);
+  });
+
   it('follows a toggle with a test id whose label and bounds change with its state', async () => {
     const h = harness({ transition: 0 });
     let pressed = false;

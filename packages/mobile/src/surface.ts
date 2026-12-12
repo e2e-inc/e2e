@@ -1827,11 +1827,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           if (!wanted && target.node.role === 'radio') {
             throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
           }
+          // The read the tap aims at, after any settle or steady read: lookalikes
+          // in `before` may have left since, and a toggle now alone is followed.
+          const pressed = this.latestScreen;
           await input.press(client, { ...this.actionTarget(target, true), ...settle });
           // The tap went out whatever the reads find, and the next control's
           // transition counts from it, not from the end of the reads.
           this.markAction(before);
-          return this.confirmChecked(target, wanted, operation, input);
+          return this.confirmChecked(target, wanted, pressed, operation, input);
         }
         case 'press':
           return this.pressKey(client, target, action.key, settle, input);
@@ -1889,12 +1892,19 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * that replaces a picked option, removes a row, or navigates on change) took
    * the tap, or cannot be told from a lookalike, so nothing is confirmed and
    * the action is done, as it was before the read-back; only a control found
-   * still in its old state fails. Reads go on
-   * until the budget is nearly spent, each bounded by what is left of it. Nothing here is retryable: the tap went out, and a
-   * retry reading a state the app has not reported yet would tap it again
-   * and flip it back.
+   * still in its old state fails. Lookalikes are counted in `pressed`, the
+   * screen the tap aimed at. Reads go on until the budget is nearly spent,
+   * each bounded by what is left of it. Nothing here is retryable: the tap
+   * went out, and a retry reading a state the app has not reported yet would
+   * tap it again and flip it back.
    */
-  private async confirmChecked(entry: NodeBinding, wanted: boolean, operation: EngineCall, budget: InputBudget): Promise<void> {
+  private async confirmChecked(
+    entry: NodeBinding,
+    wanted: boolean,
+    pressed: ProjectedScreen | undefined,
+    operation: EngineCall,
+    budget: InputBudget,
+  ): Promise<void> {
     const verb = wanted ? 'check' : 'uncheck';
     const unchanged = (detail = '', cause?: unknown): EngineError => {
       const error = notActionable(`${verb} tapped node ${entry.id} but its checked state did not change${detail}`);
@@ -1908,7 +1918,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         const raw = await this.snapshot(operation.signal, false, budget);
         const index = this.project(raw).index;
         truncated = isTruncated(raw);
-        found = findTapped(entry, index, this.screenBeforeAction?.index ?? []);
+        found = findTapped(entry, index, pressed?.index ?? []);
       } catch (cause) {
         if (operation.signal.aborted) throw cause;
         // A read the deadline cut off is a toggle that did not change in time.
