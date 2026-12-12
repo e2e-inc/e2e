@@ -258,22 +258,20 @@ const MIN_CUT_CHARS = 4;
 
 /**
  * The spelling `body` ends partway through (or right at its end), with the
- * text before it, when only one parameter can account for the cut: a cut
- * that starts two parameters' values could be either, so there is no slot.
- * Among that parameter's spellings the longest start wins, so the slot takes
- * as much of the cut text as the value can; encodings that agree that far
- * are the same text, and the plain value stands for them.
+ * text before it, when only one spelling can account for the cut. A cut
+ * that starts two spellings could be either: two parameters' values, or two
+ * encodings of one value that agree this far but may not next run (a slug
+ * stays lowercase when the value's case changes). Then there is no slot.
  */
 function cutSpelling(body: string, templates: readonly ParamTemplate[]): { readonly head: string; readonly placeholder: string } | undefined {
-  let best: { readonly length: number; readonly spelling: Spelling } | undefined;
+  let only: { readonly length: number; readonly placeholder: string } | undefined;
   for (const spelling of spellings(templates)) {
     const length = cutLength(body, spelling.text);
     if (length === undefined) continue;
-    if (best !== undefined && best.spelling.pointer !== spelling.pointer) return undefined;
-    const plain = spelling.placeholder === placeholder(spelling.pointer);
-    if (best === undefined || length > best.length || (length === best.length && plain)) best = { length, spelling };
+    if (only !== undefined) return undefined;
+    only = { length, placeholder: spelling.placeholder };
   }
-  return best === undefined ? undefined : { head: body.slice(0, body.length - best.length), placeholder: best.spelling.placeholder };
+  return only === undefined ? undefined : { head: body.slice(0, body.length - only.length), placeholder: only.placeholder };
 }
 
 /** How much of the start of `text` ends `body`, at least `MIN_CUT_CHARS`, or undefined. */

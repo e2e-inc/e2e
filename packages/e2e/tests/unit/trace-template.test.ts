@@ -481,11 +481,12 @@ describe('unique() values in text the recorder cut to its cap', () => {
     expect(templateText(text, templates, 300)).toBe(text);
   });
 
-  it('slots a cut that two encodings of one value share as the plain value', () => {
-    const templates: ParamTemplate[] = [{ pointer: '/email', value: 'user-1733000@example.com' }];
-    const text = bound(`${'y'.repeat(288)} user-1733000@example.com trailing`, 300);
+  it('gives no slot to a cut two encodings of one value share, since they may not agree next run', () => {
+    // The plain value and its slug both start `user-17330`; next run's `USER-…` would only change the plain one.
+    const templates: ParamTemplate[] = [{ pointer: '/email', value: 'user-1733000@Example.com' }];
+    const text = bound(`${'y'.repeat(288)} user-1733000-example-com trailing`, 300);
     expect(text.endsWith(' user-17330…')).toBe(true);
-    expect(templateText(text, templates, 300)).toBe(`${'y'.repeat(288)} {{param:/email}}…`);
+    expect(templateText(text, templates, 300)).toBe(text);
   });
 
   it('does not refuse a recording over a verdict summary it keeps as recorded', () => {
