@@ -293,7 +293,8 @@ that called the model (a replayed step leaves no span):
 the attempt, a span per agent step, and under it the AI SDK's spans: an
 `invoke_agent <model>` span per generation, a `step <n>` span per round, a
 `chat <model>` span per model call, and an `execute_tool <tool>` span per
-tool. Install `@e2e-dev/otel` alongside `ai` for `--ai-trace`.
+tool. Install `@e2e-dev/otel` alongside `ai` before using `--ai-trace`.
+If the package is missing, the run stops before tests start.
 Never read the raw file. It can repeat megabytes of context. List the spans,
 then set `SPAN_ID` to inspect one attribute of a span.
 

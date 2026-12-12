@@ -12,7 +12,8 @@ import type { TestTargetPair } from '../../collect/select.ts';
 import { loadConfigModule } from '../../config/load.ts';
 import { assignPorts, resolveProjectConfig } from '@e2e-dev/core/lib/config/resolve';
 import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
-import { type AiTraceRecorder, registerAiTraceRecorder } from '../ai-trace.ts';
+import { scopeStorage } from '@e2e-dev/core/lib/internal/ai-trace';
+import { type AiTraceRecorder, loadAiTraceSdk } from '../ai-trace.ts';
 import { DebugTrace } from '@e2e-dev/core/lib/internal/debug';
 import { classifyError, ConfigurationError, serializeError } from '@e2e-dev/core/lib/internal/errors';
 import { StreamRedactor } from '@e2e-dev/core/lib/internal/redact';
@@ -322,7 +323,10 @@ function main(): void {
         { emit, fatal, finished: () => exitAfterFlush(0) },
         async () => {
           // Config code can make model calls through its own copy of the AI SDK.
-          if (message.bootstrap.aiTrace) aiTrace = await registerAiTraceRecorder(processSecrets.redact);
+          if (message.bootstrap.aiTrace) {
+            const { registerWorkerAiTrace } = await loadAiTraceSdk();
+            aiTrace = registerWorkerAiTrace(scopeStorage, processSecrets.redact);
+          }
           return bootstrap(message.bootstrap, debug);
         },
       );
