@@ -275,7 +275,9 @@ version, or app
 and with `SESSION_EXPIRED` once the storage it holds has expired. A copy
 (`blob.slice()`, `new Blob([blob])`) or bytes loaded from disk carry none of
 these, so configure the secrets on the restoring context. A blob that holds
-no storage the engine wrote is refused with `SESSION_INVALID`. An engine with no storage to read, such as `mobile()`,
+no storage the engine wrote is refused with `SESSION_INVALID`. On `web()`,
+that error leaves open tabs and their storage intact. Available from
+`@e2e-dev/web` 0.18.0. An engine with no storage to read, such as `mobile()`,
 throws `UNSUPPORTED_CAPABILITY` from `get` and `set`.
 
 ```ts

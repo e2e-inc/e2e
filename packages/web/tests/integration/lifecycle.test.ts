@@ -950,6 +950,65 @@ describe('web engine lifecycle', () => {
     });
   });
 
+  it('keeps the live page, cookies and storage when Chromium rejects a restore', async () => {
+    const engine = web();
+    await withHandle(engine, app, async (handle) => {
+      await handle.navigate({ url: `${app.url}/state?set=kept` }, operation());
+      const page = surfaceOf(engine)!.page();
+      await page.evaluate(() => {
+        document.cookie = 'user=alice';
+        sessionStorage.setItem('draft', 'unsaved');
+      });
+      const saved = await handle.storage!.get(operation());
+      const origin = { origin: app.url, localStorage: [] };
+      const cookie = { name: 'user', value: 'private-value', domain: 'localhost', path: '/' };
+      for (const state of [
+        { cookies: [], origins: [{ ...origin, indexedDB: [{ name: 'private-value', version: 0, stores: [] }] }] },
+        { cookies: [], origins: [{ ...origin, opfs: [{}] }] },
+        { cookies: [{ ...cookie, expires: -5 }], origins: [] },
+        { cookies: [cookie], origins: [{ origin: 'invalid-private-value', localStorage: [] }] },
+      ]) {
+        const data = new Blob([JSON.stringify({ format: 'playwright-storage-state', version: 1, state })]);
+        const restore = handle.storage!.set({ data }, operation());
+        await expect(restore).rejects.toMatchObject({
+          name: 'ConfigurationError', code: 'SESSION_INVALID', message: expect.not.stringContaining('private-value'),
+        });
+        await expect(restore).rejects.not.toHaveProperty('cause');
+        expect(surfaceOf(engine)!.page()).toBe(page);
+        expect(await page.evaluate(() => [document.cookie, localStorage.getItem('token'), sessionStorage.getItem('draft')]))
+          .toEqual(['user=alice', 'kept', 'unsaved']);
+        expect(await (await handle.storage!.get(operation())).data.text()).toBe(await saved.data.text());
+        expect(page.context().browser()!.contexts()).toEqual([page.context()]);
+      }
+      await handle.storage!.set(saved, operation());
+      expect(page.isClosed()).toBe(true);
+    });
+  });
+
+  it('keeps the page usable when the provider refuses a second context and still allows reset', async () => {
+    const engine = web();
+    await withHandle(engine, app, async (handle) => {
+      await handle.navigate({ url: `${app.url}/state?set=kept` }, operation());
+      const page = surfaceOf(engine)!.page();
+      const browser = page.context().browser()!;
+      const open = browser.newContext.bind(browser);
+      const limited = vi.spyOn(browser, 'newContext').mockImplementation(async (options) => {
+        if (browser.contexts().length > 0) throw new Error('context limit');
+        return open(options);
+      });
+      try {
+        const saved = await handle.storage!.get(operation());
+        await expect(handle.storage!.set(saved, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+        expect(surfaceOf(engine)!.page()).toBe(page);
+        expect(await page.evaluate(() => localStorage.getItem('token'))).toBe('kept');
+        await handle.reset(operation());
+        expect(page.isClosed()).toBe(true);
+      } finally {
+        limited.mockRestore();
+      }
+    });
+  });
+
   it('renders at deviceScaleFactor: app.screenshot() is at device pixels, the observation at CSS pixels', async () => {
     const engine = web({ viewport: { width: 400, height: 300 }, deviceScaleFactor: 2 });
     await withHandle(engine, app, async (handle) => {

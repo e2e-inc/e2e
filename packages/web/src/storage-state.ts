@@ -4,8 +4,10 @@
  * the handle's context with one seeded from it.
  */
 
+import type { BrowserContext } from 'playwright-core';
 import { ConfigurationError, type EngineStorage } from '@e2e-dev/core/engine';
 import type { StorageState } from './attempt-session.ts';
+import { isExpiry } from './cookies.ts';
 import type { PlaywrightSurface } from './surface.ts';
 
 const STATE_FORMAT = 'playwright-storage-state';
@@ -17,11 +19,20 @@ export function storageOf(surface: PlaywrightSurface): EngineStorage {
       return { data: new Blob([JSON.stringify({ format: STATE_FORMAT, version: 1, state })], { type: 'application/json' }) };
     }),
     set: async (storage, call) => {
-      // Read before the guard, whose translation would make a malformed blob a closed app.
       const state = storageStateOf(await storage.data.text());
       await surface.guard(call, 'storage write', (currentOperation) => surface.requireSession().replace(state, currentOperation));
     },
   };
+}
+
+/** Seed only the unpublished context so a provider refusing a new context remains an engine error. */
+export async function restoreStorage(context: BrowserContext, state: StorageState): Promise<void> {
+  try {
+    await context.setStorageState(state);
+  } catch {
+    // Playwright's message and cause can contain credentials from the blob.
+    throw new ConfigurationError('SESSION_INVALID', 'the browser rejected the saved storage state');
+  }
 }
 
 /** The storage state inside a `storage.get` envelope; anything else is `SESSION_INVALID`. */
@@ -34,19 +45,14 @@ function storageStateOf(data: string): StorageState {
   }
   const { format, version, state } = (typeof envelope === 'object' && envelope !== null ? envelope : {}) as { format?: unknown; version?: unknown; state?: unknown };
   if (format !== STATE_FORMAT || version !== 1) {
-    throw new ConfigurationError('SESSION_INVALID', `unsupported storage format ${String(format)}@${String(version)}`);
+    throw new ConfigurationError('SESSION_INVALID', 'unsupported browser storage format or version');
   }
   // A string here would be read by Playwright as a file path; stored storage must never point the browser at the filesystem.
   if (!isStorageState(state)) throw new ConfigurationError('SESSION_INVALID', 'the stored storage is not a storage-state object');
   return state;
 }
 
-/**
- * True for the storage-state object shape, down to each cookie and origin:
- * Playwright reads it only once the handle's context is closed, so anything
- * it would refuse must be refused here, while that context is still live. A
- * string (a file path) or anything else is refused.
- */
+/** Check the envelope contents before Playwright applies browser-specific validation. */
 function isStorageState(data: unknown): data is StorageState {
   if (!isRecord(data)) return false;
   const { cookies, origins } = data;
@@ -63,7 +69,7 @@ function isCookie(cookie: unknown): boolean {
     typeof value === 'string' &&
     typeof domain === 'string' &&
     typeof path === 'string' &&
-    (expires === undefined || (typeof expires === 'number' && Number.isFinite(expires))) &&
+    (expires === undefined || isExpiry(expires)) &&
     (httpOnly === undefined || typeof httpOnly === 'boolean') &&
     (secure === undefined || typeof secure === 'boolean') &&
     (sameSite === undefined || SAME_SITE.has(sameSite)) &&
@@ -84,7 +90,9 @@ function isOrigin(entry: unknown): boolean {
 
 /** An IndexedDB database as Playwright's protocol takes it, down to each store, record, and index. */
 function isDatabase(entry: unknown): boolean {
-  return isRecord(entry) && typeof entry['name'] === 'string' && Number.isInteger(entry['version']) && everyOf(entry['stores'], isStore);
+  if (!isRecord(entry)) return false;
+  const { name, version, stores } = entry;
+  return typeof name === 'string' && typeof version === 'number' && Number.isInteger(version) && version > 0 && everyOf(stores, isStore);
 }
 
 function isStore(entry: unknown): boolean {

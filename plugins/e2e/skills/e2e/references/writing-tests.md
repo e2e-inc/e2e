@@ -648,6 +648,8 @@ test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] 
   [chat example](https://e2e.com/docs/core#launch-inside-a-test).
 - Import `Context` from `e2e` for the test fixture and from `@e2e-dev/core`
   for `launch()`. Only launched contexts expose `storage`.
+  On `web()`, if `context.storage.set(blob)` fails with `SESSION_INVALID`,
+  the open tabs and their storage stay intact.
 
 Full reference: docs/reference/context.mdx.
 
