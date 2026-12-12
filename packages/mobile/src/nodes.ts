@@ -660,15 +660,45 @@ function underKeyboard(rect: Rect | undefined, keyboard: Rect | undefined): bool
   return x >= keyboard.x && x <= keyboard.x + keyboard.width && y >= keyboard.y && y <= keyboard.y + keyboard.height;
 }
 
-/** ArkUI can copy an input's contents into its internal controls' labels. Keep their geometry and refs. */
-function withoutInputText(source: RawNode): RawNode {
-  const copy = { ...source };
-  delete copy.value;
-  delete copy.text;
-  delete copy.label;
-  delete copy.contentDescription;
-  delete copy.placeholder;
-  return copy;
+const ARK_INPUT_KINDS = new Set(['text-input', 'text-area', 'search']);
+const ARK_TEXT_KEYS = ['value', 'text', 'label', 'contentDescription', 'placeholder'] as const;
+
+/** ArkUI reports editable text controls without reliably identifying password fields. */
+function isArkInput(source: RawNode): boolean {
+  const kind = kindOf(source);
+  const android = isAndroidClass(source.type);
+  const spelled = !android && kind === 'other' ? reactNativeValue(source.value)?.role : undefined;
+  const role = spelled ?? describedRole(source, false) ?? roleOf(kind, android, undefined);
+  return source.password === true || source.editable === true || SECURE_KINDS.has(kind) ||
+    ARK_INPUT_KINDS.has(kind) || (role !== undefined && TEXT_INPUT_ROLES.has(role));
+}
+
+/**
+ * An ArkUI row can copy input text into an ancestor's summary or a sibling's label.
+ * Gather the private text before projecting any nodes, including siblings listed before the input.
+ */
+function redactArkInputText(raw: readonly RawNode[], parents: readonly (number | undefined)[], inputs: readonly boolean[]): readonly RawNode[] {
+  const privateNodes = new Set<number>();
+  const privateText = new Set<string>();
+  raw.forEach((source, position) => {
+    const parent = parents[position];
+    if (!inputs[position] && !(parent !== undefined && privateNodes.has(parent))) return;
+    privateNodes.add(position);
+    for (const key of ARK_TEXT_KEYS) {
+      const text = source[key];
+      if (text) privateText.add(text);
+    }
+  });
+  if (privateNodes.size === 0) return raw;
+  const terms = [...privateText];
+  return raw.map((source, position) => {
+    const copy = { ...source };
+    for (const key of ARK_TEXT_KEYS) {
+      const text = source[key];
+      if (privateNodes.has(position) || (text && terms.some((term) => text.includes(term)))) delete copy[key];
+    }
+    return copy;
+  });
 }
 
 /**
@@ -686,7 +716,7 @@ function withoutInputText(source: RawNode): RawNode {
  * lag behind where it moved to.
  */
 export function projectSnapshot(
-  raw: readonly RawNode[],
+  nodes: readonly RawNode[],
   options: {
     readonly mintId: () => string;
     readonly arkUI?: boolean;
@@ -695,8 +725,10 @@ export function projectSnapshot(
     readonly keyboard?: Rect | undefined;
   },
 ): ProjectedSnapshot {
-  const viewport = options.viewport ?? viewportOf(raw);
-  const parents = parentPositions(raw);
+  const viewport = options.viewport ?? viewportOf(nodes);
+  const parents = parentPositions(nodes);
+  const arkInputs = options.arkUI ? nodes.map(isArkInput) : undefined;
+  const raw = arkInputs ? redactArkInputText(nodes, parents, arkInputs) : nodes;
   const echoes = echoedLinks(raw, parents);
   const echoedTexts = new Set(echoes.values());
   const children = new Map<number, number[]>();
@@ -713,9 +745,8 @@ export function projectSnapshot(
 
   const keyboard = options.keyboard === undefined ? new Set<number>() : keyboardSide(raw, parents, roots, children, options.keyboard);
   const index: ProjectedNode[] = [];
-  const build = (position: number, parent: ProjectedNode | undefined, parentOnKeyboard: boolean, insideArkInput: boolean): SemanticNode => {
-    let source = raw[position] as RawNode;
-    if (insideArkInput) source = withoutInputText(source);
+  const build = (position: number, parent: ProjectedNode | undefined, parentOnKeyboard: boolean): SemanticNode => {
+    const source = raw[position] as RawNode;
     const id = options.mintId();
     const kind = kindOf(source);
     const onKeyboard =
@@ -730,11 +761,9 @@ export function projectSnapshot(
     // iOS names a secure field by class; UIAutomator flags a password
     // `EditText` by attribute, the class being the plain one.
     // ArkUI reports password and plain TextInput controls with the same type.
-    const arkInput = options.arkUI === true && (editable || kind === 'text-input' || kind === 'text-area' || kind === 'search');
+    const arkInput = arkInputs?.[position] === true;
     const secure = SECURE_KINDS.has(kind) || source.password === true || arkInput;
-    const redactArkInput = options.arkUI === true && secure;
-    if (redactArkInput && !insideArkInput) source = withoutInputText(source);
-    const value = redactArkInput || showsHint(source, android, editable) ? '' : spelled === undefined ? source.value : spelled.value;
+    const value = arkInput || showsHint(source, android, editable) ? '' : spelled === undefined ? source.value : spelled.value;
     const checked = spelled?.states.checked ?? source.checked ?? checkedOf(role, value);
     const identifier = nonEmpty(source.identifier);
     const kids = children.get(position) ?? [];
@@ -759,7 +788,7 @@ export function projectSnapshot(
       },
     };
     index.push(entry);
-    const childNodes = kids.filter((child) => child !== folded?.child).map((child) => build(child, entry, onKeyboard, insideArkInput || redactArkInput));
+    const childNodes = kids.filter((child) => child !== folded?.child).map((child) => build(child, entry, onKeyboard));
     const covered = !onKeyboard && source.focused !== true && underKeyboard(source.rect, options.keyboard) && childNodes.every((child) => child.states?.hidden === true);
     // An echoing link span takes the disabled state of its `Text`, which
     // React Native sets on the `Text` alone.
@@ -815,7 +844,7 @@ export function projectSnapshot(
   };
   const rootNodes = roots
     .filter((position) => !isSystemBar(raw[position] as RawNode, viewport, () => displayOnly(position)))
-    .map((position) => build(position, undefined, false, false));
+    .map((position) => build(position, undefined, false));
   return { roots: rootNodes, index, viewport, refsGeneration: options.refsGeneration };
 }
 

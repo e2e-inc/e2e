@@ -626,9 +626,19 @@ Connect an unlocked physical phone and confirm its serial with `hdc list targets
 Install the [HarmonyOS driver plugin](https://agent-device.dev/docs/installation#harmonyos-prerequisites)
 using the CLI version pinned by `@e2e-dev/mobile` (0.22.0):
 
-```sh
-agent-device plugins add @agent-device/harmonyos@0.22.0
+<CodeGroup>
+```sh npm
+npx agent-device@0.22.0 plugins add @agent-device/harmonyos@0.22.0
 ```
+
+```sh pnpm
+pnpm dlx agent-device@0.22.0 plugins add @agent-device/harmonyos@0.22.0
+```
+
+```sh bun
+bunx agent-device@0.22.0 plugins add @agent-device/harmonyos@0.22.0
+```
+</CodeGroup>
 
 If a local daemon was already running,
 finish its active sessions before restarting it so it loads the plugin.
