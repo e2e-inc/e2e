@@ -116,6 +116,7 @@ function describe(value: unknown): string {
   return `a ${typeof value}`;
 }
 
+/** True for a plain object (null-prototype or Object.prototype), false for arrays and class instances. */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) return false;
   const prototype: unknown = Object.getPrototypeOf(value);

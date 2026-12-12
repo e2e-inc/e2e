@@ -103,7 +103,7 @@ export {
   isTimeoutReason,
   parseKey,
 } from './contract.ts';
-export type { AppPermissionState, Expectable, JsonValue, Locator, Screen, Secret } from '../types.ts';
+export type { AppPermissionState, Expectable, JsonValue, Locator, Screen, Secret, WebResponse } from '../types.ts';
 export { isSecret } from '../secrets.ts';
 
 // =====================================================================
