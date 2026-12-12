@@ -517,7 +517,7 @@ The test's report covers the launched context:
 
 | In the report | Behavior |
 | --- | --- |
-| Steps | Each step of the context, under `launch-1`, `launch-2`, in the order the test called `launch()`. A context `create()` made gets its `name`, or `context-1`, `context-2` without one. Two contexts open at once in a test can't share a name. |
+| Steps | Each step of the context, under `launch-1`, `launch-2`, in the order the test called `launch()`. A context `create()` made gets its `name`, or `context-1`, `context-2` without one, skipping any the test already named a context. Two contexts open at once in a test can't share a name. |
 | Model usage | Counted with the test's. |
 | Screenshots | Attached to the test's attempt and the step that captured them, beside the test's own screenshots (also when `artifactsDir` is set). |
 | Video | Kept beside the test's when the test records one, as `video/launch-1.webm`. The context must be opened inside the test, and `app.startRecording()` on it fails while it records. |

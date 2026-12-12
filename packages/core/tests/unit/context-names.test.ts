@@ -21,4 +21,27 @@ describe('ContextNames', () => {
     expect(retry.key).toBe('buyer~3');
     expect(names.take('buyer').key).toBe('buyer~4');
   });
+
+  it('takes a context-<n> the test named, and skips it for an unnamed context', () => {
+    const names = new ContextNames();
+    names.take('Context-1');
+    expect(names.takeUnnamed().name).toBe('context-2');
+    expect(names.takeUnnamed().name).toBe('context-3');
+  });
+
+  it('refuses a context-<n> an unnamed context holds open, and skips one used before', () => {
+    const names = new ContextNames();
+    const unnamed = names.takeUnnamed();
+    expect(unnamed.name).toBe('context-1');
+    expect(() => names.take('context-1')).toThrow(/still open/);
+    unnamed.release();
+    expect(names.takeUnnamed().name).toBe('context-2');
+    expect(names.take('context-1').key).toBe('context-1~2');
+  });
+
+  it('gives a failed unnamed opening its name back', () => {
+    const names = new ContextNames();
+    names.takeUnnamed().giveBack();
+    expect(names.takeUnnamed().name).toBe('context-1');
+  });
 });

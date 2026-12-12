@@ -146,8 +146,8 @@ function pendingCaptures(): { track(work: Promise<void> | undefined): void; sett
   };
 }
 
-/** The guest of a session a running test is opening: `made` for a context the test made, else a `launch()` session, told under the next `launch-N`. */
-export function ownedGuest(opener: AttemptGuests, made?: MadeGuest, call?: GuestOpeningCall): OwnedGuest {
+/** The guest of a session a running test is opening, told under `made`'s name. */
+export function ownedGuest(opener: AttemptGuests, made: MadeGuest, call?: GuestOpeningCall): OwnedGuest {
   const seat = opener.session(made, call);
   let steps: GuestSteps | undefined;
   const captures = pendingCaptures();

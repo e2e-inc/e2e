@@ -118,6 +118,8 @@ export interface NamedContext extends MadeGuest {
 export interface ContextNameRegistry {
   /** Takes `name` for a context opening now; `INVALID_ARGUMENT` while another of that name is open. */
   take(name: string): NamedContext;
+  /** Takes the next `context-<n>` for a context opened unnamed, past every one the test's contexts took. */
+  takeUnnamed(): NamedContext;
 }
 
 /** The call that opens a guest session: `launch()`, or `create()` on a context it returned or a test made. */
@@ -139,11 +141,10 @@ export interface AttemptGuests {
   launchName(): MadeGuest;
   /**
    * Reserves a seat for a session the test is opening: `made`, a context
-   * with its name (one `context.create()` makes, or `launchName`'s), else
-   * the next unnamed one of `call`; `call` is what opens it, as a failure to
-   * await it names it.
+   * with its name (one `context.create()` makes, or `launchName`'s); `call`
+   * is what opens it, as a failure to await it names it.
    */
-  session(made?: MadeGuest, call?: GuestOpeningCall): GuestSeat<GuestSession, GuestSteps>;
+  session(made: MadeGuest, call?: GuestOpeningCall): GuestSeat<GuestSession, GuestSteps>;
   /**
    * Says an opening failed because the attempt gave up its seat: the error is
    * the attempt's doing and already told, so a caller that never awaited the

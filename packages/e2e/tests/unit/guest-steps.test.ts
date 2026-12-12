@@ -15,6 +15,7 @@ import { StepRecorder, type StepProgress, type StepRecord } from '@e2e-dev/core/
 import { AttemptGuestSessions } from '../../src/run/guests.ts';
 
 const ROOT = path.resolve('/projects/shop');
+const CONTEXT_1 = { name: 'context-1', key: 'context-1' };
 
 /** A test's recorder, and a second session's recorder whose steps are mirrored into it as `actor`. */
 function pair(actor = 'launch-1', options: { sessionRoot?: string; redact?: (text: string) => string } = {}) {
@@ -165,10 +166,10 @@ describe('what an attempt offers the hosts and sessions a test opens', () => {
     };
   }
 
-  it('tells a session opened under a name under that name, and leaves the context-N count to the others', async () => {
+  it('tells each session under the name it opened with', async () => {
     const { steps, guests } = attempt();
     const named = guests.offer.session({ name: 'reviewer', key: 'reviewer' }).take(session().session)!;
-    const launched = guests.offer.session().take(session().session)!;
+    const launched = guests.offer.session(CONTEXT_1).take(session().session)!;
     await new StepRecorder('reviewer-attempt', { mirror: named.progress }).run('app', 'app.open', '/r', async () => undefined);
     await new StepRecorder('launch-attempt', { mirror: launched.progress }).run('app', 'app.open', '/l', async () => undefined);
     expect(steps.all().map((step) => [step.actor, step.label])).toEqual([['reviewer', '/r'], ['context-1', '/l']]);
@@ -196,8 +197,8 @@ describe('what an attempt offers the hosts and sessions a test opens', () => {
     const idle = session();
     const running = session(true);
     const host = { closed: 0, released: 0 };
-    guests.offer.session().take(idle.session);
-    guests.offer.session().take(running.session);
+    guests.offer.session(CONTEXT_1).take(idle.session);
+    guests.offer.session(CONTEXT_1).take(running.session);
     guests.offer.host().take({ close: async () => { host.closed += 1; }, release: () => { host.released += 1; } });
 
     // The body is over: only the session a step still runs on is closed before teardown.
@@ -213,7 +214,7 @@ describe('what an attempt offers the hosts and sessions a test opens', () => {
 
   it('fails the test for an opening the body left in flight, and expects the rejection of the opening it cancels', async () => {
     const { guests } = attempt();
-    const opening = guests.offer.session();
+    const opening = guests.offer.session(CONTEXT_1);
     const launching = guests.offer.host();
     const errors = await guests.abandonRunning();
     expect(errors.map((error) => [error.code, error.message])).toEqual([
@@ -228,7 +229,7 @@ describe('what an attempt offers the hosts and sessions a test opens', () => {
 
   it('cancels an opening still in flight when the body ends, and takes nothing once the attempt settles', async () => {
     const { guests } = attempt();
-    const inFlight = guests.offer.session();
+    const inFlight = guests.offer.session(CONTEXT_1);
     expect(inFlight.signal.aborted).toBe(false);
     await guests.quiesce();
     expect(inFlight.signal.aborted).toBe(true);
@@ -237,7 +238,7 @@ describe('what an attempt offers the hosts and sessions a test opens', () => {
 
     // A teardown hook may still open one, until the attempt settles.
     const inTeardown = session();
-    expect(guests.offer.session().take(inTeardown.session)).toBeDefined();
+    expect(guests.offer.session(CONTEXT_1).take(inTeardown.session)).toBeDefined();
     await guests.settle('passed');
     expect(inTeardown.seen.closed).toBe(1);
     const late = guests.offer.host();
@@ -264,7 +265,7 @@ describe('what an attempt offers the hosts and sessions a test opens', () => {
     guests.offer.session({ name: 'late', key: 'late' }).wait!(new Promise<never>(() => undefined));
     guests.offer.host().wait!(new Promise<never>(() => undefined));
     // An opening that ended in time is not waited for again.
-    guests.offer.session().wait!(Promise.resolve());
+    guests.offer.session(CONTEXT_1).wait!(Promise.resolve());
     expect((await guests.settle('passed')).map((error) => [error.code, error.message])).toEqual([
       ['CLEANUP_TIMEOUT', 'context.create() was cancelled when the test ended, and did not finish closing what it had opened'],
       ['CLEANUP_TIMEOUT', 'launch() was cancelled when the test ended, and did not finish closing what it had opened'],
@@ -275,11 +276,11 @@ describe('what an attempt offers the hosts and sessions a test opens', () => {
     const { guests } = attempt(20);
     const stuck = (): Promise<void> => new Promise<void>(() => undefined);
     guests.offer.session({ name: 'guest', key: 'guest~2' }).take({ ...session().session, close: stuck });
-    guests.offer.session().take({ ...session().session, close: stuck });
+    guests.offer.session(CONTEXT_1).take({ ...session().session, close: stuck });
     guests.offer.host().take({ close: stuck, release: () => undefined });
     expect((await guests.settle('passed')).map((error) => [error.code, error.message])).toEqual([
       ['CLEANUP_TIMEOUT', 'the context "guest" the test made with context.create() did not close'],
-      ['CLEANUP_TIMEOUT', 'the context the test opened with context.create() did not close'],
+      ['CLEANUP_TIMEOUT', 'the context "context-1" the test made with context.create() did not close'],
       ['CLEANUP_TIMEOUT', 'the host the test opened with launch() did not close'],
     ]);
   });
@@ -339,7 +340,7 @@ describe('what an attempt offers the hosts and sessions a test opens', () => {
       };
       try {
         const guests = new AttemptGuestSessions(steps, sink, { keep: undefined, videoPrefix: '', cleanupTimeout: 1_000 });
-        const guest = guests.offer.session().take(session().session)!;
+        const guest = guests.offer.session(CONTEXT_1).take(session().session)!;
         const firstPng = path.join(srcDir, 'fake.png');
         writeFileSync(firstPng, Buffer.from('png-one'));
         const theirs = new StepRecorder('guest-attempt', { mirror: guest.progress });
@@ -372,7 +373,7 @@ describe('what an attempt offers the hosts and sessions a test opens', () => {
     const stuck = new InfrastructureError('CLEANUP_TIMEOUT', 'the browser did not close');
     const lost = new TestError('ACTION_FAILED', 'the video was not written');
     const closing = { ...session().session, close: () => Promise.reject(new AggregateError([stuck, lost], 'closing the session failed')) };
-    guests.offer.session().take(closing);
+    guests.offer.session(CONTEXT_1).take(closing);
     guests.offer.host().take({ close: () => Promise.reject(new Error('the engine crashed')), release: () => undefined });
     expect((await guests.settle('passed')).map((error) => [error.code, error.message])).toEqual([
       ['CLEANUP_TIMEOUT', 'the browser did not close'],
@@ -394,7 +395,7 @@ describe('what an attempt offers the hosts and sessions a test opens', () => {
       expect(copy.steps.StepRecorder).not.toBe(StepRecorder);
       const opener = copy.internals.currentGuests();
       if (opener === undefined) throw new Error('the other copy found no attempt');
-      const guest = copy.internals.ownedGuest(opener, undefined, 'launch()');
+      const guest = copy.internals.ownedGuest(opener, opener.launchName(), 'launch()');
       const theirs = new copy.steps.StepRecorder('other-copy', { mirror: guest.mirror });
       expect(guest.attach(session().session)).toBe(true);
       await theirs.run('app', 'app.open', '/from-the-other-copy', async () => undefined);

@@ -78,6 +78,20 @@ test('reserves a context name across both create() calls', async ({ app, context
   await host.close();
 });
 
+test('skips a context-<n> the test named itself', async ({ app, context }) => {
+  await app.open();
+  const host = await open();
+  const named = await context.create({ name: 'context-1' });
+  const unnamed = await host.create();
+  const refused = await context.create({ name: 'Context-2' }).then(() => undefined, (error) => error);
+  if (refused?.code !== 'INVALID_ARGUMENT') throw new Error('a second open "Context-2" was not refused: ' + String(refused));
+  await named.app.open('/named');
+  await unnamed.app.open('/unnamed');
+  await unnamed.close();
+  await named.close();
+  await host.close();
+});
+
 test('uses the host opened at the top of the file', async ({ app }) => {
   await app.open();
   const context = await shared.create();
@@ -445,6 +459,16 @@ describe('a launch() session opened inside a test, in the test\'s report', { tim
       ['buyer', '/again'],
     ]);
     expect(sessionVideos(title).map((video) => video.path?.split('/').at(-1))).toEqual(expect.arrayContaining([expect.stringContaining('buyer~2')]));
+  });
+
+  it('lets a test name a context context-<n>, and gives an unnamed one the next free one', () => {
+    const attempt = attemptOf('skips a context-<n> the test named itself');
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+    expect(attempt.steps.map((step) => [step.actor, step.label])).toEqual([
+      [undefined, '/'],
+      ['context-1', '/named'],
+      ['context-2', '/unnamed'],
+    ]);
   });
 
   it('keeps the session\'s video among the test\'s artifacts, under its name', () => {

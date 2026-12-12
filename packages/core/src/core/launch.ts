@@ -111,9 +111,10 @@ export interface CreateContextOptions {
   /**
    * What a context opened inside a test is called in the test's report:
    * its steps and its video. 1 through 64 ASCII letters, numbers, "_",
-   * "-", or "."; never `default`, `video`, `launch-<n>`, or `context-<n>`.
-   * Left out, it is `context-<n>`, counted apart from `launch()`'s, so a
-   * `create()` added before a `launch()` leaves that one's name as it was.
+   * "-", or "."; never `default`, `video`, or `launch-<n>`. Left out, it is
+   * the first `context-<n>` no other context of the test took, counted apart
+   * from `launch()`'s, so a `create()` added before a `launch()` leaves that
+   * one's name as it was.
    * Two contexts open at once in one test may not share a name, whichever
    * `create()` made them. Outside a test it is checked and names nothing.
    */
@@ -401,8 +402,11 @@ function createSibling(family: Family, options: unknown): Promise<LaunchedContex
     if (signal?.aborted === true) throw new E2EError('infrastructure', 'CANCELLED', 'context.create() was cancelled before it started');
     const owner = currentGuests();
     // Reserved across the test, whichever create() made the context, before anything is awaited: a second one of the name is refused however long this one takes.
-    named = name === undefined || owner === undefined ? undefined : owner.names.take(name);
-    guest = owner === undefined ? visitingGuest() : ownedGuest(owner, named, 'context.create()');
+    if (owner === undefined) guest = visitingGuest();
+    else {
+      named = name === undefined ? owner.names.takeUnnamed() : owner.names.take(name);
+      guest = ownedGuest(owner, named, 'context.create()');
+    }
   } catch (cause) {
     return Promise.reject(cause);
   }

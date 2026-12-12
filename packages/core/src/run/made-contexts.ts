@@ -54,7 +54,6 @@ const CONTEXT_NAME_PATTERN = /^(?!\.+$)[A-Za-z0-9_.-]{1,64}$/;
 const TAKEN_NAMES: readonly (readonly [RegExp, string])[] = [
   [new RegExp(`^${DEFAULT_CONTEXT}$`, 'i'), "that is the test's own"],
   [/^launch-\d+$/i, 'a session opened with launch() is called that in the report'],
-  [/^context-\d+$/i, 'a context create() made unnamed is called that in the report'],
   [/^video$/i, "the test's own video is called that"],
 ];
 const OFF = { mode: 'off', source: 'default' } as const;
@@ -87,6 +86,17 @@ export class ContextNames implements ContextNameRegistry {
    * from the first in each. `~` is in no name, so no key is another's.
    */
   take(name: string): NamedContext {
+    return this.hold(name);
+  }
+
+  /** Takes the first `context-<n>` no context of the test is open under or made before, so a name the test gave one is skipped. */
+  takeUnnamed(): NamedContext {
+    let count = 1;
+    while (this.open.has(`context-${count}`) || (this.made.get(`context-${count}`) ?? 0) > 0) count += 1;
+    return this.hold(`context-${count}`);
+  }
+
+  private hold(name: string): NamedContext {
     const lower = name.toLowerCase();
     if (this.open.has(lower)) {
       throw new TestError('INVALID_ARGUMENT', `context.create() already made a context named "${name}" in this test, and it is still open (case does not tell two names apart): give this one another name, or close that one first`);
