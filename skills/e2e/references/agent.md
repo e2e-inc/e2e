@@ -288,7 +288,8 @@ the attempt, a span per agent step, and under it the AI SDK's spans: an
 `invoke_agent <model>` span per generation, a `step <n>` span per round, a
 `chat <model>` span per model call, and an `execute_tool <tool>` span per
 tool. It needs `@ai-sdk/otel`, `@opentelemetry/api`,
-`@opentelemetry/sdk-trace`, and `@opentelemetry/otlp-transformer` installed
+`@opentelemetry/resources`, `@opentelemetry/sdk-trace`, and
+`@opentelemetry/otlp-transformer` installed
 next to `ai`. Never read the
 file directly: it is megabytes of resent context. List the spans, then pull
 one attribute of the span whose id you set as `SPAN_ID`:
