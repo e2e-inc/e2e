@@ -4,7 +4,7 @@
  * below must stay necessary.
  */
 
-import { launch } from '../../src/core/launch.ts';
+import { launch, type Context } from '../../src/core/index.ts';
 import { defineEngine, type EngineCall, type EngineHandle } from '../../src/engine/index.ts';
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -68,6 +68,13 @@ const browserEngine = defineEngine({
 // `launch` types the context it opens with the members the engine adds, flat, its platform, and its metadata.
 export async function launched(): Promise<void> {
   const context = await launch(prepared);
+  assertType<Equal<typeof context, Context<typeof prepared>>>();
+  const plain: Context = context;
+  await plain.create({ storage: await plain.storage.get() });
+  // @ts-expect-error a program has no saved test session
+  await plain.create({ name: 'reviewer', session: 'signed-in' });
+  // @ts-expect-error a program runs without a target
+  void plain.target;
   assertType<Equal<ReturnType<typeof context.pageName>, string>>();
   assertType<Equal<typeof context.platform, 'web'>>();
   // @ts-expect-error: the engine adds no such member

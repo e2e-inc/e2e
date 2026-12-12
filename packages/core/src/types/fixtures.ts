@@ -5,7 +5,8 @@
 
 import type { EngineHandle, EngineWindowing } from '../engine/index.ts';
 import type { engineExtension, engineSurfaceTypes, targetAnnotation } from '../internal/brands.ts';
-import type { App, Screen, TestFixtures, WindowContext, WindowScreen } from '../types.ts';
+import type { App, Screen, TestContext, WindowScreen } from '../types.ts';
+import type { WindowScreens } from './context.ts';
 import type { ServiceValues } from './services.ts';
 
 /**
@@ -162,7 +163,7 @@ export type ConfigFixtures<Config, Half extends FixtureScope, Engine = ConfigEng
       & (Half extends 'worker' ? { readonly services: ConfigServices<Config> } : {})
       & (Half extends 'test'
         ? { readonly app: EngineAppOf<Engine>; readonly screen: EngineScreenOf<Engine> }
-          & { readonly context: Omit<TestFixtures['context'], 'app' | 'screen' | 'platform' | 'metadata'> & EngineContextOf<Engine, EnginePlatformOf<Engine>> }
+          & { readonly context: TestContext & EngineContextOf<Engine> }
           & EngineAliasesOf<Engine>
           // Another target's aliases, as undefined here, so a test can destructure every alias of the config.
           & { readonly [Name in Exclude<ConfigMemberNames<ConfigEngines<Config>>, keyof EngineAliasesOf<Engine>>]?: undefined }
@@ -271,7 +272,7 @@ export type EngineAppOf<Engine> = SurfaceOf<Engine>['app'];
  */
 type EngineScreensOf<Engine, S = EngineScreenOf<Engine>> = WindowedOf<Engine> extends true
   ? S extends WindowScreen
-    ? Pick<WindowContext<S>, 'screen' | 'screens' | 'waitForScreen'> & ('opens' extends SurfaceOf<Engine>['windowed'] ? { newScreen(): Promise<S> } : {})
+    ? { readonly screen: S } & WindowScreens<S> & ('opens' extends SurfaceOf<Engine>['windowed'] ? { newScreen(): Promise<S> } : {})
     : never
   : { readonly screen: S };
 

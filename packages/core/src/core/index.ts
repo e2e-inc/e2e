@@ -5,11 +5,12 @@
  * test runner, `e2e`, is built on it.
  */
 
-export { launch, type AgentsConfig, type CoreContext, type CoreContextMembers, type CreateContextOptions, type LaunchApp, type LaunchOptions } from './launch.ts';
+export { launch, type AgentsConfig, type LaunchApp, type LaunchOptions } from './launch.ts';
 export { secrets } from '../secrets.ts';
 export type { Secrets } from '../types.ts';
 export { ConfigurationError, isE2EError, type ErrorCategory, type ErrorDetails } from '../internal/errors.ts';
 export type { EngineHandle } from '../engine/index.ts';
+export type { Context, ContextStorage, CreateContextOptions, WindowContext } from '../types/context.ts';
 export type { EngineAliasesOf, EngineAppOf, EngineContextOf, EngineScreenOf } from '../types/fixtures.ts';
 export type { SessionEvent } from '../engine/session.ts';
 export type {
@@ -22,9 +23,6 @@ export type {
   CacheMode,
   AppPermissionState,
   ClickOptions,
-  Context,
-  ContextOptions,
-  ContextStorage,
   Expectable,
   FilePayload,
   JsonPrimitive,
@@ -59,6 +57,5 @@ export type {
   TextMatch,
   TextMatchOptions,
   WebResponse,
-  WindowContext,
   WindowScreen,
 } from '../types.ts';

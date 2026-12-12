@@ -8,7 +8,7 @@ import { unique } from '@e2e-dev/core/lib/params';
 import type { AgentParams, AgentTool, ModelInstance } from '@e2e-dev/core/lib/types';
 import { jsonSchema } from 'ai';
 import { z } from 'zod';
-import { launch, secrets, type CoreContext, type SessionEvent, type WindowContext } from '@e2e-dev/core';
+import { launch, secrets, type Context, type SessionEvent, type WindowContext } from '@e2e-dev/core';
 import { defineEngine } from '@e2e-dev/core/engine';
 import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
 import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
@@ -21,7 +21,7 @@ import { resolveProjectConfig } from '@e2e-dev/core/lib/config/resolve';
 import { createFakeEngine, FAKE_APP, FAKE_STORAGE, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 
 /** A context a fake engine's `launch()` opens, its screens navigating. */
-type FakeContext = CoreContext<FakeEngineHandle['engine']>;
+type FakeContext = Context<FakeEngineHandle['engine']>;
 import { gate } from '../helpers/gate.ts';
 import { installFakeLoopModel, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { scripted, shop } from '../helpers/core-shop.ts';
@@ -43,7 +43,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     for (const opened of launched) await opened.close().catch(() => undefined);
   });
 
-  async function host<Engine extends Parameters<typeof launch>[0]>(engine: Engine, options: Parameters<typeof launch>[1] = {}): Promise<CoreContext<Engine>> {
+  async function host<Engine extends Parameters<typeof launch>[0]>(engine: Engine, options: Parameters<typeof launch>[1] = {}): Promise<Context<Engine>> {
     const opened = await launch(engine, { cwd: dir, ...options });
     launched.push(opened);
     return opened;
@@ -55,8 +55,9 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     expect(context.platform).toBe('fake');
     await context.app.open('/');
     expect(await context.screen.getByTestId('sale-price').textContent()).toBe('39,000');
-    const { gadget } = context as CoreContext & { gadget?: { describe(): string } };
-    expect(gadget?.describe()).toBe('gadget on handle 0');
+    const gadget = 'gadget' in context ? context.gadget : undefined;
+    if (!gadget || typeof gadget !== 'object' || !('describe' in gadget) || typeof gadget.describe !== 'function') throw new Error('missing gadget.describe');
+    expect(gadget.describe()).toBe('gadget on handle 0');
     // A program's context has no test's name or target, and none of the host and session members it replaced.
     for (const member of ['name', 'target', 'newSession', 'saveState', 'setDefaultTimeout', 'secret']) expect(member in context, member).toBe(false);
     // Siblings open beside the first, any number at once, each on its own handle.
@@ -495,7 +496,7 @@ test('needs db', async () => {});
         readonly model: ModelInstance;
         readonly tools: (round: number) => Tools;
         readonly instruction: string;
-        readonly done: (session: CoreContext) => Promise<unknown>;
+        readonly done: (session: Context) => Promise<unknown>;
         readonly rounds?: number;
         readonly before?: (round: number) => void;
         /** The secrets each round's host is launched with. */
@@ -1082,7 +1083,7 @@ test('needs db', async () => {});
           status,
         ];
       };
-      const saved = (session: CoreContext) => session.screen.getByText('Saved').waitFor();
+      const saved = (session: Context) => session.screen.getByText('Saved').waitFor();
 
       it.each([
         ['whole', { account: 'acct-7731' }],
@@ -1163,7 +1164,7 @@ test('needs db', async () => {});
           ];
         };
         const engine = createFakeEngine({ platform: 'ios', actions: ['tap', 'swipe', 'selectOption'], scene }).engine;
-        const done = (session: CoreContext) => (verb === 'select' ? session.screen.getByText('Chosen').waitFor() : session.screen.getByRole('button', 'Order 12').waitFor());
+        const done = (session: Context) => (verb === 'select' ? session.screen.getByText('Chosen').waitFor() : session.screen.getByRole('button', 'Order 12').waitFor());
         const { results } = await rounds({ engine, model, tools: () => ({ read_order: order }), instruction: 'open the order the tool names', done });
         expect(results[1]).toMatchObject({ modelCalls: 0, cache: { mode: 'self-finalized', replayedActions: 2, totalActions: 2 } });
       });
@@ -1362,13 +1363,13 @@ test('needs db', async () => {});
       const cacheDir = path.join(dir, 'cache');
       const recordings = () => readdirSync(cacheDir, { recursive: true }).filter((file) => String(file).endsWith('.json'));
       const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
-      const round = async (steps: (agent: ReturnType<typeof agentOn>, session: CoreContext) => Promise<void>) => {
+      const round = async (steps: (agent: ReturnType<typeof agentOn>, session: Context) => Promise<void>) => {
         const session = await opened.create();
         await session.app.open('/');
         await steps(agentOn(session), session);
         await session.close();
       };
-      const agentOn = (session: CoreContext) => createAgent(session, { executor: flaky, cache: { dir: cacheDir, mode: 'read-write' } });
+      const agentOn = (session: Context) => createAgent(session, { executor: flaky, cache: { dir: cacheDir, mode: 'read-write' } });
       const fails = (agent: ReturnType<typeof agentOn>) => expect(agent.act('find the sale', { cacheKey: 'sale' })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
 
       // A recording made after a failure the program caught is confirmed by the check after it.

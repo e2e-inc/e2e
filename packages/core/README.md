@@ -49,6 +49,11 @@ opens another beside it, a second user. `await using` closes the
 context, its siblings, and the engine at the end of the block. On Node.js
 22, call `close()` in a `finally` instead.
 
+TypeScript infers the engine from `launch(web())`. For a helper that uses
+browser methods, import `Context` from `@e2e-dev/core` and `WebEngine` from
+`@e2e-dev/web/engine`, then use `Context<WebEngine>`. Use plain `Context` for
+a helper that works with every engine.
+
 Import engines from their `/engine` entry, as above. That entry needs no
 `e2e`.
 

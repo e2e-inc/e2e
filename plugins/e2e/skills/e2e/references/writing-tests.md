@@ -642,8 +642,10 @@ test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] 
   or a leased pool, and on a web target on `connect.reconnectEndpoint`. An
   attempt-scoped provider leases a fresh browser for each context. Where it
   fails, launch another context with
-  `launch` from `@e2e-dev/core`: see the
-  [chat example](https://e2e.com/docs/core#open-a-host-inside-a-test).
+  `launch` from `@e2e-dev/core`. See the
+  [chat example](https://e2e.com/docs/core#launch-inside-a-test).
+- Import `Context` from `e2e` for the test fixture and from `@e2e-dev/core`
+  for `launch()`. Only launched contexts expose `storage`.
 
 Full reference: docs/reference/context.mdx.
 

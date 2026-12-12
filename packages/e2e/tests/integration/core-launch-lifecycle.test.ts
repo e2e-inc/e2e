@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAgent, defineTool } from '@e2e-dev/core/agent';
-import { launch, secrets, type CoreContext } from '@e2e-dev/core';
+import { launch, secrets, type Context } from '@e2e-dev/core';
 import { z } from 'zod';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
 import { scripted, shop } from '../helpers/core-shop.ts';
@@ -34,7 +34,7 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
     for (const opened of launched) await opened.close().catch(() => undefined);
   });
 
-  async function host<Engine extends Parameters<typeof launch>[0]>(engine: Engine, options: Parameters<typeof launch>[1] = {}): Promise<CoreContext<Engine>> {
+  async function host<Engine extends Parameters<typeof launch>[0]>(engine: Engine, options: Parameters<typeof launch>[1] = {}): Promise<Context<Engine>> {
     const opened = await launch(engine, { cwd: dir, ...options });
     launched.push(opened);
     return opened;
@@ -71,7 +71,7 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
   });
 
   it('joins the close an abort listener starts while the close cancels a running call', async () => {
-    const opened: { context?: CoreContext; joined?: Promise<void> | undefined } = {};
+    const opened: { context?: Context; joined?: Promise<void> | undefined } = {};
     let locating = false;
     const fake = createFakeEngine({
       locate: (_expression, call) => new Promise((_resolve, reject) => {
@@ -180,7 +180,7 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
   });
 
   describe('createAgent cache', () => {
-    const checkout = async (agent: ReturnType<typeof createAgent>, session: CoreContext, cacheKey?: string) => {
+    const checkout = async (agent: ReturnType<typeof createAgent>, session: Context, cacheKey?: string) => {
       const result = await agent.act('checkout with the coupon', cacheKey === undefined ? undefined : { cacheKey });
       // A check after the step confirms its recording.
       await session.screen.getByRole('status', 'Paid').waitFor();

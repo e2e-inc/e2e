@@ -2,7 +2,11 @@
 '@e2e-dev/core': minor
 ---
 
-**Breaking:** `launch()` returns the first context, typed `CoreContext`, instead of a host. It holds `screen`, `app`, `agent`, `storage`, the engine's members, `create()`, and `close()`. Closing it closes every context `create()` made, then the engine.
+**Breaking:** Change `launch()` to return the first `Context<Engine>` directly. Closing it closes every context `create()` made, then the engine.
+
+Import `Context` from `@e2e-dev/core` for launched contexts with `storage`. The test fixture uses `Context` from `e2e` (also exported as `TestContext`) and takes a name and optional saved session in `create()`.
+
+#### Migration
 
 ```diff
 - import { launch } from '@e2e-dev/core';
@@ -23,7 +27,7 @@
 
 | Removed | Use |
 | --- | --- |
-| `Host`, `Session`, `SessionContext`, `SessionControls`, `SessionMembers`, `CoreFixtures` | `CoreContext` |
+| `Host`, `Session`, `SessionContext`, `SessionControls`, `SessionMembers`, `CoreFixtures` | `Context` |
 | `NewSessionOptions`, `host.newSession()` | `CreateContextOptions`, `context.create()` |
 | `session.saveState()`, `SessionState`, `SessionStateKeyOptions` | `context.storage.get()`, then `launch({ storage })` or `create({ storage })` |
 | `newSession({ state })` | `create({ storage })`, `launch({ storage })` |

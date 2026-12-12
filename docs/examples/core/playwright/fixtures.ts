@@ -1,9 +1,9 @@
 import { test as base } from '@playwright/test';
-import { launch, type CoreContext } from '@e2e-dev/core';
+import { launch, type Context } from '@e2e-dev/core';
 import { mobile, type MobileEngine } from '@e2e-dev/mobile/engine';
 import { gateway } from 'ai';
 
-type Device = CoreContext<MobileEngine>;
+type Device = Context<MobileEngine>;
 
 export const test = base.extend<{ device: Device }, { e2eDevice: Device }>({
   e2eDevice: [async ({}, use) => {

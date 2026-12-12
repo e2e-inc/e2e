@@ -9,13 +9,13 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import type { AttemptSettlement } from '../cache/context.ts';
 import { resolveProjectConfig, type ResolvedConfig, type ResolvedTarget } from '../config/resolve.ts';
-import { isEngineHandle, type AnyEngineExtension, type EngineHandle } from '../engine/index.ts';
+import { isEngineHandle } from '../engine/index.ts';
 import type { SessionEvent } from '../engine/session.ts';
 import { tell } from '../engine/session-routes.ts';
 import { classifyErrors, E2EError, InfrastructureError, TestError } from '../internal/errors.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
 import { waitAtMost } from '../internal/time.ts';
-import { isLaunchedContext, type LaunchedContext } from '../run/context.ts';
+import { isLaunchedContext } from '../run/context.ts';
 import { checkContextName } from '../run/made-contexts.ts';
 import type { AttemptGuests, GuestHost, GuestSeat, MadeGuest, NamedContext } from '../run/guest-steps.ts';
 import { closeGuestSession, closeHost, openWithOutput, throwClosingErrors, type HostOutput } from '../run/host-lifecycle.ts';
@@ -25,9 +25,9 @@ import { restorableStorage } from '../run/storage-blob.ts';
 import { openCoreHost, type StandaloneHost } from '../run/standalone.ts';
 import type { StandaloneAttempt } from '../run/standalone-attempt.ts';
 import { WorkerModels } from '../run/worker-models.ts';
-import type { Agent, AgentTool, CacheConfig, CacheMode, ContextStorage, SecretConfig, TargetApp } from '../types.ts';
+import type { Agent, AgentTool, CacheConfig, CacheMode, SecretConfig, TargetApp } from '../types.ts';
 import type { AgentConfigEntry } from '../types/agent-config.ts';
-import type { EngineContextOf } from '../types/fixtures.ts';
+import type { Context, LaunchEngine } from '../types/context.ts';
 import { keyedAgent, keyedCaches } from './agent-cache.ts';
 import { currentGuests, FailureWatch, ownedGuest, registerContext, visitingGuest, waitedOut, type SessionGuest } from './internals.ts';
 
@@ -106,51 +106,6 @@ export interface LaunchOptions {
   readonly onEvent?: ((event: SessionEvent) => void) | undefined;
 }
 
-/** What `context.create()` takes. */
-export interface CreateContextOptions {
-  /**
-   * What a context opened inside a test is called in the test's report:
-   * its steps and its video. 1 through 64 ASCII letters, numbers, "_",
-   * "-", or "."; never `default`, `video`, or `launch-<n>`. Left out, it is
-   * the first `context-<n>` no other context of the test took, counted apart
-   * from `launch()`'s, so a `create()` added before a `launch()` leaves that
-   * one's name as it was.
-   * Two contexts open at once in one test may not share a name, whichever
-   * `create()` made them. Outside a test it is checked and names nothing.
-   */
-  readonly name?: string | undefined;
-  /** Storage `context.storage.get()` read on a context of the same engine and app, restored into the new context. */
-  readonly storage?: Blob | undefined;
-  /** Cancels opening the context and every operation on it. */
-  readonly signal?: AbortSignal | undefined;
-}
-
-/** What every context `launch()` gives has beside what its engine adds. */
-export interface CoreContextMembers<Self> extends AsyncDisposable {
-  /** Agent steps on this context, with the `agents` `launch` was given. */
-  readonly agent: Agent;
-  /** The context's persisted storage: cookies and local storage on a browser, app data on a device. */
-  readonly storage: ContextStorage;
-  /** Opens another context on the same worker, with storage of its own: a second user. Any number may be open at once. */
-  create(options?: CreateContextOptions): Promise<Self>;
-  /**
-   * Ends the context and cancels the calls still running on it: each fails
-   * as `CANCELLED`. On the context `launch()` returned, it closes every
-   * context `create()` made, then the engine. Idempotent. Throws an
-   * `AggregateError` of the failures it found, such as a cleanup that did
-   * not finish. `await using` calls it.
-   */
-  close(): Promise<void>;
-}
-
-/**
- * One isolated client of the app on `Engine`: its `app`, its `screen`, the
- * other screens where it has them, and what the engine adds, flat. The
- * `app` is the engine's own: an engine that needs `app.url`, as `web()`
- * does, refuses a `launch()` without one, so its `baseUrl` is a string.
- */
-export type CoreContext<Engine = EngineHandle<unknown, string, AnyEngineExtension>> = EngineContextOf<Engine> & CoreContextMembers<CoreContext<Engine>>;
-
 const LAUNCH_OPTION_KEYS = ['app', 'secrets', 'storage', 'agents', 'cache', 'headed', 'timeout', 'signal', 'artifactsDir', 'cwd', 'onEvent'] as const;
 const CREATE_OPTION_KEYS = ['name', 'storage', 'signal'] as const;
 /** The core app fields `launch` refuses: it runs no app process and writes no report. */
@@ -164,7 +119,8 @@ const RETAINED_STEPS = 500;
  * Contexts may share one engine instance across `launch` calls: each call
  * starts its own scope.
  */
-export function launch<Engine extends EngineHandle<unknown, string, AnyEngineExtension>>(engine: Engine, options: LaunchOptions = {}): Promise<CoreContext<Engine>> {
+export function launch<Engine extends LaunchEngine>(engine: Engine, options?: LaunchOptions): Promise<Context<Engine>>;
+export function launch(engine: LaunchEngine, options: LaunchOptions = {}): Promise<Context> {
   let checked: CheckedLaunch;
   try {
     // Checked before the seat is reserved: a launch these refuse opens nothing the test must answer for.
@@ -176,12 +132,7 @@ export function launch<Engine extends EngineHandle<unknown, string, AnyEngineExt
   const owner = currentGuests();
   // Its first context's name too: two launch() calls racing in one test keep the `launch-<n>` names of the order they were called in.
   const reserved = owner === undefined ? undefined : { owner, seat: owner.host(), name: owner.launchName() };
-  return waitedOut(reserved?.seat, typedFor<Engine>(launchFamily(engine, options, checked, reserved)));
-}
-
-/** A context `engine` opened, typed with the engine's members: they are the engine's own, so only the type changes. */
-function typedFor<Engine extends EngineHandle<unknown, string, AnyEngineExtension>>(opened: Promise<object>): Promise<CoreContext<Engine>> {
-  return opened as Promise<CoreContext<Engine>>;
+  return waitedOut(reserved?.seat, launchFamily(engine, options, checked, reserved));
 }
 
 /** The seat of a worker in the test launching it, with the test's offer it was reserved on and its first context's name. */
@@ -256,7 +207,7 @@ interface Family {
 }
 
 /** Opens the worker `launch` checked and its first context, on the seat `launch` reserved for it when a test is launching it. */
-async function launchFamily(engine: EngineHandle<unknown, string, AnyEngineExtension>, options: LaunchOptions, checked: CheckedLaunch, reserved: HostSeat | undefined): Promise<LaunchedContext> {
+async function launchFamily(engine: LaunchEngine, options: LaunchOptions, checked: CheckedLaunch, reserved: HostSeat | undefined): Promise<Context> {
   const owner = reserved?.owner;
   const seat = reserved?.seat;
   let opened: { readonly config: ResolvedConfig; readonly target: ResolvedTarget; readonly host: StandaloneHost };
@@ -382,7 +333,7 @@ function errorMessage(cause: unknown): string {
 }
 
 /** `create()` on any context of `family`: a sibling on the same worker, for the guest decided when the call was made. */
-function createSibling(family: Family, options: unknown): Promise<LaunchedContext> {
+function createSibling(family: Family, options: unknown): Promise<Context> {
   let storage: Blob | undefined;
   let signal: AbortSignal | undefined;
   let named: NamedContext | undefined;
@@ -434,7 +385,7 @@ async function openContext(
   },
   guest: SessionGuest,
   disposeAll: (() => Promise<void>) | undefined,
-): Promise<LaunchedContext> {
+): Promise<Context> {
   if (family.closing !== undefined) throw disposedOf();
   const { config, target } = family;
   const { storage, api } = options;
@@ -537,7 +488,7 @@ async function openContext(
   if (family.timeout !== undefined) {
     opened.agentRuntime.engine.setDefaultTimeouts({ action: family.timeout, assertion: family.timeout, lifecycle: family.timeout });
   }
-  let context: LaunchedContext;
+  let context: Context;
   try {
     // The engine's `context` members are built now: a failure there ends the context it would have opened.
     // Redacted while the session is open, so its secrets are still known; an engine's `extend` can quote one.

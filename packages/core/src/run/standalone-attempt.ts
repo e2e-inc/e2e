@@ -15,7 +15,6 @@ import { classifyError, ConfigurationError, InfrastructureError, serializeError,
 import { uuidv7 } from '../internal/ids.ts';
 import { Deadline, MAX_TIMER_MS, withTimeout } from '../internal/time.ts';
 import type { VideoRecording } from '../internal/recording-modes.ts';
-import type { TestFixtures } from '../types.ts';
 import { createAttemptArtifacts, type AttemptArtifacts } from './artifacts.ts';
 import { AttemptBudget } from './budget.ts';
 import type { ClosingRecord, WorkerEngine, RestoredState } from './worker-engine.ts';
@@ -70,12 +69,12 @@ export interface StandaloneSessionOptions {
 }
 
 /** The inputs an attempt's own fixtures are built from, but for its budget and agent context. */
-export type FixtureBase = Omit<AttemptEnvironment, 'budget' | 'agentContext'>;
+export type FixtureBase = Omit<AttemptEnvironment, 'budget' | 'agentContext' | 'contextOwner'> & { readonly contextOwner: { readonly kind: 'none' } };
 
 export interface StandaloneAttempt {
   readonly runId: string;
   readonly attemptId: string;
-  readonly fixtures: TestFixtures;
+  readonly fixtures: ReturnType<typeof createFixtures>['fixtures'];
   readonly agentRuntime: AgentContext;
   /** What the engine adds to `context` (`AttemptFixtures.engineMembers`). */
   readonly engineMembers: () => Readonly<Record<string, unknown>>;

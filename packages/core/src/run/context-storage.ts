@@ -5,7 +5,7 @@
 
 import { ConfigurationError, TestError } from '../internal/errors.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
-import type { ContextStorage } from '../types.ts';
+import type { ContextStorage } from '../types/context.ts';
 import type { AttemptEnvironment } from './fixtures.ts';
 import { redactOpening } from './redact-opening.ts';
 import { adoptSecrets, sessionLedger } from './secrecy.ts';

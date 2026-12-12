@@ -13,6 +13,7 @@ import type { EngineBasicAuth, EngineHandle } from './engine/index.ts';
 import type { KeyModifier, Momentum, ScrollDirection, ScrollEdge, SelectOption, ViewportPoint } from './engine/contract.ts';
 import type { CacheStore } from './cache/store.ts';
 import type { AgentConfigEntry } from './types/agent-config.ts';
+import type { ContextBase, WindowScreens } from './types/context.ts';
 import type { ConfigBase, ConfigFixtures, FixtureDefinitions, FixtureOverrides, InferredConfig, OmitEach, PickEach, SelectedFixtures, TestOverrides, WorkerFixtures } from './types/fixtures.ts';
 
 export type { KeyModifier, Momentum, ScrollDirection, ScrollEdge, SelectOption } from './engine/contract.ts';
@@ -657,34 +658,14 @@ export interface ScreenMatcher {
 }
 
 /**
- * One isolated client of the app: a browser context, an app process, a
- * device. Its `app`, `screen`, and `agent` are the built-in ones, which a
- * test's `app`, `screen`, and `agent` fixtures are too unless `test.extend`
- * overrides them: an override replaces the fixture, never the context's.
- * What only its engine does (cookies on a browser, a locale on a device) is
- * a member of the context itself, `context.<fn>()`; on a config with
- * targets of several engines, checking `platform` narrows to one engine's.
+ * The runner's context fixture. Each test has its own context and can
+ * create named siblings on the same target, optionally from saved sessions.
  */
-export interface Context<Platform extends string = string, Metadata = object> {
+export interface TestContext<Platform extends string = string, Metadata = object> extends ContextBase<Platform, Metadata> {
   /** `default` for the test's own context. */
   readonly name: string;
   /** The name of the config target the context runs on. */
   readonly target: string;
-  /** The target's platform label: `web`, `ios`, `android`, or an engine's own string. */
-  readonly platform: Platform;
-  /**
-   * Facts about what the context runs on, as its engine reports them: a
-   * browser's name and version, a device's id. Read when accessed, so a
-   * value the engine learns late is current. Empty on an engine that
-   * reports none.
-   */
-  readonly metadata: Metadata;
-  /** App lifecycle of this context. */
-  readonly app: App;
-  /** Agent steps on this context. */
-  readonly agent: Agent;
-  /** The first screen of this context, for the whole test. */
-  readonly screen: Screen;
   /**
    * Makes another context of the test on the same target: a second user,
    * with cookies, storage, and app data of its own, and its own `app`,
@@ -698,16 +679,6 @@ export interface Context<Platform extends string = string, Metadata = object> {
   close(): Promise<void>;
   /** `close()` on a context `create()` made; nothing on the test's own context, which closes with the test. */
   [Symbol.asyncDispose](): Promise<void>;
-}
-
-/** A context's persisted storage, as one opaque `Blob` a context of the same engine and app restores. */
-export interface ContextStorage {
-  /** Reads the storage: cookies and local storage on a browser. The Blob holds credentials in plaintext: keep it out of logs and version control. */
-  get(): Promise<Blob>;
-  /** Replaces the whole storage with a Blob `get()` returned. Open the app again with `app.open()` to load it. */
-  set(storage: Blob): Promise<void>;
-  /** Clears the storage. Open the app again with `app.open()`. */
-  clear(): Promise<void>;
 }
 
 /** What `context.create()` takes. */
@@ -727,25 +698,8 @@ export interface ContextOptions {
 }
 
 /** The context of an engine with more than one screen: the web, Electron, and the desktop. `S` is the engine's screen. */
-export interface WindowContext<S extends WindowScreen = WindowScreen, Platform extends string = string, Metadata = object> extends Context<Platform, Metadata> {
+export interface TestWindowContext<S extends WindowScreen = WindowScreen, Platform extends string = string, Metadata = object> extends TestContext<Platform, Metadata>, WindowScreens<S> {
   readonly screen: S;
-  /** The open screens: `screen` first while it is open, then the others in the order they opened; with `match`, only the ones it picks. */
-  screens(match?: ScreenMatcher): Promise<readonly S[]>;
-  /**
-   * Runs `trigger` and resolves with the screen it opened: a popup, a new
-   * window. The new screen does not become the active one, and `screen`
-   * stays the first. Rejects with `ACTION_FAILED` when none opens in time.
-   * `timeout` runs from the call and never cuts `trigger` short, whose
-   * calls keep their own timeouts: once `trigger` resolves, the screen is
-   * looked for at least once, and waited for only for what is left.
-   */
-  waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<S>;
-  /**
-   * Resolves with the first open screen `match` picks, waiting for one to
-   * open: for a screen the app opens on its own. It does not become the
-   * active one. Rejects with `ACTION_FAILED` when none is open in time.
-   */
-  waitForScreen(match: ScreenMatcher, options?: ActionOptions): Promise<S>;
 }
 
 export interface Locator extends Omit<Screen, 'tree' | 'debug' | 'pause' | 'keyboard'> {
@@ -1031,7 +985,7 @@ export interface TestFixtures {
   /** Semantic queries and the actions on their matches, on the first screen of the test's context for the whole test. */
   readonly screen: Screen;
   /** The test's own context: its `app`, `screen`, and `agent`, and on an engine with tabs or windows, its other screens. */
-  readonly context: Context;
+  readonly context: TestContext;
   /** The target's platform label: `web`, `ios`, `android`, or an engine's own string. */
   readonly platform: string;
   /** HTTP calls, each one a step; a path resolves against the app URL. */

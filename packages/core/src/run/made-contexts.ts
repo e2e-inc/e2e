@@ -12,10 +12,10 @@
 import type { AgentCacheContext } from '../cache/context.ts';
 import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import { ownedGuest, type OwnedGuest } from '../core/internals.ts';
-import { ConfigurationError, E2EError, TestError, withHint } from '../internal/errors.ts';
+import { ConfigurationError, E2EError, InfrastructureError, TestError, withHint } from '../internal/errors.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
-import type { Context } from '../types.ts';
-import type { ContextMaker } from './context.ts';
+import type { TestContext } from '../types.ts';
+import { isLaunchedContext, type ContextMaker } from './context.ts';
 import { WorkerEngine, type RestoredState } from './worker-engine.ts';
 import { DEFAULT_CONTEXT, type AttemptEnvironment } from './fixtures.ts';
 import type { AttemptGuests, ContextNameRegistry, NamedContext } from './guest-steps.ts';
@@ -131,7 +131,7 @@ export class MadeContexts implements ContextMaker {
   /** `environment` is the one the test's own fixtures are built from, without its owner, which holds this. */
   constructor(private readonly environment: Omit<AttemptEnvironment, 'contextOwner'>, private readonly hosting: ContextHosting) {}
 
-  create(options: unknown): Promise<Context> {
+  create(options: unknown): Promise<TestContext> {
     let checked: { readonly name: string; readonly session?: string };
     let made: NamedContext;
     try {
@@ -175,7 +175,7 @@ export class MadeContexts implements ContextMaker {
     return { name, session };
   }
 
-  private async open(made: NamedContext, guest: OwnedGuest, session: string | undefined): Promise<Context> {
+  private async open(made: NamedContext, guest: OwnedGuest, session: string | undefined): Promise<TestContext> {
     const { environment, hosting } = this;
     const { name } = made;
     // The app's processes run for the test's own target already; this host only drives the app.
@@ -207,7 +207,7 @@ export class MadeContexts implements ContextMaker {
   }
 
   /** Opens the context's one session on a worker of its own, and hands both to the attempt. Closes them itself when it fails. */
-  private async openSession(made: NamedContext, hostOptions: StandaloneHostOptions, output: HostOutput, state: RestoredState | undefined, guest: OwnedGuest, release: () => void): Promise<Context> {
+  private async openSession(made: NamedContext, hostOptions: StandaloneHostOptions, output: HostOutput, state: RestoredState | undefined, guest: OwnedGuest, release: () => void): Promise<TestContext> {
     const { environment, hosting } = this;
     const { name, key } = made;
     let single: SingleAttempt | undefined;
@@ -272,7 +272,9 @@ export class MadeContexts implements ContextMaker {
       if (!guest.attach({ root: environment.config.projectRoot, busy: () => opened.steps.busy, abandonRunning: () => opened.steps.abandonRunning(), close, release })) {
         throw new E2EError('infrastructure', 'CANCELLED', `the test that made context "${name}" ended before it was open`);
       }
-      return opened.fixtures.context;
+      const context = opened.fixtures.context;
+      if (isLaunchedContext(context)) throw new InfrastructureError('WORKER_PROTOCOL', 'a test context opened as a launched context');
+      return context;
     } catch (cause) {
       await close().catch(() => undefined);
       // No test took the context, so nothing reads a screen beside it any more.

@@ -2,19 +2,19 @@
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { launch, type CoreContext } from '@e2e-dev/core';
+import { launch, type Context } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web';
 import { createFakeEngine, FAKE_APP, FAKE_STORAGE } from '../helpers/fake-engine.ts';
 
 const PROJECTS = path.join(import.meta.dirname, '..', 'tmp-projects');
 
 describe('storage Blob facts', { timeout: 60_000 }, () => {
-  let launched: CoreContext[] = [];
+  let launched: Context[] = [];
   afterEach(async () => {
     for (const opened of launched) await opened.close().catch(() => undefined);
     launched = [];
   });
-  async function host(engine: Parameters<typeof launch>[0], options: Parameters<typeof launch>[1] = {}): Promise<CoreContext> {
+  async function host(engine: Parameters<typeof launch>[0], options: Parameters<typeof launch>[1] = {}): Promise<Context> {
     mkdirSync(PROJECTS, { recursive: true });
     const opened = await launch(engine, { cwd: mkdtempSync(path.join(PROJECTS, 'storage-blob-')), ...options });
     launched.push(opened);

@@ -14,6 +14,7 @@ export { foldLastRun } from './report/fold.ts';
 export type { MarkdownReportOptions } from './report/markdown.ts';
 
 export type * from '@e2e-dev/core/lib/types';
+export type { TestContext as Context, TestWindowContext as WindowContext } from '@e2e-dev/core/lib/types';
 export type * from './run-types.ts';
 export type {
   ExecutorActions,

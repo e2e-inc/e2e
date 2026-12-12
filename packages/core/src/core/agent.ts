@@ -18,7 +18,7 @@ import type { Agent, AgentConfig, AgentTool, CacheConfig, CacheMode } from '../t
 import type { AgentConfigEntry } from '../types/agent-config.ts';
 import { keyedAgent, keyedCaches } from './agent-cache.ts';
 import { contextInternals } from './internals.ts';
-import type { CoreContext } from './launch.ts';
+import type { Context } from '../types/context.ts';
 
 export type {
   ActionEvent, ActionHook, ActionName, ActOptions, ActResult, Agent, AgentConfig, AgentErrorCode, AgentTool, AssertOptions,
@@ -52,7 +52,7 @@ export type CreateAgentOptions = AgentConfigEntry<AgentTool> & {
 const AGENT_NAME = 'agent';
 
 /** Creates an agent over `context` with its own model and options. */
-export function createAgent(context: CoreContext, options: CreateAgentOptions): Agent {
+export function createAgent(context: Context, options: CreateAgentOptions): Agent {
   const internals = contextInternals(context);
   if (typeof options !== 'object' || options === null) throw new TestError('INVALID_ARGUMENT', 'createAgent options must be an object with a model');
   const { cache, ...entry } = options;

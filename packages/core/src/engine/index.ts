@@ -42,7 +42,7 @@ export { appleUserDefaults, checkLaunchArguments } from '../internal/launch-argu
 export { validateJsonValue, type JsonValueRules } from '../internal/json-value.ts';
 export { describePattern, matchesText, toTextPattern } from '../internal/text.ts';
 export { resolveExpression, shownText, type ResolveExpressionOptions } from './resolve.ts';
-export type { TextMatch } from '../types.ts';
+export type { TestContext, TestWindowContext, TextMatch } from '../types.ts';
 export { raceAbort } from './timing.ts';
 export { isProviderRecording, stopProviderRecording } from './recording.ts';
 export type {

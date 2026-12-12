@@ -37,7 +37,7 @@ console.log(await context.screen.getByTestId('sale-price').textContent());
 
 | Function | Returns |
 | --- | --- |
-| [`launch`](#launch) | `Promise<CoreContext>` |
+| [`launch`](#launch) | `Promise<Context>` |
 | [`secrets`](#secrets) | `{ get(name): Secret }` |
 
 #### `launch`
@@ -196,12 +196,15 @@ await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
 
 Available from `@e2e-dev/core` 0.27.0.
 
-What `launch` and `create()` return: the [`context`](/reference/context) of
-a test, without its `name` or `target`. The engine's
-members are flat on it: `context.cookies()` with `web()`,
-`context.setLocale()` with `mobile()`, `context.closeApp()` with
-`desktop()`. Its type is `CoreContext<Engine>`, such as
-`CoreContext<WebEngine>`.
+`launch()` and `create()` return a `Context<Engine>`. TypeScript infers
+the engine, so `launch(web())` gives you `context.cookies()` and
+`launch(mobile(...))` gives you `context.setLocale()`. Import `Context`
+from `@e2e-dev/core` for a helper that works with every engine, or use
+`Context<WebEngine>` for one that needs browser methods.
+
+The [test fixture](/reference/context#types) uses `Context` from `e2e`.
+It has `name` and `target`, and its `create()` takes a required name and an
+optional saved session. Only launched contexts expose `storage`.
 
 | Member | Returns |
 | --- | --- |
@@ -211,7 +214,7 @@ members are flat on it: `context.cookies()` with `web()`,
 | `platform` | `string` |
 | `metadata` | the engine's |
 | [`storage`](#storage) | `ContextStorage` |
-| [`create`](#create) | `Promise<CoreContext>` |
+| [`create`](#create) | `Promise<Context>` |
 | [`close`](#close) | `Promise<void>` |
 
 - `platform` is `web`, `ios`, `android`, or a custom engine's own label.

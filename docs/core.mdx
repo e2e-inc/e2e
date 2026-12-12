@@ -385,11 +385,11 @@ context per worker or test file.
 
     ```ts title="tests/fixtures.ts"
     import { test as base } from '@playwright/test';
-    import { launch, type CoreContext } from '@e2e-dev/core';
+    import { launch, type Context } from '@e2e-dev/core';
     import { mobile, type MobileEngine } from '@e2e-dev/mobile/engine';
     import { gateway } from 'ai';
 
-    type Device = CoreContext<MobileEngine>;
+    type Device = Context<MobileEngine>;
 
     export const test = base.extend<{ device: Device }, { e2eDevice: Device }>({
       e2eDevice: [async ({}, use) => {
@@ -431,12 +431,12 @@ context per worker or test file.
 
     ```ts title="tests/checkout.test.ts"
     import { expect, test as base } from 'vitest';
-    import { launch, type CoreContext } from '@e2e-dev/core';
+    import { launch, type Context } from '@e2e-dev/core';
     import { createAgent } from '@e2e-dev/core/agent';
     import { web, type WebEngine } from '@e2e-dev/web/engine';
     import { gateway } from 'ai';
 
-    const test = base.extend<{ shop: CoreContext<WebEngine> }>({
+    const test = base.extend<{ shop: Context<WebEngine> }>({
       shop: [async ({}, use) => {
         await using shop = await launch(web(), { app: { url: 'http://127.0.0.1:3000' } });
         await use(shop);

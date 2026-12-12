@@ -24,7 +24,7 @@ import {
   type App,
   type ArtifactStore,
   type AsyncExpectation,
-  type Context,
+  type Context as TestContext,
   type E2EConfig,
   type ExecutorVerb,
   type FinishedRun,
@@ -111,8 +111,8 @@ import { opencodeConsole } from '../../src/oauth/opencode-console.ts';
 import {
   createAgent as createCoreAgent, type CacheStore as CoreCacheStore, type CreateAgentOptions, type StepExecutor as CoreStepExecutor,
 } from '@e2e-dev/core/agent';
-import { launch, secrets as coreSecrets, type CoreContext, type Secrets as CoreSecrets } from '@e2e-dev/core';
-import { web as webEngine, type FrameScreen, type WebScreen } from '@e2e-dev/web';
+import { launch, secrets as coreSecrets, type Context, type WindowContext, type Secrets as CoreSecrets } from '@e2e-dev/core';
+import { web as webEngine, type FrameScreen, type WebFixtures, type WebScreen } from '@e2e-dev/web';
 import type { WindowScreen } from '@e2e-dev/core';
 import { engineBrand, expectationBrand, locatorBrand, secretBrand } from '@e2e-dev/core/lib/internal/brands';
 import { defineEngine } from '../../src/engine/index.ts';
@@ -1223,7 +1223,13 @@ test('uses its context', { session: 'author', sessions: ['reviewer'] }, async ({
   context.screen satisfies Screen;
   context.agent satisfies Agent;
   const reviewer = await context.create({ name: 'reviewer', session: 'reviewer' });
-  reviewer satisfies Context;
+  reviewer satisfies TestContext;
+  // @ts-expect-error only a launched context exposes storage
+  void reviewer.storage;
+  // @ts-expect-error the runner requires a name
+  await context.create();
+  // @ts-expect-error the runner restores a named session
+  await context.create({ name: 'guest', storage: new Blob() });
   await reviewer.close();
   // @ts-expect-error a context needs a name
   await context.create({ session: 'reviewer' });
@@ -2247,7 +2253,7 @@ defineEngine({ name: 'tooled', version: '1.0.0', platform: 'web', start: startEx
 void (gadgetEngine satisfies EngineHandle);
 // launch() opens a context typed with the engine's members, flat.
 const gadgetSession = await launch(gadgetEngine);
-void (gadgetSession satisfies CoreContext<typeof gadgetEngine>);
+void (gadgetSession satisfies Context<typeof gadgetEngine>);
 await gadgetSession.gadget.poke('typed without an argument');
 void (gadgetSession.screen satisfies Screen);
 void (gadgetSession.agent satisfies Agent);
@@ -2268,7 +2274,7 @@ const steppedSession = await launch(steppedEngine);
 void (steppedSession.poke('typed') satisfies Promise<void>);
 // @ts-expect-error a step's member takes the arguments its run takes after the call
 void steppedSession.poke(1);
-const plainSession: CoreContext = gadgetSession;
+const plainSession: Context = gadgetSession;
 // @ts-expect-error a context typed by no engine has no engine members
 void plainSession.gadget;
 void launch(gadgetEngine, { storage: new Blob(), agents: { default: { model } }, cache: 'read-only', secrets: { TOKEN: 'secret-value' } });
@@ -2393,6 +2399,14 @@ void (true satisfies (Exclude<import('e2e/engine').LocatorActionKind, (typeof im
 
 // An engine's extension types its screens and app too, so launch() and a config's test.extend read them without a hand-written type.
 const webSession = await launch(webEngine());
+const plainWeb: Context = await launch(webEngine());
+void ((await plainWeb.create()).storage.get() satisfies Promise<Blob>);
+void (webSession satisfies WindowContext<WebScreen>);
+void ((await webSession.create()).newScreen() satisfies Promise<WebScreen>);
+// @ts-expect-error a launched context has no configured target
+void webSession.target;
+// @ts-expect-error saved test sessions belong to the runner
+await webSession.create({ name: 'guest', session: 'saved' });
 // web() refuses a launch() without app.url, so its context's baseUrl is a string.
 void (webSession.app.baseUrl satisfies string);
 void new URL('/api', webSession.app.baseUrl);
@@ -2418,6 +2432,12 @@ test.extend<{}, {}, typeof webConfig>()('reads the web screens', async ({ app, c
   void (tab.locator('#save') satisfies Locator);
   void (tab.frameLocator('iframe') satisfies FrameScreen);
   void (context.screen satisfies WebScreen);
+  void (context satisfies WebFixtures['context']);
+  const guest = await context.create({ name: 'guest', session: 'signed-in' });
+  void (guest satisfies WebFixtures['context']);
+  void (guest.app.baseUrl satisfies string);
+  // @ts-expect-error a web test fixture has no storage API
+  void guest.storage;
 });
 // An engine whose app opens windows, as desktop() and electron() hold them: screens() and waitForScreen(), but no newScreen().
 declare const windowsWorker: EngineWorker<EngineExtension<{}, {}, {}, {}, true>>;

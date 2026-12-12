@@ -7,7 +7,7 @@
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { launch, type CoreContext } from '@e2e-dev/core';
+import { launch, type Context } from '@e2e-dev/core';
 import { MAX_TIMER_MS } from '@e2e-dev/core/lib/internal/time';
 import { web } from '@e2e-dev/web';
 import { createFakeEngine, FAKE_APP, type RecordedOperation } from '../helpers/fake-engine.ts';
@@ -61,7 +61,7 @@ describe('timeout: 0 on an engine with no session deadline', { timeout: 120_000 
     await app?.close();
   });
 
-  async function inSession<Engine extends Parameters<typeof launch>[0]>(engine: Engine, appKey: NonNullable<Parameters<typeof launch>[1]>['app'], body: (context: CoreContext<Engine>) => Promise<void>) {
+  async function inSession<Engine extends Parameters<typeof launch>[0]>(engine: Engine, appKey: NonNullable<Parameters<typeof launch>[1]>['app'], body: (context: Context<Engine>) => Promise<void>) {
     await using context = await launch(engine, { app: appKey, cwd: dir });
     await body(context);
   }

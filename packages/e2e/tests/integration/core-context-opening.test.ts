@@ -2,7 +2,7 @@
 import { mkdirSync, mkdtempSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { launch, type CoreContext } from '@e2e-dev/core';
+import { launch, type Context } from '@e2e-dev/core';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 
@@ -26,7 +26,7 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     for (const opened of launched) await opened.close().catch(() => undefined);
   });
 
-  async function host<Engine extends Parameters<typeof launch>[0]>(engine: Engine, options: Parameters<typeof launch>[1] = {}): Promise<CoreContext<Engine>> {
+  async function host<Engine extends Parameters<typeof launch>[0]>(engine: Engine, options: Parameters<typeof launch>[1] = {}): Promise<Context<Engine>> {
     const opened = await launch(engine, { cwd: dir, ...options });
     launched.push(opened);
     return opened;
@@ -153,7 +153,7 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
 
   it('closes a sibling whose engine members were being built when the first context was disposed of', async () => {
     let disposing: Promise<void> | undefined;
-    let first: CoreContext | undefined;
+    let first: Context | undefined;
     const fake = createFakeEngine({
       extend: () => (handle) => {
         // The dispose starts while the sibling's members are built.

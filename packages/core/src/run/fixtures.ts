@@ -20,7 +20,7 @@ import { sessionRecordings } from './recordings.ts';
 import { resolveSecretValue, sessionLedger } from './secrecy.ts';
 import { baseUrlOf } from '../internal/urls.ts';
 import { engineStepFactory } from './engine-steps.ts';
-import { createContext, createLaunchedContext, createSessionContext, ownScreen, type ContextMaker, type ContextOwnerParts, type ContextParts, type LaunchedContext, type OwnerlessContext, type OwnScreen, type ScreenMembers } from './context.ts';
+import { createContext, createLaunchedContext, createSessionContext, ownScreen, type ContextMaker, type ContextOwnerParts, type ContextParts, type OwnerlessContext, type OwnScreen, type ScreenMembers } from './context.ts';
 import { createContextStorage } from './context-storage.ts';
 import { FIRST_SCREEN } from '../engine/contract.ts';
 import { DEPRECATED_CONTEXT_ALIASES } from '../internal/context-aliases.ts';
@@ -31,7 +31,8 @@ import { createScreen, type ScreenContext, type SecretResolver } from '../locato
 import { resolveAgentTools, resolveTools } from '../config/agent.ts';
 import type { ResolvedAgentConfig, ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import { launchesPinnedApp } from '../config/targets.ts';
-import type { Agent, AgentTool, App, AppScreenshotOptions, CommandConfig, Context, FixtureScope, RecordingOptions, SetupSession, TestFixtures } from '../types.ts';
+import type { Context } from '../types/context.ts';
+import type { Agent, AgentTool, App, AppScreenshotOptions, CommandConfig, FixtureScope, RecordingOptions, SetupSession, TestContext, TestFixtures } from '../types.ts';
 import type { StepRecord, StepRecorder } from './steps.ts';
 
 export interface ArtifactSink {
@@ -136,11 +137,11 @@ export type ContextOwner =
   | { readonly kind: 'test'; readonly contexts: ContextMaker }
   | { readonly kind: 'made'; readonly contexts: ContextMaker; readonly name: string; readonly key: string; close(): Promise<void> }
   | { readonly kind: 'none' }
-  | ({ readonly kind: 'launched'; agent(runtime: AgentContext): Agent } & Omit<ContextOwnerParts<LaunchedContext>, 'agent'>);
+  | ({ readonly kind: 'launched'; agent(runtime: AgentContext): Agent } & Omit<ContextOwnerParts<Context>, 'agent'>);
 
 /** Builds the lazy fixture graph for one attempt. */
-export interface AttemptFixtures {
-  readonly fixtures: TestFixtures & { readonly session: SetupSession };
+export interface AttemptFixtures<Client extends TestContext | Context = TestContext> {
+  readonly fixtures: Omit<TestFixtures, 'context'> & { readonly context: Client; readonly session: SetupSession };
   /** The runtime behind `fixtures.agent`, for a host that opens steps itself (`e2e mcp`). */
   readonly agentRuntime: AgentContext;
   /** What the engine adds to `context` (`EngineExtension.context`), built on first read. */
@@ -218,7 +219,9 @@ export function pinnedEngine(engine: LocatorEngine): LocatorEngine {
   return engine.session.windows.addressable ? engine.onScreen(FIRST_SCREEN) : engine;
 }
 
-export function createFixtures(environment: AttemptEnvironment): AttemptFixtures {
+/** Builds lazy fixtures with the context selected by the attempt owner. */
+export function createFixtures<Owner extends ContextOwner>(environment: AttemptEnvironment & { readonly contextOwner: Owner }): AttemptFixtures<Owner extends { kind: 'launched' } ? Context : TestContext>;
+export function createFixtures(environment: AttemptEnvironment): AttemptFixtures<TestContext | Context> {
   const ledger = sessionLedger(environment.session, environment.config.allSecrets);
   const secrets: SecretResolver = {
     resolve: (secret) => resolveSecretValue(secret, environment.config, ledger),
@@ -333,26 +336,31 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
 
   // A test's `screen` and `app` stay on the first screen; the agent and the engine's context members go to the focused one.
   const pinned = pinnedScreenContext(screenContext);
-  const fixtures = {} as AttemptFixtures['fixtures'];
+  const fixtures = {};
+  installFixtureGetters(fixtures, () => context);
   const screenMembers = engineScreenMembers(environment, extension);
   const context: CoreFixtureContext = {
     environment, engine, screenContext, pinned, agentRuntime, fixtures, extension, screenMembers,
     builtInScreen: lazily(() => ownScreen(pinned, screenMembers)),
   };
-  const factories: Record<string, () => unknown> = {};
-  for (const [name, fixture] of Object.entries(CORE_FIXTURES)) {
-    factories[name] = 'ofWorker' in fixture ? () => fixture.ofWorker({ target: environment.target, services: environment.services ?? {} }) : () => fixture.create(context);
-  }
-  // Accessors: a fixture is built on first touch, whether or not the test body reaches it, and kept.
-  for (const [name, create] of Object.entries(factories)) {
-    Object.defineProperty(fixtures, name, { enumerable: true, get: lazily(create) });
-  }
   // Not enumerable, so a spread of the fixtures leaves the deprecated aliases out. One the engine does not keep reads undefined, as ConfigFixtures types it.
   for (const name of DEPRECATED_CONTEXT_ALIASES) {
     Object.defineProperty(fixtures, name, { enumerable: false, get: () => engineAliases()[name] });
   }
 
   return { fixtures, agentRuntime, engineMembers, engineAliases };
+}
+
+/** Installs every built-in getter before the fixture graph can read itself. */
+function installFixtureGetters(fixtures: object, context: () => CoreFixtureContext): asserts fixtures is CoreFixtureValues {
+  for (const [name, fixture] of Object.entries(CORE_FIXTURES)) {
+    const get = lazily(() => {
+      const own = context();
+      if ('ofWorker' in fixture) return fixture.ofWorker({ target: own.environment.target, services: own.environment.services ?? {} });
+      return fixture.create(own);
+    });
+    Object.defineProperty(fixtures, name, { enumerable: true, get });
+  }
 }
 
 /** How long a core fixture lives: one test attempt or the worker. */
@@ -376,8 +384,8 @@ interface CoreFixtureContext {
   readonly screenMembers: ScreenMembers;
 }
 
-/** The attempt's fixtures as they are built: `context` is the trimmed one of a `launch()` context (`ContextOwner`), which types it itself. */
-type CoreFixtureValues = Omit<AttemptFixtures['fixtures'], 'context'> & { readonly context: Context | LaunchedContext };
+/** The owner determines whether the attempt builds a test fixture or a launched context. */
+type CoreFixtureValues = AttemptFixtures<TestContext | Context>['fixtures'];
 
 /**
  * What the engine adds to each window screen (`EngineExtension.screen`),

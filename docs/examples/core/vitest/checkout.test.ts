@@ -1,10 +1,10 @@
 import { expect, test as base } from 'vitest';
-import { launch, type CoreContext } from '@e2e-dev/core';
+import { launch, type Context } from '@e2e-dev/core';
 import { createAgent } from '@e2e-dev/core/agent';
 import { web, type WebEngine } from '@e2e-dev/web/engine';
 import { gateway } from 'ai';
 
-const test = base.extend<{ shop: CoreContext<WebEngine> }>({
+const test = base.extend<{ shop: Context<WebEngine> }>({
   shop: [async ({}, use) => {
     await using shop = await launch(web(), { app: { url: 'http://127.0.0.1:3000' } });
     await use(shop);
