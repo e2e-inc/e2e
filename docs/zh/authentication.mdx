@@ -29,7 +29,7 @@ import { Video } from '../snippets/video.jsx';
 import { test } from '@e2e-dev/web';
 import { expect, credentials } from 'e2e';
 
-test.setup('authenticate as admin', { sessions: ['admin'] }, async ({ app, screen, session, browser }) => {
+test.setup('authenticate as admin', { sessions: ['admin'] }, async ({ app, screen, session, context }) => {
   const admin = credentials.user('admin');
 
   await app.open('/login');
@@ -37,7 +37,7 @@ test.setup('authenticate as admin', { sessions: ['admin'] }, async ({ app, scree
   await screen.getByLabel('Password').fill(admin.password);
   await screen.getByRole('button', 'Sign in').tap();
 
-  await expect(browser).toHaveURL('/dashboard');
+  await expect(context).toHaveURL('/dashboard');
   await expect(screen.getByRole('status', 'Greeting')).toContainText('admin');
 
   await session.save('admin');
@@ -51,10 +51,10 @@ test.setup('authenticate as admin', { sessions: ['admin'] }, async ({ app, scree
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('the dashboard opens directly', { session: 'admin' }, async ({ app, screen, browser }) => {
+test('the dashboard opens directly', { session: 'admin' }, async ({ app, screen, context }) => {
   await app.open('/dashboard');
 
-  await expect(browser).toHaveURL('/dashboard');
+  await expect(context).toHaveURL('/dashboard');
   await expect(screen.getByRole('status', 'Greeting')).toHaveText(
     'Welcome back, admin!',
   );
@@ -76,7 +76,7 @@ test('the dashboard opens directly', { session: 'admin' }, async ({ app, screen,
 | 每个会话名只能由一个准备测试声明 | 收集错误 |
 | 准备测试函数体必须保存它声明的每个名称 | 会话契约失败 |
 | 不要保存未声明的会话名 | 会话契约失败 |
-| 测试目标的引擎必须支持保存和恢复状态 | 测试运行前发生收集错误（按尝试租用的云浏览器无法保存会话） |
+| 测试目标的引擎必须支持保存和恢复状态 | 准备测试在保存时会因 `UNSUPPORTED_CAPABILITY` 而失败（按尝试租用的云浏览器无法保存会话） |
 
 如果准备测试失败，依赖其会话的测试会被跳过，而独立测试会继续运行。
 
@@ -175,7 +175,7 @@ await agent.act('Connect Stripe with the given key', {
 
 `secrets` 条目可以填入任何可编辑的输入框，请求未配置的机密值会导致步骤失败。由于普通输入框不像密码字段那样会被遮盖，只要值在输入框中可见，截图（包括发送给模型的截图）就会显示该值。`credentials.admin` 和 `secrets.admin` 位于不同的命名空间中。
 
-你也可以将 `secrets.get()` 传给支持它的引擎选项，例如 [`basicAuth`](/web#protected-previews)。参阅[引擎选项中的机密值](/reference/security#secrets-in-app-basicauth)。
+你也可以将 `secrets.get()` 传给应用的 [`basicAuth`](/web#protected-previews)。参阅 [`app.basicAuth` 中的机密值](/reference/security#secrets-in-app-basicauth)。
 
 ## 为单次运行覆盖值
 
@@ -216,14 +216,14 @@ import { expect, credentials } from 'e2e';
 
 const PERSONAS = ['buyer', 'admin'] as const;
 
-test.setup('sign in each persona', { sessions: [...PERSONAS] }, async ({ app, screen, session, browser }) => {
+test.setup('sign in each persona', { sessions: [...PERSONAS] }, async ({ app, screen, session, context }) => {
   for (const name of PERSONAS) {
     const user = credentials.user(name);
     await app.open('/login');
     await screen.getByLabel('Username').fill(user.username);
     await screen.getByLabel('Password').fill(user.password);
     await screen.getByRole('button', 'Sign in').tap();
-    await expect(browser).toHaveURL('/dashboard');
+    await expect(context).toHaveURL('/dashboard');
     await session.save(name);
     await app.open('/logout');
   }

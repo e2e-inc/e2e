@@ -19,7 +19,7 @@ description: "@e2e-dev/e2b の e2b() と e2bBrowsers() プロバイダーを使�
 ## Android ターゲットを実行する
 
 各ワーカーには専用の Android サンドボックスが割り当てられます。約 15〜45 秒で、`.apk` をインストールした状態のサンドボックスが使えるようになります。
-プロバイダーは `device.installApp()` と同様に agent-device 経由で `.apk` をインストールし、
+プロバイダーは `context.installApp()` と同様に agent-device 経由で `.apk` をインストールし、
 実行終了時にサンドボックスを削除します。
 
 <Tip>

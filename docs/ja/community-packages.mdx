@@ -17,6 +17,18 @@ description: "e2e を拡張するサードパーティーのツール、エン�
 
 [npm](https://www.npmjs.com/package/e2e-cige) · [リポジトリとセットアップ](https://github.com/vivekkrishna/cige)
 
+### `e2e-cost`
+
+`report.json` から各エージェントステップのモデル使用量とリプレイキャッシュの結果を読み取り、実行をまたいで履歴を保持し、テスト・ステップごとの AI コスト、`agent.act` のリプレイ率、キャッシュミスを繰り返すステップのレポートを出力するレポーターです。各検出項目には修正案が付きます。保存済みレポート用の `e2e-cost analyze` CLI も含まれます。
+
+```ts
+reporters: ['list', costReporter({ runsPerDay: 30 })],
+```
+
+メンテナー: [Pratik Mahalle](https://github.com/pratik-mahalle)。バージョン `0.1.1`（2026 年 12 月 9 日公開）は `e2e >=0.26.0 <1` を宣言しています。
+
+[npm](https://www.npmjs.com/package/e2e-cost) · [リポジトリとセットアップ](https://github.com/pratik-mahalle/e2e-cost)
+
 ### `@appduct/e2e`
 
 テストフィクスチャやエージェントステップから、MCP 経由でアプリの Appduct ツールを呼び出します。Web、iOS シミュレーター、Android エミュレーターのターゲットに対応します。

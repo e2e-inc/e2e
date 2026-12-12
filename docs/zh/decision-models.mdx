@@ -177,7 +177,7 @@ const executor = decisionExecutor({
 
 ## 限制
 
-- 没有 `navigate` 工具：在应用内点击链接，将 URL 写在测试代码中（`app.open`、`browser.goto`）。
+- 没有 `navigate` 工具：在应用内点击链接，将 URL 写在测试代码中（`app.open`、`context.goto`）。
 - 不支持多选 `listbox` 或 `scrollUntil`，且 `type_at` 不会先清空绘制的字段（适合空字段）。
 - 文本模型看不到截图，因此无法读取仅以绘制像素呈现的指令（例如画布上的提示）。
 - 每次决策调用和文本调用都计入 `maxModelCalls`。

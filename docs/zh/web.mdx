@@ -104,7 +104,7 @@ app: {
 设置 `headers` 会关闭浏览器的 HTTP 缓存并阻止 Service Worker。
 </Note>
 
-对于 HTTP 基本身份验证，使用 `basicAuth`。它会响应来自 `app.url` 以及 `credentialOrigins` 中任意源的 `401`（在 WebKit 上，如果其中之一使用默认端口或 IPv6 主机，则会响应任意源）。在 `secrets` 中声明密码并传入 `secrets.get(name)`，这样 e2e 就不会让它出现在报告、日志和模型输入中：
+对于 HTTP 基本身份验证，请设置 `app.basicAuth`。它会响应来自 `app.url` 以及 `credentialOrigins` 中任意源的 `401`（在 WebKit 上，如果其中之一使用默认端口或 IPv6 主机，则会响应任意源）。在 `secrets` 中声明密码并传入 `secrets.get(name)`，这样 e2e 就不会让它出现在报告、日志和模型输入中：
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -114,21 +114,22 @@ import { web } from '@e2e-dev/web';
 export default {
   targets: [
     {
-      engine: web({
+      engine: web(),
+      app: {
+        url: 'https://staging.example.com',
         basicAuth: { username: 'preview', password: secrets.get('previewPassword') },
-      }),
-      app: { url: 'https://staging.example.com' },
+      },
     },
   ],
   secrets: { previewPassword: () => process.env.PREVIEW_PASSWORD ?? '' },
 } satisfies E2EConfig;
 ```
 
-普通字符串密码也可使用，但只有 `secrets.get()` 密码会被脱敏。
+普通字符串密码也可使用，并会以相同方式脱敏。在 `e2e` 0.27.0 与 `@e2e-dev/web` 0.18.0 之前，`basicAuth` 是 `web()` 的选项。
 
 ## 视口
 
-在测试目标上设置视口，以该尺寸运行测试套件；也可以在测试中调用 `browser.setViewport()`。智能体通过 [`resize_viewport`](/reference/agent#action-tools) 工具调整尺寸。
+在测试目标上设置视口，以该尺寸运行测试套件；也可以在测试中调用 `context.setViewport()`。智能体通过 [`resize_viewport`](/reference/agent#action-tools) 工具调整尺寸。
 
 ### 每个测试目标使用一种尺寸
 
@@ -173,21 +174,21 @@ export default {
 { name: 'window', engine: web({ viewport: null }), app }
 ```
 
-本地有头模式启动时会打开一个小窗口。托管浏览器使用你向服务请求的窗口尺寸。`browser.setViewport` 仍然有效。
+本地有头模式启动时会打开一个小窗口。托管浏览器使用你向服务请求的窗口尺寸。`context.setViewport` 仍然有效。
 
 ### 在测试中调整尺寸
 
-`browser.setViewport` 会调整页面尺寸，并在本次尝试剩余期间保持该尺寸，即使调用 `app.restart()` 和 `app.clearState()` 后也是如此。当一个测试要检查调整尺寸前后的布局时，可以使用它：
+`context.setViewport` 会调整页面尺寸，并在本次尝试剩余期间保持该尺寸，即使调用 `app.restart()` 和 `app.clearState()` 后也是如此。当一个测试要检查调整尺寸前后的布局时，可以使用它：
 
 ```ts
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('the menu collapses on a narrow screen', async ({ app, screen, browser }) => {
+test('the menu collapses on a narrow screen', async ({ app, screen, context }) => {
   await app.open('/');
   await expect(screen.getByRole('navigation')).toBeVisible();
 
-  await browser.setViewport({ width: 390, height: 844 });
+  await context.setViewport({ width: 390, height: 844 });
   await expect(screen.getByRole('button', 'Menu')).toBeVisible();
   await expect(screen.getByRole('navigation')).toBeHidden();
 });

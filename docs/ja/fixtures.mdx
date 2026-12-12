@@ -84,22 +84,22 @@ export const test = base.extend<{ cleanData: void }>({
 
 ## 組み込みフィクスチャを拡張する
 
-`app` や `device` などの組み込みフィクスチャと同じ名前をフィクスチャに付けると、その前後でコードを実行できます。関数の中では、その名前は組み込みフィクスチャを指します。その名前を指定したテストとフックは、`use` に渡した値を受け取ります。
+`app` や `screen` などの組み込みフィクスチャと同じ名前をフィクスチャに付けると、その前後でコードを実行できます。関数の中では、その名前は組み込みフィクスチャを指します。その名前を指定したテストとフックは、`use` に渡した値を受け取ります。
 
 ```ts title="tests/fixtures.ts"
 export const test = base.extend({
-  device: async ({ device }, use) => {
-    await device?.setPermission('camera', 'deny');
-    await use(device);
+  app: async ({ app }, use) => {
+    await app.open('/dashboard');
+    await use(app);
   },
 });
 ```
 
-この上書きはテストフィクスチャになるため、`device` を使うテストごとに実行されます。ワーカーごとに 1 回だけ実行して `beforeAll` でも使うには、`[fn, { scope: 'worker' }]` として定義してください。[フィクスチャの拡張](/reference/test#extending-a-fixture)を参照してください。
+この上書きはテストフィクスチャになるため、`app` を使うテストごとに実行されます。[フィクスチャの拡張](/reference/test#extending-a-fixture)を参照してください。
 
 ## ひとつのテストを Web とモバイルで実行する
 
-エンジンのフィクスチャが異なる複数のターゲットで、同じテストを実行できます。たとえば、Web と iOS のターゲットを持つ設定では、Web 上で `device` は `undefined` になります。
+エンジンのフィクスチャが異なる複数のターゲットで、同じテストを実行できます。たとえば、Web と iOS のターゲットを持つ設定では、Web 上で `context.clearKeychain` は `undefined` になります。
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -116,7 +116,7 @@ export default {
 
 設定の推論された型を保つには、`as const satisfies E2EConfig` または [`defineConfig`](/reference/config#defineconfig) を使います。`const config: E2EConfig` のような型注釈を付けると、`typeof config` が単なる `E2EConfig` になり、ターゲットの型が推論されません。その型を `test.extend<{}, {}, typeof config>()` に渡すと型エラーになります。
 
-`test.extend` の 3 番目の型引数に `typeof config` を渡します。`platform === 'ios'` を確認すると、`device` の型が `Device` に絞り込まれます。
+`test.extend` の 3 番目の型引数に `typeof config` を渡します。`context.platform === 'ios'` を確認すると、`context` の型がデバイス用メソッドを備えた iOS ターゲットのものに絞り込まれます。
 
 ```ts title="tests/fixtures.ts"
 import { test as base } from 'e2e';
@@ -124,9 +124,9 @@ import type config from '../e2e.config.ts';
 
 export const test = base.extend<{ signedOut: void }, {}, typeof config>({
   /** Signs the app out. On iOS, the keychain is cleared first, since `app.clearState()` doesn't clear it. */
-  signedOut: async ({ app, platform, device }, use) => {
-    if (platform === 'ios') {
-      await device.clearKeychain();
+  signedOut: async ({ app, context }, use) => {
+    if (context.platform === 'ios') {
+      await context.clearKeychain();
     }
 
     await app.clearState();
@@ -140,12 +140,10 @@ export const test = base.extend<{ signedOut: void }, {}, typeof config>({
 ```ts title="tests/menu.e2e.ts"
 import { test } from './fixtures.ts';
 
-test('closes the menu with Escape', { platforms: ['web'] }, async ({ browser }) => {
-  await browser.keyboard.press('Escape');
+test('closes the menu with Escape', { platforms: ['web'] }, async ({ context }) => {
+  await context.keyboard.press('Escape');
 });
 ```
-
-[`device` を拡張](#extend-a-built-in-fixture)した場合、上書き関数は Web でも `device` が `undefined` の状態で呼び出されます。
 
 ## ワーカー内でフィクスチャを共有する
 
@@ -166,7 +164,7 @@ export const test = base.extend<{}, { database: Database }>({
 共有するワーカーフィクスチャは、テストファイルがインポートするモジュールで宣言してください。ランナーは、テストが失敗した後や、直列実行グループ・セットアップテストごとにテストファイルを読み込み直し、Node.js ではフックを登録するためにモジュールを読み込み直します。各ランタイムでの再読み込みの挙動は次のとおりです。
 
 - Node.js では、フィクスチャの登録を同期的に保ってください。フィクスチャのモジュールまたはその依存関係にトップレベルの `await` があると、先のインスタンスがまだ有効なまま、再読み込み時にもう一度セットアップが走ることがあります。非同期のセットアップはフィクスチャ関数の中で `await` してください。再読み込みで維持されるのはフィクスチャの値でありモジュールの変数ではないため、テストへ渡す共有状態はフィクスチャの値経由で渡してください。
-- Node.js では、URL クエリやフラグメントが異なる ES モジュールのインポートは、それぞれ別々のフィクスチャインスタンスを持ちます。同じプロセス内の古いバージョンの e2e が先にモジュールローダーを登録していた場合、ワーカーフィクスチャはファイルパス単位で管理されるため、それらのインポートが 1 つのインスタンスを共有することがあります。バージョン混在時のケースは[ワーカーフィクスチャ](/reference/test#worker-fixtures)を参照してください。
+- Node.js では、URL クエリやフラグメントが異なる ES モジュールのインポートは、それぞれ別々のフィクスチャインスタンスを持ちます。
 - Node.js では、読み込みごとにモジュールの URL を異なる形へ書き換える別のモジュール `resolve` フックがあると、先のインスタンスがまだ有効なままフィクスチャが再度セットアップされることがあります。避けるべきケースは[ワーカーフィクスチャ](/reference/test#worker-fixtures)を参照してください。
 - Bun では、テストファイル内で宣言されたワーカーフィクスチャは、Bun がファイルを読み込み直すたびに新しいインスタンスになります。古いインスタンスはワーカーが終了するまでセットアップされたまま残ります。
 
@@ -180,7 +178,7 @@ test.beforeEach(async ({ screen, project }) => {
 });
 ```
 
-`beforeAll` と `afterAll` が受け取るのは、ワーカーフィクスチャだけです。デバイスはテスト間で状態を保つため、モバイルでは組み込みフィクスチャの `device`、`app`、`screen` もワーカーフィクスチャです。ブラウザのテストは新しいコンテキストで始まるため、UI のセットアップは `beforeEach` に置いてください。各[組み込みフィクスチャ](/reference/test#fixtures)のスコープを参照してください。
+`beforeAll` と `afterAll` が受け取るのはワーカーフィクスチャだけで、`app`、`screen`、`context` は決して含まれないため、UI のセットアップは `beforeEach` に置いてください。各[組み込みフィクスチャ](/reference/test#fixtures)のスコープを参照してください。
 
 ## フィクスチャが失敗した場合
 

@@ -52,7 +52,7 @@ describe('checkout', { tags: ['billing'] }, () => {
 `describe` と 4 つのフックはトップレベルからもエクスポートされます。`test.describe`、`test.beforeEach` などと同じ関数です。`import { describe, beforeEach, test } from 'e2e'` のように使えます。
 
 - `e2e` からインポートしたテストごとのフックには、すべてのエンジンが持つ[組み込みフィクスチャ](#fixtures)の型が付きます。
-- `@e2e-dev/web`、`@e2e-dev/mobile`、`@e2e-dev/desktop`、`@e2e-dev/electron` は、それぞれ `browser`、`device`、`desktop`、`electron` フィクスチャの型を付けた `test`、`describe`、4 つのフックをエクスポートします。テストファイルは 1 つのインポート元から登録できます。
+- `@e2e-dev/web`、`@e2e-dev/mobile`、`@e2e-dev/desktop`、`@e2e-dev/electron` は、それぞれの `context`（Web の `context.cookies()` やデバイスの `context.setLocale()` など）と `screen` の型を付けた `test`、`describe`、4 つのフックをエクスポートします。テストファイルは 1 つのインポート元から登録できます。
 - 独自のフィクスチャで拡張した `test` では、`test.beforeEach` を通して登録したフックから、それらのフィクスチャを使えます。
 
 モジュールの評価中以外にテスト、グループ、フックを登録すると、`COLLECTION_ERROR` をスローします。完全な宣言は[型](#types)にあります。
@@ -65,9 +65,9 @@ describe('checkout', { tags: ['billing'] }, () => {
 import { describe, test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('app opens', async ({ app, browser }) => {
+test('app opens', async ({ app, context }) => {
   await app.open();
-  await expect(browser).toHaveURL('/');
+  await expect(context).toHaveURL('/');
 });
 
 test('checks out', { tags: ['billing'], retries: 2, timeout: 60_000 }, async ({ app }) => {
@@ -382,16 +382,16 @@ export interface SetupSession {
 
 ```ts
 import { test as base } from 'e2e';
-import type { Device } from '@e2e-dev/mobile';
+import type { MobileFixtures } from '@e2e-dev/mobile';
 
-export const test = base.extend<{ device: Device }>(); // types only
+export const test = base.extend<MobileFixtures>(); // types only
 ```
 
 - 引数なしの `extend` は型だけを絞り込みます。実行時には同じ `test` を返し、エンジンが提供する組み込みフィクスチャの型を付けます。実行時のフィクスチャは、引き続きターゲットのエンジンから解決します。グローバルな `declare module` による拡張なしで、デバイス、デスクトップ、Web の API に型を付けられます。
 - 定義を渡すと、独自のフィクスチャを追加します。[独自のフィクスチャ](#your-own-fixtures)を参照してください。
 - 型引数は次の順序で指定します。
   1. テストフィクスチャ。
-  2. [ワーカーフィクスチャ](#worker-fixtures)。`beforeAll` と `afterAll` でも利用できます。`@e2e-dev/mobile` の `device`、`app`、`screen` はここに型指定されています。
+  2. [ワーカーフィクスチャ](#worker-fixtures)。`beforeAll` と `afterAll` でも利用できます。
   3. 設定の型（`typeof config`）。設定からフィクスチャの型を導出するために使います。[ターゲットをまたいだエンジンフィクスチャ](#engine-fixtures-across-targets)を参照してください。
 
 #### `describe`
@@ -528,9 +528,8 @@ test.afterEach(async ({ app }) => {
 スイートのインスタンスを準備するフックを登録します。そのインスタンスで初めてスコープに入るときに、1 回実行します。
 
 ```ts
-test.beforeAll(async ({ database, device }) => {
+test.beforeAll(async ({ database }) => {
   await database.seed();
-  await device.setPermission('camera', 'deny'); // a mobile target
 });
 ```
 
@@ -538,12 +537,10 @@ test.beforeAll(async ({ database, device }) => {
 
 受け取るのは[ワーカーフィクスチャ](#worker-fixtures)だけです。
 
-- そのターゲットでスコープがワーカーになる[組み込みフィクスチャ](#fixtures)。`platform`、`services` と、モバイルターゲットでは `device`、`app`、`screen` です。
+- スコープがワーカーになる[組み込みフィクスチャ](#fixtures)（`platform` と `services`）。
 - フックの登録に使った `test` のワーカーフィクスチャ。フックが指定したものと、`auto: true` で宣言したものをセットアップします。
 
-ブラウザターゲットでは、`browser`、`app`、`screen` はテストフィクスチャです。UI のセットアップは `beforeEach` に置いてください。
-
-モバイルターゲットでは、`beforeAll` と `afterAll` フックは何も起動しません。エンジンを開けない場合や、実行が中断された場合も、フックは実行します。その場合、`device`、`app`、`screen` を読み取ると、理由を示す例外をスローします。オープンに失敗した場合は、フェーズ `launch` の 1 件の実行エラーになります。
+`app`、`screen`、`context` はどのターゲットでもテストフィクスチャのため、スイートのフックがアプリを開くことはありません。UI のセットアップは `beforeEach` に置くか、構築した状態を [`test.setup`](#test-setup) で保存してください。`e2e` 0.27.0 から変更されました（それより前のリリースでは、モバイルの `beforeAll` と `afterAll` フックに `device`、`app`、`screen` が渡されていました）。
 
 スイートのフックが実行したステップは、どのテストの記録にも含まれません。失敗した場合、エラーにはそのフックのスコープが示されます。
 
@@ -752,7 +749,7 @@ test('checkout', { video: 'on' }, async ({ agent }) => {
 
 | エラー | 発生条件 |
 | --- | --- |
-| `UNSUPPORTED_ARTIFACT` | いずれかの試行を録画するモードで、ターゲットのエンジンが録画に対応しない場合。テスト開始前に、該当テスト名を示して失敗します。 |
+| `UNSUPPORTED_CAPABILITY` | 録画する試行が開いたときに、ハンドルが `artifacts.startVideo` を実装していない場合。 |
 
 #### `serial`
 
@@ -831,37 +828,35 @@ test.setup('authenticate', { sessions: ['member', 'admin'] }, async ({ session }
 
 ### フィクスチャ
 
-組み込みフィクスチャは、`test.extend` なしで `test` が持つフィクスチャです。すべてのエンジンに共通する 7 つと、ターゲットのエンジンが提供するものがあります。それぞれに、エンジンごとのスコープがあります。
+組み込みフィクスチャは、`test.extend` なしでどのエンジンでも `test` が持つ 8 つのフィクスチャです。エンジンが追加する機能は `context` と `screen` にフラットに配置されます。Web や bidi の `context.cookies()`、モバイルの `context.setLocale()`、デスクトップの `context.closeApp()`、Electron の `context.launch()` などです。
 
-| 組み込みフィクスチャ | 型 | Web | モバイル |
-| --- | --- | --- | --- |
-| [`agent`](/reference/agent) | `Agent` | テスト | テスト |
-| [`app`](/reference/app) | `App` | テスト | ワーカー |
-| [`screen`](/reference/screen) | `Screen` | テスト | ワーカー |
-| [`context`](/reference/context) | `Context` | テスト | テスト |
-| `platform` | `string` | ワーカー | ワーカー |
-| [`request`](/reference/request) | `APIRequest` | テスト | テスト |
-| [`services`](#services) | `Record<string, unknown>` | ワーカー | ワーカー |
-| [`session`](#test-setup) | `SetupSession` | テスト | テスト |
-| [`browser`](/reference/web) | `Browser` | テスト | - |
-| [`device`](/reference/mobile#device) | `Device` | - | ワーカー |
+| 組み込みフィクスチャ | 型 | スコープ |
+| --- | --- | --- |
+| [`agent`](/reference/agent) | `Agent` | テスト |
+| [`app`](/reference/app) | `App` | テスト |
+| [`screen`](/reference/screen) | `Screen` | テスト |
+| [`context`](/reference/context) | `Context` | テスト |
+| `platform` | `string` | ワーカー |
+| [`request`](/reference/request) | `APIRequest` | テスト |
+| [`services`](#services) | `Record<string, unknown>` | ワーカー |
+| [`session`](#test-setup) | `SetupSession` | テスト |
+
+`e2e` 0.27.0 から、`browser`、`device`、`desktop`、`electron` の各フィクスチャが担っていた機能は `context` に移り、`app` と `screen` はモバイルでもテストフィクスチャになりました。これら 4 つのフィクスチャは、対応するエンジンが維持しているターゲットでは非推奨のまま引き続き動作します。`async ({ browser })` は `context` と同じメンバーを持つオブジェクトを受け取ります。いずれも組み込み名であるため、フィクスチャ名のタイプミスは引き続き収集時に失敗します。`test.extend()` でこれらのいずれかを上書きすると、そのフィクスチャだけが置き換わり、`context` は変わりません。
 
 スコープによって、組み込みフィクスチャを使えるコードが決まります。
 
 - テストフィクスチャは、1 回のテスト試行に属します。テスト本体、`beforeEach`、`afterEach` が受け取ります。
 - ワーカーフィクスチャは、テストより長く存続します。`beforeAll`、`afterAll`、[ワーカーフィクスチャ](#worker-fixtures)も受け取ります。
 
-独自のエンジンでは、[`isolation`](/reference/engine#lifecycle) でスコープを設定します。
-
 `session` は `test.setup` の本体だけに渡されます。コアのフィクスチャの説明は [`TestFixtures`](#testfixtures) にあります。それ以外のフィクスチャは、[独自のフィクスチャ](#your-own-fixtures)です。
 
-エンジン固有のフィクスチャは、そのフィクスチャを持たないエンジンのターゲットでは `undefined` になります。[ターゲットをまたいだエンジンフィクスチャ](#engine-fixtures-across-targets)を参照してください。
+`context` のメンバーは、それを追加しないエンジンのターゲットでは `undefined` になります。エンジンが維持しない `device` などの非推奨の別名も同様です。[ターゲットをまたいだエンジンフィクスチャ](#engine-fixtures-across-targets)を参照してください。
 
 テスト本体、フック、フィクスチャ関数は、最初の引数の分割代入で、使うフィクスチャを指定します（`async ({ app, screen }) => {}`）。[`test.each`](#test-each) や [`test.for`](#test-for) の本体は、行のあとの引数で指定します。
 
 | エラー | 発生条件 |
 | --- | --- |
-| `COLLECTION_ERROR` | ターゲットで実行するテスト、またはそのフックが、設定内のどのターゲットにもないフィクスチャを指定した場合。テストはひとつも実行されません。 |
+| `COLLECTION_ERROR` | `beforeAll` や `afterAll` のフック、またはワーカーフィクスチャがテストフィクスチャ（`app`、`screen`、`context` など）を指定した場合。あるいは組み込みフィクスチャ、非推奨の別名、[独自のフィクスチャ](#your-own-fixtures)のいずれでもない名前（タイプミスなど）を指定した場合。テストはひとつも実行されません。 |
 | `COLLECTION_ERROR` | テスト本体、フック、フィクスチャ関数が、オブジェクト全体（`async (fixtures) => {}`）、残余プロパティ（`{ app, ...rest }`）、または計算プロパティを受け取る場合。パラメーターを読み取れないバインド済み関数（`fn.bind()`）の場合も同様です。 |
 
 <Note>
@@ -908,9 +903,9 @@ test('signing up sends one welcome email', async ({ app, screen, services }) => 
 import { test as base } from '@e2e-dev/web';
 
 export const test = base.extend<{ workspace: Workspace }>({
-  workspace: async ({ browser }, use) => {
+  workspace: async ({ context }, use) => {
     const workspace = await createWorkspace();
-    await signIn(browser, workspace);
+    await signIn(context, workspace);
     await use(workspace); // the hooks and the body run here
     await workspace.cleanup(); // teardown, after the body even when it failed
   },
@@ -970,23 +965,17 @@ export const test = base.extend<{}, { database: Database }>({
 - セットアップは、テストまたはスイートのフックが、そのフィクスチャか、それを指定するフィクスチャを初めて指定したときに、そのテストまたはフックのタイムアウト内で実行します。セットアップに失敗すると、そのテストまたはフックが失敗し、次のテストまたはフックが改めてセットアップします。
 - `[fn, { scope: 'worker', auto: true }]` は、指定の有無にかかわらず、その `test` から登録した最初のテストまたはスイートのフックでセットアップします。
 - 後処理は、ワーカーの終了時、エンジンを破棄する前に、最後にセットアップしたものから順に実行します。それぞれに `cleanupTimeout` があります。例外をスローした後処理は、フェーズ `cleanup` の実行エラーになります。
-- 参照できるのはワーカーフィクスチャだけです。そのターゲットでスコープがワーカーになる[組み込みフィクスチャ](#fixtures)、拡張元の `test` のワーカーフィクスチャ、同じ呼び出しで宣言したワーカーフィクスチャです。テストフィクスチャを指定すると `COLLECTION_ERROR` になります。
-- モバイルターゲットでは、ワーカーフィクスチャが受け取った `device`、`app`、`screen` は、呼び出した時点で実行中のテストまたはフックの中で動作します。フィクスチャがそのいずれかを指定していれば、後処理でもデバイスを操作できます。
+- 参照できるのはワーカーフィクスチャだけです。`platform`、`services`、拡張元の `test` のワーカーフィクスチャ、同じ呼び出しで宣言したワーカーフィクスチャです。`app` や `context` などのテストフィクスチャを指定すると `COLLECTION_ERROR` になります。
 - 共有するワーカーフィクスチャは、テストファイルからインポートするモジュールに置いてください。Node.js では、失敗後のモジュール再読み込みやフック登録のためにランナーが値を再利用できるよう、フィクスチャの登録を同期的に保ってください。フィクスチャのモジュールやその依存先にトップレベル `await` があると、先のインスタンスが有効なまま再読み込み時にもう一度セットアップが走ることがあります。非同期のセットアップはフィクスチャ関数の中で `await` してください。保持されるのはフィクスチャの値だけで、モジュールの変数ではありません。フックを登録するモジュールは、それをインポートするテストファイルごとに再評価されるため、共有する状態はフィクスチャの値を通してテストに渡してください。
 - 別のワーカーフィクスチャを指定するワーカーフィクスチャは、そのフィクスチャを `extend` で上書きする `test` ごとに（直接でも中間のフィクスチャ経由でも）別々のインスタンスを持ちます。`account` から作られる `client` は、`test` 用と `adminTest = test.extend({ account })` 用にそれぞれ 1 回ずつセットアップされ、各テストは自身のアカウントのクライアントを受け取ります。チェーン上で指定するすべてのフィクスチャを共有するテスト同士は、同じインスタンスを共有します。
-- Node.js では、同じ ES モジュールを異なる URL クエリやフラグメント付きでインポートすると、それぞれ独自のフィクスチャインスタンスを持ちます。同じプロセス内の古いバージョンの e2e が先にモジュールローダーを登録していた場合、ワーカーフィクスチャはファイルパス単位で管理されるため、それらのインポートが 1 つのインスタンスを共有することがあります。0.25.0 以降の古いバージョンの e2e の `test.extend` で宣言されたフィクスチャでも、どちらのバージョンがローダーを登録したかにかかわらず同様です。また、このバージョンのローダーが登録されている状態で 0.18.0 以降の古いバージョンの e2e が設定を読み込み、その後に登録されたモジュールの `resolve` フックが設定ファイルのインポート自体を応答（`shortCircuit: true`）した場合、後からの設定の再読み込みでは設定がインポートするファイルが初回読み込み時のまま保持されます。
+- Node.js では、同じ ES モジュールを異なる URL クエリやフラグメント付きでインポートすると、それぞれ独自のフィクスチャインスタンスを持ちます。
 - Node.js では、別のモジュールの `resolve` フックが読み込みごとにモジュールの URL を異なる形に変更すると、先のインスタンスが有効なままフィクスチャが再度セットアップされることがあります。それを指定する各ワーカーフィクスチャも再度セットアップされます。ランナーはモジュールを再読み込みする際に独自のクエリパラメーターを追加するため、ランナーのローダーの後に登録されたフックがクエリのない URL に `?name=1`、クエリのある URL に `&name=1` を末尾付加すると、読み込みごとに `./db.ts#primary` のフラグメントが変わってしまいます。パラメーターはフラグメントの前に配置される `URL.searchParams` を使って設定してください。
 - Bun では、ワーカーフィクスチャはインポートするヘルパーモジュール内で宣言してください。テストファイル内で宣言したワーカーフィクスチャは、Bun がファイルを再読み込みするたびに新しいインスタンスが作られ、古いインスタンスはワーカーの終了までセットアップされたまま残ります。
 - 型引数なしの `extend({ ... })` は、テストフィクスチャだけを推論します。
 
 #### ターゲットをまたいだエンジンフィクスチャ
 
-Web では `device` は `undefined` になるため、`device` を使うテストも Web で実行できます。Web における `device` のスコープは次のとおりです。
-
-- そのフィクスチャを持つすべてのエンジンで `isolation: 'worker'` が設定されている場合は `worker`。
-- それ以外は `test`。
-
-すべてのターゲットのフィクスチャは、[`test.extend`](#test-extend) の 3 番目の型引数で型付けします。
+Web では `context.clearKeychain` は `undefined` になるため、それをチェックするテストも Web で実行できます。すべてのターゲットのフィクスチャは、[`test.extend`](#test-extend) の 3 番目の型引数で型付けします。
 
 ```ts
 import { test as base } from 'e2e';
@@ -994,19 +983,18 @@ import type config from '../e2e.config.ts';
 
 export const test = base.extend<{}, {}, typeof config>();
 
-test('signs out', async ({ app, platform, device }) => {
-  if (platform === 'ios') {
-    await device.clearKeychain();
+test('signs out', async ({ app, context }) => {
+  if (context.platform === 'ios') {
+    await context.clearKeychain();
   }
 
   await app.clearState();
 });
 ```
 
-- フィクスチャは `platform` で判別できる、ターゲットごとに 1 メンバーのユニオン型になります。各メンバーにはそのターゲットのエンジンのフィクスチャが含まれ、他のターゲットだけが持つフィクスチャは `undefined` と型付けされます。
-- ターゲットのエンジンフィクスチャ、`app`、`screen` は、そのエンジンで `isolation: 'worker'` が設定されていればワーカーフィクスチャ、そうでなければテストフィクスチャになります。
-- エンジンファクトリーがプラットフォーム型を `string` にしているなど、ターゲットのプラットフォーム型が `string` の場合、`platform` のチェックではフィクスチャの型を絞り込めません。代わりにフィクスチャ自体をチェックしてください（`device !== undefined`）。
-- テストに `platforms` を指定すると、フィクスチャはそのテストを実行するターゲット向けに型付けされます。`platforms: ['ios']` を指定すると、`device` は `Device` 型になります。`describe` の `platforms` は型を変更しません。
+- フィクスチャは `platform` と `context.platform` で判別できる、ターゲットごとに 1 メンバーのユニオン型になります。各メンバーにはそのターゲットのエンジンの `context` と `screen` が含まれるため、一部のターゲットだけが持つメンバーを呼び出す前に `context.platform` を確認してください。`device` のような非推奨のフィクスチャは、そのエンジンのターゲットでのみ型付けされ、他のターゲットでは `undefined` になります。代わりに `context.<method>()` を呼び出してください。
+- エンジンファクトリーがプラットフォーム型を `string` にしているなど、ターゲットのプラットフォーム型が `string` の場合、`platform` のチェックではフィクスチャの型を絞り込めません。代わりにメンバー自体をチェックしてください（`'clearKeychain' in context`）。
+- テストに `platforms` を指定すると、フィクスチャはそのテストを実行するターゲット向けに型付けされます。`platforms: ['ios']` を指定すると、`context` に `Device` のメンバーが付きます。`describe` の `platforms` は型を変更しません。
 - `const config: E2EConfig` のような型注釈を付けると、`typeof config` は単なる `E2EConfig` になります。その型で `test.extend<{}, {}, typeof config>()` を呼び出すと、ターゲットの型が推論されないため型エラーになります。設定の推論型を保つには、`as const satisfies E2EConfig` または `defineConfig` を使ってください。
 
 #### フィクスチャの拡張
@@ -1024,8 +1012,9 @@ export const test = base.extend({
 
 - 関数の中では、自身の名前は拡張元のフィクスチャを指します。組み込みフィクスチャ、または同じ名前の前のフィクスチャです。自身の名前を指定しない関数は、そのフィクスチャを置き換えます。
 - そのフィクスチャを指定したテスト、フック、ほかのフィクスチャは、`use` に渡した値を受け取ります。ランナー自身による組み込みフィクスチャの扱いは変わりません。
+- `app`、`screen`、`agent` の上書きは、テスト自身の [`context`](/reference/context#app-screen-agent) が保持する値にもなり、`context` を指定するコードはその上書きをセットアップします。これらの上書きのいずれかが `context` 自体を指定する場合、そのコンテキストには自身が指定する上書きだけが入り、残りは組み込みフィクスチャになります。`context` を指定するフィクスチャにはそれを必要とする上書きは渡されないため、`app` の上書きが使う `context` のメンバーをラップできます。
 - スコープと `auto` は、他のフィクスチャと同じくそのオプションで決まります。オプションを省略すると、拡張元のフィクスチャがワーカーフィクスチャや `auto` であっても、指定したコードのためにセットアップされるテストフィクスチャになります。
-- `device` の上書きをワーカーごとに 1 回実行し `beforeAll` でも使うには、`{ scope: 'worker' }` を渡します。他のワーカーフィクスチャと同様にテストフィクスチャは使えないため、Web 上の `app` のように拡張元のフィクスチャがテストフィクスチャであるターゲットでは失敗します。
+- `app` のようなテストフィクスチャの上書きはワーカーフィクスチャにできません。ワーカーフィクスチャはテストフィクスチャを使えないためです。
 - 型は引き継ぎます。型引数なしで定義してください。`extend` の型引数は新しいフィクスチャのためのものです。
 - 一部のターゲットだけがそのフィクスチャを持つ場合でも、その他のターゲットでもそのフィクスチャ名に `undefined` が渡されて関数が呼ばれます。
 - 新しいフィクスチャも同時に追加する `extend` 呼び出しでは、ワーカーフィクスチャの上書きは `{ scope: 'worker' }` を付けて宣言します。

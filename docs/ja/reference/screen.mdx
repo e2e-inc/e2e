@@ -114,6 +114,8 @@ getByLabel(text: TextMatch, options?: TextMatchOptions): Locator;
 await screen.getByLabel('Email').fill('ada@example.test');
 ```
 
+ブラウザでは、`getByLabel` は `aria-label`、`aria-labelledby`、または `<label>` でラベル付けされた要素に一致します。要素自身のテキスト、プレースホルダー、`title`、`alt` では一致しません。デバイスやデスクトップアプリでは、要素のアクセシビリティラベルに一致します。
+
 #### `getByPlaceholder`
 
 ```ts
@@ -191,7 +193,7 @@ screen.getByTestId(/total-budgeted$/);
 すべてのクエリで `visible: true` を使えます。プラットフォームが非表示と報告するノードを除外してから、一致がちょうど 1 つかを確認します。フレームワークは、閉じたドロワーや非アクティブなタブパネルなど、非表示のコンテンツをドキュメント内に残すことがあります。`visible` がないと、表示中と非表示の両方が一致します。
 
 ```ts
-await browser.reload();
+await context.reload();
 // Two "No memories yet" nodes exist for a moment; one is display:none.
 await expect(screen.getByText('No memories yet', { visible: true })).toBeVisible();
 await screen.getByPlaceholder('Search memory...', { visible: true }).fill('launch');
@@ -208,7 +210,7 @@ await screen.getByTestId('memory-list', { visible: true }).getByRole('listitem')
 - Web では、非表示の `<iframe>` 内はすべて非表示です。クロスオリジンのフレームも含みます。
 - スコープ、`filter`、`first`、`last`、`nth` と組み合わせられます。`getByText('Save', { visible: true }).first()` は、可視の一致ノードのうち最初のものです。
 
-CSS に依存する `browser.locator('p:visible')` より、この指定を優先してください。
+CSS に依存する `screen.locator('p:visible')` より、この指定を優先してください。
 
 ### 絞り込み
 
@@ -455,7 +457,7 @@ await screen.getByTestId('feed').scrollTo('top', { timeout: 60_000 });
 - デバイスでは、最後のドラッグが端を越えるため、プル・トゥ・リフレッシュ付きのリストで `scrollTo('top')` を呼ぶと更新が走ります。タイマーや自動再生カルーセルなど、コンテナ内で自律的に変化するコンテンツは移動とみなされタイムアウトまでドラッグし続けるため、`screen` ではなくリストに対して `scrollTo` を呼んでください。
 - タイムアウトは [`config.actionTimeout`](/reference/config#actiontimeout) で、スクロール全体を制限します。
 - Web では、コンテナがすでに端にある場合やスクロールする要素がない場合は即座に完了します。デバイスでは確認のため 1 回ドラッグを送信するため、プル・トゥ・リフレッシュが発動する場合があります。
-- フレームの screen（`browser.frameLocator()`）では拒否されます。フレーム内のロケーターで呼び出してください。
+- フレームの screen（`screen.frameLocator()`）では拒否されます。フレーム内のロケーターで呼び出してください。
 
 | エラー | 発生条件 |
 | --- | --- |
@@ -556,7 +558,7 @@ Next: e2e run --step next to resume the test, or e2e run --step stop to end the 
 - リトライやセットアップテストを含め、この行が実行されるたびにすべての試行でテストは一時停止します。
 - `--step` 実行では、`n`、`a`、`e2e run --step rest` の後も、テストは `screen.pause()` で一時停止します。
 - 一時停止の時間はどのタイムアウトにも加算しません。
-- [MCP](/coding-agents#let-the-agent-use-the-app) の `open_session {test}` が開くセッション、`@e2e-dev/core` や `openHost` を使うプログラム、`e2e/runner` の `run()` では、テストは一時停止しません。`CI` が設定されている場合、`run()` でも `e2e run` と同様に、テストは `PAUSE_UNAVAILABLE` で失敗します。
+- [MCP](/coding-agents#let-the-agent-use-the-app) の `open_session {test}` が開くセッション、`@e2e-dev/core` を使うプログラム、`e2e/runner` の `run()` では、テストは一時停止しません。`CI` が設定されている場合、`run()` でも `e2e run` と同様に、テストは `PAUSE_UNAVAILABLE` で失敗します。
 - `e2e run --watch` では、一時停止中に `q` を押すか `e2e run --step stop` を実行すると、現在の実行だけがキャンセルされます。
 - ロケーターにはありません。
 
@@ -612,7 +614,7 @@ await screen.keyboard.press('Escape');
 
 #### `screen.keyboard.dismiss`
 
-モバイル専用です。[`device.dismissKeyboard`](/reference/mobile#dismisskeyboard) と同様にオンスクリーンキーボードを閉じ、同じ条件で失敗します。
+モバイル専用です。[`context.dismissKeyboard`](/reference/mobile#dismisskeyboard) と同様にオンスクリーンキーボードを閉じ、同じ条件で失敗します。
 
 ```ts
 await screen.keyboard.dismiss({ timeout: 10_000 }); // default: actionTimeout
@@ -683,7 +685,7 @@ await screen.getByText('Shipping address').tap({ count: 3 });
 | エラー | 発生条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | 未知または重複した修飾キー、`modifiers` と `position` の併用、正の安全な整数でない `count`、あるいは `position` と併用した 1 より大きい `count`。 |
-| `UNSUPPORTED_CAPABILITY` | モバイルエンジンなど、`tapModifiers` を宣言していないエンジンで `modifiers` を指定した場合。操作前にスローします。 |
+| `UNSUPPORTED_CAPABILITY` | モバイルエンジンなど、`actions` に `modifiers` を宣言していないエンジンで `modifiers` を指定した場合。操作前にスローします。 |
 | `UNSUPPORTED_CAPABILITY` | `multiTap` アクションのないエンジンで 3 以上の `count` を指定した場合、またはエンジンの上限（モバイルエンジンでは 200）を超える `count` を指定した場合。操作前にスローします。 |
 | `UNSUPPORTED_CAPABILITY` | `tap` ポインターアクションのないエンジンで `position` を指定した場合。 |
 | `ACTION_FAILED` | ブラウザエンジンが表示範囲に入れられないノードで `position` を指定した場合。スクロール処理は可視になるまで待ちます。ほかのエンジンでは、それぞれが報告するエラーになります。 |

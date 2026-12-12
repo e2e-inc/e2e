@@ -24,7 +24,7 @@ test('checkout summary', async ({ screen }) => {
 | --- | --- |
 | [`expect(locator, message?)`](#locator-matchers) | `AsyncExpectation` |
 | [`expect(screen, message?)`](#screenshot-matchers) | `ScreenExpectation` |
-| [`expect(fixture)`](#browser-matchers) | 引擎的匹配器集合 |
+| [`expect(context)`](#browser-matchers) | 引擎的匹配器集合 |
 | [`expect(value, message?)`](#value-matchers) | `ValueExpectation<T>` |
 | [`expect.poll(read, options?)`](#polling-a-value) | `PollExpectation<T>` |
 | [`expect(fn).toPass(options?)`](#retrying-a-block) | `Promise<void>` |
@@ -33,7 +33,7 @@ test('checkout summary', async ({ screen }) => {
 
 `expect` 根据参数本身的类型进行区分：
 
-- 引擎提供的内置测试夹具可以提供匹配器，例如 `expect(browser).toHaveURL()`。引擎通过 [`expectable`](/reference/engine#extensions) 附加这些匹配器。
+- `context` 获得其引擎通过 [`expectable`](/reference/engine#expectations) 附加的匹配器，例如浏览器上的 `expect(context).toHaveURL()`。已弃用的 `browser` 和 `electron` 测试夹具拥有相同的匹配器。
 - 其他所有参数都使用值匹配器，包括 Promise。请先等待 Promise 完成，再将其结果传给 `expect`，或通过 [`resolves` 和 `rejects`](#resolves-and-rejects) 检查其结算结果。
 
 声明见[类型](#types)。
@@ -100,7 +100,7 @@ await expect(screen.getByRole('alert')).not.toBeInViewport();
 | `@e2e-dev/web` | 视口、滚动或 `overflow` 祖先以及框架会裁剪该框，与 Playwright 一致 | 支持 |
 | `@e2e-dev/mobile` | 滚动容器会裁剪设备报告的边界，且屏幕外的节点会离开语义树 | 一旦节点出现在屏幕上，`ratio > 0` 会以 `UNSUPPORTED_CAPABILITY` 失败 |
 
-如果测试目标的引擎未实现 [`viewportIntersection`](/reference/engine#viewport-intersection)，或者引擎无法报告节点的边界或屏幕位置，则会立即以 `UNSUPPORTED_CAPABILITY` 失败，包括 `.not`。
+如果测试目标的引擎未实现 [`measureViewportIntersection`](/reference/engine#viewport-intersection)，或者引擎无法报告节点的边界或屏幕位置，则会立即以 `UNSUPPORTED_CAPABILITY` 失败，包括 `.not`。
 
 #### `toBeAttached`
 
@@ -290,7 +290,7 @@ await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 | 抛出错误 | 触发条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | 读取屏幕之前：名称包含路径分隔符、使用匹配器不接受的选项（Playwright 的 `animations`、`caret`、`scale`）、在定位器上使用 `fullPage` 或 `clip`、值超出范围，或对作用域限定在框架内的 screen 调用 `expect`。请改为比较框架内的定位器。首次读取之后：`clip` 区域内不包含视口的任何部分 |
-| `UNSUPPORTED_CAPABILITY` | 在未声明 [`fullPageScreenshots`](/reference/engine#capabilities) 的引擎上使用 `fullPage`，在读取屏幕之前抛出 |
+| `UNSUPPORTED_CAPABILITY` | 在无法截取视口之外区域的引擎（如移动端和桌面端）上使用 `fullPage` |
 | `ASSERTION_FAILED` | 已存储截图缺失、不同或在同次运行中写入，如上表所示 |
 | `POLICY_DENIED` | 引擎无法证明屏幕上的每个安全字段都已被遮蔽 |
 
@@ -323,7 +323,7 @@ await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 
 ### browser 匹配器
 
-由 `@e2e-dev/web` 提供；`BrowserExpectation` 类型从该包导出。每次匹配器调用都会记录为一个 `expect.<matcher>` 断言步骤。
+网页端测试目标上的 `expect(context)`。由 `@e2e-dev/web` 提供；`BrowserExpectation` 类型从该包导出。每次匹配器调用都会记录为一个 `expect.<matcher>` 断言步骤。
 
 | 匹配器 | 说明 |
 | --- | --- |
@@ -338,11 +338,11 @@ await expect(screen).toHaveScreenshot('landing.png', { fullPage: true });
 等待当前 URL 匹配。
 
 ```ts
-await expect(browser).toHaveURL('/dashboard');
-await expect(browser).toHaveURL(/\/orders\/\d+$/);
+await expect(context).toHaveURL('/dashboard');
+await expect(context).toHaveURL(/\/orders\/\d+$/);
 ```
 
-- 相对字符串根据基础 URL 解析，并在规范化后精确匹配。与 Playwright 一样，`*` 和 `{` 在这里按字面匹配；glob 请使用 [`browser.waitForURL`](/reference/web#waitforurl)。
+- 相对字符串根据基础 URL 解析，并在规范化后精确匹配。与 Playwright 一样，`*` 和 `{` 在这里按字面匹配；glob 请使用 [`context.waitForURL`](/reference/web#waitforurl)。
 - `RegExp` 对完整 URL 进行测试。
 - 其他值，例如谓词函数，会导致 `INVALID_ARGUMENT`。
 - 与定位器匹配器一样，它接受 Playwright 的 `ignoreCase`（[文本匹配](#text-matching)）。
@@ -352,7 +352,7 @@ await expect(browser).toHaveURL(/\/orders\/\d+$/);
 等待当前标题匹配。
 
 ```ts
-await expect(browser).toHaveTitle(/Dashboard/);
+await expect(context).toHaveTitle(/Dashboard/);
 ```
 
 #### `toHaveClass`
@@ -360,7 +360,7 @@ await expect(browser).toHaveTitle(/Dashboard/);
 等待目标元素的 `class` 属性匹配：字符串对应规范化后的整个类名列表，`RegExp` 则对该列表进行测试。
 
 ```ts
-await expect(browser).toHaveClass(browser.locator('.card'), 'card active');
+await expect(context).toHaveClass(screen.locator('.card'), 'card active');
 ```
 
 - 它也会轮询节点：目标暂时没有匹配项时，会继续轮询，而不是立即失败，直到断言超时。
@@ -625,7 +625,7 @@ expect(users.map((user) => user.name)).toContain('Ada');
 
 #### `toBeOK`
 
-要求一个状态码为 2xx（200 到 299）的 [`WebResponse`](/reference/request#webresponse)。它接受 `request`、`browser.waitForResponse` 和 `route.fetch()` 的返回值。
+要求一个状态码为 2xx（200 到 299）的 [`WebResponse`](/reference/request#webresponse)。它接受 `request`、`context.waitForResponse` 和 `route.fetch()` 的返回值。
 
 ```ts
 const created = await request.post('/api/orders', { json: { sku: 'A1' } });
@@ -647,7 +647,7 @@ expect(created, 'the company exists through the API').toBeTruthy();
 // ASSERTION_FAILED: the company exists through the API: expected undefined to be truthy
 ```
 
-[定位器](#locator-matchers)或 `screen` 断言以同样的方式接受消息。`browser` 断言不接受消息，其失败信息会注明匹配器。
+[定位器](#locator-matchers)或 `screen` 断言以同样的方式接受消息。`expect(context)` 断言不接受消息，其失败信息会注明匹配器。
 
 #### 未包含的功能
 
@@ -708,7 +708,7 @@ ASSERTION_FAILED: 2 soft assertions failed
 ```
 
 - 测试体结束后、`afterEach` 之前，尝试会以一个 `ASSERTION_FAILED` 失败，并按顺序列出所有保留的失败。错误的源码行是第一个失败的软匹配器所在行。
-- 软定位器或 `browser` 匹配器仍会记录为一个 `expect.<matcher>` 步骤，并标为失败，因此报告能显示它在流程中的位置。
+- 软定位器或 `expect(context)` 匹配器仍会记录为一个 `expect.<matcher>` 步骤，并标为失败，因此报告能显示它在流程中的位置。
 - 软值匹配器与硬值匹配器一样，不算步骤；其失败出现在尝试的错误记录中。
 - 如果测试体自行抛出异常或超时，该错误仍是尝试的判定结果，软断言失败则记录在旁边的 `secondaryErrors` 下。
 - 测试体在软断言失败后通过 `test.skip(...)` 跳过自身，仍会失败：软断言失败成为尝试的错误，跳过原因保留在尝试的 `skip` 中。
@@ -741,7 +741,7 @@ await expect.poll(() => readStatus(), { message: 'the batch never finished' }).n
 | `intervals` | `readonly number[]` | `[100, 250, 500, 1000]` |
 | `message` | `string` | - |
 
-- `timeout` 是以毫秒为单位的截止时间，必须是大于或等于 0 的有限数字。在测试体内受测试截止时间限制，在 `afterEach` 期间受钩子的 `cleanupTimeout` 限制。在 `beforeAll`、`afterAll` 和工作进程测试夹具清理中，受钩子截止时间限制。`0` 表示一直轮询到该上限，因此在测试、钩子或托管会话之外使用会导致 `INVALID_CONFIG`。最大超时为 2147483647 毫秒。托管会话（`openHost()`）同样默认使用 `config.expect.timeout`。
+- `timeout` 是以毫秒为单位的截止时间，必须是大于或等于 0 的有限数字。在测试体内受测试截止时间限制，在 `afterEach` 期间受钩子的 `cleanupTimeout` 限制。在 `beforeAll`、`afterAll` 和工作进程测试夹具清理中，受钩子截止时间限制。`0` 表示一直轮询到该上限，因此在测试或钩子之外使用会导致 `INVALID_CONFIG`。最大超时为 2147483647 毫秒。
 - `interval` 是两次读取之间的暂停时间，单位为毫秒，必须是大于 0 的有限数字。该选项已弃用：请改为传入 `intervals: [<ms>]`。它最早将于 2027 年 4 月 1 日移除。
 - `intervals` 是非空的暂停时间列表，单位为毫秒。每一项必须是正的安全整数。暂停时间按顺序使用，最后一项会重复使用。
 - `message` 是超时错误中的额外一行，位于匹配器行之后。
@@ -750,7 +750,7 @@ await expect.poll(() => readStatus(), { message: 'the batch never finished' }).n
 
 - 每次采样都会调用 `read` 并运行匹配器。匹配器失败或 `read` 抛出异常都算一次失败采样，除非 `read` 调用了 `test.skip()` 或 `test.fixme()`；挂起的 `read` 会在截止时间被中止。这两个调用都会结束轮询并将测试标记为已跳过。
 - `toMatchSchema` 会解析为通过校验的那次读取所对应的 schema 输出。
-- 尝试被取消时，循环以 `CANCELLED` 停止。到达尝试截止时间时，测试或托管会话会以 `TEST_TIMEOUT` 失败。如果有采样失败，最后一次失败会记录在测试体或托管会话的 `secondaryErrors` 下。对于测试套件钩子或工作进程测试夹具清理，最后一次失败会包含在超时消息中。进行中的 `read` 会被放弃，而不会被停止：它启动的工作可以继续，但正在运行的步骤会被取消，后续步骤调用会被拒绝。
+- 尝试被取消时，循环以 `CANCELLED` 停止。到达尝试截止时间时，测试会以 `TEST_TIMEOUT` 失败。如果有采样失败，最后一次失败会记录在测试体的 `secondaryErrors` 下。对于测试套件钩子或工作进程测试夹具清理，最后一次失败会包含在超时消息中。进行中的 `read` 会被放弃，而不会被停止：它启动的工作可以继续，但正在运行的步骤会被取消，后续步骤调用会被拒绝。
 - `expect.poll` 不会记录为报告步骤；超时只会表现为测试失败。
 
 到达截止时间时，它会抛出 `ASSERTION_FAILED`，依次给出匹配器、提供的 `message`，以及最后一次采样：最后的匹配器失败、最后的 `read` 错误，或 `no read completed`。
@@ -792,7 +792,7 @@ await expect(async () => {
 | `timeout` | `number` | [`config.expect.toPass.timeout`](/reference/config#expect-topass)，或 `0` |
 | `intervals` | `readonly number[]` | [`config.expect.toPass.intervals`](/reference/config#expect-topass)，或 `[100, 250, 500, 1000]` |
 
-- `timeout` 是以毫秒为单位的截止时间，范围为 0 到 2147483647。为 `0` 时不设独立超时，代码块会持续重试直到测试或钩子截止时间。在测试、钩子或托管会话（`openHost()`）之外，必须提供正的 `timeout`。
+- `timeout` 是以毫秒为单位的截止时间，范围为 0 到 2147483647。为 `0` 时不设独立超时，代码块会持续重试直到测试或钩子截止时间。在测试或钩子之外，必须提供正的 `timeout`。
 - `intervals` 是各次尝试之间的暂停时间列表，单位为毫秒。每一项必须是正的安全整数。最后一项会重复使用。
 
 每次尝试都会调用该代码块并等待其完成。
@@ -820,7 +820,7 @@ last: expected 202 to be 200
 
 如果没有任何一次尝试完成，最后一行是 `last: no try completed`；对于 `.not.toPass()`，则是 `last: the block passed`。
 
-未设置 `timeout` 时，始终无法通过的代码块会运行直到测试超时。此时错误为 `TEST_TIMEOUT`，在钩子中则为钩子的超时错误。如果有尝试失败，代码块的最后一次错误会记录在测试体或托管会话的 `secondaryErrors` 下。对于测试套件钩子或工作进程测试夹具清理，最后一次错误会包含在超时消息中。
+未设置 `timeout` 时，始终无法通过的代码块会运行直到测试超时。此时错误为 `TEST_TIMEOUT`，在钩子中则为钩子的超时错误。如果有尝试失败，代码块的最后一次错误会记录在测试体的 `secondaryErrors` 下。对于测试套件钩子或工作进程测试夹具清理，最后一次错误会包含在超时消息中。
 
 | 抛出错误 | 触发条件 |
 | --- | --- |
@@ -838,7 +838,7 @@ last: expected 202 to be 200
 | 属性 | 值 |
 | --- | --- |
 | 默认超时 | [`config.expect.timeout`](/reference/config#expect-timeout) |
-| 覆盖 | 每个定位器和 `browser` 匹配器上的 `{ timeout }`，单位为毫秒 |
+| 覆盖 | 每个定位器和 `expect(context)` 匹配器上的 `{ timeout }`，单位为毫秒 |
 | 未知选项 | `INVALID_ARGUMENT`；参阅[选项校验](#option-validation) |
 | 失败错误码 | `ASSERTION_FAILED`，退出码 1 |
 

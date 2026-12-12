@@ -39,7 +39,7 @@ e2e 用 TypeScript 测试替代 Maestro 的 YAML 流程。每条命令变为一�
 | Maestro | e2e |
 | --- | --- |
 | 每个流程顶部的 `appId` | 测试目标上的 `app: { bundleId: 'com.example.app' }`，即 `app.open()` 启动的应用 |
-| 每个流程使用不同的 `appId`，或流程中途使用第二个应用 ID | 在测试中调用 `device.openApp(id)`，或每个应用使用一个配置 |
+| 每个流程使用不同的 `appId`，或流程中途使用第二个应用 ID | 在测试中调用 `context.openApp(id)`，或每个应用使用一个配置 |
 | `--platform`、`--device` | `mobile({ platform: 'ios', device: 'iPhone 17' })`，每个平台一个测试目标；`device` 列表是设备池。仅本次运行使用时，`e2e run --target ios --device 'iPhone 17'` |
 | `.maestro/config.yaml` `flows`、`'!helper.yaml'` | `tests: ['tests/**/*.e2e.ts', '!tests/helpers/**']` |
 | `tags`、`--include-tags`、`--exclude-tags` | 测试或分组上的 `{ tags: [...] }`；CLI 的 `--tag`、`--exclude-tag` |
@@ -88,7 +88,7 @@ test('asks for the email', async ({ app, agent, screen }) => {
 
 ## 映射每条命令
 
-`device` 上的调用只能在设备上运行，因此使用它的测试应声明 `platforms: ['ios', 'android']`，其他测试目标会跳过该测试。关于签名，参阅 [screen](/reference/screen)、[expect](/reference/expect)、[test](/reference/test) 和[移动端引擎](/reference/mobile)。
+`context` 上的设备调用只能在设备上运行，因此使用它们的测试应声明 `platforms: ['ios', 'android']`，其他测试目标会跳过该测试。关于签名，参阅 [screen](/reference/screen)、[expect](/reference/expect)、[test](/reference/test) 和[移动端引擎](/reference/mobile)。
 
 <AccordionGroup>
 <Accordion title="应用和设备">
@@ -97,12 +97,17 @@ test('asks for the email', async ({ app, agent, screen }) => {
 | --- | --- |
 | `launchApp` | `app.open()`，重新启动测试目标的应用；应用不会自动启动 |
 | `clearState`、`launchApp: { clearState: true }` | `app.clearState()` |
-| `launchApp: { stopApp: false }` | 不带 `relaunch` 的 `device.openApp(id)` |
-| `launchApp: { arguments }` | 测试目标上的 `app.launchArguments`，使用字符串列表而非映射；单次启动使用 `device.openApp(app, { relaunch: true, launchArguments })` |
-| `launchApp: { permissions }`、`setPermissions` | 测试目标上的 `app.permissions`，或单次启动使用 `device.openApp(app, { relaunch: true, permissions })`；`grant`、`deny`、`reset` 分别对应 `allow`、`deny`、`unset`。在 `app.open()` 前调用 `device.setPermission(name, state)` |
-| `stopApp`、`killApp` | `device.closeApp()` 强制停止；`app.restart()` 停止应用后重新启动 |
-| `clearKeychain`、`openLink`、`setLocation`、`setAirplaneMode`、`setOrientation`、`setClipboard` | `device` 上的同名方法，例如 `device.openLink(url)`。`clearKeychain` 仅支持 iOS 模拟器，`setAirplaneMode(true)` 需要 Android 11 或更高版本。对于 `travel`，循环调用 `device.setLocation` |
-| `back`、`pressKey: Home`、`hideKeyboard`、`setDarkMode` | `app.back()`、`device.home()`、`device.dismissKeyboard()`、`device.setAppearance('dark')` |
+| `launchApp: { stopApp: false }` | 不带 `relaunch` 的 `context.openApp(id)` |
+| `launchApp: { arguments }` | 测试目标上的 `app.launchArguments`，使用相同的键，或为读取 `ProcessInfo.processInfo.arguments` 的 iOS 应用传入字符串列表（对象会按 `UserDefaults` 格式序列化：`false` 转为 `NO`，`a b` 或 `-1` 会加引号）；单次启动使用 `context.openApp(app, { relaunch: true, launchArguments })` |
+| `launchApp: { permissions }`、`setPermissions` | 测试目标上的 `app.permissions`，或单次启动使用 `context.openApp(app, { relaunch: true, permissions })`；`grant`、`deny`、`reset` 分别对应 `allow`、`deny`、`unset`。在 `app.open()` 前调用 `context.setPermission(name, state)` |
+| `permissions: { all: allow }` | `app.permissions: 'all'` |
+| `stopApp`、`killApp` | `context.closeApp()` 强制停止；`app.restart()` 停止应用后重新启动 |
+| `clearKeychain`、`openLink`、`setLocation`、`setAirplaneMode`、`setOrientation`、`setClipboard` | `context` 上的同名方法，例如 `context.openLink(url)`。`clearKeychain` 仅支持 iOS 模拟器，`setAirplaneMode(true)` 需要 Android 11 或更高版本。对于 `travel`，循环调用 `context.setLocation` |
+| `back`、`pressKey: Home`、`hideKeyboard`、`setDarkMode` | `app.back()`、`context.home()`、`context.dismissKeyboard()`、`context.setAppearance('dark')` |
+| `pressKey: lock` | Android 11 或更高版本或 iOS 模拟器上的 [`context.lock()`](/reference/mobile#lock)；使用 [`context.unlock()`](/reference/mobile#unlock) 返回 |
+| `pressKey: Remote Dpad Up`、`Down`、`Left`、`Right`、`Remote Dpad Center` | `context.pressRemote('up')`、`'down'`、`'left'`、`'right'`、`'select'` |
+| `pressKey: Remote Media Play Pause`、`Remote Media Stop`、`Remote Media Next`、`Remote Media Previous`、`Remote Media Rewind`、`Remote Media Fast Forward`、`Remote Menu` | `context.pressRemote('play-pause')`、`'stop'`、`'next'`、`'previous'`、`'rewind'`、`'fast-forward'`、`'menu'`；其余按键见[遥控器按键](/reference/engine#keys) |
+| `pressKey: volume up`、`volume down`、`power` | [`context.pressButton('volume-up')`](/reference/mobile#pressbutton)、`'volume-down'`、`'power'`；不支持 iOS 模拟器 |
 
 </Accordion>
 <Accordion title="点击、输入和滑动">
@@ -111,12 +116,12 @@ test('asks for the email', async ({ app, agent, screen }) => {
 | --- | --- |
 | `tapOn: "Text"`、`tapOn: { id: x }` | `screen.getByText('Text').tap()`、`screen.getByTestId('x').tap()`，参阅[改写选择器](#rewrite-selectors) |
 | `index: 2`、`containsDescendants`、`childOf` | `.nth(2)`、`.filter({ has: other })`、`parent.getByText('Text')` |
-| 平台特定选择器 | `device.locator('role=text label="..."')`，使用 agent-device 的选择器语法 |
-| `tapOn: { point: "x,y" }` | `screen.tapAt({ x, y })`；节点内部使用 `.tap({ position: { x, y } })` |
+| 平台特定选择器 | `context.locator('role=text label="..."')`，使用 agent-device 的选择器语法 |
+| `tapOn: { point: "x,y" }`、`point: "50%,50%"` | `screen.tapAt({ x, y })`、`screen.tapAt({ x: '50%', y: '50%' })`；节点内部使用 `.tap({ position: { x, y } })` |
 | `doubleTapOn`、`longPressOn` | `.doubleTap()`、`.longPress({ duration })` |
 | `tapOn` 后的 `inputText`、`pressKey: Enter` | 在字段定位器上调用 `.fill('text')`、`.press('Enter')` |
 | `eraseText: N`、`pressKey: backspace` | 在字段定位器上调用 `.press('Backspace')`，`eraseText: N` 调用 N 次。不带参数的 `eraseText` 最多删除 50 个字符；`.clear()` 会清空整个字段。在 BrowserStack、TestMu AI 或 Revyl 的 Android 设备以及 Revyl iOS 上，Backspace 会报 [`UNSUPPORTED_CAPABILITY`](/reference/mobile#keyboard)：在这些设备上请用 `.fill()` 填入较短的文本 |
-| 不指定字段的 `inputText`、`pressKey` | `device.keyboard.type('text')`、`device.keyboard.press('Enter')`、`device.keyboard.press('Backspace')` |
+| 不指定字段的 `inputText`、`pressKey` | `context.keyboard.type('text')`、`context.keyboard.press('Enter')`、`context.keyboard.press('Backspace')` |
 | `inputRandomEmail`、`inputRandomText`、`faker` | 用 `unique()` 包装 `act` 参数中的值，让缓存仍能回放；其他场景使用任意 npm faker |
 | `copyTextFrom`、`pasteText` | `await locator.textContent()`，然后 `.fill(text)` |
 | `swipe: { direction: UP }`、`scroll` | `screen.swipe({ direction: 'down' })`；Maestro 指定手指移动方向，e2e 指定内容滚动方向 |
@@ -155,17 +160,14 @@ test('asks for the email', async ({ app, agent, screen }) => {
 
 | Maestro | 当前替代方案 |
 | --- | --- |
-| `permissions: { all }`、默认授予全部权限、`bluetooth` 和 `storage` 等名称 | 在 `app.permissions` 中逐项列出权限，或用 `device.alert('accept')` 接受提示 |
-| `point: "50%,50%"`、`swipe` 中以百分比表示的 `start` 和 `end` | 根据全屏节点的 `boundingBox()` 计算像素 |
+| 默认授予全部权限、`bluetooth` 和 `storage` 等名称 | `app.permissions: 'all'`（在 Android 上授予应用声明的所有运行时权限），或用 `context.alert('accept')` 接受提示 |
 | `pressKey: tab` | 点击下一个字段 |
-| `addMedia` | 在 iOS 模拟器上，在 `app.open()` 前运行 `xcrun simctl addmedia`；Android 未验证。参阅[设备测试夹具](/mobile#control-the-device)中的“用于选择器测试的照片” |
-| 命令上的 `label` | `-`。每个步骤以调用命名 |
+| `addMedia` | 在 iOS 模拟器上，在 `app.open()` 前运行 `xcrun simctl addmedia`；Android 未验证。参阅[控制设备](/mobile#control-the-device)中的“用于选择器测试的照片” |
 | `scrollUntilVisible: { centerElement, visibilityPercentage }` | 没有完全对应的方法。完成后读取 `boundingBox()`，如果节点不在中央，再调用 `screen.swipe({ direction, momentum: 'slow' })` |
 | 失败时附带设备日志和崩溃报告 | 在测试夹具中收集 `adb logcat` 或 `xcrun simctl spawn <udid> log stream` |
 | 作为终端命令的 `maestro hierarchy` | 一个调用 `screen.debug()` 的单行测试 |
-| `--device-locale` | iOS 使用 `app.launchArguments: ['-AppleLanguages', '(de)', '-AppleLocale', 'de_DE']`，参阅[以其他语言运行应用](/mobile#run-the-app-in-another-language)；Android 在运行前设置设备语言 |
+| `--device-locale` | 在 `app.open()` 之前调用 `context.setLocale('de-DE')`（自 `@e2e-dev/mobile` 0.14.0 起），参阅[以其他语言运行应用](/mobile#run-the-app-in-another-language) |
 | Maestro Cloud | 你的 [CI](/ci) 配合[托管设备提供方](/mobile#hosted-devices) |
-| `pressKey: lock`、`power`、`volume up`、`volume down` | [`unstable_raw`](/reference/mobile#unstable_raw) 上的 `client.command.hardwareButton`：Android 支持电源和音量键，iPhone 真机支持音量键 |
 | JUnit `properties`、通过 `--output` 设置 JUnit 路径 | 将 ID 放入标签或标题；运行后复制 `.e2e/junit.xml` |
 
 ### 尚未支持
@@ -175,9 +177,9 @@ test('asks for the email', async ({ app, agent, screen }) => {
 | `optional: true` | `if (await locator.isVisible())` 或 try/catch；报告不会显示警告 |
 | `executionOrder` | 一个 `describe(..., { serial: true })`，将每个流程作为函数调用 |
 | `retry: { maxRetries, commands }` | 带 try/catch 的 `for` 循环；值使用 `expect.poll`，整个测试使用 `{ retries }` |
-| 用 `killApp` 模拟 Android 进程死亡 | `device.home()`，然后 `adb shell am kill <package>`，再调用 `device.openApp(id)` |
+| 用 `killApp` 模拟 Android 进程死亡 | `context.home()`，然后 `adb shell am kill <package>`，再调用 `context.openApp(id)` |
 | `assertDarkMode`、`assertLightMode` | 对采用主题样式的控件进行断言，或使用 `toHaveScreenshot` |
-| 电视遥控器按键 | `-` |
+| `Remote System Navigation Up`、`Down`、`Remote Button A`、`B` | `-` |
 
 ### 不计划支持
 
@@ -186,15 +188,15 @@ test('asks for the email', async ({ app, agent, screen }) => {
 | 将文本和 ID 视为正则表达式，并采用第一个匹配项 | `RegExp` 和 `.first()`，参阅[改写选择器](#rewrite-selectors) |
 | `retryTapIfNoChange` | 断言结果，然后在测试中再次点击。盲目执行第二次点击可能触发控件两次 |
 | `waitToSettleTimeoutMs` | 操作后使用带独立 `timeout` 的断言；该断言就是等待 |
-| `toggleAirplaneMode`、`toggleDarkMode` | 设置所需状态：`device.setAirplaneMode(true)`、`device.setAppearance('dark')` |
+| `toggleAirplaneMode`、`toggleDarkMode` | 设置所需状态：`context.setAirplaneMode(true)`、`context.setAppearance('dark')` |
 | Maestro Studio | 通过 [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) 使用编码智能体，或将 `screen.debug()` 与 `npx e2e run --watch` 或 `--step` 配合使用 |
 | `waitForAnimationToEnd` | 对动画结束后出现的内容调用 `await expect(locator).toBeVisible()` |
 | `below`、`above`、`leftOf`、`rightOf` | `getByLabel`、测试 ID、共享容器上的 `filter({ has })`，或 `agent.act` 目标 |
 
 ## 有意保留的差异
 
-- Maestro 启动应用时会授予全部权限。e2e 只授予你明确指定的权限，因此迁移后的流程会遇到 Maestro 从未显示过的系统提示。在 [`app.permissions`](/mobile#launch-arguments-and-permissions) 中逐项列出，使用 `grant`、`deny`、`reset` 对应 Maestro 的 `allow`、`deny`、`unset`。
-- 通过 [`device.unstable_raw`](/reference/mobile#unstable_raw) 执行的调用不算步骤。报告、追踪记录、智能体缓存和脱敏都不会处理这些调用。
+- Maestro 启动应用时会授予全部权限。e2e 只授予你明确指定的权限，因此迁移后的流程会遇到 Maestro 从未显示过的系统提示。在 [`app.permissions`](/mobile#launch-arguments-and-permissions) 中使用 `'all'`，或逐项列出权限，使用 `grant`、`deny`、`reset` 对应 Maestro 的 `allow`、`deny`、`unset`。在 iOS 模拟器上，`'all'` 不包含通知权限，因为模拟器拒绝设置该权限：请用 `context.alert('accept')` 接受该提示。
+- 通过 [`context.unstable_raw`](/reference/mobile#unstable_raw) 执行的调用不算步骤。报告、追踪记录、智能体缓存和脱敏都不会处理这些调用。
 - 设备不支持 `test.setup` 或 `{ session }`，参阅[与网页端的差异](/mobile#what-differs-from-the-web)。
 
 ## 下一步

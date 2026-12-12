@@ -38,22 +38,22 @@ test('GET /api/users returns the seeded users', async ({ request }) => {
 
 ## 已登录的请求
 
-`request` 不会发送浏览器的 Cookie。要以测试中已登录用户的身份调用 API，请在请求头中发送浏览器为该 URL 保存的 Cookie。`browser` 需要网页端测试目标：
+`request` 不会发送浏览器的 Cookie。要以测试中已登录用户的身份调用 API，请在请求头中发送浏览器为该 URL 保存的 Cookie。`context.cookies()` 需要网页端测试目标：
 
 ```ts title="tests/orders-api.e2e.ts"
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 
-test('lists my orders', async ({ app, browser, request }) => {
+test('lists my orders', async ({ app, context, request }) => {
   await app.open('/sign-in');
   // ...sign in through the UI...
-  const cookies = await browser.cookies('/api/orders');
+  const cookies = await context.cookies('/api/orders');
   const headers = { cookie: cookies.map((c) => `${c.name}=${c.value}`).join('; ') };
   expect(await request.get('/api/orders', { headers })).toBeOK();
 });
 ```
 
-[`browser.cookies(url)`](/reference/web#cookies) 仅返回浏览器会发送给该 URL 的 Cookie，因此其他站点（例如登录提供方）的 Cookie 不会进入请求头。不传 URL 时，它会返回浏览器的全部 Cookie。
+[`context.cookies(url)`](/reference/web#cookies) 仅返回浏览器会发送给该 URL 的 Cookie，因此其他站点（例如登录提供方）的 Cookie 不会进入请求头。不传 URL 时，它会返回浏览器的全部 Cookie。
 
 ## 不使用浏览器
 
@@ -63,7 +63,7 @@ test('lists my orders', async ({ app, browser, request }) => {
 import type { E2EConfig } from 'e2e';
 import { defineEngine } from 'e2e/engine';
 
-const empty = defineEngine({ name: 'empty', version: '1.0.0', spiVersion: 1, platform: 'none' });
+const empty = defineEngine({ name: 'empty', version: '1.0.0', platform: 'none' });
 
 export default {
   targets: [{ name: 'api', engine: empty }],

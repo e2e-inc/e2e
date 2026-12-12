@@ -49,22 +49,22 @@ API がレスポンスを返した後に状態を書き込む場合は、
 ## サインイン済みのリクエスト
 
 `request` はブラウザの Cookie を送信しません。テストでサインインしたユーザーとして API を呼び出すには、
-ブラウザがその URL 向けに保持している Cookie をヘッダーで送信します。`browser` には Web ターゲットが必要です。
+ブラウザがその URL 向けに保持している Cookie をヘッダーで送信します。`context.cookies()` には Web ターゲットが必要です。
 
 ```ts title="tests/orders-api.e2e.ts"
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 
-test('lists my orders', async ({ app, browser, request }) => {
+test('lists my orders', async ({ app, context, request }) => {
   await app.open('/sign-in');
   // ...sign in through the UI...
-  const cookies = await browser.cookies('/api/orders');
+  const cookies = await context.cookies('/api/orders');
   const headers = { cookie: cookies.map((c) => `${c.name}=${c.value}`).join('; ') };
   expect(await request.get('/api/orders', { headers })).toBeOK();
 });
 ```
 
-[`browser.cookies(url)`](/reference/web#cookies) は、ブラウザがその URL に送信する Cookie だけを
+[`context.cookies(url)`](/reference/web#cookies) は、ブラウザがその URL に送信する Cookie だけを
 返すため、サインインプロバイダーなど別サイトの Cookie がヘッダーに混ざることはありません。URL を
 省略すると、ブラウザのすべての Cookie を返します。
 
@@ -77,7 +77,7 @@ Web ターゲットでは、API テストであってもブラウザコンテキ
 import type { E2EConfig } from 'e2e';
 import { defineEngine } from 'e2e/engine';
 
-const empty = defineEngine({ name: 'empty', version: '1.0.0', spiVersion: 1, platform: 'none' });
+const empty = defineEngine({ name: 'empty', version: '1.0.0', platform: 'none' });
 
 export default {
   targets: [{ name: 'api', engine: empty }],

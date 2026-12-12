@@ -58,6 +58,8 @@ const { summary, cache } = await agent.act('Sign in', {
 | `onAction` | [`ActionHook`](#types) | 无 |
 | `onBeforeAction` | [`BeforeActionHook`](#types) | 无 |
 
+相同的选项也适用于[启动的上下文](/core#replay-recorded-steps)。使用 `context.create({ name })` 按流程区分各自的录制记录。
+
 `params` 的值来自你的代码，绝不来自模型。每次运行都不同的值应使用 [`unique()`](#unique) 包装。模型只能看到 `Secret` 的名称和用途。运行器填入机密值之前，会检查模型选择的字段：必须是已启用、可编辑的输入框，密码还必须填入密码字段。`locator.fill` 不执行此检查，因为字段由你的代码选择。
 
 `onAction` 在步骤完成每个操作、屏幕稳定之后，且下一个操作开始之前运行。这包括[回放缓存](/cache)回放的操作。步骤会等待它完成，其耗时计入 `timeout`。只用它观察，不要用它操作应用。如果它抛出异常，步骤会失败，消息以 `agent.act onAction failed` 开头。其中的检查不会确认步骤的记录。
@@ -266,7 +268,7 @@ const summary = await agent.extract('the workspace name and plan', {
 
 ## 操作工具
 
-内置智能体为测试目标引擎声明的每个动作提供一个工具，未声明的动作则不提供工具。以节点为对象的工具从最新观察结果中取得节点 ID。每个工具都返回屏幕变化，并记录到[回放缓存](/cache)中；如果有节点，也会一并记录。在声明了 `tapModifiers` 的引擎上，`tap`、`double_tap` 和 `right_click` 接受 `modifiers`（`Shift`、`Control`、`Alt`、`Meta`、`ControlOrMeta`），在点击时按住这些键，例如通过 Shift 点击扩展选择范围。
+内置智能体为测试目标引擎声明的每个动作提供一个工具，未声明的动作则不提供工具。以节点为对象的工具从最新观察结果中取得节点 ID。每个工具都返回屏幕变化，并记录到[回放缓存](/cache)中；如果有节点，也会一并记录。在 `actions` 声明了 `modifiers` 的引擎上，`tap`、`double_tap` 和 `right_click` 接受 `modifiers`（`Shift`、`Control`、`Alt`、`Meta`、`ControlOrMeta`），在点击时按住这些键，例如通过 Shift 点击扩展选择范围。
 
 | 工具 | 引擎操作 | 作用 |
 | --- | --- | --- |
@@ -487,7 +489,7 @@ export type ReplayHandOffReason =
   | 'action-failed'
   | 'action-uncertain'
   | 'end-mismatch';
-export type DerivedReason = 'pixels' | 'whole-node' | 'minted-token' | 'tool-output' | 'date';
+export type DerivedReason = 'pixels' | 'whole-node' | 'minted-token' | 'date';
 
 export type AgentParams = Readonly<Record<string, AgentParam>>;
 
@@ -505,7 +507,7 @@ export type AgentParam =
 | --- | --- |
 | `mode` | `self-finalized`：完整追踪记录已回放，步骤在零次模型调用下通过。`agent-concluded`：回放前缀后将步骤交由执行器完成。`missed`：执行器从头运行步骤，或在 [`cache.strict`](/reference/config#strict) 下步骤未到达执行器即失败。 |
 | `reason` | 未命中或移交的原因，`self-finalized` 时不存在。各项含义见[为什么步骤没有回放](/cache#why-a-step-was-not-replayed)。 |
-| `derived` | 输入值处出现 `gap` 时，说明将值判定为本次运行数据而非流程数据的规则；当工具返回该值或因该值失败，或步骤的工具结果[过大而无法完整保留](/cache#limits-and-gaps)时为 `tool-output`（自 `e2e` 0.27.0 起可用）。在有副作用的项目工具处出现 `gap` 时不存在。 |
+| `derived` | 当输入值处出现 `gap`，或自 `e2e` 0.27.0 起在输入来自屏幕、截图或当前日期的只读[项目工具](/tools#cached-runs)处出现 `gap` 时存在。指明将该值标记为本次运行专用数据的规则（`pixels`、`whole-node`、`minted-token` 或 `date`）。 |
 | `notRecorded` | 实时运行且通过的步骤未被记录的原因。`param-collision`：某个 `unique()` 值等于、包含于或编码自另一个参数的值。 |
 | `entry` | 步骤的缓存键，也是其条目文件名（文件存储中为 `<cache.dir>/<entry>.json`）。 |
 | `detail` | 回放停下的已记录操作及该处的错误，或记录开始时的屏幕与本次步骤开始时的屏幕对比。 |

@@ -139,18 +139,18 @@ test('shows the home screen', async ({ agent, app, screen }) => {
 | Detox | e2e |
 | --- | --- |
 | `device.launchApp({ newInstance: true })` | `app.restart()` |
-| 在 `beforeAll` 中调用 `device.launchApp()` | 在 `beforeAll` 中调用 `app.open()`，它会得到 `device`、`app` 和 `screen` |
-| `device.launchApp({ newInstance: false })` | 不带 `relaunch` 的 `device.openApp(id)` |
-| `device.launchApp({ launchArgs, permissions })` | `device.openApp(id, { relaunch: true, launchArguments, permissions })` |
+| 在 `beforeAll` 中调用 `device.launchApp()` | 在 `beforeEach` 中调用 `app.open()`：`beforeAll` 只接收工作进程测试夹具 |
+| `device.launchApp({ newInstance: false })` | 不带 `relaunch` 的 `context.openApp(id)` |
+| `device.launchApp({ launchArgs, permissions })` | `context.openApp(id, { relaunch: true, launchArguments, permissions })` |
 | `device.resetAppState()` | `app.clearState()` |
-| `device.launchApp({ delete: true })` | `device.installApp(path, { reinstall: true })`，然后 `app.open()` |
-| `device.uninstallApp()` | `device.uninstallApp(id)`；不传 ID 时为固定的应用 |
-| `device.launchApp({ url })`、`device.openURL({ url })` | `device.openLink(url)` |
-| `device.terminateApp()`、`sendToHome()`、`pressBack()` | `device.closeApp()`、`home()`、`back()` |
-| `device.setLocation(lat, lon)`、`setOrientation('landscape')` | `device.setLocation({ latitude, longitude })`、`setOrientation('landscape-left')` |
-| `device.shake()` | `device.shake()`，在本地模拟器上 |
-| `device.setBiometricEnrollment(true)` | `device.enrollBiometrics('faceid', true)` |
-| `device.matchFace()`、`unmatchFace()`、`matchFinger()`、`unmatchFinger()` | `device.setBiometrics('faceid' \| 'touchid', 'match' \| 'nonmatch')` |
+| `device.launchApp({ delete: true })` | `context.installApp(path, { reinstall: true })`，然后 `app.open()` |
+| `device.uninstallApp()` | `context.uninstallApp(id)`；不传 ID 时为固定的应用 |
+| `device.launchApp({ url })`、`device.openURL({ url })` | `context.openLink(url)` |
+| `device.terminateApp()`、`sendToHome()`、`pressBack()` | `context.closeApp()`、`home()`、`back()` |
+| `device.setLocation(lat, lon)`、`setOrientation('landscape')` | `context.setLocation({ latitude, longitude })`、`setOrientation('landscape-left')` |
+| `device.shake()` | `context.shake()`，在本地模拟器上 |
+| `device.setBiometricEnrollment(true)` | `context.enrollBiometrics('faceid', true)` |
+| `device.matchFace()`、`unmatchFace()`、`matchFinger()`、`unmatchFinger()` | `context.setBiometrics('faceid' \| 'touchid', 'match' \| 'nonmatch')` |
 | `device.takeScreenshot()`、`element.takeScreenshot(name)` | `app.screenshot('label')`、`locator.screenshot('label')`，或使用 [`toHaveScreenshot`](/visual-testing) 比较 |
 | `device.getPlatform()` | `platform` 测试夹具 |
 | 测试名称中的 `:ios:` / `:android:` | 测试上的 `{ platforms: ['ios'] }` |
@@ -164,13 +164,13 @@ test('shows the home screen', async ({ agent, app, screen }) => {
 | Detox | 当前替代方案 |
 | --- | --- |
 | `artifacts.plugins.log`、`--record-logs` | 在 CI 步骤中运行 `adb logcat` 或 `xcrun simctl spawn booted log stream` |
-| `by.id('x').and(by.text('y'))` | `.filter({ hasText })`，或 `device.locator('id=x label="y"')` |
-| `system.element(by.system.label('Allow'))` | `device.alert('accept' \| 'dismiss')`，或通过 `app.permissions` 避免显示提示 |
+| `by.id('x').and(by.text('y'))` | `.filter({ hasText })`，或 `context.locator('id=x label="y"')` |
+| `system.element(by.system.label('Allow'))` | `context.alert('accept' \| 'dismiss')`，或通过 `app.permissions` 避免显示提示 |
 | `.longPressAndDrag()`、`.swipe()` 偏移量 | `.dragTo(target)`、`screen.swipe({ from, to })` |
 | `.setDatePickerDate()`、`.setColumnToValue()`、`.adjustSliderToPosition()` | `agent.act` 目标，或在滑块上使用 `screen.swipe({ from, to })` |
-| `health`、`homekit`、`speech`、`faceid`、`userTracking` 的 `permissions`；值 `always`、`inuse`、`limited` | 点击提示中的按钮，或使用 `device.alert('accept')` |
+| `health`、`homekit`、`speech`、`faceid`、`userTracking` 的 `permissions`；值 `always`、`inuse`、`limited` | 点击提示中的按钮，或使用 `context.alert('accept')` |
 | `device.sendUserNotification()`、`.pinch()` | [`unstable_raw`](/reference/mobile#unstable_raw) 上的 `client.apps.push()`、`client.interactions.pinch()` |
-| `launchApp({ languageAndLocale })` | 在 iOS 上使用 `app.launchArguments: { AppleLanguages: ['fr'], AppleLocale: 'fr_FR' }`，参阅[以其他语言运行应用](/mobile#run-the-app-in-another-language) |
+| `launchApp({ languageAndLocale })` | 在 `app.open()` 之前调用 `context.setLocale('fr-FR')`（自 `@e2e-dev/mobile` 0.14.0 起），参阅[以其他语言运行应用](/mobile#run-the-app-in-another-language) |
 | `device.reverseTcpPort()` | 在 CI 步骤中运行 `adb reverse` |
 | `.getAttributes()` | `.textContent()`、`.inputValue()`、`.getAttribute()`、`.isEnabled()`、`.isVisible()`、`.isChecked()`、`.boundingBox()` |
 | `device.setStatusBar()` | `xcrun simctl status_bar`。`toHaveScreenshot` 会固定状态栏 |
@@ -181,7 +181,7 @@ test('shows the home screen', async ({ agent, app, screen }) => {
 | --- | --- |
 | `.toBeVisible(50)` 以及默认的 75% | `.toBeVisible()` 检查平台标志，而非面积。比较 `.boundingBox()` |
 | `web.element(by.web.cssSelector('x'))` | WebView 的无障碍文本和标签，或 `agent.act` 目标 |
-| `device.resetContentAndSettings()` | `app.clearState()`，iOS 上再加 `device.clearKeychain()` |
+| `device.resetContentAndSettings()` | `app.clearState()`，iOS 上再加 `context.clearKeychain()` |
 | 在值重复其标签的不可编辑 Android 节点上使用 `.toHaveValue(v)` | `.toHaveText(v)` |
 | `device: { type, os }`、`headless`、`bootArgs` | 在 CI 步骤中创建并启动设备 |
 
@@ -192,16 +192,16 @@ test('shows the home screen', async ({ agent, app, screen }) => {
 | `device.reloadReactNative()` | `app.restart()`。重新加载需要应用内包含 Detox 框架 |
 | `device.disableSynchronization()`、`enableSynchronization()` | 删除调用。没有需要关闭的同步机制 |
 | `device.setURLBlacklist()` | 删除调用。网络活动不会阻塞操作 |
-| 初始化时安装、`behavior.init.reinstallApp`、`--reuse` | 在设置了 `auto: true` 的工作进程测试夹具中调用 `device.installApp()` |
+| 初始化时安装、`behavior.init.reinstallApp`、`--reuse` | 在设置了 `auto: true` 的测试夹具中调用 `context.installApp()`，每台设备一次 |
 | `apps.<name>.build`、`detox build` | 在 `e2e run` 前执行普通构建 |
 | 按精确偏移量 `.scroll()` | `screen.swipe({ from, to })` |
-| `by.type('RCTImageView')` | `device.locator('role=image')` 或 `testID` |
+| `by.type('RCTImageView')` | `context.locator('role=image')` 或 `testID` |
 | Jest 报告器、Allure | `junit` 报告器或自定义报告器 |
 
 ## 有意保留的差异
 
 - e2e 不会等待应用空闲。操作会等待，断言会重试。对于尚未出现的控件，提高 [`transition`](/reference/mobile#transition)；对于智能体操作，提高 [`settle`](/reference/mobile#settle)。
-- 引擎不会自动安装任何内容。调用 `device.installApp()`。
+- 引擎不会自动安装任何内容。调用 `context.installApp()`。
 - [定位器](/reference/screen)采用严格匹配。对多个匹配项执行操作会以 `LOCATOR_AMBIGUOUS` 失败。用 `.filter()`、`.first()` 或 `.nth()` 缩小范围。
 - 设备不支持 `test.setup` 或 `{ session }`。参阅[与网页端的差异](/mobile#what-differs-from-the-web)。
 
@@ -212,6 +212,6 @@ test('shows the home screen', async ({ agent, app, screen }) => {
     配置应用和设备。
   </Card>
   <Card title="移动端引擎参考" icon="book" href="/reference/mobile">
-    全部选项、`device` 测试夹具和工具包。
+    全部选项、`context` 上的设备方法和工具包。
   </Card>
 </CardGroup>

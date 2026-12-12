@@ -90,7 +90,7 @@ CI モードを有効にします。
 | `TERM` | `TERM=dumb` | value | `dumb` の場合、CI と同様に `e2e init` のロゴをアニメーションなしで表示します |
 | `GITHUB_SHA`, `GITHUB_HEAD_REF`, `GITHUB_REF_NAME` | `GITHUB_REF_NAME=main` | value | `git` がプロジェクトルートを読み取れない場合、レポートの `run.git`（`e2e` 0.27.0 より前は `run.vcs`）に記録するコミットとブランチです。`GITHUB_HEAD_REF` が `GITHUB_REF_NAME` より優先されます |
 | `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BUILDKITE` | `GITLAB_CI=true` | `true` | レポートの `run.ci` に記録する CI プロバイダーと、各プロバイダー独自の環境変数から取得する実行 ID、ジョブ、実行ページ、プルリクエスト、および GitHub Actions の実行試行回数です。`run-started` にも含まれます。`e2e` 0.27.0 から利用できます |
-| `NODE_DEBUG` | `NODE_DEBUG=child_process` | value | Node 自体のデバッグ出力です。`child_process` を有効にすると、実行が起動するすべてのプロセスの環境変数を出力し、`net` では API キーを含む `node:http` リクエストのヘッダーを出力します。e2e が書き込む出力では e2e のシークレットと[プロバイダーキー](/reference/security#provider-keys)だけがそこで秘匿されますが、`openHost` を呼び出すプログラムでは独自の標準エラー出力がそのまま残ります。`e2e run`、`e2e mcp`、`openHost` は標準エラー出力に 1 回だけ警告を出して続行します。`acp()` が起動するエージェントにはこの変数は渡されません |
+| `NODE_DEBUG` | `NODE_DEBUG=child_process` | value | Node 自体のデバッグ出力です。`child_process` を有効にすると、実行が起動するすべてのプロセスの環境変数を出力し、`net` では API キーを含む `node:http` リクエストのヘッダーを出力します。e2e が書き込む出力では e2e のシークレットと[プロバイダーキー](/reference/security#provider-keys)だけがそこで秘匿されます。`e2e run` と `e2e mcp` は標準エラー出力に 1 回だけ警告を出して続行します。`acp()` が起動するエージェントにはこの変数は渡されません |
 
 `--debug` と `--ai-trace` は環境変数ではなくフラグです。[CLI](/reference/cli#e2e-run) を参照してください。
 
@@ -148,6 +148,7 @@ CI モードを有効にします。
 
 | 変数 | 例 | 判定 | 効果 |
 | --- | --- | --- | --- |
+| `E2E_DEVICE` | `E2E_DEVICE=emulator-5554` | value | すべての `mobile()` ターゲットが `device` オプションの代わりに実行する、ローカルの 1 台のシミュレーター、エミュレーター、または実機を名前または ID で指定します。プロバイダーがデバイスを貸し出すターゲットでは無視されます。`e2e run --device` が設定します。`@e2e-dev/mobile` 0.14.0 から利用できます |
 | `PLAYWRIGHT_BROWSERS_PATH` | `PLAYWRIGHT_BROWSERS_PATH=~/.cache/ms-playwright` | value | Playwright のブラウザキャッシュです。エンジンの `prepare` フックがこの設定に従います |
 | `PLAYWRIGHT_SKIP_BROWSER_GC` | `PLAYWRIGHT_SKIP_BROWSER_GC=0` | value | エンジンがブラウザをインストールするときのデフォルトは `1` で、キャッシュ内のほかのブラウザを残します。`0` ならインストール時にそれらを削除できます |
 | `KERNEL_API_KEY` | `KERNEL_API_KEY=<key>` | value | `@e2e-dev/kernel` の `kernel()` がブラウザを作成する API キーです。未設定の場合、ブラウザのリースに失敗します。[Kernel](/integrations/kernel) を参照してください |
@@ -169,8 +170,6 @@ CI モードを有効にします。
 | `E2B_DOMAIN` | `E2B_DOMAIN=e2b.example.com` | value | プロバイダーがサンドボックスを作成する E2B ドメインです。デフォルトは `e2b.app` です。専用の E2B クラスターを使う場合に設定します |
 | `E2B_API_URL` | `E2B_API_URL=<url>` | value | プロバイダーが呼び出す E2B API の URL です。デフォルトは `https://api.<E2B_DOMAIN>` です |
 | `E2B_SANDBOX_URL` | `E2B_SANDBOX_URL=<url>` | value | プロバイダーがサンドボックスのコマンドやアップロードを送信する URL です。デフォルトでは E2B SDK が `E2B_DOMAIN` から組み立てます。e2e を起動するシェルが設定している場合、実行環境にも同じ値が必要です。異なる場合、リースは `INVALID_CONFIG` で失敗します |
-| `E2E_WEB_BROWSERS_<TARGET>_<digest>` | - | value | `@e2e-dev/web` がワーカー向けに設定します。手動で設定しないでください |
-| `E2E_AGENT_DEVICE_POOL_<TARGET>_<digest>` | - | value | `@e2e-dev/mobile` がワーカー向けに設定します。手動で設定しないでください |
 
 #### `EXPO_TOKEN`
 
@@ -183,4 +182,4 @@ CI モードを有効にします。
 
 アプリの `command` には `PATH`、`HOME`、`TMPDIR`、`TMP`、`TEMP`、`SystemRoot`、`COMSPEC` に加えて、`command.inheritEnv` に一致する変数と、`command.env` で設定した値を渡します。
 
-`APP_URL` を読み取るのは、ひな形として生成された設定モジュールであり、ランナーではありません。開発サーバーでも必要な場合は、`command.env` を通して渡してください。
+`APP_URL` を読み取るのは汎用 Web ひな形であり、ランナーではありません。`e2e init` が検出した Next.js や Vite のアプリを起動できる場合は、代わりにリテラルの `app.url` を書き込みます。開発サーバーでも `APP_URL` が必要な場合は、`command.env` を通して渡してください。

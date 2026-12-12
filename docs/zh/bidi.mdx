@@ -4,10 +4,10 @@ description: "使用实验性的 @e2e-dev/bidi 引擎，通过 W3C WebDriver BiD
 keywords: [WebDriver BiDi, Firefox, Chromium, cross-browser]
 ---
 
-`@e2e-dev/bidi` 是一个浏览器引擎，通过 Chromium 和 Firefox 共同支持的 W3C 协议 [WebDriver BiDi](https://w3c.github.io/webdriver-bidi/) 驱动浏览器。测试使用与[网页端引擎](/web)相同的 `agent`、`screen` 和 `expect` API，以及同名的 `browser` 测试夹具。自 `@e2e-dev/bidi` 0.0.1 起可用。
+`@e2e-dev/bidi` 是一个浏览器引擎，通过 Chromium 和 Firefox 共同支持的 W3C 协议 [WebDriver BiDi](https://w3c.github.io/webdriver-bidi/) 驱动浏览器。测试使用与[网页端引擎](/web)相同的 `agent`、`screen` 和 `expect` API，以及 `context` 上同名的浏览器成员（例如 `context.cookies()`）。自 `@e2e-dev/bidi` 0.0.1 起可用。
 
 <Warning>
-  **BiDi 引擎处于实验阶段**。它覆盖的 `browser` 功能少于 `@e2e-dev/web`，且其选项和行为可能在任何版本（包括补丁版本）中发生变化。请将 `@e2e-dev/bidi` 固定到精确版本，并在升级前阅读[发布说明](https://github.com/e2e-inc/e2e/releases)。生产测试套件请使用 [`@e2e-dev/web`](/web)。
+  **BiDi 引擎处于实验阶段**。它覆盖的浏览器功能少于 `@e2e-dev/web`，且其选项和行为可能在任何版本（包括补丁版本）中发生变化。请将 `@e2e-dev/bidi` 固定到精确版本，并在升级前阅读[发布说明](https://github.com/e2e-inc/e2e/releases)。生产测试套件请使用 [`@e2e-dev/web`](/web)。
 </Warning>
 
 ## 安装与配置
@@ -71,36 +71,36 @@ Chromium 通过引擎在子进程中运行的 [chromium-bidi](https://github.com
 import { test } from '@e2e-dev/bidi';
 import { expect } from 'e2e';
 
-test('signs in', async ({ app, browser, screen }) => {
+test('signs in', async ({ app, screen, context }) => {
   await app.open('/sign-in');
   await screen.getByLabel('Email').fill('ada@example.test');
   await screen.getByRole('button', 'Sign in').tap();
-  await expect(browser).toHaveURL(/\/dashboard$/);
-  expect(await browser.cookies()).toContainEqual(expect.objectContaining({ name: 'session' }));
+  await expect(context).toHaveURL(/\/dashboard$/);
+  expect(await context.cookies()).toContainEqual(expect.objectContaining({ name: 'session' }));
 });
 ```
 
 为 `@e2e-dev/web` 编写的测试，只要只使用了下表中的成员，就可以不经修改地在此引擎上运行。
 
-## browser 测试夹具覆盖范围
+## 浏览器覆盖范围
 
 | 类别 | 成员 |
 | --- | --- |
 | 导航 | `goto`, `reload`, `back`, `forward`, `url`, `title`, `waitForURL` |
-| 页面 | `locator`, `frameLocator`, `evaluate` |
+| 页面 | `evaluate`，以及每个屏幕上的 `screen.locator` 和 `screen.frameLocator` |
 | 输入 | `keyboard.press`, `down`, `up`, `type`; `mouse.move`, `wheel`, `down`, `up` |
 | Cookie | `cookies`, `setCookies`, `clearCookies` |
 | 对话框 | `onDialog` |
 | 屏幕 | 与网页端引擎一样，每个标签页都是测试 [`context`](/reference/context) 的一个屏幕：`context.screens()`、`waitForScreen()`、`newScreen()`，以及用于第二个用户的 `context.create()` |
 | 视口 | `setViewport` |
-| 匹配器 | `expect(browser).toHaveURL`, `toHaveTitle`, `toHaveClass` |
+| 匹配器 | `expect(context).toHaveURL`, `toHaveTitle`, `toHaveClass` |
 
 会话功能同样可用：准备测试调用 `session.save()` 会保存用户上下文的 Cookie 以及每个已打开源的 `localStorage`，恢复会话时会将其替换。详见[身份验证](/authentication)。
 
 ### 暂不支持
 
-- `browser.route()` 及其他网络拦截、`browser.clock`、视频录制和下载
-- `app.permissions`、环境模拟（地理位置、语言区域、配色方案）以及托管浏览器提供方
+- `context.route()` 及其他网络拦截、`context.clock`、视频录制和下载
+- `app.permissions`、`app.basicAuth`、环境模拟（地理位置、语言区域、配色方案）以及托管浏览器提供方
 - HTML 拖放会在页面内触发：其派发的拖放事件不受信任，因此检查 `event.isTrusted` 的应用会忽略该拖放操作
 
 ### Firefox 上的差异
@@ -115,7 +115,7 @@ Firefox 按真实用户的方式处理输入，因此为 Chromium 编写的测�
 
 <CardGroup cols={2}>
   <Card title="网页端" icon="globe" href="/web">
-    稳定的浏览器引擎，提供完整的 `browser` 测试夹具。
+    稳定的浏览器引擎，提供完整的浏览器 API。
   </Card>
   <Card title="引擎" icon="gears" href="/engines">
     了解引擎如何接入 e2e，以及如何编写自定义引擎。

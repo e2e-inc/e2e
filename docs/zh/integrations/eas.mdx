@@ -98,7 +98,7 @@ jobs:
 | --- | --- | --- |
 | Expo Build 的构建 | `buildId`：模拟器构建（在 `eas.json` 中设置 `"ios": { "simulator": true }`）或 APK。Expo 会在会话就绪前安装并启动它。构建始终保留在 Expo 内。 | 设置 `bundleId`，让 `app.open()` 知道启动哪个应用。不要设置 `appPath`，否则租用会失败。 |
 | URL | `applicationArchiveUrl`：应用归档文件，Expo 以同样的方式下载并安装。 | 设置 `bundleId`，不设置 `appPath`。 |
-| 本地构建 | 两个选项都不设置。 | 设置 `appPath`。提供方会通过会话的守护进程将构建上传到每个模拟器并安装。不要再为同一构建调用 `device.installApp()`：这会上传第二次。 |
+| 本地构建 | 两个选项都不设置。 | 设置 `appPath`。提供方会通过会话的守护进程将构建上传到每个模拟器并安装。不要再为同一构建调用 `context.installApp()`：这会上传第二次。 |
 
 ## 选项
 

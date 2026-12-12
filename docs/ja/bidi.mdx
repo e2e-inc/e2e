@@ -6,10 +6,10 @@ keywords: [WebDriver BiDi, Firefox, Chromium, cross-browser]
 
 `@e2e-dev/bidi` は、両ブラウザが対応する W3C プロトコルである
 [WebDriver BiDi](https://w3c.github.io/webdriver-bidi/) を通じて Chromium または Firefox を操作するブラウザエンジンです。テストでは
-[Web エンジン](/web) と同じ `agent`、`screen`、`expect` の各 API、および同じ名前の `browser` フィクスチャを使用します。`@e2e-dev/bidi` 0.0.1 から利用できます。
+[Web エンジン](/web) と同じ `agent`、`screen`、`expect` の各 API、および `context.cookies()` のように同じ名前の `context` のブラウザメンバーを使用します。`@e2e-dev/bidi` 0.0.1 から利用できます。
 
 <Warning>
-  **BiDi エンジンは実験的です。** `@e2e-dev/web` に比べて対応している `browser` 機能が少なく、パッチを含むあらゆるリリースでオプションや動作が変更される可能性があります。`@e2e-dev/bidi` は厳密なバージョンに固定し、アップグレード前に
+  **BiDi エンジンは実験的です。** `@e2e-dev/web` に比べて対応しているブラウザ機能が少なく、パッチを含むあらゆるリリースでオプションや動作が変更される可能性があります。`@e2e-dev/bidi` は厳密なバージョンに固定し、アップグレード前に
   [リリースノート](https://github.com/e2e-inc/e2e/releases) を確認してください。本番のテストスイートには
   [`@e2e-dev/web`](/web) を使用してください。
 </Warning>
@@ -77,37 +77,37 @@ Chromium はエンジンが子プロセスとして起動する
 import { test } from '@e2e-dev/bidi';
 import { expect } from 'e2e';
 
-test('signs in', async ({ app, browser, screen }) => {
+test('signs in', async ({ app, screen, context }) => {
   await app.open('/sign-in');
   await screen.getByLabel('Email').fill('ada@example.test');
   await screen.getByRole('button', 'Sign in').tap();
-  await expect(browser).toHaveURL(/\/dashboard$/);
-  expect(await browser.cookies()).toContainEqual(expect.objectContaining({ name: 'session' }));
+  await expect(context).toHaveURL(/\/dashboard$/);
+  expect(await context.cookies()).toContainEqual(expect.objectContaining({ name: 'session' }));
 });
 ```
 
 `@e2e-dev/web` 向けに書いたテストでも、以下のメンバーのみを使用していればそのまま動作します。
 
-## browser フィクスチャの対応範囲
+## ブラウザの対応範囲
 
 | 分類 | メンバー |
 | --- | --- |
 | ナビゲーション | `goto`, `reload`, `back`, `forward`, `url`, `title`, `waitForURL` |
-| ページ | `locator`, `frameLocator`, `evaluate` |
+| ページ | `evaluate`、および各画面上の `screen.locator` と `screen.frameLocator` |
 | 入力 | `keyboard.press`, `down`, `up`, `type`; `mouse.move`, `wheel`, `down`, `up` |
 | Cookie | `cookies`, `setCookies`, `clearCookies` |
 | ダイアログ | `onDialog` |
 | 画面 | 各タブは Web エンジンと同様にテストの [`context`](/reference/context) の 1 画面です。`context.screens()`、`waitForScreen()`、`newScreen()`、および 2 人目のユーザー向けの `context.create()` を使えます |
 | ビューポート | `setViewport` |
-| マッチャー | `expect(browser).toHaveURL`, `toHaveTitle`, `toHaveClass` |
+| マッチャー | `expect(context).toHaveURL`, `toHaveTitle`, `toHaveClass` |
 
 セッション機能も利用できます。セットアップテストの `session.save()` はユーザーコンテキストの Cookie と開いている各オリジンの `localStorage` を保存し、復元時にそれらを置き換えます。詳しくは
 [認証](/authentication) を参照してください。
 
 ### 未対応の機能
 
-- `browser.route()` などのネットワークインターセプト、`browser.clock`、動画、ダウンロード
-- `app.permissions`、エミュレーション（位置情報、ロケール、カラースキーム）、ホスト型ブラウザプロバイダー
+- `context.route()` などのネットワークインターセプト、`context.clock`、動画、ダウンロード
+- `app.permissions`、`app.basicAuth`、エミュレーション（位置情報、ロケール、カラースキーム）、ホスト型ブラウザプロバイダー
 - HTML ドラッグはページ内で開始されます。発火するドラッグイベントは信頼されたイベントではないため、`event.isTrusted` を確認するアプリではドロップが無視されます
 
 ### Firefox での挙動
@@ -122,7 +122,7 @@ Firefox は人間が操作するときと同様に入力を処理するため、
 
 <CardGroup cols={2}>
   <Card title="Web" icon="globe" href="/web">
-    完全な `browser` フィクスチャを備えた安定版ブラウザエンジン。
+    完全なブラウザ API を備えた安定版ブラウザエンジン。
   </Card>
   <Card title="エンジン" icon="gears" href="/engines">
     エンジンを e2e に組み込む仕組みと、独自のエンジンの作り方。

@@ -56,12 +56,12 @@ await app.open('/settings/billing'); // a path relative to app.url
 await app.open('https://example.com/login'); // any http(s) URL
 ```
 
-URL を持たないデバイスのターゲットでは、`open()` は指定されたアプリを新たに起動します。ターゲットに [`app.linkBase`](/reference/config#linkbase) が宣言されている場合、パスはアプリ内のリンクとして開きます。宣言されていなければ `APP_URL_REQUIRED` になります。リンクのベースがある場合、絶対リンクはそのまま開きます。アプリ独自のスキームも利用できます。
+URL を持たないデバイスのターゲットでは、`open()` は指定されたアプリを新たに起動します。ターゲットに [`app.linkBase`](/reference/config#linkbase) が宣言されている場合、パスはアプリ内のリンクとして開きます。宣言されていなければ `APP_URL_REQUIRED` になります。絶対リンクは `http:`、`https:`、またはリンクベースのスキームであればそのまま開きます。それ以外のリンクは [`context.openLink`](/reference/mobile#openlink) で開いてください。
 
 | エラー | 発生条件 |
 | --- | --- |
 | `APP_URL_REQUIRED` | `app.url`（デバイスでは `app.linkBase`）を宣言していないターゲットでパスを指定した場合。 |
-| `POLICY_DENIED` | URL のスキームが `http:` または `https:` 以外の場合。ただし `about:blank` は許可されます。[`app.url` にファイルを指定した](/reference/config#a-file-as-the-app)ターゲットでは、そのファイルのディレクトリ外の `file:` URL、またはディレクトリを指す URL。`app.linkBase` のあるデバイスでは、リンクのスキームが `file:`、`data:`、`javascript:`、`view-source:`、`blob:`、`filesystem:` の場合。 |
+| `POLICY_DENIED` | URL のスキームが `http:` または `https:` 以外の場合。ただし `about:blank` は許可されます。[`app.url` にファイルを指定した](/reference/config#a-file-as-the-app)ターゲットでは、そのファイルのディレクトリ外の `file:` URL、またはディレクトリを指す URL。デバイスでは、`http:`、`https:`、`app.linkBase` のスキーム以外のスキームのリンク。 |
 | `APP_UNREACHABLE` | アプリの URL にアクセスできなかった場合。 |
 | `ACTION_FAILED` | 操作が失敗したか、タイムアウトした場合。 |
 | `UNSUPPORTED_CAPABILITY` | URL のあるターゲットに `session.open` がない場合、または URL のないターゲットに `session.restart` がない場合。`app.bundleId` のないデバイスでは、ターゲットのビルドがまだインストールされていない場合も該当します（[モバイル](/reference/mobile#the-app-under-test)）。 |
@@ -109,7 +109,7 @@ await app.back();
 | エラー | 発生条件 |
 | --- | --- |
 | `APP_NOT_OPEN` | `app.open()` がまだ実行されていないか、エンジンが無効な状態を報告した場合。 |
-| `ACTION_FAILED` | 操作が失敗したか、タイムアウトした場合。 |
+| `ACTION_FAILED` | 操作が失敗したか、タイムアウトした場合、またはタブやウィンドウに戻れるページがない場合。`web()` では、このチェックは `@e2e-dev/web` 0.18.0 から利用できます。それより前のリリースでは移動せずにそのまま完了します。 |
 | `UNSUPPORTED_CAPABILITY` | `session.back` がない場合。 |
 
 ### `screenshot`
@@ -128,7 +128,7 @@ const header = await app.screenshot({ clip: { x: 0, y: 0, width: 1280, height: 8
 | `clip` | `{ x, y, width, height }` | - |
 
 - `fullPage` と `clip` は `e2e` 0.27.0 から利用できます。`fullPage` には `@e2e-dev/web` 0.18.0 または `@e2e-dev/electron` 0.2.0 も必要です。
-- `fullPage` はスクロール可能なページ全体を撮影します。[`fullPageScreenshots`](/reference/engine#capabilities) を宣言するエンジンが必要で、Web エンジンと Electron エンジンは対応していますが、モバイルエンジンとデスクトップエンジンは対応していません。
+- `fullPage` はスクロール可能なページ全体を撮影します。ビューポートの外まで撮影できるエンジンが必要で、Web エンジンと Electron エンジンは対応していますが、モバイルエンジンとデスクトップエンジンは対応していません。
 - `clip` は、ビューポートの左上（`fullPage` 時はページの左上）を基準とした CSS ピクセル単位の矩形を切り出します。スクリーンショットの範囲外の部分は除外されます。ビューポートの切り出しにはフラグは不要で、観測に対応し PNG スクリーンショットを書き出すエンジンであれば、そのスクリーンショットの解像度で e2e が切り出します。
 
 - ファイルは、試行のアーティファクトとして `screenshots/` 以下に保存されます。戻り値は絶対パスです。レポートにはアーティファクトのルートからの相対パスが記録されます。
@@ -139,7 +139,7 @@ const header = await app.screenshot({ clip: { x: 0, y: 0, width: 1280, height: 8
 | エラー | 発生条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | 未知のオプション、正のサイズを持たない矩形の `clip`、またはビューポートやページの内側にまったく入らない `clip` を指定した場合。 |
-| `UNSUPPORTED_CAPABILITY` | エンジンがスクリーンショットに対応していない場合、`fullPageScreenshots` を宣言していないエンジンで `fullPage` を指定した場合、`observe` がないかスクリーンショットが PNG ではないエンジンで `clip` を指定した場合、または Electron でページ全体の画像が 1 辺 16384 ピクセルを超える場合（`clip` を使ってください）。 |
+| `UNSUPPORTED_CAPABILITY` | エンジンがスクリーンショットに対応していない場合、ビューポートの外まで撮影できないエンジンで `fullPage` を指定した場合、`observe` がないかスクリーンショットが PNG ではないエンジンで `clip` を指定した場合、または Electron でページ全体の画像が 1 辺 16384 ピクセルを超える場合（`clip` を使ってください）。 |
 | `POLICY_DENIED` | iOS および Android で、画面上の機密フィールドにマスキング用の境界情報がない場合。 |
 | `ENGINE_FAILURE` | 撮影に失敗した場合。 |
 

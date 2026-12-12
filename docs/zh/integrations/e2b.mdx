@@ -12,7 +12,7 @@ description: 使用 @e2e-dev/e2b 中的 e2b() 和 e2bBrowsers() 提供方，在 
 
 ## 运行 Android 测试目标
 
-每个工作进程都有独立的 Android 沙箱，约 15 到 45 秒即可准备好并装入你的 `.apk`。提供方通过 agent-device 安装 `.apk`，与 `device.installApp()` 相同，并在运行结束时删除沙箱。
+每个工作进程都有独立的 Android 沙箱，约 15 到 45 秒即可准备好并装入你的 `.apk`。提供方通过 agent-device 安装 `.apk`，与 `context.installApp()` 相同，并在运行结束时删除沙箱。
 
 <Tip>
 运行 e2e 的机器无需 Android SDK、模拟器或 `adb`。

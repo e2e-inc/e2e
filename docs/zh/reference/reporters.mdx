@@ -396,7 +396,7 @@ type ReporterSummary = readonly { label: string; text: string }[];
 <a id="merged-shard-reports" />
 ##### 合并的分片报告
 
-- 来自 [`e2e merge-reports`](/reference/cli#e2e-merge-reports) 的报告没有 `run.shard`。其 `run.merge` 包含 `shardDurationMs`（各源分片耗时之和）以及按索引升序排列的 `shards`。每一项记录一个源分片的 `index`、`id`、`status`、`exitCode` 和 `configDigest`，在该分片包含 `ci`、`changes` 和 `filters` 时也一并记录。合并后报告自身的 `run.ci` 是运行 `e2e merge-reports` 作业的 CI 运行信息，在 CI 外部运行该作业时不存在。
+- 来自 [`e2e merge-reports`](/reference/cli#e2e-merge-reports) 的报告没有 `run.shard`。其 `run.merge` 包含 `shardDurationMs`（各源分片耗时之和）以及按索引升序排列的 `shards`。每一项记录一个源分片的 `index`、`id`、`status`、`exitCode` 和 `configDigest`，在该分片包含 `ci`、`changes`、`filters` 和 [`systemLoad`](#system-load) 时也一并记录。合并后报告自身的 `run.ci` 是运行 `e2e merge-reports` 作业的 CI 运行信息，在 CI 外部运行该作业时不存在。
 - 尝试记录带有其源 `shard` 索引。由单个分片执行的测试结果带有 `shard`。对于共享准备测试，请读取每次尝试上的索引。合并到分片合并报告中的 `--last-failed` 重跑会保留 `run.merge`。
 
 <a id="test-filters" />
@@ -447,7 +447,7 @@ type RunEventFact =
   | { type: 'run-error'; error: SerializedError }
   | { type: 'run-interrupted'; mode: 'graceful' | 'forced' }
   | { type: 'run-stopped'; failures; limit }
-  | { type: 'run-finished'; status; exitCode; durationMs?; reportPath?; aiTracePath?; traces? };
+  | { type: 'run-finished'; status; exitCode; durationMs?; reportPath?; aiTracePath?; traces?; systemLoad? };
 ```
 
 - `run-started` 最先出现。`run-finished` 之后只可能出现两种事件：`output`，即报告器在处理它时打印的内容；以及 `run-interrupted`，即报告器收尾期间收到 Ctrl-C。
@@ -465,7 +465,7 @@ type RunEventFact =
 - `plan` 已弃用：请读取紧随其后、带有相同 `total` 和 `files` 的 `collected`。最早于 2027 年 4 月 1 日移除。
 - `output` 参见[输出](#output)，`paused` 和 `resumed` 参见[暂停](#pauses)。
 - 每当所有运行中的工作进程都处于暂挂状态的区间开始和结束时，都会发出 `run-hold`。`heldMs` 是已结束的此类区间的累计毫秒数；`heldSince` 是当前区间的起始时间（Unix 毫秒时间戳），没有此类进行中的区间时为 `null`。
-- `run-finished` 上的 `durationMs` 与报告中的 `run.durationMs` 一致。
+- `run-finished` 上的 `durationMs` 和 [`systemLoad`](#system-load) 与报告中的 `run.durationMs` 和 `run.systemLoad` 一致。
 - `test-finished` 携带完整结果记录，包括每次尝试的产物。
 - `explore` 仅出现在 `e2e explore` 运行中：`started`、`planning`、`step-started`、`step-finished`、`finding` 和 `finished`。完整记录位于报告的 `run.explore` 中。
 - 所有报告器收到的是同一个事件对象。事件自身的字段是冻结的，它携带的记录是共享的：要修改的内容请先复制。
@@ -650,6 +650,30 @@ jq '.run.serialGroups[] | (.attempts | map(select(.cutRetry != true)) | last).me
 
 - [`FinishedRun`](#onrunfinished) 以 `run.report` 将同一文档传给报告器。
 - [运行捕获的内容](/reference/config#what-a-run-captures)列出了 `artifacts` 所指向的文件。
+
+### 系统负载
+
+自 `e2e` 0.27.0 起可用。
+
+测试运行时，e2e 会采样机器的负载情况。结果保存在 `run.systemLoad` 中；未采集任何样本时省略。当负载高到可能导致超时和不稳定测试时，`warning` 会说明原因，终端摘要、Markdown 报告和 HTML 报告也会显示相同的警告。你可以降低 [`workers`](/reference/config#workers)、对运行进行[分片](/ci#sharding)，或改用更高规格的机器。
+
+```bash
+jq '.run.systemLoad' .e2e/report.json
+```
+
+| 字段 | 内容 |
+| --- | --- |
+| `workers` | 并发运行的工作进程峰值数 |
+| `cpus` | 本次运行可用的 CPU 数量 |
+| `samples` | 测试运行期间采集的样本数 |
+| `saturatedPercent` | 机器处于饱和状态的样本占比，范围 0 到 100 |
+| `peakCpuPercent` | 最高 CPU 使用率，范围 0 到 100 |
+| `peakEventLoopDelayMs` | 单次样本中最高的事件循环 p99 延迟（毫秒） |
+| `peakMemoryPercent` | 最高内存使用率，范围 0 到 100（已知时提供） |
+| `peakCgroupThrottledPercent` | 配置了 CPU 配额的容器中，被限流的 CPU 配额周期最高占比，范围 0 到 100 |
+| `warning` | 负载可能导致失败的原因，最多 1024 个字符。未触发警告时省略。 |
+
+[合并的分片报告](#merged-shard-reports)会在 `run.merge.shards` 的对应条目中保留各分片的 `systemLoad`。合并 `--last-failed` 重跑时，如果较早的那次运行发出过警告而重跑没有，则会保留较早那次的 `systemLoad`。
 
 ## `--reporter` 对报告器对象的影响
 

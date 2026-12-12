@@ -3,7 +3,7 @@ title: context
 description: "e2e 中 context 测试夹具的 API 参考：测试专属的应用客户端、以屏幕形式表示的标签页与窗口，以及用于第二个用户的 context.create()。"
 ---
 
-`context` 测试夹具代表应用的一个隔离客户端：网页端是浏览器上下文，Electron 和桌面端是应用进程，移动端则是设备上的应用。它持有测试获取到的 `app`、`screen` 和 `agent`，在支持标签页或窗口的引擎上，也包含应用打开的所有其他屏幕。
+`context` 测试夹具代表应用的一个隔离客户端：网页端是浏览器上下文，Electron 和桌面端是应用进程，移动端则是设备上的应用。它持有测试获取到的 `app`、`screen` 和 `agent`、引擎添加的成员（浏览器上的 `context.cookies()`、设备上的 `context.setLocale()`），在支持标签页或窗口的引擎上，也包含应用打开的所有其他屏幕。
 
 自 `e2e` 0.27.0 起可用，需配合 `@e2e-dev/web` 0.18.0、`@e2e-dev/electron` 0.2.0、`@e2e-dev/desktop` 0.2.0 或 `@e2e-dev/mobile` 0.14.0。早期版本没有 `context`，且 `screen` 始终跟随活动标签页或窗口。
 
@@ -28,7 +28,10 @@ test('pays in the checkout popup', async ({ app, screen, context }) => {
 | 成员 | 返回值 |
 | --- | --- |
 | [`name`, `target`](#name-target) | `string` |
+| [`platform`](#platform) | `string`，测试目标的平台标签 |
+| [`metadata`](#metadata) | 引擎对应的类型，例如 `WebMetadata` |
 | [`app`, `screen`, `agent`](#app-screen-agent) | `App`, `Screen`, `Agent` |
+| [引擎成员](#engine-members) | 引擎对应的成员 |
 | [`screens`](#screens) | `Promise<readonly WindowScreen[]>` |
 | [`waitForScreen`](#waitforscreen) | `Promise<WindowScreen>` |
 | [`newScreen`](#newscreen) | `Promise<WebScreen>`，在 bidi 上为 `Promise<BidiScreen>` |
@@ -37,16 +40,66 @@ test('pays in the checkout popup', async ({ app, screen, context }) => {
 
 `screens`、`waitForScreen` 和 `newScreen` 仅在[支持它们的引擎](#what-each-engine-has)上存在。
 
+#### 引擎成员
+
+自 `e2e` 0.27.0 起可用。早期版本将这些成员放在各自的测试夹具上：`async ({ browser }) => {}`。
+
+测试目标的引擎平铺添加到上下文上的成员：除 `screen` 之外对平台的确定性控制，例如浏览器上的 `context.cookies()` 和设备上的 `context.setLocale()`。`expect(context)` 可以访问引擎的匹配器，例如浏览器上的 `toHaveURL`。
+
+| 引擎 | 成员 | 参考 |
+| --- | --- | --- |
+| `web()`、`bidi()` | 路由、cookie、对话框、下载、页面代码 | [浏览器](/reference/web#the-browser) |
+| `mobile()` | 设备设置、应用、硬件按键 | [设备](/reference/mobile#device) |
+| `desktop()` | 窗口、按键、退出应用 | [桌面端](/reference/desktop#context-members) |
+| `electron()` | 启动、主进程、窗口 | [Electron](/reference/electron#context-members) |
+
+```ts
+// web() only: bidi() has no waitForDownload.
+test('exports a report', async ({ app, screen, context }) => {
+  await app.open('/reports');
+  const file = await context.waitForDownload(() => screen.getByRole('button', 'Export').tap());
+  expect(file.suggestedFilename).toBe('report.csv');
+});
+```
+
+在引擎未添加该成员的测试目标上，成员为 `undefined`。通过 [`create`](#create) 创建的上下文拥有自己的成员。在包含多种引擎测试目标的配置中，可通过检查 [`platform`](#platform) 将 `context` 收窄到单个引擎的成员。
+
+`browser`、`device`、`desktop` 和 `electron` 测试夹具仍然可用（已弃用）：各自在对应引擎上具有与 `context` 相同的成员。在未保留对应测试夹具的引擎测试目标上，它为 `undefined`。[`launch()` 会话](/reference/core)上的 `session.browser` 等同样如此。
+
+#### `platform`
+
+测试目标的平台标签：`web`、`ios`、`android`、`electron`、`macos`、`windows`，或引擎自身的字符串。在包含多种引擎测试目标的配置中，检查它可以把 `context` 收窄到对应引擎的成员：
+
+```ts
+if (context.platform === 'ios' || context.platform === 'android') {
+  await context.setLocale('fr-FR');
+}
+```
+
+#### `metadata`
+
+上下文运行环境的相关信息，由其引擎报告。每次读取都会获取当前值，因此引擎较晚获知的值（例如浏览器版本）一旦可用就会出现。
+
+| 引擎 | `metadata` |
+| --- | --- |
+| `web()`、`bidi()` | `{ browser, version }`：`'chromium'`、`'firefox'` 或 `'webkit'`，以及运行中浏览器报告的版本 |
+| `mobile()` | `{ deviceId, deviceName, session }`：模拟器 UDID 或 Android 序列号、设备名称以及其 agent-device 会话 |
+| `desktop()` | `{ driverVersion }`：驱动程序的版本 |
+| `electron()` | `{ version, chromium }`：Electron 和 Chromium 的版本，获知前为 `undefined` |
+
+不报告任何信息的引擎会将其留空。
+
 #### `name`, `target`
 
 测试自带的上下文其 `name` 为 `default`，通过 [`create`](#create) 创建的上下文其 `name` 为传入的名称。`target` 是该上下文所运行的配置测试目标名称。
 
 #### `app`, `screen`, `agent`
 
-该上下文专属的 [`app`](/reference/app)、[`screen`](/reference/screen) 和 [`agent`](/reference/agent)。在测试自带的上下文上，它们与同名测试夹具是同一对象。
+该上下文专属的 [`app`](/reference/app)、[`screen`](/reference/screen) 和 [`agent`](/reference/agent)。在测试自带的上下文上，它们与同名测试夹具是同一对象，包括来自 [`test.extend()` 的覆盖](/reference/test#extending-a-fixture)。引用 `context` 的代码会像分别引用这三者一样初始化它们的覆盖，但需要该代码的覆盖除外：包装 `context` 成员的测试夹具与引用该测试夹具的 `app` 覆盖不会构成循环，且该测试夹具的上下文持有内置 `app`。通过 [`create`](#create) 创建的上下文持有自己的对象，不会应用覆盖。
 
 ```ts
-test('same objects', async ({ screen, context }) => {
+test('same objects', async ({ app, screen, context }) => {
+  expect(context.app === app).toBe(true);
   expect(context.screen === screen).toBe(true);
 });
 ```
@@ -125,11 +178,14 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
 | --- | --- | --- |
 | `name` | `string` | 必填 |
 | `session` | `string` | - |
+| `storage` | `Blob` | - |
+| `signal` | `AbortSignal` | - |
 
 - `name` 是该上下文在报告中的名称。长度须为 1 到 64 个 ASCII 字母、数字、`_`、`.` 或 `-`，且在测试当前已打开的上下文中唯一。名称比较不区分大小写：`Reviewer` 与 `reviewer` 视为同一名称，且拒绝使用 `default`、`video` 和 `launch-<n>`。
-- `session` 是准备测试保存的会话名称。测试必须在 [`sessions`](/reference/test#sessions) 或 `session` 选项中列出该会话，以确保准备测试先运行。不传 `session` 时，上下文以未登录状态启动。
-- 在网页端引擎上，新上下文是测试所在浏览器中的第二个浏览器上下文：不会启动第二个浏览器，浏览器提供方也不会额外租用实例。在 bidi 上会启动第二个浏览器，在 Electron 上会启动第二个应用进程。它沿用测试目标配置的应用，不会重新启动应用命令。
-- 它拥有专属的 `app`、`screen` 和 `agent`，以及与测试上下文相同的屏幕成员。它没有 `browser` 或 `electron` 测试夹具：请使用其屏幕上的 `url` 和 `evaluate`，在网页端还可使用 `goto`。
+- `session` 是准备测试保存的会话名称。测试必须在 [`sessions`](/reference/test#sessions) 或 `session` 选项中列出该会话，以确保准备测试先运行。不传 `session` 或 `storage` 时，上下文以未登录状态启动。
+- 自 `e2e` 0.27.0 起，`storage` 可恢复来自同一引擎和应用的[存储 Blob](/reference/core#storage)。同时传入 `storage` 和 `session` 会抛出 `INVALID_ARGUMENT`。使用 `signal` 可取消打开过程及后续操作。
+- 在网页端引擎上，新上下文是测试所在浏览器中的第二个浏览器上下文：不会启动第二个浏览器，`'worker'` 作用域的浏览器提供方也不会额外租用实例。`'attempt'` 作用域的提供方会为它租用全新的浏览器，而在每个浏览器旁运行应用的提供方（例如带 `app` 的 [smol](/integrations/smol)）会给它一份独立的应用副本。在 bidi 上，它是测试浏览器中的第二个用户上下文；在 Electron 上，它是第二个应用进程；在移动端，它是测试目标池中的另一台空闲设备。它沿用测试目标配置的应用，不会重新启动应用命令。
+- 它拥有专属的 `app`、`screen`、`agent` 和引擎成员，以及与测试上下文相同的屏幕成员。
 - 报告会将它的步骤归类在 `name` 下。如果测试录制视频，其视频保存为 `video/<name>.webm`，后续分段为 `video/<name>~part<n>.webm`。它的智能体步骤也有各自独立的录制记录。
 - 上下文关闭后再次使用同一名称时，文件会分别保存为 `<name>~2`、`<name>~3` 等。
 - 它会在测试结束时关闭，也可通过 [`close`](#close) 提前关闭。
@@ -138,7 +194,7 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
 | --- | --- |
 | `INVALID_ARGUMENT` | `name` 违反上述规则或与已打开的上下文重名、传入未知选项，或 `session` 不是有效名称。 |
 | `INVALID_CONFIG` | `session` 指定的会话既未列在测试的 `sessions` 中，也未列在 `session` 中。 |
-| `UNSUPPORTED_CAPABILITY` | 引擎每个测试仅支持单个上下文：桌面端、移动端，以及使用 `connect.reconnectEndpoint`、`scope: 'attempt'` 浏览器提供方，或在每个浏览器旁运行应用的提供方（例如带 `app` 的 [smol](/integrations/smol)）的网页端测试目标。此外在 `beforeAll` 或 `afterAll` 钩子中，以及在 `e2e mcp` 或 [`openHost`](/reference/runner) 会话中（没有测试负责关闭该上下文）也会抛出此错误。 |
+| `UNSUPPORTED_CAPABILITY` | 引擎每个测试仅支持单个上下文：桌面端、池中没有其他空闲设备或使用租用池的移动端，以及使用 `connect.reconnectEndpoint` 的网页端测试目标。此外在 `beforeAll` 或 `afterAll` 钩子中，以及在 `e2e mcp` 会话中（没有测试负责关闭该上下文）也会抛出此错误。 |
 
 #### `close`
 
@@ -204,15 +260,15 @@ await popup.close();
 
 #### `screen.goto`
 
-网页端和 bidi。导航该标签页，行为与选项均与导航活动标签页的 [`browser.goto`](/reference/web#goto) 相同。
+网页端和 bidi。导航该标签页，行为与选项均与导航活动标签页的 [`context.goto`](/reference/web#goto) 相同。
 
 #### `screen.locator`
 
-网页端、bidi 和 Electron。在此屏幕上创建 CSS 定位器，用于定位没有角色、标签、文本或测试 ID 的元素。在网页端也支持 XPath 和 `{ within }`，与 [`browser.locator`](/reference/web#locator) 一致。
+网页端、bidi 和 Electron。在此屏幕上创建 CSS 定位器，用于定位没有角色、标签、文本或测试 ID 的元素。在网页端也支持 XPath 和 `{ within }`：参阅 [`locator`](/reference/web#locator)。自 `@e2e-dev/web` 0.18.0 起在测试自带的 `screen` 上可用：早期版本使用 `browser.locator()`。
 
 #### `screen.evaluate`
 
-网页端、bidi 和 Electron。在该屏幕的页面中运行受信任的测试代码，输入输出均为 JSON，规则与网页端的 [`browser.evaluate`](/reference/web#evaluate) 以及 Electron 上[窗口的 `evaluate`](/reference/electron#windows-and-the-active-window) 相同。
+网页端、bidi 和 Electron。在该屏幕的页面中运行受信任的测试代码，输入输出均为 JSON，规则与网页端的 [`context.evaluate`](/reference/web#evaluate) 以及 Electron 上[窗口的 `evaluate`](/reference/electron#windows-and-the-active-window) 相同。
 
 #### `screen.reload`
 
@@ -226,19 +282,20 @@ const theme = await popup.evaluate(() => localStorage.getItem('theme'));
 
 - `screen` 和 `app` 在整个测试期间始终停留在首个屏幕：即自上次启动、重启或 `app.clearState()` 以来应用显示的第一个标签页或窗口。弹窗或第二个窗口绝不会改变它们的指向。如果其他屏幕处于活动状态而 `screen` 上的定位器或断言找不到元素，错误消息会附带提示，指向 `context.waitForScreen()` 和 `context.screens()`。
 - 通过 `context.screens()`、`waitForScreen()` 或 `newScreen()` 获取的屏幕始终只读取并操作自身，无论当前哪个屏幕处于活动状态。
-- 智能体、引擎自身的测试夹具（`browser`、`electron`、`desktop`）以及针对它们的匹配器（例如 `expect(browser).toHaveURL()`）作用于活动屏幕。在调用 `activate()` 或智能体执行 `switch_tab` 之前，活动屏幕就是首个屏幕。
+- 智能体、`context` 上的引擎成员（例如 `context.evaluate()` 和 `context.keyboard`）以及匹配器（例如 `expect(context).toHaveURL()`）作用于活动屏幕。在调用 `activate()` 或智能体执行 `switch_tab` 之前，活动屏幕就是首个屏幕。
 - 如果首个屏幕在仍有其他屏幕打开时关闭，`screen` 和 `app` 上的调用会以 `ACTION_FAILED` 失败，绝不会转而读取其他屏幕。调用 `app.restart()` 会开启新的首个屏幕；关闭其余所有屏幕后，下一个打开的屏幕也会成为新的首个屏幕。
-- 定位器归属于创建它的屏幕。将其传给另一个屏幕的方法会抛出 `INVALID_LOCATOR`。来自引擎测试夹具的定位器（例如 `browser.locator()`）可用于任意屏幕。
+- 定位器归属于创建它的屏幕。将其传给另一个屏幕的方法会抛出 `INVALID_LOCATOR`。来自引擎成员的定位器（例如已弃用的 `electron.locator()`）可用于任意屏幕。
+- 通过 `filter({ has })` 或 `or()` 将引擎成员的定位器与某个屏幕的定位器组合而成的定位器，会读取该屏幕：`electron.locator('span').or(screen.getByTestId('box'))` 在另一个屏幕处于活动状态时仍会读取首个屏幕。来自两个不同屏幕的组成部分会导致 `INVALID_LOCATOR`。
 
-自 `e2e` 0.27.0 起，引擎测试夹具上的标签页与窗口句柄已弃用，最早将于 2027 年 6 月 7 日移除：
+自 `e2e` 0.27.0 起，引擎自身的标签页与窗口方法已弃用，最早将于 2027 年 6 月 7 日移除。它们仅存在于已弃用的 `browser`、`electron` 和 `desktop` 测试夹具上，不在 `context` 上：
 
 | 已弃用 | 替代用法 |
 | --- | --- |
-| `browser.tabs()`、`electron.windows()`、`desktop.windows()` | `context.screens()` |
-| `browser.waitForPopup()`、`electron.waitForWindow()`、`desktop.waitForWindow()` | `context.waitForScreen(trigger)`，若需要智能体或引擎测试夹具作用于该屏幕再调用 `activate()` |
-| `electron.window()`、`desktop.window()` | `context.waitForScreen({ title, url })` |
-| `browser.newTab()` | `context.newScreen()`，随后调用 `activate()` |
-| `electron.activeWindow()` | 在屏幕上调用 `isActive()` |
+| `tabs()`（网页端）、`windows()`（Electron、桌面端） | `context.screens()` |
+| `waitForPopup()`（网页端）、`waitForWindow()`（Electron、桌面端） | `context.waitForScreen(trigger)`，若需要智能体或引擎成员作用于该屏幕再调用 `activate()` |
+| `window()`（Electron、桌面端） | `context.waitForScreen({ title, url })` |
+| `newTab()`（网页端） | `context.newScreen()`，随后调用 `activate()` |
+| `activeWindow()`（Electron） | 在屏幕上调用 `isActive()` |
 | `BrowserTab`、`ElectronWindow`、`DesktopWindow`、`WindowMatcher` | `WebScreen`、`ElectronScreen`、`WindowScreen`、`ScreenMatcher` |
 
 已弃用的等待标签页或窗口的方法会同时将其设为活动屏幕；`context.waitForScreen()` 则不会。
@@ -262,7 +319,7 @@ await agent.act('Pay with the saved card');
 | 屏幕上的 `goto` | 支持 | - | - | - |
 | 屏幕上的 `reload` | - | 支持 | - | - |
 | 屏幕上的 [`keyboard.dismiss`](/reference/screen#screen-keyboard-dismiss) | - | - | - | 支持 |
-| `context.create` | 支持 | 支持 | - | - |
+| `context.create` | 支持 | 支持 | - | 支持 |
 | `context.create({ session })` | 支持 | - | - | - |
 
 从引擎包导入 `test` 时，标记为 `-` 的成员会产生类型错误，唯有一处例外：`context.create({ session })` 在 Electron 上可通过编译，但 Electron 上没有准备测试可以保存会话以供指定。在未启用全新浏览器上下文的网页端测试目标上调用 `context.create()`，或在测试自带的上下文上调用 `close()`，会在编译时通过、运行时失败。
@@ -271,15 +328,20 @@ await agent.act('Pay with the saved card');
 
 ## 类型
 
+对于测试夹具，从 `e2e` 导入 `Context`。运行器也会将其导出为 `TestContext`。对于 [`launch()`](/reference/core#context) 返回的上下文，从 `@e2e-dev/core` 导入 `Context`。
+
 ```ts
-export interface Context {
+export interface Context<Platform extends string = string, Metadata = object> {
   readonly name: string;
   readonly target: string;
+  readonly platform: Platform;
+  readonly metadata: Metadata;
   readonly app: App;
   readonly agent: Agent;
   readonly screen: Screen;
   create(options: ContextOptions): Promise<this>;
   close(): Promise<void>;
+  [Symbol.asyncDispose](): Promise<void>;
 }
 
 export interface ContextOptions {
@@ -287,7 +349,11 @@ export interface ContextOptions {
   session?: string;
 }
 
-export interface WindowContext<S extends WindowScreen = WindowScreen> extends Context {
+export interface WindowContext<
+  S extends WindowScreen = WindowScreen,
+  Platform extends string = string,
+  Metadata = object,
+> extends Context<Platform, Metadata> {
   readonly screen: S;
   screens(match?: ScreenMatcher): Promise<readonly S[]>;
   waitForScreen(trigger: () => Promise<void>, options?: ActionOptions): Promise<S>;
@@ -308,8 +374,8 @@ export interface ScreenMatcher {
 }
 ```
 
-`@e2e-dev/web` 导出 `WebContext` 和 `WebScreen`，`@e2e-dev/bidi` 导出 `BidiContext` 和 `BidiScreen`，`@e2e-dev/electron` 导出 `ElectronContext` 和 `ElectronScreen`，`@e2e-dev/desktop` 导出 `DesktopContext`，`@e2e-dev/mobile` 导出 `MobileContext`、`MobileScreen` 和 `MobileKeyboard`。
+`@e2e-dev/web` 导出 `WebContext` 和 `WebScreen`，`@e2e-dev/bidi` 导出 `BidiContext` 和 `BidiScreen`，`@e2e-dev/electron` 导出 `ElectronContext` 和 `ElectronScreen`，`@e2e-dev/desktop` 导出 `DesktopContext`，`@e2e-dev/mobile` 导出 `MobileContext`、`MobileScreen` 和 `MobileKeyboard`。每个引擎的上下文类型都在 `Context` 的基础上扩展了其平台标签、`metadata` 和成员，例如 `WebContext` 添加了 `WebContextMembers`。
 
 ## 相关内容
 
-[`screen`](/reference/screen) 介绍了所有屏幕通用的查询与操作。[标签页](/reference/web#tabs) 介绍了 `browser` 测试夹具的标签页方法，[身份验证](/authentication#two-users-in-one-test) 演示了在同一测试中使用第二个用户。
+[`screen`](/reference/screen) 介绍了所有屏幕通用的查询与操作。[标签页](/reference/web#tabs) 介绍了浏览器的标签页方法，[身份验证](/authentication#two-users-in-one-test) 演示了在同一测试中使用第二个用户。

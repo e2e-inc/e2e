@@ -68,7 +68,7 @@ const found = await request.get('/api/orders?reference=r1');
 
 ### `WebResponse`
 
-`request` が返す HTTP レスポンスです。Web エンジンの `route.fetch()` も同じ型を返します。[`browser.waitForResponse`](/reference/web#waitforresponse) は、`WebResponse` に `request` を追加した `PageResponse` を返します。
+`request` が返す HTTP レスポンスです。Web エンジンの `route.fetch()` も同じ型を返します。[`context.waitForResponse`](/reference/web#waitforresponse) は、`WebResponse` に `request` を追加した `PageResponse` を返します。
 
 | メンバー | 型 |
 | --- | --- |
@@ -80,8 +80,8 @@ const found = await request.get('/api/orders?reference=r1');
 | `json<T>()` | `Promise<T>` |
 
 - `url` は、`redirect` が `'follow'` ならリダイレクト後の URL、`'manual'` ならリクエストした URL です。
-- `headers` の名前は小文字です。複数の `set-cookie` の値は `\n` で結合します。`browser.waitForResponse` では Cookie ヘッダーを除外します。
-- ボディを読み取れない場合、`request` の呼び出し自体が `ACTION_FAILED` で reject されます。`route.fetch()` または `browser.waitForResponse()` がボディを読み取れないレスポンスを返した場合、その `body()`、`text()`、`json()` メソッドが `ACTION_FAILED` で reject されます。`browser.waitForResponse()` はボディの受信完了前に返ることがあるため、これらのメソッドはボディの完了を待つ場合があります。
+- `headers` の名前は小文字です。複数の `set-cookie` の値は `\n` で結合します。`context.waitForResponse` では Cookie ヘッダーを除外します。
+- ボディを読み取れない場合、`request` の呼び出し自体が `ACTION_FAILED` で reject されます。`route.fetch()` または `context.waitForResponse()` がボディを読み取れないレスポンスを返した場合、その `body()`、`text()`、`json()` メソッドが `ACTION_FAILED` で reject されます。`context.waitForResponse()` はボディの受信完了前に返ることがあるため、これらのメソッドはボディの完了を待つ場合があります。
 - `text()` はボディを UTF-8 でデコードします。`json()` はボディが有効な JSON でない場合に `SyntaxError` で reject されます。解析された値の型は、型を指定しない限り `unknown` です。指定した型の検証は行わないため、[`toMatchSchema`](/reference/expect#matching-a-schema) で確認してください。
 - 2xx のステータスは [`toBeOK`](/reference/expect#tobeok) で、特定の値は `expect(response.status).toBe(201)` などの値マッチャーで確認します。
 
@@ -91,7 +91,7 @@ const found = await request.get('/api/orders?reference=r1');
 
 - 先頭の `/` はオリジンを基準にします。`app.url` が `https://example.com/shop` の場合、`/api/orders` は `https://example.com/api/orders` になります。ベースパスを保持するには ``request.get(`${app.baseUrl}/api/orders`)`` と書きます。
 - 呼び出しはランナーのプロセスで、ランナーのネットワークを使って実行されます。ランナーがブラウザだけを操作する仮想マシン内のアプリなど、ランナーから到達できないアプリには `request` もアクセスできません。
-- Web エンジンの `headers` と `basicAuth` オプションはブラウザだけに適用されます。同じ値を呼び出しの `headers` に渡してください。
+- Web エンジンの `headers` とアプリの `basicAuth` はブラウザだけに適用されます。同じ値を呼び出しの `headers` に渡してください。
 
 | エラー | 発生条件 |
 | --- | --- |

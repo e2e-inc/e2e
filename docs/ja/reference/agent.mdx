@@ -58,6 +58,8 @@ const { summary, cache } = await agent.act('Sign in', {
 | `onAction` | [`ActionHook`](#types) | なし |
 | `onBeforeAction` | [`BeforeActionHook`](#types) | なし |
 
+同じオプションは[起動したコンテキスト](/core#replay-recorded-steps)にも適用されます。フローごとに記録を分けるには `context.create({ name })` を使います。
+
 `params` の値は必ずコードから渡し、モデルには生成させません。実行ごとに変わる値は [`unique()`](#unique) で包みます。モデルに見える `Secret` の情報は名前と用途だけです。ランナーは入力前にモデルが選んだフィールドを確認します。有効で編集可能な入力欄である必要があり、パスワードならパスワード欄でなければなりません。`locator.fill` ではコードがフィールドを選ぶため、この確認は行いません。
 
 `onAction` は、ステップが各アクションを完了して画面が安定した後、次のアクションの前に実行されます。[リプレイキャッシュ](/cache)から再生したアクションも対象です。ステップは完了を待ち、その時間は `timeout` に含まれます。観測のために使い、アプリの操作は行わないでください。例外をスローすると、ステップは `agent.act onAction failed` で始まるメッセージで失敗します。この中で行う確認によって、ステップの記録が確定することはありません。
@@ -267,7 +269,7 @@ const summary = await agent.extract('the workspace name and plan', {
 
 ## アクションツール
 
-組み込みエージェントは、ターゲットのエンジンが宣言した操作ごとにツールを 1 つ提供します。宣言していない操作のツールは提供しません。ノードを対象とするツールは、最新の観測結果から ID を取得します。各ツールは画面の変化を返し、対象ノードがあればそれとともに[リプレイキャッシュ](/cache)に記録されます。`tapModifiers` を宣言したエンジンでは、`tap`、`double_tap`、`right_click` に `modifiers`（`Shift`、`Control`、`Alt`、`Meta`、`ControlOrMeta`）を渡せます。Shift クリックで選択範囲を広げるように、キーを押したままクリックできます。
+組み込みエージェントは、ターゲットのエンジンが宣言した操作ごとにツールを 1 つ提供します。宣言していない操作のツールは提供しません。ノードを対象とするツールは、最新の観測結果から ID を取得します。各ツールは画面の変化を返し、対象ノードがあればそれとともに[リプレイキャッシュ](/cache)に記録されます。`actions` で `modifiers` を宣言したエンジンでは、`tap`、`double_tap`、`right_click` に `modifiers`（`Shift`、`Control`、`Alt`、`Meta`、`ControlOrMeta`）を渡せます。Shift クリックで選択範囲を広げるように、キーを押したままクリックできます。
 
 | ツール | エンジンのアクション | 動作 |
 | --- | --- | --- |
@@ -489,7 +491,7 @@ export type ReplayHandOffReason =
   | 'action-failed'
   | 'action-uncertain'
   | 'end-mismatch';
-export type DerivedReason = 'pixels' | 'whole-node' | 'minted-token' | 'tool-output' | 'date';
+export type DerivedReason = 'pixels' | 'whole-node' | 'minted-token' | 'date';
 
 export type AgentParams = Readonly<Record<string, AgentParam>>;
 
@@ -507,7 +509,7 @@ export type AgentParam =
 | --- | --- |
 | `mode` | `self-finalized`: トレース全体がリプレイされ、モデル呼び出し 0 回でステップが成功しました。`agent-concluded`: 先頭部分をリプレイした後、残りをエグゼキューターに引き継ぎました。`missed`: エグゼキューターがステップを最初から実行したか、[`cache.strict`](/reference/config#strict) のもとでエグゼキューターに到達せずにステップが失敗しました。 |
 | `reason` | キャッシュミスまたは引き継ぎの理由です。`self-finalized` のときは省略されます。各理由の詳細は[ステップがリプレイされなかった理由](/cache#why-a-step-was-not-replayed)にあります。 |
-| `derived` | 入力値での `gap` において、その値がフロー固有ではなく今回の実行のデータであると判断されたルールです。ツールがその値を返したかその値で失敗した場合、あるいはステップのツール結果が[そのまま保持するには大きすぎた場合](/cache#limits-and-gaps)は `tool-output`（`e2e` 0.27.0 から利用できます）になります。変更を伴うプロジェクトツールでのギャップでは省略されます。 |
+| `derived` | 入力値での `gap`、または `e2e` 0.27.0 からは画面・スクリーンショット・現在の日付に由来する入力を受け取った読み取り専用の[プロジェクトツール](/tools#cached-runs)での `gap` に付きます。その値を今回の実行固有のデータと判断したルール（`pixels`、`whole-node`、`minted-token`、または `date`）を示します。 |
 | `notRecorded` | ライブ実行で成功したステップが記録されなかった理由です。`param-collision`: `unique()` の値が別のパラメーターの値と一致するか、その中に含まれるか、あるいはエンコード表現と一致したためです。 |
 | `entry` | ステップのキャッシュキーで、ファイルストア内のエントリーファイル名（`<cache.dir>/<entry>.json`）に対応します。 |
 | `detail` | リプレイが停止した記録済みアクションとその原因、または記録開始時の画面と今回のステップ開始時の画面の違いです。 |

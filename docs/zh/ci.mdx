@@ -129,7 +129,7 @@ bunx e2e run --target android --reporter list,junit
 ```
 </CodeGroup>
 
-这些命令假设存在两个名为 `ios` 和 `android` 的测试目标，均使用 `mobile()` 引擎，并配置了应用的 `bundleId`。参阅[指向你的应用](/mobile#point-at-your-app)。要让测试套件安装构建产物，请设置 `app.appPath` 并调用 `device.installApp()`。
+这些命令假设存在两个名为 `ios` 和 `android` 的测试目标，均使用 `mobile()` 引擎，并配置了应用的 `bundleId`。参阅[指向你的应用](/mobile#point-at-your-app)。要让测试套件安装构建产物，请设置 `app.appPath` 并调用 `context.installApp()`。
 
 以下规则适用于所有服务：
 

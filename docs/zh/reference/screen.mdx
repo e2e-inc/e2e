@@ -114,6 +114,8 @@ getByLabel(text: TextMatch, options?: TextMatchOptions): Locator;
 await screen.getByLabel('Email').fill('ada@example.test');
 ```
 
+在浏览器中，`getByLabel` 匹配由 `aria-label`、`aria-labelledby` 或 `<label>` 标注的元素。它不会按元素自身的文本、占位符、`title` 或 `alt` 匹配。在设备或桌面端应用中，它匹配元素的无障碍标签。
+
 #### `getByPlaceholder`
 
 ```ts
@@ -191,7 +193,7 @@ screen.getByTestId(/total-budgeted$/);
 所有查询都接受 `visible: true`，在执行“恰好一个匹配项”规则之前，排除平台报告为隐藏的节点。框架经常在文档中保留内容的隐藏副本，例如关闭的抽屉或未激活的标签页面板；没有 `visible` 时，两份副本都会匹配。
 
 ```ts
-await browser.reload();
+await context.reload();
 // Two "No memories yet" nodes exist for a moment; one is display:none.
 await expect(screen.getByText('No memories yet', { visible: true })).toBeVisible();
 await screen.getByPlaceholder('Search memory...', { visible: true }).fill('launch');
@@ -208,7 +210,7 @@ await screen.getByTestId('memory-list', { visible: true }).getByRole('listitem')
 - 在网页端，隐藏的 `<iframe>` 内所有内容都是隐藏的，包括跨源框架。
 - 它适用于作用域、`filter`、`first`、`last` 和 `nth`：`getByText('Save', { visible: true }).first()` 是第一个可见匹配项。
 
-优先使用它，而不是将测试绑定到 CSS 的 `browser.locator('p:visible')`。
+优先使用它，而不是将测试绑定到 CSS 的 `screen.locator('p:visible')`。
 
 ### 细化
 
@@ -455,7 +457,7 @@ await screen.getByTestId('feed').scrollTo('top', { timeout: 60_000 });
 - 在设备上，最后一次拖动会越过边缘，因此在支持下拉刷新的列表上调用 `scrollTo('top')` 会触发刷新。容器内自行变化的内容（例如计时器或自动轮播图）会被判定为位移，导致持续拖动直到超时：请在列表而非屏幕上调用 `scrollTo`。
 - 超时使用 [`config.actionTimeout`](/reference/config#actiontimeout)，并限制整个滚动过程。
 - 在网页端，当容器已经位于边缘或不可滚动时会立即返回。在设备上仍会发送一次拖动以确认，这可能触发下拉刷新。
-- 框架的 screen（`browser.frameLocator()`）不接受该方法，请在框架内的定位器上调用。
+- 框架的 screen（`screen.frameLocator()`）不接受该方法，请在框架内的定位器上调用。
 
 | 抛出的错误 | 触发条件 |
 | --- | --- |
@@ -556,7 +558,7 @@ Next: e2e run --step next to resume the test, or e2e run --step stop to end the 
 - 每次运行到这一行都会暂停测试，在每次尝试中均如此，包括重试和准备测试。
 - 在 `--step` 运行中，按 `n`、`a` 或运行 `e2e run --step rest` 之后，测试仍会在 `screen.pause()` 处暂停。
 - 暂停时间不计入任何超时。
-- 在 [MCP](/coding-agents#let-the-agent-use-the-app) `open_session {test}` 打开的会话中、基于 `@e2e-dev/core` 或 `openHost` 的程序中，以及 `e2e/runner` 的 `run()` 中，测试不会暂停。设置了 `CI` 时，测试在 `run()` 中仍会以 `PAUSE_UNAVAILABLE` 失败，与 `e2e run` 相同。
+- 在 [MCP](/coding-agents#let-the-agent-use-the-app) `open_session {test}` 打开的会话中、基于 `@e2e-dev/core` 的程序中，以及 `e2e/runner` 的 `run()` 中，测试不会暂停。设置了 `CI` 时，测试在 `run()` 中仍会以 `PAUSE_UNAVAILABLE` 失败，与 `e2e run` 相同。
 - 在 `e2e run --watch` 中，暂停时按 `q` 或运行 `e2e run --step stop`，只会取消当前运行。
 - 定位器不提供该方法。
 
@@ -612,7 +614,7 @@ await screen.keyboard.press('Escape');
 
 #### `screen.keyboard.dismiss`
 
-仅移动端可用。收起屏幕键盘，与 [`device.dismissKeyboard`](/reference/mobile#dismisskeyboard) 行为一致，失败条件也相同。
+仅移动端可用。收起屏幕键盘，与 [`context.dismissKeyboard`](/reference/mobile#dismisskeyboard) 行为一致，失败条件也相同。
 
 ```ts
 await screen.keyboard.dismiss({ timeout: 10_000 }); // default: actionTimeout
@@ -683,7 +685,7 @@ await screen.getByText('Shipping address').tap({ count: 3 });
 | 抛出的错误 | 触发条件 |
 | --- | --- |
 | `INVALID_ARGUMENT` | 未知或重复的修饰键、同时使用 `modifiers` 和 `position`、`count` 不是正的安全整数，或在使用 `position` 的同时指定大于 1 的 `count`。 |
-| `UNSUPPORTED_CAPABILITY` | 在未声明 `tapModifiers` 的引擎上使用 `modifiers`，包括移动端引擎；在执行操作前抛出。 |
+| `UNSUPPORTED_CAPABILITY` | 在 `actions` 未声明 `modifiers` 的引擎上使用 `modifiers`，包括移动端引擎；在执行操作前抛出。 |
 | `UNSUPPORTED_CAPABILITY` | 在没有 `multiTap` 操作的引擎上使用 3 或更大的 `count`，或 `count` 超过引擎的上限（移动端引擎为 200）；在执行操作前抛出。 |
 | `UNSUPPORTED_CAPABILITY` | 在不支持 `tap` 指针操作的引擎上使用 `position`。 |
 | `ACTION_FAILED` | 对浏览器引擎无法滚动到视图中的节点使用 `position`；其滚动会等待节点可见。其他引擎按各自报告的情况失败。 |

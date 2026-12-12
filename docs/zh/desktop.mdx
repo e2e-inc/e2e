@@ -96,7 +96,7 @@ export default {
 
 从 `@e2e-dev/desktop` 导入 `test`。默认情况下，`app.open()` 会将应用留在后台。对于必须进入前台才显示窗口的应用，请使用 `--headed` 运行。`desktop({ physicalInput: true })` 也会将应用置于前台，并启用下文所述的物理输入。如果引擎之前启动过该应用，会先退出那个实例。你自己打开的实例保持原样，引擎不会读取或操作它。同一时间只运行一个实例的应用会把启动交给已在运行的实例，因此 `app.open()` 会失败并指出那个实例：请先退出它。每个测试结束时应用都已退出。在 macOS 上，应用上次退出时保存的窗口不会恢复。
 
-在 macOS 上，`e2e mcp` 会话可以改用 [`desktop({ attach: true })`](/reference/desktop#attach) 直接操作你已经运行的应用实例。关闭会话后，该实例会保持打开。测试运行会拒绝此选项。正在运行的实例无法传入启动参数，因此如果测试目标声明了 `launchArguments`，在已有实例运行时调用 `app.open()` 会以 `INVALID_STATE` 失败。
+在 macOS 上，会话或测试可以改用 [`desktop({ attach: true })`](/reference/desktop#attach) 直接操作你已经运行的应用实例。关闭会话后，该实例会保持打开。正在运行的实例无法传入启动参数，因此如果测试目标声明了 `launchArguments`，在已有实例运行时调用 `app.open()` 会以 `INVALID_STATE` 失败。
 
 如果想在没有 e2e 项目的情况下让编码智能体替你操作桌面应用，参阅[使用桌面应用](/coding-agents#use-a-desktop-app)。
 
@@ -117,9 +117,9 @@ test('signs in', async ({ app, screen }) => {
 
 角色采用网页端使用的名称：`textbox`、`checkbox`、`combobox`、`button`。使用 `getByText` 查找静态文本。引擎会用占位符为没有标签的字段命名，因此请用 `getByRole('textbox', 'Username')` 或 `getByLabel('Username')` 查找它；不支持 `getByPlaceholder`。`getByTestId` 在 macOS 上查找控件的 `AXIdentifier`（AppKit 和 SwiftUI 中的 `accessibilityIdentifier`），在 Windows 上查找其 UI Automation `AutomationId`（Windows Forms 中控件的 `Name`，WPF 和 WinUI 中的 `AutomationProperties.AutomationId`）。关于元素如何映射到角色，参阅[角色与名称](/reference/desktop#roles-and-names)。
 
-## desktop 测试夹具
+## 控制应用
 
-`desktop` 用于向桌面本身发起操作：通过 `keyboard.press()` 和 `keyboard.type()` 发送按键，以及通过 `closeApp()` 结束应用。它的窗口方法已弃用：窗口现在是 [`context`](/reference/context) 的屏幕。[桌面端引擎参考](/reference/desktop#context-members)列出了每个成员的参数、默认值和错误。
+在桌面端测试目标上，`context` 也负责向桌面本身发起操作：通过 `context.keyboard.press()` 和 `context.keyboard.type()` 发送按键，以及通过 `context.closeApp()` 结束应用。它的窗口方法已弃用：窗口现在是 [`context`](/reference/context) 的屏幕。[桌面端引擎参考](/reference/desktop#context-members)列出了每个成员的参数、默认值和错误。
 
 ## 处理多个窗口
 
@@ -137,7 +137,22 @@ await settings.close();
 
 每个屏幕都拥有 `screen` 的全部能力，此外还有 `title()`、`isClosed()`、`activate()` 和 `close()`。无论窗口位于何处，读取和点击都会直接作用于它。`settings.keyboard` 会先将窗口置于前台，因为操作系统只将按键发送给前台窗口。对于已经打开的窗口（例如应用自行弹出的对话框），请通过 `context.screens({ title })` 获取。
 
-`desktop` 测试夹具和智能体则作用于单个活动窗口：即测试通过 `activate()` 设为活动的窗口，否则为应用当前获得焦点的窗口。参阅[窗口与活动窗口](/reference/desktop#windows-and-the-active-window)。
+`context.keyboard` 和智能体则作用于单个活动窗口：即测试通过 `activate()` 设为活动的窗口，否则为应用当前获得焦点的窗口。参阅[窗口与活动窗口](/reference/desktop#windows-and-the-active-window)。
+
+## 测试菜单栏应用
+
+自 `@e2e-dev/desktop` 0.2.0 起可用。
+
+在 macOS 上，`screen` 会连同活动窗口一起读取应用的状态项（位于菜单栏右侧的图标）。每一项都是 `menubar` 下的一个 `menuitem`。点击它可打开菜单，再次点击可关闭菜单。
+
+```ts
+await app.open();
+await screen.getByRole('menuitem', 'Focus').tap();
+await screen.getByRole('menuitem', 'Start focus').tap();
+await expect(screen.getByRole('menuitem', 'Focus 25:00')).toBeVisible();
+```
+
+没有程序坞图标的应用可以只凭借其状态项打开，而不需要任何窗口。有关状态项的命名方式以及无窗口时的限制，请参阅[状态项](/reference/desktop#status-items)。
 
 ## 与网页端的区别
 
@@ -145,11 +160,12 @@ await settings.close();
 | --- | --- |
 | 输入 | 应用在后台运行。操作使用 macOS Accessibility API 或 Windows UI Automation，因此你的鼠标和键盘不受占用。在 Windows 上，部分操作仍可能将应用置前，例如在 WPF 和 WinUI 应用中，以及以管理员身份运行的应用中。不在后台打开窗口的应用（如文档型应用）需要 `--headed` 或 `physicalInput: true`。参阅[输入](/reference/desktop#input) |
 | 物理输入 | `doubleTap`、`hover` 和坐标点击需要 `desktop({ physicalInput: true })`，它会将应用置于前台并使用真实的指针和键盘。参阅[物理输入](/reference/desktop#physical-input) |
-| 按键 | `press` 和输入只作用于应用关键窗口中获得焦点的控件。用于退出、锁屏或注销的快捷键（如 macOS 上的 `ControlOrMeta+q` 和 Windows 上的 `Alt+F4`）会被阻止：请改用 `desktop.closeApp()` 结束应用。`ControlOrMeta` 在 macOS 上对应 Command，在 Windows 上对应 Control，且部分快捷键需要 `physicalInput`。参阅[按键](/reference/desktop#keys) |
+| 剪贴板 | 在 macOS 上，按下复制或剪切的测试或会话结束时，e2e 会恢复你的剪贴板。在 Windows 上，复制或剪切会替换你的剪贴板。参阅[剪贴板](/reference/desktop#clipboard) |
+| 按键 | `press` 和输入只作用于应用关键窗口中获得焦点的控件。用于退出、锁屏或注销的快捷键（如 macOS 上的 `ControlOrMeta+q` 和 Windows 上的 `Alt+F4`）会被阻止：请改用 `context.closeApp()` 结束应用。`ControlOrMeta` 在 macOS 上对应 Command，在 Windows 上对应 Control，且部分快捷键需要 `physicalInput`。参阅[按键](/reference/desktop#keys) |
 | 选择 | `selectOption` 按选项标签匹配，不按索引匹配。对于可编辑的组合框，请改用 `fill()`。参阅[选择](/reference/desktop#select) |
 | 窗口 | `screen` 读取应用的[第一个窗口](#work-with-several-windows)，包含其工作表（sheet）和打开的菜单。最小化的窗口以及滚动到列表之外的行会被读取为隐藏，因此 `getByRole` 会跳过它们。参阅[可见性](/reference/desktop#visibility) |
 | 读取 | 如果读取时发现屏幕已锁定，会立即失败。如果窗口树过深或过大而无法完整读取，定位器会持续重试直到超时，而不是返回错误的否定结果。参阅[读取窗口](/reference/desktop#reading-a-window) |
-| 菜单栏 | 应用的菜单栏尚不可读取；请用快捷键触发菜单项（`press`）。 |
+| 菜单栏 | 应用自身的菜单（文件、编辑）尚不可读取；请用快捷键触发菜单项（`press`）。应用的[状态项](#test-a-menu-bar-app)可读取。 |
 | 网页内容 | 不支持浏览器窗口、Electron 应用和 Web 视图。网页应用请使用 `@e2e-dev/web`，Electron 应用请使用 [`@e2e-dev/electron`](/electron)。 |
 | 工作进程 | 每个桌面端测试目标仅限一个工作进程。如果运行两个使用 `physicalInput: true` 的桌面端测试目标，请设置 `workers: 1`，以免它们争用光标和键盘。 |
 | 滚动 | 不支持 `scrollTo(edge)`。请改用 `scrollUntilVisible`。 |
@@ -163,7 +179,7 @@ await settings.close();
 
 <CardGroup cols={2}>
   <Card title="桌面端引擎参考" icon="book" href="/reference/desktop">
-    所有选项和 `desktop` 测试夹具成员，以及默认值和错误。
+    所有选项和 `context` 的桌面端成员，以及默认值和错误。
   </Card>
   <Card title="移动端" icon="mobile" href="/mobile">
     在 iOS 模拟器和 Android 模拟器上运行相同的测试。
