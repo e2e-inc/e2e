@@ -35,7 +35,7 @@ describe('a dialog nothing answered', () => {
     expect(errors).toEqual([]);
   });
 
-  it('fails electron.evaluate(), as every call on the app does, and lets electron.onDialog() register a handler', async () => {
+  it('fails app.evaluate(), as every call on the app does, and lets context.onDialog() register a handler', async () => {
     const errors: unknown[] = [];
     const surface = testSurface({ onEvent: (event) => { if (event.type === 'error') errors.push(event.error); } });
     openDialog(surface, 'Sure?');
@@ -56,7 +56,7 @@ describe('a dialog nothing answered', () => {
     expect(errors).toEqual([]);
   });
 
-  it('fails app.restart() and app.clearState() when the app being quit left it, not the next app\'s first step', async () => {
+  it('fails app.open({ restart: true }) and context.storage.clear() when the app being quit left it, not the next app\'s first step', async () => {
     const errors: unknown[] = [];
     const surface = testSurface({ onEvent: (event) => { if (event.type === 'error') errors.push(event.error); } });
     for (const relaunch of [() => surface.restart(call()), () => surface.reset(call())]) {
@@ -81,7 +81,7 @@ describe('a dialog nothing answered', () => {
   });
 });
 
-describe('app.restart() and app.clearState() in their time', () => {
+describe('app.open({ restart: true }) and context.storage.clear() in their time', () => {
   /** A surface whose app quits in `quitMs` and launches at once, recording the budget each launch got. */
   function surfaceWith(quitMs: number): { readonly surface: ElectronSurface; readonly quit: ReturnType<typeof vi.fn>; readonly budgets: Budget[]; readonly file: string } {
     const surface = testSurface();
@@ -104,15 +104,15 @@ describe('app.restart() and app.clearState() in their time', () => {
     const { surface, quit, file } = surfaceWith(0);
     const cancelled = new AbortController();
     cancelled.abort();
-    await expect(surface.reset(operation(1000, cancelled.signal))).rejects.toMatchObject({ code: 'CANCELLED', message: expect.stringMatching(/^app\.clearState/) });
+    await expect(surface.reset(operation(1000, cancelled.signal))).rejects.toMatchObject({ code: 'CANCELLED', message: expect.stringMatching(/^context\.storage\.clear/) });
     await expect(surface.restart(operation(1000, cancelled.signal))).rejects.toMatchObject({ code: 'CANCELLED' });
     expect(quit).not.toHaveBeenCalled();
     expect(existsSync(file)).toBe(true);
   });
 
-  it('deletes no app data when the quit took the rest of clearState\'s time', async () => {
+  it('deletes no app data when the quit took the rest of storage.clear\'s time', async () => {
     const { surface, file } = surfaceWith(400);
-    await expect(surface.reset(operation(300))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT', message: expect.stringMatching(/^app\.clearState/) });
+    await expect(surface.reset(operation(300))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT', message: expect.stringMatching(/^context\.storage\.clear/) });
     expect(existsSync(file)).toBe(true);
   });
 
@@ -123,6 +123,17 @@ describe('app.restart() and app.clearState() in their time', () => {
     await expect(surface.reset(operation(1000, spent.signal))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
     expect(quit).not.toHaveBeenCalled();
     expect(existsSync(file)).toBe(true);
+  });
+
+  it('launches with no quit first, and quits on close() so the next launch starts fresh', async () => {
+    const { surface, quit, budgets } = surfaceWith(0);
+    await surface.openApp(undefined, false, operation(1000));
+    expect(budgets).toHaveLength(1);
+    expect(quit).not.toHaveBeenCalled();
+    await surface.closeApp(operation(1000));
+    expect(quit).toHaveBeenCalledTimes(1);
+    await surface.openApp(undefined, false, operation(1000));
+    expect(budgets).toHaveLength(2);
   });
 
   it('gives the launch after a restart\'s quit what the quit left of the time, not all of it', async () => {
@@ -140,7 +151,7 @@ describe('app.restart() and app.clearState() in their time', () => {
     expect(existsSync(directory)).toBe(false);
   });
 
-  it('leaves the app data deleted when clearState waited behind the dispose\'s quit', async () => {
+  it('leaves the app data deleted when storage.clear waited behind the dispose\'s quit', async () => {
     const { surface, quit } = surfaceWith(0);
     const directory = surface.dataDirectory();
     let releaseQuit!: () => void;

@@ -72,6 +72,20 @@ describe('run_code recorder', () => {
     expect(await recorder.end(new AbortController().signal)).toEqual({ unawaited: 0, lost: undefined });
   });
 
+  it('keeps each stopRecording as an action, though it answers with the videos', async () => {
+    const recorder = recording();
+    let take = 0;
+    const context = recorder.wrap({
+      startRecording: () => Promise.resolve(),
+      stopRecording: () => Promise.resolve([{ path: `/artifacts/take-${String(++take)}.mp4` }]),
+    }, 'context', true);
+    await context.startRecording();
+    expect(await context.stopRecording()).toEqual([{ path: '/artifacts/take-1.mp4' }]);
+    await context.startRecording();
+    await context.stopRecording();
+    expect(sources(recorder.outcomes)).toEqual(['await context.startRecording();', 'await context.stopRecording();', 'await context.startRecording();', 'await context.stopRecording();']);
+  });
+
   it('keeps a locator screenshot as an action, though it answers with a path', async () => {
     const recorder = recording();
     const screen = recorder.wrap(fakeScreen(), 'screen', true);

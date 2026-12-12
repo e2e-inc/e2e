@@ -46,7 +46,7 @@ type WindowedOf<Engine, Windowed = SurfaceOf<Engine>['windowed']> = EngineWindow
  */
 export type EngineScreenOf<Engine> = (WindowedOf<Engine> extends true ? WindowScreen : Screen) & SurfaceOf<Engine>['screen'];
 
-/** An engine's `app`, from its handle's type: `App`, or the engine's own, such as the web's with `baseUrl` always set. */
+/** An engine's `app`, from its handle's type: `App`, or the engine's own, such as the web's with `baseUrl`. */
 export type EngineAppOf<Engine> = SurfaceOf<Engine>['app'];
 
 /**
@@ -56,7 +56,7 @@ export type EngineAppOf<Engine> = SurfaceOf<Engine>['app'];
  */
 type EngineScreensOf<Engine, S = EngineScreenOf<Engine>> = WindowedOf<Engine> extends true
   ? S extends WindowScreen
-    ? { readonly screen: S } & WindowScreens<S> & ('opens' extends SurfaceOf<Engine>['windowed'] ? { newScreen(): Promise<S> } : {})
+    ? { readonly screen: S } & WindowScreens<S> & ('opens' extends SurfaceOf<Engine>['windowed'] ? { newScreen(url?: string): Promise<S> } : {})
     : never
   : { readonly screen: S };
 
@@ -75,7 +75,7 @@ export type EngineContextOf<Engine, Platform extends string = EnginePlatformOf<E
  * The top-level fixtures kept so tests written before an engine's members
  * moved onto `context` still run. Use `context.<fn>()`.
  */
-export type DeprecatedContextAlias = 'browser' | 'device' | 'electron' | 'desktop';
+export type DeprecatedContextAlias = 'browser' | 'device';
 
 /** The deprecated top-level fixtures an engine keeps (`EngineExtension.aliases`), from its handle's type. */
 export type EngineAliasesOf<Engine> = Readonly<Pick<ExtensionMember<Engine, 'aliases', {}>, Extract<keyof ExtensionMember<Engine, 'aliases', {}>, DeprecatedContextAlias>>>;

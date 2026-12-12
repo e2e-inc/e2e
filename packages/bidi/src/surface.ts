@@ -12,9 +12,7 @@
  */
 
 import {
-  Deadline,
   FIRST_SCREEN,
-  pollCondition,
   sleep,
   TestError,
   validateComputedStyleProperties,
@@ -417,6 +415,14 @@ export class BidiSurface implements EngineDisposable {
     });
   }
 
+  /** `closeApp`: closes every tab of the handle and keeps its user context, cookies and storage with it; the next navigation opens a fresh first tab. */
+  async closeApp(call: EngineCall): Promise<void> {
+    this.failOnDialog();
+    await withBudget(call, 'context.close', async (budget) => {
+      for (const each of this.tabs.open.slice()) await budget.send(() => this.closeContext(each));
+    });
+  }
+
   /** `reset`: a fresh user context, with nothing of the handle's cookies, storage, or tabs. */
   async reset(call: EngineCall): Promise<void> {
     this.failOnDialog();
@@ -588,17 +594,14 @@ export class BidiSurface implements EngineDisposable {
     return tab;
   }
 
-  /**
-   * The tab a navigation goes to: `tabFor`, but a call with none to go to
-   * (it names no screen and none is shown, or names the first and none is
-   * open) opens a blank one, shown, and the first where `TabSet.add` says so.
-   */
+  /** A navigation can reopen the first tab, or open an active tab when there is none. Other closed tabs stay closed. */
   private async tabToNavigate(call: Pick<EngineCall, 'screenId'>, budget: Budget): Promise<Tab> {
-    const none = call.screenId === undefined ? this.tabs.shown === undefined : call.screenId === FIRST_SCREEN && !this.tabs.anyOpen;
+    const none = call.screenId === undefined ? this.tabs.shown === undefined : call.screenId === FIRST_SCREEN && !this.tabs.firstOpen;
     if (!none) return this.tabFor(call);
     if (this.pendingTab !== undefined) return await this.pendingTab;
     const pending = budget.send(() => this.newTab(this.generation, false, budget)).then((tab) => {
-      this.tabs.show(tab);
+      if (call.screenId === FIRST_SCREEN) this.tabs.startOver(tab);
+      else this.tabs.show(tab);
       return tab;
     });
     const settled = (): void => {
@@ -724,27 +727,6 @@ export class BidiSurface implements EngineDisposable {
     await withBudget(call, 'close tab', () => this.closeContext(tab));
   }
 
-  /** Runs `trigger` and waits for a tab the app opens, then shows it. */
-  async waitForPopup(trigger: () => Promise<void>, call: EngineCall): Promise<Tab> {
-    const before = new Set(this.tabs.open);
-    const deadline = new Deadline(call.timeoutMs);
-    await trigger();
-    let opened: Tab | undefined;
-    await pollCondition({
-      deadline,
-      signal: call.signal,
-      negated: false,
-      evaluate: () => {
-        opened = this.tabs.open.find((tab) => !before.has(tab));
-        return Promise.resolve(opened !== undefined);
-      },
-      onTimeout: () => new TestError('ACTION_FAILED', `no tab opened within ${call.timeoutMs}ms`),
-    });
-    if (opened === undefined) throw invalidState('the tab was lost');
-    this.tabs.show(opened);
-    return opened;
-  }
-
   /** `screens.list`: the open tabs as screens, in the order they opened. A tab that closes while it is read is left out. */
   async listScreens(call: EngineCall): Promise<readonly EngineScreen[]> {
     this.failOnDialog();
@@ -779,11 +761,11 @@ export class BidiSurface implements EngineDisposable {
     await this.closeOne(this.tabFor({ screenId: id }), call);
   }
 
-  /** `screens.open`: a blank tab behind the others, which no call goes to until one names it. With no tab shown a first, shown tab opens before it, so the new one is never the tab `screen` stays on. */
+  /** Opens a background tab only while the app has a tab in front. */
   async openScreen(call: EngineCall): Promise<EngineScreen> {
     this.failOnDialog();
-    return await withBudget(call, 'new screen', async (budget) => {
-      if (this.tabs.shown === undefined) await this.tabToNavigate({}, budget);
+    return await withBudget(call, 'new screen', async () => {
+      if (this.tabs.shown === undefined) throw invalidState(NO_TAB_OPEN);
       const tab = await this.newTab(this.generation, true);
       return { id: this.tabs.idOf(tab), title: '', location: 'about:blank', focused: this.tabs.shown === tab, first: this.tabs.isFirst(tab) };
     });
