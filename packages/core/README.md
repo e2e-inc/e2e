@@ -94,27 +94,27 @@ const signedIn = await context.storage.get();
 ```ts
 import { gateway } from 'ai';
 
-await using context = await launch(web(), {
+await using root = await launch(web(), {
   app: { url: 'https://shop.example.com' },
   agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
   cache: { dir: '.shop-bot/cache' },
 });
+await using context = await root.create({ name: 'add-to-cart' });
 await context.app.open('/products/A-1001');
-await context.agent.act('Add the item to the cart', { cacheKey: 'add-to-cart' });
+await context.agent.act('Add the item to the cart');
+await context.screen.getByText('View cart').waitFor();
 ```
 
-`agents` and `cache` take what `e2e.config.ts` takes; the AI SDK loads on
-the first agent call. With `cache`, `act` records each flow and replays it
-on the next run with no model call; `cacheKey` keeps two recordings of the
-same instruction apart. `createAgent(context, options)` from
-`@e2e-dev/core/agent` builds another agent beside `context.agent`.
+Set `agents` and `cache` on `launch`. Select a named agent with
+`{ agent: 'shopper' }` on a call. Give each flow a stable context name to
+keep its recordings separate. Closing the context saves verified steps.
 
 ## API
 
 | Entry | Exports |
 | --- | --- |
 | `@e2e-dev/core` | `launch`, `secrets`, `isE2EError`, and the types of a context, `screen`, and locators |
-| `@e2e-dev/core/agent` | `createAgent`, `defineTool`, and the agent and executor types |
+| `@e2e-dev/core/agent` | `defineTool`, `defineExecutor`, `builtInAgent`, and agent, executor and cache types |
 | `@e2e-dev/core/engine` | `defineEngine` and the contract an engine implements |
 
 Everything under `@e2e-dev/core/lib/*` is internal to `e2e` and the engines,

@@ -14,8 +14,8 @@ import type { StepCacheInfo } from './run/steps.ts';
 import type { EngineBasicAuth, EngineHandle } from './engine/index.ts';
 import type { KeyModifier, Momentum, ScrollDirection, ScrollEdge, SelectOption, ViewportPoint } from './engine/contract.ts';
 import type { CacheStore } from './cache/store.ts';
-import type { AgentConfigEntry } from './types/agent-config.ts';
-import type { ContextBase, WindowScreens } from './types/context.ts';
+import type { AgentConfig as CoreAgentConfig, AgentsConfig as CoreAgentsConfig } from './types/agent-config.ts';
+import type { ContextBase, ContextOptions, WindowScreens } from './types/context.ts';
 
 export type { KeyModifier, Momentum, ScrollDirection, ScrollEdge, SelectOption } from './engine/contract.ts';
 export type { CacheReadResult, CacheStore } from './cache/store.ts';
@@ -237,14 +237,6 @@ export interface ActOptions extends AgentOption {
    * the action runs.
    */
   onBeforeAction?: BeforeActionHook;
-  /**
-   * Keeps this call's replay recording apart from another call of the same
-   * instruction and params: `checkout`, `cart-best-coupon`. Standalone
-   * `@e2e-dev/core` only: the agent of a context `launch()` opened, or one
-   * `createAgent` made. A test's agent refuses it with `INVALID_ARGUMENT`:
-   * its recordings are keyed by the test already.
-   */
-  cacheKey?: string;
 }
 
 /** The `onBeforeAction` hook of an `act` call. */
@@ -664,7 +656,7 @@ export interface TestContext<Platform extends string = string, Metadata = object
    * through its `close()`. Rejects with `UNSUPPORTED_CAPABILITY` on an engine
    * that cannot host a second one, and outside a test.
    */
-  create(options: ContextOptions): Promise<this>;
+  create(options: TestContextOptions): Promise<this>;
   /** Closes a context `create()` made, and cancels the calls still running on it. Idempotent. The test's own context closes with the test, and throws here. */
   close(): Promise<void>;
   /** `close()` on a context `create()` made; nothing on the test's own context, which closes with the test. */
@@ -672,7 +664,7 @@ export interface TestContext<Platform extends string = string, Metadata = object
 }
 
 /** What `context.create()` takes. */
-export interface ContextOptions {
+export interface TestContextOptions extends ContextOptions {
   /**
    * What the context is called: its steps in the report, its video, and its
    * agent's recordings carry it. 1 through 64 ASCII letters, numbers, "_", "-", or ".", unique among the test's open contexts by more than case.
@@ -681,8 +673,8 @@ export interface ContextOptions {
   name: string;
   /**
    * A session a setup test saved, which the context starts from. The test
-   * lists it in its `sessions` option, so that setup runs first. Without
-   * it the context starts signed out.
+   * lists it in its `sessions` option, so that setup runs first. Use either
+   * `session` or `storage` to restore a context.
    */
   session?: string;
 }
@@ -1129,27 +1121,15 @@ export type LaunchArgumentValues = Readonly<Record<string, LaunchArgumentValue>>
 /** Launch arguments after the shape check: a list of strings, or the object form. */
 export type ResolvedLaunchArguments = readonly string[] | LaunchArgumentValues;
 
-/**
- * The app one target tests, declared on the target and nowhere else: engines
- * only drive it. Every field also accepts `undefined`, so values read straight
- * from `process.env` need no conditional spread. A browser target names the
- * `url` it opens; a device target names the installed app (`bundleId`) or
- * the build (`appPath`) it launches. Each engine checks the fields its
- * platform needs at config load. `command` and `readyUrl` start the app for
- * this target alone. `Services` is the type of `services` passed to a
- * `command.env` function.
- */
-export interface TargetApp<Services = Readonly<Record<string, unknown>>> {
+/** The app an engine drives. Each engine validates the fields it supports. */
+export interface AppConfig {
   /**
    * Base URL of an addressable app: `app.open()` opens it and relative
    * navigation resolves against it. WHATWG-normalized; no userinfo, query, or
    * fragment; a missing scheme becomes `https://`, or `http://` for a
    * loopback host. Plain HTTP is accepted for loopback hosts only. A `file:`
    * URL names one file on this machine, with no host, that a locally
-   * launched browser opens; navigation then stays in its directory. A URL on
-   * `127.0.0.1` or `[::1]` with port 0 asks the run for a free port for
-   * `command`, handed to it as `{port}`; without a command nothing would
-   * serve it, so that is `INVALID_CONFIG`.
+   * launched browser opens; navigation then stays in its directory. A loopback URL with port 0 requires a runner-managed server.
    */
   url?: string | undefined;
   /**
@@ -1190,12 +1170,6 @@ export interface TargetApp<Services = Readonly<Record<string, unknown>>> {
    */
   identity?: string | undefined;
   /**
-   * Labels the target in the report and joins the cache and session identity
-   * digest; never gates a run. Defaults to `test` for loopback, `.localhost`,
-   * and `.test` hosts and for an app without a URL, `production` otherwise.
-   */
-  environment?: 'test' | 'staging' | 'production' | undefined;
-  /**
    * Arguments a device app is launched with on every fresh launch
    * (`app.open()`, `app.restart()`, `app.clearState()`). Arguments that
    * select a build mode change what the app is: give each mode its own
@@ -1212,6 +1186,18 @@ export interface TargetApp<Services = Readonly<Record<string, unknown>>> {
    * the permission left out.
    */
   permissions?: Readonly<Record<string, AppPermissionState | undefined>> | 'all' | undefined;
+  /** Request headers for engines that accept them on the app. */
+  headers?: Readonly<Record<string, string>> | undefined;
+}
+
+/** A test target can label the app and start its server with the project's services. */
+export interface TargetApp<Services = Readonly<Record<string, unknown>>> extends AppConfig {
+  /**
+   * Labels the target in the report and joins the cache and session identity
+   * digest; never gates a run. Defaults to `test` for loopback, `.localhost`,
+   * and `.test` hosts and for an app without a URL, `production` otherwise.
+   */
+  environment?: 'test' | 'staging' | 'production' | undefined;
   /**
    * Process the runner starts before the first test and stops at the end of
    * the run (a dev server, Metro for a debug build). Structured, never
@@ -1504,7 +1490,13 @@ export interface AgentOptions {
  * `defineTool` value or a factory that returns one; `Services` is the type
  * of `services` passed to a factory.
  */
-export type AgentConfig<Services = Readonly<Record<string, unknown>>> = AgentConfigEntry<AgentToolEntry<Services>>;
+export type AgentConfig<Services = Readonly<Record<string, unknown>>> = CoreAgentConfig<AgentToolEntry<Services>>;
+
+/** The runner can build an agent's tools from service values. */
+export type AgentsConfig<Services = Readonly<Record<string, unknown>>> = CoreAgentsConfig<AgentToolEntry<Services>>;
+
+/** Secrets by name. An undefined entry takes its value from the environment. */
+export type SecretsConfig = Readonly<Record<string, SecretConfig | undefined>>;
 
 /**
  * The project half of `E2EConfig`: targets, agents, the replay cache,
@@ -1603,7 +1595,7 @@ export interface ProjectConfig<Services = Readonly<Record<string, unknown>>> {
    * construct their own, exactly like model instances. An `undefined` entry
    * is the agent left out.
    */
-  agents?: Readonly<Record<string, AgentConfig<Services> | undefined>>;
+  agents?: AgentsConfig<Services>;
   /**
    * The adaptive replay cache. Opt-out: unset means
    * `read-write`, and `'off'` disables it, as does the `--no-cache` flag,
@@ -1633,5 +1625,5 @@ export interface ProjectConfig<Services = Readonly<Record<string, unknown>>> {
    * redacted from logs and the report. An `undefined` entry takes its value
    * from `E2E_SECRET_<NAME>`.
    */
-  secrets?: Readonly<Record<string, SecretConfig | undefined>>;
+  secrets?: SecretsConfig;
 }

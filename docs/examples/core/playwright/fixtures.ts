@@ -1,26 +1,25 @@
 import { test as base } from '@playwright/test';
 import { launch, type Context } from '@e2e-dev/core';
-import { mobile, type MobileEngine } from '@e2e-dev/mobile/engine';
+import { web, type WebEngine } from '@e2e-dev/web/engine';
 import { gateway } from 'ai';
 
-type Device = Context<MobileEngine>;
+type Shop = Context<WebEngine>;
 
-export const test = base.extend<{ device: Device }, { e2eDevice: Device }>({
-  e2eDevice: [async ({}, use) => {
-    await using device = await launch(mobile({ platform: 'android' }), {
-      app: { bundleId: 'com.example.shop' },
+export const test = base.extend<{ shop: Shop }, { root: Shop }>({
+  root: [async ({}, use) => {
+    await using root = await launch(web(), {
+      app: { url: 'http://127.0.0.1:3000' },
       agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
       cache: { dir: '.e2e/cache' },
     });
-    await use(device);
+    await use(root);
   }, { scope: 'worker' }],
 
-  device: async ({ e2eDevice }, use, testInfo) => {
-    // Clearing a device app's data relaunches it on its first screen: no app.open() after it.
-    await e2eDevice.storage.clear();
-    await use(e2eDevice);
+  shop: async ({ root }, use, testInfo) => {
+    await using shop = await root.create({ name: testInfo.testId });
+    await use(shop);
     if (testInfo.status !== testInfo.expectedStatus) {
-      const shot = await e2eDevice.app.screenshot('failure');
+      const shot = await shop.app.screenshot('failure');
       await testInfo.attach('e2e screenshot', { path: shot, contentType: 'image/png' });
     }
   },

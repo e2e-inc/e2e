@@ -32,7 +32,7 @@ import { resolveAgentTools, resolveTools } from '../config/agent.ts';
 import type { ResolvedAgentConfig, ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import { launchesPinnedApp } from '../config/targets.ts';
 import type { Context } from '../types/context.ts';
-import type { Agent, AgentTool, App, AppScreenshotOptions, CommandConfig, FixtureScope, RecordingOptions, SetupSession, TestContext, TestFixtures } from '../types.ts';
+import type { AgentTool, App, AppScreenshotOptions, CommandConfig, FixtureScope, RecordingOptions, SetupSession, TestContext, TestFixtures } from '../types.ts';
 import type { StepRecord, StepRecorder } from './steps.ts';
 
 export interface ArtifactSink {
@@ -137,7 +137,7 @@ export type ContextOwner =
   | { readonly kind: 'test'; readonly contexts: ContextMaker }
   | { readonly kind: 'made'; readonly contexts: ContextMaker; readonly name: string; readonly key: string; close(): Promise<void> }
   | { readonly kind: 'none' }
-  | ({ readonly kind: 'launched'; agent(runtime: AgentContext): Agent } & Omit<ContextOwnerParts<Context>, 'agent'>);
+  | ({ readonly kind: 'launched' } & Omit<ContextOwnerParts<Context>, 'agent'>);
 
 /** Builds the lazy fixture graph for one attempt. */
 export interface AttemptFixtures<Client extends TestContext | Context = TestContext> {
@@ -483,7 +483,7 @@ export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFi
         metadata: () => extension()?.metadata,
         screenMembers,
       };
-      if (owner.kind === 'launched') return createLaunchedContext(parts, { ...owner, agent: () => owner.agent(agentRuntime) }, createContextStorage(environment, pinned.engine));
+      if (owner.kind === 'launched') return createLaunchedContext(parts, { ...owner, agent: lazily(() => createAgentFixture(agentRuntime)) }, createContextStorage(environment, pinned.engine));
       return createContext(parts, {
         create: (options) =>
           owner.kind === 'none'
@@ -668,7 +668,7 @@ export function createEngineMembers(environment: EngineMemberEnvironment, app: A
  * if an `agent.act()` step actually runs. Deterministic suites and
  * custom-executor projects never pay for it.
  */
-export function lazyBuiltInAgent(config: ResolvedAgentConfig, tools: () => Readonly<Record<string, AgentTool>>): StepExecutor {
+function lazyBuiltInAgent(config: ResolvedAgentConfig, tools: () => Readonly<Record<string, AgentTool>>): StepExecutor {
   let executor: StepExecutor | undefined;
   return {
     // Cache provenance and model policyVersion record this wrapper, not the
@@ -867,7 +867,7 @@ export function createApp(
 }
 
 /** Builds a value on first read and keeps it. */
-export function lazily<T>(build: () => T): () => T {
+function lazily<T>(build: () => T): () => T {
   let built: { value: T } | undefined;
   return () => (built ??= { value: build() }).value;
 }

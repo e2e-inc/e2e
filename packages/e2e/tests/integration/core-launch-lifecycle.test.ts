@@ -1,21 +1,12 @@
-/**
- * `@e2e-dev/core` contexts from launch to close: cancellation before and
- * during opening, a close an abort listener joins, cache flushes under one
- * deadline, cleanup failures, the agents and secrets `launch` takes, and
- * the cache `createAgent` resolves.
- */
+/** Cancellation, cleanup, storage expiry, secrets and replay on launched contexts. */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createAgent, defineTool } from '@e2e-dev/core/agent';
+import { defineTool } from '@e2e-dev/core/agent';
 import { launch, secrets, type Context } from '@e2e-dev/core';
 import { z } from 'zod';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
 import { scripted, shop } from '../helpers/core-shop.ts';
-
-// Non-literal, as engine-runtime.ts loads the engine module: a literal import shares Vite's inlined copy with the unit project, a WeakMap `launch` never wrote to.
-const internalsModule = '@e2e-dev/core/lib/core/internals';
-const { contextInternals } = (await import(internalsModule)) as typeof import('@e2e-dev/core/lib/core/internals');
 
 const PROJECTS = path.join(import.meta.dirname, '..', 'tmp-projects');
 
@@ -93,27 +84,17 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
     expect(fake.stats()).toMatchObject({ closes: 1, disposes: 1 });
   });
 
-  it('starts every cache flush at once when a context closes, so a stalled store holds up no other', async () => {
-    const context = await host(createFakeEngine().engine, { app: FAKE_APP });
-    const started: string[] = [];
-    const releases: (() => void)[] = [];
-    // Each stands in for an agent's cache store that does not answer.
-    for (const name of ['first', 'second']) {
-      contextInternals(context).closers.push(() => {
-        started.push(name);
-        return new Promise<void>((resolve) => releases.push(resolve));
-      });
-    }
-    const closing = context.close();
-    await vi.waitFor(() => expect(started).toEqual(['first', 'second']));
-    for (const release of releases) release();
-    await closing;
-  });
-
-  it('reports a cleanup that failed after a sibling failed to open, when the first context closes', async () => {
+  it.each([true, false])('reports a failed sibling cleanup once when family close overlaps opening: %s', async (overlap) => {
+    let closing: Promise<void> | undefined;
     const fake = createFakeEngine({
       extend: () => (handle) => {
-        if (handle.index === 1) throw new Error('members refused');
+        if (handle.index === 1) {
+          if (overlap) {
+            closing = context.close();
+            void closing.catch(() => undefined);
+          }
+          throw new Error('members refused');
+        }
         return {};
       },
       onClose: (index) => {
@@ -122,8 +103,9 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
     });
     const context = await launch(fake.engine, { cwd: dir, app: FAKE_APP });
     await expect(context.create()).rejects.toThrow('members refused');
-    const closed: unknown = await context.close().then(() => undefined, (cause: unknown) => cause);
+    const closed: unknown = await (closing ?? context.close()).then(() => undefined, (cause: unknown) => cause);
     expect(closed).toBeInstanceOf(AggregateError);
+    expect((closed as AggregateError).errors).toHaveLength(1);
     expect((closed as AggregateError).message).toContain('the handle did not close');
   });
 
@@ -135,7 +117,7 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
     await expect(cacheless.close()).resolves.toBeUndefined();
   });
 
-  it('refuses act options that are not a plain object before it reads cacheKey off them', async () => {
+  it('refuses act options that are not a plain object', async () => {
     const context = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP, agents: { default: { executor: scripted() } } });
     for (const options of [[], 'checkout', null]) {
       await expect(context.agent.act('checkout', options as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
@@ -152,6 +134,7 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
 
   it('takes a secret provider, prefers a value it was given over E2E_SECRET_<NAME>, and names launch({ secrets }) for one it lacks', async () => {
     vi.stubEnv('E2E_SECRET_TOKEN', 'from-the-environment');
+    vi.stubEnv('E2E_SECRET_KEY', 'overridden-provider');
     vi.stubEnv('E2E_SECRET_PIN', 'pin-from-the-environment');
     const fields = ['Token', 'Key', 'Pin'].map((name) => ({ id: name.toLowerCase(), role: 'textbox', name, value: '' }));
     const fake = createFakeEngine({ scene: () => fields });
@@ -173,92 +156,74 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
   });
 
   it('refuses a storage Blob that expires while the engine prepares', async () => {
-    const expiring = createFakeEngine({ storage: true, storageExpiresAt: new Date(Date.now() + 1_000).toISOString() });
+    const now = Date.now();
+    using clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const expiring = createFakeEngine({ storage: true, storageExpiresAt: new Date(now + 1_000).toISOString() });
     const storage = await (await host(expiring.engine, { app: FAKE_APP })).storage.get();
-    const slow = createFakeEngine({ storage: true, preparedWorkers: 1, onPrepare: () => new Promise((resolve) => setTimeout(resolve, 1_500)) });
+    const onPrepare = vi.fn(() => { clock.mockReturnValue(now + 1_001); });
+    const slow = createFakeEngine({ storage: true, preparedWorkers: 1, onPrepare });
     await expect(launch(slow.engine, { cwd: dir, app: FAKE_APP, storage })).rejects.toMatchObject({ code: 'SESSION_EXPIRED' });
+    expect(onPrepare).toHaveBeenCalledOnce();
+    expect(slow.stats().opens).toBe(0);
   });
 
-  describe('createAgent cache', () => {
-    const checkout = async (agent: ReturnType<typeof createAgent>, session: Context, cacheKey?: string) => {
-      const result = await agent.act('checkout with the coupon', cacheKey === undefined ? undefined : { cacheKey });
-      // A check after the step confirms its recording.
+  describe('context.agent cache', () => {
+    const checkout = async (session: Context, agent = 'default') => {
+      await session.app.open('/');
+      const result = await session.agent.act('checkout with the coupon', { agent });
       await session.screen.getByRole('status', 'Paid').waitFor();
       return result.cache?.mode;
     };
 
-    it('records unkeyed calls of two agents configured apart under names of their own, and keyed calls under the key', async () => {
+    it('isolates recordings by context and agent name, including outside a test', async () => {
       const cacheDir = path.join(dir, 'cache');
-      const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP, cache: { dir: cacheDir, mode: 'read-write' } });
-      const standard = scripted();
-      const express = Object.assign(scripted(), { name: 'express' });
-      const round = async (executor: typeof standard, cacheKey?: string) => {
-        const session = await opened.create();
-        await session.app.open('/');
-        const mode = await checkout(createAgent(session, { executor }), session, cacheKey);
-        await session.close();
-        return mode;
+      const executor = scripted();
+      const root = await host(createFakeEngine({ scene: shop }).engine, {
+        app: FAKE_APP, cache: { dir: cacheDir, mode: 'read-write' },
+        agents: { default: { executor }, express: { executor } },
+      });
+      const round = async (name?: string, agent?: string) => {
+        await using session = await root.create({ name });
+        return await checkout(session, agent);
       };
-      expect(await round(standard)).toBe('missed');
-      // Configured otherwise, the express agent never replays the standard one's recording.
-      expect(await round(express)).toBe('missed');
-      expect(await round(standard)).toBe('self-finalized');
-      expect(await round(express)).toBe('self-finalized');
-      // A cacheKey names the flow, whichever agent records or replays it.
-      expect(await round(standard, 'shared')).toBe('missed');
-      expect(await round(express, 'shared')).toBe('self-finalized');
-      expect(recordings(cacheDir)).toHaveLength(3);
+      for (const mode of ['missed', 'self-finalized']) {
+        expect(await round()).toBe(mode);
+        expect(await round('checkout')).toBe(mode);
+        expect(await round('checkout', 'express')).toBe(mode);
+        expect(await round('coupon')).toBe(mode);
+      }
+      expect(executor.calls).toBe(4);
+      expect(recordings(cacheDir)).toHaveLength(4);
     });
 
-    it('names unkeyed recordings after the agent context with its secrets redacted', async () => {
+    it('uses the live redaction ledger for the agent context', async () => {
       const cacheDir = path.join(dir, 'cache');
       const round = async (TOKEN: string) => {
-        const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP, secrets: { TOKEN }, cache: { dir: cacheDir, mode: 'read-write' } });
-        await opened.app.open('/');
-        const mode = await checkout(createAgent(opened, { executor: scripted(), context: `Sign in with ${TOKEN}.` }), opened);
-        await opened.close();
-        return mode;
+        await using opened = await host(createFakeEngine({ scene: shop }).engine, {
+          app: FAKE_APP, secrets: { TOKEN }, cache: { dir: cacheDir, mode: 'read-write' },
+          agents: { default: { executor: scripted(), context: `Sign in with ${TOKEN}.` } },
+        });
+        return await checkout(opened);
       };
       expect(await round('first-token-1234')).toBe('missed');
-      // Another value under the same name is the same agent: the name was hashed from `<secret:TOKEN>`, never the value.
       expect(await round('second-token-5678')).toBe('self-finalized');
       expect(recordings(cacheDir)).toHaveLength(1);
     });
 
-    it('inherits the cache of the launch, and takes a mode string or off', async () => {
-      const cacheDir = path.join(dir, 'cache');
-      const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP, cache: { dir: cacheDir, mode: 'read-write' } });
-      const session = await opened.create();
-      await session.app.open('/');
-      expect(await checkout(createAgent(session, { executor: scripted() }), session)).toBe('missed');
-      await session.app.open('/');
-      expect(await checkout(createAgent(session, { executor: scripted(), cache: 'off' }), session)).toBeUndefined();
-      await session.close();
-      expect(recordings(cacheDir)).toHaveLength(1);
-
-      const own = await opened.create();
-      await own.app.open('/');
-      expect(await checkout(createAgent(own, { executor: scripted(), cache: 'read-write' }), own)).toBe('missed');
-      await own.close();
-      expect(recordings(path.join(dir, '.e2e', 'cache'))).toHaveLength(1);
-    });
-
-    it('reads, and writes nothing, in CI unless its mode says so, and honors E2E_CACHE_DIR', async () => {
+    it('inherits the launch cache and honors CI defaults, explicit modes and E2E_CACHE_DIR', async () => {
       vi.stubEnv('CI', 'true');
       const cacheDir = path.join(dir, 'from-env');
       vi.stubEnv('E2E_CACHE_DIR', cacheDir);
-      const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
-      const session = await opened.create();
-      await session.app.open('/');
-      expect(await checkout(createAgent(session, { executor: scripted(), cache: {} }), session)).toBe('missed');
-      await session.close();
+      const round = async (cache: 'read-write' | 'off' | { mode?: 'read-write' }) => {
+        await using root = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP, agents: { default: { executor: scripted() } }, cache });
+        return await checkout(await root.create());
+      };
+      expect(await round({})).toBe('missed');
       expect(recordings(cacheDir)).toEqual([]);
-
-      const writing = await opened.create();
-      await writing.app.open('/');
-      expect(await checkout(createAgent(writing, { executor: scripted(), cache: { mode: 'read-write' } }), writing)).toBe('missed');
-      await writing.close();
+      expect(await round('read-write')).toBe('missed');
       expect(recordings(cacheDir)).toHaveLength(1);
+      expect(await round({})).toBe('self-finalized');
+      expect(await round('off')).toBeUndefined();
     });
   });
 });

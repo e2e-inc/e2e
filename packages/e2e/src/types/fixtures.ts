@@ -155,7 +155,7 @@ export type ConfigFixtures<Config, Half extends FixtureScope, Engine = ConfigEng
       & (Half extends 'worker' ? { readonly services: ConfigServices<Config> } : {})
       & (Half extends 'test'
         ? { readonly app: EngineAppOf<Engine>; readonly screen: EngineScreenOf<Engine> }
-          & { readonly context: Omit<TestFixtures['context'], 'app' | 'screen' | 'platform' | 'metadata'> & EngineContextOf<Engine, EnginePlatformOf<Engine>> }
+          & { readonly context: TestFixtures['context'] & EngineContextOf<Engine> }
           & EngineAliasesOf<Engine>
           // Another target's aliases, as undefined here, so a test can destructure every alias of the config.
           & { readonly [Name in Exclude<ConfigMemberNames<ConfigEngines<Config>>, keyof EngineAliasesOf<Engine>>]?: undefined }

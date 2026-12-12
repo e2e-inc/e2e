@@ -720,3 +720,8 @@ export function isStepExecutor(value: unknown): value is StepExecutor {
     typeof candidate['runStep'] === 'function'
   );
 }
+
+/** Types a custom executor's step context and preserves the executor's own members. */
+export function defineExecutor<const Executor extends StepExecutor>(executor: Executor): Executor {
+  return executor;
+}

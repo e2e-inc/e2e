@@ -7,8 +7,10 @@ describe('@e2e-dev/core entries', () => {
     expect(Object.keys(core).toSorted()).toEqual(['ConfigurationError', 'isE2EError', 'launch', 'secrets']);
   });
 
-  it('export the agent beside the tools and executor seam it is built from', () => {
-    expect(Object.keys(agent)).toContain('createAgent');
+  it('export the tools and executors without a separate agent constructor', () => {
+    expect(Object.keys(agent)).not.toContain('createAgent');
+    expect(agent.defineExecutor).toBeTypeOf('function');
+    expect(agent.builtInAgent).toBeTypeOf('function');
     expect(Object.keys(agent)).toContain('defineTool');
     expect(Object.keys(agent)).not.toContain('test');
   });

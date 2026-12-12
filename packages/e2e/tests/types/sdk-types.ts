@@ -109,7 +109,7 @@ import { copilot } from '../../src/oauth/copilot.ts';
 import { grok } from '../../src/oauth/grok.ts';
 import { opencodeConsole } from '../../src/oauth/opencode-console.ts';
 import {
-  createAgent as createCoreAgent, type CacheStore as CoreCacheStore, type CreateAgentOptions, type StepExecutor as CoreStepExecutor,
+  builtInAgent, defineExecutor, type CacheStore as CoreCacheStore, type StepExecutor as CoreStepExecutor,
 } from '@e2e-dev/core/agent';
 import { launch, secrets as coreSecrets, type Context, type WindowContext, type Secrets as CoreSecrets } from '@e2e-dev/core';
 import { web as webEngine, type FrameScreen, type WebFixtures, type WebScreen } from '@e2e-dev/web';
@@ -1228,8 +1228,7 @@ test('uses its context', { session: 'author', sessions: ['reviewer'] }, async ({
   void reviewer.storage;
   // @ts-expect-error the runner requires a name
   await context.create();
-  // @ts-expect-error the runner restores a named session
-  await context.create({ name: 'guest', storage: new Blob() });
+  await context.create({ name: 'guest', storage: new Blob(), signal: AbortSignal.timeout(5_000) });
   await reviewer.close();
   // @ts-expect-error a context needs a name
   await context.create({ session: 'reviewer' });
@@ -2289,19 +2288,29 @@ void (engineBrand satisfies 'e2e.engine.v2');
 void (expectationBrand satisfies 'e2e.expectation.v1');
 void (locatorBrand satisfies 'e2e.locator');
 void (secretBrand satisfies 'e2e.secret');
-// @e2e-dev/core/agent: an agent with a cache keys a recording as a run does, and by cacheKey when given.
-const cachingAgent = createCoreAgent(gadgetSession, { cache: { dir: '.e2e/cache' } });
-void ((await cachingAgent.act('checkout', { cacheKey: 'checkout' })).summary satisfies string);
-await cachingAgent.act('look around');
-void (cachingAgent satisfies Agent);
-declare const heldAgentOptions: CreateAgentOptions;
-void (createCoreAgent(gadgetSession, heldAgentOptions) satisfies Agent);
-// @ts-expect-error an agent is created over a context, not any object
-createCoreAgent({}, {});
-// A custom executor and a custom store are typed from the agent entry alone.
+// A launch and a test share agent options, tools and stores.
+void (gadgetSession.agent satisfies Agent);
+void ((await gadgetSession.agent.act('checkout', { agent: 'shop' })).summary satisfies string);
+// @ts-expect-error a context name scopes recordings
+await gadgetSession.agent.act('checkout', { cacheKey: 'checkout' });
+// @ts-expect-error createAgent was removed in favor of launch({ agents })
+void (await import('@e2e-dev/core/agent')).createAgent;
 declare const coreExecutor: CoreStepExecutor;
 declare const coreStore: CoreCacheStore;
-void createCoreAgent(gadgetSession, { executor: coreExecutor, cache: { store: coreStore } });
+const coreAgents = { shop: { executor: coreExecutor } } satisfies import('@e2e-dev/core').AgentsConfig;
+const coreOptions = { agents: coreAgents, cache: { store: coreStore }, secrets: { PASSWORD: undefined } } satisfies import('@e2e-dev/core').LaunchOptions;
+void launch(gadgetEngine, coreOptions);
+void defineConfig({ targets: [{ engine: gadgetEngine }], ...coreOptions });
+void (builtInAgent() satisfies CoreStepExecutor);
+void (defineExecutor({ name: 'script', async runStep(step) { await step.observe(); return { status: 'passed', summary: 'seen' }; } }) satisfies CoreStepExecutor);
+declare const runnerOptions: import('../../src/index.ts').ContextOptions;
+void (runnerOptions satisfies import('@e2e-dev/core').ContextOptions);
+declare const coreApp: import('@e2e-dev/core').AppConfig;
+void (coreApp satisfies import('../../src/index.ts').TargetApp);
+// @ts-expect-error launch has no session registry
+await gadgetSession.create({ name: 'guest', session: 'saved' });
+// @ts-expect-error only a runner target labels its environment
+void launch(gadgetEngine, { app: { environment: 'test' } });
 
 // An agent's tool may be a factory that builds it from the services, typed from the config's own services.
 const lookupTool = defineTool({ inputSchema: z.object({}), execute: async () => 'found' }, { mutates: false });
@@ -2383,12 +2392,9 @@ void ({ targets: [{ engine: paneEngine }], agents: { default: { tools: { later: 
 // An executor entry still takes no tools, factories included.
 // @ts-expect-error a custom executor brings its own tools
 defineConfig({ targets: [{ engine: paneEngine }], agents: { default: { executor: coreExecutor, tools: { lookup: () => lookupTool } } } });
-// createAgent starts no services, so it takes tools from defineTool only.
-void createCoreAgent(gadgetSession, { model, tools: { lookupTool } });
-// @ts-expect-error createAgent takes no tool factory
-void createCoreAgent(gadgetSession, { model, tools: { readInbox: () => lookupTool } });
-// @ts-expect-error createAgent keeps the executor and tools apart
-void createCoreAgent(gadgetSession, { executor: coreExecutor, tools: { lookupTool } });
+void launch(gadgetEngine, { agents: { default: { model, tools: { lookupTool } } } });
+// @ts-expect-error a custom executor brings its own tools
+void launch(gadgetEngine, { agents: { default: { executor: coreExecutor, tools: { lookupTool } } } });
 
 declare const blurTarget: Locator;
 void (blurTarget.blur satisfies (options?: ActionOptions) => Promise<void>);

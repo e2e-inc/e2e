@@ -226,6 +226,8 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
 | --- | --- | --- |
 | `name` | `string` | required |
 | `session` | `string` | - |
+| `storage` | `Blob` | - |
+| `signal` | `AbortSignal` | - |
 
 - `name` is what the report calls the context. It is 1 to 64 ASCII letters,
   digits, `_`, `.`, or `-`, and unique among the test's open contexts.
@@ -233,7 +235,10 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
   and `default`, `video`, and `launch-<n>` are refused.
 - `session` is a session a setup test saved. The test must list it in its
   [`sessions`](/reference/test#sessions) or `session` option, so the setup
-  test runs first. Without `session` the context starts signed out.
+  test runs first. Without `session` or `storage` the context starts signed out.
+- From `e2e` 0.27.0, `storage` restores a [storage Blob](/reference/core#storage)
+  from the same engine and app. Passing both `storage` and `session` throws
+  `INVALID_ARGUMENT`. Use `signal` to cancel opening and subsequent operations.
 - On the web engine the new context is a second browser context in the
   test's own browser: no second browser starts, and a browser provider in
   `'worker'` scope leases none. One in `'attempt'` scope leases a fresh

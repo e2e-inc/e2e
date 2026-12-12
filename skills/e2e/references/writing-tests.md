@@ -632,8 +632,10 @@ test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] 
 ```
 
 - `session` names a saved session, and the test must list it in `sessions`
-  (or `session`), else `INVALID_CONFIG`. Without it the context starts
-  signed out. Electron saves no sessions.
+  (or `session`), else `INVALID_CONFIG`. Electron saves no sessions.
+- `storage` restores a Blob from a launched context on the same app and engine.
+  Choose either `storage` or `session`. Omit both for a fresh context.
+- `signal` cancels opening and operations on the new context.
 - `name` labels the context's steps and video in the report: 1 to 64
   letters, numbers, `_`, `-`, or `.`, unique in the test whatever the case,
   never `default`, `video`, or `launch-<n>`.

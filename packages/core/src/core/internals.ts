@@ -1,29 +1,11 @@
-/**
- * What `@e2e-dev/core/agent` reads off a context it did not create: the
- * attempt behind it, the config, and the context's dispose hooks.
- * Module-private state behind a WeakMap, so a context object carries none of it.
- */
-
+/** Lifecycle and reporting hooks for launched contexts. */
 import { MODEL_UNREACHABLE_CODES } from '../agent/error.ts';
 import type { AttemptSettlement, SurvivedFailure } from '../cache/context.ts';
-import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import { currentAttempt } from '../expect/attempt.ts';
 import { currentPollScope, outlivesTest } from '../expect/poll-scope.ts';
-import { TestError } from '../internal/errors.ts';
 import type { AttemptGuests, GuestOpeningCall, GuestSeat, GuestSession, GuestSteps, MadeGuest } from '../run/guest-steps.ts';
 import type { SessionDownload, SessionRecording, SessionRecordingLink, SessionScreenshot, SessionVideo } from '../run/records.ts';
-import type { StandaloneAttempt } from '../run/standalone-attempt.ts';
 import type { StepProgress, StepRecord, StepRecorder } from '../run/steps.ts';
-
-export interface ContextInternals {
-  readonly attempt: StandaloneAttempt;
-  readonly config: ResolvedConfig;
-  readonly target: ResolvedTarget;
-  /** Run in order when the context is disposed of, before its attempt ends: an agent settles its replay cache here. */
-  readonly closers: (() => Promise<void>)[];
-  /** How the context's steps went, as the replay cache settles what its agents recorded; undefined once it was cancelled. */
-  readonly settlement: () => AttemptSettlement | undefined;
-}
 
 /**
  * Watches a session's steps for the agent steps that failed. A test ends at
@@ -210,18 +192,4 @@ export function visitingGuest(): SessionGuest {
     settleScreenshots: captures.settle,
     videos: () => Promise.resolve(),
   };
-}
-
-const contexts = new WeakMap<object, ContextInternals>();
-
-/** Records the internals of a context `launch` opened. */
-export function registerContext(context: object, internals: ContextInternals): void {
-  contexts.set(context, internals);
-}
-
-/** The internals of a context `launch` opened; anything else is `INVALID_ARGUMENT`. */
-export function contextInternals(context: unknown): ContextInternals {
-  const internals = typeof context === 'object' && context !== null ? contexts.get(context) : undefined;
-  if (internals === undefined) throw new TestError('INVALID_ARGUMENT', 'createAgent takes a context launch() opened');
-  return internals;
 }

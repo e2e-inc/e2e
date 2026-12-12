@@ -14,10 +14,12 @@ import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import { ownedGuest, type OwnedGuest } from '../core/internals.ts';
 import { ConfigurationError, E2EError, InfrastructureError, TestError, withHint } from '../internal/errors.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
-import type { TestContext } from '../types.ts';
+import type { TestContext, TestContextOptions } from '../types.ts';
+import { checkContextName, contextState } from './context-options.ts';
+import { restoredStorage } from './storage-blob.ts';
 import { isLaunchedContext, type ContextMaker } from './context.ts';
 import { WorkerEngine, type RestoredState } from './worker-engine.ts';
-import { DEFAULT_CONTEXT, type AttemptEnvironment } from './fixtures.ts';
+import type { AttemptEnvironment } from './fixtures.ts';
 import type { AttemptGuests, ContextNameRegistry, NamedContext } from './guest-steps.ts';
 import { closeGuestSession, closeHost, openWithOutput, throwClosingErrors, type HostOutput } from './host-lifecycle.ts';
 import { openSingleAttempt, type SingleAttempt, type StandaloneHostOptions } from './standalone.ts';
@@ -43,29 +45,7 @@ export interface ContextHosting {
   notice?(message: string): void;
 }
 
-/** 1 through 64 characters of the filename alphabet, and never only dots: the name is a video's file name. */
-const CONTEXT_NAME_PATTERN = /^(?!\.+$)[A-Za-z0-9_.-]{1,64}$/;
-/**
- * The names a context may not take, each with why: a context's files are
- * named after it beside the test's own and its `launch()` sessions', on a
- * disk that may not tell case apart. A later part of a video needs none: it
- * is `<key>~part<n>`, and `~` is in no name.
- */
-const TAKEN_NAMES: readonly (readonly [RegExp, string])[] = [
-  [new RegExp(`^${DEFAULT_CONTEXT}$`, 'i'), "that is the test's own"],
-  [/^launch-\d+$/i, 'a session opened with launch() is called that in the report'],
-  [/^video$/i, "the test's own video is called that"],
-];
 const OFF = { mode: 'off', source: 'default' } as const;
-
-/** Refuses a name `context.create()` cannot give a context: one outside the filename alphabet, or one the report already uses. */
-export function checkContextName(name: unknown): asserts name is string {
-  if (typeof name !== 'string' || !CONTEXT_NAME_PATTERN.test(name)) {
-    throw new TestError('INVALID_ARGUMENT', `context.create() needs a name of 1 through 64 ASCII letters, numbers, "_", "-", or ".", got ${JSON.stringify(name)}: it names the context's steps, video, and recordings`);
-  }
-  const taken = TAKEN_NAMES.find(([pattern]) => pattern.test(name));
-  if (taken !== undefined) throw new TestError('INVALID_ARGUMENT', `context.create() cannot name a context "${name}": ${taken[1]}`);
-}
 
 /**
  * The names of the contexts one test made, whether through the test's own
@@ -132,7 +112,7 @@ export class MadeContexts implements ContextMaker {
   constructor(private readonly environment: Omit<AttemptEnvironment, 'contextOwner'>, private readonly hosting: ContextHosting) {}
 
   create(options: unknown): Promise<TestContext> {
-    let checked: { readonly name: string; readonly session?: string };
+    let checked: TestContextOptions;
     let made: NamedContext;
     try {
       checked = this.checkOptions(options);
@@ -144,7 +124,7 @@ export class MadeContexts implements ContextMaker {
     // The seat is reserved before anything is awaited too, so what opens is this test's however long it takes.
     // One seat for the host and its session: the context is both, and its close ends both.
     const guest = ownedGuest(this.hosting.guests, made);
-    return guest.opening(this.open(made, guest, checked.session).catch((cause: unknown) => {
+    return guest.opening(this.open(made, guest, checked).catch((cause: unknown) => {
       // Nothing was recorded under the key of a context never seated.
       if (guest.attached) made.release();
       else made.giveBack();
@@ -153,15 +133,17 @@ export class MadeContexts implements ContextMaker {
     }));
   }
 
-  private checkOptions(options: unknown): { readonly name: string; readonly session?: string } {
+  private checkOptions(options: unknown): TestContextOptions {
     if (typeof options !== 'object' || options === null) {
       throw new TestError('INVALID_ARGUMENT', 'context.create() takes { name }, and { session } to start from a saved session');
     }
-    rejectUnknownOptions('context.create', options, ['name', 'session']);
+    rejectUnknownOptions('context.create', options, ['name', 'session', 'storage', 'signal']);
     const name: unknown = Reflect.get(options, 'name');
     const session: unknown = Reflect.get(options, 'session');
     checkContextName(name);
-    if (session === undefined) return { name };
+    const { storage, signal } = contextState(options);
+    if (session === undefined) return { name, storage, signal };
+    if (storage !== undefined) throw new TestError('INVALID_ARGUMENT', 'context.create() takes either storage or session, never both');
     if (typeof session !== 'string' || session === '') throw new TestError('INVALID_ARGUMENT', 'context.create() session must be the name of a session a setup test saves');
     if (!this.hosting.sessions.includes(session)) {
       throw new ConfigurationError(
@@ -172,10 +154,10 @@ export class MadeContexts implements ContextMaker {
         ),
       );
     }
-    return { name, session };
+    return { name, session, signal };
   }
 
-  private async open(made: NamedContext, guest: OwnedGuest, session: string | undefined): Promise<TestContext> {
+  private async open(made: NamedContext, guest: OwnedGuest, options: TestContextOptions): Promise<TestContext> {
     const { environment, hosting } = this;
     const { name } = made;
     // The app's processes run for the test's own target already; this host only drives the app.
@@ -183,7 +165,8 @@ export class MadeContexts implements ContextMaker {
       ...environment.target, trace: OFF, video: OFF,
       app: { ...environment.target.app, command: undefined, readyUrl: undefined },
     };
-    const state = session === undefined ? undefined : await hosting.restore(session);
+    const { session, storage, signal } = options;
+    const state = storage !== undefined ? restoredStorage('context.create()', storage, target) : session === undefined ? undefined : await hosting.restore(session);
     const { opened } = await openWithOutput(undefined, 'e2e-context-', async (output) => {
       // Only what the test's record lists goes to the artifact store: the copies the attempt takes of the context's video and screenshots.
       const config: ResolvedConfig = { ...environment.config, output: output.dir, artifactStore: undefined };
@@ -195,7 +178,7 @@ export class MadeContexts implements ContextMaker {
       const hostOptions: StandaloneHostOptions = {
         // It starts no app command, so no environment of one.
         config, target, env: {}, headed: hosting.headed,
-        signal: guest.signal,
+        signal: signal === undefined ? guest.signal : AbortSignal.any([guest.signal, signal]),
         services: environment.services,
         holdSecrets: (each) => held.push(each),
         ...(environment.debug === undefined ? {} : { debug: environment.debug }),
@@ -234,7 +217,7 @@ export class MadeContexts implements ContextMaker {
     try {
       const { test } = environment;
       single = await openSingleAttempt(hostOptions, {
-        signal: guest.signal,
+        signal: hostOptions.signal,
         agent: environment.agent,
         mirror: (progress, record) => {
           guest.mirror(progress, record);

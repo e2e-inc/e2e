@@ -1,11 +1,11 @@
 import { tmpdir } from 'node:os';
 import { launch } from '@e2e-dev/core';
-import { contextInternals } from '@e2e-dev/core/lib/core/internals';
+import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { expect as expectFixture } from 'e2e';
 import { FIRST_SCREEN, type EngineCall, type EngineStepFactory, type LocatorExpression, type Screen } from '@e2e-dev/core/engine';
 import { createHandleSession } from '@e2e-dev/core/lib/engine/session';
 import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 import { bidi } from '../../src/engine.ts';
 import { sessionHandle } from '../../src/handle.ts';
 import { launchBrowser } from '../../src/launch/launch.ts';
@@ -92,6 +92,7 @@ describe('browser step records', () => {
   }
 
   it('records the positive and negated names for URL, title, and class assertions', async () => {
+    using runs = vi.spyOn(StepRecorder.prototype, 'run');
     await using context = await launchBrowserFixture();
     await context.app.open();
     const matchers = expectFixture(context);
@@ -102,7 +103,8 @@ describe('browser step records', () => {
     const button = context.screen.getByRole('button');
     await matchers.toHaveClass(button, 'card');
     await matchers.not.toHaveClass(button, 'hidden');
-    const { steps } = contextInternals(context).attempt;
+    const steps = runs.mock.contexts[0];
+    assert.instanceOf(steps, StepRecorder);
     expect(steps.all().filter((step) => step.kind === 'assertion').map((step) => step.api)).toEqual([
       'expect.toHaveURL', 'expect.not.toHaveURL',
       'expect.toHaveTitle', 'expect.not.toHaveTitle',
@@ -112,6 +114,7 @@ describe('browser step records', () => {
 
   it('records the viewport only when the resize succeeds', async () => {
     const fake = fakeBrowser();
+    using runs = vi.spyOn(StepRecorder.prototype, 'run');
     await using context = await launchBrowserFixture(fake);
     const size = { width: 640, height: 480 };
     const resize = context.setViewport(size);
@@ -122,7 +125,8 @@ describe('browser step records', () => {
     await expect(context.setViewport({ width: -1, height: 480 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     fake.answers.set('browsingContext.setViewport', () => ({ error: 'unsupported operation' }));
     await expect(context.setViewport({ width: 800, height: 600 })).rejects.toThrow();
-    const { steps } = contextInternals(context).attempt;
+    const steps = runs.mock.contexts[0];
+    assert.instanceOf(steps, StepRecorder);
     expect(steps.all().map(({ api, status, viewport }) => [api, status, viewport])).toEqual([
       ['context.setViewport', 'passed', { width: 640, height: 480, scale: 1 }],
       ['context.setViewport', 'failed', undefined],

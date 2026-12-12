@@ -1,11 +1,11 @@
 ---
 title: "@e2e-dev/core"
-description: "API reference for @e2e-dev/core, with launch, contexts, storage, secrets, and createAgent, for a program that drives a browser, a device, or a Mac app without the test runner."
+description: "API reference for @e2e-dev/core, with launch, contexts, storage, secrets, and agents, for a program that drives a browser, a device, or a Mac app without the test runner."
 ---
 
 `@e2e-dev/core` is the API of a program that drives a browser, a device,
 or a Mac app with no test runner around it. `launch` returns a context, a
-context's `create()` opens more, and `context.agent` or `createAgent` acts
+context's `create()` opens more, and `context.agent` acts
 on one. The [guide](/core) shows each of them in use.
 
 ```ts title="prices.ts"
@@ -24,7 +24,7 @@ console.log(await context.screen.getByTestId('sale-price').textContent());
 | Import | From |
 | --- | --- |
 | [`launch`](#launch), [`secrets`](#secrets), `isE2EError` | `@e2e-dev/core` |
-| [`createAgent`](#createagent), `defineTool` | `@e2e-dev/core/agent` |
+| `defineTool`, `defineExecutor`, `builtInAgent` | `@e2e-dev/core/agent` |
 | `web` | `@e2e-dev/web/engine` |
 | `mobile` | `@e2e-dev/mobile/engine` |
 | `desktop` | `@e2e-dev/desktop/engine` |
@@ -59,8 +59,8 @@ await using context = await launch(web(), {
 
 | Option | Type | Default |
 | --- | --- | --- |
-| [`app`](#app) | `LaunchApp` | - |
-| `secrets` | `Record<string, SecretConfig>` | - |
+| [`app`](#app) | `AppConfig` | - |
+| `secrets` | `SecretsConfig` | - |
 | `storage` | `Blob` | - |
 | `agents` | `AgentsConfig` | - |
 | `cache` | `CacheConfig \| CacheMode` | `'off'` |
@@ -74,13 +74,14 @@ await using context = await launch(web(), {
 - `secrets`: values by name, 6 characters or more each, or functions that
   return one, as `config.secrets` takes them. Read one with
   [`secrets.get(name)`](#secrets). A value given here wins over an
-  `E2E_SECRET_<NAME>` variable.
+  `E2E_SECRET_<NAME>` variable. An `undefined` entry reads that variable.
 - `storage`: what [`context.storage.get()`](#storage) read on a context of the
   same engine and app, restored into the first context. The same `Blob`
   object, in the same process, is checked as [`storage.set`](#storage) checks it.
 - `agents`: the agents [`context.agent`](#agent) runs, as an
   [`agents` entry](/reference/config#agents) declares them:
-  `{ default: { model } }`. The AI SDK loads on the first agent call.
+  `{ default: { model } }`. Use `defineTool` values directly. Only the runner's
+  config accepts tool factories. The AI SDK loads on the first agent call.
 - `cache`: the replay cache of `agent.act`, as the
   [config's `cache`](/reference/config) declares it. See
   [Replay recorded steps](/core#replay-recorded-steps).
@@ -228,15 +229,26 @@ optional saved session. Only launched contexts expose `storage`.
 
 #### `agent`
 
-Agent steps on the context, with the `agents` that `launch` got. `act`,
-`assert`, `waitFor`, and `extract` are the
-[agent fixture's](/reference/agent). `act` also takes `cacheKey`, which keeps
-that call's recording apart from another of the same instruction and params.
-Without `agents`, a call throws `MODEL_UNAVAILABLE`.
+Configure agents by name in `launch`. The same [agent methods](/reference/agent)
+work in a program and a test. Calls use `default` unless you select another
+agent. A built-in agent without a model throws `MODEL_UNAVAILABLE`.
 
 ```ts
-await context.agent.act('Add the item to the cart', { cacheKey: 'add-to-cart' });
+await using root = await launch(web(), {
+  app: { url },
+  agents: { shopper: { model } },
+  cache: 'read-write',
+});
+await using cart = await root.create({ name: 'add-to-cart' });
+await cart.app.open('/products/A-1001');
+await cart.agent.act('Add the item to the cart', { agent: 'shopper' });
+await cart.screen.getByText('View cart').waitFor();
 ```
+
+<a id="createagent" />
+
+From `@e2e-dev/core` 0.27.0, move `createAgent` options into `launch({ agents })`
+and set `cache` on `launch`. Replace `act`'s `cacheKey` with a context `name`.
 
 <a id="sessionstate" />
 <a id="savestate" />
@@ -285,14 +297,17 @@ await using second = await context.create({ storage, signal: AbortSignal.timeout
 
 | Option | Type | Default |
 | --- | --- | --- |
-| `name` | `string` | `context-<n>` |
+| `name` | `string` | unnamed |
 | `storage` | `Blob` | - |
 | `signal` | `AbortSignal` | - |
 
-`name` is what a context opened inside a test is called in the test's
-report: its steps and its video. It takes the names `context.create()` in a
-test takes, and two contexts open at once in one test can't share one,
-whichever `create()` made them. Outside a test it names nothing.
+`ContextOptions.name` separates recordings by flow. Use 1 to 64 ASCII letters,
+digits, underscores, dots or hyphens. Names made only of dots and the names
+`default`, `video` and `launch-<n>` are reserved, ignoring case.
+The root and unnamed contexts share the default replay scope.
+Inside an e2e test, the name also labels steps and video. Open contexts in
+the same test must have distinct names, ignoring case. The report assigns
+`context-<n>` when you omit the name.
 
 | Throws | When |
 | --- | --- |
@@ -314,42 +329,10 @@ second call does nothing. A context is disposable: `await using` calls
 `close()`. A
 cleanup that fails throws an `AggregateError` of the failures.
 
-### Agent
+#### `cache`
 
-| Function | Returns |
-| --- | --- |
-| [`createAgent`](#createagent) | `Agent` |
-
-#### `createAgent`
-
-Creates another agent over one context, beside `context.agent`, with its own
-model and options. It returns a plain `Agent`: `act`, `assert`, `waitFor`,
-and `extract` are [`context.agent`'s](#agent), `cacheKey` included, but take
-no `agent` option, which fails the call with `INVALID_ARGUMENT`. Create
-another agent for another configuration.
-
-```ts
-const agent = createAgent(context, {
-  model: gateway('anthropic/claude-sonnet-5-5'),
-  cache: { dir: '.shop-bot/cache', mode: 'read-write' },
-});
-const step = await agent.act('Add the item to the cart', { cacheKey: 'add-to-cart' });
-```
-
-| Option | Type | Default |
-| --- | --- | --- |
-| `model`, `judge`, `context`, and the rest | an [`agents` entry](/reference/config#agents) | - |
-| [`cache`](#cache) | `CacheConfig \| CacheMode` | the `launch` cache |
-
-The options type is `CreateAgentOptions`. Its `tools` take `defineTool` values
-only, since a program starts no services and tool factories work only in the
-config. From `@e2e-dev/core` 0.27.0 it takes a context, and `act` with
-`cache` needs no `cacheKey`: earlier releases took a session and required
-`{ cacheKey }` or `{ cache: false }` on every `act`.
-
-<a id="cache" />
-
-##### `cache`
+Pass a mode string or a `CacheConfig` object to `launch`. Omit `cache` to
+disable replay. Every context uses the launch settings.
 
 | Field | Type | Default |
 | --- | --- | --- |
@@ -357,10 +340,6 @@ config. From `@e2e-dev/core` 0.27.0 it takes a context, and `act` with
 | `mode` | `'read-write' \| 'read-only' \| 'off'` | `'read-write'`, `'read-only'` when `CI` is set |
 | `strict` | `boolean` | `false` |
 | `store` | [`CacheStore`](/cache) | the file store |
-
-`cache` takes what `launch`'s [`cache`](#launch) takes, a mode string
-included, and resolves it the same way. Left out, the agent uses the cache
-the context was launched with.
 
 [Replay recorded steps](/core#replay-recorded-steps) says how a recording is
 keyed and when it is saved.

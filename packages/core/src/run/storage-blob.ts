@@ -6,6 +6,7 @@
  */
 
 import type { ResolvedTarget } from '../config/resolve.ts';
+import type { RestoredState } from './worker-engine.ts';
 import { ConfigurationError } from '../internal/errors.ts';
 import { realmSlot } from '../internal/realm-slot.ts';
 import type { SecretLedger } from '../internal/redact.ts';
@@ -65,4 +66,13 @@ export function restorableStorage(api: string, storage: Blob, target: ResolvedTa
     throw new ConfigurationError('SESSION_EXPIRED', `${api} storage expired at ${facts.expiresAt}; read it again with context.storage.get()`);
   }
   return facts.secrets;
+}
+
+/** Checks the Blob both at opening and immediately before the engine restores it. */
+export function restoredStorage(api: string, storage: Blob, target: ResolvedTarget): RestoredState {
+  return {
+    state: { data: storage },
+    secrets: restorableStorage(api, storage, target),
+    check: () => void restorableStorage(api, storage, target),
+  };
 }

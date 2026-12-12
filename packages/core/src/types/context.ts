@@ -41,7 +41,7 @@ export interface ContextStorage {
 }
 
 /** What `context.create()` takes. */
-export interface CreateContextOptions {
+export interface ContextOptions {
   /**
    * What a context opened inside a test is called in the test's report:
    * its steps and its video. 1 through 64 ASCII letters, numbers, "_",
@@ -50,7 +50,7 @@ export interface CreateContextOptions {
    * from `launch()`'s, so a `create()` added before a `launch()` leaves that
    * one's name as it was.
    * Two contexts open at once in one test may not share a name, whichever
-   * `create()` made them. Outside a test it is checked and names nothing.
+   * `create()` made them. It also scopes replay recordings, including outside a test.
    */
   readonly name?: string | undefined;
   /** Storage `context.storage.get()` read on a context of the same engine and app, restored into the new context. */
@@ -70,7 +70,7 @@ export type Context<Engine extends LaunchEngine = LaunchEngine> = ContextBase & 
   /** The context's persisted storage: cookies and local storage on a browser, app data on a device. */
   readonly storage: ContextStorage;
   /** Opens another context on the same worker, with storage of its own: a second user. Any number may be open at once. */
-  create(options?: CreateContextOptions): Promise<Context<Engine>>;
+  create(options?: ContextOptions): Promise<Context<Engine>>;
 };
 
 /** Screen operations shared by launched and test contexts on windowed engines. */
@@ -97,5 +97,5 @@ export interface WindowScreens<S extends WindowScreen> {
 /** A launched context whose engine addresses individual tabs or windows. */
 export interface WindowContext<S extends WindowScreen = WindowScreen> extends Context, WindowScreens<S> {
   readonly screen: S;
-  create(options?: CreateContextOptions): Promise<this>;
+  create(options?: ContextOptions): Promise<this>;
 }

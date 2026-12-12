@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
-import { createAgent, createProjectTools, defineTool, getToolContext } from '@e2e-dev/core/agent';
+import { createProjectTools, defineTool, getToolContext } from '@e2e-dev/core/agent';
 import { unique } from '@e2e-dev/core/lib/params';
 import type { AgentParams, AgentTool, ModelInstance } from '@e2e-dev/core/lib/types';
 import { jsonSchema } from 'ai';
@@ -264,8 +264,9 @@ test('needs db', async () => {});
       if (declared['flavor'] !== 'beta') throw new Error(`flavor must be beta, got ${String(declared['flavor'])}`);
       return {};
     } });
-    await expect(host(flavored, { app: { ...FAKE_APP, flavor: 'alpha' } })).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('flavor must be beta, got alpha') });
-    await (await host(flavored, { app: { ...FAKE_APP, flavor: 'beta' } })).close();
+    const flavoredApp = (flavor: string) => ({ ...FAKE_APP, flavor });
+    await expect(host(flavored, { app: flavoredApp('alpha') })).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('flavor must be beta, got alpha') });
+    await (await host(flavored, { app: flavoredApp('beta') })).close();
     expect(validated).toEqual(['alpha', 'beta']);
     const context = await host(createFakeEngine({ scene: shop, artifacts: true }).engine, { app: FAKE_APP, artifactsDir: 'shots' });
     await context.app.open('/');
@@ -421,15 +422,15 @@ test('needs db', async () => {});
 
   it('bounds each operation by the launch timeout, the agent\'s engine operations too, with no context deadline', async () => {
     const fake = createFakeEngine({ scene: shop });
-    const context = await host(fake.engine, { app: FAKE_APP, timeout: 200 });
+    const observer = { name: 'observer', version: '1', runStep: async (step: StepExecutorContext) => { await step.observe(); return { status: 'passed' as const, summary: 'looked' }; } };
+    const context = await host(fake.engine, { app: FAKE_APP, timeout: 200, agents: { default: { executor: observer } } });
     await context.app.open('/');
     const started = Date.now();
     await expect(context.screen.getByRole('button', 'Missing').tap()).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
     expect(Date.now() - started).toBeLessThan(5_000);
     await expect(launch(fake.engine, { cwd: dir, timeout: 0 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     const before = fake.operations.length;
-    const observer = { name: 'observer', version: '1', runStep: async (step: StepExecutorContext) => { await step.observe(); return { status: 'passed' as const, summary: 'looked' }; } };
-    await createAgent(context, { executor: observer }).act('look at the page');
+    await context.agent.act('look at the page');
     const observes = fake.operations.slice(before).filter((operation) => operation.method === 'observe');
     expect(observes.length).toBeGreaterThan(0);
     for (const operation of observes) expect(operation.timeoutMs).toBeLessThanOrEqual(200);
@@ -463,18 +464,7 @@ test('needs db', async () => {});
     expect(Reflect.has(nowhere.screen, 'navigate')).toBe(false);
   });
 
-  describe('createAgent', () => {
-    it('refuses a tool factory, since a program starts no services for one to read', async () => {
-      const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
-      const session = await opened.create();
-      const lookup = defineTool({ inputSchema: z.object({}), execute: async () => 'found' }, { mutates: false });
-      expect(() => createAgent(session, { tools: { lookup: () => lookup } } as never)).toThrow(expect.objectContaining({
-        code: 'INVALID_CONFIG',
-        message: expect.stringContaining('createAgent.tools.lookup'),
-      }));
-      await session.close();
-    });
-
+  describe('context.agent', () => {
     describe('project tools on a cached run', () => {
       type Tools = Record<string, ReturnType<typeof defineTool>>;
       /** One model turn of the checkout: add to cart, a tool call, or check the coupon and pay (two actions). */
@@ -512,18 +502,20 @@ test('needs db', async () => {});
         for (let round = 1; round <= (options.rounds ?? 2); round += 1) {
           options.before?.(round);
           const roundSecrets = options.secrets?.(round);
-          const opened = await host(options.engine, { app: FAKE_APP, ...(roundSecrets === undefined ? {} : { secrets: roundSecrets }) });
-          const session = await opened.create();
-          await session.app.open('/');
           const strict = options.strictFrom !== undefined && round >= options.strictFrom;
-          const agent = createAgent(session, {
-            model: options.model,
-            tools: options.tools(round),
-            ...(options.maxSteps === undefined ? {} : { maxSteps: options.maxSteps }),
-            ...(options.cache === false ? {} : { cache: { dir: cacheDir, mode: 'read-write', ...(strict ? { strict } : {}) } }),
+          const opened = await host(options.engine, {
+            app: FAKE_APP, secrets: roundSecrets,
+            agents: { default: {
+              model: options.model,
+              tools: options.tools(round),
+              ...(options.maxSteps === undefined ? {} : { maxSteps: options.maxSteps }),
+            } },
+            cache: options.cache === false ? 'off' : { dir: cacheDir, mode: 'read-write', strict },
           });
+          const session = await opened.create({ name: 'step' });
+          await session.app.open('/');
           const params = options.params?.(round);
-          results.push(await agent.act(options.instruction, { ...(options.cache === false ? {} : { cacheKey: 'step' }), ...(params === undefined ? {} : { params }) }));
+          results.push(await session.agent.act(options.instruction, params === undefined ? undefined : { params }));
           await options.done(session);
           await session.close();
           await opened.close();
@@ -840,10 +832,12 @@ test('needs db', async () => {});
 
         inboxDown = true;
         const model = installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'failed', summary: 'no code arrived' } }]);
-        const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
-        const session = await opened.create();
+        const opened = await host(createFakeEngine({ scene: shop }).engine, {
+          app: FAKE_APP, agents: { default: { model, tools: { read_code: readCode } } }, cache: { dir: cacheDir, mode: 'read-write' },
+        });
+        const session = await opened.create({ name: 'step' });
         await session.app.open('/');
-        const failed = createAgent(session, { model, tools: { read_code: readCode }, cache: { dir: cacheDir, mode: 'read-write' } }).act('check out', { cacheKey: 'step' });
+        const failed = session.agent.act('check out');
         await expect(failed).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('no code arrived') });
         await session.close();
         await opened.close();
@@ -933,12 +927,12 @@ test('needs db', async () => {});
           },
         };
         const cacheDir = path.join(dir, 'cache');
-        const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
+        const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP, agents: { default: { executor } }, cache: { dir: cacheDir, mode: 'read-write' } });
         const results = [];
         for (let round = 1; round <= 2; round += 1) {
-          const session = await opened.create();
+          const session = await opened.create({ name: 'custom' });
           await session.app.open('/');
-          results.push(await createAgent(session, { executor, cache: { dir: cacheDir, mode: 'read-write' } }).act('buy the book', { cacheKey: 'custom', tools: { lookup_item: stepLookup } }));
+          results.push(await session.agent.act('buy the book', { tools: { lookup_item: stepLookup } }));
           await session.screen.getByRole('status', 'Paid').waitFor();
           await session.close();
         }
@@ -973,12 +967,12 @@ test('needs db', async () => {});
           },
         };
         const cacheDir = path.join(dir, 'cache');
-        const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
+        const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP, agents: { default: { executor } }, cache: { dir: cacheDir, mode: 'read-write' } });
         const results = [];
         for (let round = 1; round <= 2; round += 1) {
-          const session = await opened.create();
+          const session = await opened.create({ name: 'custom' });
           await session.app.open('/');
-          results.push(await createAgent(session, { executor, cache: { dir: cacheDir, mode: 'read-write' } }).act('buy the book and check it', { cacheKey: 'custom', tools: { slow_check: slowCheck, fast_check: fastCheck } }));
+          results.push(await session.agent.act('buy the book and check it', { tools: { slow_check: slowCheck, fast_check: fastCheck } }));
           await session.screen.getByRole('status', 'Paid').waitFor();
           await session.close();
         }
@@ -1301,15 +1295,15 @@ test('needs db', async () => {});
       });
     });
 
-    it('records a flow under its cacheKey and replays it with no model', async () => {
+    it('records a flow under its context name and replays it with no model', async () => {
       const brain = scripted();
       const cacheDir = path.join(dir, 'cache');
-      const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
+      const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP, agents: { default: { executor: brain } }, cache: { dir: cacheDir, mode: 'read-write' } });
       for (const round of [1, 2]) {
-        const session = await opened.create();
+        const session = await opened.create({ name: 'checkout' });
         await session.app.open('/');
-        const agent = createAgent(session, { executor: brain, cache: { dir: cacheDir, mode: 'read-write' } });
-        const result = await agent.act('checkout with the coupon', { cacheKey: 'checkout' });
+        const { agent } = session;
+        const result = await agent.act('checkout with the coupon');
         expect(await session.screen.getByRole('checkbox').isChecked()).toBe(true);
         // A check after the step confirms its recording.
         await session.screen.getByRole('status', 'Paid').waitFor();
@@ -1324,11 +1318,11 @@ test('needs db', async () => {});
       const brain = scripted();
       const cacheDir = path.join(dir, 'cache');
       for (const round of [1, 2]) {
-        const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
-        const session = await opened.create();
+        const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP, agents: { default: { executor: brain } }, cache: { dir: cacheDir, mode: 'read-write' } });
+        const session = await opened.create({ name: 'checkout' });
         await session.app.open('/');
-        const agent = createAgent(session, { executor: brain, cache: { dir: cacheDir, mode: 'read-write' } });
-        const result = await agent.act('checkout with the coupon', { cacheKey: 'checkout' });
+        const { agent } = session;
+        const result = await agent.act('checkout with the coupon');
         await session.screen.getByRole('status', 'Paid').waitFor();
         expect(result.cache?.mode).toBe(round === 1 ? 'missed' : 'self-finalized');
         await opened.close();
@@ -1341,11 +1335,11 @@ test('needs db', async () => {});
     it('keeps a confirmed recording when the host closes the session, and after a failure the program caught', async () => {
       const brain = scripted();
       const cacheDir = path.join(dir, 'cache');
-      const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
-      const session = await opened.create();
+      const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP, agents: { default: { executor: brain } }, cache: { dir: cacheDir, mode: 'read-write' } });
+      const session = await opened.create({ name: 'checkout' });
       await session.app.open('/');
-      const agent = createAgent(session, { executor: brain, cache: { dir: cacheDir, mode: 'read-write' } });
-      await agent.act('checkout with the coupon', { cacheKey: 'checkout' });
+      const { agent } = session;
+      await agent.act('checkout with the coupon');
       await session.screen.getByRole('button', 'Pay now').waitFor();
       await expect(session.screen.getByRole('button', 'Missing').waitFor({ timeout: 100 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
       await opened.close();
@@ -1362,59 +1356,51 @@ test('needs db', async () => {});
       };
       const cacheDir = path.join(dir, 'cache');
       const recordings = () => readdirSync(cacheDir, { recursive: true }).filter((file) => String(file).endsWith('.json'));
-      const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
-      const round = async (steps: (agent: ReturnType<typeof agentOn>, session: Context) => Promise<void>) => {
-        const session = await opened.create();
+      const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP, agents: { default: { executor: flaky } }, cache: { dir: cacheDir, mode: 'read-write' } });
+      const round = async (steps: (agent: Context['agent'], session: Context) => Promise<void>, name = 'checkout') => {
+        const session = await opened.create({ name });
         await session.app.open('/');
-        await steps(agentOn(session), session);
+        await steps(session.agent, session);
         await session.close();
       };
-      const agentOn = (session: Context) => createAgent(session, { executor: flaky, cache: { dir: cacheDir, mode: 'read-write' } });
-      const fails = (agent: ReturnType<typeof agentOn>) => expect(agent.act('find the sale', { cacheKey: 'sale' })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+      const fails = (agent: Context['agent']) => expect(agent.act('find the sale')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
 
       // A recording made after a failure the program caught is confirmed by the check after it.
       await round(async (agent, session) => {
         await fails(agent);
-        expect((await agent.act('checkout with the coupon', { cacheKey: 'checkout' })).cache?.mode).toBe('missed');
+        expect((await agent.act('checkout with the coupon')).cache?.mode).toBe('missed');
         await session.screen.getByRole('button', 'Pay now').waitFor();
       });
       expect(recordings()).toHaveLength(1);
       // A session that closes between a replay and its check leaves the recording alone.
       await round(async (agent) => {
-        expect((await agent.act('checkout with the coupon', { cacheKey: 'checkout' })).cache?.mode).toBe('self-finalized');
+        expect((await agent.act('checkout with the coupon')).cache?.mode).toBe('self-finalized');
       });
       expect(recordings()).toHaveLength(1);
       // So does a replay that a check confirms after a failure.
       await round(async (agent, session) => {
         await fails(agent);
-        expect((await agent.act('checkout with the coupon', { cacheKey: 'checkout' })).cache?.mode).toBe('self-finalized');
+        expect((await agent.act('checkout with the coupon')).cache?.mode).toBe('self-finalized');
         await session.screen.getByRole('button', 'Pay now').waitFor();
       });
       expect(recordings()).toHaveLength(1);
       // A recording still unconfirmed when a step fails is dropped, whatever passes later.
       await round(async (agent, session) => {
-        expect((await agent.act('checkout with the coupon', { cacheKey: 'again' })).cache?.mode).toBe('missed');
+        expect((await agent.act('checkout with the coupon')).cache?.mode).toBe('missed');
         await fails(agent);
         await session.screen.getByRole('button', 'Pay now').waitFor();
-      });
+      }, 'again');
       expect(recordings()).toHaveLength(1);
       expect(brain.calls).toBe(2);
     });
 
-    it('takes an optional cacheKey, refuses an empty one, and fails a call with no model as MODEL_UNAVAILABLE', async () => {
-      const opened = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP });
-      const session = await opened.create();
-      await session.app.open('/');
-      const caching = createAgent(session, { executor: scripted(), cache: { dir: path.join(dir, 'cache'), mode: 'read-write' } });
-      await expect(caching.act('checkout', { cacheKey: '  ' })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-      expect((await caching.act('checkout')).cache?.mode).toBe('missed');
-      // An agent with no cache takes a cacheKey too, and records nothing.
-      const live = createAgent(session, { executor: scripted() });
-      await session.app.open('/');
-      expect((await live.act('checkout', { cacheKey: 'checkout' })).cache).toBeUndefined();
-      await expect(createAgent(session, {}).act('anything')).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE', message: expect.stringContaining('pass one to createAgent') });
-      expect(() => createAgent({} as never, {})).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
-      await session.close();
+    it('rejects removed act options and runs a named agent without a default model', async () => {
+      const context = await host(createFakeEngine({ scene: shop }).engine, { app: FAKE_APP, agents: { checkout: { executor: scripted() } } });
+      await context.app.open('/');
+      await expect(context.agent.act('checkout', { agent: 'checkout', cacheKey: 'old' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+      await expect(context.agent.act('checkout', { agent: 'checkout', cache: false } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+      expect((await context.agent.act('checkout', { agent: 'checkout' })).cache).toBeUndefined();
+      await expect(context.agent.act('anything')).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE' });
     });
   });
 });

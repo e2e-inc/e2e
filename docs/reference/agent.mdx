@@ -75,12 +75,9 @@ const { summary, cache } = await agent.act('Sign in', {
 | [`tools`](/tools#pass-a-tool-to-one-call) | tools from `defineTool`, by name | none |
 | `onAction` | [`ActionHook`](#types) | none |
 | `onBeforeAction` | [`BeforeActionHook`](#types) | none |
-| `cacheKey` | `string` | none |
 
-`cacheKey` names the call's recording in the [replay cache](/cache) of an
-[`@e2e-dev/core`](/core#replay-recorded-steps) context's agent, apart from
-another call of the same instruction. A test's agent refuses it with
-`INVALID_ARGUMENT`: the test keys its recordings already.
+The same options apply to [launched contexts](/core#replay-recorded-steps).
+Use `context.create({ name })` to separate their recordings by flow.
 
 `params` values come from your code, never from the model. They are
 JSON-safe, at most 64 KiB and 32 levels deep. Wrap a value that
@@ -546,7 +543,6 @@ export interface ActOptions extends AgentOption {
   maxModelCalls?: number;
   onAction?: ActionHook;
   onBeforeAction?: BeforeActionHook;
-  cacheKey?: string;
 }
 
 export type BeforeActionHook = (event: BeforeActionEvent) => void | Promise<void>;
