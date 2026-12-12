@@ -407,17 +407,17 @@ const MOBILE_OPTION_KEYS: readonly string[] = Object.keys({
   snapshot: true,
   settle: true,
   transition: true,
+  scrollInterval: true,
   videoTouches: true,
 } satisfies Record<keyof MobileOptions, true>);
 
 /** Every `snapshot` value, kept equal to `MobileOptions['snapshot']` by the compiler. */
 const SNAPSHOT_MODES: readonly string[] = Object.keys({ full: true, interactive: true } satisfies Record<NonNullable<MobileOptions['snapshot']>, true>);
 
-/** Resolves the `transition` option: the default budget or a custom one. */
-function transitionMs(transition: MobileOptions['transition']): number {
-  const budget = transition ?? DEFAULT_TRANSITION_MS;
+/** Checks the delay before a control action or a repeated screen swipe. */
+function transitionBudget(option: 'transition' | 'scrollInterval', budget: number): number {
   if (!Number.isInteger(budget) || budget < 0) {
-    throw new ConfigurationError('INVALID_CONFIG', 'mobile: `transition` must be a non-negative integer of milliseconds');
+    throw new ConfigurationError('INVALID_CONFIG', `mobile: \`${option}\` must be a non-negative integer of milliseconds`);
   }
   return budget;
 }
@@ -488,6 +488,8 @@ export interface SurfaceSettings {
   readonly settleOptions: SettleOptions;
   /** Budget a control that came with the last action gets to finish arriving; see DEFAULT_TRANSITION_MS. */
   readonly transitionMs: number;
+  /** Delay between viewport swipes within one scroll search. */
+  readonly scrollIntervalMs: number;
   /** Whether snapshots keep interactive nodes only, from the `snapshot` option. */
   readonly interactiveSnapshots: boolean;
   /** Whether recordings hide the touch overlay, from the `videoTouches` option. */
@@ -497,9 +499,12 @@ export interface SurfaceSettings {
 /** Checks `mobile()`'s options and resolves the settings its surfaces share; `INVALID_CONFIG` for a bad one. */
 export function surfaceSettings(options: MobileOptions): SurfaceSettings {
   rejectUnknownKeys('mobile()', options, MOBILE_OPTION_KEYS);
+  const transitionMs = transitionBudget('transition', options.transition ?? DEFAULT_TRANSITION_MS);
+  const { scrollInterval = transitionMs } = options;
   return {
     settleOptions: settleOptions(options.settle),
-    transitionMs: transitionMs(options.transition),
+    transitionMs,
+    scrollIntervalMs: transitionBudget('scrollInterval', scrollInterval),
     interactiveSnapshots: interactiveSnapshots(options.snapshot),
     hideTouches: hideTouches(options.videoTouches),
   };
@@ -570,6 +575,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private latestScreen: ProjectedScreen | undefined;
   /** Budget a control that came with the last action gets to finish arriving; see DEFAULT_TRANSITION_MS. */
   private readonly transitionMs: number;
+  private readonly scrollIntervalMs: number;
   /** Whether snapshots keep interactive nodes only, from the `snapshot` option. */
   private readonly interactiveSnapshots: boolean;
   /** Whether recordings hide the touch overlay, from the `videoTouches` option. */
@@ -593,6 +599,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   ) {
     this.settleOptions = settings.settleOptions;
     this.transitionMs = settings.transitionMs;
+    this.scrollIntervalMs = settings.scrollIntervalMs;
     this.interactiveSnapshots = settings.interactiveSnapshots;
     this.hideTouches = settings.hideTouches;
   }
@@ -1598,9 +1605,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /** Waits for the transition without exceeding the action's remaining budget. */
-  private async waitOutTransition(operation: EngineCall, budget: InputBudget): Promise<void> {
+  private async waitOutTransition(operation: EngineCall, budget: InputBudget, interval = this.transitionMs): Promise<void> {
     await raceAbort(async () => {
-      const remaining = this.transitionMs - (Date.now() - this.lastActionAt);
+      const remaining = interval - (Date.now() - this.lastActionAt);
       if (remaining <= 0) return;
       const available = budget.remainingMs();
       if (available > 0) await sleep(Math.min(remaining, available), operation.signal);
@@ -1717,7 +1724,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (action.kind !== 'swipe' && action.kind !== 'scrollTo') {
         throw notActionable(`the screen root takes swipe and scrollTo only, not ${action.kind}; act on a node`);
       }
-      if (deterministic) await this.waitOutTransition(operation, input);
+      if (deterministic) {
+        const interval = action.kind === 'swipe' && action.continuation ? this.scrollIntervalMs : this.transitionMs;
+        await this.waitOutTransition(operation, input, interval);
+      }
       const before = this.latestScreen;
       if (action.kind === 'scrollTo') {
         try {

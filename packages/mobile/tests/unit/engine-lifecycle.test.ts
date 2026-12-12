@@ -312,6 +312,10 @@ describe('lifecycle', () => {
     expect(() => harness({ settle: 1.5 })).toThrow(/non-negative integer/);
     expect(() => harness({ transition: -5 })).toThrow(/non-negative integer/);
     expect(() => harness({ transition: 0.5 })).toThrow(/non-negative integer/);
+    expect(() => harness({ scrollInterval: -1 })).toThrow(/scrollInterval/);
+    expect(() => harness({ scrollInterval: 0.5 })).toThrow(/scrollInterval/);
+    // @ts-expect-error JavaScript configs can pass null instead of omitting the option.
+    expect(() => harness({ scrollInterval: null })).toThrow(/scrollInterval/);
   });
 
   it.each([

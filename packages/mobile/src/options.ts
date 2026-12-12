@@ -128,6 +128,13 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    */
   readonly transition?: number | undefined;
   /**
+   * Milliseconds to wait between screen swipes in one test's
+   * `screen.scrollUntilVisible()`, including the time spent checking the
+   * target. Defaults to `transition`. The first swipe and subsequent taps
+   * still use `transition`.
+   */
+  readonly scrollInterval?: number | undefined;
+  /**
    * Whether a video the engine records through agent-device draws its touch
    * indicator where a test tapped. Default `false`, which records the plain
    * screen. `true` adds a pass that draws the indicator while the recording

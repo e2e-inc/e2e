@@ -787,9 +787,14 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       if (action.kind === 'dragTo') rejectSupersededLocate(action.target, operation);
       await performRaw(operation, ref, action);
     },
-    async swipe(direction, momentum, operation) {
+    async swipe(direction, momentum, operation, continuation) {
       if (!declared.actions.has('swipe')) unsupported('swipe gestures');
-      const swipe = { kind: 'swipe', direction, ...(momentum === undefined ? {} : { momentum }) } as const;
+      const swipe: LocatorAction = {
+        kind: 'swipe',
+        direction,
+        ...(momentum === undefined ? {} : { momentum }),
+        ...(continuation ? { continuation: true } : {}),
+      };
       const { root } = memory(operation);
       if (root !== undefined) return performRaw(operation, root, swipe);
       const startedMs = Date.now();

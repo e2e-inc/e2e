@@ -289,6 +289,32 @@ describe('deterministic actions', () => {
     expect(h.fake.calls.filter((call) => call.method === 'interactions.scroll')).toHaveLength(2);
   });
 
+  it('shortens only repeat swipes, counting the read and preserving the next transition', async () => {
+    const h = harness({ transition: 1_500, scrollInterval: 500 });
+    await openHandle(h);
+    const screen = await screenRootOf(h);
+    const swipe = { kind: 'swipe', direction: 'down' } as const;
+    const start = Date.now();
+    await h.handle.perform!(screen.ref, swipe, test());
+    expect(Date.now() - start).toBe(1_500);
+    await sleep(200);
+    await h.handle.perform!(screen.ref, { ...swipe, continuation: true }, test());
+    expect(Date.now() - start).toBe(2_000);
+    await h.handle.perform!(screen.ref, swipe, test());
+    expect(Date.now() - start).toBe(3_500);
+  });
+
+  it('does not dispatch a repeat swipe when the remaining deadline cannot fit the interval', async () => {
+    const h = harness({ transition: 1_500, scrollInterval: 500 });
+    await openHandle(h);
+    const screen = await screenRootOf(h);
+    const swipe = { kind: 'swipe', direction: 'down' } as const;
+    await h.handle.perform!(screen.ref, swipe, test());
+    await expect(h.handle.perform!(screen.ref, { ...swipe, continuation: true }, { ...test(), timeoutMs: 200 }))
+      .rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    expect(h.fake.methods().filter((method) => method === 'interactions.scroll')).toHaveLength(1);
+  });
+
   it('does not dispatch a screen swipe whose transition wait was cancelled', async () => {
     const h = harness({ transition: 300 });
     await openHandle(h);
