@@ -55,9 +55,9 @@ export async function readThroughNavigation<T>(
       return await read(deadline);
     } catch (cause) {
       if (!(await replacedUnder(documents, cause, operation, deadline))) throw cause;
-      if (options.waitForMainFrameLoad === true) await untilLoaded(page, deadline);
+      const load = options.waitForMainFrameLoad === true ? await untilLoaded(page, deadline) : undefined;
       if (operation.signal.aborted) throw cause;
-      if (deadline.expired()) {
+      if (load === 'timed-out' || deadline.expired()) {
         throw new EngineError('OPERATION_TIMEOUT', `${label} timed out after ${operation.timeoutMs}ms while the page replaced its document`, { retryable: false, cause });
       }
     } finally {
@@ -66,9 +66,14 @@ export async function readThroughNavigation<T>(
   }
 }
 
-/** Lets the page's new document load within `deadline`. One still loading then is left to the next read or step. */
-async function untilLoaded(page: Page, deadline: Deadline): Promise<void> {
-  await page.waitForLoadState('load', { timeout: Math.max(1, deadline.remaining()) }).catch(() => undefined);
+/** Playwright can time out just before the deadline clock expires. Other failures are left to the next read or step. */
+async function untilLoaded(page: Page, deadline: Deadline): Promise<'loaded' | 'timed-out' | 'failed'> {
+  try {
+    await page.waitForLoadState('load', { timeout: Math.max(1, deadline.remaining()) });
+    return 'loaded';
+  } catch (cause) {
+    return isPwTimeout(cause) ? 'timed-out' : 'failed';
+  }
 }
 
 /**
