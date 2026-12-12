@@ -309,6 +309,8 @@ A `chat` span holds `gen_ai.system_instructions`, `gen_ai.input.messages`,
 `gen_ai.output.messages`, `gen_ai.tool.definitions`, and
 `gen_ai.usage.input_tokens` / `output_tokens`; an `execute_tool` span holds
 `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`.
+Treat missing token counts as unknown. e2e skips numbers the OTLP exporter
+can't encode safely.
 Replayed steps make no model calls, so use `--no-cache` to trace the whole
 flow. Full reference: docs/debugging.mdx.
 
