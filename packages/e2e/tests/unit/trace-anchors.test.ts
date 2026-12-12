@@ -516,6 +516,8 @@ describe('deltaMismatch', () => {
     const due = (id: string, text: string) => node(id, { role: 'alert', text });
     expect(holds([{ role: 'alert', text: 'Due 15.11.2026' }], [due('a', 'Due 02.01.2027')])).toBe(true);
     expect(holds([{ role: 'alert', text: 'Due 2026/11/15' }], [due('a', 'Due 2027/1/2')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'Due 2026. 11. 15.' }], [due('a', 'Due 2027.1.2.')])).toBe(true);
+    expect(holds([{ role: 'alert', text: '11月15號 下午3點30分' }], [due('a', '1月2號 下午4點05分')])).toBe(true);
     expect(holds([{ role: 'alert', text: '2026年11月15日に期限切れ' }], [due('a', '2027年1月2日に期限切れ')])).toBe(true);
     expect(holds([{ role: 'alert', text: '2026년 12월 31일 만료' }], [due('a', '2027년 1월 1일 만료')])).toBe(true);
     expect(holds([{ role: 'alert', text: '12時30分に終了' }], [due('a', '9時05分に終了')])).toBe(true);
@@ -529,6 +531,7 @@ describe('deltaMismatch', () => {
     expect(holds(recorded, [saved, release('v1.2026.11.15')])).toBe(true);
     expect(holds(recorded, [saved, release('v1.2026.11.16')])).toBe(false);
     const alert = (id: string, text: string) => node(id, { role: 'alert', text });
+    expect(holds([{ role: 'alert', text: 'Release 2024.10.1' }], [alert('a', 'Release 2024.10.2')])).toBe(false);
     expect(holds([{ role: 'alert', text: 'Driver 2024.10.1.3 installed' }], [alert('a', 'Driver 2024.10.2.3 installed')])).toBe(false);
     expect(holds([{ role: 'alert', text: 'Build 15.11.2026.3 failed' }], [alert('a', 'Build 16.11.2026.3 failed')])).toBe(false);
     expect(holds([{ role: 'alert', text: 'Due 15.11.2026' }], [alert('a', 'Due 16.11.2026')])).toBe(true);
@@ -549,9 +552,13 @@ describe('deltaMismatch', () => {
       ...['ja-JP', 'zh-CN', 'ko-KR'].map((locale) => new Intl.DateTimeFormat(locale, long).format(day)),
       '11月15日',
       '11月15号',
+      '11月15號',
+      '2026. 11. 15.',
+      '2026.11.15.',
       '12時30分',
       '12时30分',
       '下午3点30分',
+      '下午3點30分',
       '12시 30분',
     ];
     const before = nodes([heading]);
@@ -561,7 +568,7 @@ describe('deltaMismatch', () => {
     }
     const counts = nodes([heading, node('s', { role: 'status', text: 'Task created' }), node('m', { text: '3月' }), node('v', { text: 'v1.2.2026' })]);
     expect(describeDelta(before, counts, false).appeared).toEqual([{ role: 'status', text: 'Task created' }, { text: '3月' }, { text: 'v1.2.2026' }]);
-    for (const text of ['Ref 2026/11/155', 'Ref 15.11.20261', 'Ref 15. 11. 20261', 'Ref 123月15日', 'Ref 123時30分', 'Release v1.2026.11.15 deployed', 'Driver 2024.10.1.3', 'Build 15.11.2026.3', 'Path 2024/10/1/3', 'Ref 2026/11/15abc']) {
+    for (const text of ['Ref 2026/11/155', 'Ref 15.11.20261', 'Ref 15. 11. 20261', 'Ref 123月15日', 'Ref 123時30分', 'Release 2024.10.1', 'Release 15.11.26', 'Release v1.2026.11.15 deployed', 'Driver 2024.10.1.3', 'Build 15.11.2026.3', 'Path 2024/10/1/3', 'Ref 2026/11/15abc']) {
       const after = nodes([heading, node('s', { role: 'status', text: 'Task created' }), node('r', { text })]);
       expect(describeDelta(before, after, false).appeared, text).toHaveLength(2);
     }

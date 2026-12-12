@@ -21,12 +21,13 @@ export const DAY_MONTH_DATE = new RegExp(String.raw`\b${DAY}\s+${MONTH}(?:,?\s+\
 /**
  * A numeric date with a four-digit year, year first (`2026/11/15`, Korean
  * `2026. 11. 15.`) or year last (`15.11.2026`, Czech `15. 11. 2026`, `11/15/2026`,
- * Dutch `15-11-2026`).
+ * Dutch `15-11-2026`). A compact year-first dotted date needs a final
+ * period to distinguish it from a version like `2024.10.1`.
  * It checks both edges of the whole number, so the date-like run inside a
  * longer value (`v1.2026.11.15`, `2024.10.1.3`, `2024/10/1/3`, `2026/11/15abc`)
  * is not one.
  */
-export const NUMERIC_DATE = /(?<![\w./-])\d{4}(\/|\.\s?)\d{1,2}\1\d{1,2}(?![./-]?\d|\w)|(?<![\w./-])\d{1,2}(\/|\.\s?|-)\d{1,2}\2\d{4}(?![./-]?\d|\w)/;
+export const NUMERIC_DATE = /(?<![\w./-])(?:\d{4}(\/|\.\s)\d{1,2}\1\d{1,2}|\d{4}\.\d{1,2}\.\d{1,2}(?=\.)|\d{1,2}(\/|\.\s?|-)\d{1,2}\2\d{4})(?![./-]?\d|\w)/;
 
 /**
  * A Chinese, Japanese or Korean month and day, with or without the year
@@ -34,7 +35,7 @@ export const NUMERIC_DATE = /(?<![\w./-])\d{4}(\/|\.\s?)\d{1,2}\1\d{1,2}(?![./-]
  * of the match, so a date in the next year reads the same. It anchors on the
  * digits, since `\b` does not fire next to these characters.
  */
-export const CJK_DATE = /(?<!\d)(?:\d{4}\s*[年년]\s*)?\d{1,2}\s*[月월]\s*\d{1,2}\s*[日号일]/;
+export const CJK_DATE = /(?<!\d)(?:\d{4}\s*[年년]\s*)?\d{1,2}\s*[月월]\s*\d{1,2}\s*[日号號일]/;
 
 /** A Chinese, Japanese or Korean clock time (`12時30分`, `12时30分`, `3点30分`, `12시 30분`). */
-export const CJK_TIME = /(?<!\d)\d{1,2}\s*[時时点시]\s*\d{1,2}\s*[分분]/;
+export const CJK_TIME = /(?<!\d)\d{1,2}\s*[時时点點시]\s*\d{1,2}\s*[分분]/;

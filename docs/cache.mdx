@@ -167,9 +167,11 @@ across preview URLs that share an `app.identity`.
   must navigate to another route). State that was already on screen before
   the step doesn't count.
 - An unexpected alert that didn't happen during recording stops the replay.
-- Volatile values like dates, durations, or generated UUIDs are tolerated as
-  long as a stable UI change also happened. A labeled count that appeared on
-  the same screen (like `3 records imported`) must still match on replay.
+- When the UI also shows a stable change, replay tolerates changes to dates,
+  times, durations, and generated UUIDs. This includes `11月15號`, `午後3時30分`,
+  `2026. 11. 15.`, and `15.11.2026`. Versions like `2024.10.1` and labeled
+  counts that appeared on the same screen (like `3 records imported`) must
+  still match.
 - Unnamed controls are matched by their position inside their named row,
   list item, or group. If a test ID changes, e2e falls back to role and name
   when that match is unambiguous.

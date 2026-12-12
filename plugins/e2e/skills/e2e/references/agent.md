@@ -236,6 +236,9 @@ takes over from the current screen when the app no longer matches.
 - The key holds the test file and title path, the target, the instruction
   and params, the agent, and its context: renaming a test or rewording a
   goal records it again. `step.cache.reason` says why a replay missed.
+- When a step also shows a stable change, replay tolerates changes to dates
+  and times like `11月15號`, `下午3點30分`, and `2026.11.15.`. A version like
+  `2024.10.1` still has to match.
 - A step that changes nothing on screen or in the route records nothing
   and runs live every run.
 - While you fix a test, keep the cache on so confirmed goals replay (topic
