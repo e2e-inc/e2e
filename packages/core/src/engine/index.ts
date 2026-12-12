@@ -508,6 +508,8 @@ export interface EngineOpenOptions {
   readonly basicAuth?: { readonly username: string; readonly password: string };
   /** The handle keeps a trace: the engine may emit `snapshot` events. */
   readonly traced?: boolean;
+  /** Present with --debug. Use fixed phase names only, never commands, arguments or app content. */
+  readonly onTiming?: (phase: string, durationMs: number) => void;
   /** Unprompted events on this handle: what the app did, where it went, what failed. */
   readonly onEvent?: (event: EngineEvent) => void;
   /** Aborts with the attempt, and when `open` exceeds the launch timeout. */

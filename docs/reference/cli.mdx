@@ -976,6 +976,12 @@ runner and every worker. The agent step table lists every agent step in
 execution order: its per-phase split, model calls, tokens, and cost when the
 provider reported one.
 
+On mobile, compare `mobile.wait.transition` and `mobile.wait.stability` with
+`mobile.launch`, `mobile.snapshot`, `mobile.swipe` and other inputs
+(`mobile.input`). The swipe count measures dispatched swipe commands.
+`mobile.relocate` includes the snapshot used to find a control again, so
+adding these rows would count some time twice.
+
 ```console
 $ npx e2e run --debug
 ...
