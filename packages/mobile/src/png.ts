@@ -9,6 +9,16 @@ interface Rgba {
   readonly data: Uint8Array;
 }
 
+/** The pixel size a PNG's header declares, or undefined for bytes that do not start with a PNG header. */
+export function readPngSize(bytes: Uint8Array): { readonly width: number; readonly height: number } | undefined {
+  const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (bytes.length < 24 || signature.some((byte, at) => bytes[at] !== byte)) return undefined;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const width = view.getUint32(16);
+  const height = view.getUint32(20);
+  return width > 0 && height > 0 ? { width, height } : undefined;
+}
+
 /**
  * Paints each rectangle opaque black, rounding outward and clipping to the
  * image. The rectangles are in logical points on a screen `pointWidth` wide;

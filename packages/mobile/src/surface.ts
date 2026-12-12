@@ -67,7 +67,7 @@ import {
 import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
-import { maskPng } from './png.ts';
+import { maskPng, readPngSize } from './png.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature } from './scroll-to.ts';
 import { deviceKey, deviceLabel, deviceSelection, pinnedApp, type DeviceSelection, type MobileWorkerData, type SlotBinding } from './bindings.ts';
 import { assertAppId } from './links.ts';
@@ -2192,8 +2192,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * A redacted screenshot, as PNG bytes. The device paints secure fields as
    * dots, but the last typed character shows in clear, so every secure
    * node's bounds are painted over first. A secure node without bounds
-   * cannot be masked, so the screenshot is refused with POLICY_DENIED, and
-   * an image that cannot be redacted is not returned at all. A device
+   * cannot be masked, so the screenshot is refused with POLICY_DENIED, as is
+   * one whose image is turned 90 degrees from the screen, and an image that
+   * cannot be redacted is not returned at all. A device
    * captures its screen only: a whole page or a clip of one is
    * `UNSUPPORTED_CAPABILITY`.
    */
@@ -2243,12 +2244,32 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * hold a credential must not leave the engine.
    */
   private async maskedScreenshot(operation: EngineCall, budget: InputBudget): Promise<{ data: Uint8Array; masked: number }> {
-    const secure = secureBounds(this.project(await this.snapshotOrEmpty(operation, false, budget)));
+    const projected = this.project(await this.snapshotOrEmpty(operation, false, budget));
+    const secure = secureBounds(projected);
     if (secure === undefined) {
       throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
     }
-    const data = await this.rawScreenshot(operation.signal, {}, budget);
-    const masked = await redactSecure(data, secure, this.knownViewport);
+    const { data, screen } = await this.captureScreenshot(
+      operation.signal,
+      async (shot, file) => ({ data: new Uint8Array(readFileSync(shot.path ?? file)), screen: logicalScreenSize(shot) }),
+      {},
+      budget,
+    );
+    const read = projected.viewport;
+    // One capture: its logical size (simulators only) confirms the tree's size as the screen, else the learned size stands (a resize that keeps the orientation, with no observe() before the screenshot, is then masked by the old size on a device; an observe() in between learns the window size instead).
+    const confirmed = screen !== undefined && read !== undefined && sameScreen(read, screen);
+    if (confirmed) this.knownViewport = read;
+    let viewport = confirmed ? read : this.knownViewport;
+    const size = readPngSize(data);
+    // A device whose capture reports no logical size: an upright image that matches the tree's orientation and not the learned one is a screen that turned or folded since (the learned size is stale), so the tree's size stands, as `viewportFor` takes it.
+    if (!confirmed && size !== undefined && read !== undefined && viewport !== undefined && isTurned(size, viewport) && !isTurned(size, read)) {
+      viewport = read;
+      this.knownViewport = read;
+    }
+    const masked = await redactSecure(data, secure, viewport, read);
+    if (masked === 'turned') {
+      throw new ConfigurationError('POLICY_DENIED', 'the screenshot is turned 90 degrees from the screen size the app reports (a rotated simulator capture, or an app window in another orientation than the screen), so the secure fields on screen cannot be masked; screenshot withheld');
+    }
     if (masked === undefined) {
       throw new EngineError('ENGINE_FAILURE', 'the screenshot could not be read to mask the secure fields on screen; screenshot withheld', {
         retryable: false,
@@ -2262,7 +2283,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * be produced, or whose secure fields cannot be masked, costs the observation
    * its image, not the step, unless the operation's budget ran out. A screen
    * with a secure field that has no bounds to mask takes none and reports no
-   * regions masked, so the harness knows the pixels were withheld.
+   * regions masked, so the harness knows the pixels were withheld; so does one
+   * whose image came back turned from the screen.
    */
   private async capturePixels(
     operation: EngineCall,
@@ -2280,9 +2302,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw cause;
       return undefined;
     }
-    const redacted = await redactSecure(raw, secure, viewport);
+    const redacted = await redactSecure(raw, secure, viewport, projected.viewport);
     // Masking runs off the event loop; a capture cancelled meanwhile is not returned.
     if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
+    if (redacted === 'turned') return { masked: 0 };
     if (redacted === undefined) return undefined;
     return {
       pixels: { data: redacted.data, mediaType: 'image/png' },
@@ -2310,17 +2333,34 @@ function secureBounds(projected: ProjectedSnapshot): readonly Rect[] | undefined
  * Returns the masked bytes and how many regions were covered, or undefined
  * when the image cannot be read or edited: the caller then withholds the
  * image rather than ship one it could not prove redacted. Bounds are in
- * logical points; the image may be at device scale.
+ * logical points; the image may be at device scale. Returns `turned` when the image is portrait
+ * and the viewport landscape, or the reverse: an iOS simulator's simctl
+ * capture can come back portrait in landscape, and the engine does not
+ * read which way the image is turned (agent-device's `displayRotation`,
+ * reported only when the simulator answers in time), so the bounds have no
+ * place on it. The image must also agree in orientation with `read`, the
+ * size the tree just reported: bounds are in the tree's frame, so a stale
+ * learned viewport that happens to match a turned image (a rotation into a
+ * split window) does not make them fit.
  */
 async function redactSecure(
   data: Uint8Array,
   secure: readonly Rect[],
   viewport: ViewportSize | undefined,
-): Promise<{ data: Uint8Array; masked: number } | undefined> {
+  read: ViewportSize | undefined,
+): Promise<{ data: Uint8Array; masked: number } | 'turned' | undefined> {
   if (secure.length === 0) return { data, masked: 0 };
+  const size = readPngSize(data);
+  if (size === undefined) return undefined;
+  if ((viewport !== undefined && isTurned(size, viewport)) || (read !== undefined && isTurned(size, read))) return 'turned';
   try {
     return { data: await maskPng(data, secure, viewport?.width), masked: secure.length };
   } catch {
     return undefined;
   }
+}
+
+/** Whether an image is portrait where the screen is landscape, or the reverse. */
+function isTurned(image: ViewportSize, screen: ViewportSize): boolean {
+  return (image.width - image.height) * (screen.width - screen.height) < 0;
 }
