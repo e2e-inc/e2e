@@ -291,8 +291,9 @@ export default {
 | Throws | When |
 | --- | --- |
 | `INVALID_CONFIG` | At config load: no `app.bundleId` and no `app.appPath`; an `app.url` (not supported yet); a link in `bundleId` (a test opens one with `context.openLink`); an unknown permission name; an Apple launch argument such as `AppleLocale`, or a list item `am start` cannot carry, in an object on an Android target. |
-| `UNSUPPORTED_CAPABILITY` | `app.open()`, `app.restart()`, or `app.clearState()` on a target with no `app.bundleId` before its build is installed. |
-| `TEST_SETUP_FAILED` | `app.open()`, `app.restart()`, or `app.clearState()` when the device has no installed app to launch: the target's `app.bundleId`, or the build `context.installApp()` installed. The message names the app and the session, and the device when the target selects one. From `@e2e-dev/mobile` 0.14.0: earlier releases report it as `ENGINE_FAILURE`. On an iOS simulator, a launch of a missing dotted bundle id with no `app.permissions` to set is still `ENGINE_FAILURE`: agent-device starts it without an install check. A relaunch on a physical iPhone and a permission change are checked, so they give this code. |
+| `UNSUPPORTED_CAPABILITY` | `app.open()`, `app.restart()`, or `app.clearState()` before installing a build on a target with no `app.bundleId`. On a physical iPhone, `app.clearState()` and launches that set permissions fail before checking whether the app is installed. |
+| `TEST_SETUP_FAILED` | `app.open()`, `app.restart()`, or `app.clearState()` when the device reports the pinned app as missing. This includes a missing dotted bundle id on a physical iPhone relaunch without permissions, and on an iOS simulator when clearing state or setting permissions. Available from `@e2e-dev/mobile` 0.14.0. Earlier releases report `ENGINE_FAILURE`. |
+| `ENGINE_FAILURE` | On an iOS simulator, `app.open()` and `app.restart()` launch a dotted bundle id without an install check when there are no permissions to set. The launch fails if the app is missing. |
 
 #### Launch arguments and permissions
 
@@ -599,7 +600,8 @@ await app.open();
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | A permission name outside `DevicePermission` (naming the nearest one when it is a likely typo), or a state other than `grant`, `deny`, or `reset`. Fails before any device command. |
-| `TEST_SETUP_FAILED` | The device does not have the pinned app. |
+| `UNSUPPORTED_CAPABILITY` | A physical iPhone. The call fails before checking whether the app is installed. |
+| `TEST_SETUP_FAILED` | The pinned app is missing on Android or an iOS simulator. |
 
 #### `setLocation`
 
@@ -853,7 +855,9 @@ await context.openApp('com.example.app', { relaunch: true, launchArguments: { Ap
 | --- | --- |
 | `POLICY_DENIED` | A `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, or `filesystem:` link. |
 | `INVALID_ARGUMENT` | Any other link, with a message pointing at `openLink`; an invalid permission name or state; or `launchArguments` outside the declared shape, or one Android cannot carry (see [Launch arguments and permissions](#launch-arguments-and-permissions)). |
-| `TEST_SETUP_FAILED` | The device has no app with that Android package or display name. The message names the app and the session, and the device when the target selects one. A missing dotted bundle id is `ENGINE_FAILURE` on an iOS simulator when no permission is set, and on a physical iPhone open without `relaunch`: agent-device launches it without an install check. On a physical iPhone relaunch it is `TEST_SETUP_FAILED`. |
+| `UNSUPPORTED_CAPABILITY` | Setting permissions on a physical iPhone, before any installation check. |
+| `TEST_SETUP_FAILED` | A missing Android package or display name. For a missing dotted iOS bundle id, this applies on a simulator when setting permissions and on a physical iPhone with `relaunch: true` and no permissions to set. The message names the app and session, and the device if the target selects one. |
+| `ENGINE_FAILURE` | A missing dotted bundle id on an iOS simulator when no permission is set, or on a physical iPhone when both `relaunch` and permission changes are off. |
 
 #### `openLink`
 
@@ -1291,18 +1295,27 @@ tools: { ...mobileTools(iphoneDuo), ...foldTools(iphoneDuo) },
 | `INVALID_STATE` | An engine that `mobile()` did not return. In the config this fails the load as `CONFIG_LOAD_FAILED`, whose message includes this one. |
 
 A tool that fails during a built-in agent step returns
-`Tool "<name>" failed: <message>` to the model as the call's result; the step
-goes on. `open_app` fails with `INVALID_STATE` when it names no app, the
-target has no `app.bundleId`, and nothing has installed its `app.appPath`
-build yet (no `context.installApp()`, no device provider install); with
-`INVALID_ARGUMENT` when it names an app that is not installed or a link;
-with `TEST_SETUP_FAILED` when it names no app and the app under test is not
-installed (with a dotted iOS bundle id this is
-`ENGINE_FAILURE`, as for `app.open()`; so is a dotted iOS bundle id the model
-names on a simulator); and with `POLICY_DENIED` for a link
-with a forbidden scheme. Any tool fails with
-`INVALID_STATE` when no device attempt is running, or when several device
-attempts are running in one worker.
+`Tool "<name>" failed: <message>` to the model and the step continues.
+Any tool fails with `INVALID_STATE` if no device attempt is running or if
+several are running in one worker.
+
+`open_app` defaults to `relaunch: false`. It applies `app.permissions` only
+when relaunching the pinned app, whether the model omits `app` or passes the
+pinned id explicitly.
+
+| Throws | When |
+| --- | --- |
+| `INVALID_STATE` | The model omits `app`, the target has no `app.bundleId`, and the build hasn't been installed. |
+| `POLICY_DENIED` | A link with a forbidden scheme. |
+| `INVALID_ARGUMENT` | Any other link, or the device reports that the app the model named is missing. |
+| `TEST_SETUP_FAILED` | The model omits `app` and the device reports the pinned app as missing. |
+| `UNSUPPORTED_CAPABILITY` | A relaunch that sets permissions on a physical iPhone. This fails before any installation check. |
+| `ENGINE_FAILURE` | A missing dotted iOS bundle id without `relaunch: true`, whether the model names the app or omits it. On a simulator this also applies to a relaunch without permissions to set. |
+
+For a missing dotted bundle id, a relaunch checks installation on a physical
+iPhone without permission changes and on a simulator when setting permissions.
+These checks give `TEST_SETUP_FAILED` if the model omits `app` and
+`INVALID_ARGUMENT` if it supplies `app`.
 
 The grammar verbs need no tool pack. The engine's declared actions give the
 agent:

@@ -354,17 +354,15 @@ export function isAppNotInstalled(error: unknown): error is Error {
 }
 
 /**
- * An `operation` (an `open` by default) on `app` that failed because the device has no such app, as a
- * setup failure in e2e's words: agent-device's own advice names its CLI
- * (`Run install before open`). Any other failure is returned as it came.
- * `where` names the session and device.
+ * Reports a missing app as a setup failure with e2e install instructions.
+ * Keeps the original cause and passes other failures through unchanged.
  */
 export function appNotInstalled(error: unknown, app: string, where: string | undefined, operation = 'open'): unknown {
   if (!isAppNotInstalled(error)) return error;
   const location = where === undefined ? '' : ` (${where})`;
   return new ConfigurationError(
     'TEST_SETUP_FAILED',
-    `${operation} ${app} failed: ${app} is not installed on the device${location}. Install it on the device first (for the target's own build, context.installApp()), or check the bundle id or package name.`,
+    `${operation} ${app} failed: ${app} is not installed on the device${location}. Check the bundle id or package name. Install the build with context.installApp(path), or set the target's app.appPath and call context.installApp().`,
     { cause: error.cause },
   );
 }
