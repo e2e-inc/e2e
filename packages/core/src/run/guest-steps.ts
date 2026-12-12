@@ -106,14 +106,45 @@ export interface MadeGuest {
   readonly key: string;
 }
 
+/** A name a test's context took for as long as it is open, with the key its files are named after. */
+export interface NamedContext extends MadeGuest {
+  /** Frees the name once the context closed: the next context of that name opens under a key of its own. */
+  release(): void;
+  /** Frees the name and its key, for a context that never opened: the next of its name takes that key, so a retry keeps its recordings' keys from run to run. */
+  giveBack(): void;
+}
+
+/** The names of the contexts one test made: one open context per name, whatever its case. */
+export interface ContextNameRegistry {
+  /** Takes `name` for a context opening now; `INVALID_ARGUMENT` while another of that name is open. */
+  take(name: string): NamedContext;
+  /** Takes the next `context-<n>` for a context opened unnamed, past every one the test's contexts took. */
+  takeUnnamed(): NamedContext;
+}
+
+/** The call that opens a guest session: `launch()`, or `create()` on a context it returned or a test made. */
+export type GuestOpeningCall = 'launch()' | 'context.create()';
+
 /** What an attempt offers the hosts and sessions a test opens beside its own with `launch()`. */
 export interface AttemptGuests {
   /** Whether the attempt keeps a video of each session opened in it, so one opened now records. */
   readonly video: boolean;
+  /** The names of the contexts the test made, by either `create()` (`ContextNames` in `made-contexts.ts`). */
+  readonly names: ContextNameRegistry;
   /** Reserves a seat for a host the test is launching. */
   host(): GuestSeat<GuestHost, true>;
-  /** Reserves a seat for a session the test is opening: `made`, the context `context.create()` makes, else the next `launch()` session by name. */
-  session(made?: MadeGuest): GuestSeat<GuestSession, GuestSteps>;
+  /**
+   * The next `launch()` session's name, `launch-<n>`, taken when `launch()`
+   * is called: two launches racing in one test keep the names of the order
+   * they were called in, whichever opens first.
+   */
+  launchName(): MadeGuest;
+  /**
+   * Reserves a seat for a session the test is opening: `made`, a context
+   * with its name (one `context.create()` makes, or `launchName`'s); `call`
+   * is what opens it, as a failure to await it names it.
+   */
+  session(made: MadeGuest, call?: GuestOpeningCall): GuestSeat<GuestSession, GuestSteps>;
   /**
    * Says an opening failed because the attempt gave up its seat: the error is
    * the attempt's doing and already told, so a caller that never awaited the

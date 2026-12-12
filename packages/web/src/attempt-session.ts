@@ -8,6 +8,7 @@ import type { LeaseRecording } from './provider.ts';
 import { ProviderVideo } from './provider-video.ts';
 import type { WebMedia } from './media.ts';
 import { invalidState, translatePwError } from './support.ts';
+import { restoreStorage } from './storage-state.ts';
 import { closedScreen, TabSet, type TabOrigin } from './tab-set.ts';
 import { NO_PAGE_OPEN, TabTarget, type OpenPage } from './tab-target.ts';
 import type { WebScreencastOptions } from './options.ts';
@@ -198,7 +199,7 @@ export class AttemptSession {
           if (this.options.clockUsed()) throw recoveryFailed('the page clock cannot be carried across a reconnect');
           await this.video.pageClosing();
           return attachPersistent(persistent.reconnect, remaining(), previous.identity);
-        }, true);
+        }, { recover: true });
       });
     }
     // A tab change already queued (a tab that closed, one a test showed) lands
@@ -215,10 +216,12 @@ export class AttemptSession {
     previous: SessionBinding | undefined,
     budget: ConnectionBudget,
     open: () => Promise<SessionBinding>,
-    recover = false,
+    { recover, storageState }: { recover?: boolean; storageState?: StorageState | undefined } = {},
   ): Promise<void> {
     if (budget.signal.aborted) throw connectionAbort(budget.signal, 'connection');
-    this.invalidate();
+    // Only a storage restore can fall back to a live binding, including its tab references.
+    const fallback = storageState === undefined ? undefined : previous;
+    if (fallback === undefined) this.invalidate();
     const running = Promise.resolve().then(async () => {
       if (budget.signal.aborted) throw connectionAbort(budget.signal, 'connection');
       const candidate = await open();
@@ -226,6 +229,7 @@ export class AttemptSession {
       budget.signal.addEventListener('abort', close, { once: true });
       try {
         if (budget.signal.aborted) throw connectionAbort(budget.signal, 'connection');
+        if (storageState !== undefined) await restoreStorage(candidate.context, storageState);
         await this.options.configure(candidate.context);
         // Offline belongs to the context and to the CDP session that set it, so a replaced context and a new transport take it again.
         if (this.offline) await candidate.context.setOffline(true);
@@ -239,8 +243,13 @@ export class AttemptSession {
           await this.emulateOnOthers(candidate.context, candidate.page, (page) => this.applyMedia(page));
           await this.video.pageOpened(candidate.page);
         }
+        if (fallback !== undefined && !budget.signal.aborted) await this.video.pageClosing();
         if (budget.signal.aborted) throw connectionAbort(budget.signal, 'connection');
         if (this.state !== pending) throw connectionAbort(this.lifetime.signal, 'connection');
+        if (fallback !== undefined) {
+          this.invalidate();
+          this.tabs.dropAll();
+        }
         this.state = { kind: 'ready', binding: candidate };
       } catch (cause) {
         await this.release(candidate).catch(() => undefined);
@@ -251,7 +260,9 @@ export class AttemptSession {
     });
     const work = raceAbort(running, budget.signal, 'connection').catch((cause: unknown) => {
       const error = budget.signal.aborted ? connectionAbort(budget.signal, 'connection') : translatePwError(cause, 'connection');
-      if (this.state === pending) this.state = { kind: 'failed', binding: previous, error };
+      if (this.state === pending) {
+        this.state = fallback === undefined ? { kind: 'failed', binding: previous, error } : { kind: 'ready', binding: fallback };
+      }
       throw error;
     });
     const pending: SessionState = { kind: 'pending', binding: previous, work };
@@ -799,13 +810,17 @@ export class AttemptSession {
   /** Replaces an ordinary context; persistent recovery never advertises this capability. */
   async replace(storageState: StorageState | undefined, operation: EngineCall): Promise<void> {
     const previous = this.current();
-    await this.video.pageClosing();
-    this.tabs.dropAll();
+    // A reset can free the provider's context slot first. A restore must keep it until the candidate is ready.
+    if (storageState === undefined) {
+      await this.video.pageClosing();
+      this.tabs.dropAll();
+    }
     await this.transition(previous, operation, async () => {
-      await previous.context.close();
-      const context = await previous.browser.newContext({ ...this.options.contextOptions, ...(storageState === undefined ? {} : { storageState }) });
+      if (storageState === undefined) await previous.context.close();
+      const context = await previous.browser.newContext(this.options.contextOptions);
       return { browser: previous.browser, context, page: null };
-    });
+    }, { storageState });
+    if (storageState !== undefined) await previous.context.close();
     if (this.video.isArmed) await this.ensurePage();
   }
 

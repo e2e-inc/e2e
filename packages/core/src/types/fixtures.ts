@@ -5,7 +5,8 @@
 
 import type { EngineWindowing } from '../engine/index.ts';
 import type { engineExtension, engineSurfaceTypes } from '../internal/brands.ts';
-import type { App, Screen, WindowContext, WindowScreen } from '../types.ts';
+import type { App, Screen, WindowScreen } from '../types.ts';
+import type { WindowScreens } from './context.ts';
 
 /**
  * How long one fixture instance lives. `test`, the default, is one instance
@@ -55,7 +56,7 @@ export type EngineAppOf<Engine> = SurfaceOf<Engine>['app'];
  */
 type EngineScreensOf<Engine, S = EngineScreenOf<Engine>> = WindowedOf<Engine> extends true
   ? S extends WindowScreen
-    ? Pick<WindowContext<S>, 'screen' | 'screens' | 'waitForScreen'> & ('opens' extends SurfaceOf<Engine>['windowed'] ? { newScreen(): Promise<S> } : {})
+    ? { readonly screen: S } & WindowScreens<S> & ('opens' extends SurfaceOf<Engine>['windowed'] ? { newScreen(): Promise<S> } : {})
     : never
   : { readonly screen: S };
 

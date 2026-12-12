@@ -1,11 +1,11 @@
 import { tmpdir } from 'node:os';
 import { launch } from '@e2e-dev/core';
-import { sessionInternals } from '@e2e-dev/core/lib/core/internals';
+import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { expect as expectFixture } from 'e2e';
 import { FIRST_SCREEN, type EngineCall, type EngineStepFactory, type LocatorExpression, type Screen } from '@e2e-dev/core/engine';
 import { createHandleSession } from '@e2e-dev/core/lib/engine/session';
 import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 import { bidi } from '../../src/engine.ts';
 import { sessionHandle } from '../../src/handle.ts';
 import { launchBrowser } from '../../src/launch/launch.ts';
@@ -92,18 +92,19 @@ describe('browser step records', () => {
   }
 
   it('records the positive and negated names for URL, title, and class assertions', async () => {
-    await using host = await launchBrowserFixture();
-    const session = await host.newSession();
-    await session.app.open();
-    const matchers = expectFixture(session.context);
+    using runs = vi.spyOn(StepRecorder.prototype, 'run');
+    await using context = await launchBrowserFixture();
+    await context.app.open();
+    const matchers = expectFixture(context);
     await matchers.toHaveURL('http://app/tab2');
     await matchers.not.toHaveURL('/other');
     await matchers.toHaveTitle('title of tab2');
     await matchers.not.toHaveTitle('Other');
-    const button = session.screen.getByRole('button');
+    const button = context.screen.getByRole('button');
     await matchers.toHaveClass(button, 'card');
     await matchers.not.toHaveClass(button, 'hidden');
-    const { steps } = sessionInternals(session).attempt;
+    const steps = runs.mock.contexts[0];
+    assert.instanceOf(steps, StepRecorder);
     expect(steps.all().filter((step) => step.kind === 'assertion').map((step) => step.api)).toEqual([
       'expect.toHaveURL', 'expect.not.toHaveURL',
       'expect.toHaveTitle', 'expect.not.toHaveTitle',
@@ -113,18 +114,19 @@ describe('browser step records', () => {
 
   it('records the viewport only when the resize succeeds', async () => {
     const fake = fakeBrowser();
-    await using host = await launchBrowserFixture(fake);
-    const session = await host.newSession();
+    using runs = vi.spyOn(StepRecorder.prototype, 'run');
+    await using context = await launchBrowserFixture(fake);
     const size = { width: 640, height: 480 };
-    const resize = session.context.setViewport(size);
+    const resize = context.setViewport(size);
     size.width = 800;
     await resize;
     expect(fake.calls('browsingContext.setViewport').at(-1)?.params['viewport']).toEqual({ width: 640, height: 480 });
-    await expect(session.context.setViewport(null as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    await expect(session.context.setViewport({ width: -1, height: 480 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(context.setViewport(null as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(context.setViewport({ width: -1, height: 480 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     fake.answers.set('browsingContext.setViewport', () => ({ error: 'unsupported operation' }));
-    await expect(session.context.setViewport({ width: 800, height: 600 })).rejects.toThrow();
-    const { steps } = sessionInternals(session).attempt;
+    await expect(context.setViewport({ width: 800, height: 600 })).rejects.toThrow();
+    const steps = runs.mock.contexts[0];
+    assert.instanceOf(steps, StepRecorder);
     expect(steps.all().map(({ api, status, viewport }) => [api, status, viewport])).toEqual([
       ['context.setViewport', 'passed', { width: 640, height: 480, scale: 1 }],
       ['context.setViewport', 'failed', undefined],

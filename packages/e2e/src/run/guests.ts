@@ -16,6 +16,7 @@ import { classifyError, classifyErrors, InfrastructureError, TestError, withHint
 import { keeps, type Keep } from '@e2e-dev/core/lib/internal/recording-modes';
 import { withTimeout } from '@e2e-dev/core/lib/internal/time';
 import type { ArtifactSink } from '@e2e-dev/core/lib/run/fixtures';
+import { ContextNames } from '@e2e-dev/core/lib/run/made-contexts';
 import { mirrorGuestSteps, type AttemptGuests, type GuestHost, type GuestMirror, type GuestSeat, type GuestSession, type GuestSteps } from '@e2e-dev/core/lib/run/guest-steps';
 import type { AttemptRecord, SessionDownload, SessionRecording, SessionRecordingLink, SessionScreenshot, SessionVideo } from '@e2e-dev/core/lib/run/records';
 import type { StepRecorder } from '@e2e-dev/core/lib/run/steps';
@@ -78,8 +79,8 @@ export class AttemptGuestSessions {
   /** Copies still being written; `settle` waits for them, so none outlives it unregistered. */
   private readonly copying = new Set<Promise<void>>();
   private readonly failures: E2EError[] = [];
-  /** Sessions named so far: `launch-1`, `launch-2`, in the order they joined. */
-  private launched = 0;
+  /** `launch()` sessions named so far: `launch-1`, `launch-2`, in the order the test called it. */
+  private launches = 0;
   /** Whether the attempt still takes hosts and sessions; false from the start of `settle`. */
   private taking = true;
   /** Whether a session may still hand over a video: until the ones `settle` closes have. */
@@ -91,14 +92,19 @@ export class AttemptGuestSessions {
   constructor(private readonly steps: StepRecorder, private readonly artifacts: ArtifactSink, private readonly options: AttemptGuestOptions) {
     this.offer = {
       video: options.keep !== undefined,
+      names: new ContextNames(),
       host: () => this.seat('launch()', (host: GuestHost) => {
         this.hosts.push({ opened: host, label: 'the host the test opened with launch()' });
         return true as const;
       }),
-      session: (made) => {
-        const name = made === undefined ? this.nextLaunch() : { actor: made.name, key: made.key };
-        return this.seat(made === undefined ? 'host.newSession()' : 'context.create()', (session: GuestSession) => {
-          this.sessions.push({ opened: session, label: made === undefined ? 'the session the test opened with host.newSession()' : `the context "${made.name}" the test made with context.create()` });
+      launchName: () => {
+        const { actor, key } = this.nextLaunch();
+        return { name: actor, key };
+      },
+      session: (made, call = 'context.create()') => {
+        const name = { actor: made.name, key: made.key };
+        return this.seat(call, (session: GuestSession) => {
+          this.sessions.push({ opened: session, label: call === 'launch()' ? 'the context the test opened with launch()' : `the context "${made.name}" the test made with context.create()` });
           return this.mirror(name, session.root);
         });
       },
@@ -183,8 +189,8 @@ export class AttemptGuestSessions {
 
   /** The next `launch()` session's name, which its files are named after too. */
   private nextLaunch(): GuestName {
-    this.launched += 1;
-    const actor = `launch-${this.launched}`;
+    this.launches += 1;
+    const actor = `launch-${this.launches}`;
     return { actor, key: actor };
   }
 

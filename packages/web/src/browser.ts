@@ -17,7 +17,7 @@ import { openAsBlob } from 'node:fs';
 import { copyFile, mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import type { Download, Page, Request, Response, Route } from 'playwright-core';
-import type { ActionOptions, Expectable, JsonValue, Locator, TextMatch, WebResponse } from '@e2e-dev/core';
+import type { ActionOptions, JsonValue, Locator, TextMatch } from '@e2e-dev/core';
 import {
   describePattern,
   EngineError,
@@ -32,6 +32,8 @@ import {
   urlMatches,
   withTimeout,
   type EngineCall,
+  type Expectable,
+  type WebResponse,
   type EngineStepFactory,
   type ViewportSize,
 } from '@e2e-dev/core/engine';
@@ -150,7 +152,7 @@ export interface RouteMatcher {
 }
 
 /** The response type `request` returns too, defined in core so the shapes cannot drift. */
-export type { WebResponse } from '@e2e-dev/core';
+export type { WebResponse } from '@e2e-dev/core/engine';
 
 /**
  * Reads the body once the response is known and keeps the outcome: a body

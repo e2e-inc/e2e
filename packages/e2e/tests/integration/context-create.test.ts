@@ -97,6 +97,10 @@ test('refuses what create() cannot make', { sessions: ['reviewer'] }, async ({ a
     video: await refusal(context.create({ name: 'Video' })),
     part: await refusal(context.create({ name: 'guest-part2' })),
     extra: await refusal(context.create({ name: 'other', sesion: 'reviewer' })),
+    both: await refusal(context.create({ name: 'other', session: 'reviewer', storage: new Blob() })),
+    badStorage: await refusal(context.create({ name: 'other', storage: 'wrong' })),
+    badSignal: await refusal(context.create({ name: 'other', signal: {} })),
+    cancelled: await refusal(context.create({ name: 'other', signal: AbortSignal.abort() })),
     unlisted: await refusal(context.create({ name: 'other', session: 'stranger' })),
     closeOwn: await refusal(context.close()),
     fromMade: await refusal(open.create({ name: 'open' })),
@@ -308,6 +312,8 @@ describe('context.create() inside a test', { timeout: 120_000 }, () => {
     expect(refused['part']).toBe('made');
     expect(refused['fromMade']).toMatch(/^INVALID_ARGUMENT: .*already made a context named "open"/);
     expect(refused['extra']).toMatch(/^INVALID_ARGUMENT: .*sesion/);
+    for (const key of ['both', 'badStorage', 'badSignal']) expect(refused[key], key).toMatch(/^INVALID_ARGUMENT:/);
+    expect(refused['cancelled']).toMatch(/^CANCELLED:/);
     expect(refused['unlisted']).toMatch(/^INVALID_CONFIG: .*session: "stranger".*does not list.*add sessions: \["stranger"\] to the test's options/s);
     expect(refused['closeOwn']).toMatch(/^INVALID_ARGUMENT: context\.close\(\) closes a context that context\.create\(\) made/);
   });
@@ -416,6 +422,34 @@ describe('a made context\'s own checks, and a name taken again', { timeout: 60_0
     expect(videos.map((video) => [video.actor, path.basename(video.path!)])).toEqual([['Guest', 'Guest.webm'], ['guest', 'guest~2.webm']]);
   });
 });
+
+it('restores a storage Blob on a test context and observes its cancellation signal', async () => {
+  const fake = createFakeEngine({ storage: true, scene });
+  const suite = `import { test } from 'e2e';
+
+test('restores a blob', async ({ context }) => {
+  const controller = new AbortController();
+  const other = await context.create({ name: 'guest', storage: new Blob(['signed-in']), signal: controller.signal });
+  await other.app.open();
+  controller.abort();
+  try {
+    await other.app.open('/after-abort');
+  } catch (cause) {
+    if (cause.code === 'CANCELLED') return;
+    throw cause;
+  }
+  throw new Error('navigation still ran');
+});
+`;
+  const { outcome, project } = await runProject({ 'tests/one.e2e.ts': suite }, { config: engineConfig(fake.engine) });
+  try {
+    const attempt = resultByTitle(outcome, 'restores a blob').attempts[0]!;
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+    expect(await fake.restoredStates[0]?.data.text()).toBe('signed-in');
+  } finally {
+    project.cleanup();
+  }
+}, 60_000);
 
 const CANCELLED = `import { test } from 'e2e';
 
@@ -608,14 +642,14 @@ test('never awaits a context that fails to open', async ({ app, context }) => {
 
 test('never awaits a host that fails to launch', async ({ app }) => {
   await app.open();
-  launch(createFakeEngine({ onStart: () => { throw new Error('the second browser did not start'); } }).engine, { app: FAKE_APP, handleSignals: false });
+  launch(createFakeEngine({ onStart: () => { throw new Error('the second browser did not start'); } }).engine, { app: FAKE_APP });
   await later();
 });
 
-test('never awaits a session that fails to open', async ({ app }) => {
+test('never awaits a sibling that fails to open', async ({ app }) => {
   await app.open();
-  const host = await launch(createFakeEngine({ onOpen: () => { throw new Error('the second session did not start'); } }).engine, { app: FAKE_APP, handleSignals: false });
-  host.newSession();
+  const launched = await launch(createFakeEngine({ onOpen: (_options, index) => { if (index === 1) throw new Error('the second session did not start'); } }).engine, { app: FAKE_APP });
+  launched.create();
   await later();
 });
 `;
@@ -637,7 +671,7 @@ describe('an opening the test never awaited, which rejects while the test runs',
       };
       expect(failed('never awaits a context that fails to open')).toEqual(['failed', expect.stringContaining('the context did not start')]);
       expect(failed('never awaits a host that fails to launch')).toEqual(['failed', expect.stringContaining('the second browser did not start')]);
-      expect(failed('never awaits a session that fails to open')).toEqual(['failed', expect.stringContaining('the second session did not start')]);
+      expect(failed('never awaits a sibling that fails to open')).toEqual(['failed', expect.stringContaining('the second session did not start')]);
     } finally {
       project.cleanup();
     }

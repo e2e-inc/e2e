@@ -103,6 +103,8 @@ export interface SessionPlan {
 export interface RestoredState {
   readonly state: EngineStorageData;
   readonly secrets: SavedSecrets;
+  /** Refuses the state once it can no longer be restored, such as storage past its expiry; called right before it is. */
+  readonly check?: () => void;
 }
 
 /** What closing an attempt's session needs besides its verdict: the video it started. */
@@ -285,6 +287,7 @@ export class WorkerEngine {
       targetName: this.target.name,
       artifactsDir,
       traced: plan.recordings.trace !== undefined,
+      ...(this.debug.enabled ? { onTiming: this.debug.record.bind(this.debug) } : {}),
       onEvent: (event) => {
         if (event.type === 'notice') this.notice(event.message);
         else this.options.onEvent?.(event);
@@ -311,6 +314,7 @@ export class WorkerEngine {
         if (restoreState === undefined) {
           throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `target "${this.target.name}" has no engine storage capability for session restore: the handle engine ${engine.name} opened declares no storage`);
         }
+        if (typeof sessionName !== 'string') sessionName.check?.();
         const saved = typeof sessionName === 'string' ? await this.options.sessionStore.load(sessionName, this.sessionIdentity) : sessionName;
         // The values the saving session learned come back with its state, so
         // a stored value the app echoes is redacted here too.

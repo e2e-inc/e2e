@@ -1,29 +1,11 @@
-/**
- * What `@e2e-dev/core/agent` reads off a session it did not create: the attempt
- * behind it, the host's config, and the session's close hooks. Module-private
- * state behind a WeakMap, so a session object carries none of it.
- */
-
+/** Lifecycle and reporting hooks for launched contexts. */
 import { MODEL_UNREACHABLE_CODES } from '../agent/error.ts';
 import type { AttemptSettlement, SurvivedFailure } from '../cache/context.ts';
-import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import { currentAttempt } from '../expect/attempt.ts';
 import { currentPollScope, outlivesTest } from '../expect/poll-scope.ts';
-import { TestError } from '../internal/errors.ts';
-import type { AttemptGuests, GuestSeat, GuestSession, GuestSteps, MadeGuest } from '../run/guest-steps.ts';
+import type { AttemptGuests, GuestOpeningCall, GuestSeat, GuestSession, GuestSteps, MadeGuest } from '../run/guest-steps.ts';
 import type { SessionDownload, SessionRecording, SessionRecordingLink, SessionScreenshot, SessionVideo } from '../run/records.ts';
-import type { StandaloneAttempt } from '../run/standalone-attempt.ts';
 import type { StepProgress, StepRecord, StepRecorder } from '../run/steps.ts';
-
-export interface SessionInternals {
-  readonly attempt: StandaloneAttempt;
-  readonly config: ResolvedConfig;
-  readonly target: ResolvedTarget;
-  /** Run in order when the session closes, before its attempt ends: an agent settles its replay cache here. */
-  readonly closers: (() => Promise<void>)[];
-  /** How the session's steps went, as the replay cache settles what its agents recorded; undefined once it was cancelled. */
-  readonly settlement: () => AttemptSettlement | undefined;
-}
 
 /**
  * Watches a session's steps for the agent steps that failed. A test ends at
@@ -59,7 +41,8 @@ export class FailureWatch {
    * written nor evicted.
    */
   settlement(steps: StepRecorder): AttemptSettlement {
-    return { lastVerifiedStepIndex: steps.lastVerifiedStepIndex, implicatesUnconfirmed: false, survived: this.failures };
+    // A copy: a call the close cancels fails after this is read, and that failure is the close's, not the program's.
+    return { lastVerifiedStepIndex: steps.lastVerifiedStepIndex, implicatesUnconfirmed: false, survived: [...this.failures] };
   }
 }
 
@@ -89,7 +72,8 @@ export function waitedOut<T>(seat: Pick<GuestSeat<never, unknown>, 'wait'> | und
 /**
  * A session's part in the tests around it (`run/guest-steps.ts`): it tells a
  * test of each step it takes, so the test's report covers them. Which test
- * is decided once, when the session starts opening; see `sessionGuest`.
+ * is decided once, when the session starts opening: `ownedGuest` in a
+ * running test, else `visitingGuest`.
  */
 export interface SessionGuest {
   /** Whether the session records a video for the test it is part of. */
@@ -129,18 +113,6 @@ export interface OwnedGuest extends SessionGuest {
   placed(index: number): number | undefined;
 }
 
-/**
- * The guest of a session being opened now. Opened by a running test, it is
- * that test's for good: named now, recorded on video if the test keeps
- * videos, and closed with the test. Opened outside every test, on a host
- * from a hook or the top of a file, it visits whichever test is running
- * when it starts a step, and a step outside every test is told to nobody.
- */
-export function sessionGuest(): SessionGuest {
-  const opener = currentGuests();
-  return opener === undefined ? visitingGuest() : ownedGuest(opener);
-}
-
 /** The screenshots, recordings, and downloads a guest's steps are still saving, which a session waits out before it closes. */
 function pendingCaptures(): { track(work: Promise<void> | undefined): void; settle(): Promise<void> } {
   const pending = new Set<Promise<void>>();
@@ -156,9 +128,9 @@ function pendingCaptures(): { track(work: Promise<void> | undefined): void; sett
   };
 }
 
-/** The guest of a session a running test is opening: `made` for a context the test made, else a `launch()` session, told under the next `launch-N`. */
-export function ownedGuest(opener: AttemptGuests, made?: MadeGuest): OwnedGuest {
-  const seat = opener.session(made);
+/** The guest of a session a running test is opening, told under `made`'s name. */
+export function ownedGuest(opener: AttemptGuests, made: MadeGuest, call?: GuestOpeningCall): OwnedGuest {
+  const seat = opener.session(made, call);
   let steps: GuestSteps | undefined;
   const captures = pendingCaptures();
   return {
@@ -191,7 +163,8 @@ export function ownedGuest(opener: AttemptGuests, made?: MadeGuest): OwnedGuest 
   };
 }
 
-function visitingGuest(): SessionGuest {
+/** The guest of a session no test owns: it tells each test it takes a step in of that step. */
+export function visitingGuest(): SessionGuest {
   let session: GuestSession | undefined;
   /** The test the session last started a step in, and where that test takes its steps. */
   let visited: { readonly guests: AttemptGuests | undefined; readonly steps: GuestSteps | undefined } = { guests: undefined, steps: undefined };
@@ -219,18 +192,4 @@ function visitingGuest(): SessionGuest {
     settleScreenshots: captures.settle,
     videos: () => Promise.resolve(),
   };
-}
-
-const sessions = new WeakMap<object, SessionInternals>();
-
-/** Records the internals of a session `launch` created. */
-export function registerSession(session: object, internals: SessionInternals): void {
-  sessions.set(session, internals);
-}
-
-/** The internals of a session `launch` created; anything else is `INVALID_ARGUMENT`. */
-export function sessionInternals(session: unknown): SessionInternals {
-  const internals = typeof session === 'object' && session !== null ? sessions.get(session) : undefined;
-  if (internals === undefined) throw new TestError('INVALID_ARGUMENT', 'createAgent takes a session from host.newSession()');
-  return internals;
 }
