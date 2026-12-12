@@ -645,6 +645,9 @@ test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] 
 - `UNSUPPORTED_CAPABILITY` on desktop, on mobile with no other free device
   or a leased pool, and on a web target on `connect.reconnectEndpoint`. An
   attempt-scoped provider leases a fresh browser for each context.
+- `launch()` runs independently even inside a test. Close the context with
+  `await using` or `await context.close()`. Use the test's `context.create()`
+  to include steps and video in the report.
 - Import `Context` from `e2e` for the test fixture and from `@e2e-dev/core`
   for `launch()`. Only launched contexts expose `storage`.
   On `web()`, if `context.storage.set(blob)` fails with `SESSION_INVALID`,

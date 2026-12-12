@@ -3,11 +3,13 @@
 'e2e': minor
 ---
 
-**Breaking:** `launch()` inside a running `e2e` test now fails with `INVALID_CONFIG`. A test's report no longer records the steps, screenshots, or video of a `launch()` context, and the test no longer closes one. Use `context.create()` to open another context inside a test. A worker fixture can still call `launch()`.
+**Breaking:** Make `launch()` independent of the `e2e` test runner, even inside a test.
 
-`context.create()` names may now start with `launch-`.
+The runner no longer closes launched contexts or includes their steps, screenshots, or videos in the test report. Close them with `await using` or `await context.close()`.
 
 #### Migration
+
+For automatic cleanup and reporting, call `context.create()` on the test's `context` fixture. Names can now start with `launch-`.
 
 ```diff
 - import { launch } from '@e2e-dev/core';

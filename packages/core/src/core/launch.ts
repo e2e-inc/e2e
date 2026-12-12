@@ -15,9 +15,6 @@ import { resolveConfig, type ResolvedConfig, type ResolvedTarget } from '../conf
 import { isEngineHandle } from '../engine/index.ts';
 import type { SessionEvent } from '../engine/session.ts';
 import { tell } from '../engine/session-routes.ts';
-import { currentAttempt } from '../expect/attempt.ts';
-import { leftRunning, outlivesTest } from '../expect/poll-scope.ts';
-import { markAbandonedRejection } from '../internal/abandoned.ts';
 import { classifyErrors, ConfigurationError, E2EError, InfrastructureError, TestError } from '../internal/errors.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
 import { waitAtMost } from '../internal/time.ts';
@@ -104,7 +101,8 @@ const RETAINED_STEPS = 500;
  * Launches `engine`: prepares it (a first-run browser download, a device
  * lease), starts one worker scope, and opens the first context on it.
  * Contexts may share one engine instance across `launch` calls: each call
- * starts its own scope.
+ * starts its own scope. Even inside a test, the caller closes the context
+ * with `await using` or `close()`. Its steps and videos stay out of the report.
  */
 export function launch<Engine extends LaunchEngine>(engine: Engine, options?: LaunchOptions): Promise<Context<Engine>>;
 export function launch(engine: LaunchEngine, options: LaunchOptions = {}): Promise<Context> {
@@ -126,15 +124,6 @@ interface CheckedLaunch {
 }
 
 function checkLaunch(engine: unknown, options: LaunchOptions): CheckedLaunch {
-  if (leftRunning()) {
-    const error = new TestError('CANCELLED', 'launch() was called after its test ended');
-    markAbandonedRejection(error);
-    throw error;
-  }
-  // A worker fixture outlives the test it is set up in, so it may launch; a test's body makes its contexts with context.create().
-  if (currentAttempt() !== undefined && !outlivesTest()) {
-    throw new ConfigurationError('INVALID_CONFIG', 'launch() cannot be called inside an e2e test: use context.create() to open another context inside a test');
-  }
   if (!isEngineHandle(engine)) {
     const got = typeof engine === 'function' ? 'a function' : engine === null ? 'null' : typeof engine;
     throw new TestError('INVALID_ARGUMENT', `launch takes an engine as its first argument and got ${got}: call the engine's factory, such as launch(web()) with web from @e2e-dev/web/engine`);
@@ -283,7 +272,7 @@ function errorMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** `create()` on any context of `family`: a sibling on the same worker. */
+/** Opens a sibling context on the same worker. */
 function createSibling(family: Family, options: unknown): Promise<Context> {
   let storage: Blob | undefined;
   let signal: AbortSignal | undefined;

@@ -1,8 +1,8 @@
 /**
  * A context a test made with `context.create()` and closed: a value it
  * resolved from a provider stays redacted on the test's own screen, and out
- * of everything the run wrote, until the test ends. And `launch()` from
- * `@e2e-dev/core` opens no context inside a running test.
+ * of everything the run wrote, until the test ends. A context opened
+ * with `launch()` has its own lifetime and stays out of the test report.
  */
 
 import path from 'node:path';
@@ -51,25 +51,37 @@ describe('secrets of a context a test made and closed', { timeout: 60_000 }, () 
 });
 
 describe('launch() and a running e2e test', { timeout: 60_000 }, () => {
-  it('refuses launch() inside the test with INVALID_CONFIG pointing to context.create()', async () => {
-    const fake = createFakeEngine();
+  it('leaves a launched context open for the caller and keeps its steps and video out of the report', async () => {
+    const fake = createFakeEngine({ video: true });
     const { outcome, project } = await runProject(
       {
-        'tests/launch-refused.e2e.ts': `import { test } from 'e2e';
-import { launch } from '@e2e-dev/core';
+        'tests/launch.e2e.ts': `import { test } from 'e2e';
+import { launch, type Context } from '@e2e-dev/core';
 import { createFakeEngine, FAKE_APP } from '../../../helpers/fake-engine.ts';
 
-test('cannot call launch inside a test', async () => {
-  await launch(createFakeEngine().engine, { app: FAKE_APP });
+let standalone: Context;
+
+test('launch inside a test', async ({ app }) => {
+  await app.open('/reported');
+  standalone = await launch(createFakeEngine({ video: true }).engine, { app: FAKE_APP });
+  await standalone.app.open('/standalone');
+});
+
+test.afterAll(async () => {
+  await using context = standalone;
+  await context.app.open('/after-test');
 });
 `,
       },
-      { config: engineConfig(fake.engine) },
+      { config: engineConfig(fake.engine, { video: 'on' }) },
     );
     try {
-      const attempt = resultByTitle(outcome, 'cannot call launch inside a test').attempts[0]!;
-      expect(attempt.status).toBe('failed');
-      expect(attempt.error).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('context.create()') });
+      const attempt = resultByTitle(outcome, 'launch inside a test').attempts[0]!;
+      expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+      expect(outcome.report.run.errors).toEqual([]);
+      expect(attempt.steps.map((step) => [step.actor, step.label])).toEqual([[undefined, '/reported']]);
+      const videos = attempt.artifacts.filter((artifact) => artifact.kind === 'video');
+      expect(videos.map((video) => video.actor)).toEqual([undefined]);
     } finally {
       project.cleanup();
     }

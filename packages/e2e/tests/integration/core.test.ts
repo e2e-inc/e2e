@@ -10,11 +10,6 @@ import { jsonSchema } from 'ai';
 import { z } from 'zod';
 import { launch, secrets, type Context, type SessionEvent, type WindowContext } from '@e2e-dev/core';
 import { defineEngine } from '@e2e-dev/core/engine';
-import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
-import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
-import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
-import { Deadline } from '@e2e-dev/core/lib/internal/time';
-import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { openCoreHost } from '@e2e-dev/core/lib/run/standalone';
 import { resolveProjectConfig } from '@e2e-dev/core/lib/config/resolve';
 import { createFakeEngine, FAKE_APP, FAKE_STORAGE, type FakeEngineHandle } from '../helpers/fake-engine.ts';
@@ -371,21 +366,6 @@ test('needs db', async () => {});
     // A program's launch shares its values while it is open, and no longer.
     await phone.close();
     expect(await browser.screen.tree()).toContain(PHONE);
-  });
-
-  it('refuses to launch inside a running test, before the engine starts', async () => {
-    const ended = new AbortController();
-    publishAttempt(
-      { attemptId: 'a1', testKind: 'test', assertionTimeout: 1_000, budget: new AttemptBudget(ended.signal, new Deadline(1_000)), soft: new SoftFailures(), toPass: DEFAULT_PASS_OPTIONS, recordSecondaryError: () => undefined },
-      ended.signal,
-    );
-    try {
-      const fake = createFakeEngine({ scene: shop });
-      await expect(launch(fake.engine, { app: FAKE_APP, cwd: dir })).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('context.create()') });
-      expect(fake.stats()).toMatchObject({ starts: 0 });
-    } finally {
-      ended.abort();
-    }
   });
 
   it('hands secrets out by name and redacts their values from what the screen reads', async () => {

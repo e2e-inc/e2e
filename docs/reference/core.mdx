@@ -48,6 +48,12 @@ whose `newSession()` opened a session.
 Prepares an engine, starts a worker on it, and returns the first context.
 The first launch of `web()` downloads a browser.
 
+`launch()` runs independently of the test runner, even inside an `e2e` test.
+The runner no longer closes the context or includes its steps, screenshots,
+or videos in the test report. Use `await using` or call `await context.close()`.
+For automatic cleanup and reporting, call
+[`context.create()`](/reference/context#create) on the test's `context` fixture.
+
 ```ts
 await using context = await launch(web(), {
   app: { url: 'https://shop.example.com' },
@@ -105,7 +111,7 @@ await using context = await launch(web(), {
 | `SESSION_MISMATCH` | `storage` is a `Blob` this process read on another engine, engine version, or app. |
 | `SESSION_EXPIRED` | `storage` is a `Blob` this process read whose storage has expired. |
 | `SESSION_INVALID` | `storage` holds no storage the engine wrote. |
-| `INVALID_CONFIG` | Called inside a running `e2e` test (use `context.create()` instead), or the engine refuses the app: `web()` without `app.url`, `mobile()` or `desktop()` without `app.bundleId` or `app.appPath`, `desktop()` with `app.url`, `app.permissions`, or an `app.appPath` that isn't a `.app` bundle, or an `app` key the engine doesn't take. |
+| `INVALID_CONFIG` | The engine refuses the app: `web()` without `app.url`, `mobile()` or `desktop()` without `app.bundleId` or `app.appPath`, `desktop()` with `app.url`, `app.permissions`, or an `app.appPath` that isn't a `.app` bundle, or an `app` key the engine doesn't take. |
 
 <a id="app" />
 
