@@ -311,7 +311,7 @@ jobs:
       - uses: ./.github/actions/workspace-install
         with:
           agent-device-version: ${{ inputs.agent-device-version }}
-      - run: pnpm --filter @e2e-dev/core run build && pnpm --filter e2e run build
+      - run: pnpm --filter @e2e-dev/core --filter @e2e-dev/otel --filter e2e run build
       - name: The CLI on Bun
         run: pnpm --filter e2e exec vitest run tests/integration/bun-runtime.test.ts
         env:
@@ -445,7 +445,7 @@ jobs:
       - uses: ./.github/actions/workspace-install
       - run: node scripts/native/build-native.ts desktop --target x86_64-pc-windows-msvc
       - name: Build
-        run: pnpm --filter @e2e-dev/core --filter e2e --filter @e2e-dev/desktop run build
+        run: pnpm --filter @e2e-dev/core --filter @e2e-dev/otel --filter e2e --filter @e2e-dev/desktop run build
       - name: Load the addon through the engine
         env:
           REQUIRE_DESKTOP_NATIVE: '1'
@@ -484,7 +484,7 @@ jobs:
         with:
           deps-only: true
       - name: Build
-        run: pnpm --filter @e2e-dev/core --filter @e2e-dev/dom --filter e2e --filter @e2e-dev/electron run build
+        run: pnpm --filter @e2e-dev/core --filter @e2e-dev/dom --filter @e2e-dev/otel --filter e2e --filter @e2e-dev/electron run build
       # The engine's own launches and page-side code on real Electron windows.
       - name: Electron integration tests
         if: ${{ matrix.suite == 'integration' }}
@@ -520,7 +520,7 @@ jobs:
         with:
           agent-device-version: ${{ inputs.agent-device-version }}
       - name: Build
-        run: pnpm --filter @e2e-dev/core --filter @e2e-dev/dom --filter e2e --filter @e2e-dev/electron run build
+        run: pnpm --filter @e2e-dev/core --filter @e2e-dev/dom --filter @e2e-dev/otel --filter e2e --filter @e2e-dev/electron run build
       - name: Electron unit tests
         if: ${{ matrix.suite == 'integration' }}
         run: pnpm --filter @e2e-dev/electron test
