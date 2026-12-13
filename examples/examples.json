@@ -2617,6 +2617,31 @@
           "ios"
         ]
       }
+    },
+    {
+      "slug": "cloudbrowser-attempt-cleanup",
+      "title": "Run e2e web tests in disposable Cloudbrowser sessions",
+      "shortTitle": "Cloudbrowser attempt cleanup",
+      "description": "Use a fresh hosted Chrome per attempt and verify browser deletion after both a pass and a deliberate test failure.",
+      "source": "community",
+      "repository": "https://github.com/laotoutou/cloudbrowser-e2e-example/tree/63d451d45ac0566f4cdac92aa38750588d396332",
+      "author": {
+        "name": "Zuch Huang",
+        "github": "laotoutou"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/laotoutou/cloudbrowser-e2e-example/blob/63d451d45ac0566f4cdac92aa38750588d396332/LICENSE",
+      "tags": {
+        "framework": [
+          "nodejs"
+        ],
+        "useCase": [
+          "cloud-browsers"
+        ],
+        "platform": [
+          "web"
+        ]
+      }
     }
   ]
 }
