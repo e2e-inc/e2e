@@ -130,7 +130,7 @@ await app.back();
 | Lança | Quando |
 | --- | --- |
 | `APP_NOT_OPEN` | `app.open()` ainda não rodou, ou a engine informou um estado inválido. |
-| `ACTION_FAILED` | A operação falhou ou excedeu o tempo limite. |
+| `ACTION_FAILED` | A operação falhou ou excedeu o tempo limite, ou a aba ou janela não tem página para a qual voltar. No `web()`, essa verificação está disponível a partir do `@e2e-dev/web` 0.18.0; versões anteriores resolvem sem sair do lugar. |
 | `UNSUPPORTED_CAPABILITY` | Não há `session.back`. |
 
 ### `screenshot`

@@ -175,9 +175,9 @@ test('filters the shop to items under $20', { session: 'customer' }, async ({ ap
   elemento-alvo e o `expect` tenta novamente até o seu tempo limite.
 - **Uma sessão separada para cada usuário, e nenhum segredo no teste.** Um
   [teste de preparação](/authentication) faz login com `credentials.user(name)`
-  e salva a sessão desse usuário. Um fluxo como um chat
-  [abre uma segunda sessão](/reference/context#create), que recebe os
-  próprios segredos por `launch({ secrets })`.
+  e salva a sessão desse usuário. Um fluxo como um chat adiciona o segundo
+  usuário com [`context.create()`](/reference/context#create), partindo da
+  sessão salva desse usuário.
 
 Enquanto itera, o agente roda só o teste que está editando, pelo número da
 linha, como em `npx e2e run tests/checkout.e2e.ts:3 --action-timeout 5000`,
@@ -233,8 +233,8 @@ do pstack de poteto, com o e2e no lugar de um harness feito à mão.
 ## Migre uma suíte existente
 
 A skill `migrate-to-e2e` move uma suíte de Playwright, Cypress, Selenium,
-Appium, Detox, Maestro ou TesterArmy para o e2e, uma fatia por sessão,
-enquanto a suíte antiga continua rodando. Veja
+Appium, Detox, Espresso, Maestro, XCUITest ou TesterArmy para o e2e, uma fatia
+por sessão, enquanto a suíte antiga continua rodando. Veja
 [Deixe um agente migrar a suíte](/migrate#let-an-agent-migrate-the-suite).
 
 ## Use um app desktop
