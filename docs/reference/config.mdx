@@ -362,7 +362,9 @@ workers: 4, // default: 1 in CI, else half the cores
   versions used Node's default. To override the limit, set
   `--max-semi-space-size` in `NODE_OPTIONS` before starting e2e.
   For example, `NODE_OPTIONS=--max-semi-space-size=16` sets the limit to
-  16 MiB per semi-space.
+  16 MiB per semi-space. On Node.js versions that accept
+  `--max-heap-size` in `NODE_OPTIONS`, setting it also prevents e2e from
+  applying the 8 MiB limit.
 
 #### `fullyParallel`
 
