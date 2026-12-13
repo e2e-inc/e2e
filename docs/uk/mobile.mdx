@@ -734,18 +734,32 @@ export interface DeviceLease {
 відхиляється. Для власних хмарних середовищ agent-device поле `client` передає
 область бронювання, яку повернув `leases.allocate`: `tenant`, `runId`,
 `leaseId`, `leaseBackend` і `leaseProvider`. Команда без області бронювання
-повертається до локальних пристроїв. Поле `stateDir` у `client` вказує воркеру
-на демон, запущений провайдером, тож адреса `daemon` не потрібна.
+повертається до локальних пристроїв. Бронювання без `daemon` підключається до
+локального демона (у `client.stateDir` або в стандартній директорії стану
+agent-device, якщо `stateDir` не задано). Воркер ніколи не запускає демон
+провайдера сам: додайте `agent-device` тієї самої версії, що й у рушія, в
+залежності й викличте `ensureDaemon(stateDir ? { stateDir } : undefined)` до
+повернення з `acquire`, як це робить `agentDeviceLeases()`. Доступно з
+`@e2e-dev/mobile` 0.14.0.
+
+**`daemon.baseUrl`** має використовувати `https`, або `http` на
+loopback-адресі. Воркер відхиляє звичайний `http` для іншого хоста, щоб токен
+демона ніколи не передавався мережею без шифрування. Підключайтеся до
+віддаленого демона через `https`, SSH-тунель чи Tailscale Serve, або задайте
+`AGENT_DEVICE_ALLOW_INSECURE_TRANSPORT=1`, щоб дозволити звичайний `http`.
+Доступно з `@e2e-dev/mobile` 0.14.0.
 
 **`record`** є необов'язковим. Коли спроба записує відео, воркер викликає його
 замість запису екрана через agent-device. Воркер може працювати в іншому
 процесі, тому `record` отримує лише поля бронювання, без стану, який зберіг
-`acquire`. Метод повертає `ProviderRecording` (тип з `e2e/engine`), метод `stop`
-якого або записує файл у передану директорію й повертає `{ file }`, що зберігається
-як `video/<file>`, або повертає `{ url, mediaType }` для запису, який зберігає
-сам сервіс і на який посилається звіт. Якщо `record` завершується помилкою, падає
+`acquire`. Метод повертає `ProviderRecording`, метод `stop` якого або записує
+файл у передану директорію й повертає `{ file }`, що зберігається як
+`video/<file>`, або повертає `{ url, mediaType }` для запису, який зберігає сам
+сервіс і на який посилається звіт. Якщо `record` завершується помилкою, падає
 запуск спроби. Якщо помилка виникає в `stop`, ранер повторює виклик ще раз
-наприкінці спроби.
+наприкінці спроби. Імпортуйте `ProviderRecording` і `ProviderRecordContext` із
+`@e2e-dev/mobile`. Доступно з `@e2e-dev/mobile` 0.14.0 (у попередніх релізах
+вони експортувалися з `e2e/engine`).
 </Accordion>
 
 <Accordion title="Приклад: провайдер для API сесій">
@@ -824,19 +838,22 @@ export function hostedDevices(options: { serviceUrl: string; image: string }): D
 
 ```ts title="device-cloud-provider.ts" expandable
 import type { DeviceProvider } from '@e2e-dev/mobile';
-import { agentDeviceLeases } from '@e2e-dev/mobile/lease';
+import { agentDeviceLeases, agentDevicePlugin } from '@e2e-dev/mobile/lease';
 
 /**
  * Leases devices from a device cloud agent-device itself speaks to. Each
  * worker slot gets its own agent-device daemon, whose runtime for the cloud
  * starts the session when the lease is allocated and ends it on release.
- * `provider` is agent-device's name for the cloud.
+ * `provider` is agent-device's name for the cloud, and `plugin` the entry of
+ * its agent-device plugin: `import.meta.resolve('@agent-device/<plugin>')`.
  */
-export function cloudDevices(options: { provider: string; device: string; osVersion: string; app: string }): DeviceProvider {
+export function cloudDevices(options: { provider: string; plugin: string; device: string; osVersion: string; app: string }): DeviceProvider {
   const leases = agentDeviceLeases({ provider: options.provider, label: options.provider });
+  const plugin = agentDevicePlugin(options.plugin);
   return {
     name: options.provider,
     async acquire(request) {
+      plugin.assertVersion(request.agentDeviceVersion);
       const token = request.env['CLOUD_TOKEN'];
       if (token === undefined || token === '') throw new Error('CLOUD_TOKEN is not set');
       return leases.acquire(request, {
@@ -844,6 +861,8 @@ export function cloudDevices(options: { provider: string; device: string; osVers
         env: { CLOUD_TOKEN: token },
         selectors: { device: options.device, providerOsVersion: options.osVersion, providerApp: options.app },
         summary: `${options.device}, ${request.platform} ${options.osVersion}`,
+        // The daemon loads the plugin from a home of its own.
+        prepareHome: plugin.prepareHome,
       });
     },
     release: (lease, context) => leases.release(lease, context),

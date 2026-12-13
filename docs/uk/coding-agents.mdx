@@ -174,8 +174,9 @@ test('filters the shop to items under $20', { session: 'customer' }, async ({ ap
 - **Окрема сесія для кожного користувача й жодних секретів у тесті.**
   [Підготовчий тест](/authentication) виконує вхід через
   `credentials.user(name)` і зберігає сесію цього користувача. Сценарій на
-  кшталт чату [відкриває другу сесію](/reference/context#create), яка
-  отримує свої секрети через `launch({ secrets })`.
+  кшталт чату додає другого користувача через
+  [`context.create()`](/reference/context#create), починаючи з його збереженої
+  сесії.
 
 Під час допрацювання агент запускає лише той тест, який редагує, за номером
 рядка, наприклад `npx e2e run tests/checkout.e2e.ts:3 --action-timeout 5000`,
