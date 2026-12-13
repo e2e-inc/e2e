@@ -17,13 +17,12 @@ import { openAsBlob } from 'node:fs';
 import { copyFile, mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import type { Download, Page, Request, Response, Route } from 'playwright-core';
-import type { ActionOptions, Expectable, JsonValue, Locator, TextMatch, WebResponse } from '@e2e-dev/core';
+import type { ActionOptions, JsonValue, Locator, TextMatch } from '@e2e-dev/core';
 import {
   describePattern,
   EngineError,
   expectable,
   matchesText,
-  obj,
   pollCondition,
   raceAbort,
   rejectUnknownOptions,
@@ -32,9 +31,12 @@ import {
   urlMatches,
   withTimeout,
   type EngineCall,
+  type Expectable,
+  type WebResponse,
   type EngineStepFactory,
   type ViewportSize,
 } from '@e2e-dev/core/engine';
+import { obj } from './objects.ts';
 import { classifyInputError } from './actions.ts';
 import {
   clockInstallLabel,
@@ -51,7 +53,7 @@ import { cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls, validateCookies }
 import type { AttemptTab } from './attempt-session.ts';
 import type { DialogHandler } from './dialogs.ts';
 import { onDownloads, saveDownloadsTo, saveFromBrowser, saveLocally } from './downloads.ts';
-import { isTestErrorCode, message as causeMessage, sanitizeFilename, translatePwError } from './support.ts';
+import { isTestErrorCode, message as causeMessage, sanitizeFilename, translatePwError, traverseHistory } from './support.ts';
 import { callTimedOut, pageMembers, timeoutOption, waitDeadline, type GotoOptions } from './page-members.ts';
 import { initScriptLabel, testInitScriptSource } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaLabel, mediaProblem, type WebMedia } from './media.ts';
@@ -150,7 +152,7 @@ export interface RouteMatcher {
 }
 
 /** The response type `request` returns too, defined in core so the shapes cannot drift. */
-export type { WebResponse } from '@e2e-dev/core';
+export type { WebResponse } from '@e2e-dev/core/engine';
 
 /**
  * Reads the body once the response is known and keeps the outcome: a body
@@ -750,7 +752,7 @@ export interface WebBrowserParts {
 
 /** Builds what a web handle adds over a context: the members `context` and the deprecated `browser` share. */
 export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactory, resolveUrl: (url: string) => string): WebBrowserParts {
-  const latch = surface.latch;
+  const { handlers } = surface;
   const routes: StoredRoute[] = [];
   /** One handle per tab, so the same tab is the same object for the context. */
   const tabHandles = new WeakMap<AttemptTab, BrowserTab>();
@@ -922,8 +924,8 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
           await poll(call, what('toHaveClass'), `class ${describePattern(pattern)}`, async (read) => {
             let value: string | null | undefined;
             try {
-              // A locator read takes the action timeout; the poll's deadline is the tighter bound.
-              value = await withTimeout(readClass(target), read.timeoutMs, () => new EngineError('OPERATION_TIMEOUT', 'class read timed out', { retryable: false }));
+              // A locator read takes the action timeout; the poll's deadline and verifier abort signal are the tighter bounds.
+              value = await withTimeout(raceAbort(() => readClass(target), call.signal, 'class read'), read.timeoutMs, () => new EngineError('OPERATION_TIMEOUT', 'class read timed out', { retryable: false }));
             } catch (error) {
               if (isTestErrorCode(error, 'LOCATOR_NOT_FOUND')) return { matches: undefined, observed: 'no node' };
               throw error;
@@ -950,7 +952,7 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
     const fetchMs = call.timeoutMs;
     // Playwright never surfaces a throwing route handler to the test, so a
     // contract violation (no decision, two decisions) or a failing handler
-    // is latched on the handle and fails the next step with its real cause.
+    // goes out as the handle's error event, which fails the next step with its real cause.
     const handleRoute = async (pwRoute: Route): Promise<void> => {
       let decided = false;
       const request = pwRoute.request();
@@ -1032,11 +1034,11 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
           throw new TestError('ACTION_FAILED', 'route handler returned without calling fulfill, continue, fallback, or abort');
         }
       } catch (cause) {
-        latch.latch(cause instanceof Error ? cause : new TestError('ACTION_FAILED', `route handler failed: ${causeMessage(cause)}`));
+        handlers.fail(cause instanceof Error ? cause : new TestError('ACTION_FAILED', `route handler failed: ${causeMessage(cause)}`));
         if (!decided) await abort().catch(() => undefined);
       }
     };
-    // Tracked so `flush` waits for a handler still running and reports what it latched.
+    // Tracked so `flush` waits for a handler still running.
     const pwHandler = (pwRoute: Route): Promise<void> => {
       // A route narrowed to another method steps aside for the routes
       // registered before it, exactly as if its URL predicate had not
@@ -1048,7 +1050,7 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
         return pwRoute.fallback().catch(() => undefined);
       }
       const work = handleRoute(pwRoute);
-      latch.track('route', work);
+      handlers.track('route', work);
       return work;
     };
     return surface.guard(call, 'route', async () => {
@@ -1065,8 +1067,8 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
   const members: Omit<Browser, 'name' | 'version' | keyof Expectable<BrowserExpectation>> = {
     ...pageMembers(surface, step, resolveUrl, 'context'),
     reload: navigation('reload', (page, call) => page.reload({ waitUntil: 'load', timeout: call.timeoutMs })),
-    back: navigation('back', (page, call) => page.goBack({ waitUntil: 'load', timeout: call.timeoutMs })),
-    forward: navigation('forward', (page, call) => page.goForward({ waitUntil: 'load', timeout: call.timeoutMs })),
+    back: navigation('back', (page, call) => traverseHistory(page, 'back', surface.browserName, call)),
+    forward: navigation('forward', (page, call) => traverseHistory(page, 'forward', surface.browserName, call)),
     title: step({ name: 'context.title' }, (call) => currentTitle(call)),
     waitForURL: step<[url: string | RegExp, options?: Options], void>(
       { name: 'context.waitForURL', label: (pattern) => patternLabel(pattern), verifies: true, timeout: (_url, options) => timeoutOption(options) ?? 'test' },

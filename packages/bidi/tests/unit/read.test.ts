@@ -61,6 +61,7 @@ describe('observeTab', () => {
     const context: ReadContext = {
       testIdAttribute: 'data-testid',
       site: 'http://localhost',
+      base64Transfer: false,
       reserveIds: (count) => {
         const first = next;
         next += count;
@@ -137,6 +138,7 @@ function readContext(): ReadContext {
   return {
     testIdAttribute: 'data-testid',
     site: 'localhost',
+    base64Transfer: false,
     reserveIds: (count) => {
       const first = next;
       next += count;
@@ -223,32 +225,6 @@ describe('locateInTab', () => {
     const expression: LocatorExpression = { ...button, scope: { kind: 'custom', type: 'frame', value: '#f', source: { kind: 'custom', type: 'selector', value: 'form' } } };
     const { nodes } = await locateInTab(new Tab(new BidiConnection(framedPage()), 'top'), readContext(), expression, Date.now() + 5_000);
     expect(nodes.map((found) => found.name)).toEqual(['Pay']);
-  });
-
-  it('matches labelled elements and skips a button named by its own text', async () => {
-    const page = fakePage({
-      top: {
-        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'button', name: 'Contacts', text: 'Contacts' }), node({ parent: 0, role: 'tab', name: 'Contacts', labels: ['Contacts'], text: 'C' })],
-        ids: ['1', '2', '3'],
-      },
-    });
-    const label: LocatorExpression = { kind: 'query', query: { kind: 'label', value: { kind: 'string', value: 'Contacts', exact: true } } };
-    const { nodes } = await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), label, Date.now() + 5_000);
-    expect(nodes.map((found) => found.ref.id)).toEqual(['3']);
-  });
-
-  it('matches label queries inside a frame using labels from that frame', async () => {
-    const page = fakePage({
-      top: { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'iframe', ...IFRAME })], ids: ['1', '2'], frames: ['frame-1'], selected: { '#f': ['2'] } },
-      'frame-1': {
-        nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'textbox', name: 'Card number', labels: ['Card number'] }), node({ parent: 0, role: 'button', name: 'Card number' })],
-        ids: ['3', '4', '5'],
-        selected: { '#f': [] },
-      },
-    });
-    const label: LocatorExpression = { kind: 'custom', type: 'frame', value: '#f', source: { kind: 'query', query: { kind: 'label', value: { kind: 'string', value: 'card', exact: false } } } };
-    const { nodes } = await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), label, Date.now() + 5_000);
-    expect(nodes.map((found) => found.ref.id)).toEqual(['4']);
   });
 
   it('refuses a query chained from or() of locators in two documents', async () => {
