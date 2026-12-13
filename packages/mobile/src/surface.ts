@@ -266,6 +266,9 @@ interface ScreenshotCapture {
   readonly normalizeStatusBar?: boolean;
 }
 
+/** Masked pixels, the geometry that prevented masking, or undefined for an unreadable image. */
+type MaskedCapture = { data: Uint8Array; masked: number } | 'window' | 'turned' | undefined;
+
 /** Whether two viewports are one screen, in the same orientation or rotated; rects from the tree carry fractions. */
 function sameScreen(a: ViewportSize, b: ViewportSize): boolean {
   const near = (x: number, y: number): boolean => Math.abs(x - y) < 1;
@@ -1453,7 +1456,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
     const viewport = await this.viewportFor(projected.viewport, operation.signal, budget);
     const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected));
-    const capture = options?.pixels === true ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
+    const capture = options?.pixels === true ? await this.capturePixels(operation, projected, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
     const keyboardVisible = measuredKeyboard(raw);
     return {
       root: screenRoot(projected.roots, viewport),
@@ -2268,11 +2271,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return new Blob([masked.data.slice()], { type: 'image/png' });
   }
 
-  /** Raw device pixels; cleanup follows the capture even when its caller abandons it. */
-  private rawScreenshot(signal: AbortSignal, capture: ScreenshotCapture, budget: InputBudget): Promise<Uint8Array> {
-    return this.captureScreenshot(signal, async (shot, file) => new Uint8Array(readFileSync(shot.path ?? file)), capture, budget);
-  }
-
   /**
    * One screenshot into a temp directory that is removed once `read` has
    * taken what it needs from the response or the file, even when the caller
@@ -2309,18 +2307,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (secure === undefined) {
       throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
     }
-    const { data, screen } = await this.captureScreenshot(
-      operation.signal,
-      async (shot, file) => ({ data: new Uint8Array(readFileSync(shot.path ?? file)), screen: logicalScreenSize(shot) }),
-      {},
-      budget,
-    );
-    const read = projected.viewport;
-    const viewport = this.maskFrame(read, screen, readPngSize(data));
-    if (viewport === 'window' && secure.length > 0) {
+    const masked = await this.captureAndMask(operation.signal, projected.viewport, secure, {}, budget);
+    if (masked === 'window') {
       throw new ConfigurationError('POLICY_DENIED', 'the app window is not the screen the capture reports, and the screen size this session learned does not match it either, so the secure fields on screen cannot be placed on the image; screenshot withheld');
     }
-    const masked = await redactSecure(data, secure, viewport === 'window' ? undefined : viewport, read);
     if (masked === 'turned') {
       throw new ConfigurationError('POLICY_DENIED', 'the screenshot is turned 90 degrees from the screen size the app reports (a rotated simulator capture, or an app window in another orientation than the screen), so the secure fields on screen cannot be masked; screenshot withheld');
     }
@@ -2330,6 +2320,25 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       });
     }
     return masked;
+  }
+
+  /** Use the logical size reported with these pixels to place secure fields for both screenshots and observations. */
+  private async captureAndMask(
+    signal: AbortSignal,
+    read: ViewportSize | undefined,
+    secure: readonly Rect[],
+    capture: ScreenshotCapture,
+    budget: InputBudget,
+  ): Promise<MaskedCapture> {
+    const { data, screen } = await this.captureScreenshot(
+      signal,
+      async (shot, file) => ({ data: new Uint8Array(readFileSync(shot.path ?? file)), screen: logicalScreenSize(shot) }),
+      capture,
+      budget,
+    );
+    const viewport = this.maskFrame(read, screen, readPngSize(data));
+    if (viewport === 'window' && secure.length > 0) return 'window';
+    return redactSecure(data, secure, viewport === 'window' ? undefined : viewport, read);
   }
 
   /**
@@ -2364,28 +2373,26 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * its image, not the step, unless the operation's budget ran out. A screen
    * with a secure field that has no bounds to mask takes none and reports no
    * regions masked, so the harness knows the pixels were withheld; so does one
-   * whose image came back turned from the screen.
+   * whose image came back turned or whose window cannot be placed on the screen.
    */
   private async capturePixels(
     operation: EngineCall,
     projected: ProjectedSnapshot,
-    viewport: ViewportSize,
     capture: ScreenshotCapture,
     budget: InputBudget,
   ): Promise<{ pixels?: ObservationPixels; masked: number } | undefined> {
     const secure = secureBounds(projected);
     if (secure === undefined) return { masked: 0 };
-    let raw: Uint8Array;
+    let redacted: MaskedCapture;
     try {
-      raw = await this.rawScreenshot(operation.signal, capture, budget);
+      redacted = await this.captureAndMask(operation.signal, projected.viewport, secure, capture, budget);
     } catch (cause) {
       if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') throw cause;
       return undefined;
     }
-    const redacted = await redactSecure(raw, secure, viewport, projected.viewport);
     // Masking runs off the event loop; a capture cancelled meanwhile is not returned.
     if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
-    if (redacted === 'turned') return { masked: 0 };
+    if (redacted === 'window' || redacted === 'turned') return { masked: 0 };
     if (redacted === undefined) return undefined;
     return {
       pixels: { data: redacted.data, mediaType: 'image/png' },

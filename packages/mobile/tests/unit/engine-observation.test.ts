@@ -449,6 +449,47 @@ describe('observation', () => {
     expect(written.pixels[(600 * written.width + 400) * written.channels]).toBe(200);
   });
 
+  it('masks Android observation pixels when the root is slightly shorter than the image and the capture reports no logical size', async () => {
+    const h = harness({ platform: 'android' });
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 390, height: 842 } },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: true, rect: { x: 0, y: 270, width: 390, height: 44 } },
+      ],
+    }));
+    const png = encodePng({ width: 390, height: 844, channels: 3, pixels: new Uint8Array(390 * 844 * 3).fill(200) });
+    h.fake.respond('capture.screenshot', (args) => {
+      writeFileSync((args as { path: string }).path, png);
+      return { path: (args as { path: string }).path };
+    });
+    await openHandle(h);
+    const seen = await h.handle.observe!({ pixels: true }, operation());
+    expect(seen.maskedRegionCount).toBe(1);
+    const image = decodePng(seen.pixels!.data);
+    expect(image.pixels[(290 * image.width + 100) * image.channels]).toBe(0);
+  });
+
+  it('withholds observation pixels when a secure field is in Split View on the first simulator capture', async () => {
+    const h = harness();
+    const viewport = { width: 900, height: 834 };
+    h.fake.respond('capture.snapshot', () => ({
+      viewport,
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'application', label: 'Bank', rect: { x: 0, y: 0, ...viewport } },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'SecureTextField', label: 'Password', rect: { x: 100, y: 300, width: 600, height: 40 } },
+      ],
+    }));
+    const png = encodePng({ width: 2388, height: 1668, channels: 3, pixels: new Uint8Array(2388 * 1668 * 3).fill(200) });
+    h.fake.respond('capture.screenshot', (args) => {
+      writeFileSync((args as { path: string }).path, png);
+      return { path: (args as { path: string }).path, logicalWidth: 1194, logicalHeight: 834 };
+    });
+    await openHandle(h);
+    const seen = await h.handle.observe!({ pixels: true }, operation());
+    expect(seen.pixels).toBeUndefined();
+    expect(seen.maskedRegionCount).toBe(0);
+  });
+
   it('withholds a turned capture when the tree turned into a split window and the learned size is stale', async () => {
     const h = harness();
     const turned = encodePng({ width: 834, height: 1194, channels: 3, pixels: new Uint8Array(834 * 1194 * 3).fill(200) });
