@@ -195,7 +195,7 @@ await agent.act('sign in as {username}', { params: { username: ada.username, pas
 | `ActivityScenario.launch(MainActivity::class.java)` | `app.open()` |
 | `ActivityScenario.launch(intent)` with a deep link URI | `context.openLink('myapp://orders/42')` |
 | `ActivityScenario.launch(intent)` with extras | `context.openApp('com.example.app', { relaunch: true, launchArguments: { ... } })` |
-| `scenario.recreate()` (rotation or config change) | `context.setOrientation('landscape-left')` and back, or `app.restart()` |
+| `scenario.recreate()` | To test a configuration change, rotate with `context.setOrientation('landscape-left')` and back. Keep tests that require activity recreation and saved-state restoration in Espresso. |
 | `GrantPermissionRule.grant(...)` | `app.permissions` on the target, or `context.setPermission('location', 'grant')` before `app.open()` |
 | `UiDevice.pressHome()`, `UiDevice.pressBack()` | `context.home()`, `context.back()` |
 | `UiDevice.takeScreenshot()` | `app.screenshot('label')`, or `await expect(screen).toHaveScreenshot('name.png')` for [visual comparison](/visual-testing) |
