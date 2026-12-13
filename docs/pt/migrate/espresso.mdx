@@ -300,7 +300,7 @@ fica fora do relatório e da ocultação de segredos.
 | `FragmentScenario`, fakes do Hilt ou do Dagger no processo, bancos de teste `Room` em memória | Mantenha os testes de componente e de caixa branca no Espresso ou no Robolectric. Use o e2e para fluxos do app completo em um build real |
 | Matchers personalizados de `onData()` com `Hamcrest` sobre objetos de adapter Java | O e2e lê a árvore de acessibilidade renderizada, não objetos de modelo Java. Faça a correspondência por texto visível, rótulo ou ID de recurso |
 | Matchers de hierarquia de layout `hasSibling()`, `withParent()`, `withChild()` | Encadeie `screen.getByTestId('row').getByText('Delete')` ou use `.filter({ has })` |
-| Verificações de propriedades da view `hasErrorText()`, `hasTextColor()`, `hasBackground()` | Afirme o texto de erro visível com `getByText()`, ou use [`toHaveScreenshot`](/visual-testing) para verificações visuais |
+| Verificações de propriedades da view `hasErrorText()`, `hasTextColor()`, `hasBackground()` | Verifique o texto de erro visível com `getByText()`, ou use [`toHaveScreenshot`](/visual-testing) para verificações visuais |
 | `testInstrumentationRunner`, Android Test Orchestrator (`ANDROIDX_TEST_ORCHESTRATOR`) | Não é necessário. Chame `app.clearState()` quando um teste precisar começar do zero |
 
 ## O que é diferente de propósito
