@@ -173,7 +173,8 @@ refused it outside an `e2e mcp` session.
   click on its Dock icon sends, when it is the only copy of its app that runs.
   The app stays in the background, and the session opens on the window it
   shows. Otherwise, or for a copy that opens no window, such as a menu bar app,
-  the session opens on an empty screen.
+  the session opens with no window, on the app's [status items](#status-items)
+  alone.
 - When several copies run, it attaches to the one in front, and fails with
   `INVALID_STATE` when none is.
 - For an `appPath` target, only a copy started from that bundle counts. For a
@@ -236,6 +237,9 @@ export default {
 - `app.open()` quits the copy the engine launched before, then launches the
   app fresh. It leaves the app in the background unless the run is `--headed`
   or [`physicalInput`](#physicalinput) is on.
+- On macOS, an app with no Dock icon is open once its
+  [status items](#status-items) can be read, with no window. Available from `@e2e-dev/desktop` 0.2.0:
+  earlier releases fail when the app lists no window.
 - A copy you opened yourself is left alone, and the engine never reads or
   drives it, except with [`attach`](#attach). An app that runs one copy at a
   time hands the launch to a copy that is already running, so `app.open()`
@@ -252,7 +256,7 @@ export default {
 | `INVALID_CONFIG` | At config load: an `app.url`; neither `app.bundleId` nor `app.appPath`; an `app.appPath` that ends in neither `.app` nor `.exe`; or `app.permissions`. |
 | `UNSUPPORTED_CAPABILITY` | The run includes this target on any OS but macOS and Windows. Fails before any test starts. |
 | `ENGINE_FAILURE` | When the worker starts: the app that starts e2e has no Accessibility permission, the native driver could not be loaded, or the `appPath` build is not one the engine can launch: a build for the other OS, a bundle whose bundle id is not `bundleId`, one whose executable is missing from a build cut short or lost its execute permission in a copy, or an `.exe` that is not a file or whose name is not `bundleId`. |
-| `ENGINE_FAILURE` | `app.open()`: no app has the target's `bundleId` or is at its `appPath`, macOS refused a second copy of an app that always runs, such as Finder (the message says to attach to the running copy), the app quit right after it launched, it listed no window within 10 s, the screen is locked, or its window cannot be read through accessibility. |
+| `ENGINE_FAILURE` | `app.open()`: no app has the target's `bundleId` or is at its `appPath`, macOS refused a second copy of an app that always runs, such as Finder (the message says to attach to the running copy), the app quit right after it launched, it listed no window within 10 s (on macOS, for an app with no Dock icon: no window and no status item), the screen is locked, or its window cannot be read through accessibility. |
 
 #### Environment
 
@@ -448,8 +452,8 @@ await context.keyboard.type('hello');
 | Throws | When |
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | `press`: the key is not in the press grammar, has no key on this OS (`Insert` on macOS, `+`, or a character such as `!` or `é`), needs the real keyboard on Windows while the app is in the background, or is a shortcut the engine refuses. |
-| `APP_NOT_OPEN` | `press` or `type`: the app is not running. Open it with `app.open()`. |
-| `ACTION_FAILED` | `press`: the app runs but has no window, or, without `physicalInput`, the active window is not the app's key window or (on macOS, from `@e2e-dev/desktop` 0.2.0) the shortcut's menu item is disabled while the app is in the background, or (on Windows) a dialog keeps the window disabled past the timeout. Nothing was sent. |
+| `APP_NOT_OPEN` | `press` or `type`: the app is not running. Open it with `app.open()`. From `@e2e-dev/desktop` 0.2.0, also a `press` whose context closed before the key went to the driver; nothing was sent. |
+| `ACTION_FAILED` | `press`: the app runs but has no window, or, without `physicalInput`, the active window is not the app's key window or (on macOS, from `@e2e-dev/desktop` 0.2.0) the shortcut's menu item is disabled while the app is in the background, or (on Windows) a dialog keeps the window disabled past the timeout. On macOS from `@e2e-dev/desktop` 0.2.0, also a [Copy, Cut, or Paste in the background](#keys) with no text selected, nothing copied, or a password field, or a background edit whose focused field moved to another window of the app. Nothing was sent. |
 | `INVALID_ARGUMENT` | `type`: `text` is not a string. |
 | `ACTION_FAILED` | `type`: no field has keyboard focus, the focused control takes no text, or the text holds a NUL character. Nothing was sent. |
 
@@ -549,7 +553,8 @@ background, like document-based apps, need `--headed` or
 - A tap, secondary tap, `check`, or `uncheck` on a hidden node scrolls it
   into view first, or is refused. A failure after that scroll fails with
   `ACTION_FAILED` as an action that may have taken effect, and is never
-  retried.
+  retried. On macOS, a control in a row scrolled out of its list isn't
+  found at all ([Visibility](#visibility)).
 - `scrollTo(edge)` fails with `UNSUPPORTED_CAPABILITY`. Use
   `scrollUntilVisible` instead.
 - On Windows, the app's window stays inactive, with a grey title bar, and
@@ -619,9 +624,23 @@ is not the key window gets none.
   succeeds with no effect. Run `--headed`, which
   brings the app to the front and leaves your pointer free, or use
   `physicalInput: true`. A shortcut that the focused control or the key
-  window handles (Copy, Paste, Select All, a SwiftUI button's
-  `.keyboardShortcut`) does nothing, and `press` still succeeds. Use
-  `physicalInput: true` for those.
+  window handles, such as a SwiftUI button's `.keyboardShortcut`, does
+  nothing, and `press` still succeeds. Use `physicalInput: true` for those.
+- On macOS without `physicalInput`, Select All, Copy, Cut, and Paste
+  (`ControlOrMeta+a`, `+c`, `+x`, and `+v`) work in the focused text field
+  of an app in the background, and the app stays in the background. They
+  never use the system clipboard: Copy and Cut keep the selected text for
+  the test (or the `e2e mcp` session), and Paste inserts the text it last
+  copied or cut this way. The text is plain, without formatting. Each fails
+  with `ACTION_FAILED` and sends nothing when there is nothing to do: Copy
+  and Cut with no text selected, Paste with nothing copied, and all three in
+  a password field. When the focused control's text cannot be read or
+  changed this way, and in an app in front, the key goes to the app's menus
+  as above, and Copy, Cut, and Paste there use the system clipboard; e2e
+  puts back what a Copy or Cut replaced when the session ends (see
+  [Clipboard](#clipboard)). This is available from
+  `@e2e-dev/desktop` 0.2.0: earlier releases send the key, and in the
+  background it does nothing.
 - On Windows without `physicalInput`, keys and text go into the focused
   control's message queue, so the app stays in the background. A shortcut
   with a modifier needs the real keyboard, so it fails with
@@ -637,8 +656,10 @@ On macOS, a session's Copy or Cut shortcut leaves your clipboard as it was
 once the session ends. Before `press` sends `ControlOrMeta+c` or
 `ControlOrMeta+x`, e2e saves everything on the clipboard. What the shortcut
 copies can be pasted inside the test or `e2e mcp` session, and when the
-session ends, e2e puts back what you had. Whether the shortcut copies in a
-background app is up to the app: see [Keys](#keys). Available from
+session ends, e2e puts back what you had. In an app in the background,
+Copy and Cut in a text field send no key and leave the clipboard alone;
+for other controls, whether the shortcut copies is up to the app: see
+[Keys](#keys). Available from
 `@e2e-dev/desktop` 0.2.0: earlier releases leave the session's copy on the
 clipboard.
 
@@ -690,7 +711,8 @@ another screen, the active one for the agent. Sheets and open context or
 pop-up menus are included, so `getByRole('menuitem', 'Copy')` finds a menu's
 items. Window chrome (Close, Minimize, Zoom) is left out.
 
-- Only an app with no open windows reads as empty. A window that can't be
+- Only an app with no open windows, and on macOS no
+  [status item](#status-items), reads as empty. A window that can't be
   read never reads as empty, so `not.toBeVisible()` can't pass on it.
 - Before `app.open()`, or after [`context.closeApp()`](#closeapp), a locator
   fails at once with `APP_NOT_OPEN`, so a negative assertion can't pass on an
@@ -721,11 +743,57 @@ items. Window chrome (Close, Minimize, Zoom) is left out.
   `@e2e-dev/desktop` 0.2.0 on macOS: earlier releases read the items in
   order and stop at 8,000 elements, so a window with a very long table is
   read only in part.
-- The app's menu bar isn't readable yet. Trigger a menu item with a key
-  shortcut (`press`).
+- The app's own menus (File, Edit) aren't readable yet. Trigger a menu item
+  with a key shortcut (`press`). Its [status items](#status-items) are read.
 - Browser windows, Electron apps, and web views aren't supported. Use
   [`@e2e-dev/web`](/reference/web) for web apps and
   [`@e2e-dev/electron`](/reference/electron) for Electron apps.
+
+### Status items
+
+Available from `@e2e-dev/desktop` 0.2.0.
+
+On macOS, every read of the screen includes the app's status items: what it
+puts at the right of the menu bar with `NSStatusItem`. They are the last child of the
+window's root, a `menubar` that holds one `menuitem` each. An app with no
+window reads as that `menubar` alone.
+
+```ts
+const focus = screen.getByRole('menuitem', 'Focus');
+await focus.tap();
+await expect(focus).toBeExpanded();
+await screen.getByRole('menuitem', 'Duration').tap();
+await screen.getByRole('menuitem', '50 minutes').tap();
+```
+
+- A status item is named by its title, else by its image's accessibility
+  description, else by its tooltip.
+- `tap` opens the item's menu, and on an open one closes it. An item with no
+  menu gets a press, which runs its action, such as showing a popover.
+- An open menu's items are read under the status item, and a popover's
+  controls too. A closed menu's items are not read. A submenu's items are
+  read once a tap on its parent item opens it. A long list in them is read
+  as one in a window: an observation leaves its items out of view out, and a
+  locator reads them.
+- Tapping a menu item picks it and closes the menu.
+- The app stays in the background: none of this needs `physicalInput`.
+- A status item, its menu, and its popover are in no window, whichever window
+  is active or minimized. `press`, typing key by key, `hover`, and
+  `doubleTap` go through a window, so they fail on those nodes. `fill` works,
+  since it sets the value through accessibility.
+- A screenshot is of a window: it shows no status item, and fails for an app
+  with no window.
+- While the window is minimized, its root is hidden, and the `menubar` is
+  under it. A folded [`e2e mcp` observation](/reference/mcp#observe) counts
+  the status items with the window's hidden nodes and does not list them.
+  Locators read each node's own state, so `getByRole` and `toBeVisible`
+  still find the status items.
+- An app with a Dock icon still has to open a window for `app.open()` to
+  pass.
+- A checkmark on a menu item isn't read as `checked` yet.
+- On Windows, an app's notification area icons aren't read.
+- macOS shows one menu at a time on the whole Mac. A menu another app opens,
+  such as a second desktop target's or one you open yourself, closes this one.
 
 ### Roles and names
 
@@ -785,6 +853,19 @@ On Windows the role comes from the UI Automation control type:
 Minimized windows and rows scrolled out of their list read as hidden, so
 `getByRole` skips them. `getByText` and `getByTestId` still match hidden
 nodes.
+
+On macOS, a row scrolled out of its list is read without its content when
+the list reports that it draws none of the row, as AppKit tables and SwiftUI
+lists do. Its text and controls aren't found until the row is on screen, so
+a locator for them waits, and `toBeHidden()` passes. Use
+`scrollUntilVisible` to bring one into view. This keeps reads fast on long
+lists, such as a SwiftUI `List`, which builds a row's content only when it
+is read. Available from `@e2e-dev/desktop` 0.2.0: earlier releases read the
+content of every row.
+
+A row's node id comes from its text, so two rows with the same text and no
+test id can pass one id between them as they scroll in and out of view.
+After a scroll, locate a row again rather than act on an id read before it.
 
 ### Not supported
 
