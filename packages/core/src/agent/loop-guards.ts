@@ -31,6 +31,8 @@ export type LoopGuardVerdict =
       readonly waiting?: boolean;
       /** Names the wait a warning belongs to, so each wait in a step is warned once; the reason stays the same. */
       readonly key?: string;
+      /** The repeated action pattern; later calls can end its episode even when history is trimmed. */
+      readonly repetition?: readonly GuardToolCall[];
     };
 
 /** Longest cycle period the detector considers. */
@@ -203,7 +205,7 @@ export function checkLoopGuards(
       return { kind: 'stop', reason: describe(calls, period, repeats) };
     }
     if (repeats >= warnAt && warning === undefined) {
-      warning = { kind: 'warn', reason: describe(calls, period, repeats) };
+      warning = { kind: 'warn', reason: describe(calls, period, repeats), repetition: calls.slice(-period) };
     }
   }
   return warning ?? { kind: 'clear' };

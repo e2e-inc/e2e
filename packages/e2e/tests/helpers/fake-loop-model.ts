@@ -46,6 +46,8 @@ export interface LoopCall {
 export interface LoopToolCall {
   readonly toolName: string;
   readonly input: Record<string, unknown>;
+  /** A provider may reuse response-scoped IDs on later turns. */
+  readonly toolCallId?: string;
   /** Provider metadata on the call, such as a thought signature the provider needs back. */
   readonly providerMetadata?: Record<string, Record<string, unknown>>;
 }
@@ -138,7 +140,7 @@ export function installFakeLoopModel(respond: LoopResponder): ModelInstance {
     const answer = respond(call);
     const toPart = (toolCall: LoopToolCall) => ({
       type: 'tool-call' as const,
-      toolCallId: `scripted_${(callCounter += 1)}`,
+      toolCallId: toolCall.toolCallId ?? `scripted_${(callCounter += 1)}`,
       toolName: toolCall.toolName,
       input: JSON.stringify(toolCall.input),
       ...(toolCall.providerMetadata === undefined ? {} : { providerMetadata: toolCall.providerMetadata }),

@@ -66,6 +66,10 @@ an unchanged screen, prompting the agent to wrap up with a verdict before it
 burns its budget or hits the deadline.
 
 <Accordion title="Loop-guard thresholds and same-turn verdicts">
+- **Repeated actions:** identical calls warn at 3 repetitions (verdict at 5).
+  Short cycles of 2 to 4 calls warn after 2 repetitions (verdict at 3).
+  A later repetition or cycle gets a new warning, even on the same targets.
+  Available from `e2e` 0.27.0; earlier releases could skip the later warning.
 - **Failed actions:** the loop warns after 3 consecutive failed actions and
   asks for a verdict after 5.
 - **Repeated observations:** `observe` or `screenshot` calls warn after 6

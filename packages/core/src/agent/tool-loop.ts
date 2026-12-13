@@ -56,6 +56,7 @@ import {
   extractToolResults,
   waitingToolNames,
   isFailedResult,
+  type GuardToolCall,
 } from './loop-guards.ts';
 
 /** Turns remaining when the loop warns the model to wrap up, by default. */
@@ -258,6 +259,8 @@ class LoopRun {
   private hardStop: AgentError | undefined;
   private guardStop: string | undefined;
   private noticedGuardReason: string | undefined;
+  /** The action pattern last warned, tracked across completed turns rather than positions in trimmed history. */
+  private repetitionNotice: { readonly pattern: readonly GuardToolCall[]; readonly reason: string; next: number } | undefined;
   /** The waits already warned in this step, by key: other notices in between do not make a wait warned again. */
   private readonly noticedWaits = new Set<string>();
   /** Whether each look (by call id) showed a change, read when the result was new and kept past compaction. */
@@ -824,12 +827,13 @@ class LoopRun {
       const guard = checkLoopGuards(calls, DEFAULT_LOOP_GUARD_THRESHOLDS, waiting);
       const fresh =
         guard.kind === 'warn' &&
-        (guard.key === undefined ? guard.reason !== this.noticedGuardReason : !this.noticedWaits.has(guard.key));
+        (guard.key === undefined ? guard.reason !== this.repetitionNotice?.reason : !this.noticedWaits.has(guard.key));
       if (guard.kind === 'stop') {
         this.guardStop = guard.reason;
       } else if (guard.kind === 'warn' && fresh) {
         if (guard.key === undefined) this.noticedGuardReason = guard.reason;
-        else this.noticedWaits.add(guard.key);
+        if (guard.repetition !== undefined) this.repetitionNotice = { pattern: guard.repetition, reason: guard.reason, next: 0 };
+        if (guard.key !== undefined) this.noticedWaits.add(guard.key);
         this.note(`loop guard warned before turn ${String(stepNumber + 1)}: ${guard.reason}`);
         // Repeated looks at a save or load still in progress are a wait the
         // rules ask for, so the notice bounds the wait instead of calling it a circle.
@@ -952,6 +956,20 @@ class LoopRun {
    * result; the turn shows its error instead, rendered as the model read it.
    */
   private recordTurn(step: StepResult<ToolSet>): void {
+    // A retry with no completed turn must not reset a notice. Neither may
+    // trimming old messages: only a new call outside the pattern ends it.
+    for (const call of step.toolCalls) {
+      if (call.toolName === 'complete_step') continue;
+      const notice = this.repetitionNotice;
+      if (notice === undefined) break;
+      const expected = notice.pattern[notice.next]!;
+      const input = typeof call.input === 'string' ? JSON.stringify(call.input) : safeJson(call.input);
+      if (call.toolName !== expected.toolName || input !== expected.input) {
+        this.repetitionNotice = undefined;
+      } else {
+        notice.next = (notice.next + 1) % notice.pattern.length;
+      }
+    }
     this.turnsUsed += 1;
     // Redacted before each cut: half a secret is no longer a match for the report's own redaction.
     const redact = (value: string): string => redactStepText(this.context, value);
