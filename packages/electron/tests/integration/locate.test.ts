@@ -4,6 +4,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
 import type { LocatorExpression, SemanticNode, TextPattern } from '@e2e-dev/core/engine';
 import { DevTools } from '../../src/devtools.ts';
 import { locateIn, selectorExpression } from '../../src/locate.ts';
@@ -31,6 +32,33 @@ const css = (selector: string): LocatorExpression => selectorExpression(selector
 async function locate(expression: LocatorExpression): Promise<readonly SemanticNode[]> {
   return (await locateIn(devtools, window, expression, { testIdAttribute: 'data-testid' })).nodes;
 }
+
+describe('candidate reads', () => {
+  it('counts skipped elements against the limit so a partial match is never conclusive', async () => {
+    await opened.setContent('<button>First</button><div></div><div></div><button>Last</button>');
+    const read = await devtools.read(window.page, {
+      testIdAttribute: 'data-testid',
+      secureFieldSelector: SECURE_FIELD_SELECTOR,
+      mode: { kind: 'all', candidates: { role: 'button' }, idSeed: window.page.reserveIds(4), maxNodes: 4 },
+    }, []);
+    expect(read.nodes.map((node) => node.role)).toEqual([null, 'button']);
+    expect(read.truncated).toBe(true);
+  });
+
+  it('reuses ids across queries but gives a replacement a fresh id and reads its current state', async () => {
+    await opened.setContent('<button data-testid="action">Save</button>');
+    const [save] = await locate(role('button'));
+    const byId: LocatorExpression = { kind: 'query', query: { kind: 'testId', value: text('action') } };
+    expect((await locate(byId))[0]?.ref).toEqual(save?.ref);
+    await opened.inPage(() => {
+      document.querySelector('button')!.outerHTML = '<button data-testid="action" disabled>Saving</button>';
+    });
+    const [saving] = await locate(byId);
+    expect(saving).toMatchObject({ name: 'Saving', states: { disabled: true } });
+    expect(saving?.ref.id).not.toBe(save?.ref.id);
+    expect(await locate(role('button', 'Save'))).toEqual([]);
+  });
+});
 
 describe('a role query', () => {
   it('leaves out a control under aria-hidden, which a selector and a text query still find, shown', async () => {

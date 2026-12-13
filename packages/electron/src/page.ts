@@ -32,6 +32,7 @@ export class PageTarget implements InputTarget {
   private address: string;
   private closed = false;
   private isolated: Promise<number> | undefined;
+  private readonly scripts = new Map<string, { contextId: number | undefined; handle: Promise<string> }>();
   private documents = 0;
   private withinDocument = 0;
   private inChildFrames = 0;
@@ -158,6 +159,7 @@ export class PageTarget implements InputTarget {
   /** The page has another document: the isolated world of the last one is dropped, and its nodes are no longer this page's. */
   documentChanged(): void {
     this.isolated = undefined;
+    this.scripts.clear();
     this.documents += 1;
     this.loaded = false;
     this.emit('document');
@@ -238,6 +240,29 @@ export class PageTarget implements InputTarget {
       });
     }
     return this.isolated;
+  }
+
+  /**
+   * Keeps a function as a private DevTools handle until Chromium destroys
+   * its context. Only constant engine sources belong here, never call data.
+   * A failed installation leaves the next read free to try again.
+   */
+  script(source: string, contextId?: number): Promise<string> {
+    const cached = this.scripts.get(source);
+    if (cached !== undefined && cached.contextId === contextId) return cached.handle;
+    const installed = this.session.send('Runtime.evaluate', {
+      expression: `(${source})`,
+      ...(contextId === undefined ? {} : { contextId }),
+    }).then(({ result, exceptionDetails }) => {
+      if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
+      if (result.objectId === undefined) throw new Error('the window could not install the page function');
+      return result.objectId;
+    });
+    this.scripts.set(source, { contextId, handle: installed });
+    installed.catch(() => {
+      if (this.scripts.get(source)?.handle === installed) this.scripts.delete(source);
+    });
+    return installed;
   }
 
   /**

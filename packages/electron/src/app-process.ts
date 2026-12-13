@@ -8,7 +8,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
-import { Deadline, EngineError, OperationQueue, pollCondition, raceAbort, TestError, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
+import { Deadline, EngineError, OperationQueue, raceAbort, TestError, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
 import { holdNewWindows, startWithReaderScripts } from './devtools.ts';
 import { answerWithin, Budget } from './budget.ts';
 import type { Connection, Session } from './cdp/connection.ts';
@@ -110,6 +110,8 @@ interface RunningApp {
   /** Decides `main` as undefined: the app will open no inspector. */
   readonly withoutMain: () => void;
   readonly pages: Map<string, PageTarget>;
+  /** Only the launch waiting for its first parsed document listens. */
+  wakeLaunch?: () => void;
   readonly held: HeldInput;
 }
 
@@ -231,7 +233,7 @@ export class AppProcess {
     try {
       // Any window counts, not the first one opened: a splash screen may close, or never finish loading, before the app's real window is there.
       const open = (): PageTarget[] => this.windows.open().map((window) => window.page);
-      const window = (): Promise<PageTarget> => raceAbort(() => Promise.race([loaded(open, deadline, operation.signal), quitEarly]), operation.signal, 'waiting for the first window to load');
+      const window = (): Promise<PageTarget> => raceAbort(() => Promise.race([loaded(app, open, deadline, operation.signal), quitEarly]), operation.signal, 'waiting for the first window to load');
       let first = await window();
       opened = true;
       // Still inside the launch: an app that quits here, or a caller that stopped waiting, fails it. A window that loaded
@@ -339,8 +341,12 @@ export class AppProcess {
       const page = new PageTarget(info.targetId, session, info.url, info.openerId === undefined ? undefined : app.pages.get(info.openerId), app.held);
       app.pages.set(info.targetId, page);
       // A window that has loaded nothing has no renderer and never answers: it becomes a window once it does.
+      session.on('Page.domContentEventFired', () => app.wakeLaunch?.());
       await this.follow(page, report, app.process.browser);
-      if (current() && !page.isClosed()) this.windows.add(page);
+      if (current() && !page.isClosed()) {
+        this.windows.add(page);
+        app.wakeLaunch?.();
+      }
     };
     root.on('Target.attachedToTarget', ({ sessionId, targetInfo }) => void adopt(targetInfo, sessionId).catch(() => undefined));
     root.on('Target.targetInfoChanged', ({ targetInfo }) => app.pages.get(targetInfo.targetId)?.navigated(targetInfo.url));
@@ -581,22 +587,25 @@ async function quitGracefully(app: RunningApp, graceMs: number): Promise<boolean
 }
 
 /** The first of the app's open windows, in the order they were registered (see `Windows.open`), to have a parsed document: a window is read from then on. */
-async function loaded(pages: () => PageTarget[], deadline: Deadline, signal: AbortSignal): Promise<PageTarget> {
-  let first: PageTarget | undefined;
-  await pollCondition({
-    deadline,
-    signal,
-    negated: false,
-    evaluate: async () => {
+async function loaded(app: RunningApp, pages: () => PageTarget[], deadline: Deadline, signal: AbortSignal): Promise<PageTarget> {
+  try {
+    while (!signal.aborted && app.process.ended === undefined) {
+      // Arm before reading so a window that finishes parsing during another's read wakes us too.
+      const changed = new Promise<void>((resolve) => {
+        app.wakeLaunch = resolve;
+      });
       const open = pages();
       const ready = await Promise.all(open.map((page) => parsed(page, Math.min(ANSWER_MS, deadline.remaining()))));
-      first = open.find((page, index) => ready[index] === true && !page.isClosed());
-      return first !== undefined;
-    },
-    onTimeout: () => new Error('no window loaded'),
-  });
-  if (first === undefined) throw new Error('no window loaded');
-  return first;
+      const first = open.find((page, index) => ready[index] === true && !page.isClosed());
+      if (first !== undefined) return first;
+      if (deadline.expired()) break;
+      // A busy renderer can miss a probe even after its last event.
+      await answerWithin(changed, Math.min(100, deadline.remaining()));
+    }
+    throw new Error('no window loaded');
+  } finally {
+    delete app.wakeLaunch;
+  }
 }
 
 /**

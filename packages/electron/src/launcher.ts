@@ -64,6 +64,8 @@ function engineArguments(args: readonly string[], platform: NodeJS.Platform): st
     '--disable-renderer-backgrounding',
     '--disable-background-timer-throttling',
     ...(args.some((argument) => argument.startsWith('--disable-features')) ? [] : ['--disable-features=CalculateNativeWinOcclusion']),
+    // Hidden X11 windows can wait a second for each frame, including delivery of mouse moves and wheel events.
+    ...(platform === 'linux' && !args.includes('--disable-frame-rate-limit') ? ['--disable-frame-rate-limit'] : []),
     // Chromium's sandbox needs a setuid helper or user namespaces, which a CI container rarely has.
     ...(platform === 'linux' && !args.includes('--no-sandbox') ? ['--no-sandbox'] : []),
   ];

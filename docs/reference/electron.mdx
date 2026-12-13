@@ -220,6 +220,7 @@ them.
 | `--force-color-profile=srgb` | The same pixels on every display. Left out when your arguments set `--force-color-profile`. |
 | `--disable-backgrounding-occluded-windows`, `--disable-renderer-backgrounding`, `--disable-background-timer-throttling` | A covered or hidden window keeps drawing and running its timers. |
 | `--disable-features=CalculateNativeWinOcclusion` | The same. Left out when your arguments set `--disable-features`. |
+| `--disable-frame-rate-limit` | On Linux, removes Chromium's frame rate limit for all windows, including visible ones. In earlier releases, mouse moves and scrolling could stall for a second at a time in windows opened with `show: false` under Xvfb. Available from `@e2e-dev/electron` 0.2.0. |
 | `--no-sandbox` | On Linux only. |
 | `--user-data-dir=<directory>` | The test's own [user-data directory](#userdatadir). |
 | `-ApplePersistenceIgnoreState YES` | On macOS only, after your arguments: an app the engine killed is not asked, in a modal alert, whether to reopen its windows. macOS reads the setting only as two arguments, so the app's `process.argv` ends with both, `-ApplePersistenceIgnoreState` and then `YES`, which is no switch. An app that opens its leftover arguments as files or URLs must skip both. |

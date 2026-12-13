@@ -105,6 +105,14 @@ describe('processArguments', () => {
     expect(processArguments(['--force-color-profile=display-p3-d65', '--disable-features=Other'], 'win32')).toEqual(['--inspect=0', '--remote-debugging-pipe', ...drawing, '--force-color-profile=display-p3-d65', '--disable-features=Other']);
   });
 
+  it('unblocks frame-aligned input only on Linux', () => {
+    const flag = '--disable-frame-rate-limit';
+    expect(processArguments([], 'linux')).toContain(flag);
+    expect(processArguments([flag], 'linux').filter((arg) => arg === flag)).toHaveLength(1);
+    expect(processArguments([], 'darwin')).not.toContain(flag);
+    expect(processArguments([], 'win32')).not.toContain(flag);
+  });
+
   it('turns Chromium\'s sandbox off on Linux, once', () => {
     expect(processArguments([], 'linux')).toContain('--no-sandbox');
     expect(processArguments(['--no-sandbox'], 'linux').filter((argument) => argument === '--no-sandbox')).toHaveLength(1);
