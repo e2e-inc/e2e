@@ -473,6 +473,61 @@ describe('observation', () => {
     await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ category: 'configuration', code: 'POLICY_DENIED' });
   });
 
+  it.each([
+    ['reports the screen', { logicalWidth: 1194, logicalHeight: 834 }],
+    ['reports no screen size', {}],
+  ])('withholds an upright capture of a split window a rotation opened, when the capture %s, and keeps the learned size', async (_, logical) => {
+    const h = harness();
+    const upright = encodePng({ width: 1194, height: 834, channels: 3, pixels: new Uint8Array(1194 * 834 * 3).fill(200) });
+    h.fake.respond('capture.screenshot', (args) => {
+      writeFileSync((args as { path: string }).path, upright);
+      return { path: (args as { path: string }).path, ...logical };
+    });
+    let snapshot: Record<string, unknown> = {
+      viewport: { width: 834, height: 1194 },
+      nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'application', label: 'Bank', rect: { x: 0, y: 0, width: 834, height: 1194 } }],
+    };
+    h.fake.respond('capture.snapshot', () => snapshot);
+    await openHandle(h);
+    await h.handle.observe!({}, operation());
+
+    snapshot = {
+      viewport: { width: 900, height: 834 },
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'application', label: 'Bank', rect: { x: 0, y: 0, width: 900, height: 834 } },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'SecureTextField', label: 'Password', rect: { x: 100, y: 300, width: 600, height: 40 } },
+      ],
+    };
+    await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ category: 'configuration', code: 'POLICY_DENIED' });
+
+    snapshot = { nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'application', label: 'Bank' }] };
+    expect((await h.handle.observe!({}, operation())).viewport).toEqual({ width: 834, height: 1194 });
+  });
+
+  it('masks an upright screenshot after a fold turned a scaled device screen, with no observe() before it', async () => {
+    const h = harness();
+    let png = encodePng({ width: 840, height: 1800, channels: 3, pixels: new Uint8Array(840 * 1800 * 3).fill(200) });
+    h.fake.respond('capture.screenshot', (args) => {
+      writeFileSync((args as { path: string }).path, png);
+      return { path: (args as { path: string }).path };
+    });
+    let screen = { width: 420, height: 900 };
+    h.fake.respond('capture.snapshot', () => ({
+      viewport: screen,
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'application', label: 'Bank', rect: { x: 0, y: 0, ...screen } },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'SecureTextField', label: 'Password', rect: { x: 100, y: 300, width: 400, height: 40 } },
+      ],
+    }));
+    await openHandle(h);
+    await h.handle.observe!({}, operation());
+    screen = { width: 700, height: 600 };
+    png = encodePng({ width: 1400, height: 1200, channels: 3, pixels: new Uint8Array(1400 * 1200 * 3).fill(200) });
+    const written = decodePng(new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer()));
+    expect(written.pixels[(640 * written.width + 800) * written.channels]).toBe(0);
+    expect(written.pixels[(800 * written.width + 800) * written.channels]).toBe(200);
+  });
+
   it('keeps a resize the capture confirmed for the next screenshot, whose snapshot omits the size', async () => {
     const h = harness();
     const png = encodePng({ width: 800, height: 600, channels: 3, pixels: new Uint8Array(800 * 600 * 3).fill(200) });

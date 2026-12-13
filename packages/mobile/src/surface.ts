@@ -2316,17 +2316,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       budget,
     );
     const read = projected.viewport;
-    // One capture: its logical size (simulators only) confirms the tree's size as the screen, else the learned size stands (a resize that keeps the orientation, with no observe() before the screenshot, is then masked by the old size on a device; an observe() in between learns the window size instead).
-    const confirmed = screen !== undefined && read !== undefined && sameScreen(read, screen);
-    if (confirmed) this.knownViewport = read;
-    let viewport = confirmed ? read : this.knownViewport;
-    const size = readPngSize(data);
-    // A device whose capture reports no logical size: an upright image that matches the tree's orientation and not the learned one is a screen that turned or folded since (the learned size is stale), so the tree's size stands, as `viewportFor` takes it.
-    if (!confirmed && size !== undefined && read !== undefined && viewport !== undefined && isTurned(size, viewport) && !isTurned(size, read)) {
-      viewport = read;
-      this.knownViewport = read;
+    const viewport = this.maskFrame(read, screen, readPngSize(data));
+    if (viewport === 'window' && secure.length > 0) {
+      throw new ConfigurationError('POLICY_DENIED', 'the app window is not the screen the capture reports, and the screen size this session learned does not match it either, so the secure fields on screen cannot be placed on the image; screenshot withheld');
     }
-    const masked = await redactSecure(data, secure, viewport, read);
+    const masked = await redactSecure(data, secure, viewport === 'window' ? undefined : viewport, read);
     if (masked === 'turned') {
       throw new ConfigurationError('POLICY_DENIED', 'the screenshot is turned 90 degrees from the screen size the app reports (a rotated simulator capture, or an app window in another orientation than the screen), so the secure fields on screen cannot be masked; screenshot withheld');
     }
@@ -2336,6 +2330,32 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       });
     }
     return masked;
+  }
+
+  /**
+   * The screen size, in points, that a screenshot's secure bounds are scaled
+   * by. A capture's logical size (simulators only) is the screen: the tree's
+   * size when it is that screen, else the learned size when that is, as for
+   * an app drawn in a smaller window; `window` when neither is, since then
+   * nothing places the bounds on the image. A capture without one (a device)
+   * takes the learned size, or the tree's when the image turned with the tree
+   * (a rotation or fold since the size was learned) and scales evenly onto
+   * it, so a window smaller than the screen never becomes the learned size.
+   */
+  private maskFrame(read: ViewportSize | undefined, screen: ViewportSize | undefined, image: ViewportSize | undefined): ViewportSize | 'window' | undefined {
+    const known = this.knownViewport;
+    if (screen !== undefined) {
+      if (read !== undefined && sameScreen(read, screen)) {
+        this.knownViewport = read;
+        return read;
+      }
+      return known !== undefined && sameScreen(known, screen) ? known : 'window';
+    }
+    if (known !== undefined && read !== undefined && image !== undefined && isTurned(image, known) && !isTurned(image, read) && scalesEvenly(image, read)) {
+      this.knownViewport = read;
+      return read;
+    }
+    return known;
   }
 
   /**
@@ -2418,6 +2438,13 @@ async function redactSecure(
   } catch {
     return undefined;
   }
+}
+
+/** Whether an image is the whole of a screen at one scale: its width and height over the screen's agree within 1%. */
+function scalesEvenly(image: ViewportSize, screen: ViewportSize): boolean {
+  const across = image.width / screen.width;
+  const down = image.height / screen.height;
+  return Math.abs(across - down) <= 0.01 * Math.max(across, down);
 }
 
 /** Whether an image is portrait where the screen is landscape, or the reverse. */
