@@ -655,6 +655,8 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
     let evidenceTried = false;
     const captureEvidence = async (): Promise<void> => {
       if (failure === undefined || evidenceTried || openSession === null || this.interruptSignal.aborted) return;
+      // An exploration refused before its first step would capture an unrelated screen.
+      if (inMemory !== undefined && failure.code === 'UNSUPPORTED_CAPABILITY' && steps.all().length === 0) return;
       evidenceTried = true;
       const evidence = await captureFailureEvidence({
         session: openSession,

@@ -33,7 +33,7 @@ import { describeExpression, roleQuery, testIdQuery, textQuery } from '@e2e-dev/
 import type { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
 import type { AgentTool, Role } from '@e2e-dev/core/lib/types';
 import { recordingTools, type RecordingControls } from './recording.ts';
-import { SessionTestLines, type TestLineFills } from './test-lines.ts';
+import { SessionTestLines, type TestLineFills, type TestLineOptions } from './test-lines.ts';
 import { runCodeTool, type RunCodeSession } from './run-code.ts';
 
 /** How many matching nodes `locate` describes. */
@@ -75,6 +75,8 @@ export interface CatalogOptions {
   readonly recorder: RecordingControls | undefined;
   /** The target's app URL, which a navigation's test line is made relative to. */
   readonly appBase?: { readonly href: string; readonly origin: string } | undefined;
+  /** Whether the engine reserves a navigation action for the agent. */
+  readonly refusesMember?: TestLineOptions['refusesMember'];
   /** The credentials and secrets a fill's test line names. */
   readonly fills?: TestLineFills | undefined;
   /** The test the session ran first, as `file:line`, which its test lines carry on from. */
@@ -105,6 +107,7 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
       return shot === undefined ? undefined : imagePointToViewport({ x, y }, shot.pixels, shot.viewport);
     },
     appBase: options.appBase,
+    refusesMember: options.refusesMember,
     fills: options.fills,
     engineNames: options.runCode === undefined ? undefined : ['context'],
     testRan: options.testRan,
