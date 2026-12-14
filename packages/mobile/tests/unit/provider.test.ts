@@ -418,6 +418,7 @@ describe('device provider', () => {
     await h.start({ worker: workerData(prepared, 0) });
     await h.open();
     const operation: EngineCall = { signal: new AbortController().signal, timeoutMs: 30_000, origin: 'test' };
+    await h.handle.openApp!(undefined, operation);
     const { root } = await h.handle.observe!({}, operation);
     const field = root.children?.flatMap(function all(node): typeof root[] { return [node, ...(node.children ?? []).flatMap(all)]; }).find((node) => node.role === 'textbox');
     expect(field).toBeDefined();
