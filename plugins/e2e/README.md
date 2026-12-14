@@ -90,15 +90,16 @@ The plugin is not listed in any client's public directory.
 Node.js 24.8 or newer, or 22.22.3 or newer on Node.js 22. In a project that
 does not use e2e yet, the skill asks before setting it up. Agent steps need a
 model: an AI SDK provider key, or a ChatGPT subscription through
-`npx e2e login openai`.
+`npx e2e@0.26.1 login openai`.
 
 ## MCP server
 
 In Claude Code, Codex, Cursor, GitHub Copilot, Devin, and Grok Build, the
-plugin registers the e2e MCP server as `npx -y e2e@<version> mcp` (from
-`mcp.json`, or Devin's manifest), pinned to the e2e release the plugin version
-matches. Codex starts the plugin's server in the plugin's own directory, not the
-project's, so the server finds no project config on its own. The agent opens
+plugin registers the e2e MCP server as `npx -y e2e@0.26.1 mcp` (from
+`mcp.json`, or Devin's manifest). The command uses the exact version in
+`package.json` without requiring a separate install. Codex starts the server
+in the plugin's directory, not the project's, so the server finds no project
+config on its own. The agent opens
 a session by passing the config's absolute path,
 `open_session {config: "/path/to/project/e2e.config.ts"}`, or, in a project
 with no e2e config, by naming the engine package:
@@ -111,9 +112,9 @@ Writing and running tests through the CLI does not require an MCP connection.
 - The e2e CLI sends anonymous usage telemetry (commands, engines, versions,
   failure codes; never test content, app content, or credentials) to a
   PostHog project run by the e2e maintainers. Turn it off with
-  `E2E_TELEMETRY_DISABLED=1`, `DO_NOT_TRACK=1`, or `npx e2e telemetry disable`.
+  `E2E_TELEMETRY_DISABLED=1`, `DO_NOT_TRACK=1`, or `npx e2e@0.26.1 telemetry disable`.
   See [Telemetry](https://e2e.com/docs/telemetry).
-- `npx e2e feedback` sends a report to the same project. The skill shows the
+- `npx e2e@0.26.1 feedback` sends a report to the same project. The skill shows the
   report first and sends it only when you agree.
 - Agent steps send the redacted screen to the model provider you configure.
   See [Security](https://e2e.com/docs/reference/security) for what
@@ -124,6 +125,11 @@ Writing and running tests through the CLI does not require an MCP connection.
 Edit skill Markdown in the monorepo's `skills/` directory, then run
 `pnpm plugins:sync`. Commit the generated copies with the source changes.
 `pnpm plugins:check`, also part of `pnpm check` and CI, catches drift.
+
+Release sync updates the `e2e` dependency in `package.json`, both MCP
+launchers, and the CLI examples. The release runs before npm has the new
+tarball. After publication, run `npm install --package-lock-only` in
+`plugins/e2e` and commit `package-lock.json` before submitting the plugin.
 
 The Codex manifest owns the plugin's metadata. The sync command generates
 the Claude and Cursor manifests from it, the root `plugin.json` that

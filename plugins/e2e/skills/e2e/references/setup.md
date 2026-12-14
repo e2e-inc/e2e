@@ -18,7 +18,7 @@ https://e2e.com/docs/<path>.
 ## Requirements
 
 - Node.js 24.8 or newer, or 22.22.3 or newer on Node.js 22; or Bun 1.4.3 or
-  newer (`bunx --bun e2e`), with
+  newer (`bunx --bun e2e@0.26.1`), with
   [these limitations](https://e2e.com/docs/reference/cli#bun).
 - ES modules: `.ts` config, tests, helpers, and workspace packages exporting
   `.ts` source load as ESM regardless of the nearest `package.json` `type`
@@ -39,24 +39,24 @@ Ask before adding e2e to a project that did not request it, naming any
 existing test framework. Fresh project:
 
 ```bash
-npx e2e init       # npm
-pnpm dlx e2e init  # pnpm
+npx e2e@0.26.1 init       # npm
+pnpm dlx e2e@0.26.1 init  # pnpm
 ```
 
-With `e2e` installed, run the installed version: `npx e2e init` or `pnpm exec
-e2e init`; `npx e2e init my-app` scaffolds into a new directory, and
-`npx e2e init my-app --example with-vite` (or `with-expo`, `with-flutter`,
+To repair an existing project, use its installed binary: `./node_modules/.bin/e2e init`
+or `pnpm exec e2e init`. `npx e2e@0.26.1 init my-app` scaffolds into a new directory, and
+`npx e2e@0.26.1 init my-app --example with-vite` (or `with-expo`, `with-flutter`,
 ...) starts from one of the repo's examples.
 
 The wizard picks the engines and a model provider (**Skip for now** for tests
 without AI) and offers to install this skill, register the MCP server, and
 install dependencies. It needs a terminal: without one, `init` exits with
-code 2. From an agent's shell, run `npx e2e init --yes` when its defaults fit
+code 2. From an agent's shell, run `npx e2e@0.26.1 init --yes` when its defaults fit
 (web engine, Vercel AI Gateway, the skill in `.agents/skills/` with a pointer
 line in `AGENTS.md` and `CLAUDE.md`, MCP registration, no dependency install),
 then install the dependencies. A flag per question overrides one default
 (`--engine web,mobile`, `--gateway`, `--endpoint`, `--model`, `--skills`, `--mcp`,
-`--ci`, `--install`); `npx e2e init --help` lists the values. When the client
+`--ci`, `--install`); `npx e2e@0.26.1 init --help` lists the values. When the client
 already has the e2e plugin, pass `--skills none --mcp none`, since the
 plugin gives both.
 
@@ -78,7 +78,7 @@ session after installing dependencies.
 Without the wizard (`ai`, Vercel AI SDK v7, only for `agent.*` steps):
 
 ```bash
-npm install --save-dev e2e @e2e-dev/web ai@^7
+npm install --save-dev --save-exact e2e@0.26.1 @e2e-dev/web ai@^7
 ```
 
 Full reference: docs/reference/cli.mdx.
@@ -86,8 +86,8 @@ Full reference: docs/reference/cli.mdx.
 ## Subscriptions and API keys
 
 `e2e init` writes model config and dependencies for a subscription, an API
-key, or a local endpoint. Subscriptions sign in with `npx e2e login <provider>`
-(`openai`, `github-copilot`, `opencode-console`, `spacexsi`); `npx e2e models`
+key, or a local endpoint. Subscriptions sign in with `npx e2e@0.26.1 login <provider>`
+(`openai`, `github-copilot`, `opencode-console`, `spacexsi`); `npx e2e@0.26.1 models`
 lists the ids each login serves. API keys: `AI_GATEWAY_API_KEY` for Vercel AI
 Gateway, `OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY` (Claude Max or Team plans
 use a Console API key, there is no `e2e login`), each read by its provider
@@ -287,7 +287,7 @@ provider packages, not the runner. `CI` switches CI defaults (topic
 `@e2e-dev/mobile` drives iOS simulators, Android emulators, and connected
 phones through [agent-device](https://github.com/callstack/agent-device);
 it needs Xcode with a simulator runtime or the Android SDK with an emulator.
-Run `npx e2e doctor` to check. Name a phone in `device` by the name or the id
+Run `npx e2e@0.26.1 doctor` to check. Name a phone in `device` by the name or the id
 `npx agent-device devices` lists: its UDID on iOS, its adb serial on Android.
 Use the id to tell two phones of the same model apart. On an iPhone,
 device settings (permissions, `context.storage.clear()`, network, location, appearance,
@@ -364,7 +364,7 @@ docs/integrations/index.mdx (online: https://e2e.com/docs/integrations).
 
 ## Done when
 
-- `npx e2e run tests/example.e2e.ts` passes against the app.
+- `npx e2e@0.26.1 run tests/example.e2e.ts` passes against the app.
 - `package.json` has a script such as `"test:e2e": "e2e run"`.
 - `.gitignore` lists the `.e2e/` outputs (init adds them); drop the
   `.e2e/cache/` line to commit replays.

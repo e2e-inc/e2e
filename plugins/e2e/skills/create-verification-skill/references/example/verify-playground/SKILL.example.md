@@ -5,7 +5,7 @@ description: Launch, check, drive, prove, and bug bash the e2e playground web ap
 
 # Verify the playground
 
-Read the e2e skill first (`npx e2e guide` prints it). This skill only says what is true
+Read the e2e skill first (`npx e2e@0.26.1 guide` prints it). This skill only says what is true
 of this app. The config is `e2e.config.ts` (target `web`, tests
 `tests/**/*.e2e.ts`); the bug bash uses `e2e.bugbash.config.ts`.
 
@@ -22,14 +22,14 @@ fixed, not reused.
 ## Doctor
 
 ```bash
-npx e2e list tests/smoke.e2e.ts       # loads the config, starts nothing; exit 0 and four pairs
-npx e2e run tests/smoke.e2e.ts        # starts the app, opens it, pins the Playground heading; exit 0
+npx e2e@0.26.1 list tests/smoke.e2e.ts       # loads the config, starts nothing; exit 0 and four pairs
+npx e2e@0.26.1 run tests/smoke.e2e.ts        # starts the app, opens it, pins the Playground heading; exit 0
 ```
 
 `list` failing is the config or a dependency. `run` failing with
 `APP_ALREADY_RUNNING` is a server of yours on the port, and
 `LOCATOR_NOT_FOUND` on the heading is the app itself. A signed-in check
-is a test that consumes a named session, `npx e2e run
+is a test that consumes a named session, `npx e2e@0.26.1 run
 tests/dashboard.e2e.ts`: selecting it runs the `admin` setup behind it
 and checks the restored signed-in state. Running `tests/auth.setup.e2e.ts` on
 its own selects no test and exits `NO_TESTS`. Run Doctor first whenever

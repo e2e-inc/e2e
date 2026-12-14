@@ -46,17 +46,17 @@ Do not use it for:
    since there is no project:
 
    ```bash
-   claude mcp add --scope user e2e -- npx -y e2e mcp
+   claude mcp add --scope user e2e -- npx -y e2e@0.26.1 mcp
    ```
 
    Codex reads `[mcp_servers.e2e]` with `command = "npx"` and
-   `args = ["-y", "e2e", "mcp"]` from `~/.codex/config.toml`. The tools load
+   `args = ["-y", "e2e@0.26.1", "mcp"]` from `~/.codex/config.toml`. The tools load
    in a new session.
 2. **The engine.** The first `open_session` fails with
    `ENGINE_NOT_INSTALLED` and names the command that installs the engine
    once for every directory. Run the command from the error, which uses
    the server's version for both pins in
-   `npm install --prefix ~/.e2e/engines @e2e-dev/desktop e2e@<version> @e2e-dev/core@<version>`.
+   `npm install --prefix ~/.e2e/engines @e2e-dev/desktop e2e@0.26.1 @e2e-dev/core@0.26.1`.
    Ask the user to run it if your sandbox blocks it. Then open again.
    If an import from `~/.e2e/engines` fails, run the refresh command from
    the error; if the server is older than `e2e` 0.27.0 and omits one,
@@ -67,7 +67,7 @@ Do not use it for:
 3. **The OS.** Read the reference for this OS for its permissions and limits.
    When `open_session` fails with `ENGINE_FAILURE`, its message names what is
    missing. In an e2e project whose config has a desktop target,
-   `npx e2e doctor` checks the same things; it needs a config, so in a
+   `npx e2e@0.26.1 doctor` checks the same things; it needs a config, so in a
    directory without one, the `open_session` error is the check.
 
 ## Open the app

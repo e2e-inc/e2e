@@ -2,9 +2,9 @@
 
 The engine runs on Windows 10 or later, on x64, from `@e2e-dev/desktop`
 0.2.0. If an older engine fails `open_session` with `UNSUPPORTED_CAPABILITY`,
-update the MCP server first if it is older than `e2e` 0.27.0, then run
-`npm install --prefix ~/.e2e/engines @e2e-dev/desktop@latest e2e@<version> @e2e-dev/core@<version>`
-with the server's version for both pins.
+update the MCP server first if it is older than `e2e` 0.27.0. Then follow
+the engine update instructions in [Set up](../SKILL.md#set-up), using
+the updated server's version for both `e2e` and `@e2e-dev/core`.
 
 ## Name the app
 

@@ -154,7 +154,7 @@ CHARTERS
 while IFS='|' read -r slug target agent charter; do
   [ -n "$slug" ] && printf '%s\0%s\0%s\0%s\0' "$slug" "$target" "$agent" "$charter"
 done < .e2e/bugbash/charters.txt | xargs -0 -n 4 -P 4 sh -c \
-  'npx e2e explore "$4" --config e2e.bugbash.config.ts --target "$2" --agent "$3" --output ".e2e/bugbash/$1" --max-steps 15 --timeout 900000 --video --reporter list,markdown < /dev/null > ".e2e/bugbash/$1.log" 2>&1' _
+  'npx e2e@0.26.1 explore "$4" --config e2e.bugbash.config.ts --target "$2" --agent "$3" --output ".e2e/bugbash/$1" --max-steps 15 --timeout 900000 --video --reporter list,markdown < /dev/null > ".e2e/bugbash/$1.log" 2>&1' _
 ```
 
 `--timeout` ends a charter with its assessment whatever its step count, and
@@ -248,7 +248,7 @@ verify one area after another.
    then the assertions. The wait keeps a broken setup from passing as the
    defect, and keeps the setup goals cached across the failing runs.
 3. Run your repros with the bug-bash config and an output directory of your
-   own, `npx e2e run tests/bugbash/<slug>.e2e.ts --config
+   own, `npx e2e@0.26.1 run tests/bugbash/<slug>.e2e.ts --config
    e2e.bugbash.config.ts --output .e2e/bugbash/verify-<area>` (a run clears
    its output's results, and another subagent may be reading them), then one
    file alone while you fix it. Confirmed when it fails on the
@@ -271,7 +271,7 @@ verify one area after another.
 
 ## 7. Report
 
-Run every repro once, `npx e2e run --tag bugbash --config
+Run every repro once, `npx e2e@0.26.1 run --tag bugbash --config
 e2e.bugbash.config.ts`, so each bug you report still fails. Lead with the confirmed bugs, most severe first. For each: title, path, one
 line of expected against actual, root cause when known, steps, screenshot
 and video paths, repro test, and the charters that found it. Then the
@@ -282,7 +282,7 @@ the areas no charter reached.
 
 The repro tests fail until the bugs are fixed: where the project's `tests`
 glob covers `tests/bugbash/`, its gating run leaves them out
-(`npx e2e run --exclude-tag bugbash`) or they stay uncommitted. Offer to fix
+(`npx e2e@0.26.1 run --exclude-tag bugbash`) or they stay uncommitted. Offer to fix
 each bug: the repro test turning green is the proof, and it stays as the
 regression test with its `bugbash` tag removed.
 

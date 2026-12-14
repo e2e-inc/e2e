@@ -284,8 +284,8 @@ Full reference: docs/cache.mdx.
 ## Inspect what the model did
 
 ```bash
-npx e2e run tests/checkout.e2e.ts --debug      # step table, transcripts as artifacts
-npx e2e run tests/checkout.e2e.ts --ai-trace   # writes .e2e/ai-trace.json
+npx e2e@0.26.1 run tests/checkout.e2e.ts --debug      # step table, transcripts as artifacts
+npx e2e@0.26.1 run tests/checkout.e2e.ts --ai-trace   # writes .e2e/ai-trace.json
 npx unbox-ai runs .e2e/ai-trace.json           # one line per agent step
 ```
 

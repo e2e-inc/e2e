@@ -7,7 +7,7 @@ https://e2e.com/docs/<path>.
 `e2e mcp` serves a project's live app to a coding agent over MCP (stdio). The
 coding agent drives the app the way the testing agent does, writes a test
 as it walks the flow, and checks its locators and runs its lines before
-writing them. Tests run with `npx e2e run` (topics `running` and
+writing them. Tests run with `npx e2e@0.26.1 run` (topics `running` and
 `debugging`); to fix one failing test, a session can run it and stop on the
 screen where it failed.
 
@@ -31,18 +31,18 @@ an existing registration, and start the MCP client in the project so the
 command uses the installed e2e version. Use the project's package manager: `pnpm
 exec e2e mcp` in a pnpm project (`npx` fails there with `EBADDEVENGINES`
 when `devEngines` pins pnpm, and the client shows only `Connection
-closed`), `yarn exec e2e mcp` with Yarn (`yarn --silent exec -- e2e mcp` on Yarn 1), `bunx e2e mcp` with Bun.
+closed`), `yarn exec e2e mcp` with Yarn (`yarn --silent exec -- e2e mcp` on Yarn 1), `bunx e2e@0.26.1 mcp` with Bun.
 By hand, without the plugin, for Claude Code:
 
 ```bash
-claude mcp add --scope project e2e -- npx e2e mcp
+claude mcp add --scope project e2e -- npx e2e@0.26.1 mcp
 ```
 
 Or in the client's project config (`.mcp.json`, `.cursor/mcp.json`,
 `.vscode/mcp.json`):
 
 ```json
-{ "mcpServers": { "e2e": { "command": "npx", "args": ["e2e", "mcp"] } } }
+{ "mcpServers": { "e2e": { "command": "npx", "args": ["e2e@0.26.1", "mcp"] } } }
 ```
 
 Codex reads `[mcp_servers.e2e]` from `.codex/config.toml` in a trusted
@@ -154,7 +154,7 @@ screen looks: `run_code` reads the accessibility tree, not pixels.
 ## Workflow
 
 1. Read topic `writing-tests` before you write or edit any test
-   (`e2e://guide/writing-tests`, or `npx e2e guide writing-tests`). Then,
+   (`e2e://guide/writing-tests`, or `npx e2e@0.26.1 guide writing-tests`). Then,
    before `open_session`, create `tests/<feature>.e2e.ts` (its "Structure"
    section) with its imports, the feature's `describe(...)`, a `test(...)`
    titled with the one behavior it verifies, and the call that opens the
@@ -226,7 +226,7 @@ screen looks: `run_code` reads the accessibility tree, not pixels.
    the top: each test's checks sit together at its end, each title names one
    outcome, no locator is written out twice in one test, and no block of
    steps repeats across tests (topic `writing-tests`, "Structure").
-4. Run only that test: `npx e2e run tests/<feature>.e2e.ts:<line>` (topic
+4. Run only that test: `npx e2e@0.26.1 run tests/<feature>.e2e.ts:<line>` (topic
    `debugging`, "Rerunning a test while you fix it"). On a failure, fix from
    the run's failure block and the trace page, then rerun the same way. To
    see a screen the evidence leaves out, go straight to it instead of
@@ -247,7 +247,7 @@ target, `run_code` with `context` and the engine's members on it
 included, and its `test_lines` belong at the pause point of the
 held test.
 `close_session` detaches and leaves the test held; Enter, or
-`npx e2e run --step next`, resumes the test and ends the attachment.
+`npx e2e@0.26.1 run --step next`, resumes the test and ends the attachment.
 
 ## Fixing a failing test
 
@@ -268,7 +268,7 @@ session runs the test and stops where it failed:
 4. To rerun, `close_session`, then `open_session {test}` again: it loads the
    edited test fresh and stops on the next failure, or on the final screen.
 5. `close_session`, then confirm once with
-   `npx e2e run tests/<feature>.e2e.ts:<line>`.
+   `npx e2e@0.26.1 run tests/<feature>.e2e.ts:<line>`.
 
 `afterEach` hooks and fixture teardown wait for `close_session`. A test in a
 serial group, one that starts from a setup test's `session`, or one that

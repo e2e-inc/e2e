@@ -101,7 +101,7 @@ Full reference: docs/reference/errors.mdx.
 | `--ai-trace`, then `npx unbox-ai runs .e2e/ai-trace.json` | What the model saw and called |
 | `--video=retain-on-failure` | Watch the failed attempt |
 | `command.log: '.e2e/logs/app.log'` | The app's output when it never gets ready or errors mid-test |
-| `CI=1 npx e2e run` | Reproduce CI-only behaviour (topic `running`) |
+| `CI=1 npx e2e@0.26.1 run` | Reproduce CI-only behaviour (topic `running`) |
 
 ## Flaky tests
 
@@ -117,7 +117,7 @@ Full reference: docs/reference/errors.mdx.
   previous page.
 - An agent judgment asserts exact phrasing: judge the fact, add a
   deterministic `expect` beside it.
-- Measure a fix: `npx e2e run <file> --repeat-each 10 --retries 0`
+- Measure a fix: `npx e2e@0.26.1 run <file> --repeat-each 10 --retries 0`
   (`--no-cache` for agent steps); the `Repeats` row names each unstable
   test's failed runs.
 
@@ -134,7 +134,7 @@ blocked agent step (`AUTH_CREDENTIAL_UNAVAILABLE`, `ENVIRONMENT_UNAVAILABLE`,
 When e2e itself breaks (`bug`), misleads you (`docs`), or lacks a needed
 capability (`feature`), offer to report it once after working around it or
 giving up. Never report app failures, one-off issues, or outdated e2e versions
-(upgrade with `npx e2e@latest upgrade` first). Search
+(upgrade with `npx e2e@0.26.1 upgrade` first). Search
 [existing issues](https://github.com/e2e-inc/e2e/issues) first
 (`gh issue list -R e2e-inc/e2e --search "<words>"`), and comment on a match
 instead of sending a new report. Never file the issue yourself.
@@ -146,7 +146,7 @@ only with approval. Never include app content, test files, private URLs, or
 credentials.
 
 ```bash
-npx e2e feedback --type bug -m "<one or two sentences>" \
+npx e2e@0.26.1 feedback --type bug -m "<one or two sentences>" \
   --repro "<steps that reproduce it every time>" --error-code LOCATOR_AMBIGUOUS \
   --task "<what you were doing>" --expected "<...>" --actual "<error message>" \
   --approach "<what you tried>" --command "<e2e command>" --agent "<agent / model>"
