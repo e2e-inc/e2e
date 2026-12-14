@@ -200,7 +200,7 @@ These appear in terminal output and in the report as plain string codes.
 | `WORKER_PROTOCOL` | A worker reported the wrong unit or an attempt overlapped a live attempt. In `@e2e-dev/core`, `context.create()` after a context's cleanup failed and retired its worker | infrastructure | 3 |
 | `SESSION_KEY_INVALID` | A worker received a session key that is not 32 bytes. Packaging or IPC fault. | infrastructure | 3 |
 | `REPORT_WRITE_FAILED` | `report.json` or `ai-trace.json` could not be written. Recorded as a run error; the in-memory outcome is still complete. A `junit.xml`, `summary.md`, or `ctrf.json` that could not be written is a line on its reporter's stderr instead | infrastructure | 3 |
-| `EVALUATE_FAILED` | `screen.evaluate` threw inside the page, or `app.evaluate` in the main process on `@e2e-dev/electron`, where `window.evaluate` threw in a window's page too, a page timer threw while `context.clock` ran it, or the page deleted or replaced a JavaScript built-in (such as `Map`) that the engine's in-page code needs, which fails later evaluates and locators (`@e2e-dev/web`) | test | 1 |
+| `EVALUATE_FAILED` | `screen.evaluate` threw inside the page, or `app.evaluate` in the main process on `@e2e-dev/electron`, where `screen.evaluate` runs in a window's page, a page timer threw while `context.clock` ran it, or the page deleted or replaced a JavaScript built-in (such as `Map`) that the engine's in-page code needs, which fails later evaluates and locators (`@e2e-dev/web`) | test | 1 |
 | `INTERRUPTED` | A user or CI signal aborted the run. A test cut short by `--max-failures` or the time limit also ends with this code, and its message names the limit; that run exits 1, not 130 | interrupted | 130 |
 
 #### Test code errors

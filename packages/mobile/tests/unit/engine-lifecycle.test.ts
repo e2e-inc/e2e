@@ -68,12 +68,12 @@ describe('lifecycle', () => {
     await expect(handle.observe!({}, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await handle.openApp!({ launchArguments: ['-flag'] }, operation());
     expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Settings', platform: 'ios', relaunch: true, launchArgs: ['-flag'] });
-    // Another app opens with device.openApp; app.open() takes no app.
+    // Opening another app never changes which app close() targets.
     await extension.aliases!.device.openApp('com.apple.Preferences');
     expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'com.apple.Preferences', platform: 'ios' });
     await handle.closeApp!(operation());
     expect(h.fake.lastArgs('apps.close')).toMatchObject({ app: 'Settings' });
-    await expect(handle.openApp!({ app: 'com.apple.Preferences' }, operation())).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(handle.openApp!({ app: '' }, operation())).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await handle.dispose(cleanup());
 
     // Nothing pinned: nothing to launch.
@@ -82,6 +82,29 @@ describe('lifecycle', () => {
     const bare = await unpinned.open();
     await expect(bare.openApp!(undefined, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(unpinned.fake.methods()).not.toContain('apps.open');
+  });
+
+  it('opens another app for one call and guards launch options per app', async () => {
+    const h = harness();
+    await h.start();
+    const handle = await h.open();
+    const app = 'com.example.other';
+    await handle.openApp!(undefined, operation());
+    await handle.openApp!({ app }, operation());
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ app, relaunch: true });
+    await expect(handle.openApp!({ app, permissions: 'all' }, operation())).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(handle.openApp!({ app, launchArguments: ['-flag'] }, operation())).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await handle.openApp!({ app, restart: true, permissions: 'all', launchArguments: ['-flag'] }, operation());
+    expect(h.fake.lastArgs('settings.update')).toMatchObject({ app, permission: 'all', state: 'grant' });
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ app, relaunch: true, launchArgs: ['-flag'] });
+    await handle.closeApp!(operation());
+    expect(h.fake.lastArgs('apps.close')).toMatchObject({ app: 'Settings' });
+    await handle.openApp!(undefined, operation());
+    expect(h.fake.lastArgs('apps.open')).toMatchObject({ app: 'Settings', relaunch: true });
+    await handle.openApp!({ app }, operation());
+    await handle.reset!(operation());
+    expect(h.fake.lastArgs('settings.update')).toMatchObject({ setting: 'clear-app-state', app: 'Settings' });
+    await handle.dispose(cleanup());
   });
 
   it('leaves the app closed after a storage clear, so app.open() launches it fresh again', async () => {

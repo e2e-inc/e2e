@@ -448,7 +448,9 @@ await screen.navigate('https://example.com/login', { timeout: 60_000 }); // defa
 ```
 
 On [web](/reference/web#navigate) and [bidi](/bidi#what-the-browser-covers) it
-waits for the page to load. The only option is `timeout`.
+waits for `DOMContentLoaded`, as does the initial navigation in `app.open()`.
+Images may still be loading. Use a locator to wait for the control you need.
+The only option is `timeout`.
 
 On a browser it opens the first tab if it was closed or never opened. It opens
 the app as [`app.open()`](/reference/app#open) does. On a device, a path

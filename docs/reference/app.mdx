@@ -38,7 +38,8 @@ Opens the app. On web and bidi the first call opens `app.url`. Calling it
 again activates the first tab and keeps its current URL. To go home, call
 `screen.navigate('/')`.
 
-On mobile, calling `app.open()` again brings the pinned app forward.
+On mobile, [`app.open({ app })`](/reference/mobile#open) opens another installed
+app for one call. Plain `app.open()` brings the pinned app forward.
 On Electron and desktop, it returns without changing focus if the app is
 already running.
 
@@ -142,20 +143,23 @@ await app.open();
 
 ## Migration
 
-In `e2e` 0.27.0, `app.open()` takes options. Passing a path from JavaScript
+In `e2e` 0.27.0, `app.open()` takes options. Passing a path at runtime
 throws `INVALID_ARGUMENT`. Web, BiDi, and mobile support `screen.navigate()`
 and `screen.back()`. Electron and desktop reject both with `UNSUPPORTED_CAPABILITY`.
 
+On a browser, `screen` stays on the first tab. To navigate or go back on a
+different tab, call the method on its screen from `context.screens()`.
+
 | Removed from `App` | Replacement |
 | --- | --- |
-| `app.open(path)` | [`screen.navigate(path)`](/reference/screen#screen-navigate) |
+| `app.open(path)` | [`screen.navigate(path)`](/reference/screen#screen-navigate) on web, BiDi, and mobile. |
 | `app.restart()` | `app.open({ restart: true })` |
 | `app.clearState()` | [`context.storage.clear()`](/reference/context#storage), then `app.open()` |
-| `app.back()` | [`screen.back()`](/reference/screen#screen-back) |
+| `app.back()` | [`screen.back()`](/reference/screen#screen-back) on web, BiDi, and mobile. Electron has no replacement. |
 | `app.screenshot()` | [`screen.screenshot()`](/reference/screen#screen-screenshot) |
 | `app.startRecording()` | [`screen.startRecording()`](/reference/screen#screen-startrecording) |
 | `app.stopRecording()` | [`screen.stopRecording()`](/reference/screen#screen-stoprecording) |
-| `app.baseUrl` | Only on `WebApp` and `BidiApp`. Import `test` from `@e2e-dev/web` or `@e2e-dev/bidi`. |
+| `app.baseUrl` | Only on `WebApp` and `BidiApp`. Import `test` from `@e2e-dev/web` or `@e2e-dev/bidi`, or use `createTest(config)`. |
 
 ## Types
 

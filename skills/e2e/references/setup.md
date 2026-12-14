@@ -332,7 +332,9 @@ export default {
   "Sign-in sessions").
 - `test` from `@e2e-dev/mobile` types the device methods on `context`
   (`setPermission`, `setNetwork`, `clearKeychain`, and more),
-  `app.install()`, and `screen.navigate(link)`.
+  `app.install()`, and `screen.navigate(link)`. To open another installed
+  app for one call, use `app.open({ app: 'com.apple.Preferences' })`.
+  Plain `app.open()` returns to the pinned app.
   Portable suites declare `platforms: ['ios', 'android']`; a check for one
   platform takes `{ platforms: ['ios'] }`.
 - Raising `mobile()`'s `transition` gives moving controls longer to settle.

@@ -396,7 +396,8 @@ test.describe('page keyboard', { platforms: ['web'], tags: ['playwright'] }, () 
   test('should throw on unknown keys, and press a character no US key types', async ({ screen }) => {
     await screen.navigate('/empty.html');
     const error = await screen.keyboard.press('NotARealKey').catch((caught: Error) => caught);
-    expect((error as Error).message).toContain('Unknown key: "NotARealKey"');
+    expect((error as Error).message).toContain('Unknown key');
+    expect((error as Error).message).not.toContain('NotARealKey');
     expect(error).toMatchObject({ code: 'INVALID_ARGUMENT' });
 
     // Unlike Playwright's, it presses a character off the US layout as a key event of its own, as locator.press does.

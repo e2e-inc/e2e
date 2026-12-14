@@ -157,7 +157,13 @@ export class AppProcess {
     let observedQuit = false;
     while (this.app === app) {
       budget.check();
-      const quitting = await answerWithin(main.evaluate(() => Reflect.get(globalThis, Symbol.for('e2e.quitting')) === true, undefined), Math.min(ANSWER_MS, budget.deadline.remaining()));
+      const probe = main.evaluate(() => Reflect.get(globalThis, Symbol.for('e2e.quitting')) === true, undefined).catch(async (cause: unknown) => {
+        // The inspector can disconnect before the first probe, while the process is still exiting.
+        if (!closedWindow(cause)) throw cause;
+        await app.process.exited;
+        return false;
+      });
+      const quitting = await answerWithin(probe, Math.min(ANSWER_MS, budget.deadline.remaining()));
       if (quitting === false || (quitting === undefined && !observedQuit)) break;
       observedQuit = true;
       if (await answerWithin(app.process.exited, Math.min(100, budget.deadline.remaining())) !== undefined) break;

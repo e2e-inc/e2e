@@ -1,5 +1,5 @@
 import { types } from 'node:util';
-import { timeoutOption, ConfigurationError, TestError, type EngineStepFactory } from '@e2e-dev/core/engine';
+import { rejectUnknownOptions, timeoutOption, ConfigurationError, TestError, type EngineStepFactory } from '@e2e-dev/core/engine';
 import type { DialogHandler } from './dialogs.ts';
 import { holdsSecret } from './fixture-arguments.ts';
 import type { ElectronApp, ElectronContextMembers, ElectronExtension, ElectronMainModule, ElectronMenu, ElectronMetadata } from './fixtures.ts';
@@ -18,7 +18,8 @@ export function electronExtension(surface: ElectronSurface, step: EngineStepFact
     items: step({ name: 'app.menu.items' }, (call) => surface.menuItems(call)),
     click: step(
       { name: 'app.menu.click', label: (path: readonly (string | RegExp)[]) => (Array.isArray(path) ? path.map(String).join(' > ') : ''), timeout: (_path, options?: { readonly timeout?: number }) => timeoutOption(options) },
-      async (call, path: readonly (string | RegExp)[], _options?: { readonly timeout?: number }) => {
+      async (call, path: readonly (string | RegExp)[], options?: { readonly timeout?: number }) => {
+        rejectUnknownOptions('app.menu.click', options, ['timeout']);
         // `Array.from` reads a hole as undefined, which `every` would skip.
         if (!Array.isArray(path) || path.length === 0 || !Array.from(path).every(isPattern)) {
           throw new TestError('INVALID_ARGUMENT', `app.menu.click() takes the item's path from the menu bar down, a string or a RegExp per level: ['File', 'Save']`);
@@ -35,7 +36,8 @@ export function electronExtension(surface: ElectronSurface, step: EngineStepFact
     evaluate: <R, A>(fn: (electron: ElectronMainModule, arg: A) => R | Promise<R>, arg?: A): Promise<R> => evaluate(fn as (electron: ElectronMainModule, arg: unknown) => unknown, arg) as Promise<R>,
   };
   const context: ElectronContextMembers = {
-    waitForDownload: step({ name: 'context.waitForDownload', timeout: (_trigger, options?: { readonly timeout?: number }) => timeoutOption(options) }, async (call, trigger: () => Promise<void>, _options?: { readonly timeout?: number }) => {
+    waitForDownload: step({ name: 'context.waitForDownload', timeout: (_trigger, options?: { readonly timeout?: number }) => timeoutOption(options) }, async (call, trigger: () => Promise<void>, options?: { readonly timeout?: number }) => {
+      rejectUnknownOptions('context.waitForDownload', options, ['timeout']);
       if (typeof trigger !== 'function') throw new TestError('INVALID_ARGUMENT', 'context.waitForDownload() takes the function that starts the download');
       const file = await surface.waitForDownload(trigger, call);
       return { path: file.path, suggestedFilename: file.suggestedFilename };

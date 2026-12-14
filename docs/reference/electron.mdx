@@ -264,6 +264,9 @@ Neither layer can set `ELECTRON_RUN_AS_NODE` or `NODE_OPTIONS`.
 
 Available from `@e2e-dev/electron` 0.2.0. Use `app` to launch and close the
 app, access its data directory and menu, and run code in the main process.
+When migrating from `e2e` 0.26.1, replace the removed `electron` fixture with
+`app` for the process, `context` for shared events, and `screen` for a window.
+There is no Electron replacement for `app.back()`.
 
 ```ts
 test('opens on saved settings', async ({ app, screen }) => {
@@ -316,7 +319,7 @@ await app.open({
   launchArguments: ['--skip-onboarding'],
   env: { APP_DATA_PATH: app.userDataDir },
 });
-await app.open({ restart: true }); // fresh, with the same options
+await app.open({ restart: true }); // fresh, with the target's defaults
 ```
 
 | Option | Type | Default |
@@ -330,9 +333,8 @@ await app.open({ restart: true }); // fresh, with the same options
 - `launchArguments` go after the target's `app.launchArguments`.
 - `env` goes over the engine's [`env`](#env). `cwd` replaces the engine's
   [`cwd`](#cwd), absolute or relative to the project root.
-- The options stay for the rest of the test: a later `open()` with none
-  launches with them too. Another set replaces them; it does not add to
-  them.
+- Overrides apply to one launch. Both `app.open()` after a close and
+  `app.open({ restart: true })` use the target's defaults.
 - With the app running, `launchArguments`, `env`, and `cwd` need
   `restart: true`.
 
@@ -359,8 +361,7 @@ await app.close();
 await app.open(); // fresh, on the same user-data directory
 ```
 
-Quits the app. Its `userDataDir` and the launch options stay for the next
-`app.open()`. Until then, screen reads fail with `APP_NOT_OPEN`.
+Quits the app and keeps `userDataDir` for the next `app.open()`. Until then, screen reads fail with `APP_NOT_OPEN`.
 
 #### `userDataDir`
 
@@ -725,8 +726,7 @@ waitForURL(url: string | RegExp, options?: { timeout?: number }): Promise<void>;
 await screen.waitForURL(/\/workspace\/[^/]+\/debug$/);
 ```
 
-- Waits for this screen's window's URL, polling until `timeout` or else the
-  [`expect.timeout`](/reference/config#expect-timeout).
+- Waits for this window's URL until `timeout` or the test deadline.
 - A string is an absolute URL, compared as one. An Electron app has no base
   URL, so a string with no scheme is refused. A string is never a glob: use a
   `RegExp` for a pattern.
@@ -799,7 +799,7 @@ await settings.reload();
 | `isClosed()` | `Promise<boolean>` |
 | `activate()` | `Promise<void>` |
 | `evaluate(fn, arg?)` | `Promise<R>` |
-| `reload()` | `Promise<void>` |
+| `reload(options?: ActionOptions)` | `Promise<void>` |
 | `close()` | `Promise<void>` |
 
 - `title()` returns the document's title, or the OS window's when the
@@ -807,7 +807,8 @@ await settings.reload();
 - `evaluate()` runs `fn` in the window's page, where the app's own globals
   are. It follows the rules of [`app.evaluate`](#evaluate): `fn` is sent
   as text, and `arg` and the result are plain JSON.
-- `reload()` resolves once the document has loaded again. A `beforeunload`
+- `reload({ timeout })` waits for the document to load again. It defaults
+  to the test's timeout. A `beforeunload`
   guard that cancels the unload is not bypassed, and `reload()` times out
   with `ACTION_FAILED`.
 - `close()` closes the window past any `beforeunload` guard, the app's last

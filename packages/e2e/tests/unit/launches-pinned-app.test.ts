@@ -37,6 +37,10 @@ function session(canOpen: boolean, verbs: readonly GrammarVerb[]): Pick<TargetSe
 const browser = session(true, ['navigate']);
 
 describe('launchesPinnedApp', () => {
+  it('uses openApp for a configured URL when the handle cannot navigate', () => {
+    expect(launchesPinnedApp(target({ url: 'https://app.example.com' }), session(true, []))).toBe(true);
+  });
+
   it('leaves a browser with no URL alone: it restarts, but has nothing to open', () => {
     expect(launchesPinnedApp(target(), browser)).toBe(false);
   });

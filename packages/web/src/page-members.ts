@@ -97,7 +97,7 @@ export function pageMembers(surface: PlaywrightSurface, step: EngineStepFactory,
 export function gotoStep(surface: PlaywrightSurface, step: EngineStepFactory) {
   const name = 'browser.goto';
   return step<[url: string, options?: unknown], void>(
-    { name, label: (url) => navigationLabel(url, surface.worker.app.base?.href), timeout: (_url, options) => timeoutOption(options) ?? 'lifecycle' },
+    { name, label: (url) => navigationLabel(url, surface.worker.app.base?.href), timeout: (_url, options) => timeoutOption(options) ?? 'navigation' },
     async (call, url, options) => {
       if (typeof url !== 'string') throw new TestError('INVALID_ARGUMENT', `${name} takes the URL to open, as a string`);
       if (options !== undefined && (typeof options !== 'object' || options === null)) throw new TestError('INVALID_ARGUMENT', `${name} options must be a plain object`);
@@ -117,7 +117,7 @@ const NAVIGATION_EVENTS: readonly NavigationEvent[] = ['load', 'domcontentloaded
 /** A history step on the tab the call names, or the shown tab for browser calls. */
 export function historyStep(surface: PlaywrightSurface, step: EngineStepFactory, name: string, run: (page: Page, call: EngineCall) => Promise<unknown>) {
   // Through `acted`, as `back` is: a traced run keeps the screen the navigation led to.
-  return step<[options?: ActionOptions], void>({ name, timeout: (options) => timeoutOption(options) ?? 'lifecycle' }, async (call, options) => {
+  return step<[options?: ActionOptions], void>({ name, timeout: (options) => timeoutOption(options) ?? 'navigation' }, async (call, options) => {
     rejectUnknownOptions(name, options, ['timeout']);
     await surface.acted(call, surface.guard(call, 'navigation', (operation) => surface.navigating(operation, (page) => run(page, operation))));
   });
@@ -152,7 +152,7 @@ async function sendKey(api: string, send: () => Promise<void>): Promise<void> {
     await send();
   } catch (cause) {
     if (cause instanceof Error && UNKNOWN_KEY_PATTERN.test(cause.message)) {
-      throw new TestError('INVALID_ARGUMENT', `${api}: ${cause.message.replace(/^.*?(Unknown key:)/s, '$1')}; name a key such as "Enter", "Digit5", or "ControlOrMeta+KeyA"`, { cause });
+      throw new TestError('INVALID_ARGUMENT', `${api}: Unknown key; name a key such as "Enter", "Digit5", or "ControlOrMeta+KeyA"`);
     }
     throw cause;
   }

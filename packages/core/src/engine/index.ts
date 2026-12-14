@@ -913,7 +913,7 @@ export type EngineExtension<
   /**
    * The deprecated top-level fixtures the engine keeps for tests written
    * before its members moved onto `context`: `{ browser }` makes
-   * `({ browser })` and `session.browser` read that object. Only the names
+   * `({ browser })` read that object in a test. Only the names
    * in `DeprecatedContextAlias`; a new engine declares none.
    */
   readonly aliases?: Aliases;
@@ -938,15 +938,15 @@ export type EngineStepFactory = <Args extends unknown[], Result>(
 
 /**
  * A step's budget: the harness's action, assertion, or test timeout, the
- * lifecycle timeout of a navigation or an `app.open()` (what `launch({ timeout })`
- * sets, else the config's `timeout`, bounded by the test's), milliseconds,
- * or `false` when the step owns its deadline.
+ * lifecycle timeout (`launch({ timeout })` or the config's `timeout`), or the
+ * navigation timeout (defaults to lifecycle). Both are capped by the test.
+ * A number sets milliseconds and `false` lets the step own its deadline.
  */
-export type EngineStepBudget = 'action' | 'assertion' | 'lifecycle' | 'test' | number | false;
+export type EngineStepBudget = 'action' | 'assertion' | 'lifecycle' | 'navigation' | 'test' | number | false;
 
 /** How one step `EngineStepFactory` builds is recorded and budgeted. */
 export interface EngineStepOptions<Args extends unknown[]> {
-  /** The step's API name in reports and traces, such as `context.goto`. */
+  /** The step's API name in reports and traces, such as `screen.navigate`. */
   readonly name: string;
   /** Step kind in reports and traces; `resource` by default. */
   readonly kind?: 'resource' | 'assertion';
@@ -958,7 +958,7 @@ export interface EngineStepOptions<Args extends unknown[]> {
    * The step's budget: one of the harness's (`action` by default), a number
    * of milliseconds, `false` when the step owns its deadline, or a function
    * of the arguments returning one of those (undefined: the action timeout),
-   * such as `(url, options) => options?.timeout ?? 'lifecycle'`. A step whose
+   * such as `(url, options) => options?.timeout ?? 'navigation'`. A step whose
    * arguments ask for time on top of the action (a paced `keyboard.type`)
    * returns `'test'` for them.
    */

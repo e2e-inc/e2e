@@ -27,7 +27,7 @@ import {
 import type { Budget } from './budget.ts';
 import { unsupported } from './errors.ts';
 import { decodeEvaluation, evaluationDeclaration, localValue, pageFunctionSource } from './evaluation.ts';
-import type { BidiContextExpectation, BidiKeyboard, BidiScreenMembers, FrameScreen } from './fixtures.ts';
+import type { BidiExpectation, BidiKeyboard, BidiScreenMembers, FrameScreen } from './fixtures.ts';
 import { hasKey } from './input.ts';
 import type { BidiSurface } from './surface.ts';
 import type { Tab } from './tab.ts';
@@ -45,10 +45,10 @@ function requireSelector(method: string, selector: unknown): string {
 }
 
 /** The page members of one screen, on that screen's tab whichever one is shown: its page calls, history, mouse, and selector queries. */
-export function screenMembers(surface: BidiSurface, screen: ScreenScope, step: EngineStepFactory): Omit<BidiScreenMembers, 'keyboard' | 'waitForURL' | keyof Expectable<BidiContextExpectation>> {
-  /** A history step of the call's tab: the lifecycle budget unless its options name one. */
+export function screenMembers(surface: BidiSurface, screen: ScreenScope, step: EngineStepFactory): Omit<BidiScreenMembers, 'keyboard' | 'waitForURL' | keyof Expectable<BidiExpectation>> {
+  /** A history step of the call's tab: the navigation budget unless its options name one. */
   const history = (name: 'reload' | 'forward', run: (tab: Tab, call: EngineCall) => Promise<void>) =>
-    step<[options?: Options], void>({ name: `screen.${name}`, timeout: (options) => timeoutOption(options) ?? 'lifecycle' }, async (call, options) => {
+    step<[options?: Options], void>({ name: `screen.${name}`, timeout: (options) => timeoutOption(options) ?? 'navigation' }, async (call, options) => {
       rejectUnknownOptions(`screen.${name}`, options, ['timeout']);
       await run(surface.tabFor(call), call);
     });
@@ -79,7 +79,7 @@ export function screenMembers(surface: BidiSurface, screen: ScreenScope, step: E
   };
 }
 
-/** A read of the URL of the tab the call names, recorded as `api`: `screen.url`, or `context.url` for the shown tab. */
+/** A read of the URL of the tab the call names, recorded as `screen.url`. */
 function currentUrl(surface: BidiSurface, step: EngineStepFactory, api: string): () => Promise<string> {
   return step({ name: api }, async (call) => await surface.currentUrl(surface.tabFor(call), call));
 }

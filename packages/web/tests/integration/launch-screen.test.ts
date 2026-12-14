@@ -24,6 +24,10 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     server = createServer((request, response) => {
       if (request.url === '/hangs') return;
       response.setHeader('content-type', 'text/html; charset=utf-8');
+      if (request.url === '/stalled') {
+        response.end('<title>Ready</title><img src="/hangs">');
+        return;
+      }
       response.end('<!doctype html><title>Form</title><input aria-label="Name">');
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -43,6 +47,8 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await expect(context.app.open()).rejects.toMatchObject({ code: 'APP_UNREACHABLE' });
+      await expect(context.screen.title()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+      expect(await context.screens()).toHaveLength(0);
       await new Promise<void>((resolve) => server.listen(Number(new URL(url).port), '127.0.0.1', resolve));
       await context.app.open();
       expect(await context.screen.url()).toBe(`${url}/`);
@@ -53,6 +59,17 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     } finally {
       await context.close();
     }
+  });
+
+  it('opens and navigates past a stalled image and hides unrecognized key text', async () => {
+    await using context = await launch(web(), { app: { url: `${url}/stalled` } });
+    await context.app.open({ timeout: 5_000 });
+    expect(await context.screen.title()).toBe('Ready');
+    await context.screen.navigate('/stalled', { timeout: 5_000 });
+    expect(await context.screen.title()).toBe('Ready');
+    const failure = context.screen.keyboard.press('Hunter22');
+    await expect(failure).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.not.stringContaining('Hunter22') });
+    await expect(failure).rejects.not.toHaveProperty('cause');
   });
 
   it('fails screen.navigate() and the history steps at the launch timeout', async () => {

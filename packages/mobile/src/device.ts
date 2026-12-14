@@ -6,7 +6,7 @@
  */
 
 import type { AgentDeviceClient as DeviceSessionClient } from 'agent-device';
-import { customLocator, parseKey, TestError, type EngineCall, type EngineStepFactory, type Locator, type RevocableHandle, type ScreenScope, type ViewportSize } from '@e2e-dev/core/engine';
+import { customLocator, guardKeyboard, parseKey, TestError, type EngineCall, type EngineStepFactory, type Locator, type RevocableHandle, type ScreenScope, type ViewportSize } from '@e2e-dev/core/engine';
 import { appLabel } from './links.ts';
 import { pressRemote, requireRemoteKey, type RemoteKey } from './remote.ts';
 import { pressButton, requireHardwareButton, type HardwareButton } from './buttons.ts';
@@ -189,7 +189,7 @@ export interface Device {
    * target's `app.launchArguments` and `app.permissions` apply to a
    * `relaunch` of the pinned app, and to no foreground-only open. Open the
    * pinned app with `app.open()`.
-   * @deprecated Use `app.open()` for the pinned app or `screen.navigate(url, { app })` for a link.
+   * @deprecated Use `app.open({ app })` for another app or `screen.navigate(url, { app })` for a link.
    */
   openApp(app: string, options?: OpenAppOptions): Promise<void>;
   /**
@@ -398,11 +398,13 @@ export function deviceMetadata(held: RevocableHandle<AgentDeviceSurface>): Mobil
  * dispose fails with `INVALID_STATE` rather than driving the next handle.
  */
 export function createDevice(held: RevocableHandle<AgentDeviceSurface>, step: EngineStepFactory, screen: ScreenScope): Device {
-  const resource = <Args extends unknown[], Result>(
+  const stepsFor = (owner: 'device' | 'context') => <Args extends unknown[], Result>(
     name: string,
     run: (call: EngineCall, ...args: Args) => Promise<Result>,
     label?: (...args: Args) => string,
-  ): ((...args: Args) => Promise<Result>) => step<Args, Result>({ name: `context.${name}`, ...(label === undefined ? {} : { label }) }, run);
+  ): ((...args: Args) => Promise<Result>) => step<Args, Result>({ name: `${owner}.${name}`, ...(label === undefined ? {} : { label }) }, run);
+  const resource = stepsFor('context');
+  const legacy = stepsFor('device');
   const setting = (call: EngineCall, label: string, update: (client: DeviceSessionClient) => Promise<unknown>): Promise<unknown> =>
     held.value.command(label, update, call.signal);
   return {
@@ -487,8 +489,8 @@ export function createDevice(held: RevocableHandle<AgentDeviceSurface>, step: En
     home: resource('home', async (call) => {
       await held.value.screenCommand('context.home', (client) => client.command.home(held.value.selection()), call.signal);
     }),
-    back: resource('back', async (call) => {
-      await held.value.screenCommand('context.back', (client) => client.command.back({ ...held.value.settleOptions }), call.signal);
+    back: legacy('back', async (call) => {
+      await held.value.screenCommand('device.back', (client) => client.command.back({ ...held.value.settleOptions }), call.signal);
     }),
     pressRemote: resource('pressRemote', async (call, key: RemoteKey) => {
       requireRemoteKey(key);
@@ -513,23 +515,23 @@ export function createDevice(held: RevocableHandle<AgentDeviceSurface>, step: En
     alert: resource('alert', async (call, action: 'accept' | 'dismiss') => {
       await held.value.screenCommand('context.alert', (client) => client.command.alert({ ...held.value.selection(), action }), call.signal);
     }, (action) => action),
-    dismissKeyboard: resource('dismissKeyboard', (call) => held.value.dismissKeyboard(call.signal, held.value.inputBudget('context.dismissKeyboard', call))),
-    isKeyboardShown: resource('isKeyboardShown', (call) => held.value.keyboardShown(call.signal, held.value.inputBudget('context.isKeyboardShown', call))),
-    keyboard: {
-      type: resource('keyboard.type', async (call, text: string) => {
-        if (typeof text !== 'string') throw new TestError('INVALID_ARGUMENT', 'context.keyboard.type(text): text must be a string; fill a Secret into its field with locator.fill');
-        await held.value.typeText(text, { replace: false }, call, held.value.inputBudget('context.keyboard.type', call));
+    dismissKeyboard: legacy('dismissKeyboard', (call) => held.value.dismissKeyboard(call.signal, held.value.inputBudget('device.dismissKeyboard', call))),
+    isKeyboardShown: legacy('isKeyboardShown', (call) => held.value.keyboardShown(call.signal, held.value.inputBudget('device.isKeyboardShown', call))),
+    keyboard: guardKeyboard({
+      type: legacy('keyboard.type', async (call, text: string) => {
+        if (typeof text !== 'string') throw new TestError('INVALID_ARGUMENT', 'device.keyboard.type(text): text must be a string; fill a Secret into its field with locator.fill');
+        await held.value.typeText(text, { replace: false }, call, held.value.inputBudget('device.keyboard.type', call));
       }, (text) => (typeof text === 'string' ? `${text.length} chars` : typeof text)),
-      press: resource('keyboard.press', async (call, key: string) => {
+      press: legacy('keyboard.press', async (call, key: string) => {
         if (typeof key !== 'string' || parseKey(key) === undefined) {
           throw new TestError(
             'INVALID_ARGUMENT',
-            `context.keyboard.press(${typeof key === 'string' ? `a string of ${key.length} chars` : typeof key}): not a key; press Enter, Space, Backspace, or one character`,
+            `device.keyboard.press(${typeof key === 'string' ? `a string of ${key.length} chars` : typeof key}): not a key; press Enter, Space, Backspace, or one character`,
           );
         }
-        await held.value.pressFocusedKey(key, call, held.value.inputBudget('context.keyboard.press', call));
+        await held.value.pressFocusedKey(key, call, held.value.inputBudget('device.keyboard.press', call));
       }, pressLabel),
-    },
+    }, 'device'),
     clipboard: resource('clipboard', async (call) => {
       const result = await held.value.command('context.clipboard', (client) => client.command.clipboard({ ...held.value.selection(), action: 'read' }), call.signal);
       return result.action === 'read' ? result.text : '';
@@ -541,7 +543,7 @@ export function createDevice(held: RevocableHandle<AgentDeviceSurface>, step: En
 }
 
 /**
- * The step label of `context.keyboard.press`: a named key as written, since
+ * The step label of `device.keyboard.press`: a named key as written, since
  * it says nothing of what was typed; a character, or a string that is no
  * key, by its length only, like `keyboard.type`, so a run of single presses
  * never spells a value into the report. The recorder labels a step before

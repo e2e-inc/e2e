@@ -340,7 +340,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       what: string,
       receiver: (current: EngineSessionHandle) => Owner | undefined,
       member: (owner: Owner) => ((...args: [...A, EngineCall]) => Promise<R>) | undefined,
-      { steps = true, read }: { steps?: boolean; read?: (result: R) => Promise<R> } = {},
+      { steps = true, read, bound = false }: { steps?: boolean; bound?: boolean; read?: (result: R) => Promise<R> } = {},
     ) =>
     async (operation: SessionCall, ...args: A): Promise<R> => {
       const owner = receiver(requireHandle());
@@ -351,7 +351,8 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       if (step) pending.throwFirst();
       const { call, done } = engineCall(operation);
       try {
-        const result = await Reflect.apply(invoke, owner, [...args, call]);
+        const run = () => Reflect.apply(invoke, owner, [...args, call]);
+        const result = await (bound ? raceAbort(run, call.signal, what) : run());
         return read === undefined ? result : await read(result);
       } catch (cause) {
         if (step) pending.throwOver(cause, operation.signal);
@@ -469,7 +470,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     get hasOpen() {
       return handle?.openApp !== undefined;
     },
-    open: guard('opening the app', onHandle, (h) => h.openApp),
+    open: guard('opening the app', onHandle, (h) => h.openApp, { bound: true }),
     close: guard('closing the app', onHandle, (h) => h.closeApp),
     navigate: (url, operation) => navigateRaw(operation, { url }),
     back: guard('back navigation', onHandle, (h) => h.back),

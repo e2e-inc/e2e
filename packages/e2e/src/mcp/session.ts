@@ -509,9 +509,8 @@ export class SessionHost {
         ...(test === undefined ? {} : { test, agent: test.pair.agent }),
       });
       attemptToClose = attempt;
-      // A device has no URL for the first screen to navigate to, so its
-      // pinned app launches here, as a test's `app.open()` launches it, or
-      // the first observation finds no app open. A test opens the app itself.
+      // An engine without navigate owns the initial open even with app.url configured.
+      // A supplied test opens the app itself.
       if (test === undefined && launchesPinnedApp(target, attempt.session)) {
         openingApp = true;
         try {

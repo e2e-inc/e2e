@@ -40,7 +40,7 @@ test.describe('app.open', () => {
     expect(read).toBe('by the test');
   });
 
-  test('adds arguments and variables of the test\'s own, and keeps them through a restart', async ({ app, screen }) => {
+  test('adds arguments and variables of the test\'s own, for one launch only', async ({ app, screen }) => {
     const launched = (): Promise<{ readonly args: readonly string[]; readonly mode: string | undefined }> =>
       app.evaluate(() => ({ args: process.argv.filter((argument) => argument.startsWith('--greeting=') || argument === '--per-test'), mode: process.env['TESTBED_MODE'] }));
     await app.open({ launchArguments: ['--per-test'], env: { TESTBED_MODE: 'per-test' } });
@@ -50,7 +50,7 @@ test.describe('app.open', () => {
     expect(await app.evaluate(() => process.env['E2E_ELECTRON_HIDDEN'])).toBeDefined();
     await app.close();
     await app.open();
-    expect(await launched()).toEqual({ args: ['--greeting=Hello from e2e', '--per-test'], mode: 'per-test' });
+    expect(await launched()).toEqual({ args: ['--greeting=Hello from e2e'], mode: undefined });
   });
 
   test('starts the app\'s process in the directory the test names', async ({ app }) => {
@@ -233,7 +233,7 @@ test.describe('screen.keyboard and a window\'s page', () => {
     await screen.evaluate(() => {
       (globalThis as { marked?: boolean }).marked = true;
     });
-    await screen.reload();
+    await screen.reload({ timeout: 60_000 });
     expect(await screen.evaluate(() => (globalThis as { marked?: boolean }).marked ?? null)).toBeNull();
     expect(await screen.evaluate(() => (globalThis as unknown as { document: { readyState: string } }).document.readyState)).toBe('complete');
   });

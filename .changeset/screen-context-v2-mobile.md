@@ -4,11 +4,11 @@
 
 **Breaking:** Launch the app with `app.open()` or open a link with `screen.navigate(url)`, and manage the install through `app`.
 
-`app.open({ launchArguments, permissions })` cold-launches the app when it is not running and brings it forward when it is. Launch options while it runs fail with `INVALID_ARGUMENT` unless you pass `restart: true` or call `app.close()` first. `screen.navigate(url)` takes a path against `app.linkBase`, an `http(s)` URL, or a custom scheme, and launches the app on the first call; `file:`, `data:`, `javascript:`, `intent:`, `content:`, and similar schemes are refused.
+`app.open()` starts the app or brings it forward. Pass `app.open({ app: 'com.apple.Preferences' })` to open another installed app for one call. Plain `app.open()`, `app.close()`, `app.install()`, and `context.storage.clear()` still use the pinned app. Passing `launchArguments` or `permissions` while the selected app runs fails with `INVALID_ARGUMENT` unless you pass `restart: true`. `screen.navigate(url)` takes a path against `app.linkBase`, an `http(s)` URL, or a custom scheme, and launches the app on the first call; `file:`, `data:`, `javascript:`, `intent:`, `content:`, and similar schemes are refused.
 
 #### Migration
 
-Replace `app.open(path)` with `screen.navigate(path)`, `app.restart()` with `app.open({ restart: true })`, and `app.back()` or `context.back()` with `screen.back()`. Use `app.open()` and `app.close()` for the pinned app in place of `context.openApp()` and `context.closeApp()`.
+Replace `app.open(path)` with `screen.navigate(path)`, `app.restart()` with `app.open({ restart: true })`, and `app.back()` or `context.back()` with `screen.back()`. Replace the removed `context.openApp(id)` with `app.open({ app: id })` and `context.closeApp()` with `app.close()` for the pinned app.
 
 ```diff
   test('opens an order', async ({ app, screen }) => {

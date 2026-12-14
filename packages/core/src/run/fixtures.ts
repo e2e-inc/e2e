@@ -113,6 +113,8 @@ export interface AttemptEnvironment {
   readonly services?: Readonly<Record<string, unknown>> | undefined;
   /** What owns the `context` these fixtures hold. */
   readonly contextOwner: ContextOwner;
+  /** Report use of a deprecated fixture only when this engine supplies it. */
+  readonly onDeprecatedFixture?: ((message: string) => void) | undefined;
 }
 
 /**
@@ -339,7 +341,14 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
   };
   // Not enumerable, so a spread of the fixtures leaves the deprecated aliases out. One the engine does not keep reads undefined, as ConfigFixtures types it.
   for (const name of DEPRECATED_CONTEXT_ALIASES) {
-    Object.defineProperty(fixtures, name, { enumerable: false, get: () => engineAliases()[name] });
+    Object.defineProperty(fixtures, name, {
+      enumerable: false,
+      get: lazily(() => {
+        const alias = engineAliases()[name];
+        if (alias !== undefined) environment.onDeprecatedFixture?.(`The ${name} fixture is deprecated. Use app, screen and context instead.`);
+        return alias;
+      }),
+    });
   }
 
   return { fixtures, agentRuntime, engineMembers, engineAliases };

@@ -75,7 +75,8 @@ test.describe('download event', { platforms: ['web'], tags: ['playwright'] }, ()
     expect(fs.existsSync(download.path)).toBeTruthy();
     expect(fs.readFileSync(download.path).toString()).toBe('Hello world');
     expect(responseOrError instanceof Error).toBeTruthy();
-    expect((responseOrError as Error).message).toContain('Download is starting');
+    expect((responseOrError as Error).message).toContain('/respond');
+    expect((responseOrError as Error).message).not.toContain('headers=');
     expect(await screen.url()).toBe(`${PREFIX}/empty.html`);
   });
 

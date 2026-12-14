@@ -7,10 +7,11 @@ import { AttemptBudget } from '../../src/run/budget.ts';
 import { engineStepFactory, type StepEnvironment } from '../../src/run/engine-steps.ts';
 
 /** The budget a `'lifecycle'` step's code is handed, on an engine with `lifecycleTimeout` in a session whose deadline is `deadlineMs`. */
-async function lifecycleBudget(lifecycleTimeout: number | undefined, deadlineMs: number, timeout = 120_000): Promise<number> {
+async function lifecycleBudget(lifecycleTimeout: number | undefined, deadlineMs: number, kind: 'navigation' | 'lifecycle' = 'lifecycle', navigationTimeout?: number): Promise<number> {
   const signal = new AbortController().signal;
   const engine = {
     lifecycleTimeout,
+    navigationTimeout,
     actionTimeout: 30_000,
     assertionTimeout: 5_000,
     operation: (timeoutMs: number | undefined): EngineCall => ({ signal, timeoutMs: timeoutMs ?? 30_000, origin: 'test' }),
@@ -18,15 +19,21 @@ async function lifecycleBudget(lifecycleTimeout: number | undefined, deadlineMs:
   const environment = {
     steps: { run: (_kind: string, _name: string, _label: string, body: () => Promise<unknown>) => body() },
     budget: new AttemptBudget(signal, new Deadline(deadlineMs)),
-    config: { timeout },
+    config: { timeout: 120_000 },
   } as unknown as StepEnvironment;
-  const navigate = engineStepFactory(environment, engine)({ name: 'screen.navigate', timeout: 'lifecycle' }, async (call) => call.timeoutMs);
+  const navigate = engineStepFactory(environment, engine)({ name: 'screen.reload', timeout: kind }, async (call) => call.timeoutMs);
   return await navigate();
 }
 
 describe('a lifecycle step', () => {
   it.each([false, 'test', 'lifecycle', null, Number.NaN, -1])('rejects a raw %s timeout before budget selection', (timeout) => {
     expect(() => timeoutOption({ timeout })).toThrow(expect.objectContaining({ code: 'INVALID_ARGUMENT' }));
+  });
+
+  it('uses the navigation default only for steps that request it', async () => {
+    expect(await lifecycleBudget(500, Infinity, 'navigation', 25)).toBe(25);
+    expect(await lifecycleBudget(500, Infinity, 'lifecycle', 25)).toBe(500);
+    expect(await lifecycleBudget(500, Infinity, 'navigation')).toBe(500);
   });
 
   it('gets the config timeout, 120000 by default, in a session with no deadline', async () => {

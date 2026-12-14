@@ -238,7 +238,11 @@ function withScheme(raw: string): string {
 /** `url` without userinfo, query, or fragment, any of which may carry a credential: safe to print. */
 export function printableUrl(url: string): string {
   const parsed = new URL(url);
-  return `${parsed.origin}${parsed.pathname}`;
+  parsed.username = '';
+  parsed.password = '';
+  parsed.search = '';
+  parsed.hash = '';
+  return parsed.href;
 }
 
 // A final DNS root dot does not change a hostname's reserved-domain status.

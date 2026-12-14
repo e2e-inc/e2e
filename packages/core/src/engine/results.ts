@@ -38,9 +38,10 @@ export function checkExtension(value: unknown, engineName: string): EngineExtens
     throw new EngineError('ENGINE_FAILURE', `engine ${engineName}: extend() ${what}`, { retryable: false });
   };
   if (typeof value !== 'object' || value === null) return invalid('must return an object of { context, metadata, app, screen, keyboard, agentTools, aliases }');
-  for (const key of Object.keys(value)) {
-    if (EXTENSION_KEYS.includes(key)) continue;
-    invalid(`${key} is no hook; extend() returns ${EXTENSION_KEYS.join(', ')}`);
+  if (isPlainObject(value)) {
+    for (const key of Object.keys(value)) {
+      if (!EXTENSION_KEYS.includes(key)) invalid(`${key} is no hook; extend() returns ${EXTENSION_KEYS.join(', ')}`);
+    }
   }
   const { context, metadata, app, screen, keyboard, agentTools, aliases } = value as Partial<Record<keyof EngineExtension, unknown>>;
   if (context !== undefined && !isPlainObject(context)) invalid('context must be a plain object of members');
@@ -128,6 +129,7 @@ const CAPABILITY_GROUPS = ['actions', 'pointerActions', 'keyboard', 'screens', '
  * there and not at its first use.
  */
 export function handleShapeProblem(handle: EngineSessionHandle): string | undefined {
+  if ('restart' in handle && typeof handle.restart === 'function') return 'declares the removed restart hook. Implement openApp(options, call) and handle options?.restart instead';
   const fn = (value: unknown): boolean => typeof value === 'function';
   for (const name of CAPABILITY_GROUPS) {
     const group: unknown = handle[name];

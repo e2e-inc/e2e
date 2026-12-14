@@ -2,7 +2,7 @@ import { test } from '@e2e-dev/bidi';
 import { expect } from 'e2e';
 
 test.describe('navigation, history, matchers, and evaluate', () => {
-  test('reports browser metadata and navigates with goto, reload, back, and forward', async ({ screen, context }) => {
+  test('reports browser metadata and navigates with screen.navigate, reload, back, and forward', async ({ screen, context }) => {
     expect(['chromium', 'firefox']).toContain(context.metadata.browser);
     expect(context.metadata.version.length).toBeGreaterThan(0);
 
@@ -28,13 +28,13 @@ test.describe('navigation, history, matchers, and evaluate', () => {
     await expect(screen).toHaveURL('/navigation?step=beta');
   });
 
-  test('waits for page load and supports server redirects, pushState, and waitForURL', async ({ screen }) => {
+  test('waits for the load status after navigation and supports server redirects, pushState, and waitForURL', async ({ screen }) => {
     await screen.navigate('/navigation');
 
     await screen.navigate('/slow');
-    expect(await screen.evaluate<boolean>('() => window.__slowLoadDone')).toBe(true);
     await expect(screen.getByRole('heading', 'Slow Page')).toBeVisible();
     await expect(screen.getByRole('status', 'Load state')).toHaveText('loaded');
+    expect(await screen.evaluate<boolean>('() => window.__slowLoadDone')).toBe(true);
 
     await screen.navigate('/redirect');
     await expect(screen).toHaveURL(/\/navigation\?step=redirected&from=server$/);

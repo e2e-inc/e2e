@@ -29,7 +29,7 @@ export interface BidiApp extends App {
 }
 
 /** What a bidi target adds to each screen: the tab's page calls, its history, keys, and mouse, and its selector queries. */
-export interface BidiScreenMembers extends Expectable<BidiContextExpectation> {
+export interface BidiScreenMembers extends Expectable<BidiExpectation> {
   /** Returns the tab's current URL. */
   url(): Promise<string>;
   /** Waits for this tab's URL to match: a string is a URL glob, resolved against the base URL. */
@@ -160,9 +160,9 @@ export interface CookieFilter {
 }
 
 /** The `expect(screen)` matchers. */
-export interface BidiContextExpectation {
+export interface BidiExpectation {
   /** Inverts the matcher. */
-  readonly not: BidiContextExpectation;
+  readonly not: BidiExpectation;
   /** Waits for the current URL to match; `ignoreCase` compares a string case-insensitively and adds the `i` flag to a RegExp, `false` removes it. */
   toHaveURL(expected: string | RegExp, options?: { ignoreCase?: boolean; timeout?: number }): Promise<void>;
   /** Waits for the current title to match. */

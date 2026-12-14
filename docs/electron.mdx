@@ -110,10 +110,10 @@ its parameters, defaults, and errors.
 
 ## Launch with per-test arguments
 
-`app.open(options)` adds arguments and environment variables for this test
-to the target's. `cwd` sets the directory the process starts in. A later
-`app.open()` keeps them until the test ends, and another set replaces
-them. With the app running, pass `restart: true` too. Available from `e2e`
+`app.open(options)` adds arguments and environment variables for one launch.
+`cwd` sets the process's working directory for that launch. The next launch
+uses the target's defaults unless you pass the options again. If the app
+is running, include `restart: true`. Available from `e2e`
 0.27.0 with `@e2e-dev/electron` 0.2.0.
 
 `app.userDataDir` exists before the app is launched, so a test can put

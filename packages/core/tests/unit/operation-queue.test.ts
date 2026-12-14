@@ -37,7 +37,7 @@ it('preserves a timeout from a different copy of the engine contract', async () 
 
 it('rejects a reentrant operation without deadlocking its queue', async () => {
   const queue = new OperationQueue();
-  await expect(queue.run(() => queue.run(async () => undefined))).rejects.toMatchObject({ code: 'INVALID_STATE' });
+  await expect(queue.run(() => queue.run(async () => undefined))).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
   await expect(queue.run(async () => 42)).resolves.toBe(42);
 });
 
@@ -45,7 +45,7 @@ it('allows a nested queue but rejects re-entry into an active ancestor', async (
   const outer = new OperationQueue();
   const inner = new OperationQueue();
   await expect(outer.run(() => inner.run(async () => {
-    await expect(outer.run(async () => undefined)).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await expect(outer.run(async () => undefined)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     return 42;
   }))).resolves.toBe(42);
 });

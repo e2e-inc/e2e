@@ -136,7 +136,7 @@ export function testStep(steps: RecordedStep[] = [], timeouts: StepTimeouts = {}
       budget =
         declared === undefined || declared === 'action' ? action
         : declared === 'assertion' ? assertion
-        : declared === 'test' || declared === 'lifecycle' || declared === false ? test
+        : declared === 'test' || declared === 'lifecycle' || declared === 'navigation' || declared === false ? test
         : stepTimeout(declared, options.name);
     } catch (cause) {
       return Promise.reject(cause);

@@ -114,7 +114,9 @@ export interface InstalledApp {
 const UNINSTALLED_BUILD = "the build the target's `app.appPath` names installed first with `app.install()`";
 
 /** What `app.open()` takes on a device, beside its timeout. */
-export interface OpenPinnedAppOptions {
+export interface AppLaunchOptions {
+  /** An installed app to open in place of the pinned app for this call. */
+  readonly app?: string;
   /** Relaunch the app when it runs, keeping its data. */
   readonly restart?: boolean | undefined;
   /** Arguments a fresh launch hands the app, in place of the target's `app.launchArguments`. */
@@ -1293,19 +1295,20 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * `app.open()`: starts the pinned app fresh unless this handle launched it
+   * `app.open()`: starts the requested app fresh unless this handle launched it
    * and has not closed it since, else brings it forward as it is, as after
    * `context.home()`; `restart` relaunches it either way, keeping its data.
-   * A fresh launch carries the target's launch arguments and permissions
+   * A fresh launch of the pinned app carries the target's launch arguments and permissions
    * unless the call gives its own; a running app takes none.
    */
-  openPinnedApp(options: OpenPinnedAppOptions, signal: AbortSignal): Promise<void> {
+  openRequestedApp(options: AppLaunchOptions, signal: AbortSignal): Promise<void> {
     return this.lifecycle(signal, async () => {
-      const app = this.pinnedApp;
+      const app = options.app ?? this.pinnedApp;
       if (app === undefined) throw unsupported(`app.open() needs the target's \`app.bundleId\`, or ${UNINSTALLED_BUILD}`);
       const running = this.handle?.launched.has(app) === true;
       if (running && options.restart !== true && (options.launchArguments !== undefined || options.permissions !== undefined)) {
-        throw new TestError('INVALID_ARGUMENT', 'the app is already running; pass { restart: true } or call app.close() first');
+        const hint = app === this.pinnedApp ? ' or call app.close() first' : '';
+        throw new TestError('INVALID_ARGUMENT', `the app is already running; pass { restart: true }${hint}`);
       }
       await this.startApp(app, obj({ relaunch: !running || options.restart === true, launchArguments: options.launchArguments, permissions: options.permissions }), signal);
     });
@@ -2362,7 +2365,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   reset(operation: EngineCall): Promise<void> {
     return this.lifecycle(operation.signal, async () => {
       const app = this.pinnedApp;
-      if (app === undefined) throw unsupported(`context.storage.clear needs the target's \`app.bundleId\`, or ${UNINSTALLED_BUILD}`);
+      if (app === undefined) throw unsupported(`context.storage.clear() needs the target's \`app.bundleId\`, or ${UNINSTALLED_BUILD}`);
       await this.appCommand(
         'clear app state',
         (client) => client.settings.update({ ...this.selection(), setting: 'clear-app-state', state: 'clear', app }),

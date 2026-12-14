@@ -24,6 +24,26 @@ it('does not wait for exit when a blocked main process never confirmed a quit', 
   }
 });
 
+it('waits for process exit when the inspector disconnects before the first quit probe', async () => {
+  vi.useFakeTimers();
+  try {
+    const app = new AppProcess(resolveOptions({}), new Windows(), new DialogRouter());
+    const exited = new Promise<void>((resolve) => setTimeout(resolve, 50));
+    const evaluate = vi.fn().mockRejectedValue(new Error('connection closed'));
+    Object.assign(app, { app: { main: { evaluate }, process: { exited } } });
+    const budget = new Budget({ timeoutMs: 3_000, signal: new AbortController().signal, origin: 'test' }, 'app.open');
+    const finished = vi.fn();
+    const wait = budget.run(() => app.waitForPendingExit(budget)).then(finished);
+    await vi.advanceTimersByTimeAsync(49);
+    expect(finished).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await wait;
+    expect(finished).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('keeps waiting for a confirmed quit past two seconds, until exit, veto or caller timeout', async () => {
   vi.useFakeTimers();
   try {

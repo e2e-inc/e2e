@@ -290,7 +290,7 @@ which member. Two gaps are found as the handle opens:
 | `screens.{list,focus,close,open?}` | `observe` | `context.screens()`, `context.waitForScreen()`, the window members of each screen, and with `open`, `context.newScreen()`. See [Screens](#screens). |
 | `storage.{get,set}` | - | `test.setup` sessions and the `session:` option. |
 | `artifacts` | - | Screenshots and videos. |
-| `navigate`, `back`, `resize`, `openApp`, `closeApp`, `reset` | - | `app.open()`, `app.close()`, and the agent's `navigate`, `back`, and `resize_viewport` verbs. See [Navigation](#navigation). |
+| `navigate`, `back`, `resize`, `openApp`, `closeApp`, `reset` | - | `screen.navigate()`, `screen.back()`, `app.open()`, `app.close()`, `context.storage.clear()`, and the agent's `navigate`, `back`, and `resize_viewport` verbs. See [Navigation](#navigation). |
 | `flush` | - | Waiting for background handlers before the verdict. See [`flush`](#flush). |
 | `info` | - | Facts about the handle on the trace page. |
 | `extend` | - | Members on `context` and each screen, and agent tools. See [Extensions](#extensions). |
@@ -2199,11 +2199,11 @@ export type AnyEngineExtension = EngineExtension<object, object, EngineContextAl
 | [`screen`](#context-and-screen-members) | Members copied onto each screen of the handle. Only `navigate` and `back` can replace a core member. Build the replacement with `step`, or set it to `null` to refuse it to tests. |
 | `keyboard` | Builds each screen's `screen.keyboard` from core's (`core`): core's with keys of the engine's own beside it, such as a device's `isShown`, or a keyboard of the engine's own, such as a browser's that takes every key name. Without it, a screen has core's. Available from `e2e` 0.27.0. |
 | [`agentTools`](#agent-tools) | Platform-specific tools offered to the agent beside the built-in grammar. |
-| `aliases` | The deprecated top-level fixtures the engine keeps for tests written before its members moved onto `context`: `{ browser }` makes `({ browser })` and `session.browser` read that object. Only `browser` and `device` are supported. New engines declare none. One the engine does not keep reads `undefined`. |
+| `aliases` | The deprecated top-level fixtures the engine keeps for tests written before its members moved onto `context`: `{ browser }` makes the test fixture `({ browser })` read that object. Only `browser` and `device` are supported. New engines declare none. One the engine does not keep reads `undefined`. |
 
 | Throws | When |
 | --- | --- |
-| `ENGINE_FAILURE` | `extend` returns anything but an object; a `context`, `metadata`, `app`, `agentTools`, or `aliases` that is not a plain object; a `screen` or `keyboard` that is not a function; or an alias outside the two names, or one that is not an object. |
+| `ENGINE_FAILURE` | `extend` returns a non-object or a plain object with an unknown hook. Class instances can hold extra state. Also applies to a `context`, `metadata`, `app`, `agentTools`, or `aliases` that is not a plain object; a `screen` or `keyboard` that is not a function; or an alias outside the two names, or one that is not an object. |
 | `INVALID_CONFIG` | A member has the name of a core one, such as `platform`, `metadata`, `app`, `storage`, `screens`, `create`, or `close` on `context`, or `open` and `close` on `app`; `screen` or `keyboard` returns anything but an object; or an agent tool fails the checks a project tool gets. |
 
 Type the members with `defineEngine`'s `Extension` parameter, so a config's
@@ -2232,7 +2232,7 @@ export type EngineStepFactory = <Args extends unknown[], Result>(
   run: (call: EngineCall, ...args: Args) => Promise<Result>,
 ) => (...args: Args) => Promise<Result>;
 
-type EngineStepBudget = 'action' | 'assertion' | 'lifecycle' | 'test' | number | false;
+type EngineStepBudget = 'action' | 'assertion' | 'lifecycle' | 'navigation' | 'test' | number | false;
 
 export interface EngineStepOptions<Args extends unknown[]> {
   readonly name: string;
@@ -2250,7 +2250,7 @@ export interface EngineStepOptions<Args extends unknown[]> {
 | `kind` | `'resource'` or `'assertion'` | `'resource'` |
 | `label` | `(...args) => string` | none |
 | `viewport` | A function of the arguments that returns the viewport to record after success, or `undefined` | none |
-| `timeout` | `'action'`, `'assertion'`, `'lifecycle'` (a navigation's: `launch({ timeout })` bounded by the test's), `'test'`, milliseconds, `false`, or a function of the arguments returning one, such as `(url, options) => options?.timeout ?? 'lifecycle'` | `'action'` |
+| `timeout` | `'action'`, `'assertion'`, `'lifecycle'` (`launch({ timeout })` or the config timeout, capped by the test), `'navigation'` (defaults to lifecycle), `'test'`, milliseconds, `false`, or a function of the arguments returning one, such as `(url, options) => options?.timeout ?? 'navigation'` | `'action'` |
 | `verifies` | `boolean` | `true` for assertions |
 
 - When the caller invokes the step, core reads `viewport` and copies only
@@ -2279,6 +2279,9 @@ export interface EngineStepOptions<Args extends unknown[]> {
 
 #### Context and screen members
 
+Import `navigationLabel` from `@e2e-dev/core/engine` to keep credentials,
+queries, and fragments out of navigation labels.
+
 `screen(screen, info, step)` adds members to each screen, such as `url` and
 `navigate` on a browser's tabs. It runs once per screen, and `step` there names
 that screen in every `EngineCall`. The context's own screen gets `info.id`
@@ -2291,7 +2294,7 @@ extend(step) {
     screen: (screen, info, step) => ({
       url: step({ name: 'screen.url' }, (call) => session.url(call)),
       navigate: step(
-        { name: 'screen.navigate', label: (url: string) => url, timeout: 'lifecycle' },
+        { name: 'screen.navigate', label: (url: string) => navigationLabel(url), timeout: 'navigation' },
         (call, url: string) => session.navigate(url, call),
       ),
     }),

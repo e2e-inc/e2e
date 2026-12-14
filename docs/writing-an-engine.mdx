@@ -137,8 +137,7 @@ these:
 | `observe(options, call)` | Agent observations and the replay cache |
 | `perform(ref, action, call)` + `actions` | Node actions of the declared kinds, including viewport scrolling through `swipe` |
 | `locate(expression, call)` | `screen`, `Locator`, and `expect(locator)` |
-| `navigate`, `back`, `resize`, `openApp`, `closeApp`, `reset` | `app.open()`, `app.close()`, `context.storage.clear()`, and the agent's `navigate`, `back`, and `resize_viewport` verbs |
-| `closeApp(call)` | `app.close()`: closing the app while the handle stays open |
+| `navigate`, `back`, `resize`, `openApp`, `closeApp`, `reset` | `screen.navigate()`, `screen.back()`, `app.open()`, `app.close()`, `context.storage.clear()`, and the agent's `navigate`, `back`, and `resize_viewport` verbs |
 | `info(call)` | Facts about the device or browser on the trace page, such as `{ device: 'iPhone 16' }` |
 
 `validate(app, options)` sits on the engine, not the handle: a config-load

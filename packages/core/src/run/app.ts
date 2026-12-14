@@ -6,7 +6,7 @@
 
 import path from 'node:path';
 import { addMembers } from './context.ts';
-import { ConfigurationError, errorMessage, InfrastructureError, isE2EError, TestError } from '../internal/errors.ts';
+import { classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError, isE2EError, TestError } from '../internal/errors.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
 import { stepTimeout } from '../internal/time.ts';
 import { navigationLabel, printableUrl } from '../internal/urls.ts';
@@ -70,12 +70,18 @@ function unreachableApp(cause: unknown, url: string, command: CommandConfig | un
   );
 }
 
-/** What an open of `url` on `target` that failed with `cause` throws: a refused connection as the app being down, at the URL resolved against the app's for display; else `cause`. */
+/** Preserve the error category without carrying a credential-bearing driver log, stack or nested cause into the report. */
 function failedOpen(target: Pick<ResolvedTarget, 'app'>, url: string, cause: unknown): unknown {
   const { base } = target.app;
   const resolved = URL.parse(url, base?.href);
-  if (resolved === null || !['http:', 'https:'].includes(resolved.protocol)) return cause;
-  return unreachableApp(cause, printableUrl(resolved.href), target.app.command) ?? cause;
+  if (resolved !== null && ['http:', 'https:'].includes(resolved.protocol)) {
+    const unreachable = unreachableApp(cause, printableUrl(resolved.href), target.app.command);
+    if (unreachable !== undefined) return unreachable;
+  }
+  const label = navigationLabel(url, base?.href);
+  if (label === url) return cause;
+  const { category, code, retryable } = classifyError(cause);
+  return new E2EError(category, code, label === '' ? 'navigation failed' : `navigation to ${label} failed`, { retryable });
 }
 
 /** What the app lifecycle of a session is built from. */
@@ -119,7 +125,10 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
       }
     },
     async open(options) {
-      if (typeof options === 'string') throw new TestError('INVALID_ARGUMENT', `app.open() takes options, not a path: open one with screen.navigate(path)`);
+      if (typeof options === 'string') {
+        const hint = engine.session.verbs.has('navigate') ? ': open one with screen.navigate(path)' : '';
+        throw new TestError('INVALID_ARGUMENT', `app.open() takes options, not a path${hint}`);
+      }
       if (options !== undefined && !isPlainObject(options)) throw new TestError('INVALID_ARGUMENT', 'app.open() takes an options object');
       if (options?.restart !== undefined && typeof options.restart !== 'boolean') throw new TestError('INVALID_ARGUMENT', 'app.open() option restart must be a boolean');
       const { timeout: requested, ...given } = options ?? {};

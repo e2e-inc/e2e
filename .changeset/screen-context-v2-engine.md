@@ -10,6 +10,11 @@ Set `navigate` or `back` to `null` in `EngineExtension.screen` to refuse it to t
 
 #### Migration
 
+- Accept `ScreenScope` in `EngineSessionHandle.extend`, `customLocator`, and `scopeScreen`. A scope provides queries without whole-screen actions.
+- `EngineExtension` is now a type alias with `app` and `keyboard` hooks. Plain objects reject unknown hooks. Class instances may keep their own state. `EngineContextAliases` accepts only `'browser'` and `'device'`.
+- Leave the app closed after `EngineStorage.set` and `EngineSessionHandle.reset`.
+- The engine entries also export `keyLabel`, `assertScreenLocator`, and `ScreenScope`. Use the new `'lifecycle'` step budget for app operations and `'navigation'` for page transitions. The latter honors the navigation timeout in MCP `run_code`.
+
 ```diff
 - restart: (call) => session.relaunch(call),
 + openApp: (options, call) => session.open(options, call),

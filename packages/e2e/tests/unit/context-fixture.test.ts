@@ -1,10 +1,11 @@
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import { defineEngine, FIRST_SCREEN, type EngineExtension, type EngineStepFactory } from '@e2e-dev/core/lib/engine/index';
+import { defineEngine, expectable, FIRST_SCREEN, type EngineExtension, type EngineStepFactory } from '@e2e-dev/core/lib/engine/index';
 import type { Locator, TestWindowContext as WindowContext, WindowScreen } from '@e2e-dev/core/lib/types';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import { locatorInternals } from '@e2e-dev/core/lib/locator/screen';
 import type { ScreenshotContext } from '@e2e-dev/core/lib/run/screenshots';
+import { expect as check } from '../../src/expect/index.ts';
 import { parseScreenshotCall } from '../../src/expect/screenshot-call.ts';
 import { ATTEMPT_TARGET, attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
@@ -636,6 +637,42 @@ describe('engine members', () => {
   ] as const)('refuses a %s hook that returns nothing', async (_hook, extension, message) => {
     const { fixtures } = await windowed({ extend: () => () => extension as unknown as EngineExtension });
     expect(await failure(() => fixtures.screen)).toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining(message) });
+  });
+
+  it('accepts instance state alongside a metadata getter', async () => {
+    class Extension {
+      connected = true;
+      get metadata() { return { connected: this.connected }; }
+    }
+    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', start: startWith({ extend: () => new Extension() }) });
+    const { fixtures } = await attemptFixtures(engine);
+    expect(fixtures.context.metadata).toMatchObject({ connected: true });
+  });
+
+  it('names openApp when a handle still declares restart', async () => {
+    const legacy = { restart: async () => undefined, closeApp: async () => undefined };
+    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', start: startWith(legacy) });
+    await expect(attemptFixtures(engine)).rejects.toThrow(/restart.*openApp/);
+  });
+
+  it('bounds an open even if the handle ignores its signal', async () => {
+    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', start: startWith({ openApp: async () => new Promise<void>(() => {}) }) });
+    const { fixtures } = await attemptFixtures(engine);
+    await expect(fixtures.app.open({ timeout: 25 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+  });
+
+  it('keeps custom messages on attached screen matchers and their negations', async () => {
+    const matchers = { toBeReady: async () => { throw new TestError('ASSERTION_FAILED', 'not ready'); } };
+    const attached: Record<string, unknown> = {};
+    const engine = defineEngine({
+      name: 'reader', platform: 'reader', version: '1.0.0',
+      start: startWith({ extend: () => ({ screen: () => expectable(attached, () => ({ ...matchers, not: matchers })) }) }),
+    });
+    const { fixtures } = await attemptFixtures(engine);
+    const assertion = check(fixtures.screen, 'checkout') as unknown as typeof matchers & { not: typeof matchers };
+    for (const side of [assertion, assertion.not]) {
+      await expect(side.toBeReady()).rejects.toMatchObject({ code: 'ASSERTION_FAILED', message: 'checkout: not ready' });
+    }
   });
 
   it('refuses unknown extension hooks', async () => {

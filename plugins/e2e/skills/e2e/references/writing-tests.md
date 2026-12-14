@@ -86,6 +86,7 @@ own: every test calls `await app.open()` first, or on web
 under `app.linkBase`, launching the app first. `app.close()` closes it again
 and `app.open({ restart: true })` starts it fresh with its data kept.
 On Electron and desktop, `app.open()` leaves a running app's focus unchanged.
+Electron and mobile launch overrides apply to one launch only.
 
 When migrating to `e2e` 0.27.0, update the fixtures in each test's
 parameters too. The `app` fixture and `context.app` are the same object.
@@ -701,7 +702,8 @@ user".
 - **Navigation:** `screen.url()`, `screen.title()`,
   `screen.waitForURL(glob | RegExp)`; `screen.navigate(path)`,
   `screen.reload()`, `screen.back()`, and `screen.forward()` move the tab.
-  `screen.navigate` takes only `timeout` on web and bidi. Calling
+  On web and BiDi, `screen.navigate` takes only `timeout`. It and the first
+  `app.open()` wait for `DOMContentLoaded`. Use locators for readiness. Calling
   `app.open()` again activates the first tab without navigating. Use
   `screen.navigate('/')` to go home. Assert on the tab that owns a locator.
   `toHaveURL` compares a string exactly. `app.close()` closes every tab and

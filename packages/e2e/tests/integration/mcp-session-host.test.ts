@@ -138,6 +138,17 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(fake.stats()).toMatchObject({ opens: 2, closes: 2, disposes: 2 });
   });
 
+  it('opens an app.url through openApp when the handle cannot navigate', async () => {
+    const fake = createFakeEngine({ device: true });
+    const reader = host(() => fake, { app: { url: 'https://example.test/store/' } });
+    try {
+      expect(await reader.open({})).toContain('Screen: revision');
+      expect(fake.operations.map(({ method }) => method).filter((name) => name === 'restart' || name === 'observe').slice(0, 2)).toEqual(['restart', 'observe']);
+    } finally {
+      await reader.close('done');
+    }
+  });
+
   it('drafts the configured URL on a handle with navigate and no openApp', async () => {
     const browser = host(engines({ navigateOnly: true }).next, { app: { url: 'https://example.test/store/' } });
     const id = sessionId(await browser.open({}));

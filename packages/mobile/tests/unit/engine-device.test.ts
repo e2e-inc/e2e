@@ -1,6 +1,7 @@
 /** What a mobile handle adds to `context`, over a scripted client: input, the viewport, the raw session, and the keyboard. */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { secrets } from '@e2e-dev/core';
 import { AppError } from 'agent-device';
 import { SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 import { cleanup, deviceOn, harness, openHandle, operation, recordedDevices, stepFactory, testCall, UNREAD_SCREEN, type Harness, IOS_TARGET, OWNER } from '../helpers/harness.ts';
@@ -37,7 +38,7 @@ describe('context device members', () => {
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([['command.tvRemote', { platform: 'ios', button }]]);
   });
 
-  it('context.keyboard types and presses into the focused field, labelling each step without the text', async () => {
+  it('device.keyboard types and presses into the focused field, labelling each step without the text', async () => {
     const h = harness();
     await openHandle(h);
     const device = deviceFor(h);
@@ -50,20 +51,21 @@ describe('context device members', () => {
       ['interactions.type', { text: '\b' }],
       ['command.keyboard', { action: 'enter' }],
     ]);
-    expect(labelOf('context.keyboard.type', 'hello')).toBe('5 chars');
-    expect(labelOf('context.keyboard.press', 'Backspace')).toBe('Backspace');
+    expect(labelOf('device.keyboard.type', 'hello')).toBe('5 chars');
+    expect(labelOf('device.keyboard.press', 'Backspace')).toBe('Backspace');
     // A character is typed input, so its label keeps only the length.
-    expect(labelOf('context.keyboard.press', 'a')).toBe('1 chars');
-    expect(labelOf('context.keyboard.press', 'hunter2')).toBe('7 chars');
+    expect(labelOf('device.keyboard.press', 'a')).toBe('1 chars');
+    expect(labelOf('device.keyboard.press', 'hunter2')).toBe('7 chars');
     // The recorder labels a step before the call validates its argument.
-    expect(labelOf('context.keyboard.type', null as never)).toBe('object');
-    expect(labelOf('context.keyboard.press', 8 as never)).toBe('number');
+    expect(labelOf('device.keyboard.type', null as never)).toBe('object');
+    expect(labelOf('device.keyboard.press', 8 as never)).toBe('number');
   });
 
-  it('context.keyboard refuses a bad argument before it reaches the device', async () => {
+  it('device.keyboard refuses a bad argument before it reaches the device', async () => {
     const h = harness();
     await openHandle(h);
     const device = deviceOn(h.handle);
+    await expect(device.keyboard.press(secrets.get('PIN') as never)).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('device.keyboard.press') });
     await expect(device.keyboard.type(42 as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(device.keyboard.press('Backspace2')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(h.fake.methods()).not.toContain('type');
@@ -77,7 +79,7 @@ describe('context device members', () => {
     [8, 'INVALID_ARGUMENT'],
     [8n, 'INVALID_ARGUMENT'],
     [null, 'INVALID_ARGUMENT'],
-  ] as const)('context.keyboard.press(%s) fails with %s before any device call', async (key, code) => {
+  ] as const)('device.keyboard.press(%s) fails with %s before any device call', async (key, code) => {
     const h = harness();
     await openHandle(h);
     const before = h.fake.calls.length;
@@ -85,7 +87,7 @@ describe('context device members', () => {
     expect(h.fake.calls).toHaveLength(before);
   });
 
-  it('context.keyboard.press names a string that is no key by its length only, since it may be typed input', async () => {
+  it('device.keyboard.press names a string that is no key by its length only, since it may be typed input', async () => {
     const h = harness();
     await openHandle(h);
     const refused = deviceFor(h).keyboard.press('hunter2');
@@ -93,7 +95,7 @@ describe('context device members', () => {
     await expect(refused).rejects.not.toMatchObject({ message: expect.stringContaining('hunter2') });
   });
 
-  it('context.keyboard.type refuses anything but a string, such as a Secret, before any device call', async () => {
+  it('device.keyboard.type refuses anything but a string, such as a Secret, before any device call', async () => {
     const h = harness();
     await openHandle(h);
     const before = h.fake.calls.length;

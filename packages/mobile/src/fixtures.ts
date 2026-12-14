@@ -33,11 +33,13 @@ export interface MobileKeyboard extends Keyboard {
 }
 
 /**
- * What `app.open()` takes on a device. A fresh launch carries the target's
+ * What `app.open()` takes on a device. A fresh launch of the pinned app carries the target's
  * `app.launchArguments` and `app.permissions` unless these replace them. A
  * running app comes forward as it is and refuses both without `restart`.
  */
 export interface MobileAppOpenOptions extends AppOpenOptions {
+  /** Open this installed app by bundle id, package or display name for this call only. */
+  readonly app?: string;
   /** Arguments a fresh launch hands the app: its process arguments on iOS, `am start` arguments on Android. */
   readonly launchArguments?: LaunchArguments;
   /** Permissions the app holds before a fresh launch, each granted, denied, or reset, or `'all'`. */

@@ -6,7 +6,7 @@
 
 import { expectable, LOCATOR_ACTION_KINDS, POINTER_ACTION_KINDS, type EngineSessionHandle, type Expectable } from '@e2e-dev/core/engine';
 import { browserExpectation, contextMembers, waitForUrlStep } from './browser.ts';
-import type { BidiContextExpectation, BidiExtension, BidiScreenMembers } from './fixtures.ts';
+import type { BidiExpectation, BidiExtension, BidiScreenMembers } from './fixtures.ts';
 import { screenKeyboard, screenMembers, urlResolver } from './page-members.ts';
 import type { BidiSurface } from './surface.ts';
 
@@ -22,7 +22,7 @@ export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExt
     measureViewportIntersection: (ref, call) => surface.measureViewportIntersection(ref, call),
     info: async () => surface.info(),
     // Resolved here, so screen and agent navigations follow the same scheme policy.
-    navigate: async ({ url }, call) => surface.navigate(resolveUrl(url), 'complete', call, 'navigation'),
+    navigate: async ({ url }, call) => surface.navigate(resolveUrl(url), 'interactive', call, 'navigation'),
     back: (call) => surface.back(call),
     resize: (size, call) => surface.resize(size, call),
     openApp: (options, call) => surface.openApp(options, call),
@@ -55,11 +55,11 @@ export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExt
         app: { get baseUrl() { return resolveUrl('').replace(/\/$/, ''); } },
         screen: (screen, _info, screenStep) => {
           const expectation = browserExpectation(surface, screenStep, resolveUrl, screen);
-          const screenParts: Omit<BidiScreenMembers, 'keyboard' | keyof Expectable<BidiContextExpectation>> = {
+          const screenParts: Omit<BidiScreenMembers, 'keyboard' | keyof Expectable<BidiExpectation>> = {
             ...screenMembers(surface, screen, screenStep),
             waitForURL: waitForUrlStep(surface, screenStep, resolveUrl),
           };
-          return expectable<Record<string, unknown>, BidiContextExpectation>({ ...screenParts }, () => expectation(false));
+          return expectable<Record<string, unknown>, BidiExpectation>({ ...screenParts }, () => expectation(false));
         },
         keyboard: (_core, _info, screenStep) => screenKeyboard(surface, screenStep),
       };

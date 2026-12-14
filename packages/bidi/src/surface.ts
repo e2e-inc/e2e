@@ -14,6 +14,7 @@
 import {
   FIRST_SCREEN,
   OperationQueue,
+  raceAbort,
   rejectUnknownOptions,
   resolveNavigationUrl,
   sleep,
@@ -417,7 +418,7 @@ export class BidiSurface implements EngineDisposable {
       }
       const url = resolveNavigationUrl(this.app.base?.href ?? '', this.app.base).url;
       if (options?.restart) await this.closeTabs(budget);
-      await this.navigateTab(url, 'complete', { ...call, screenId: FIRST_SCREEN }, budget);
+      await this.navigateTab(url, 'interactive', { ...call, screenId: FIRST_SCREEN }, budget);
     });
   }
 
@@ -464,25 +465,31 @@ export class BidiSurface implements EngineDisposable {
     await tab.exclusive(() =>
       tab.navigating(async () => {
         try {
-          await budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait }));
+          const navigate = () => budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait }));
+          await (tab.needsNavigation ? raceAbort(navigate, call.signal, 'initial navigation') : navigate());
+          budget.check();
+          tab.needsNavigation = false;
         } catch (cause) {
+          if (tab.needsNavigation) {
+            this.tabs.drop(tab);
+            await this.closeContext(tab).catch(() => undefined);
+          }
           throw unreachable(cause);
         }
-        if (budget.live()) tab.needsNavigation = false;
         tab.keyboard.reset();
         tab.mouse.reset();
       }),
     );
   }
 
-  /** `context.reload()`: the tab's document loaded again. */
+  /** `screen.reload()`: the tab's document loaded again. */
   async reload(tab: Tab, call: EngineCall): Promise<void> {
-    await withBudget(call, 'context.reload', (budget) => tab.exclusive(() => tab.navigating(() => budget.send(() => this.connection().send('browsingContext.reload', { context: tab.context, wait: 'complete' })))));
+    await withBudget(call, 'screen.reload', (budget) => tab.exclusive(() => tab.navigating(() => budget.send(() => this.connection().send('browsingContext.reload', { context: tab.context, wait: 'complete' })))));
   }
 
-  /** `context.back()` and `context.forward()`: the tab's history entry `delta` away, once it loaded. */
+  /** `screen.back()` and `screen.forward()`: the tab's history entry `delta` away, once it loaded. */
   async traverse(tab: Tab, delta: number, call: EngineCall): Promise<void> {
-    await withBudget(call, delta < 0 ? 'context.back' : 'context.forward', (budget) => tab.exclusive(() => tab.navigating(() => traverseHistory(() => this.connection(), tab, delta, budget))));
+    await withBudget(call, delta < 0 ? 'screen.back' : 'screen.forward', (budget) => tab.exclusive(() => tab.navigating(() => traverseHistory(() => this.connection(), tab, delta, budget))));
   }
 
   // --- saved sessions ---

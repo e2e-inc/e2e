@@ -1,9 +1,10 @@
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
+import { openInteractiveExample } from './support.ts';
 
 test.describe('native dialogs', () => {
   test.beforeEach(async ({ screen }) => {
-    await screen.navigate('/e/native-dialogs');
+    await openInteractiveExample(screen, '/e/native-dialogs');
   });
 
   test('answers the confirm, prompt, and alert chain', async ({ screen, context }) => {

@@ -18,9 +18,8 @@ export type ElectronMainModule = typeof import('electron');
 
 /**
  * What `app.open()` takes on an Electron target: arguments and variables of
- * the test's own over the target's. They stay for the rest of the context,
- * so a later `open()` with none starts the app with them too; another set
- * replaces them. A running app refuses them without `restart`.
+ * the test's own over the target's for one launch. A running app refuses
+ * them without `restart`. The next launch uses the target's defaults.
  */
 export interface ElectronAppOpenOptions extends AppOpenOptions {
   /** Arguments after the target's `app.launchArguments`: the app's own switches and Chromium's. */
@@ -34,7 +33,7 @@ export interface ElectronAppOpenOptions extends AppOpenOptions {
 /**
  * The app of an `electron()` target. `open()` launches it unless it runs;
  * `{ restart: true }` relaunches it. `close()` quits it and keeps
- * `userDataDir` and the launch options for the next `open()`.
+ * `userDataDir` for the next `open()`.
  */
 export interface ElectronApp extends App<ElectronAppOpenOptions> {
   /**
@@ -194,8 +193,7 @@ export interface ElectronScreen extends WindowScreen, Expectable<ElectronExpecta
   /**
    * Waits for this window's URL to match: a string is an absolute URL,
    * never a glob or a path; a `RegExp` is tested against it. Rejects with
-   * `ASSERTION_FAILED` after `timeout` milliseconds, or else the assertion
-   * timeout.
+   * `ASSERTION_FAILED` after `timeout` milliseconds or the remaining test timeout.
    */
   waitForURL(url: string | RegExp, options?: { readonly timeout?: number }): Promise<void>;
   /**
@@ -216,7 +214,7 @@ export interface ElectronScreen extends WindowScreen, Expectable<ElectronExpecta
   /** Runs `fn` in the window's page with `arg`, which must be JSON. */
   evaluate<R, A>(fn: (arg: A) => R | Promise<R>, arg: A): Promise<R>;
   /** Reloads the window's document and resolves once it has loaded again. Rejects with `ACTION_FAILED` in the states `url()` does. */
-  reload(): Promise<void>;
+  reload(options?: ActionOptions): Promise<void>;
   /** Keys sent to this window, for whatever holds focus there. */
   readonly keyboard: ElectronKeyboard;
   /** Pointer input to this window, in viewport CSS pixels. */

@@ -21,7 +21,7 @@ export class OperationQueue {
     const parent = owner.getStore();
     for (let frame = parent; frame !== undefined; frame = frame.parent) {
       if (frame.queue !== this || !frame.active) continue;
-      return Promise.reject(new EngineError('INVALID_STATE', 'an operation cannot wait on its own queue', { retryable: false }));
+      return Promise.reject(new EngineError('ENGINE_FAILURE', 'an operation cannot wait on its own queue', { retryable: false }));
     }
     /** The engine that supplied the reason can load a separate copy of the contract. */
     const cancelled = (): Error => {

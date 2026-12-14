@@ -7,7 +7,8 @@
  * the core screen.
  */
 
-import { timeoutOption, ConfigurationError, expectable, type EngineStepFactory, type Expectable, type ScreenScope } from '@e2e-dev/core/engine';
+import type { ActionOptions } from '@e2e-dev/core';
+import { rejectUnknownOptions, timeoutOption, ConfigurationError, expectable, type EngineStepFactory, type Expectable, type ScreenScope } from '@e2e-dev/core/engine';
 import { WindowConditions } from './expectation.ts';
 import { holdsSecret, selectorLocator } from './fixture-arguments.ts';
 import type { ElectronExpectation, ElectronScreen } from './fixtures.ts';
@@ -31,12 +32,15 @@ export function createScreenMembers(surface: ElectronSurface, screen: ScreenScop
     mouse: createMouse(surface, step),
     url: step({ name: 'screen.url' }, async (call) => surface.screenWindow(call.screenId).page.url()),
     waitForURL: step(
-      { name: 'screen.waitForURL', verifies: true, label: (url: string | RegExp) => String(url), timeout: (_url, options?: { readonly timeout?: number }) => timeoutOption(options) ?? 'assertion' },
+      { name: 'screen.waitForURL', verifies: true, label: (url: string | RegExp) => String(url), timeout: (_url, options?: { readonly timeout?: number }) => timeoutOption(options) ?? 'test' },
       (call, url: string | RegExp, options?: { readonly timeout?: number }) => conditions.waitForURL(url, options, call),
     ),
     locator: (selector) => selectorLocator(screen, selector),
     evaluate: <R, A>(fn: (arg: A) => R | Promise<R>, arg?: A): Promise<R> => evaluate(fn as (arg: unknown) => unknown, arg) as Promise<R>,
-    reload: step({ name: 'screen.reload' }, async (call) => surface.reloadWindow(surface.screenWindow(call.screenId), call)),
+    reload: step<[options?: ActionOptions], void>({ name: 'screen.reload', timeout: (options) => timeoutOption(options) ?? 'lifecycle' }, async (call, options) => {
+      rejectUnknownOptions('screen.reload', options, ['timeout']);
+      await surface.reloadWindow(surface.screenWindow(call.screenId), call);
+    }),
   };
   // The matchers' steps name this screen, so they read its own window.
   return expectable<typeof members, ElectronExpectation>(members, () => conditions.expectation(step, screen));

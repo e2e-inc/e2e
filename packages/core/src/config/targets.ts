@@ -128,14 +128,14 @@ export function bindTargets(targets: readonly ResolvedTarget[], projectRoot: str
 }
 
 /**
- * Whether `app.open()` on the target launches a pinned app instead of
+ * Whether the engine owns the initial open instead of the caller
  * opening a URL. Engines that can also navigate need an app identity
  * to distinguish a pinned app from a browser without a configured URL.
  */
 export function launchesPinnedApp(target: Pick<ResolvedTarget, 'app'>, session: Pick<TargetSession, 'app' | 'verbs'>): boolean {
   const { app } = target;
-  if (app.base !== undefined || !session.app.hasOpen) return false;
-  return app.appIdentity !== undefined || !session.verbs.has('navigate');
+  if (!session.app.hasOpen) return false;
+  return !session.verbs.has('navigate') || (app.base === undefined && app.appIdentity !== undefined);
 }
 
 /**

@@ -41,19 +41,18 @@ describe('launch options', () => {
     await surface.openApp({ restart: true, env: { FOO: 'baz' } }, call);
     expect(extras.map((extra) => extra?.env)).toEqual([{ FOO: 'bar' }, { FOO: 'baz' }]);
     await surface.closeApp({ signal: new AbortController().signal, timeoutMs: 5_000, origin: 'test' });
-    // What an earlier open added stays for an open that adds nothing.
-    await surface.openApp({}, call);
-    expect(extras.map((extra) => extra?.env)).toEqual([{ FOO: 'bar' }, { FOO: 'baz' }, { FOO: 'baz' }]);
+    await surface.openApp(undefined, call);
+    expect(extras.map((extra) => extra?.env)).toEqual([{ FOO: 'bar' }, { FOO: 'baz' }, {}]);
     await surface.closeApp({ signal: new AbortController().signal, timeoutMs: 5_000, origin: 'test' });
     await surface.openApp({ env: {} }, call);
     expect(extras.at(-1)?.env).toEqual({});
   });
 
-  it('relaunches on restart, keeping what app.open(options) added', async () => {
+  it('restarts with the target defaults after a one-shot override', async () => {
     const { surface, extras } = launching();
     await surface.openApp({ env: { FOO: 'bar' } }, call);
     await surface.openApp({ restart: true }, call);
-    expect(extras.map((extra) => extra?.env)).toEqual([{ FOO: 'bar' }, { FOO: 'bar' }]);
+    expect(extras.map((extra) => extra?.env)).toEqual([{ FOO: 'bar' }, {}]);
   });
 
   it('names the call in what it refuses', async () => {
@@ -67,6 +66,10 @@ describe('launch options', () => {
     const extension = electronExtension(surface, step);
     await expect(extension.context!.waitForDownload(42 as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     const screen = createScreenMembers(surface, {} as Screen, step);
+    const typo = { timeoutMs: 5 } as never;
+    await expect(extension.context!.waitForDownload(async () => {}, typo)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(extension.app!.menu.click(['File'], typo)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(screen.reload(typo)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(screen.waitForURL('relative/path')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await expect(createKeyboard(surface, step).press('Shift+Nope')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });

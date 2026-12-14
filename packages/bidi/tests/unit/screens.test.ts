@@ -96,6 +96,8 @@ describe('browser step records', () => {
     await using context = await launchBrowserFixture(fake);
     fake.answers.set('browsingContext.navigate', () => ({ error: 'unknown error' }));
     await expect(context.app.open()).rejects.toThrow();
+    await expect(context.screen.title()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+    expect(await context.screens()).toHaveLength(0);
     let location = 'about:blank';
     fake.answers.set('browsingContext.navigate', ({ url }) => {
       location = String(url);
@@ -108,6 +110,16 @@ describe('browser step records', () => {
     await context.screen.navigate('about:blank');
     await context.app.open();
     expect(await context.screen.url()).toBe('about:blank');
+  });
+
+  it('discards an initial tab when the browser never answers the navigation', async () => {
+    const fake = fakeBrowser();
+    await using context = await launchBrowserFixture(fake);
+    fake.answers.set('browsingContext.navigate', () => deferred<Answer>().promise);
+    await expect(context.app.open({ timeout: 100 })).rejects.toThrow();
+    expect(fake.calls('browsingContext.navigate')).toHaveLength(1);
+    await expect(context.screen.title()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+    expect(await context.screens()).toHaveLength(0);
   });
 
   it('records the positive and negated names for URL, title, and class assertions', async () => {
@@ -141,9 +153,9 @@ describe('browser step records', () => {
     await expect(behind.navigate('/next', { waitUntil: 'domcontentloaded' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringMatching(/^screen\.navigate/) });
     await expect(behind.navigate('/next', { referer: 'x' } as never)).rejects.toThrow(/screen\.navigate/);
     expect(fake.calls('browsingContext.navigate').map((each) => each.params)).toEqual([
-      { context: 'tab2', url: 'http://localhost/', wait: 'complete' },
-      { context: 'tab3', url: 'http://localhost/next', wait: 'complete' },
-      { context: 'tab3', url: 'http://localhost/later', wait: 'complete' },
+      { context: 'tab2', url: 'http://localhost/', wait: 'interactive' },
+      { context: 'tab3', url: 'http://localhost/next', wait: 'interactive' },
+      { context: 'tab3', url: 'http://localhost/later', wait: 'interactive' },
     ]);
     expect(await context.screen.isActive()).toBe(true);
   });

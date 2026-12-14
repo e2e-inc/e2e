@@ -148,8 +148,9 @@ configTest('opens, links, and closes', async ({ app, context, screen }) => {
   await screen.navigate('myapp://orders/42', { app: 'dev.example', timeout: 10_000 });
   await screen.back({ timeout: 5_000 });
   await app.close();
-  // @ts-expect-error app.open() opens the pinned app alone: it takes no app id
-  void app.open({ app: 'Settings' });
+  await app.open({ app: 'Settings', restart: true, permissions: 'all' });
+  // @ts-expect-error An app id is a string.
+  void app.open({ app: 42 });
   // @ts-expect-error context.deliverLink() is screen.navigate() now
   void context.deliverLink('myapp://orders/42');
   // @ts-expect-error context.closeApp() is app.close() now

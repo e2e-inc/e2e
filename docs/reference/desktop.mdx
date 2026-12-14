@@ -311,7 +311,11 @@ flag also get `-E2EDesktopLaunch=<token>` as their last launch argument.
 
 ### Context members
 
-Available from `@e2e-dev/desktop` 0.2.0. A desktop target adds
+Available from `@e2e-dev/desktop` 0.2.0. When migrating from `e2e` 0.26.1,
+replace `desktop.keyboard` with `screen.keyboard` and `desktop.closeApp()`
+with `app.close()`. The `desktop` fixture was removed.
+
+A desktop target adds
 `context.metadata.driverVersion` to the [window context](/reference/context).
 Open and quit the app with [`app.open()` and `app.close()`](#close).
 Send keys with [`screen.keyboard`](#screen-keyboard).

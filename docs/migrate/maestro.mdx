@@ -41,7 +41,7 @@ For a migration that spans several sessions, the [`migrate-to-e2e` skill](/migra
 | Maestro | e2e |
 | --- | --- |
 | `appId` at the top of every flow | `app: { bundleId: 'com.example.app' }` on the target, the app each test launches |
-| a different `appId` per flow, or a second one mid-flow | `device.openApp(id)` in the test, or one config per app |
+| a different `appId` per flow, or a second one mid-flow | `app.open({ app: id })` in the test, or one config per app |
 | `--platform`, `--device` | `mobile({ platform: 'ios', device: 'iPhone 17' })`, one target per platform; a `device` list is a pool. For one run, `e2e run --target ios --device 'iPhone 17'` |
 | `.maestro/config.yaml` `flows`, `'!helper.yaml'` | `tests: ['tests/**/*.e2e.ts', '!tests/helpers/**']` |
 | `tags`, `--include-tags`, `--exclude-tags` | `{ tags: [...] }` on a test or group; `--tag`, `--exclude-tag` on the CLI |
@@ -103,7 +103,7 @@ The device calls on `context` run only on a device, so a test that uses them dec
 | Maestro | e2e |
 | --- | --- |
 | `launchApp` | `app.open()` (first call in a test launches fresh; pass `{ restart: true }` to relaunch mid-test) |
-| `clearState`, `launchApp: { clearState: true }` | `context.storage.clear()` |
+| `clearState`, `launchApp: { clearState: true }` | `await context.storage.clear()`, then `await app.open()` |
 | `launchApp: { stopApp: false }` | `app.open()` |
 | `launchApp: { arguments }` | `app.launchArguments` on the target, with the same keys, or a list of strings for an iOS app that reads `ProcessInfo.processInfo.arguments` (an object is spelled for `UserDefaults`: `NO` for `false`, quotes around `a b` or `-1`); `app.open({ restart: true, launchArguments })` for one launch |
 | `launchApp: { permissions }`, `setPermissions` | `app.permissions` on the target, or `app.open({ restart: true, permissions })` for one launch; `grant`, `deny`, `reset` for `allow`, `deny`, `unset`. `context.setPermission(name, state)` before the app launches |

@@ -460,6 +460,8 @@ open(options?: MobileAppOpenOptions): Promise<void>;
 ```ts
 await app.open();
 await app.open({ restart: true, permissions: { camera: 'deny' } });
+await app.open({ app: 'com.apple.Preferences' });
+await app.open(); // return to the pinned app
 ```
 
 - It launches the pinned app fresh when it isn't running, and brings a
@@ -474,7 +476,11 @@ await app.open({ restart: true, permissions: { camera: 'deny' } });
   string to `app.open()` throws `INVALID_ARGUMENT`.
 - To start with cleared data, call `await context.storage.clear()`, then
   `await app.open()`.
-- The deprecated [`device.openApp()`](#openapp) opens another app.
+- Pass `app` as a bundle id, package, or display name to open another
+  installed app for this call. The same restart rule applies to that app.
+  It gets only the arguments and permissions you pass. `app.close()`,
+  `context.storage.clear()`, `app.install()`, and plain `app.open()` still
+  use the target's app.
 
 | Throws | When |
 | --- | --- |
@@ -1086,8 +1092,8 @@ await device.openApp('Settings');
 await device.openApp('com.example.companion', { relaunch: true, permissions: { camera: 'grant' } });
 ```
 
-Opens another app on the device, such as Settings or a companion app. Open
-the pinned app with [`app.open()`](#open).
+Deprecated. Use [`app.open({ app })`](#open) to open another app and
+`app.open()` to return to the pinned app.
 
 - `app` is a bundle id, package, or display name.
 - `relaunch: true` terminates the app first, so it starts fresh. Without it,
@@ -1630,6 +1636,7 @@ export interface OpenAppOptions {
 }
 
 export interface MobileAppOpenOptions extends AppOpenOptions {
+  readonly app?: string;
   readonly launchArguments?: LaunchArguments;
   readonly permissions?: LaunchPermissions;
 }

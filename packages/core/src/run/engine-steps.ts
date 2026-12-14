@@ -11,7 +11,7 @@ import type { LocatorEngine } from '../locator/engine.ts';
 import type { ResolvedConfig } from '../config/resolve.ts';
 import type { AttemptEnvironment } from './fixtures.ts';
 
-/** Step names: a dotted path of lower-camel identifiers, such as `context.goto`. */
+/** Step names: a dotted path of lower-camel identifiers, such as `screen.navigate`. */
 const STEP_NAME_PATTERN = /^[a-z][A-Za-z0-9]*(\.[a-z][A-Za-z0-9]*)*$/;
 
 /** What a step builder runs its steps in; `config.timeout` bounds a lifecycle step no program default bounds. */
@@ -85,8 +85,9 @@ function resolvedBudget(
       return engine.assertionTimeout;
     case 'test':
       return Math.max(0, environment.budget.deadline.remaining());
-    case 'lifecycle': {
-      const navigation = name === 'screen.navigate' ? engine.navigationTimeout : undefined;
+    case 'lifecycle':
+    case 'navigation': {
+      const navigation = declared === 'navigation' ? engine.navigationTimeout : undefined;
       return Math.min(navigation ?? engine.lifecycleTimeout ?? environment.config.timeout, Math.max(0, environment.budget.deadline.remaining()));
     }
     default:

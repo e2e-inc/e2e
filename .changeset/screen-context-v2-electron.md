@@ -8,7 +8,9 @@
 
 Use `app.open({ restart: true })` to restart. Replace `app.clearState()` with `context.storage.clear()`, then `app.open()`. Take screenshots and control recordings through `screen`.
 
-Replace `context.launch()` or `electron.launch()` with `app.open()`. Use `ElectronAppOpenOptions` for launch options, `app.evaluate()` for the main process, `app.menu`, and `app.userDataDir`. Register dialogs and wait for downloads on `context`.
+Replace `context.launch()` or `electron.launch()` with `app.open()`. Use `ElectronAppOpenOptions` for launch options, `app.evaluate()` for the main process, `app.menu`, and `app.userDataDir`. Register dialogs and wait for downloads on `context`. Use the absolute `path` returned by `context.waitForDownload()` in place of the removed `absolutePath`.
+
+`app.open({ launchArguments, env, cwd })` overrides apply to one launch. After a close or restart, pass them again or the target's defaults apply.
 
 ```diff
 - test('opens settings', async ({ electron }) => {
@@ -22,4 +24,4 @@ Replace `context.launch()` or `electron.launch()` with `app.open()`. Use `Electr
   });
 ```
 
-Use `context.screens()` and `context.waitForScreen()` for window lookup. Each screen has its own `keyboard`, `mouse`, `evaluate()`, and `waitForURL()`. Call `activate()` to switch the agent to that window. On Electron, `screen.navigate()` and `screen.back()` reject with `UNSUPPORTED_CAPABILITY`.
+Replace `context.windows()` and `context.waitForWindow()` with `context.screens()` and `context.waitForScreen()`. Move `context.evaluate()`, `context.menu`, and `context.userDataDir` to `app`. Electron has no replacement for `app.back()`. Each screen has its own `keyboard`, `mouse`, `evaluate()`, and `waitForURL()`. Call `activate()` to switch the agent to that window. On Electron, `screen.navigate()` and `screen.back()` reject with `UNSUPPORTED_CAPABILITY`.

@@ -789,6 +789,7 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
       };
       const { fixtures: builtIns, agentRuntime } = createFixtures({
         ...environment,
+        onDeprecatedFixture: this.options.onTargetNotice ?? notice,
         contextOwner: { kind: 'test', contexts: new MadeContexts(environment, {
           guests: guests.offer,
           sessions: consumedSessions(pair.options),

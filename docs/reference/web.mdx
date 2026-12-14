@@ -496,7 +496,8 @@ await screen.navigate('/orders'); // the same screen, open again
 Available from `@e2e-dev/web` 0.18.0.
 
 Only `WebApp` and `BidiApp` expose `app.baseUrl`. Import `test` from
-`@e2e-dev/web` or `@e2e-dev/bidi` to read the target's `app.url` with the
+`@e2e-dev/web` or `@e2e-dev/bidi`, or use `createTest(config)`, to read
+the target's `app.url` with the
 run's port and no trailing slash. Both engines require `app.url`.
 
 ```ts
@@ -629,7 +630,10 @@ The errors are the same at the page and inside a frame:
 #### `navigate`
 
 [`screen.navigate()`](/reference/screen#screen-navigate) opens a URL in
-this tab and waits for the page to load. Available from `e2e` 0.27.0.
+this tab. Both `screen.navigate()` and the first navigation in `app.open()`
+wait for `DOMContentLoaded` (`'domcontentloaded'`). Images can still be
+loading. Use a locator or assertion to wait for the content you need.
+Available from `@e2e-dev/web` 0.18.0.
 
 ```ts
 await screen.navigate('/dashboard', { timeout: 10_000 });
@@ -2013,7 +2017,7 @@ The package exports these types for typing config helpers and fixtures:
 `BrowserExpectation`, `BrowserClock`, `ClockTime`, `ClockTicks`, `WebRoute`, `RouteFulfillResponse`,
 `RouteContinueOverrides`, `RouteMatcher`, `WebRequest`, `WebResponse`,
 `PageResponse`, `Cookie`, `CookieFields`,
-`CookieFilter`, `Dialog`, `DialogHandler`, `WebContext`, `WebContextMembers`,
+`CookieFilter`, `Dialog`, `DialogHandler`, `WebContext`, `WebContextMembers`, `WebKeyboard`, `WebMouse`, `WebTypeOptions`,
 `WebMetadata`, `WebScreen`, and `WebScreenMembers`.
 
 The runtime exports are `web`, [`surfaceOf`](#surfaceof), and `test`,
@@ -2050,14 +2054,10 @@ A web target's `context` has every member of `Browser` but `name` and
 `version` (`WebContextMembers`), which it reads from `metadata`, the
 deprecated tab calls, which screens replace, and the navigation, page
 reads, `evaluate`, `keyboard`, and `mouse`, which are on `screen`. The deprecated `browser` fixture is the
-whole `Browser`.
+whole `Browser`. Use `expect(screen)` for browser matchers.
 
 ```ts
-export type WebContextMembers = Omit<
-  Browser,
-  | 'name' | 'version' | 'tabs' | 'newTab' | 'waitForPopup'
-  | 'goto' | 'reload' | 'back' | 'forward' | 'url' | 'title' | 'waitForURL' | 'evaluate' | 'keyboard' | 'mouse'
->;
+export type WebContextMembers = BrowserMembers;
 
 export interface WebApp extends App {
   readonly baseUrl: string;

@@ -773,7 +773,7 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
 
   const currentTitle = (call: EngineCall): Promise<string> => surface.guard(call, 'title', () => surface.requirePage().title());
 
-  /** A navigation step of the shown tab: the lifecycle budget unless its options name one. */
+  /** A navigation step of the shown tab: the navigation budget unless its options name one. */
   const navigation = (name: 'reload' | 'back' | 'forward', run: (page: Page, call: EngineCall) => Promise<unknown>) => historyStep(surface, step, `context.${name}`, run);
 
   /**

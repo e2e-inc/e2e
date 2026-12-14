@@ -538,15 +538,15 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
    * Opens `url` resolved against the app's (`resolveNavigationUrl`), so
    * every caller (`app.open`, the agent's `navigate`) meets the scheme rule
    * `goto` does; the handle's page is created on first use. Waits for
-   * `load` unless `waitUntil` names another event (`browser.goto`).
+   * `domcontentloaded` unless `waitUntil` names another event (`browser.goto`).
    */
-  navigate(options: EngineNavigateOptions, operation: EngineCall, waitUntil: NavigationEvent = 'load'): Promise<void> {
+  navigate(options: EngineNavigateOptions, operation: EngineCall, waitUntil: NavigationEvent = 'domcontentloaded'): Promise<void> {
     const run = (current: EngineCall) => this.navigateTab(options, current, waitUntil);
     return operation.screenId === undefined || operation.screenId === FIRST_SCREEN ? this.mutate(operation, 'navigation', run) : run(operation);
   }
 
   /** Navigate inside the lifecycle queue when this call can open the first tab. */
-  private async navigateTab({ url }: EngineNavigateOptions, operation: EngineCall, waitUntil: NavigationEvent = 'load'): Promise<void> {
+  private async navigateTab({ url }: EngineNavigateOptions, operation: EngineCall, waitUntil: NavigationEvent = 'domcontentloaded'): Promise<void> {
     const resolved = urlResolver(this.worker.app)(url);
     await this.acted(operation, this.guard(operation, 'navigation', (currentOperation) =>
       this.navigating(currentOperation, (page) => page.goto(resolved, { waitUntil, timeout: currentOperation.timeoutMs }), { openPage: true }),
@@ -632,10 +632,16 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
    */
   async navigating(operation: EngineCall, work: (page: Page) => Promise<unknown>, options: OpenPage = {}): Promise<void> {
     const watch: NavigationWatch = {};
+    let uncommitted: AttemptTab | undefined;
     const run = async ({ page, tab }: TabTarget): Promise<void> => {
       watch.page = page;
+      if (options.openPage && tab.needsNavigation) uncommitted = tab;
       await work(page);
-      if (options.openPage && !operation.signal.aborted) tab.needsNavigation = false;
+      if (uncommitted !== undefined) {
+        operation.signal.throwIfAborted();
+        uncommitted.needsNavigation = false;
+        uncommitted = undefined;
+      }
     };
     this.navigations.add(watch);
     try {
@@ -651,6 +657,8 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       throw new TestError('ACTION_FAILED', `navigation failed: ${reason}: ${message(cause)}`, { cause });
     } finally {
       this.navigations.delete(watch);
+      // Classify offline failures while the page is still live, then discard Chromium's pending error document.
+      if (uncommitted !== undefined) await this.session?.closeTab(uncommitted).catch(() => undefined);
     }
   }
 

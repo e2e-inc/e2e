@@ -126,6 +126,7 @@ several engines, check [`platform`](#platform) to narrow `context` to one
 engine's members.
 
 Web and mobile keep the deprecated `browser` and `device` fixtures.
+The runner warns on first use per target.
 Electron, desktop, and BiDi use `app`, `context`, and `screen` directly.
 
 #### `platform`
@@ -425,8 +426,8 @@ on Electron.
 
 #### `screen.reload`
 
-Web, bidi, and Electron. Reloads the page and resolves once it has loaded
-again.
+Web, BiDi, and Electron. Reloads the page and waits for it to load again.
+Pass `{ timeout }` to override the default for this call.
 
 ```ts
 await popup.reload();
@@ -510,14 +511,14 @@ await agent.act('Pay with the saved card');
 | `context.create` | yes | yes | - | yes |
 | `context.create({ session })` | yes | - | - | - |
 
-A member marked - is a type error when `test` comes from the engine's
-package or from [`createTest`](/reference/test#createtest), with these exceptions, which compile and fail at run time:
-`screen.navigate` and `screen.back` on Electron and desktop (`UNSUPPORTED_CAPABILITY`),
-`context.storage.get` and `context.storage.set` on Electron, desktop, and
-mobile (`UNSUPPORTED_CAPABILITY`); `context.create({ session })` on Electron
-and mobile, where no setup test can save a session to name; `context.create()`
-on a web target without a fresh browser context; and `close()` on the
-test's own context.
+A dash usually means a type error with the engine's `test` or
+[`createTest`](/reference/test#createtest). A few calls compile and fail at runtime.
+
+- `screen.navigate()` and `screen.back()` throw `UNSUPPORTED_CAPABILITY` on Electron and desktop.
+- `context.storage.get()` and `context.storage.set()` throw `UNSUPPORTED_CAPABILITY` on Electron, desktop, and mobile.
+- `context.create({ session })` fails on Electron and mobile, where setup tests cannot save sessions.
+- `context.create()` fails on a web target without a fresh browser context.
+- `close()` fails on the test's own context.
 
 A mobile target has one screen. Electron and the desktop engine save no
 sessions.

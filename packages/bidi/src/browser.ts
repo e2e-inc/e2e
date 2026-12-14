@@ -27,7 +27,7 @@ import {
 import { cookieMatchesUrl, cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls, validateCookies } from './cookies.ts';
 import type { BrowserCookie } from './cookie-store.ts';
 import type { DialogHandler } from './dialogs.ts';
-import type { BidiContextExpectation, BidiContextMembers, BidiScreenMembers, BidiMetadata, Cookie, CookieFilter } from './fixtures.ts';
+import type { BidiExpectation, BidiContextMembers, BidiScreenMembers, BidiMetadata, Cookie, CookieFilter } from './fixtures.ts';
 import { isSize } from './options.ts';
 import type { BidiSurface } from './surface.ts';
 import type { Tab } from './tab.ts';
@@ -101,13 +101,13 @@ export function waitForUrlStep(surface: BidiSurface, step: EngineStepFactory, re
  * `toHaveURL`, `toHaveTitle`, and `toHaveClass` over the tab each call
  * names through `expect(screen)`.
  */
-export function browserExpectation(surface: BidiSurface, step: EngineStepFactory, resolveUrl: (url: string) => string, screen: ScreenScope): (negated: boolean) => BidiContextExpectation {
+export function browserExpectation(surface: BidiSurface, step: EngineStepFactory, resolveUrl: (url: string) => string, screen: ScreenScope): (negated: boolean) => BidiExpectation {
   /** The tab the call names: the screen's, or the one shown for a call that names none. */
   const shown = (call: EngineCall): Tab => surface.tabFor(call);
   /** Relative URLs and URL matching need the configured base; resolving the empty reference yields it, or raises `APP_URL_REQUIRED`. */
   const baseHref = (): string => resolveUrl('');
 
-  const expectation = (negated: boolean): BidiContextExpectation => {
+  const expectation = (negated: boolean): BidiExpectation => {
     const prefix = `expect.${negated ? 'not.' : ''}`;
     const what = (api: string): PollCall => ({ name: `${prefix}${api}`, negated });
     const validate = (api: string, options: object | undefined, keys: readonly string[] = ['timeout']): void => rejectUnknownOptions(`${prefix}${api}`, options, keys);

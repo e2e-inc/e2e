@@ -37,6 +37,22 @@ test('opens', async ({ screen }) => {
     project.cleanup();
   }, 60_000);
 
+  it('drops credentials, query and fragment from non-connection errors and step logs', async () => {
+    const file = `import { test } from 'e2e';
+test('unsafe port', async ({ screen }) => {
+  await screen.navigate('http://user:hunter2secret@127.0.0.1:1/x?token=abcdef123#private-frag');
+});`;
+    const { outcome, project } = await runProject({ 'tests/a.e2e.ts': file }, { config: { targets: [{ name: 'web', engine: web(), app: { url: 'http://localhost' } }] } });
+    try {
+      const attempt = resultByTitle(outcome, 'unsafe port').attempts[0]!;
+      const step = attempt.steps.find((each) => each.api === 'screen.navigate');
+      expect(step?.error?.message).toContain('http://127.0.0.1:1/x');
+      expect(JSON.stringify(attempt)).not.toMatch(/hunter2secret|abcdef123|private-frag/);
+    } finally {
+      project.cleanup();
+    }
+  }, 60_000);
+
   it('records the APP_UNREACHABLE on the screen.navigate step, with a secret in the URL redacted from both', async () => {
     const url = await stoppedUrl();
     const token = 'sekret-token-4417';

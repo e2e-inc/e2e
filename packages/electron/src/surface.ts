@@ -109,8 +109,6 @@ export class ElectronSurface {
   private scratchDir: string | undefined;
   /** Downloads copied into the scratch directory, which names each copy. */
   private downloads = 0;
-  /** What `app.open(options)` added to this handle's launches. */
-  private launchExtra: LaunchExtra = NO_EXTRA;
   private recorder: Recorder | undefined;
   /** Recordings started on this handle, for their file names. */
   private recordings = 0;
@@ -190,7 +188,7 @@ export class ElectronSurface {
 
   // --- the app ---
 
-  /** Launch once, or relaunch with the last launch options unless the caller replaces them. */
+  /** Apply overrides to this launch only. */
   async openApp(options: unknown, operation: EngineCall): Promise<void> {
     const { restart, extra } = checkLaunchOptions(options, this.root);
     const budget = new Budget(operation, 'app.open');
@@ -201,13 +199,12 @@ export class ElectronSurface {
         if (extra !== undefined) throw new TestError('INVALID_ARGUMENT', 'the app is already running; pass { restart: true } or call app.close() first');
         return;
       }
-      if (extra !== undefined) this.launchExtra = extra;
       if (restart) await this.app.quit(operation, RESTART_CLOSE_MS);
-      await this.launch(operation, budget);
+      await this.launch(operation, budget, extra ?? NO_EXTRA);
     }, operation.signal);
   }
 
-  /** `app.close()`: quits the app and keeps the handle, its app data and launch options with it, for the next `app.open()`. */
+  /** `app.close()`: quits the app and preserves its data for the next launch. */
   async closeApp(operation: EngineCall): Promise<void> {
     const budget = new Budget(operation, 'app.close');
     return await this.app.lifecycle.run(async () => {
@@ -247,10 +244,10 @@ export class ElectronSurface {
     if (this.disposed !== undefined) throw invalidState('the context has closed');
   }
 
-  private async launch(operation: EngineCall, budget: Budget): Promise<void> {
+  private async launch(operation: EngineCall, budget: Budget, extra: LaunchExtra): Promise<void> {
     this.checkOpen();
     const { executable, projectRoot, app, env } = this.setup;
-    await this.app.launch({ executable, projectRoot, app, env, userDataDir: this.userDataDir, events: this.events, extra: this.launchExtra }, operation, budget);
+    await this.app.launch({ executable, projectRoot, app, env, userDataDir: this.userDataDir, events: this.events, extra }, operation, budget);
     await this.recorder?.snap();
   }
 

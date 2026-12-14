@@ -111,24 +111,24 @@ await using context = await launch(web(), {
 | `SESSION_MISMATCH` | `storage` is a `Blob` this process read on another engine, engine version, or app. |
 | `SESSION_EXPIRED` | `storage` is a `Blob` this process read whose storage has expired. |
 | `SESSION_INVALID` | `storage` holds no storage the engine wrote. |
-| `INVALID_CONFIG` | The engine refuses the app: `web()` without `app.url`, `mobile()` or `desktop()` without `app.bundleId` or `app.appPath`, `desktop()` with `app.url`, `app.permissions`, or an `app.appPath` that isn't a `.app` bundle, or an `app` key the engine doesn't take. |
+| `INVALID_CONFIG` | The engine refuses the app: `web()` or `bidi()` without `app.url`, `mobile()` or `desktop()` without `app.bundleId` or `app.appPath`, `desktop()` with `app.url`, `app.permissions`, or an `app.appPath` that isn't a macOS `.app` or Windows `.exe`, or an `app` key the engine doesn't take. |
 
 <a id="app" />
 
 ##### `app`
 
 What `screen.navigate()` opens on a browser, or what launches on a device or
-a Mac.
+a computer.
 
 | Field | For | Meaning |
 | --- | --- | --- |
-| `url` | `web()` | The app's URL. `screen.navigate(path)` resolves against it. |
+| `url` | `web()`, `bidi()` | The app's URL. `screen.navigate(path)` resolves against it. |
 | `basicAuth` | `web()` | HTTP Basic credentials for the origin of `url`. See [config](/reference/config#basicauth). |
 | `bundleId` | `mobile()`, `desktop()` | The installed app to launch. |
-| `appPath` | `mobile()`, `desktop()` | The app build the program runs against, a `.app` or an `.apk` (`desktop()` takes a `.app` only). See [config](/reference/config#apppath). |
+| `appPath` | `mobile()`, `desktop()`, `electron()` | A mobile build, a macOS `.app` or Windows `.exe` on desktop, or an Electron app directory or entry file. See [config](/reference/config#apppath). |
 | `linkBase` | `mobile()` | What `screen.navigate(path)` joins the path to and opens as a link. See [config](/reference/config#linkbase). |
 | `identity` | all | The app's name for recordings. Default: for an HTTP(S) `url`, its origin and base path; for a `file:` `url`, the file's URL; with no `url`, `bundleId`, else `appPath`. See [config](/reference/config#identity). |
-| `launchArguments` | `mobile()`, `desktop()` | Arguments the app launches with, a list or an object. See [config](/reference/config#launcharguments). |
+| `launchArguments` | `mobile()`, `desktop()`, `electron()` | Arguments the app launches with. Electron takes a list of strings. See [config](/reference/config#launcharguments). |
 | `permissions` | `web()`, `mobile()` | Permissions to grant or deny, or `'all'` to grant every one the engine can. See [config](/reference/config#permissions). |
 
 <a id="timeout" />
@@ -142,11 +142,10 @@ The default timeout of one operation, in milliseconds. Without it:
 | --- | --- |
 | An action, a wait, or a read | 30000 |
 | `app.open()`, `screen.navigate()`, `context.storage.*` | 120000 |
-| The app's launch | 60000 |
+| Engine start in `launch()` | 60000 |
 | An agent step | 120000, or the call's own `timeout` |
 
-`timeout` sets the first three rows. The app's launch spends none of an
-operation's or an agent step's timeout. There is no context deadline.
+`timeout` sets the first three rows. There is no context deadline.
 
 <a id="onevent" />
 
