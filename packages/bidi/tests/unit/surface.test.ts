@@ -69,7 +69,8 @@ describe('BidiSurface handles', () => {
     const data = { arrayBuffer: () => read.promise } as unknown as Blob;
     const restore = restoring.setStorage({ data }, operation());
     await restoring.dispose(cleanup);
-    read.resolve(new ArrayBuffer(0));
+    // A well-formed snapshot, so what refuses it is the closed handle and not its bytes.
+    read.resolve(new TextEncoder().encode(JSON.stringify({ format: 'e2e-bidi-storage', version: 1, data: { cookies: [], origins: [] } })).buffer);
     await expect(restore).rejects.toMatchObject({ code: 'INVALID_STATE' });
     // The second handle's own user context, and none after either close.
     expect(fake.calls('browser.createUserContext')).toHaveLength(contexts + 1);
@@ -285,7 +286,7 @@ describe('BidiSurface handles', () => {
     ]);
   });
 
-  it('reports an unhandled dialog as an error event, not the next step, and flushes a running handler without throwing', async () => {
+  it('reports an unhandled dialog as an error event at once, leaves the next step to core, and flushes a running handler without throwing', async () => {
     const fake = fakeBrowser();
     const heard: Heard = { events: [], errors: [] };
     const surface = await started(fake, {}, listening(heard));
@@ -310,41 +311,6 @@ describe('BidiSurface handles', () => {
     await expect(flushing).resolves.toBeUndefined();
     expect(heard.errors).toHaveLength(2);
     expect(String(heard.errors[1])).toMatch(/the handler broke on again/);
-  });
-
-  it('fails the viewport change, the screen list, the cookie calls, and a new tab that follow a dialog nothing answered', async () => {
-    const fake = fakeBrowser();
-    const surface = await started(fake);
-    const steps: EngineStepFactory = (_options, run) => (...args) => run(operation(), ...args);
-    // The members `context` gets flat, which the deprecated `browser` shares.
-    const browser = createBrowser(surface, steps, (url) => new URL(url, 'http://app/').href).browser;
-    // Waits for the decline, not a flush: a flush would report the failure instead of leaving it to the next step.
-    const unanswered = async (message: string) => {
-      const declined = fake.calls('browsingContext.handleUserPrompt').length;
-      fake.emit('browsingContext.userPromptOpened', { context: 'tab2', handler: 'ignore', message, type: 'alert', userContext: 'uc1' });
-      await vi.waitFor(() => expect(fake.calls('browsingContext.handleUserPrompt')).toHaveLength(declined + 1));
-    };
-
-    await unanswered('before the resize');
-    const sized = fake.calls('browsingContext.setViewport').length;
-    await expect(browser.setViewport({ width: 800, height: 600 })).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'unhandled alert dialog: before the resize' });
-    expect(fake.calls('browsingContext.setViewport')).toHaveLength(sized);
-
-    await unanswered('before the list');
-    await expect(surface.listScreens(operation())).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'unhandled alert dialog: before the list' });
-
-    // The cookie calls and a new tab, each once: the step after the one it failed goes on.
-    for (const [message, run, method] of [
-      ['before the cookies', () => browser.cookies(), 'storage.getCookies'],
-      ['before setting cookies', () => browser.setCookies([{ name: 'a', value: 'b', url: 'http://app/' }]), 'storage.setCookie'],
-      ['before clearing cookies', () => browser.clearCookies(), 'storage.deleteCookies'],
-      ['before the new tab', () => browser.newTab(), 'browsingContext.create'],
-    ] as const) {
-      await unanswered(message);
-      const sent = fake.calls(method).length;
-      await expect(run()).rejects.toMatchObject({ code: 'INVALID_STATE', message: `unhandled alert dialog: ${message}` });
-      expect(fake.calls(method)).toHaveLength(sent);
-    }
   });
 
   it('fails every call of a handle whose browser went away, and says so on its events', async () => {
@@ -544,6 +510,134 @@ describe('BidiSurface history', () => {
     const surface = await started(fake);
     fake.answers.set('browsingContext.traverseHistory', () => ({ error: 'no such history entry' }));
     await expect(surface.traverse(surface.shownTab()!, 1, operation())).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/no page to go forward to/) });
+  });
+});
+
+describe('Firefox client window sizing', () => {
+  it('grows the Firefox client window when a viewport plus browser chrome exceeds the window bounds', async () => {
+    const fake = fakeBrowser();
+    fake.answers.set('browser.getClientWindows', () => ({
+      result: { clientWindows: [{ active: true, clientWindow: 'win-1', state: 'maximized', x: 0, y: 0, width: 1366, height: 768 }] },
+    }));
+    fake.answers.set('browser.setClientWindowState', () => ({ result: {} }));
+    const surface = await started(fake, { browser: 'firefox' });
+    expect(fake.calls('browser.setClientWindowState').map((c) => c.params)).toEqual([{ clientWindow: 'win-1', state: 'normal', width: 1366, height: 880 }]);
+
+    // A smaller viewport does not shrink or issue another resize.
+    await surface.resize({ width: 800, height: 600 }, operation());
+    expect(fake.calls('browser.setClientWindowState')).toHaveLength(1);
+
+    // A larger viewport grows the window further.
+    await surface.resize({ width: 1440, height: 900 }, operation());
+    expect(fake.calls('browser.setClientWindowState').map((c) => c.params)).toEqual([
+      { clientWindow: 'win-1', state: 'normal', width: 1366, height: 880 },
+      { clientWindow: 'win-1', state: 'normal', width: 1480, height: 1060 },
+    ]);
+  });
+
+  it('serializes concurrent Firefox window resizes and caches returned clamped bounds', async () => {
+    const fake = fakeBrowser();
+    let winWidth = 1366;
+    let winHeight = 768;
+    let releaseFirst!: () => void;
+    const firstPending = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let resizeCount = 0;
+    fake.answers.set('browser.getClientWindows', () => ({
+      result: { clientWindows: [{ active: true, clientWindow: 'win-1', state: 'normal', x: 0, y: 0, width: winWidth, height: winHeight }] },
+    }));
+    fake.answers.set('browser.setClientWindowState', async (params) => {
+      resizeCount += 1;
+      if (resizeCount === 2) await firstPending;
+      const req = params as { width: number; height: number };
+      // Simulate an OS clamp on the third resize to verify returned bounds are cached.
+      winWidth = Math.min(req.width, 1600);
+      winHeight = Math.min(req.height, 1100);
+      return { result: { clientWindow: 'win-1', state: 'normal', x: 0, y: 0, width: winWidth, height: winHeight, active: true } };
+    });
+    const surface = await started(fake, { browser: 'firefox' });
+
+    const large = surface.resize({ width: 1440, height: 900 }, operation());
+    const medium = surface.resize({ width: 1300, height: 800 }, operation());
+    releaseFirst();
+    await Promise.all([large, medium]);
+    // Medium waited behind large and saw the enlarged window, so it issued no shrinking resize.
+    expect(fake.calls('browser.setClientWindowState').map((c) => c.params)).toEqual([
+      { clientWindow: 'win-1', state: 'normal', width: 1366, height: 880 },
+      { clientWindow: 'win-1', state: 'normal', width: 1480, height: 1060 },
+    ]);
+
+    // Requesting larger than the OS clamp (1600x1100) caches the returned clamped size, not the requested size.
+    await surface.resize({ width: 1800, height: 1200 }, operation());
+    await surface.resize({ width: 1700, height: 1150 }, operation());
+    expect(fake.calls('browser.setClientWindowState')).toHaveLength(4);
+  });
+
+  it('does not send setViewport or overwrite viewport when a resize expires during window sizing', async () => {
+    const fake = fakeBrowser();
+    let releaseResize!: () => void;
+    const pendingResize = new Promise<void>((resolve) => {
+      releaseResize = resolve;
+    });
+    let resizeCalls = 0;
+    fake.answers.set('browser.getClientWindows', () => ({
+      result: { clientWindows: [{ active: true, clientWindow: 'win-1', state: 'normal', x: 0, y: 0, width: 1366, height: 768 }] },
+    }));
+    fake.answers.set('browser.setClientWindowState', async (params) => {
+      resizeCalls += 1;
+      if (resizeCalls === 2) await pendingResize;
+      const req = params as { width: number; height: number };
+      return { result: { clientWindow: 'win-1', state: 'normal', x: 0, y: 0, width: req.width, height: req.height, active: true } };
+    });
+    const surface = await started(fake, { browser: 'firefox' });
+
+    const expired = surface.resize({ width: 1440, height: 900 }, { signal, timeoutMs: 15, origin: 'test' });
+    await expect(expired).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+
+    // While expired's window sizing resolves late, a smaller resize (no window growth needed) applies its viewport.
+    await surface.resize({ width: 800, height: 600 }, operation());
+    releaseResize();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    const viewports = fake.calls('browsingContext.setViewport').map((c) => {
+      const params = c.params as { viewport: { width: number; height: number } };
+      return params.viewport;
+    });
+    expect(viewports).toEqual([
+      { width: 1280, height: 720 },
+      { width: 800, height: 600 },
+    ]);
+  });
+
+  it('aborts queued Firefox window growth when the caller budget expires before its turn runs', async () => {
+    const fake = fakeBrowser();
+    let releaseFirst!: () => void;
+    const blockFirst = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let resizeCalls = 0;
+    fake.answers.set('browser.getClientWindows', () => ({
+      result: { clientWindows: [{ active: true, clientWindow: 'win-1', state: 'normal', x: 0, y: 0, width: 1366, height: 768 }] },
+    }));
+    fake.answers.set('browser.setClientWindowState', async (params) => {
+      resizeCalls += 1;
+      if (resizeCalls === 2) await blockFirst;
+      const req = params as { width: number; height: number };
+      return { result: { clientWindow: 'win-1', state: 'normal', x: 0, y: 0, width: req.width, height: req.height, active: true } };
+    });
+    const surface = await started(fake, { browser: 'firefox' });
+
+    const first = surface.resize({ width: 1400, height: 850 }, operation());
+    const queuedExpired = surface.resize({ width: 1920, height: 1200 }, { signal, timeoutMs: 15, origin: 'test' });
+    await expect(queuedExpired).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+
+    releaseFirst();
+    await first;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    // Only the initial open (1280x720) and `first` (1400x850) should have resized the window; `queuedExpired` must not.
+    expect(fake.calls('browser.setClientWindowState')).toHaveLength(2);
   });
 });
 

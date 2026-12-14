@@ -23,6 +23,12 @@ describe('local HarmonyOS target', () => {
     expect(createClient).not.toHaveBeenCalled();
   });
 
+  it('rejects a device provider before an untyped caller can select a local phone', () => {
+    const provider = { name: 'hosted', lease: vi.fn(), release: vi.fn() };
+    // @ts-expect-error HarmonyOS accepts only a local phone, including for JavaScript callers.
+    expect(() => mobile({ platform: 'harmonyos', device: provider })).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG' }));
+  });
+
   it('limits the handle to tap, restart and screenshots', async () => {
     const h = harness({ platform: 'harmonyos', device: phone.id });
     h.fake.respond('devices.list', () => [phone]);
@@ -147,24 +153,43 @@ describe('local HarmonyOS target', () => {
     for (const bytes of [observation.pixels!.data, new Uint8Array(await artifact.arrayBuffer())]) {
       expect([...decodePng(bytes).pixels.subarray(0, 8)]).toEqual([0, 0, 0, 255, 255, 255, 255, 255]);
     }
-    // Both captures are valid, but refer to different display widths across a fold.
-    h.fake.respond('capture.snapshot', () => ({ nodes: [
-      { ...root, rect: { ...root.rect, width: 1 } },
-      { ...field, rect: { x: 0, y: 0, width: 1, height: 1 } },
-    ] }));
-    expect((await h.handle.observe!({ pixels: true }, operation())).pixels).toBeUndefined();
-    await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    for (const size of [{ width: 1, height: 2 }, { width: 2, height: 1 }]) {
+      h.fake.respond('capture.snapshot', () => ({ nodes: [
+        { ...root, rect: { ...root.rect, ...size } },
+        { ...field, rect: { x: 0, y: 0, width: 1, height: 1 } },
+      ] }));
+      expect((await h.handle.observe!({ pixels: true }, operation())).pixels).toBeUndefined();
+      await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    }
     for (const unsafe of [
       { nodes: [root, field] },
       { nodes: [root, { ...field, rect: { x: 0, y: 0, width: 0, height: 1 } }] },
       { nodes: [root, { ...field, rect: { x: 0, y: 0, width: 1, height: 0 } }] },
-      { nodes: [root], truncated: true },
+      { nodes: [root, { ...button, label: 'borrowed private text', value: 'borrowed private text' }], truncated: true },
       { nodes: [] },
     ]) {
       h.fake.respond('capture.snapshot', () => unsafe);
-      expect((await h.handle.observe!({ pixels: true }, operation())).pixels).toBeUndefined();
+      const withheld = await h.handle.observe!({ pixels: true }, operation());
+      expect(withheld.pixels).toBeUndefined();
+      expect(JSON.stringify(withheld.root)).not.toContain('borrowed private text');
       await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'POLICY_DENIED' });
     }
+  });
+
+  it('withholds a label borrowed from an input whose originalText is missing from the snapshot', async () => {
+    const h = harness({ platform: 'harmonyos', device: phone.id });
+    h.fake.respond('devices.list', () => [phone]);
+    h.fake.respond('capture.snapshot', () => ({ nodes: [
+      { index: 0, type: 'Application', value: 'Summary: synthetic input' },
+      { index: 1, parentIndex: 0, type: 'Button', hittable: true, label: 'synthetic input' },
+      { index: 2, parentIndex: 0, type: 'TextInput', value: ' ' },
+      { index: 3, parentIndex: 0, type: 'Button', value: 'Continue' },
+    ] }));
+    await h.start();
+    await h.open();
+    const tree = JSON.stringify((await h.handle.observe!({}, operation())).root);
+    expect(tree).not.toContain('synthetic input');
+    expect(tree).toContain('Continue');
   });
 
   it('keeps unrelated captions and button text when an input holds a short value', async () => {
@@ -202,7 +227,7 @@ describe('local HarmonyOS target', () => {
       ownerClient.respond('sessions.close', () => { events.push('close owner'); });
       caller.respond('apps.open', () => { events.push('open app'); return {}; });
       const pool = new DevicePool({ platform: 'harmonyos', device: phone.id }, (session) => session === owner ? ownerClient.client : caller.client);
-      const selected = pool.prepare({
+      const selected = pool.prepareLocal({
         runId: 'new-run', targetName: 'harmony', app: { bundleId: 'com.example.counter' },
         projectRoot: '/project', slots: 1, env: {}, signal: AbortSignal.timeout(1000), log: () => undefined,
       });

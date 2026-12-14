@@ -680,11 +680,17 @@ function isArkInput(source: RawNode): boolean {
 function redactArkInputText(raw: readonly RawNode[], parents: readonly (number | undefined)[], inputs: readonly boolean[]): readonly RawNode[] {
   const privateNodes = new Set<number>();
   const privateText = new Set<string>();
+  let unknownInputText = false;
   const aggregateValues = new Set<number>();
   raw.forEach((source, position) => {
     const parent = parents[position];
     if (!inputs[position] && !(parent !== undefined && privateNodes.has(parent))) return;
     privateNodes.add(position);
+    // The driver can borrow originalText without emitting it as the input's value.
+    if (!source.value?.trim() && !source.text?.trim()) {
+      unknownInputText = true;
+      for (let ancestor = parent; ancestor !== undefined; ancestor = parents[ancestor]) aggregateValues.add(ancestor);
+    }
     // The driver borrows rendered text after trimming it. A field's label or hint can be a public caption.
     for (const text of [source.value, source.text]) {
       const term = text?.trim();
@@ -706,7 +712,7 @@ function redactArkInputText(raw: readonly RawNode[], parents: readonly (number |
       for (const key of ARK_TEXT_KEYS) delete copy[key];
     } else {
       if (aggregateValues.has(position)) delete copy.value;
-      if (source.label && source.hittable !== false && privateText.has(source.label.trim())) delete copy.label;
+      if (source.label && source.hittable !== false && (privateText.has(source.label.trim()) || (unknownInputText && !source.value?.trim() && !source.text?.trim()))) delete copy.label;
     }
     return copy;
   });

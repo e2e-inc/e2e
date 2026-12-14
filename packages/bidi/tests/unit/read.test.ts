@@ -61,6 +61,7 @@ describe('observeTab', () => {
     const context: ReadContext = {
       testIdAttribute: 'data-testid',
       site: 'http://localhost',
+      base64Transfer: false,
       reserveIds: (count) => {
         const first = next;
         next += count;
@@ -137,6 +138,7 @@ function readContext(): ReadContext {
   return {
     testIdAttribute: 'data-testid',
     site: 'localhost',
+    base64Transfer: false,
     reserveIds: (count) => {
       const first = next;
       next += count;
@@ -328,5 +330,36 @@ describe('locateInTab', () => {
     const { nodes, screen } = await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), button, Date.now() + 5_000);
     expect(nodes.map((found) => found.name)).toEqual(['Go']);
     expect(screen.truncated).toBe(true);
+  });
+
+  it('skips reading unrelated iframes that do not match any frame selector in the expression', async () => {
+    const readContexts: string[] = [];
+    const page = fakePage({
+      top: {
+        nodes: [
+          node({ parent: -1, role: 'document' }),
+          node({ parent: 0, role: 'iframe', frameSelector: '#wanted', frame: 0, frameInset: { x: 0, y: 0, width: 300, height: 150 } }),
+          node({ parent: 0, role: 'iframe', frameSelector: '#other', frame: 1, frameInset: { x: 0, y: 0, width: 300, height: 150 } }),
+        ],
+        ids: ['1', '2', '3'],
+        frames: ['frame-wanted', 'frame-other'],
+        selected: { '#wanted': ['2'] },
+      },
+      'frame-wanted': { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'button', name: 'Target' })], ids: ['4', '5'] },
+      'frame-other': { nodes: [], ids: [], fails: { error: 'unknown error', message: 'unrelated frame must not be read' } },
+    });
+    const tracking: BidiTransport = {
+      ...page,
+      send: (message) => {
+        const parsed = JSON.parse(message) as { method: string; params: { target?: { context: string }; arguments?: { value: string }[] } };
+        if (parsed.method === 'script.callFunction' && parsed.params.arguments?.[0]?.value === 'read' && parsed.params.target?.context !== undefined) {
+          readContexts.push(parsed.params.target.context);
+        }
+        page.send(message);
+      },
+    };
+    const { nodes } = await locateInTab(new Tab(new BidiConnection(tracking), 'top'), readContext(), { kind: 'custom', type: 'frame', value: '#wanted', source: button }, Date.now() + 5_000);
+    expect(nodes.map((found) => found.name)).toEqual(['Target']);
+    expect(readContexts).toEqual(['top', 'frame-wanted']);
   });
 });
