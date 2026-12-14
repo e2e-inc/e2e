@@ -115,6 +115,33 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     expect(second.stats()).toMatchObject({ opens: 2, closes: 1 });
   });
 
+  it('keeps the successful parallel create() open when another rejects, until its caller closes it', async () => {
+    const fake = createFakeEngine({
+      artifacts: true,
+      onOpen: (_options, index) => {
+        if (index === 1) throw new Error('open refused');
+      },
+    });
+    const first = await host(fake.engine, { app: FAKE_APP });
+    await first.app.open();
+    const screenshot = await first.screen.screenshot('first');
+    const results = await Promise.allSettled([first.create(), first.create()]);
+    await first.close();
+    expect(results.map((result) => result.status).toSorted()).toEqual(['fulfilled', 'rejected']);
+    for (const result of results) {
+      if (result.status === 'rejected') {
+        expect(result.reason).toMatchObject({ message: expect.stringContaining('open refused') });
+        continue;
+      }
+      await using sibling = result.value;
+      expect(fake.stats()).toMatchObject({ opens: 3, closes: 2, disposes: 0 });
+      expect(existsSync(screenshot)).toBe(true);
+      await sibling.app.open();
+    }
+    expect(fake.stats()).toMatchObject({ closes: 3, disposes: 1 });
+    expect(existsSync(screenshot)).toBe(false);
+  });
+
   it('lets the first close finish while a sibling is still closing and waits for both before ending the worker', async () => {
     const closing = gate();
     const release = gate();

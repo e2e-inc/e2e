@@ -106,6 +106,25 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
     expect(fake.stats()).toMatchObject({ closes: 2, disposes: 1 });
   });
 
+  it('reports a failed handle close only to its owner and keeps the sibling usable', async () => {
+    const fake = createFakeEngine({
+      onClose: (index) => {
+        if (index === 0) throw new Error('first handle failed to close');
+      },
+    });
+    const first = await launch(fake.engine, { cwd: dir, app: FAKE_APP });
+    await using sibling = await first.create();
+    const closing = first.close();
+    await expect(closing).rejects.toMatchObject({
+      errors: [{ message: expect.stringContaining('first handle failed to close') }],
+    });
+    expect(first.close()).toBe(closing);
+    expect(fake.stats().disposes).toBe(0);
+    await sibling.app.open();
+    await expect(sibling.close()).resolves.toBeUndefined();
+    expect(fake.stats()).toMatchObject({ closes: 2, disposes: 1 });
+  });
+
   it.each([true, false])('reports cleanup of a failed create() once, with another context open: %s', async (otherOpen) => {
     const closing = gate();
     const release = gate();

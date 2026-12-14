@@ -131,12 +131,14 @@ and may change in any release.
 | `cache` | `'off'` | The replay cache of `agent.act` |
 | `headed` | `false` | Show the browser window |
 | `timeout` | 30000 ms per action, 120000 ms per navigation or restart | One timeout for every operation |
-| `signal` | - | Cancels the launch and every context and operation |
+| `signal` | - | Cancels opening and operations on every context. Close each open context even after aborting. |
 | `artifactsDir` | a temp directory | Where screenshots, downloads, and recordings go |
 | `cwd` | `process.cwd()` | What paths resolve from |
 | `onEvent` | - | What happened outside operations: `notice` progress, such as a browser download, the app's `console`, `pageError`, `network`, `system`, and `navigation` events, and background `error`s |
 
 After you close a context, the others stay open and can call `create()`.
+For parallel `create()` calls, use `Promise.allSettled` so you can close every
+context that opened even if another failed.
 The last close releases the worker and removes the temporary directory.
 Pass `artifactsDir` to keep your files.
 

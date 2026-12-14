@@ -94,7 +94,8 @@ await using context = await launch(web(), {
   [Replay recorded steps](/core#replay-recorded-steps).
 - `headed`: shows the browser window, or brings a desktop app to the front
   when it opens. A device ignores it.
-- `signal`: cancels the launch, and every context and operation on it.
+- `signal`: cancels opening and operations on every context. You still
+  need to close each open context.
 - `artifactsDir`: where screenshots, downloads, and recordings go, from
   `cwd`. The default directory is deleted when the last context closes.
   A directory you specify is kept.
@@ -103,8 +104,8 @@ await using context = await launch(web(), {
 - `onEvent`: what happened outside operations, on any context of the
   launch. See [`onEvent`](#onevent).
 
-`launch` installs no signal handlers. Close each context in your own
-`SIGINT` handler.
+`launch` installs no signal handlers. For Ctrl-C, abort the signal in your
+own `SIGINT` handler and close each context with `await using` or in `finally`.
 
 | Throws | When |
 | --- | --- |
@@ -193,8 +194,9 @@ Available from `@e2e-dev/core` 0.27.0.
 `fill`, `app.basicAuth`, or an agent's params. A step given a name `launch`
 didn't get throws `SECRET_UNAVAILABLE`.
 
-If a provider returns a value in one context, the other contexts keep
-redacting it until the last context from that launch closes.
+Every context redacts the values a secret provider returns on that launch.
+Each distinct value stays in the shared set until the last context closes,
+so a long-running launch can accumulate values as a provider rotates them.
 
 ```ts
 import { secrets } from '@e2e-dev/core';
@@ -306,6 +308,11 @@ one.
 await using second = await context.create({ storage, signal: AbortSignal.timeout(60_000) });
 ```
 
+When opening contexts in parallel, use `Promise.allSettled` and close every
+fulfilled result's `value`, even if another call failed. With `Promise.all`,
+one rejection can leave you without a handle to a context that opened.
+That context keeps the worker and temporary files alive.
+
 | Option | Type | Default |
 | --- | --- | --- |
 | `name` | `string` | unnamed |
@@ -343,8 +350,9 @@ progress can finish too.
 The last context to close releases the worker and removes the temporary
 artifacts directory. `await using` calls `close()` at the end of the block.
 Repeated calls return the same promise. If cleanup fails, `close()` rejects
-with an `AggregateError` containing the failures. The last close also reports
-worker cleanup failures.
+with an `AggregateError`. An explicit `close()` and the disposal at the end
+of an `await using` block both report that failure. The last close also
+reports worker cleanup failures.
 
 #### `cache`
 

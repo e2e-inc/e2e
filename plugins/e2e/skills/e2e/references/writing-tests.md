@@ -678,6 +678,8 @@ test('a reviewer sees the comment', { session: 'author', sessions: ['reviewer'] 
   attempt-scoped provider leases a fresh browser for each context.
 - `launch()` runs independently even inside a test. Close each context from
   `launch()` and its `create()` calls with `await using` or `await context.close()`.
+  For parallel `create()` calls, use `Promise.allSettled` and close every context
+  that opened, even if one failed or the launch signal aborted.
   Other contexts can still call `create()`. The last close releases the worker
   and removes temporary artifacts. Use the test's `context.create()` to include
   steps and video in the report.

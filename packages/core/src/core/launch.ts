@@ -66,7 +66,7 @@ export interface LaunchOptions {
    * `timeout`.
    */
   readonly timeout?: number | undefined;
-  /** Cancels opening, and every context and operation. Disposing still releases what was opened. */
+  /** Cancels opening and operations on every context. Close each open context even after aborting. */
   readonly signal?: AbortSignal | undefined;
   /**
    * Where screenshots, downloads, and recordings are written, from `cwd`.
@@ -268,9 +268,8 @@ async function openContext(family: Family, options: Opening): Promise<Context> {
     try {
       await closeContext(family, own, true);
     } catch (cleanup) {
-      const call = options.api === 'launch()' ? 'launch' : options.api;
       const message = cause instanceof Error ? cause.message : String(cause);
-      throw new AggregateError([cause, ...classifyErrors(cleanup)], `${call} failed, and so did closing what it opened: ${message}`, { cause: cleanup });
+      throw new AggregateError([cause, ...classifyErrors(cleanup)], `${options.api} failed, and so did closing what it opened: ${message}`, { cause: cleanup });
     }
     throw cause;
   }
@@ -362,8 +361,8 @@ async function openSession(family: Family, own: ContextLifetime, options: Openin
     return built;
   });
   // The attempt also follows the launch signal, which may have aborted while building engine members.
-  if (own.closing !== undefined || opened.signal.aborted) {
-    throw new E2EError('infrastructure', 'CANCELLED', 'the context was disposed of or cancelled while it was opening');
+  if (opened.signal.aborted) {
+    throw new E2EError('infrastructure', 'CANCELLED', 'the context was cancelled while it was opening');
   }
   return Object.freeze(context);
 }

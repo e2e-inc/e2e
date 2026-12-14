@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { secrets as appSecrets } from '@e2e-dev/core';
 import type { ResolvedConfig } from '@e2e-dev/core/lib/config/resolve';
 import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import type { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { serializeError, TestError } from '@e2e-dev/core/lib/internal/errors';
-import { adoptSecrets, carriedSecrets, processSecrets, redactForSession, registerStaticSecrets, registerProviderKey, releaseSessionLedger, sessionLedger, shareLaunchSecrets, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
+import { adoptSecrets, carriedSecrets, processSecrets, redactForSession, registerStaticSecrets, registerProviderKey, releaseSessionLedger, resolveSecretValue, sessionLedger, shareLaunchSecrets, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
+import { gate } from '../helpers/gate.ts';
 
 const STATIC_VALUE = 'static-config-password-5521';
 const PROVIDER_VALUE = 'provider-minted-token-8804';
@@ -110,6 +112,27 @@ describe('secrets shared by the sessions in one process', () => {
     expect(after.redact(`saw ${value}`)).toBe(`saw ${value}`);
     // Text the process emits stays covered: the process ledger keeps every value it met.
     expect(processSecrets.redact(`log ${value}`)).toBe('log <secret:invite>');
+  });
+
+  it('keeps a provider value resolved after the last close out of other sessions', async () => {
+    const value = 'late-provider-token-7954';
+    const release = gate();
+    const config: ResolvedConfig['secrets'] = new Map([
+      ['token', { name: 'token', purpose: 'generic-secret', value: () => release.promise.then(() => value) }],
+    ]);
+    const withdraw = shareLaunchSecrets(config);
+    const session = newSession();
+    const own = sessionLedger(session, config);
+    const other = sessionLedger(newSession(), none);
+    const pending = resolveSecretValue(appSecrets.get('token'), { credentials: new Map(), secrets: config, allSecrets: config }, own);
+    releaseSessionLedger(session);
+    withdraw();
+    release.open();
+    expect(await pending).toBe(value);
+    expect(own.redact(value)).toBe('<secret:token>');
+    expect(processSecrets.redact(value)).toBe('<secret:token>');
+    expect(other.redact(value)).toBe(value);
+    expect(sessionLedger(newSession(), none).redact(value)).toBe(value);
   });
 
   it('shares a run\'s config values with every session for the life of the process', () => {

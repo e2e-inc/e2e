@@ -25,7 +25,7 @@ export interface ContextBase<Platform extends string = string, Metadata = object
   /**
    * Cancels outstanding calls on this context and closes it. Other contexts
    * stay open. The last context of a launch releases the shared worker.
-   * Repeated calls are safe.
+   * Repeated calls return the same promise, including any rejection.
    * Cleanup failures are reported together in an `AggregateError`.
    */
   close(): Promise<void>;
@@ -66,7 +66,11 @@ export type LaunchEngine = EngineHandle<unknown, string, AnyEngineExtension>;
  * platform, metadata, app, screens, and engine-specific methods on siblings.
  */
 export type Context<Engine extends LaunchEngine = LaunchEngine> = Engine extends LaunchEngine ? ContextBase & EngineContextOf<Engine> & {
-  /** Opens another context on the same worker, with storage of its own: a second user. Any number may be open at once. */
+  /**
+   * Opens another context on the same worker with storage of its own.
+   * For parallel calls, use `Promise.allSettled` and close each context
+   * that opened, even if another call failed.
+   */
   create(options?: ContextOptions): Promise<Context<Engine>>;
 } : never;
 
