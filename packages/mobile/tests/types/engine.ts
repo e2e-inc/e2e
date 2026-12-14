@@ -34,7 +34,7 @@ void (device.viewport() satisfies Promise<ViewportSize>);
 void (entryDevice.viewport() satisfies Promise<ViewportSize>);
 void (fixtures.context.viewport() satisfies Promise<ViewportSize>);
 void (fixtures.context.metadata.deviceId satisfies string);
-void (fixtures.context.platform satisfies 'ios' | 'android');
+void (fixtures.context.platform satisfies 'ios' | 'android' | 'harmonyos');
 void (fixtures.context satisfies TestContext);
 // @ts-expect-error a mobile test fixture has no storage API
 void fixtures.context.storage;
@@ -102,7 +102,7 @@ test('a mobile context drives its device through its own members', async ({ cont
   await context.setLocale('pl-PL');
   const second = await context.create({ name: 'second' });
   void (second satisfies Device);
-  void (second.platform satisfies 'ios' | 'android');
+  void (second.platform satisfies 'ios' | 'android' | 'harmonyos');
   await second.installApp();
   await second.close();
 });
@@ -117,6 +117,14 @@ configTest.beforeAll(async ({ device: workerDevice }) => { await workerDevice.lo
 // @ts-expect-error context is a test fixture: a suite hook does not get it
 configTest.beforeAll(async ({ context }) => { void context.name; });
 
+// The runner's mobile fixtures may drive a HarmonyOS phone without keyboard dismissal.
+declare const iosScreen: import('../../src/fixtures.ts').MobileScreen<'ios'>;
+void iosScreen.keyboard.dismiss();
+declare const harmonyScreen: import('../../src/fixtures.ts').MobileScreen<'harmonyos'>;
+// @ts-expect-error HarmonyOS has no dismiss verb.
+void harmonyScreen.keyboard.dismiss();
+// Existing mobile fixtures retain the dismiss method for iOS and Android.
+void fixtures.screen.keyboard.dismiss();
 // createTest preserves the mobile context type on context.create().
 const createdMobileTest = createTest(defineConfig({ targets: [{ engine: mobile({ platform: 'ios' }) }] }));
 createdMobileTest('preserves mobile context on create()', async ({ context }) => {

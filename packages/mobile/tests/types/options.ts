@@ -1,5 +1,6 @@
 /** Compile-time assertions for the device engine's options and the hosted device provider seam. */
 import type { DeviceLease, DeviceProvider, DeviceRequest, DeviceSession, MobileOptions, OpenAppOptions } from '../../src/index.ts';
+import { mobile } from '../../src/index.ts';
 
 ({ platform: 'ios', device: 'iPhone 16' }) satisfies MobileOptions;
 ({ platform: 'android', device: ['Pixel_8', 'Pixel_9'] }) satisfies MobileOptions;
@@ -19,7 +20,20 @@ const farm = {
 ({ platform: 'ios', device: farm }) satisfies MobileOptions;
 ({ id: 'lease-1', daemon: { baseUrl: 'http://10.0.0.7:4700' } }) satisfies DeviceLease;
 
-// @ts-expect-error the platform is ios or android.
+({ platform: 'harmonyos', device: 'HDC-A' }) satisfies MobileOptions<'harmonyos'>;
+({ platform: 'harmonyos', snapshot: 'full' }) satisfies MobileOptions<'harmonyos'>;
+({ platform: 'harmonyos', snapshot: undefined }) satisfies MobileOptions<'harmonyos'>;
+// @ts-expect-error HarmonyOS requires full snapshots for screen geometry and input masking.
+({ platform: 'harmonyos', snapshot: 'interactive' }) satisfies MobileOptions<'harmonyos'>;
+// @ts-expect-error the factory infers the HarmonyOS snapshot restriction.
+mobile({ platform: 'harmonyos', snapshot: 'interactive' });
+mobile({ platform: 'ios', snapshot: 'interactive' });
+mobile({ platform: 'android', snapshot: 'interactive' });
+// @ts-expect-error HarmonyOS accepts one local phone per target.
+({ platform: 'harmonyos', device: ['HDC-A'] }) satisfies MobileOptions<'harmonyos'>;
+// @ts-expect-error a hosted provider cannot lease a local HarmonyOS target.
+({ platform: 'harmonyos', device: farm }) satisfies MobileOptions<'harmonyos'>;
+// @ts-expect-error web belongs to the browser engine.
 ({ platform: 'web' }) satisfies MobileOptions;
 // @ts-expect-error the snapshot mode is full or interactive.
 ({ platform: 'ios', snapshot: 'all' }) satisfies MobileOptions;

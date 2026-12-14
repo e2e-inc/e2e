@@ -409,7 +409,10 @@ export function createDevice(held: RevocableHandle<AgentDeviceSurface>, step: En
     name: string,
     run: (call: EngineCall, ...args: Args) => Promise<Result>,
     label?: (...args: Args) => string,
-  ): ((...args: Args) => Promise<Result>) => step<Args, Result>({ name: `context.${name}`, ...(label === undefined ? {} : { label }) }, run);
+  ): ((...args: Args) => Promise<Result>) => step<Args, Result>({ name: `context.${name}`, ...(label === undefined ? {} : { label }) }, async (call, ...args) => {
+    if (held.value.options.platform === 'harmonyos') throw unsupported(`context.${name} is unavailable on HarmonyOS`);
+    return run(call, ...args);
+  });
   const setting = (call: EngineCall, label: string, update: (client: DeviceSessionClient) => Promise<unknown>): Promise<unknown> =>
     held.value.command(label, update, call.signal);
   return {

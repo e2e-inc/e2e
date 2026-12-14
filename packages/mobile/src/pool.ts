@@ -143,6 +143,24 @@ interface LocalSource {
   candidates(signal: AbortSignal, taken: ReadonlySet<string>): Promise<readonly SlotBinding[]>;
 }
 
+/** Resolve the HDC serial before warm-up or direct worker initialization can open an app. */
+export async function harmonyPhone(client: AgentDeviceClient, binding: Pick<SlotBinding, 'device' | 'deviceId'> | undefined, session: string, signal: AbortSignal, reclaim?: (owner: string) => Promise<boolean>) {
+  const selected = binding?.deviceId ?? binding?.device;
+  const inventory = await runCommand('devices', () => client.devices.list({ platform: 'harmonyos' }), signal);
+  const connected = inventory.filter((item) => item.platform === 'harmonyos' && item.kind === 'device' && item.target === 'mobile' && item.booted);
+  const serialMatch = connected.find((item) => item.id === selected);
+  const matches = serialMatch ? [serialMatch] : connected.filter((item) => binding?.deviceId === undefined && (selected === undefined || item.name === selected));
+  if (matches.length !== 1) {
+    const reason = matches.length === 0 ? 'No connected HarmonyOS phone matches' : 'Multiple connected HarmonyOS phones match';
+    throw new EngineError('ENGINE_FAILURE', `${reason} ${selected ?? 'this target'}. Check hdc list targets and select one HDC serial with --device.`, { retryable: false });
+  }
+  const phone = matches[0]!;
+  if (phone.claimedBy && phone.claimedBy.session !== session && !(await reclaim?.(phone.claimedBy.session))) {
+    throw new EngineError('ENGINE_FAILURE', `HarmonyOS phone ${phone.id} is held by session "${phone.claimedBy.session}". Close that session before running this target.`, { retryable: false });
+  }
+  return phone;
+}
+
 /** Names the session slot `slot` of run `runId` drives on target `targetName`; see `DevicePool.sessionFor`. */
 type SessionNamer = (runId: string, slot: number, targetName: string) => string;
 
@@ -293,6 +311,7 @@ export class DevicePool {
       return this.reclaimDeadSessions(devices);
     };
     const { device } = options;
+    if (options.platform === 'harmonyos' && device !== undefined && typeof device !== 'string') throw new ConfigurationError('INVALID_CONFIG', 'A HarmonyOS target drives one local phone. Set device to its HDC serial or name.');
     const local = device === undefined || typeof device === 'string' || isDeviceList(device);
     this.provider = local ? undefined : asDeviceProvider(device);
     this.local = local ? this.localSource(device) : undefined;
@@ -306,6 +325,14 @@ export class DevicePool {
   /** The source a local `device` option names: a configured pool, or the booted devices. */
   private localSource(device: string | readonly string[] | undefined): LocalSource {
     const { platform } = this.options;
+    if (platform === 'harmonyos') {
+      const selected = typeof device === 'string' ? namedDevice(device) : undefined;
+      return { size: 1, bind: async (info) => {
+        const session = this.sessionFor(info.runId, 0, info.targetName);
+        const phone = await this.harmonyPhone(this.createClient(session), { device: selected }, session, info.signal);
+        return [{ deviceId: phone.id }];
+      }, candidates: async () => [] };
+    }
     if (device === undefined) return new BootedDevices(platform, this.inventory, (runId, slot, targetName) => this.sessionFor(runId, slot, targetName));
     if (typeof device === 'string') return new ConfiguredDevices([namedDevice(device)], platform, this.inventory);
     if (device.length === 0) {
@@ -327,7 +354,7 @@ export class DevicePool {
   private runSource(): LocalSource | undefined {
     const named = process.env[DEVICE_VARIABLE];
     if (named === undefined || named.trim() === '' || this.local === undefined) return this.local;
-    return new ConfiguredDevices([named], this.options.platform, this.inventory);
+    return this.localSource(named);
   }
 
   /**
@@ -365,6 +392,20 @@ export class DevicePool {
     return owned === undefined ? `${session}${context}` : `${this.prefix}-${OWNER}${owned.tail}${context}`;
   }
 
+  harmonyPhone(client: AgentDeviceClient, binding: Pick<SlotBinding, 'device' | 'deviceId'> | undefined, session: string, signal: AbortSignal) {
+    return harmonyPhone(client, binding, session, signal, (owner) => this.closeDeadSession(owner));
+  }
+
+  private async closeDeadSession(owner: string): Promise<boolean> {
+    if (!isDeadOwnedSession(owner, this.prefix)) return false;
+    try {
+      await this.createClient(owner).sessions.close();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private get prefix(): string {
     return this.options.session ?? 'e2e';
   }
@@ -380,18 +421,13 @@ export class DevicePool {
     if (this.local === undefined || !ambientDaemonIsLocal()) return devices;
     const stale = new Set<string>();
     for (const device of devices) {
-      if (device.claimedBy !== undefined && isDeadOwnedSession(device.claimedBy, this.prefix)) stale.add(device.claimedBy);
+      if (device.claimedBy !== undefined) stale.add(device.claimedBy);
     }
     if (stale.size === 0) return devices;
     const freed = new Set<string>();
     await Promise.all(
       [...stale].map(async (session) => {
-        try {
-          await this.createClient(session).sessions.close();
-          freed.add(session);
-        } catch {
-          // Leave as claimed if closing failed.
-        }
+        if (await this.closeDeadSession(session)) freed.add(session);
       }),
     );
     if (freed.size === 0) return devices;
@@ -551,6 +587,13 @@ export class DevicePool {
    * caller's to release.
    */
   async acquire(session: string, skip: ReadonlySet<string>, signal: AbortSignal, log: (line: string) => void, { primary = false, reserve }: AcquireOptions = {}): Promise<SlotBinding | undefined> {
+    if (this.options.platform === 'harmonyos') {
+      if (!primary) return undefined;
+      const device = process.env[DEVICE_VARIABLE]?.trim() || this.options.device;
+      const phone = await this.harmonyPhone(this.createClient(session), typeof device === 'string' ? { device } : undefined, session, signal);
+      if (skip.has(phone.id) || (reserve !== undefined && !reserve(phone.id))) return undefined;
+      return { deviceId: phone.id, session };
+    }
     const source = primary ? this.runSource() : this.local;
     if (source === undefined) return undefined;
     const held = await this.heldDevices(signal, new Set([session]));

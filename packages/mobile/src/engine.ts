@@ -14,7 +14,7 @@ import { obj } from './objects.ts';
 import { mobileApp, validateApp } from './app.ts';
 import type { MobileWorkerData } from './bindings.ts';
 import type { Device, MobileMetadata } from './device.ts';
-import type { MobileKeyboard } from './fixtures.ts';
+import type { MobileScreen } from './fixtures.ts';
 import { mobileDoctor } from './doctor.ts';
 import { prepareLeased } from './leased.ts';
 import type { ClientFactory, MobileOptions, MobilePlatform } from './options.ts';
@@ -26,14 +26,14 @@ import { startWorker, type MobileRuntime } from './worker.ts';
 export type MobileContextMembers = Device;
 
 /** What a mobile handle's `extend` returns, as the `mobile()` engine's type carries it. */
-export type MobileExtension = EngineExtension<
+export type MobileExtension<Platform extends string = MobilePlatform> = EngineExtension<
   MobileContextMembers,
   MobileMetadata,
   {
     /** @deprecated Use `context.<method>()` instead, such as `context.setLocale()`. */
     readonly device: Device;
   },
-  { readonly keyboard: MobileKeyboard }
+  { readonly keyboard: MobileScreen<Platform>['keyboard'] }
 >;
 
 /**
@@ -41,15 +41,16 @@ export type MobileExtension = EngineExtension<
  * names this package: a project sees `@e2e-dev/core` only through its
  * dependencies, and TypeScript cannot write that path in a declaration.
  */
-export interface MobileEngine<Platform extends string = string> extends EngineHandle<MobileWorkerData, Platform, MobileExtension> {}
+export interface MobileEngine<Platform extends string = string> extends EngineHandle<MobileWorkerData, Platform, MobileExtension<Platform>> {}
 
 /** The runtime behind each engine this package created, for `@e2e-dev/mobile/tools`. */
 const runtimes = new WeakMap<EngineHandle, MobileRuntime>();
 
 /** Assembles the engine for one runtime. Exported for tests that script the client. */
-export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRuntime<Platform>): MobileEngine<Platform> {
+export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRuntime<Platform>): MobileEngine<Platform>;
+export function buildEngine(runtime: MobileRuntime): MobileEngine {
   const { platform } = runtime.options;
-  const engine = defineEngine<MobileWorkerData, Platform, MobileExtension>({
+  const engine = defineEngine<MobileWorkerData, MobilePlatform, MobileExtension>({
     name: 'mobile',
     version: ownVersion(),
     platform,
@@ -92,12 +93,12 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
 export function mobile<Platform extends MobilePlatform>(options: MobileOptions<Platform>): MobileEngine<Platform> {
   // The type requires it; `e2e mcp`'s `open_session {engine}` calls this with the JSON an agent wrote.
   const platform: unknown = (options as Partial<MobileOptions> | undefined)?.platform;
-  if (platform !== 'ios' && platform !== 'android') {
-    throw new ConfigurationError('INVALID_CONFIG', `mobile() needs platform: 'ios' or 'android', got ${JSON.stringify(platform) ?? 'no platform'}`);
+  if (platform !== 'ios' && platform !== 'android' && platform !== 'harmonyos') {
+    throw new ConfigurationError('INVALID_CONFIG', `mobile() needs platform: 'ios', 'android', or 'harmonyos', got ${JSON.stringify(platform) ?? 'no platform'}`);
   }
   const factory: ClientFactory = (session, connection) => {
     // A provider's local daemon must not inherit the user's remote-daemon connection.
-    const local = connection?.client?.stateDir !== undefined && connection.daemon === undefined;
+    const local = platform === 'harmonyos' || (connection?.client?.stateDir !== undefined && connection.daemon === undefined);
     return createAgentDeviceClient(
       obj({
         ...connection?.client,
@@ -108,12 +109,12 @@ export function mobile<Platform extends MobilePlatform>(options: MobileOptions<P
       }),
     );
   };
-  return buildEngine(mobileRuntime(options, factory, ensureLocalDaemon));
+  return buildEngine(mobileRuntime(options, factory, () => ensureLocalDaemon(platform)));
 }
 
-/** Starts the daemon for the clients' state directory unless one is running; a remote daemon from `AGENT_DEVICE_DAEMON_BASE_URL` is its host's to start. */
-async function ensureLocalDaemon(): Promise<void> {
-  if (ambientDaemonIsLocal()) await ensureDaemon();
+/** A HarmonyOS client always attaches locally; the other platforms can use an ambient remote daemon. */
+async function ensureLocalDaemon(platform: MobilePlatform): Promise<void> {
+  if (platform === 'harmonyos' || ambientDaemonIsLocal()) await ensureDaemon();
 }
 
 /** The runtime one engine's workers share; `INVALID_CONFIG` for options `mobile()` does not take. */

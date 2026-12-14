@@ -26,6 +26,7 @@ const REJECTED_LEASE = 'returned a lease without an id and a daemon baseUrl or J
 export async function prepareLeased(runtime: MobileRuntime, provider: DeviceProvider, info: PoolPrepareInfo): Promise<EnginePrepareResult<MobileWorkerData>> {
   if (info.slots <= 0) return {};
   const { platform } = runtime.options;
+  if (platform === 'harmonyos') throw new ConfigurationError('INVALID_CONFIG', 'A HarmonyOS target drives one local phone.');
   const { runId, targetName, env, slots } = info;
   const log = (line: string): void => info.log(`${provider.name}: ${line}`);
   const appPath = info.app.appPath === undefined ? undefined : path.resolve(info.projectRoot, info.app.appPath);

@@ -12,8 +12,8 @@ export interface MobileKeyboard extends Keyboard {
 }
 
 /** `screen` on a mobile target: the app on the device. */
-export interface MobileScreen extends Screen {
-  readonly keyboard: MobileKeyboard;
+export interface MobileScreen<Platform extends string = MobilePlatform> extends Screen {
+  readonly keyboard: [Platform] extends ['harmonyos'] ? Keyboard & { readonly dismiss?: never } : MobileKeyboard;
 }
 
 /**
@@ -25,7 +25,7 @@ export interface MobileScreen extends Screen {
  */
 export interface MobileContext<Platform extends MobilePlatform = MobilePlatform> extends TestContext<Platform, MobileMetadata>, Device {
   readonly metadata: MobileMetadata;
-  readonly screen: MobileScreen;
+  readonly screen: MobileScreen<Platform>;
 }
 
 /** The fixtures a test on a `mobile()` target reads with mobile types: its `context` and `screen`. */
