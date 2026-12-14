@@ -1056,8 +1056,8 @@ importers:
   packages/limrun:
     dependencies:
       '@agent-device/limrun':
-        specifier: 0.22.0
-        version: 0.22.0(supports-color@8.1.1)
+        specifier: 0.22.1
+        version: 0.22.1(supports-color@8.1.1)
       agent-device:
         specifier: 0.22.0
         version: 0.22.0(ai@7.0.134(zod@4.6.7))
@@ -1259,8 +1259,8 @@ packages:
     resolution: {integrity: sha512-wtD98bq/ravQf1Fu0GBslrux23MsnVOxJmBUsJOQXSYRWz5VPXhmZNzMNZileI2rQdPGuRYT/mjtKqYh75zsSQ==}
     engines: {node: '>=22.12'}
 
-  '@agent-device/limrun@0.22.0':
-    resolution: {integrity: sha512-2H17QPU0dheWUTnLtoY79fSbxthO7ICMytvxu7qLnf5hbeiw3mNXMSI7xhPr8SC6LHtqXPmToHFknHK8CoxerQ==}
+  '@agent-device/limrun@0.22.1':
+    resolution: {integrity: sha512-Gq3gTsygOKjgTmDZWdKFlG7tA41VX36woTtnn/pnGMI3vwyMLziChleQWR5IywXS83cw5wtDCXx4F4c7mNteNg==}
     engines: {node: '>=22.12'}
 
   '@agent-device/revyl@0.22.0':
@@ -6987,7 +6987,7 @@ snapshots:
 
   '@agent-device/browserstack@0.22.0': {}
 
-  '@agent-device/limrun@0.22.0(supports-color@8.1.1)':
+  '@agent-device/limrun@0.22.1(supports-color@8.1.1)':
     dependencies:
       '@limrun/xdelta3-wasm': 0.2.0
       eventsource-client: 1.2.0
