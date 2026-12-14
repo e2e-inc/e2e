@@ -15,27 +15,27 @@ https://e2e.com/docs/<path>.
 ## Commands
 
 ```bash
-npx e2e@0.26.1 run [files...] [options]   # run tests
-npx e2e@0.26.1 list [files...] [options]  # print what run would select; starts nothing
-npx e2e@0.26.1 explore [goal] [options]   # explore toward a goal without a test file (topic explore)
-npx e2e@0.26.1 doctor [--check-model]     # can a run start: config, engine setup, models
-npx e2e@0.26.1 init [directory] [--yes]   # scaffold a project, refresh the agent skill
-npx e2e@0.26.1 guide [topic]              # print this skill; topics: setup, writing-tests, agent,
+npx e2e run [files...] [options]   # run tests
+npx e2e list [files...] [options]  # print what run would select; starts nothing
+npx e2e explore [goal] [options]   # explore toward a goal without a test file (topic explore)
+npx e2e doctor [--check-model]     # can a run start: config, engine setup, models
+npx e2e init [directory] [--yes]   # scaffold a project, refresh the agent skill
+npx e2e guide [topic]              # print this skill; topics: setup, writing-tests, agent,
                                    # running, explore, debugging, mcp, bug-bash
-npx e2e@0.26.1 cache ls|clear|stats       # inspect or empty the replay cache
-npx e2e@0.26.1 mcp [--target <name>]      # MCP server for a coding agent (topic mcp)
-npx e2e@0.26.1 upgrade [version|tag]      # e2e and its @e2e-dev packages, and this skill's copies
-npx e2e@0.26.1 feedback -m <text> [opts]  # report a problem with e2e itself (topic debugging)
+npx e2e cache ls|clear|stats       # inspect or empty the replay cache
+npx e2e mcp [--target <name>]      # MCP server for a coding agent (topic mcp)
+npx e2e upgrade [version|tag]      # e2e and its @e2e-dev packages, and this skill's copies
+npx e2e feedback -m <text> [opts]  # report a problem with e2e itself (topic debugging)
 ```
 
 ```bash
-npx e2e@0.26.1 run tests/signup.e2e.ts
-npx e2e@0.26.1 run signup.e2e.ts:12 --action-timeout 5000 --retries 0   # while fixing one test
-npx e2e@0.26.1 run tests/agent --tag smoke --exclude-tag slow --grep checkout
-npx e2e@0.26.1 run --target chromium --headed   # watch it
-npx e2e@0.26.1 run --last-failed   # the loop after a red run
-npx e2e@0.26.1 run --no-cache      # agent steps live, once, after the test is green
-CI=1 npx e2e@0.26.1 run            # the CI defaults, locally
+npx e2e run tests/signup.e2e.ts
+npx e2e run signup.e2e.ts:12 --action-timeout 5000 --retries 0   # while fixing one test
+npx e2e run tests/agent --tag smoke --exclude-tag slow --grep checkout
+npx e2e run --target chromium --headed   # watch it
+npx e2e run --last-failed   # the loop after a red run
+npx e2e run --no-cache      # agent steps live, once, after the test is green
+CI=1 npx e2e run            # the CI defaults, locally
 ```
 
 - Files narrow the config `tests` glob, never bypass it. A bare name
@@ -55,7 +55,7 @@ CI=1 npx e2e@0.26.1 run            # the CI defaults, locally
   #tag` per test and target, and starts no app, engine, or worker.
 - With a `package.json` script `"test:e2e": "e2e run"`, pnpm forwards `--`
   literally: `pnpm test:e2e -- --headed` exits 2. Write `pnpm test:e2e
-  --headed` or `pnpm exec e2e run --headed`; with npm, `npm exec -- e2e@0.26.1 run
+  --headed` or `pnpm exec e2e run --headed`; with npm, `npm exec -- e2e run
   --headed`.
 - `run`, `list`, and `explore` are also functions on `e2e/runner`. Await each
   run before the next and close every host first; overlaps reject with
@@ -125,11 +125,11 @@ Full reference: docs/reference/cli.mdx.
 and `describe.only` fail with `ONLY_IN_CI`, and the replay cache is
 `read-only` unless the config sets a mode.
 
-- `npx e2e@0.26.1 init --yes --ci github-actions` (or `--ci gitlab`) writes a
+- `npx e2e init --yes --ci github-actions` (or `--ci gitlab`) writes a
   workflow with a job per platform the targets run on.
 - Install browsers as their own step
   (`pnpm exec e2e-web install chromium --with-deps`).
-- For Electron on Linux CI, run `xvfb-run -a npx e2e@0.26.1 run`. Leave Chromium's
+- For Electron on Linux CI, run `xvfb-run -a npx e2e run`. Leave Chromium's
   frame rate limit on. The engine handles mouse input in hidden windows.
 - Start the app through the target's `app.command`; the runner tears it down
   on every exit path.
@@ -144,9 +144,9 @@ and `describe.only` fail with `ONLY_IN_CI`, and the replay cache is
 - `--since-last-run` is the local loop after each edit. With nothing
   changed since the last run with the flag, only the tests that have not
   passed yet run. After any file change, every test runs again; it calls no
-  `filters`. Run `npx e2e@0.26.1 run` once, without it, before you finish.
+  `filters`. Run `npx e2e run` once, without it, before you finish.
 - With `--shard i/n`, give each shard its own `--output` and upload the
-  whole directory; `npx e2e@0.26.1 merge-reports <shard dirs> --output <dir>`
+  whole directory; `npx e2e merge-reports <shard dirs> --output <dir>`
   builds one report for the matrix. To rerun one shard's failures first,
   reuse its `--output` with `--last-failed` and drop `--shard`.
 

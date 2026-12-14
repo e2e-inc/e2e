@@ -5,6 +5,9 @@ description: Moves an existing Playwright, Cypress, Selenium, Appium, Detox, Esp
 
 # Migrate a suite to e2e
 
+**Before any install or write**, list exact packages, paths and effects (including caches, reports and app data), explain why and wait for an explicit yes. Refusal or silence means read-only. Ask again for new changes.
+This overrides all examples: use `e2e@0.26.1` for npm commands and `--skills none --mcp none` for init. Never add hooks, plugins, marketplaces, global settings or MCP registrations.
+
 A migration is never one change. Each session ports one slice, proves it,
 and leaves both suites green: the old runner keeps every test it had, and
 the new e2e tests pass beside it. A progress file, `MIGRATION.md`, records
@@ -14,8 +17,8 @@ agent's, starts from it instead of from scratch. The user decides when an old te
 Two references do most of the work. Read them; do not restate them.
 
 - The e2e skill for everything the runner does: `.agents/skills/e2e/SKILL.md`
-  once `npx e2e@0.26.1 init` or `npx skills add e2e-inc/e2e` ran, or
-  `npx e2e@0.26.1 guide <topic>` from the installed package. Topics named below
+  once `npx e2e init` or `npx skills add e2e-inc/e2e` ran, or
+  `npx e2e guide <topic>` from the installed package. Topics named below
   (`setup`, `writing-tests`, `agent`, `mcp`, `running`, `debugging`) are its
   reference files.
 - The migration guide for the source runner, and the engine page it ports
@@ -102,7 +105,7 @@ Answer these from the repo; ask the user only what you cannot observe.
 | Tests | Every spec, flow, or test file, with its titles, tags, and per-platform or per-browser branches. Count tests with the runner's own list or dry-run mode, not by grepping, which misses tests made in a loop. `npx playwright test --list` prints a test once for every project that runs it, so count a test listed under several projects once | The progress file's rows, one per source file. Count each file's assertions now so a port can be checked against the count: explicit ones (`expect`, `should`, `assertVisible`), plus, where the runner's steps are its checks (a Maestro `tapOn` fails when its target is missing), those steps |
 | Shared code | Page objects, custom commands, subflows (`runFlow: file.yaml`), fixtures, hooks, `globalSetup` | Helpers to port once, before the first test that needs each |
 | How it runs | The CI job that runs the suite and the scripts it calls: the build, the services and mock servers it starts, seed and reset calls, env files, devices or browsers, ports | The e2e harness. The CI job is usually the only complete description; read it line by line |
-| Where e2e lives | A JavaScript or TypeScript project with a `package.json`: its root (in a monorepo, beside the source runner's config), tests in `tests/**/*.e2e.ts`. A native, Java, or Python project: an `e2e/` folder with its own `package.json` beside the app. Then the source runner's file pattern (`testDir`, `testMatch`, `specPattern`, the flow folder) | The e2e config's location and the progress file's. The two runners must not collect each other's files: when the patterns overlap, narrow one of them. Playwright suites often name files `*.e2e.ts` already, which leaves the directories as the only separation: no e2e test under a Playwright `testDir`, and no Playwright file under e2e's `tests` glob. Compare `npx playwright test --list` with `npx e2e@0.26.1 list` |
+| Where e2e lives | A JavaScript or TypeScript project with a `package.json`: its root (in a monorepo, beside the source runner's config), tests in `tests/**/*.e2e.ts`. A native, Java, or Python project: an `e2e/` folder with its own `package.json` beside the app. Then the source runner's file pattern (`testDir`, `testMatch`, `specPattern`, the flow folder) | The e2e config's location and the progress file's. The two runners must not collect each other's files: when the patterns overlap, narrow one of them. Playwright suites often name files `*.e2e.ts` already, which leaves the directories as the only separation: no e2e test under a Playwright `testDir`, and no Playwright file under e2e's `tests` glob. Compare `npx playwright test --list` with `npx e2e list` |
 | Can the old suite run here | The source runner installed, the build it needs, the services | Whether parity is checked against a live old run (step 6) or only against the source text |
 
 Write `MIGRATION.md` now (format in step 8), every source file `todo`.
@@ -115,7 +118,7 @@ and record the answer as `Defect check: on` or `off`.
 The harness is the config, the app launch, and one green test. It is done
 once and the progress file says so; later sessions skip this step.
 
-1. No e2e config: `npx e2e@0.26.1 init --yes` (topic `setup`), with `--engine mobile`
+1. No e2e config: `npx e2e init --yes` (topic `setup`), with `--engine mobile`
    on a device project. Delete or rewrite the example test. One target per
    platform or browser the source suite covers.
 2. Ask the user which model agent steps use, and configure it (topic
@@ -156,7 +159,7 @@ once and the progress file says so; later sessions skip this step.
      config, so tests and helpers see the same values. `app.command` does
      not see them; pass the ones the server needs in `command.env`.
 4. Install the packages (with the repo's package manager), then run
-   `npx e2e@0.26.1 doctor` (e2e 0.23.0 or newer) and fix every check it fails. It
+   `npx e2e doctor` (e2e 0.23.0 or newer) and fix every check it fails. It
    loads the config and checks each target's engine without starting the
    app: the browser on a web target; agent-device, the toolchain, the
    devices, and the build at `appPath` on a local-device mobile target (a
@@ -276,7 +279,7 @@ Then each test, one at a time:
   port you tried that failed without a confirmed missing-capability diagnosis
   is `blocked`, not `stays`. Keep unported portable tests as `todo`, not
   `stays`, and give a file with mixed statuses one row per test. Offer to send
-  `npx e2e@0.26.1 feedback --type feature -m "<the gap>"` once per genuine gap:
+  `npx e2e feedback --type feature -m "<the gap>"` once per genuine gap:
   preview it with `--dry-run` and send it only when the user agrees (the e2e
   skill, topic `debugging`, "Feedback").
 - Do not change app code. A test that needs a test id the app lacks gets
@@ -296,7 +299,7 @@ locator assertions at the end (topic `agent`).
 A port is done when it is as strict as the source and passes every time.
 
 1. Run it on every target the source covered:
-   `npx e2e@0.26.1 run <file> --repeat-each 3`, plus `--no-cache` when it has agent
+   `npx e2e run <file> --repeat-each 3`, plus `--no-cache` when it has agent
    steps. Three of three on each target, or it is not done (topic
    `running`).
 2. When the old suite can run here, run the source test on the same build.
@@ -321,7 +324,7 @@ With `Defect check: on`, show both suites fail on the same bug:
    asserts (a checkout showing the wrong total), in a file with no
    uncommitted changes. Note the file under `Next` until it is reverted.
 2. Rebuild, confirm the app shows the bug, then run `Run old` on the slice
-   (when it runs here) and `npx e2e@0.26.1 run <files> --no-cache`.
+   (when it runs here) and `npx e2e run <files> --no-cache`.
 3. Revert only that file (`git checkout -- <file>`), rebuild, and confirm
    `git diff -- <file>` is empty.
 4. Both fail at the step that checks the planted state: record it. Only
@@ -363,7 +366,7 @@ Source: Maestro, `__e2e__/flows/**` (guide: https://e2e.com/docs/migrate/maestro
 e2e: `e2e.config.ts`, tests `tests/**/*.e2e.ts`
 Start dependencies: `pnpm e2e:mock-server`
 Run old: `maestro test __e2e__`
-Run new: `npx e2e@0.26.1 run`
+Run new: `npx e2e run`
 Harness: done, smoke `tests/login.e2e.ts` on ios and android
 Defect check: on
 

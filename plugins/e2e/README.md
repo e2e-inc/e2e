@@ -21,6 +21,19 @@ Android emulator, or phone.
   (open it, click, type, read a result) through the e2e MCP server, with no
   e2e project.
 
+## What this plugin changes on your machine
+
+Claude Code installs the locked e2e CLI in its plugin cache and starts the
+local MCP server. Startup does not install packages, add hooks or edit your
+project. For `--plugin-dir`, run `npm ci --ignore-scripts` in the plugin
+directory only if you want MCP. This replaces its `node_modules/` and writes npm's cache.
+
+The skills ask first and wait for an explicit yes before installing tools,
+browsers or engines (`~/.e2e/engines/`), editing `package.json`, lockfiles,
+`e2e.config.ts`, `.gitignore`, tests, CI or `MIGRATION.md`, creating skills
+under `.agents/skills/` or `.claude/skills/`, writing `.e2e/` results or
+changing app data. Decline or don't answer to keep the task read-only.
+
 ## Install
 
 The [e2e-inc/e2e](https://github.com/e2e-inc/e2e) repository is a
@@ -90,16 +103,16 @@ The plugin is not listed in any client's public directory.
 Node.js 24.8 or newer, or 22.22.3 or newer on Node.js 22. In a project that
 does not use e2e yet, the skill asks before setting it up. Agent steps need a
 model: an AI SDK provider key, or a ChatGPT subscription through
-`npx e2e@0.26.1 login openai`.
+`npx e2e login openai`.
 
 ## MCP server
 
-In Claude Code, Codex, Cursor, GitHub Copilot, Devin, and Grok Build, the
-plugin registers the e2e MCP server as `npx -y e2e@0.26.1 mcp` (from
-`mcp.json`, or Devin's manifest). The command uses the exact version in
-`package.json` without requiring a separate install. Codex starts the server
-in the plugin's directory, not the project's, so the server finds no project
-config on its own. The agent opens
+Claude Code runs the CLI from `package.json` via `.claude-plugin/plugin.json`.
+In Codex, Cursor, GitHub Copilot and Devin, the
+plugin registers the e2e MCP server as `npx -y e2e@<version> mcp` (from
+`mcp.json`, or Devin's manifest), pinned to the e2e release the plugin version
+matches. Codex starts the plugin's server in the plugin's own directory, not the
+project's, so the server finds no project config on its own. The agent opens
 a session by passing the config's absolute path,
 `open_session {config: "/path/to/project/e2e.config.ts"}`, or, in a project
 with no e2e config, by naming the engine package:
@@ -112,9 +125,9 @@ Writing and running tests through the CLI does not require an MCP connection.
 - The e2e CLI sends anonymous usage telemetry (commands, engines, versions,
   failure codes; never test content, app content, or credentials) to a
   PostHog project run by the e2e maintainers. Turn it off with
-  `E2E_TELEMETRY_DISABLED=1`, `DO_NOT_TRACK=1`, or `npx e2e@0.26.1 telemetry disable`.
+  `E2E_TELEMETRY_DISABLED=1`, `DO_NOT_TRACK=1`, or `npx e2e telemetry disable`.
   See [Telemetry](https://e2e.com/docs/telemetry).
-- `npx e2e@0.26.1 feedback` sends a report to the same project. The skill shows the
+- `npx e2e feedback` sends a report to the same project. The skill shows the
   report first and sends it only when you agree.
 - Agent steps send the redacted screen to the model provider you configure.
   See [Security](https://e2e.com/docs/reference/security) for what
@@ -126,10 +139,8 @@ Edit skill Markdown in the monorepo's `skills/` directory, then run
 `pnpm plugins:sync`. Commit the generated copies with the source changes.
 `pnpm plugins:check`, also part of `pnpm check` and CI, catches drift.
 
-Release sync updates the `e2e` dependency in `package.json`, both MCP
-launchers, and the CLI examples. The release runs before npm has the new
-tarball. After publication, run `npm install --package-lock-only` in
-`plugins/e2e` and commit `package-lock.json` before submitting the plugin.
+Release sync pins `package.json`. Once the release is on npm, run
+`npm install --package-lock-only` here and commit `package-lock.json`.
 
 The Codex manifest owns the plugin's metadata. The sync command generates
 the Claude and Cursor manifests from it, the root `plugin.json` that
@@ -137,7 +148,7 @@ GitHub Copilot reads (the [Agent Plugins](https://agent-plugins.org)
 format), and `.devin-plugin/plugin.json`, the card and MCP server Devin's
 [marketplace](https://github.com/CognitionAI/devin-marketplace) reads, and
 copies the root license. It also generates `mcp.json`, pinned to the runner
-version, which Copilot finds by convention and the Claude, Codex, and Cursor
+version, which Copilot finds by convention and the Codex and Cursor
 manifests name; a root `plugin.json` cannot name MCP servers, so Copilot loses
 the server without `mcp.json`. The skill copies leave out `metadata.openclaw`, which ClawHub
 reads from `skills/`: the Agent Skills spec takes string metadata values only. Skill UI metadata in

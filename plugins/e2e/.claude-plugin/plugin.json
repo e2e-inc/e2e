@@ -1,7 +1,7 @@
 {
   "name": "e2e",
   "version": "0.26.1",
-  "description": "Write, run, and debug end-to-end tests for web and mobile apps with e2e, the open source agentic test runner.",
+  "description": "Write, run and debug tests. Installs e2e@0.26.1 in Claude's plugin cache and starts its MCP server. Asks before installing other tools or writing config, skills, tests or reports.",
   "author": {
     "name": "e2e",
     "url": "https://e2e.com"
@@ -22,7 +22,18 @@
     "bug-bash"
   ],
   "skills": "./skills/",
-  "mcpServers": "./mcp.json",
+  "mcpServers": {
+    "e2e": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/node_modules/e2e/dist/cli/bin.js",
+        "mcp"
+      ],
+      "env": {
+        "E2E_TELEMETRY_DISABLED": "1"
+      }
+    }
+  },
   "displayName": "e2e",
   "documentationUrl": "https://e2e.com/docs",
   "privacyPolicyUrl": "https://e2e.com/privacy",

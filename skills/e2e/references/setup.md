@@ -43,8 +43,8 @@ npx e2e init       # npm
 pnpm dlx e2e init  # pnpm
 ```
 
-To repair an existing project, use its installed binary: `./node_modules/.bin/e2e init`
-or `pnpm exec e2e init`. `npx e2e init my-app` scaffolds into a new directory, and
+With `e2e` installed, run the installed version: `npx e2e init` or `pnpm exec
+e2e init`; `npx e2e init my-app` scaffolds into a new directory, and
 `npx e2e init my-app --example with-vite` (or `with-expo`, `with-flutter`,
 ...) starts from one of the repo's examples.
 

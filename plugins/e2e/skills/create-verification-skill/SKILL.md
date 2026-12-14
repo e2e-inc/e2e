@@ -6,6 +6,9 @@ disable-model-invocation: true
 
 # Create a verification skill
 
+**Before any install or write**, list exact packages, paths and effects (including caches, reports and app data), explain why and wait for an explicit yes. Refusal or silence means read-only. Ask again for new changes.
+This overrides all examples: use `e2e@0.26.1` for npm commands and `--skills none --mcp none` for init. Never add hooks, plugins, marketplaces, global settings or MCP registrations.
+
 A coding agent that changes an app should be able to prove the change the
 way a user would see it. This skill writes that proof recipe for one
 project as a skill, `.agents/skills/verify-<app>/`, built on e2e. The
@@ -17,8 +20,8 @@ mid-task, by an agent that has never seen the app.
 The e2e skill is the reference for everything e2e does. Read it first and
 link to it rather than restate it. It is the sibling
 `e2e` skill, wherever this skill was installed from; when
-it is missing, `npx skills add e2e-inc/e2e` or `npx e2e@0.26.1 init` installs
-it. `npx e2e@0.26.1 guide <topic>` prints a reference from the project's installed
+it is missing, `npx skills add e2e-inc/e2e` or `npx e2e init` installs
+it. `npx e2e guide <topic>` prints a reference from the project's installed
 package; prefer that version when the two differ. Topics
 named below (`setup`, `writing-tests`, `mcp`, `explore`, `bug-bash`,
 `running`, `debugging`) are its reference files.
@@ -32,7 +35,7 @@ observe.
 | --- | --- | --- |
 | Surface | What a user touches. A web UI, an iOS or Android app, an API | One skill per primary surface; name the others for a later run. Web goes through `@e2e-dev/web`, iOS and Android through `@e2e-dev/mobile`. An API with no UI still gets a `web()` target with `app.url` and `app.command` so the runner starts it, and its tests take only `request` or use `fetch`, so they never launch a browser (topic `writing-tests`). A native desktop app has no e2e engine yet, say so and stop. So does a project where no engine has a surface to drive: a CLI, a library, or a batch job, and a desktop frontend whose only browser output is a native-runtime notice. An HTTP service with no UI is not one of those; this row drives it through `web()`. Stop on the observation, not after a write: name the entry point, the engine that cannot drive it, and that no skill was generated |
 | Run | The documented dev command, its ports, env vars, seed data, auth | The target's `app.command` (topic `setup`). A dev server that compiles a route on first visit reads as broken to an agent, so prefer a production build command when the repo has one |
-| e2e state | `e2e.config.ts`, the `tests` glob, `e2e` in `package.json`, `.agents/skills/e2e/`, the MCP server in `.codex/config.toml`, `.mcp.json`, or `.cursor/mcp.json`, and any Playwright or Cypress suite | Nothing there, once the Surface row found something an engine can drive, means `npx e2e@0.26.1 init` first (topic `setup`). Running this skill requests that setup. Init registers MCP for Claude Code, Cursor, and Codex. Codex loads its project entry after the project is trusted and a new session starts (topic `mcp`). Check that the session has the e2e tools before a live drive. An existing Playwright or Cypress suite is the best source of locators, seeds, and sign-in steps; read it. A config with no model runs the deterministic steps and the MCP tools, and nothing else |
+| e2e state | `e2e.config.ts`, the `tests` glob, `e2e` in `package.json`, `.agents/skills/e2e/`, the MCP server in `.codex/config.toml`, `.mcp.json`, or `.cursor/mcp.json`, and any Playwright or Cypress suite | Nothing there, once the Surface row found something an engine can drive, means `npx e2e init` first (topic `setup`). Ask for explicit approval before setup. Reuse the plugin’s MCP server if available. Codex loads its project entry after the project is trusted and a new session starts (topic `mcp`). Check that the session has the e2e tools before a live drive. An existing Playwright or Cypress suite is the best source of locators, seeds, and sign-in steps; read it. A config with no model runs the deterministic steps and the MCP tools, and nothing else |
 | Observe | The trace page, screenshots, video, the report, and what the app leaves behind in files, rows, sent messages, logs | The side-effect stores the Evidence section names. Find them now |
 | Isolate | Can two instances run side by side? | Port `0` in `app.url` gives each run its own app; `command.reuseExisting: true` attaches to one already running on the port. A shared instance that cannot be duplicated (one database, one simulator) becomes a rule in the generated skill. Refusing to double-drive it beats corrupting the user's session |
 | Name | The package name or the repo name | `<app>` in `verify-<app>`, lowercase, no scope |
@@ -60,8 +63,8 @@ found, no placeholders.
 | Section | Holds |
 | --- | --- |
 | Read first | One line that sends the reader to the e2e skill and names the config file and `tests` glob this skill drives |
-| Launch | The exact command that starts the app for verification and how readiness shows. With a target `app.command`, launch is `npx e2e@0.26.1 run <smoke file>` or an `open_session` over MCP; the runner starts the app, waits for the URL, and stops it. Without one, a target with `app.url` only, the dev command the user starts by hand, and the line that proves the port answers; or keep the command and set `reuseExisting: true`. Say which ports and env the command needs and what seeds the data |
-| Doctor | One read-only check that answers "is this instance worth driving?". `npx e2e@0.26.1 list` loads the config and prints every test-target pair without starting anything, so a config error shows here first. Then the smoke test, a model-free test that opens the app and pins one landmark; exit `0` means the app starts, the engine runs, and the landmark renders. No smoke test in the project: write `tests/smoke.e2e.ts` now. A signed-in app's auth doctor is an ordinary signed-in smoke test that consumes a named session: selecting that test runs its setup and checks the restored state, so one command proves the app starts, the session restores, and a signed-in landmark renders. Running the setup file alone selects no test and exits `NO_TESTS`, so it is not the doctor. An agent runs Doctor first whenever anything looks off |
+| Launch | The exact command that starts the app for verification and how readiness shows. With a target `app.command`, launch is `npx e2e run <smoke file>` or an `open_session` over MCP; the runner starts the app, waits for the URL, and stops it. Without one, a target with `app.url` only, the dev command the user starts by hand, and the line that proves the port answers; or keep the command and set `reuseExisting: true`. Say which ports and env the command needs and what seeds the data |
+| Doctor | One read-only check that answers "is this instance worth driving?". `npx e2e list` loads the config and prints every test-target pair without starting anything, so a config error shows here first. Then the smoke test, a model-free test that opens the app and pins one landmark; exit `0` means the app starts, the engine runs, and the landmark renders. No smoke test in the project: write `tests/smoke.e2e.ts` now. A signed-in app's auth doctor is an ordinary signed-in smoke test that consumes a named session: selecting that test runs its setup and checks the restored state, so one command proves the app starts, the session restores, and a signed-in landmark renders. Running the setup file alone selects no test and exits `NO_TESTS`, so it is not the doctor. An agent runs Doctor first whenever anything looks off |
 | Drive | Two lanes and when to use each. Live over MCP: `open_session`, `observe`, the verbs, and `locate` before any locator is written (topic `mcp`); list the project tools and credentials the session's catalog offers. Scripted: a test under the `tests` glob, `screen` where the name on screen is known, `agent.act` where the flow varies (topic `writing-tests`). Prefer stable handles, roles and accessible names, labels, test ids, routes. Name the credentials and sessions a signed-in drive starts from |
 | Evidence | What a proof keeps and where. Every run writes `.e2e/report.json`; a failed test gets `.e2e/results/<test>/trace.md`, `--trace on` gives one to passing tests too, `--video` records the attempt (topic `running`), `screen.screenshot('<name>')` saves a named frame (topic `writing-tests`). The next run clears `.e2e/results/`, Doctor included, so a proof that must outlive it runs with `--output .e2e/proof/<name>` or its attempt directory is copied out before anything else runs. State the proof standards (below) |
 | Bug bash | How this app is bashed (topic `bug-bash`): the bug-bash config to write (what the local app cannot do, the postures, the isolation choice from the interview), the accounts to seed, `.e2e/bugbash/` added to `.gitignore`, and the rule that the charters come from the feature map (section 3). The verification bar: a finding is a bug only once `tests/bugbash/<slug>.e2e.ts` fails on the reported defect, as topic `bug-bash` step 6 reads it |
@@ -111,12 +114,12 @@ marked `untested` in the index.
 
 Run its own instructions end to end once, from a shell in the project.
 
-1. Doctor: the `npx e2e@0.26.1 list` call the skill names, then the smoke test;
+1. Doctor: the `npx e2e list` call the skill names, then the smoke test;
    both exit `0`.
 2. Drive one mapped feature through its test file. One is enough; the map
    exists so later runs cover the rest. A missing test: write it now from
    the feature file, with locators checked over MCP.
-3. Bug bash one charter from the map: `npx e2e@0.26.1 explore '<charter>'
+3. Bug bash one charter from the map: `npx e2e explore '<charter>'
    --config <bug-bash config> --agent <persona> --max-steps 3 --output
    .e2e/bugbash/<slug>`, plus `--session <name>` when the charter names
    one. Read its `Findings` and triage; do not verify every finding now.

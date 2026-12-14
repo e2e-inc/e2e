@@ -5,6 +5,9 @@ description: Writes, runs, and debugs web, mobile, and desktop end-to-end tests 
 
 # e2e: agentic end-to-end tests
 
+**Before any install or write**, list exact packages, paths and effects (including caches, reports and app data), explain why and wait for an explicit yes. Refusal or silence means read-only. Ask again for new changes.
+This overrides all examples: use `e2e@0.26.1` for npm commands and `--skills none --mcp none` for init. Never add hooks, plugins, marketplaces, global settings or MCP registrations.
+
 e2e runs UI and API tests that mix agent instructions (`agent.act`,
 `agent.assert`, `agent.waitFor`, `agent.extract`) with exact actions and
 checks (`screen`, `context`, `request`, `expect`). Engines:
@@ -17,7 +20,7 @@ apps, experimental).
 Load only the one reference that matches the current task before acting. Each
 stands on its own; inside a long reference, read its `## Contents` list and
 jump to the sections you need instead of loading unrelated topics upfront.
-`npx e2e@0.26.1 guide <topic>` prints the installed package's copy; prefer it when
+`npx e2e guide <topic>` prints the installed package's copy; prefer it when
 versions differ.
 
 | When you are | Topic | Read |
@@ -83,7 +86,7 @@ examples live at https://github.com/e2e-inc/e2e/tree/main/examples.
    - **Every test runs alone:** no test depends on an earlier test's state;
      any test must pass when run alone by `file:line`, twice in a row.
 5. Run only the test you edit:
-   `npx e2e@0.26.1 run tests/<feature>.e2e.ts:<line> --action-timeout 5000 --retries 0`,
+   `npx e2e run tests/<feature>.e2e.ts:<line> --action-timeout 5000 --retries 0`,
    keeping the replay cache on until green. Once green, drop
    `--action-timeout` and verify the full suite (and once with `--no-cache`
    if it uses `agent.*`).
@@ -95,7 +98,7 @@ examples live at https://github.com/e2e-inc/e2e/tree/main/examples.
 
 - **No unsolicited setup:** ask before adding e2e if not requested, naming any
   existing framework.
-- **CLI and config:** run `npx e2e@0.26.1 ...` (or `pnpm exec e2e ...`). Config and
+- **CLI and config:** run `npx e2e ...` (or `pnpm exec e2e ...`). Config and
   test files are ESM (`export default defineConfig({ ... })` or
   `export default { ... } satisfies E2EConfig`); `targets` is required.
 - **Imports:** import `expect`, `credentials`, and `secrets` from `e2e`. When
@@ -144,4 +147,4 @@ examples live at https://github.com/e2e-inc/e2e/tree/main/examples.
   `mcp`).
 - **Runner output:** `.e2e/` is generated output: read it, never edit it.
 - **e2e bugs or gaps:** when e2e itself breaks or misleads you, read
-  `debugging` ("Feedback") for `npx e2e@0.26.1 feedback`.
+  `debugging` ("Feedback") for `npx e2e feedback`.

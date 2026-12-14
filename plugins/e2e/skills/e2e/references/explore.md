@@ -10,15 +10,15 @@ on a branch, or find what is worth turning into a test. It needs a config with
 a target and an agent that holds a model, or runs on an executor that
 explores itself such as `@e2e-dev/acp`'s, nothing else. With no config, it
 runs the `e2e init` wizard first in a terminal; without one (an agent's
-shell, CI) it fails with `CONFIG_NOT_FOUND`, so run `npx e2e@0.26.1 init --yes` first.
+shell, CI) it fails with `CONFIG_NOT_FOUND`, so run `npx e2e init --yes` first.
 
 ```bash
-npx e2e@0.26.1 explore   # goal: "Explore the app and find bugs"
-npx e2e@0.26.1 explore 'Explore checkout like a first-time buyer and report anything off'
-npx e2e@0.26.1 explore --target web --max-steps 4 --headed
-npx e2e@0.26.1 explore 'Hunt for broken forms' --video
-npx e2e@0.26.1 explore --session admin 'Explore the admin settings'
-npx e2e@0.26.1 explore --changed-since origin/main   # explore what the branch changed
+npx e2e explore   # goal: "Explore the app and find bugs"
+npx e2e explore 'Explore checkout like a first-time buyer and report anything off'
+npx e2e explore --target web --max-steps 4 --headed
+npx e2e explore 'Hunt for broken forms' --video
+npx e2e explore --session admin 'Explore the admin settings'
+npx e2e explore --changed-since origin/main   # explore what the branch changed
 ```
 
 ## Contents

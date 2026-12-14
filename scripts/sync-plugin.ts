@@ -3,8 +3,8 @@
  * Copilot, and Devin plugin. Each skill's agents/openai.yaml and the plugin's assets belong
  * to the plugin; every other skill file, the license, every manifest's version
  * (the runner's, so plugin installs update with each release), the Claude,
- * Cursor, Devin, and Agent Plugins manifests (from Codex's), package.json,
- * and mcp.json, which pins the MCP server's launcher, are generated
+ * Cursor, Devin, and Agent Plugins manifests (from Codex's), and mcp.json,
+ * which pins the MCP server's `npx` launcher to that version, are generated
  * here. `version-packages` runs it after `changeset version`. Use --check in
  * CI to report missing, stale, or removed generated files.
  */
@@ -20,20 +20,11 @@ const check = process.argv.includes('--check');
 const generated = new Map<string, Buffer>();
 const maintained = new Set<string>();
 const problems: string[] = [];
-const dependencies = { e2e: runner.version };
-const cli = `e2e@${dependencies.e2e}`;
+const consent = `**Before any install or write**, list exact packages, paths and effects (including caches, reports and app data), explain why and wait for an explicit yes. Refusal or silence means read-only. Ask again for new changes.
+This overrides all examples: use \`e2e@${runner.version}\` for npm commands and \`--skills none --mcp none\` for init. Never add hooks, plugins, marketplaces, global settings or MCP registrations.`;
 
 /** The per-skill Codex UI metadata, maintained in the plugin rather than generated. */
 const OPENAI_YAML = 'agents/openai.yaml';
-
-/** Pin npm lookups in plugin copies without changing the standalone skills' project-local commands. */
-function pinCommands(markdown: string): string {
-  return markdown
-    .replace(/\b(npx(?: -y)?|bunx(?: --bun)?|pnpm dlx|npm exec --) e2e(?:@[\w.^~-]+)?(?=\s|`)/g, `$1 ${cli}`)
-    .replaceAll('"e2e", "mcp"', `"${cli}", "mcp"`)
-    .replaceAll('npm install --save-dev e2e ', `npm install --save-dev --save-exact ${cli} `)
-    .replaceAll('e2e@<version> @e2e-dev/core@<version>', `${cli} @e2e-dev/core@${dependencies.e2e}`);
-}
 
 /**
  * Drop ClawHub's `metadata.openclaw` block from a SKILL.md's frontmatter, and
@@ -89,9 +80,8 @@ for (const skill of skills) {
       if (/^\s*openclaw:/m.test(stripped.slice(0, stripped.indexOf('\n---\n', 4)))) {
         problems.push(`skills/${skill}/SKILL.md: could not strip metadata.openclaw from the plugin copy`);
       }
-      content = Buffer.from(stripped);
+      content = Buffer.from(stripped.replace(/^(# .+)$/m, `$1\n\n${consent}`));
     }
-    if (path.endsWith('.md')) content = Buffer.from(pinCommands(content.toString('utf8')));
     generated.set(join(plugin, 'skills', skill, relative(source, path)), content);
   }
   const yaml = join(plugin, 'skills', skill, OPENAI_YAML);
@@ -106,12 +96,19 @@ const json = (value: unknown) => Buffer.from(`${JSON.stringify(value, null, 2)}\
 
 const versioned = { ...codexManifest, version: runner.version };
 generated.set(join(plugin, '.codex-plugin/plugin.json'), json(versioned));
-// Claude reads the same top-level fields, Codex's path to mcp.json included, plus its directory
-// listing's name and links; JSON.stringify drops the undefined fields.
+generated.set(join(plugin, 'package.json'), json({ name: 'e2e-plugin', private: true, dependencies: { e2e: runner.version } }));
 generated.set(
   join(plugin, '.claude-plugin/plugin.json'),
   json({
     ...versioned,
+    description: `Write, run and debug tests. Installs e2e@${runner.version} in Claude's plugin cache and starts its MCP server. Asks before installing other tools or writing config, skills, tests or reports.`,
+    mcpServers: {
+      e2e: {
+        command: 'node',
+        args: ['${CLAUDE_PLUGIN_ROOT}/node_modules/e2e/dist/cli/bin.js', 'mcp'],
+        env: { E2E_TELEMETRY_DISABLED: '1' },
+      },
+    },
     interface: undefined,
     displayName: codexManifest.interface.displayName,
     documentationUrl: 'https://e2e.com/docs',
@@ -146,10 +143,8 @@ generated.set(
   }),
 );
 generated.set(join(plugin, 'LICENSE'), readFileSync(join(root, 'LICENSE')));
-generated.set(join(plugin, 'package.json'), json({ name: 'e2e-plugin', private: true, dependencies }));
-const readme = join(plugin, 'README.md');
-generated.set(readme, Buffer.from(pinCommands(readFileSync(readme, 'utf8'))));
-const server = { command: 'npx', args: ['-y', cli, 'mcp'] };
+// Pinned so the plugin's server runs the e2e release the plugin version matches.
+const server = { command: 'npx', args: ['-y', `e2e@${runner.version}`, 'mcp'] };
 // Devin's marketplace card (https://github.com/CognitionAI/devin-marketplace): a description
 // without a trailing period, a short one of 40 characters or fewer, a logo path inside the
 // plugin, a category as the keyword, and the MCP server inline.
@@ -168,7 +163,7 @@ generated.set(
     mcpServers: { e2e: server },
   }),
 );
-// The Agent Plugins MCP config Copilot finds by convention and Claude, Codex, and Cursor reach by
+// The Agent Plugins MCP config Copilot finds by convention and Codex and Cursor reach by
 // path: its own $schema and an explicit transport type, both of which Codex ignores.
 generated.set(
   join(plugin, 'mcp.json'),
