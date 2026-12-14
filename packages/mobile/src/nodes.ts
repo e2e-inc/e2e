@@ -680,7 +680,7 @@ function isArkInput(source: RawNode): boolean {
 function redactArkInputText(raw: readonly RawNode[], parents: readonly (number | undefined)[], inputs: readonly boolean[]): readonly RawNode[] {
   const privateNodes = new Set<number>();
   const privateText = new Set<string>();
-  let unknownInputText = false;
+  const unknownInputRows = new Set<number>();
   const aggregateValues = new Set<number>();
   raw.forEach((source, position) => {
     const parent = parents[position];
@@ -688,8 +688,10 @@ function redactArkInputText(raw: readonly RawNode[], parents: readonly (number |
     privateNodes.add(position);
     // The driver can borrow originalText without emitting it as the input's value.
     if (!source.value?.trim() && !source.text?.trim()) {
-      unknownInputText = true;
-      for (let ancestor = parent; ancestor !== undefined; ancestor = parents[ancestor]) aggregateValues.add(ancestor);
+      for (let ancestor = parent; ancestor !== undefined; ancestor = parents[ancestor]) {
+        aggregateValues.add(ancestor);
+        if (rectContains(raw[ancestor]?.rect, source.rect)) unknownInputRows.add(ancestor);
+      }
     }
     // The driver borrows rendered text after trimming it. A field's label or hint can be a public caption.
     for (const text of [source.value, source.text]) {
@@ -706,16 +708,40 @@ function redactArkInputText(raw: readonly RawNode[], parents: readonly (number |
     }
   });
   if (privateNodes.size === 0) return raw;
+  const ambiguousLabels = new Set<number>();
+  for (let position = 0; position < raw.length; position += 1) {
+    const source = raw[position]!;
+    if (source.hittable === false || source.value?.trim() || source.text?.trim() || source.rect === undefined) continue;
+    let row: number | undefined;
+    for (let ancestor = parents[position]; ancestor !== undefined; ancestor = parents[ancestor]) {
+      const bounds = raw[ancestor]?.rect;
+      if (bounds === undefined || !rectContains(bounds, source.rect) || bounds.height > 3 * Math.max(source.rect.height, 1)) break;
+      const controls = raw.reduce((count, candidate, child) => count + (candidate.hittable === true && (child === position || isAncestor(ancestor, child, parents)) ? 1 : 0), 0);
+      if (controls !== 1) break;
+      row = ancestor;
+    }
+    if (row !== undefined && [...unknownInputRows].some((inputRow) => row === inputRow || isAncestor(row!, inputRow, parents))) ambiguousLabels.add(position);
+  }
   return raw.map((source, position) => {
     const copy = { ...source };
     if (privateNodes.has(position)) {
       for (const key of ARK_TEXT_KEYS) delete copy[key];
     } else {
       if (aggregateValues.has(position)) delete copy.value;
-      if (source.label && source.hittable !== false && (privateText.has(source.label.trim()) || (unknownInputText && !source.value?.trim() && !source.text?.trim()))) delete copy.label;
+      if (source.label && source.hittable !== false && (privateText.has(source.label.trim()) || ambiguousLabels.has(position))) delete copy.label;
     }
     return copy;
   });
+}
+
+function rectContains(outer: Rect | undefined, inner: Rect | undefined): boolean {
+  return outer !== undefined && inner !== undefined && inner.x >= outer.x && inner.y >= outer.y &&
+    inner.x + inner.width <= outer.x + outer.width && inner.y + inner.height <= outer.y + outer.height;
+}
+
+function isAncestor(ancestor: number, node: number, parents: readonly (number | undefined)[]): boolean {
+  for (let parent = parents[node]; parent !== undefined; parent = parents[parent]) if (parent === ancestor) return true;
+  return false;
 }
 
 /**

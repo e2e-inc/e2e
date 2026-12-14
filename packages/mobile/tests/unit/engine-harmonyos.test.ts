@@ -24,7 +24,7 @@ describe('local HarmonyOS target', () => {
   });
 
   it('rejects a device provider before an untyped caller can select a local phone', () => {
-    const provider = { name: 'hosted', lease: vi.fn(), release: vi.fn() };
+    const provider = { name: 'hosted', acquire: vi.fn(), release: vi.fn() };
     // @ts-expect-error HarmonyOS accepts only a local phone, including for JavaScript callers.
     expect(() => mobile({ platform: 'harmonyos', device: provider })).toThrowError(expect.objectContaining({ code: 'INVALID_CONFIG' }));
   });
@@ -180,16 +180,19 @@ describe('local HarmonyOS target', () => {
     const h = harness({ platform: 'harmonyos', device: phone.id });
     h.fake.respond('devices.list', () => [phone]);
     h.fake.respond('capture.snapshot', () => ({ nodes: [
-      { index: 0, type: 'Application', value: 'Summary: synthetic input' },
-      { index: 1, parentIndex: 0, type: 'Button', hittable: true, label: 'synthetic input' },
-      { index: 2, parentIndex: 0, type: 'TextInput', value: ' ' },
-      { index: 3, parentIndex: 0, type: 'Button', value: 'Continue' },
+      { index: 0, type: 'Application', rect: { x: 0, y: 0, width: 10, height: 30 }, value: 'Summary: synthetic input' },
+      { index: 1, parentIndex: 0, type: 'Stack', rect: { x: 0, y: 0, width: 10, height: 9 } },
+      { index: 2, parentIndex: 1, type: 'Button', hittable: true, label: 'synthetic input', rect: { x: 0, y: 0, width: 3, height: 3 } },
+      { index: 3, parentIndex: 1, type: 'TextInput', value: ' ', rect: { x: 4, y: 0, width: 3, height: 3 } },
+      { index: 4, parentIndex: 0, type: 'Button', hittable: true, label: 'Help', rect: { x: 0, y: 20, width: 3, height: 3 } },
+      { index: 5, parentIndex: 0, type: 'Button', value: 'Continue', rect: { x: 5, y: 20, width: 3, height: 3 } },
     ] }));
     await h.start();
     await h.open();
     const tree = JSON.stringify((await h.handle.observe!({}, operation())).root);
     expect(tree).not.toContain('synthetic input');
     expect(tree).toContain('Continue');
+    expect(tree).toContain('Help');
   });
 
   it('keeps unrelated captions and button text when an input holds a short value', async () => {
