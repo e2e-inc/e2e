@@ -5,10 +5,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
 import type { Readiness, SpawnedCommand } from '../config/command.ts';
-import { InfrastructureError } from '../internal/errors.ts';
-import { SecretLedger, StreamRedactor, type SecretList } from '../internal/redact.ts';
-import { sleep } from '../internal/time.ts';
-import { processSecrets, processSecretsBeside } from './secrecy.ts';
+import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import { SecretLedger, StreamRedactor, type SecretList } from '@e2e-dev/core/lib/internal/redact';
+import { sleep } from '@e2e-dev/core/lib/internal/time';
+import { processSecrets, processSecretsBeside } from '@e2e-dev/core/lib/run/secrecy';
 
 const INHERITED_ENV = ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'SystemRoot', 'COMSPEC'] as const;
 

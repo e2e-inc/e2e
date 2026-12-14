@@ -30,7 +30,7 @@ test('checkout summary', async ({ app, screen }) => {
 | Call | Returns |
 | --- | --- |
 | [`expect(locator, message?)`](#locator-matchers) | `AsyncExpectation` |
-| [`expect(screen, message?)`](#screenshot-matchers) | `ScreenExpectation`, with the engine's [browser matchers](#browser-matchers) |
+| [`expect(screen, message?)`](#screenshot-matchers) | `ScreenExpectation`, with [browser matchers](#browser-matchers) |
 | [`expect(value, message?)`](#value-matchers) | `ValueExpectation<T>` |
 | [`expect.poll(read, options?)`](#polling-a-value) | `PollExpectation<T>` |
 | [`expect(fn).toPass(options?)`](#retrying-a-block) | `Promise<void>` |
@@ -39,9 +39,8 @@ test('checkout summary', async ({ app, screen }) => {
 
 `expect` tells the argument apart by what it is:
 
-- `screen` gets the screenshot matchers and the ones its engine attaches,
-  such as `expect(screen).toHaveURL()` on a browser, through
-  [`expectable`](/reference/engine#expectations).
+- `screen` gets screenshot matchers. On browsers, the runner also supplies
+  [browser matchers](#browser-matchers) such as `expect(screen).toHaveURL()`.
 - Every other argument gets the value matchers, a promise included. Await a
   promise before passing its result to `expect`, or check what it settles
   with through [`resolves` and `rejects`](#resolves-and-rejects).
@@ -426,10 +425,8 @@ The type is [`ScreenshotOptions`](#screenexpectation-and-screenshotoptions).
 
 ### browser matchers
 
-`expect(screen)` on a web or Electron target, on that screen's tab
-or window. Contributed by the engine; the `BrowserExpectation` type is
-exported from `@e2e-dev/web`. Every matcher call is a recorded `expect.<matcher>`
-assertion step.
+On web and Electron, the runner checks the selected tab or window.
+Each matcher records one assertion step, including all its polls.
 
 | Matcher | Description |
 | --- | --- |
@@ -817,7 +814,7 @@ expect(created, 'the company exists through the API').toBeTruthy();
 ```
 
 A [locator](#locator-matchers) or `screen` expectation takes a message the
-same way. A browser matcher on `expect(screen)` takes none; its failure names the matcher.
+same way, including browser matchers.
 
 #### Not included
 
@@ -1159,16 +1156,16 @@ type NotAny<T> = 0 extends 1 & T ? never : T;
 
 export interface ExpectCall {
   <L extends Locator>(actual: NotAny<L>, message?: string): AsyncExpectation;
+  <S extends PageScreen>(actual: NotAny<S>, message?: string): PageScreenExpectation;
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
-  <E extends object>(actual: Expectable<E>): E;
   <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F>;
   <T>(actual: T, message?: string): ValueExpectation<T>;
 }
 
 export interface SoftExpectCall {
   <L extends Locator>(actual: NotAny<L>, message?: string): AsyncExpectation;
+  <S extends PageScreen>(actual: NotAny<S>, message?: string): PageScreenExpectation;
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
-  <E extends object>(actual: Expectable<E>): E;
   <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F, SoftValueExpectation<F>>;
   <T>(actual: T, message?: string): SoftValueExpectation<T>;
 }
@@ -1244,11 +1241,11 @@ export interface ScreenshotOptions {
 }
 ```
 
-### `BrowserExpectation`
+### `PageScreenExpectation`
 
 ```ts
-export interface BrowserExpectation {
-  readonly not: BrowserExpectation;
+export interface PageScreenExpectation extends ScreenExpectation {
+  readonly not: PageScreenExpectation;
   toHaveURL(expected: string | RegExp, options?: { ignoreCase?: boolean; timeout?: number }): Promise<void>;
   toHaveTitle(expected: TextMatch, options?: { timeout?: number }): Promise<void>;
   toHaveClass(target: Locator, expected: TextMatch, options?: { timeout?: number }): Promise<void>;

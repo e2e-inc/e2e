@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { testCaseBrand } from '@e2e-dev/core/lib/internal/brands';
 import { describeValue } from '@e2e-dev/core/lib/config/validate';
-import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES } from '@e2e-dev/core/lib/internal/recording-modes';
+import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES } from '../run/recording-modes.ts';
 import { CollectionError } from '@e2e-dev/core/lib/internal/errors';
 import { MAX_TIMER_MS } from '@e2e-dev/core/lib/internal/time';
 import { validateTitle } from '@e2e-dev/core/lib/internal/ids';

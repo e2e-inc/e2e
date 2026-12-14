@@ -400,6 +400,8 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   const focusScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.focus);
   const closeScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.close);
   const openScreenRaw = guard('opening a screen', (h) => h.screens, (screens) => screens.open);
+  const pageUrlRaw = guard('page URL', (h) => h.page, (page) => page.url);
+  const pageTitleRaw = guard('page title', (h) => h.page, (page) => page.title);
   const locateRaw = guard('locators (screen)', onHandle, (h) => h.locate);
   const observeRaw = guard('observation', onHandle, (h) => h.observe);
   const viewportIntersectionRaw = guard('viewport geometry (toBeInViewport)', onHandle, (h) => h.measureViewportIntersection);
@@ -719,6 +721,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     environment,
     downloads,
     throwPending: () => pending.throwFirst(),
+    verify: (operation, run) => pending.step(operation, run, true),
     // Present only while the open handle declares storage.
     get captureState() {
       return handle?.storage === undefined ? undefined : captureState;
@@ -861,6 +864,14 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       },
       open: async (operation) => checkScreen(await openScreenRaw(operation)),
     },
+    page: {
+      get available() {
+        return handle?.page !== undefined;
+      },
+      url: (operation) => pageUrlRaw(operation),
+      title: (operation) => pageTitleRaw(operation),
+      resolveUrl: (expected, api) => handle?.page?.resolveUrl?.(expected, api),
+    },
     keyboard: {
       type: (text, typeOptions, operation) => typeRaw(operation, { text, ...(typeOptions.replace ? { replace: true } : {}) }),
       press: (key, operation) => {
@@ -930,17 +941,6 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         throw new EngineError('ENGINE_FAILURE', `engine ${engine.name} opened a handle without dispose()`, { retryable: false });
       }
       const opening = opened as EngineSessionHandle;
-      let problem: string | undefined;
-      try {
-        problem = handleShapeProblem(opening);
-      } catch (cause) {
-        // A getter on the handle that throws: it is refused, and disposed, like any other malformed handle.
-        problem = `could not be read: ${errorMessage(cause)}`;
-      }
-      if (problem !== undefined) {
-        await disposeLate(opening);
-        throw new EngineError('ENGINE_FAILURE', `engine ${engine.name} opened a handle that ${problem}`, { retryable: false });
-      }
       // An open that outlived the session's close: no one will dispose it but this. One that outlived
       // its signal alone is the caller's to close, so a dispose that fails there retires the runtime.
       if (ended) {
@@ -949,6 +949,15 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       }
       handle = opening;
       openOptions.onAcquired?.();
+      let problem: string | undefined;
+      try {
+        problem = handleShapeProblem(opening);
+      } catch (cause) {
+        problem = `could not be read: ${errorMessage(cause)}`;
+      }
+      if (problem !== undefined) {
+        throw new EngineError('ENGINE_FAILURE', `engine ${engine.name} opened a handle that ${problem}`, { retryable: false });
+      }
       declared = declaredOf(opening);
       await readFacts(openOptions.signal);
       if (ended) {
@@ -984,16 +993,9 @@ async function inMemory(state: EngineStorageData): Promise<EngineStorageData> {
   return { ...state, data: new Blob([bytes], { type: state.data.type }) };
 }
 
-/** Disposes a handle no one else will, within `LATE_HANDLE_DISPOSE_MS`, ignoring its failure. */
-async function disposeLate(handle: unknown): Promise<void> {
-  const dispose = typeof handle === 'object' && handle !== null ? (handle as { dispose?: unknown }).dispose : undefined;
-  if (typeof dispose !== 'function') return;
+async function disposeLate(handle: EngineSessionHandle): Promise<void> {
   const options: EngineDisposeOptions = { signal: AbortSignal.timeout(LATE_HANDLE_DISPOSE_MS), timeoutMs: LATE_HANDLE_DISPOSE_MS };
-  try {
-    await Reflect.apply(dispose, handle, [options]);
-  } catch {
-    // The open already failed; a dispose that fails too adds nothing to report.
-  }
+  await handle.dispose(options).catch(() => undefined);
 }
 
 /** How long a handle that opened after its session closed gets to dispose. */

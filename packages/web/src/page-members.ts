@@ -3,7 +3,6 @@
 import {
   timeoutOption,
   customLocator,
-  expectable,
   keyLabel,
   rejectUnknownOptions,
   resolveNavigationUrl,
@@ -14,7 +13,6 @@ import {
   type EngineCall,
   type EngineStepBudget,
   type EngineStepFactory,
-  type Expectable,
   type JsonValue,
   type Locator,
   type LocatorExpression,
@@ -24,8 +22,7 @@ import type { ActionOptions } from '@e2e-dev/core';
 import type { Page } from 'playwright-core';
 import { classifyInputError } from './actions.ts';
 import { compileEvaluation, decodeEvaluation, pageFunctionSource } from './evaluation.ts';
-import { pageExpectation, readUrl, waitForUrlStep } from './expectation.ts';
-import type { BrowserExpectation } from './browser.ts';
+import { readUrl, waitForUrlStep } from './page-reads.ts';
 import type { FrameScreen, WebExtension, WebKeyboard, WebMouse, WebScreenMembers, WebTypeOptions } from './fixtures.ts';
 import { frameNode, selectorNode } from './locators.ts';
 import { pageScriptFailure, traverseHistory } from './support.ts';
@@ -207,31 +204,21 @@ function tabMouse(surface: PlaywrightSurface, step: EngineStepFactory): WebMouse
 }
 
 /**
- * What `extend()` gives each screen: its members, with `waitForURL`, its keyboard (Playwright's,
- * so every key name it has works), and `expect(screen)`'s `toHaveURL`,
- * `toHaveTitle`, and `toHaveClass` on its own tab.
+ * What `extend()` gives each screen: its members, with `waitForURL`, and its
+ * keyboard (Playwright's, so every key name it has works).
  */
 export function screenHooks(surface: PlaywrightSurface, resolveUrl: (url: string) => string) {
   return {
-    screen: (screen: ScreenScope, _info, step) => {
-      const expectation = pageExpectation(step, {
-        screen,
-        url: (call) => readUrl(surface, call),
-        title: (call) => surface.guard(call, 'title', (operation) => surface.onTab(operation, ({ page }) => page.title())),
-        baseHref: () => resolveUrl(''),
-      });
-      const members: Omit<WebScreenMembers, 'keyboard' | keyof Expectable<BrowserExpectation>> = {
-        ...screenMembers(surface, screen, step),
-        waitForURL: waitForUrlStep(surface, step, resolveUrl),
-      };
-      return expectable<typeof members & Record<string, unknown>, BrowserExpectation>({ ...members }, () => expectation(false));
-    },
+    screen: (screen: ScreenScope, _info, step): Omit<WebScreenMembers, 'keyboard'> => ({
+      ...screenMembers(surface, screen, step),
+      waitForURL: waitForUrlStep(surface, step, resolveUrl),
+    }),
     keyboard: (_core, _info, step) => tabKeyboard(surface, step),
   } satisfies Pick<WebExtension, 'screen' | 'keyboard'>;
 }
 
 /** The page members of one screen, on that screen's tab whichever one is shown: its page calls, `reload` and `forward`, mouse, and selector queries. */
-export function screenMembers(surface: PlaywrightSurface, screen: ScreenScope, step: EngineStepFactory): Omit<WebScreenMembers, 'keyboard' | 'waitForURL' | keyof Expectable<BrowserExpectation>> {
+export function screenMembers(surface: PlaywrightSurface, screen: ScreenScope, step: EngineStepFactory): Omit<WebScreenMembers, 'keyboard' | 'waitForURL'> {
   return {
     ...pageMembers(surface, step),
     reload: historyStep(surface, step, 'screen.reload', (page, call) => page.reload({ waitUntil: 'load', timeout: call.timeoutMs })),

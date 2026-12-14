@@ -14,7 +14,7 @@ import type { ArtifactSink } from '@e2e-dev/core/lib/run/client';
 import { createFixtures } from '../../src/run/fixtures.ts';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { ModelAdapters } from '@e2e-dev/core/lib/run/model-adapters';
-import type { TargetApp } from '@e2e-dev/core/lib/types';
+import type { TargetApp } from '../../src/types/project.ts';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import type { E2EConfig } from '../../src/run-types.ts';
 import { openEngineSession } from './engine-session.ts';

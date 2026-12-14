@@ -8,7 +8,8 @@ import { runTestStep } from '../../src/internal/test-step.ts';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
-import { StepRecorder, type StepHoldRequest, type StepProgress } from '@e2e-dev/core/lib/run/steps';
+import { StepRecorder, type StepHoldRequest } from '@e2e-dev/core/lib/run/steps';
+import { reportProgress, type StepProgress } from '../../src/run/records.ts';
 
 const tap = (steps: StepRecorder, label: string, body: () => Promise<void> = async () => {}): Promise<void> => steps.run('locator', 'locator.tap', label, body);
 
@@ -104,7 +105,7 @@ describe('StepRecorder.group', () => {
 
   it('tells reporters which test.step a step runs inside', async () => {
     const progress: StepProgress[] = [];
-    const steps = new StepRecorder('a', { onProgress: (fact) => progress.push(fact) });
+    const steps = new StepRecorder('a', { onProgress: reportProgress('a', 0, (fact) => progress.push(fact)) });
     await steps.group('Log in', () => tap(steps, 'button'));
 
     const starts = progress.filter((fact) => fact.phase === 'start');
@@ -236,17 +237,18 @@ describe('StepRecorder.group', () => {
   it('ends after a call another session runs inside it', async () => {
     const cut = new AbortController();
     const steps = new StepRecorder('a');
-    let guest: ReturnType<StepRecorder['beginExternalStep']> | undefined;
+    const closed = new AbortController();
+    const guest = steps.forContext('launch-1', { signal: closed.signal });
     const pending = steps
       .group('Second user waits', () => {
-        guest = steps.beginExternalStep({ kind: 'locator', api: 'locator.waitFor', label: 'button', actor: 'launch-1', source: undefined });
+        guest.run('locator', 'locator.waitFor', 'button', () => new Promise<void>(() => {})).catch(() => undefined);
         return new Promise<void>(() => {});
       }, { signal: cut.signal })
       .catch((error: unknown) => error);
     cut.abort();
     await new Promise((resolve) => setImmediate(resolve));
     expect(steps.busy).toBe(true);
-    guest!.end({ status: 'cancelled', durationMs: 1 });
+    closed.abort(new TestError('CANCELLED', 'the context is closed'));
     expect(await pending).toMatchObject({ code: 'CANCELLED' });
     expect(steps.all().map((step) => [step.label, step.status, step.parent])).toEqual([
       ['Second user waits', 'cancelled', undefined],
@@ -257,13 +259,14 @@ describe('StepRecorder.group', () => {
   it('ends after a call its body starts in answer to the cut', async () => {
     const cut = new AbortController();
     const steps = new StepRecorder('a', { signal: cut.signal });
-    let cleanup: ReturnType<StepRecorder['beginExternalStep']> | undefined;
+    const guest = steps.forContext('launch-1', {});
+    let cleaned = (): void => undefined;
     const pending = steps
       .group('Log in', async () => {
         try {
           await tap(steps, 'button', () => new Promise<void>(() => {}));
         } catch {
-          cleanup = steps.beginExternalStep({ kind: 'locator', api: 'locator.tap', label: 'cleanup', actor: 'launch-1', source: undefined });
+          void tap(guest, 'cleanup', () => new Promise<void>((resolve) => { cleaned = resolve; }));
           await new Promise<void>(() => {});
         }
       })
@@ -271,7 +274,7 @@ describe('StepRecorder.group', () => {
     cut.abort(new TestError('CANCELLED', 'the test timed out'));
     await new Promise((resolve) => setImmediate(resolve));
     expect(steps.busy).toBe(true);
-    cleanup!.end({ status: 'passed', durationMs: 1 });
+    cleaned();
     expect(await pending).toMatchObject({ code: 'CANCELLED' });
     expect(steps.all().map((step) => [step.label, step.status])).toEqual([['Log in', 'cancelled'], ['button', 'cancelled'], ['cleanup', 'passed']]);
   });

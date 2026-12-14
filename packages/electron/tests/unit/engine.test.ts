@@ -61,6 +61,7 @@ describe('electron()', () => {
       'measureViewportIntersection',
       'observe',
       'openApp',
+      'page',
       'perform',
       'performAt',
       'pointerActions',

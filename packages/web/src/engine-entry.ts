@@ -28,7 +28,6 @@ export type { SweepOutcome } from './sweep.ts';
 export type { BrowserName, CdpTarget } from './browser-connection.ts';
 export type { Dialog, DialogHandler } from './dialogs.ts';
 export type {
-  BrowserExpectation,
   BrowserMembers,
   Cookie,
   CookieFields,

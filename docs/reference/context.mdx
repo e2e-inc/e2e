@@ -290,7 +290,9 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
   call `app.open()` or `screen.navigate()` on it first.
 - The report lists its steps under `name`. When the test records video, its
   video is kept as `video/<name>.webm`, with later parts as
-  `video/<name>~part<n>.webm`. Its agent steps have recordings of their own.
+  `video/<name>~part<n>.webm`. Its screenshots, `screen.startRecording`
+  recordings, and downloads are kept under `contexts/<name>/` in the attempt's
+  folder. Its agent steps have recordings of their own.
 - A name used again after its context closed keeps its files apart, under
   `<name>~2`, then `<name>~3`.
 - It is closed with the test, or earlier with [`close`](#close).

@@ -1,9 +1,9 @@
 /** What a `web()` target adds to a test's `context` and each `screen`, as types only. */
 
 import type { ActionOptions, App, JsonValue, Keyboard, Locator, WindowScreen } from '@e2e-dev/core';
-import type { EngineExtensionOf, ScreenScope, Expectable, ContextBase, WindowScreens } from '@e2e-dev/core/engine';
+import type { EngineExtensionOf, ScreenScope, ContextBase, WindowScreens } from '@e2e-dev/core/engine';
 import type { NavigationEvent } from './page-members.ts';
-import type { BrowserExpectation, BrowserMembers, WebMetadata } from './browser.ts';
+import type { BrowserMembers, WebMetadata } from './browser.ts';
 
 /**
  * `app` on a web target: `open()` activates the first tab or opens it
@@ -32,10 +32,9 @@ export interface FrameScreen extends ScreenScope {
 
 /**
  * What a web target adds to each screen: the tab's page calls, its history,
- * keys, and mouse, its selector queries, and `expect(screen)`'s
- * `toHaveURL`, `toHaveTitle`, and `toHaveClass`, on this tab.
+ * keys, and mouse, and its selector queries, on this tab.
  */
-export interface WebScreenMembers extends Expectable<BrowserExpectation> {
+export interface WebScreenMembers {
   /** Returns the tab's current URL. */
   url(): Promise<string>;
   /** Waits for this tab's URL to match: a glob against `app.url`, or a RegExp. */

@@ -11,7 +11,7 @@ Use `OperationQueue` to serialize operations, `guardKeyboard` to reject secrets,
 - Accept `ScreenScope` in `EngineSessionHandle.extend`, `customLocator`, and `scopeScreen`. A scope provides queries without whole-screen actions.
 - `EngineExtension` accepts `app` and `keyboard` hooks. Remove `aliases`. Plain objects reject unknown hooks. Class instances may keep their own state.
 - Leave the app closed after `EngineStorage.set` and `EngineSessionHandle.reset`.
-- The engine entries also export `keyLabel`, `assertScreenLocator`, and `ScreenScope`. Use the new `'lifecycle'` step budget for app operations and `'navigation'` for page transitions. The latter honors the navigation timeout in MCP `run_code`.
+- The engine entries also export `keyLabel` and `ScreenScope`. Use the new `'lifecycle'` step budget for app operations and `'navigation'` for page transitions. The latter honors the navigation timeout in MCP `run_code`.
 
 ```diff
 - restart: (call) => session.relaunch(call),

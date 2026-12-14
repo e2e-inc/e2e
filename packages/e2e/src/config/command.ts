@@ -5,13 +5,13 @@
  */
 
 import path from 'node:path';
-import { ConfigurationError } from '../internal/errors.ts';
-import { isRecord, obj } from '../internal/objects.ts';
-import { rejectUnknownKeys } from '../internal/options.ts';
-import { insideProjectRoot } from '../internal/paths.ts';
-import { isSecret } from '../secrets.ts';
-import type { CommandConfig } from '../types.ts';
-import { describeValue, timerMs } from './validate.ts';
+import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
+import { isRecord, obj } from '@e2e-dev/core/lib/internal/objects';
+import { rejectUnknownKeys } from '@e2e-dev/core/lib/internal/options';
+import { insideProjectRoot } from '@e2e-dev/core/lib/internal/paths';
+import { isSecret } from '@e2e-dev/core/lib/secrets';
+import type { CommandConfig } from '../types/project.ts';
+import { describeValue, timerMs } from '@e2e-dev/core/lib/config/validate';
 
 /**
  * How a spawned process counts as ready: a URL that answers, or the process

@@ -21,21 +21,9 @@ export const secretReferenceBrand: unique symbol = Symbol.for('e2e.secret.refere
 export const credentialBrand = brand('e2e.credential');
 export const uniqueBrand = brand('e2e.unique');
 export const testCaseBrand = brand('e2e.testCase');
-/**
- * Type-only slot naming what an engine's `extend` adds to `context`; no
- * handle carries a value under it. Declared, not defined, so it has no runtime
- * value: import it with `import type`.
- */
-export declare const engineExtension: 'e2e.engine.extension.v2';
-/**
- * Type-only slot on an engine's extension naming what its screens add, how
- * many screens it holds, and its app; no extension carries a value under
- * it. Declared, not defined, like `engineExtension`.
- */
+// Type-only annotation for a named context checked against the handle's implementation.
 export declare const engineSurfaceTypes: 'e2e.engine.surface.v2';
 export const locatorBrand = brand('e2e.locator');
-/** Slot under which an object carries its attached expectation surface. */
-export const expectationBrand = brand('e2e.expectation.v1');
 /** Slot on `globalThis` holding the runner's view of which phase owns an `expect.poll`. */
 export const pollScopesBrand: unique symbol = Symbol.for('e2e.pollScopes.v1');
 /** Slot on `globalThis` holding the secret values the sessions open in the process share. */

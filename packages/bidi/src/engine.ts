@@ -57,6 +57,7 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
     version: ownVersion(),
     platform: 'web',
     validate: (app, validateOptions) => validate(app, validateOptions),
+    replayProfile: () => ({ browser: resolved.browser, viewport: resolved.viewport }),
     doctor: (doctorOptions) => doctor(resolved, doctorOptions),
     async prepare({ headed, signal, onEvent }) {
       // The pinned build the run takes (Chromium's headless shell unless it is headed), unless `executablePath` names one.

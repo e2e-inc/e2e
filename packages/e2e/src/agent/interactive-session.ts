@@ -12,6 +12,7 @@ export function openInteractiveSession(runtime: AgentContext, params: AgentParam
     throw new AgentError('REPLAY_MISSING', 'Interactive sessions run live commands and cannot run with cache.strict');
   }
   const timeoutMs = resolveTimeout(timeout, runtime.config.timeout);
+  runtime.steps.limitHistory();
   const { context, accounting, feed } = createActionSession(runtime, { params, timeoutMs });
   const { signal, metrics } = accounting;
   const timer = setTimeout(() => {

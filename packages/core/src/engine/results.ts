@@ -7,7 +7,7 @@ import { EngineError, KNOWN_LOCATOR_ACTION_KINDS, POINTER_ACTION_KINDS } from '.
 import type { Engine, EngineExtension, EngineSessionHandle, EngineStepFactory, EngineStorageData } from './index.ts';
 import type { ViewportIntersection } from './surface.ts';
 
-const ENGINE_FUNCTIONS = ['validate', 'doctor', 'capacity', 'prepare', 'start'] as const;
+const ENGINE_FUNCTIONS = ['validate', 'doctor', 'replayProfile', 'capacity', 'prepare', 'start'] as const;
 
 /** Why an object is not an `Engine`, or undefined when it is one. */
 export function engineProblem(value: object): string | undefined {
@@ -128,7 +128,7 @@ export function checkIntersection(value: ViewportIntersection, engineName: strin
 }
 
 /** The members of a handle that group a capability's methods or kinds: each an object when declared. */
-const CAPABILITY_GROUPS = ['actions', 'pointerActions', 'keyboard', 'screens', 'storage', 'artifacts'] as const satisfies readonly (keyof EngineSessionHandle)[];
+const CAPABILITY_GROUPS = ['actions', 'pointerActions', 'keyboard', 'screens', 'page', 'storage', 'artifacts'] as const satisfies readonly (keyof EngineSessionHandle)[];
 
 /**
  * What is wrong with the members an opened handle declares, or undefined:
@@ -165,6 +165,7 @@ export function handleShapeProblem(handle: EngineSessionHandle): string | undefi
   const groups: readonly (readonly [string, object | undefined, readonly string[]])[] = [
     ['keyboard', handle.keyboard, ['type', 'press']],
     ['screens', handle.screens, ['list', 'focus', 'close']],
+    ['page', handle.page, ['url', 'title']],
     ['storage', handle.storage, ['get', 'set']],
     ['artifacts', handle.artifacts, ['screenshot']],
   ];
@@ -172,6 +173,7 @@ export function handleShapeProblem(handle: EngineSessionHandle): string | undefi
     const missing = group === undefined ? undefined : required.find((method) => !fn((group as Record<string, unknown>)[method]));
     if (missing !== undefined) return `declares ${name} without ${name}.${missing}()`;
   }
+  if (handle.page?.resolveUrl !== undefined && !fn(handle.page.resolveUrl)) return 'declares page.resolveUrl as a non-function';
   if (handle.screens !== undefined && !fn(handle.observe)) return 'declares screens without observe';
   if (handle.artifacts?.startVideo !== undefined && (!fn(handle.artifacts.startVideo) || !fn(handle.artifacts.stopVideo))) return 'must give artifacts.startVideo and stopVideo as functions';
   if (handle.measureViewportIntersection !== undefined) {

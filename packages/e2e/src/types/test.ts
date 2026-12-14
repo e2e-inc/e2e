@@ -4,7 +4,7 @@
  */
 
 import type { testCaseBrand } from '@e2e-dev/core/lib/internal/brands';
-import type { RecordingMode } from '@e2e-dev/core/lib/types';
+import type { RecordingMode } from './project.ts';
 import type { SetupSession, TestFixtures } from './fixtures.ts';
 import type { ConfigBase, ConfigFixtures, FixtureDefinitions, FixtureOverrides, InferredConfig, OmitEach, PickEach, SelectedFixtures, TestOverrides, WorkerFixtures } from './fixtures.ts';
 

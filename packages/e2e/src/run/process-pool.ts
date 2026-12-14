@@ -8,7 +8,7 @@
  * `SharedProcesses` to share services across sessions.
  */
 
-import { InfrastructureError } from '../internal/errors.ts';
+import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import type { AppProcesses } from './managed-process.ts';
 
 export interface ProcessPool {

@@ -5,8 +5,8 @@
  */
 
 import type { SpawnedCommand } from '../config/command.ts';
-import type { ResolvedTarget } from '../config/resolve.ts';
-import { canonicalDigest } from '../internal/ids.ts';
+import type { ResolvedTarget } from '../config/project.ts';
+import { canonicalDigest } from '@e2e-dev/core/lib/internal/ids';
 
 /** One app command to start, named after the first target that declared it. */
 export interface DeclaredCommand {

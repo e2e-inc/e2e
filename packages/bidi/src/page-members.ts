@@ -19,7 +19,6 @@ import {
   type EngineApp,
   type EngineCall,
   type EngineStepFactory,
-  type Expectable,
   type JsonValue,
   type LocatorExpression,
   type ScreenScope,
@@ -27,7 +26,7 @@ import {
 import type { Budget } from './budget.ts';
 import { unsupported } from './errors.ts';
 import { decodeEvaluation, evaluationDeclaration, localValue, pageFunctionSource } from './evaluation.ts';
-import type { BidiExpectation, BidiKeyboard, BidiScreenMembers, FrameScreen } from './fixtures.ts';
+import type { BidiKeyboard, BidiScreenMembers, FrameScreen } from './fixtures.ts';
 import { hasKey } from './input.ts';
 import type { BidiSurface } from './surface.ts';
 import type { Tab } from './tab.ts';
@@ -45,7 +44,7 @@ function requireSelector(method: string, selector: unknown): string {
 }
 
 /** The page members of one screen, on that screen's tab whichever one is shown: its page calls, history, mouse, and selector queries. */
-export function screenMembers(surface: BidiSurface, screen: ScreenScope, step: EngineStepFactory): Omit<BidiScreenMembers, 'keyboard' | 'waitForURL' | keyof Expectable<BidiExpectation>> {
+export function screenMembers(surface: BidiSurface, screen: ScreenScope, step: EngineStepFactory): Omit<BidiScreenMembers, 'keyboard' | 'waitForURL'> {
   /** A history step of the call's tab: the navigation budget unless its options name one. */
   const history = (name: 'reload' | 'forward', run: (tab: Tab, call: EngineCall) => Promise<void>) =>
     step<[options?: Options], void>({ name: `screen.${name}`, timeout: (options) => timeoutOption(options) ?? 'navigation' }, async (call, options) => {

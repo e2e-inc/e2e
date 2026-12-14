@@ -9,7 +9,7 @@
 import type { ResolvedTarget } from '../config/project.ts';
 import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
-import type { CommandConfig } from '@e2e-dev/core/lib/types';
+import type { CommandConfig } from '../types/project.ts';
 
 /**
  * Returns the `App:`, `Services:`, and `Process:` lines for a session on

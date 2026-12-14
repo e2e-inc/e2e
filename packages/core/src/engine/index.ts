@@ -21,7 +21,7 @@
  * of silently demoting itself to a lower tier.
  */
 
-import type { engineExtension, engineSurfaceTypes } from '../internal/brands.ts';
+import type { engineSurfaceTypes } from '../internal/brands.ts';
 // Semantics the spec requires every engine to reproduce exactly, exported so
 // an engine never carries its own copy: the runner error taxonomy,
 // text-pattern matching, locator resolution over a semantic tree, URL
@@ -38,9 +38,9 @@ export type { TextMatch } from '../types.ts';
 export { callAborted, CallBudget, raceAbort, translateCallFailure, waitDeadline, type CallFailureTranslation } from './timing.ts';
 export { Deadline, pollCondition, sleep, withTimeout, withinCleanupBudget, type PollConditionOptions } from '../internal/time.ts';
 export { navigationLabel, resolveNavigationUrl, sameSite, urlMatches, type NormalizedBaseUrl } from '../internal/urls.ts';
-export { assertScreenLocator, customLocator, expectable, scopeScreen, type CustomLocatorOptions } from './extend.ts';
+export { customLocator, scopeScreen, type CustomLocatorOptions } from './extend.ts';
 import type { NormalizedBaseUrl } from '../internal/urls.ts';
-import type { ActionOptions, AgentTool, App, Keyboard, LogLevel, LogLocation, Screen, ScreenScope, Secret, WindowScreen } from '../types.ts';
+import type { ActionOptions, AgentTool, App, Keyboard, LogLevel, LogLocation, PageScreen, Screen, ScreenScope, Secret, WindowScreen } from '../types.ts';
 import type {
   EngineCall,
   KeyModifier,
@@ -95,7 +95,7 @@ export {
   isTimeoutReason,
   parseKey,
 } from './contract.ts';
-export type { AppPermissionState, Expectable, JsonValue, Locator, LogLevel, LogLocation, Screen, ScreenScope, Secret, WebResponse } from '../types.ts';
+export type { AppPermissionState, JsonValue, Locator, LogLevel, LogLocation, PageScreen, Screen, ScreenScope, Secret, WebResponse } from '../types.ts';
 export { isSecret } from '../secrets.ts';
 export { guardKeyboard, keyLabel } from '../internal/keys.ts';
 
@@ -107,15 +107,17 @@ export { guardKeyboard, keyLabel } from '../internal/keys.ts';
  * The body of one target: static facts, run setup, and an optional `start`. What a
  * target can do is graded from the handle `runtime.open()` returns, so one
  * engine may open handles that differ (a second device without a camera).
- * `Extension` is what its handles' `extend` returns, so `launch` from
- * `@e2e-dev/core` and `test.extend` type `context` without a hand-written
- * argument; it is a type only, and no engine carries a value under
- * `engineExtension`.
+ * `Extension` describes the members its handles return from `extend`.
  */
 export type Engine<Resource = unknown, Platform extends string = string, Extension extends EngineExtension = EngineExtension, Options extends object = object> =
-  EngineDefinition<Resource, Platform, Extension, EngineRuntime<Extension, Options>>;
+  Definition<Resource, Platform, Options, EngineRuntime<Extension, Options>>;
 
-interface EngineDefinition<Resource, Platform extends string, Extension extends EngineExtension, Started> {
+// An engine with no start() can only supply the default, disposable handle.
+type Definition<R, P extends string, O extends object, Started extends EngineRuntime> =
+  EngineDefinition<R, P, O, Started>
+  & (EngineDisposable extends Awaited<ReturnType<Started['open']>> ? {} : Required<Pick<EngineDefinition<R, P, O, Started>, 'start'>>);
+
+interface EngineDefinition<Resource, Platform extends string, Options extends object, Started> {
   // ---- static: read at config load ----
 
   /** Engine name, for diagnostics. */
@@ -152,13 +154,14 @@ interface EngineDefinition<Resource, Platform extends string, Extension extends 
    */
   doctor?(options: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]>;
 
+  /** Effective non-secret settings that distinguish replays, including factory defaults. Omit for the default profile. */
+  replayProfile?(options?: Options): object | undefined;
   /** Advisory upper bound on concurrent runtimes. The engine enforces exclusivity on acquisition. */
   capacity?(): Promise<number>;
   /** Optional installation or resource reservation outside the startup budget. */
   prepare?(options: EnginePrepareOptions): Promise<EnginePrepareResult<Resource>>;
   /** Start one runtime. Its owner disposes it after the last open handle closes. */
   start?(options: EngineStartOptions<Resource>): Promise<Started>;
-  readonly [engineExtension]?: Extension;
 }
 
 /**
@@ -168,7 +171,17 @@ interface EngineDefinition<Resource, Platform extends string, Extension extends 
  * Every operation takes its `EngineCall` last.
  */
 export type EngineSessionHandle<Extension extends EngineExtension = EngineExtension> = HandleOperations<Extension>
+  & WindowOperations<Extension>
   & ({} extends Extension ? {} : Required<Pick<HandleOperations<Extension>, 'extend'>>);
+
+// A named context is a guarantee that every handle implements the operations it advertises.
+type WindowOperations<X> = X extends { readonly [engineSurfaceTypes]?: { context: infer C } }
+  ? C extends { newScreen: unknown } | WindowScreens<WindowScreen> | { screen: WindowScreen }
+    ? Required<Pick<HandleOperations<EngineExtension>, 'observe'>>
+      & { screens: C extends { newScreen: unknown } ? Required<EngineScreens> : EngineScreens }
+      & (C extends { screen: PageScreen } ? { page: EnginePage } : {})
+    : {}
+  : {};
 
 interface HandleOperations<Extension extends EngineExtension> extends EngineDisposable {
   /** One fresh semantic snapshot of the surface. */
@@ -250,6 +263,8 @@ interface HandleOperations<Extension extends EngineExtension> extends EngineDisp
   readonly keyboard?: EngineKeyboard;
   /** Requires `observe`. The handle's tabs or windows, each addressable. */
   readonly screens?: EngineScreens;
+  /** Document reads for browser tabs and Electron windows. */
+  readonly page?: EnginePage;
   /** Reads and replaces persisted app or browser storage. */
   readonly storage?: EngineStorage;
   /** Screenshots and videos. */
@@ -776,6 +791,28 @@ export interface EngineScreens {
   open?(call: EngineCall): Promise<EngineScreen>;
 }
 
+/** Single reads against the document on the selected screen. */
+export interface EnginePage {
+  /**
+   * Current URL of the screen `call.screenId` names, within `call`'s budget.
+   * Throw a retryable `EngineError` while a navigation or transient window
+   * transition leaves nothing to read yet.
+   */
+  url(call: EngineCall): Promise<string>;
+  /**
+   * Current title of the screen `call.screenId` names, within `call`'s budget.
+   * Throw a retryable `EngineError` while a navigation or transient window
+   * transition leaves nothing to read yet.
+   */
+  title(call: EngineCall): Promise<string>;
+  /**
+   * Resolves a URL string into the absolute URL to compare
+   * against (for example against `app.url` on the web, or refusing relative
+   * strings on Electron). When omitted, `expected` must parse as an absolute URL.
+   */
+  resolveUrl?(expected: string, api: string): string;
+}
+
 /** Persisted storage, as `storage.get` reads it and `storage.set` replaces it. */
 export interface EngineStorageData {
   /**
@@ -879,9 +916,7 @@ export interface EngineExtension {
   readonly app?: object;
   /**
    * Members copied onto the test's `context`, flat: `context.cookies()`,
-   * `context.setLocale()`. A member may not shadow a core one
-   * (`INVALID_CONFIG`). An expectation surface attached with `expectable`
-   * comes along, so `expect(context)` reaches it.
+   * `context.setLocale()`. A member may not shadow a core one (`INVALID_CONFIG`).
    */
   readonly context?: object;
   /**
@@ -973,10 +1008,12 @@ export interface EngineStepOptions<Args extends unknown[]> {
 }
 
 /* Preserve the inferred engine, resource and client option types. */
-export function defineEngine<Resource = undefined, Platform extends string = string, Extension extends EngineExtension = EngineExtension, Options extends object = object>(
-  engine: Engine<Resource, Platform, Extension, Options>
-    & ({} extends Extension ? {} : Required<Pick<Engine<Resource, Platform, Extension, Options>, 'start'>>),
-): Engine<Resource, Platform, Extension, Options> {
+export function defineEngine<
+  Resource = undefined, Platform extends string = string, Extension extends EngineExtension = EngineExtension,
+  Options extends object = object, Started extends EngineRuntime<Extension, Options> = EngineRuntime<Extension, Options>,
+>(
+  engine: Definition<Resource, Platform, Options, Started>,
+): Definition<Resource, Platform, Options, Started> {
   return engine;
 }
 

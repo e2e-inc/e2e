@@ -3,41 +3,16 @@
  * or an attempt, since each reads what it needs off the screen it is given.
  */
 
-import { expectationBrand } from '../internal/brands.ts';
 import { TestError } from '../internal/errors.ts';
-import { createLocator, createScopedScreen, joinedLocator, ownedLocator, screenInternals } from '../locator/screen.ts';
-import type { Expectable, Locator, ScreenScope } from '../types.ts';
+import { createLocator, createScopedScreen, joinedLocator, screenInternals } from '../locator/screen.ts';
+import type { Locator, ScreenScope } from '../types.ts';
 import type { CustomLocatorExpression, LocatorExpression } from './contract.ts';
-
-/**
- * Attaches an expectation surface to an extension member, so
- * `expect(member)` returns it. `matchers` runs on the first `expect`, once;
- * build each matcher with the `step` builder (`kind: 'assertion'`) so every
- * call is recorded as an assertion step.
- */
-export function expectable<T extends object, E extends object>(target: T, matchers: () => E): T & Expectable<E> {
-  let surface: E | undefined;
-  Object.defineProperty(target, expectationBrand, {
-    enumerable: false,
-    configurable: true,
-    get: () => {
-      surface ??= matchers();
-      return surface;
-    },
-  });
-  return target as T & Expectable<E>;
-}
 
 /** The internals of a screen or locator core made; `INVALID_LOCATOR` naming `api` for anything else. */
 function owned(api: string, screen: ScreenScope): NonNullable<ReturnType<typeof screenInternals>> {
   const internals = screenInternals(screen);
   if (internals === undefined) throw new TestError('INVALID_LOCATOR', `${api} requires a screen or locator e2e made`);
   return internals;
-}
-
-/** Checks that a matcher reads a locator of its own screen and session. */
-export function assertScreenLocator(screen: ScreenScope, locator: Locator, api: string): void {
-  ownedLocator(owned(api, screen).context, locator, api);
 }
 
 /** Runs `expression` within `scope` when it names no scope of its own. */

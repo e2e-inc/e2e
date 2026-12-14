@@ -26,7 +26,7 @@ import { hasResidualSensitiveUrl, navigationLabel, redactUrlsInText } from '@e2e
 import { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
 import { allocateTargetPorts } from '../run/app-ports.ts';
 import { NO_HELD_TEST, type HeldTestAttachment } from '../run/step-attachment-wire.ts';
-import { SharedProcesses } from '@e2e-dev/core/lib/run/process-pool';
+import { SharedProcesses } from '../run/process-pool.ts';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { openStandaloneAttempt, type OneShotAttempt } from './attempt.ts';

@@ -17,7 +17,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { createRequire } from 'node:module';
 import type { WebExtension } from './fixtures.ts';
-import { isPlainObject, persistentMode, validateContextOptions, validatePixelSize, type WebLaunchOptions, type WebOptions } from './options.ts';
+import { contextSettings, isPlainObject, persistentMode, validateContextOptions, validatePixelSize, type WebLaunchOptions, type WebOptions } from './options.ts';
 import { asBrowserProvider, type BrowserProvider, type WebResource } from './provider.ts';
 import { PlaywrightSurface } from './surface.ts';
 import { validateInitScripts } from './init-scripts.ts';
@@ -25,7 +25,7 @@ import { MEDIA_KEYS, mediaProblem } from './media.ts';
 import { FIELD_VALUE_CONTROL, headerProblem, originProblem } from './protected-app.ts';
 import { validatePermissions } from './permissions.ts';
 import { BROWSER_NAMES, isBrowserName } from './browser-connection.ts';
-import { invalidState } from './support.ts';
+import { DEFAULT_VIEWPORT, invalidState } from './support.ts';
 import { doctorWeb, openHandles, prepareWeb, WebWorker, webSettings, type WebSettings } from './worker.ts';
 
 /** App fields only a device target reads. */
@@ -128,6 +128,12 @@ export function web(options: WebOptions = {}): WebEngine {
     version: ownVersion(),
     platform: 'web',
     validate: (app, validateOptions) => validateApp(app, validateOptions, options, mode),
+    replayProfile: (overrides) => {
+      const { viewport, locale, timezoneId } = contextSettings(settings, overrides);
+      const defaultSize = viewport?.width === DEFAULT_VIEWPORT.width && viewport.height === DEFAULT_VIEWPORT.height;
+      if (defaultSize && locale === undefined && timezoneId === undefined && settings.browserName === 'chromium') return undefined;
+      return { browser: settings.browserName, viewport, locale, timezoneId };
+    },
     prepare: (prepareOptions) => prepareWeb(settings, prepareOptions),
     doctor: (doctorOptions) => doctorWeb(settings, doctorOptions),
     start: (startOptions) => WebWorker.start(settings, startOptions),

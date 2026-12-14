@@ -3,11 +3,10 @@
 import type { EngineStorageData, EngineRuntime } from '../engine/index.ts';
 import { diagnosticCall, type TargetSession, type EngineCall, type SessionVideoSegment } from '../engine/surface.ts';
 import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
-import { classifyError, ConfigurationError, InfrastructureError, serializeError, translateEngineError, type SerializedError } from '../internal/errors.ts';
+import { ConfigurationError, InfrastructureError, translateEngineError } from '../internal/errors.ts';
 import { DebugTrace } from '../internal/debug.ts';
 import { engineApp } from '../config/app.ts';
 import { abortError, cancelledError, NEVER_ABORTS, waitAtMost, withAbort, withScopedBudget } from '../internal/time.ts';
-import { keeps, type AttemptRecordings, type VideoRecording } from '../internal/recording-modes.ts';
 import { createHandleSession, type SessionEvent } from '../engine/session.ts';
 import type { ArtifactSink } from './client.ts';
 import { adoptSecrets, registerDerivedSecrets, releaseSessionLedger, resolveSecretValue, sessionLedger, type SavedSecrets } from './secrecy.ts';
@@ -30,30 +29,10 @@ export interface EngineHostOptions {
    * a program's own ear on each handle (`launch({ onEvent })`).
    */
   readonly onEvent?: ((event: SessionEvent) => void) | undefined;
-  /**
-   * Takes a notice about the target rather than this runtime, sent once per
-   * runtime: a run-wide video its handle cannot record. A runner with
-   * several workers on the target prints it once. Without it, the notice
-   * goes to `onEvent`.
-   */
-  readonly onTargetNotice?: ((message: string) => void) | undefined;
 }
 
-/**
- * The slice of an attempt record a session close reads and writes: the
- * verdict the caller has already reached, and the cleanup outcome the close
- * reports.
- */
-export interface ClosingRecord {
-  readonly status: Parameters<typeof keeps>[1];
-  cleanup: 'complete' | 'failed' | 'forced';
-}
+type VideoPolicy = 'required' | 'best-effort';
 
-/**
- * What one attempt's session opens with: the saved session to restore, and
- * what the attempt captures (`pairRecordings`): the video it records, and
- * whether it keeps a trace, which decides whether screens are taken at all.
- */
 export interface SessionPlan {
   readonly onAcquired?: (() => void) | undefined;
   readonly onEvent?: EngineHostOptions['onEvent'];
@@ -63,7 +42,9 @@ export interface SessionPlan {
   readonly attemptId: string;
   /** Resolve saved state after opening the handle and checking its storage support. */
   readonly session: RestoredState | (() => Promise<RestoredState>) | undefined;
-  readonly recordings: AttemptRecordings;
+  readonly traced: boolean;
+  readonly video: VideoPolicy | undefined;
+  readonly onVideoUnavailable?: () => void;
 }
 
 /** A captured state handed back to a launch, and the secret values the capturing session had learned. */
@@ -74,11 +55,11 @@ export interface RestoredState {
   readonly check?: () => void;
 }
 
-/** What closing an attempt's session needs besides its verdict: the video it started. */
+/** The caller decides whether to keep a recording before closing the handle. */
 export interface SessionClose {
   /** The caller may need a closed session's redactions until its other clients close. */
   readonly holdSecrets?: ((release: () => void) => void) | undefined;
-  readonly video: VideoRecording | undefined;
+  readonly video: { readonly policy: VideoPolicy; readonly keep: boolean } | undefined;
 }
 
 /** Starts one runtime, opens isolated sessions, and closes their recordings and handles. */
@@ -88,8 +69,8 @@ export class EngineHost {
   readonly debug: DebugTrace;
   /** The runtime is started once, including when startup fails. */
   private runtime: Promise<EngineRuntime> | undefined;
-  private runtimeFailed = false;
-  private videoSkipNoticed = false;
+  private retired = false;
+  private closing: Promise<void> | undefined;
 
   constructor(private readonly options: EngineHostOptions) {
     this.target = options.target;
@@ -99,15 +80,6 @@ export class EngineHost {
 
   private get config(): ResolvedConfig {
     return this.options.config;
-  }
-
-  /** Says once per runtime that the run-wide video skips this target. */
-  private noticeVideoSkipped(): void {
-    if (this.videoSkipNoticed) return;
-    this.videoSkipNoticed = true;
-    const message = `video records only on targets whose engine can record it; target "${this.target.name}" (engine ${this.target.engine.name}) records no video`;
-    if (this.options.onTargetNotice !== undefined) this.options.onTargetNotice(message);
-    else this.options.onEvent?.({ type: 'notice', message });
   }
 
   /** Builds one engine call. */
@@ -153,14 +125,14 @@ export class EngineHost {
       ),
     );
     this.runtime.catch(() => {
-      this.runtimeFailed = true;
+      this.retired = true;
     });
     return this.runtime;
   }
 
-  /** A failed start is memoized for the lifetime of this owner. */
-  get startFailed(): boolean {
-    return this.runtimeFailed;
+  /** A failed start or an uncertain disposal prevents further opens, including retries. */
+  get reusable(): boolean {
+    return !this.retired;
   }
 
   /**
@@ -197,7 +169,11 @@ export class EngineHost {
   }
 
   /** Dispose the runtime after its clients have closed. */
-  async dispose(options: { readonly reuseSignal?: AbortSignal } = {}): Promise<void> {
+  dispose(options: { readonly reuseSignal?: AbortSignal } = {}): Promise<void> {
+    return this.closing ??= this.disposeRuntime(options);
+  }
+
+  private async disposeRuntime(options: { readonly reuseSignal?: AbortSignal }): Promise<void> {
     const started = this.runtime;
     if (started === undefined) return;
     const runtime = await started.catch(() => undefined);
@@ -207,7 +183,7 @@ export class EngineHost {
       this.config.cleanupTimeout,
       'CLEANUP_TIMEOUT',
       NEVER_ABORTS,
-      (signal) => runtime.dispose({ signal, timeoutMs: this.config.cleanupTimeout, ...(options.reuseSignal === undefined ? {} : { reuseSignal: options.reuseSignal }) }),
+      (signal) => runtime.dispose({ signal, timeoutMs: this.config.cleanupTimeout, ...(this.retired || options.reuseSignal === undefined ? {} : { reuseSignal: options.reuseSignal }) }),
     );
   }
 
@@ -221,17 +197,18 @@ export class EngineHost {
     plan: SessionPlan,
     artifactsDir: string,
     signal: AbortSignal,
-    onCleanupFailure: (cause: unknown) => void = () => undefined,
+    onCleanupFailure: (cause: unknown) => void,
   ): Promise<TargetSession> {
     const runtime = await this.start();
+    if (this.retired) throw new InfrastructureError('ENGINE_FAILURE', 'a context failed to close cleanly. Close the remaining contexts and start a new runtime to ensure isolation');
     const engine = this.target.engine;
     const restore = plan.session;
-    const { video } = plan.recordings;
+    const { video } = plan;
     const { session, open } = createHandleSession({
       engine,
       targetName: this.target.name,
       artifactsDir,
-      traced: plan.recordings.trace !== undefined,
+      traced: plan.traced,
       ...(this.debug.enabled ? { onTiming: this.debug.record.bind(this.debug) } : {}),
       onEvent: plan.onEvent ?? this.options.onEvent,
       redact: (text) => sessionLedger(session, this.config.allSecrets).redact(text),
@@ -239,15 +216,25 @@ export class EngineHost {
     const launch = <T>(label: string, run: (launchSignal: AbortSignal) => Promise<T>) =>
       this.lifecycle(label, this.config.launchTimeout, 'LAUNCH_TIMEOUT', signal, run);
     const launchOp = (launchSignal: AbortSignal) => this.op(this.config.launchTimeout, launchSignal);
+    let opening = false;
     try {
       // A password provider is user code: bounded like the open it feeds, by the launch budget and the attempt's signal.
       const basicAuth = this.target.app.basicAuth === undefined
         ? undefined
         : await launch('resolving app.basicAuth', (launchSignal) => withAbort(this.resolveBasicAuth(session), launchSignal, cancelledError));
       await this.debug.time('session.launch', () =>
-        launch(`opening a handle on engine ${engine.name}`, (launchSignal) =>
-          open(runtime, { id: plan.attemptId, onAcquired: plan.onAcquired, ...(plan.options === undefined ? {} : { options: plan.options }), ...(basicAuth === undefined ? {} : { basicAuth }), signal: launchSignal }),
-        ),
+        launch(`opening a handle on engine ${engine.name}`, async (launchSignal) => {
+          opening = true;
+          try {
+            await open(runtime, {
+              id: plan.attemptId, onAcquired: plan.onAcquired, signal: launchSignal,
+              ...(plan.options === undefined ? {} : { options: plan.options }),
+              ...(basicAuth === undefined ? {} : { basicAuth }),
+            });
+          } finally {
+            opening = false;
+          }
+        }),
       );
       if (restore !== undefined) {
         // Session restore rides the storage the handle declared; the handle
@@ -263,28 +250,17 @@ export class EngineHost {
         adoptSecrets(sessionLedger(session, this.config.allSecrets), saved.secrets);
         await launch('restoring the session', (launchSignal) => restoreState(saved.state, diagnosticCall(launchOp(launchSignal))));
       }
-      // A video a target or a test set needs a handle that records one; a
-      // run-wide mode skips a handle that does not with a notice, and a
-      // default one quietly.
-      if (video !== undefined && session.artifacts.startVideo === undefined) {
-        if (video.source === 'target' || video.source === 'test') {
-          throw new ConfigurationError(
-            'UNSUPPORTED_CAPABILITY',
-            `target "${this.target.name}" (engine ${engine.name}) cannot record video: the handle it opened declares no artifacts.startVideo, and the ${video.source} sets video`,
-          );
-        }
-        if (video.source === 'run') this.noticeVideoSkipped();
-      }
+      if (video !== undefined && session.artifacts.startVideo === undefined) plan.onVideoUnavailable?.();
       // A required video's failure fails the launch; a default one's is swallowed.
       if (video !== undefined && session.artifacts.startVideo !== undefined) {
         const recordings = sessionRecordings(session, this.target.name);
         const starting = launch('starting the video', (launchSignal) => recordings.startAttemptVideo(launchOp(launchSignal)));
-        if (video.policy === 'required') await starting;
+        if (video === 'required') await starting;
         else await starting.catch(() => undefined);
       }
     } catch (cause) {
-      // The handle may be open: dispose it within the cleanup budget, or the
-      // retry opens a second one. A session whose open failed holds none.
+      // A timed-out open can still claim a slot after its session has closed.
+      if (opening) this.retired = true;
       await this.endAttempt(session, plan.holdSecrets).catch(onCleanupFailure);
       throw cause;
     }
@@ -335,41 +311,36 @@ export class EngineHost {
       'CLEANUP_TIMEOUT',
       NEVER_ABORTS,
       (signal) => session.close(this.op(this.config.cleanupTimeout, signal)),
-    ).finally(() => {
+    ).catch((cause: unknown) => {
+      this.retired = true;
+      throw cause;
+    }).finally(() => {
       const release = (): void => releaseSessionLedger(session);
       if (holdSecrets === undefined) release();
       else holdSecrets(release);
     });
   }
 
-  /**
-   * Finalizes the video, then ends the attempt with a fresh cleanup
-   * budget. The caller has classified the attempt by now: `record.status`
-   * decides whether an `on-failure` recording is kept.
-   */
+  /** Finish recordings before disposing the handle, even when a recording fails. */
   async closeSession(
     session: TargetSession,
     close: SessionClose,
-    record: ClosingRecord,
     artifactSink: ArtifactSink,
-    secondaryErrors: SerializedError[],
+    failure: (cause: unknown) => void,
   ): Promise<void> {
     const { video } = close;
-    await this.stopRunningRecording(session, record, artifactSink, secondaryErrors);
+    await this.stopRunningRecording(session, artifactSink, failure);
     if (session.artifacts.stopVideo !== undefined && video !== undefined) {
       const recordings = sessionRecordings(session, this.target.name);
-      await this.stopVideo(video, record, secondaryErrors, async (operation) => {
-        // Recorded so a failure could be looked at; a pass has nothing to show, so its recording is never written.
-        const kept = keeps(video.keep, record.status);
-        const segments = await recordings.stopAttemptVideo(operation, { discard: !kept });
-        if (kept) registerVideos(artifactSink, segments);
+      await this.stopVideo(video.policy, failure, async (operation) => {
+        const segments = await recordings.stopAttemptVideo(operation, { discard: !video.keep });
+        if (video.keep) registerVideos(artifactSink, segments);
       });
     }
     try {
       await this.debug.time('session.close', () => this.endAttempt(session, close.holdSecrets));
     } catch (cause) {
-      record.cleanup = 'failed';
-      secondaryErrors.push(serializeError(classifyError(cause), { phase: 'cleanup' }));
+      failure(cause);
     }
   }
 
@@ -380,9 +351,8 @@ export class EngineHost {
    */
   async stopRunningRecording(
     session: TargetSession,
-    record: ClosingRecord,
     artifactSink: ArtifactSink,
-    secondaryErrors: SerializedError[],
+    failure: (cause: unknown) => void,
   ): Promise<void> {
     const recordings = sessionRecordings(session, this.target.name);
     if (!recordings.spanRunning) return;
@@ -395,8 +365,7 @@ export class EngineHost {
         (signal) => recordings.stopSpan(this.op(this.config.cleanupTimeout, signal), artifactSink),
       );
     } catch (cause) {
-      record.cleanup = 'failed';
-      secondaryErrors.push(serializeError(classifyError(cause), { phase: 'cleanup' }));
+      failure(cause);
     }
   }
 
@@ -406,9 +375,8 @@ export class EngineHost {
    * must show; a best-effort one fails quietly.
    */
   private async stopVideo(
-    recording: VideoRecording,
-    record: ClosingRecord,
-    secondaryErrors: SerializedError[],
+    policy: VideoPolicy,
+    failure: (cause: unknown) => void,
     stop: (operation: EngineCall) => Promise<void>,
   ): Promise<void> {
     try {
@@ -420,9 +388,8 @@ export class EngineHost {
         (signal) => stop(this.op(this.config.cleanupTimeout, signal)),
       );
     } catch (cause) {
-      if (recording.policy !== 'required') return;
-      record.cleanup = 'failed';
-      secondaryErrors.push(serializeError(classifyError(cause), { phase: 'cleanup' }));
+      if (policy !== 'required') return;
+      failure(cause);
     }
   }
 

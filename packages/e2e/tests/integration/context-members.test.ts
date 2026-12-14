@@ -6,7 +6,6 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { expectable } from '../helpers/engine-runtime.ts';
 import { createFakeEngine, FAKE_APP_URL } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
@@ -31,12 +30,12 @@ custom('calls the engine on context', async ({ app, context, device, browser }) 
   await context.ring('context');
   check('device', device, 'mine');
   check('browser', browser, 'also mine');
-  await expect(context).toHaveRung(1);
+  expect(await context.rings()).toBe(1);
   const child = await context.create({ name: 'child' });
   check('child platform', child.platform, 'bell');
   check('child metadata', child.metadata.handle, 1);
   await child.ring('child');
-  await expect(child).toHaveRung(2);
+  expect(await child.rings()).toBe(2);
 });
 `;
 
@@ -44,22 +43,15 @@ describe('context members', () => {
   it('flattens what the engine adds onto context and its children, and leaves fixture names to test.extend', async () => {
     const fake = createFakeEngine({
       platform: 'bell',
-      extend: (calls) => (handle, step) => {
-        const members = expectable(
-          {
-            ring: step({ name: 'bell.ring', label: (who: string) => who }, async (_call, who: string) => {
-              calls.push(`ring:${who}`);
-            }),
-          },
-          () => ({
-            toHaveRung: step({ name: 'expect.toHaveRung', kind: 'assertion' }, async (_call, times: number) => {
-              const rung = calls.filter((call) => call.startsWith('ring:')).length;
-              if (rung !== times) throw new Error(`rung ${rung} times, expected ${times}`);
-            }),
+      extend: (calls) => (handle, step) => ({
+        context: {
+          ring: step({ name: 'bell.ring', label: (who: string) => who }, async (_call, who: string) => {
+            calls.push(`ring:${who}`);
           }),
-        );
-        return { context: members, metadata: { handle: handle.index } };
-      },
+          rings: step({ name: 'bell.rings' }, async () => calls.filter((call) => call.startsWith('ring:')).length),
+        },
+        metadata: { handle: handle.index },
+      }),
     });
     const { outcome, project } = await runProject({ 'tests/bell.e2e.ts': SUITE }, {
       appUrl: FAKE_APP_URL,

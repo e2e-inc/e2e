@@ -86,7 +86,9 @@ The engine defines which settings you can override in `options` for one
 context. Pass a plain JSON object. Core omits properties set to `undefined`
 and rejects `undefined` entries in arrays. With `@e2e-dev/web` 0.18.0, `options`
 accepts `viewport`, `locale` and `timezoneId`. They override the matching
-`web()` settings for this launch and count toward the replay key.
+`web()` settings for this launch. Replay uses the effective browser, viewport,
+locale and timezone. Setting the same viewport on `web()` or in `options`
+uses the same recordings. You can restore saved storage at a different viewport.
 Persistent browser contexts reject `locale` and `timezoneId`.
 
 - `secrets`: values by name, 6 characters or more each, or functions that
@@ -159,7 +161,7 @@ The default timeout of one operation, in milliseconds. Without it:
 | Engine start in `launch()` | 60000 |
 | An agent step | 120000, or the call's own `timeout` |
 
-`timeout` sets the first three rows. There is no context deadline.
+`timeout` sets the first three rows. Pass an integer from 1 to 2,147,483,647 milliseconds. There is no context deadline.
 
 <a id="onevent" />
 
@@ -204,7 +206,8 @@ instead, and had no app events or `error`.
 Available from `@e2e-dev/core` 0.27.0.
 
 `prepare(engine, settings?)` synchronously returns a `PreparedEngine`. The first
-`launch()` starts the engine. With local `web()`, the contexts share
+`launch()` starts the engine. If startup fails, close the prepared engine and
+call `prepare()` again. With local `web()`, the contexts share
 a browser process and have separate cookies and local storage.
 
 ```ts

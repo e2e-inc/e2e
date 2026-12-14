@@ -338,7 +338,6 @@ export const test = base.extend<{}, {}, typeof config>();
 
 | Helper | Use it to |
 | --- | --- |
-| `expectable(target, matchers)` | Make `expect(member)` return matchers you build with `step({ kind: 'assertion' })` |
 | `customLocator(screen, expression)` | Return a `Locator` for your own query, a `{ kind: 'custom', type, value }` expression that reaches `locate` untouched |
 | `scopeScreen(screen, wrap)` | Return a `ScreenScope` whose every query runs inside something, such as a WebView, by wrapping it in a custom expression |
 

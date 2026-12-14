@@ -8,7 +8,7 @@ import { isCiMode, type CliOverrides } from '../../src/config/project.ts';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { ConfigurationError, defineEngine } from '@e2e-dev/core/lib/engine/index';
 import { secrets } from '@e2e-dev/core/lib/secrets';
-import type { CommandConfig, TargetApp } from '@e2e-dev/core/lib/types';
+import type { CommandConfig, TargetApp } from '../../src/types/project.ts';
 import type { Target } from '../../src/types/project.ts';
 import { dot, junit, line, list } from '../../src/reporters.ts';
 import type { BuiltinReporter, E2EConfig, FinishedRun, Reporter, TestFilter } from '../../src/run-types.ts';

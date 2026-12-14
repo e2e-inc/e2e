@@ -119,7 +119,7 @@ import { mobile } from '../../../mobile/dist/engine-entry.js';
 import { electron } from '../../../electron/dist/engine-entry.js';
 import { web as webEngine, type FrameScreen, type WebFixtures, type WebScreen } from '@e2e-dev/web';
 import type { WindowScreen } from '@e2e-dev/core';
-import { expectationBrand, locatorBrand, secretBrand } from '@e2e-dev/core/lib/internal/brands';
+import { locatorBrand, secretBrand } from '@e2e-dev/core/lib/internal/brands';
 import { callAborted, CallBudget, defineEngine, raceAbort, translateCallFailure, waitDeadline, type CallFailureTranslation } from '../../src/engine/index.ts';
 // @ts-expect-error isDefinedTool left e2e/agent: config loading checks each tools entry itself
 import { isDefinedTool } from '../../src/agent/public.ts';
@@ -2410,7 +2410,6 @@ void launch(gadgetEngine, { agents: { default: { model, tools: { readInbox: () =
 void (coreSecrets satisfies CoreSecrets);
 // A brand's key is typed by its name, never `unique symbol`: a project that updates `e2e` or an engine alone holds two
 // copies of @e2e-dev/core, and their branded types (a locator under `expect`, secrets) must still agree.
-void (expectationBrand satisfies 'e2e.expectation.v1');
 void (locatorBrand satisfies 'e2e.locator');
 void (secretBrand satisfies 'e2e.secret');
 // A launch and a test share agent options, tools and stores.
@@ -2579,6 +2578,13 @@ await webContext.screen.navigate('/');
 await webContext.screen.back({ timeout: 1_000 });
 await expect(webContext.screen).toHaveURL('/');
 await expect(webContext.screen).not.toHaveTitle('Gone');
+await expect.soft(webContext.screen).toHaveClass(webContext.screen.locator('.card'), 'card');
+// @ts-expect-error page matchers belong only to web-backed PageScreen targets, not plain WindowScreen or Screen
+await expect(plainContext.screen).toHaveURL('/');
+// @ts-expect-error page matchers belong only to web-backed PageScreen targets, not plain WindowScreen or Screen
+await expect(plainContext.screen).toHaveTitle('Home');
+// @ts-expect-error FrameScreen is scoped and does not expose page matchers
+await expect(webContext.screen.frameLocator('iframe')).toHaveURL('/');
 // @ts-expect-error reads are the screen's
 void webContext.url();
 await webContext.screen.waitForURL('/done');

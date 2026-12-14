@@ -100,3 +100,17 @@ it('reports withheld pixels only on the command that requested them', async () =
     await commands.close();
   }
 });
+
+it('bounds command history while a session stays open', async () => {
+  const { agentRuntime, steps } = await attemptFixtures(createFakeEngine().engine, { app: FAKE_APP });
+  const commands = openInteractiveSession(agentRuntime, undefined, 5_000);
+  try {
+    for (let i = 0; i < 510; i++) await commands.run('observe', async () => i);
+    const history = steps.completed();
+    expect(history).toHaveLength(500);
+    expect(history[0]?.index).toBe(10);
+    expect(history.at(-1)?.index).toBe(509);
+  } finally {
+    await commands.close();
+  }
+});

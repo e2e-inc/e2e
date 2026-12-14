@@ -582,7 +582,7 @@ Each screen of an Electron target, `screen` and every window from
 | [`mouse`](#mouse) | `ElectronMouse` |
 | [`waitForURL`](#waitforurl) | `Promise<void>` |
 | `url`, `evaluate`, `reload` | see [Windows](#windows-and-the-active-window) |
-| [`expect(screen)`](#window-matchers) | `ElectronExpectation` |
+| [`expect(screen)`](#window-matchers) | [Browser matchers](/reference/expect#browser-matchers) |
 
 #### `locator`
 
@@ -918,7 +918,7 @@ through [`app.logs`](/reference/app#logs) and
 `ElectronEngine`, `ElectronOptions`, `ElectronApp`, `ElectronAppOpenOptions`,
 `ElectronFixtures`, `ElectronContext`, `ElectronContextMembers`,
 `ElectronMetadata`, `ElectronScreen`, `ElectronKeyboard`, `ElectronPressOptions`,
-`ElectronTypeOptions`, `ElectronMouse`, `ElectronMenu`, `ElectronMenuItem`, `ElectronExpectation`, `ElectronMainModule`, `Dialog`, and
+`ElectronTypeOptions`, `ElectronMouse`, `ElectronMenu`, `ElectronMenuItem`, `ElectronMainModule`, `Dialog`, and
 `DialogHandler` are exported from `@e2e-dev/electron`. The runtime exports
 are `electron`, also the default export, and `test`, `describe`,
 `beforeEach`, `afterEach`, `beforeAll`, and `afterAll`, typed with

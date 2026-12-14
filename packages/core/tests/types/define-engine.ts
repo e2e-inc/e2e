@@ -10,10 +10,13 @@ import {
   type ContextBase,
   type Engine,
   type EngineCall,
+  type PageScreen,
   type EngineExtension,
   type EngineExtensionOf,
   type EngineScreenRef,
   type EngineStepFactory,
+  type EngineScreens,
+  type EngineSessionHandle,
   type WindowScreens,
 } from '../../src/engine/index.ts';
 
@@ -51,6 +54,36 @@ type WindowedExtension = EngineExtensionOf<WindowedContext, false>;
 const windowedExtension: WindowedExtension = { metadata: { driver: '1' } };
 assertType<Equal<SupportsMultipleContexts<Engine<undefined, 'win', WindowedExtension>>, false>>();
 assertType<Equal<SupportsMultipleContexts<Engine<undefined, 'win', EngineExtensionOf<WindowedContext>>>, true>>();
+
+type Tabs = ContextBase & WindowScreens<WindowScreen> & { newScreen(): Promise<WindowScreen> };
+declare const listed: EngineScreens;
+declare const observed: NonNullable<EngineSessionHandle['observe']>;
+const dispose = async () => undefined;
+// @ts-expect-error A runtime is required even if a tabbed context adds no custom hooks.
+defineEngine<undefined, 'win', EngineExtensionOf<Tabs>>({ name: 'win', version: '1', platform: 'win' });
+// @ts-expect-error Listing windows alone cannot implement newScreen.
+const noOpen: EngineSessionHandle<EngineExtensionOf<Tabs>> = { observe: observed, screens: listed, dispose };
+void noOpen;
+type PageExtension = EngineExtensionOf<ContextBase & { screen: PageScreen }>;
+declare const pageMembers: PageExtension;
+// @ts-expect-error Page screens need the document reads their matchers use.
+const noPage: EngineSessionHandle<PageExtension> = { observe: observed, screens: listed, extend: () => pageMembers, dispose };
+void noPage;
+const listOnly = defineEngine({
+  name: 'windows', version: '1', platform: 'win',
+  start: async () => ({ open: async () => ({ observe: observed, screens: listed, dispose }), dispose }),
+});
+declare const tabs: Required<EngineScreens>;
+const tabbed = defineEngine({
+  name: 'tabs', version: '1', platform: 'win',
+  start: async () => ({ open: async () => ({ observe: observed, screens: tabs, dispose }), dispose }),
+});
+declare const windows: Context<typeof listOnly>;
+declare const pages: Context<typeof tabbed>;
+void windows.screens();
+// @ts-expect-error The handle does not guarantee opening new windows.
+void windows.newScreen();
+void pages.newScreen();
 
 // Windowed screen extensions still require extra screen members and custom keyboard hooks with contextual param types.
 interface CustomWindowScreen extends WindowScreen {
@@ -112,7 +145,9 @@ const prepared = defineEngine({
     };
   },
 });
-assertType<Equal<typeof prepared, Engine<Lease, 'web', { context: { pageName: () => string } }>>>();
+void (prepared satisfies Engine<Lease, 'web', { context: { pageName: () => string } }>);
+declare const preparedContext: Context<typeof prepared>;
+assertType<Equal<typeof preparedContext.pageName, () => string>>();
 
 // `prepare` omitted: there is no resource entry to read.
 const bare = defineEngine({
@@ -124,7 +159,7 @@ const bare = defineEngine({
     return { open: async () => ({ openApp: async () => undefined, dispose: async () => undefined }), dispose: async () => undefined };
   },
 });
-assertType<Equal<typeof bare, Engine<undefined, 'ios'>>>();
+void (bare satisfies Engine<undefined, 'ios'>);
 
 // Any engine is an erased `Engine`, as a target's `engine` holds it.
 const erased: readonly Engine[] = [prepared, bare];

@@ -4,7 +4,6 @@ import { isRegExp } from 'node:util/types';
 import { FIRST_SCREEN } from '../engine/contract.ts';
 import type { EngineScreenRef } from '../engine/index.ts';
 import type { EngineScreen } from '../engine/surface.ts';
-import { expectationBrand } from '../internal/brands.ts';
 import { asEngineError, ConfigurationError, TestError, translateEngineError } from '../internal/errors.ts';
 import { guardKeyboard } from '../internal/keys.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
@@ -62,9 +61,7 @@ export type OwnScreen =
 /**
  * Copies an engine's members onto a core object, refusing one that would
  * replace a core member. Own properties only: `members` is a plain object
- * (`EngineExtension`), and what a prototype holds stays behind. An
- * expectation surface `expectable` attached comes along, so `expect()` of
- * the core object reaches it.
+ * (`EngineExtension`), and what a prototype holds stays behind.
  */
 export function addMembers<T extends object>(core: T, members: object, what: string, reserved: readonly string[] = []): T {
   for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(members))) {
@@ -76,8 +73,6 @@ export function addMembers<T extends object>(core: T, members: object, what: str
     }
     Object.defineProperty(core, name, descriptor);
   }
-  const expectation = Object.getOwnPropertyDescriptor(members, expectationBrand);
-  if (expectation !== undefined) Object.defineProperty(core, expectationBrand, expectation);
   return core;
 }
 

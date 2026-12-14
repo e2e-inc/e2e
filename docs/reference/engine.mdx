@@ -141,6 +141,7 @@ export interface Engine<Resource = unknown, Platform extends string = string, Ex
   readonly platform: Platform;
   validate?(app: EngineAppDeclaration, options: EngineValidateOptions): EngineValidateResult | void;
   doctor?(options: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]>;
+  replayProfile?(options?: Options): object | undefined;
   capacity?(): Promise<number>;
   prepare?(options: EnginePrepareOptions): Promise<EnginePrepareResult<Resource>>;
   start?(options: EngineStartOptions<Resource>): Promise<EngineRuntime<Extension, Options>>;
@@ -154,6 +155,12 @@ The members with no section of their own:
 | `name` | Shown in diagnostics. |
 | `version` | Recorded in reports and sessions. A saved session never restores across engine versions; a cached trace replays across them and re-finds its nodes. |
 | `platform` | The platform label: `web`, `ios`, `android`, or one of the engine's own. Tests filter on it through `platforms`, read it as `context.platform`, and tool packs are scoped by it; the harness attaches no meaning to any value. A target inherits it. |
+
+Use `replayProfile(options)` to identify settings that change what the agent
+sees. Return a plain object containing only non-secret values after applying
+the engine defaults and the caller's overrides. Return `undefined` for the
+default profile. If you omit the hook, core uses the launch overrides.
+The profile only affects agent replay. It doesn't restrict storage transfer.
 
 ### EngineSessionHandle
 
@@ -175,6 +182,7 @@ camera. Every operation takes an [`EngineCall`](#enginecall) last.
 | [`flush`](#flush) | method |
 | [`keyboard`](#keyboard) | `EngineKeyboard` |
 | [`screens`](#screens) | `EngineScreens` |
+| [`page`](#expectations) | `EnginePage` |
 | [`storage`](#storage) | `EngineStorage` |
 | [`artifacts`](#artifacts) | `EngineArtifacts` |
 | [`logs`, `errors`](#events) | `boolean` |
@@ -200,6 +208,7 @@ export interface EngineSessionHandle<Extension extends EngineExtension = EngineE
   flush?(call: EngineCall): Promise<void>;
   readonly keyboard?: EngineKeyboard;
   readonly screens?: EngineScreens;
+  readonly page?: EnginePage;
   readonly storage?: EngineStorage;
   readonly artifacts?: EngineArtifacts;
   readonly logs?: boolean;
@@ -524,6 +533,9 @@ export interface EnginePrepareResult<Resource> extends Partial<EngineDisposable>
   readonly resources?: readonly Resource[];
 }
 ```
+
+Return only `resources` and `dispose`. Unknown fields fail preparation so a
+misspelled reservation list cannot silently remove the concurrency limit.
 
 | Field | Description |
 | --- | --- |
@@ -2210,7 +2222,7 @@ export interface EngineExtension {
 
 | Member | Description |
 | --- | --- |
-| `context` | Members copied flat onto the test's `context` and a context `launch()` returns, such as `context.cookies()` or `context.setLocale()`. An expectation surface attached with [`expectable`](#expectations) comes along, so `expect(context)` reaches it. |
+| `context` | Members copied flat onto the test's `context` and a context `launch()` returns, such as `context.cookies()` or `context.setLocale()`. |
 | `app` | Members copied flat onto `app` beside `open` and `close`, such as `app.baseUrl` or `app.install()`. Implement every required method your app type adds to `App`. Available from `e2e` 0.27.0. |
 | [`screen`](#context-and-screen-members) | Members copied onto each screen of the handle. Implement `navigate` and `back` on the session handle. |
 | `keyboard` | Builds each screen's `screen.keyboard` from core's (`core`): core's with keys of the engine's own beside it, such as a device's `isShown`, or a keyboard of the engine's own, such as a browser's that takes every key name. Without it, a screen has core's. Available from `e2e` 0.27.0. |
@@ -2239,8 +2251,12 @@ The `context` hook must supply `print`, and `metadata` must supply
 `kiosk`. Declare a more specific `app` or `screen` on `KioskContext` when
 the platform adds members there. For a handle with several windows, extend
 `WindowScreens<MyWindow>` and declare `readonly screen: MyWindow`.
-Declare `newScreen(url?: string): Promise<MyWindow>` if the handle can open
-a window itself.
+With inferred types, a handle implementing `observe` and `screens` gives
+the context its window methods. TypeScript exposes `newScreen()` when
+`screens.open` is required on the returned handle. If you declare
+`newScreen(url?: string): Promise<MyWindow>` on a named context, every
+handle must implement it. Use `Required<EngineScreens>` for a handle
+that always supports opening a window.
 
 `MultiContext` defaults to `true`. For a single-client runtime, use
 `EngineExtensionOf<KioskContext, false>` so the runner omits
@@ -2394,26 +2410,24 @@ screen: (screen) => ({
 
 #### Expectations
 
-When a screen matcher takes a locator, call
-`assertScreenLocator(screen, locator, 'expect(screen).toHaveClass')` before
-reading it. The helper from `@e2e-dev/core/engine` throws `INVALID_LOCATOR`
-if the locator belongs to another screen or context.
-
-`expectable(target, matchers)`, imported from `e2e/engine`, attaches an
-expectation surface so `expect(member)` returns it. `matchers` runs on the
-first `expect`, once. Build each matcher with `step` and `kind: 'assertion'`,
-so every call is recorded as an assertion step.
+For a page-backed screen, implement `page` on the handle. The runner calls
+these reads on the selected screen under one assertion timeout. The engine
+can signal a transient navigation by throwing a retryable `EngineError`.
 
 ```ts
-const members = expectable({ print }, () => ({
-  toHavePrinted: step({ name: 'kiosk.toHavePrinted', kind: 'assertion', timeout: 'assertion' }, (call, text: string) => session.waitForPrint(text, call)),
-}));
-return { context: members }; // expect(context).toHavePrinted('Order 42')
+export interface EnginePage {
+  url(call: EngineCall): Promise<string>;
+  title(call: EngineCall): Promise<string>;
+  resolveUrl?(expected: string, api: string): string;
+}
 ```
 
-```ts
-export function expectable<T extends object, E extends object>(target: T, matchers: () => E): T & Expectable<E>;
-```
+`resolveUrl` resolves a relative URL against the app. Without it, pass
+an absolute URL or a regular expression to `toHaveURL`.
+
+The runner supplies [browser matchers](/reference/expect#browser-matchers).
+For custom checks, expose the value through the screen or context and use
+[`expect.poll()`](/reference/expect#polling-a-value) in the test.
 
 #### Agent tools
 
@@ -2439,7 +2453,7 @@ extend() {
 `ScrollDirection`, `ScrollEdge`, `Momentum`, `SelectOption`, `Key`,
 `KeyModifier`, `KeyName`, `ParsedKey`, `LogLevel`, `LogLocation`, `FIRST_SCREEN`, `LOCATOR_ACTION_KINDS`,
 `POINTER_ACTION_KINDS`, `KEY_NAMES`, `parseKey`, `EngineErrorCode`,
-`Expectable`, `Locator`, `Screen`, `ScreenScope`, `Secret`, `isSecret`, `TextMatch`,
+`Locator`, `Screen`, `ScreenScope`, `Secret`, `isSecret`, `TextMatch`,
 `JsonValue`, `JsonValueRules`, `ResolveExpressionOptions`,
 `PollConditionOptions`, `Deadline`, `CallFailureTranslation`,
 `OBSERVED_NAME_LIMIT`, and `OBSERVED_TEXT_LIMIT` are exported from

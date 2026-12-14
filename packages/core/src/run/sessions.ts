@@ -4,7 +4,9 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import type { ResolvedTarget } from '../config/resolve.ts';
 import { ConfigurationError } from '../internal/errors.ts';
 import { canonicalDigest, canonicalJson } from '../internal/ids.ts';
-import { obj } from '../internal/objects.ts';
+import { snapshotJsonOptions } from '../internal/json-value.ts';
+import { isRecord, obj } from '../internal/objects.ts';
+import { redactOpeningError } from './redact-opening.ts';
 import type { SavedSecrets } from './secrecy.ts';
 
 export interface SessionIdentity {
@@ -32,6 +34,24 @@ export function targetIdentity(target: ResolvedTarget): SessionIdentity {
     platform: target.platform,
     appIdentity: canonicalDigest(obj({ identity: target.app.identity, environment: target.app.environment })),
   };
+}
+
+/**
+ * Profiles partition recordings only. A login can still move between
+ * different viewports on the same app.
+ */
+export function replayIdentity(target: ResolvedTarget, options?: object): SessionIdentity {
+  const identity = targetIdentity(target);
+  try {
+    const resolved = target.engine.replayProfile ? target.engine.replayProfile(options) : options;
+    if (resolved === undefined) return identity;
+    if (!isRecord(resolved)) throw new ConfigurationError('INVALID_CONFIG', 'replayProfile() must return a plain object or undefined');
+    const profile = snapshotJsonOptions(resolved, 'replayProfile()');
+    if (!Object.keys(profile).length) return identity;
+    return { ...identity, appIdentity: canonicalDigest({ app: identity.appIdentity, profile }) };
+  } catch (cause) {
+    throw redactOpeningError(cause);
+  }
 }
 
 /**

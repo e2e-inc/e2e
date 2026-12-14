@@ -3,14 +3,14 @@
 import type { TestContext, TestContextOptions } from '../types/context.ts';
 import { testContext } from './test-context.ts';
 import type { AgentCacheContext } from '@e2e-dev/core/lib/cache/context';
-import { ConfigurationError, E2EError, TestError, withHint } from '@e2e-dev/core/lib/internal/errors';
+import { ConfigurationError, E2EError, TestError, withHint, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
 import { checkContextName, checkSignal, checkStorage } from '@e2e-dev/core/lib/run/context-options';
 import { restoredStorage } from '@e2e-dev/core/lib/run/storage-blob';
 import type { EngineHost, RestoredState } from '@e2e-dev/core/lib/run/engine-host';
 import type { ClientEnvironment } from '@e2e-dev/core/lib/run/client';
 import type { AttemptGuestSessions, GuestName } from './guests.ts';
-import { cleanupFailure, openWithOutput, throwClosingErrors, type ClosingFailure, type HostOutput } from '@e2e-dev/core/lib/run/host-lifecycle';
+import { throwClosingErrors } from '@e2e-dev/core/lib/run/host-lifecycle';
 import { launchSession, type AutomationSession, type SessionHost } from '@e2e-dev/core/lib/run/automation-session';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
 
@@ -43,6 +43,7 @@ function contextState(options: object | undefined): Pick<TestContextOptions, 'st
 
 /** What the attempt a test runs in gives the contexts the test makes. */
 export interface ContextHosting {
+  onLaunchCleanup(error: SerializedError): void;
   readonly guests: AttemptGuestSessions;
   /** The saved sessions the test listed, in its `session` and `sessions` options: the ones a context may start from. */
   readonly sessions: readonly string[];
@@ -50,10 +51,9 @@ export interface ContextHosting {
   restore(session: string): Promise<RestoredState>;
   /**
    * The replay cache of the agent steps of the context whose key is `key`;
-   * undefined when the attempt's steps neither replay nor record. `placed`
-   * says where a step of the context's own record stands in the test's.
+   * undefined when the attempt's steps neither replay nor record.
    */
-  cache(key: string, placed: (stepIndex: number) => number | undefined): AgentCacheContext | undefined;
+  cache(key: string): AgentCacheContext | undefined;
   readonly engine: EngineHost;
   /** Progress of a context's engine outside operations, such as a provider's session notice. */
   notice?(message: string): void;
@@ -140,7 +140,7 @@ export class MadeContexts {
     }
     const guest = this.hosting.guests.session(made);
     const opening = this.open(made, guest, checked).catch((cause: unknown) => {
-      if (guest.steps) made.release();
+      if (guest.taken) made.release();
       else made.giveBack();
       guest.failed(cause);
       throw cause;
@@ -180,90 +180,57 @@ export class MadeContexts {
     const { target } = environment;
     const { session, storage, signal } = options;
     const state = storage !== undefined ? restoredStorage('context.create()', storage, target) : session === undefined ? undefined : await hosting.restore(session);
-    const { opened } = await openWithOutput(undefined, 'e2e-context-', async (output) => {
-      // Only what the test's record lists goes to the artifact store: the copies the attempt takes of the context's video and screenshots.
-      const config = { ...environment.config, output: output.dir, artifactStore: undefined };
-      const notice = hosting.notice?.bind(hosting);
-      let released = false;
-      const held: (() => void)[] = [];
-      const release = (): void => {
-        released = true;
-        for (const each of held.splice(0)) each();
-      };
-      const host: SessionHost = {
-        config, target, engine: hosting.engine, debug: hosting.engine.debug,
-        runId: environment.runId, resultsDir: outputLayout(output.dir).results,
-        signal: signal === undefined ? guest.signal : AbortSignal.any([guest.signal, signal]),
-        services: environment.services ?? {},
-        holdSecrets: (each) => (released ? each() : void held.push(each)),
-        onEvent: (event) => {
-          if (event.type === 'notice') notice?.(`context "${name}": ${event.message}`);
-        },
-      };
-      return this.openSession(made, host, output, state, guest, release);
-    });
-    return opened;
+    const notice = hosting.notice?.bind(hosting);
+    let released = false;
+    const held: (() => void)[] = [];
+    const release = (): void => {
+      released = true;
+      for (const each of held.splice(0)) each();
+    };
+    const host: SessionHost = {
+      config: environment.config, target, engine: hosting.engine, debug: hosting.engine.debug,
+      // Unused: the context files its artifacts in the attempt's record, in a directory the attempt gives it.
+      runId: environment.runId, resultsDir: outputLayout(environment.config.output).results,
+      signal: signal === undefined ? guest.signal : AbortSignal.any([guest.signal, signal]),
+      services: environment.services ?? {},
+      holdSecrets: (each) => (released ? each() : void held.push(each)),
+      onEvent: (event) => {
+        if (event.type === 'notice') notice?.(`context "${name}": ${event.message}`);
+      },
+    };
+    return this.openSession(made, host, state, guest, release);
   }
 
   /** Open an isolated session on the engine the runner already owns. */
-  private async openSession(made: NamedContext, host: SessionHost, output: HostOutput, state: RestoredState | undefined, guest: Guest, release: () => void): Promise<TestContext> {
+  private async openSession(made: NamedContext, host: SessionHost, state: RestoredState | undefined, guest: Guest, release: () => void): Promise<TestContext> {
     const { environment, hosting } = this;
     const { name, key } = made;
     let single: AutomationSession | undefined;
     let closing: Promise<void> | undefined;
-    // The runner must finish copying this context's files before we remove its temporary directory.
-    const pending = new Set<Promise<void>>();
-    const track = (work: Promise<void> | undefined): void => {
-      if (!work) return;
-      pending.add(work);
-      void work.finally(() => pending.delete(work));
-    };
     const close = (): Promise<void> => {
       closing ??= (async () => {
         try {
-          if (!single) return;
-          const errors: ClosingFailure[] = [...await single.close()];
-          try {
-            while (pending.size > 0) await Promise.all(pending);
-          } catch (cause) {
-            errors.push(cleanupFailure(cause));
-          }
-          try {
-            for (const video of single.videos()) await guest.steps?.video(video);
-          } catch (cause) {
-            errors.push(cleanupFailure(cause));
-          }
-          throwClosingErrors(errors, `closing context "${name}"`, `context "${name}": `);
+          if (single) throwClosingErrors(await single.close(), `closing context "${name}"`, `context "${name}": `);
         } finally {
-          await output.remove();
           made.release();
         }
       })();
       return closing;
     };
     try {
-      single = await launchSession(host, {
-        identity: () => ({ testId: environment.attempt.testId, segments: ['context', key] }),
-      }, {
+      single = await launchSession(host, () => ({ testId: environment.attempt.testId, segments: ['context', key] }), {
         signal: host.signal,
         agent: environment.agent,
-        onProgress: (progress, record) => {
-          guest.steps?.progress(progress, record);
-          // A check that passed here confirms what the test's other contexts did before it, as one of the test's own does.
-          if (progress.phase === 'end' && single !== undefined) guest.steps?.verified(single.steps.lastVerifiedStepIndex);
-        },
-        onScreenshot: (capture) => track(guest.steps?.screenshot(capture)),
-        onRecording: (capture) => track(guest.steps?.recording(capture)),
-        onRecordingLink: (capture) => track(guest.steps?.recordingLink(capture)),
-        onDownload: (capture) => track(guest.steps?.download(capture)),
-        ...(hosting.guests.recordsVideo ? { video: { keep: 'always', policy: 'best-effort' } as const } : {}),
+        // One record for the attempt: a check that passed here confirms what the test's other contexts did before it, as one of the test's own does.
+        report: guest.report,
+        ...(hosting.guests.recordsVideo ? { video: 'best-effort' as const } : {}),
         cancelsOnClose: {
           closed: () => new E2EError('infrastructure', 'CANCELLED', `context "${name}" is closed`),
           cut: (call) => new E2EError('infrastructure', 'CANCELLED', `context "${name}" closed while ${call} was running`),
         },
         ...(state === undefined ? {} : { state }),
         environment: (own) => {
-          const cache = hosting.cache(key, (index) => guest.steps?.placed(index));
+          const cache = hosting.cache(key);
           return {
             // Keep the test's baselines, but name unnamed screenshots per context and attach failures to this session.
             screenshots: environment.screenshots && { ...environment.screenshots, context: key, artifacts: own.artifacts },
@@ -273,9 +240,9 @@ export class MadeContexts {
             ...(cache === undefined ? {} : { cache }),
           };
         },
-      });
+      }, hosting.onLaunchCleanup);
       const opened = single;
-      if (!guest.take({ root: environment.config.projectRoot, busy: () => opened.steps.busy, abandonRunning: () => opened.steps.abandonRunning(), close, release })) {
+      if (!guest.take({ busy: () => opened.steps.busy, abandonRunning: () => opened.steps.abandonRunning(), close, release })) {
         throw new E2EError('infrastructure', 'CANCELLED', `the test that made context "${name}" ended before it was open`);
       }
       return testContext(opened.client, environment.target.name, { kind: 'made', contexts: this, name, close });

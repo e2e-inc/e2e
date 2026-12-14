@@ -7,6 +7,10 @@
 
 The `app` fixture and `context.app` now share one `App` type. Passing a string to `app.open()` throws `INVALID_ARGUMENT`.
 
+Screenshots, downloads and manual recordings from `context.create()` now live under `contexts/<name>/` in the attempt directory. Read the path from the report. Closing the context keeps these files available.
+
+Import `Context`, `ContextOptions` and `WindowContext` from `e2e`. These replace the duplicate exports `TestContext`, `TestContextOptions` and `TestWindowContext`.
+
 #### Migration
 
 | Removed from `App` | Use instead |

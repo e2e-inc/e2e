@@ -1,7 +1,7 @@
 import { launch, prepare } from '@e2e-dev/core';
 import { describe, expect, it } from 'vitest';
 import { defineEngine, type EngineDisposeOptions } from '@e2e-dev/core/lib/engine/index';
-import { checkTargetApp, resolveTargetApp } from '@e2e-dev/core/lib/config/app';
+import { checkTargetApp, resolveTargetApp } from '../../src/config/app.ts';
 import type { ResolvedTarget } from '../../src/config/project.ts';
 import { PreparedEngines } from '@e2e-dev/core/lib/run/provision';
 import { web, type BrowserProvider } from '@e2e-dev/web/engine';
@@ -154,6 +154,16 @@ describe('PreparedEngines.prepare', () => {
     await engines.dispose({ timeoutMs: 1000, onFailure: (cause) => { throw cause; } });
     expect(disposed).toEqual(['fake']);
   });
+});
+
+it('rejects a misspelled reservation field without leaking reservations', async () => {
+  const target = targetPreparing([], []);
+  let disposed = false;
+  const invalidPrepare = async () => ({ workers: [{}], dispose: async () => { disposed = true; } });
+  const engines = new PreparedEngines();
+  await expect(engines.prepare({ ...target, engine: { ...target.engine, prepare: invalidPrepare } }, 1, scope)).rejects.toThrow(/workers.*resources/u);
+  await engines.dispose({ timeoutMs: 1000, onFailure: (cause) => { throw cause; } });
+  expect(disposed).toBe(true);
 });
 
 describe('PreparedEngines.dispose', () => {

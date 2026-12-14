@@ -1,6 +1,6 @@
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
-import { defineEngine, expectable, FIRST_SCREEN, type EngineExtension, type EngineStepFactory } from '@e2e-dev/core/lib/engine/index';
+import { defineEngine, FIRST_SCREEN, type EngineExtension, type EngineStepFactory } from '@e2e-dev/core/lib/engine/index';
 import type { TestWindowContext as WindowContext } from '../../src/types/context.ts';
 import type { Locator, WindowScreen } from '@e2e-dev/core/lib/types';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
@@ -656,18 +656,26 @@ describe('engine members', () => {
     await expect(fixtures.app.open({ timeout: 25 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 
-  it('keeps custom messages on attached screen matchers and their negations', async () => {
-    const matchers = { toBeReady: async () => { throw new TestError('ASSERTION_FAILED', 'not ready'); } };
-    const attached: Record<string, unknown> = {};
+  it('keeps custom messages on page screen matchers and their negations', async () => {
     const engine = defineEngine({
       name: 'reader', platform: 'reader', version: '1.0.0',
-      start: startWith({ extend: () => ({ screen: () => expectable(attached, () => ({ ...matchers, not: matchers })) }) }),
+      start: startWith({
+        page: {
+          url: async () => 'https://app.test/home',
+          title: async () => 'Home',
+        },
+      }),
     });
     const { fixtures } = await attemptFixtures(engine);
-    const assertion = check(fixtures.screen, 'checkout') as unknown as typeof matchers & { not: typeof matchers };
-    for (const side of [assertion, assertion.not]) {
-      await expect(side.toBeReady()).rejects.toMatchObject({ code: 'ASSERTION_FAILED', message: 'checkout: not ready' });
-    }
+    const assertion = check(fixtures.screen as unknown as import('@e2e-dev/core/lib/types').PageScreen, 'checkout');
+    await expect(assertion.toHaveTitle('Settings', { timeout: 25 })).rejects.toMatchObject({
+      code: 'ASSERTION_FAILED',
+      message: expect.stringMatching(/^checkout: expect\.toHaveTitle failed/),
+    });
+    await expect(assertion.not.toHaveTitle('Home', { timeout: 25 })).rejects.toMatchObject({
+      code: 'ASSERTION_FAILED',
+      message: expect.stringMatching(/^checkout: expect\.not\.toHaveTitle failed/),
+    });
   });
 
   it('refuses unknown extension hooks', async () => {

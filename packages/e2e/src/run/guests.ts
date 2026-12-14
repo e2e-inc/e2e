@@ -1,31 +1,25 @@
 /**
  * The contexts a test made beside its own with `context.create()`, as one
- * attempt keeps them: their steps in its record, each under the context's
- * name, the videos and screenshots they produced among its artifacts, and
- * their end. What the test made and left open is closed with it.
+ * attempt keeps them: each files its steps and artifacts in the attempt's
+ * own record, under the context's name, and what the test made and left
+ * open is closed with it.
  */
 
-import { existsSync } from 'node:fs';
-import { copyFile, mkdir, rm } from 'node:fs/promises';
+import { mkdir, readdir, rename, rm, rmdir } from 'node:fs/promises';
 import path from 'node:path';
-import { hostedVideoUrl } from '@e2e-dev/core/lib/internal/urls';
 import { markAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { classifyError, classifyErrors, InfrastructureError, TestError, withHint, type E2EError } from '@e2e-dev/core/lib/internal/errors';
-import { keeps, type Keep } from '@e2e-dev/core/lib/internal/recording-modes';
+import { keeps, type Keep } from './recording-modes.ts';
 import { withTimeout } from '@e2e-dev/core/lib/internal/time';
-import type { ArtifactSink } from '@e2e-dev/core/lib/run/client';
-import { mirrorGuestSteps, type GuestMirror } from './guest-steps.ts';
-import type { AttemptRecord, SessionDownload, SessionRecording, SessionRecordingLink, SessionScreenshot, SessionVideo } from './records.ts';
+import { artifactFile, type AttemptArtifacts } from '@e2e-dev/core/lib/run/artifacts';
+import type { SessionReport } from '@e2e-dev/core/lib/run/automation-session';
+import type { AttemptRecord } from './records.ts';
 import type { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 
 /** Where an attempt's videos go, beside its own `video.webm`; a report path, so POSIX. */
 const VIDEO_DIR = 'video';
-/** Where an attempt's screenshots go, beside its own; a report path, so POSIX. */
-const SCREENSHOT_DIR = 'screenshots';
-/** Where a session's `screen.startRecording` recordings go, as the test's own do. */
-const RECORDING_DIR = 'recordings';
-/** Where a session's downloads go, as the test's own do. */
-const DOWNLOAD_DIR = 'downloads';
+/** Where each context's own artifact directory goes, under the attempt's; a report path, so POSIX. */
+const CONTEXT_DIR = 'contexts';
 
 export interface GuestName {
   readonly name: string;
@@ -34,7 +28,6 @@ export interface GuestName {
 }
 
 interface GuestSession {
-  readonly root: string;
   busy(): boolean;
   abandonRunning(): Error | undefined;
   close(): Promise<void>;
@@ -42,15 +35,7 @@ interface GuestSession {
   release(): void;
 }
 
-interface GuestSteps extends Pick<GuestMirror, 'progress' | 'verified' | 'placed'> {
-  video(recording: SessionVideo): Promise<void>;
-  screenshot(capture: SessionScreenshot): Promise<void>;
-  recording(capture: SessionRecording): Promise<void>;
-  download(capture: SessionDownload): Promise<void>;
-  recordingLink(link: SessionRecordingLink): Promise<void>;
-}
-
-/** A video a session handed over: the attempt's own copy of a file, or a hosted link. */
+/** A video a context recorded, held until the attempt's outcome says whether it is kept: a file in the context's directory, or a hosted link. */
 type HeldVideo = { readonly actor: string } & (
   | { readonly file: string; readonly key: string; readonly startedAt: string | undefined }
   | { readonly url: string; readonly mediaType: string; readonly startedAt: string }
@@ -67,7 +52,7 @@ interface Held {
 export interface AttemptGuestOptions {
   /** The attempt's own video rule, undefined when it records none: a session's video is kept, or dropped, by the same rule. */
   readonly keep: Keep | undefined;
-  /** Goes before a video's file name. A serial group's members share one artifact directory and name their sessions alike, so each passes its own. */
+  /** Goes before a context's directory and its video's file name. A serial group's members share one artifact directory and name their contexts alike, so each passes its own. */
   readonly videoPrefix: string;
   /** How long closing one context may take, every phase of its own cleanup included. */
   readonly cleanupTimeout: number;
@@ -76,25 +61,22 @@ export interface AttemptGuestOptions {
 export class AttemptGuestSessions {
   /** The sessions of the contexts the test made, which the attempt closes. */
   private readonly sessions: Held[] = [];
-  private readonly mirrors: GuestMirror[] = [];
+  /** The contexts' recorders, each filing into the attempt's record. */
+  private readonly recorders: StepRecorder[] = [];
   /** Opening a context starts before the first await so teardown can cancel it. */
   private readonly opening = new Set<AbortController>();
   /** A cancelled opening may still be closing its session. */
   private readonly unsettled = new Set<Promise<void>>();
   private readonly videos: HeldVideo[] = [];
-  /** Screenshot and recording paths reserved under the attempt's artifacts so concurrent or repeated captures never collide. */
-  private readonly reserved = new Set<string>();
-  /** Serializes guest screenshot copies so report artifact order matches capture order. */
-  private screenshotQueue: Promise<void> = Promise.resolve();
-  /** Copies still being written; `settle` waits for them, so none outlives it unregistered. */
-  private readonly copying = new Set<Promise<void>>();
+  /** The directories the contexts file into, emptied ones removed once the attempt settles. */
+  private readonly dirs: string[] = [];
   private readonly failures: E2EError[] = [];
   /** Whether the attempt still takes contexts; false from the start of `settle`. */
   private taking = true;
-  /** Whether a session may still hand over a video: until the ones `settle` closes have. */
-  private holding = true;
+  /** Whether a context may still file an artifact: until the ones `settle` closes have. */
+  private filing = true;
 
-  constructor(private readonly steps: StepRecorder, private readonly artifacts: ArtifactSink, private readonly options: AttemptGuestOptions) {}
+  constructor(private readonly steps: StepRecorder, private readonly artifacts: AttemptArtifacts, private readonly options: AttemptGuestOptions) {}
 
   get recordsVideo(): boolean {
     return this.options.keep !== undefined;
@@ -142,19 +124,37 @@ export class AttemptGuestSessions {
     this.cancelOpenings();
     // A cancelled opening closes what it had opened by itself: the attempt only waits for that, so none of it runs into the next test.
     await Promise.all([...this.sessions.map((session) => this.close(session)), ...[...this.unsettled].map((opening) => this.waitOut(opening))]);
-    this.holding = false;
-    while (this.copying.size > 0) await Promise.all(this.copying);
-    for (const mirror of this.mirrors) mirror.cut();
+    this.filing = false;
+    for (const recorder of this.recorders) recorder.cutOff();
+    const { sink } = this.artifacts;
     const kept = this.options.keep !== undefined && keeps(this.options.keep, status);
+    /** The files kept so far of each context, by its key. */
+    const parts = new Map<string, number>();
     for (const video of this.videos.splice(0)) {
       if ('url' in video) {
-        if (kept) this.artifacts.link(video.url, { mediaType: video.mediaType, startedAt: video.startedAt, actor: video.actor });
-      } else if (kept) {
-        this.artifacts.register('video', video.file, { actor: video.actor, ...(video.startedAt === undefined ? {} : { startedAt: video.startedAt }) });
-      } else {
-        await rm(path.join(this.artifacts.dir, video.file), { force: true });
+        if (kept) sink.link(video.url, { mediaType: video.mediaType, startedAt: video.startedAt, actor: video.actor });
+        continue;
+      }
+      if (!kept) {
+        await rm(video.file, { force: true });
+        continue;
+      }
+      // By key, not by actor: a context made again under a closed one's name has its own video, not a later part of that one's.
+      const part = (parts.get(video.key) ?? 0) + 1;
+      parts.set(video.key, part);
+      // `~` is in no context's name, so a part's file is no other context's: one named `guest-part2` keeps `guest-part2.webm`.
+      const file = path.posix.join(VIDEO_DIR, `${this.options.videoPrefix}${video.key}${part === 1 ? '' : `~part${part}`}${path.extname(video.file)}`);
+      try {
+        // Moved beside the test's own video, where a context's has always been kept.
+        await mkdir(path.join(sink.dir, VIDEO_DIR), { recursive: true });
+        await rename(video.file, path.join(sink.dir, file));
+        sink.register('video', file, { actor: video.actor, ...(video.startedAt === undefined ? {} : { startedAt: video.startedAt }) });
+      } catch (cause) {
+        this.failures.push(classifyError(cause));
       }
     }
+    for (const dir of this.dirs.splice(0)) await removeEmpty(dir);
+    await rmdir(path.join(sink.dir, CONTEXT_DIR)).catch(() => undefined);
     return this.failures;
   }
 
@@ -173,19 +173,28 @@ export class AttemptGuestSessions {
 
   /** Register a context before it opens so teardown can cancel it and wait for cleanup. */
   session(made: GuestName) {
-    let steps: GuestSteps | undefined;
+    let taken = false;
     const opening = new AbortController();
     if (this.taking) this.opening.add(opening);
     else opening.abort();
+    const report: SessionReport = {
+      steps: (own) => {
+        const recorder = this.steps.forContext(made.name, own);
+        this.recorders.push(recorder);
+        return recorder;
+      },
+      artifacts: (own) => this.artifactsOf(made, own),
+    };
     return {
       signal: opening.signal,
-      get steps() { return steps; },
+      report,
+      get taken() { return taken; },
       take: (opened: GuestSession) => {
         this.opening.delete(opening);
-        if (!this.taking || opening.signal.aborted) return undefined;
+        if (!this.taking || opening.signal.aborted) return false;
         this.sessions.push({ opened, label: `the context "${made.name}" the test made with context.create()` });
-        steps = this.mirror(made, opened.root);
-        return steps;
+        taken = true;
+        return true;
       },
       failed: (error: unknown) => {
         this.opening.delete(opening);
@@ -209,18 +218,37 @@ export class AttemptGuestSessions {
     );
   }
 
-  private mirror(guest: GuestName, root: string): GuestSteps {
-    const mirror = mirrorGuestSteps(this.steps, guest.name, root);
-    this.mirrors.push(mirror);
+  /**
+   * The attempt's artifacts as one context files into them: under its name,
+   * in a directory of its own, each registered once. Its video is held
+   * instead, since the attempt's outcome decides whether it is kept; a
+   * recording `screen.startRecording` made is kept whatever the test's
+   * `video` says, as the test asked for that one by name.
+   */
+  private artifactsOf({ name: actor, key }: GuestName, own: Parameters<SessionReport['artifacts']>[0]): AttemptArtifacts {
+    const filed = this.artifacts.forContext({ actor, segments: [CONTEXT_DIR, `${this.options.videoPrefix}${key}`], ...own });
+    this.dirs.push(filed.dir);
+    /** A context the attempt settled without may still be closing: what it produces from then on is in no record. */
+    const refuseLate = (): void => {
+      if (!this.filing) throw new InfrastructureError('CANCELLED', `the test that made context "${actor}" has ended`);
+    };
     return {
-      progress: mirror.progress,
-      verified: mirror.verified,
-      placed: mirror.placed,
-      video: (recording) => this.hold(guest, recording),
-      screenshot: (capture) => this.holdScreenshot(guest, mirror, capture),
-      recording: (capture) => this.holdRecording(guest, mirror, capture),
-      recordingLink: (link) => this.holdRecordingLink(guest, mirror, link),
-      download: (capture) => this.holdDownload(guest, mirror, capture),
+      ...filed,
+      sink: {
+        dir: filed.dir,
+        register: (kind, relativePath, registration) => {
+          refuseLate();
+          if (kind !== 'video' || registration?.recording === true) return filed.sink.register(kind, relativePath, registration);
+          this.videos.push({ actor, key, file: artifactFile(filed.dir, relativePath), startedAt: registration?.startedAt });
+          return '';
+        },
+        link: (url, link) => {
+          refuseLate();
+          if (link.recording === true) return filed.sink.link(url, link);
+          this.videos.push({ actor, url, mediaType: link.mediaType, startedAt: link.startedAt });
+          return '';
+        },
+      },
     };
   }
 
@@ -234,146 +262,12 @@ export class AttemptGuestSessions {
     );
     return held.closing;
   }
+}
 
-  /** Takes a video a session recorded. A file is copied under the attempt's artifacts first: its host deletes the original when it closes. */
-  private hold({ name: actor, key }: GuestName, recording: SessionVideo): Promise<void> {
-    if (!this.holding || this.options.keep === undefined) return Promise.resolve();
-    if ('url' in recording) {
-      this.videos.push({ actor, ...recording });
-      return Promise.resolve();
-    }
-    // By key, not by actor: a context made again under a closed one's name has its own video, not a later part of that one's.
-    const earlier = this.videos.filter((video) => 'file' in video && video.key === key).length;
-    // `~` is in no session's name, so a part's file is no other session's: one named `guest-part2` keeps `guest-part2.webm`.
-    const name = `${this.options.videoPrefix}${key}${earlier === 0 ? '' : `~part${earlier + 1}`}${path.extname(recording.path)}`;
-    const file = path.posix.join(VIDEO_DIR, name);
-    // Counted before the copy starts, so a second part of the same session takes the next name.
-    this.videos.push({ actor, key, file, startedAt: recording.startedAt });
-    const copying = (async () => {
-      await mkdir(path.join(this.artifacts.dir, VIDEO_DIR), { recursive: true });
-      await copyFile(recording.path, path.join(this.artifacts.dir, VIDEO_DIR, name));
-    })().catch((cause: unknown) => {
-      this.failures.push(classifyError(cause));
-      const failed = this.videos.findIndex((video) => 'file' in video && video.file === file);
-      if (failed !== -1) this.videos.splice(failed, 1);
-    });
-    this.copying.add(copying);
-    void copying.finally(() => this.copying.delete(copying));
-    return copying;
+/** Removes `dir` when no file is left under it: a context that kept nothing leaves no folder among the results. */
+async function removeEmpty(dir: string): Promise<void> {
+  for (const entry of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
+    if (entry.isDirectory()) await removeEmpty(path.join(dir, entry.name));
   }
-
-  /**
-   * Takes a screenshot a session captured. The file is copied under the
-   * attempt's artifacts first, since its host removes the temporary
-   * directory on close, then registered on the attempt's sink and attached
-   * to the mirrored step that captured it.
-   */
-  private holdScreenshot({ name: actor, key }: GuestName, mirror: GuestMirror, capture: SessionScreenshot): Promise<void> {
-    if (!this.holding) return Promise.resolve();
-    const step = mirror.step(capture.stepId);
-    const file = this.reserveScreenshotPath(key, capture);
-    const copying = this.screenshotQueue
-      .then(async () => {
-        await mkdir(path.join(this.artifacts.dir, SCREENSHOT_DIR), { recursive: true });
-        await copyFile(capture.path, path.join(this.artifacts.dir, file));
-        const id = this.artifacts.register('screenshot', file, { actor, ...(step === undefined ? {} : { stepId: step.id }) });
-        step?.attachArtifact(id);
-      })
-      .catch((cause: unknown) => {
-        this.failures.push(classifyError(cause));
-      });
-    this.screenshotQueue = copying;
-    this.copying.add(copying);
-    void copying.finally(() => this.copying.delete(copying));
-    return copying;
-  }
-
-  /**
-   * Takes a recording `screen.startRecording` made in a session, whatever the
-   * test's `video` says: the test asked for this one by name. Copied for the
-   * reason a screenshot is, and filed as the test's own recordings are.
-   */
-  private holdRecording({ name: actor, key }: GuestName, mirror: GuestMirror, capture: SessionRecording): Promise<void> {
-    if (!this.holding) return Promise.resolve();
-    const step = mirror.step(capture.stepId);
-    const file = this.reservePath(RECORDING_DIR, key, capture, { name: 'recording', ext: '.webm' });
-    const copying = (async () => {
-      await mkdir(path.join(this.artifacts.dir, RECORDING_DIR), { recursive: true });
-      await copyFile(capture.path, path.join(this.artifacts.dir, file));
-      const id = this.artifacts.register('video', file, {
-        actor,
-        ...(step === undefined ? {} : { stepId: step.id }),
-        ...(capture.startedAt === undefined ? {} : { startedAt: capture.startedAt }),
-      });
-      step?.attachArtifact(id);
-    })().catch((cause: unknown) => {
-      this.failures.push(classifyError(cause));
-    });
-    this.copying.add(copying);
-    void copying.finally(() => this.copying.delete(copying));
-    return copying;
-  }
-
-  /**
-   * Takes a file the app downloaded in a session. Copied for the reason a
-   * screenshot is, then registered on the attempt's sink, which scans a text
-   * download against the test's secret ledger, and attached to the mirrored
-   * step it came in.
-   */
-  private holdDownload({ name: actor, key }: GuestName, mirror: GuestMirror, capture: SessionDownload): Promise<void> {
-    if (!this.holding) return Promise.resolve();
-    const step = mirror.step(capture.stepId);
-    const file = this.reservePath(DOWNLOAD_DIR, key, capture, { name: 'download', ext: '' });
-    const copying = (async () => {
-      await mkdir(path.join(this.artifacts.dir, DOWNLOAD_DIR), { recursive: true });
-      await copyFile(capture.path, path.join(this.artifacts.dir, file));
-      const id = this.artifacts.register('download', file, { actor, ...(step === undefined ? {} : { stepId: step.id }) });
-      step?.attachArtifact(id);
-    })().catch((cause: unknown) => {
-      this.failures.push(classifyError(cause));
-    });
-    this.copying.add(copying);
-    void copying.finally(() => this.copying.delete(copying));
-    return copying;
-  }
-
-  /**
-   * Takes a recording `screen.startRecording` made in a session that a hosted
-   * service keeps, whatever the test's `video` says, as `holdRecording`
-   * takes a file: linked on the attempt's sink under the session's actor and
-   * attached to the mirrored step that stopped it. Nothing is copied, since
-   * the service keeps the video; a link that is not `http(s)` is refused.
-   */
-  private holdRecordingLink({ name: actor }: GuestName, mirror: GuestMirror, link: SessionRecordingLink): Promise<void> {
-    if (!this.holding) return Promise.resolve();
-    const url = hostedVideoUrl(link.url);
-    if (url === undefined) {
-      this.failures.push(new InfrastructureError('ENGINE_FAILURE', `session "${actor}" handed on a recording link that is not an http(s) URL`));
-      return Promise.resolve();
-    }
-    const step = mirror.step(link.stepId);
-    const id = this.artifacts.link(url, { mediaType: link.mediaType, startedAt: link.startedAt, actor, ...(step === undefined ? {} : { stepId: step.id }) });
-    step?.attachArtifact(id);
-    return Promise.resolve();
-  }
-
-  /** Reserves a report-relative path under `screenshots/` for one guest screenshot. */
-  private reserveScreenshotPath(key: string, capture: SessionScreenshot): string {
-    return this.reservePath(SCREENSHOT_DIR, key, capture, { name: 'screenshot', ext: '.png' });
-  }
-
-  /** Reserves a report-relative path under `dir` for one file a guest hands on, deduplicating collisions; `fallback` names one that has no usable name. */
-  private reservePath(dir: string, key: string, capture: SessionScreenshot, fallback: { readonly name: string; readonly ext: string }): string {
-    const rawBase = path.posix.basename(capture.relativePath.replaceAll('\\', '/'));
-    const safeBase = rawBase === '' || rawBase === '.' || rawBase === '..' ? `${fallback.name}${fallback.ext}` : rawBase;
-    const ext = path.posix.extname(safeBase) || path.extname(capture.path) || fallback.ext;
-    const stem = safeBase.endsWith(ext) ? safeBase.slice(0, -ext.length) : safeBase;
-    const prefix = `${this.options.videoPrefix}${key}-${stem}`;
-    let file = path.posix.join(dir, `${prefix}${ext}`);
-    for (let n = 2; this.reserved.has(file) || existsSync(path.join(this.artifacts.dir, file)); n += 1) {
-      file = path.posix.join(dir, `${prefix}-${n}${ext}`);
-    }
-    this.reserved.add(file);
-    return file;
-  }
+  await rmdir(dir).catch(() => undefined);
 }

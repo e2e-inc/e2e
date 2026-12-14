@@ -4,12 +4,47 @@ import type { SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import type { ExpectedFailureInfo } from '../internal/expected-failure.ts';
 import { resultId } from '@e2e-dev/core/lib/internal/ids';
 import type { SourceLocation } from '@e2e-dev/core/lib/internal/source';
-import { keeps, type Keep } from '@e2e-dev/core/lib/internal/recording-modes';
+import { keeps, type Keep } from './recording-modes.ts';
 import type { ResolvedTarget } from '../config/project.ts';
-import type { AppLogRecord, StepRecord } from '@e2e-dev/core/lib/run/steps';
+import type { AppLogRecord, StepProgressFact, StepRecord } from '@e2e-dev/core/lib/run/steps';
 
 import type { ArtifactRecord } from '@e2e-dev/core/lib/run/records';
-export type { ArtifactRecord, SessionDownload, SessionRecording, SessionRecordingLink, SessionScreenshot, SessionVideo } from '@e2e-dev/core/lib/run/records';
+export type { ArtifactRecord } from '@e2e-dev/core/lib/run/records';
+
+/** IDs join live progress to the report. Step indexes are local to each test or serial member. */
+interface StepProgressIdentity {
+  readonly attemptId: string;
+  readonly attemptIndex: number;
+  readonly stepId: string;
+  readonly stepIndex: number;
+  /** The session the step ran on when it is not the test's own; see `StepRecord.actor`. */
+  readonly actor?: string;
+  /** The id of the `test.step` the step runs inside; see `StepRecord.parent`. */
+  readonly parentStepId?: string;
+}
+
+// Older event streams omit the report identity.
+export type StepProgress = StepProgressFact & { readonly identity?: StepProgressIdentity };
+
+/** Serial members keep their own step ids while reporting under the group's attempt. */
+export function reportProgress(
+  memberId: string,
+  attemptIndex: number,
+  send: (progress: StepProgress) => void,
+  attemptId = memberId,
+): (fact: StepProgressFact, step: StepRecord) => void {
+  return (fact, step) => send({
+    ...fact,
+    identity: {
+      attemptId,
+      attemptIndex,
+      stepId: step.id,
+      stepIndex: step.index,
+      ...(step.actor === undefined ? {} : { actor: step.actor }),
+      ...(step.parent === undefined ? {} : { parentStepId: `${memberId}:${step.parent}` }),
+    },
+  });
+}
 
 /**
  * Everything needed to name and report a test, with no executable or realm

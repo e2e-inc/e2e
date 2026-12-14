@@ -38,6 +38,7 @@ export type {
   LogLevel,
   LogLocation,
   LogStream,
+  PageScreen,
   LongPressOptions,
   Point,
   PressSequentiallyOptions,

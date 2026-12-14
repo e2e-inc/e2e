@@ -6,9 +6,9 @@
 
 import { engineProblem } from '@e2e-dev/core/lib/engine/results';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
-import type { ResolvedRecording } from '@e2e-dev/core/lib/internal/recording-modes';
+import type { ResolvedRecording } from '../run/recording-modes.ts';
 import type { Target } from '../types/project.ts';
-import { checkTargetApp, digestTargetApp, resolveTargetApp, TARGET_KEYS, unknownTargetKey, type TargetAppDeclaration } from '@e2e-dev/core/lib/config/app';
+import { checkTargetApp, digestTargetApp, resolveTargetApp, TARGET_KEYS, unknownTargetKey, type ResolvedApp, type TargetAppDeclaration } from './app.ts';
 import { isRecord } from '@e2e-dev/core/lib/internal/objects';
 import { describeValue } from '@e2e-dev/core/lib/config/validate';
 import { targetName, TARGET_NAME_PATTERN, type ResolvedTarget as AutomationTarget } from '@e2e-dev/core/lib/config/targets';
@@ -17,6 +17,7 @@ import { targetName, TARGET_NAME_PATTERN, type ResolvedTarget as AutomationTarge
 export type PortAssignments = Readonly<Record<string, number>>;
 
 export interface ResolvedTarget extends AutomationTarget {
+  readonly app: ResolvedApp;
   readonly index: number;
   /** The app as declared and checked: what `bindTargets` resolves again on the run's port, and what the digest reads. */
   readonly declaredApp: TargetAppDeclaration;

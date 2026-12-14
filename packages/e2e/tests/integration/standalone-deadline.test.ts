@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Engine } from '@e2e-dev/core/engine';
 import { resolveProjectConfig } from '../../src/config/project.ts';
-import { openCoreHost, type StandaloneHost } from '@e2e-dev/core/lib/run/standalone';
+import { startHost, type StandaloneHost } from '@e2e-dev/core/lib/run/standalone';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
 
 const PROJECTS = path.join(import.meta.dirname, '..', 'tmp-projects');
@@ -25,7 +25,7 @@ describe('standalone session deadline', { timeout: 30_000 }, () => {
 
   async function openOn(engine: Engine): Promise<StandaloneHost> {
     const config = resolveProjectConfig({ targets: [{ name: 'fake', engine, app: FAKE_APP }], actionTimeout: 30_000 }, { projectRoot: dir, env: {} });
-    const opened = await openCoreHost({ config, target: config.targets[0]!, headed: false, env: {}, signal: new AbortController().signal, hostId: 'deadline' });
+    const opened = await startHost({ config, target: config.targets[0]!, headed: false, signal: new AbortController().signal }, (id) => ({ testId: id, segments: [id] }));
     workers.push(opened);
     return opened;
   }

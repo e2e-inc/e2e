@@ -22,7 +22,8 @@ import { gate } from '../helpers/gate.ts';
 import { startupLog, writeStartupScripts } from '../helpers/startup-scripts.ts';
 import type { EngineSession } from '../../src/mcp/config.ts';
 import type { McpSessionSummary } from '../../src/mcp/usage.ts';
-import type { RecordingMode, TargetApp } from '@e2e-dev/core/lib/types';
+import type { RecordingMode } from '../../src/types/project.ts';
+import type { TargetApp } from '../../src/types/project.ts';
 
 const sessionModule = new URL('../../dist/mcp/session.js', import.meta.url).href;
 const { SessionHost } = (await import(sessionModule)) as typeof import('../../src/mcp/session.ts');

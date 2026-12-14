@@ -1,14 +1,12 @@
 /** Standalone automation. A direct launch owns its engine, a prepared one borrows it. */
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import type { Engine } from '../engine/index.ts';
-import { canonicalDigest } from '../internal/ids.ts';
 import { snapshotJsonOptions } from '../internal/json-value.ts';
 import { createAgentCacheContext, settleStagedTraces } from '../cache/context.ts';
 import { storedRecordingsFor, type StoredRecordings } from '../cache/rekeyed.ts';
 import { checkPlainTools, runLimits } from '../config/agent.ts';
 import { envName } from '../config/secrets.ts';
-import { checkTargetApp, resolveTargetApp } from '../config/app.ts';
+import { checkTargetApp, resolveApp } from '../config/app.ts';
 import { basicAuthPasswords, checkBasicAuthSecrets } from '../config/basic-auth.ts';
 import { isCiMode, resolveAgents, resolveCacheConfig, resolveSecrets, type ResolvedConfig, type ResolvedTarget } from '../config/resolve.ts';
 import { engineProblem } from '../engine/results.ts';
@@ -16,18 +14,19 @@ import type { SessionEvent } from '../engine/session.ts';
 import { tell } from '../engine/session-routes.ts';
 import { classifyErrors, ConfigurationError, E2EError, isE2EError, TestError } from '../internal/errors.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
-import { NEVER_ABORTS, cancelledError, waitAtMost, withAbort } from '../internal/time.ts';
+import { MAX_TIMER_MS, NEVER_ABORTS, cancelledError, waitAtMost, withAbort } from '../internal/time.ts';
 import { createLaunchedContext } from '../run/context.ts';
 import { checkContextName, checkSignal, checkStorage } from '../run/context-options.ts';
-import { closeHost, closeSession, openWithOutput, throwClosingErrors, type ClosingFailure, type HostOutput } from '../run/host-lifecycle.ts';
+import { cleanupFailure, hostOutput, throwClosingErrors, type ClosingFailure, type HostOutput } from '../run/host-lifecycle.ts';
 import { redactOpening, redactOpeningError } from '../run/redact-opening.ts';
 import { registerProviderKeys, shareLaunchSecrets } from '../run/secrecy.ts';
-import { targetIdentity } from '../run/sessions.ts';
+import { replayIdentity } from '../run/sessions.ts';
 import { restoredStorage, restorableStorage } from '../run/storage-blob.ts';
-import { openCoreHost, type StandaloneHost } from '../run/standalone.ts';
+import { startHost, type StandaloneHost } from '../run/standalone.ts';
 import { ModelAdapters } from '../run/model-adapters.ts';
 import type { AppConfig, CacheConfig, CacheMode, SecretsConfig } from '../types.ts';
 import type { AgentsConfig } from '../types/agent-config.ts';
+import type { EngineOpenOptions } from '../engine/index.ts';
 import type { Context, ContextOptions, LaunchEngine } from '../types/context.ts';
 import { FailureWatch } from './internals.ts';
 
@@ -92,10 +91,7 @@ export type LaunchOptions<Options extends object = object> = PrepareOptions & Co
 const CLIENT_KEYS = ['name', 'options', 'storage', 'signal'];
 const RUNTIME_KEYS = ['app', 'secrets', 'agents', 'cache', 'headed', 'timeout', 'artifactsDir', 'cwd', 'onEvent'];
 
-/** The finished steps a context keeps, what its agent reads as the steps before its own; a bot's context runs for days. */
-const RETAINED_STEPS = 500;
-
-type OptionsOf<E> = E extends Engine<unknown, string, infer _Extension, infer Options>
+type OptionsOf<E> = E extends { start?(...args: never[]): Promise<{ open(options: EngineOpenOptions<infer Options>): unknown }> }
   ? keyof Options extends never ? never : Options
   : never;
 
@@ -250,8 +246,8 @@ type LaunchConfig = { target: ResolvedTarget; config: Omit<ResolvedConfig, 'outp
 function resolveLaunchConfig(engine: LaunchEngine, options: PrepareOptions, storage: Blob | undefined): LaunchConfig {
   if (options.app !== undefined) checkLaunchApp(options.app);
   const { timeout } = options;
-  if (timeout !== undefined && (!Number.isInteger(timeout) || timeout <= 0)) {
-    throw new TestError('INVALID_ARGUMENT', 'launch timeout must be a positive integer number of milliseconds');
+  if (timeout !== undefined && (!Number.isInteger(timeout) || timeout <= 0 || timeout > MAX_TIMER_MS)) {
+    throw new TestError('INVALID_ARGUMENT', `launch timeout must be a positive integer number of milliseconds at most ${MAX_TIMER_MS}`);
   }
   const projectRoot = path.resolve(options.cwd ?? process.cwd());
   try {
@@ -265,7 +261,8 @@ function resolveLaunchConfig(engine: LaunchEngine, options: PrepareOptions, stor
     // Keep the Secret handle intact while isolating the engine's app data from caller mutations.
     const { basicAuth, ...app } = options.app ?? {};
     const declaredApp = checkTargetApp(platform, engine, { ...structuredClone(app), basicAuth });
-    const target = { name: platform, platform, engine, app: resolveTargetApp(platform, declaredApp, projectRoot) };
+    const target = { name: platform, platform, engine, app: resolveApp(declaredApp) };
+    if (target.app.portRequest) throw new ConfigurationError('INVALID_CONFIG', 'launch requires an app URL with a fixed port');
     const auth = resolveSecrets(secrets === undefined ? {} : { secrets }, env, basicAuthPasswords([target]));
     checkBasicAuthSecrets([target], auth.secrets, auth.credentials);
     const agents = resolveAgents(options.agents, undefined);
@@ -293,27 +290,21 @@ async function startFamily(options: PrepareOptions, signal: AbortSignal, { confi
   const { artifactsDir, timeout, headed, onEvent: listener } = options;
   const cleanup = ownerErrors ?? [];
   const withdrawSecrets = shareLaunchSecrets(resolved.allSecrets);
+  let output: HostOutput | undefined;
   try {
-    const { opened, output } = await openWithOutput(artifactsDir === undefined ? undefined : path.resolve(resolved.projectRoot, artifactsDir), 'e2e-core-', ({ dir }) => redactOpening(async () => {
-      const config: ResolvedConfig = { ...resolved, output: dir };
-      // Wrapped once here, where the program's listener enters: a throw or a rejection of an async one is the program's.
-      const onEvent = listener === undefined ? undefined : (event: SessionEvent) => tell(listener, event);
-      const host = await openCoreHost({
-        onStartupCleanup: (error) => cleanup.push(error),
-        config, target, env: process.env, headed: headed ?? false,
-        // Artifact paths must be distinct even across processes sharing an output directory.
-        hostId: randomBytes(12).toString('hex'),
-        signal,
-        onEvent,
-        ...(onEvent === undefined ? {} : { notice: (_target: string, message: string) => onEvent({ type: 'notice', message }) }),
-      });
-      return { config, target, host };
-    }));
-    return {
-      ...opened, output, withdrawSecrets, recordings: storedRecordingsFor(opened.config.cache),
-      timeout, open: new Set(), lostCleanups: [],
-    };
+    output = await hostOutput(artifactsDir === undefined ? undefined : path.resolve(resolved.projectRoot, artifactsDir));
+    const config: ResolvedConfig = { ...resolved, output: output.dir };
+    const recordings = storedRecordingsFor(config.cache);
+    const onEvent = listener === undefined ? undefined : (event: SessionEvent) => tell(listener, event);
+    const hostId = randomBytes(12).toString('hex');
+    const host = await redactOpening(() => startHost({
+      config, target, headed: headed ?? false, signal, onEvent,
+      onStartupCleanup: (error) => cleanup.push(error),
+      ...(onEvent === undefined ? {} : { notice: (_target: string, message: string) => onEvent({ type: 'notice', message }) }),
+    }, (id) => ({ testId: `core:${id}`, segments: ['core', `host-${hostId}-${id}`] })));
+    return { config, target, host, output, withdrawSecrets, recordings, timeout, open: new Set(), lostCleanups: [] };
   } catch (cause) {
+    await output?.remove();
     withdrawSecrets();
     if (!ownerErrors && cleanup.length > 0) {
       const errors = cleanup.map(({ category, code, message }) => new E2EError(category, code, message));
@@ -364,8 +355,9 @@ function closeContext(family: Family, own: ContextLifetime, failedToOpen = false
 
 async function disposeFamily(family: Family): Promise<ClosingFailure[]> {
   try {
-    return await closeHost({ session: async () => family.lostCleanups, host: family.host, output: family.output });
+    return [...family.lostCleanups, ...await family.host.close()];
   } finally {
+    await family.output.remove();
     family.withdrawSecrets();
   }
 }
@@ -382,13 +374,12 @@ async function openSession(family: Family, own: ContextLifetime, options: Contex
   // Preparation can take long enough for a Blob to expire. Check again here and once more as it restores.
   const restored = storage === undefined ? undefined : restoredStorage('launch()', storage, target);
   const failures = new FailureWatch();
-  const cache = createAgentCacheContext({
+  const cache = config.cache.mode === 'off' ? undefined : createAgentCacheContext({
     cache: config.cache,
     projectRoot: config.projectRoot,
     projectId: '@e2e-dev/core',
-    testId: `core:${options.name ?? 'default'}${options.options === undefined ? '' : ':' + canonicalDigest(options.options)}`,
-    target: targetIdentity(target),
-    attemptIndex: 0,
+    testId: `core:${options.name ?? 'default'}`,
+    target: replayIdentity(target, options.options),
     recordings: family.recordings,
   });
   // An engine's open or storage restore can fail with a cause holding a cookie or a proxy password; none of it leaves core.
@@ -403,7 +394,6 @@ async function openSession(family: Family, own: ContextLifetime, options: Contex
     },
     // No report stands between an operation's error and the program, so the error itself is classified and redacted.
     redactThrown: true,
-    retainSteps: RETAINED_STEPS,
     ...(restored === undefined ? {} : { state: restored }),
     environment: () => ({
       ...(cache === undefined ? {} : { cache }),
@@ -411,12 +401,17 @@ async function openSession(family: Family, own: ContextLifetime, options: Contex
       models: new ModelAdapters(),
     }),
   }));
+  opened.steps.limitHistory();
   own.closeAttempt = async () => {
     // Cancellation cuts running calls immediately. Only steps verified before close can confirm recordings.
     const settlement = opened.budget.signal.aborted ? undefined : failures.settlement(opened.steps);
     opened.cancel();
-    const flush = cache === undefined ? [] : [() => waitAtMost(settleStagedTraces(cache, settlement), config.cleanupTimeout)];
-    return closeSession(opened, flush);
+    const errors: ClosingFailure[] = [];
+    if (cache) {
+      try { await waitAtMost(settleStagedTraces(cache, settlement), config.cleanupTimeout); }
+      catch (cause) { errors.push(cleanupFailure(cause)); }
+    }
+    return [...errors, ...await opened.close()];
   };
   failures.watch(opened.steps);
   if (family.timeout !== undefined) {

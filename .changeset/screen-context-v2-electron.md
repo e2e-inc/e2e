@@ -2,7 +2,7 @@
 '@e2e-dev/electron': minor
 ---
 
-**Breaking:** Remove the `electron` fixture, `expect(context)` window matchers, and the `Electron`, `ElectronWindow`, `WindowMatcher`, and `ElectronLaunchOptions` types.
+**Breaking:** Remove the `electron` fixture, `expect(context)` window matchers, and the `Electron`, `ElectronWindow`, `ElectronExpectation`, `WindowMatcher`, and `ElectronLaunchOptions` types.
 
 #### Migration
 

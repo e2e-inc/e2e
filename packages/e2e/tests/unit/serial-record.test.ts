@@ -136,7 +136,7 @@ describe('serial attempt record provenance', () => {
       runId: '018f0f5c-7b2a-7abc-8abc-0123456789ab',
       artifactStore: undefined,
       interruptSignal: controller.signal,
-      engine: { startFailed: false, closeSession: async () => {} },
+      engine: { reusable: true, closeSession: async () => {} },
       realms,
       launchSession: async (_plan, artifactsDir) => {
         if (created === 2 && mode === 'launch') throw new Error('retry launch failed');

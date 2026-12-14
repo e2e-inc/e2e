@@ -26,7 +26,7 @@ import type { MachineInfo, RunnerInfo } from '../report/run-context.ts';
 import type { CiInfo } from '../internal/ci.ts';
 import type { GitInfo } from '../internal/git-info.ts';
 import { encodeResult, type AttemptRecord, type ResultRecord, type SerialGroupRecord, type WireResultRecord } from './records.ts';
-import type { StepProgress } from '@e2e-dev/core/lib/run/steps';
+import type { StepProgress } from './records.ts';
 import type { SourceLocation } from '@e2e-dev/core/lib/internal/source';
 
 /** The closed set of process exit codes a run can end with. */

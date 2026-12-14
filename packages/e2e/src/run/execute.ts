@@ -12,13 +12,13 @@ import { isModelUnreachable } from '@e2e-dev/core/lib/agent/error';
 import { withAiTraceScope } from '@e2e-dev/core/lib/internal/ai-trace';
 import { resultId, timestamp, uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import { abortError, cancelledError, Deadline, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
-import { createAgentCacheContext, settleStagedTraces } from '@e2e-dev/core/lib/cache/context';
 import { storedRecordingsFor, type StoredRecordings } from '@e2e-dev/core/lib/cache/rekeyed';
 import { inLoadOf } from '../collect/collect-file.ts';
 import type { ModuleRegistration, RegisteredTest } from '../collect/registry.ts';
 import { consumedSessions, pairRecordings, type TestTargetPair } from '../collect/select.ts';
 import type { ArtifactStore } from '@e2e-dev/core/lib/types';
-import { attemptSegments, createAttemptArtifacts, resultSegment } from '@e2e-dev/core/lib/run/artifacts';
+import { createAttemptArtifacts } from '@e2e-dev/core/lib/run/artifacts';
+import { attemptSegments, resultSegment } from './result-paths.ts';
 import { AttemptBudget, AttemptTimeout } from '@e2e-dev/core/lib/run/budget';
 import { planAttemptFixtures, WorkerFixturePool } from './fixture-pool.ts';
 import { captureFailureEvidence } from './failure-evidence.ts';
@@ -46,13 +46,15 @@ import { AttemptGuestSessions } from './guests.ts';
 import { runSerialUnit, type SerialAttemptStart, type SerialHost, type SharedSerialSession } from './serial.ts';
 import { interruptedInPhase, interruptedSkip, pairKey, unitResult, unstartedResult } from './units.ts';
 import { carriedSecrets, processSecrets, redactForSession, sessionLedger, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
-import { targetIdentity, type SessionIdentity } from '@e2e-dev/core/lib/run/sessions';
+import { replayIdentity, targetIdentity, type SessionIdentity } from '@e2e-dev/core/lib/run/sessions';
 import { SessionStaging, type SessionStore } from './sessions.ts';
-import { isOwnStep, StepRecorder, type StepHoldRequest, type StepProgress } from '@e2e-dev/core/lib/run/steps';
+import { isOwnStep, StepRecorder, type StepHoldRequest } from '@e2e-dev/core/lib/run/steps';
+import { reportProgress, type StepProgress } from './records.ts';
 import { holdAttemptSteps, readHeldScreen, type AttemptHolds, type HoldReads, type StepHold } from './step-hold.ts';
 import { HeldTestTools } from './worker/held-test-tools.ts';
 import { ModelAdapters } from '@e2e-dev/core/lib/run/model-adapters';
-import { EngineHost, type EngineHostOptions, type SessionPlan } from '@e2e-dev/core/lib/run/engine-host';
+import { videoDisposition, type AttemptRecordings, type RecordingSource } from './recording-modes.ts';
+import { EngineHost, type EngineHostOptions } from '@e2e-dev/core/lib/run/engine-host';
 import { numberedAppLogLines } from '../report/failure-text.ts';
 
 export interface ExecutionEvents {
@@ -111,6 +113,7 @@ type ExecutorHold = {
 };
 
 export interface TargetExecutorOptions extends EngineHostOptions {
+  readonly onTargetNotice?: (message: string) => void;
   readonly config: ResolvedConfig;
   readonly target: ResolvedTarget;
   readonly runId: string;
@@ -200,7 +203,7 @@ export function createTestScopes(options: Omit<SuiteHooksContext, 'workerFixture
 
 /** Executes every selected pair for one target sequentially. */
 export class TargetExecutor implements SerialHost {
-  readonly engine: EngineHost;
+  engine: EngineHost;
   readonly target: ResolvedTarget;
   readonly interruptSignal: AbortSignal;
   readonly runId: string;
@@ -237,12 +240,7 @@ export class TargetExecutor implements SerialHost {
     this.interruptSignal = options.interruptSignal;
     this.services = options.services ?? {};
     this.sessionIdentity = targetIdentity(options.target);
-    this.engine = new EngineHost({
-      ...options,
-      onEvent: (event) => options.onEvent?.(event.type === 'notice' && options.noticeLabel !== undefined
-        ? { type: 'notice', message: `${options.noticeLabel}: ${event.message}` }
-        : event),
-    });
+    this.engine = this.createEngineHost();
     this.artifactsRoot = options.artifactsRoot;
     this.writtenScreenshots = new WrittenScreenshots(options.artifactsRoot);
     this.rerunDir = options.rerunDir;
@@ -259,7 +257,17 @@ export class TargetExecutor implements SerialHost {
     this.storedRecordings = storedRecordingsFor(options.config.cache);
   }
 
-  /** Tears the worker fixtures down, then disposes the engine worker. */
+  private createEngineHost(): EngineHost {
+    const { options } = this;
+    return new EngineHost({
+      ...options,
+      onEvent: (event) => options.onEvent?.(event.type === 'notice' && options.noticeLabel !== undefined
+        ? { type: 'notice', message: `${options.noticeLabel}: ${event.message}` }
+        : event),
+    });
+  }
+
+  /** Tears the worker fixtures down, then disposes the runtime. */
   async dispose(options: { readonly reuseSignal?: AbortSignal } = {}): Promise<void> {
     await this.suiteHooks.tearDownWorkerFixtures();
     try {
@@ -269,13 +277,38 @@ export class TargetExecutor implements SerialHost {
     }
   }
 
+  private videoSkipNoticed = false;
+
+  private videoUnavailable(source?: RecordingSource): void {
+    const { name, engine } = this.target;
+    if (source === 'target' || source === 'test') {
+      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `target "${name}" (engine ${engine.name}) cannot record video: the handle it opened declares no artifacts.startVideo, and the ${source} sets video`);
+    }
+    if (source !== 'run' || this.videoSkipNoticed) return;
+    this.videoSkipNoticed = true;
+    const message = `video records only on targets whose engine can record it; target "${name}" (engine ${engine.name}) records no video`;
+    if (this.options.onTargetNotice) this.options.onTargetNotice(message);
+    else this.options.onEvent?.({ type: 'notice', message });
+  }
+
   /** Load a named setup session only once the handle is ready to restore it. */
-  launchSession(plan: Omit<SessionPlan, 'session'> & { readonly session: string | undefined }, artifactsDir: string, signal: AbortSignal): Promise<TargetSession> {
+  async launchSession(plan: { attemptId: string; recordings: AttemptRecordings; session: string | undefined }, artifactsDir: string, signal: AbortSignal, record: Pick<AttemptRecord, 'cleanup' | 'secondaryErrors'>): Promise<TargetSession> {
+    // Additional contexts use the current host directly. Only an independent attempt can replace it.
+    if (!this.engine.reusable) {
+      await this.engine.dispose();
+      this.engine = this.createEngineHost();
+    }
     const { session } = plan;
     return this.engine.launchSession({
-      ...plan,
+      attemptId: plan.attemptId,
+      traced: plan.recordings.trace !== undefined,
+      video: plan.recordings.video?.policy,
+      onVideoUnavailable: () => this.videoUnavailable(plan.recordings.video?.source),
       session: session === undefined ? undefined : () => this.options.sessionStore.load(session, this.sessionIdentity),
-    }, artifactsDir, signal);
+    }, artifactsDir, signal, (cause) => {
+      record.cleanup = 'failed';
+      record.secondaryErrors.push(serializeError(classifyError(cause), { phase: 'cleanup', projectRoot: this.config.projectRoot, redact: processSecrets.redact }));
+    });
   }
 
   /** Emits one final result record (SerialHost). Records are not retained. */
@@ -454,7 +487,7 @@ export class TargetExecutor implements SerialHost {
         }
         return attempt;
       },
-      () => !this.engine.startFailed,
+      () => this.engine.reusable,
     );
 
     this.emit(unitResult(pair, finalStatus, attempts, hookFailure));
@@ -518,7 +551,7 @@ export class TargetExecutor implements SerialHost {
         }
         return attempt;
       },
-      () => !this.engine.startFailed,
+      () => this.engine.reusable,
     );
 
     this.emit(unitResult(pair, finalStatus, attempts, hookFailure));
@@ -601,13 +634,12 @@ export class TargetExecutor implements SerialHost {
               steps: hold.steps && context.kind !== 'setup' && attemptIndex === 0,
             },
           }),
-      attempt: { id: shared?.attemptId ?? attemptId, index: attemptIndex },
       maxEventsPerStep: this.config.limits.maxEventsPerStep,
       projectRoot: this.config.projectRoot,
       redact,
       ...(onProgress === undefined
         ? {}
-        : { onProgress: (progress: StepProgress) => onProgress(pair, progress) }),
+        : { onProgress: reportProgress(attemptId, attemptIndex, (progress) => onProgress(pair, progress), shared?.attemptId) }),
     });
     // Agent prompts quote completed steps as prior context. Serial-group
     // members prepend the steps earlier members already contributed.
@@ -656,7 +688,7 @@ export class TargetExecutor implements SerialHost {
     });
 
     /** The contexts the test makes beside its own with `context.create()`. */
-    const guests = new AttemptGuestSessions(steps, artifacts.sink, { keep: video?.keep, videoPrefix: shared === undefined ? '' : `${attemptId}-`, cleanupTimeout: this.config.cleanupTimeout });
+    const guests = new AttemptGuestSessions(steps, artifacts, { keep: video?.keep, videoPrefix: shared === undefined ? '' : `${attemptId}-`, cleanupTimeout: this.config.cleanupTimeout });
 
     const record: AttemptRecord = {
       id: attemptId,
@@ -736,20 +768,7 @@ export class TargetExecutor implements SerialHost {
       if (evidence !== undefined) record.failure = evidence;
     };
     const inMemory = this.options.inMemory?.file === pair.test.file ? this.options.inMemory : undefined;
-    const cacheIdentity =
-      inMemory === undefined
-        ? {
-            cache: this.config.cache,
-            projectRoot: this.config.projectRoot,
-            projectId: this.config.projectId,
-            testId: pair.test.id,
-            target: this.sessionIdentity,
-            attemptIndex,
-            recordings: this.storedRecordings,
-          }
-        : undefined;
-    const cache = cacheIdentity === undefined ? undefined : createAgentCacheContext(cacheIdentity);
-    const contextRecordings = new ContextRecordings(cacheIdentity);
+    let contextRecordings: ContextRecordings | undefined;
 
     // A rejection nobody caught, handed in by the process while this attempt
     // is in flight. Set while the body's race is pending, so the rejection
@@ -767,6 +786,18 @@ export class TargetExecutor implements SerialHost {
     };
 
     try {
+      if (inMemory === undefined && this.config.cache.mode !== 'off') {
+        contextRecordings = new ContextRecordings({
+          cache: this.config.cache,
+          projectRoot: this.config.projectRoot,
+          projectId: this.config.projectId,
+          testId: pair.test.id,
+          target: replayIdentity(this.target),
+          replay: attemptIndex === 0,
+          recordings: this.storedRecordings,
+        });
+      }
+      const cache = contextRecordings?.cache();
       // Before the session launches: a fixture rule the test breaks fails the
       // attempt with nothing set up. What the body and these hooks name
       // decides which fixtures of the test's own chain the attempt sets up.
@@ -776,7 +807,7 @@ export class TargetExecutor implements SerialHost {
       });
       const session =
         shared?.session ??
-        (await this.launchSession({ attemptId, session: pair.options.session, recordings }, artifacts.dir, attemptAbort.signal));
+        (await this.launchSession({ attemptId, session: pair.options.session, recordings }, artifacts.dir, attemptAbort.signal, record));
       openSession = session;
       // A serial group's session serves one member at a time; what the app
       // logs from here is this attempt's.
@@ -860,9 +891,13 @@ export class TargetExecutor implements SerialHost {
         ...environment,
         contextOwner: { kind: 'test', contexts: new MadeContexts(environment, {
           guests,
+          onLaunchCleanup: (error) => {
+            record.cleanup = 'failed';
+            secondaryErrors.push(error);
+          },
           sessions: consumedSessions(pair.options),
           restore: (name) => this.options.sessionStore.load(name, this.sessionIdentity),
-          cache: (key, placed) => contextRecordings.cache(key, placed),
+          cache: (key) => contextRecordings?.cache(key),
           engine: this.engine,
           ...(notice === undefined ? {} : { notice }),
         }) },
@@ -1122,17 +1157,18 @@ export class TargetExecutor implements SerialHost {
         serialize: (error) => serializeError(error, { phase: 'body', projectRoot: this.config.projectRoot, redact }),
         redact,
       });
-      for (const cause of await heldTools?.settleRecordings() ?? []) {
+      const cleanupFailure = (cause: unknown) => {
         record.cleanup = 'failed';
         secondaryErrors.push(serializeError(classifyError(cause), { phase: 'cleanup', projectRoot: this.config.projectRoot, redact }));
-      }
+      };
+      for (const cause of await heldTools?.settleRecordings() ?? []) cleanupFailure(cause);
 
       // A serial member's recording ends with the member, not the group.
       if (openSession !== null && shared !== undefined) {
-        await this.engine.stopRunningRecording(openSession, record, artifacts.sink, secondaryErrors);
+        await this.engine.stopRunningRecording(openSession, artifacts.sink, cleanupFailure);
       }
       if (openSession !== null && shared === undefined) {
-        await this.engine.closeSession(openSession, { video }, record, artifacts.sink, secondaryErrors);
+        await this.engine.closeSession(openSession, { video: videoDisposition(video, record.status) }, artifacts.sink, cleanupFailure);
       }
       if (openSession !== null) {
         const environment = openSession.environment.read(redact);
@@ -1165,7 +1201,7 @@ export class TargetExecutor implements SerialHost {
     // nothing about the flow. An attempt whose every failure is that no model
     // answered implicates nothing unconfirmed, so a provider outage evicts no
     // entry.
-    if (cache !== undefined) {
+    if (contextRecordings) {
       const settlement =
         record.status === 'interrupted'
           ? undefined
@@ -1173,7 +1209,7 @@ export class TargetExecutor implements SerialHost {
               lastVerifiedStepIndex: failure === undefined ? steps.lastVerifiedStepIndex : lastVerifiedAtFailure,
               implicatesUnconfirmed: failure === undefined || implicatesUnconfirmed,
             };
-      const writes = new Map([...(await settleStagedTraces(cache, settlement)), ...(await contextRecordings.settle(settlement))]);
+      const writes = await contextRecordings.settle(settlement);
       for (const step of record.steps) {
         const write = writes.get(step.index);
         if (step.cache !== undefined && write !== undefined) step.cache.write = write;

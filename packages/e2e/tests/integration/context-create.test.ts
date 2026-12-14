@@ -13,6 +13,7 @@ import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/
 import type { RunOutcome } from '../../src/run/runner.ts';
 import { createFakeEngine, FAKE_APP, FAKE_APP_URL, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
+import { gate } from '../helpers/gate.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { createProject, resultByTitle, runExisting, runProject, type FixtureProject } from '../helpers/run-project.ts';
@@ -508,7 +509,7 @@ describe('a download in a made context', { timeout: 60_000 }, () => {
       const attempt = resultByTitle(outcome, 'keeps what the made context downloaded').attempts[0]!;
       expect(attempt.error).toBeUndefined();
       const downloads = attempt.artifacts.filter((artifact) => artifact.kind === 'download');
-      expect(downloads.map((download) => [download.actor, download.path?.split('/').slice(-2).join('/')])).toEqual([['other', 'downloads/other-001.txt']]);
+      expect(downloads.map((download) => [download.actor, download.path?.split('/').slice(-4).join('/')])).toEqual([['other', 'contexts/other/downloads/001.txt']]);
       expect(readFileSync(path.join(project.dir, '.e2e', 'results', downloads[0]!.path!), 'utf8')).toBe('report body');
     } finally {
       delete (globalThis as { emitContextDownload?: () => void }).emitContextDownload;
@@ -550,7 +551,7 @@ describe('screen.startRecording in a made context', { timeout: 60_000 }, () => {
       const attempt = resultByTitle(outcome, 'records a span in a made context').attempts[0]!;
       expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
       const videos = attempt.artifacts.filter((artifact) => artifact.kind === 'video');
-      expect(videos.map((video) => [video.actor, video.path?.split('/').slice(-2).join('/')])).toEqual([['guest', 'recordings/guest-001-checkout.webm']]);
+      expect(videos.map((video) => [video.actor, video.path?.split('/').slice(-4).join('/')])).toEqual([['guest', 'contexts/guest/recordings/001-checkout.webm']]);
       expect(existsSync(path.join(project.dir, '.e2e', 'results', videos[0]!.path!))).toBe(true);
       const stopped = attempt.steps.find((step) => step.api === 'screen.stopRecording');
       expect(stopped?.artifacts).toEqual([videos[0]!.id]);
@@ -566,9 +567,9 @@ describe('screen.startRecording in a made context', { timeout: 60_000 }, () => {
       const attempt = resultByTitle(outcome, 'records a span in a made context').attempts[0]!;
       expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
       const videos = attempt.artifacts.filter((artifact) => artifact.kind === 'video');
-      expect(videos.map((video) => [video.actor, video.url ?? video.path?.split('/').slice(-2).join('/')])).toEqual([
+      expect(videos.map((video) => [video.actor, video.url ?? video.path?.split('/').slice(-4).join('/')])).toEqual([
         ['guest', 'https://videos.example.com/guest/1.mp4'],
-        ['guest', 'recordings/guest-001-checkout-part2.webm'],
+        ['guest', 'contexts/guest/recordings/001-checkout-part2.webm'],
       ]);
       const [link] = videos;
       expect(link).toMatchObject({ mediaType: 'video/mp4', redaction: 'incomplete' });
@@ -730,4 +731,36 @@ describe('toHaveScreenshot on a made context', { timeout: 60_000 }, () => {
       project.cleanup();
     }
   });
+});
+
+it('closing another context leaves unfinished uploads with the attempt', async () => {
+  const primaryClosed = gate();
+  const fake = createFakeEngine({
+    artifacts: true,
+    onClose: (index) => { if (index === 0) primaryClosed.open(); },
+  });
+  const store = {
+    async put() {
+      await primaryClosed.promise;
+      return { ref: 'store://primary' };
+    },
+  };
+  const suite = `import { test } from 'e2e';
+    test('upload', async ({ app, context, screen }) => {
+      await app.open();
+      await screen.screenshot('primary');
+      const other = await context.create({ name: 'other' });
+      await other.close();
+    });`;
+  const { outcome, project } = await runProject({ 'tests/upload.e2e.ts': suite }, {
+    config: engineConfig(fake.engine, { artifacts: { store }, timeout: 2_000, cleanupTimeout: 1_000 }),
+  });
+  try {
+    const attempt = resultByTitle(outcome, 'upload').attempts[0]!;
+    expect(attempt.status).toBe('passed');
+    expect(attempt.cleanup).toBe('complete');
+    expect(attempt.artifacts.find(({ kind }) => kind === 'screenshot')?.ref).toBe('store://primary');
+  } finally {
+    project.cleanup();
+  }
 });

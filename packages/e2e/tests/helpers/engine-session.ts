@@ -40,6 +40,11 @@ export async function openEngineSession(engine: Engine, options: OpenEngineSessi
     ...(options.onEvent === undefined ? {} : { onEvent: options.onEvent }),
     ...(options.redact === undefined ? {} : { redact: options.redact }),
   });
-  await open(worker, { signal });
-  return session;
+  try {
+    await open(worker, { signal });
+    return session;
+  } catch (cause) {
+    await session.close({ origin: 'test', signal: AbortSignal.timeout(1_000), timeoutMs: 1_000 });
+    throw cause;
+  }
 }

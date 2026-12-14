@@ -23,8 +23,12 @@ export function builtInScope(name: string): FixtureScope | undefined {
   return Object.hasOwn(scopes, name) ? scopes[name as keyof typeof scopes] : undefined;
 }
 
-/** Fixtures other runners hand out, each pointed at the e2e way of doing the same thing. */
-const FOREIGN_FIXTURE_HINTS: Readonly<Record<string, string>> = {
+const PLATFORM_HINT = 'use app for lifecycle, screen for actions and context for platform methods';
+const FIXTURE_HINTS: Readonly<Record<string, string>> = {
+  browser: PLATFORM_HINT,
+  device: PLATFORM_HINT,
+  desktop: PLATFORM_HINT,
+  electron: PLATFORM_HINT,
   page: 'there is no Playwright page: open the app with app.open() and find elements through screen; what only a browser does is on context, as the engine adds it',
   driver: 'there is no WebDriver session: drive the device through app, screen, and what the engine adds to context',
 };
@@ -36,7 +40,7 @@ const FOREIGN_FIXTURE_HINTS: Readonly<Record<string, string>> = {
  */
 export function unknownFixtureMessage(targetName: string | undefined, property: string, available: readonly string[]): string {
   if (targetName === undefined) return `no fixture is called "${property}"`;
-  const foreign = FOREIGN_FIXTURE_HINTS[property];
+  const foreign = FIXTURE_HINTS[property];
   const hint = foreign === undefined ? didYouMean(property, available) : `; ${foreign}`;
   return `target "${targetName}" has no "${property}" fixture; available: ${available.join(', ')}${hint}`;
 }

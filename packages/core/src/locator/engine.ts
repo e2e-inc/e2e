@@ -334,13 +334,14 @@ export class LocatorEngine {
     reads: ReadWindow,
     missingFrame: MissingFrame = 'wait',
     diagnostic = false,
+    signal: AbortSignal = this.signal,
   ): Promise<readonly SemanticNode[]> {
     let retried: unknown;
     const startedMs = Date.now();
     for (;;) {
       try {
         return await reads.read((timeoutMs) => {
-          const operation = this.readOperation(timeoutMs);
+          const operation = { ...this.readOperation(timeoutMs), signal };
           return this.session.locateNodes(expression, diagnostic ? diagnosticCall(operation) : operation);
         });
       } catch (cause) {
@@ -352,7 +353,7 @@ export class LocatorEngine {
           if (!reads.deadline.expired()) {
             retried = cause;
             const now = Date.now();
-            await sleep(Math.min(pollDelay(now - startedMs), reads.deadline.remaining(now)), this.signal);
+            await sleep(Math.min(pollDelay(now - startedMs), reads.deadline.remaining(now)), signal);
             continue;
           }
         }
@@ -474,8 +475,9 @@ export class LocatorEngine {
     expression: LocatorExpression,
     reads: ReadWindow,
     missingFrame: MissingFrame = 'wait',
+    signal?: AbortSignal,
   ): Promise<{ node: SemanticNode | null; count: number }> {
-    return this.readOne(expression, reads, missingFrame);
+    return this.readOne(expression, reads, missingFrame, signal);
   }
 
   /**
@@ -526,8 +528,9 @@ export class LocatorEngine {
     expression: LocatorExpression,
     reads: ReadWindow,
     missingFrame: MissingFrame,
+    signal?: AbortSignal,
   ): Promise<{ node: SemanticNode | null; count: number }> {
-    const node = await this.singleOf(await this.resolveOnce(expression, reads, missingFrame), expression);
+    const node = await this.singleOf(await this.resolveOnce(expression, reads, missingFrame, false, signal), expression);
     return { node, count: node === null ? 0 : 1 };
   }
 

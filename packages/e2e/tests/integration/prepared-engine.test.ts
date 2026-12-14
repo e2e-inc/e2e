@@ -16,6 +16,16 @@ describe('prepared engine ownership', () => {
     expect(acquired).toBe(false);
   });
 
+  it('rejects a timeout outside the timer range before provisioning', async () => {
+    let prepared = false;
+    const engine = defineEngine({
+      name: 'local', platform: 'local', version: '1',
+      prepare: async () => { prepared = true; return {}; },
+    });
+    await expect(launch(engine, { timeout: 2 ** 31 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(prepared).toBe(false);
+  });
+
   it('rejects client options on the owner', () => {
     const engine = defineEngine({ name: 'local', platform: 'local', version: '1' });
     expect(() => prepare(engine, { name: 'alice' } as never)).toThrow('name');
@@ -37,6 +47,47 @@ describe('prepared engine ownership', () => {
     await launch(runtime);
     args[0] = 'changed';
     await launch(runtime);
+  });
+
+  it('refuses to reuse a runtime while a timed-out open could still acquire its slot', async () => {
+    const resume = gate();
+    const disposed = gate();
+    let opens = 0;
+    await using runtime = prepare(defineEngine({
+      name: 'local', platform: 'local', version: '1',
+      start: async () => ({
+        open: async () => {
+          opens++;
+          if (opens === 1) await resume.promise;
+          return { dispose: async () => disposed.open() };
+        },
+        dispose: async () => undefined,
+      }),
+    }), { timeout: 100 });
+    try {
+      await expect(launch(runtime)).rejects.toMatchObject({ code: 'LAUNCH_TIMEOUT' });
+      await expect(launch(runtime)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+      expect(opens).toBe(1);
+    } finally {
+      resume.open();
+      await disposed.promise;
+    }
+  });
+
+  it('reports disposal failure for a rejected handle and refuses further launches', async () => {
+    const runtime = prepare(defineEngine({
+      name: 'local', platform: 'local', version: '1',
+      start: async () => ({
+        open: async () => ({
+          measureViewportIntersection: async () => ({ intersects: true }),
+          dispose: async () => { throw new Error('rejected handle leaked'); },
+        }),
+        dispose: async () => undefined,
+      }),
+    }));
+    await expect(launch(runtime)).rejects.toThrow(/locate/u);
+    await expect(launch(runtime)).rejects.toThrow(/close cleanly/u);
+    await expect(runtime.close()).rejects.toThrow(/rejected handle leaked/u);
   });
 
   it.each(['start', 'open'])('cancels an uncooperative %s and disposes the late result once', async (stage) => {

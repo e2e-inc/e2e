@@ -18,7 +18,7 @@ import type { SerialAttemptStart } from '../serial.ts';
 import type { McpToolResult } from '../../session-tools/tools.ts';
 import type { HeldTestOpening } from '../step-attachment-wire.ts';
 import type { StepHold } from '../step-hold.ts';
-import type { StepProgress } from '@e2e-dev/core/lib/run/steps';
+import type { StepProgress } from '../records.ts';
 import type { ServiceReply, ServiceWire } from '../services.ts';
 
 /** One runnable pair on the wire; the worker resolves the test function. */

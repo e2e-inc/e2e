@@ -7,6 +7,8 @@
 
 `app.open()` activates an open first tab without changing its URL. Use `screen.navigate('/')` to go home. `app.open({ restart: true })` replaces all tabs in the same browser context. `app.close()` closes every tab and keeps the browser context. Replace `app.open(path)`, `context.goto(path)`, and `screen.goto(path)` with `screen.navigate(path)`. Move `keyboard`, `mouse`, `url()`, `title()`, `evaluate()`, `waitForURL()`, `reload()`, `back()`, and `forward()` from `context` to `screen`. Replace the removed `expect(context)` matchers `toHaveURL`, `toHaveTitle`, and `toHaveClass` with `expect(screen)` to check that screen's tab.
 
+For browser assertions, let `expect(screen)` infer its return type. The web engine no longer exports `BrowserExpectation`.
+
 #### Migration
 
 ```diff

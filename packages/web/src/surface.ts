@@ -32,6 +32,7 @@ import {
   type EngineNavigateOptions,
   type EngineObserveOptions,
   type EngineOpenOptions,
+  type EnginePage,
   type EnginePointerActions,
   type EnginePressOptions,
   type EngineScreens,
@@ -58,6 +59,7 @@ import { grantedPermissions, grantPermissions } from './permissions.ts';
 import { pressCharacter, pressCharacterOn, requireCharacterPress } from './press-character.ts';
 import { AttemptSession, type AttemptTab, type StorageState } from './attempt-session.ts';
 import { createBrowser } from './browser.ts';
+import { readUrl, resolveExpectedUrl } from './page-reads.ts';
 import type { WebExtension } from './fixtures.ts';
 import { navigationEvent, screenHooks, urlResolver } from './page-members.ts';
 import { screensOf } from './screens.ts';
@@ -147,7 +149,13 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     press: (options, call) => this.pressKey(options, call),
   };
   /** A tab is a screen: a call that names one reads or acts on it in the background. */
-  readonly screens: EngineScreens = screensOf(this);
+  readonly screens: Required<EngineScreens> = screensOf(this);
+  /** Document reads for `expect(screen)` (`toHaveURL`, `toHaveTitle`, `toHaveClass`). */
+  readonly page: EnginePage = {
+    url: (call) => readUrl(this, call),
+    title: (call) => this.guard(call, 'title', (operation) => this.onTab(operation, ({ page }) => page.title()), navigationStaleOr),
+    resolveUrl: (expected) => resolveExpectedUrl(this.worker.app, expected),
+  };
   /** Absent on a persistent context, which keeps the storage of the browser it rides. */
   readonly storage?: EngineStorage;
   readonly artifacts: EngineArtifacts = {

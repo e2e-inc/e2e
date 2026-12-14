@@ -4,7 +4,7 @@
  * from the engine's own modules.
  */
 
-import type { EngineExtensionOf, Expectable, ContextBase, WindowScreens, Locator, TextMatch } from '@e2e-dev/core/engine';
+import type { EngineExtensionOf, ContextBase, WindowScreens, Locator } from '@e2e-dev/core/engine';
 import type { ActionOptions, App, AppOpenOptions, Keyboard, WindowScreen } from '@e2e-dev/core';
 import type { DialogHandler } from './dialogs.ts';
 
@@ -147,18 +147,6 @@ export interface ElectronMouse {
   wheel(deltaX: number, deltaY: number): Promise<void>;
 }
 
-/** Window assertions for `expect(screen)`, polled until the assertion timeout or `timeout`. */
-export interface ElectronExpectation {
-  /** The same matchers, negated. */
-  readonly not: ElectronExpectation;
-  /** The window's URL: a string is an absolute URL, compared as one; a `RegExp` is tested against it. */
-  toHaveURL(expected: string | RegExp, options?: { readonly ignoreCase?: boolean; readonly timeout?: number }): Promise<void>;
-  /** The window's title, the document's or else the OS window's. */
-  toHaveTitle(expected: TextMatch, options?: { readonly timeout?: number }): Promise<void>;
-  /** The `class` attribute of the one node `target` matches: a string is the whole class list, a `RegExp` is tested against it. */
-  toHaveClass(target: Locator, expected: TextMatch, options?: { readonly timeout?: number }): Promise<void>;
-}
-
 /** Dialog and download handlers shared by the windows in one context. */
 export interface ElectronContextMembers {
   /**
@@ -182,7 +170,7 @@ export interface ElectronContextMembers {
  * One window of the app as a screen of the test's `context`: everything
  * `screen` has, on that window, whichever one is active.
  */
-export interface ElectronScreen extends WindowScreen, Expectable<ElectronExpectation> {
+export interface ElectronScreen extends WindowScreen {
   /**
    * The window's page's current URL. Rejects with `ACTION_FAILED` once the
    * window has closed, and on `screen` while the app runs no open window or

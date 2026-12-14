@@ -1126,7 +1126,7 @@ test('drives the gadget', async ({ context }) => {
     throw new Error('a synchronous throw must stay a synchronous throw');
   }
   await gadget.slow({ timeout: 20 });
-  await expect(gadget).toBePoked(1);
+  await gadget.checkPoked(1);
 });
 
 test('bounds a hanging member call', async ({ context }) => {
@@ -1150,14 +1150,14 @@ test('refuses a negative timeout', async ({ context }) => {
       const steps = drives.attempts[0]!.steps;
       const apis = steps.map((step) => step.api);
       expect(apis).toEqual(
-        expect.arrayContaining(['gadget.poke', 'gadget.knobs.turn', 'gadget.slow', 'expect.toBePoked']),
+        expect.arrayContaining(['gadget.poke', 'gadget.knobs.turn', 'gadget.slow', 'gadget.checkPoked']),
       );
       // Undeclared synchronous accessors keep their identity and are never steps.
       expect(apis).not.toContain('gadget.describe');
       expect(apis).not.toContain('gadget.broken');
       expect(steps.find((step) => step.api === 'gadget.poke')?.label).toBe('once');
       expect(steps.find((step) => step.api === 'gadget.poke')?.kind).toBe('resource');
-      expect(steps.find((step) => step.api === 'expect.toBePoked')?.kind).toBe('assertion');
+      expect(steps.find((step) => step.api === 'gadget.checkPoked')?.kind).toBe('assertion');
       expect(fake.extensionCalls).toEqual(['poke:once', 'turn:volume', 'slow']);
 
       const hangs = resultByTitle(outcome, 'bounds a hanging member call');

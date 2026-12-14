@@ -227,6 +227,18 @@ export interface SessionWindows {
   open(operation: EngineCall): Promise<EngineScreen>;
 }
 
+/** The document on the selected screen, when supported. */
+export interface SessionPage {
+  /** Whether the engine declared `page` reads. */
+  readonly available: boolean;
+  /** Current URL of the screen `operation.screenId` names, within `operation`'s budget. */
+  url(operation: SessionCall): Promise<string>;
+  /** Current title of the screen `operation.screenId` names, within `operation`'s budget. */
+  title(operation: SessionCall): Promise<string>;
+  /** Returns undefined when the engine omits a custom URL resolver. */
+  resolveUrl(expected: string, api: string): string | undefined;
+}
+
 export interface SessionArtifacts {
   /**
    * Captures a redacted screenshot, writes it under the attempt's artifact
@@ -367,6 +379,7 @@ export interface TargetSession {
   };
   readonly app: SessionApp;
   readonly windows: SessionWindows;
+  readonly page: SessionPage;
   readonly artifacts: SessionArtifacts;
   readonly appLog: AppLogRoute;
   readonly screens: ScreenRoute;
@@ -383,6 +396,11 @@ export interface TargetSession {
    * does once its recording is saved.
    */
   throwPending(): void;
+  /**
+   * Runs one assertion body so a background `error` event reported while it
+   * waits aborts its call and fails the assertion instead of letting a match pass.
+   */
+  verify<R>(operation: EngineCall, run: (operation: EngineCall) => Promise<R>): Promise<R>;
   /**
    * Waits for the engine's background handlers (`EngineSessionHandle.flush`), then
    * rethrows the first failure the engine reported as an `error` event that

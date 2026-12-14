@@ -1,38 +1,6 @@
 /** Artifacts produced by one automation session. */
 export type ArtifactProducer = { kind: 'step'; stepId: string } | { kind: 'attempt' };
 
-/** A video a session recorded, as its owner hands it on: a file still on disk, or a link a hosted service keeps. */
-export type SessionVideo =
-  | { readonly path: string; readonly startedAt?: string | undefined }
-  | { readonly url: string; readonly mediaType: string; readonly startedAt: string };
-
-/** A screenshot a session captured, as its owner hands it on: the file on disk, its relative path, and the step that produced it. */
-export interface SessionScreenshot {
-  readonly path: string;
-  readonly relativePath: string;
-  readonly stepId?: string | undefined;
-}
-
-/** A file the app downloaded in a session, as its owner hands it on while the file is on disk: where the session keeps it, and the step it came in. */
-export interface SessionDownload {
-  readonly path: string;
-  readonly relativePath: string;
-  readonly stepId?: string | undefined;
-}
-
-/** A recording `screen.startRecording` made in a session, as its owner hands it on while the file is on disk. */
-export interface SessionRecording extends SessionScreenshot {
-  readonly startedAt?: string | undefined;
-}
-
-/** A recording `screen.startRecording` made in a session that a hosted service keeps, as its owner hands it on: the link and the step that produced it. */
-export interface SessionRecordingLink {
-  readonly url: string;
-  readonly mediaType: string;
-  readonly startedAt: string;
-  readonly stepId?: string | undefined;
-}
-
 export interface ArtifactRecord {
   id: string;
   kind: 'screenshot' | 'video' | 'download' | 'log';

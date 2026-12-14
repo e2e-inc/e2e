@@ -10,7 +10,7 @@ import { jsonSchema } from 'ai';
 import { z } from 'zod';
 import { launch, prepare, secrets, type Context, type Engine, type SessionEvent, type WindowContext } from '@e2e-dev/core';
 import { defineEngine, type EngineExtension } from '@e2e-dev/core/engine';
-import { openCoreHost } from '@e2e-dev/core/lib/run/standalone';
+import { startHost } from '@e2e-dev/core/lib/run/standalone';
 import { resolveProjectConfig } from '../../src/config/project.ts';
 import { createFakeEngine, FAKE_APP, FAKE_STORAGE, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 
@@ -170,15 +170,15 @@ describe('e2e/core', { timeout: 60_000 }, () => {
   it('retires a runtime when a failed launch cannot dispose of its handle', async () => {
     const fake = createFakeEngine({ onClose: () => { throw new Error('isolation did not close'); }, platform: 'kiosk' });
     const resolved = resolveProjectConfig({ targets: [{ name: 'kiosk', engine: fake.engine, app: FAKE_APP }] }, { projectRoot: dir, env: {} });
-    const worker = await openCoreHost({ config: resolved, target: resolved.targets[0]!, headed: false, env: {}, signal: new AbortController().signal, hostId: 'retire' });
+    const worker = await startHost({ config: resolved, target: resolved.targets[0]!, headed: false, signal: new AbortController().signal }, (id) => ({ testId: id, segments: [id] }));
     await expect(worker.openSession({
       signal: new AbortController().signal,
       environment: () => { throw new Error('fixtures broke'); },
     })).rejects.toThrow('fixtures broke');
     const reuse = await worker.openSession({ signal: new AbortController().signal }).then(() => 'opened', (cause: unknown) => cause);
     expect(reuse).toMatchObject({ code: 'ENGINE_FAILURE' });
-    expect(fake.stats()).toMatchObject({ opens: 1, closes: 1, disposes: 1 });
     expect((await worker.close()).map((error) => error.message).join('\n')).toContain('isolation did not close');
+    expect(fake.stats()).toMatchObject({ opens: 1, closes: 1, disposes: 1 });
   });
 
   it('has no deadline even when a context stays open past 24.9 days', async () => {

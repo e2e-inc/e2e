@@ -6,7 +6,7 @@
  * the trace is the runner's own record of the attempt, on every engine.
  */
 
-import type { RecordingMode } from '../types.ts';
+import type { RecordingMode } from '../types/project.ts';
 
 export const RECORDING_MODES: readonly RecordingMode[] = ['off', 'on', 'retain-on-failure', 'on-first-retry', 'on-all-retries'];
 
@@ -132,4 +132,9 @@ export function attemptVideo(recording: ResolvedRecording, attemptIndex: number)
 /** Whether any attempt of a test with `retries` records under `mode`: what the engine has to be able to honour before the run starts. */
 export function recordsOnSomeAttempt(mode: RecordingMode, retries: number): boolean {
   return isRetryMode(mode) ? retries >= 1 : mode !== 'off';
+}
+
+/** Decide retention once the caller knows the result. */
+export function videoDisposition(video: VideoRecording | undefined, status: Parameters<typeof keeps>[1]) {
+  return video && { keep: keeps(video.keep, status), policy: video.policy };
 }

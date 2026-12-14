@@ -12,7 +12,7 @@ import { openAsBlob } from 'node:fs';
 import { copyFile, mkdtemp } from 'node:fs/promises';
 import path from 'node:path';
 import type { Download, Request, Response, Route } from 'playwright-core';
-import type { JsonValue, Locator, TextMatch } from '@e2e-dev/core';
+import type { JsonValue } from '@e2e-dev/core';
 import {
   timeoutOption,
   raceAbort,
@@ -269,17 +269,6 @@ export interface CookieFilter {
   name?: string | RegExp;
   domain?: string | RegExp;
   path?: string | RegExp;
-}
-
-export interface BrowserExpectation {
-  /** Inverts the matcher. */
-  readonly not: BrowserExpectation;
-  /** Waits for the current URL to match; `ignoreCase` compares a string case-insensitively and adds the `i` flag to a RegExp, `false` removes it. */
-  toHaveURL(expected: string | RegExp, options?: { ignoreCase?: boolean; timeout?: number }): Promise<void>;
-  /** Waits for the current title to match. */
-  toHaveTitle(expected: TextMatch, options?: { timeout?: number }): Promise<void>;
-  /** Waits for the target's `class` attribute to match: a string is the whole normalized class list, a RegExp is tested against it. */
-  toHaveClass(target: Locator, expected: TextMatch, options?: { timeout?: number }): Promise<void>;
 }
 
 /** The operations shared by all tabs on a web context. */

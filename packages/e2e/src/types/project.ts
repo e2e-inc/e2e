@@ -1,8 +1,100 @@
 import type { Engine } from '@e2e-dev/core/engine';
 import type {
   AgentsConfig, ArtifactsConfig, CacheConfig, CacheMode, CredentialConfig, PassOptions,
-  RecordingMode, ScreenshotOptions, SecretsConfig, TargetApp,
+  ScreenshotOptions, SecretsConfig, AppConfig,
 } from '@e2e-dev/core/lib/types';
+
+/**
+ * The function form of `CommandConfig.env`.
+ *
+ * TypeScript compares the parameters of a function type one way, so a
+ * config from `defineConfig`, whose `env` reads its own services, wouldn't be
+ * an `E2EConfig`. It compares a method's parameters both ways, so the
+ * function is declared as a method and read back by name.
+ */
+type CommandEnvFunction<Services> = {
+  env(context: { readonly services: Services }): Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>;
+}['env'];
+
+/**
+ * Configuration for an app command. `Services` is the type of `services`
+ * passed to an `env` function.
+ */
+export interface CommandConfig<Services = Readonly<Record<string, unknown>>> {
+  /** Resolved with `PATH`; never shell-interpreted. */
+  executable: string;
+  /** Passed verbatim; `{port}` expands to the app's port. */
+  args?: readonly string[];
+  /** Working directory, resolved from the project root. */
+  cwd?: string;
+  /**
+   * Added to the inherited set, with `{port}` expanded in values. An `env`
+   * function is called after services start and before any app commands start.
+   * The call happens one time per run in `e2e run` and `e2e explore`, and one
+   * time per session in `e2e mcp`. The function
+   * still runs when `reuseExisting` is set and a process is already running.
+   * The running process doesn't get the returned variables, and a notice is
+   * printed. The function receives the same `services` object tests get. The
+   * returned variables are validated the same way as an `env` object. Targets
+   * with the same command and the same variables share one process.
+   */
+  env?: Readonly<Record<string, string>> | CommandEnvFunction<Services>;
+  /**
+   * Variables copied from the runner's environment when set: exact names, or
+   * prefixes ending in `*` (`'STRIPE_*'`). `env` wins over an inherited value.
+   * A bare `'*'` is `INVALID_CONFIG`.
+   */
+  inheritEnv?: readonly string[];
+  /** Milliseconds the `env` function gets to return, and then the ready probe gets; default 60000 each. Expiry is `APP_UNREACHABLE`. */
+  startupTimeout?: number;
+  /** Grace period before force-kill in milliseconds; default 10000. */
+  shutdownTimeout?: number;
+  /** File that receives the process's stdout and stderr, appended, resolved from the project root. Omitted discards output. */
+  log?: string;
+  /**
+   * When the readiness URL already answers before the command starts, use that
+   * process instead of spawning: nothing is started and nothing is stopped.
+   * Off by default; CI ignores it and always starts the command. A URL on a
+   * free port (port 0) can never already answer, so the two together are
+   * `INVALID_CONFIG`.
+   */
+  reuseExisting?: boolean;
+}
+
+/** A test target can label the app and start its server with the project's services. */
+export interface TargetApp<Services = Readonly<Record<string, unknown>>> extends AppConfig {
+  /**
+   * Labels the target in the report and joins the cache and session identity
+   * digest; never gates a run. Defaults to `test` for loopback, `.localhost`,
+   * and `.test` hosts and for an app without a URL, `production` otherwise.
+   */
+  environment?: 'test' | 'staging' | 'production' | undefined;
+  /**
+   * Process the runner starts before the first test and stops at the end of
+   * the run (a dev server, Metro for a debug build). Structured, never
+   * shell-interpreted; the child inherits only `PATH`, `HOME`, the
+   * temp-directory variables, `command.inheritEnv`, and `command.env`.
+   * `{port}` in it is the port of `url`, fixed or free. Targets declaring the
+   * same command share one process, probed at the first declaring target's
+   * `readyUrl`. A release build has no command.
+   */
+  command?: CommandConfig<Services> | undefined;
+  /**
+   * URL polled until `command` is ready (a 200-499 status); defaults to
+   * `url`, and is required without one. `{port}` in it is the port of `url`.
+   */
+  readyUrl?: string | undefined;
+}
+
+/**
+ * Which attempts keep a trace or record a video, and which are kept.
+ * `off`: none. `on`: every attempt, every recording kept.
+ * `retain-on-failure`: every attempt records, only the recordings of attempts
+ * that did not pass are kept. `on-first-retry`: only the first retry records,
+ * so a test that passes first time costs nothing and a flaky one leaves a
+ * recording of the retry. `on-all-retries`: every attempt after the first.
+ */
+export type RecordingMode = 'off' | 'on' | 'retain-on-failure' | 'on-first-retry' | 'on-all-retries';
 
 /** Distinguishes a widened target annotation from the inferred engine in a config. */
 export declare const targetAnnotation: 'e2e.target.annotated.v1';

@@ -1,5 +1,6 @@
 ---
 '@e2e-dev/core': minor
+'@e2e-dev/dom': patch
 'e2e': minor
 ---
 
@@ -24,3 +25,7 @@ Return the runtime from `start()`. Implement `print` in the handle's `extend()` 
 Implement `navigate` and `back` on the session handle. Extensions cannot replace core screen methods. If your context declares metadata fields, supply the `metadata` object even when every field is optional.
 
 Use `capacity()` for a concurrency limit. An engine reserving devices or browsers receives `demand` in `prepare` and returns `resources`. Each runtime receives one `resource` in `start`. The runner checks reservations for JSON safety before dispatch. Use the opaque `id` from `open` to name external recordings.
+
+For a context that declares `newScreen()`, implement `screens.open` on every handle. Use `Required<EngineScreens>` to preserve that guarantee in TypeScript.
+
+Replace `expectable` and `assertScreenLocator` with ordinary context or screen reads and `expect.poll()` in tests. For browser matchers implement `page.url` and `page.title` on the handle. The runner handles polling, negation and assertion messages. The internal DOM package drops `describeExpectedUrl`.

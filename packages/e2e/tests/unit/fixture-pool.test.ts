@@ -363,6 +363,10 @@ describe('planning', () => {
     expect(() => planSuiteHook(toyTarget(), suiteHook([logged([], 'a', 'A', { scope: 'worker', uses: ['nope'] })], ['a']))).toThrow(planError('worker fixture "a" names "nope": target "toy" has no "nope" fixture'));
   });
 
+  it.each(['browser', 'device', 'desktop', 'electron'])('points the removed %s fixture at the context API', (name) => {
+    expect(() => planAttempt(toyTarget(), testNaming([], [name]), [])).toThrow(planError('use app for lifecycle, screen for actions and context for platform methods'));
+  });
+
   it('refuses a name a test, hook, or fixture reads that no fixture has, before any setup', () => {
     const chain = [logged([], 'workspace', 'W'), logged([], 'a', 'A', { uses: ['gadget'] })];
     expect(() => planAttempt(toyTarget(), testNaming(chain, ['workspce']), [])).toThrow(

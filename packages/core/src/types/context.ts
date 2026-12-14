@@ -1,7 +1,7 @@
 /** Contexts shared by programs and the test runner. */
 import type { Engine } from '../engine/index.ts';
 import type { ActionOptions, Agent, App, Screen, ScreenMatcher, WindowScreen } from '../types.ts';
-import type { engineExtension, engineSurfaceTypes } from '../internal/brands.ts';
+import type { engineSurfaceTypes } from '../internal/brands.ts';
 
 /** One isolated client of the app, with its own screen, agent, and lifecycle. */
 export interface ContextBase<Platform extends string = string, Metadata = object> extends AsyncDisposable {
@@ -55,7 +55,8 @@ export interface ContextOptions<Options extends object = object> {
   readonly signal?: AbortSignal | undefined;
 }
 
-type ExtensionOf<E> = E extends { readonly [engineExtension]?: infer X } ? NonNullable<X> : {};
+type OpenedHandle<E> = E extends { start?(...args: never[]): Promise<{ open(...args: never[]): Promise<infer H> }> } ? H : {};
+type ExtensionOf<E> = OpenedHandle<E> extends { extend?(...args: never[]): infer X } ? NonNullable<X> : {};
 type Member<X, K extends string> = X extends Record<K, infer V extends object> ? V : {};
 type FromHooks<X> = Member<X, 'context'> & {
   readonly metadata: Member<X, 'metadata'>;
@@ -65,7 +66,11 @@ type FromHooks<X> = Member<X, 'context'> & {
     & (X extends { keyboard(...args: never[]): infer K } ? { readonly keyboard: K } : {});
 };
 
-type Surface<E> = ExtensionOf<E> extends { readonly [engineSurfaceTypes]?: infer S } ? NonNullable<S> : never;
+type Windows<H, S extends WindowScreen> = H extends { observe: unknown; screens: infer W }
+  ? WindowScreens<S> & { readonly screen: S } & (W extends { open: unknown } ? { newScreen(url?: string): Promise<S> } : {})
+  : {};
+
+type Surface<E> = typeof engineSurfaceTypes extends keyof ExtensionOf<E> ? NonNullable<ExtensionOf<E>[typeof engineSurfaceTypes]> : never;
 
 export type EnginePlatformOf<E> = E extends { readonly platform: infer P extends string } ? P : string;
 export type SupportsMultipleContexts<E> = [Surface<E>] extends [never] ? true : Surface<E> extends { multiContext: false } ? false : true;
@@ -73,7 +78,7 @@ export type SupportsMultipleContexts<E> = [Surface<E>] extends [never] ? true : 
 /** Explicit context for a typed engine, otherwise infer the members returned by extend(). */
 export type EngineContextOf<E> = E extends unknown
   ? { readonly platform: EnginePlatformOf<E> } & ([Surface<E>] extends [never]
-    ? ContextBase & FromHooks<ExtensionOf<E>>
+    ? ContextBase & FromHooks<ExtensionOf<E>> & Windows<OpenedHandle<E>, WindowScreen & FromHooks<ExtensionOf<E>>['screen']>
     : Surface<E> extends { context: infer C extends ContextBase } ? C : ContextBase)
   : never;
 

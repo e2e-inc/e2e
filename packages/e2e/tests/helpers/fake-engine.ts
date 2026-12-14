@@ -37,7 +37,7 @@ import type {
   ViewportPoint,
 } from '@e2e-dev/core/lib/engine/index';
 import type { Locator, Screen } from '@e2e-dev/core/lib/types';
-import { ConfigurationError, customLocator, defineEngine, engineFailure, expectable, LOCATOR_ACTION_KINDS, resolveNavigationUrl, scopeScreen, TestError } from './engine-runtime.ts';
+import { ConfigurationError, customLocator, defineEngine, engineFailure, LOCATOR_ACTION_KINDS, resolveNavigationUrl, scopeScreen, TestError } from './engine-runtime.ts';
 import { createFakeScreens, type FakeScreens } from './fake-screens.ts';
 import { createScene, type Scene, type ScriptedNode, type Stage } from './scripted-scene.ts';
 
@@ -365,41 +365,37 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
 
   const gadget = (handle: FakeHandle, step: EngineStepFactory, focused: Screen): EngineExtension => ({
     context: {
-      gadget: expectable(
-        {
-          poke: step({ name: 'gadget.poke', label: (what: string) => what }, async (_call, what: string) => {
-            extensionCalls.push(`poke:${what}`);
-            return `poked ${what}`;
-          }),
-          slow: step({ name: 'gadget.slow', timeout: (options?: { timeout?: number }) => options?.timeout }, async (_call, options?: { timeout?: number }) => {
-            extensionCalls.push('slow');
-            await new Promise((resolve) => setTimeout(resolve, options?.timeout ?? 50));
-            return 'done';
-          }),
-          hang: step({ name: 'gadget.hang', timeout: (options?: { timeout?: number }) => options?.timeout }, async (_call, _options?: { timeout?: number }) => {
-            await new Promise(() => undefined);
-          }),
-          describe(): string {
-            return `gadget on handle ${handle.index}`;
-          },
-          frame: () => scopeScreen(focused, (expression) => ({ kind: 'custom', type: 'frame', value: '#pay', source: expression })),
-          within: (selector: string, scope: Locator) => customLocator(focused, { kind: 'custom', type: 'selector', value: selector }, { within: scope, api: 'gadget.within' }),
-          broken(): never {
-            throw new Error('accessor broke');
-          },
-          knobs: {
-            turn: step({ name: 'gadget.knobs.turn', label: (name: string) => name }, async (_call, name: string) => {
-              extensionCalls.push(`turn:${name}`);
-            }),
-          },
-        },
-        () => ({
-          toBePoked: step({ name: 'expect.toBePoked', kind: 'assertion' }, async (_call, times: number) => {
-            const poked = extensionCalls.filter((call) => call.startsWith('poke:')).length;
-            if (poked !== times) throw new Error(`poked ${poked} times, expected ${times}`);
-          }),
+      gadget: {
+        poke: step({ name: 'gadget.poke', label: (what: string) => what }, async (_call, what: string) => {
+          extensionCalls.push(`poke:${what}`);
+          return `poked ${what}`;
         }),
-      ),
+        slow: step({ name: 'gadget.slow', timeout: (options?: { timeout?: number }) => options?.timeout }, async (_call, options?: { timeout?: number }) => {
+          extensionCalls.push('slow');
+          await new Promise((resolve) => setTimeout(resolve, options?.timeout ?? 50));
+          return 'done';
+        }),
+        hang: step({ name: 'gadget.hang', timeout: (options?: { timeout?: number }) => options?.timeout }, async (_call, _options?: { timeout?: number }) => {
+          await new Promise(() => undefined);
+        }),
+        checkPoked: step({ name: 'gadget.checkPoked', kind: 'assertion' }, async (_call, times: number) => {
+          const poked = extensionCalls.filter((call) => call.startsWith('poke:')).length;
+          if (poked !== times) throw new Error(`poked ${poked} times, expected ${times}`);
+        }),
+        describe(): string {
+          return `gadget on handle ${handle.index}`;
+        },
+        frame: () => scopeScreen(focused, (expression) => ({ kind: 'custom', type: 'frame', value: '#pay', source: expression })),
+        within: (selector: string, scope: Locator) => customLocator(focused, { kind: 'custom', type: 'selector', value: selector }, { within: scope, api: 'gadget.within' }),
+        broken(): never {
+          throw new Error('accessor broke');
+        },
+        knobs: {
+          turn: step({ name: 'gadget.knobs.turn', label: (name: string) => name }, async (_call, name: string) => {
+            extensionCalls.push(`turn:${name}`);
+          }),
+        },
+      },
     },
     screen: (screen) => ({
       frame: () => scopeScreen(screen, (expression) => ({ kind: 'custom', type: 'frame', value: '#pay', source: expression })),

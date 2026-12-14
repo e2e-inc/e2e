@@ -5,6 +5,7 @@
  * with `launch()` has its own lifetime and stays out of the test report.
  */
 
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
@@ -134,4 +135,32 @@ test('keeps the worker fixture launch open across tests without mirroring its st
       project.cleanup();
     }
   });
+});
+
+it('redacts a primary secret from a second context download during teardown', async () => {
+  const fake = createFakeEngine({
+    scene: () => [{ id: 'code', role: 'textbox', name: 'Code', value: '' }],
+    onClose(index) {
+      if (index === 0) fake.emit(1, { type: 'download', data: new Blob([CODE_VALUE], { type: 'text/plain' }), suggestedFilename: 'report.txt' });
+    },
+  });
+  const suite = `import { test, secrets } from 'e2e';
+    test('download', async ({ app, screen, context }) => {
+      await app.open();
+      await screen.getByLabel('Code').fill(secrets.get('CODE'));
+      const guest = await context.create({ name: 'guest' });
+      await guest.screen.navigate('/');
+    });`;
+  const { outcome, project } = await runProject({ 'tests/download.e2e.ts': suite }, {
+    config: engineConfig(fake.engine, { secrets: { CODE: () => CODE_VALUE } }),
+  });
+  try {
+    const attempt = resultByTitle(outcome, 'download').attempts[0]!;
+    expect(attempt.status).toBe('passed');
+    const download = attempt.artifacts.find(({ kind }) => kind === 'download')!;
+    expect(download.actor).toBe('guest');
+    expect(readFileSync(path.join(project.dir, '.e2e', 'results', download.path!), 'utf8')).toBe('<secret:CODE>');
+  } finally {
+    project.cleanup();
+  }
 });

@@ -1,4 +1,4 @@
-import { isRetryMode, pairRecording, type RecordingKind } from '@e2e-dev/core/lib/internal/recording-modes';
+import { isRetryMode, pairRecording, type RecordingKind } from './recording-modes.ts';
 import type { TargetSelection } from '../collect/select.ts';
 
 /**

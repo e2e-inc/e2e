@@ -7,7 +7,7 @@
  */
 
 import type { ActionOptions, App, Keyboard, WindowScreen } from '@e2e-dev/core';
-import type { EngineExtensionOf, ScreenScope, Expectable, ContextBase, WindowScreens, JsonValue, Locator, TextMatch } from '@e2e-dev/core/engine';
+import type { EngineExtensionOf, ScreenScope, ContextBase, WindowScreens, JsonValue, Locator } from '@e2e-dev/core/engine';
 import type { DialogHandler } from './dialogs.ts';
 import type { BrowserName } from './install/index.ts';
 
@@ -24,7 +24,7 @@ export interface BidiApp extends App {
 }
 
 /** What a bidi target adds to each screen: the tab's page calls, its history, keys, and mouse, and its selector queries. */
-export interface BidiScreenMembers extends Expectable<BidiExpectation> {
+export interface BidiScreenMembers {
   /** Returns the tab's current URL. */
   url(): Promise<string>;
   /** Waits for this tab's URL to match: a string is a URL glob, resolved against the base URL. */
@@ -152,18 +152,6 @@ export interface CookieFilter {
   name?: string | RegExp;
   domain?: string | RegExp;
   path?: string | RegExp;
-}
-
-/** The `expect(screen)` matchers. */
-export interface BidiExpectation {
-  /** Inverts the matcher. */
-  readonly not: BidiExpectation;
-  /** Waits for the current URL to match; `ignoreCase` compares a string case-insensitively and adds the `i` flag to a RegExp, `false` removes it. */
-  toHaveURL(expected: string | RegExp, options?: { ignoreCase?: boolean; timeout?: number }): Promise<void>;
-  /** Waits for the current title to match. */
-  toHaveTitle(expected: TextMatch, options?: ActionOptions): Promise<void>;
-  /** Waits for the target's `class` attribute to match: a string is the whole normalized class list, a RegExp is tested against it. */
-  toHaveClass(target: Locator, expected: TextMatch, options?: ActionOptions): Promise<void>;
 }
 
 /**

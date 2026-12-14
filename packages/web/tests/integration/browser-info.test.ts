@@ -127,9 +127,9 @@ describe('what a handle adds to context', () => {
       expect(members).not.toHaveProperty('name');
       expect(members).not.toHaveProperty('version');
       expect({ ...extension.metadata }).toEqual({ browser: browser.metadata.browser, version: browser.metadata.version });
-      const brand = Symbol.for('e2e.expectation.v1');
-      expect(Reflect.has(extension.context!, brand)).toBe(false);
-      expect(Reflect.has(browser.shown, brand)).toBe(true);
+      expect(typeof opened.handle.page.url).toBe('function');
+      expect(typeof opened.handle.page.title).toBe('function');
+      expect(typeof opened.handle.page.resolveUrl).toBe('function');
     });
   }, 60_000);
 });

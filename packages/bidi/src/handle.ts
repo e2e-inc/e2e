@@ -4,9 +4,9 @@
  * and state stay the engine's.
  */
 
-import { expectable, LOCATOR_ACTION_KINDS, POINTER_ACTION_KINDS, rejectUnknownOptions, type EngineSessionHandle, type Expectable } from '@e2e-dev/core/engine';
-import { browserExpectation, contextMembers, waitForUrlStep } from './browser.ts';
-import type { BidiExpectation, BidiExtension, BidiScreenMembers } from './fixtures.ts';
+import { LOCATOR_ACTION_KINDS, POINTER_ACTION_KINDS, rejectUnknownOptions, type EngineSessionHandle } from '@e2e-dev/core/engine';
+import { contextMembers, waitForUrlStep } from './browser.ts';
+import type { BidiExtension, BidiScreenMembers } from './fixtures.ts';
 import { screenKeyboard, screenMembers, urlResolver } from './page-members.ts';
 import type { BidiSurface } from './surface.ts';
 
@@ -46,6 +46,22 @@ export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExt
       close: ({ id }, call) => surface.closeScreen(id, call),
       open: (call) => surface.openScreen(call),
     },
+    page: {
+      url: (call) => surface.currentUrl(surface.tabFor(call), call),
+      title: (call) => surface.titleOf(surface.tabFor(call), call),
+      resolveUrl: (expected) => {
+        const baseHref = surface.app.base?.href;
+        if (baseHref !== undefined) {
+          try {
+            return new URL(expected, baseHref).href;
+          } catch {
+            return expected;
+          }
+        }
+        if (URL.canParse(expected)) return new URL(expected).href;
+        return resolveUrl(expected);
+      },
+    },
     storage: {
       get: (call) => surface.getStorage(call),
       set: (storage, call) => surface.setStorage(storage, call),
@@ -60,14 +76,10 @@ export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExt
         context: members,
         metadata,
         app: { get baseUrl() { return resolveUrl('').replace(/\/$/, ''); } },
-        screen: (screen, _info, screenStep) => {
-          const expectation = browserExpectation(surface, screenStep, resolveUrl, screen);
-          const screenParts: Omit<BidiScreenMembers, 'keyboard' | keyof Expectable<BidiExpectation>> = {
-            ...screenMembers(surface, screen, screenStep),
-            waitForURL: waitForUrlStep(surface, screenStep, resolveUrl),
-          };
-          return expectable<typeof screenParts & Record<string, unknown>, BidiExpectation>({ ...screenParts }, () => expectation(false));
-        },
+        screen: (screen, _info, screenStep): Omit<BidiScreenMembers, 'keyboard'> => ({
+          ...screenMembers(surface, screen, screenStep),
+          waitForURL: waitForUrlStep(surface, screenStep, resolveUrl),
+        }),
         keyboard: (_core, _info, screenStep) => screenKeyboard(surface, screenStep),
       };
     },
