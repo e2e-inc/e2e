@@ -96,6 +96,9 @@ releases. Update it with `claude plugin marketplace update e2e` followed by
 `codex plugin marketplace upgrade e2e`, then start a new session. In
 Cursor, run the commands above again.
 
+For local MCP previews, run `npm ci --ignore-scripts` in `plugins/e2e` first.
+Claude Code doesn't install dependencies in the local marketplace's source tree.
+
 To try local changes, run the same commands from the monorepo root with
 `./` in place of `e2e-inc/e2e`. Claude Code reads a local marketplace
 in place, so edits show at the next session start or `/reload-plugins`. For
