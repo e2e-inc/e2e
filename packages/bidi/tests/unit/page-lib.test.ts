@@ -322,3 +322,98 @@ describe('shadow root selector queries', () => {
     expect(queried).toEqual(['*', 'span']);
   });
 });
+
+describe('compact read payload', () => {
+  it('round-trips every observed node field and tristate through pageRead', async () => {
+    const packedNodes = [
+      { p: -1, r: 'document', n: 'Home', rc: [0, 0, 1280, 720] },
+      {
+        p: 0,
+        // disabled(1) | focused(2) | hidden(4) | secure(8) | ariaHidden(16)
+        // checked=true(2<<5) | selected=false(1<<7) | expanded=true(2<<9) | pressed=false(1<<11) | readonly=true(2<<13) | empty=false(1<<15)
+        b: 1 | 2 | 4 | 8 | 16 | (2 << 5) | (1 << 7) | (2 << 9) | (1 << 11) | (2 << 13) | (1 << 15),
+        r: 'textbox',
+        n: 'Password',
+        la: ['Password', 'Secret'],
+        t: '',
+        v: '',
+        se: 'sel',
+        ip: 'password',
+        lv: 2,
+        ti: 'pw',
+        a: { type: 'password' },
+        rc: [10, 20, 200, 30],
+        or: [12, 22],
+        f: 0,
+        fs: 'iframe#auth',
+        fi: [1, 1, 198, 28],
+      },
+    ];
+    const meta = {
+      packed: packedNodes,
+      ids: ['n1', 'n2'],
+      truncated: false,
+      href: 'http://app/',
+      title: 'Home',
+      baseURI: 'http://app/',
+      viewport: { width: 1280, height: 720 },
+      selected: {},
+      invalid: {},
+    };
+    let receive: (message: string) => void = () => undefined;
+    const transport: BidiTransport = {
+      send: (message) => {
+        const { id, params } = JSON.parse(message) as { id: number; params: { arguments?: unknown[] } };
+        const result =
+          params.arguments === undefined
+            ? { type: 'object', handle: 'lib' }
+            : { type: 'array', value: [{ type: 'string', value: JSON.stringify(meta) }, { type: 'window', value: { context: 'child-1' } }] };
+        queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result } })));
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const options: ReadOptions = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'all', maxNodes: 100, idSeed: 1 } };
+    const answer = await pageRead(new BidiConnection(transport), 'top', options, [], false);
+    expect(answer.frames).toEqual(['child-1']);
+    expect(answer.nodes[0]).toEqual({
+      parent: -1,
+      role: 'document',
+      name: 'Home',
+      labels: null,
+      text: null,
+      value: null,
+      selection: null,
+      inputPurpose: 'none',
+      states: { checked: null, disabled: false, selected: null, expanded: null, pressed: null, focused: false, hidden: false, secure: false, readonly: null, empty: null },
+      level: null,
+      attributes: {},
+      testId: null,
+      rect: { x: 0, y: 0, width: 1280, height: 720 },
+      origin: null,
+    });
+    expect(answer.nodes[1]).toEqual({
+      parent: 0,
+      role: 'textbox',
+      name: 'Password',
+      labels: ['Password', 'Secret'],
+      text: '',
+      value: '',
+      selection: 'sel',
+      inputPurpose: 'password',
+      states: { checked: true, disabled: true, selected: false, expanded: true, pressed: false, focused: true, hidden: true, secure: true, readonly: true, empty: false },
+      level: 2,
+      attributes: { type: 'password' },
+      testId: 'pw',
+      rect: { x: 10, y: 20, width: 200, height: 30 },
+      origin: { x: 12, y: 22 },
+      frame: 0,
+      frameSelector: 'iframe#auth',
+      frameInset: { x: 1, y: 1, width: 198, height: 28 },
+      ariaHidden: true,
+    });
+  });
+});
