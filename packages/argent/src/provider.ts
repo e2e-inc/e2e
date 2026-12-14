@@ -319,7 +319,7 @@ async function xcodeReadable(developerDir: string | undefined): Promise<boolean>
  * release asset replaced after the fact is refused. Add the new one when bumping agent-device.
  */
 export const RUNNER_SHA256: Record<string, string> = {
-  '0.21.48': '62c1ba2cc05e4a705c557604e9038650282340f4c133a2163cbce8f455720e83',
+  '0.22.0': 'c8fb84d5c95d987fdaa59e8fb8586e27af1a232861acc3c591b2c50704b44eef',
 };
 
 /** Runner downloads in flight, so that parallel leases on a cold cache download it once. */

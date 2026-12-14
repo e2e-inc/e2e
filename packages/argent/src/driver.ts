@@ -1,4 +1,4 @@
-import { createAgentDeviceClient } from 'agent-device';
+import { createAgentDeviceClient, ensureDaemon } from 'agent-device';
 
 /** Starts the daemon in `stateDir` from this process, so it inherits this process's environment: the shims on PATH and the argent-cloud session. */
 export interface DriverRequest {
@@ -22,6 +22,8 @@ function describe(cause: unknown): string {
 }
 
 async function start({ stateDir, udid }: DriverRequest): Promise<void> {
+  // A client only attaches to a running daemon, so start it here.
+  await ensureDaemon({ stateDir, daemonTransport: 'auto' });
   const client = createAgentDeviceClient({ stateDir, daemonBaseUrl: '', daemonAuthToken: '', daemonTransport: 'auto' });
   const devices = await client.devices.list({ platform: 'ios' });
   if (!devices.some((device) => device.id === udid)) {

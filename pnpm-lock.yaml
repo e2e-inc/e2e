@@ -562,8 +562,8 @@ importers:
   packages/argent:
     dependencies:
       agent-device:
-        specifier: 0.21.48
-        version: 0.21.48(ai@7.1.4(zod@4.6.7))
+        specifier: 0.22.0
+        version: 0.22.0(ai@7.1.4(zod@4.6.7))
       argent-cloud:
         specifier: 1.5.2
         version: 1.5.2
@@ -4362,16 +4362,6 @@ packages:
     resolution: {integrity: sha512-o9iM2eTePg7zrZQNoC80Dgljvz53u6MT0EPeBshRKipEl2K3825mthxQCGsYkHob7pFZ/VCwKXMJJ5qa8Z44EA==}
     engines: {node: '>=18.18'}
     hasBin: true
-
-  agent-device@0.21.48:
-    resolution: {integrity: sha512-hM0paIJT/IUSowk4NHlH7YuQsMqciwvMJn3oVw6UHxgP+vvyfEKHKh70emOmXmWPXssQvJotmG3/jxhe+LIAEQ==}
-    engines: {node: '>=22.12'}
-    hasBin: true
-    peerDependencies:
-      ai: ^6.0.0 || ^7.0.0
-    peerDependenciesMeta:
-      ai:
-        optional: true
 
   agent-device@0.22.0:
     resolution: {integrity: sha512-NFcWfsypSHlH1uZ7AejwtC5RLzmYTHyvPoqNezdgr5ONB/tie5ZeFni8Di5ZXkKSMf0EegM8BnjkcUercghngg==}
@@ -9810,10 +9800,6 @@ snapshots:
   agent-base@7.1.4: {}
 
   agent-cli-detector@0.1.8: {}
-
-  agent-device@0.21.48(ai@7.1.4(zod@4.6.7)):
-    optionalDependencies:
-      ai: 7.1.4(zod@4.6.7)
 
   agent-device@0.22.0(ai@7.0.134(zod@4.6.7)):
     optionalDependencies:
