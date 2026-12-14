@@ -208,6 +208,8 @@ export class StepTraceSession {
   private consumedReplay = false;
   /** True once the store returned an entry for this step, whether or not it replayed. */
   private readEntryHit = false;
+  /** True while `replayTrace` is running recorded actions, before any hand-off to the live executor. */
+  private replayingTrace = false;
   /**
    * Actions and gaps the executor recorded after an end-mismatch hand-off;
    * undefined without one. Counted here, not read off the recording: a
@@ -274,6 +276,11 @@ export class StepTraceSession {
   /** Whether the step records its trace, so its tool calls need the checks a recording takes. */
   get recording(): boolean {
     return this.recorder !== undefined;
+  }
+
+  /** Whether the step is currently replaying recorded actions from the cache. */
+  get replaying(): boolean {
+    return this.replayingTrace;
   }
 
   /** Records a fill whose value was this run's data as a replay-ending gap, with the rule that said so. */
@@ -560,11 +567,17 @@ export class StepTraceSession {
       signal: host.signal,
       remainingMs: () => host.remainingMs(),
     };
-    const outcome = await replayTrace(watched, trace, {
-      ...(start?.kind === 'semantic' ? { initial: start } : {}),
-      looksBeforeFree: () => !onEndRoute(screens.at(-1)),
-      templates: this.options.templates,
-    });
+    this.replayingTrace = true;
+    let outcome: ReplayOutcome;
+    try {
+      outcome = await replayTrace(watched, trace, {
+        ...(start?.kind === 'semantic' ? { initial: start } : {}),
+        looksBeforeFree: () => !onEndRoute(screens.at(-1)),
+        templates: this.options.templates,
+      });
+    } finally {
+      this.replayingTrace = false;
+    }
     this.consumedReplay = true;
     this.toolStop = outcome.toolStop;
     // A replayed tool that returned what no recording keeps ends the new

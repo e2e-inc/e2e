@@ -1070,7 +1070,7 @@ export class ActionDispatcher {
    */
   private armAfter(action: RecordableAction | { readonly name: 'tool' }): void {
     if (action.name === 'scrollUntil' && !this.verbs.has('scrollTo')) return;
-    const changeWaitMs = changeWaitAfter(action);
+    const changeWaitMs = changeWaitAfter(action, { replaying: this.options.trace()?.replaying === true });
     if (changeWaitMs !== undefined) this.feed.armChange(changeWaitMs);
   }
 

@@ -6,8 +6,9 @@
  * leave the shape the action was resolved against (the dispatcher arms it,
  * and the next settled look waits out what remains), and how far the
  * replay's look before the next action settles. A new action kind does not
- * compile until it declares both, and the live loop and replay can never
- * disagree about the same action.
+ * compile until it declares both. During cached replay, `changeWaitAfter`
+ * drops the change wait for caret-only keys, since relocation and end-state
+ * polling already wait for any delayed control.
  */
 
 import type { RecordedAction } from '../cache/trace.ts';
@@ -118,10 +119,16 @@ export const SETTLE_AFTER: Record<RecordedAction['name'], SettleAfter> = {
 
 /**
  * The change wait one committed action arms: its kind's (`SETTLE_AFTER`),
- * or none for a key that only moves the caret (`movesCaretOnly`).
+ * or none during cached replay for a key that only moves the caret
+ * (`movesCaretOnly`). Live steps keep the full wait so a debounced reaction
+ * (such as a selection toolbar) renders before the model looks again; replay's
+ * relocation and end-state polling already wait for any delayed control.
  */
-export function changeWaitAfter(action: RecordableAction | { readonly name: 'tool' }): number | undefined {
-  return movesCaretOnly(action) ? undefined : SETTLE_AFTER[action.name].changeWaitMs;
+export function changeWaitAfter(
+  action: RecordableAction | { readonly name: 'tool' },
+  options: { readonly replaying?: boolean } = {},
+): number | undefined {
+  return options.replaying === true && movesCaretOnly(action) ? undefined : SETTLE_AFTER[action.name].changeWaitMs;
 }
 
 /**
