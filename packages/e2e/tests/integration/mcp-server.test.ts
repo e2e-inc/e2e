@@ -210,14 +210,13 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
     expect(tools.find((tool) => tool.name === 'open_session')?.inputSchema).toMatchObject({ properties: { target: {}, config: {}, headed: { type: 'boolean' } } });
     expect(client.getInstructions()).toContain('call {tool, args} runs one of those tools');
     expect(client.getInstructions()).toContain('Several sessions can be open at once');
-    expect(client.getInstructions()).toContain('Before you write or edit a test, read the writing-tests guide: the resource e2e://guide/writing-tests, or npx e2e guide writing-tests in a shell.');
+    expect(client.getInstructions()).toContain('Before you write or edit a test, read the e2e guide: the resource e2e://guide, or npx e2e guide in a shell.');
 
     const { resources } = await client.listResources();
-    expect(resources.map((resource) => resource.uri)).toEqual(
-      expect.arrayContaining(['e2e://guide', 'e2e://guide/mcp', 'e2e://guide/writing-tests']),
-    );
-    const guide = await client.readResource({ uri: 'e2e://guide/mcp' });
-    expect((guide.contents[0] as { text: string }).text).toContain('# Driving the app over MCP');
+    expect(resources.map((resource) => resource.uri)).toEqual(['e2e://guide']);
+    const guide = await client.readResource({ uri: 'e2e://guide' });
+    expect((guide.contents[0] as { text: string }).text).toContain('# e2e');
+    await expect(client.readResource({ uri: 'e2e://guide/writing-tests' })).rejects.toThrow(/unknown topic "writing-tests".*e2e:\/\/guide/);
   });
 
   it('refuses tools and call before a session is open', async () => {
@@ -253,7 +252,7 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
     expect(opened.text).toContain(`App: ${app.url}/`);
     expect(opened.text).toContain('Credentials: "admin" (username "admin", password secret "admin.password")');
     expect(opened.text).toContain('Tools (run one with call {tool, args}; tools {tool} shows a tool\'s arguments):');
-    expect(opened.text).toContain('Before you write or edit a test, read the writing-tests guide: the resource e2e://guide/writing-tests, or npx e2e guide writing-tests in a shell.');
+    expect(opened.text).toContain('Before you write or edit a test, read the e2e guide: the resource e2e://guide, or npx e2e guide in a shell.');
     expect(catalogNames(opened.text).toSorted()).toEqual([
       'observe',
       'tap',

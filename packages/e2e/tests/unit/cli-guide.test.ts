@@ -50,9 +50,14 @@ describe('e2e guide and the version the project uses', () => {
 
   it.each(['0.24.0', '^0.24.0', '^0.24', '0.x', '*', '>=0.23.0 <1', '>= 0.23.0', '^0.23.0 || ^0.24.0', '0.23 - 0.24', 'latest', 'workspace:*', 'catalog:', 'npm:e2e@0.23.0', 'github:e2e-inc/e2e'])('adds nothing when package.json declares %s', (spec) => {
     declare(spec);
-    expect(run('setup')).toBe(0);
-    expect(stdout).toBe(readGuide('setup'));
+    expect(run()).toBe(0);
+    expect(stdout).toBe(readGuide(undefined));
     expect(stderr).toBe(`Guide for e2e ${RUNNING}\n`);
+  });
+
+  it('explains where full docs live when a topic is passed to a single-file guide', () => {
+    expect(run('setup')).toBe(2);
+    expect(stderr).toBe(`Guide for e2e ${RUNNING}\nunknown topic "setup"; the guide is a single overview (\`e2e guide\`), and full docs ship in node_modules/e2e/docs/\n`);
   });
 
   it('names both versions and the matching commands when the declared version is not installed', () => {

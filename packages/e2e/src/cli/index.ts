@@ -606,13 +606,15 @@ function createProgram(version: string, telemetry: Telemetry, updateCheck: Updat
     .command('guide')
     .summary('print the e2e skill for coding agents')
     .description(
-      'Print the skill that init installs: how to set up e2e, write tests, use agent steps, run the CLI, and read a failing run. Without a topic, prints the overview and the topic list.',
+      'Print the skill that init installs: the rules for writing, running, and debugging tests, plus where to read the bundled docs in node_modules/e2e/docs/.',
     )
-    .argument('[topic]', 'one topic of the guide; the overview when omitted')
+    .argument('[topic]', 'one topic of an older installed guide; omitted prints the overview')
     // Read when help prints: the topics are those of the guide this project gets, which may be an installed copy's.
-    .addHelpText('after', () =>
-      ['', `Topics: ${guideTopics({ version }).join(', ')}`, '', examples(['e2e guide', 'e2e guide writing-tests']), '', docsLine('/reference/cli#e2e-guide')].join('\n'),
-    )
+    .addHelpText('after', () => {
+      const topics = guideTopics({ version });
+      const lines = ['', ...(topics.length > 0 ? [`Topics: ${topics.join(', ')}`, ''] : []), examples(topics.length > 0 ? ['e2e guide', `e2e guide ${topics[0]}`] : ['e2e guide']), '', docsLine('/reference/cli#e2e-guide')];
+      return lines.join('\n');
+    })
     .action((topic: string | undefined) => {
       process.exitCode = guide(topic, { version });
     });

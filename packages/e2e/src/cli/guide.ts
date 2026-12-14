@@ -85,9 +85,17 @@ export function guide(topic: string | undefined, options: GuideOptions): number 
   const { from, notice } = guideSource(options);
   const text = readGuide(topic, from);
   if (text === undefined) {
+    if (readGuide(undefined, from) === undefined) {
+      process.stderr.write(`${MISSING_SKILL_MESSAGE}\n`);
+      return 2;
+    }
     const topics = skillTopics(from);
     // The topics are the read copy's, so the line that names its version comes first.
-    process.stderr.write(topics.length === 0 ? `${MISSING_SKILL_MESSAGE}\n` : `${notice}\nunknown topic "${topic}"; topics: ${topics.join(', ')}\n`);
+    const detail =
+      topics.length === 0
+        ? `unknown topic "${topic}"; the guide is a single overview (\`e2e guide\`), and full docs ship in node_modules/e2e/docs/`
+        : `unknown topic "${topic}"; topics: ${topics.join(', ')}`;
+    process.stderr.write(`${notice}\n${detail}\n`);
     return 2;
   }
   process.stderr.write(`${notice}\n`);

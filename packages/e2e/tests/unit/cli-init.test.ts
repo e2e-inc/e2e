@@ -161,7 +161,7 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     expect(read('.gitignore')).toContain('.e2e/cache/');
     expect(output()).toContain('.e2e/cache/ is ignored; committing agent.act replays is opt-in, see https://e2e.com/docs/cache#commit-the-replay-cache');
     expect(read('.agents/skills/e2e/SKILL.md')).toMatch(/^---\nname: e2e\n/);
-    expect(read('.claude/skills/e2e/references/setup.md')).toContain('# Setting up e2e');
+    expect(read('.claude/skills/e2e/SKILL.md')).toContain('node_modules/e2e/docs/');
     expect(clack.confirm).not.toHaveBeenCalled();
     expect(clack.select).not.toHaveBeenCalled();
     expect(clack.multiselect).not.toHaveBeenCalled();
@@ -1422,13 +1422,13 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     expect(clack.confirm).toHaveBeenCalledWith(expect.objectContaining({ message: 'Apply these changes?' }));
     expect(existsSync(path.join(dir, '.agents/skills'))).toBe(false);
     expect(output()).toContain('Created .claude/skills/e2e/');
-    const reference = path.join(dir, '.claude/skills/e2e/references/setup.md');
-    const shipped = read('.claude/skills/e2e/references/setup.md');
+    const skillFile = path.join(dir, '.claude/skills/e2e/SKILL.md');
+    const shipped = read('.claude/skills/e2e/SKILL.md');
 
-    writeFileSync(reference, 'stale\n');
+    writeFileSync(skillFile, 'stale\n');
     stdoutSpy.mockClear();
     expect((await init(dir, { yes: true })).exitCode).toBe(0);
-    expect(read('.claude/skills/e2e/references/setup.md')).toBe(shipped);
+    expect(read('.claude/skills/e2e/SKILL.md')).toBe(shipped);
     expect(existsSync(path.join(dir, '.agents/skills'))).toBe(false);
     expect(clack.multiselect).toHaveBeenCalledTimes(3);
     expect(output()).toContain('Updated .claude/skills/e2e/');
@@ -1606,14 +1606,13 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
 
   it('removes a file an earlier e2e shipped and this one does not, and keeps the user\'s own', async () => {
     writeCopy('.agents/skills');
+    mkdirSync(path.join(dir, '.agents/skills/e2e/references'), { recursive: true });
+    writeFileSync(path.join(dir, '.agents/skills/e2e/references/explore.md'), 'old topic\n');
     writeFileSync(path.join(dir, '.agents/skills/e2e/references/notes.md'), 'mine\n');
-    const bundle = readSkillFiles();
-    expect(bundle.some((file) => file.relative === 'references/explore.md')).toBe(true);
-    vi.mocked(readSkillFiles).mockReturnValue(bundle.filter((file) => file.relative !== 'references/explore.md'));
     expect((await init(dir, { yes: true, skills: ['.agents/skills'], mcp: [] })).exitCode).toBe(0);
     expect(existsSync(path.join(dir, '.agents/skills/e2e/references/explore.md'))).toBe(false);
     expect(read('.agents/skills/e2e/references/notes.md')).toBe('mine\n');
-    expect(output()).toContain(`Updated .agents/skills/e2e/ (${bundle.length - 1} files; removed references/explore.md)`);
+    expect(output()).toContain('Updated .agents/skills/e2e/ (1 file; removed references/explore.md)');
   });
 
   it('repairs a damaged copy without asking and leaves other locations alone', async () => {
@@ -1621,7 +1620,7 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     writeFileSync(path.join(dir, '.agents/skills/e2e/references/setup.md'), 'stale\n');
     expect((await init(dir, { yes: true })).exitCode).toBe(0);
     expect(read('.agents/skills/e2e/SKILL.md')).toMatch(/^---\nname: e2e\n/);
-    expect(read('.agents/skills/e2e/references/setup.md')).toContain('# Setting up e2e');
+    expect(existsSync(path.join(dir, '.agents/skills/e2e/references/setup.md'))).toBe(false);
     expect(existsSync(path.join(dir, '.claude'))).toBe(false);
     expect(clack.multiselect).not.toHaveBeenCalled();
     expect(output()).toContain('Updated .agents/skills/e2e/');
@@ -1762,6 +1761,10 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
   });
 
   it('skips a copy with a directory where a file goes or a file where a directory goes, naming each', async () => {
+    vi.mocked(readSkillFiles).mockReturnValue([
+      ...readSkillFiles(),
+      { relative: 'references/setup.md', content: '# Setting up e2e\n' },
+    ]);
     mkdirSync(path.join(dir, '.agents/skills/e2e/SKILL.md'), { recursive: true });
     writeFileSync(path.join(dir, '.agents/skills/e2e/references'), 'not a directory\n');
     expect((await init(dir, { yes: true })).exitCode).toBe(0);
@@ -1889,7 +1892,7 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
         expect(clack.confirm).toHaveBeenNthCalledWith(5, expect.objectContaining({ message: 'Apply these changes?' }));
         expect(lstatSync(path.join(dir, '.claude/skills/e2e')).isSymbolicLink()).toBe(false);
         expect(read('.claude/skills/e2e/SKILL.md')).toMatch(/^---\nname: e2e\n/);
-        expect(read('.claude/skills/e2e/references/setup.md')).toContain('# Setting up e2e');
+        expect(read('.claude/skills/e2e/SKILL.md')).toContain('node_modules/e2e/docs/');
         untouched(target);
         expect(output()).toContain('Replaced .claude/skills/e2e/');
       } finally {
@@ -1927,7 +1930,7 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
       expect(clack.confirm).toHaveBeenNthCalledWith(2, expect.objectContaining({ message: 'Apply these changes?' }));
       expect(readlinkSync(link)).toBe('../../.agents/skills/e2e');
       expect(read('.claude/skills/e2e/SKILL.md')).toMatch(/^---\nname: e2e\n/);
-      expect(read('.claude/skills/e2e/references/setup.md')).toContain('# Setting up e2e');
+      expect(read('.claude/skills/e2e/SKILL.md')).toContain('node_modules/e2e/docs/');
       expect(existsSync(path.join(dir, 'gone'))).toBe(false);
       expect(output()).toContain('Linked .claude/skills/e2e -> ../../.agents/skills/e2e (replaced the symlink)');
     });
