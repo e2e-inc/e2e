@@ -44,7 +44,9 @@ Do not use it for:
 
 1. **The server.** Look for `open_session` among your tools
    (including plugin-prefixed names). With the e2e plugin, if the tool is
-   missing, report that the server is unavailable and stop. Do not register it.
+   missing, report that the server is unavailable. For Grok Build, point the
+   user to the plugin README's **MCP server** section to register the pinned
+   command from `mcp.json` manually. Stop without registering it yourself.
 
    Only for the standalone skill without the plugin, ask the user before
    changing their config to register the server for every directory:
