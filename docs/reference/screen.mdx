@@ -84,6 +84,12 @@ neither `expanded: true` nor `expanded: false`, though
 passes on it. A missing `checked`, `disabled`, `selected`, or `pressed`
 state counts as `false` (on the web engine, Playwright rejects `checked`,
 `selected`, or `pressed` on roles that do not support them).
+On the web engine, `disabled` uses the same state as `toBeDisabled()`.
+For example, `getByRole('heading', { disabled: true })` includes a heading
+with `aria-disabled="true"`. Implicit `banner` and `contentinfo` roles
+are page-level landmarks, so a header or footer inside a container with
+`role="article group"` is scoped to the article.
+
 For visible content inside an unlabelled list item or status, filter by
 text, for example `screen.getByRole('listitem').filter({ hasText: 'Invoice 42' })`.
 

@@ -394,7 +394,8 @@ sort copies before comparing the complete observed and expected lists.
   `getByPlaceholder`, `getByText`, `getByDisplayValue`, and `getByTestId`
   last. The second argument to `getByRole` is the accessible name. For
   visible text in an unlabelled list item or status, use
-  `getByRole('listitem').filter({ hasText: message })`.
+  `getByRole('listitem').filter({ hasText: message })`. On web, the
+  `disabled` filter reads the same state as `toBeDisabled()`.
 - **Text matches exactly** after whitespace normalization (whole string,
   case-sensitive) for a role name, label, placeholder, and `getByText`:
   `'Save'` misses `Save changes`, unlike Playwright. `exact: false` is a

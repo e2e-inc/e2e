@@ -5,6 +5,7 @@ import { EngineError, TestError, type CustomLocatorExpression, type LocatorExpre
 import { SEARCH_ROOTS_SELECTOR_ENGINE } from './closed-shadow.ts';
 import { exactLabelSelector } from './label-selector.ts';
 import { SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
+import { roleStateSelector } from './role-state-selector.ts';
 import { SHOWN_SELECTOR } from './shown-selector.ts';
 
 type PwScope = Page | FrameLocator | PwLocator;
@@ -194,16 +195,23 @@ function candidatesOf(query: SemanticQuery, testIdAttribute: string): Candidates
       const options: Parameters<Page['getByRole']>[1] = {};
       const states = query.states ?? {};
       if (states.checked !== undefined) options.checked = states.checked;
-      if (states.disabled !== undefined) options.disabled = states.disabled;
       if (states.selected !== undefined) options.selected = states.selected;
       if (states.expanded !== undefined) options.expanded = states.expanded;
       if (states.pressed !== undefined) options.pressed = states.pressed;
       if (query.level !== undefined) options.level = query.level;
       const role = (ARIA_ROLE_BY_CONTRACT_ROLE[query.value.value] ?? query.value.value) as Parameters<Page['getByRole']>[0];
       const name = query.name;
-      if (name === undefined) return { kind: 'playwright', locate: (roots) => roots.getByRole(role, options) };
-      if (name.kind === 'regexp') return { kind: 'playwright', locate: (roots) => roots.getByRole(role, { ...options, name: patternToPw(name) }) };
-      return { kind: 'playwright', locate: (roots) => roots.getByRole(role, { ...options, name: glyphTolerantName(name.value, name.exact) }) };
+      if (name !== undefined) {
+        options.name = name.kind === 'regexp' ? patternToPw(name) : glyphTolerantName(name.value, name.exact);
+      }
+      const stateSelector = roleStateSelector(role, states.disabled);
+      return {
+        kind: 'playwright',
+        locate: (roots) => {
+          const matches = roots.getByRole(role, options);
+          return stateSelector === undefined ? matches : matches.locator(stateSelector);
+        },
+      };
     }
     case 'label':
       return query.value.kind === 'string' && query.value.exact

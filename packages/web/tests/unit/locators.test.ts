@@ -190,7 +190,7 @@ describe('projectExpression', () => {
     expect(chainOf(quoted.locator)).toEqual([ROOTS, 'locator(internal:testid=["a,b"="x"s])']);
   });
 
-  it('passes role states and the heading level through to getByRole', () => {
+  it('passes the heading level to getByRole and narrows disabled state in the selector', () => {
     const heading: LocatorExpression = {
       kind: 'query',
       query: {
@@ -205,7 +205,7 @@ describe('projectExpression', () => {
       kind: 'query',
       query: { kind: 'role', value: { kind: 'string', value: 'checkbox', exact: true }, states: { checked: true, disabled: false } },
     };
-    expect(chainOf(projectExpression(page, checkbox).locator)).toEqual([ROOTS, 'role(checkbox,{"checked":true,"disabled":false})']);
+    expect(chainOf(projectExpression(page, checkbox).locator)).toEqual([ROOTS, 'role(checkbox,{"checked":true})', 'locator(e2e-role-state=-e)']);
   });
 
   it('spells the contract image role as the img role the selector knows', () => {

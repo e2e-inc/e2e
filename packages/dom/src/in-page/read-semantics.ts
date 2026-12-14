@@ -41,6 +41,37 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     keep?: ReadonlySet<Element>;
   },
 ): SemanticResult<Mode, Registry> => {
+  // A named form control can shadow a property on the form.
+  const parentElement = Object.getOwnPropertyDescriptor(Node.prototype, 'parentElement')!.get!;
+  const parentOrHostOf = (el: Element): Element | null => {
+    const parent: Element | null = parentElement.call(el);
+    if (parent !== null) return parent;
+    const root = Node.prototype.getRootNode.call(el);
+    return root instanceof ShadowRoot ? root.host : null;
+  };
+
+  const ownAriaDisabled = (el: Element): string =>
+    (Element.prototype.getAttribute.call(el, 'aria-disabled') ?? '').toLowerCase();
+
+  /** Native controls include the browser's fieldset, legend, and optgroup rules. */
+  const hasOwnDisabledState = (el: Element): boolean =>
+    Element.prototype.matches.call(el, ':disabled') || ownAriaDisabled(el) === 'true';
+
+  /** The nearest explicit aria-disabled state wins, including across a shadow host. */
+  const ariaDisabledInChain = memoized((el: Element): boolean => {
+    const attribute = ownAriaDisabled(el);
+    if (attribute === 'true') return true;
+    if (attribute === 'false') return false;
+    const parent = parentOrHostOf(el);
+    return parent === null ? false : ariaDisabledInChain(parent);
+  });
+
+  // Most disabled filters can answer before initializing the role reader.
+  if (options.mode.kind === 'disabled') {
+    if (hasOwnDisabledState(element)) return true as SemanticResult<Mode, Registry>;
+    if (!ariaDisabledInChain(element)) return false as SemanticResult<Mode, Registry>;
+  }
+
   const SKIP_TAGS = [
     'script',
     'style',
@@ -129,7 +160,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    * and the empty-box test; each is a pure function of the element for the
    * duration of one read, and `innerText` in particular forces layout.
    */
-  const memoized = <T,>(compute: (el: Element) => T): ((el: Element) => T) => {
+  function memoized<T>(compute: (el: Element) => T): (el: Element) => T {
     const cache = new Map<Element, T>();
     return (el) => {
       if (cache.has(el)) return cache.get(el) as T;
@@ -137,7 +168,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       cache.set(el, value);
       return value;
     };
-  };
+  }
 
   /** Concrete WAI-ARIA roles, excluding abstract roles that cannot label an element. */
   const ARIA_ROLES = [
@@ -165,7 +196,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   /** ARIA uses the first recognized token, then native semantics if none is recognized. */
   const explicitRole = memoized((el: Element): string | null => {
-    for (const token of (el.getAttribute('role') ?? '').split(/[ \t\n\f\r]+/)) {
+    for (const token of (Element.prototype.getAttribute.call(el, 'role') ?? '').split(/[ \t\n\f\r]+/)) {
       const role = token.toLowerCase();
       if (ARIA_ROLES.indexOf(role) !== -1) return role;
     }
@@ -180,10 +211,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const hasOwnName = (el: Element): boolean =>
     ['aria-label', 'aria-labelledby', 'title'].some((attribute) => (el.getAttribute(attribute) ?? '').trim() !== '');
 
-  const SECTIONING_SCOPE = [
-    'article', 'aside', 'main', 'nav', 'section',
-    ...['article', 'complementary', 'main', 'navigation', 'region'].map((role) => `[role~="${role}" i]`),
-  ].join(', ');
+  const SECTIONING_TAGS = new Set(['article', 'aside', 'main', 'nav', 'section']);
+  const SECTIONING_ROLES = new Set(['article', 'complementary', 'main', 'navigation', 'region']);
 
   /**
    * True when a `<header>` or `<footer>` is the page's, not an article's or a
@@ -192,10 +221,13 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    * for it, so a `<div role="article">` scopes it like an `<article>`.
    */
   const isPageLevel = (el: Element): boolean => {
-    for (let candidate: Element | null = el; candidate !== null;) {
-      if (candidate.closest(SECTIONING_SCOPE) !== null) return false;
-      const root = candidate.getRootNode();
-      candidate = root instanceof ShadowRoot ? root.host : null;
+    for (let ancestor = parentOrHostOf(el); ancestor !== null; ancestor = parentOrHostOf(ancestor)) {
+      const role = explicitRole(ancestor);
+      if (role !== null && SECTIONING_ROLES.has(role)) return false;
+      if (
+        SECTIONING_TAGS.has(ancestor.localName) &&
+        (role === null || ((role === 'none' || role === 'presentation') && hasPresentationConflict(ancestor, null)))
+      ) return false;
     }
     return true;
   };
@@ -1717,41 +1749,13 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     'select', 'slider', 'spinbutton', 'switch', 'tablist', 'textbox', 'toolbar', 'tree', 'treegrid', 'treeitem',
   ];
 
-  /** The parent `aria-disabled` inherits across: the tree parent, or the host at a shadow root. */
-  const parentOrHostOf = (el: Element): Element | null => {
-    if (el.parentElement !== null) return el.parentElement;
-    const root = el.getRootNode();
-    return root instanceof ShadowRoot ? root.host : null;
-  };
-
-  /**
-   * What the nearest `aria-disabled` on the element or above it says
-   * (WAI-ARIA: the state applies to every descendant), across shadow
-   * boundaries, `false` cutting the chain. Memoized so a subtree under one
-   * disabled ancestor costs one walk, not one per node.
-   */
-  const ariaDisabledInChain = memoized((el: Element): boolean => {
-    const attribute = (el.getAttribute('aria-disabled') ?? '').toLowerCase();
-    if (attribute === 'true') return true;
-    if (attribute === 'false') return false;
-    const parent = parentOrHostOf(el);
-    return parent === null ? false : ariaDisabledInChain(parent);
-  });
-
-  /**
-   * The disabled state a person meets, not the attribute the element carries.
-   * `:disabled` is the browser's answer for a form control: its own attribute,
-   * a disabled fieldset above it (except inside that fieldset's first legend),
-   * a disabled optgroup. An `aria-disabled="true"` on the element counts for
-   * any role; inherited from an ancestor, it reaches the roles the state
-   * applies to, as Playwright reads it.
-   */
-  const isDisabled = (el: Element): boolean => {
-    if (el.matches(':disabled')) return true;
-    if (ariaBoolean(el, 'aria-disabled') === true) return true;
+  const inheritsAriaDisabled = (el: Element): boolean => {
     const role = implicitRole(el);
-    return role !== null && ARIA_DISABLED_ROLES.indexOf(role) !== -1 && ariaDisabledInChain(el);
+    return role !== null && ARIA_DISABLED_ROLES.indexOf(role) !== -1;
   };
+
+  const isDisabled = (el: Element): boolean =>
+    hasOwnDisabledState(el) || (inheritsAriaDisabled(el) && ariaDisabledInChain(el));
 
   /** The roles that take `aria-readonly`, as Playwright's `getReadonly` lists them. */
   const ARIA_READONLY_ROLES = [
@@ -1963,6 +1967,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   // The conditional return type resolves per call site; inside the body the
   // discriminant narrows the value but not the generic, hence the casts.
   if (options.mode.kind === 'hidden') return isHidden(element) as SemanticResult<Mode, Registry>;
+  if (options.mode.kind === 'disabled') return inheritsAriaDisabled(element) as SemanticResult<Mode, Registry>;
+  if (options.mode.kind === 'ariaRole') return ariaRoleOf(element) as SemanticResult<Mode, Registry>;
   if (options.mode.kind === 'frameInset') return frameInsetOf(element, styleOf(element)) as SemanticResult<Mode, Registry>;
   if (options.mode.kind === 'node') {
     return describe(element) as SemanticResult<Mode, Registry>;
