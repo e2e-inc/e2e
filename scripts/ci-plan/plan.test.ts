@@ -155,7 +155,7 @@ test("runs the desktop engine and Electron for a platform package of the desktop
 test('runs the mobile leg, its providers, and the runner tests that read its source for the mobile engine', () => {
   assert.deepEqual(jobs(plan('packages/mobile/src/engine.ts')), {
     suites: [...RUNNER, 'desktop and mobile', 'packages'],
-    packages: ['@e2e-dev/browserstack', '@e2e-dev/e2b', '@e2e-dev/eas', '@e2e-dev/limrun', '@e2e-dev/revyl', '@e2e-dev/testmu'],
+    packages: ['@e2e-dev/argent', '@e2e-dev/browserstack', '@e2e-dev/e2b', '@e2e-dev/eas', '@e2e-dev/limrun', '@e2e-dev/revyl', '@e2e-dev/testmu'],
     ...NOTHING,
     install: true,
   });
