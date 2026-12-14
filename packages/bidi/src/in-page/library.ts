@@ -127,8 +127,19 @@ export function createPageLibrary(deps: PageLibraryDeps) {
     return packed;
   };
   const REF_KEY = Symbol.for('e2e.observation.ref');
-  const preparedDrags = new Map<string, { readonly source: WeakRef<Element>; readonly located: WeakRef<Element> | null; readonly startX: number; readonly startY: number }>();
-  let preparedDragSeq = 0;
+  const PREPARED_DRAGS_KEY = Symbol.for('e2e.bidi.preparedDrags');
+  type PreparedDragStore = {
+    seq: number;
+    readonly map: Map<string, { readonly source: WeakRef<Element>; readonly located: WeakRef<Element> | null; readonly startX: number; readonly startY: number }>;
+  };
+  const getPreparedDrags = (): PreparedDragStore => {
+    let store = Reflect.get(globalThis, PREPARED_DRAGS_KEY) as PreparedDragStore | undefined;
+    if (store === undefined) {
+      store = { seq: 0, map: new Map() };
+      Reflect.set(globalThis, PREPARED_DRAGS_KEY, store);
+    }
+    return store;
+  };
   const deepAt = (x: number, y: number): Element | null => {
     let at: Element | null = document.elementFromPoint(x, y);
     const visited = new Set<Element>();
@@ -302,10 +313,11 @@ export function createPageLibrary(deps: PageLibraryDeps) {
     prepareHtmlDrag(fromX: number, fromY: number, sourceId?: string): string | 'none' {
       const resolved = resolveHtmlDragSource(fromX, fromY, sourceId);
       if (resolved === null) return 'none';
-      if (preparedDrags.size >= 16) preparedDrags.clear();
-      preparedDragSeq += 1;
-      const token = `e2e-drag:${String(preparedDragSeq)}`;
-      preparedDrags.set(token, {
+      const store = getPreparedDrags();
+      if (store.map.size >= 16) store.map.clear();
+      store.seq += 1;
+      const token = `e2e-drag:${String(store.seq)}`;
+      store.map.set(token, {
         source: new WeakRef(resolved.source),
         located: resolved.located === null ? null : new WeakRef(resolved.located),
         startX: resolved.startX,
@@ -317,9 +329,10 @@ export function createPageLibrary(deps: PageLibraryDeps) {
       let source: Element;
       let startX: number;
       let startY: number;
-      if (sourceId !== undefined && preparedDrags.has(sourceId)) {
-        const entry = preparedDrags.get(sourceId)!;
-        preparedDrags.delete(sourceId);
+      const store = getPreparedDrags();
+      if (sourceId !== undefined && store.map.has(sourceId)) {
+        const entry = store.map.get(sourceId)!;
+        store.map.delete(sourceId);
         const liveSource = entry.source.deref();
         if (liveSource === undefined || !liveSource.isConnected) throw new Error('Node is detached: it is no longer in the document');
         source = liveSource;

@@ -651,9 +651,15 @@ describe('htmlDrag', () => {
 
     const token = lib.prepareHtmlDrag(50, 20, 'n1');
     expect(token).not.toBe('none');
-    // Simulate target resolution scrolling the wrapper offscreen before htmlDrag runs.
+    // Simulate target resolution scrolling the wrapper offscreen and a fresh library instance (e.g. handle eviction).
     scrolledOffscreen = true;
-    expect(lib.htmlDrag(50, 20, 200, 300, token)).toBe('dropped');
+    const freshLib = vm.runInContext(
+      `(${createPageLibrary.toString()})({readSemantics:()=>{},encodeJsonTransfer:(v)=>v,nodeOp:()=>{},activeUnder:()=>null,placeMasks:()=>{},removeMasks:()=>{},nextFrame:async()=>{},closedShadowRootsKey:${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)},registryKey:${JSON.stringify(REGISTRY_KEY)}})`,
+      page,
+    ) as {
+      htmlDrag(fromX: number, fromY: number, toX: number, toY: number, sourceId?: string): string;
+    };
+    expect(freshLib.htmlDrag(50, 20, 200, 300, token)).toBe('dropped');
     expect(fired).toEqual(['inner:dragstart', 'inner:drag', 'inner:dragend']);
   });
 });
