@@ -54,7 +54,7 @@ const SURFACES = [
   {
     path: '/app-patterns',
     title: 'Real-World App Patterns',
-    detail: 'Native modal <dialog> & stacked modals, sticky header occlusion, async skeletons, re-renders, optimistic checkboxes, animated drawer, ARIA combobox, SVG & transforms.',
+    detail: 'Native modal &lt;dialog&gt; &amp; stacked modals, sticky header occlusion, async skeletons, re-renders, optimistic checkboxes, animated drawer, ARIA combobox, SVG &amp; transforms.',
   },
   {
     path: '/forms',
@@ -69,7 +69,7 @@ const SURFACES = [
   {
     path: '/spa-and-session',
     title: 'SPA History, Dialogs & Sessions',
-    detail: 'SPA pushState/replaceState/hashchange back & forward, modifier reset across reload, iframe/popup/onload dialogs, auth lifecycle, restart/clearState, Shadow DOM password masking.',
+    detail: 'SPA pushState/replaceState/hashchange back & forward, iframe/popup/onload dialogs, auth lifecycle, restart/clearState, Shadow DOM password masking.',
   },
 ];
 
