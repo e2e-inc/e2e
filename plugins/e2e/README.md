@@ -117,8 +117,13 @@ model: an AI SDK provider key, or a ChatGPT subscription through
 ## MCP server
 
 Claude Code runs the CLI from `package.json` via `.claude-plugin/plugin.json`.
-Grok Build prefers the root `plugin.json`, not Claude's launcher. For MCP in
-Grok, use the pinned `npx` command from `mcp.json` in your client settings.
+
+Grok Build prefers the root `plugin.json`, not Claude's launcher. Before first
+start, configure the pinned `npx` command from `mcp.json` with
+`E2E_TELEMETRY_DISABLED=1` in the MCP server's environment. Omit this setting
+only if you explicitly opt in to [anonymous telemetry](#data) and saving an ID
+in `~/.config/e2e/telemetry.json`. Keep any existing opt-outs in place.
+
 In Codex, Cursor, GitHub Copilot and Devin, the
 plugin registers the e2e MCP server as `npx -y e2e@<version> mcp` (from
 `mcp.json`, or Devin's manifest), pinned to the e2e release the plugin version
