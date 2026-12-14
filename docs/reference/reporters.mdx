@@ -926,10 +926,15 @@ result holds:
 | `appLog` | Captured app events. Each line's `step` is the `index` of its step, absent before the first step. |
 | `artifacts` | The captured files |
 
-On `web()`, `appLog` captures uncaught exceptions, network failures, and
-console messages from `log`, `info`, `warn`, `error`, and failed `assert` calls.
-It skips other console methods such as `debug` and any console message
-that starts with `Failed to load resource:`.
+On `web()`, `appLog` records uncaught exceptions, failed requests, and HTTP
+5xx responses as errors. HTTP 4xx responses appear as warnings. The log
+skips 404 responses for `/favicon.ico` and requests the browser reports as
+cancelled (`net::ERR_ABORTED`, `NS_BINDING_ABORTED`, or an error containing
+`cancelled`).
+
+For console output, `web()` captures `log`, `info`, `warn`, `error`, and failed
+`assert` calls. It skips other methods such as `debug` and any console
+message that starts with `Failed to load resource:`.
 
 A serial group's tests have no `attempts` of their own. Their results are in
 `run.serialGroups`, one member for each test in each attempt. A retry the run
