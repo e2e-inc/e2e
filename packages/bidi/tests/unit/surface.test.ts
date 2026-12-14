@@ -200,6 +200,25 @@ describe('BidiSurface handles', () => {
     await surface.dispose(cleanup);
   });
 
+  it('waits for a painted frame before context.mouse.wheel dispatches wheel input', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    const steps: EngineStepFactory = (_options, run) => (...args) => run(operation(), ...args);
+    const { members } = createBrowser(surface, steps, (url) => url);
+    const before = fake.sent.length;
+    await members.mouse.wheel(0, 240);
+    const sent = fake.sent.slice(before);
+    const nextFrameIndex = sent.findIndex(
+      (call) => call.method === 'script.callFunction' && (call.params['arguments'] as { value?: string }[] | undefined)?.[0]?.value === 'nextFrame',
+    );
+    const wheelIndex = sent.findIndex(
+      (call) => call.method === 'input.performActions' && (call.params['actions'] as { type?: string }[] | undefined)?.some((action) => action.type === 'wheel'),
+    );
+    expect(nextFrameIndex).toBeGreaterThanOrEqual(0);
+    expect(wheelIndex).toBeGreaterThan(nextFrameIndex);
+    await surface.dispose(cleanup);
+  });
+
   it('forgets the tabs it opened once they closed or the handle closed', async () => {
     const fake = fakeBrowser();
     const surface = await started(fake);

@@ -407,3 +407,27 @@ describe('a wait whose page call waits for the library', () => {
     expect(calls).toEqual([]);
   });
 });
+
+describe('wheel swipe', () => {
+  it('waits for a painted frame before dispatching wheel input', async () => {
+    const events: string[] = [];
+    const { tab } = scriptedTab(
+      (name) => {
+        events.push(`page:${name}`);
+        if (name === 'metrics') return { value: { width: 800, height: 600 } };
+        return { value: null };
+      },
+      () => ({ type: 'null' }),
+    );
+    const originalSend = tab.connection.send.bind(tab.connection);
+    vi.spyOn(tab.connection, 'send').mockImplementation((method, params) => {
+      if (method === 'input.performActions') {
+        const actions = (params as { actions: { type: string }[] }).actions;
+        events.push(`input:${actions.map((action) => action.type).join(',')}`);
+      }
+      return originalSend(method, params);
+    });
+    await performAtPoint(tab, { x: 100, y: 120 }, { kind: 'swipe', direction: 'down' }, budgetFor('swipe'));
+    expect(events).toEqual(['page:metrics', 'page:nextFrame', 'input:pointer', 'input:wheel', 'page:nextFrame']);
+  });
+});

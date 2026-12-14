@@ -25,7 +25,7 @@ import {
   type Locator,
   type ViewportSize,
 } from '@e2e-dev/core/engine';
-import type { Budget } from './budget.ts';
+import { answerWithin, type Budget } from './budget.ts';
 import { cookieMatchesUrl, cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls, validateCookies } from './cookies.ts';
 import type { BrowserCookie } from './cookie-store.ts';
 import type { DialogHandler } from './dialogs.ts';
@@ -305,9 +305,11 @@ export function createBrowser(surface: BidiSurface, step: EngineStepFactory, res
         numbers('move(x, y)', x, y);
         return budget.send(() => tab.mouse.move(x, y));
       }),
-      wheel: input('mouse.wheel', undefined, (tab, budget, deltaX: number, deltaY: number) => {
+      wheel: input('mouse.wheel', undefined, async (tab, budget, deltaX: number, deltaY: number) => {
         numbers('wheel(deltaX, deltaY)', deltaX, deltaY);
-        return budget.send(() => tab.mouse.wheel(deltaX, deltaY));
+        // Let a painted frame commit before wheel input so Firefox's APZ hit-tests the current scroll tree.
+        await answerWithin(tab.call('nextFrame'), budget.deadline.remaining());
+        await budget.send(() => tab.mouse.wheel(deltaX, deltaY));
       }),
       down: input('mouse.down', undefined, (tab, budget) => budget.send(() => tab.mouse.down())),
       up: input('mouse.up', undefined, (tab, budget) => budget.send(() => tab.mouse.up())),
