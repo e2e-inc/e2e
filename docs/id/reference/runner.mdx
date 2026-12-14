@@ -8,7 +8,9 @@ description: "Referensi API e2e/runner untuk menjalankan rangkaian tes atau eksp
 `e2e/runner` menjalankan suite dari kode tanpa memanggil CLI. `run`
 menjalankan tes dan mengembalikan laporannya, `explore` menjalankan satu
 eksplorasi dan mengembalikan temuannya, sedangkan `list` mengembalikan
-pilihan.
+pilihan. `openHost` dihapus pada `e2e` 0.27.0. Untuk menggunakan engine dan
+agent e2e di dalam Playwright Test, Vitest, atau test runner lain, gunakan
+[`@e2e-dev/core`](/core#use-in-another-test-runner).
 
 <Note>
 `run`, `list`, dan `explore` memerlukan Node.js. Di Bun, fungsi

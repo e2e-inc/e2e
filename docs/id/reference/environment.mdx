@@ -185,9 +185,6 @@ berakhir:
 | Variabel | Contoh | Dibaca sebagai | Dampak |
 | --- | --- | --- | --- |
 | `E2E_DEVICE` | `E2E_DEVICE=emulator-5554` | value | Perangkat lokal—simulator, emulator, atau ponsel—yang digunakan semua target `mobile()`, menggantikan opsi `device`. Target dengan perangkat yang disewa provider mengabaikannya. `e2e run --device` menetapkannya. Tersedia mulai `@e2e-dev/mobile` 0.14.0 |
-
-| Variabel | Contoh | Dibaca sebagai | Dampak |
-| --- | --- | --- | --- |
 | `PLAYWRIGHT_BROWSERS_PATH` | `PLAYWRIGHT_BROWSERS_PATH=~/.cache/ms-playwright` | value | Cache browser Playwright yang digunakan oleh hook `prepare` engine |
 | `PLAYWRIGHT_SKIP_BROWSER_GC` | `PLAYWRIGHT_SKIP_BROWSER_GC=0` | value | Nilai bawaannya `1` untuk instalasi browser engine sehingga browser lain tetap ada di cache. Nilai `0` mengizinkan instalasi menghapusnya |
 | `KERNEL_API_KEY` | `KERNEL_API_KEY=<key>` | value | Kunci API yang digunakan `kernel()` dari `@e2e-dev/kernel` untuk membuat browser. Jika tidak disetel, lease browser gagal. Lihat [Kernel](/integrations/kernel) |
