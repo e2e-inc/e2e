@@ -34,6 +34,14 @@ async function locate(expression: LocatorExpression): Promise<readonly SemanticN
 }
 
 describe('candidate reads', () => {
+  it.each(['testId', 'placeholder', 'label'] as const)('finds a field by %s beside a form with a control named hasAttribute', async (kind) => {
+    await opened.setContent(`
+      <div hidden><form><input name="hasAttribute"></form></div>
+      <label>Search<input data-testid="Search" placeholder="Search"></label>
+    `);
+    expect(await locate({ kind: 'query', query: { kind, value: text('Search') } })).toMatchObject([{ role: 'textbox', name: 'Search' }]);
+  });
+
   it('counts skipped elements against the limit so a partial match is never conclusive', async () => {
     await opened.setContent('<button>First</button><div></div><div></div><button>Last</button>');
     const read = await devtools.read(window.page, {

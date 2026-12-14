@@ -113,6 +113,13 @@ describe('processArguments', () => {
     expect(processArguments([], 'win32')).not.toContain(flag);
   });
 
+  it('keeps a positional argument after -- separate from the Linux frame rate switch', () => {
+    const flag = '--disable-frame-rate-limit';
+    const args = processArguments(['/app', '--', flag], 'linux');
+    expect(args.slice(0, args.indexOf('--'))).toContain(flag);
+    expect(args.slice(-3)).toEqual(['/app', '--', flag]);
+  });
+
   it('turns Chromium\'s sandbox off on Linux, once', () => {
     expect(processArguments([], 'linux')).toContain('--no-sandbox');
     expect(processArguments(['--no-sandbox'], 'linux').filter((argument) => argument === '--no-sandbox')).toHaveLength(1);

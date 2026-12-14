@@ -2186,15 +2186,17 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       return observation() as SemanticResult<Mode, Registry>;
     }
     const { candidates } = options.mode;
+    // A form control named "hasAttribute" shadows the method on its form.
+    const hasAttribute = Element.prototype.hasAttribute;
     let visited = 1; // The document element is always included.
     /** A necessary condition only. The engine still applies its full matcher to the results. */
     const candidate = (el: Element, tag: string): boolean => {
       switch (candidates) {
         case undefined: return true;
         case 'selected': return keep?.has(el) === true;
-        case 'testId': return el.hasAttribute(options.testIdAttribute);
-        case 'placeholder': return el.hasAttribute('placeholder');
-        case 'label': return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') || 'labels' in el;
+        case 'testId': return hasAttribute.call(el, options.testIdAttribute);
+        case 'placeholder': return hasAttribute.call(el, 'placeholder');
+        case 'label': return hasAttribute.call(el, 'aria-label') || hasAttribute.call(el, 'aria-labelledby') || 'labels' in el;
         default: return (roleOf(el, tag) ?? '') === candidates.role;
       }
     };
@@ -2220,7 +2222,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       let index = parent;
       // An element the walk does not read (a `<title>`, a `<col>`, a canvas's fallback content) is still one a CSS
       // selector or a test id names, as a browser's own locator finds it: it is listed when a locator asks for it.
-      if (!unread || keep?.has(el) === true || el.hasAttribute(options.testIdAttribute)) {
+      if (!unread || keep?.has(el) === true || hasAttribute.call(el, options.testIdAttribute)) {
         if (visited >= maxNodes) {
           truncated = true;
           return;
