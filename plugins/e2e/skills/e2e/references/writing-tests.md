@@ -392,8 +392,9 @@ model (else `MODEL_UNAVAILABLE`, topic `agent`); `request` for HTTP calls;
 `platform` (`web`, `ios`, `android`, or an engine's label); `services`, the
 values the config's services yield (topic `setup`); `session` only in `test.setup`. `app`
 opens and closes the app (`open()`, `close()`); `screen` opens a URL or deep
-link (`navigate(url)`), goes `back()`, and takes screenshots. Navigation and
-back reject with `UNSUPPORTED_CAPABILITY` on Electron and desktop.
+link (`navigate(url)`), goes `back()`, and takes screenshots. Electron supports
+`back()` but rejects `navigate()` with `UNSUPPORTED_CAPABILITY`. Desktop
+rejects both.
 `screen.startRecording()` and `screen.stopRecording()` record the active
 screen across tab or window changes. Set `video: 'off'` for manual recording.
 Full reference: docs/fixtures.mdx, docs/reference/app.mdx,

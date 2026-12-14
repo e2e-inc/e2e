@@ -665,7 +665,7 @@ export class ElectronSurface {
 
   // --- history ---
 
-  /** The agent goes to the previous history entry of the window the operation goes to, when it has one. */
+  /** Goes to the previous history entry of the named window and waits for it to load. */
   async back(operation: EngineCall): Promise<void> {
     const window = this.requireWindow(operation);
     await this.act(operation, 'back', window, async (budget) => {

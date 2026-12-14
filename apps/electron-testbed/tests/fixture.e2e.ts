@@ -82,13 +82,21 @@ test.describe('the app not running', () => {
   test('refuses screen reads before app.open()', async ({ screen }) => {
     expect(await failure(screen.url())).toMatchObject({ code: 'APP_NOT_OPEN', message: expect.stringContaining('the app is not running: open it with app.open()') });
     expect(await failure(screen.navigate('/orders'))).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-    expect(await failure(screen.back())).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
 });
 
 test.describe('screen.keyboard and a window\'s page', () => {
   test.beforeEach(async ({ app }) => {
     await app.open();
+  });
+
+  test('waits for the previous page in the window history', async ({ app, screen }) => {
+    const first = await screen.url();
+    await app.evaluate(() => (globalThis as unknown as { testbedOpen: (page: string) => Promise<void> }).testbedOpen('controls.html'));
+    expect(await screen.url()).toMatch(/controls\.html$/);
+    await screen.back();
+    expect(await screen.url()).toBe(first);
+    expect(await screen.title()).toBe('Sign In');
   });
 
   test('types and presses into whatever holds focus, with a held modifier', async ({ screen }) => {

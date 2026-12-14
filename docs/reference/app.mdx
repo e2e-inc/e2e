@@ -144,18 +144,19 @@ await app.open();
 ## Migration
 
 In `e2e` 0.27.0, `app.open()` takes options. Passing a path at runtime
-throws `INVALID_ARGUMENT`. Web, BiDi, and mobile support `screen.navigate()`
-and `screen.back()`. Electron and desktop reject both with `UNSUPPORTED_CAPABILITY`.
+throws `INVALID_ARGUMENT`. Electron and desktop reject `screen.navigate()`
+with `UNSUPPORTED_CAPABILITY`. Desktop also rejects `screen.back()`.
 
-On a browser, `screen` stays on the first tab. To navigate or go back on a
-different tab, call the method on its screen from `context.screens()`.
+On a browser, `screen` stays on the first tab. For another tab, call
+`navigate()` or `back()` on the screen returned by `context.waitForScreen()`
+or `context.newScreen()`, or pick one from `context.screens()`.
 
 | Removed from `App` | Replacement |
 | --- | --- |
-| `app.open(path)` | [`screen.navigate(path)`](/reference/screen#screen-navigate) on web, BiDi, and mobile. |
+| `app.open(path)` (active tab in a browser) | [`screen.navigate(path)`](/reference/screen#screen-navigate) on web, BiDi, and mobile. |
 | `app.restart()` | `app.open({ restart: true })` |
 | `app.clearState()` | [`context.storage.clear()`](/reference/context#storage), then `app.open()` |
-| `app.back()` | [`screen.back()`](/reference/screen#screen-back) on web, BiDi, and mobile. Electron has no replacement. |
+| `app.back()` (active tab in a browser) | [`screen.back()`](/reference/screen#screen-back) on web, BiDi, Electron, and mobile. |
 | `app.screenshot()` | [`screen.screenshot()`](/reference/screen#screen-screenshot) |
 | `app.startRecording()` | [`screen.startRecording()`](/reference/screen#screen-startrecording) |
 | `app.stopRecording()` | [`screen.stopRecording()`](/reference/screen#screen-stoprecording) |

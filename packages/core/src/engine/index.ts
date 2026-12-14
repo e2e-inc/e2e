@@ -892,9 +892,7 @@ export type EngineExtension<
    * screen gets `info.id` `FIRST_SCREEN`, with `first` set. Other members may
    * not shadow core ones (`INVALID_CONFIG`), `keyboard` included: it has
    * a hook of its own. An engine may specialize `navigate` or `back`
-   * here, or set one to `null` to refuse it to tests with
-   * `UNSUPPORTED_CAPABILITY` while the agent keeps the hook; an expectation surface attached with `expectable` comes along, so
-   * `expect(screen)` reaches it.
+   * here. Attach an expectation surface with `expectable` for `expect(screen)`.
    */
   readonly screen?: (screen: Screen, info: EngineScreen, step: EngineStepFactory) => Record<string, unknown>;
   /**

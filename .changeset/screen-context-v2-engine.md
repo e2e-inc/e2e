@@ -6,8 +6,6 @@
 
 Use `OperationQueue` to serialize operations, `guardKeyboard` to reject secrets, `timeoutOption` to validate timeouts, and `navigationLabel` to omit URL credentials, queries, and fragments from step labels. Import them from `@e2e-dev/core/engine` or `e2e/engine`.
 
-Set `navigate` or `back` to `null` in `EngineExtension.screen` to refuse it to tests with `UNSUPPORTED_CAPABILITY` while the agent keeps the hook.
-
 #### Migration
 
 - Accept `ScreenScope` in `EngineSessionHandle.extend`, `customLocator`, and `scopeScreen`. A scope provides queries without whole-screen actions.

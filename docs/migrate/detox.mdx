@@ -146,7 +146,7 @@ test('shows the home screen', async ({ app, agent, screen }) => {
 | `device.launchApp()` in `beforeAll` | `await app.open()` at the start of each test, which launches the app fresh |
 | `device.launchApp({ newInstance: false })` | `app.open()` |
 | `device.launchApp({ launchArgs, permissions })` | `app.open({ restart: true, launchArguments, permissions })` |
-| `device.resetAppState()` | `context.storage.clear()`, then `app.open()`. On a physical iPhone, `app.install(path, { reinstall: true })` |
+| `device.resetAppState()` | `await context.storage.clear()`, then `await app.open()`. On a physical iPhone, `app.install(path, { reinstall: true })` |
 | `device.launchApp({ delete: true })` | `app.install(path, { reinstall: true })`, then `app.open()` |
 | `device.uninstallApp()` | `app.uninstall(id)`; without an id, the pinned app |
 | `device.launchApp({ url })`, `device.openURL({ url })` | `screen.navigate(url)` |
@@ -186,7 +186,7 @@ on purpose.
 | --- | --- |
 | `.toBeVisible(50)`, and the 75% default | `.toBeVisible()` checks the platform's flag, not the area. Compare `.boundingBox()` |
 | `web.element(by.web.cssSelector('x'))` | The WebView's accessibility text and labels, or an `agent.act` goal |
-| `device.resetContentAndSettings()` | `context.storage.clear()`, then `context.clearKeychain()` on iOS, then `app.open()` |
+| `device.resetContentAndSettings()` | `await context.storage.clear()`, then `await context.clearKeychain()` on iOS, then `await app.open()` |
 | `.toHaveValue(v)` on a non-editable Android node whose value repeats its label | `.toHaveText(v)` |
 | `device: { type, os }`, `headless`, `bootArgs` | Create and boot the device in a CI step |
 

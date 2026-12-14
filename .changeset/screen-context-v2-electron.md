@@ -8,7 +8,7 @@
 
 Use `app.open({ restart: true })` to restart. Replace `app.clearState()` with `context.storage.clear()`, then `app.open()`. Take screenshots and control recordings through `screen`.
 
-Replace `context.launch()` or `electron.launch()` with `app.open()`. Use `ElectronAppOpenOptions` for launch options, `app.evaluate()` for the main process, `app.menu`, and `app.userDataDir`. Register dialogs and wait for downloads on `context`. Use the absolute `path` returned by `context.waitForDownload()` in place of the removed `absolutePath`.
+Replace `context.launch()` or `electron.launch()` with `app.open()`. Use `ElectronAppOpenOptions` for launch options. Register dialogs and wait for downloads on `context`.
 
 `app.open({ launchArguments, env, cwd })` overrides apply to one launch. After a close or restart, pass them again or the target's defaults apply.
 
@@ -24,4 +24,14 @@ Replace `context.launch()` or `electron.launch()` with `app.open()`. Use `Electr
   });
 ```
 
-Replace `context.windows()` and `context.waitForWindow()` with `context.screens()` and `context.waitForScreen()`. Move `context.evaluate()`, `context.menu`, and `context.userDataDir` to `app`. Electron has no replacement for `app.back()`. Each screen has its own `keyboard`, `mouse`, `evaluate()`, and `waitForURL()`. Call `activate()` to switch the agent to that window. On Electron, `screen.navigate()` and `screen.back()` reject with `UNSUPPORTED_CAPABILITY`.
+| Removed | Replacement |
+| --- | --- |
+| `app.back()` | `screen.back()` on the window you want |
+| `context.windows()` | `context.screens()` |
+| `context.waitForWindow()` | `context.waitForScreen()` |
+| `context.evaluate()` | `app.evaluate()` in the main process |
+| `context.menu` | `app.menu` |
+| `context.userDataDir` | `app.userDataDir` |
+| `absolutePath` on a download from `context.waitForDownload()` | `path`, which is absolute |
+
+Each screen has its own `keyboard`, `mouse`, `evaluate()`, and `waitForURL()`. Call `activate()` to switch the agent to that window. Electron rejects `screen.navigate()` with `UNSUPPORTED_CAPABILITY`.

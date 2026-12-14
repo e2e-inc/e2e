@@ -11,7 +11,6 @@ import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { openInitialApp } from '@e2e-dev/core/lib/run/app';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { createFixtures } from '@e2e-dev/core/lib/run/fixtures';
-import { refusesMember } from '@e2e-dev/core/lib/run/screen-lifecycle';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { WorkerModels } from '@e2e-dev/core/lib/run/worker-models';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
@@ -714,10 +713,20 @@ describe('app steering hooks', () => {
     const { fixtures, steps } = await runtime(engineOf({ navigate }));
     await expect(Reflect.apply(fixtures.app.open, fixtures.app, ['myapp://user:secret@example/test'])).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT',
-      message: 'app.open() takes options, not a path: open one with screen.navigate(path)',
+      message: 'app.open() takes an options object, not a path: open one with screen.navigate(path)',
     });
     expect(navigate).not.toHaveBeenCalled();
     expect(steps.all()).toEqual([]);
+  });
+
+  it('rejects a path without suggesting navigation on an engine that only launches apps', async () => {
+    const openApp = vi.fn(async () => undefined);
+    const { fixtures } = await runtime(engineOf({ openApp }));
+    await expect(Reflect.apply(fixtures.app.open, fixtures.app, ['/x'])).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: 'app.open() takes an options object, not a path',
+    });
+    expect(openApp).not.toHaveBeenCalled();
   });
 
   it('keeps URL credentials out of navigation steps, unreachable errors and their causes', async () => {
@@ -803,24 +812,6 @@ describe('app steering hooks', () => {
     await expect(fixtures.screen.back()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(String((refused as Error).message)).not.toContain('linkBase');
     expect(calls).toEqual([]);
-  });
-
-  it('refuses screen.back() on a frozen screen extension', async () => {
-    const members = Object.freeze({ back: null });
-    const { fixtures } = await runtime(engineOf({ extend: () => ({ screen: () => members }) }));
-    expect(refusesMember(fixtures.screen, 'back')).toBe(true);
-    await expect(fixtures.screen.back()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-  });
-
-  it('refuses screen.back() to tests as a step when the engine sets it to null, and says so to the test lines', async () => {
-    const back = vi.fn(async () => undefined);
-    const { fixtures, steps } = await runtime(engineOf({ back, extend: () => ({ screen: () => ({ back: null }) }) }));
-    expect(refusesMember(fixtures.screen, 'back')).toBe(true);
-    expect(refusesMember(fixtures.screen, 'navigate')).toBe(false);
-    await expect(fixtures.screen.back()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: 'screen.back() is unavailable on this target' });
-    expect(back).not.toHaveBeenCalled();
-    expect(steps.all().map((step) => [step.api, step.error?.code])).toEqual([['screen.back', 'UNSUPPORTED_CAPABILITY']]);
-    expect(refusesMember((await runtime(engineOf({ back }))).fixtures.screen, 'back')).toBe(false);
   });
 
   it('app.open() on an engine with no relaunch hook is UNSUPPORTED_CAPABILITY and says why', async () => {

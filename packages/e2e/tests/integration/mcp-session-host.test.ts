@@ -684,11 +684,13 @@ describe('SessionHost', { timeout: 60_000 }, () => {
   });
 
   it("gives run_code an engine's deprecated alias by name and its members through context, and lists none of core's own", async () => {
-    const fake = createFakeEngine({ screens: { open: true }, extend: () => () => ({ context: { default: 'kept', 'my-api': 'kept too', gadget: 'gadget' }, aliases: { device: { name: 'device' } } }) });
+    const fake = createFakeEngine({ screens: { open: true }, extend: () => () => ({ screen: () => ({ advance: () => 5 }), context: { default: 'kept', 'my-api': 'kept too', gadget: 'gadget' }, aliases: { device: { name: 'device' } } }) });
     const coded = host(() => fake);
     const opened = await coded.open({});
     const line = /^ {2}context: a test body's context: (.*); what the engine adds: (.*)\.$/m.exec(opened);
     expect(opened).toMatch(/^  screen: .*startRecording\(options\?\), stopRecording\(\)/m);
+    expect(opened).toMatch(/^  screen: .*navigate\(url\).*advance\(\)/m);
+    expect(opened).not.toMatch(/^  screen: .*\b(back|waitForURL)\(/m);
     expect(line?.[1]).toBe('platform, metadata, app, screen, storage, screens(), waitForScreen(), newScreen()');
     expect(line?.[2]?.split(', ').toSorted()).toEqual(['default', 'gadget', 'my-api']);
     const id = sessionId(opened);

@@ -15,8 +15,6 @@ import { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import { describeExpression } from '@e2e-dev/core/lib/locator/expression';
-import { refuseNullMembers, refusesMember } from '@e2e-dev/core/lib/run/screen-lifecycle';
-import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { locateQuery } from '../../src/session-tools/catalog.ts';
 import { navigationLine, nodeQueries, SessionTestLines } from '../../src/session-tools/test-lines.ts';
 import { invokeTool } from '../../src/session-tools/tools.ts';
@@ -85,8 +83,6 @@ async function harness(options: {
   /** The verbs the target declares; the whole grammar by default. */
   readonly verbs?: readonly ExecutorVerb[];
   readonly platform?: string;
-  /** Navigation members the engine refuses to tests. */
-  readonly members?: { readonly navigate?: null; readonly back?: null };
   readonly appBase?: { readonly href: string; readonly origin: string };
 }): Promise<Harness> {
   let root: Fake = { id: 'root', role: 'document', name: 'Page', y: 0, children: options.screen };
@@ -115,7 +111,6 @@ async function harness(options: {
   const context: StepExecutorContext = { ...base, target: { ...base.target, platform: options.platform ?? base.target.platform }, actions, observe };
   let resolves = 0;
   const presenter = new ScreenPresenter();
-  const members = refuseNullMembers(options.members ?? {}, new StepRecorder('attempt'));
   const lines = new SessionTestLines({
     query: locateQuery,
     resolve: async (expression: LocatorExpression): Promise<readonly SemanticNode[]> => {
@@ -128,7 +123,6 @@ async function harness(options: {
       return shot === undefined ? undefined : imagePointToViewport({ x, y }, shot.pixels, shot.viewport);
     },
     appBase: options.appBase ?? { href: 'http://127.0.0.1:4100/', origin: 'http://127.0.0.1:4100' },
-    refusesMember: (name) => refusesMember(members, name),
     fills: { credentials: [{ name: 'admin', username: 'ada@example.test', password: 'admin.password' }], secrets: ['apiKey'] },
     hasAgent: options.hasAgent,
   });
@@ -593,23 +587,7 @@ describe('SessionTestLines', () => {
     expect(session.lines.draft()).toContain('await screen.back();');
   });
 
-  it('omits back where the engine refuses screen.back() to tests and only the agent can go back', async () => {
-    const session = await harness({ screen: [], matches: {}, verbs: ['back'], members: { back: null } });
-    expect(await session.run('back', {})).toContain('No test line');
-    expect(session.lines.draft()).not.toContain('await screen.back();');
-  });
-
-  it('omits both opening and later navigation when the engine sets navigate to null', async () => {
-    const session = await harness({ screen: [], matches: {}, verbs: ['navigate', 'back'], members: { navigate: null } });
-    session.lines.opened('/settings');
-    expect(await session.run('navigate', { url: 'http://127.0.0.1:4100/orders' })).toContain('No test line');
-    await session.run('back', {});
-    const draft = session.lines.draft();
-    expect(draft).not.toContain('await screen.navigate(');
-    expect(draft).toContain('await screen.back();');
-  });
-
-  it('drafts screen.back() by what the engine refuses, not by its platform label', async () => {
+  it('drafts screen.back() by the declared verb, not by its platform label', async () => {
     const session = await harness({ screen: [], matches: {}, verbs: ['back'], platform: 'electron' });
     await session.run('back', {});
     expect(session.lines.draft()).toContain('await screen.back();');

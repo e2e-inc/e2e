@@ -88,27 +88,49 @@ interface Ended {
 
 /** What `run_code`'s code may call, as the session's opening and the tool's description both spell it. */
 export function runCodeApi(session: RunCodeSession): readonly string[] {
-  return [...RUN_CODE_API, contextLine(session)];
-}
-
-/** What `context` holds: the core members, the window ones where the engine has screens, and what the engine adds, read off the context itself. */
-function contextLine(session: RunCodeSession): string {
   let context: object | undefined;
   let members: readonly string[] = [];
+  let screen: readonly string[] = [];
   try {
-    context = session.attempt(undefined).fixtures.context;
+    const attempt = session.attempt(undefined);
+    context = attempt.fixtures.context;
     members = contextMembers(context);
+    // Core puts both navigation methods on every screen, even when the handle lacks the verb.
+    screen = Object.entries(Object.getOwnPropertyDescriptors(attempt.fixtures.screen))
+      .filter(([name]) => (name !== 'navigate' && name !== 'back') || attempt.session.verbs.has(name))
+      .map(([name, descriptor]) => SCREEN_HINTS.get(name) ?? (typeof descriptor.value === 'function' ? `${name}()` : name));
   } catch {
     // Members that cannot be built now fail where the code first calls one, with their own error.
   }
   const windows = ['screens', 'waitForScreen', 'newScreen'].filter((name) => context !== undefined && name in context).map((name) => `${name}()`);
   const core = ['platform', 'metadata', 'app', 'screen', 'storage', ...windows].join(', ');
-  return `context: a test body's context: ${core}${members.length === 0 ? '' : `; what the engine adds: ${members.join(', ')}`}.`;
+  return [
+    'These are the objects an e2e test body gets; there is no page.',
+    ...(screen.length === 0 ? [] : [`screen: ${screen.join(', ')}. The getBy* queries return locators.`]),
+    ...RUN_CODE_API,
+    `context: a test body's context: ${core}${members.length === 0 ? '' : `; what the engine adds: ${members.join(', ')}`}.`,
+  ];
 }
 
+const SCREEN_HINTS = new Map([
+  ['getByRole', 'getByRole(role, name?)'],
+  ['getByLabel', 'getByLabel(text)'],
+  ['getByText', 'getByText(text)'],
+  ['getByPlaceholder', 'getByPlaceholder(text)'],
+  ['getByTestId', 'getByTestId(id)'],
+  ['getByDisplayValue', 'getByDisplayValue(value)'],
+  ['scrollUntilVisible', 'scrollUntilVisible(locator)'],
+  ['scrollTo', "scrollTo('bottom')"],
+  ['swipe', "swipe({ direction: 'down' })"],
+  ['tapAt', 'tapAt({ x, y })'],
+  ['keyboard', 'keyboard.type(text), keyboard.press(key)'],
+  ['screenshot', 'screenshot(label?)'],
+  ['startRecording', 'startRecording(options?)'],
+  ['navigate', 'navigate(url)'],
+  ['waitForURL', 'waitForURL(url)'],
+]);
+
 const RUN_CODE_API: readonly string[] = [
-  'These are the objects an e2e test body gets; there is no page.',
-  "screen: getByRole(role, name?), getByLabel(text), getByText(text), getByPlaceholder(text), getByTestId(id), getByDisplayValue(value), each returning a locator; scrollUntilVisible(locator), scrollTo('bottom'), swipe({ direction: 'down' }), tapAt({ x, y }), tree(), keyboard.type(text), keyboard.press(key), screenshot(label?), startRecording(options?), stopRecording(); on a browser or a device navigate(url) and back(), on a browser url() and waitForURL(url) too.",
   "locator: the same getBy* queries, filter({ has: locator }), or(locator), first(), last(), nth(i); actions tap(), click(), doubleTap(), longPress(), fill(text), pressSequentially(text), clear(), press(key), check(), uncheck(), selectOption(value), hover(), dragTo(locator), scrollIntoView(), swipe({ direction: 'down' }), scrollUntilVisible(locator), scrollTo('bottom'), waitFor(), screenshot(label?); reads textContent(), allTextContents(), count(), inputValue(), getAttribute(name), isVisible(), isHidden(), isEnabled(), isDisabled(), isChecked(), boundingBox().",
   'expect(locator): toBeVisible, toBeHidden, toBeEnabled, toBeDisabled, toBeEditable, toBeChecked, toHaveText, toContainText, toHaveValue, toHaveAttribute, toHaveCount, toHaveAccessibleName, toHaveRole, with .not. expect(screen): the matchers its engine attaches, such as toHaveURL and toHaveTitle on a browser. expect(value): toBe, toEqual, toContain, toMatch, toHaveLength, toBeGreaterThan, toBeLessThan, toBeTruthy.',
   'app: open(), open({ restart: true }), close(). context: storage.get(), storage.set(blob), storage.clear(); the last two leave the app closed until app.open().',

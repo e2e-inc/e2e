@@ -18,7 +18,7 @@ import { createScreen, type ScreenContext } from '../locator/screen.ts';
 import type { ActionOptions, Agent, App, Keyboard, Screen, ScreenMatcher, TestContext, TestWindowContext, WindowScreen } from '../types.ts';
 import type { Context, ContextStorage } from '../types/context.ts';
 import type { AppLifecycle } from './app.ts';
-import { pinnedEngine, refuseNullMembers, screenLifecycle } from './screen-lifecycle.ts';
+import { pinnedEngine, screenLifecycle } from './screen-lifecycle.ts';
 import { redactOpening } from './redact-opening.ts';
 
 /** What makes the contexts of one test beside its own, for `context.create()`. */
@@ -164,7 +164,7 @@ function buildScreen<Built extends Screen>(
     screenLifecycle(() => lifecycle(context.engine)),
     window,
   );
-  return extension.members === undefined ? screen : addMembers(screen, refuseNullMembers(extension.members(screen), context.steps), 'screen');
+  return extension.members === undefined ? screen : addMembers(screen, extension.members(screen), 'screen');
 }
 
 /**

@@ -555,9 +555,12 @@ describe('DesktopSurface: the launch wait', () => {
   });
 
   it('waits for a readable window again after a failed open left the process running', async () => {
-    const { surface } = await startedSurface({ listWindows: [windows(() => [{ id: 'w-mine', is_focused: true, accessible: false }])] });
-    // Exercise the readable-window wait independently of elapsed fake time during process cleanup.
-    const open = () => onFakeClock(() => surface.openApp({ ...operation(), timeoutMs: 120_000 }));
+    // Keep the same process alive so waiting for a real child to exit cannot consume the fake clock's budget.
+    const { surface } = await startedSurface({
+      runningCopies: [runningCopy()],
+      listWindows: [windows(() => [{ id: 'w-mine', is_focused: true, accessible: false }])],
+    }, { options: { attach: true } });
+    const open = () => onFakeClock(() => surface.openApp({ ...operation(), timeoutMs: 15_000 }));
     await expect(open()).rejects.toThrow(/window cannot be read/);
     await expect(open()).rejects.toThrow(/window cannot be read/);
   });

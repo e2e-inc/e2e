@@ -100,8 +100,6 @@ export interface TestLineOptions {
   readonly pointOf?: ((x: number, y: number) => ViewportPoint | undefined) | undefined;
   /** The app's base URL, which a navigation line is made relative to. */
   readonly appBase?: { readonly href: string; readonly origin: string } | undefined;
-  /** Whether the engine reserves a navigation action for the agent, read when the agent uses it. */
-  readonly refusesMember?: ((name: 'navigate' | 'back') => boolean) | undefined;
   /** The configured credentials and secrets a fill is written with. */
   readonly fills?: TestLineFills | undefined;
   /** The names `run_code` binds for the engine (`context`), which a line of its may use anywhere in it. */
@@ -225,14 +223,8 @@ export class SessionTestLines {
 
   /** Records the session's first navigation or launch. */
   opened(url?: string): void {
-    const plan = url === undefined ? { line: 'await app.open();' } : this.navigation(url);
-    this.entries.push({ tool: 'open_session', ...plan });
-  }
-
-  /** The test line for opening a URL, whether at session start or later. */
-  private navigation(url: string): LinePlan {
-    if (this.options.refusesMember?.('navigate') === true) return { reason: 'this engine does not support screen.navigate() in a test' };
-    return { line: navigationLine(url, this.options.appBase) };
+    const line = url === undefined ? 'await app.open();' : navigationLine(url, this.options.appBase);
+    this.entries.push({ tool: 'open_session', line });
   }
 
   /** Records the lines `run_code` ran and passed, as its recorder wrote them. */
@@ -441,9 +433,9 @@ export class SessionTestLines {
       case 'dismiss_keyboard':
         return { reason: 'a test hides the keyboard only when it covers the next control' };
       case 'navigate':
-        return this.navigation(stringField(input, 'url') ?? '');
+        return { line: navigationLine(stringField(input, 'url') ?? '', this.options.appBase) };
       case 'back':
-        if (!this.context?.target.verbs.has('back') || this.options.refusesMember?.('back') === true) return { reason: 'this engine does not support screen.back() in a test' };
+        if (!this.context?.target.verbs.has('back')) return { reason: 'this engine does not support screen.back() in a test' };
         return { line: 'await screen.back();' };
       case 'resize_viewport':
         return { reason: `set ${String(input['width'])}x${String(input['height'])} with the engine fixture's viewport call` };

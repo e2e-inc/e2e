@@ -17,7 +17,6 @@ import { createAttemptArtifacts, writeScreenshot, type AttemptArtifacts } from '
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { createEngineMembers } from '@e2e-dev/core/lib/run/fixtures';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
-import { refusesMember } from '@e2e-dev/core/lib/run/screen-lifecycle';
 import { sessionRecordings } from '@e2e-dev/core/lib/run/recordings';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import type { SessionCatalog } from '../../session-tools/catalog.ts';
@@ -484,7 +483,6 @@ export class HeldTestTools {
       attemptDir: runtime.artifacts.dir,
       recorder: attachment.recorder,
       fills: sessionFills(config),
-      refusesMember: (name) => refusesMember((codeAttempt ??= buildCodeAttempt()).fixtures.screen, name),
       attached: true,
       onActionFailed: (cause) => {
         const call = heldTestToolCallScope.getStore();

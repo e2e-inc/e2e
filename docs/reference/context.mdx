@@ -498,7 +498,8 @@ await agent.act('Pay with the saved card');
 | Member | Web, bidi | Electron | Desktop | Mobile |
 | --- | --- | --- | --- | --- |
 | `context.screens`, `context.waitForScreen` | yes | yes | yes | - |
-| `screen.navigate`, `screen.back` | yes | - | - | yes |
+| `screen.navigate` | yes | - | - | yes |
+| `screen.back` | yes | yes | - | yes |
 | `context.newScreen` | yes | - | - | - |
 | `title`, `isClosed`, `isActive`, `activate`, `close` on a screen | yes | yes | yes | - |
 | `url`, `waitForURL`, `evaluate` on a screen | yes | yes | - | - |
@@ -514,7 +515,7 @@ await agent.act('Pay with the saved card');
 A dash usually means a type error with the engine's `test` or
 [`createTest`](/reference/test#createtest). A few calls compile and fail at runtime.
 
-- `screen.navigate()` and `screen.back()` throw `UNSUPPORTED_CAPABILITY` on Electron and desktop.
+- `screen.navigate()` throws `UNSUPPORTED_CAPABILITY` on Electron and desktop. On desktop, `screen.back()` does too.
 - `context.storage.get()` and `context.storage.set()` throw `UNSUPPORTED_CAPABILITY` on Electron, desktop, and mobile.
 - `context.create({ session })` fails on Electron and mobile, where setup tests cannot save sessions.
 - `context.create()` fails on a web target without a fresh browser context.

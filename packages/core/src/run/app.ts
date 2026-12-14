@@ -127,7 +127,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
     async open(options) {
       if (typeof options === 'string') {
         const hint = engine.session.verbs.has('navigate') ? ': open one with screen.navigate(path)' : '';
-        throw new TestError('INVALID_ARGUMENT', `app.open() takes options, not a path${hint}`);
+        throw new TestError('INVALID_ARGUMENT', `app.open() takes an options object, not a path${hint}`);
       }
       if (options !== undefined && !isPlainObject(options)) throw new TestError('INVALID_ARGUMENT', 'app.open() takes an options object');
       if (options?.restart !== undefined && typeof options.restart !== 'boolean') throw new TestError('INVALID_ARGUMENT', 'app.open() option restart must be a boolean');

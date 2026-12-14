@@ -430,7 +430,8 @@ Available from `e2e` 0.27.0. These methods replace the old
 
 These drive the whole screen, so a locator and a frame scope don't have
 them. Every `Screen` has `navigate` and `back`. Web, bidi, and mobile support
-both. On Electron and desktop they reject with `UNSUPPORTED_CAPABILITY`.
+both. Electron supports `back` only. Desktop supports neither. Unsupported
+calls fail with `UNSUPPORTED_CAPABILITY`.
 
 Nothing opens the app on its own. A test calls
 [`app.open()`](/reference/app#open) or `screen.navigate()` first; every

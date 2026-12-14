@@ -19,16 +19,14 @@ import type { ElectronSurface } from './surface.ts';
 export type ElectronScreenMembers = Pick<ElectronScreen, 'url' | 'waitForURL' | 'locator' | 'evaluate' | 'reload' | 'keyboard' | 'mouse' | keyof Expectable<ElectronExpectation>>;
 
 /** Each member reads or acts on the screen's own window, which needs the app running: `app.open()` it first. */
-export function createScreenMembers(surface: ElectronSurface, screen: ScreenScope, step: EngineStepFactory): Omit<ElectronScreenMembers, 'keyboard'> & { readonly back: null } {
+export function createScreenMembers(surface: ElectronSurface, screen: ScreenScope, step: EngineStepFactory): Omit<ElectronScreenMembers, 'keyboard'> {
   const conditions = new WindowConditions(surface);
   // Read per call, by the screen the call names: the first window is another one after a relaunch.
   const evaluate = step({ name: 'screen.evaluate' }, async (call, fn: (arg: unknown) => unknown, arg: unknown) => {
     if (holdsSecret(arg)) throw new ConfigurationError('POLICY_DENIED', 'screen.evaluate cannot take a secret as its argument: fill it into a field with locator.fill');
     return await surface.evaluateInWindow(surface.screenWindow(call.screenId), fn, arg, call);
   });
-  const members: Omit<ElectronScreenMembers, 'keyboard' | keyof Expectable<ElectronExpectation>> & { readonly back: null } = {
-    // Refused to tests: the agent can still go back through the handle's `back`.
-    back: null,
+  const members: Omit<ElectronScreenMembers, 'keyboard' | keyof Expectable<ElectronExpectation>> = {
     mouse: createMouse(surface, step),
     url: step({ name: 'screen.url' }, async (call) => surface.screenWindow(call.screenId).page.url()),
     waitForURL: step(

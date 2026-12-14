@@ -27,7 +27,6 @@ import { allocateTargetPorts } from '../run/app-ports.ts';
 import { NO_HELD_TEST, type HeldTestAttachment } from '../run/step-attachment-wire.ts';
 import { SharedProcesses } from '@e2e-dev/core/lib/run/process-pool';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
-import { refusesMember } from '@e2e-dev/core/lib/run/screen-lifecycle';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { openStandaloneAttempt, type OneShotAttempt } from './attempt.ts';
 import { copyServiceValues, NO_SERVICES, startServices, type RunServices } from '../run/services.ts';
@@ -542,7 +541,6 @@ export class SessionHost {
         attemptDir: attempt.artifactsDir,
         recorder,
         appBase: target.app.base,
-        refusesMember: (name) => refusesMember(attempt.fixtures.screen, name),
         fills: sessionFills(config),
         testRan: test === undefined ? undefined : testLocation(test.pair.test),
         hasAgent: config.agent.model !== undefined || config.agent.executor !== undefined,

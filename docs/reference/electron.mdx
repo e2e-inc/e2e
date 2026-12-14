@@ -194,8 +194,9 @@ export default {
   the app quit. [`app.open({ restart: true })`](#open) relaunches on the
   same data, and `context.storage.clear()` empties it and leaves the app
   closed.
-- `screen.navigate()` and `screen.back()` reject with `UNSUPPORTED_CAPABILITY`.
-  The agent can still go back through a window's history.
+- [`screen.back()`](/reference/screen#screen-back) waits for the previous
+  page in that window's history. It fails with `ACTION_FAILED` if there
+  is no previous page. `screen.navigate()` rejects with `UNSUPPORTED_CAPABILITY`.
 
 | Throws | When |
 | --- | --- |
@@ -266,7 +267,7 @@ Available from `@e2e-dev/electron` 0.2.0. Use `app` to launch and close the
 app, access its data directory and menu, and run code in the main process.
 When migrating from `e2e` 0.26.1, replace the removed `electron` fixture with
 `app` for the process, `context` for shared events, and `screen` for a window.
-There is no Electron replacement for `app.back()`.
+Replace `app.back()` with `screen.back()` on the window you want.
 
 ```ts
 test('opens on saved settings', async ({ app, screen }) => {
