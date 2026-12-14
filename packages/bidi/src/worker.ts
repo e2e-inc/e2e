@@ -310,6 +310,8 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
       connection.send('session.subscribe', { events: EVENTS }),
       ...OPTIONAL_EVENTS.map((events) => connection.send('session.subscribe', { events: [...events] }).catch(() => undefined)),
       installPreloadScripts(connection),
+      // Grow Firefox's client window alongside session setup instead of stalling the first handle's open().
+      this.ensureWindowFits(this.options.viewport),
     ]);
     this.stopListening.push(
       connection.on('browsingContext.contextCreated', (info) => {
