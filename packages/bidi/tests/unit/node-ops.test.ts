@@ -571,9 +571,38 @@ describe('probeActionable', () => {
     await expect(nodeOp(asNode(button), 'probeActionable', [true, false])).resolves.toEqual({
       ok: true,
       point: { x: 100, y: 50 },
-      box: { x: 0, y: 0, width: 200, height: 420 },
+      ownBox: { x: 0, y: 0, width: 200, height: 420 },
     });
     expect(hitPoints).toEqual([[100, 50]]);
+  });
+
+  it('returns ownBox: null when a zero-size checkbox is drawn only by its label', async () => {
+    stubFrames();
+    const checkbox = new FakeCheckbox(doc);
+    Object.assign(checkbox, {
+      closest: () => null,
+      hasAttribute: () => false,
+      matches: () => false,
+      contains: () => false,
+      checkVisibility: () => true,
+    });
+    const label = new FakeLabel(doc);
+    label.rect = { left: 100, top: 50, width: 40, height: 20 };
+    Object.assign(label, {
+      assignedSlot: null,
+      parentNode: null,
+      control: checkbox,
+      closest: (selector: string) => (selector === 'label' ? label : null),
+      contains: () => false,
+    });
+    checkbox.labels = [label];
+    vi.stubGlobal('getComputedStyle', () => ({ display: 'block', visibility: 'visible', position: 'static', overflowX: 'visible', overflowY: 'visible' }));
+    Object.assign(doc, { elementFromPoint: () => label });
+    await expect(nodeOp(asNode(checkbox), 'probeActionable', [true, false])).resolves.toEqual({
+      ok: true,
+      point: { x: 120, y: 60 },
+      ownBox: null,
+    });
   });
 });
 

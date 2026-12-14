@@ -250,12 +250,12 @@ async function waitReady<K extends ReadinessCheck>(target: WaitTarget, check: K,
  * for a frame, still enabled then, and the topmost thing at its centre (or a
  * label for it).
  */
-async function actionableTarget(target: WaitTarget, enabled: boolean): Promise<{ readonly point: ViewportPoint; readonly box: Box }> {
+async function actionableTarget(target: WaitTarget, enabled: boolean): Promise<{ readonly point: ViewportPoint; readonly ownBox: Box | null }> {
   let reason = 'it never became actionable';
-  let foundTarget: { readonly point: ViewportPoint; readonly box: Box } | undefined;
+  let foundTarget: { readonly point: ViewportPoint; readonly ownBox: Box | null } | undefined;
   let covered = false;
   const topLevel = target.home.context === target.home.tab.context;
-  const probe = async (): Promise<{ readonly point: ViewportPoint; readonly box: Box } | string> => {
+  const probe = async (): Promise<{ readonly point: ViewportPoint; readonly ownBox: Box | null } | string> => {
     // After a read where something covered the element, it is scrolled to the centre, clear of sticky chrome at an edge.
     const recenter = covered;
     covered = false;
@@ -271,14 +271,14 @@ async function actionableTarget(target: WaitTarget, enabled: boolean): Promise<{
       covered = checked.covered === true;
       return checked.reason;
     }
-    if (topLevel) return { point: checked.point, box: checked.box };
+    if (topLevel) return { point: checked.point, ownBox: checked.ownBox };
     const offset = await target.home.tab.offsetOf(target.home.context, checked.point);
     if (offset === undefined) throw stale('the frame the element is in went away');
     if (!offset.hit) {
       covered = true;
       return 'the frame it is in is hidden, or something covers the frame there';
     }
-    return { point: whole({ x: checked.point.x + offset.x, y: checked.point.y + offset.y }), box: checked.box };
+    return { point: whole({ x: checked.point.x + offset.x, y: checked.point.y + offset.y }), ownBox: checked.ownBox };
   };
   await pollCondition({
     deadline: target.deadline,
@@ -549,7 +549,8 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
 
 async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
   const target = await actionableTarget(step, false);
-  await swipe(step.budget, step.home.tab, target.point, target.box, action);
+  if (target.ownBox === null) throw notActionable('the element has no box on screen to swipe');
+  await swipe(step.budget, step.home.tab, target.point, target.ownBox, action);
 }
 
 /** Scrolls the node's container to an edge, then waits for it to stay there, as content that loads on reaching the edge may move it. */

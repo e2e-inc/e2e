@@ -95,7 +95,7 @@ function replacedCheckbox(): (name: string) => PageAnswer {
       return { value: { kind: 'toggle' } };
     }
     const answers: Record<string, unknown> = {
-      probeActionable: { ok: true, point: { x: 20, y: 20 }, box: { x: 10, y: 10, width: 20, height: 20 } },
+      probeActionable: { ok: true, point: { x: 20, y: 20 }, ownBox: { x: 10, y: 10, width: 20, height: 20 } },
     };
     return { value: answers[name] ?? null };
   };
@@ -132,7 +132,7 @@ function boxes(next: () => { x: number; y: number; moving: boolean }, enabled: (
       if (!enabled()) return { value: { ok: false, reason: 'it is disabled' } };
       const { x, y, moving } = next();
       if (moving) return { value: { ok: false, reason: 'it is still moving' } };
-      return { value: { ok: true, point: { x: x + 10, y: y + 10 }, box: { x, y, width: 20, height: 20 } } };
+      return { value: { ok: true, point: { x: x + 10, y: y + 10 }, ownBox: { x, y, width: 20, height: 20 } } };
     }
     return { value: null };
   };
@@ -269,7 +269,7 @@ describe('dragTo', () => {
         const opName = name.value === 'op' ? String(args[1]) : name.value;
         let value: unknown = null;
         if (opName === 'probeActionable' && context === 'iframe-1') {
-          value = { ok: true, point: { x: 100, y: 50 }, box: { x: 0, y: 0, width: 200, height: 420 } };
+          value = { ok: true, point: { x: 100, y: 50 }, ownBox: { x: 0, y: 0, width: 200, height: 420 } };
         } else if (opName === 'frameBox') {
           frameChecks.push(args);
           value = { x: 10, y: 20, hit: true };
@@ -288,6 +288,19 @@ describe('dragTo', () => {
     await performOnNode({ projectRoot: '.', home: () => home }, home, { kind: 'tap' }, budgetFor('tap'));
     expect(frameChecks).toEqual([['#tall', 100, 50]]);
     expect(pointer(inputs)).toEqual(['move 110,70', 'pointerDown', 'pointerUp']);
+  });
+
+  it('rejects swipe on a boxless control drawn only by its label', async () => {
+    const { tab, inputs } = scriptedTab(
+      (name) => ({ value: name === 'probeActionable' ? { ok: true, point: { x: 120, y: 60 }, ownBox: null } : null }),
+      () => ({ type: 'null' }),
+    );
+    const home = { tab, context: 'top', pageId: 'n1' };
+    await expect(performOnNode({ projectRoot: '.', home: () => home }, home, { kind: 'swipe', direction: 'down' }, budgetFor('swipe'))).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      message: expect.stringMatching(/no box on screen to swipe/),
+    });
+    expect(inputs).toEqual([]);
   });
 });
 

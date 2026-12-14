@@ -19,9 +19,13 @@ export interface WantedOption {
   readonly index?: number;
 }
 
-/** Result of `probeActionable`: the viewport point and box ready for a pointer gesture, or why it cannot be acted on yet. */
+/** Result of `probeActionable`: the viewport point and the element's own box (null when drawn only by a label), or why it cannot be acted on yet. */
 type ActionableProbe =
-  | { readonly ok: true; readonly point: { readonly x: number; readonly y: number }; readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } }
+  | {
+      readonly ok: true;
+      readonly point: { readonly x: number; readonly y: number };
+      readonly ownBox: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
+    }
   | { readonly ok: false; readonly reason: string; readonly covered?: true };
 
 /** Outcome of a combined `fillValue` operation on an editable element. */
@@ -609,7 +613,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const centre = { x: Math.round(left + (right - left) / 2), y: Math.round(top + (bottom - top) / 2) };
       const hit = ops.hitTest(centre.x, centre.y);
       if (!hit.ok) return { ok: false, reason: hit.reason, covered: true };
-      return { ok: true, point: centre, box };
+      return { ok: true, point: centre, ownBox: ops.box() };
     },
     fillValue(value) {
       const set = ops.setValue(value);
