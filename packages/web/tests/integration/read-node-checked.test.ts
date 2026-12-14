@@ -164,7 +164,7 @@ describe('checked and selected', () => {
   });
 
   it.each(['checkbox', 'radio'])('reads an adopted native %s from the control in node reads and observations', async (type) => {
-    await page.setContent('<iframe></iframe>');
+    await page.setContent('<iframe srcdoc="<!doctype html><body></body>"></iframe>');
     await page.evaluate((kind) => {
       const source = document.querySelector('iframe')!.contentDocument!;
       for (const [id, checked, aria] of [
@@ -203,7 +203,7 @@ describe('checked and selected', () => {
   it('reads a non-HTML input by its ARIA state rather than a checked property', async () => {
     await page.setContent('<svg><input role="checkbox" aria-checked="false" data-testid="svg-input" /></svg>');
     const input = page.getByTestId('svg-input');
-    await input.evaluate((el) => { Object.assign(el, { checked: true }); });
+    await input.evaluate((el) => { Object.assign(el, { type: 'checkbox', checked: true }); });
     const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' as const } };
     expect((await input.evaluate(readSemanticsFunction<typeof options.mode>, options)).states.checked).toBe(false);
   });
