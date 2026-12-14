@@ -71,6 +71,8 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
   readonly foreground: Foreground;
   /** Largest Firefox client-window size confirmed so far; reset on relaunch. */
   private windowSize: { width: number; height: number } | undefined;
+  /** Serializes Firefox client-window queries and resizes so concurrent handles never undo a larger enlargement. */
+  private windowResize: Promise<void> = Promise.resolve();
 
   private constructor(
     readonly options: ResolvedBidiOptions,
@@ -181,17 +183,27 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
     const needWidth = viewport.width + FIREFOX_CHROME_WIDTH;
     const needHeight = viewport.height + FIREFOX_CHROME_HEIGHT;
     if (this.windowSize !== undefined && this.windowSize.width >= needWidth && this.windowSize.height >= needHeight) return;
-    const connection = this.connection();
-    const clientWindows = (await connection.send('browser.getClientWindows', {}).catch(() => undefined))?.clientWindows ?? [];
-    const win = clientWindows.find((each) => each.active) ?? clientWindows[0];
-    if (win === undefined) return;
-    const width = Math.max(win.width, this.windowSize?.width ?? 0, needWidth);
-    const height = Math.max(win.height, this.windowSize?.height ?? 0, needHeight);
-    if (width > win.width || height > win.height) {
-      const resized = await connection.send('browser.setClientWindowState', { clientWindow: win.clientWindow, state: 'normal', width, height }).then(() => true, () => false);
-      if (!resized) return;
-    }
-    this.windowSize = { width, height };
+    const run = this.windowResize.then(async () => {
+      if (this.windowSize !== undefined && this.windowSize.width >= needWidth && this.windowSize.height >= needHeight) return;
+      const connection = this.connection();
+      const clientWindows = (await connection.send('browser.getClientWindows', {}).catch(() => undefined))?.clientWindows ?? [];
+      const win = clientWindows.find((each) => each.active) ?? clientWindows[0];
+      if (win === undefined) return;
+      const width = Math.max(win.width, this.windowSize?.width ?? 0, needWidth);
+      const height = Math.max(win.height, this.windowSize?.height ?? 0, needHeight);
+      if (width > win.width || height > win.height) {
+        const state = await connection.send('browser.setClientWindowState', { clientWindow: win.clientWindow, state: 'normal', width, height }).catch(() => undefined);
+        if (state === undefined) return;
+        this.windowSize = {
+          width: typeof state.width === 'number' ? state.width : width,
+          height: typeof state.height === 'number' ? state.height : height,
+        };
+        return;
+      }
+      this.windowSize = { width: win.width, height: win.height };
+    });
+    this.windowResize = run.catch(() => undefined);
+    await run;
   }
 
   /** Forgets a handle that closed. */
