@@ -11,7 +11,7 @@
 
 import path from 'node:path';
 import { callAborted, ConfigurationError, EngineError, isE2EError, raceAbort, type EngineDisposeOptions, type EnginePrepareResult } from '@e2e-dev/core/engine';
-import { isSlotBinding, type MobileWorkerData, type PoolPrepareInfo, type SlotBinding } from './bindings.ts';
+import { isSlotBinding, type MobileResource, type PoolPrepareInfo, type SlotBinding } from './bindings.ts';
 import { message } from './errors.ts';
 import { installedPackage } from './lease/package.ts';
 import { isLink } from './links.ts';
@@ -23,7 +23,7 @@ import type { MobileRuntime } from './worker.ts';
 const REJECTED_LEASE = 'returned a lease without an id and a daemon baseUrl or JSON client configuration (no `session` or daemon keys)';
 
 /** Leases, warms, and hands each worker its slot's lease. */
-export async function prepareLeased(runtime: MobileRuntime, provider: DeviceProvider, info: PoolPrepareInfo): Promise<EnginePrepareResult<MobileWorkerData>> {
+export async function prepareLeased(runtime: MobileRuntime, provider: DeviceProvider, info: PoolPrepareInfo): Promise<EnginePrepareResult<MobileResource>> {
   if (info.slots <= 0) return {};
   const { platform } = runtime.options;
   const { runId, targetName, env, slots } = info;
@@ -112,8 +112,8 @@ export async function prepareLeased(runtime: MobileRuntime, provider: DeviceProv
     }));
     if (failure !== undefined) throw failure.cause;
     if (info.signal.aborted) throw isE2EError(info.signal.reason) ? info.signal.reason : callAborted(info.signal, 'device warm-up');
-    const workers = bindings.map(({ binding, session }) => ({ binding: obj({ ...binding, session }), session, runId, targetName }));
-    return { workers, dispose };
+    const resources = bindings.map(({ binding, session }) => ({ binding: obj({ ...binding, session }), session, runId, targetName }));
+    return { resources, dispose };
   } catch (cause) {
     throw await rollback(cause, undo, info.log);
   }

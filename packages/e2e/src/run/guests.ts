@@ -13,9 +13,9 @@ import { markAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { classifyError, classifyErrors, InfrastructureError, TestError, withHint, type E2EError } from '@e2e-dev/core/lib/internal/errors';
 import { keeps, type Keep } from '@e2e-dev/core/lib/internal/recording-modes';
 import { withTimeout } from '@e2e-dev/core/lib/internal/time';
-import type { ArtifactSink } from '@e2e-dev/core/lib/run/fixtures';
-import { mirrorGuestSteps, type AttemptGuests, type GuestMirror, type GuestSeat, type GuestSession, type GuestSteps } from '@e2e-dev/core/lib/run/guest-steps';
-import type { AttemptRecord, SessionDownload, SessionRecording, SessionRecordingLink, SessionScreenshot, SessionVideo } from '@e2e-dev/core/lib/run/records';
+import type { ArtifactSink } from '@e2e-dev/core/lib/run/client';
+import { mirrorGuestSteps, type AttemptGuests, type GuestMirror, type GuestSeat, type GuestSession, type GuestSteps } from './guest-steps.ts';
+import type { AttemptRecord, SessionDownload, SessionRecording, SessionRecordingLink, SessionScreenshot, SessionVideo } from './records.ts';
 import type { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 
 /** Where an attempt's videos go, beside its own `video.webm`; a report path, so POSIX. */

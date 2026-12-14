@@ -1,7 +1,8 @@
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { defineEngine, expectable, FIRST_SCREEN, type EngineExtension, type EngineStepFactory } from '@e2e-dev/core/lib/engine/index';
-import type { Locator, TestWindowContext as WindowContext, WindowScreen } from '@e2e-dev/core/lib/types';
+import type { TestWindowContext as WindowContext } from '../../src/types/context.ts';
+import type { Locator, WindowScreen } from '@e2e-dev/core/lib/types';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import { locatorInternals } from '@e2e-dev/core/lib/locator/screen';
 import type { ScreenshotContext } from '@e2e-dev/core/lib/run/screenshots';
@@ -572,6 +573,24 @@ describe('engine members', () => {
     expect(apis(steps)).toEqual(['context.ping:passed', 'screen.whoami:passed', 'screen.whoami:passed']);
     // The core members are still there beside them.
     expect(await popup!.title()).toBe('Popup');
+  });
+
+  it('keeps a live first screen across replacements and gives a popup its own id', async () => {
+    const refs: object[] = [];
+    const { context, windows } = await windowed({
+      extend: () => () => ({ screen: (_screen, ref) => {
+        refs.push(ref);
+        return {};
+      } }),
+    });
+    const popup = windows.add('Popup');
+    const before = await context.screens();
+    windows.relist((open) => open.map((entry) => entry.first ? { ...entry, id: 'replacement', title: 'Reopened' } : entry));
+    const after = await context.screens();
+    expect(after[0]).toBe(before[0]);
+    expect(after[1]).toBe(before[1]);
+    expect(await context.screen.title()).toBe('Reopened');
+    expect(refs).toEqual([{ first: true }, { first: false, id: popup }]);
   });
 
   it('gives the screen fixture its window and engine members without the context being read', async () => {

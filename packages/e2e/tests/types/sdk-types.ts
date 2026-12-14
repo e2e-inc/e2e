@@ -73,7 +73,9 @@ import {
   foldLastRun,
 } from '../../src/index.ts';
 import type {
-  AnyEngineExtension,
+  ContextBase,
+  WindowScreens,
+  EngineExtensionOf,
   Engine,
   EngineApp,
   EngineCall,
@@ -85,7 +87,7 @@ import type {
   EngineSessionHandle,
   EngineSnapshot,
   EngineStepFactory,
-  EngineWorker,
+  EngineRuntime,
 } from '../../src/engine/index.ts';
 import {
   BASE_RULES,
@@ -112,7 +114,7 @@ import { opencodeConsole } from '../../src/oauth/opencode-console.ts';
 import {
   builtInAgent, defineExecutor, type CacheStore as CoreCacheStore, type StepExecutor as CoreStepExecutor,
 } from '@e2e-dev/core/agent';
-import { launch, secrets as coreSecrets, type Context, type WindowContext, type Secrets as CoreSecrets } from '@e2e-dev/core';
+import { launch, prepare, secrets as coreSecrets, type Context, type WindowContext, type Secrets as CoreSecrets } from '@e2e-dev/core';
 import { mobile } from '../../../mobile/dist/engine-entry.js';
 import { electron } from '../../../electron/dist/engine-entry.js';
 import { web as webEngine, type FrameScreen, type WebFixtures, type WebScreen } from '@e2e-dev/web';
@@ -185,11 +187,11 @@ declare const screen: Screen;
 declare const engine: Engine;
 declare const targets: readonly Target[];
 // The worker of the toy engines below: an engine's start returns a worker, and its open, a handle with the operations.
-declare const toyWorker: EngineWorker<EngineExtension<{}, {}, {}>>;
-const toyStart = async (): Promise<EngineWorker<EngineExtension<{}, {}, {}>>> => toyWorker;
+declare const toyWorker: EngineRuntime<EngineExtension>;
+const toyStart = async (): Promise<EngineRuntime<EngineExtension>> => toyWorker;
 type ToyEngine = Engine<undefined, string>;
 /** A start whose every handle adds what `extend` builds, as a handle's own `extend` does. */
-declare function startExtending<const Extension extends AnyEngineExtension>(extend: (step: EngineStepFactory, screen: Screen) => Extension): () => Promise<EngineWorker<Extension>>;
+declare function startExtending<const Extension extends EngineExtension>(extend: (step: EngineStepFactory, screen: Screen) => Extension): () => Promise<EngineRuntime<Extension>>;
 
 void (async () => {
   await screen.startRecording({ name: 'dialog' });
@@ -339,26 +341,24 @@ void engineApp.launchArgumentValues;
 ({ name: 'toy', version: '1.0.0', platform: 'ios', start: toyStart, validateApp: () => {} }) satisfies ToyEngine;
 // @ts-expect-error there is no grantsAllPermissions: an engine reads app.permissions as declared, 'all' included
 ({ name: 'toy', version: '1.0.0', platform: 'ios', start: toyStart, grantsAllPermissions: true }) satisfies ToyEngine;
-// prepare provisions at most maxWorkers and hands each worker its entry, which start reads as WorkerData.
+// prepare provisions at most demand and hands each worker its entry, which start reads as Resource.
 const leasedEngine = defineEngine({
   name: 'leased', version: '1.0.0', platform: 'ios',
-  prepare: async ({ maxWorkers }) => ({ workers: Array.from({ length: maxWorkers }, (_, slot) => ({ slot })) }),
-  start: async ({ worker }) => {
-    worker satisfies { readonly slot: number } | undefined;
+  prepare: async ({ demand }) => ({ resources: Array.from({ length: demand }, (_, slot) => ({ slot })) }),
+  start: async ({ resource }) => {
+    resource satisfies { readonly slot: number } | undefined;
     return toyWorker;
   },
 });
 void (leasedEngine satisfies Engine<{ slot: number }, 'ios', {}>);
-// A prepare() entry crosses to a worker process as JSON, so worker data that JSON loses does not compile.
-// @ts-expect-error a URL is a class instance: JSON writes it as a string, and the worker reads no URL
+// A local runtime may own objects that never cross process boundaries.
 defineEngine({
-  name: 'leased', version: '1.0.0', platform: 'ios', start: async () => toyWorker,
-  prepare: async () => ({ workers: [{ grid: new URL('https://grid.example.com') }] }),
-});
-// @ts-expect-error a function does not cross to a worker process
-defineEngine({
-  name: 'leased', version: '1.0.0', platform: 'ios', start: async () => toyWorker,
-  prepare: async () => ({ workers: [{ connect: () => undefined }] }),
+  name: 'local', version: '1.0.0', platform: 'ios',
+  prepare: async () => ({ resources: [{ connect: () => undefined }] }),
+  start: async ({ resource }) => {
+    resource?.connect();
+    return toyWorker;
+  },
 });
 interface DeviceEntry {
   readonly device: string;
@@ -368,7 +368,7 @@ interface DeviceEntry {
 // An interface of JSON fields, optional ones included, is worker data.
 defineEngine({
   name: 'leased', version: '1.0.0', platform: 'ios', start: async () => toyWorker,
-  prepare: async (): Promise<{ workers: DeviceEntry[] }> => ({ workers: [{ device: 'A', ports: [4723] }] }),
+  prepare: async (): Promise<{ resources: DeviceEntry[] }> => ({ resources: [{ device: 'A', ports: [4723] }] }),
 });
 // @ts-expect-error there is no selectsDevice: `e2e run --device` sets E2E_DEVICE, which an engine reads itself
 ({ name: 'toy', version: '1.0.0', platform: 'ios', start: toyStart, selectsDevice: true }) satisfies ToyEngine;
@@ -1389,36 +1389,31 @@ configTest('narrows on context.platform', async ({ context }) => {
 });
 // Each target's context carries its engine's metadata.
 interface PaneMetadata { readonly browser: string; readonly version: string }
-// A deprecated fixture the engine keeps (browser, device) is a test fixture of its name; the members are flat on context.
 const browserEngine = defineEngine({
   name: 'browser', version: '1.0.0', platform: 'web',
-  start: startExtending(() => ({ context: createPane(), metadata: { browser: 'toy', version: '1' } as PaneMetadata, aliases: { browser: createPane() } })),
+  start: startExtending(() => ({ context: createPane(), metadata: { browser: 'toy', version: '1' } as PaneMetadata })),
 });
 const browserConfig = { targets: [{ engine: browserEngine }] } satisfies E2EConfig;
 const browserTest = test.extend<{}, {}, typeof browserConfig>();
-browserTest('reads the alias as a fixture', async ({ browser, context }) => {
-  void (browser satisfies Pane);
-  void (browser.goto === context.goto);
+browserTest('reads engine members on context', async ({ context }) => {
+  await context.goto('/');
   void (context.metadata.version satisfies string);
-  // @ts-expect-error the alias is a top-level fixture only
+  // @ts-expect-error metadata does not add a nested browser
   void context.browser;
 });
-// @ts-expect-error a member is the context's alone
+// @ts-expect-error an engine member is not a fixture
 browserTest('reads a member as a fixture', async ({ goto }) => { await goto('/'); });
-// On a config with targets of several engines, each alias is undefined on the other targets, so a test destructures every one.
-const deviceEngine = defineEngine({
-  name: 'device', version: '1.0.0', platform: 'ios',
-  start: startExtending(() => ({ context: { closeApp: async () => {} }, aliases: { device: { closeApp: async () => {} } } })),
+// @ts-expect-error there is no engine-provided browser fixture
+browserTest('browser', async ({ browser }) => { void browser; });
+// @ts-expect-error there is no engine-provided device fixture
+browserTest('device', async ({ device }) => { void device; });
+browserTest.extend<{ browser: string; device: number }>({
+  browser: async ({}, use) => { await use('mine'); },
+  device: async ({}, use) => { await use(1); },
+})('custom fixtures', ({ browser, device }) => {
+  void (browser satisfies string);
+  void (device satisfies number);
 });
-const aliasesConfig = { targets: [{ engine: browserEngine }, { engine: deviceEngine }] } satisfies E2EConfig;
-test.extend<{}, {}, typeof aliasesConfig>()('reads every alias', async ({ browser, device }) => {
-  void (browser satisfies Pane | undefined);
-  await device?.closeApp();
-  // @ts-expect-error an alias another target keeps may be undefined on this one
-  void (browser satisfies Pane);
-});
-// @ts-expect-error an alias is a test fixture, which never reaches a suite hook
-browserTest.beforeAll(async ({ browser }) => { void browser; });
 // Every target's context keeps the core members.
 configTest('reads the core context', async ({ context }) => { void (context.screen satisfies Screen); });
 // @ts-expect-error handset is missing on the web target
@@ -1619,7 +1614,7 @@ createTest({});
 createTest(42);
 
 // Engines that differ in screens/waitForScreen and MultiContext preserve their narrowed context and create() type through createTest.
-declare const singleContextWindowWorker: EngineWorker<EngineExtension<{}, {}, {}, {}, true, App, false>>;
+declare const singleContextWindowWorker: EngineRuntime<EngineExtensionOf<ContextBase & WindowScreens<WindowScreen>, false>>;
 const singleContextWindowEngine = defineEngine({ name: 'desktop-like', version: '1.0.0', platform: 'macos', start: async () => singleContextWindowWorker });
 const mixedContextTest = createTest(defineConfig({
   targets: [
@@ -2338,7 +2333,7 @@ const gadgetEngine = defineEngine({
   }),
 });
 // @ts-expect-error extend returns the members the engine's type names
-defineEngine<undefined, 'web', EngineExtension<{ readonly gadget: Gadget }>>({ name: 'gadget', version: '1.0.0', platform: 'web', start: startExtending(() => ({ context: { gadget: { poke: 'no' } } })) });
+defineEngine<undefined, 'web', EngineExtensionOf<ContextBase & { readonly gadget: Gadget }>>({ name: 'gadget', version: '1.0.0', platform: 'web', start: startExtending(() => ({ context: { gadget: { poke: 'no' } } })) });
 // A step extend() builds is one recorded, budgeted step: run gets the call first, then the member's arguments.
 const steppedEngine = defineEngine({
   name: 'stepped', version: '1.0.0', platform: 'web',
@@ -2375,9 +2370,10 @@ void (gadgetContext.app.open() satisfies Promise<void>);
 void (gadgetContext.close() satisfies Promise<void>);
 // @ts-expect-error storage restores a Blob storage.get() read, nothing else
 await gadgetContext.storage.set('state');
-const gadgetSibling = await gadgetContext.create({ name: 'second', storage: new Blob(), signal: AbortSignal.timeout(1_000) });
+await using gadgets = prepare(gadgetEngine);
+const gadgetSibling = await launch(gadgets, { name: 'second', storage: new Blob(), signal: AbortSignal.timeout(1_000) });
 await gadgetSibling.gadget.poke('typed on a sibling too');
-void (gadgetContext.create({ storage: new Blob() }) satisfies Promise<Context<typeof gadgetEngine>>);
+void (launch(gadgets, { storage: new Blob() }) satisfies Promise<Context<typeof gadgetEngine>>);
 void (coreSecrets.get('SHOP_PASSWORD') satisfies Secret);
 await using disposed = gadgetContext;
 void disposed;
@@ -2393,10 +2389,9 @@ void launch(gadgetEngine, { env: {} });
 void launch(gadgetEngine, { handleSignals: false });
 // @ts-expect-error storage is the Blob storage.get() read
 void launch(gadgetEngine, { storage: 'saved' });
-// A deprecated fixture the engine keeps is not on a program's context: its members are.
 const browserContext = await launch(browserEngine);
 void (browserContext.metadata.browser satisfies string);
-// @ts-expect-error the deprecated alias is a test fixture only
+// @ts-expect-error there is no browser alias
 void browserContext.browser;
 const steppedContext = await launch(steppedEngine);
 void (steppedContext.poke('typed') satisfies Promise<void>);
@@ -2434,7 +2429,7 @@ void (runnerOptions satisfies import('@e2e-dev/core').ContextOptions);
 declare const coreAppConfig: import('@e2e-dev/core').AppConfig;
 void (coreAppConfig satisfies import('../../src/index.ts').TargetApp);
 // @ts-expect-error launch has no session registry
-await gadgetContext.create({ name: 'guest', session: 'saved' });
+await launch(gadgets, { name: 'guest', session: 'saved' });
 // @ts-expect-error only a runner target labels its environment
 void launch(gadgetEngine, { app: { environment: 'test' } });
 
@@ -2547,13 +2542,13 @@ if (mixedContext.platform === 'ios') {
 }
 const webContext = await launch(webEngine());
 const plainWeb: Context = await launch(webEngine());
-void ((await plainWeb.create()).storage.get() satisfies Promise<Blob>);
+void (plainWeb.storage.get() satisfies Promise<Blob>);
 void (webContext satisfies WindowContext<WebScreen>);
-void ((await webContext.create()).newScreen() satisfies Promise<WebScreen>);
+void (webContext.newScreen() satisfies Promise<WebScreen>);
 // @ts-expect-error a launched context has no configured target
 void webContext.target;
 // @ts-expect-error saved test sessions belong to the runner
-await webContext.create({ name: 'guest', session: 'saved' });
+await launch(webEngine(), { name: 'guest', session: 'saved' });
 // web() refuses a launch() without app.url, so its context's baseUrl is a string.
 void (webContext.app.baseUrl satisfies string);
 // @ts-expect-error the resolved base URL is read-only
@@ -2592,7 +2587,7 @@ void launch(webEngine(), { app: { url: 'http://localhost:3000', command: 'pnpm d
 // @ts-expect-error nor does it wait on a readyUrl
 void launch(webEngine(), { app: { url: 'http://localhost:3000', readyUrl: 'http://localhost:3000/health' } });
 // An engine on a bare EngineExtension, whose context members are any string, keeps core's members on its context.
-declare const bareWorker: EngineWorker<EngineExtension>;
+declare const bareWorker: EngineRuntime<EngineExtension>;
 const bareEngine = defineEngine({ name: 'bare', version: '1.0.0', platform: 'web', start: async () => bareWorker });
 const bareContext = await launch(bareEngine);
 void (bareContext.platform satisfies string);
@@ -2637,7 +2632,7 @@ test.extend<{}, {}, typeof webConfig>()('reads the web screens', async ({ app, c
   void (guest.storage.set(await context.storage.get()) satisfies Promise<void>);
 });
 // An engine whose app opens windows, as desktop() and electron() hold them: screens() and waitForScreen(), but no newScreen().
-declare const windowsWorker: EngineWorker<EngineExtension<{}, {}, {}, {}, true>>;
+declare const windowsWorker: EngineRuntime<EngineExtensionOf<ContextBase & WindowScreens<WindowScreen> & { screen: WindowScreen }>>;
 const windowsEngine = defineEngine({ name: 'windows', version: '1.0.0', platform: 'macos', start: async () => windowsWorker });
 const windowsContext = await launch(windowsEngine);
 void ((await windowsContext.screens()) satisfies readonly WindowScreen[]);

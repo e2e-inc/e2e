@@ -78,6 +78,32 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 | `INVALID_CONFIG` | A browser provider, `connect`, `headers`, or `app.basicAuth` on a target whose [`app.url` is a file](/reference/config#a-file-as-the-app). |
 | `INVALID_CONFIG` | `headers`, `app.basicAuth`, `userAgent`, `locale`, `timezoneId`, or `deviceScaleFactor` on a [persistent context](#recovering-a-cdp-transport) (`connect.reconnectEndpoint`, or a provider with `scope: 'attempt'`). |
 
+#### Per-context options
+
+Available from `@e2e-dev/web` 0.18.0 and `@e2e-dev/core` 0.27.0.
+
+Pass `options` to [`launch`](/reference/core#launch) to override `viewport`,
+`locale`, or `timezoneId` for one context. Omitted settings come from
+`web()`. Alice and Bob share a browser process and keep separate settings.
+
+```ts
+import { launch, prepare } from '@e2e-dev/core';
+import { web } from '@e2e-dev/web/engine';
+
+await using browser = prepare(web({ locale: 'en-US' }));
+const app = { url: 'https://example.com' };
+await using alice = await launch(browser, { name: 'alice', app });
+await using bob = await launch(browser, {
+  name: 'bob',
+  app,
+  options: { locale: 'pl-PL', timezoneId: 'Europe/Warsaw', viewport: { width: 390, height: 844 } },
+});
+```
+
+The same restrictions apply as in `web()`. A persistent context rejects
+`locale` and `timezoneId`. A configured `deviceScaleFactor` needs a non-null
+viewport, and a configured `accept-language` header conflicts with `locale`.
+
 #### `browser`
 
 The browser to launch, or a provider that leases hosted browsers.
@@ -469,7 +495,7 @@ await screen.navigate('/raffle');
 - A script added after the page opened runs from the next navigation or
   reload.
 - `context.addInitScript` takes the same three forms, or a function with its
-  JSON `arg`. Its overloads are on [`Browser`](#browser-interface).
+  JSON `arg`. Its overloads are on [`BrowserMembers`](#browser-interface).
 
 ```ts
 export type WebInitScript = string | { readonly path: string } | (() => unknown);
@@ -622,22 +648,33 @@ The errors are the same at the page and inside a frame:
 | `LOCATOR_NOT_FOUND` | No frame matches. |
 | `LOCATOR_AMBIGUOUS` | Several frames match. |
 
+<a id="goto" />
+
 #### `navigate`
 
 [`screen.navigate()`](/reference/screen#screen-navigate) opens a URL in
-this tab. Both `screen.navigate()` and the first navigation in `app.open()`
-wait for `DOMContentLoaded` (`'domcontentloaded'`). Images can still be
-loading. Use a locator or assertion to wait for the content you need.
+this tab. By default, it waits for `DOMContentLoaded`, as does the first
+navigation in `app.open()`. Images can still be loading. Use a locator or
+assertion to wait for the content you need.
+
+Available from `@e2e-dev/web` 0.18.0. Pass `waitUntil` to select the event
+that completes the navigation.
+
+| `waitUntil` | Completes when |
+| --- | --- |
+| `'domcontentloaded'` (default) | The document fires `DOMContentLoaded`. |
+| `'load'` | The page fires `load`. Use this to keep the default wait of the removed `browser.goto()`. |
+| `'networkidle'` | The page has no network connections for at least 500 ms. |
 
 ```ts
-await screen.navigate('/dashboard', { timeout: 10_000 });
+await screen.navigate('/dashboard', { waitUntil: 'load', timeout: 10_000 });
 ```
 
 | Throws | When |
 | --- | --- |
 | `POLICY_DENIED` | A URL whose scheme is not `http:` or `https:`. `about:blank` is admitted. On a target whose [`app.url` is a file](/reference/config#a-file-as-the-app), a `file:` URL outside that file's directory, or of a directory. |
 | `APP_URL_REQUIRED` | A relative URL, on a target that declares no `app.url`. |
-| `INVALID_ARGUMENT` | An option other than `timeout`. |
+| `INVALID_ARGUMENT` | An unknown `waitUntil` event or an option other than `timeout` and `waitUntil`. |
 | `ACTION_FAILED` | The navigation failed. |
 
 <a id="url-title" />
@@ -779,18 +816,13 @@ and `up` press and release the primary button.
 
 ### The browser
 
-A web target's `context` is the whole browser, showing one active tab. Its
-members hold the browser-only work: routes, dialogs, downloads, cookies,
-and init scripts. For navigation, the page's URL and code, keys, the mouse,
-and checks, use [`screen`](#screen-members) and `expect(screen)`. The
-deprecated `browser` fixture keeps the same members plus `name` and `version`.
+A web target's `context` holds the operations shared by its tabs. Use
+[`screen`](#screen-members) and `expect(screen)` for a specific tab.
+Available from `@e2e-dev/web` 0.18.0. The `browser` fixture has been removed.
 
-- The deprecated `expect(browser)` matchers act on the active tab. Use
-  `expect(screen)`.
 - `waitForResponse`, `waitForRequest`, and `waitForDownload` hear every tab
   of the browser.
-- `screen` does not follow the active tab. They stay on the first
-  tab, and every other tab is a [screen of its own](#tabs).
+- `screen` stays on the first tab, and every other tab is a [screen of its own](#tabs).
 - What belongs to the browser covers every tab: `cookies`, `setCookies`,
   `clearCookies`, `route`, `unroute`, `unrouteAll`, `onDialog`,
   `addInitScript`, and [`clock`](#clock).
@@ -835,14 +867,6 @@ A `{ timeout }` option overrides the budget on `waitForResponse`, `waitForReques
 by the test deadline (`cleanupTimeout` in `afterEach`); `0` waits until it.
 No other member takes an override.
 
-#### `goto`
-
-On the deprecated `browser` fixture only: `browser.goto(url, { waitUntil })`
-navigates the active tab. It takes `timeout` and `waitUntil` (`'load'` by
-default, `'domcontentloaded'`, or `'networkidle'`). For new tests use
-[`screen.navigate()`](#navigate) and assert on the page. The fixture's `url`, `title`, `waitForURL`, and
-`evaluate` act on the active tab too: use them on a screen.
-
 #### `metadata`
 
 The browser the test runs in, and the version that browser reports.
@@ -856,8 +880,7 @@ test('exports a PDF', async ({ screen, context }) => {
 ```
 
 - `metadata.browser` is `'chromium'`, `'firefox'`, or `'webkit'`, the value
-  of the [`browser`](#browser) option. The deprecated `browser` fixture has
-  the same values as `browser.name` and `browser.version`.
+  of the [`browser`](#browser) option.
 - A browser attached with [`connect`](#connect) or leased from a provider is
   always `'chromium'`: Chrome, Edge, and a CDP server that isn't Chromium,
   such as [Lightpanda](/integrations/lightpanda).
@@ -1323,65 +1346,18 @@ the active tab as it is, unless it closes that tab.
 [`context.newScreen(url?)`](/reference/context#newscreen) opens one, blank
 or at `url`.
 
-The agent and the deprecated `expect(browser)` act on the active tab
-instead. A tab the app opens stays in the background, and the
-active tab stays where it was. When the active tab closes, the tab that
-opened it is active again, or the open tab that was active most recently
-when the opener is gone too.
+The agent acts on the active tab. A tab the app opens stays in the
+background. Call `await popup.activate()` to bring it to the front.
+Closing the active tab returns focus to its opener, or to the most
+recently active tab if the opener is gone.
 
-`tabs()`, `waitForPopup()`, `newTab()`, and `BrowserTab` are on the
-deprecated `browser` fixture only, not on `context`:
-use [`context.screens()`](/reference/context#screens),
-[`context.waitForScreen()`](/reference/context#waitforscreen), and
-[`context.newScreen()`](/reference/context#newscreen), and `activate()` on a
-screen to make it the active tab. They will be removed no earlier than
-June 7, 2027. They change the active tab:
-
-```ts
-const popup = await browser.waitForPopup(() =>
-  screen.getByRole('button', 'Open verification tab').tap(),
-);
-expect(await popup.title()).toBe('Verification'); // the popup is active
-await popup.close(); // the opener is active again
-```
-
-- `waitForPopup(trigger)` runs the trigger and resolves with the tab it
-  opens once that tab is active. `screen` still reads the first tab: take
-  the popup from `context.waitForScreen()` to read it. It takes the first tab the app opens
-  after the wait starts, which can be one an earlier action opened whose
-  page loaded only now.
-- `tabs()` returns the open tabs in the order they opened, the same
-  `BrowserTab` for a tab the whole attempt. A tab joins once its first page
-  loads, so two tabs one action opens are listed in the order their pages
-  load. A tab that never gets a page is never listed: a `target="_blank"`
-  link to a download, to a `mailto:` address, or to a response with no
-  content.
-- `tab.activate()` makes a tab active without closing the others. It does
-  not move `screen`.
-  `tab.close()` closes it, and when it was active, waits until the next one
-  is.
-- `newTab()` opens a blank tab in the same browser context, with the same
-  cookies and storage, and makes it active. Navigate it with `goto`.
-- A tab whose opener closed before the tab loaded is listed too, on
-  Chromium. A page a test opens through `surfaceOf(engine)` is not.
-- The screencast records the active tab, one video segment per change. A tab
-  that closes itself keeps no segment. A provider's own recording covers
+- A tab joins the list when its first page loads. A link to a download,
+  a `mailto:` address, or a response with no content never adds a tab.
+- On Chromium, a tab whose opener closed before it loaded still joins the
+  list. A page opened through `surfaceOf(engine)` stays out of the list.
+- The screencast records the active tab, one video segment per change.
+  A tab that closes itself keeps no segment. A provider's recording covers
   every tab.
-
-```ts
-export interface BrowserTab {
-  url(): Promise<string>;
-  title(): Promise<string>;
-  isActive(): boolean;
-  isClosed(): boolean;
-  activate(): Promise<void>;
-  close(): Promise<void>;
-}
-```
-
-| Throws | When |
-| --- | --- |
-| `ACTION_FAILED` | `waitForPopup`: no tab opened in time. A trigger that resolved in time fails with `no tab opened within <n>ms; the trigger resolved after <m>ms`, or with `the tab the app opened did not load <url> within <n>ms` when a tab was still loading its first page. `activate`: the tab has closed. |
 
 #### `waitForDownload`
 
@@ -2025,13 +2001,13 @@ live!.context();                  // its BrowserContext
 ## Types
 
 The package exports these types for typing config helpers and fixtures:
-`WebEngine`, `WebOptions`, `WebMedia`, `WebScreencastOptions`, `WebConnectOptions`,
+`WebEngine`, `WebOptions`, `WebLaunchOptions`, `WebMedia`, `WebScreencastOptions`, `WebConnectOptions`,
 `WebInitScript`, `BrowserName`, `BrowserProvider`,
 `BrowserProviderScope`, `BrowserRequest`, `BrowserLease`,
 `BrowserReleaseContext`, `BrowserProviderDownloads`,
 `BrowserDownloadContext`, `ProviderRecordContext`, `ProviderRecording`,
 `ProviderRecordingResult`, `ProviderRecordingStopContext`,
-`PlaywrightLiveSurface`, `Browser`, `FrameScreen`,
+`PlaywrightLiveSurface`, `BrowserMembers`, `NavigationEvent`, `FrameScreen`,
 `BrowserExpectation`, `BrowserClock`, `ClockTime`, `ClockTicks`, `WebRoute`, `RouteFulfillResponse`,
 `RouteContinueOverrides`, `RouteMatcher`, `WebRequest`, `WebResponse`,
 `PageResponse`, `Cookie`, `CookieFields`,
@@ -2046,6 +2022,8 @@ with `context` and `screen` as
 ### `WebOptions`
 
 ```ts
+export type WebLaunchOptions = Pick<WebOptions, 'viewport' | 'locale' | 'timezoneId'>;
+
 export interface WebOptions {
   readonly browser?: BrowserName | BrowserProvider;
   readonly chromiumSandbox?: boolean;
@@ -2066,13 +2044,13 @@ export interface WebOptions {
 }
 ```
 
-### `Browser` interface
+<a id="browser-interface" />
 
-A web target's `context` has every member of `Browser` but `name` and
-`version` (`WebContextMembers`), which it reads from `metadata`, the
-deprecated tab calls, which screens replace, and the navigation, page
-reads, `evaluate`, `keyboard`, and `mouse`, which are on `screen`. The deprecated `browser` fixture is the
-whole `Browser`. Use `expect(screen)` for browser matchers.
+### Web context types
+
+`WebContextMembers` lists the methods and properties that web adds to
+`context`. Read browser identity from `context.metadata`. Page operations,
+keyboard and mouse input belong to each [screen](#screen-members).
 
 ```ts
 export type WebContextMembers = BrowserMembers;
@@ -2086,27 +2064,7 @@ export interface WebMetadata {
   readonly version: string;
 }
 
-export interface Browser extends Expectable<BrowserExpectation> {
-  readonly name: BrowserName;
-  readonly version: string;
-  goto(
-    url: string,
-    options?: {
-      waitUntil?: 'load' | 'domcontentloaded' | 'networkidle';
-      timeout?: number;
-    },
-  ): Promise<void>;
-  reload(options?: ActionOptions): Promise<void>;
-  back(options?: ActionOptions): Promise<void>;
-  forward(options?: ActionOptions): Promise<void>;
-  url(): Promise<string>;
-  title(): Promise<string>;
-  waitForURL(url: string | RegExp, options?: { timeout?: number }): Promise<void>;
-  evaluate<T extends JsonValue>(fn: string | (() => T | Promise<T>)): Promise<T>;
-  evaluate<T extends JsonValue, Arg extends JsonValue>(
-    fn: string | ((arg: Arg) => T | Promise<T>),
-    arg: Arg,
-  ): Promise<T>;
+export interface BrowserMembers {
   addInitScript(script: string | { path: string } | (() => unknown)): Promise<void>;
   addInitScript<Arg extends JsonValue>(script: (arg: Arg) => unknown, arg: Arg): Promise<void>;
   route(
@@ -2130,9 +2088,6 @@ export interface Browser extends Expectable<BrowserExpectation> {
   emulateMedia(media: WebMedia): Promise<void>;
   setNetwork(state: 'online' | 'offline'): Promise<void>;
   onDialog(handler: DialogHandler): Promise<() => Promise<void>>;
-  tabs(): readonly BrowserTab[];
-  waitForPopup(trigger: () => Promise<void>, options?: { timeout?: number }): Promise<BrowserTab>;
-  newTab(): Promise<BrowserTab>;
   waitForDownload(
     trigger: () => Promise<void>,
     options?: { timeout?: number },
@@ -2141,18 +2096,6 @@ export interface Browser extends Expectable<BrowserExpectation> {
     trigger: () => Promise<void>,
     options: { count: number; timeout?: number },
   ): Promise<readonly { path: string; suggestedFilename: string }[]>;
-  readonly keyboard: {
-    press(key: string): Promise<void>;
-    down(key: string): Promise<void>;
-    up(key: string): Promise<void>;
-    type(text: string): Promise<void>;
-  };
-  readonly mouse: {
-    move(x: number, y: number): Promise<void>;
-    wheel(deltaX: number, deltaY: number): Promise<void>;
-    down(): Promise<void>;
-    up(): Promise<void>;
-  };
   readonly webmcp: {
     tools(): Promise<readonly WebMcpTool[]>;
     callTool(name: string, input?: { readonly [key: string]: JsonValue } | null): Promise<JsonValue>;

@@ -7,8 +7,11 @@
  * `mobile()` still loads and `test` throws when used.
  */
 
-import type { MobileFixtures } from './fixtures.ts';
+import type { ContextFixtures } from 'e2e';
+import type { MobileContext } from './fixtures.ts';
 import { runnerTest } from './runner-test.ts';
+
+export type MobileFixtures = ContextFixtures<MobileContext>;
 
 export * from './engine-entry.ts';
 /** The engine factory as the default export: what `e2e mcp` calls when `open_session` names this package as its `engine`. */
@@ -17,8 +20,7 @@ export { default } from './engine-entry.ts';
 /**
  * `test` typed with what this engine adds: device management flat on
  * `context` (`context.setLocale()`), and `screen` with its
- * `keyboard.dismiss`. `device` is a fixture too, deprecated: use
- * `context.<method>()`. The same runtime `test` as `e2e`'s; only the
+ * `keyboard.dismiss`. The same runtime `test` as `e2e`'s; only the
  * fixture types differ.
  */
 export const test = runnerTest().extend<MobileFixtures>();

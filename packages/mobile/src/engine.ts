@@ -9,12 +9,11 @@
 
 import { createRequire } from 'node:module';
 import { createAgentDeviceClient, ensureDaemon } from 'agent-device';
-import { ConfigurationError, defineEngine, raceAbort, type Engine, type EngineExtension } from '@e2e-dev/core/engine';
+import { ConfigurationError, defineEngine, raceAbort, type Engine, type EngineExtensionOf } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import { mobileApp, validateApp } from './app.ts';
-import type { MobileWorkerData } from './bindings.ts';
-import type { Device, DeviceAppMember, DeviceScreenMember, MobileMetadata } from './device.ts';
-import type { MobileApp, MobileScreenMembers } from './fixtures.ts';
+import type { MobileResource } from './bindings.ts';
+import type { MobileContext } from './fixtures.ts';
 import { mobileDoctor } from './doctor.ts';
 import { prepareLeased } from './leased.ts';
 import type { ClientFactory, MobileOptions, MobilePlatform } from './options.ts';
@@ -22,33 +21,15 @@ import { ambientDaemonIsLocal, DevicePool } from './pool.ts';
 import { surfaceSettings } from './surface.ts';
 import { startWorker, type MobileRuntime } from './worker.ts';
 
-/**
- * What a `mobile()` target adds to a test's `context`, flat: deterministic
- * device management on the context's device. Its locator, keyboard,
- * `navigate`, and `back` are on `screen`; opening, closing, and installing
- * the app are on `app`.
- */
-export type MobileContextMembers = Omit<Device, DeviceScreenMember | DeviceAppMember>;
-
 /** What a mobile handle's `extend` returns, as the `mobile()` engine's type carries it. */
-export type MobileExtension = EngineExtension<
-  MobileContextMembers,
-  MobileMetadata,
-  {
-    /** @deprecated Use `context.<method>()` instead, such as `context.setLocale()`. */
-    readonly device: Device;
-  },
-  MobileScreenMembers,
-  false,
-  MobileApp
->;
+export type MobileExtension = EngineExtensionOf<MobileContext>;
 
 /**
  * The handle `mobile()` returns. Declared here so a config's inferred type
  * names this package: a project sees `@e2e-dev/core` only through its
  * dependencies, and TypeScript cannot write that path in a declaration.
  */
-export interface MobileEngine<Platform extends string = string> extends Engine<MobileWorkerData, Platform, MobileExtension> {}
+export interface MobileEngine<Platform extends string = string> extends Engine<MobileResource, Platform, MobileExtension> {}
 
 /** The runtime behind each engine this package created, for `@e2e-dev/mobile/tools`. */
 const runtimes = new WeakMap<Engine, MobileRuntime>();
@@ -56,7 +37,7 @@ const runtimes = new WeakMap<Engine, MobileRuntime>();
 /** Assembles the engine for one runtime. Exported for tests that script the client. */
 export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRuntime<Platform>): MobileEngine<Platform> {
   const { platform } = runtime.options;
-  const engine = defineEngine<MobileWorkerData, Platform, MobileExtension>({
+  const engine = defineEngine<MobileResource, Platform, MobileExtension>({
     name: 'mobile',
     version: ownVersion(),
     platform,
@@ -77,7 +58,7 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
         targetName: options.targetName,
         app: mobileApp(options.app.declared),
         projectRoot: options.projectRoot,
-        slots: options.maxWorkers,
+        slots: options.demand,
         env: process.env,
         signal: options.signal,
         log: (message: string) => options.onEvent({ type: 'notice', message }),
@@ -85,8 +66,8 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
       const { provider } = runtime.pool;
       // A provider's lease brings its own daemon.
       if (provider !== undefined) return prepareLeased(runtime, provider, info);
-      // A target with no runnable unit gets no workers, and needs no daemon.
-      if (options.maxWorkers > 0) await runtime.ensureDaemon(options.signal);
+      // With no devices requested, there is no daemon to start.
+      if (options.demand > 0) await runtime.ensureDaemon(options.signal);
       return runtime.pool.prepareLocal(info);
     },
     start: (options) => startWorker(runtime, options),

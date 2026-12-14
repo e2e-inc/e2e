@@ -289,7 +289,7 @@ export type NegatedPollExpectation<T> = NegatedPromisedValueExpectation<T>;
 type NotAny<T> = 0 extends 1 & T ? never : T;
 
 /**
- * The `expect(actual)` call: a locator, `screen`, an engine fixture, or a
+ * The `expect(actual)` call: a locator, `screen`, a context, or a
  * value, told apart by the argument. The locator and screen overloads are
  * generic so a return-only generic such as `response.json<T>()` infers
  * nothing from them, and refuse `any` (a DOM `Response.json()`), so both

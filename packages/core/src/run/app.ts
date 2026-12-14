@@ -14,7 +14,7 @@ import type { LocatorEngine } from '../locator/engine.ts';
 import type { ResolvedTarget } from '../config/resolve.ts';
 import type { ActionOptions, App, AppScreenshotOptions, CommandConfig, RecordedVideo, RecordingOptions } from '../types.ts';
 import { captureAppScreenshot, describeAppScreenshot, parseAppScreenshotCall } from './app-screenshot.ts';
-import type { AttemptEnvironment } from './fixtures.ts';
+import type { ClientEnvironment } from './client.ts';
 import { sessionRecordings } from './recordings.ts';
 import { adoptSecrets, sessionLedger } from './secrecy.ts';
 import { rememberStorage, restorableStorage } from './storage-blob.ts';
@@ -135,7 +135,7 @@ function failedOpen(target: Pick<ResolvedTarget, 'app'>, url: string, cause: unk
 }
 
 /** What the app lifecycle of a session is built from. */
-export type LifecycleEnvironment = Pick<AttemptEnvironment, 'config' | 'steps' | 'target' | 'session' | 'artifacts'>;
+export type LifecycleEnvironment = Pick<ClientEnvironment, 'config' | 'steps' | 'target' | 'session' | 'artifacts'>;
 
 /** Builds the app lifecycle of `environment`'s session over the screen `engine` names. */
 export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorEngine): AppLifecycle {

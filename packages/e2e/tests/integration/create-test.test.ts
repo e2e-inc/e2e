@@ -5,6 +5,7 @@
  * `tsc --noEmit` verification of generated multi-engine scaffolds.
  */
 
+import { builtExplore as explore } from '../helpers/built-explore.ts';
 import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -27,8 +28,6 @@ const resolveModule = '../../dist/config/resolve-run.js';
 const { resolveConfig } = (await import(resolveModule)) as typeof import('../../src/config/resolve-run.ts');
 const runnerModule = '../../dist/runner.js';
 const { list, run } = (await import(runnerModule)) as typeof import('../../src/runner.ts');
-const exploreModule = '../../dist/explore/index.js';
-const { explore } = (await import(exploreModule)) as typeof import('../../src/explore/index.ts');
 const mcpConfigModule = '../../dist/mcp/config.js';
 const { loadProjectConfig } = (await import(mcpConfigModule)) as typeof import('../../src/mcp/config.ts');
 const collectModule = '../../dist/collect/collect.js';

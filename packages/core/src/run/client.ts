@@ -1,4 +1,4 @@
-/** Attempt-scoped fixture graph. */
+/** Connect one engine session to the app, screens and agent that drive it. */
 
 import { BUILT_IN_AGENT, BUILT_IN_CAPABILITIES } from '../agent/agent-brand.ts';
 import { createAgentFixture } from '../agent/index.ts';
@@ -6,27 +6,24 @@ import { prepareObservation, type NodeRedaction } from '../agent/observation.ts'
 import type { AgentContext, AgentSelection } from '../agent/invocation.ts';
 import type { ExecutorAttempt, StepExecutor } from '../agent/executor.ts';
 import type { AgentCacheContext } from '../cache/context.ts';
-import type { WorkerModels } from './worker-models.ts';
-import type { EngineContextAliases, EngineExtension, EngineStepFactory } from '../engine/index.ts';
+import type { ModelAdapters } from './model-adapters.ts';
+import type { EngineExtension, EngineStepFactory } from '../engine/index.ts';
 import type { TargetSession } from '../engine/surface.ts';
 import type { DebugTrace } from '../internal/debug.ts';
-import { ConfigurationError, TestError } from '../internal/errors.ts';
 import { didYouMean } from '../internal/suggest.ts';
-import { createScreenshotContext, type ScreenshotContext, type WrittenScreenshots } from './screenshots.ts';
+import { ConfigurationError, TestError } from '../internal/errors.ts';
+import type { ScreenshotContext } from './screenshots.ts';
 import { resolveSecretValue, sessionLedger } from './secrecy.ts';
 import { appLifecycle, createApp, type AppLifecycle } from './app.ts';
 import { engineStepFactory } from './engine-steps.ts';
 import { lazily, pinnedEngine } from './screen-lifecycle.ts';
-import { createContext, createLaunchedContext, createSessionContext, ownScreen, type ContextMaker, type ContextOwnerParts, type ContextParts, type OwnerlessContext, type OwnScreen, type ScreenExtender } from './context.ts';
-import { DEPRECATED_CONTEXT_ALIASES } from '../internal/context-aliases.ts';
-import { createRequest } from './request.ts';
+import { createSessionContext, ownScreen, type OwnerlessContext, type ScreenExtender } from './context.ts';
 import type { AttemptBudget } from './budget.ts';
 import { LocatorEngine } from '../locator/engine.ts';
 import { createScreen, type ScreenContext, type SecretResolver } from '../locator/screen.ts';
 import { resolveAgentTools, resolveTools } from '../config/agent.ts';
 import type { ResolvedAgentConfig, ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
-import type { Context } from '../types/context.ts';
-import type { AgentTool, App, FixtureScope, SetupSession, TestContext, TestFixtures } from '../types.ts';
+import type { AgentTool, App, Agent, Screen } from '../types.ts';
 import type { StepRecord, StepRecorder } from './steps.ts';
 
 export interface ArtifactSink {
@@ -77,7 +74,7 @@ export interface ArtifactRegistration {
   readonly redaction?: 'complete' | 'incomplete';
 }
 
-export interface AttemptEnvironment {
+export interface ClientEnvironment {
   readonly config: ResolvedConfig;
   readonly target: ResolvedTarget;
   readonly session: TargetSession;
@@ -95,59 +92,27 @@ export interface AttemptEnvironment {
   readonly agentContext: string | undefined;
   /** The configured agent the pair runs as; undefined falls back to the run's first agent. */
   readonly agent?: string | undefined;
-  /** Stages one captured session state; only setup attempts provide this. */
-  readonly saveSession: ((name: string) => Promise<void>) | undefined;
   /** The attempt's trace cache context, or undefined when caching is off. */
   readonly cache?: AgentCacheContext;
   /** `--debug` phase timings; absent when the caller collects none. */
   readonly debug?: DebugTrace;
-  /** The worker's model adapters, checked once on the first `agent` acquisition. */
-  readonly models: WorkerModels;
-  /**
-   * The test the attempt runs, which `toHaveScreenshot` keeps its screenshots
-   * beside, and the screenshots the run wrote; absent for a session with no
-   * test (`e2e mcp`).
-   */
-  readonly test?: { readonly file: string; readonly titlePath: readonly string[]; readonly writtenScreenshots: WrittenScreenshots };
-  /** Values of services started by the worker's entry point for the `services` fixture. Empty when omitted. */
+  /** Model adapters, checked once on the first `agent` acquisition. */
+  readonly models: ModelAdapters;
+  readonly screenshots?: ScreenshotContext | undefined;
+  /** Service values supplied by the caller. Empty when omitted. */
   readonly services?: Readonly<Record<string, unknown>> | undefined;
-  /** What owns the `context` these fixtures hold. */
-  readonly contextOwner: ContextOwner;
-  /** Report use of a deprecated fixture only when this engine supplies it. */
-  readonly onDeprecatedFixture?: ((message: string) => void) | undefined;
 }
 
-/**
- * What owns an attempt's `context`: its agent, its end, and the contexts
- * `context.create()` makes beside it.
- * - `test`: the test's own context. `contexts` makes its siblings
- *   (`made-contexts.ts`), and it closes with the test.
- * - `made`: a context `context.create()` made, with the key its files are
- *   named after (`MadeContexts`) and what closes it.
- * - `none`: a suite hook or an `e2e mcp` session. No test
- *   attempt could own a made context, so `create()` refuses.
- * - `launched`: a context `launch()` returned or one its `create()` made.
- *   Its `context` is a `Context`, without the members only a test's
- *   has, and its agent, siblings, and end are `launch()`'s.
- */
-export type ContextOwner =
-  | { readonly kind: 'test'; readonly contexts: ContextMaker }
-  | { readonly kind: 'made'; readonly contexts: ContextMaker; readonly name: string; readonly key: string; close(): Promise<void> }
-  | { readonly kind: 'none' }
-  | ({ readonly kind: 'launched' } & Omit<ContextOwnerParts<Context>, 'agent'>);
-
-/** Builds the lazy fixture graph for one attempt. */
-export interface AttemptFixtures<Client extends TestContext | Context = TestContext> {
-  readonly fixtures: Omit<TestFixtures, 'context'> & { readonly context: Client; readonly session: SetupSession };
-  /** The runtime behind `fixtures.agent`, for a host that opens steps itself (`e2e mcp`). */
+export interface Client {
+  readonly context: OwnerlessContext;
+  readonly app: App;
+  readonly screen: Screen;
+  readonly services: Readonly<Record<string, unknown>>;
+  readonly agent: Agent;
   readonly agentRuntime: AgentContext;
-  /** What the engine adds to `context` (`EngineExtension.context`), built on first read. */
-  readonly engineMembers: () => Readonly<Record<string, unknown>>;
-  /** The deprecated top-level fixtures the engine keeps (`EngineExtension.aliases`), built on first read. */
-  readonly engineAliases: () => EngineContextAliases;
+  readonly actionTimeout: () => number;
 }
 
-/** What a screen over one engine session is wired to. */
 interface ScreenWiring {
   /** The engine session the screen drives. */
   readonly session: TargetSession;
@@ -212,9 +177,8 @@ export function pinnedScreenContext(context: ScreenContext): ScreenContext {
 }
 
 
-/** Builds lazy fixtures with the context selected by the attempt owner. */
-export function createFixtures<Owner extends ContextOwner>(environment: AttemptEnvironment & { readonly contextOwner: Owner }): AttemptFixtures<Owner extends { kind: 'launched' } ? Context : TestContext>;
-export function createFixtures(environment: AttemptEnvironment): AttemptFixtures<TestContext | Context> {
+/** Bind lazily so inspecting the app never selects a model or opens a screen. */
+export function createClient(environment: ClientEnvironment): Client {
   const ledger = sessionLedger(environment.session, environment.config.allSecrets);
   const secrets: SecretResolver = {
     resolve: (secret) => resolveSecretValue(secret, environment.config, ledger),
@@ -231,30 +195,11 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
     artifacts: environment.artifacts,
     redaction: ledger,
     appOrigin: environment.target.app.base?.origin,
-    ...(environment.test === undefined
-      ? {}
-      : {
-          screenshots: createScreenshotContext({
-            projectRoot: environment.config.projectRoot,
-            ci: environment.config.ci,
-            update: environment.config.updateSnapshots,
-            targetName: environment.target.name,
-            pathTemplate: environment.config.snapshotPathTemplate,
-            file: environment.test.file,
-            titlePath: environment.test.titlePath,
-            context: environment.contextOwner.kind === 'made' ? environment.contextOwner.key : undefined,
-            written: environment.test.writtenScreenshots,
-            ignore: environment.config.ignoreSnapshots,
-            artifacts: environment.artifacts,
-            tolerance: environment.config.toHaveScreenshot,
-          }),
-        }),
+    screenshots: environment.screenshots,
   });
   const { engine } = screenContext;
   /** What the engine adds over the session (`Engine.extend`), built on first read, with its steps in this attempt. */
   const extension = lazily(() => environment.session.extend(engineStepFactory(environment, engine), createScreen(screenContext)));
-  const engineMembers = (): Readonly<Record<string, unknown>> => extension()?.context ?? {};
-  const engineAliases = (): EngineContextAliases => extension()?.aliases ?? {};
 
   /**
    * The agents this attempt can run with, resolved once each: the test's pin
@@ -329,70 +274,31 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
 
   // A test's `screen` and `app` stay on the first screen; the agent and the engine's context members go to the focused one.
   const pinned = pinnedScreenContext(screenContext);
-  const fixtures = {};
-  installFixtureGetters(fixtures, () => context);
   const screenExtension = engineScreenExtender(extension, (over) => engineStepFactory(environment, over), environment.target);
   const lifecycleOf = (over: LocatorEngine): AppLifecycle => appLifecycle(environment, over);
-  const context: CoreFixtureContext = {
-    environment, engine, screenContext, pinned, agentRuntime, fixtures, extension, screenExtension,
-    builtInScreen: lazily(() => ownScreen(pinned, screenExtension, lifecycleOf)),
-    lifecycleOf,
-    builtInApp: lazily(() => createApp(lifecycleOf(pinned.engine), extension()?.app)),
+  const screen = lazily(() => ownScreen(pinned, screenExtension, lifecycleOf));
+  const app = lazily(() => createApp(lifecycleOf(pinned.engine), extension()?.app));
+  const agent = lazily(() => createAgentFixture(agentRuntime));
+  const context = lazily(() => createSessionContext({
+    platform: environment.target.platform,
+    screen: screen(),
+    app,
+    base: screenContext,
+    lifecycle: lifecycleOf,
+    members: () => extension()?.context ?? {},
+    metadata: () => extension()?.metadata,
+    screenExtension,
+  }));
+  return {
+    agentRuntime,
+    get agent() { return agent(); },
+    get app() { return app(); },
+    get screen() { return screen().screen; },
+    get context() { return context(); },
+    services: environment.services ?? {},
+    actionTimeout: () => engine.actionTimeout,
   };
-  // Not enumerable, so a spread of the fixtures leaves the deprecated aliases out. One the engine does not keep reads undefined, as ConfigFixtures types it.
-  for (const name of DEPRECATED_CONTEXT_ALIASES) {
-    Object.defineProperty(fixtures, name, {
-      enumerable: false,
-      get: lazily(() => {
-        const alias = engineAliases()[name];
-        if (alias !== undefined) environment.onDeprecatedFixture?.(`The ${name} fixture is deprecated. Use app, screen and context instead.`);
-        return alias;
-      }),
-    });
-  }
-
-  return { fixtures, agentRuntime, engineMembers, engineAliases };
 }
-
-/** Installs every built-in getter before the fixture graph can read itself. */
-function installFixtureGetters(fixtures: object, context: () => CoreFixtureContext): asserts fixtures is CoreFixtureValues {
-  for (const [name, fixture] of Object.entries(CORE_FIXTURES)) {
-    const get = lazily(() => {
-      const own = context();
-      if ('ofWorker' in fixture) return fixture.ofWorker({ target: own.environment.target, services: own.environment.services ?? {} });
-      return fixture.create(own);
-    });
-    Object.defineProperty(fixtures, name, { enumerable: true, get });
-  }
-}
-
-/** How long a core fixture lives: one test attempt or the worker. */
-type CoreFixtureScope = 'test' | 'worker';
-
-/** What a core fixture is built from: the attempt, and the parts its fixtures share. */
-interface CoreFixtureContext {
-  readonly environment: AttemptEnvironment;
-  readonly engine: LocatorEngine;
-  readonly screenContext: ScreenContext;
-  /** `screenContext` with every operation naming the first screen, where the engine addresses screens; else `screenContext` itself. */
-  readonly pinned: ScreenContext;
-  /** The built-in `screen`, over `pinned`: built on first read and kept, so the `screen` fixture and `context.screen` are one object. */
-  readonly builtInScreen: () => OwnScreen;
-  readonly agentRuntime: AgentContext;
-  /** The attempt's fixtures, for a fixture made of others; read one only inside `create`'s result, never while building. */
-  readonly fixtures: CoreFixtureValues;
-  /** What the engine adds over the session (`Engine.extend`), built on first read. */
-  readonly extension: () => EngineExtension | undefined;
-  /** What the engine gives each screen (`EngineExtension`'s `keyboard` and `screen`). */
-  readonly screenExtension: ScreenExtender;
-  /** The app lifecycle over the screen an engine names. */
-  readonly lifecycleOf: (engine: LocatorEngine) => AppLifecycle;
-  /** The built-in `app`, over the first screen: built on first read and kept, so the `app` fixture and `context.app` are one object. */
-  readonly builtInApp: () => App;
-}
-
-/** The owner determines whether the attempt builds a test fixture or a launched context. */
-type CoreFixtureValues = AttemptFixtures<TestContext | Context>['fixtures'];
 
 /**
  * What the engine gives each screen (`EngineExtension`'s `keyboard` and
@@ -440,194 +346,12 @@ function withEngineTools(
   return { ...project, ...checked };
 }
 
-/** What the built-in fixtures of a target are read from: its name, its platform, and its engine's name. */
-export type BuiltInTarget = Pick<ResolvedTarget, 'name' | 'platform'> & {
-  readonly engine: Pick<ResolvedTarget['engine'], 'name'>;
-};
-
-/** What a worker fixture is built from: the target and the worker's service values. */
-type WorkerFixtureContext = {
-  readonly target: Pick<BuiltInTarget, 'platform'>;
-  readonly services: Readonly<Record<string, unknown>>;
-};
-
-/**
- * Definition for one core fixture: its scope and how it's built. Most
- * fixtures are built from an attempt (`create`). Fixtures built with
- * `ofWorker` depend only on the target and the worker's service values, so
- * they don't need an attempt and can be read by code that outlives attempts.
- */
-type CoreFixture<Value> = {
-  readonly scope: CoreFixtureScope;
-} & (
-  | { create(context: CoreFixtureContext): Value }
-  | { ofWorker(worker: WorkerFixtureContext): Value }
-);
-
-/**
- * The fixtures every attempt has, whatever its engine: each one's name, its
- * scope, and how it is built. `createFixtures` builds them through this
- * table; everything else reads it through `builtInFixtures`. What an engine
- * adds is on `context` and each screen (`extend`); the deprecated fixtures
- * it keeps (`EngineExtension.aliases`) are test fixtures of their names.
- */
-export const CORE_FIXTURES: { readonly [Name in keyof CoreFixtureValues]: CoreFixture<CoreFixtureValues[Name]> } = {
-  agent: {
-    scope: 'test',
-    create({ agentRuntime }) {
-      // The attempt's own agent is checked as the fixture is acquired.
-      agentRuntime.select(undefined);
-      return createAgentFixture(agentRuntime);
-    },
-  },
-  app: { scope: 'test', create: ({ builtInApp }) => builtInApp() },
-  screen: { scope: 'test', create: ({ builtInScreen }) => builtInScreen().screen },
-  context: {
-    scope: 'test',
-    create({ environment, screenContext, fixtures, builtInScreen, builtInApp, extension, screenExtension, lifecycleOf, agentRuntime }) {
-      const owner = environment.contextOwner;
-      const parts: ContextParts = {
-        name: owner.kind === 'made' ? owner.name : DEFAULT_CONTEXT,
-        target: environment.target.name,
-        platform: environment.target.platform,
-        screen: builtInScreen(),
-        app: builtInApp,
-        base: screenContext,
-        lifecycle: lifecycleOf,
-        members: () => extension()?.context ?? {},
-        metadata: () => extension()?.metadata,
-        screenExtension,
-      };
-      if (owner.kind === 'launched') return createLaunchedContext(parts, { ...owner, agent: lazily(() => createAgentFixture(agentRuntime)) });
-      return createContext(parts, {
-        create: (options) =>
-          owner.kind === 'none'
-            ? Promise.reject(new ConfigurationError('UNSUPPORTED_CAPABILITY', 'context.create() makes a context of a test that `e2e run` runs, which closes it with the test: nothing here would own one'))
-            : owner.contexts.create(options),
-        close: () =>
-          owner.kind === 'made'
-            ? owner.close()
-            : Promise.reject(new TestError('INVALID_ARGUMENT', "context.close() closes a context that context.create() made: the test's own context closes with the test. To close the app while keeping the context, call app.close()")),
-        dispose: () => (owner.kind === 'made' ? owner.close() : Promise.resolve()),
-        agent: () => fixtures.agent,
-      });
-    },
-  },
-  platform: { scope: 'worker', ofWorker: ({ target }) => target.platform },
-  request: { scope: 'test', create: ({ environment, engine }) => createRequest({ environment, actionTimeout: () => engine.actionTimeout }) },
-  services: { scope: 'worker', ofWorker: ({ services }) => services },
-  session: {
-    scope: 'test',
-    create: ({ environment }) => ({
-      save: async (name: string) => {
-        const saveSession = environment.saveSession;
-        if (saveSession === undefined) {
-          throw new ConfigurationError(
-            'INVALID_CONFIG',
-            'session.save() is only available inside setup tests',
-          );
-        }
-        await environment.steps.run('session', 'session.save', name, () => saveSession(name));
-      },
-    }),
-  },
-};
-
-/** The name of a test's own context, which no context `context.create()` makes may take. */
-export const DEFAULT_CONTEXT = 'default';
-
-/** The table by any name: `CORE_FIXTURES` typed for a lookup that may miss. */
-const CORE_FIXTURE: Readonly<Record<string, CoreFixture<unknown> | undefined>> = CORE_FIXTURES;
-
-/** The table's entry for `name`, when it is a core fixture. */
-function coreFixture(name: string): CoreFixture<unknown> | undefined {
-  return Object.hasOwn(CORE_FIXTURE, name) ? CORE_FIXTURE[name] : undefined;
-}
-
-/** Every built-in fixture name: the core ones and the deprecated aliases. */
-const BUILT_IN_NAMES: readonly string[] = [...Object.keys(CORE_FIXTURES), ...DEPRECATED_CONTEXT_ALIASES];
-
-/** How long the built-in `name` lives; an alias lives as long as `context`. */
-function builtInScope(name: string): FixtureScope | undefined {
-  return coreFixture(name)?.scope ?? ((DEPRECATED_CONTEXT_ALIASES as readonly string[]).includes(name) ? 'test' : undefined);
-}
-
-/** Returns true when reading `name` requires an attempt, which is every fixture except core fixtures derived from the target or worker. */
-function needsAttempt(name: string): boolean {
-  const fixture = coreFixture(name);
-  return fixture === undefined || !('ofWorker' in fixture);
-}
-
-/**
- * The built-in fixtures of a target: the core ones, the same on every
- * target. The one place that knows their names, their scopes, and which of
- * them need an attempt.
- */
-export interface BuiltInFixtures {
-  /** The target the fixtures are of, for an error to name; undefined before one is known. */
-  readonly targetName: string | undefined;
-  /** Every built-in fixture name. */
-  readonly names: readonly string[];
-  /** How long `name` lives: one test attempt or the worker. Undefined when no built-in fixture has that name. */
-  scope(name: string): FixtureScope | undefined;
-  /** Returns true when reading `name` requires an engine attempt, which is every built-in except those derived from the target or worker. */
-  needsAttempt(name: string): boolean;
-  /** The value of a built-in that needs no attempt. */
-  attemptless(name: string): unknown;
-  /** Why the target has no fixture `name`, beside the fixtures `available` to the code that asked. */
-  missing(name: string, available: readonly string[]): string;
-}
-
-/** Returns the built-in fixtures for `target` with the worker's `services` values. */
-export function builtInFixtures(target: BuiltInTarget, services: Readonly<Record<string, unknown>> = {}): BuiltInFixtures {
-  return {
-    targetName: target.name,
-    names: BUILT_IN_NAMES,
-    scope: builtInScope,
-    needsAttempt,
-    attemptless(name) {
-      const fixture = coreFixture(name);
-      return fixture !== undefined && 'ofWorker' in fixture ? fixture.ofWorker({ target, services }) : undefined;
-    },
-    missing: (name, available) => unknownFixtureMessage(target, name, available),
-  };
-}
-
-/**
- * The built-in fixtures as a `test.extend()` call can know them, before any
- * target is: the core ones, which no engine changes or adds to.
- */
-export const DECLARED_BUILT_INS: Omit<BuiltInFixtures, 'attemptless'> = {
-  targetName: undefined,
-  names: BUILT_IN_NAMES,
-  scope: builtInScope,
-  needsAttempt,
-  missing: (name) => `no fixture is called "${name}"`,
-};
-
-/** Fixtures other runners hand out, each pointed at the e2e way of doing the same thing. */
-const FOREIGN_FIXTURE_HINTS: Readonly<Record<string, string>> = {
-  page: 'there is no Playwright page: open the app with app.open() and find elements through screen; what only a browser does is on context, as the engine adds it',
-  driver: 'there is no WebDriver session: drive the device through app, screen, and what the engine adds to context',
-};
-
-/**
- * Why `target` has no fixture called `property`: the fixtures it does have
- * (`available`), and either the nearest name or, for a fixture another
- * runner hands out, the e2e way of doing the same thing.
- */
-function unknownFixtureMessage(target: BuiltInTarget, property: string, available: readonly string[]): string {
-  const foreign = FOREIGN_FIXTURE_HINTS[property];
-  const hint = foreign === undefined ? didYouMean(property, available) : `; ${foreign}`;
-  return `target "${target.name}" has no "${property}" fixture; available: ${available.join(', ')}${hint}`;
-}
-
 /** What an engine's context members are built from: the session, and the step recorder and budget their calls run under. */
-type EngineMemberEnvironment = Pick<AttemptEnvironment, 'config' | 'target' | 'session' | 'steps' | 'budget' | 'runId' | 'attemptId' | 'artifacts'>;
+type EngineMemberEnvironment = Pick<ClientEnvironment, 'config' | 'target' | 'session' | 'steps' | 'budget' | 'runId' | 'attemptId' | 'artifacts'>;
 
 /** A context over one session, outside any attempt's fixtures. */
 export interface EngineMembers {
-  /** The shared defaults for every step on these fixtures. */
+  /** The shared defaults for each client operation. */
   readonly engine: LocatorEngine;
   /**
    * The session's context as a `launch()` session holds it: `platform`,
@@ -638,13 +362,10 @@ export interface EngineMembers {
   readonly context: OwnerlessContext;
   /** The context's `app`. */
   readonly app: App;
-  /** The deprecated top-level fixtures the engine keeps (`EngineExtension.aliases`). */
-  readonly aliases: EngineContextAliases;
 }
 
 /**
- * A context over one session, with what the engine adds to it and the
- * aliases it keeps, its calls recorded in `environment.steps` under
+ * A context over one session, with what the engine adds to it and its calls recorded in `environment.steps` under
  * `environment.budget`. `e2e mcp` gives it to the code of a session
  * attached to a held test, whose calls are not the test's steps. What a
  * member changes lives in the session, so the held test sees it.
@@ -671,8 +392,6 @@ export function createEngineMembers(environment: EngineMemberEnvironment): Engin
   const screen = ownScreen(pinned, screenExtension, lifecycle);
   const app = createApp(lifecycle(pinned.engine), extension?.app);
   const context = createSessionContext({
-    name: DEFAULT_CONTEXT,
-    target: target.name,
     platform: target.platform,
     screen,
     app: () => app,
@@ -682,7 +401,7 @@ export function createEngineMembers(environment: EngineMemberEnvironment): Engin
     metadata: () => extension?.metadata,
     screenExtension,
   });
-  return { engine: screenContext.engine, context, app, aliases: extension?.aliases ?? {} };
+  return { engine: screenContext.engine, context, app };
 }
 
 /**

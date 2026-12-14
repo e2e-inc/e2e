@@ -87,7 +87,7 @@ async function launchApp(): Promise<Running> {
   };
   // What the harness copies onto a screen: the handle's extension, its step bound to the window the screen names.
   const members = (screen: string): ElectronScreenMembers =>
-    handle.extend!(testSteps(10_000), {} as Screen).screen!({} as Screen, {} as EngineScreen, testSteps(10_000, { screenId: screen })) as ElectronScreenMembers;
+    handle.extend!(testSteps(10_000), {} as Screen).screen!({} as Screen, { first: false, id: screen }, testSteps(10_000, { screenId: screen })) as ElectronScreenMembers;
   const find = async (value: string, screen?: string): Promise<SemanticNode> => {
     const [node] = await handle.locate!(role(value), callOf(screen));
     if (node === undefined) throw new Error(`no ${value} in the window`);

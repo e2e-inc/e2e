@@ -4,8 +4,8 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { isAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { InfrastructureError, TestError } from '@e2e-dev/core/lib/internal/errors';
-import type { ArtifactSink } from '@e2e-dev/core/lib/run/fixtures';
-import { mirrorGuestSteps } from '@e2e-dev/core/lib/run/guest-steps';
+import type { ArtifactSink } from '@e2e-dev/core/lib/run/client';
+import { mirrorGuestSteps } from '../../src/run/guest-steps.ts';
 import { StepRecorder, type StepProgress, type StepRecord } from '@e2e-dev/core/lib/run/steps';
 import { AttemptGuestSessions } from '../../src/run/guests.ts';
 

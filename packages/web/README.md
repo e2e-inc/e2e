@@ -123,8 +123,8 @@ Navigation (`navigate`, `reload`, `back`, `forward`), the keyboard and mouse,
 CSS and XPath selectors, and frames are on the screen: `screen.keyboard`,
 `screen.mouse`, `screen.locator()`, and `screen.frameLocator()`. Import `test` from this package to have it typed; it is
 the same runtime `test` as `e2e`'s. `context.metadata` names the browser and
-its version. The `browser` fixture still works, deprecated, with the same
-members.
+its version. `screen.navigate(url)` waits for `DOMContentLoaded`. Pass
+`{ waitUntil: 'load' }` or `{ waitUntil: 'networkidle' }` to wait longer.
 
 ```ts
 import { test } from '@e2e-dev/web';

@@ -384,19 +384,18 @@ for (const url of ['view-source:' + marker, 'VIEW-SOURCE:' + marker, '  view-sou
     await leakCheck(screen);
   });
 }
-test('screen.navigate and browser.goto admit about:blank', async ({ app, browser, screen }) => {
+test('screen.navigate admits about:blank', async ({ app, screen }) => {
   await app.open();
   await screen.navigate('about:blank');
-  await browser.goto('about:blank');
   if ((await screen.url()) !== 'about:blank') throw new Error('not blank: ' + (await screen.url()));
 });
 test('setCookies refuses about:blank', async ({ app, context }) => {
   await app.open();
   await context.setCookies([{ name: 'flavor', value: 'oatmeal', url: 'about:blank' }]);
 });
-test('browser.goto refuses view-source', async ({ app, browser, screen }) => {
+test('screen.navigate refuses view-source', async ({ app, screen }) => {
   await app.open();
-  await browser.goto('view-source:' + marker);
+  await screen.navigate('view-source:' + marker);
   await leakCheck(screen);
 });
 `;
@@ -818,14 +817,14 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
     expect(result.attempts[0]!.error?.code).toBe('POLICY_DENIED');
   });
 
-  it('denies a wrapped or non-http(s) scheme on screen.navigate and browser.goto before it loads', () => {
+  it('denies a wrapped or non-http(s) scheme on screen.navigate before it loads', () => {
     const titles = [
       'screen.navigate refuses "view-source:file://',
       'screen.navigate refuses "VIEW-SOURCE:file://',
       'screen.navigate refuses "  view-source:file://',
       'screen.navigate refuses "blob:http://127.0.0.1/x"',
       'screen.navigate refuses "about:srcdoc"',
-      'browser.goto refuses view-source',
+      'screen.navigate refuses view-source',
     ];
     for (const title of titles) {
       const result = outcome.results.find((candidate) => candidate.test.title.startsWith(title));
@@ -834,7 +833,7 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
       expect(result!.attempts[0]!.error?.code, title).toBe('POLICY_DENIED');
       expect(result!.attempts[0]!.error?.message, title).toMatch(/^forbidden URL scheme: (view-source|blob|about):$/);
     }
-    expect(resultByTitle(outcome, 'screen.navigate and browser.goto admit about:blank').status).toBe('passed');
+    expect(resultByTitle(outcome, 'screen.navigate admits about:blank').status).toBe('passed');
     const cookie = resultByTitle(outcome, 'setCookies refuses about:blank');
     expect(cookie.status).toBe('failed');
     expect(cookie.attempts[0]!.error).toMatchObject({ code: 'POLICY_DENIED', message: 'cookie URL must be http(s): about:blank' });

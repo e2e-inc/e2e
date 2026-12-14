@@ -38,7 +38,7 @@ import type {
   EngineSnapshot,
   EngineStepFactory,
   EngineStorageData,
-  EngineWorker,
+  EngineRuntime,
   VideoSegment,
 } from './index.ts';
 import { FIRST_SCREEN, type EngineCall, type LocatorAction } from './contract.ts';
@@ -88,10 +88,11 @@ export interface HandleSessionOptions {
  */
 export type SessionEvent = Extract<EngineEvent, { readonly type: 'notice' | 'network' | 'system' | 'navigation' | 'error' }> | LogEvent;
 
-/** What `HandleSession.open` hands `EngineWorker.open` besides the session's own callbacks. */
+/** What `HandleSession.open` hands `EngineRuntime.open` besides the session's own callbacks. */
 export interface HandleSessionOpenOptions {
-  /** See `EngineOpenOptions.attemptId`. */
-  readonly attemptId?: string;
+  readonly options?: object;
+  /** See `EngineOpenOptions.id`. */
+  readonly id?: string;
   readonly basicAuth?: { readonly username: string; readonly password: string };
   readonly signal: AbortSignal;
 }
@@ -100,12 +101,12 @@ export interface HandleSessionOpenOptions {
  * One session and the handle under it. `session` exists before the handle
  * does, so what must be in its ledger before the engine sees anything (basic
  * auth credentials) is registered first; `open` then opens the handle on a
- * worker with the session's routes as its callbacks.
+ * runtime with the session's routes as its callbacks.
  */
 export interface HandleSession {
   readonly session: TargetSession;
   /** Opens the handle. Once only; a session whose open failed holds no handle and needs no close. */
-  open(worker: EngineWorker, options: HandleSessionOpenOptions): Promise<void>;
+  open(runtime: EngineRuntime, options: HandleSessionOpenOptions): Promise<void>;
 }
 
 /** Whether an engine handed over a snapshot of the contract's shape, as far as the trace reads it. */
@@ -268,7 +269,7 @@ function fileLabel(label: string | undefined, fallback: string): string {
 const ACTIVE_SCREEN = '';
 
 /**
- * Builds one session over a handle the engine opens on a worker. One adapter
+ * Builds one session over a handle the engine opens on a runtime. One adapter
  * per handle; revisions are minted per adapter, so refs can never leak
  * across handles.
  */
@@ -893,8 +894,8 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       const extension = checkExtension(current.extend(pendingFirst(step), screen), engine.name);
       return withScreenSteps(extension, pendingFirst);
     },
-    // Only this handle ends here, exactly once; the worker belongs to the
-    // worker's owner. A close while one runs waits for that one.
+    // Only this handle ends here, exactly once; the runtime belongs to the
+    // runtime's owner. A close while one runs waits for that one.
     close(operation) {
       // Latched before a handle exists too: an open that settles after the close disposes what it opened.
       ended = true;
@@ -905,13 +906,14 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
 
   return {
     session,
-    async open(worker, openOptions) {
+    async open(runtime, openOptions) {
       if (ended) throw new EngineError('INVALID_STATE', `the session on target "${targetName}" is already closed`, { retryable: false });
       if (handle !== undefined) throw new EngineError('INVALID_STATE', `the session on target "${targetName}" is already open`, { retryable: false });
       let opened: unknown;
       try {
-        opened = await worker.open({
-          ...(openOptions.attemptId === undefined ? {} : { attemptId: openOptions.attemptId }),
+        opened = await runtime.open({
+          ...(openOptions.options === undefined ? {} : { options: openOptions.options }),
+          ...(openOptions.id === undefined ? {} : { id: openOptions.id }),
           ...(openOptions.basicAuth === undefined ? {} : { basicAuth: openOptions.basicAuth }),
           ...(traced ? { traced: true } : {}),
           ...(options.onTiming === undefined ? {} : { onTiming: options.onTiming }),
@@ -938,7 +940,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         throw new EngineError('ENGINE_FAILURE', `engine ${engine.name} opened a handle that ${problem}`, { retryable: false });
       }
       // An open that outlived the session's close: no one will dispose it but this. One that outlived
-      // its signal alone is the caller's to close, so a dispose that fails there retires the worker.
+      // its signal alone is the caller's to close, so a dispose that fails there retires the runtime.
       if (ended) {
         await disposeLate(opening);
         throw new EngineError('INVALID_STATE', `the session on target "${targetName}" closed while its handle was opening`, { retryable: false });

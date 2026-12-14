@@ -475,9 +475,10 @@ export const test = base.extend<MobileFixtures>(); // types only
 ```
 
 - With no argument, `extend` refines only the types: it returns the same
-  runtime `test`, typed with the built-in fixtures an engine contributes. They still
-  resolve from the target's engine at runtime. This types a device, desktop,
-  or web surface without a global `declare module` augmentation.
+  runtime `test`. The runner derives `app`, `screen` and `context` from
+  the engine's context type. For example, `MobileFixtures` is
+  `ContextFixtures<MobileContext>`. Import fixture types from the engine
+  package's main entry. Its `/engine` entry exports the automation types.
 - With definitions, it adds fixtures of your own. See
   [Your own fixtures](#your-own-fixtures).
 - The type arguments, in order:
@@ -1069,9 +1070,9 @@ mobile, `screen.evaluate()` on web, and `app.evaluate()` on Electron.
 `screen.navigate()`, before its first screen read or action. See the
 [app migration table](/reference/app#migration) for calls removed in 0.27.0.
 
-Use `app`, `context`, and `screen` on all engines,
-including mobile. Web and mobile keep the deprecated `browser` and `device`
-fixtures. A `test.extend()` override of either leaves `context` unchanged.
+From `e2e` 0.27.0, use `app`, `context`, and `screen` on all engines,
+including mobile. Engines no longer provide `browser`, `device`, `electron`
+or `desktop` fixtures. You can define those names with `test.extend()`.
 
 The scope decides which code can use a built-in fixture:
 
@@ -1084,8 +1085,7 @@ The scope decides which code can use a built-in fixture:
 describes each core one. Every other fixture is one of
 [your own](#your-own-fixtures).
 
-A `context` member is `undefined` on a target whose engine doesn't add it,
-and so is a deprecated alias, such as `device`, the engine doesn't keep.
+Check `context.platform` before using a method specific to one platform.
 See [Engine fixtures across targets](#engine-fixtures-across-targets).
 
 A test body, a hook, and a fixture function name the fixtures they use by
@@ -1095,7 +1095,7 @@ destructuring their first parameter: `async ({ screen, context }) => {}`. A
 
 | Throws | When |
 | --- | --- |
-| `COLLECTION_ERROR` | A `beforeAll` or `afterAll` hook, or a worker fixture, names a test fixture (such as `screen` or `context`). Or anything names a fixture that is neither a built-in, a deprecated alias, nor one of [your own](#your-own-fixtures), such as a typo. No test runs. |
+| `COLLECTION_ERROR` | A `beforeAll` or `afterAll` hook, or a worker fixture, names a test fixture (such as `screen` or `context`). Or anything names a fixture that is neither a built-in nor one of [your own](#your-own-fixtures), such as a typo. No test runs. |
 | `COLLECTION_ERROR` | A test body, a hook, or a fixture function takes the whole object (`async (fixtures) => {}`), a rest property (`{ screen, ...rest }`), or a computed property, or is a bound function (`fn.bind()`), whose parameters cannot be read. |
 
 <Note>
@@ -1315,14 +1315,12 @@ test('signs out', async ({ context }) => {
 - The fixtures are typed as a union with one member per target, told apart
   by `platform` and `context.platform`. Each member has the `context` and
   `screen` of the target's engine, so check `context.platform` before you
-  call a member only some targets have. A deprecated fixture, such as
-  `device`, is typed on its engine's targets and `undefined` on the others:
-  call `context.<method>()` instead.
+  call a member only some targets have.
 - If a target's platform type is `string`, for example when the engine
   factory types it as `string`, a `platform` check does not narrow
   fixtures. Check the member instead (`'clearKeychain' in context`).
 - With `platforms` on a test, its fixtures are typed for the targets that
-  run it. With `platforms: ['ios']`, `context` has the `Device` members. On
+  run it. With `platforms: ['ios']`, `context` has the mobile context methods. On
   a `describe`, `platforms` doesn't change the types.
 - With a type annotation such as `const config: E2EConfig`, `typeof config` is
   plain `E2EConfig`. Calling `test.extend<{}, {}, typeof config>()` with that

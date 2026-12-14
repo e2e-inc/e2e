@@ -4,7 +4,7 @@
  * observe/locate/perform members. It owns the id space (one fresh generation
  * per observation), the open handle's state (trace sink, video), and every
  * translation between the contract's vocabulary and agent-device's
- * commands. Its device and session come from the worker data the target's
+ * commands. Its device and session come from the resource the target's
  * `DevicePool` prepared. The runner owns everything else.
  *
  * Every observation is reported under one root of a stable id (`ROOT_ID`)
@@ -69,7 +69,7 @@ import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissi
 import { assertPermission, assertPermissions } from './permissions.ts';
 import { maskPng } from './png.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature } from './scroll-to.ts';
-import { deviceKey, deviceLabel, deviceSelection, pinnedApp, type DeviceSelection, type MobileWorkerData, type SlotBinding } from './bindings.ts';
+import { deviceKey, deviceLabel, deviceSelection, pinnedApp, type DeviceSelection, type MobileResource, type SlotBinding } from './bindings.ts';
 import { assertAppId, linkLabel } from './links.ts';
 import { previousLocale, requireLocale } from './locale.ts';
 import type { DevicePool } from './pool.ts';
@@ -125,24 +125,8 @@ export interface AppLaunchOptions {
   readonly permissions?: LaunchPermissions | undefined;
 }
 
-/** How the deprecated `device.openApp` launches an app. */
-export interface OpenAppOptions {
-  /** Terminate the app first, so it starts fresh; without it a running app is brought forward as it is. */
-  readonly relaunch?: boolean;
-  /**
-   * Arguments this launch hands the app, a list or an object like
-   * `app.launchArguments`: its process arguments on iOS, `am start`
-   * arguments on Android. Replaces the target's `app.launchArguments` for a
-   * relaunch of the pinned app.
-   */
-  readonly launchArguments?: LaunchArguments;
-  /**
-   * Permissions the app holds before this launch, each granted, denied, or
-   * reset, or `'all'` to grant every one the platform can. Replaces the
-   * target's `app.permissions` for a relaunch of the pinned app.
-   */
-  readonly permissions?: LaunchPermissions;
-}
+/** Resolved options shared by app.open(), screen.navigate() and the open_app tool. */
+type StartAppOptions = Pick<AppLaunchOptions, 'launchArguments' | 'permissions'> & { readonly relaunch?: boolean };
 
 /**
  * The snapshot fields this engine reads off agent-device's response. `keyboard`
@@ -301,8 +285,8 @@ const MAX_LOCATED_REFS = 2048;
 
 /** What one open handle on the surface carries: the events it reports and where its video lands. */
 interface OpenHandle {
-  /** The attempt's id, or an opaque one: names the handle to a device provider's recording. */
-  readonly attemptId: string;
+  /** The opaque handle ID passed to a device provider's recording. */
+  readonly id: string;
   /** The handle keeps a trace: a locate's capture is reported as a `snapshot` event. */
   readonly traced: boolean;
   readonly onEvent: ((event: EngineEvent) => void) | undefined;
@@ -528,7 +512,7 @@ export interface SurfaceStart {
   readonly app: MobileAppDeclaration;
   readonly projectRoot: string;
   /** The device and session, from `prepare` or from the pool's `acquire`. */
-  readonly worker: MobileWorkerData;
+  readonly resource: MobileResource;
   readonly signal: AbortSignal;
 }
 
@@ -744,10 +728,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * from `appPath` says so on the binding, and otherwise the suite installs
    * it where it wants to, with `app.install()`.
    */
-  async start({ app, projectRoot, worker, signal }: SurfaceStart): Promise<void> {
+  async start({ app, projectRoot, resource, signal }: SurfaceStart): Promise<void> {
     this.projectRoot = projectRoot;
     this.app = app;
-    const { binding, session } = worker;
+    const { binding, session } = resource;
     const key = deviceKey(binding);
     this.driving = { session, devices: key === undefined ? [] : [key] };
     this.device = binding;
@@ -756,7 +740,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.client ??= this.createClient(session, binding);
     const provider = this.pool.recorder;
     const lease = travelledLease(binding);
-    this.leaseRecorder = provider === undefined || lease === undefined ? undefined : { provider, lease, runId: worker.runId, targetName: worker.targetName };
+    this.leaseRecorder = provider === undefined || lease === undefined ? undefined : { provider, lease, runId: resource.runId, targetName: resource.targetName };
     let boot: Promise<unknown> | undefined;
     let booted: Awaited<ReturnType<AgentDeviceClient['devices']['boot']>>;
     try {
@@ -800,7 +784,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       await this.stopLeaseRecording(recording, options.signal);
     }
     this.handle = {
-      attemptId: options.attemptId ?? randomUUID(),
+      id: options.id ?? randomUUID(),
       traced: options.traced === true,
       onEvent: options.onEvent,
       onTiming: options.onTiming,
@@ -998,7 +982,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    */
   private async startLeaseRecording(handle: OpenHandle, recorder: LeaseRecorder, signal: AbortSignal): Promise<void> {
     const { provider, lease, runId, targetName } = recorder;
-    const started = recordLease(provider, lease, { runId, targetName, attemptId: handle.attemptId, env: process.env, signal });
+    const started = recordLease(provider, lease, { runId, targetName, attemptId: handle.id, env: process.env, signal });
     // A directory of its own, removed with the handle: a later recording's file must not overwrite the one an earlier segment's Blob reads.
     const video: LeaseRecording = { kind: 'lease', recorder, started, dir: path.join(this.videoDir(handle), randomUUID().slice(0, 8)) };
     this.recording = video;
@@ -1091,8 +1075,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * open it as a URL, and `screen.navigate` is the path that carries the
    * navigation rule.
    */
-  openApp(app: string, options: OpenAppOptions, signal: AbortSignal, api = 'app.open'): Promise<void> {
-    return this.lifecycle(signal, () => this.startApp(app, options, signal, api));
+  openApp(app: string, options: StartAppOptions, signal: AbortSignal): Promise<void> {
+    return this.lifecycle(signal, () => this.startApp(app, options, signal));
   }
 
   /** Queued work belongs to this handle even when the worker reuses the surface. */
@@ -1114,15 +1098,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /** Apply launch options and permissions in the caller's lifecycle operation. */
-  private async startApp(app: string, options: OpenAppOptions, signal: AbortSignal, api = 'app.open'): Promise<void> {
+  private async startApp(app: string, options: StartAppOptions, signal: AbortSignal): Promise<void> {
     assertAppId(app);
-    if (options.permissions !== undefined) assertPermissions(`${api}({ permissions })`, options.permissions, 'INVALID_ARGUMENT');
+    if (options.permissions !== undefined) assertPermissions('app.open({ permissions })', options.permissions, 'INVALID_ARGUMENT');
     const relaunch = options.relaunch === true;
     // The engine's own launch options belong to a fresh launch of the pinned
     // app. A foreground-only open of a running app takes no arguments, and a
     // permission change there would terminate the app it means to keep.
     const configured = relaunch && app === this.pinnedApp;
-    const launchArguments = launchArgumentsForOpen(this.options.platform, options.launchArguments, api) ?? (configured ? this.app.launchArguments : undefined);
+    const launchArguments = launchArgumentsForOpen(this.options.platform, options.launchArguments) ?? (configured ? this.app.launchArguments : undefined);
     const permissions = options.permissions ?? (configured ? this.app.permissions : undefined);
     if (permissions !== undefined) await this.presetPermissions(app, permissions, signal);
     await this.timed('launch', this.launchApp(app, relaunch, launchArguments, signal));
@@ -1272,24 +1256,18 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.located.clear();
   }
 
-  /**
-   * Terminates the session's app, then ends the session. agent-device's bare
-   * `close` ends the session and leaves the app running, so the next
-   * `openApp` would resume it mid-flow; a close that names the app
-   * terminates it first. Only the deprecated device.closeApp() targets the
-   * foreground app instead of the one pinned by the test.
-   */
-  closeApp(signal: AbortSignal, foreground = false): Promise<void> {
+  /** Only terminate a pinned app launched by this handle. */
+  closeApp(signal: AbortSignal): Promise<void> {
     return this.lifecycle(signal, async () => {
-      const app = foreground ? this.appIdentity ?? this.handle?.session?.id ?? this.pinnedApp : this.pinnedApp;
-      if (!foreground && (app === undefined || !this.handle?.launched.has(app))) {
+      const app = this.pinnedApp;
+      if (app === undefined || !this.handle?.launched.has(app)) {
         if (this.handle?.session === undefined) return;
         // A link may have opened a session on another app. Leave that process running.
         await this.appCommand('app.close', (client) => client.sessions.close(), signal);
         this.forgetRemovedApp(undefined, undefined, true);
         return;
       }
-      await this.appCommand(foreground ? 'device.closeApp' : 'app.close', (client) => client.apps.close({ ...this.selection(), ...(app === undefined ? {} : { app }) }), signal);
+      await this.appCommand('app.close', (client) => client.apps.close({ ...this.selection(), app }), signal);
       this.forgetRemovedApp(app, app, true);
     });
   }

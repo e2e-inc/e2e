@@ -3,7 +3,7 @@
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
-import { isCiMode, type CliOverrides, type ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import { isCiMode, type CliOverrides, type ResolvedTarget } from '../config/project.ts';
 import { resolveConfig, type ResolvedRunConfig, type RunCliOverrides } from '../config/resolve-run.ts';
 import { collect, collectInMemory, collectSetups, type Collection } from '../collect/collect.ts';
 import type { ModuleRegistration } from '../collect/registry.ts';
@@ -45,13 +45,13 @@ import { foldLastRun } from '../report/fold.ts';
 import { writeJsonReport } from '../report/write.ts';
 import { toEventAttempt, toEventResult, type CollectedTestInfo, type RunEventSink, type RunExitCode, type RunStatus, type RunEventFact, type SetupOutcome, type SetupStep } from './events.ts';
 import { allocateAppPorts } from './app-ports.ts';
-import { cleanupErrorsOf, someSkippedAfterFailure, tracedResultIds, type ResultRecord, type RunError, type SerialGroupRecord } from '@e2e-dev/core/lib/run/records';
+import { cleanupErrorsOf, someSkippedAfterFailure, tracedResultIds, type ResultRecord, type RunError, type SerialGroupRecord } from './records.ts';
 import { runUnits, type TargetFailure } from './scheduler.ts';
 import { applyLoadWarning, ranUnstable, startSystemLoadMonitor } from './system-load.ts';
 import { pauseEvents, type BeforeStep } from './step-hold.ts';
 import { hostReporters } from './reporter-host.ts';
 import { buildWorkPlans, nonRunResult, orderWorkPlans, plannedSlots, withWorkerCap, type TargetWorkPlan, type TimeLimit, type WorkOrder } from './units.ts';
-import { SessionStore } from '@e2e-dev/core/lib/run/sessions';
+import { SessionStore } from './sessions.ts';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
 import type { RunnerOutput } from './process-output.ts';
 import { refuseBun } from './public-ownership.ts';
@@ -72,7 +72,9 @@ import { detectGit, redactGit, type GitInfo } from '../internal/git-info.ts';
 import { detectCi, redactCi, type CiInfo } from '../internal/ci.ts';
 import { machineInfo, runnerInfo } from '../report/run-context.ts';
 import type { AppProcesses } from '@e2e-dev/core/lib/run/managed-process';
-import { PreparedEngines, recordingNotices, startDeclaredProcesses, type PrepareScope } from '@e2e-dev/core/lib/run/provision';
+import { recordingNotices } from './recording-notices.ts';
+import { prepareResources } from './resources.ts';
+import { PreparedEngines, startDeclaredProcesses, type PrepareScope } from '@e2e-dev/core/lib/run/provision';
 import { changeBase, filterSelection, rankingNotice } from './test-filters.ts';
 
 /** Options for holding a run at steps and pauses. */
@@ -1257,7 +1259,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             debug,
             holdSteps,
             services,
-            workerFor: preparedWorkerFor(plans),
+            workerFor: resourceForSlot(plans),
           })
         : childProcessSpawner({
             configPath: workerConfigPath,
@@ -1277,7 +1279,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             services: services.wire,
             callService: services.call,
             env,
-            workerFor: preparedWorkerFor(plans),
+            workerFor: resourceForSlot(plans),
           });
 
     const hold = options.hold;
@@ -1425,7 +1427,7 @@ async function prepareEngines(
   for (const plan of plans) {
     const { target } = plan;
     const engine = target.engine;
-    if (engine.prepare === undefined || scope.signal.aborted) {
+    if ((engine.prepare === undefined && engine.capacity === undefined) || scope.signal.aborted) {
       prepared.push(plan);
       continue;
     }
@@ -1433,8 +1435,9 @@ async function prepareEngines(
     emit({ type: 'setup', step, state: 'started' });
     const startedMs = Date.now();
     const slots = plannedSlots(plan, runWorkers);
-    const workers = await engines.prepare(target, slots, scope);
-    prepared.push(withPreparedWorkers(plan, slots, workers));
+    const { resources, limit } = await prepareResources(engines, target, slots, scope);
+    const capped = limit < slots ? withWorkerCap(plan, limit) : plan;
+    prepared.push(resources === undefined ? capped : { ...capped, workers: resources.length, prepared: resources });
     if (!scope.signal.aborted) {
       emit({ type: 'setup', step, state: 'finished', durationMs: Date.now() - startedMs });
     }
@@ -1443,22 +1446,11 @@ async function prepareEngines(
 }
 
 /**
- * Applies what `prepare` handed over to the plan: one worker per entry, at
- * most the slots it was asked for (`PreparedEngines.prepare` trims the rest).
- */
-function withPreparedWorkers(plan: TargetWorkPlan, slots: number, prepared: readonly unknown[] | undefined): TargetWorkPlan {
-  if (prepared === undefined) return plan;
-  // Fewer workers than the files were cut for: cut them again, so no test pays for parallelism the target lacks.
-  const capped = prepared.length < slots ? withWorkerCap(plan, prepared.length) : { ...plan, workers: prepared.length };
-  return { ...capped, prepared };
-}
-
-/**
  * The entry of what a target's engine prepared that the worker in a slot
  * starts with: worker `n` gets entry `n`, and a replacement the entry of the
  * worker it replaces. Other targets' entries never reach it.
  */
-function preparedWorkerFor(plans: readonly TargetWorkPlan[]): (targetName: string, workerSlot: number) => unknown {
+function resourceForSlot(plans: readonly TargetWorkPlan[]): (targetName: string, workerSlot: number) => unknown {
   const prepared = new Map(plans.map((plan) => [plan.target.name, plan.prepared]));
   return (targetName, workerSlot) => prepared.get(targetName)?.[workerSlot];
 }

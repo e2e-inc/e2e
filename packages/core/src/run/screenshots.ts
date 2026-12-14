@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { ImageTolerance } from '../internal/image.ts';
-import type { ArtifactSink } from './fixtures.ts';
+import type { ArtifactSink } from './client.ts';
 import { renderSnapshotPath } from '../config/snapshot-path.ts';
 
 /** Where one attempt keeps its screenshots, and how it names them. */

@@ -17,7 +17,8 @@
   });
 ```
 
-- `screen.navigate(url, { timeout })` and the initial `app.open()` wait for `DOMContentLoaded`. Use locator assertions for readiness. The deprecated web `browser.goto()` still defaults to `'load'` and accepts `waitUntil`.
+- `screen.navigate(url, { timeout })` and the initial `app.open()` wait for `DOMContentLoaded`. Use locator assertions for readiness. On web, use `screen.navigate(url, { waitUntil: 'load' })` to keep the default wait of the removed `browser.goto()`. Web also supports `'networkidle'`.
 - Open the app before calling `context.newScreen(url?)`. Call `navigate()` and `back()` on the tab you want. The `screen` fixture stays on the first tab.
 - `FrameScreen` now extends `ScreenScope`. Use the parent screen for navigation and input.
-- Use `path` in place of the removed `absolutePath` on web downloads from `waitForDownload()` and `waitForDownloads()`, including on `browser`.
+- Use `path` in place of the removed `absolutePath` on web downloads from `waitForDownload()` and `waitForDownloads()`.
+- On web, `launch(engine, { options })` accepts `WebLaunchOptions` to override `viewport`, `locale`, and `timezoneId` for one context. Use `prepare(web())` to share a browser across launches.

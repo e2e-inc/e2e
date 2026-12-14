@@ -8,7 +8,7 @@ import {
   type EngineDisposeOptions,
   type EngineSessionHandle,
   type EngineSnapshot,
-  type EngineWorker,
+  type EngineRuntime,
   type LocatorExpression,
   type ObservationPixels,
   type SemanticNode,
@@ -97,7 +97,7 @@ describe('defineEngine', () => {
       readonly version = '2.0.0';
       readonly platform = 'toy';
       started = 0;
-      async start(): Promise<EngineWorker> {
+      async start(): Promise<EngineRuntime> {
         this.started += 1;
         return { open: async () => body, dispose: async () => undefined };
       }

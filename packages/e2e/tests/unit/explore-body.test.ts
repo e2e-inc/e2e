@@ -4,7 +4,8 @@ import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import { isSecret } from '@e2e-dev/core/lib/secrets';
 import { CONSECUTIVE_FAILURE_LIMIT, createExploreBody } from '../../src/explore/body.ts';
 import { ExploreState } from '../../src/explore/state.ts';
-import type { Agent, App, LogStream, TestFixtures } from '@e2e-dev/core/lib/types';
+import type { TestFixtures } from '../../src/types/fixtures.ts';
+import type { Agent, App, LogStream } from '@e2e-dev/core/lib/types';
 import type { ZodType } from 'zod';
 
 /** A log stream that never holds an entry, for an app whose logs the explore body never reads. */

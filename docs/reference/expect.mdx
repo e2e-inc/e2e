@@ -41,8 +41,7 @@ test('checkout summary', async ({ app, screen }) => {
 
 - `screen` gets the screenshot matchers and the ones its engine attaches,
   such as `expect(screen).toHaveURL()` on a browser, through
-  [`expectable`](/reference/engine#expectations). Web also supports the
-  deprecated `expect(browser)` on the active tab.
+  [`expectable`](/reference/engine#expectations).
 - Every other argument gets the value matchers, a promise included. Await a
   promise before passing its result to `expect`, or check what it settles
   with through [`resolves` and `rejects`](#resolves-and-rejects).
@@ -429,8 +428,7 @@ The type is [`ScreenshotOptions`](#screenexpectation-and-screenshotoptions).
 
 `expect(screen)` on a web or Electron target, on that screen's tab
 or window. Contributed by the engine; the `BrowserExpectation` type is
-exported from `@e2e-dev/web`. The deprecated `expect(browser)`
-asserts on the active tab. Every matcher call is a recorded `expect.<matcher>`
+exported from `@e2e-dev/web`. Every matcher call is a recorded `expect.<matcher>`
 assertion step.
 
 | Matcher | Description |

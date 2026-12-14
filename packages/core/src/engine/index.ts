@@ -13,11 +13,9 @@
  * noun here is `platform`, the label an engine declares it drives and its
  * target inherits; no member's shape depends on it.
  *
- * The lifecycle has three stages: `prepare` once per run in the orchestrator,
- * `start` once per worker or host, and `open` once per isolated handle (a
- * test's context, and each `context.create()`). Every operation is a member
- * of the handle `open` returns and takes its `EngineCall` last; what the
- * handle declares is what the target can do while it is open.
+ * `start` creates a runtime. Each `open` on that runtime returns an isolated
+ * handle. Engines that need installation or shared reservations can implement
+ * `prepare` before any runtime starts.
  *
  * Core checks each handle as it opens: a malformed one fails loudly instead
  * of silently demoting itself to a lower tier.
@@ -34,14 +32,15 @@ export { rejectUnknownKeys, rejectUnknownOptions, timeoutOption } from '../inter
 export { validateJsonValue, type JsonValueRules } from '../internal/json-value.ts';
 export { describePattern, matchesText, toTextPattern } from '../internal/text.ts';
 export { resolveExpression, type ResolveExpressionOptions } from './resolve.ts';
-export type { TestContext, TestWindowContext, TextMatch } from '../types.ts';
+import type { ContextBase } from '../types/context.ts';
+export type { ContextBase, WindowScreens } from '../types/context.ts';
+export type { TextMatch } from '../types.ts';
 export { callAborted, CallBudget, raceAbort, translateCallFailure, waitDeadline, type CallFailureTranslation } from './timing.ts';
 export { Deadline, pollCondition, sleep, withTimeout, withinCleanupBudget, type PollConditionOptions } from '../internal/time.ts';
 export { navigationLabel, resolveNavigationUrl, sameSite, urlMatches, type NormalizedBaseUrl } from '../internal/urls.ts';
 export { assertScreenLocator, customLocator, expectable, scopeScreen, type CustomLocatorOptions } from './extend.ts';
 import type { NormalizedBaseUrl } from '../internal/urls.ts';
-import type { AgentTool, App, JsonPrimitive, JsonValue, Keyboard, LogLevel, LogLocation, Screen, ScreenScope, Secret } from '../types.ts';
-import type { DeprecatedContextAlias } from '../types/fixtures.ts';
+import type { ActionOptions, AgentTool, App, Keyboard, LogLevel, LogLocation, Screen, ScreenScope, Secret, WindowScreen } from '../types.ts';
 import type {
   EngineCall,
   KeyModifier,
@@ -106,14 +105,17 @@ export { guardKeyboard, keyLabel } from '../internal/keys.ts';
 
 /**
  * The body of one target: static facts, run setup, and an optional `start`. What a
- * target can do is graded from the handle `worker.open()` returns, so one
+ * target can do is graded from the handle `runtime.open()` returns, so one
  * engine may open handles that differ (a second device without a camera).
  * `Extension` is what its handles' `extend` returns, so `launch` from
  * `@e2e-dev/core` and `test.extend` type `context` without a hand-written
  * argument; it is a type only, and no engine carries a value under
  * `engineExtension`.
  */
-export interface Engine<WorkerData = unknown, Platform extends string = string, Extension extends AnyEngineExtension = EngineExtension<{}, {}, {}>> {
+export type Engine<Resource = unknown, Platform extends string = string, Extension extends EngineExtension = EngineExtension, Options extends object = object> =
+  EngineDefinition<Resource, Platform, Extension, EngineRuntime<Extension, Options>>;
+
+interface EngineDefinition<Resource, Platform extends string, Extension extends EngineExtension, Started> {
   // ---- static: read at config load ----
 
   /** Engine name, for diagnostics. */
@@ -150,39 +152,25 @@ export interface Engine<WorkerData = unknown, Platform extends string = string, 
    */
   doctor?(options: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]>;
 
-  // ---- run setup: once per run, in the orchestrator process ----
-
-  /**
-   * Gets ready before any worker starts: download a browser, build a device
-   * pool, lease cloud resources. Outside every budget and the run's clock.
-   * Returns one `WorkerData` entry per worker this engine can serve (at most
-   * `options.maxWorkers`) and an optional `dispose`, called after the last
-   * worker ends on every exit path. A `prepare` that throws part-way cleans
-   * up its own partial leases before it rethrows.
-   */
-  prepare?(options: EnginePrepareOptions): Promise<EnginePrepareResult<WorkerData>>;
-
-  // ---- worker / host scope ----
-
-  /**
-   * Starts one worker or host scope: one browser process, one device slot.
-   * Core calls it once per worker process (or `launch()` host, MCP
-   * session), opens isolated handles through `worker.open()`, and
-   * calls `worker.dispose()` when the worker or host ends. Left out, every
-   * handle declares nothing beside `dispose`: an engine for tests that drive
-   * no UI.
-   */
-  start?(options: EngineStartOptions<WorkerData>): Promise<EngineWorker<Extension>>;
+  /** Advisory upper bound on concurrent runtimes. The engine enforces exclusivity on acquisition. */
+  capacity?(): Promise<number>;
+  /** Optional installation or resource reservation outside the startup budget. */
+  prepare?(options: EnginePrepareOptions): Promise<EnginePrepareResult<Resource>>;
+  /** Start one runtime. Its owner disposes it after the last open handle closes. */
+  start?(options: EngineStartOptions<Resource>): Promise<Started>;
   readonly [engineExtension]?: Extension;
 }
 
 /**
- * One isolated handle `worker.open()` returns, and every operation on it.
+ * One isolated handle `runtime.open()` returns, and every operation on it.
  * What it declares is what the target can do while it is open: a member it
  * leaves out fails with `UNSUPPORTED_CAPABILITY` when a test reaches for it.
  * Every operation takes its `EngineCall` last.
  */
-export interface EngineSessionHandle<Extension extends AnyEngineExtension = AnyEngineExtension> extends EngineDisposable {
+export type EngineSessionHandle<Extension extends EngineExtension = EngineExtension> = HandleOperations<Extension>
+  & ({} extends Extension ? {} : Required<Pick<HandleOperations<Extension>, 'extend'>>);
+
+interface HandleOperations<Extension extends EngineExtension> extends EngineDisposable {
   /** One fresh semantic snapshot of the surface. */
   observe?(options: EngineObserveOptions, call: EngineCall): Promise<EngineSnapshot>;
   /**
@@ -286,12 +274,8 @@ export interface EngineSessionHandle<Extension extends AnyEngineExtension = AnyE
   // ---- in-process JS extensions ----
 
   /**
-   * Platform-specific test APIs (`context`, `metadata`, `screen`,
-   * `aliases`) and agent tools (`agentTools`), built over this handle for
-   * an attempt's fixtures. Core
-   * may call it more than once, within an attempt and across the attempts a
-   * reused handle serves, so it keeps no state of its own: state that must
-   * outlive one call lives on the handle. `step` is bound to that call's
+   * Platform APIs and agent tools built for a client. Core can call this
+   * more than once. Keep persistent state on the handle. `step` is bound to that call's
    * step recorder and budgets. `screen` is the focused screen, whichever it
    * is when a call runs, as the context's members act on: build a locator
    * over it with `customLocator`.
@@ -408,7 +392,7 @@ export interface EngineDoctorCheck {
 }
 
 // =====================================================================
-// Run setup & worker scope
+// Provisioning and runtime lifecycle
 // =====================================================================
 
 /** Handed to every `dispose`. */
@@ -422,8 +406,8 @@ export interface EngineDisposeOptions {
    */
   readonly timeoutMs?: number;
   /**
-   * Given when a worker is recycled for a replacement that takes over the
-   * same `WorkerData` (a leased cloud device). While it is live, close local
+   * Supplied when a replacement runtime can resume the same resource.
+   * While this signal is live, close local
    * connections and keep what the replacement resumes; missing or aborted,
    * clean up for good. It aborts when the permission is revoked (the run
    * ends, a second Ctrl+C, the parent process disconnects), so watch it
@@ -433,7 +417,7 @@ export interface EngineDisposeOptions {
   readonly reuseSignal?: AbortSignal;
 }
 
-/** Teardown of a `prepare` result, a worker, or an open handle. */
+/** Teardown of a `prepare` result, a runtime, or an open handle. */
 export interface EngineDisposable {
   /** Releases what it holds. `options.signal` aborts on cleanup timeout or a second Ctrl+C. */
   dispose(options: EngineDisposeOptions): Promise<void>;
@@ -450,37 +434,26 @@ export interface EnginePrepareOptions {
   readonly projectRoot: string;
   /** The run asked for a visible surface (`--headed`). */
   readonly headed: boolean;
-  /** The most workers the run starts for this target. Provision for at most these. */
-  readonly maxWorkers: number;
+  /** Maximum number of runtimes requested. Zero means preflight only. */
+  readonly demand: number;
   /** Aborts on interrupt only: provisioning has no budget. */
   readonly signal: AbortSignal;
   /** One `notice`: a line of progress, streamed to the reporter. */
   readonly onEvent: (event: EngineNoticeEvent) => void;
 }
 
-/** What `prepare` provisioned. Core calls `dispose` after the last worker is gone, on every exit path. */
-export interface EnginePrepareResult<WorkerData> extends Partial<EngineDisposable> {
-  /**
-   * One entry per worker this engine can serve this run, at most
-   * `maxWorkers`: the device that worker drives, the cloud browser it
-   * leased. Its length caps the target's workers. Core hands worker `n`
-   * entry `n` as `start({ worker })` and never reads inside it; it must be
-   * JSON, since it crosses to worker processes. Omit when the engine is
-   * unbounded and has nothing to hand over.
-   */
-  readonly workers?: readonly WorkerData[];
+/* Optional resources reserved before any runtime starts. */
+export interface EnginePrepareResult<Resource> extends Partial<EngineDisposable> {
+  /** Omit for unreserved engines. Each entry is passed unchanged to one runtime at a time. */
+  readonly resources?: readonly Resource[];
 }
 
-/** Handed to `start`, once per worker or host. */
-export interface EngineStartOptions<WorkerData> {
+/** Handed to `start` once per runtime. */
+export interface EngineStartOptions<Resource> {
   readonly app: EngineApp;
-  /** Directory relative paths in options and `app` resolve against. */
   readonly projectRoot: string;
-  /**
-   * This worker's entry of `EnginePrepareResult.workers`; a replacement
-   * worker gets the same one. Absent when `prepare` returned none.
-   */
-  readonly worker?: WorkerData;
+  /** A reservation from `prepare`, if this engine needs one. */
+  readonly resource?: Resource;
   /** The run asked for a visible surface (`--headed`). */
   readonly headed: boolean;
   /** Aborts on interrupt and when the start exceeds the launch timeout. */
@@ -489,34 +462,30 @@ export interface EngineStartOptions<WorkerData> {
   readonly onEvent: (event: EngineNoticeEvent) => void;
 }
 
-/** One worker or host scope, as `start` returns it. */
-export interface EngineWorker<Extension extends AnyEngineExtension = AnyEngineExtension> extends EngineDisposable {
+/** Resources shared by the clients of one started engine. */
+export type EngineRuntime<Extension extends EngineExtension = EngineExtension, Options extends object = object> =
+  Runtime<EngineSessionHandle<Extension>, Options>;
+
+interface Runtime<Handle, Options extends object> extends EngineDisposable {
   /**
    * Opens one isolated client handle (a browser context, an app instance)
    * with cookies, storage, and app data of its own, running beside any other
-   * this worker has open. Core opens one per attempt and one per
-   * `context.create()`, and disposes each when its context ends. Throw
-   * `UNSUPPORTED_CAPABILITY` when there is no room for another. What the
-   * handle declares is what the target can do while it is open.
+   * this runtime has open. Throw `UNSUPPORTED_CAPABILITY` when there is no
+   * room for another.
    */
-  open(options: EngineOpenOptions): Promise<EngineSessionHandle<Extension>>;
+  open(options: EngineOpenOptions<Options>): Promise<Handle>;
 }
 
 // =====================================================================
 // Handle lifecycle & events
 // =====================================================================
 
-/** Handed to `EngineWorker.open`. */
-export interface EngineOpenOptions {
-  /**
-   * The id of the attempt the handle serves. Name what the handle leases or
-   * records outside the machine by it. A test's or serial group's handle gets
-   * the attempt's `id` in `report.json`; a handle from `context.create()` or
-   * `launch()` gets a fresh id of its own (a made context's steps record
-   * under its parent attempt). Core passes it on every open; an engine opened
-   * another way generates its own when it is absent.
-   */
-  readonly attemptId?: string;
+/** Handed to `EngineRuntime.open`. */
+export interface EngineOpenOptions<Options extends object = object> {
+  /** Settings for this client alone, as supplied to launch(). */
+  readonly options?: Options;
+  /** Opaque client identifier for external leases and recordings. */
+  readonly id?: string;
   /**
    * Resolved HTTP Basic credentials for `app.origin`, when the target's app
    * declares `basicAuth`. The harness has already registered the password
@@ -529,7 +498,7 @@ export interface EngineOpenOptions {
   readonly onTiming?: (phase: string, durationMs: number) => void;
   /** Unprompted events on this handle: what the app did, where it went, what failed. */
   readonly onEvent?: (event: EngineEvent) => void;
-  /** Aborts with the attempt, and when `open` exceeds the launch timeout. */
+  /** Aborts with the client, and when `open` exceeds the launch timeout. */
   readonly signal: AbortSignal;
 }
 
@@ -782,6 +751,9 @@ export interface EngineScreen {
   readonly first: boolean;
 }
 
+/** The first screen follows app restarts. Only a specific tab or window has a fixed id. */
+export type EngineScreenRef = { readonly first: true } | { readonly first: false; readonly id: string };
+
 /** Names one screen. */
 export interface EngineScreenTarget {
   readonly id: string;
@@ -895,96 +867,63 @@ export interface VideoLink {
 // Engine extensions (in-process JS engines)
 // =====================================================================
 
-/**
- * The deprecated top-level fixtures an engine may keep (`browser`,
- * `device`), each the object tests read before its
- * members moved onto `context`.
- */
-export type EngineContextAliases = Partial<Readonly<Record<DeprecatedContextAlias, object>>>;
-
-/** What any engine's `extend` returns: the bound of an engine's `Extension` type. */
-export type AnyEngineExtension = EngineExtension<object, object, EngineContextAliases, object, EngineWindowing, App, boolean>;
-
-/**
- * How many screens an engine's handle holds, as its types read it: `false`
- * one; `true` the windows the app opens, so `context` has `screens()` and
- * `waitForScreen()`; `'opens'` those and `context.newScreen()` too. Left
- * unset, it is the whole union, which types one screen as `false` does.
- */
-export type EngineWindowing = boolean | 'opens';
-
-/** Members copied onto the app. An engine advertising required methods must supply them. */
-type AppExtension<Members extends object> = {} extends Members ? { readonly app?: Members & object } : { readonly app: Members };
-
-/**
- * What `handle.extend(step, screen)` returns. `Context` is what the engine
- * adds to the test's `context`, `Metadata` what `context.metadata` reads,
- * and `Aliases` the deprecated top-level fixtures it keeps. The rest are
- * types only, for `launch` and `test.extend`: `ScreenMembers` is what
- * each screen has beyond `Screen`, as `screen` adds it, `Windowed` the screens the handle holds
- * (`EngineWindowing`), `AppType` the app's members and open options, and `MultiContext`
- * whether `context.create()` is supported (`false` omits `create()` from the
- * context type, as `desktop()` does).
- */
-export type EngineExtension<
-  Context extends object = Record<string, unknown>,
-  Metadata extends object = Readonly<Record<string, unknown>>,
-  Aliases extends EngineContextAliases = EngineContextAliases,
-  ScreenMembers extends object = {},
-  Windowed extends EngineWindowing = EngineWindowing,
-  AppType extends App = App,
-  MultiContext extends boolean = boolean,
-> = AppExtension<Omit<AppType, keyof App>> & {
+/** Platform operations bound to one open handle. */
+export interface EngineExtension {
+  readonly app?: object;
   /**
    * Members copied onto the test's `context`, flat: `context.cookies()`,
    * `context.setLocale()`. A member may not shadow a core one
    * (`INVALID_CONFIG`). An expectation surface attached with `expectable`
    * comes along, so `expect(context)` reaches it.
    */
-  readonly context?: Context;
+  readonly context?: object;
   /**
    * What `context.metadata` reads: facts about what the context runs on,
    * such as `{ browser: 'chromium', version: '141.0' }`. Getters are read
    * on each access, so a fact the engine learns late is current.
    */
-  readonly metadata?: Metadata;
+  readonly metadata?: object;
   /**
    * Members copied onto each screen of the handle, built once per screen.
    * `step` there is bound to that screen's `screenId`. The context's own
-   * screen gets `info.id` `FIRST_SCREEN`, with `first` set. Other members may
+   * screen gets `{ first: true }`. Resolve it at call time. Other members may
    * not shadow core ones (`INVALID_CONFIG`), `keyboard` included: it has
    * a hook of its own. An engine may specialize `navigate` or `back`
    * here. Attach an expectation surface with `expectable` for `expect(screen)`.
    */
-  readonly screen?: (screen: Screen, info: EngineScreen, step: EngineStepFactory) => Record<string, unknown>;
+  readonly screen?: (screen: Screen, info: EngineScreenRef, step: EngineStepFactory) => Record<string, unknown>;
   /**
    * Each screen's `keyboard`, built once per screen from core's (`core`),
    * as `screen` is: core's with keys of the engine's own beside it, or a
    * keyboard of the engine's own, as a browser's takes every key name.
    * Left out, a screen has core's.
    */
-  readonly keyboard?: (core: Keyboard, info: EngineScreen, step: EngineStepFactory) => Keyboard;
+  readonly keyboard?: (core: Keyboard & { dismiss?(options?: ActionOptions): Promise<void> }, info: EngineScreenRef, step: EngineStepFactory) => Keyboard;
   /**
    * Platform-specific tools offered to the agent beside the built-in grammar,
    * by the name the model calls each one: `defineTool` values, as an agent's
    * `tools` are. A name a configured agent tool holds too is `INVALID_CONFIG`.
    */
   readonly agentTools?: Readonly<Record<string, AgentTool>>;
-  /**
-   * The deprecated top-level fixtures the engine keeps for tests written
-   * before its members moved onto `context`: `{ browser }` makes
-   * `({ browser })` read that object in a test. Only the names
-   * in `DeprecatedContextAlias`; a new engine declares none.
-   */
-  readonly aliases?: Aliases;
-  /** Type only: no extension carries a value under it. */
-  readonly [engineSurfaceTypes]?: {
-    readonly screen: ScreenMembers;
-    readonly windowed: Windowed;
-    readonly app: AppType;
-    readonly multiContext: MultiContext;
-  };
-};
+}
+
+/** Every extra method advertised on the app or context needs an implementation. */
+type Members<Key extends string, T extends object> = {} extends T ? { readonly [K in Key]?: T } : { readonly [K in Key]: T };
+
+/** Require hooks for members core cannot construct for a screen. */
+type ScreenMembers<S extends Screen> = Omit<S, S extends WindowScreen ? keyof WindowScreen : keyof Screen>;
+type ScreenHooks<S extends Screen> =
+  ({} extends ScreenMembers<S> ? {} : { readonly screen: (...args: Parameters<NonNullable<EngineExtension['screen']>>) => ScreenMembers<S> })
+  & (Keyboard extends S['keyboard'] ? {} : { readonly keyboard: (...args: Parameters<NonNullable<EngineExtension['keyboard']>>) => S['keyboard'] });
+
+/** Derive the handle contract from the context that callers receive. */
+export type EngineExtensionOf<C extends ContextBase, MultiContext extends boolean = true> =
+  EngineExtension
+  & Members<'app', Omit<C['app'], keyof App>>
+  & Members<'context', Omit<C, keyof ContextBase | 'screens' | 'waitForScreen' | 'newScreen'>>
+  & Members<'metadata', C['metadata']>
+  & ScreenHooks<C['screen']>
+  & { readonly [engineSurfaceTypes]?: { readonly context: C; readonly multiContext: MultiContext } };
 
 /**
  * The step builder `extend` and `EngineExtension.screen` receive, bound to
@@ -1027,42 +966,11 @@ export interface EngineStepOptions<Args extends unknown[]> {
   readonly verifies?: boolean;
 }
 
-/**
- * `T` when every value in it survives JSON, else a type `T` fails against:
- * functions, symbols, bigints, and class instances such as `URL`, `Date`, or
- * `Map` become `never`. `defineEngine` bounds `WorkerData` by it, since a
- * `prepare` entry crosses to a worker process as JSON.
- */
-type JsonShaped<T> = T extends JsonPrimitive | undefined
-  ? T
-  : T extends (...args: never[]) => unknown
-    ? never
-    : T extends readonly unknown[]
-      ? { readonly [K in keyof T]: JsonShaped<T[K]> }
-      : T extends object
-        ? { [K in keyof T]: JsonShaped<T[K]> }
-        : never;
-
-/**
- * Nothing when `WorkerData` is JSON or `unknown`, else a member no engine has,
- * so the call fails to compile with the reason as the missing key.
- */
-type JsonWorkerCheck<WorkerData> = unknown extends WorkerData
-  ? unknown
-  : [WorkerData] extends [JsonValue | undefined]
-    ? unknown
-    : [WorkerData] extends [JsonShaped<WorkerData>]
-      ? unknown
-      : { readonly 'WorkerData must be JSON: each prepare() entry crosses to a worker process': never };
-
-/**
- * Returns `engine` unchanged with its inferred `WorkerData`, `Platform`, and
- * `Extension` types, checking at compile time that `prepare()`'s worker data
- * survives JSON.
- */
-export function defineEngine<WorkerData = undefined, Platform extends string = string, Extension extends AnyEngineExtension = EngineExtension<{}, {}, {}>>(
-  engine: Engine<WorkerData, Platform, Extension> & JsonWorkerCheck<NoInfer<WorkerData>>,
-): Engine<WorkerData, Platform, Extension> {
+/* Preserve the inferred engine, resource and client option types. */
+export function defineEngine<Resource = undefined, Platform extends string = string, Extension extends EngineExtension = EngineExtension, Options extends object = object>(
+  engine: Engine<Resource, Platform, Extension, Options>
+    & ({} extends Extension ? {} : Required<Pick<Engine<Resource, Platform, Extension, Options>, 'start'>>),
+): Engine<Resource, Platform, Extension, Options> {
   return engine;
 }
 

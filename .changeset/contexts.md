@@ -30,9 +30,9 @@ test('pays in the popup', async ({ screen, context }) => {
 });
 ```
 
-- `context.waitForScreen()` does not activate the new screen; call `popup.activate()` before `agent.act()` or engine fixtures that target the active screen.
+- `context.waitForScreen()` does not activate the new screen; call `popup.activate()` before `agent.act()`.
 - Tests that open a window in `beforeEach` or read a separate desktop dialog window must grab it with `context.screens({ title })`.
-- `context` is now a built-in fixture name; rename any `test.extend()` or engine fixture named `context`.
+- `context` is now a built-in fixture name; rename any `test.extend()` fixture named `context`.
 
 #### Multi-screen, keyboard, and multi-user APIs
 
@@ -41,10 +41,10 @@ test('pays in the popup', async ({ screen, context }) => {
 - **`context.create({ name, session })`**: creates a second isolated user on web, Electron, and mobile (with its own `screen`, `agent`, report steps, video, and recordings). Pair with the new `sessions` test option to run session setup tests first; test filter candidates now expose `setupFiles`.
 - **Web**: `context.waitForResponse()`, `waitForRequest()`, and `waitForDownload()` listen across all tabs.
 
-#### Deprecations (removed no earlier than June 7, 2027)
+#### Removed web tab APIs
 
-Use `context` screens in place of the deprecated `browser.tabs()`, `browser.waitForPopup()`, `browser.newTab()`, and `BrowserTab`.
+Use `context.screens()`, `context.waitForScreen()`, `context.newScreen()` and `WebScreen` in place of `browser.tabs()`, `browser.waitForPopup()`, `browser.newTab()` and `BrowserTab`.
 
 #### For engine authors
 
-Declare `screens: { list, focus, close, open? }` and read `EngineCall.screenId` (`FIRST_SCREEN` or an id from `list`); `extend()` adds members to `context` and each `screen`, and `context.create()` opens another handle on the same worker. `@e2e-dev/web`, `@e2e-dev/electron`, and `@e2e-dev/desktop` now require `@e2e-dev/core` and `e2e` 0.27.0+.
+Declare `screens: { list, focus, close, open? }` and read `EngineCall.screenId` (`FIRST_SCREEN` or an id from `list`); `extend()` adds members to `context` and each `screen`, and `context.create()` opens another handle on the same engine runtime. `@e2e-dev/web`, `@e2e-dev/electron`, and `@e2e-dev/desktop` now require `@e2e-dev/core` and `e2e` 0.27.0+.

@@ -9,7 +9,8 @@
  */
 
 import type {
-  AnyEngineExtension,
+  ContextBase,
+  EngineExtensionOf,
   Engine,
   EngineAppDeclaration,
   EngineCall,
@@ -19,12 +20,12 @@ import type {
   EngineObserveOptions,
   EngineOpenOptions,
   EngineScreen,
+  EngineScreenRef,
   EngineSessionHandle,
   EngineStartOptions,
   EngineStepFactory,
   EngineStorageData,
-  EngineWindowing,
-  EngineWorker,
+  EngineRuntime,
   LocatorAction,
   LocatorActionKind,
   LocatorExpression,
@@ -46,12 +47,12 @@ export interface FakeHandle {
 }
 
 /** What a fake's `prepare` hands each worker: the slot it was handed for. */
-export interface FakeWorkerData {
+export interface FakeResource {
   readonly slot: number;
 }
 
 /** The `start` of an engine whose handles hold nothing and declare nothing: the worker and each handle it opens dispose of nothing. */
-export async function idleStart(): Promise<EngineWorker> {
+export async function idleStart(): Promise<EngineRuntime> {
   return { open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined };
 }
 
@@ -59,7 +60,7 @@ export async function idleStart(): Promise<EngineWorker> {
  * The `start` of an engine whose every handle declares `members`, and
  * disposes of nothing: an engine whose handles all look alike.
  */
-export function startWith(members: Omit<EngineSessionHandle, 'dispose'> | (() => Omit<EngineSessionHandle, 'dispose'>)): () => Promise<EngineWorker> {
+export function startWith(members: Omit<EngineSessionHandle, 'dispose'> | (() => Omit<EngineSessionHandle, 'dispose'>)): () => Promise<EngineRuntime> {
   return async () => ({
     open: async () => ({ ...(typeof members === 'function' ? members() : members), dispose: async () => undefined }),
     dispose: async () => undefined,
@@ -127,14 +128,14 @@ export interface RecordedSessionCall {
 export type RecordedCall = RecordedPerform | RecordedPointerAction | RecordedKey | RecordedSessionCall;
 
 export interface FakeEngineBehavior {
-  /** Declares `prepare`, handing over this many worker entries (`FakeWorkerData`); without it the engine has no `prepare`. */
+  /** Declares `prepare`, handing over this many worker entries (`FakeResource`); without it the engine has no `prepare`. */
   preparedWorkers?: number;
   /** Throw to fail the run's `prepare`; only with `preparedWorkers`. */
   onPrepare?(): void | Promise<void>;
   /** Throw to fail releasing what `prepare` provisioned; only with `preparedWorkers`. */
   onPrepareDispose?(options: EngineDisposeOptions): void | Promise<void>;
   /** Throw to fail the worker's start. Called before any handle opens. */
-  onStart?(options: EngineStartOptions<FakeWorkerData>): void | Promise<void>;
+  onStart?(options: EngineStartOptions<FakeResource>): void | Promise<void>;
   /** Throw or hang to fail opening a handle; `index` counts every handle the engine opened. */
   onOpen?(options: EngineOpenOptions, index: number): void | Promise<void>;
   /** Throw to fail disposing a handle. */
@@ -182,7 +183,7 @@ export interface FakeEngineBehavior {
    */
   screens?: { readonly open?: boolean };
   /** What the engine adds to `context` and to each `screen` (`EngineSessionHandle.extend`), given the list its members record calls into. */
-  extend?(calls: string[]): (handle: FakeHandle, step: EngineStepFactory) => AnyEngineExtension;
+  extend?(calls: string[]): (handle: FakeHandle, step: EngineStepFactory) => EngineExtension;
   /** Captures the whole page on `fullPage` observations and screenshots; without it such a capture is `UNSUPPORTED_CAPABILITY`, as an engine that captures the viewport only throws. */
   fullPage?: boolean;
   /** Declares `logs`, so `app.logs` and `screen.logs` read the `console` events the test emits. */
@@ -252,14 +253,14 @@ export interface FakeScreenMembers {
 }
 
 /** The fake's extension as its tests read it: screen navigation, and windows it may open. */
-export type FakeExtension = EngineExtension<{}, {}, {}, FakeScreenMembers, EngineWindowing>;
+export type FakeExtension = EngineExtensionOf<ContextBase & { screen: Screen & FakeScreenMembers }>;
 
 export interface FakeEngineHandle {
-  readonly engine: Engine<FakeWorkerData, string, FakeExtension>;
+  readonly engine: Engine<FakeResource, string, FakeExtension>;
   /** Ordered event names: `prepare`, `start`, `open:0`, `flush:0`, `close:0`, `dispose`, `prepare.dispose`. */
   readonly events: string[];
   /** What each `start` received, in order. */
-  readonly starts: EngineStartOptions<FakeWorkerData>[];
+  readonly starts: EngineStartOptions<FakeResource>[];
   /** What each handle's `open` received, by handle index. */
   readonly opens: EngineOpenOptions[];
   /** Every engine call in order, with the `EngineCall` it carried. */
@@ -294,7 +295,7 @@ const FAKE_NODE: SemanticNode = {
 /** Creates a branded, instrumented fake engine. */
 export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineHandle {
   const events: string[] = [];
-  const starts: EngineStartOptions<FakeWorkerData>[] = [];
+  const starts: EngineStartOptions<FakeResource>[] = [];
   const opens: EngineOpenOptions[] = [];
   const operations: RecordedOperation[] = [];
   const calls: RecordedCall[] = [];
@@ -618,14 +619,14 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
       ...(extend === undefined && behavior.gadget !== true
         ? {}
         : {
-            extend: (step: EngineStepFactory, focused: Screen): AnyEngineExtension => {
+            extend: (step: EngineStepFactory, focused: Screen): EngineExtension => {
               const own = extend?.(self, step) ?? {};
               const added = behavior.gadget === true ? gadget(self, step, focused) : {};
               const screenHooks = [own.screen, added.screen].filter((each) => each !== undefined);
               return {
                 ...own,
                 ...(added.context === undefined ? {} : { context: { ...own.context, ...added.context } }),
-                ...(screenHooks.length === 0 ? {} : { screen: (screen: Screen, info: EngineScreen, screenStep: EngineStepFactory) => Object.assign({}, ...screenHooks.map((each) => each(screen, info, screenStep))) as Record<string, unknown> }),
+                ...(screenHooks.length === 0 ? {} : { screen: (screen: Screen, info: EngineScreenRef, screenStep: EngineStepFactory) => Object.assign({}, ...screenHooks.map((each) => each(screen, info, screenStep))) as Record<string, unknown> }),
               };
             },
           }),
@@ -651,7 +652,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     return handle;
   };
 
-  const engine = defineEngine<FakeWorkerData, string, FakeExtension>({
+  const engine = defineEngine<FakeResource, string, FakeExtension>({
     name: 'fake',
     version: behavior.version ?? '1.0.0',
     platform: behavior.platform ?? 'fake',
@@ -670,7 +671,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
             events.push('prepare');
             await behavior.onPrepare?.();
             return {
-              workers: Array.from({ length: preparedWorkers }, (_, slot) => ({ slot })),
+              resources: Array.from({ length: preparedWorkers }, (_, slot) => ({ slot })),
               async dispose(options: EngineDisposeOptions) {
                 events.push('prepare.dispose');
                 await behavior.onPrepareDispose?.(options);

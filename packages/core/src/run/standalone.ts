@@ -1,26 +1,18 @@
-/**
- * The standalone workers: one `launch()` keeps alive under the contexts it
- * opens, any number at once (`openCoreHost`), and one that serves a single
- * attempt and closes with it (`openSingleAttempt`), as a context
- * `context.create()` makes (`made-contexts.ts`) and an `e2e mcp` session
- * (`mcp/attempt.ts`) open. What differs by kind is a `WorkerPolicy`.
- */
-
+/** Hosts own engine resources. A client can borrow an existing runtime or start a dedicated one. */
 import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import { DebugTrace } from '../internal/debug.ts';
 import { classifyError, InfrastructureError, serializeError, type SerializedError } from '../internal/errors.ts';
 import { uuidv7 } from '../internal/ids.ts';
-import { WorkerEngine, type WorkerEngineOptions } from './worker-engine.ts';
+import { EngineHost } from './engine-host.ts';
 import type { SessionEvent } from '../engine/session.ts';
 import type { AppProcesses } from './managed-process.ts';
 import { outputLayout } from './output.ts';
 import type { ProcessPool } from './process-pool.ts';
 import { PreparedEngines, startDeclaredProcesses, type ProcessHooks } from './provision.ts';
 import { processSecrets } from './secrecy.ts';
-import { SessionStore } from './sessions.ts';
 import {
-  checkStandaloneOptions, launchAttempt, type AttemptPolicy, type AttemptWorker, type StandaloneAttempt, type StandaloneSessionOptions,
-} from './standalone-attempt.ts';
+  checkStandaloneOptions, launchSession, type SessionIdentityPolicy, type SessionHost, type AutomationSession, type StandaloneSessionOptions,
+} from './automation-session.ts';
 
 export interface StandaloneHostOptions {
   readonly config: ResolvedConfig;
@@ -29,57 +21,35 @@ export interface StandaloneHostOptions {
   /** The environment the target's app commands start with; an engine reads `process.env` itself. */
   readonly env: NodeJS.ProcessEnv;
   readonly signal: AbortSignal;
+  /** A failed startup has no host for the caller to close and collect these errors from. */
+  readonly onStartupCleanup?: (error: SerializedError) => void;
   readonly processes?: ProcessPool | undefined;
-  /**
-   * Service values passed to `app.command.env` as `services` and exposed by
-   * the `services` fixture. Empty unless set.
-   */
+  /** Service values supplied by the host for app commands and tools. */
   readonly services?: Readonly<Record<string, unknown>> | undefined;
   readonly notice?: (target: string, message: string, level?: 'info' | 'warning') => void;
-  /** A program's own ear on each handle the worker opens, but for notices, which go to `notice`; see `HandleSessionOptions.onEvent`. */
+  /** Events from all open handles. Progress notices go to `notice`. */
   readonly onEvent?: ((event: SessionEvent) => void) | undefined;
   readonly debug?: DebugTrace;
-  /** See `WorkerEngineOptions.holdSecrets`. */
-  readonly holdSecrets?: ((release: () => void) => void) | undefined;
 }
 
-/** The worker of `launch()`: attempts beside each other, until it closes. */
+/** A shared host accepts new sessions until it closes. */
 export interface StandaloneHost {
-  /** Opens one more attempt on the worker, beside any already open. */
-  openAttempt(options: StandaloneSessionOptions): Promise<StandaloneAttempt>;
+  /** Opens one more attempt on the host, beside any already open. */
+  openSession(options: StandaloneSessionOptions): Promise<AutomationSession>;
   close(): Promise<readonly SerializedError[]>;
 }
 
-/** One attempt on a worker of its own, closed together. */
-export interface SingleAttempt<Engine extends WorkerEngine = WorkerEngine> {
-  readonly attempt: StandaloneAttempt;
-  /** The worker's engine, as its policy made it. */
-  readonly engine: Engine;
-  /** Closes the attempt, then the worker; returns every failure both found. Idempotent. */
+/** One attempt on a host of its own, closed together. */
+export interface OwnedSession {
+  readonly attempt: AutomationSession;
+  /** Closes the attempt, then the host; returns every failure both found. Idempotent. */
   close(): Promise<readonly SerializedError[]>;
 }
 
-/**
- * What a kind of worker adds: what runs its sessions, and whose worker scope
- * they borrow. Any number of workers may share one engine instance: each
- * drives its own worker scope (`Engine.start`).
- */
-export interface WorkerPolicy<Engine extends WorkerEngine = WorkerEngine> extends AttemptPolicy {
-  /**
-   * Another worker whose engine worker scope this one opens its handles on
-   * (`WorkerEngineOptions.borrowed`): nothing is prepared or started for
-   * this one, and its teardown leaves the scope to its owner.
-   */
-  readonly borrows?: WorkerEngine;
-  /** The worker's engine, given where its results go. */
-  engine(options: WorkerEngineOptions & { readonly artifactsRoot: string }): Engine;
-}
-
-/** A worker that is prepared, has its app processes up, and has started its engine's worker scope. */
-interface StartedWorker<Engine extends WorkerEngine> {
-  readonly worker: AttemptWorker;
-  readonly engine: Engine;
-  /** Aborts the worker's signal, and with it every attempt's. */
+/** Resources shared by the host's clients. */
+interface StartedHost {
+  readonly host: SessionHost;
+  /** Aborts the host's signal, and with it every attempt's. */
   readonly end: AbortController;
   /** Every failure found so far, cleanup ones included. */
   readonly errors: SerializedError[];
@@ -88,60 +58,40 @@ interface StartedWorker<Engine extends WorkerEngine> {
 }
 
 /**
- * An `@e2e-dev/core` host: a worker whose sessions publish no attempt to
+ * An `@e2e-dev/core` host: sessions that publish no attempt to
  * `globalThis` and hold no process-wide secret registry, so any number of
  * hosts coexist in one process, on one engine instance or several. Its
  * artifact folders are named after `hostId`, never the target, whose name is
  * the platform an engine reports, and a platform can be a secret's value.
  */
 export async function openCoreHost(options: StandaloneHostOptions & { readonly hostId: string }): Promise<StandaloneHost> {
-  const policy: WorkerPolicy = {
-    engine: (engineOptions) => new WorkerEngine(engineOptions),
+  const policy: SessionIdentityPolicy = {
     identity: (attemptId) => ({ testId: `core:${attemptId}`, segments: ['core', `host-${options.hostId}-${attemptId}`] }),
   };
-  return hostOn(await startWorker(options, policy), policy);
+  return hostOn(await startHost(options), policy);
 }
 
 /**
- * Opens one attempt on a worker of its own: prepares, starts app processes,
- * starts the worker, and launches the attempt. A launch that fails tears the
- * worker down before it rejects.
+ * Opens one attempt on a host of its own: prepares, starts app processes,
+ * starts the engine, and opens the session. A launch that fails tears the
+ * host down before it rejects.
  */
-export async function openSingleAttempt<Engine extends WorkerEngine>(
+export async function openOwnedSession(
   hostOptions: StandaloneHostOptions,
   sessionOptions: StandaloneSessionOptions,
-  policy: WorkerPolicy<Engine>,
-): Promise<SingleAttempt<Engine>> {
-  const started = await startWorker(hostOptions, policy);
-  let attemptClosed = false;
-  let attempt: StandaloneAttempt;
+  policy: SessionIdentityPolicy,
+): Promise<OwnedSession> {
+  const host = hostOn(await startHost(hostOptions), policy);
   try {
-    checkStandaloneOptions(started.worker, sessionOptions);
-    attempt = await launchAttempt(started.worker, policy, sessionOptions, async ({ launchErrors }) => {
-      attemptClosed = true;
-      started.errors.push(...launchErrors ?? []);
-    });
+    return { attempt: await host.openSession(sessionOptions), close: host.close };
   } catch (cause) {
-    started.end.abort();
-    await started.teardown();
+    await host.close();
     throw cause;
   }
-  let closing: Promise<readonly SerializedError[]> | undefined;
-  const close = (): Promise<readonly SerializedError[]> => {
-    closing ??= (async () => {
-      started.end.abort();
-      // An attempt its owner closed already returned its failures there.
-      if (!attemptClosed) started.errors.push(...await attempt.close());
-      await started.teardown();
-      return started.errors;
-    })();
-    return closing;
-  };
-  return { attempt, engine: started.engine, close };
 }
 
-/** Prepares, starts app processes, and starts one worker of the policy's kind. */
-async function startWorker<Engine extends WorkerEngine>(options: StandaloneHostOptions, policy: WorkerPolicy<Engine>): Promise<StartedWorker<Engine>> {
+/** Prepares resources and starts the app and engine. */
+async function startHost(options: StandaloneHostOptions): Promise<StartedHost> {
   const { config, target } = options;
   const end = new AbortController();
   const signal = AbortSignal.any([options.signal, end.signal]);
@@ -152,33 +102,28 @@ async function startWorker<Engine extends WorkerEngine>(options: StandaloneHostO
   const runId = uuidv7();
   const engines = new PreparedEngines();
   const layout = outputLayout(config.output);
-  const sessionStore = SessionStore.create(runId, layout.sessions);
   const errors: SerializedError[] = [];
   const failure = (cause: unknown): void => {
     errors.push(serializeError(classifyError(cause), { phase: 'cleanup', projectRoot: config.projectRoot, redact: processSecrets.redact }));
   };
   let processes: AppProcesses | undefined;
-  let engine: Engine | undefined;
+  let engine: EngineHost | undefined;
   let tearingDown: Promise<void> | undefined;
   const teardown = (): Promise<void> => {
     tearingDown ??= (async () => {
-      try {
-        await engine?.dispose();
-        errors.push(...(engine?.collectedRunErrors().map((error) => error.error) ?? []));
-      } catch (cause) { failure(cause); }
+      try { await engine?.dispose(); } catch (cause) { failure(cause); }
       try {
         await engines.dispose({ timeoutMs: config.cleanupTimeout, onFailure: failure });
       } catch (cause) { failure(cause); }
       try { await processes?.stop(failure); } catch (cause) { failure(cause); }
-      try { sessionStore.cleanup(); } catch (cause) { failure(cause); }
     })();
     return tearingDown;
   };
   const cancelled = (): InfrastructureError => new InfrastructureError('CANCELLED', `opening a host on target "${target.name}" was cancelled`);
   try {
-    const workers = policy.borrows === undefined
-      ? await engines.prepare(target, 1, { runId, projectRoot: config.projectRoot, signal, headed: options.headed, notice })
-      : undefined;
+    if (signal.aborted) throw cancelled();
+    const resources = await engines.prepare(target, 1, { runId, projectRoot: config.projectRoot, signal, headed: options.headed, notice });
+    if (signal.aborted) throw cancelled();
     const hooks: ProcessHooks = {
       ci: config.ci,
       env: options.env,
@@ -188,28 +133,29 @@ async function startWorker<Engine extends WorkerEngine>(options: StandaloneHostO
     };
     processes = await startDeclaredProcesses([target], config.projectRoot, hooks, signal, debug, { services: options.services, pool: options.processes });
     if (signal.aborted) throw cancelled();
-    const worker = workers?.[0];
-    engine = policy.engine({
-      config, target, runId, artifactsRoot: layout.results, sessionStore, headed: options.headed,
-      ...(worker === undefined ? {} : { worker }),
-      ...(policy.borrows === undefined ? {} : { borrowed: policy.borrows }),
-      interruptSignal: signal, debug, services: options.services, holdSecrets: options.holdSecrets,
+    const resource = resources?.[0];
+    engine = new EngineHost({
+      config, target, headed: options.headed,
+      ...(resource === undefined ? {} : { resource }),
+      interruptSignal: signal, debug,
       onEvent: (event) => {
         if (event.type === 'notice') notice(target.name, event.message);
         else options.onEvent?.(event);
       },
     });
-    await engine.startWorkerOnce();
+    await engine.start();
     if (signal.aborted) throw cancelled();
   } catch (cause) {
     end.abort();
     await teardown();
-    for (const error of errors) notice(target.name, error.message);
+    for (const error of errors) {
+      if (options.onStartupCleanup) options.onStartupCleanup(error);
+      else notice(target.name, error.message);
+    }
     throw cause;
   }
   return {
-    worker: { config, target, runId, executor: engine, resultsDir: layout.results, debug, signal },
-    engine,
+    host: { config, target, runId, engine, resultsDir: layout.results, debug, signal, services: options.services ?? {} },
     end,
     errors,
     teardown,
@@ -217,19 +163,19 @@ async function startWorker<Engine extends WorkerEngine>(options: StandaloneHostO
 }
 
 /**
- * The host over a started worker: attempts beside each other, until one
+ * The host over a started engine: concurrent sessions, until one
  * whose engine cleanup failed retires it. Its isolation is then uncertain,
  * so no later attempt opens; the ones open go on until they close.
  */
-function hostOn(started: StartedWorker<WorkerEngine>, policy: WorkerPolicy): StandaloneHost {
-  const { worker, end, errors, teardown } = started;
+function hostOn(started: StartedHost, policy: SessionIdentityPolicy): StandaloneHost {
+  const { host, end, errors, teardown } = started;
   /** Each attempt opening, as its launch; and each open one. */
-  const opening = new Set<Promise<StandaloneAttempt>>();
-  const live = new Set<StandaloneAttempt>();
+  const opening = new Set<Promise<AutomationSession>>();
+  const live = new Set<AutomationSession>();
   let retired = false;
   let closing: Promise<readonly SerializedError[]> | undefined;
 
-  /** Cancels the launches before awaiting them, then ends the attempts before disposing their worker. */
+  /** Cancels the launches before awaiting them, then ends the attempts before disposing their host. */
   const close = (): Promise<readonly SerializedError[]> => {
     closing ??= (async () => {
       end.abort();
@@ -238,7 +184,7 @@ function hostOn(started: StartedWorker<WorkerEngine>, policy: WorkerPolicy): Sta
         try {
           errors.push(...await attempt.close());
         } catch (cause) {
-          errors.push(serializeError(classifyError(cause), { phase: 'cleanup', projectRoot: worker.config.projectRoot, redact: processSecrets.redact }));
+          errors.push(serializeError(classifyError(cause), { phase: 'cleanup', projectRoot: host.config.projectRoot, redact: processSecrets.redact }));
         }
       }));
       await teardown();
@@ -247,22 +193,22 @@ function hostOn(started: StartedWorker<WorkerEngine>, policy: WorkerPolicy): Sta
     return closing;
   };
 
-  const openAttempt = (sessionOptions: StandaloneSessionOptions): Promise<StandaloneAttempt> => {
-    if (closing !== undefined) return Promise.reject(new InfrastructureError('WORKER_PROTOCOL', 'the worker is closed'));
+  const openSession = (sessionOptions: StandaloneSessionOptions): Promise<AutomationSession> => {
+    if (closing !== undefined) return Promise.reject(new InfrastructureError('CANCELLED', 'the host is closed'));
     if (retired) {
-      return Promise.reject(new InfrastructureError('WORKER_PROTOCOL', "the worker is retired: a context's cleanup failed, so another context on it may not be isolated. Close the remaining contexts and launch again"));
+      return Promise.reject(new InfrastructureError('ENGINE_FAILURE', "a context failed to close cleanly. Close the remaining contexts and start a new runtime to ensure isolation"));
     }
     try {
-      checkStandaloneOptions(worker, sessionOptions);
+      checkStandaloneOptions(host, sessionOptions);
     } catch (cause) { return Promise.reject(cause); }
-    let opened: StandaloneAttempt | undefined;
-    const pending = launchAttempt(worker, policy, sessionOptions, async ({ cleanup, launchErrors }) => {
+    let opened: AutomationSession | undefined;
+    const pending = launchSession(host, policy, sessionOptions, async ({ cleanup, launchErrors }) => {
       if (opened !== undefined) live.delete(opened);
       if (cleanup === 'complete') return;
       // Recorded before teardown counts its own failures, which alone decide engine reuse.
       errors.push(...launchErrors ?? []);
       retired = true;
-      // The others open on the worker keep it until they close; with none, it is disposed of now.
+      // The others open on the host keep it until they close; with none, it is disposed of now.
       const others = live.size + opening.size - (opened === undefined ? 1 : 0);
       if (others > 0) return;
       end.abort();
@@ -282,5 +228,5 @@ function hostOn(started: StartedWorker<WorkerEngine>, policy: WorkerPolicy): Sta
       },
     );
   };
-  return { openAttempt, close };
+  return { openSession, close };
 }

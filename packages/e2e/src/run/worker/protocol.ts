@@ -8,12 +8,12 @@
  */
 
 import type { ResolvedTestOptions } from '../../collect/select.ts';
-import type { SkipInfo, TestIdentity } from '@e2e-dev/core/lib/run/records';
-import type { CliOverrides, PortAssignments, ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import type { SkipInfo, TestIdentity } from '../records.ts';
+import type { CliOverrides, PortAssignments, ResolvedTarget } from '../../config/project.ts';
 import type { AiTraceSnapshot } from '@e2e-dev/core/lib/internal/ai-trace';
 import type { DebugSnapshot } from '@e2e-dev/core/lib/internal/debug';
 import type { SerializedError } from '@e2e-dev/core/lib/internal/errors';
-import type { AttemptRecord, ResultRecord, RunError, SerialAttemptRecord, SerialGroupRecord, SerialMemberRecord, WireResultRecord } from '@e2e-dev/core/lib/run/records';
+import type { AttemptRecord, ResultRecord, RunError, SerialAttemptRecord, SerialGroupRecord, SerialMemberRecord, WireResultRecord } from '../records.ts';
 import type { SerialAttemptStart } from '../serial.ts';
 import type { McpToolResult } from '../../session-tools/tools.ts';
 import type { HeldTestOpening } from '../step-attachment-wire.ts';
@@ -70,7 +70,7 @@ export interface WorkerBootstrap {
   readonly workerSlot: number;
   /**
    * This worker's entry of what the target's engine prepared
-   * (`EnginePrepareResult.workers`), handed to `Engine.start` as it is;
+   * (`EnginePrepareResult.resources`), handed to `Engine.start` as it is;
    * absent when the engine prepared none.
    */
   readonly worker?: unknown;

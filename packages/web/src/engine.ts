@@ -17,8 +17,8 @@ import {
 } from '@e2e-dev/core/engine';
 import { createRequire } from 'node:module';
 import type { WebExtension } from './fixtures.ts';
-import { persistentMode, type WebOptions } from './options.ts';
-import { asBrowserProvider, type BrowserProvider, type WebWorkerData } from './provider.ts';
+import { isPlainObject, persistentMode, validateContextOptions, validatePixelSize, type WebLaunchOptions, type WebOptions } from './options.ts';
+import { asBrowserProvider, type BrowserProvider, type WebResource } from './provider.ts';
 import { PlaywrightSurface } from './surface.ts';
 import { validateInitScripts } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaProblem } from './media.ts';
@@ -41,8 +41,7 @@ const settingsOf = new WeakMap<object, WebSettings>();
  * The live browser objects behind a `web()` context, for agent-side code
  * that replaces the toolset wholesale and drives the page with its own
  * Playwright tooling. Both accessors read the context when they are called:
- * the page exists from the first navigation (`screen.navigate()`,
- * `browser.goto()`, or `app.open()`), and either
+ * the page exists from the first `screen.navigate()` or `app.open()`. Either
  * throws `INVALID_STATE` when the context has closed. The harness remains the
  * notary for what it witnesses; a caller here acts out of band.
  */
@@ -73,7 +72,7 @@ export function surfaceOf(engine: unknown): PlaywrightLiveSurface | undefined {
  * names this package: a project sees `@e2e-dev/core` only through its
  * dependencies, and TypeScript cannot write that path in a declaration.
  */
-export interface WebEngine extends Engine<WebWorkerData, 'web', WebExtension> {}
+export interface WebEngine extends Engine<WebResource, 'web', WebExtension, WebLaunchOptions> {}
 
 /** Creates one Playwright engine: one browser per worker, one browser context per open handle. */
 export function web(options: WebOptions = {}): WebEngine {
@@ -115,25 +114,16 @@ export function web(options: WebOptions = {}): WebEngine {
   if (options.testIdAttribute !== undefined) validateTestIdAttribute(options.testIdAttribute);
   if (options.chromiumSandbox !== undefined) validateChromiumSandbox(options.chromiumSandbox);
   if (options.userAgent !== undefined) validateUserAgent(options.userAgent, options.headers);
-  if (options.locale !== undefined) validateLocale(options.locale, options.headers);
-  if (options.timezoneId !== undefined) validateTimezoneId(options.timezoneId);
   validateMedia(options);
   if (options.initScripts !== undefined) validateInitScripts(options.initScripts);
-  if (options.viewport !== undefined && options.viewport !== null) validatePixelSize('web({ viewport })', options.viewport);
   if (options.deviceScaleFactor !== undefined) validateDeviceScaleFactor(options);
   if (options.screencast !== undefined) validateScreencast(options.screencast);
   if (options.webmcp !== undefined) validateWebmcp(options, provider);
   const settings = webSettings(options, provider);
   // A per-attempt lease rides the same persistent context as `reconnectEndpoint`, with the same limits.
   const mode = persistentMode(settings);
-  const creationOptions = CREATION_OPTION_KEYS.filter((key) => options[key] !== undefined);
-  if (mode !== undefined && creationOptions.length > 0) {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `${mode} uses a persistent context; ${creationOptions.join(', ')} ${creationOptions.length === 1 ? 'requires' : 'require'} a newly created context`,
-    );
-  }
-  const handle = defineEngine<WebWorkerData, 'web', WebExtension>({
+  validateContextOptions(options, mode);
+  const handle = defineEngine<WebResource, 'web', WebExtension, WebLaunchOptions>({
     name: 'web',
     version: ownVersion(),
     platform: 'web',
@@ -165,9 +155,6 @@ const WEB_OPTION_KEYS: readonly string[] = Object.keys({
   initScripts: true,
   webmcp: true,
 } satisfies Record<keyof WebOptions, true>);
-
-/** The options applied when the engine creates a browser context, which a persistent context never is. */
-const CREATION_OPTION_KEYS = ['headers', 'userAgent', 'locale', 'timezoneId', 'deviceScaleFactor'] as const satisfies readonly (keyof WebOptions)[];
 
 /** True for a plain object; the shape both options take. Config runs as JavaScript, so the types alone are no guard. */
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -260,46 +247,6 @@ function validateUserAgent(userAgent: unknown, headers: Readonly<Record<string, 
 }
 
 /**
- * Refuses a locale that is not a BCP 47 tag, and one an `accept-language`
- * header would override on the app's origin while `navigator.language` kept
- * reporting it.
- */
-function validateLocale(locale: unknown, headers: Readonly<Record<string, string>> | undefined): void {
-  if (typeof locale !== 'string' || locale === '' || !isLanguageTag(locale)) {
-    throw new ConfigurationError('INVALID_CONFIG', `web({ locale }) must be a BCP 47 language tag such as "de-DE", got ${JSON.stringify(locale)}`);
-  }
-  if (headers !== undefined && Object.keys(headers).some((name) => name.toLowerCase() === 'accept-language')) {
-    throw new ConfigurationError('INVALID_CONFIG', 'web({ locale }) and an accept-language header in web({ headers }) conflict; set locale only');
-  }
-}
-
-/**
- * True when `tag` names a language the browser can run in: a Unicode locale
- * `Intl.Locale` parses, other than the undetermined `und`, which Chromium
- * refuses at context creation as it does a private-use-only tag.
- */
-function isLanguageTag(tag: string): boolean {
-  try {
-    const { language } = new Intl.Locale(tag);
-    return language !== undefined && language !== 'und';
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Refuses, at config load, a time zone the browser would otherwise refuse at
- * the first context. Best effort: Node cannot tell a miscased alias
- * (`us/eastern`) from the real one, so the browser's own `Invalid timezone ID`
- * stays the final word.
- */
-function validateTimezoneId(timezoneId: unknown): void {
-  if (typeof timezoneId !== 'string' || timezoneId === '' || !isTimeZone(timezoneId)) {
-    throw new ConfigurationError('INVALID_CONFIG', `web({ timezoneId }) must be an IANA time zone such as "Europe/Berlin", got ${JSON.stringify(timezoneId)}`);
-  }
-}
-
-/**
  * `webmcp` changes how the browser is launched, so it needs a browser the
  * engine launches, and one that has WebMCP: WebKit does not.
  */
@@ -333,22 +280,6 @@ function validateMedia(options: WebOptions): void {
 }
 
 /**
- * True when `timeZone` is an IANA name `Intl` resolves, spelled with its own
- * case. Node also takes an offset (`+01:00`) and any casing (`europe/berlin`),
- * both of which Chromium refuses; an alias resolving to another name
- * (`US/Eastern`) is fine.
- */
-function isTimeZone(timeZone: string): boolean {
-  if (/^[+-]/.test(timeZone)) return false;
-  try {
-    const resolved = new Intl.DateTimeFormat('en-US', { timeZone }).resolvedOptions().timeZone;
-    return resolved === timeZone || resolved.toLowerCase() !== timeZone.toLowerCase();
-  } catch {
-    return false;
-  }
-}
-
-/**
  * An attribute name the document grammar accepts (XML `Name`, ASCII): a value
  * outside it could never be on an element, so `getByTestId` would match nothing
  * and every `testId` query would fail silently.
@@ -365,27 +296,11 @@ function resolveBrowser(browser: unknown): BrowserProvider | undefined {
   );
 }
 
-/** A `{ width, height }` size in whole pixels, each at least 1, with no other key; `option` names it in the message. */
-function validatePixelSize(option: string, size: unknown): void {
-  const fields = isPlainObject(size) ? size : {};
-  const { width, height } = fields as { width?: unknown; height?: unknown };
-  const unknownKey = Object.keys(fields).find((key) => key !== 'width' && key !== 'height');
-  if (unknownKey !== undefined) {
-    throw new ConfigurationError('INVALID_CONFIG', `${option} has unknown key "${unknownKey}"; it is { width, height }`);
-  }
-  if (!Number.isInteger(width) || !Number.isInteger(height) || (width as number) < 1 || (height as number) < 1) {
-    throw new ConfigurationError('INVALID_CONFIG', `${option} must be { width, height } in whole pixels, each at least 1`);
-  }
-}
-
 /** `web({ deviceScaleFactor })`: a number above 0, beside a viewport size the browser can scale. */
 function validateDeviceScaleFactor(options: WebOptions): void {
   const factor: unknown = options.deviceScaleFactor;
   if (typeof factor !== 'number' || !Number.isFinite(factor) || factor <= 0) {
     throw new ConfigurationError('INVALID_CONFIG', 'web({ deviceScaleFactor }) must be a number above 0');
-  }
-  if (options.viewport === null) {
-    throw new ConfigurationError('INVALID_CONFIG', 'web({ deviceScaleFactor }) needs a viewport size; viewport: null leaves the window at its own scale');
   }
 }
 
@@ -404,13 +319,6 @@ function validateScreencast(screencast: unknown): void {
   if (quality !== undefined && (!Number.isInteger(quality) || (quality as number) < 0 || (quality as number) > 100)) {
     throw new ConfigurationError('INVALID_CONFIG', 'web({ screencast: { quality } }) must be an integer from 0 through 100');
   }
-}
-
-/** An object literal (or `Object.create(null)`): not an array, a class instance, or a primitive. */
-function isPlainObject(value: unknown): value is object {
-  if (typeof value !== 'object' || value === null) return false;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
 }
 
 /** Refuses a test-id attribute no element could carry, at config load. */

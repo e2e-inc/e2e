@@ -1,8 +1,9 @@
 /** What a `web()` target adds to a test's `context` and each `screen`, as types only. */
 
 import type { ActionOptions, App, JsonValue, Keyboard, Locator, WindowScreen } from '@e2e-dev/core';
-import type { EngineExtension, ScreenScope, Expectable, TestWindowContext } from '@e2e-dev/core/engine';
-import type { Browser, BrowserExpectation, BrowserMembers, WebMetadata } from './browser.ts';
+import type { EngineExtensionOf, ScreenScope, Expectable, ContextBase, WindowScreens } from '@e2e-dev/core/engine';
+import type { NavigationEvent } from './page-members.ts';
+import type { BrowserExpectation, BrowserMembers, WebMetadata } from './browser.ts';
 
 /**
  * `app` on a web target: `open()` activates the first tab or opens it
@@ -107,7 +108,7 @@ export interface WebMouse {
  */
 export interface WebScreen extends WindowScreen, WebScreenMembers {
   readonly keyboard: WebKeyboard;
-  navigate(url: string, options?: ActionOptions): Promise<void>;
+  navigate(url: string, options?: ActionOptions & { waitUntil?: NavigationEvent }): Promise<void>;
 }
 
 /**
@@ -118,43 +119,16 @@ export interface WebScreen extends WindowScreen, WebScreenMembers {
 export type WebContextMembers = BrowserMembers;
 
 /** What a web handle's `extend` returns, as the `web()` engine's type carries it. */
-export type WebExtension = EngineExtension<
-  WebContextMembers,
-  WebMetadata,
-  {
-    /** @deprecated Use `screen` and `context` instead, such as `screen.navigate()` and `expect(screen).toHaveURL()`. */
-    readonly browser: Browser;
-  },
-  WebScreenMembers,
-  'opens',
-  WebApp
->;
+export type WebExtension = EngineExtensionOf<WebContext>;
 
 /**
  * The context of a web target: one browser context, its tabs as screens,
  * and what the browser does, flat on it: `context.cookies()`,
  * `context.route()`. `metadata` names the browser and its version.
  */
-export interface WebContext extends TestWindowContext<WebScreen, 'web', WebMetadata>, WebContextMembers {
-  readonly metadata: WebMetadata;
+export interface WebContext extends ContextBase<'web', WebMetadata>, WindowScreens<WebScreen>, WebContextMembers {
+  readonly screen: WebScreen;
   readonly app: WebApp;
   /** Opens a tab, blank or at `url`, which becomes neither the active one nor `screen`. */
   newScreen(url?: string): Promise<WebScreen>;
-}
-
-/**
- * What a session on a `web()` target holds beside the core fixtures: `app`
- * with its `baseUrl` always set, `context` with what the browser does, and
- * `screen` with what a tab adds.
- */
-export interface WebFixtures {
-  readonly app: WebApp;
-  readonly context: WebContext;
-  readonly screen: WebScreen;
-  /**
-   * The browser this context drives. `browser.name` and `browser.version`
-   * are `context.metadata.browser` and `context.metadata.version`.
-   * @deprecated Use `screen` and `context` directly, such as `screen.navigate()` and `expect(screen).toHaveURL()`.
-   */
-  readonly browser: Browser;
 }

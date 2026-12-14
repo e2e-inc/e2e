@@ -8,14 +8,14 @@
 import inspector from 'node:inspector';
 import type { ModuleRegistration } from '../../collect/registry.ts';
 import type { TestTargetPair } from '../../collect/select.ts';
-import type { ResolvedConfig, ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import type { ResolvedConfig, ResolvedTarget } from '../../config/project.ts';
 import { DebugTrace } from '@e2e-dev/core/lib/internal/debug';
 import { ConfigurationError, E2EError, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { TargetExecutor, type InMemoryAttempts } from '../execute.ts';
-import { encodeResult, type RunError } from '@e2e-dev/core/lib/run/records';
-import type { SessionStore } from '@e2e-dev/core/lib/run/sessions';
+import { encodeResult, type RunError } from '../records.ts';
+import type { SessionStore } from '../sessions.ts';
 import type { HoldReads, StepHold } from '../step-hold.ts';
 import type { HeldTestTools } from './held-test-tools.ts';
 import { countsTowardFailureLimit, disappearedResult } from '../units.ts';
@@ -54,7 +54,7 @@ export interface TargetWorkerDeps {
   readonly headed: boolean;
   /** See `WorkerBootstrap.workerSlot`. */
   readonly workerSlot: number;
-  /** See `WorkerEngineOptions.worker`. */
+  /** See `EngineHostOptions.resource`. */
   readonly worker?: unknown;
   /** Whether the worker has a process of its own; see `TargetExecutorOptions.isolated`. */
   readonly isolated: boolean;
@@ -137,7 +137,7 @@ export class TargetWorker {
         rerunDir: deps.rerunDir,
         sessionStore: deps.sessionStore,
         headed: deps.headed,
-        ...(deps.worker === undefined ? {} : { worker: deps.worker }),
+        ...(deps.worker === undefined ? {} : { resource: deps.worker }),
         isolated: deps.isolated,
         services: deps.services,
         interruptSignal: this.interruptController.signal,
@@ -448,7 +448,7 @@ export class TargetWorker {
 
   /** Run errors accumulate on the executor; forward only the new ones. */
   private drainRunErrors(executor: TargetExecutor): readonly RunError[] {
-    const runErrors = executor.collectedRunErrors();
+    const runErrors = executor.runErrors;
     const delta = runErrors.slice(this.runErrorWatermark);
     this.runErrorWatermark = runErrors.length;
     return delta;

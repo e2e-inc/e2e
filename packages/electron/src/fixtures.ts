@@ -4,10 +4,9 @@
  * from the engine's own modules.
  */
 
-import type { EngineExtension, Expectable, TestWindowContext, Locator, TextMatch } from '@e2e-dev/core/engine';
+import type { EngineExtensionOf, Expectable, ContextBase, WindowScreens, Locator, TextMatch } from '@e2e-dev/core/engine';
 import type { ActionOptions, App, AppOpenOptions, Keyboard, WindowScreen } from '@e2e-dev/core';
 import type { DialogHandler } from './dialogs.ts';
-import type { ElectronScreenMembers } from './screen-members.ts';
 
 /**
  * The main process's `electron` module, as a function passed to `evaluate`
@@ -230,21 +229,14 @@ export interface ElectronMetadata {
 }
 
 /** What an Electron handle's `extend` returns, as the `electron()` engine's type carries it. */
-export type ElectronExtension = EngineExtension<ElectronContextMembers, ElectronMetadata, {}, ElectronScreenMembers, true, ElectronApp>;
+export type ElectronExtension = EngineExtensionOf<ElectronContext>;
 
 /**
  * The test's `context` on an `electron()` target: the app, each of its
  * windows as a screen, and its dialogs and downloads, flat on it:
  * `context.onDialog()`, `context.waitForDownload()`.
  */
-export interface ElectronContext extends TestWindowContext<ElectronScreen, 'electron', ElectronMetadata>, ElectronContextMembers {
-  readonly metadata: ElectronMetadata;
-  readonly app: ElectronApp;
-}
-
-/** What a session on an `electron()` target holds beside `app`: `context` and `screen` with each window's own members. */
-export interface ElectronFixtures {
-  readonly app: ElectronApp;
-  readonly context: ElectronContext;
+export interface ElectronContext extends ContextBase<'electron', ElectronMetadata>, WindowScreens<ElectronScreen>, ElectronContextMembers {
   readonly screen: ElectronScreen;
+  readonly app: ElectronApp;
 }

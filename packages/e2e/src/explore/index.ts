@@ -13,7 +13,7 @@ import { fixtureNames } from '../collect/fixture-names.ts';
 import type { ModuleRegistration, RegisteredTest, TestBody } from '../collect/registry.ts';
 import { selectTargets } from '../collect/select.ts';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
-import { type ResolvedConfig, type ResolvedCredential, type ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import { type ResolvedConfig, type ResolvedCredential, type ResolvedTarget } from '../config/project.ts';
 import { resolveConfig } from '../config/resolve-run.ts';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import { builtinId } from '../report/builtin-id.ts';

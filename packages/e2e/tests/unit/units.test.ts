@@ -5,7 +5,7 @@ import type {
   Selection,
   TestTargetPair,
 } from '../../src/collect/select.ts';
-import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import type { ResolvedTarget } from '../../src/config/project.ts';
 import {
   buildWorkPlans,
   failureLimitSkip,
@@ -19,7 +19,7 @@ import {
   type TargetWorkPlan,
 } from '../../src/run/units.ts';
 import { decodeResult } from '../../src/run/worker/protocol.ts';
-import { encodeResult, type ResultRecord } from '@e2e-dev/core/lib/run/records';
+import { encodeResult, type ResultRecord } from '../../src/run/records.ts';
 import { stubEngine } from '../helpers/fake-engine.ts';
 
 const EMPTY_APP: ResolvedTarget['app'] = {

@@ -12,7 +12,7 @@ import { createAsyncExpectation } from './async.ts';
 import { CloseTo } from './close-to.ts';
 import { createPollExpectation } from './poll.ts';
 import { createScreenExpectation } from './screenshot.ts';
-import { soften } from '@e2e-dev/core/lib/expect/soft';
+import { soften } from './soft.ts';
 import { createValueExpectation } from './values.ts';
 
 /**

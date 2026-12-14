@@ -24,7 +24,7 @@ import {
   withHint,
   type ErrorDetails,
 } from '../internal/errors.ts';
-import { requireKey } from '../internal/keys.ts';
+import { keyLabel, requireKey } from '../internal/keys.ts';
 import { isPixelPoint, resolveScreenPoint } from '../internal/geometry.ts';
 import { describeExpression, expressionHints, filterSpine } from './expression.ts';
 import { pinnedScreenHint } from './pinned-hint.ts';
@@ -753,7 +753,7 @@ export class LocatorEngine {
   /** Sends one key to whatever holds focus on this engine's screen, for `screen.keyboard.press`. */
   async pressKey(key: string, timeoutMs?: number): Promise<void> {
     this.requireKeyboard('keyboard.press');
-    requireKey(key);
+    requireKey(key, keyLabel(key));
     await this.session.keyboard.press(key, this.operationWithin(this.deadline(timeoutMs)));
   }
 

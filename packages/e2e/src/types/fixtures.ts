@@ -5,10 +5,47 @@
  */
 
 import type { Engine as CoreEngine } from '@e2e-dev/core/lib/engine/index';
-import type { targetAnnotation } from '@e2e-dev/core/lib/internal/brands';
-import type { FixtureScope } from '@e2e-dev/core/lib/types';
-import type { EngineAliasesOf, EngineAppOf, EnginePlatformOf, EngineScreenOf, EngineTestContextOf } from '@e2e-dev/core/lib/types/fixtures';
+import type { targetAnnotation } from './project.ts';
+import type { TestContext } from './context.ts';
+import type { Agent, APIRequest, App, Screen } from '@e2e-dev/core/lib/types';
+import type { ContextBase, EngineContextOf, EnginePlatformOf, SupportsMultipleContexts } from '@e2e-dev/core';
 import type { ServiceValues } from './services.ts';
+
+/**
+ * How long one fixture instance lives. `test`, the default, is one instance
+ * per test attempt that names it, shared by its `beforeEach` hooks, its
+ * body, and its `afterEach` hooks. `worker` is one instance per worker and
+ * target, set up the first time a test or suite hook names it and torn down
+ * when the worker ends.
+ */
+export type FixtureScope = 'test' | 'worker';
+
+export interface SetupSession {
+  /** Saves state under a setup-declared name. */
+  save(name: string): Promise<void>;
+}
+
+export interface TestFixtures {
+  /** Agent steps. Acquiring the built-in agent without a configured model is `MODEL_UNAVAILABLE`. */
+  readonly agent: Agent;
+  /** The app under test: `app.open()` and `app.close()`; `context.app` is the same object. */
+  readonly app: App;
+  /** Semantic queries and the actions on their matches, on the first screen of the test's context for the whole test. */
+  readonly screen: Screen;
+  /** The test's own context: its `app`, `screen`, and `agent`, and on an engine with tabs or windows, its other screens. */
+  readonly context: TestContext;
+  /** The target's platform label: `web`, `ios`, `android`, or an engine's own string. */
+  readonly platform: string;
+  /** HTTP calls, each one a step; a path resolves against the app URL. */
+  readonly request: APIRequest;
+  /**
+   * Values yielded by the config's `services`, keyed by name. Each worker and
+   * each `e2e mcp` session receives a copy of the data. Each function becomes
+   * an async
+   * function called in the process that started the services.
+   */
+  readonly services: Readonly<Record<string, unknown>>;
+}
 
 /**
  * The fixtures that outlive a test: what `beforeAll`, `afterAll`, and a
@@ -135,13 +172,19 @@ export type OmitEach<Worker, Names extends PropertyKey> = Worker extends unknown
  */
 export type PickEach<Worker, Names extends PropertyKey> = Worker extends unknown ? Pick<Worker, Extract<Names | 'platform', keyof Worker>> : never;
 
+/** Project an automation context onto the three runner fixtures. */
+export type ContextFixtures<C extends ContextBase, Multiple extends boolean = true> = {
+  readonly app: C['app'];
+  readonly screen: C['screen'];
+  readonly context: C & (Multiple extends false ? Omit<TestContext, 'create'> : TestContext);
+};
+
 /**
  * Test or worker fixture types for each target in `Config`, the third type
  * argument of `test.extend`. Each union member is one target, its `context`
  * with the target's `platform` and the members and `metadata` that target's
  * engine adds (`EngineExtension`), so checking `context.platform` narrows
- * to one engine's members. The deprecated fixtures the engine keeps
- * (`EngineExtension.aliases`) are test fixtures of their names.
+ * to one engine's members.
  *
  * `app`, `screen`, and `context` are test fixtures on every target.
  * `platform` is in both halves, so an intersection of members with
@@ -154,11 +197,7 @@ export type ConfigFixtures<Config, Half extends FixtureScope, Engine = ConfigEng
     ? { readonly platform: EnginePlatformOf<Engine> }
       & (Half extends 'worker' ? { readonly services: ConfigServices<Config> } : {})
       & (Half extends 'test'
-        ? { readonly app: EngineAppOf<Engine>; readonly screen: EngineScreenOf<Engine> }
-          & { readonly context: EngineTestContextOf<Engine> }
-          & EngineAliasesOf<Engine>
-          // Another target's aliases, as undefined here, so a test can destructure every alias of the config.
-          & { readonly [Name in Exclude<ConfigMemberNames<ConfigEngines<Config>>, keyof EngineAliasesOf<Engine>>]?: undefined }
+        ? ContextFixtures<EngineContextOf<Engine>, SupportsMultipleContexts<Engine>>
         : {})
     : never;
 
@@ -167,7 +206,7 @@ export type ConfigFixtures<Config, Half extends FixtureScope, Engine = ConfigEng
  * this, a fixture typed on the base `test` would keep that type on every
  * target, whatever the target's engine adds.
  */
-export type ConfigBase<Base, Config> = {} extends Config ? Base : Omit<Base, 'app' | 'screen' | 'context' | 'services' | ConfigMemberNames<ConfigEngines<Config>>>;
+export type ConfigBase<Base, Config> = {} extends Config ? Base : Omit<Base, 'app' | 'screen' | 'context' | 'services'>;
 
 /** Mapped service values from `Config`, keyed by name. Empty when the config doesn't declare any services. */
 type ConfigServices<Config> = Config extends { readonly services?: infer Services } ? ServiceValues<NonNullable<Services>> : {};
@@ -224,6 +263,3 @@ type ConfigEngines<Config> = Config extends { readonly targets: readonly (infer 
     ? Engine
     : never
   : never;
-
-/** The names of the deprecated top-level fixtures any of `Engine` keeps. */
-type ConfigMemberNames<Engine> = Engine extends unknown ? keyof EngineAliasesOf<Engine> : never;

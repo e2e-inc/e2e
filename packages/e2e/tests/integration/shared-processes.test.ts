@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AppProcesses } from '@e2e-dev/core/lib/run/managed-process';
 import type { ProcessPool } from '@e2e-dev/core/lib/run/process-pool';
 import type { ProcessHooks } from '@e2e-dev/core/lib/run/provision';
-import type { Target } from '@e2e-dev/core/lib/types';
+import type { Target } from '../../src/types/project.ts';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { startupLog, writeStartupScripts } from '../helpers/startup-scripts.ts';

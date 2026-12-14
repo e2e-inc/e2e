@@ -11,13 +11,16 @@ import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { WrittenScreenshots } from '@e2e-dev/core/lib/run/screenshots';
 import { targetIdentity } from '@e2e-dev/core/lib/run/sessions';
-import { openSingleAttempt, type SingleAttempt, type StandaloneHostOptions } from '@e2e-dev/core/lib/run/standalone';
-import type { StandaloneAttempt, StandaloneSessionOptions } from '@e2e-dev/core/lib/run/standalone-attempt';
+import { openOwnedSession, type OwnedSession, type StandaloneHostOptions } from '@e2e-dev/core/lib/run/standalone';
+import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
+import { createFixtures, testScreenshots } from '../run/fixtures.ts';
+import type { AutomationSession, StandaloneSessionOptions } from '@e2e-dev/core/lib/run/automation-session';
 import { holdSecretRegistry } from '@e2e-dev/core/lib/secrets';
-import { TargetExecutor } from '../run/execute.ts';
 import { createStandaloneTestRun, type StandaloneTest, type StandaloneTestRun } from '../run/standalone-test.ts';
 
 export interface StandaloneAttemptOptions extends StandaloneHostOptions, StandaloneSessionOptions {
+  readonly config: ResolvedConfig;
+  readonly target: ResolvedTarget;
   /**
    * The collected test the attempt runs (`open_session {test}`): the attempt
    * takes its identity, agent context, and replay cache, and exposes the run
@@ -27,7 +30,7 @@ export interface StandaloneAttemptOptions extends StandaloneHostOptions, Standal
 }
 
 /** MCP's attempt, with the test it runs when its options named one. */
-export interface OneShotAttempt extends StandaloneAttempt {
+export interface OneShotAttempt extends AutomationSession {
   readonly test: StandaloneTestRun | undefined;
 }
 
@@ -39,10 +42,9 @@ export interface OneShotAttempt extends StandaloneAttempt {
 export async function openStandaloneAttempt(options: StandaloneAttemptOptions): Promise<OneShotAttempt> {
   const { config, target, test } = options;
   const releaseRegistry = holdSecretRegistry(config);
-  let single: SingleAttempt<TargetExecutor>;
+  let single: OwnedSession;
   try {
-    single = await openSingleAttempt(options, options, {
-      engine: (engineOptions) => new TargetExecutor({ ...engineOptions, isolated: false }),
+    single = await openOwnedSession(options, options, {
       identity: (attemptId) => ({
         testId: test?.pair.test.id ?? `session:${target.name}`,
         segments: ['mcp', `${target.name}-${attemptId}`],
@@ -67,14 +69,17 @@ export async function openStandaloneAttempt(options: StandaloneAttemptOptions): 
         cache: config.cache, projectRoot: config.projectRoot, projectId: config.projectId, testId: test.pair.test.id,
         target: targetIdentity(target), attemptIndex: 0, recordings: storedRecordingsFor(config.cache),
       });
-      const fixtures = attempt.fixturesForTest({
+      const { fixtures } = createFixtures({
+        ...attempt.environment,
+        contextOwner: { kind: 'none' },
+        attempt: { ...attempt.environment.attempt, titlePath: test.pair.test.titlePath },
         budget: testBudget,
         agentContext: test.pair.options.agentContext,
         ...(cache === undefined ? {} : { cache }),
-        test: { file: test.pair.test.file, titlePath: test.pair.test.titlePath, writtenScreenshots: new WrittenScreenshots(attempt.artifactsDir) },
-      }, test.pair.test.titlePath);
+        screenshots: testScreenshots(config, test.pair, new WrittenScreenshots(attempt.artifactsDir), attempt.artifacts.sink),
+      });
       testRun = createStandaloneTestRun({
-        config, target, executor: single.engine, runId: attempt.runId, attemptId: attempt.attemptId,
+        config, target, settle: attempt.settle, services: attempt.client.services, runId: attempt.runId, attemptId: attempt.attemptId,
         session: attempt.session, steps: attempt.steps, budget: testBudget, fixtures,
         artifacts: attempt.artifacts.sink, cache, signal: attempt.signal, redact: attempt.redact,
       }, test);
@@ -84,9 +89,7 @@ export async function openStandaloneAttempt(options: StandaloneAttemptOptions): 
       closing ??= (async () => {
         try {
           const torn = (await testRun?.teardown()) ?? [];
-          // A test's `beforeAll` failure is a run error too, and was its outcome when the session opened.
-          const closed = (await single.close()).filter((error) => testRun === undefined || error.phase !== 'beforeAll');
-          return [...torn, ...closed];
+          return [...torn, ...await single.close()];
         } finally {
           releaseRegistry();
         }

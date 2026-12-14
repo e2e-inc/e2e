@@ -66,7 +66,7 @@ export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExt
             ...screenMembers(surface, screen, screenStep),
             waitForURL: waitForUrlStep(surface, screenStep, resolveUrl),
           };
-          return expectable<Record<string, unknown>, BidiExpectation>({ ...screenParts }, () => expectation(false));
+          return expectable<typeof screenParts & Record<string, unknown>, BidiExpectation>({ ...screenParts }, () => expectation(false));
         },
         keyboard: (_core, _info, screenStep) => screenKeyboard(surface, screenStep),
       };

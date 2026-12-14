@@ -20,7 +20,7 @@ import {
   type EnginePrepareOptions,
   type EnginePrepareResult,
   type EngineStartOptions,
-  type EngineWorker,
+  type EngineRuntime,
   type ViewportSize,
 } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
@@ -30,9 +30,9 @@ import { missingLibrariesMessage } from './host-libraries.ts';
 import { ConfiguredInitScripts } from './init-scripts.ts';
 import { browserCheck, ensureBrowsersInstalled, missingBrowserLibraries } from './install.ts';
 import type { WebMedia } from './media.ts';
-import { isPersistent, type WebConnectOptions, type WebOptions, type WebScreencastOptions } from './options.ts';
+import { isPersistent, type WebConnectOptions, type WebLaunchOptions, type WebOptions, type WebScreencastOptions } from './options.ts';
 import { credentialOrigins, lowercaseNames } from './protected-app.ts';
-import { prepareLeases, WorkerLeases, type BrowserLease, type BrowserProvider, type WebWorkerData } from './provider.ts';
+import { prepareLeases, WorkerLeases, type BrowserLease, type BrowserProvider, type WebResource } from './provider.ts';
 import { PlaywrightSurface } from './surface.ts';
 import { cancelled, DEFAULT_VIEWPORT, message, translatePwError } from './support.ts';
 import type { WebExtension } from './fixtures.ts';
@@ -106,7 +106,7 @@ export function webSettings(options: WebOptions, provider: BrowserProvider | und
  * never by a launch budget. Init scripts are read first so a missing file
  * fails the run before any worker starts.
  */
-export async function prepareWeb(settings: WebSettings, options: EnginePrepareOptions): Promise<EnginePrepareResult<WebWorkerData>> {
+export async function prepareWeb(settings: WebSettings, options: EnginePrepareOptions): Promise<EnginePrepareResult<WebResource>> {
   await new ConfiguredInitScripts(settings.initScripts).load(options.projectRoot);
   if (settings.provider !== undefined) return prepareLeases(settings.provider, options);
   if (settings.connect === undefined) {
@@ -143,7 +143,7 @@ export interface PersistentBinding {
  * One worker scope: the shared browser, the provider's leases this worker
  * holds, and the handles it opened. A handle is a `PlaywrightSurface`.
  */
-export class WebWorker implements EngineWorker<WebExtension> {
+export class WebWorker implements EngineRuntime<WebExtension, WebLaunchOptions> {
   readonly app: EngineApp;
   readonly projectRoot: string;
   readonly headed: boolean;
@@ -165,7 +165,7 @@ export class WebWorker implements EngineWorker<WebExtension> {
     this.headed = options.headed;
     this.credentialScope = credentialOrigins(options.app.origin, settings.credentialOrigins);
     this.initScripts = new ConfiguredInitScripts(settings.initScripts);
-    this.leases = settings.provider === undefined ? undefined : new WorkerLeases(settings.provider, options.worker, (line) => options.onEvent({ type: 'notice', message: line }));
+    this.leases = settings.provider === undefined ? undefined : new WorkerLeases(settings.provider, options.resource, (line) => options.onEvent({ type: 'notice', message: line }));
   }
 
   /**
@@ -196,7 +196,7 @@ export class WebWorker implements EngineWorker<WebExtension> {
   }
 
   /** Opens one isolated handle: a browser context of its own on the shared browser, or a persistent context of its own. */
-  async open(options: EngineOpenOptions): Promise<PlaywrightSurface> {
+  async open(options: EngineOpenOptions<WebLaunchOptions>): Promise<PlaywrightSurface> {
     if (this.disposed) throw new EngineError('INVALID_STATE', 'the worker was disposed', { retryable: false });
     const handle = await PlaywrightSurface.open(this, options);
     // A dispose that ran while this opened did not see the handle: close it here, with its context and browser.

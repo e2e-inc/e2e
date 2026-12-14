@@ -1,10 +1,9 @@
-/** What a `mobile()` target adds to a test's fixtures, as types only. */
+/** Mobile app, screen, and context types. */
 
 import type { ActionOptions, App, AppOpenOptions, Keyboard, LaunchArguments, Locator, Screen } from '@e2e-dev/core';
-import type { TestContext } from '@e2e-dev/core/engine';
-import type { Device, MobileMetadata } from './device.ts';
+import type { ContextBase } from '@e2e-dev/core/engine';
+import type { MobileContextMembers, MobileMetadata } from './device.ts';
 import type { InstallAppOptions, InstalledApp } from './surface.ts';
-import type { MobileContextMembers } from './engine.ts';
 import type { LaunchPermissions, MobilePlatform } from './options.ts';
 
 /** The keyboard of a phone's screen: the on-screen one can be put away, and read. */
@@ -102,23 +101,9 @@ export interface MobileScreen extends Screen, MobileScreenMembers {
  * `context` on a mobile target: the app on one device, with its one screen
  * and deterministic device management on that device flat on it:
  * `context.setLocale()`, `app.install()`. `metadata` names the
- * device. `create()` makes another context on another free device of the
- * target's pool.
+ * device.
  */
-export interface MobileContext<Platform extends MobilePlatform = MobilePlatform> extends TestContext<Platform, MobileMetadata>, MobileContextMembers {
-  readonly metadata: MobileMetadata;
+export interface MobileContext<Platform extends MobilePlatform = MobilePlatform> extends ContextBase<Platform, MobileMetadata>, MobileContextMembers {
   readonly screen: MobileScreen;
   readonly app: MobileApp;
-}
-
-/** The fixtures a test on a `mobile()` target reads with mobile types: its `context` and `screen`. */
-export interface MobileFixtures {
-  readonly app: MobileApp;
-  readonly context: MobileContext;
-  readonly screen: MobileScreen;
-  /**
-   * Deterministic device management on the context's device.
-   * @deprecated Use `context.<method>()` directly, such as `context.setLocale()`.
-   */
-  readonly device: Device;
 }

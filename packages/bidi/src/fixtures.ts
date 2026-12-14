@@ -7,16 +7,11 @@
  */
 
 import type { ActionOptions, App, Keyboard, WindowScreen } from '@e2e-dev/core';
-import type { EngineExtension, ScreenScope, Expectable, TestWindowContext, JsonValue, Locator, TextMatch } from '@e2e-dev/core/engine';
+import type { EngineExtensionOf, ScreenScope, Expectable, ContextBase, WindowScreens, JsonValue, Locator, TextMatch } from '@e2e-dev/core/engine';
 import type { DialogHandler } from './dialogs.ts';
 import type { BrowserName } from './install/index.ts';
 
-/** What a session on a `bidi()` target holds, typed for it. */
-export interface BidiFixtures {
-  readonly app: BidiApp;
-  readonly context: BidiContext;
-  readonly screen: BidiScreen;
-}
+
 
 /**
  * The app of a bidi target. `open()` activates the first tab or opens it at `app.url`.
@@ -116,14 +111,14 @@ export interface BidiMetadata {
 }
 
 /** What a bidi handle's `extend` returns, as the `bidi()` engine's type carries it. */
-export type BidiExtension = EngineExtension<BidiContextMembers, BidiMetadata, {}, BidiScreenMembers, 'opens', BidiApp>;
+export type BidiExtension = EngineExtensionOf<BidiContext>;
 
 /**
  * `context` on a bidi target: the context's tabs, each a screen of its
  * own, and what the browser does, flat on it: `context.cookies()` and `context.setViewport()`.
  */
-export interface BidiContext extends TestWindowContext<BidiScreen, 'web', BidiMetadata>, BidiContextMembers {
-  readonly metadata: BidiMetadata;
+export interface BidiContext extends ContextBase<'web', BidiMetadata>, WindowScreens<BidiScreen>, BidiContextMembers {
+  readonly screen: BidiScreen;
   readonly app: BidiApp;
   /** Opens a tab of the context, blank or at `url`, sharing its cookies and storage. It does not become the active one, and `screen` stays the first. */
   newScreen(url?: string): Promise<BidiScreen>;

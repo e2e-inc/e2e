@@ -1,10 +1,9 @@
 /** The running attempt, published for expectations that have no fixture to hang off. */
 
-import { attemptBrand } from '../internal/brands.ts';
-import { InfrastructureError, type TestError } from '../internal/errors.ts';
-import { realmSlot } from '../internal/realm-slot.ts';
-import type { AttemptBudget } from '../run/budget.ts';
-import type { PassOptions } from '../types.ts';
+import { InfrastructureError, type TestError } from '@e2e-dev/core/lib/internal/errors';
+import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
+import type { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
+import type { PassOptions } from '@e2e-dev/core/lib/types';
 import type { TimeoutChange, TimeoutUpdate } from '../internal/test-timeout.ts';
 import type { SoftFailures } from './soft.ts';
 
@@ -45,7 +44,7 @@ export interface PublishedAttempt {
  * An `e2e mcp` session publishes only while the test it runs has its turn,
  * one at a time per process (`run/standalone-test.ts`).
  */
-const slot = realmSlot<PublishedAttempt>(attemptBrand);
+const slot = realmSlot<PublishedAttempt>('e2e.attempt.v1');
 
 /** Names the attempt until `until` fires; a stale clear never removes a newer attempt. */
 export function publishAttempt(context: PublishedAttempt, until: AbortSignal): void {

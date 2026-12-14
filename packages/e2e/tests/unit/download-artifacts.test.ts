@@ -8,7 +8,7 @@ import type { SessionDownloadEvent, TargetSession } from '@e2e-dev/core/lib/engi
 import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { createAttemptArtifacts } from '@e2e-dev/core/lib/run/artifacts';
 import { routeDownloads } from '@e2e-dev/core/lib/run/downloads';
-import type { ArtifactSink } from '@e2e-dev/core/lib/run/fixtures';
+import type { ArtifactSink } from '@e2e-dev/core/lib/run/client';
 
 type Sink = (download: SessionDownloadEvent) => Promise<void> | void | (() => Promise<void>);
 

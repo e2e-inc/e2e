@@ -1,12 +1,11 @@
 /** Changing the running test's timeout from inside it: `test.setTimeout(timeout)` and `test.slow()`. */
 
 import { currentAttempt, type PublishedAttempt } from '../expect/attempt.ts';
-import type { AttemptBudget } from '../run/budget.ts';
-import type { PassOptions } from '../types.ts';
-import { slowedBrand, suiteHookBrand } from './brands.ts';
-import { CollectionError, TestError } from './errors.ts';
-import { realmSlot } from './realm-slot.ts';
-import { MAX_TIMER_MS } from './time.ts';
+import type { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
+import type { PassOptions } from '@e2e-dev/core/lib/types';
+import { CollectionError, TestError } from '@e2e-dev/core/lib/internal/errors';
+import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
+import { MAX_TIMER_MS } from '@e2e-dev/core/lib/internal/time';
 
 /** The calls that change a running test's or hook's timeout, as their errors name them. */
 type TimeoutApi = 'test.setTimeout()' | 'test.slow()';
@@ -38,7 +37,7 @@ export interface RunningSuiteHook {
 }
 
 /** On `globalThis`, as the published attempt is: test modules share nothing else with the runner. */
-const suiteHookSlot = realmSlot<RunningSuiteHook>(suiteHookBrand);
+const suiteHookSlot = realmSlot<RunningSuiteHook>('e2e.suiteHook.v1');
 
 /** Returns the suite hook running outside a test attempt. */
 export function runningSuiteHook(): RunningSuiteHook | undefined {
@@ -107,10 +106,10 @@ export function setRunningTestTimeout(timeout: unknown): void {
 }
 
 /** How much `test.slow()` multiplies the timeout in force by, as Playwright's does. */
-export const SLOW_FACTOR = 3;
+const SLOW_FACTOR = 3;
 
 /** The attempts and suite hooks already slowed, on `globalThis` so a second copy of the package sees them too. */
-const slowedSlot = realmSlot<WeakSet<object>>(slowedBrand);
+const slowedSlot = realmSlot<WeakSet<object>>('e2e.slowed.v1');
 
 function slowed(): WeakSet<object> {
   let set = slowedSlot.get(globalThis);

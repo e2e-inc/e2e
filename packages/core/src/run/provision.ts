@@ -12,68 +12,11 @@ import { EngineError } from '../engine/contract.ts';
 import type { EngineDisposeOptions } from '../engine/index.ts';
 import type { DebugTrace } from '../internal/debug.ts';
 import { ConfigurationError, errorMessage, InfrastructureError, isE2EError, translateProvisioningError } from '../internal/errors.ts';
-import { validateJsonEntries } from '../internal/json-value.ts';
 import { Deadline, MAX_TIMER_MS, sleep } from '../internal/time.ts';
 import { portOf } from '../internal/urls.ts';
-import { isRetryMode, pairRecording, type RecordingKind } from '../internal/recording-modes.ts';
-import type { RecordingMode } from '../types.ts';
 import { declaredCommands } from './declared-processes.ts';
 import { DEFAULT_STARTUP_TIMEOUT_MS, ManagedProcess, type AppProcesses, type ManagedProcessHooks } from './managed-process.ts';
 import { UNSHARED, type ProcessPool } from './process-pool.ts';
-
-/** What grading reads of one test-target pair a run selected. */
-export interface GradedPair {
-  readonly disposition: string;
-  readonly target: ResolvedTarget;
-  readonly test: { readonly titlePath: readonly string[]; readonly file: string };
-  readonly options: { readonly trace: RecordingMode | undefined; readonly video: RecordingMode | undefined; readonly retries: number };
-}
-
-/**
- * The plan-time notices about what the run asked for and will not capture:
- * one per kind when tests that would capture it run under a retry mode with
- * no retries, so no attempt of theirs does. Whether a handle records video
- * is known only once it opens, so a video a handle cannot record is skipped
- * then, or refused when a target or test set it. `explore` is a run of one
- * attempt no config can retry, so its notice says to pass the flag instead
- * of setting retries.
- */
-export function recordingNotices(
-  perTarget: readonly { readonly target: ResolvedTarget; readonly pairs: readonly GradedPair[] }[],
-  options: { readonly explore?: boolean } = {},
-): string[] {
-  const trace = retryOnlyNotice('trace', perTarget, options.explore === true);
-  const video = retryOnlyNotice('video', perTarget, options.explore === true);
-  return [...(trace === undefined ? [] : [trace]), ...(video === undefined ? [] : [video])];
-}
-
-/**
- * The notice for one kind when tests run under a retry mode with
- * `retries: 0`: no attempt of theirs captures one. Undefined when no such
- * test runs.
- */
-function retryOnlyNotice(
-  kind: RecordingKind,
-  perTarget: readonly { readonly target: ResolvedTarget; readonly pairs: readonly GradedPair[] }[],
-  explore: boolean,
-): string | undefined {
-  const modes = new Set<string>();
-  let uncaptured = 0;
-  for (const { pairs } of perTarget) {
-    for (const pair of pairs) {
-      const { mode } = pairRecording(pair, kind);
-      if (pair.disposition !== 'run' || !isRetryMode(mode) || pair.options.retries > 0) continue;
-      modes.add(`'${mode}'`);
-      uncaptured += 1;
-    }
-  }
-  if (uncaptured === 0) return undefined;
-  const plural = kind === 'trace' ? 'traces' : 'videos';
-  const asked = `${kind}: ${[...modes].join(' and ')} records retries only`;
-  if (explore) return `${asked}, and explore runs its goal once, so no ${plural} will be recorded; pass --${kind} on`;
-  const tests = uncaptured === 1 ? 'test runs' : 'tests run';
-  return `${asked}, and ${uncaptured} ${tests} with retries: 0, so no ${plural} will be recorded for ${uncaptured === 1 ? 'it' : 'them'}; set retries, or ${kind}: 'on'`;
-}
 
 export interface PrepareScope {
   readonly runId: string;
@@ -109,16 +52,8 @@ interface PreparedTarget {
 export class PreparedEngines {
   private readonly prepared: PreparedTarget[] = [];
 
-  /**
-   * Runs one target's `prepare` hook for at most `maxWorkers` workers,
-   * streaming its progress lines as notices, and returns the `WorkerData`
-   * entry of each worker it can serve, at most `maxWorkers` of them.
-   * Undefined when the engine declares no hook or hands over no entries:
-   * the worker count is then the run's own. Callers run targets in turn:
-   * two engines provisioning the same toolchain would race, and the notices
-   * of one download read better than two interleaved.
-   */
-  async prepare(target: ResolvedTarget, maxWorkers: number, scope: PrepareScope): Promise<readonly unknown[] | undefined> {
+  /** Reserve resources, retaining cleanup even when a returned resource is invalid. */
+  async prepare(target: ResolvedTarget, demand: number, scope: PrepareScope): Promise<readonly unknown[] | undefined> {
     const engine = target.engine;
     if (engine.prepare === undefined) return undefined;
     const label = ` while preparing engine ${engine.name} for target "${target.name}"`;
@@ -130,24 +65,18 @@ export class PreparedEngines {
         app: engineApp(target.app),
         projectRoot: scope.projectRoot,
         headed: scope.headed,
-        maxWorkers,
+        demand,
         signal: scope.signal,
         onEvent: (event) => scope.notice(target.name, event.message),
       });
     } catch (cause) {
       throw translateProvisioningError(cause, label);
     }
-    const { dispose, workers, problem } = parsePrepareResult(result);
+    const { dispose, resources, problem } = parsePrepareResult(result);
     // Registered before any problem is thrown: what the hook provisioned is in `prepared`, which the run disposes.
     if (dispose !== undefined) this.prepared.push({ target, dispose });
     if (problem !== undefined) throw translateProvisioningError(new EngineError('ENGINE_FAILURE', problem, { retryable: false }), label);
-    if (workers === undefined) return undefined;
-    const slots = Math.max(1, maxWorkers);
-    if (workers.length > slots) {
-      const asked = `${String(slots)} worker${slots === 1 ? '' : 's'}`;
-      scope.notice(target.name, `engine ${engine.name} prepared ${String(workers.length)} worker entries for at most ${asked}; the run uses the first ${String(slots)}`);
-    }
-    return workers.slice(0, slots);
+    return resources;
   }
 
   /**
@@ -207,35 +136,28 @@ async function disposeWithin(timeoutMs: number, label: string, run: (signal: Abo
   }
 }
 
-/** What one `prepare` returned, read field by field: its `dispose` bound to it, its worker entries, or what is wrong with them. */
+/** What one `prepare` returned, read field by field: its `dispose` bound to it, its resources, or what is wrong with them. */
 interface ParsedPrepareResult {
   readonly dispose?: PreparedTarget['dispose'];
-  readonly workers?: readonly unknown[];
+  readonly resources?: readonly unknown[];
   readonly problem?: string;
 }
 
 /**
- * Reads `{ workers?, dispose? }` off what an engine's `prepare` returned.
+ * Reads `{ resources?, dispose? }` off what an engine's `prepare` returned.
  * A `dispose` is kept whatever else is wrong, so what the hook provisioned
- * is still released. Every worker entry, holes included, must be JSON: it
- * crosses to a worker process in `e2e run`, and `launch()` holds it to the
- * same rule, so an engine fails alike in both.
+ * is still released.
  */
 function parsePrepareResult(result: unknown): ParsedPrepareResult {
   if (result === undefined) return {};
-  const shape = 'prepare() must return { workers?, dispose? }, workers an array';
+  const shape = 'prepare() must return { resources?, dispose? }, resources an array';
   if (typeof result !== 'object' || result === null) return { problem: shape };
-  const { workers, dispose: hook } = result as { readonly workers?: unknown; readonly dispose?: unknown };
+  const { resources, dispose: hook } = result as { readonly resources?: unknown; readonly dispose?: unknown };
   const kept = typeof hook === 'function' ? { dispose: (options: EngineDisposeOptions) => (hook as PreparedTarget['dispose']).call(result, options) } : {};
-  if ((hook !== undefined && typeof hook !== 'function') || (workers !== undefined && !Array.isArray(workers))) return { ...kept, problem: shape };
-  if (workers === undefined) return kept;
-  if (workers.length === 0) return { ...kept, problem: 'prepare() returned no worker entry: the run has nothing to start a worker with' };
-  try {
-    validateJsonEntries(workers, (index) => `prepare() worker entry ${index}`);
-  } catch (cause) {
-    return { ...kept, problem: errorMessage(cause) };
-  }
-  return { ...kept, workers };
+  if ((hook !== undefined && typeof hook !== 'function') || (resources !== undefined && !Array.isArray(resources))) return { ...kept, problem: shape };
+  if (resources === undefined) return kept;
+  if (resources.length === 0) return { ...kept, problem: 'prepare() returned no resources to start a runtime with' };
+  return { ...kept, resources };
 }
 
 /** The hooks the app commands report through; a run narrates each as a setup step. */

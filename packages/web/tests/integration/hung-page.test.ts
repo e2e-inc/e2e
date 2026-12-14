@@ -10,11 +10,10 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import type { Locator } from 'e2e';
 import { EngineError, type EngineCall, type LocatorExpression, type NodeRef } from '@e2e-dev/core/engine';
 import type { BrowserExpectation } from '../../src/index.ts';
 import type { PlaywrightSurface } from '../../src/surface.ts';
-import { appAt, browserOf, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
+import { appAt, driverOf, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
 import type { WebWorker } from '../../src/worker.ts';
 
 const BUDGET_MS = 1_000;
@@ -115,29 +114,21 @@ describe('operations on a hung page', () => {
     expect(tap.error).toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
   }
 
-  /**
-   * `expect(context.browser)` over the context, with the harness's budgets:
-   * a step with no explicit timeout gets the action timeout.
-   */
-  function browserExpectation(): BrowserExpectation {
-    const browser = browserOf(handle, [], { test: 60_000, action: ACTION_TIMEOUT_MS, assertion: BUDGET_MS });
-    return Reflect.get(browser, Symbol.for('e2e.expectation.v1')) as BrowserExpectation;
-  }
-
   it('ends a browser assertion on a stuck page at its own timeout, not the action timeout', async () => {
     await start();
     await freeze();
-    const expectation = browserExpectation();
+    const { shown } = driverOf(handle, [], { test: 60_000, action: ACTION_TIMEOUT_MS, assertion: BUDGET_MS });
+    const expectation = Reflect.get(shown, Symbol.for('e2e.expectation.v1')) as BrowserExpectation;
     const title = await bounded(() => expectation.toHaveTitle('Other', { timeout: BUDGET_MS }));
     expect(title.error).toMatchObject({ code: 'OPERATION_TIMEOUT' });
     // A locator read waits out the action timeout, as the harness's does.
-    const card = {
+    const card = Object.assign(shown.locator('.card'), {
       count: async () => 1,
       getAttribute: async () => {
         await handle.locate(button('Next'), call({ timeoutMs: ACTION_TIMEOUT_MS }));
         return 'card';
       },
-    } as unknown as Locator;
+    });
     const negated = await bounded(() => expectation.not.toHaveClass(card, 'card', { timeout: BUDGET_MS }));
     expect(negated.error).toMatchObject({ code: 'OPERATION_TIMEOUT' });
   });

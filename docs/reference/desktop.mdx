@@ -802,7 +802,7 @@ export, and `test`, `describe`, `beforeEach`, `afterEach`, `beforeAll`, and
 `afterAll`, typed with `context` and `screen` as
 [`DesktopContext` and `WindowScreen`](/reference/context#types).
 
-`@e2e-dev/desktop/engine` exports `desktop` and the types without `test`, for
+`@e2e-dev/desktop/engine` exports `desktop` and the automation types without `test` or `DesktopFixtures`, for
 a program that drives a desktop app with [`@e2e-dev/core`](/reference/core).
 Without `e2e` installed, `desktop()` still loads, and `test` from the main
 entry throws `RUNNER_NOT_INSTALLED` when used.

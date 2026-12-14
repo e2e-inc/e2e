@@ -2,10 +2,10 @@
 
 import path from 'node:path';
 import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
-import type { ResolvedConfig } from '@e2e-dev/core/lib/config/resolve';
+import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
 import { classifyError, ConfigurationError, E2EError, recordedText, serializeError, TestError, TestTimeoutError, withHint, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { attemptStep, isRuntimeSkip, type CaughtRuntimeSkip } from '../internal/skip.ts';
-import { lateExpectedFailureError } from '@e2e-dev/core/lib/internal/expected-failure';
+import { lateExpectedFailureError } from '../internal/expected-failure.ts';
 import { settleExpectedFailure } from './expected-failure.ts';
 import type { ExecutorAttempt } from '@e2e-dev/core/lib/agent/executor';
 import { isModelUnreachable } from '@e2e-dev/core/lib/agent/error';
@@ -22,23 +22,23 @@ import { attemptSegments, createAttemptArtifacts, resultSegment } from '@e2e-dev
 import { AttemptBudget, AttemptTimeout } from '@e2e-dev/core/lib/run/budget';
 import { planAttemptFixtures, WorkerFixturePool } from './fixture-pool.ts';
 import { captureFailureEvidence } from './failure-evidence.ts';
-import { createFixtures } from '@e2e-dev/core/lib/run/fixtures';
+import { createFixtures, testScreenshots } from './fixtures.ts';
 import { routeDownloads } from '@e2e-dev/core/lib/run/downloads';
-import { MadeContexts } from '@e2e-dev/core/lib/run/made-contexts';
+import { MadeContexts } from './made-contexts.ts';
 import { WrittenScreenshots } from '@e2e-dev/core/lib/run/screenshots';
-import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
+import { publishAttempt } from '../expect/attempt.ts';
 import { PollScope, runInPollScope } from '@e2e-dev/core/lib/expect/poll-scope';
-import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
+import { SoftFailures } from '../expect/soft.ts';
 import { findRegistered, RealmManager, runHook, type FileRef, type Realm } from './realm.ts';
-import { SuiteHooks } from './suite-hooks.ts';
+import { SuiteHooks, type SuiteHooksContext } from './suite-hooks.ts';
 import type {
   AttemptRecord,
   ResultRecord,
   RunError,
   SerialGroupRecord,
   SerialMemberRecord,
-} from '@e2e-dev/core/lib/run/records';
-import { isFailedStatus, type SerialAttemptRecord } from '@e2e-dev/core/lib/run/records';
+} from './records.ts';
+import { isFailedStatus, type SerialAttemptRecord } from './records.ts';
 import { traceScreen } from '@e2e-dev/core/lib/run/step-screens';
 import { runWithRetries } from './retry.ts';
 import { ContextRecordings } from './context-recordings.ts';
@@ -46,12 +46,13 @@ import { AttemptGuestSessions } from './guests.ts';
 import { runSerialUnit, type SerialAttemptStart, type SerialHost, type SharedSerialSession } from './serial.ts';
 import { interruptedInPhase, interruptedSkip, pairKey, unitResult, unstartedResult } from './units.ts';
 import { carriedSecrets, processSecrets, redactForSession, sessionLedger, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
-import { SessionStaging } from '@e2e-dev/core/lib/run/sessions';
+import { targetIdentity, type SessionIdentity } from '@e2e-dev/core/lib/run/sessions';
+import { SessionStaging, type SessionStore } from './sessions.ts';
 import { isOwnStep, StepRecorder, type StepHoldRequest, type StepProgress } from '@e2e-dev/core/lib/run/steps';
 import { holdAttemptSteps, readHeldScreen, type AttemptHolds, type HoldReads, type StepHold } from './step-hold.ts';
 import { HeldTestTools } from './worker/held-test-tools.ts';
-import { WorkerModels } from '@e2e-dev/core/lib/run/worker-models';
-import { classifyAttemptStatus, WorkerEngine, type WorkerEngineOptions } from '@e2e-dev/core/lib/run/worker-engine';
+import { ModelAdapters } from '@e2e-dev/core/lib/run/model-adapters';
+import { EngineHost, type EngineHostOptions, type SessionPlan } from '@e2e-dev/core/lib/run/engine-host';
 import { numberedAppLogLines } from '../report/failure-text.ts';
 
 export interface ExecutionEvents {
@@ -109,7 +110,13 @@ type ExecutorHold = {
   readonly steps: boolean;
 };
 
-export interface TargetExecutorOptions extends WorkerEngineOptions {
+export interface TargetExecutorOptions extends EngineHostOptions {
+  readonly config: ResolvedConfig;
+  readonly target: ResolvedTarget;
+  readonly runId: string;
+  readonly sessionStore: SessionStore;
+  readonly services?: Readonly<Record<string, unknown>> | undefined;
+  readonly noticeLabel?: string;
   readonly artifactsRoot: string;
   /**
    * The directory under `artifactsRoot` a `--last-failed` rerun's attempts
@@ -156,8 +163,52 @@ export type AttemptContext =
   | { readonly kind: 'setup'; readonly staging: SessionStaging }
   | { readonly kind: 'serial'; readonly shared: SharedSerialSession };
 
+/**
+ * The status of a failed attempt. An interrupt outranks everything except a
+ * timeout that had already fired: the attempt then timed out, whatever
+ * arrived after.
+ */
+export function classifyAttemptStatus(
+  failure: { readonly code: string },
+  timedOut: boolean,
+  interrupted: boolean,
+): 'failed' | 'timed-out' | 'interrupted' {
+  if (interrupted && !timedOut) return 'interrupted';
+  if (timedOut || failure.code === 'TEST_TIMEOUT') {
+    return 'timed-out';
+  }
+  return 'failed';
+}
+
+/** Suite and worker fixtures exist only when a host runs tests. */
+export function createTestScopes(options: Omit<SuiteHooksContext, 'workerFixtures'> & Pick<EngineHostOptions, 'debug'>) {
+  const { config, target, runErrors, debug } = options;
+  const workerFixtures = new WorkerFixturePool(target, options.services);
+  const suiteHooks = new SuiteHooks({ ...options, workerFixtures });
+  const realms = new RealmManager({
+    targetName: target.name,
+    suiteHooks,
+    timeout: config.timeout,
+    cleanupTimeout: config.cleanupTimeout,
+    runErrors,
+    redactTitle: staticSecretLedger(config.allSecrets).redact,
+    activeConfig: config,
+    ...(debug === undefined ? {} : { debug }),
+  });
+  return { workerFixtures, suiteHooks, realms };
+}
+
 /** Executes every selected pair for one target sequentially. */
-export class TargetExecutor extends WorkerEngine implements SerialHost {
+export class TargetExecutor implements SerialHost {
+  readonly engine: EngineHost;
+  readonly target: ResolvedTarget;
+  readonly interruptSignal: AbortSignal;
+  readonly runId: string;
+  readonly runErrors: RunError[] = [];
+  private readonly config: ResolvedConfig;
+  private readonly sessionIdentity: SessionIdentity;
+  private readonly services: Readonly<Record<string, unknown>>;
+
   get artifactStore(): ArtifactStore | undefined {
     return this.config.artifactStore;
   }
@@ -173,46 +224,58 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
   private strayFailure: ((cause: unknown) => void) | undefined;
   /** The last test whose attempt ended here: the likely source of a rejection that surfaces between attempts. */
   private lastAttemptTestId: string | undefined;
-  private readonly models: WorkerModels;
+  private readonly models: ModelAdapters;
   /** The file store's listing under `cache.strict`, read once for every attempt here. */
   private readonly storedRecordings: StoredRecordings | undefined;
   /** The stored screenshots the run wrote, so no comparison passes against one nobody reviewed. */
   private readonly writtenScreenshots: WrittenScreenshots;
 
-  constructor(protected override readonly options: TargetExecutorOptions) {
-    super(options);
+  constructor(private readonly options: TargetExecutorOptions) {
+    this.config = options.config;
+    this.target = options.target;
+    this.runId = options.runId;
+    this.interruptSignal = options.interruptSignal;
+    this.services = options.services ?? {};
+    this.sessionIdentity = targetIdentity(options.target);
+    this.engine = new EngineHost({
+      ...options,
+      onEvent: (event) => options.onEvent?.(event.type === 'notice' && options.noticeLabel !== undefined
+        ? { type: 'notice', message: `${options.noticeLabel}: ${event.message}` }
+        : event),
+    });
     this.artifactsRoot = options.artifactsRoot;
     this.writtenScreenshots = new WrittenScreenshots(options.artifactsRoot);
     this.rerunDir = options.rerunDir;
-    this.models = new WorkerModels((error) => {
+    this.models = new ModelAdapters((error) => {
       options.events?.onRunAbort?.({ error: serializeError(error) });
     });
-    this.workerFixtures = new WorkerFixturePool(options.target, this.services);
-    this.suiteHooks = new SuiteHooks({
-      target: options.target,
-      config: options.config,
-      interruptSignal: this.interruptSignal,
-      services: this.services,
-      workerFixtures: this.workerFixtures,
-      runErrors: this.runErrors,
+    const scopes = createTestScopes({
+      config: this.config, target: this.target, services: this.services, interruptSignal: this.interruptSignal,
+      debug: this.engine.debug, runErrors: this.runErrors,
     });
-    this.realms = new RealmManager({
-      targetName: options.target.name,
-      suiteHooks: this.suiteHooks,
-      timeout: options.config.timeout,
-      cleanupTimeout: options.config.cleanupTimeout,
-      runErrors: this.runErrors,
-      redactTitle: staticSecretLedger(options.config.allSecrets).redact,
-      activeConfig: options.config,
-      debug: this.debug,
-    });
+    this.realms = scopes.realms;
+    this.suiteHooks = scopes.suiteHooks;
+    this.workerFixtures = scopes.workerFixtures;
     this.storedRecordings = storedRecordingsFor(options.config.cache);
   }
 
   /** Tears the worker fixtures down, then disposes the engine worker. */
-  override async dispose(options: { readonly reuseSignal?: AbortSignal } = {}): Promise<void> {
+  async dispose(options: { readonly reuseSignal?: AbortSignal } = {}): Promise<void> {
     await this.suiteHooks.tearDownWorkerFixtures();
-    await super.dispose(options);
+    try {
+      await this.engine.dispose(options);
+    } catch (cause) {
+      this.runErrors.push({ error: serializeError(classifyError(cause), { phase: 'cleanup' }) });
+    }
+  }
+
+  /** Load a named setup session only once the handle is ready to restore it. */
+  launchSession(plan: Omit<SessionPlan, 'session'> & { readonly session: string | undefined }, artifactsDir: string, signal: AbortSignal): Promise<TargetSession> {
+    const { session } = plan;
+    return this.engine.launchSession({
+      ...plan,
+      session: session === undefined ? undefined : () => this.options.sessionStore.load(session, this.sessionIdentity),
+    }, artifactsDir, signal);
   }
 
   /** Emits one final result record (SerialHost). Records are not retained. */
@@ -391,7 +454,7 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
         }
         return attempt;
       },
-      () => this.canRetry,
+      () => !this.engine.startFailed,
     );
 
     this.emit(unitResult(pair, finalStatus, attempts, hookFailure));
@@ -455,7 +518,7 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
         }
         return attempt;
       },
-      () => this.canRetry,
+      () => !this.engine.startFailed,
     );
 
     this.emit(unitResult(pair, finalStatus, attempts, hookFailure));
@@ -589,7 +652,7 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
       ledger: () => (openSession === null ? undefined : sessionLedger(openSession, this.config.allSecrets)),
       // A serial member's artifacts are filed under the group attempt in the
       // report, so that is the attempt a store must see for them.
-      identity: { runId: this.options.runId, testId: pair.test.id, attemptId: shared?.attemptId ?? attemptId },
+      identity: { runId: this.runId, testId: pair.test.id, attemptId: shared?.attemptId ?? attemptId },
     });
 
     /** The contexts the test makes beside its own with `context.create()`. */
@@ -667,7 +730,7 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
         appOrigin: this.target.app.base?.origin,
         appBase: this.target.app.base,
         artifacts: artifacts.sink,
-        operation: (signal, timeoutMs) => this.op(timeoutMs, signal),
+        operation: (signal, timeoutMs) => ({ signal, timeoutMs, origin: 'test' }),
         interrupt: this.interruptSignal,
       }).catch(() => undefined);
       if (evidence !== undefined) record.failure = evidence;
@@ -763,7 +826,7 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
                 );
               }
               const signal = budget.signal;
-              const state = await session.captureState(this.op(this.config.actionTimeout, signal));
+              const state = await session.captureState({ signal, timeoutMs: this.config.actionTimeout, origin: 'test' });
               if (signal.aborted) throw abortError(signal, cancelledError);
               context.staging.stage(
                 name,
@@ -779,7 +842,7 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
         session,
         steps,
         budget,
-        runId: this.options.runId,
+        runId: this.runId,
         attemptId,
         attempt,
         artifacts: artifacts.sink,
@@ -788,28 +851,26 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
         agent: pair.agent,
         saveSession,
         ...(cache === undefined ? {} : { cache }),
-        debug: this.debug,
+        debug: this.engine.debug,
         models: this.models,
-        test: { file: pair.test.file, titlePath: pair.test.titlePath, writtenScreenshots: this.writtenScreenshots },
+        screenshots: testScreenshots(this.config, pair, this.writtenScreenshots, artifacts.sink),
         services: this.services,
       };
       const { fixtures: builtIns, agentRuntime } = createFixtures({
         ...environment,
-        onDeprecatedFixture: this.options.onTargetNotice ?? notice,
         contextOwner: { kind: 'test', contexts: new MadeContexts(environment, {
           guests: guests.offer,
           sessions: consumedSessions(pair.options),
           restore: (name) => this.options.sessionStore.load(name, this.sessionIdentity),
           cache: (key, placed) => contextRecordings.cache(key, placed),
-          headed: this.options.headed,
-          worker: this,
+          engine: this.engine,
           ...(notice === undefined ? {} : { notice }),
         }) },
       });
       if (hold !== undefined) {
         const tools = new HeldTestTools({
           runtime: agentRuntime,
-          runId: this.options.runId,
+          runId: this.runId,
           target: this.target,
           headed: this.options.headed,
           runRecordsVideo: video !== undefined,
@@ -843,7 +904,7 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
             },
             tools,
           ),
-          readScreen: (signal: AbortSignal) => readHeldScreen(session, this.op(this.config.actionTimeout, signal), screens),
+          readScreen: (signal: AbortSignal) => readHeldScreen(session, { signal, timeoutMs: this.config.actionTimeout, origin: 'test' }, screens),
         });
       }
       // `expect.poll` and `expect.soft` take no fixture, so the attempt they
@@ -964,7 +1025,7 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
           attemptAbort.abort();
           return new TestTimeoutError(`test timed out after ${timeout.timeoutMs} ms in phase ${phase}`);
         };
-        const bodyWork = this.debug.time('test.body', () => timeout.race(body, onTimeout));
+        const bodyWork = this.engine.debug.time('test.body', () => timeout.race(body, onTimeout));
 
         await bodyWork.finally(() => {
           heldTools?.end(new ConfigurationError(
@@ -1008,7 +1069,7 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
       // next attempt's surprise. Evidence is taken now, before a teardown
       // navigates away from the page the callback saw.
       try {
-        await this.settleAttempt(session);
+        await this.engine.settleAttempt(session);
       } catch (cause) {
         recordFailure(cause, 'body');
         await captureEvidence();
@@ -1030,7 +1091,7 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
           recordFailure(cause, 'afterEach');
         }
       }
-      await this.settleAttempt(session).catch((cause: unknown) => recordFailure(cause, 'afterEach'));
+      await this.engine.settleAttempt(session).catch((cause: unknown) => recordFailure(cause, 'afterEach'));
     } catch (cause) {
       recordFailure(cause, phase);
     } finally {
@@ -1068,10 +1129,10 @@ export class TargetExecutor extends WorkerEngine implements SerialHost {
 
       // A serial member's recording ends with the member, not the group.
       if (openSession !== null && shared !== undefined) {
-        await this.stopRunningRecording(openSession, record, artifacts.sink, secondaryErrors);
+        await this.engine.stopRunningRecording(openSession, record, artifacts.sink, secondaryErrors);
       }
       if (openSession !== null && shared === undefined) {
-        await this.closeSession(openSession, { video }, record, artifacts.sink, secondaryErrors);
+        await this.engine.closeSession(openSession, { video }, record, artifacts.sink, secondaryErrors);
       }
       if (openSession !== null) {
         const environment = openSession.environment.read(redact);

@@ -5,7 +5,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { expect as expectScreen } from 'e2e';
-import { launch } from '@e2e-dev/core';
+import { launch, prepare } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web';
 import { resultByTitle, runProject } from '../helpers/run-project.ts';
 
@@ -133,10 +133,11 @@ test('closed while recording', { video: 'on' }, async ({ app, screen, context })
   });
 
   it('rejects class assertions with a locator from another tab or context', async () => {
-    await using context = await launch(web(), { app: { url } });
+    await using browser = prepare(web());
+    await using context = await launch(browser, { app: { url } });
     await context.app.open();
     const popup = await context.newScreen('/popup');
-    const other = await context.create();
+    await using other = await launch(browser, { app: { url } });
     await other.app.open();
     for (const foreign of [popup, other.screen]) {
       await expect(expectScreen(foreign).toHaveClass(context.screen.locator('h1'), 'paid')).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });

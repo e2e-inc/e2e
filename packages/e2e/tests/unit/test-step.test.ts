@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { projectPriorSteps } from '@e2e-dev/core/lib/agent/ledger';
-import { publishAttempt, type PublishedAttempt } from '@e2e-dev/core/lib/expect/attempt';
-import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
+import { publishAttempt, type PublishedAttempt } from '../../src/expect/attempt.ts';
+import { SoftFailures } from '../../src/expect/soft.ts';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
-import { runTestStep } from '@e2e-dev/core/lib/internal/test-step';
+import { runTestStep } from '../../src/internal/test-step.ts';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';

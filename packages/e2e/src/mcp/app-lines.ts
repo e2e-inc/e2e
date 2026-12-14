@@ -6,7 +6,7 @@
  * are named without values, and the readiness URL loses userinfo and query.
  */
 
-import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import type { ResolvedTarget } from '../config/project.ts';
 import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
 import type { CommandConfig } from '@e2e-dev/core/lib/types';

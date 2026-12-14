@@ -5,23 +5,21 @@
  * and services) live in the `e2e` package under `src/types/`.
  */
 
-import type { expectationBrand, targetAnnotation } from './internal/brands.ts';
-import type { CredentialConfig, Secret, SecretConfig } from './config/secrets.ts';
+import type { expectationBrand } from './internal/brands.ts';
+import type { Secret, SecretConfig } from './config/secrets.ts';
 import type { Unique } from './params.ts';
 import type { RecordedAction } from './cache/trace.ts';
 import type { PROJECT_TOOL_EVENT_PREFIX } from './agent/action-names.ts';
 import type { StepCacheInfo } from './run/steps.ts';
-import type { Engine, EngineBasicAuth } from './engine/index.ts';
+import type { EngineBasicAuth } from './engine/index.ts';
 import type { KeyModifier, Momentum, ScrollDirection, ScrollEdge, SelectOption, ViewportPoint } from './engine/contract.ts';
 import type { CacheStore } from './cache/store.ts';
 import type { AgentConfig as CoreAgentConfig, AgentsConfig as CoreAgentsConfig } from './types/agent-config.ts';
-import type { ContextBase, ContextOptions, WindowScreens } from './types/context.ts';
 
 export type { KeyModifier, Momentum, ScrollDirection, ScrollEdge, SelectOption } from './engine/contract.ts';
 export type { CacheReadResult, CacheStore } from './cache/store.ts';
 export type { DerivedReason } from './cache/trace.ts';
 export type { StepCacheInfo } from './run/steps.ts';
-export type { FixtureScope } from './types/fixtures.ts';
 export type {
   Credential,
   CredentialConfig,
@@ -650,9 +648,9 @@ export interface WindowScreen extends Screen {
   title(): Promise<string>;
   /** Whether the screen has closed. */
   isClosed(): Promise<boolean>;
-  /** Whether this is the active screen, the one an engine fixture and the agent act on. `false` once it has closed. */
+  /** Whether this is the active screen, the one the agent acts on. `false` once it has closed. */
   isActive(): Promise<boolean>;
-  /** Makes this the active screen, the one an engine fixture and the agent act on. Whether it also comes to the front is the engine's: bidi and Electron bring it there. */
+  /** Makes this the active screen, the one the agent acts on. Whether it also comes to the front is the engine's: bidi and Electron bring it there. */
   activate(): Promise<void>;
   /** Closes the screen. Idempotent: a screen that has closed stays as it is. */
   close(): Promise<void>;
@@ -729,45 +727,6 @@ export interface ScreenMatcher {
   title?: string | RegExp;
   /** A string matches the whole URL; a RegExp tests it. A screen with no URL, as a desktop window, matches none. */
   url?: string | RegExp;
-}
-
-/**
- * The runner's context fixture. Each test has its own context and can
- * create siblings on the same target, optionally from saved sessions.
- */
-export interface TestContext<Platform extends string = string, Metadata = object> extends ContextBase<Platform, Metadata> {
-  /** `default` for the test's own context. */
-  readonly name: string;
-  /** The name of the config target the context runs on. */
-  readonly target: string;
-  /**
-   * Makes another context of the test on the same target: a second user,
-   * with cookies, storage, and app data of its own, and its own `app`,
-   * `screen`, and `agent`. It gets the target's app as configured, and does
-   * not run the target's `app.command`. It is closed with the test, or
-   * earlier through its `close()`. Rejects with `UNSUPPORTED_CAPABILITY` on
-   * an engine that cannot host a second one, and outside a test.
-   */
-  create(options?: TestContextOptions): Promise<this>;
-  /** Closes a context `create()` made, and cancels the calls still running on it. Idempotent. The test's own context closes with the test, and throws here. */
-  close(): Promise<void>;
-  /** `close()` on a context `create()` made; nothing on the test's own context, which closes with the test. */
-  [Symbol.asyncDispose](): Promise<void>;
-}
-
-/** What `context.create()` takes. */
-export interface TestContextOptions extends ContextOptions {
-  /**
-   * A session a setup test saved, which the context starts from. The test
-   * lists it in its `sessions` option, so that setup runs first. Use either
-   * `session` or `storage` to restore a context.
-   */
-  session?: string;
-}
-
-/** The context of an engine with more than one screen: the web, Electron, and the desktop. `S` is the engine's screen. */
-export interface TestWindowContext<S extends WindowScreen = WindowScreen, Platform extends string = string, Metadata = object> extends TestContext<Platform, Metadata>, WindowScreens<S> {
-  readonly screen: S;
 }
 
 export interface Locator extends Omit<Screen, 'tree' | 'debug' | 'pause' | 'keyboard' | ScreenLifecycleMember> {
@@ -1039,33 +998,6 @@ export interface WebResponse {
   text(): Promise<string>;
 }
 
-export interface SetupSession {
-  /** Saves state under a setup-declared name. */
-  save(name: string): Promise<void>;
-}
-
-export interface TestFixtures {
-  /** Agent steps. Acquiring the built-in agent without a configured model is `MODEL_UNAVAILABLE`. */
-  readonly agent: Agent;
-  /** The app under test: `app.open()` and `app.close()`; `context.app` is the same object. */
-  readonly app: App;
-  /** Semantic queries and the actions on their matches, on the first screen of the test's context for the whole test. */
-  readonly screen: Screen;
-  /** The test's own context: its `app`, `screen`, and `agent`, and on an engine with tabs or windows, its other screens. */
-  readonly context: TestContext;
-  /** The target's platform label: `web`, `ios`, `android`, or an engine's own string. */
-  readonly platform: string;
-  /** HTTP calls, each one a step; a path resolves against the app URL. */
-  readonly request: APIRequest;
-  /**
-   * Values yielded by the config's `services`, keyed by name. Each worker and
-   * each `e2e mcp` session receives a copy of the data. Each function becomes
-   * an async
-   * function called in the process that started the services.
-   */
-  readonly services: Readonly<Record<string, unknown>>;
-}
-
 export type PassOptions = {
   /**
    * Timeout in milliseconds. In `config.expect.toPass` it defaults to 0: only the test or hook deadline applies.
@@ -1080,20 +1012,6 @@ export type PassOptions = {
    */
   intervals?: readonly number[];
 };
-
-/** The `expect` config key: defaults of the matchers. */
-export interface ExpectConfig {
-  /** Default `expect` deadline in milliseconds; default 5000. */
-  timeout?: number;
-  /** Default timeout and pauses for `expect(fn).toPass()`. */
-  toPass?: PassOptions;
-  /**
-   * Default tolerance of every `toHaveScreenshot` call. A call's `threshold`
-   * replaces the config's, and a call that sets `maxDiffPixels` or
-   * `maxDiffPixelRatio` uses neither of the config's.
-   */
-  toHaveScreenshot?: Pick<ScreenshotOptions, 'threshold' | 'maxDiffPixels' | 'maxDiffPixelRatio'>;
-}
 
 /** Options of `toHaveScreenshot`. */
 export interface ScreenshotOptions {
@@ -1113,9 +1031,7 @@ export interface ScreenshotOptions {
 
 /**
  * An object that carries its own expectation surface, so `expect(object)`
- * returns `E`. Engine-contributed fixtures attach one through
- * `EngineFixtureContext.expectable`; core never declares a platform's
- * matchers, it only routes to them.
+ * returns `E`. An engine attaches one with `expectable`.
  */
 export interface Expectable<E> {
   readonly [expectationBrand]: E;
@@ -1292,42 +1208,6 @@ export interface TargetApp<Services = Readonly<Record<string, unknown>>> extends
    * `url`, and is required without one. `{port}` in it is the port of `url`.
    */
   readyUrl?: string | undefined;
-}
-
-/**
- * One target: a named surface on the platform its engine drives.
- * What the target can do is what the handle its engine opens declares.
- * The app under test is the target's `app`; the engine only drives it.
- * `Services` is the type of `services` passed to an `app.command.env`
- * function.
- */
-export interface Target<Services = Readonly<Record<string, unknown>>> {
-  /**
-   * Never set. The `Target` type alone declares it, so a target typed by an
-   * annotation, and one spread from such a target, keep it, while a target
-   * written in the config has no such key: `test.extend` refuses the first.
-   */
-  readonly [targetAnnotation]?: never;
-  /** Label in reports and for `--target`; defaults to the engine's platform. */
-  name?: string;
-  /** The engine driving the surface: `web(...)`, `mobile(...)`, or any `Engine`. Its `platform` is the target's. */
-  engine: Engine;
-  /** The app under test: what it is, where it is served, and the command that starts it. */
-  app?: TargetApp<Services>;
-  /**
-   * Which attempts on this target keep a trace, in place of the config's
-   * `trace`; `--trace` and a test's own `trace` win over it.
-   */
-  trace?: RecordingMode;
-  /**
-   * Which attempts on this target record a video, in place of the config's
-   * `video`; `--video` and a test's own `video` win over it. A mode set here
-   * is required of the engine: one that cannot record fails the attempt with
-   * `UNSUPPORTED_CAPABILITY`.
-   */
-  video?: RecordingMode;
-  /** Whether this target runs the tests of one file in parallel, in place of the config's `fullyParallel`; `--fully-parallel` wins over it. */
-  fullyParallel?: boolean;
 }
 
 /**
@@ -1576,133 +1456,3 @@ export type AgentsConfig<Services = Readonly<Record<string, unknown>>> = CoreAge
 
 /** Secrets by name. An undefined entry takes its value from the environment. */
 export type SecretsConfig = Readonly<Record<string, SecretConfig | undefined>>;
-
-/**
- * The project half of `E2EConfig`: targets, agents, the replay cache,
- * secrets, budgets, and output. The test runner and `@e2e-dev/core` both resolve
- * it; `E2EConfig` adds the runner's reporters, test filters, and services.
- * `Services` is the type of `services` passed to a target's
- * `app.command.env` function and to an agent's tool factories.
- */
-export interface ProjectConfig<Services = Readonly<Record<string, unknown>>> {
-  /** Stable project id, 1 through 256 characters; defaults to the root `package.json` name. */
-  projectId?: string;
-  /** The surfaces tests run on; required, at least one, each naming its engine. */
-  targets: readonly Target<Services>[];
-  /** Test file globs relative to the project root (`*`, `?`, and a whole `**` segment; a leading `!` excludes); default every `*.e2e.ts` under `tests/`. */
-  tests?: string | readonly string[];
-  /** Test attempt deadline in milliseconds; default 120000. */
-  timeout?: number;
-  /** Engine init and attempt start budget in milliseconds; default 60000. */
-  launchTimeout?: number;
-  /** Budget of every engine operation in milliseconds; default 30000. */
-  actionTimeout?: number;
-  /**
-   * The older spelling of `expect.timeout`. Setting both is `INVALID_CONFIG`.
-   * @deprecated Use `expect.timeout`.
-   */
-  assertionTimeout?: number;
-  /**
-   * The older spelling of `expect.toPass`. Setting both is `INVALID_CONFIG`.
-   * @deprecated Use `expect.toPass`.
-   */
-  toPass?: PassOptions;
-  /** Defaults of the `expect` matchers. */
-  expect?: ExpectConfig;
-  /** Budget of each `afterEach` hook, fixture teardown, and engine cleanup in milliseconds; default 30000. */
-  cleanupTimeout?: number;
-  /** Retries per test, 0 through 10; default 1 in CI, else 0. */
-  retries?: number;
-  /** Fail the run when a test skips a retry after an earlier failed attempt; default false. */
-  failOnSkippedFailure?: boolean;
-  /**
-   * Wall-clock budget for running the tests, in milliseconds; default none.
-   * Once spent, the running tests end as `interrupted`, the rest are skipped,
-   * and the run fails with `RUN_TIMEOUT`. `--max-duration` overrides it;
-   * `e2e explore` keeps its own `--timeout`.
-   */
-  maxDuration?: number;
-  /** Parallel workers, 1 through 1024; default 1 in CI, else half the cores. An engine may cap it lower. */
-  workers?: number;
-  /**
-   * Runs the tests of one file at the same time on separate workers, as if
-   * every file had `parallel: true`; default false, where files run in
-   * parallel and a file's tests in order. A target's `fullyParallel` wins
-   * over it, and `--fully-parallel` over both. A serial group still runs as
-   * one unit, and `parallel: false` keeps a group or a file in order.
-   */
-  fullyParallel?: boolean;
-  /** `{ store }` hands every artifact to a host store as it is produced. */
-  artifacts?: ArtifactsConfig;
-  /**
-   * Which attempts keep a trace, a `trace.md` page in the test's directory
-   * under `<output>/results/` telling every step, the cache's decisions, what
-   * the app logged, and the screen at failure; default `retain-on-failure`. A target's `trace` wins
-   * over it, `--trace [mode]` over both, and a test's own `trace` over all.
-   */
-  trace?: RecordingMode;
-  /**
-   * Which attempts record a video; default `off`. A target's `video` wins
-   * over it, `--video [mode]` over both, and a test's own `video` over all.
-   * Applies to the targets whose engine can record.
-   */
-  video?: RecordingMode;
-  /**
-   * The directory a run writes its results to, relative to the project root;
-   * default `.e2e`. It holds `report.json`, `junit.xml`, `summary.md`, `ctrf.json`,
-   * `ai-trace.json`, `results/` (cleared once the run's tests start, except on a `--last-failed` rerun),
-   * `sessions/`, and the `e2e mcp` session videos under `videos/`.
-   * `--output <dir>` overrides it for one run. It must be inside the project
-   * root and not the root itself, may not hold a test glob's directory, and
-   * is independent of `cache.dir`, which may sit inside it but not under a
-   * directory the run clears.
-   */
-  output?: string;
-  /**
-   * Where `toHaveScreenshot` keeps a stored screenshot, relative to the
-   * project root; default `{testFilePath}-snapshots/{arg}-{target}-{platform}{ext}`.
-   * Tokens: `{testFilePath}`, `{testFileDir}`, `{testFileName}`, `{arg}` (the
-   * screenshot's name), `{target}`, `{platform}` (`process.platform`), and `{ext}` (`.png`).
-   */
-  snapshotPathTemplate?: string;
-  /**
-   * The agents by name, each one plain object: the built-in agent's options,
-   * or `{ executor }` for a custom brain. `default` is the one tests run
-   * with; `e2e run --agent <name>` runs them with another. Every agent starts
-   * from the built-in defaults: none inherits another's values. Agents never
-   * cross a process boundary: workers re-resolve the config module and
-   * construct their own, exactly like model instances. An `undefined` entry
-   * is the agent left out.
-   */
-  agents?: AgentsConfig<Services>;
-  /**
-   * The adaptive replay cache. Opt-out: unset means
-   * `read-write`, and `'off'` disables it, as does the `--no-cache` flag,
-   * which wins over the config. A string is shorthand for `{ mode }`. In CI an
-   * unset mode is demoted to `read-only`: a committed cache is untrusted
-   * input. An explicit `read-write` is honored as the project's own statement
-   * of trust in the cache it restores.
-   */
-  cache?: CacheMode | CacheConfig;
-  /**
-   * Every `toHaveScreenshot` passes without reading the screen or a stored
-   * screenshot; default false. `--ignore-snapshots` turns it on for one run.
-   */
-  ignoreSnapshots?: boolean;
-  /**
-   * Named accounts. `credentials.user(name).password` is the handle of a
-   * credential's password, a secret named `<name>.password`; `secrets.get()`
-   * never returns it, so a credential and a secret may share a name.
-   * An `undefined` entry takes its username and password from
-   * `E2E_USER_<NAME>_USERNAME` and `E2E_USER_<NAME>_PASSWORD`.
-   */
-  credentials?: Readonly<Record<string, CredentialConfig | undefined>>;
-  /**
-   * Named values the model must never see: API keys, tokens, anything sourced
-   * from the environment. `secrets.get(name)` hands a test the opaque handle;
-   * the value is filled by the runner, masked in every observation, and
-   * redacted from logs and the report. An `undefined` entry takes its value
-   * from `E2E_SECRET_<NAME>`.
-   */
-  secrets?: SecretsConfig;
-}

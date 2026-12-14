@@ -380,7 +380,7 @@ export default {
 | Throws | When |
 | --- | --- |
 | `INVALID_CONFIG` | In `app.permissions`: a permission name outside `DevicePermission` (naming the nearest one when it is a likely typo), or a state other than `grant`, `deny`, or `reset`. Fails before any device command. |
-| `INVALID_ARGUMENT` | The same, in `app.open` or `device.openApp`. |
+| `INVALID_ARGUMENT` | The same, in `app.open`. |
 
 #### Boot and prepare
 
@@ -430,11 +430,10 @@ timeout; the next attempt waits for them to finish.
 
 ### App
 
-A device target's `app` is the pinned app on the context's device:
-`app.open()` launches it, `app.close()` terminates it, and `install`,
-`uninstall`, and `isInstalled` manage builds on the device. The deprecated
-`device` fixture keeps `installApp`, `uninstallApp`, `isAppInstalled`, and
-`closeApp`.
+Use `app.open()` and `app.close()` to launch and quit the pinned app.
+Manage builds with `app.install()`, `app.uninstall()`, and `app.isInstalled()`.
+
+Available from `@e2e-dev/mobile` 0.14.0. Earlier releases use the `device` fixture for build management and closing apps.
 
 | Member | Returns |
 | --- | --- |
@@ -443,6 +442,8 @@ A device target's `app` is the pinned app on the context's device:
 | [`install`](#install) | `Promise<InstalledApp>` |
 | [`uninstall`](#uninstall) | `Promise<boolean>` |
 | [`isInstalled`](#isinstalled) | `Promise<boolean>` |
+
+<a id="openapp" />
 
 #### `open`
 
@@ -457,8 +458,8 @@ await app.open({ app: 'com.apple.Preferences' });
 await app.open(); // return to the pinned app
 ```
 
-- It launches the pinned app fresh when it isn't running, and brings a
-  running app forward as it is, as after `context.home()`.
+- The first call for an app starts it fresh, even if a previous test left it
+  running. Later calls bring it forward while it runs, as after `context.home()`.
 - `restart: true` terminates a running app and launches it again, its data
   kept.
 - `launchArguments` and `permissions` replace the target's
@@ -477,8 +478,11 @@ await app.open(); // return to the pinned app
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | Launch options while the app runs without `restart: true`; an invalid permission name or state; or `launchArguments` outside the declared shape, or one Android cannot carry (see [Launch arguments and permissions](#launch-arguments-and-permissions)). |
-| `UNSUPPORTED_CAPABILITY` | No `app.bundleId` pinned and the build not installed yet. |
+| `POLICY_DENIED` | The app ID is a `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:`, `intent:`, or `content:` link. |
+| `INVALID_ARGUMENT` | Any other link as the app ID, launch options while the app runs without `restart: true`, an invalid permission name or state, or invalid [launch arguments](#launch-arguments-and-permissions). |
+| `UNSUPPORTED_CAPABILITY` | No `app.bundleId` pinned and the build not installed yet, or setting permissions on a physical iPhone. |
+| `TEST_SETUP_FAILED` | The device reports the app missing. See [The app under test](#the-app-under-test) for platform differences. |
+| `ENGINE_FAILURE` | Launching a missing dotted iOS bundle ID without an installation check, for example on a simulator with no permissions to set. |
 
 <a id="closeapp" />
 
@@ -493,11 +497,10 @@ await app.close();
 await app.open(); // launches fresh, on its first screen
 ```
 
-- It terminates the pinned app even if another app is in front, then ends the agent-device session. The device and
-  the app's data stay.
-- Until the next `app.open()`, `screen.navigate()`, or `device.openApp()`,
-  a screen read and [`foregroundApp`](#foregroundapp) fail with
-  `APP_NOT_OPEN`.
+- It terminates the pinned app if this context launched it, even when a
+  different app is in front. It ends the session and keeps app data.
+- Until the next `app.open()` or `screen.navigate()`, a screen read and
+  [`context.foregroundApp()`](#foregroundapp) fail with `APP_NOT_OPEN`.
 
 <a id="installapp" />
 
@@ -585,8 +588,9 @@ expect(await app.isInstalled('com.example.companion')).toBe(true);
 
 ### Screen
 
-A device target's `screen` adds agent-device selectors and the soft
-keyboard.
+Use `screen` for links, navigation, agent-device selectors, and the soft keyboard.
+
+Available from `@e2e-dev/mobile` 0.14.0. Earlier releases put selectors and keyboard controls on the `device` fixture.
 
 | Member | Returns |
 | --- | --- |
@@ -780,12 +784,11 @@ await expect.poll(() => screen.keyboard.isShown()).toBe(false);
 
 ### Device
 
-A device target's `context` holds deterministic device management. A test
-calls it directly to arrange or assert device state (the deprecated `device`
-fixture keeps the same members).
-`context.metadata` names the device: `{ deviceId, deviceName, session }`,
-a simulator UDID or Android serial, its name, and its agent-device session.
-The platform is `context.platform`.
+Use `context` to read or change device state. `context.metadata` gives you
+the simulator UDID or Android serial (`deviceId`), name (`deviceName`), and
+agent-device session (`session`). Read the platform from `context.platform`.
+
+Available from `@e2e-dev/mobile` 0.14.0. Earlier releases put device methods on the `device` fixture.
 
 ```ts
 test('offline banner', { platforms: ['android'] }, async ({ app, screen, context }) => {
@@ -826,7 +829,7 @@ test('offline banner', { platforms: ['android'] }, async ({ app, screen, context
 Every async method is a recorded step named `context.<method>`, bounded by
 `config.actionTimeout`. The methods that change the screen count as actions
 for the [`transition`](#transition) budget; that entry lists them. The types
-the entries use are under [Types](#device-fixture).
+the entries use are under [Types](#mobile-context).
 
 | Throws | When |
 | --- | --- |
@@ -1066,40 +1069,6 @@ await context.enrollBiometrics('touchid', true);
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | Any call on Android or a physical iOS device. |
 
-#### `openApp`
-
-Only the deprecated `device` fixture has this method. Its `closeApp()`
-closes the last observed app, falling back to the pinned app.
-
-```ts
-openApp(app: string, options?: OpenAppOptions): Promise<void>;
-```
-
-```ts
-await device.openApp('Settings');
-await device.openApp('com.example.companion', { relaunch: true, permissions: { camera: 'grant' } });
-```
-
-Deprecated. Use [`app.open({ app })`](#open) to open another app and
-`app.open()` to return to the pinned app.
-
-- `app` is a bundle id, package, or display name.
-- `relaunch: true` terminates the app first, so it starts fresh. Without it,
-  a running app is brought forward as it is.
-- `launchArguments` and `permissions` apply to this launch alone. On a
-  relaunch of the pinned app they replace the target's `app.launchArguments`
-  and `app.permissions`, which apply otherwise.
-- Screen reads and actions then go to that app, as they do after
-  `app.open()`.
-
-| Throws | When |
-| --- | --- |
-| `POLICY_DENIED` | A `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:`, `intent:`, or `content:` link. |
-| `INVALID_ARGUMENT` | Any other link, with a message pointing at `screen.navigate`; an invalid permission name or state; or `launchArguments` outside the declared shape, or one Android cannot carry (see [Launch arguments and permissions](#launch-arguments-and-permissions)). |
-| `UNSUPPORTED_CAPABILITY` | Setting permissions on a physical iPhone, before any installation check. |
-| `TEST_SETUP_FAILED` | A missing Android package or display name. For a missing dotted iOS bundle id, this applies on a simulator when setting permissions and on a physical iPhone with `relaunch: true` and no permissions to set. The message names the app and session, and the device if the target selects one. |
-| `ENGINE_FAILURE` | A missing dotted bundle id on an iOS simulator when no permission is set, or on a physical iPhone when both `relaunch` and permission changes are off. |
-
 #### `clearKeychain`
 
 ```ts
@@ -1178,7 +1147,7 @@ await context.pressRemote('play-pause');
 Most Android TV remotes carry one Play button that toggles: that is
 `play-pause`. `play` is the dedicated Play key.
 
-[`RemoteKey`](#device-fixture) lists the buttons. On an Apple TV, `back` and
+[`RemoteKey`](#mobile-context) lists the buttons. On an Apple TV, `back` and
 `menu` are the same Siri Remote button.
 
 | Throws | When |
@@ -1343,7 +1312,7 @@ tools: mobileTools(iphone, pixel),
 
 | Tool | Replay | Purpose |
 | --- | --- | --- |
-| `open_app` | gap | Bring an app to the foreground by id, optionally relaunched. Without an id it returns to the target's app. A link is refused, as it is for `device.openApp`. |
+| `open_app` | gap | Bring an app to the foreground by id, optionally relaunched. Without an id it returns to the target's app. Use `screen.navigate()` for links. |
 | `alert` | gap | Accept or dismiss a system alert; prefer a listed button, whose tap replays. |
 
 `tvTools(...engines)` adds the TV remote for engines that drive an Android TV
@@ -1602,25 +1571,19 @@ export type PermissionState = 'grant' | 'deny' | 'reset';
 export type LaunchPermissions = Readonly<Partial<Record<DevicePermission, PermissionState>>> | 'all';
 ```
 
-### Device fixture
+<a id="device-fixture" />
 
-Each `Device` member is declared in its [Device](#device) entry. A device
-target's `context` (`MobileContext`) has every one of them, and `metadata`
-as `MobileMetadata`. The deprecated `device` fixture also keeps
-`installApp`, `uninstallApp`, `isAppInstalled`, `closeApp`, `back`,
-`locator`, `keyboard`, `dismissKeyboard`, and `isKeyboardShown`.
+### Mobile context
+
+`MobileContext` includes the [device methods](#device) in `MobileContextMembers`.
+Its `metadata`, `app`, and `screen` fields have types `MobileMetadata`, `MobileApp`,
+and `MobileScreen`.
 
 ```ts
 export interface MobileMetadata {
   readonly deviceId: string;
   readonly deviceName: string;
   readonly session: string;
-}
-
-export interface OpenAppOptions {
-  readonly relaunch?: boolean;
-  readonly launchArguments?: LaunchArguments;
-  readonly permissions?: LaunchPermissions;
 }
 
 export interface MobileAppOpenOptions extends AppOpenOptions {
@@ -1723,9 +1686,9 @@ export interface DeviceSelection {
 `PermissionState`, `DeviceClientConfig`, `DeviceConnection`, `DeviceDaemon`,
 `DeviceProvider`, `DeviceLease`, `DeviceReleaseContext`, `DeviceRequest`,
 `ProviderRecordContext`, `ProviderRecording`, `ProviderRecordingResult`, `ProviderRecordingStopContext`,
-`Device`, `DeviceSession`, `DeviceSessionClient`, `DeviceSelection`, `DeviceOrientation`, `BiometricSensor`, `ForegroundApp`,
-`FoldPose`, `InstallAppOptions`, `InstalledApp`, `OpenAppOptions`, `MobileApp`, `MobileAppOpenOptions`,
-`MobileNavigateOptions`, `MobileContext`, `MobileMetadata`, `MobileScreen`, and `MobileKeyboard` are exported from
+`MobileContextMembers`, `DeviceSession`, `DeviceSessionClient`, `DeviceSelection`, `DeviceOrientation`, `BiometricSensor`, `ForegroundApp`,
+`FoldPose`, `InstallAppOptions`, `InstalledApp`, `MobileApp`, `MobileAppOpenOptions`,
+`MobileNavigateOptions`, `MobileContext`, `MobileFixtures`, `MobileMetadata`, `MobileScreen`, and `MobileKeyboard` are exported from
 `@e2e-dev/mobile`. The runtime exports are `mobile`, and `test`, `describe`,
 `beforeEach`, `afterEach`, `beforeAll`, and `afterAll`. `test`, `beforeEach`,
 and `afterEach` are typed with the device methods on `context`; `beforeAll` and `afterAll`

@@ -59,7 +59,7 @@ import { pressCharacter, pressCharacterOn, requireCharacterPress } from './press
 import { AttemptSession, type AttemptTab, type StorageState } from './attempt-session.ts';
 import { createBrowser } from './browser.ts';
 import type { WebExtension } from './fixtures.ts';
-import { screenHooks, urlResolver, type NavigationEvent } from './page-members.ts';
+import { navigationEvent, screenHooks, urlResolver } from './page-members.ts';
 import { screensOf } from './screens.ts';
 import { storageOf } from './storage-state.ts';
 import type { BrowserLease, LeaseDownloads } from './provider.ts';
@@ -86,7 +86,7 @@ import { readSelector, takeReadsFunction } from './read-selector.ts';
 import { httpCredentials, installConfiguredHeaders, configuredHeadersFor } from './protected-app.ts';
 import { RefRegistry } from './refs.ts';
 import { NO_PAGE_OPEN, type OpenPage, type TabTarget } from './tab-target.ts';
-import { isPersistent, persistentContextLimit } from './options.ts';
+import { contextSettings, isPersistent, persistentContextLimit, type WebLaunchOptions } from './options.ts';
 import type { WebWorker } from './worker.ts';
 import {
   dispatchedInput,
@@ -198,11 +198,11 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   readonly emit: (event: EngineEvent) => void;
 
   /** `dir` is the handle's own directory for its video segments and downloads, removed when it closes. */
-  private constructor(readonly worker: WebWorker, options: EngineOpenOptions, readonly dir: string) {
+  private constructor(readonly worker: WebWorker, options: EngineOpenOptions<WebLaunchOptions>, readonly dir: string) {
     const { settings } = worker;
     this.browserName = settings.browserName;
     this.testIdAttribute = settings.testIdAttribute;
-    this.attemptId = options.attemptId ?? randomUUID();
+    this.attemptId = options.id ?? randomUUID();
     this.handlers = new BackgroundHandlers((error) => this.emit({ type: 'error', error }));
     this.dialogs = new DialogRouter(this.handlers);
     this.documentSetup = worker.configuredInitScripts().map((script) => ({ script }));
@@ -221,7 +221,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   }
 
   /** Opens one handle on `worker`; a handle that fails to open closes what it opened before the failure is thrown. */
-  static async open(worker: WebWorker, options: EngineOpenOptions): Promise<PlaywrightSurface> {
+  static async open(worker: WebWorker, options: EngineOpenOptions<WebLaunchOptions>): Promise<PlaywrightSurface> {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'e2e-web-'));
     const handle = new PlaywrightSurface(worker, options, dir);
     try {
@@ -234,9 +234,10 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     return handle;
   }
 
-  private async start(options: EngineOpenOptions): Promise<void> {
+  private async start(options: EngineOpenOptions<WebLaunchOptions>): Promise<void> {
     const { worker } = this;
-    const { settings, app } = worker;
+    const { app } = worker;
+    const settings = contextSettings(worker.settings, options.options);
     const credentials = options.basicAuth === undefined ? undefined : httpCredentials(options.basicAuth, worker.credentialScope, this.browserName);
     const persistent = await worker.persistentBinding(this.attemptId, options.signal);
     this.lease = persistent?.lease;
@@ -335,15 +336,14 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     return environmentFacts(identity, this.openPage(), call.signal);
   }
 
-  /** What the browser does, flat on `context`, its metadata, `app.baseUrl`, the deprecated `browser`, and each screen's navigation, page calls, and selector queries, all over this handle. */
+  /** What the browser does, flat on `context`, its metadata, `app.baseUrl`, and each screen's navigation, page calls, and selector queries, all over this handle. */
   extend(step: EngineStepFactory): WebExtension {
     const resolveUrl = urlResolver(this.worker.app);
-    const { members, metadata, browser } = createBrowser(this, step, resolveUrl);
+    const { members, metadata } = createBrowser(this, step, resolveUrl);
     return {
       context: members,
       metadata,
       app: { get baseUrl() { return resolveUrl('').replace(/\/$/, ''); } },
-      aliases: { browser },
       ...screenHooks(this, resolveUrl),
     };
   }
@@ -395,8 +395,6 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     return read.length === 0 ? undefined : Math.max(...read);
   }
 
-  // --- network routes shared with the browser fixture ---
-
   /** Registers one attempt-scoped route on the current context. */
   async route(predicate: RoutePredicate, handler: RouteHandler): Promise<void> {
     const context = this.requireContext();
@@ -423,8 +421,6 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     if (index !== -1) this.routes.splice(index, 1);
     await context.unroute(predicate, handler);
   }
-
-  // --- page access shared with the browser fixture ---
 
   /** The attempt's open page, or undefined, for a reader beside the test (the trace): unlike `requirePage`, it never throws. */
   private openPage(): Page | undefined {
@@ -541,19 +537,17 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   // --- steering: the session hooks ---
 
   /**
-   * Opens `url` resolved against the app's (`resolveNavigationUrl`), so
-   * every caller (`app.open`, the agent's `navigate`) meets the scheme rule
-   * `goto` does; the handle's page is created on first use. Waits for
-   * `domcontentloaded` unless `waitUntil` names another event (`browser.goto`).
+   * Resolve every caller's URL against the app and wait for
+   * `domcontentloaded` unless `waitUntil` names another event on `screen.navigate`.
    */
-  navigate(options: EngineNavigateOptions, operation: EngineCall, waitUntil: NavigationEvent = 'domcontentloaded'): Promise<void> {
-    const run = (current: EngineCall) => this.navigateTab(options, current, waitUntil);
+  navigate(options: EngineNavigateOptions, operation: EngineCall): Promise<void> {
+    const run = (current: EngineCall) => this.navigateTab(options, current);
     return operation.screenId === undefined || operation.screenId === FIRST_SCREEN ? this.mutate(operation, 'navigation', run) : run(operation);
   }
 
   /** Navigate inside the lifecycle queue when this call can open the first tab. */
-  private async navigateTab({ url, options }: EngineNavigateOptions, operation: EngineCall, waitUntil: NavigationEvent = 'domcontentloaded'): Promise<void> {
-    rejectUnknownOptions('screen.navigate', options as object | undefined, ['timeout']);
+  private async navigateTab({ url, options }: EngineNavigateOptions, operation: EngineCall): Promise<void> {
+    const waitUntil = navigationEvent(options);
     const resolved = urlResolver(this.worker.app)(url);
     await this.acted(operation, this.guard(operation, 'navigation', (currentOperation) =>
       this.navigating(currentOperation, (page) => page.goto(resolved, { waitUntil, timeout: currentOperation.timeoutMs }), { openPage: true }),
@@ -565,8 +559,6 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       this.navigating(currentOperation, (page) => traverseHistory(page, 'back', this.browserName, currentOperation)),
     ));
   }
-
-  // --- identity shared with the browser fixture ---
 
   /**
    * Reads the engine and version of the browser the handle is connected to,
@@ -580,38 +572,6 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       throw new EngineError('ENGINE_FAILURE', `the driver reported an unknown browser "${name}"`, { retryable: false });
     }
     return { name, version: browser.version() };
-  }
-
-  // --- tabs shared with the browser fixture ---
-
-  /** The attempt's open tabs, in the order they opened. */
-  tabs(): readonly AttemptTab[] {
-    return this.requireSession().openTabs();
-  }
-
-  /** The tab the attempt shows, if one is open. */
-  shownTab(): AttemptTab | undefined {
-    return this.session?.shownTab();
-  }
-
-  /** Shows one of the attempt's tabs (`BrowserTab.activate`). */
-  showTab(tab: AttemptTab, operation: EngineCall): Promise<void> {
-    return this.guard(operation, 'tab', () => this.requireSession().showTab(tab));
-  }
-
-  /** Opens a blank tab in the attempt's context and shows it (`browser.newTab`). */
-  newTab(operation: EngineCall): Promise<AttemptTab> {
-    return this.guard(operation, 'tab', (current) => this.requireSession().newTab('attempt', current.signal));
-  }
-
-  /** Closes one of the attempt's tabs (`BrowserTab.close`); the tab shown next is shown before it resolves. */
-  closeTab(tab: AttemptTab, operation: EngineCall): Promise<void> {
-    return this.guard(operation, 'tab', () => this.requireSession().closeTab(tab));
-  }
-
-  /** Waits for the next tab the app opens and shows it (`browser.waitForPopup`). */
-  nextPopup(signal: AbortSignal): ReturnType<AttemptSession['nextPopup']> {
-    return this.requireSession().nextPopup(signal);
   }
 
   /**
@@ -715,14 +675,14 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       const session = this.requireSession();
       const first = session.openTabs().find((tab) => session.isFirst(tab) && session.isOpen(tab));
       if (!options?.restart && first !== undefined && !first.needsNavigation) {
-        if (first !== session.shownTab()) await this.showTab(first, current);
+        if (first !== session.shownTab()) await this.guard(current, 'tab', () => session.showTab(first));
         return;
       }
       const url = this.worker.app.base?.href ?? urlResolver(this.worker.app)('');
       const deadline = new Deadline(current.timeoutMs);
       if (options?.restart) await this.closeTabs(current);
       // Chromium can still be committing its error document after goto rejects.
-      else if (first?.needsNavigation) await this.closeTab(first, current);
+      else if (first?.needsNavigation) await this.guard(current, 'tab', () => session.closeTab(first));
       await this.navigateTab({ url }, { ...current, screenId: FIRST_SCREEN, timeoutMs: deadline.remaining() });
     });
   }

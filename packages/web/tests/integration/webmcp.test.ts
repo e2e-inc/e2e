@@ -5,7 +5,7 @@
  * launched the browser with `web({ webmcp: true })`. Without the option the
  * same calls say how to turn WebMCP on, and the option is refused where the
  * engine launches no browser. Driven through the engine hooks and
- * `context.browser`, as core drives them. The Firefox half
+ * `context.webmcp`, as core drives them. The Firefox half
  * runs where Playwright's Firefox is installed and is skipped elsewhere.
  */
 
@@ -14,10 +14,11 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { chromium, firefox } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { web, type Browser, type BrowserName, type BrowserProvider, type WebEngine, type WebOptions } from '../../src/index.ts';
+import { FIRST_SCREEN } from '@e2e-dev/core/engine';
+import { web, type BrowserName, type BrowserProvider, type WebEngine, type WebOptions } from '../../src/index.ts';
 import { webmcpLaunch } from '../../src/webmcp.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
-import { appAt, browserOf, call, openHandle, startWorker, type OpenedHandle } from '../helpers/harness.ts';
+import { appAt, driverOf, call, openHandle, startWorker, type OpenedHandle, type Driver } from '../helpers/harness.ts';
 import type { WebWorker } from '../../src/worker.ts';
 
 /** A page that registers four tools, and one more when `registerLate()` is called. */
@@ -195,9 +196,9 @@ describe('context.webmcp', () => {
     await booted.worker.dispose({ signal: AbortSignal.timeout(30_000) });
   }
 
-  /** The engine's `context.browser`; `timeoutMs` is each step's budget. */
-  function fixtureOf(booted: Booted, timeoutMs = 30_000): Browser {
-    return browserOf(booted.opened.handle, [], { action: timeoutMs, test: 30_000 });
+  /** The members the engine adds to `context`; `timeoutMs` is each step's budget. */
+  function fixtureOf(booted: Booted, timeoutMs = 30_000): Driver {
+    return driverOf(booted.opened.handle, [], { action: timeoutMs, test: 30_000 });
   }
 
   const browsers: readonly { name: BrowserName; installed: boolean }[] = [
@@ -207,7 +208,7 @@ describe('context.webmcp', () => {
 
   describe.each(browsers)('with web({ webmcp: true }) in $name', ({ name, installed }) => {
     let engine: Booted;
-    let browser: Browser;
+    let browser: Driver;
 
     beforeAll(async () => {
       if (!installed) return;
@@ -238,9 +239,9 @@ describe('context.webmcp', () => {
 
     it.skipIf(!installed)('calls a tool with an empty object when no input is given, and the tool acts on the page', async () => {
       expect(await browser.webmcp.callTool('rename')).toEqual({ content: [{ type: 'text', text: 'renamed' }] });
-      expect(await browser.title()).toBe('untitled');
+      expect(await browser.shown.title()).toBe('untitled');
       await browser.webmcp.callTool('rename', { title: 'tools' });
-      expect(await browser.title()).toBe('tools');
+      expect(await browser.shown.title()).toBe('tools');
     });
 
     it.skipIf(!installed)('gives the tool an object when the input is left out or null, and resolves with null when the tool resolves with nothing', async () => {
@@ -251,7 +252,7 @@ describe('context.webmcp', () => {
     });
 
     it.skipIf(!installed)('sees a tool the page registers after load', async () => {
-      await browser.evaluate('window.registerLate()');
+      await browser.shown.evaluate('window.registerLate()');
       expect((await browser.webmcp.tools()).map((tool) => tool.name)).toContain('late');
       expect(await browser.webmcp.callTool('late')).toEqual({ content: [{ type: 'text', text: 'late' }] });
     });
@@ -342,14 +343,15 @@ describe('context.webmcp', () => {
     });
 
     it.skipIf(!installed)('lists no tools on a page that registers none, and follows the active tab', async () => {
-      const first = browser.tabs()[0]!;
-      const tab = await browser.newTab();
+      const { screens } = engine.opened.handle;
+      const tab = await screens.open!(operation());
+      await screens.focus({ id: tab.id }, operation());
       await open(engine, `${origin}/plain`);
       expect(await browser.webmcp.tools()).toEqual([]);
       await expect(browser.webmcp.callTool('add', { a: 1, b: 1 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-      await first.activate();
+      await screens.focus({ id: FIRST_SCREEN }, operation());
       expect((await browser.webmcp.tools()).length).toBeGreaterThan(0);
-      await tab.close();
+      await screens.close({ id: tab.id }, operation());
     });
 
     it.skipIf(!installed)('says the page is not a secure context when it is served over plain http', async () => {
@@ -371,7 +373,7 @@ describe('context.webmcp', () => {
         message: expect.stringMatching(/^context\.webmcp\.callTool: the page navigated before the tool "leave" answered; the tool may have run/),
       });
       await open(engine, `${origin}/`);
-      expect(await browser.title()).toBe('tools');
+      expect(await browser.shown.title()).toBe('tools');
     });
 
     it.skipIf(!installed)('lists the tools after a tool that answered and then reloaded the page', async () => {
@@ -392,18 +394,18 @@ describe('context.webmcp', () => {
         code: 'ACTION_MAY_HAVE_COMMITTED',
         message: expect.stringMatching(/^context\.webmcp\.callTool: the tool "stall" did not answer in time; it may have run/),
       });
-      expect(await browser.title()).toBe('stalled');
+      expect(await browser.shown.title()).toBe('stalled');
     });
 
     it.skipIf(!installed)('reports a deadline that ran out before the tool was called as a plain timeout', async () => {
       await open(engine, `${origin}/`);
       // The page is busy for longer than the call's budget, so the call never reaches the tool.
-      const busy = browser.evaluate('(() => { const end = Date.now() + 3000; while (Date.now() < end); return 0; })()');
+      const busy = browser.shown.evaluate('(() => { const end = Date.now() + 3000; while (Date.now() < end); return 0; })()');
       await expect(fixtureOf(engine, 1_000).webmcp.callTool('rename', { title: 'never' })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
       await busy;
       // The abandoned call must not reach the tool once the page is free again; give a late dispatch time to land.
       await new Promise((resolve) => setTimeout(resolve, 1_500));
-      expect(await browser.title()).toBe('tools');
+      expect(await browser.shown.title()).toBe('tools');
     });
   });
 
@@ -415,7 +417,7 @@ describe('context.webmcp', () => {
     });
 
     /** Attaches an engine to a Chromium started with `args`, and opens the tools page in it. */
-    async function attach(args: readonly string[]): Promise<{ engine: Booted; browser: Browser }> {
+    async function attach(args: readonly string[]): Promise<{ engine: Booted; browser: Driver }> {
       const remote = await launchRemoteChrome(args);
       remotes.push(remote);
       const engine = await boot({ connect: { cdpEndpoint: () => remote.endpoint } });

@@ -1,9 +1,9 @@
 /** Naming a group of calls from inside the running test: `test.step(title, body)`. */
 
 import { currentAttempt } from '../expect/attempt.ts';
-import { leftRunning, outlivesTest } from '../expect/poll-scope.ts';
-import { markAbandonedRejection } from './abandoned.ts';
-import { CollectionError, TestError } from './errors.ts';
+import { leftRunning, outlivesTest } from '@e2e-dev/core/lib/expect/poll-scope';
+import { markAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
+import { CollectionError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { runningSuiteHook } from './test-timeout.ts';
 
 /**

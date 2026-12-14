@@ -3,7 +3,7 @@
  * an empty user-data directory of the handle's own, its windows read by the
  * in-page reader the web engines use, carried over the DevTools protocol, and
  * driven with trusted input events. Each handle owns its own app process and
- * user-data directory, so a second one (`context.create()`) shares nothing
+ * user-data directory, so a second context shares nothing
  * with the first. Everything here goes through the engine contract of
  * `@e2e-dev/core/engine` and the DevTools protocol itself: the engine starts
  * the binary and speaks the protocol with no library between.
@@ -81,12 +81,12 @@ function crashed(): Error {
   return invalidState('the window\'s renderer crashed: reload it from the main process with app.evaluate, or restart the app');
 }
 
-/** What one handle is opened with: the worker's app and binary, and the handle's own ears. */
+/** What one handle is opened with: the app, binary and event listeners. */
 export interface SurfaceSetup {
   /** Directory relative paths in options and `app` resolve against. */
   readonly projectRoot: string;
   readonly app: ElectronAppDeclaration;
-  /** The Electron binary, or a packaged app's, the worker resolved. */
+  /** The Electron binary, or a packaged app's, the runtime resolved. */
   readonly executable: string;
   /** The run's environment, of which the app gets only a few variables. */
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -95,7 +95,7 @@ export interface SurfaceSetup {
   readonly onEvent?: (event: EngineEvent) => void;
   /** The installed Electron's version, for `info` before the app first launched. */
   readonly installed?: string;
-  /** Told once the handle is disposed, so the worker lets go of it. */
+  /** Told once the handle is disposed, so the runtime can release it. */
   readonly released?: () => void;
 }
 

@@ -92,12 +92,12 @@ export default {
     name: 'pool-fake',
     version: '1.0.0',
     platform: 'ios',
-    async prepare({ maxWorkers, onEvent }) {
-      onEvent({ type: 'notice', message: 'prepared for ' + maxWorkers + ' workers' });
-      return { workers: Array.from({ length: maxWorkers }, (_, slot) => ({ device: 'sim-' + slot })) };
+    async prepare({ demand, onEvent }) {
+      onEvent({ type: 'notice', message: 'prepared for ' + demand + ' workers' });
+      return { resources: Array.from({ length: demand }, (_, slot) => ({ device: 'sim-' + slot })) };
     },
-    async start({ worker, onEvent }) {
-      onEvent({ type: 'notice', message: 'booted ' + JSON.stringify(worker) });
+    async start({ resource, onEvent }) {
+      onEvent({ type: 'notice', message: 'booted ' + JSON.stringify(resource) });
       return {
         open: async () => ({
           async observe() { return { location: 'app://fake/Home', root: node, viewport: { width: 1280, height: 720 } }; },
@@ -159,7 +159,7 @@ function toyEngine(
             await new Promise((resolve) => setTimeout(resolve, 50));
             return {
               // One device per worker: core hands worker n entry n.
-              workers: [{ device: 'sim-a' }, { device: 'sim-b' }],
+              resources: [{ device: 'sim-a' }, { device: 'sim-b' }],
               // Releases what prepare acquired: after the last worker, on every exit path.
               async dispose() {
                 lifecycle.push('prepare.dispose');
@@ -173,9 +173,9 @@ function toyEngine(
         }),
     async start(startOptions) {
       lifecycle.push('start');
-      booted = startOptions.worker?.device;
+      booted = startOptions.resource?.device;
       // A fact that only exists once the worker is up: which device it got.
-      startOptions.onEvent({ type: 'notice', message: `booted ${startOptions.worker?.device ?? 'no device'}` });
+      startOptions.onEvent({ type: 'notice', message: `booted ${startOptions.resource?.device ?? 'no device'}` });
       return {
         async open() {
           lifecycle.push('open');
@@ -362,8 +362,8 @@ describe('engine targets', () => {
       // named by the event and its worker by the message.
       expect(notices).toEqual([
         { target: 'toy-sim', message: 'provisioning toy devices for toy-sim' },
-        // The toy hands over two entries whatever maxWorkers asks, and the run says it uses one.
-        { target: 'toy-sim', message: 'engine toy-device prepared 2 worker entries for at most 1 worker; the run uses the first 1' },
+        // The toy hands over two entries whatever demand asks, and the run says it uses one.
+        { target: 'toy-sim', message: 'engine toy-device prepared 2 resources for a demand of 1. Using the first 1' },
         { target: 'toy-sim', message: 'worker 0: booted sim-a' },
       ]);
       expect(sequence.indexOf('notice:worker 0: booted sim-a')).toBeGreaterThan(sequence.indexOf('collected'));

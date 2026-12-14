@@ -8,9 +8,10 @@ test('a web test reads its tabs as screens', async ({ app, context, screen }) =>
   void (context.screen satisfies WebScreen);
   void ((await screen.url()) satisfies string);
   await screen.navigate('/settings', { timeout: 5_000 });
-  // @ts-expect-error waitUntil is available only on the deprecated browser.goto
   await screen.navigate('/settings', { waitUntil: 'domcontentloaded', timeout: 5_000 });
-  // @ts-expect-error goto is the deprecated browser's, not the screen's
+  // @ts-expect-error unsupported navigation event
+  await screen.navigate('/settings', { waitUntil: 'commit' });
+  // @ts-expect-error use screen.navigate
   void screen.goto;
   await screen.back();
   await screen.forward({ timeout: 1_000 });

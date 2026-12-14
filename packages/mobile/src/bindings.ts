@@ -1,10 +1,4 @@
-/**
- * What one worker slot drives, and how it travels from the run's `prepare`
- * to the worker's `start`. Every way a target comes by devices (a configured
- * list, the booted devices it discovered, the leases a provider granted)
- * ends in one `SlotBinding` per slot, so the worker reads one shape, its
- * `MobileWorkerData`, whatever produced it.
- */
+/** Local, discovered and leased devices all pass from `prepare` to `start` as a `MobileResource`. */
 
 import type { createAgentDeviceClient } from 'agent-device';
 import { obj } from './objects.ts';
@@ -56,14 +50,11 @@ export interface SlotBinding {
   readonly session?: string | undefined;
 }
 
-/**
- * What `prepare` hands each worker: its device, and the session it drives
- * it under. JSON data only, since it crosses to the worker's process.
- */
-export interface MobileWorkerData {
-  /** The device, daemon, and client configuration the worker's session drives. */
+/** A device and its warmed session. JSON only, since `start` can run in a different process. */
+export interface MobileResource {
+  /** The device, daemon and client configuration for this session. */
   readonly binding: SlotBinding;
-  /** The agent-device session the worker resumes: the one `prepare` warmed, named after the run and the slot. */
+  /** The agent-device session to resume, named after the run and slot. */
   readonly session: string;
   /** The run, for a device provider's recording of the lease. */
   readonly runId: string;

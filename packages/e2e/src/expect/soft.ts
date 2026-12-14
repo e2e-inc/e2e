@@ -1,6 +1,6 @@
 /** expect.soft: matcher failures kept for the end of the body instead of thrown. */
 
-import { classifyError, E2EError, TestError } from '../internal/errors.ts';
+import { classifyError, E2EError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { currentAttempt } from './attempt.ts';
 
 /**
@@ -49,7 +49,7 @@ export class SoftFailures {
 
 /**
  * Keeps an assertion failure on the running attempt, or rethrows it when
- * nothing is collecting. An engine fixture's matcher throws from its own copy
+ * nothing is collecting. An engine's matcher throws from its own copy
  * of the error module, so the failure is classified rather than checked with
  * `instanceof`.
  */
@@ -65,7 +65,7 @@ const CHAINS: ReadonlySet<string | symbol> = new Set(['not', 'resolves', 'reject
  * Every matcher of `expectation` with its `ASSERTION_FAILED` swallowed into
  * the running attempt's soft failures. `.not`, `.resolves`, and `.rejects`
  * soften the same way. Methods run against the real expectation, so nothing
- * about how it is built matters here: the value matchers, the locator matchers, and an engine fixture's
+ * about how it is built matters here: the value matchers, the locator matchers, and an engine's
  * attached matchers all go through the one wrapper.
  */
 export function soften<E extends object>(expectation: E): E {

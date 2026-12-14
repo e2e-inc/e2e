@@ -3,10 +3,9 @@ title: "@e2e-dev/core"
 description: "API reference for @e2e-dev/core, with launch, contexts, storage, secrets, and agents, for a program that drives a browser, a device, or a Mac app without the test runner."
 ---
 
-`@e2e-dev/core` is the API of a program that drives a browser, a device,
-or a Mac app with no test runner around it. `launch` returns a context, a
-context's `create()` opens more, and `context.agent` acts
-on one. The [guide](/core) shows each of them in use.
+`launch()` opens one context for your script. To share an engine across
+several contexts, pass [`prepare(engine)`](#prepare) to `launch()`. See the
+[guide](/core) for examples with browsers, devices and other test runners.
 
 ```ts title="prices.ts"
 import { launch } from '@e2e-dev/core';
@@ -23,7 +22,7 @@ console.log(await context.screen.getByTestId('sale-price').textContent());
 
 | Import | From |
 | --- | --- |
-| [`launch`](#launch), [`secrets`](#secrets), `isE2EError` | `@e2e-dev/core` |
+| [`launch`](#launch), [`prepare`](#prepare), [`secrets`](#secrets), `isE2EError` | `@e2e-dev/core` |
 | `defineTool`, `defineExecutor`, `builtInAgent` | `@e2e-dev/core/agent` |
 | `web` | `@e2e-dev/web/engine` |
 | `mobile` | `@e2e-dev/mobile/engine` |
@@ -38,19 +37,21 @@ console.log(await context.screen.getByTestId('sale-price').textContent());
 | Function | Returns |
 | --- | --- |
 | [`launch`](#launch) | `Promise<Context>` |
+| [`prepare`](#prepare) | `PreparedEngine` |
 | [`secrets`](#secrets) | `{ get(name): Secret }` |
 
 #### `launch`
 
-Prepares an engine, starts a worker on it, and returns the first context.
-The first launch of `web()` downloads a browser.
+Available from `@e2e-dev/core` 0.27.0. Earlier releases returned a `Host`
+whose `newSession()` opened a session.
 
-`launch()` runs independently of the test runner, even inside an `e2e` test.
-The runner no longer closes the context or includes its steps, screenshots,
-or videos in the test report. Use `await using` or call `await context.close()`
-for each context.
-For automatic cleanup and reporting, call
-[`context.create()`](/reference/context#create) on the test's `context` fixture.
+`launch(engine, options)` returns one context. A direct launch owns its
+engine. Pass a [prepared engine](#prepare) to reuse it across launches.
+The first launch of `web()` downloads a browser if needed.
+
+Even inside an `e2e` test, you close each launched context yourself. For
+automatic cleanup and reporting of steps, screenshots and videos, use
+[`context.create()`](/reference/context#create) on the test fixture.
 
 ```ts
 await using context = await launch(web(), {
@@ -63,6 +64,8 @@ await using context = await launch(web(), {
 
 | Option | Type | Default |
 | --- | --- | --- |
+| `name` | `string` | unnamed |
+| `options` | engine-specific object | engine defaults |
 | [`app`](#app) | `AppConfig` | - |
 | `secrets` | `SecretsConfig` | - |
 | `storage` | `Blob` | - |
@@ -75,12 +78,22 @@ await using context = await launch(web(), {
 | `cwd` | `string` | `process.cwd()` |
 | [`onEvent`](#onevent) | `(event: SessionEvent) => void` | - |
 
+A stable `name` separates replay recordings by flow. Use 1 to 64 ASCII
+letters, digits, underscores, dots or hyphens. Use at least one character other than a dot.
+Omitting the name uses the replay key `default`.
+
+The engine defines which settings you can override in `options` for one
+context. Pass a plain JSON object. With `@e2e-dev/web` 0.18.0, `options`
+accepts `viewport`, `locale` and `timezoneId`. They override the matching
+`web()` settings for this launch and count toward the replay key.
+Persistent browser contexts reject `locale` and `timezoneId`.
+
 - `secrets`: values by name, 6 characters or more each, or functions that
   return one, as `config.secrets` takes them. Read one with
   [`secrets.get(name)`](#secrets). A value given here wins over an
   `E2E_SECRET_<NAME>` variable. An `undefined` entry reads that variable.
 - `storage`: what [`context.storage.get()`](#storage) read on a context of the
-  same engine and app, restored into the first context. The same `Blob`
+  same engine and app, restored into the new context. The same `Blob`
   object, in the same process, is checked as [`storage.set`](#storage) checks it.
 - `agents`: the agents [`context.agent`](#agent) runs, as an
   [`agents` entry](/reference/config#agents) declares them:
@@ -91,26 +104,27 @@ await using context = await launch(web(), {
   [Replay recorded steps](/core#replay-recorded-steps).
 - `headed`: shows the browser window, or brings a desktop app to the front
   when it opens. A device ignores it.
-- `signal`: cancels opening and operations on every context. You still
-  need to close each open context.
-- `artifactsDir`: where screenshots, downloads, and recordings go, from
-  `cwd`. The default directory is deleted when the last context closes.
-  A directory you specify is kept.
-- `cwd`: what upload paths, `artifactsDir`, and the cache directory resolve
-  from.
-- `onEvent`: what happened outside operations, on any context of the
-  launch. See [`onEvent`](#onevent).
+- Pass an `AbortSignal` as `signal` to cancel opening and operations on this
+  context. Other contexts stay open. Close the context even after aborting.
+- `artifactsDir` holds screenshots, downloads and recordings. Closing the engine
+  removes its temporary directory. A directory you specify is kept.
+- `cwd` sets the base for upload paths, `artifactsDir` and the cache directory.
+- [`onEvent`](#onevent) receives events from every context on the engine.
 
 `launch` installs no signal handlers. For Ctrl-C, abort the signal in your
 own `SIGINT` handler and close each context with `await using` or in `finally`.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | The first argument is not an engine, an option is unknown, `storage` is not a `Blob`, `signal` is not an `AbortSignal`, or `app` has `command`, `readyUrl`, or `environment`. |
+| `INVALID_ARGUMENT` | An invalid engine or name, unknown option, non-JSON `options`, invalid `storage` or `signal`, or `app` with `command`, `readyUrl` or `environment`. Also thrown if shared settings change on a prepared engine. |
+| `POLICY_DENIED` | `options` contains a `Secret`. |
+| `CANCELLED` | The signal aborted or the prepared engine is closed. |
+| `UNSUPPORTED_CAPABILITY` | The engine can't open another context alongside the open ones. |
+| `WORKER_PROTOCOL` | Cleanup failed on a shared engine. Close it and prepare another. |
 | `SESSION_MISMATCH` | `storage` is a `Blob` this process read on another engine, engine version, or app. |
 | `SESSION_EXPIRED` | `storage` is a `Blob` this process read whose storage has expired. |
 | `SESSION_INVALID` | `storage` holds no storage the engine wrote. |
-| `INVALID_CONFIG` | The engine refuses the app: `web()` without `app.url`, `mobile()` or `desktop()` without `app.bundleId` or `app.appPath`, `desktop()` with `app.url`, `app.permissions`, or an `app.appPath` that isn't a macOS `.app` or Windows `.exe`, or an `app` key the engine doesn't take. |
+| `INVALID_CONFIG` | The engine rejects an override or the app, such as `web()` without `app.url`, `mobile()` or `desktop()` without `app.bundleId` or `app.appPath`, `desktop()` with `app.url`, `app.permissions`, or an `app.appPath` that isn't a macOS `.app` or Windows `.exe`, or an `app` key the engine doesn't take. |
 
 <a id="app" />
 
@@ -150,8 +164,8 @@ The default timeout of one operation, in milliseconds. Without it:
 
 ##### `onEvent`
 
-What happened outside operations, on any context of the launch, as one
-`SessionEvent`, exported from `@e2e-dev/core`:
+The listener receives a `SessionEvent` for activity outside operations on
+any context sharing the engine. Import the type from `@e2e-dev/core`.
 
 | `type` | Fields | Meaning |
 | --- | --- | --- |
@@ -178,6 +192,45 @@ await using context = await launch(web(), {
 });
 ```
 
+From `@e2e-dev/core` 0.27.0. Earlier releases took `onNotice(message)`
+instead, and had no app events or `error`.
+
+<a id="newsession" />
+<a id="create" />
+
+#### `prepare`
+
+Available from `@e2e-dev/core` 0.27.0.
+
+`prepare(engine)` synchronously returns a `PreparedEngine`. The first
+`launch()` starts the engine. With local `web()`, the contexts share
+a browser process and have separate cookies and local storage.
+
+```ts
+import { launch, prepare } from '@e2e-dev/core';
+import { web } from '@e2e-dev/web/engine';
+
+await using browser = prepare(web());
+const app = { url: 'https://shop.example.com' };
+await using alice = await launch(browser, { app, name: 'alice' });
+await using bob = await launch(browser, { app, name: 'bob', options: { locale: 'de-DE' } });
+```
+
+Only `name`, `storage`, `signal` and `options` can vary between launches.
+Repeat the first launch's other settings each time, including `app`. Reuse
+the same functions for callbacks and secret providers. To change shared
+settings, prepare another engine.
+
+A prepared engine stays open between launches, even after all its contexts
+close. `await browser.close()` closes any remaining contexts and releases
+the engine. Use `await using` for automatic cleanup, including when one of
+several parallel launches fails.
+
+| Throws | When |
+| --- | --- |
+| `INVALID_ARGUMENT` | The argument to `prepare()` isn't an engine. |
+| `AggregateError` | `close()` encounters cleanup failures, including any left by a failed launch. |
+
 <a id="secret" />
 
 #### `secrets`
@@ -187,8 +240,8 @@ await using context = await launch(web(), {
 didn't get throws `SECRET_UNAVAILABLE`.
 
 Every context redacts the values a secret provider returns on that launch.
-Each distinct value stays in the shared set until the last context closes,
-so a long-running launch can accumulate values as a provider rotates them.
+The values stay in the shared set until the engine closes. A long-running
+prepared engine can accumulate values as a provider rotates them.
 
 ```ts
 import { secrets } from '@e2e-dev/core';
@@ -198,14 +251,17 @@ await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
 
 ### Context
 
-`launch()` and `create()` return a `Context<Engine>`. TypeScript infers
+Available from `@e2e-dev/core` 0.27.0.
+
+`launch()` returns a `Context<Engine>`. TypeScript infers
 the engine, so `launch(web())` gives you `context.cookies()` and
 `launch(mobile(...))` gives you `context.setLocale()`. Import `Context`
 from `@e2e-dev/core` for a helper that works with every engine, or use
 `Context<WebEngine>` for one that needs browser methods.
 
 The [test fixture](/reference/context#types) uses `Context` from `e2e`.
-It has `name` and `target`, and its `create()` also accepts a saved session.
+It adds `name`, `target` and, on supported engines, [`create()`](/reference/context#create)
+for another user in the same test.
 
 | Member | Returns |
 | --- | --- |
@@ -215,7 +271,6 @@ It has `name` and `target`, and its `create()` also accepts a saved session.
 | `platform` | `string` |
 | `metadata` | the engine's |
 | [`storage`](#storage) | `ContextStorage` |
-| [`create`](#create) | `Promise<Context>` |
 | [`close`](#close) | `Promise<void>` |
 
 - `platform` is `web`, `ios`, `android`, or a custom engine's own label.
@@ -234,12 +289,12 @@ work in a program and a test. Calls use `default` unless you select another
 agent. A built-in agent without a model throws `MODEL_UNAVAILABLE`.
 
 ```ts
-await using root = await launch(web(), {
+await using cart = await launch(web(), {
+  name: 'add-to-cart',
   app: { url },
   agents: { shopper: { model } },
   cache: 'read-write',
 });
-await using cart = await root.create({ name: 'add-to-cart' });
 await cart.screen.navigate('/products/A-1001');
 await cart.agent.act('Add the item to the cart', { agent: 'shopper' });
 await cart.screen.getByText('View cart').waitFor();
@@ -247,7 +302,7 @@ await cart.screen.getByText('View cart').waitFor();
 
 <a id="createagent" />
 
-Move `createAgent` options into `launch({ agents })`
+From `@e2e-dev/core` 0.27.0, move `createAgent` options into `launch(engine, { agents })`
 and set `cache` on `launch`. Replace `act`'s `cacheKey` with a context `name`.
 
 <a id="sessionstate" />
@@ -285,63 +340,19 @@ const storage = await context.storage.get();
 await using next = await launch(web(), { app, storage });
 ```
 
-<a id="newsession" />
-
-#### `create`
-
-Opens another context on the same worker, with storage of its own: a second
-user. Any number may be open at once, on an engine that can open more than
-one.
-
-```ts
-await using second = await context.create({ storage, signal: AbortSignal.timeout(60_000) });
-```
-
-When opening contexts in parallel, use `Promise.allSettled` and close every
-fulfilled result's `value`, even if another call failed. With `Promise.all`,
-one rejection can leave you without a handle to a context that opened.
-That context keeps the worker and temporary files alive.
-
-| Option | Type | Default |
-| --- | --- | --- |
-| `name` | `string` | unnamed |
-| `storage` | `Blob` | - |
-| `signal` | `AbortSignal` | - |
-
-`ContextOptions.name` separates recordings by flow. Use 1 to 64 ASCII letters,
-digits, underscores, dots or hyphens. Names made only of dots and the names
-`default` and `video` are reserved, ignoring case.
-The context `launch()` returns and unnamed contexts share the default replay scope.
-
-| Throws | When |
-| --- | --- |
-| `INVALID_ARGUMENT` | An option is unknown, `name` is not one `context.create()` takes, `storage` is not a `Blob`, or `signal` is not an `AbortSignal`. |
-| `SESSION_MISMATCH` | `storage` is a `Blob` this process read on another engine, engine version, or app. |
-| `SESSION_EXPIRED` | `storage` is a `Blob` this process read whose storage has expired. |
-| `SESSION_INVALID` | `storage` holds no storage the engine wrote. |
-| `CANCELLED` | The context you called `create()` on is closed or a `signal` aborted. |
-| `UNSUPPORTED_CAPABILITY` | The engine can't open another context beside the open ones. |
-| `WORKER_PROTOCOL` | A context failed to clean up and the worker can't open more contexts. Close the remaining contexts and call `launch()` again. |
-
-If opening and cleanup both fail, `create()` reports the opening error and
-the last `close()` reports the cleanup failures. If no other context is left,
-`create()` reports both in an `AggregateError`.
-
 <a id="dispose" />
 
 #### `close`
 
-Closes only this context. Its running calls and later operations fail with
-`CANCELLED`. Other contexts stay open and can still call `create()`, even
-after you close the context `launch()` returned. A `create()` already in
-progress can finish too.
+`await context.close()` closes this context. Its running calls and later
+operations fail with `CANCELLED`. A direct launch also releases its engine.
+A [prepared engine](#prepare) and its other contexts stay open.
 
-The last context to close releases the worker and removes the temporary
-artifacts directory. `await using` calls `close()` at the end of the block.
-Repeated calls return the same promise. If cleanup fails, `close()` rejects
-with an `AggregateError`. An explicit `close()` and the disposal at the end
-of an `await using` block both report that failure. The last close also
-reports worker cleanup failures.
+`await using` calls `close()` at the end of the block. Repeated calls return
+the same promise. If cleanup fails, `close()` rejects with an `AggregateError`.
+An explicit `close()` and disposal at the end of the block both report it.
+If a direct launch and its cleanup both fail, `launch()` reports both in
+an `AggregateError`.
 
 #### `cache`
 

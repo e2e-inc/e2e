@@ -3,8 +3,8 @@
 'e2e': patch
 ---
 
-Add an optional `MultiContext` type parameter to `EngineExtension` in `@e2e-dev/core/engine` and `e2e/engine`, and preserve engine-specific `context` types on `context.create()`.
+Preserve the engine's context type when calling `context.create()` in a test.
 
-Single-context engines can set `MultiContext` to `false` so `createTest(config)` and `test.extend<{}, {}, typeof config>()` omit `context.create()` from the context type instead of letting calls fail at run time with `UNSUPPORTED_CAPABILITY`. Existing engines can omit it (`boolean` by default).
+A single-context engine can declare `EngineExtensionOf<MyContext, false>` so `createTest(config)` and `test.extend<{}, {}, typeof config>()` omit `context.create()` from the test fixture.
 
-See [`EngineExtension`](https://e2e.com/docs/reference/engine#extensions).
+See [engine extensions](https://e2e.com/docs/reference/engine#extensions).

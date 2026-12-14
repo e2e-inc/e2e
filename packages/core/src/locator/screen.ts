@@ -50,7 +50,7 @@ import {
 } from './expression.ts';
 import { type Deadline, isOperationTimeout, POLL_INTERVAL_MS, pollReads } from '../internal/time.ts';
 import { SampleHistory } from '../expect/samples.ts';
-import type { ArtifactSink } from '../run/fixtures.ts';
+import type { ArtifactSink } from '../run/client.ts';
 import type { ScreenshotContext } from '../run/screenshots.ts';
 import { captureMatch } from './element-screenshot.ts';
 
@@ -423,7 +423,7 @@ export function ownedLocator(context: ScreenContext, candidate: unknown, api: st
   if (internals === undefined) {
     throw new TestError('INVALID_LOCATOR', `${api} requires an e2e locator`);
   }
-  // A locator that names no screen (an engine fixture's, on the active one) goes with any screen of the session.
+  // A locator on the active screen without a fixed screen ID goes with any screen of the session.
   const [given, own] = [internals.context.engine.screen, context.engine.screen];
   if (internals.context.engine.session !== context.engine.session || (given !== undefined && own !== undefined && given !== own)) {
     throw new TestError(

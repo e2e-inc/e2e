@@ -143,6 +143,20 @@ test('needs the database', async ({ screen }) => {
 });
 `;
 
+const WORKER_FIXTURE = `import { test as base } from 'e2e';
+
+const test = base.extend<{}, { value: string }>({
+  value: [async ({}, use) => {
+    await use('ready');
+    throw new Error('worker teardown failed');
+  }, { scope: 'worker' }],
+});
+
+test('uses the worker fixture', ({ value }) => {
+  if (value !== 'ready') throw new Error('missing worker fixture');
+});
+`;
+
 const MARKED_HOOKS = `import { beforeAll, test } from 'e2e';
 
 beforeAll(() => {
@@ -236,6 +250,7 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
         'tests/auth.setup.e2e.ts': SETUP,
         'tests/sloppy.e2e.ts': SLOPPY,
         'tests/hooks.e2e.ts': HOOKS,
+        'tests/worker.e2e.ts': WORKER_FIXTURE,
         'tests/visual.e2e.ts': VISUAL,
         'tests/expected.e2e.ts': EXPECTED,
         'tests/marked-hooks.e2e.ts': MARKED_HOOKS,
@@ -273,6 +288,15 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
       const closed = await invoke('close_session');
       expect(closed.text).toMatch(/^Session \S+ closed/);
       expect(readFileSync(marker, 'utf8')).toBe('ran');
+    });
+
+    it('reports a worker fixture teardown failure once at close_session', async () => {
+      const line = lineOf(WORKER_FIXTURE, "test('uses the worker fixture'");
+      const opened = await invoke('open_session', { test: `tests/worker.e2e.ts:${line}` });
+      expect(opened.text).toContain('passed after');
+      expect(opened.text).not.toContain('worker teardown failed');
+      const closed = await invoke('close_session');
+      expect(closed.text.match(/worker teardown failed/g)).toHaveLength(1);
     });
 
     it('runs the test past its screen.pause() right away', async () => {

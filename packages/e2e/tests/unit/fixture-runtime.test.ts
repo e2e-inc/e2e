@@ -10,9 +10,9 @@ import { expect as expectFixture } from '../../src/expect/index.ts';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { openInitialApp } from '@e2e-dev/core/lib/run/app';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
-import { createFixtures } from '@e2e-dev/core/lib/run/fixtures';
+import { createFixtures } from '../../src/run/fixtures.ts';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
-import { WorkerModels } from '@e2e-dev/core/lib/run/worker-models';
+import { ModelAdapters } from '@e2e-dev/core/lib/run/model-adapters';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import { defineTool, getToolContext } from '@e2e-dev/core/lib/agent/tool';
 import type { TargetApp } from '@e2e-dev/core/lib/types';
@@ -51,7 +51,7 @@ async function runtime(engine: Engine, overrides: Partial<E2EConfig> = {}, app?:
     attempt: { testId: 'test', attemptId: 'attempt', titlePath: [], index: 0, signal, memory: new Map() },
     artifacts: { dir: ARTIFACTS, register: registerArtifact, link: () => 'artifact' }, priorSteps: () => steps.completed(),
     agentContext: undefined, saveSession: undefined,
-    models: new WorkerModels(() => {}), contextOwner: { kind: 'none' },
+    models: new ModelAdapters(() => {}), contextOwner: { kind: 'none' },
   });
   return { fixtures, steps, config, registerArtifact };
 }

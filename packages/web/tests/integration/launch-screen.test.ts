@@ -10,8 +10,8 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { launch } from '@e2e-dev/core';
-import { web } from '../../src/engine.ts';
+import { launch, prepare } from '@e2e-dev/core';
+import { surfaceOf, web } from '../../src/engine.ts';
 
 const TIMEOUT_MS = 150;
 
@@ -40,6 +40,27 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
   });
 
   const open = (timeout?: number) => launch(web(), { app: { url }, cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')), ...(timeout === undefined ? {} : { timeout }) });
+
+  it('shares a browser while keeping viewport, locale and time zone local to each launch', async () => {
+    const defaults = { locale: 'en-US', timezoneId: 'UTC', viewport: { width: 1024, height: 768 } };
+    const options = { locale: 'pl-PL', timezoneId: 'Europe/Warsaw', viewport: { width: 390, height: 844 } };
+    const engine = web(defaults);
+    await using prepared = prepare(engine);
+    const app = { url };
+    await using alice = await launch(prepared, { name: 'alice', app, options });
+    await using bob = await launch(prepared, { name: 'bob', app });
+    await Promise.all([alice.app.open(), bob.app.open()]);
+    const profile = () => ({
+      viewport: { width: innerWidth, height: innerHeight },
+      locale: navigator.language,
+      timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    });
+    expect(await alice.screen.evaluate(profile)).toEqual(options);
+    const browser = surfaceOf(engine)!.context().browser();
+    await alice.close();
+    expect(surfaceOf(engine)!.context().browser()).toBe(browser);
+    expect(await bob.screen.evaluate(profile)).toEqual(defaults);
+  });
 
   it('retries the app URL after a failed first navigation and respects an explicit blank page', async () => {
     const context = await open();
@@ -72,10 +93,37 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await expect(failure).rejects.not.toHaveProperty('cause');
   });
 
+  it('keeps the original screen extension pointed at the new first tab after restart', async () => {
+    await using context = await open();
+    const { screen } = context;
+    await screen.navigate('/before');
+    expect(await screen.url()).toBe(`${url}/before`);
+    await context.app.open({ restart: true });
+    expect(await screen.url()).toBe(`${url}/`);
+    expect(await screen.evaluate(() => location.pathname)).toBe('/');
+  });
+
+  it('waits for the requested load event and leaves the first screen on its own tab', async () => {
+    await using context = await open();
+    const { screen } = context;
+    await screen.navigate('/stalled', { waitUntil: 'domcontentloaded' });
+    await expect(screen.navigate('/stalled', { waitUntil: 'load', timeout: 500 })).rejects.toMatchObject({ category: 'test' });
+    await screen.navigate('/', { waitUntil: 'networkidle' });
+    const popup = await context.waitForScreen(async () => { await screen.evaluate(() => { window.open('/popup'); return null; }); });
+    expect(await popup.isActive()).toBe(false);
+    await popup.activate();
+    expect(await popup.isActive()).toBe(true);
+    expect(await screen.url()).toBe(`${url}/`);
+    await popup.close();
+    expect(await screen.isActive()).toBe(true);
+    await expect(context.waitForScreen(async () => {}, { timeout: 100 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+  });
+
   it('fails screen.navigate() and the history steps at the launch timeout', async () => {
     const context = await open(TIMEOUT_MS);
     try {
-      await expect(context.screen.navigate('/other', { waitUntil: 'domcontentloaded' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+      await context.screen.navigate('/other', { waitUntil: 'load' });
+      await expect(context.screen.navigate('/other', { waitUntil: 'invalid' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
       const started = Date.now();
       await expect(context.screen.navigate('/hangs')).rejects.toMatchObject({ category: 'test' });
       expect(Date.now() - started).toBeLessThan(TIMEOUT_MS + 2_000);

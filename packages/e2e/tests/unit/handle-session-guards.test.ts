@@ -453,7 +453,7 @@ describe('HandleSession pending error events', () => {
     const steps: EngineStepFactory = (_options, run) => (...args) => run(OP, ...args);
     const extension = session.extend(steps, {} as Screen)!;
     await expect((extension.context as Extension['context']).cookies()).resolves.toBe('cookies');
-    expect(Object.keys(extension.screen!({} as Screen, { id: 'first', title: '', focused: true, first: true }, steps))).toEqual(['cookies']);
+    expect(Object.keys(extension.screen!({} as Screen, { first: true }, steps))).toEqual(['cookies']);
   });
 
   it('keeps app members and delivers a pending failure to a keyboard step', async () => {
@@ -467,7 +467,7 @@ describe('HandleSession pending error events', () => {
     const steps: EngineStepFactory = (_options, run) => (...args) => run(OP, ...args);
     const extension = session.extend(steps, {} as Screen)!;
     expect(extension.app).toBe(app);
-    const keyboard = extension.keyboard!({ type: noop, press: noop }, { id: 'first', title: '', focused: true, first: true }, steps);
+    const keyboard = extension.keyboard!({ type: noop, press: noop }, { first: true }, steps);
     fail(new Error('handler broke'));
     await expect(keyboard.press('Enter')).rejects.toThrow('handler broke');
     await expect(keyboard.press('Enter')).resolves.toBeUndefined();
@@ -574,7 +574,7 @@ describe('HandleSession pending error events', () => {
     const steps: EngineStepFactory = (_options, run) => (...args) => run(OP, ...args);
     const extension = session.extend(steps, {} as Screen)!;
     const cookies = (extension.context as { cookies: () => Promise<void> }).cookies;
-    const evaluate = (extension.screen!({} as Screen, { id: 'first', title: '', focused: true, first: true }, steps) as { evaluate: () => Promise<void> }).evaluate;
+    const evaluate = (extension.screen!({} as Screen, { first: true }, steps) as { evaluate: () => Promise<void> }).evaluate;
     fail(new Error('route handler broke'));
     await expect(cookies()).rejects.toThrow('route handler broke');
     fail(new Error('dialog handler broke'));

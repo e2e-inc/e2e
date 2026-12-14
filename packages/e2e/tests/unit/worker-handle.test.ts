@@ -11,7 +11,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { defineEngine, type Engine, type EngineDisposeOptions } from '@e2e-dev/core/lib/engine/index';
-import { SessionStore } from '@e2e-dev/core/lib/run/sessions';
+import { SessionStore } from '../../src/run/sessions.ts';
 import type { CollectedTest } from '../../src/collect/collect.ts';
 import { TargetWorker, type TargetWorkerHost } from '../../src/run/worker/session.ts';
 import { childProcessSpawner } from '../../src/run/worker/handle.ts';

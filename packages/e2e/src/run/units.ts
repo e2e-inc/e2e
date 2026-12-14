@@ -9,10 +9,10 @@ import path from 'node:path';
 import type { Collection } from '../collect/collect.ts';
 import { testIdentity } from '../collect/collect.ts';
 import type { Selection, TestTargetPair } from '../collect/select.ts';
-import type { SkipInfo } from '@e2e-dev/core/lib/run/records';
-import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import type { SkipInfo } from './records.ts';
+import type { ResolvedTarget } from '../config/project.ts';
 import type { SerializedError } from '@e2e-dev/core/lib/internal/errors';
-import type { AttemptRecord, ResultRecord, ResultStatus } from '@e2e-dev/core/lib/run/records';
+import type { AttemptRecord, ResultRecord, ResultStatus } from './records.ts';
 import type { WirePair } from './worker/protocol.ts';
 
 /**
@@ -47,7 +47,7 @@ export interface TargetWorkPlan {
   readonly workers?: number;
   /**
    * What the engine's `prepare` handed this target's workers, one entry per
-   * worker slot (`EnginePrepareResult.workers`); a worker starts its engine
+   * worker slot (`EnginePrepareResult.resources`); a worker starts its engine
    * with its slot's entry.
    */
   readonly prepared?: readonly unknown[];

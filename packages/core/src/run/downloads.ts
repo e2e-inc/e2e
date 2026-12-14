@@ -12,7 +12,7 @@ import type { TargetSession } from '../engine/surface.ts';
 import { writeBlob } from '../internal/blob.ts';
 import type { SecretLedger } from '../internal/redact.ts';
 import { redactDownloadBlob } from './artifacts.ts';
-import type { ArtifactSink } from './fixtures.ts';
+import type { ArtifactSink } from './client.ts';
 
 /**
  * The extensions a download keeps, so its media type (and whether it is text

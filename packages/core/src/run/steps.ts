@@ -15,7 +15,7 @@ import { timestamp } from '../internal/ids.ts';
 import { abortError, cancelledError, withAbort } from '../internal/time.ts';
 import { sourceLocation, type SourceLocation } from '../internal/source.ts';
 import type { PhaseTimeout } from './budget.ts';
-import type { GuestRecord } from './guest-steps.ts';
+import type { GuestRecord } from './mirrored-step.ts';
 import type { AppLogEntry, AppLogSource } from '../engine/surface.ts';
 import { APP_LOG_LIMITS } from '../engine/session-routes.ts';
 import type { AppEvent } from '../engine/surface.ts';
@@ -346,7 +346,7 @@ export interface StepRecorderOptions {
   readonly maxEventsPerStep?: number;
   /** Live progress sink; omitted in contexts with no reporter to feed. */
   readonly onProgress?: (progress: StepProgress) => void;
-  /** Takes each progress with the record it is of, for the recorder of a session whose steps a test's recorder mirrors (`run/guest-steps.ts`). */
+  /** Takes each progress with the record it is of, for the recorder of a session whose steps a test's recorder mirrors. */
   readonly mirror?: (progress: StepProgress, record: StepRecord) => void;
   /** The project root; with it, every step and step error names the test line it came from. */
   readonly projectRoot?: string;
@@ -1264,7 +1264,7 @@ export class StepRecorder {
   }
 
   /**
-   * Files a step another session runs (`run/guest-steps.ts`) and tells
+   * Files a step another session runs and tells
    * reporters it started. The step takes the next index, so the report tells
    * both sessions' steps in the order they began. It is the other session's
    * in every other way: never the running step here, so it is not held, and

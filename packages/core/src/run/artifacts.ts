@@ -14,7 +14,7 @@ import { joinInside } from '../internal/paths.ts';
 import type { SecretLedger } from '../internal/redact.ts';
 import { withAbort } from '../internal/time.ts';
 import type { ArtifactStore, ArtifactStoreCallOptions, StoredArtifact } from '../types.ts';
-import type { ArtifactRegistration, ArtifactSink } from './fixtures.ts';
+import type { ArtifactRegistration, ArtifactSink } from './client.ts';
 import type { ArtifactRecord, SessionDownload, SessionRecording, SessionRecordingLink, SessionScreenshot } from './records.ts';
 import { redactsDownloads } from './secrecy.ts';
 

@@ -33,8 +33,9 @@ retry queries or reject multiple matches.
 Return an engine from `defineEngine`. It preserves the engine's inferred types
 and checks at compile time that `prepare()`'s worker data survives JSON. The
 engine itself holds only static facts and the lifecycle; every operation is a
-member of the handle `worker.open()` returns, and what that handle declares is
-what the target can do while it is open.
+member of the handle `runtime.open()` returns, and what that handle declares is
+what the target can do while it is open. Contract v2 is available from `e2e`
+0.27.0.
 
 <Note>
 Import types and helpers from `@e2e-dev/core/engine` only; there is no internal
@@ -168,22 +169,22 @@ Core reports `APP_NOT_OPEN`.
 
 ## Lifecycle
 
-An engine has three stages: `prepare` once per run, `start` once per worker,
-and `open` once per isolated handle. `start` and `open` return something
-with a `dispose`. `prepare` is optional, and its result may hold `workers`
-and a `dispose`, each optional.
+The optional `prepare` hook runs once per target. `start` returns an
+`EngineRuntime` that can open isolated handles. Dispose each handle when its
+context closes, then dispose the runtime when its owner ends.
 
 | Hook | When | Use it to |
 | --- | --- | --- |
-| `prepare(options)` | Once per target, in the runner process, on a run with tests to run | Install runtimes, build a device pool, lease cloud resources. Return one `WorkerData` entry per worker, at most `maxWorkers` |
-| `start(options)` | Once per worker process, `launch()` call, and MCP session | Boot the device or the browser process. Return `{ open, dispose }` |
-| `worker.open(options)` | Once per attempt, and again for each `context.create()` | Create an isolated handle with its own storage, a browser context or an app instance, and the operations on it |
+| `prepare(options)` | Once per target, in the runner process, on a run with tests to run | Install runtimes, build a device pool, lease cloud resources. For reservations, return up to `demand` entries in `resources` |
+| `start(options)` | Once per worker process, standalone runtime, or MCP session | Boot the device or the browser process. Return `{ open, dispose }` |
+| `runtime.open(options)` | Once per attempt, and again for each `context.create()` | Create an isolated handle with its own storage, a browser context or an app instance, and the operations on it |
 | `handle.flush(call)` | Before the runner captures failure evidence and fixes the verdict | Wait for in-flight background handlers, such as a dialog callback |
 | `handle.dispose(options)` | When its context ends | Close what `open` made. Make it idempotent |
-| `worker.dispose(options)` | When the worker, or the context `launch()` returned, ends | Close what `start` launched. While `reuseSignal` is not aborted, keep the lease for the replacement worker |
+| `runtime.dispose(options)` | When the worker, or the context `launch()` returned, ends | Close what `start` launched. While `reuseSignal` is not aborted, keep the lease for the replacement worker |
 | `dispose(options)` on the `prepare` result | After the last worker ends, on every exit path | Release what `prepare` acquired |
 
-Each worker's `start` receives only its own `WorkerData` entry as `worker`,
+An optional `capacity()` tells the runner how many runtimes can run at once.
+Each runtime receives its reservation as `start({ resource })`,
 and a replacement worker gets the same one. The entries cross to worker
 processes, so keep them JSON. A `prepare` that fails part-way releases what
 it leased before it throws. A `beforeAll` hook opens no handle.
@@ -346,8 +347,13 @@ is a record of `defineTool` values by the name the model calls. An engine
 with keys of its own returns a `keyboard(core, info, step)` hook that
 builds each screen's `screen.keyboard`, such as core's with `isShown`
 beside it, or a browser's that takes every key name. Add app members such
-as a device's `install` through `app`. Type custom launch options through
-the `AppType` parameter of `EngineExtension` and validate them in `openApp`.
+as a device's `install` through `app`. Validate the options for
+`app.open()` in `openApp`.
+
+To share a type between `launch()` and the runner, extend `ContextBase`
+with the app, screen, metadata and methods your engine exposes. Pass
+`EngineExtensionOf<YourContext>` to `defineEngine` as its third type
+argument. The runner derives its fixtures from that context.
 See [`extend` in `e2e/engine`](/reference/engine#extensions).
 
 ## Tabs, windows, and a second user
@@ -362,8 +368,12 @@ or `FIRST_SCREEN`. Never give a screen the id `first`, which is what
 `FIRST_SCREEN` is. Read or act on that screen without focusing it. With no
 `screenId`, the call goes to the focused one, as the agent's calls do.
 
-`context.create()` calls `worker.open()` again on the same worker, so each
-handle must be isolated from the others the worker has open. Throw
+The `screen` and `keyboard` hooks receive `{ first: true }` for the first
+screen and `{ first: false, id }` for a specific window. Resolve the first
+screen on each call because restarting the app can replace it.
+
+`context.create()` calls `runtime.open()` again on the same runtime.
+Keep each handle isolated from the others. Throw
 `UNSUPPORTED_CAPABILITY` from `open` when there is no room for another. See
 [Screens in `e2e/engine`](/reference/engine#screens).
 

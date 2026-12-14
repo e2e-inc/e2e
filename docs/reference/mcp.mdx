@@ -281,7 +281,7 @@ call {tool: "run_code", args: {code: "const rows = screen.getByRole('listitem');
 
 | Input | Does |
 | --- | --- |
-| `code` | The body of an async function. `screen`, `app`, `expect`, `credentials`, `secrets`, `services`, `console`, and `context` with the engine's members flat on it (`context.cookies()`, `context.setLocale()`) are in scope, in a session attached to a held test too. Only web and mobile keep the deprecated `browser` and `device` names. |
+| `code` | The body of an async function. `screen`, `app`, `expect`, `credentials`, `secrets`, `services`, `console`, and `context` with the engine's members flat on it (`context.cookies()`, `context.setLocale()`) are in scope, in a session attached to a held test too. From `e2e` 0.27.0, access platform operations through `context`, `screen` and `app`. |
 | `timeout` | Optional. How long each action, matcher, `screen.navigate()`, and `screen.back()` waits by default, in ms, 1 through 120000. |
 
 ```txt

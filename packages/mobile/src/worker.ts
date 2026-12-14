@@ -7,9 +7,9 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { EngineError, raceAbort, revocableHandle, type EngineDisposeOptions, type EngineOpenOptions, type EngineStartOptions, type EngineWorker } from '@e2e-dev/core/engine';
+import { EngineError, rejectUnknownOptions, raceAbort, revocableHandle, type EngineDisposeOptions, type EngineOpenOptions, type EngineStartOptions, type EngineRuntime } from '@e2e-dev/core/engine';
 import { mobileApp, type MobileAppDeclaration } from './app.ts';
-import { deviceKey, type MobileWorkerData } from './bindings.ts';
+import { deviceKey, type MobileResource } from './bindings.ts';
 import type { MobileExtension } from './engine.ts';
 import { deviceHolder } from './errors.ts';
 import { sessionHandle, type MobileHandle } from './handle.ts';
@@ -64,7 +64,7 @@ async function startOnFreeDevice(
     if (binding === undefined) return undefined;
     const surface = new AgentDeviceSurface(runtime.options, runtime.createClient, runtime.pool, runtime.settings);
     try {
-      await surface.start({ app: start.app, projectRoot: start.projectRoot, worker: { binding, session: start.session, runId: start.runId, targetName: start.targetName }, signal });
+      await surface.start({ app: start.app, projectRoot: start.projectRoot, resource: { binding, session: start.session, runId: start.runId, targetName: start.targetName }, signal });
       return surface;
     } catch (cause) {
       await surface.dispose({ signal: AbortSignal.timeout(CLEANUP_MS), timeoutMs: CLEANUP_MS }).catch(() => undefined);
@@ -82,21 +82,21 @@ async function startOnFreeDevice(
  * device the pool acquires under a run id of its own. A start that fails
  * gives back what it took.
  */
-export async function startWorker(runtime: MobileRuntime, options: EngineStartOptions<MobileWorkerData>): Promise<EngineWorker<MobileExtension>> {
+export async function startWorker(runtime: MobileRuntime, options: EngineStartOptions<MobileResource>): Promise<EngineRuntime<MobileExtension>> {
   const app = mobileApp(options.app.declared);
-  const { signal, projectRoot, worker } = options;
+  const { signal, projectRoot, resource } = options;
   const notice = (message: string): void => options.onEvent({ type: 'notice', message });
-  // A worker without `prepare`'s data drives a local device when the pool does; a provider's lease brings its own daemon.
-  if (worker === undefined ? runtime.pool.drivesLocalDevices : isLocal(worker.binding)) await runtime.ensureDaemon(signal);
-  if (worker === undefined) return startUnprepared(runtime, app, projectRoot, signal, notice);
+  // A provider's lease brings its own daemon.
+  if (resource === undefined ? runtime.pool.drivesLocalDevices : isLocal(resource.binding)) await runtime.ensureDaemon(signal);
+  if (resource === undefined) return startUnprepared(runtime, app, projectRoot, signal, notice);
   const primary = new AgentDeviceSurface(runtime.options, runtime.createClient, runtime.pool, runtime.settings);
   try {
-    await primary.start({ app, projectRoot, worker, signal });
+    await primary.start({ app, projectRoot, resource, signal });
   } catch (cause) {
     await primary.dispose({ signal: AbortSignal.timeout(CLEANUP_MS) }).catch(() => undefined);
     throw cause;
   }
-  return new MobileWorkerScope(runtime, primary, worker, app, projectRoot, notice);
+  return new MobileWorkerScope(runtime, primary, resource, app, projectRoot, notice);
 }
 
 /**
@@ -118,7 +118,7 @@ async function startUnprepared(runtime: MobileRuntime, app: MobileAppDeclaration
   return new MobileWorkerScope(runtime, primary, { ...own, binding: {} }, app, projectRoot, notice);
 }
 
-export class MobileWorkerScope implements EngineWorker<MobileExtension> {
+export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
   /** Whether the worker's own surface carries a handle, set before its open settles so two opens never share it. */
   private primaryTaken = false;
   /** Surfaces on further devices, one per handle opened beside the first. */
@@ -136,13 +136,14 @@ export class MobileWorkerScope implements EngineWorker<MobileExtension> {
     private readonly runtime: MobileRuntime,
     /** The surface on the worker's own device, which its first handle drives. */
     readonly primary: AgentDeviceSurface,
-    private readonly own: MobileWorkerData,
+    private readonly own: MobileResource,
     private readonly app: MobileAppDeclaration,
     private readonly projectRoot: string,
     private readonly notice: (line: string) => void,
   ) {}
 
   async open(options: EngineOpenOptions): Promise<MobileHandle> {
+    rejectUnknownOptions('mobile launch', options.options, []);
     if (this.disposed) throw disposedWorker();
     // Before the primary is taken or another device acquired: a cancelled open leaves both free.
     if (options.signal.aborted) throw new EngineError('CANCELLED', 'opening the mobile handle was cancelled', { retryable: false });

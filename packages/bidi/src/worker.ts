@@ -12,10 +12,11 @@ import {
   raceAbort,
   type EngineApp,
   type EngineDisposeOptions,
+  rejectUnknownOptions,
   type EngineOpenOptions,
   type EngineSessionHandle,
   type EngineStartOptions,
-  type EngineWorker,
+  type EngineRuntime,
   type ViewportSize,
 } from '@e2e-dev/core/engine';
 import type { Budget } from './budget.ts';
@@ -73,7 +74,7 @@ const OPTIONAL_EVENTS: readonly (readonly [string, ...string[]])[] = [
   ['network.fetchError', 'network.responseCompleted'],
 ];
 
-export class BidiWorker implements EngineWorker<BidiExtension> {
+export class BidiWorker implements EngineRuntime<BidiExtension> {
   private browser: LaunchedBrowser | undefined;
   private relaunching: Promise<void> | undefined;
   private stopListening: (() => void)[] = [];
@@ -135,6 +136,7 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
 
   /** Opens one handle over a fresh surface (`openSurface`). */
   async open(options: EngineOpenOptions): Promise<EngineSessionHandle<BidiExtension>> {
+    rejectUnknownOptions('bidi launch', options.options, []);
     return sessionHandle(await this.openSurface(options));
   }
 

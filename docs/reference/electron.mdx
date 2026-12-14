@@ -925,7 +925,7 @@ are `electron`, also the default export, and `test`, `describe`,
 `context` and `screen` as
 [`ElectronContext` and `ElectronScreen`](/reference/context#types).
 
-`@e2e-dev/electron/engine` exports `electron` and the types without `test`,
+`@e2e-dev/electron/engine` exports `electron` and the automation types without `test` or `ElectronFixtures`,
 for a program that drives an Electron app with
 [`@e2e-dev/core`](/reference/core). Without `e2e` installed, `electron()`
 still loads, and `test` from the main entry throws `RUNNER_NOT_INSTALLED`

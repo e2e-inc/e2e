@@ -1,17 +1,17 @@
 /** The `request` fixture: HTTP calls from a test, each one a step bounded by the test's budget. */
 
 import { validateHeaderName, validateHeaderValue } from 'node:http';
-import { ConfigurationError, errorMessage, messageWithCauses, TestError } from '../internal/errors.ts';
-import { validateJsonValue } from '../internal/json-value.ts';
-import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
-import { MAX_TIMER_MS, stepTimeout, withAbort, withScopedBudget } from '../internal/time.ts';
-import type { NormalizedBaseUrl } from '../internal/urls.ts';
-import type { APIRequest, APIRequestFetchOptions, APIRequestOptions, WebResponse } from '../types.ts';
-import type { AttemptEnvironment } from './fixtures.ts';
+import { ConfigurationError, errorMessage, messageWithCauses, TestError } from '@e2e-dev/core/lib/internal/errors';
+import { validateJsonValue } from '@e2e-dev/core/lib/internal/json-value';
+import { isPlainObject, rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
+import { MAX_TIMER_MS, stepTimeout, withAbort, withScopedBudget } from '@e2e-dev/core/lib/internal/time';
+import type { NormalizedBaseUrl } from '@e2e-dev/core/lib/internal/urls';
+import type { APIRequest, APIRequestFetchOptions, APIRequestOptions, WebResponse } from '@e2e-dev/core/lib/types';
+import type { ClientEnvironment } from '@e2e-dev/core/lib/run/client';
 
 /** What one call runs under, read when the call starts. */
 export interface RequestWiring {
-  readonly environment: AttemptEnvironment;
+  readonly environment: ClientEnvironment;
   /** The action timeout in milliseconds, read when each call starts. */
   readonly actionTimeout: () => number;
 }

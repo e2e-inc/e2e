@@ -4,7 +4,7 @@
  */
 
 import { currentAttempt } from '../expect/attempt.ts';
-import { CollectionError, TestError, type SerializedError } from './errors.ts';
+import { CollectionError, TestError, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
 
 /** The reason recorded for a mark that gave none. */
 const DEFAULT_REASON = 'expected to fail';

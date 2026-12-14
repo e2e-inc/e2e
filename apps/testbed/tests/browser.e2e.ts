@@ -45,14 +45,6 @@ test.describe('browser members on context', { platforms: ['web'], tags: ['browse
     await expect(popup).toHaveURL('/about');
   });
 
-  test('the deprecated browser fixture drives the same context', async ({ browser, context, screen }) => {
-    expect(browser.name).toBe(context.metadata.browser);
-    expect(browser.version).toBe(context.metadata.version);
-    await browser.goto('/about');
-    await expect(screen).toHaveURL('/about');
-    await expect(browser).toHaveURL('/about');
-  });
-
   test('a negated matcher passes on the first read that sees the negation', async ({ screen }) => {
     // Each save hides the banner and renames the page for 900 ms, then puts both back.
     await screen.navigate(

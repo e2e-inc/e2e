@@ -1,45 +1,27 @@
-/**
- * The engine side of one worker: the worker scope the engine starts once
- * (`Engine.start`) and disposes at the end, and each attempt's handle from
- * open to dispose. The runner's `TargetExecutor` runs tests on top of it; an
- * `@e2e-dev/core` host drives it directly.
- */
+/** Shared engine startup, isolated session handles, storage, and recording cleanup. */
 
-import type { EngineStorageData, EngineWorker } from '../engine/index.ts';
+import type { EngineStorageData, EngineRuntime } from '../engine/index.ts';
 import { diagnosticCall, type TargetSession, type EngineCall, type SessionVideoSegment } from '../engine/surface.ts';
 import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import { classifyError, ConfigurationError, InfrastructureError, serializeError, translateEngineError, type SerializedError } from '../internal/errors.ts';
 import { DebugTrace } from '../internal/debug.ts';
 import { engineApp } from '../config/app.ts';
-import { abortError, cancelledError, NEVER_ABORTS, withAbort, withScopedBudget } from '../internal/time.ts';
+import { abortError, cancelledError, NEVER_ABORTS, waitAtMost, withAbort, withScopedBudget } from '../internal/time.ts';
 import { keeps, type AttemptRecordings, type VideoRecording } from '../internal/recording-modes.ts';
 import { createHandleSession, type SessionEvent } from '../engine/session.ts';
-import type { ArtifactSink } from './fixtures.ts';
-import type { AttemptRecord, RunError } from './records.ts';
+import type { ArtifactSink } from './client.ts';
 import { adoptSecrets, registerDerivedSecrets, releaseSessionLedger, resolveSecretValue, sessionLedger, type SavedSecrets } from './secrecy.ts';
-import { targetIdentity, type SessionIdentity, type SessionStore } from './sessions.ts';
 import { EngineError } from '../engine/contract.ts';
 import { hostedVideoUrl } from '../internal/urls.ts';
 import { sessionRecordings } from './recordings.ts';
 
-/** What a worker's engine needs: the target, its config, and the worker's entry of what the engine prepared. */
-export interface WorkerEngineOptions {
+/** Settings shared by all clients of one engine runtime. */
+export interface EngineHostOptions {
   readonly config: ResolvedConfig;
   readonly target: ResolvedTarget;
-  readonly runId: string;
-  readonly sessionStore: SessionStore;
   readonly headed: boolean;
-  /**
-   * This worker's entry of `EnginePrepareResult.workers`, handed to
-   * `Engine.start` as it is; absent when the engine prepared none.
-   */
-  readonly worker?: unknown;
-  /**
-   * Another worker's engine whose worker scope this one opens its handles
-   * on, beside that worker's own (`context.create()`): the scope is that
-   * worker's to start and to dispose.
-   */
-  readonly borrowed?: WorkerEngine | undefined;
+  /** Optional engine-owned resource to start the runtime with. */
+  readonly resource?: unknown;
   readonly interruptSignal: AbortSignal;
   readonly debug?: DebugTrace;
   /**
@@ -49,27 +31,12 @@ export interface WorkerEngineOptions {
    */
   readonly onEvent?: ((event: SessionEvent) => void) | undefined;
   /**
-   * Names this worker in front of each of the engine's notices
-   * (`<label>: <line>`), so the lines of several workers on one target can
-   * be told apart. `launch()` and `e2e mcp` run one worker and leave it out.
-   */
-  readonly noticeLabel?: string | undefined;
-  /**
-   * Takes a notice about the target rather than this worker, sent once per
-   * worker: a run-wide video its handle cannot record. A runner with
+   * Takes a notice about the target rather than this runtime, sent once per
+   * runtime: a run-wide video its handle cannot record. A runner with
    * several workers on the target prints it once. Without it, the notice
    * goes to `onEvent`.
    */
   readonly onTargetNotice?: ((message: string) => void) | undefined;
-  /** Values of services started by the worker's entry point for the `services` fixture. Empty when omitted. */
-  readonly services?: Readonly<Record<string, unknown>> | undefined;
-  /**
-   * Takes what stops sharing an ended attempt's secrets, in place of running
-   * it at the attempt's end: a test that closed a session it opened can go on
-   * reading screens that show what the session knew, so its owner runs it
-   * when the test ends.
-   */
-  readonly holdSecrets?: ((release: () => void) => void) | undefined;
 }
 
 /**
@@ -78,8 +45,8 @@ export interface WorkerEngineOptions {
  * reports.
  */
 export interface ClosingRecord {
-  readonly status: AttemptRecord['status'];
-  cleanup: AttemptRecord['cleanup'];
+  readonly status: Parameters<typeof keeps>[1];
+  cleanup: 'complete' | 'failed' | 'forced';
 }
 
 /**
@@ -88,14 +55,13 @@ export interface ClosingRecord {
  * whether it keeps a trace, which decides whether screens are taken at all.
  */
 export interface SessionPlan {
-  /**
-   * Handed to `worker.open()` (`EngineOpenOptions.attemptId`): the attempt's
-   * `id` in `report.json` for a test or serial group, a fresh id for a
-   * `context.create()` or `launch()` handle.
-   */
+  readonly onEvent?: EngineHostOptions['onEvent'];
+  readonly holdSecrets?: SessionClose['holdSecrets'];
+  readonly options?: object | undefined;
+  /** Opaque identity passed through to the engine. */
   readonly attemptId: string;
-  /** A saved session to restore: its name in the run's store, or a state an `@e2e-dev/core` session holds. */
-  readonly session: string | RestoredState | undefined;
+  /** Resolve saved state after opening the handle and checking its storage support. */
+  readonly session: RestoredState | (() => Promise<RestoredState>) | undefined;
   readonly recordings: AttemptRecordings;
 }
 
@@ -109,46 +75,32 @@ export interface RestoredState {
 
 /** What closing an attempt's session needs besides its verdict: the video it started. */
 export interface SessionClose {
+  /** The caller may need a closed session's redactions until its other clients close. */
+  readonly holdSecrets?: ((release: () => void) => void) | undefined;
   readonly video: VideoRecording | undefined;
 }
 
-/** One worker's engine: one worker scope (`Engine.start`), then one handle per session (`worker.open()`). */
-export class WorkerEngine {
+/** Starts one runtime, opens isolated sessions, and closes their recordings and handles. */
+export class EngineHost {
   readonly target: ResolvedTarget;
-  get runId(): string {
-    return this.options.runId;
-  }
   readonly interruptSignal: AbortSignal;
   readonly debug: DebugTrace;
-  /** See `WorkerEngineOptions.services`. */
-  readonly services: Readonly<Record<string, unknown>>;
-
-  protected readonly runErrors: RunError[] = [];
-  protected readonly sessionIdentity: SessionIdentity;
-  /** The worker scope `Engine.start` returned, once asked for. */
-  private worker: Promise<EngineWorker> | undefined;
-  private workerFailed = false;
+  /** The runtime is started once, including when startup fails. */
+  private runtime: Promise<EngineRuntime> | undefined;
+  private runtimeFailed = false;
   private videoSkipNoticed = false;
 
-  constructor(protected readonly options: WorkerEngineOptions) {
+  constructor(private readonly options: EngineHostOptions) {
     this.target = options.target;
     this.interruptSignal = options.interruptSignal;
     this.debug = options.debug ?? new DebugTrace(false);
-    this.services = options.services ?? {};
-    this.sessionIdentity = targetIdentity(options.target);
   }
 
-  protected get config(): ResolvedConfig {
+  private get config(): ResolvedConfig {
     return this.options.config;
   }
 
-  /** Hands one line of the engine's progress to `onEvent`, behind the worker's `noticeLabel`. */
-  private notice(message: string): void {
-    const { noticeLabel } = this.options;
-    this.options.onEvent?.({ type: 'notice', message: noticeLabel === undefined ? message : `${noticeLabel}: ${message}` });
-  }
-
-  /** Says once per worker that the run-wide video skips this target. */
+  /** Says once per runtime that the run-wide video skips this target. */
   private noticeVideoSkipped(): void {
     if (this.videoSkipNoticed) return;
     this.videoSkipNoticed = true;
@@ -158,69 +110,56 @@ export class WorkerEngine {
   }
 
   /** Builds one engine call. */
-  protected op(timeoutMs: number, signal: AbortSignal): EngineCall {
+  private op(timeoutMs: number, signal: AbortSignal): EngineCall {
     return { signal, timeoutMs, origin: 'test' };
   }
 
-  /** Run-level errors recorded so far, in order. */
-  collectedRunErrors(): readonly RunError[] {
-    return this.runErrors;
-  }
-
   /**
-   * Starts the engine's worker scope once per worker, before the first
+   * Starts the engine once, before the first
    * session. Boot work (simulators, device leases) is bounded by the launch
    * timeout but never charged against a step budget.
    */
-  startWorkerOnce(): Promise<EngineWorker> {
-    if (this.options.borrowed !== undefined) return this.options.borrowed.startWorkerOnce();
+  start(): Promise<EngineRuntime> {
     const engine = this.target.engine;
-    // Memoized for the worker's lifetime, failure included: an engine that
-    // could not boot fails every attempt on this worker with the same cause
-    // instead of re-running a broken boot per test. The scope outlives any
-    // single attempt, so it aborts on worker interrupt, not on one test's deadline.
-    this.worker ??= this.debug.time('engine.start', () =>
+    // Startup belongs to the host and outlives a single client's deadline.
+    this.runtime ??= this.debug.time('engine.start', () =>
       this.lifecycle(
         `starting engine ${engine.name}`,
         this.config.launchTimeout,
         'LAUNCH_TIMEOUT',
         this.interruptSignal,
         async (signal) => {
-          const worker = engine.start === undefined
+          const runtime = engine.start === undefined
             ? { open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }
             : await engine.start({
                 app: engineApp(this.target.app),
                 projectRoot: this.config.projectRoot,
-                ...(this.options.worker === undefined ? {} : { worker: this.options.worker }),
+                ...(this.options.resource === undefined ? {} : { resource: this.options.resource }),
                 headed: this.options.headed,
                 signal,
-                onEvent: (event) => this.notice(event.message),
+                onEvent: (event) => this.options.onEvent?.(event),
               });
-          if (typeof worker !== 'object' || worker === null || typeof worker.open !== 'function' || typeof worker.dispose !== 'function') {
+          if (typeof runtime !== 'object' || runtime === null || typeof runtime.open !== 'function' || typeof runtime.dispose !== 'function') {
             throw new EngineError('ENGINE_FAILURE', `engine ${engine.name}: start() must return { open, dispose }`, { retryable: false });
           }
           // A start that outlived its budget or an interrupt: the lifecycle already failed, and no one else disposes it.
           if (signal.aborted) {
-            await worker.dispose({ signal: AbortSignal.timeout(this.config.cleanupTimeout), timeoutMs: this.config.cleanupTimeout }).catch(() => undefined);
+            await runtime.dispose({ signal: AbortSignal.timeout(this.config.cleanupTimeout), timeoutMs: this.config.cleanupTimeout }).catch(() => undefined);
             throw abortError(signal, cancelledError);
           }
-          return worker;
+          return runtime;
         },
       ),
     );
-    this.worker.catch(() => {
-      this.workerFailed = true;
+    this.runtime.catch(() => {
+      this.runtimeFailed = true;
     });
-    return this.worker;
+    return this.runtime;
   }
 
-  /**
-   * Whether another attempt on this worker can end differently. False once
-   * the engine failed to start: the failure is memoized, so a retry would
-   * only record it again.
-   */
-  get canRetry(): boolean {
-    return !this.workerFailed;
+  /** A failed start is memoized for the lifetime of this owner. */
+  get startFailed(): boolean {
+    return this.runtimeFailed;
   }
 
   /**
@@ -231,7 +170,7 @@ export class WorkerEngine {
    * and every failure is translated onto the runner taxonomy: an engine
    * failing outside its contract is infrastructure, never a test error.
    */
-  protected async lifecycle<T>(
+  private async lifecycle<T>(
     label: string,
     timeoutMs: number,
     code: 'LAUNCH_TIMEOUT' | 'CLEANUP_TIMEOUT',
@@ -239,37 +178,40 @@ export class WorkerEngine {
     run: (signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     try {
-      return await withScopedBudget(timeoutMs, parent, () => new InfrastructureError(code, `${label} timed out`), run);
+      return await withScopedBudget(timeoutMs, parent, () => new InfrastructureError(code, `${label} timed out`), async (signal) => {
+        if (code === 'CLEANUP_TIMEOUT') return run(signal);
+        if (signal.aborted) throw abortError(signal, cancelledError);
+        const work = run(signal);
+        try {
+          return await withAbort(work, signal, cancelledError);
+        } catch (cause) {
+          // An interrupted open can still return a handle. Let it settle before releasing its parent.
+          if (parent.aborted) await waitAtMost(work.catch(() => undefined), this.config.cleanupTimeout);
+          throw cause;
+        }
+      });
     } catch (cause) {
       throw translateEngineError(cause, ` while ${label}`);
     }
   }
 
-  /**
-   * Disposes the worker scope at worker end of life, bounded by the cleanup
-   * budget. A worker that never started, or failed to, holds nothing.
-   * `reuseSignal`: a replacement worker takes over the same `WorkerData`.
-   */
+  /** Dispose the runtime after its clients have closed. */
   async dispose(options: { readonly reuseSignal?: AbortSignal } = {}): Promise<void> {
-    const started = this.worker;
+    const started = this.runtime;
     if (started === undefined) return;
-    const worker = await started.catch(() => undefined);
-    if (worker === undefined) return;
-    try {
-      await this.lifecycle(
-        'disposing the engine worker',
-        this.config.cleanupTimeout,
-        'CLEANUP_TIMEOUT',
-        NEVER_ABORTS,
-        (signal) => worker.dispose({ signal, timeoutMs: this.config.cleanupTimeout, ...(options.reuseSignal === undefined ? {} : { reuseSignal: options.reuseSignal }) }),
-      );
-    } catch (cause) {
-      this.runErrors.push({ error: serializeError(classifyError(cause), { phase: 'cleanup' }) });
-    }
+    const runtime = await started.catch(() => undefined);
+    if (runtime === undefined) return;
+    await this.lifecycle(
+      'disposing the engine runtime',
+      this.config.cleanupTimeout,
+      'CLEANUP_TIMEOUT',
+      NEVER_ABORTS,
+      (signal) => runtime.dispose({ signal, timeoutMs: this.config.cleanupTimeout, ...(options.reuseSignal === undefined ? {} : { reuseSignal: options.reuseSignal }) }),
+    );
   }
 
   /**
-   * Opens one handle on the worker, restores the planned session, and starts
+   * Opens one handle on the runtime, restores the planned session, and starts
    * the planned video. A launch that fails ends what it opened;
    * `onCleanupFailure` hears when that fails too, and the launch's own error
    * is still the one thrown.
@@ -280,9 +222,9 @@ export class WorkerEngine {
     signal: AbortSignal,
     onCleanupFailure: (cause: unknown) => void = () => undefined,
   ): Promise<TargetSession> {
-    const worker = await this.startWorkerOnce();
+    const runtime = await this.start();
     const engine = this.target.engine;
-    const sessionName = plan.session;
+    const restore = plan.session;
     const { video } = plan.recordings;
     const { session, open } = createHandleSession({
       engine,
@@ -290,10 +232,7 @@ export class WorkerEngine {
       artifactsDir,
       traced: plan.recordings.trace !== undefined,
       ...(this.debug.enabled ? { onTiming: this.debug.record.bind(this.debug) } : {}),
-      onEvent: (event) => {
-        if (event.type === 'notice') this.notice(event.message);
-        else this.options.onEvent?.(event);
-      },
+      onEvent: plan.onEvent ?? this.options.onEvent,
       redact: (text) => sessionLedger(session, this.config.allSecrets).redact(text),
     });
     const launch = <T>(label: string, run: (launchSignal: AbortSignal) => Promise<T>) =>
@@ -306,18 +245,18 @@ export class WorkerEngine {
         : await launch('resolving app.basicAuth', (launchSignal) => withAbort(this.resolveBasicAuth(session), launchSignal, cancelledError));
       await this.debug.time('session.launch', () =>
         launch(`opening a handle on engine ${engine.name}`, (launchSignal) =>
-          open(worker, { attemptId: plan.attemptId, ...(basicAuth === undefined ? {} : { basicAuth }), signal: launchSignal }),
+          open(runtime, { id: plan.attemptId, ...(plan.options === undefined ? {} : { options: plan.options }), ...(basicAuth === undefined ? {} : { basicAuth }), signal: launchSignal }),
         ),
       );
-      if (sessionName !== undefined) {
+      if (restore !== undefined) {
         // Session restore rides the storage the handle declared; the handle
         // is open by now, so the catch below disposes it.
         const { restoreState } = session;
         if (restoreState === undefined) {
           throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `target "${this.target.name}" has no engine storage capability for session restore: the handle engine ${engine.name} opened declares no storage`);
         }
-        if (typeof sessionName !== 'string') sessionName.check?.();
-        const saved = typeof sessionName === 'string' ? await this.options.sessionStore.load(sessionName, this.sessionIdentity) : sessionName;
+        const saved = typeof restore === 'function' ? await restore() : restore;
+        saved.check?.();
         // The values the saving session learned come back with its state, so
         // a stored value the app echoes is redacted here too.
         adoptSecrets(sessionLedger(session, this.config.allSecrets), saved.secrets);
@@ -345,7 +284,7 @@ export class WorkerEngine {
     } catch (cause) {
       // The handle may be open: dispose it within the cleanup budget, or the
       // retry opens a second one. A session whose open failed holds none.
-      await this.endAttempt(session).catch(onCleanupFailure);
+      await this.endAttempt(session, plan.holdSecrets).catch(onCleanupFailure);
       throw cause;
     }
     return session;
@@ -388,7 +327,7 @@ export class WorkerEngine {
   }
 
   /** Disposes one session's handle within the cleanup budget; the session's secrets are its own again from here. */
-  private endAttempt(session: TargetSession): Promise<void> {
+  private endAttempt(session: TargetSession, holdSecrets: SessionClose['holdSecrets']): Promise<void> {
     return this.lifecycle(
       'disposing the handle',
       this.config.cleanupTimeout,
@@ -397,8 +336,8 @@ export class WorkerEngine {
       (signal) => session.close(this.op(this.config.cleanupTimeout, signal)),
     ).finally(() => {
       const release = (): void => releaseSessionLedger(session);
-      if (this.options.holdSecrets === undefined) release();
-      else this.options.holdSecrets(release);
+      if (holdSecrets === undefined) release();
+      else holdSecrets(release);
     });
   }
 
@@ -426,7 +365,7 @@ export class WorkerEngine {
       });
     }
     try {
-      await this.debug.time('session.close', () => this.endAttempt(session));
+      await this.debug.time('session.close', () => this.endAttempt(session, close.holdSecrets));
     } catch (cause) {
       record.cleanup = 'failed';
       secondaryErrors.push(serializeError(classifyError(cause), { phase: 'cleanup' }));
@@ -438,7 +377,7 @@ export class WorkerEngine {
    * running, within the cleanup budget, and keeps it as the attempt's
    * artifact. One that cannot be finalized is a cleanup failure.
    */
-  protected async stopRunningRecording(
+  async stopRunningRecording(
     session: TargetSession,
     record: ClosingRecord,
     artifactSink: ArtifactSink,
@@ -486,23 +425,6 @@ export class WorkerEngine {
     }
   }
 
-}
-
-/**
- * The status of a failed attempt. An interrupt outranks everything except a
- * timeout that had already fired: the attempt then timed out, whatever
- * arrived after.
- */
-export function classifyAttemptStatus(
-  failure: { readonly code: string },
-  timedOut: boolean,
-  interrupted: boolean,
-): 'failed' | 'timed-out' | 'interrupted' {
-  if (interrupted && !timedOut) return 'interrupted';
-  if (timedOut || failure.code === 'TEST_TIMEOUT') {
-    return 'timed-out';
-  }
-  return 'failed';
 }
 
 /**

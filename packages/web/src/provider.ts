@@ -234,7 +234,7 @@ function isBrowserLease(value: unknown): value is BrowserLease {
  * its slot, and in `worker` scope the lease it attaches to. JSON, since it
  * crosses to the worker's process.
  */
-export interface WebWorkerData {
+export interface WebResource {
   readonly runId: string;
   readonly targetName: string;
   /** The worker's slot, `0` to `slots - 1`. */
@@ -250,10 +250,10 @@ function declaredLease(lease: BrowserLease): BrowserLease {
   return obj({ id: lease.id, cdpEndpoint: lease.cdpEndpoint, reconnectEndpoint: lease.reconnectEndpoint });
 }
 
-/** Worker data as it arrived from another process, checked field by field: the engine trusts nothing it did not write. */
-function isWorkerData(value: unknown): value is WebWorkerData {
+/** A browser resource received from another process, checked field by field: the engine trusts nothing it did not write. */
+function isWebResource(value: unknown): value is WebResource {
   if (typeof value !== 'object' || value === null) return false;
-  const { runId, targetName, slot, slots, lease } = value as Partial<Record<keyof WebWorkerData, unknown>>;
+  const { runId, targetName, slot, slots, lease } = value as Partial<Record<keyof WebResource, unknown>>;
   return (
     isNonEmptyString(runId) &&
     typeof targetName === 'string' &&
@@ -372,24 +372,24 @@ async function sweepLeases(provider: BrowserProvider, context: BrowserReleaseCon
  * The runner's half of a provider's browsers: in `worker` scope one lease
  * per worker slot, all at once (hosted browsers start in parallel and are
  * billed from the moment they do), each handed to its worker as
- * `WebWorkerData`; in `attempt` scope the slots alone, since every handle
+ * `WebResource`; in `attempt` scope the slots alone, since every handle
  * leases its own. A slot that fails to lease fails the run, and the leases
  * already granted are released, within 30 seconds, before the failure is
  * thrown. `dispose` releases what was leased here, then, unless its
  * deadline passed, has the provider sweep up the leases a worker that died
  * left open, whatever the releases did.
  */
-export async function prepareLeases(provider: BrowserProvider, options: EnginePrepareOptions): Promise<EnginePrepareResult<WebWorkerData>> {
-  const { runId, targetName, maxWorkers: slots } = options;
+export async function prepareLeases(provider: BrowserProvider, options: EnginePrepareOptions): Promise<EnginePrepareResult<WebResource>> {
+  const { runId, targetName, demand: slots } = options;
   if (slots === 0) return {};
   const env = process.env;
   const notice = (line: string): void => options.onEvent({ type: 'notice', message: line });
   const log = (line: string): void => notice(`${provider.name}: ${line}`);
   const releaseContext = (signal: AbortSignal): BrowserReleaseContext => ({ runId, targetName, env, signal, log });
-  const worker = (slot: number, lease?: BrowserLease): WebWorkerData => obj({ runId, targetName, slot, slots, lease: lease === undefined ? undefined : declaredLease(lease) });
+  const resource = (slot: number, lease?: BrowserLease): WebResource => obj({ runId, targetName, slot, slots, lease: lease === undefined ? undefined : declaredLease(lease) });
   if ((provider.scope ?? 'worker') === 'attempt') {
     const sweep = async ({ signal }: EngineDisposeOptions): Promise<void> => sweepLeases(provider, releaseContext(signal));
-    return { workers: Array.from({ length: slots }, (_, slot) => worker(slot)), dispose: sweep };
+    return { resources: Array.from({ length: slots }, (_, slot) => resource(slot)), dispose: sweep };
   }
   notice(`leasing ${slots} browser(s) from ${provider.name}`);
   const held: BrowserLease[] = [];
@@ -422,7 +422,7 @@ export async function prepareLeases(provider: BrowserProvider, options: EnginePr
     }
   };
   const leases = settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
-  return { workers: leases.map((lease, slot) => worker(slot, lease)), dispose };
+  return { resources: leases.map((lease, slot) => resource(slot, lease)), dispose };
 }
 
 /** A lease a worker attaches to, and whether the worker (not the runner's `prepare`) acquired it. */
@@ -442,7 +442,7 @@ export class WorkerLeases {
   readonly scope: BrowserProviderScope;
   /** The provider's name, for messages. */
   readonly name: string;
-  private readonly run: WebWorkerData;
+  private readonly run: WebResource;
   private readonly env: Readonly<Record<string, string | undefined>> = process.env;
   /** The lease the worker's shared browser attaches to, and whether `endpoint` has handed it out yet. */
   private current: WorkerLease | undefined;
@@ -451,34 +451,34 @@ export class WorkerLeases {
   private disposed = false;
 
   /**
-   * `worker` is what `prepare` handed this worker. A missing or malformed one
+   * `resource` is what `prepare` handed this worker. A missing or malformed one
    * is a broken invariant: the runner prepares every target before it starts
    * a worker, and caps the workers at the ones `prepare` returned.
    */
   constructor(
     private readonly provider: BrowserProvider,
-    worker: unknown,
+    resource: unknown,
     private readonly log: (line: string) => void,
   ) {
     this.scope = provider.scope ?? 'worker';
     this.name = provider.name;
-    if (!isWorkerData(worker)) {
+    if (!isWebResource(resource)) {
       throw new EngineError(
         'ENGINE_FAILURE',
         `browser provider "${provider.name}" prepared nothing for this worker; the runner must prepare the target before a worker starts`,
         { retryable: false },
       );
     }
-    this.run = worker;
+    this.run = resource;
     if (this.scope === 'attempt') return;
-    if (worker.lease === undefined) {
+    if (resource.lease === undefined) {
       throw new EngineError(
         'ENGINE_FAILURE',
-        `worker slot ${worker.slot} has no browser "${provider.name}" leased; the runner must hand each worker the lease prepare made for it`,
+        `worker slot ${resource.slot} has no browser "${provider.name}" leased; the runner must hand each worker the lease prepare made for it`,
         { retryable: false },
       );
     }
-    this.current = { lease: worker.lease, owned: false };
+    this.current = { lease: resource.lease, owned: false };
   }
 
   /**

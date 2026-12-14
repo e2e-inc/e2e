@@ -1,11 +1,4 @@
-/**
- * Worker-scoped model adapters. An agent's model is checked once per worker,
- * when the first test acquires that agent: adapter construction checks that a
- * model is configured without a live request. A failure is
- * reported once, to abort the run, instead of surfacing as one blocked step
- * per test. Adapters are shared across every agent that holds the same
- * model instance.
- */
+/** Cache adapters by model identity. Callers choose the cache lifetime and failure policy. */
 
 import type { ModelAdapter } from '../agent/model/adapter.ts';
 import { answeringExecutor, createExecutorJudge } from '../agent/model/executor-judge.ts';
@@ -14,7 +7,7 @@ import type { ExecutorAttempt } from '../agent/executor.ts';
 import type { ResolvedAgentConfig, ResolvedModel } from '../config/agent.ts';
 import { classifyError, type E2EError } from '../internal/errors.ts';
 
-export class WorkerModels {
+export class ModelAdapters {
   private readonly adapters = new Map<unknown, ModelAdapter>();
   private readonly checked = new Set<ResolvedAgentConfig>();
   private failure: E2EError | undefined;

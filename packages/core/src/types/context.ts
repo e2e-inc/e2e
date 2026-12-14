@@ -1,7 +1,7 @@
 /** Contexts shared by programs and the test runner. */
-import type { AnyEngineExtension, Engine } from '../engine/index.ts';
+import type { Engine } from '../engine/index.ts';
 import type { ActionOptions, Agent, App, Screen, ScreenMatcher, WindowScreen } from '../types.ts';
-import type { EngineContextOf } from './fixtures.ts';
+import type { engineExtension, engineSurfaceTypes } from '../internal/brands.ts';
 
 /** One isolated client of the app, with its own screen, agent, and lifecycle. */
 export interface ContextBase<Platform extends string = string, Metadata = object> extends AsyncDisposable {
@@ -24,7 +24,7 @@ export interface ContextBase<Platform extends string = string, Metadata = object
   readonly screen: Screen;
   /**
    * Cancels outstanding calls on this context and closes it. Other contexts
-   * stay open. The last context of a launch releases the shared worker.
+   * stay open. A one-off launch also releases its engine.
    * Repeated calls return the same promise, including any rejection.
    * Cleanup failures are reported together in an `AggregateError`.
    */
@@ -43,14 +43,9 @@ export interface ContextStorage {
   clear(): Promise<void>;
 }
 
-/** What `context.create()` takes. */
+/** Inputs that vary between clients of a prepared engine. */
 export interface ContextOptions {
-  /**
-   * What scopes the context's replay recordings: 1 through 64 ASCII
-   * letters, numbers, "_", "-", or "."; never `default` or `video`. Left
-   * out, a test assigns context-1, context-2, and so on. A standalone
-   * context shares the first context's recordings.
-   */
+  /** Distinguishes replay recordings for different clients. */
   readonly name?: string | undefined;
   /** Storage `context.storage.get()` read on a context of the same engine and app, restored into the new context. */
   readonly storage?: Blob | undefined;
@@ -58,21 +53,35 @@ export interface ContextOptions {
   readonly signal?: AbortSignal | undefined;
 }
 
+type ExtensionOf<E> = E extends { readonly [engineExtension]?: infer X } ? NonNullable<X> : {};
+type Member<X, K extends string> = X extends Record<K, infer V extends object> ? V : {};
+type FromHooks<X> = Member<X, 'context'> & {
+  readonly metadata: Member<X, 'metadata'>;
+  readonly app: App & Member<X, 'app'>;
+  readonly screen: Screen
+    & (X extends { screen(...args: never[]): infer S } ? S : {})
+    & (X extends { keyboard(...args: never[]): infer K } ? { readonly keyboard: K } : {});
+};
+
+type Surface<E> = ExtensionOf<E> extends { readonly [engineSurfaceTypes]?: infer S } ? NonNullable<S> : never;
+
+export type EnginePlatformOf<E> = E extends { readonly platform: infer P extends string } ? P : string;
+export type SupportsMultipleContexts<E> = [Surface<E>] extends [never] ? true : Surface<E> extends { multiContext: false } ? false : true;
+
+/** Explicit context for a typed engine, otherwise infer the members returned by extend(). */
+export type EngineContextOf<E> = E extends unknown
+  ? { readonly platform: EnginePlatformOf<E> } & ([Surface<E>] extends [never]
+    ? ContextBase & FromHooks<ExtensionOf<E>>
+    : Surface<E> extends { context: infer C extends ContextBase } ? C : ContextBase)
+  : never;
+
 /** An engine with or without typed extensions. */
-export type LaunchEngine = Engine<unknown, string, AnyEngineExtension>;
+export type LaunchEngine = Engine<unknown, string>;
 
 /**
- * The context returned by `launch()`. Pass the engine type to keep its
- * platform, metadata, app, screens, and engine-specific methods on siblings.
+ * A single isolated client returned by launch().
  */
-export type Context<E extends LaunchEngine = LaunchEngine> = E extends LaunchEngine ? ContextBase & EngineContextOf<E> & {
-  /**
-   * Opens another context on the same worker with storage of its own.
-   * For parallel calls, use `Promise.allSettled` and close each context
-   * that opened, even if another call failed.
-   */
-  create(options?: ContextOptions): Promise<Context<E>>;
-} : never;
+export type Context<E extends LaunchEngine = LaunchEngine> = EngineContextOf<E>;
 
 /** Screen operations shared by launched and test contexts on windowed engines. */
 export interface WindowScreens<S extends WindowScreen> {
@@ -98,5 +107,4 @@ export interface WindowScreens<S extends WindowScreen> {
 /** A launched context whose engine addresses individual tabs or windows. */
 export interface WindowContext<S extends WindowScreen = WindowScreen> extends Context, WindowScreens<S> {
   readonly screen: S;
-  create(options?: ContextOptions): Promise<this>;
 }

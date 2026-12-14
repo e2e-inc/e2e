@@ -1,17 +1,12 @@
-/**
- * The output directory and the end of a host with a session on it, as a
- * `launch()` worker (`core/launch.ts`) and a context `context.create()` makes
- * (`made-contexts.ts`) share them, so the order of the cleanup lives once.
- */
+/** Shared output and cleanup for standalone sessions. */
 
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { classifyError, E2EError, serializeError, type SerializedError } from '../internal/errors.ts';
-import type { SessionVideo } from './records.ts';
 import { processSecrets } from './secrecy.ts';
 import type { StandaloneHost } from './standalone.ts';
-import type { StandaloneAttempt } from './standalone-attempt.ts';
+import type { AutomationSession } from './automation-session.ts';
 
 /** One failure closing found, as an `AggregateError` of them is thrown from. */
 export type ClosingFailure = Pick<SerializedError, 'category' | 'code' | 'message'>;
@@ -23,7 +18,7 @@ export interface HostOutput {
   remove(): Promise<void>;
 }
 
-function cleanupFailure(cause: unknown): ClosingFailure {
+export function cleanupFailure(cause: unknown): ClosingFailure {
   return serializeError(classifyError(cause), { phase: 'cleanup', redact: processSecrets.redact });
 }
 
@@ -47,32 +42,12 @@ export async function openWithOutput<Opened>(given: string | undefined, prefix: 
 }
 
 /** Ends a `launch()` context's session: `closers` in order, then its attempt. Returns what it found. */
-export async function closeSession(attempt: Pick<StandaloneAttempt, 'close'>, closers: readonly (() => Promise<void>)[]): Promise<ClosingFailure[]> {
+export async function closeSession(attempt: Pick<AutomationSession, 'close'>, closers: readonly (() => Promise<void>)[]): Promise<ClosingFailure[]> {
   const errors: ClosingFailure[] = [];
   for (const closer of closers) {
     try { await closer(); } catch (cause) { errors.push(cleanupFailure(cause)); }
   }
   errors.push(...await attempt.close());
-  return errors;
-}
-
-/** What the session of a context a test made hands the test as it closes. */
-export interface ClosingHandoff {
-  /** Waits for the screenshots, recordings, and downloads still being handed on. */
-  settleScreenshots(): Promise<void>;
-  /** Hands on the videos the session recorded. */
-  videos(recordings: readonly SessionVideo[]): Promise<void>;
-}
-
-/**
- * Ends the session of a context a test made: its attempt, then the
- * screenshots and the videos it hands the test, which must hold its copies
- * before the host removes the originals. Returns what it found.
- */
-export async function closeGuestSession(attempt: Pick<StandaloneAttempt, 'close' | 'videos'>, guest: ClosingHandoff): Promise<ClosingFailure[]> {
-  const errors: ClosingFailure[] = [...await attempt.close()];
-  try { await guest.settleScreenshots(); } catch (cause) { errors.push(cleanupFailure(cause)); }
-  try { await guest.videos(attempt.videos()); } catch (cause) { errors.push(cleanupFailure(cause)); }
   return errors;
 }
 

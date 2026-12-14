@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assignPorts } from '@e2e-dev/core/lib/config/resolve';
+import { assignPorts } from '../../src/config/project.ts';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
 import { stubEngine } from '../helpers/fake-engine.ts';
 import { declaredCommands } from '@e2e-dev/core/lib/run/declared-processes';

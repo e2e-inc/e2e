@@ -3,16 +3,16 @@
 import { staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
 import { ConfigurationError, CollectionError, recordedText, truncateUtf8 } from '@e2e-dev/core/lib/internal/errors';
 import { resultId } from '@e2e-dev/core/lib/internal/ids';
-import { expectedFailureOption } from '@e2e-dev/core/lib/internal/expected-failure';
+import { expectedFailureOption } from '../internal/expected-failure.ts';
 import { didYouMean, suggestionNote } from '@e2e-dev/core/lib/internal/suggest';
-import type { ResolvedConfig, ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
 import { attemptKeep, attemptVideo, pairRecording, type AttemptRecordings } from '@e2e-dev/core/lib/internal/recording-modes';
 import type { RecordingMode } from '@e2e-dev/core/lib/types';
 import type { TestOptions } from '../types/test.ts';
 import { excludingEntry, type Collection, type CollectedTest, type UncollectedFile } from './collect.ts';
 import { assertFixtureUse } from './fixture-use.ts';
 import { groupChain, type ModuleRegistration } from './registry.ts';
-import { isOffTarget, type SkipInfo } from '@e2e-dev/core/lib/run/records';
+import { isOffTarget, type SkipInfo } from '../run/records.ts';
 
 export interface ResolvedTestOptions {
   readonly timeout: number;

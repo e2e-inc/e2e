@@ -1,11 +1,12 @@
 /** The `expect` config key: the defaults of the matchers. */
 
-import { ConfigurationError } from '../internal/errors.ts';
-import type { ImageTolerance } from '../internal/image.ts';
-import { isPlainObject, rejectUnknownKeys } from '../internal/options.ts';
-import type { PassOptions, ProjectConfig } from '../types.ts';
-import { resolveScreenshotTolerance } from './screenshot-tolerance.ts';
-import { checkIntervals, DEFAULT_PASS_OPTIONS, describeValue, timerMs } from './validate.ts';
+import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
+import type { ImageTolerance } from '@e2e-dev/core/lib/internal/image';
+import { isPlainObject, rejectUnknownKeys } from '@e2e-dev/core/lib/internal/options';
+import type { PassOptions } from '@e2e-dev/core/lib/types';
+import type { ProjectConfig } from '../types/project.ts';
+import { resolveScreenshotTolerance } from '@e2e-dev/core/lib/config/screenshot-tolerance';
+import { checkIntervals, DEFAULT_PASS_OPTIONS, describeValue, timerMs } from '@e2e-dev/core/lib/config/validate';
 
 /** The `expect` config with every default filled in. */
 export interface ResolvedExpectConfig {

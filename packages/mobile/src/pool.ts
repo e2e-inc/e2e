@@ -14,7 +14,7 @@
  * lists (`claimedBy`) and refuses to hand over. `prepareLocal` binds one
  * device per worker, skips or moves off a device another session holds,
  * warms each once per run before any worker exists, and hands each worker
- * its `MobileWorkerData`. What it returns closes the sessions it warmed. A
+ * its `MobileResource`. What it returns closes the sessions it warmed. A
  * worker that opens a second handle takes another free device with `acquire`.
  */
 
@@ -27,7 +27,7 @@ import {
   deviceLabel,
   deviceSelection,
   readsAsDeviceId,
-  type MobileWorkerData,
+  type MobileResource,
   type PoolPrepareInfo,
   type SlotBinding,
 } from './bindings.ts';
@@ -102,8 +102,7 @@ export async function bindConfiguredDevices(
 
 /**
  * `binding` selecting the device by `deviceId` instead of its name. The key
- * is dropped, never left `undefined`: a binding is worker data, which crosses
- * as JSON and refuses an `undefined` value.
+ * is dropped because a device binding must survive JSON serialization.
  */
 function byId(binding: SlotBinding, deviceId: string): SlotBinding {
   const { device: _name, ...rest } = binding;
@@ -234,8 +233,8 @@ class BootedDevices implements LocalSource {
  * when none is free and other slots remain.
  */
 class TakenDevice extends Error {
-  /** The worker data of a slot that keeps its device when none other is free (`passing`). */
-  kept: MobileWorkerData | undefined;
+  /** The resource of a slot that keeps its device when none other is free (`passing`). */
+  kept: MobileResource | undefined;
 
   constructor(
     readonly deviceId: string,
@@ -407,7 +406,7 @@ export class DevicePool {
    * that fails part-way closes what it warmed, within 30 seconds, before it
    * rethrows.
    */
-  async prepareLocal(info: PoolPrepareInfo): Promise<EnginePrepareResult<MobileWorkerData>> {
+  async prepareLocal(info: PoolPrepareInfo): Promise<EnginePrepareResult<MobileResource>> {
     const source = this.runSource();
     if (source === undefined) throw new EngineError('ENGINE_FAILURE', 'a device provider\'s target prepares through its leases, not the local pool', { retryable: false });
     const slots = Math.min(info.slots, source.size ?? info.slots);
@@ -415,26 +414,26 @@ export class DevicePool {
     const sessions = new WarmedSessions(info.log);
     const report = { heldDevices: this.options.session === undefined, log: info.log };
     try {
-      const workers = await this.placeAll(sessions, source, { ...info, slots });
-      return { workers, dispose: (options) => closeWarmed(sessions, options, { ...report, rollback: false }) };
+      const resources = await this.placeAll(sessions, source, { ...info, slots });
+      return { resources, dispose: (options) => closeWarmed(sessions, options, { ...report, rollback: false }) };
     } catch (cause) {
       throw await rollback(cause, (options) => closeWarmed(sessions, options, { ...report, rollback: true }), info.log);
     }
   }
 
   /** Places and warms every slot in order, moving a slot whose device another session holds. */
-  private async placeAll(sessions: WarmedSessions, source: LocalSource, info: PoolPrepareInfo): Promise<MobileWorkerData[]> {
+  private async placeAll(sessions: WarmedSessions, source: LocalSource, info: PoolPrepareInfo): Promise<MobileResource[]> {
     const bindings = [...(await source.bind(info))];
     const own = new Set(bindings.map((_, slot) => this.sessionFor(info.runId, slot, info.targetName)));
     const taken = new Set<string>();
-    const workers: MobileWorkerData[] = [];
+    const resources: MobileResource[] = [];
     let slot = 0;
     // Each refusal adds a device `candidates` never returns, so a slot runs out of devices rather than looping.
     while (slot < bindings.length) {
       // A configured name resolves to its id only in `place`; both mark the refused device.
       const configured = deviceKey(bindings[slot]!);
       try {
-        workers[slot] = await this.place(sessions, slot, bindings, info);
+        resources[slot] = await this.place(sessions, slot, bindings, info);
         slot++;
       } catch (cause) {
         if (!(cause instanceof TakenDevice)) throw cause;
@@ -451,7 +450,7 @@ export class DevicePool {
           bindings[slot] = next;
         } else if (cause.passing && cause.kept !== undefined) {
           info.log(`slot ${slot} keeps ${cause.deviceId}: no other device is free, and the claim ends with its command, so the worker's start tries it again`);
-          workers[slot] = cause.kept;
+          resources[slot] = cause.kept;
           slot++;
         } else if (bindings.length > 1) {
           bindings.splice(slot, 1);
@@ -465,9 +464,9 @@ export class DevicePool {
         }
       }
     }
-    const reservedDevices = workers.map((worker) => deviceKey(worker.binding)).filter((id): id is string => id !== undefined);
-    if (reservedDevices.length === 0) return workers;
-    return workers.map((worker) => ({ ...worker, reservedDevices }));
+    const reservedDevices = resources.map((resource) => deviceKey(resource.binding)).filter((id): id is string => id !== undefined);
+    if (reservedDevices.length === 0) return resources;
+    return resources.map((resource) => ({ ...resource, reservedDevices }));
   }
 
   /**
@@ -475,25 +474,25 @@ export class DevicePool {
    * the slot, then the device warmed. A local device another agent-device
    * session refuses is a `TakenDevice`.
    */
-  private async place(sessions: WarmedSessions, slot: number, bindings: SlotBinding[], info: PoolPrepareInfo): Promise<MobileWorkerData> {
+  private async place(sessions: WarmedSessions, slot: number, bindings: SlotBinding[], info: PoolPrepareInfo): Promise<MobileResource> {
     let binding = bindings[slot]!;
     if (binding.deviceId === undefined) {
       binding = await this.identify(binding, info.signal, info.log);
       bindings[slot] = binding;
     }
     const session = this.sessionFor(info.runId, slot, info.targetName);
-    const worker: MobileWorkerData = { binding: obj({ ...binding, session }), session, runId: info.runId, targetName: info.targetName };
+    const resource: MobileResource = { binding: obj({ ...binding, session }), session, runId: info.runId, targetName: info.targetName };
     try {
       await this.warm(sessions, slot, bindings.length, binding, session, info);
     } catch (cause) {
       if (cause instanceof TakenDevice) {
         // Only a refused slot moves; any other failure leaves its session to the bounded rollback.
-        if (cause.passing) cause.kept = worker;
+        if (cause.passing) cause.kept = resource;
         else await sessions.abandon(session, info.signal);
       }
       throw cause;
     }
-    return worker;
+    return resource;
   }
 
   /**
