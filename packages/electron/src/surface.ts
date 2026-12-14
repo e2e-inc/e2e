@@ -600,7 +600,7 @@ export class ElectronSurface {
   private async windowTitle(window: AppWindow, operation: EngineCall): Promise<string> {
     const startedMs = Date.now();
     const timeoutMs = Math.max(TITLE_FLOOR_MS, operation.timeoutMs);
-    const document = await answerWithin(window.page.title(), Math.min(TITLE_MS, timeoutMs));
+    const document = this.windowList.isCrashed(window) ? undefined : await answerWithin(window.page.title(), Math.min(TITLE_MS, timeoutMs));
     if (document !== undefined && document !== '') return document;
     return (await answerWithin(this.app.windowTitle(window.page), timeoutMs - (Date.now() - startedMs))) ?? '';
   }

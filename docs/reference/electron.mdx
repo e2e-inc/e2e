@@ -805,6 +805,9 @@ await settings.reload();
   the OS window title. If the renderer does not answer before the action
   timeout, the read fails with `ACTION_FAILED`. A local file outside the
   app directory fails with `POLICY_DENIED`.
+- After a renderer crash, `context.screens({ title })` can still find the
+  window by its OS title. Both `screen.title()` and `toHaveTitle()` fail
+  with `APP_NOT_OPEN` until the renderer reloads.
 - `evaluate()` runs `fn` in the window's page, where the app's own globals
   are. It follows the rules of [`app.evaluate`](#evaluate): `fn` is sent
   as text, and `arg` and the result are plain JSON.
