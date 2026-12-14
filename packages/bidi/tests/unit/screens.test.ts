@@ -382,6 +382,19 @@ describe('BidiSurface screens', () => {
     }
   });
 
+  it('discards a stalled initial tab when the engine deadline wins before the caller aborts', async () => {
+    const fake = fakeBrowser();
+    const surface = await started(fake);
+    await surface.closeScreen(FIRST_SCREEN, operation());
+    fake.answers.set('browsingContext.navigate', () => deferred<Answer>().promise);
+    await expect(surface.openApp({}, operation(100))).rejects.toThrow();
+    expect(fake.calls('browsingContext.navigate')).toHaveLength(1);
+    expect(surface.openTabs()).toHaveLength(0);
+    fake.answers.delete('browsingContext.navigate');
+    await surface.openApp({}, operation());
+    expect(surface.openTabs()).toHaveLength(1);
+  });
+
   it('opens a first, shown tab for a navigation that names the first screen or none when no tab is open', async () => {
     for (const screen of [FIRST_SCREEN, undefined]) {
       const fake = fakeBrowser();

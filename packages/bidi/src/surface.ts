@@ -456,10 +456,13 @@ export class BidiSurface implements EngineDisposable {
 
   /** The caller's budget includes queue admission. The queue retains ownership of a dispatched mutation. */
   private mutate(call: EngineCall, label: string, work: (budget: Budget) => Promise<void>): Promise<void> {
-    return withBudget(call, label, (budget) => this.lifecycle.run(() => {
+    // Our deadline can fire before the caller's timer. A stalled first navigation must release its tab in either case.
+    const end = new AbortController();
+    const signal = AbortSignal.any([call.signal, end.signal]);
+    return withBudget({ ...call, signal }, label, (budget) => this.lifecycle.run(() => {
       budget.check();
       return work(budget);
-    }, call.signal));
+    }, signal)).finally(() => end.abort());
   }
 
   /** Activate the first tab or open the configured URL, keeping this user context on restart. */
@@ -530,10 +533,11 @@ export class BidiSurface implements EngineDisposable {
         const dropUncommitted = (): void => {
           if (tab.needsNavigation) this.tabs.drop(tab);
         };
-        if (tab.needsNavigation) call.signal.addEventListener('abort', dropUncommitted, { once: true });
+        const { signal } = budget.call;
+        if (tab.needsNavigation) signal.addEventListener('abort', dropUncommitted, { once: true });
         try {
           const navigate = () => budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait }));
-          await (tab.needsNavigation ? raceAbort(navigate, call.signal, 'initial navigation') : navigate());
+          await (tab.needsNavigation ? raceAbort(navigate, signal, 'initial navigation') : navigate());
           budget.check();
           tab.needsNavigation = false;
         } catch (cause) {
@@ -543,7 +547,7 @@ export class BidiSurface implements EngineDisposable {
           }
           throw unreachable(cause);
         } finally {
-          call.signal.removeEventListener('abort', dropUncommitted);
+          signal.removeEventListener('abort', dropUncommitted);
         }
         tab.keyboard.reset();
         tab.mouse.reset();
