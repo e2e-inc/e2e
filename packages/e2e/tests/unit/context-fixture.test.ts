@@ -9,6 +9,7 @@ import type { ScreenshotContext } from '@e2e-dev/core/lib/run/screenshots';
 import { expect as check } from '../../src/expect/index.ts';
 import { parseScreenshotCall } from '../../src/expect/screenshot-call.ts';
 import { ATTEMPT_TARGET, attemptFixtures } from '../helpers/attempt-fixtures.ts';
+import { snapshot } from '../helpers/snapshot.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
 import { openEngineSession } from '../helpers/engine-session.ts';
 import { createFakeEngine, startWith, type FakeEngineBehavior, type FakeEngineHandle, type FakeHandle } from '../helpers/fake-engine.ts';
@@ -656,18 +657,22 @@ describe('engine members', () => {
     await expect(fixtures.app.open({ timeout: 25 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 
-  it('keeps custom messages on page screen matchers and their negations', async () => {
+  it('keeps custom messages on browser matchers and their negations', async () => {
     const engine = defineEngine({
       name: 'reader', platform: 'reader', version: '1.0.0',
       start: startWith({
-        page: {
+        observe: async () => snapshot([]),
+        screens: {
+          list: async () => [],
+          focus: async () => undefined,
+          close: async () => undefined,
           url: async () => 'https://app.test/home',
           title: async () => 'Home',
         },
       }),
     });
     const { fixtures } = await attemptFixtures(engine);
-    const assertion = check(fixtures.screen as unknown as import('@e2e-dev/core/lib/types').PageScreen, 'checkout');
+    const assertion = check(fixtures.screen as unknown as WindowScreen & { url(): Promise<string> }, 'checkout');
     await expect(assertion.toHaveTitle('Settings', { timeout: 25 })).rejects.toMatchObject({
       code: 'ASSERTION_FAILED',
       message: expect.stringMatching(/^checkout: expect\.toHaveTitle failed/),

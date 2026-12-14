@@ -357,7 +357,9 @@ await popup.close();
 
 #### `screen.title`
 
-The document title or window title. If the app isn't open, `title()` fails
+The document title or window title. On web and Electron, the read
+targets only this screen. A renderer that misses the action timeout causes
+`ACTION_FAILED`. If the app isn't open, `title()` fails
 with `APP_NOT_OPEN`. If the app is open but this screen has closed, it
 fails with `ACTION_FAILED`.
 

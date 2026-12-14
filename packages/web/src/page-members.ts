@@ -22,7 +22,7 @@ import type { ActionOptions } from '@e2e-dev/core';
 import type { Page } from 'playwright-core';
 import { classifyInputError } from './actions.ts';
 import { compileEvaluation, decodeEvaluation, pageFunctionSource } from './evaluation.ts';
-import { readUrl, waitForUrlStep } from './page-reads.ts';
+import { waitForUrlStep } from './page-reads.ts';
 import type { FrameScreen, WebExtension, WebKeyboard, WebMouse, WebScreenMembers, WebTypeOptions } from './fixtures.ts';
 import { frameNode, selectorNode } from './locators.ts';
 import { pageScriptFailure, traverseHistory } from './support.ts';
@@ -32,8 +32,6 @@ import type { TabTarget } from './tab-target.ts';
 
 /** The event a navigation waits for. */
 export type NavigationEvent = 'load' | 'domcontentloaded' | 'networkidle';
-
-type PageMembers = Pick<WebScreenMembers, 'url' | 'evaluate'>;
 
 /** Resolves a URL a test wrote against the app's: relative to `app.url` on the run's port, refused for a scheme or a file the harness refuses. */
 export function urlResolver(app: EngineApp): (url: string) => string {
@@ -47,8 +45,8 @@ function requireSelector(method: string, selector: unknown): string {
   return selector;
 }
 
-/** Evaluate code and read the URL on the named tab. */
-function pageMembers(surface: PlaywrightSurface, step: EngineStepFactory): PageMembers {
+/** Evaluate code on the named tab. */
+function evaluation(surface: PlaywrightSurface, step: EngineStepFactory): WebScreenMembers['evaluate'] {
   const evaluate = step({ name: 'screen.evaluate' }, async (call, fn: string | ((arg?: never) => JsonValue | Promise<JsonValue>), arg?: JsonValue): Promise<JsonValue> => {
     const source = typeof fn === 'string' ? fn : pageFunctionSource(fn);
     validateJsonValue(arg, 'evaluate argument');
@@ -71,10 +69,7 @@ function pageMembers(surface: PlaywrightSurface, step: EngineStepFactory): PageM
     }));
     return decodeEvaluation(report) as JsonValue;
   });
-  return {
-    url: step({ name: 'screen.url' }, (call) => readUrl(surface, call)),
-    evaluate: evaluate as PageMembers['evaluate'],
-  };
+  return evaluate as WebScreenMembers['evaluate'];
 }
 
 /** Validates the load event before starting navigation. */
@@ -209,7 +204,7 @@ function tabMouse(surface: PlaywrightSurface, step: EngineStepFactory): WebMouse
  */
 export function screenHooks(surface: PlaywrightSurface, resolveUrl: (url: string) => string) {
   return {
-    screen: (screen: ScreenScope, _info, step): Omit<WebScreenMembers, 'keyboard'> => ({
+    screen: (screen: ScreenScope, _info, step): Omit<WebScreenMembers, 'url' | 'keyboard'> => ({
       ...screenMembers(surface, screen, step),
       waitForURL: waitForUrlStep(surface, step, resolveUrl),
     }),
@@ -218,9 +213,9 @@ export function screenHooks(surface: PlaywrightSurface, resolveUrl: (url: string
 }
 
 /** The page members of one screen, on that screen's tab whichever one is shown: its page calls, `reload` and `forward`, mouse, and selector queries. */
-export function screenMembers(surface: PlaywrightSurface, screen: ScreenScope, step: EngineStepFactory): Omit<WebScreenMembers, 'keyboard' | 'waitForURL'> {
+export function screenMembers(surface: PlaywrightSurface, screen: ScreenScope, step: EngineStepFactory): Omit<WebScreenMembers, 'url' | 'keyboard' | 'waitForURL'> {
   return {
-    ...pageMembers(surface, step),
+    evaluate: evaluation(surface, step),
     reload: historyStep(surface, step, 'screen.reload', (page, call) => page.reload({ waitUntil: 'load', timeout: call.timeoutMs })),
     forward: historyStep(surface, step, 'screen.forward', (page, call) => traverseHistory(page, 'forward', surface.browserName, call)),
     mouse: tabMouse(surface, step),

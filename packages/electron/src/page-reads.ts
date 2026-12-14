@@ -10,9 +10,9 @@ import {
   urlMatches,
   waitDeadline,
   type EngineCall,
-  type EnginePage,
 } from '@e2e-dev/core/engine';
 import type { ElectronSurface } from './surface.ts';
+import type { AppWindow } from './windows.ts';
 
 /** One read of a URL wait: whether the condition holds (`undefined` when nothing can be read yet), and what was seen. */
 interface Sample {
@@ -30,38 +30,16 @@ function isPassingWindowError(surface: ElectronSurface, cause: unknown, screen: 
   return cause.retryable || (cause.code === 'INVALID_STATE' && surface.appRunning && !surface.screenCrashed(screen));
 }
 
-/**
- * Document reads for an Electron handle (`EngineSessionHandle.page`).
- * Transient window loading/closing errors while the app still runs are
- * converted to retryable `EngineError`s so the runner's assertion poll keeps
- * waiting until a window answers, the app exits (`APP_NOT_OPEN`), or the
- * assertion deadline expires.
- */
-export function electronPage(surface: ElectronSurface): EnginePage {
-  return {
-    url: async (call) => {
-      try {
-        return surface.waitedScreenWindow(call.screenId).page.url();
-      } catch (cause) {
-        if (isPassingWindowError(surface, cause, call.screenId)) {
-          throw new EngineError('NODE_STALE', 'the window was loading or closing', { retryable: true, cause });
-        }
-        throw cause;
-      }
-    },
-    title: async (call) => {
-      try {
-        const window = surface.waitedScreenWindow(call.screenId);
-        return await surface.currentTitle(window, call);
-      } catch (cause) {
-        if (isPassingWindowError(surface, cause, call.screenId)) {
-          throw new EngineError('NODE_STALE', 'the window was loading or closing', { retryable: true, cause });
-        }
-        throw cause;
-      }
-    },
-    resolveUrl: absoluteUrl,
-  };
+/** Report transient window changes as retryable while the app is running. */
+export async function readWindow(surface: ElectronSurface, call: EngineCall, read: (window: AppWindow) => string | Promise<string>): Promise<string> {
+  try {
+    return await read(surface.waitedScreenWindow(call.screenId));
+  } catch (cause) {
+    if (isPassingWindowError(surface, cause, call.screenId)) {
+      throw new EngineError('NODE_STALE', 'the window was loading or closing', { retryable: true, cause });
+    }
+    throw cause;
+  }
 }
 
 export async function waitForURL(
@@ -83,7 +61,7 @@ export async function waitForURL(
     evaluate: async () => {
       try {
         const url = surface.waitedScreenWindow(engineCall.screenId).page.url();
-        last = { matches: urlMatches(url, wanted, String(wanted)), observed: `URL ${url}` };
+        last = { matches: urlMatches(url, wanted), observed: `URL ${url}` };
       } catch (cause) {
         if (!isPassingWindowError(surface, cause, engineCall.screenId)) throw cause;
         // What the read before it saw stays what the failure reports: this one saw nothing.

@@ -859,8 +859,9 @@ export class BidiSurface implements EngineDisposable {
   }
 
   /** The title of the tab's document. */
-  async titleOf(tab: Tab, call: EngineCall): Promise<string> {
-    return await withBudget(call, 'title', () => this.readTitle(tab));
+  async currentTitle(call: EngineCall): Promise<string> {
+    if (!this.tabs.anyOpen) throw invalidState(NO_TAB_OPEN);
+    return await withBudget(call, 'title', () => this.readTitle(this.tabFor(call)));
   }
 
   private async readTitle(tab: Tab): Promise<string> {

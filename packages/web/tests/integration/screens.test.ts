@@ -136,7 +136,7 @@ describe('screens', () => {
       const step = testStep([], TIMEOUTS, screen);
       const own = screenMembers(handle, createScreen({} as ScreenContext), step);
       return {
-        url: own.url,
+        url: () => handle.screens.url(at(screen)),
         evaluate: own.evaluate,
         locator: (target) => {
           const internals = locatorInternals(own.locator(target));

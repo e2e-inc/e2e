@@ -128,7 +128,7 @@ export function checkIntersection(value: ViewportIntersection, engineName: strin
 }
 
 /** The members of a handle that group a capability's methods or kinds: each an object when declared. */
-const CAPABILITY_GROUPS = ['actions', 'pointerActions', 'keyboard', 'screens', 'page', 'storage', 'artifacts'] as const satisfies readonly (keyof EngineSessionHandle)[];
+const CAPABILITY_GROUPS = ['actions', 'pointerActions', 'keyboard', 'screens', 'storage', 'artifacts'] as const satisfies readonly (keyof EngineSessionHandle)[];
 
 /**
  * What is wrong with the members an opened handle declares, or undefined:
@@ -165,7 +165,6 @@ export function handleShapeProblem(handle: EngineSessionHandle): string | undefi
   const groups: readonly (readonly [string, object | undefined, readonly string[]])[] = [
     ['keyboard', handle.keyboard, ['type', 'press']],
     ['screens', handle.screens, ['list', 'focus', 'close']],
-    ['page', handle.page, ['url', 'title']],
     ['storage', handle.storage, ['get', 'set']],
     ['artifacts', handle.artifacts, ['screenshot']],
   ];
@@ -173,7 +172,9 @@ export function handleShapeProblem(handle: EngineSessionHandle): string | undefi
     const missing = group === undefined ? undefined : required.find((method) => !fn((group as Record<string, unknown>)[method]));
     if (missing !== undefined) return `declares ${name} without ${name}.${missing}()`;
   }
-  if (handle.page?.resolveUrl !== undefined && !fn(handle.page.resolveUrl)) return 'declares page.resolveUrl as a non-function';
+  for (const key of ['open', 'url', 'title'] as const) {
+    if (handle.screens?.[key] !== undefined && !fn(handle.screens[key])) return `declares screens.${key} as a non-function`;
+  }
   if (handle.screens !== undefined && !fn(handle.observe)) return 'declares screens without observe';
   if (handle.artifacts?.startVideo !== undefined && (!fn(handle.artifacts.startVideo) || !fn(handle.artifacts.stopVideo))) return 'must give artifacts.startVideo and stopVideo as functions';
   if (handle.measureViewportIntersection !== undefined) {

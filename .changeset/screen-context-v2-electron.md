@@ -35,3 +35,5 @@ Replace `context.launch()` or `electron.launch()` with `app.open()`. Use `Electr
 | `absolutePath` on a download from `context.waitForDownload()` | `path`, which is absolute |
 
 Each screen has its own `keyboard`, `mouse`, `evaluate()`, and `waitForURL()`. Call `activate()` to switch the agent to that window. Electron rejects `screen.navigate()` with `UNSUPPORTED_CAPABILITY`.
+
+`screen.title()` reads the selected window. An empty document title falls back to the OS title. A renderer timeout fails with `ACTION_FAILED`, and a local file outside the app directory fails with `POLICY_DENIED`.

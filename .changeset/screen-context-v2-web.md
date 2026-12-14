@@ -24,3 +24,5 @@ For browser assertions, let `expect(screen)` infer its return type. The web engi
 - `FrameScreen` now extends `ScreenScope`. Use the parent screen for navigation and input.
 - Use `path` in place of the removed `absolutePath` on web downloads from `waitForDownload()` and `waitForDownloads()`.
 - On web, `launch(engine, { options })` accepts `WebLaunchOptions` to override `viewport`, `locale`, and `timezoneId` for one context. Use `prepare(web())` to share a browser across launches.
+
+`screen.title()` reads only the selected tab. If the renderer does not answer before the action timeout, the read fails with `ACTION_FAILED`.

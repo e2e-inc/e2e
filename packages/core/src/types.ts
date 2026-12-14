@@ -720,12 +720,6 @@ export interface LogStream<T> {
   subscribe(listener: (entry: T) => void, options?: { readonly signal?: AbortSignal }): () => void;
 }
 
-/** A browser tab or an Electron window backed by a web document. */
-export interface PageScreen extends WindowScreen {
-  /** Returns the screen's current URL. */
-  url(): Promise<string>;
-}
-
 /** Picks screens by what a user sees of them. */
 export interface ScreenMatcher {
   /** A string matches the whole title; a RegExp tests it. */

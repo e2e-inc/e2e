@@ -1156,7 +1156,7 @@ type NotAny<T> = 0 extends 1 & T ? never : T;
 
 export interface ExpectCall {
   <L extends Locator>(actual: NotAny<L>, message?: string): AsyncExpectation;
-  <S extends PageScreen>(actual: NotAny<S>, message?: string): PageScreenExpectation;
+  <S extends WindowScreen & { url(): Promise<string> }>(actual: NotAny<S>, message?: string): BrowserScreenExpectation;
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
   <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F>;
   <T>(actual: T, message?: string): ValueExpectation<T>;
@@ -1164,7 +1164,7 @@ export interface ExpectCall {
 
 export interface SoftExpectCall {
   <L extends Locator>(actual: NotAny<L>, message?: string): AsyncExpectation;
-  <S extends PageScreen>(actual: NotAny<S>, message?: string): PageScreenExpectation;
+  <S extends WindowScreen & { url(): Promise<string> }>(actual: NotAny<S>, message?: string): BrowserScreenExpectation;
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
   <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F, SoftValueExpectation<F>>;
   <T>(actual: T, message?: string): SoftValueExpectation<T>;
@@ -1241,11 +1241,11 @@ export interface ScreenshotOptions {
 }
 ```
 
-### `PageScreenExpectation`
+### `BrowserScreenExpectation`
 
 ```ts
-export interface PageScreenExpectation extends ScreenExpectation {
-  readonly not: PageScreenExpectation;
+export interface BrowserScreenExpectation extends ScreenExpectation {
+  readonly not: BrowserScreenExpectation;
   toHaveURL(expected: string | RegExp, options?: { ignoreCase?: boolean; timeout?: number }): Promise<void>;
   toHaveTitle(expected: TextMatch, options?: { timeout?: number }): Promise<void>;
   toHaveClass(target: Locator, expected: TextMatch, options?: { timeout?: number }): Promise<void>;

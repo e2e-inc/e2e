@@ -67,8 +67,11 @@ type FromHooks<X> = Member<X, 'context'> & {
 };
 
 type Windows<H, S extends WindowScreen> = H extends { observe: unknown; screens: infer W }
-  ? WindowScreens<S> & { readonly screen: S } & (W extends { open: unknown } ? { newScreen(url?: string): Promise<S> } : {})
+  ? WindowMembers<W, S & (W extends { url: unknown } ? { url(): Promise<string> } : {})>
   : {};
+
+type WindowMembers<W, S extends WindowScreen> =
+  WindowScreens<S> & { readonly screen: S } & (W extends { open: unknown } ? { newScreen(url?: string): Promise<S> } : {});
 
 type Surface<E> = typeof engineSurfaceTypes extends keyof ExtensionOf<E> ? NonNullable<ExtensionOf<E>[typeof engineSurfaceTypes]> : never;
 

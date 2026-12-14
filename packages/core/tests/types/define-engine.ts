@@ -10,7 +10,6 @@ import {
   type ContextBase,
   type Engine,
   type EngineCall,
-  type PageScreen,
   type EngineExtension,
   type EngineExtensionOf,
   type EngineScreenRef,
@@ -64,11 +63,14 @@ defineEngine<undefined, 'win', EngineExtensionOf<Tabs>>({ name: 'win', version: 
 // @ts-expect-error Listing windows alone cannot implement newScreen.
 const noOpen: EngineSessionHandle<EngineExtensionOf<Tabs>> = { observe: observed, screens: listed, dispose };
 void noOpen;
-type PageExtension = EngineExtensionOf<ContextBase & { screen: PageScreen }>;
-declare const pageMembers: PageExtension;
-// @ts-expect-error Page screens need the document reads their matchers use.
-const noPage: EngineSessionHandle<PageExtension> = { observe: observed, screens: listed, extend: () => pageMembers, dispose };
-void noPage;
+type WithUrl = EngineExtensionOf<ContextBase & { screen: WindowScreen & { url(): Promise<string> } }>;
+// @ts-expect-error A context declaring screen.url() needs screens.url on every handle.
+const noUrl: EngineSessionHandle<WithUrl> = { observe: observed, screens: listed, dispose };
+const withUrl: EngineSessionHandle<WithUrl> = { observe: observed, screens: { ...listed, url: async () => 'about:blank' }, dispose };
+type CustomUrl = EngineExtensionOf<ContextBase & { screen: WindowScreen & { readonly url: string } }>;
+// @ts-expect-error A custom URL property still needs a screen extension.
+const missingUrlProperty: CustomUrl = {};
+void [noUrl, withUrl, missingUrlProperty];
 const listOnly = defineEngine({
   name: 'windows', version: '1', platform: 'win',
   start: async () => ({ open: async () => ({ observe: observed, screens: listed, dispose }), dispose }),
@@ -84,6 +86,10 @@ void windows.screens();
 // @ts-expect-error The handle does not guarantee opening new windows.
 void windows.newScreen();
 void pages.newScreen();
+void pages.screen.url();
+void pages.newScreen().then((screen) => screen.url());
+// @ts-expect-error Listing windows alone does not supply URL reads.
+void windows.screen.url();
 
 // Windowed screen extensions still require extra screen members and custom keyboard hooks with contextual param types.
 interface CustomWindowScreen extends WindowScreen {

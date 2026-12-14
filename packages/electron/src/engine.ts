@@ -26,7 +26,7 @@ import {
   type EngineRuntime,
 } from '@e2e-dev/core/engine';
 import { electronExtension } from './electron.ts';
-import { electronPage } from './page-reads.ts';
+import { readWindow } from './page-reads.ts';
 import { appPathProblem, describeExecutable, ensureElectronBinary, installedVersion, resolveExecutable } from './executable.ts';
 import type { ElectronExtension } from './fixtures.ts';
 import { checkCwd, checkLaunchArguments, electronApp, resolveOptions, type ElectronOptions, type ResolvedElectronOptions } from './options.ts';
@@ -141,10 +141,11 @@ export function electronHandle(surface: ElectronSurface): EngineSessionHandle<El
     // No `open`: only the app opens a window.
     screens: {
       list: (call) => surface.screens(call),
+      url: (call) => readWindow(surface, call, (window) => window.page.url()),
+      title: (call) => readWindow(surface, call, (window) => surface.currentTitle(window, call)),
       focus: async ({ id }, call) => surface.activateWindow(surface.screenWindow(id), call),
       close: async ({ id }, call) => surface.closeWindow(surface.screenWindow(id), call),
     },
-    page: electronPage(surface),
     artifacts: {
       // Chromium paints the whole page past the viewport, and the masks with it.
       screenshot: (screenshotOptions, call) => surface.screenshot(screenshotOptions, call),

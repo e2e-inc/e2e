@@ -114,7 +114,7 @@ describe('operations on a hung page', () => {
   it('ends page title reads on a stuck page at the call budget', async () => {
     await start();
     await freeze();
-    const title = await bounded(() => handle.page.title(operation()));
+    const title = await bounded(() => handle.screens.title(operation()));
     expect(title.error).toMatchObject({ code: 'OPERATION_TIMEOUT' });
   });
 

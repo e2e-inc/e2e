@@ -606,13 +606,15 @@ export class ElectronSurface {
   }
 
   /**
-   * The title `expect(screen).toHaveTitle` polls: the document's, read
+   * The selected window's document title, read
    * within the operation so a read the deadline cuts off is a timeout and
    * never another title, else the OS window's for a document with none. A
    * window whose renderer crashed is waited on as `readShown` waits on it:
    * briefly, for the app to load it again, and then said to have crashed.
    */
   async currentTitle(window: AppWindow, operation: EngineCall): Promise<string> {
+    const left = this.leftApp(window);
+    if (left !== undefined) throw new ConfigurationError('POLICY_DENIED', left);
     const { page } = window;
     const read = async (): Promise<string> => {
       const document = await page.title();

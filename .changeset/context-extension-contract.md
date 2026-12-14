@@ -26,6 +26,6 @@ Implement `navigate` and `back` on the session handle. Extensions cannot replace
 
 Use `capacity()` for a concurrency limit. An engine reserving devices or browsers receives `demand` in `prepare` and returns `resources`. Each runtime receives one `resource` in `start`. The runner checks reservations for JSON safety before dispatch. Use the opaque `id` from `open` to name external recordings.
 
-For a context that declares `newScreen()`, implement `screens.open` on every handle. Use `Required<EngineScreens>` to preserve that guarantee in TypeScript.
+For a context that declares `newScreen()`, implement `screens.open` on every handle. Implement `screens.url` to provide `screen.url()` and browser matchers. Implement `screens.title` for a direct title read, or core uses the title from `screens.list`.
 
-Replace `expectable` and `assertScreenLocator` with ordinary context or screen reads and `expect.poll()` in tests. For browser matchers implement `page.url` and `page.title` on the handle. The runner handles polling, negation and assertion messages. The internal DOM package drops `describeExpectedUrl`.
+Replace `expectable` and `assertScreenLocator` with ordinary context or screen reads and `expect.poll()` in tests. The runner handles polling, negation and assertion messages. The internal DOM package drops `describeExpectedUrl`.

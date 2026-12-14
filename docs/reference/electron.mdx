@@ -801,8 +801,10 @@ await settings.reload();
 | `reload(options?: ActionOptions)` | `Promise<void>` |
 | `close()` | `Promise<void>` |
 
-- `title()` returns the document's title, or the OS window's when the
-  document has none or does not answer.
+- `title()` returns the document title. If it is empty, the engine reads
+  the OS window title. If the renderer does not answer before the action
+  timeout, the read fails with `ACTION_FAILED`. A local file outside the
+  app directory fails with `POLICY_DENIED`.
 - `evaluate()` runs `fn` in the window's page, where the app's own globals
   are. It follows the rules of [`app.evaluate`](#evaluate): `fn` is sent
   as text, and `arg` and the result are plain JSON.

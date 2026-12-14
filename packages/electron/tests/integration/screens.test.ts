@@ -289,8 +289,8 @@ describe('screens', () => {
     const { handle, call, screens, members } = await launchApp();
     const [first, second] = await screens(3);
     const inSecond = members(second!.id);
-    expect(await inSecond.url()).toBe(second!.location);
-    expect(await members(FIRST_SCREEN).url()).toBe(first!.location);
+    expect(await handle.screens.url(call(second!.id))).toBe(second!.location);
+    expect(await handle.screens.url(call(FIRST_SCREEN))).toBe(first!.location);
     expect(await inSecond.evaluate((suffix: string) => document.title + suffix, '!')).toBe('Second!');
     // A window's page, not the main process.
     expect(await inSecond.evaluate(() => typeof document)).toBe('object');
@@ -303,7 +303,7 @@ describe('screens', () => {
 
     await handle.screens!.close({ id: second!.id }, call());
     await screens(2);
-    await expect(inSecond.url()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    await expect(handle.screens.url(call(second!.id))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     await expect(inSecond.evaluate(() => 1)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     expect((await screens(2)).map(({ focused }) => focused)).toEqual([true, false]);
   });

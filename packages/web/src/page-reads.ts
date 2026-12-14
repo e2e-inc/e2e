@@ -3,12 +3,10 @@
 import {
   pollCondition,
   rejectUnknownOptions,
-  resolveNavigationUrl,
   TestError,
   timeoutOption,
   toTextPattern,
   waitDeadline,
-  type EngineApp,
   type EngineCall,
   type EngineStepFactory,
 } from '@e2e-dev/core/engine';
@@ -54,20 +52,6 @@ async function poll(call: EngineCall, name: string, label: string, read: (call: 
 /** Read the named tab's URL. */
 export function readUrl(surface: PlaywrightSurface, call: EngineCall): Promise<string> {
   return surface.guard(call, 'url', (operation) => surface.onTab(operation, async ({ page }) => page.url()));
-}
-
-/** Resolves an expected `toHaveURL` string against `app.url` (or raises `APP_URL_REQUIRED` for a relative path when none is set). */
-export function resolveExpectedUrl(app: EngineApp, expected: string): string {
-  const baseHref = app.base?.href;
-  if (baseHref !== undefined) {
-    try {
-      return new URL(expected, baseHref).href;
-    } catch {
-      return expected;
-    }
-  }
-  if (URL.canParse(expected)) return new URL(expected).href;
-  return resolveNavigationUrl(expected, app.base).url;
 }
 
 /** Wait for the URL of the named tab to match. */

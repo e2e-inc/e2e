@@ -1,4 +1,4 @@
-/** Runner-owned page assertions (`toHaveURL`, `toHaveTitle`, `toHaveClass`) over `EngineSessionHandle.page`. */
+/** Runner-owned browser assertions (`toHaveURL`, `toHaveTitle`, `toHaveClass`) over `EngineSessionHandle.screens`. */
 
 import { describe, expect, it } from 'vitest';
 import {
@@ -9,13 +9,12 @@ import {
   TestError,
   type EngineCall,
   type EngineEvent,
-  type EnginePage,
   type EngineScreen,
   type EngineSessionHandle,
   type LocatorExpression,
-  type PageScreen,
   type SemanticNode,
 } from '@e2e-dev/core/lib/engine/index';
+import type { WindowScreen } from '@e2e-dev/core/lib/types';
 import { handleShapeProblem } from '@e2e-dev/core/lib/engine/results';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
@@ -25,10 +24,13 @@ import { SoftFailures } from '../../src/expect/soft.ts';
 import { attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { snapshot } from '../helpers/snapshot.ts';
 
-interface FakePageOptions {
+type BrowserScreen = WindowScreen & { url(): Promise<string> };
+
+interface FakeScreenOptions {
   readonly url?: (call: EngineCall) => Promise<string>;
   readonly title?: (call: EngineCall) => Promise<string>;
-  readonly resolveUrl?: EnginePage['resolveUrl'];
+  readonly base?: string;
+  readonly navigate?: boolean;
   readonly locate?: (expression: LocatorExpression, call: EngineCall) => Promise<readonly SemanticNode[]>;
   readonly screens?: readonly EngineScreen[];
   readonly onEvent?: (emit: (event: EngineEvent) => void) => void;
@@ -38,7 +40,7 @@ interface FakePageOptions {
 
 const DEFAULT_BASE = 'http://127.0.0.1:4321/';
 
-async function pageFixture(options: FakePageOptions = {}) {
+async function screenFixture(options: FakeScreenOptions = {}) {
   const calls: { readonly kind: 'url' | 'title' | 'locate'; readonly call: EngineCall }[] = [];
   let emit: (event: EngineEvent) => void = () => undefined;
   const baseScreens: readonly EngineScreen[] = options.screens ?? [
@@ -63,8 +65,6 @@ async function pageFixture(options: FakePageOptions = {}) {
             list: async () => baseScreens,
             focus: async () => undefined,
             close: async () => undefined,
-          },
-          page: {
             url: async (call) => {
               calls.push({ kind: 'url', call });
               return options.url ? await options.url(call) : `${DEFAULT_BASE}home`;
@@ -73,8 +73,8 @@ async function pageFixture(options: FakePageOptions = {}) {
               calls.push({ kind: 'title', call });
               return options.title ? await options.title(call) : 'Home';
             },
-            ...(options.resolveUrl === undefined ? {} : { resolveUrl: options.resolveUrl }),
           },
+          ...(options.navigate && { navigate: async () => undefined }),
           extend: () => ({
             screen: (screen) => ({
               frame: () => scopeScreen(screen, (expression) => ({ kind: 'custom', type: 'frame', value: 'iframe', source: expression })),
@@ -88,6 +88,7 @@ async function pageFixture(options: FakePageOptions = {}) {
     }),
   });
   const result = await attemptFixtures(engine, {
+    ...(options.base && { app: { url: options.base } }),
     config: {
       actionTimeout: options.actionTimeout ?? 30_000,
       assertionTimeout: options.assertionTimeout ?? 500,
@@ -95,7 +96,7 @@ async function pageFixture(options: FakePageOptions = {}) {
   });
   return {
     ...result,
-    screen: result.fixtures.screen as unknown as PageScreen & { frame(): typeof result.fixtures.screen },
+    screen: result.fixtures.screen as unknown as BrowserScreen & { frame(): typeof result.fixtures.screen },
     calls,
     emit: (event: EngineEvent) => emit(event),
   };
@@ -110,17 +111,33 @@ function node(id: string, attributes?: Readonly<Record<string, string>>, secure 
   };
 }
 
-describe('page screen assertions (toHaveURL, toHaveTitle, toHaveClass)', () => {
+describe('browser screen assertions (toHaveURL, toHaveTitle, toHaveClass)', () => {
+  it('uses the same selected screen for direct reads and assertions without recording nested steps', async () => {
+    const { screen, calls, steps } = await screenFixture();
+    expect(await screen.url()).toBe(`${DEFAULT_BASE}home`);
+    expect(await screen.title()).toBe('Home');
+    await check(screen).toHaveURL(`${DEFAULT_BASE}home`);
+    await check(screen).toHaveTitle('Home');
+    expect(calls.map(({ kind }) => kind)).toEqual(['url', 'title', 'url', 'title']);
+    expect(calls.every(({ call }) => call.screenId === FIRST_SCREEN)).toBe(true);
+    expect(steps.all().map(({ api }) => api)).toEqual(['screen.url', 'expect.toHaveURL', 'expect.toHaveTitle']);
+  });
+
+  it('requires an app URL for relative expectations on a navigable screen', async () => {
+    const { screen } = await screenFixture({ navigate: true });
+    await expect(check(screen).toHaveURL('/path')).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
+  });
+
   it('resolves relative URLs, supports ignoreCase and RegExp, and records one assertion step with no nested steps', async () => {
     let currentUrl = `${DEFAULT_BASE}start`;
     let reads = 0;
-    const { screen, steps, calls } = await pageFixture({
+    const { screen, steps, calls } = await screenFixture({
       url: async () => {
         reads += 1;
         if (reads >= 2) currentUrl = `${DEFAULT_BASE}Dashboard?tab=1`;
         return currentUrl;
       },
-      resolveUrl: (expected) => new URL(expected, DEFAULT_BASE).href,
+      base: DEFAULT_BASE,
     });
 
     await check(screen).toHaveURL('/dashboard?tab=1', { ignoreCase: true });
@@ -148,14 +165,8 @@ describe('page screen assertions (toHaveURL, toHaveTitle, toHaveClass)', () => {
   });
 
   it('preserves Electron-style refusal of relative URLs and validates options and patterns', async () => {
-    const { screen } = await pageFixture({
+    const { screen } = await screenFixture({
       url: async () => 'file:///app/index.html',
-      resolveUrl: (expected, api) => {
-        if (!URL.canParse(expected)) {
-          throw new TestError('INVALID_ARGUMENT', `${api} takes an absolute URL or a RegExp, not ${JSON.stringify(expected)}: no base URL`);
-        }
-        return new URL(expected).href;
-      },
     });
 
     await check(screen).toHaveURL('file:///app/index.html');
@@ -183,7 +194,7 @@ describe('page screen assertions (toHaveURL, toHaveTitle, toHaveClass)', () => {
 
   it('retries retryable navigation/window errors on title and URL reads and fails immediately on non-retryable INVALID_STATE', async () => {
     let attempts = 0;
-    const { screen } = await pageFixture({
+    const { screen } = await screenFixture({
       title: async () => {
         attempts += 1;
         if (attempts < 3) throw new EngineError('NODE_STALE', 'the window was loading or closing', { retryable: true });
@@ -194,7 +205,7 @@ describe('page screen assertions (toHaveURL, toHaveTitle, toHaveClass)', () => {
     await check(screen).toHaveTitle('Loaded Title');
     expect(attempts).toBe(3);
 
-    const closed = await pageFixture({
+    const closed = await screenFixture({
       title: async () => {
         throw new EngineError('INVALID_STATE', 'the app is not running', { retryable: false });
       },
@@ -203,7 +214,7 @@ describe('page screen assertions (toHaveURL, toHaveTitle, toHaveClass)', () => {
       code: 'APP_NOT_OPEN',
     });
 
-    const alwaysLoading = await pageFixture({
+    const alwaysLoading = await screenFixture({
       title: async () => {
         throw new EngineError('NODE_STALE', 'the window was loading or closing', { retryable: true });
       },
@@ -214,8 +225,8 @@ describe('page screen assertions (toHaveURL, toHaveTitle, toHaveClass)', () => {
     });
   });
 
-  it('bounds hung page reads by the single assertion deadline instead of actionTimeout', async () => {
-    const { screen, calls } = await pageFixture({
+  it('bounds hung screen reads by the single assertion deadline instead of actionTimeout', async () => {
+    const { screen, calls } = await screenFixture({
       actionTimeout: 30_000,
       title: (call) => new Promise((_resolve, reject) => {
         call.signal.addEventListener('abort', () => reject(call.signal.reason), { once: true });
@@ -238,7 +249,7 @@ describe('page screen assertions (toHaveURL, toHaveTitle, toHaveClass)', () => {
 
   it('enforces missing-node semantics under negation, empty vs absent class, ambiguity, secure fields, and screen ownership for toHaveClass', async () => {
     let nodes: readonly SemanticNode[] = [];
-    const { screen, fixtures, steps } = await pageFixture({
+    const { screen, fixtures, steps } = await screenFixture({
       locate: async () => nodes,
     });
     const badge = screen.getByTestId('badge');
@@ -280,7 +291,7 @@ describe('page screen assertions (toHaveURL, toHaveTitle, toHaveClass)', () => {
     });
 
     // Locator from another screen is rejected with INVALID_LOCATOR.
-    const [, second] = await (fixtures.context as unknown as { screens(): Promise<readonly PageScreen[]> }).screens();
+    const [, second] = await (fixtures.context as unknown as { screens(): Promise<readonly BrowserScreen[]> }).screens();
     await expect(check(second!).toHaveClass(badge, 'card')).rejects.toMatchObject({
       code: 'INVALID_LOCATOR',
       message: expect.stringContaining('expect(screen).toHaveClass'),
@@ -290,8 +301,8 @@ describe('page screen assertions (toHaveURL, toHaveTitle, toHaveClass)', () => {
     expect(steps.all().every((step) => step.kind === 'assertion' && step.api.startsWith('expect.'))).toBe(true);
   });
 
-  it('aborts waiting page assertions immediately when a background engine error event arrives', async () => {
-    const { screen, emit } = await pageFixture({
+  it('aborts waiting browser assertions immediately when a background engine error event arrives', async () => {
+    const { screen, emit } = await screenFixture({
       url: async () => `${DEFAULT_BASE}waiting`,
     });
     setTimeout(() => {
@@ -306,8 +317,8 @@ describe('page screen assertions (toHaveURL, toHaveTitle, toHaveClass)', () => {
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
-  it('supports expect.soft on page matchers', async () => {
-    const { screen } = await pageFixture({
+  it('supports expect.soft on browser matchers', async () => {
+    const { screen } = await screenFixture({
       url: async () => `${DEFAULT_BASE}home`,
       title: async () => 'Home',
     });
@@ -335,8 +346,8 @@ describe('page screen assertions (toHaveURL, toHaveTitle, toHaveClass)', () => {
     }
   });
 
-  it('does not expose page matchers on scoped frames or engines without handle.page, and validates handle.page shape', async () => {
-    const { screen } = await pageFixture();
+  it('omits browser matchers on scoped frames and engines without URL reads', async () => {
+    const { screen } = await screenFixture();
     const frame = screen.frame();
     expect('toHaveURL' in check(frame)).toBe(false);
     expect('toHaveTitle' in check(frame)).toBe(false);
@@ -354,10 +365,9 @@ describe('page screen assertions (toHaveURL, toHaveTitle, toHaveClass)', () => {
     const plain = await attemptFixtures(plainEngine);
     expect('toHaveURL' in check(plain.fixtures.screen)).toBe(false);
 
-    expect(handleShapeProblem({ page: {} as EnginePage, dispose: async () => undefined })).toContain('page.url()');
-    expect(handleShapeProblem({ page: { url: async () => '' } as never, dispose: async () => undefined })).toContain('page.title()');
-    expect(
-      handleShapeProblem({ page: { url: async () => '', title: async () => '', resolveUrl: 'bad' as unknown as () => string }, dispose: async () => undefined }),
-    ).toContain('page.resolveUrl');
+    const screens = { list: async () => [], focus: async () => undefined, close: async () => undefined };
+    for (const key of ['url', 'title']) {
+      expect(handleShapeProblem({ screens: { ...screens, [key]: 'bad' }, dispose: async () => undefined })).toContain(`screens.${key}`);
+    }
   });
 });

@@ -3,7 +3,7 @@
  * matchers. Re-exported from the package entry.
  */
 
-import type { AppScreenshotOptions, Locator, PageScreen, PassOptions, Role, RoleAlias, Screen, ScreenshotOptions, StandardSchemaV1, TextMatch, WebResponse } from '@e2e-dev/core/lib/types';
+import type { AppScreenshotOptions, Locator, PassOptions, Role, RoleAlias, Screen, ScreenshotOptions, StandardSchemaV1, TextMatch, WebResponse, WindowScreen } from '@e2e-dev/core/lib/types';
 
 /**
  * The locator matchers. An option a matcher does not take, or a flag that is
@@ -91,9 +91,9 @@ export interface ScreenExpectation {
 }
 
 /** The `expect(screen)` matchers on a screen backed by a web document (browser tab or Electron window). */
-export interface PageScreenExpectation extends ScreenExpectation {
+export interface BrowserScreenExpectation extends ScreenExpectation {
   /** Inverts the matcher. */
-  readonly not: PageScreenExpectation;
+  readonly not: BrowserScreenExpectation;
   /** Waits for the current URL to match; `ignoreCase` compares a string case-insensitively and adds the `i` flag to a RegExp, `false` removes it. */
   toHaveURL(expected: string | RegExp, options?: { readonly ignoreCase?: boolean; readonly timeout?: number }): Promise<void>;
   /** Waits for the current title to match. */
@@ -311,7 +311,7 @@ export interface ExpectCall {
   /** `message` opens each assertion failure and an ambiguous locator's error, before the matcher and the locator it names. */
   <L extends Locator>(actual: NotAny<L>, message?: string): AsyncExpectation;
   /** `message` opens each assertion failure, before the matcher. */
-  <S extends PageScreen>(actual: NotAny<S>, message?: string): PageScreenExpectation;
+  <S extends WindowScreen & { url(): Promise<string> }>(actual: NotAny<S>, message?: string): BrowserScreenExpectation;
   /** `message` opens each assertion failure, before the matcher. */
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
   <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F>;
@@ -324,7 +324,7 @@ export interface SoftExpectCall {
   /** `message` opens each assertion failure and an ambiguous locator's error, before the matcher and the locator it names. */
   <L extends Locator>(actual: NotAny<L>, message?: string): AsyncExpectation;
   /** `message` opens each assertion failure, before the matcher. */
-  <S extends PageScreen>(actual: NotAny<S>, message?: string): PageScreenExpectation;
+  <S extends WindowScreen & { url(): Promise<string> }>(actual: NotAny<S>, message?: string): BrowserScreenExpectation;
   /** `message` opens each assertion failure, before the matcher. */
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
   <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F, SoftValueExpectation<F>, undefined>;

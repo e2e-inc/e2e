@@ -63,6 +63,7 @@ export interface SecretResolver {
 }
 
 export interface ScreenContext {
+  readonly appBase?: string | undefined;
   readonly engine: LocatorEngine;
   readonly steps: StepRecorder;
   readonly secrets: SecretResolver;

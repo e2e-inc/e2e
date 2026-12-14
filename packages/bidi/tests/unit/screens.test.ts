@@ -91,6 +91,16 @@ describe('browser step records', () => {
     return launch(bidi({ executablePath: process.execPath }), { app: { url: 'http://localhost/' } });
   }
 
+  it('distinguishes a closed app from a closed popup when reading a title', async () => {
+    await using context = await launchBrowserFixture();
+    await context.app.open();
+    const retained = await context.newScreen();
+    await context.app.close();
+    await expect(retained.title()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+    await context.app.open();
+    await expect(retained.title()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+  });
+
   it('retries the configured URL after the first navigation fails and respects an explicit blank page', async () => {
     const fake = fakeBrowser();
     await using context = await launchBrowserFixture(fake);
@@ -773,10 +783,11 @@ describe('the screen members', () => {
   }
 
   it('read the URL of their own tab, whichever one is shown', async () => {
-    const { surface, second, first, other, pinned, behind } = await screens();
-    expect(await behind.url()).toBe(`http://app/${other}`);
+    const { surface, second, first, other } = await screens();
+    const { url } = sessionHandle(surface).screens;
+    expect(await url(named(second.id))).toBe(`http://app/${other}`);
     await surface.focusScreen(second.id, operation());
-    expect(await pinned.url()).toBe(`http://app/${first}`);
+    expect(await url(named(FIRST_SCREEN))).toBe(`http://app/${first}`);
   });
 
   it('evaluate in their own tab, and name themselves in a failure', async () => {
@@ -796,11 +807,12 @@ describe('the screen members', () => {
 
   it('fail reads on the closed first tab until a navigation revives it', async () => {
     const { surface, pinned } = await screens();
+    const { url } = sessionHandle(surface).screens;
     await surface.closeScreen(FIRST_SCREEN, operation());
-    await expect(pinned.url()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    await expect(url(named(FIRST_SCREEN))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     await expect(pinned.evaluate('1')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     await surface.navigate('http://app/next', 'complete', named(FIRST_SCREEN), 'navigation');
-    expect(await pinned.url()).toBe('http://app/tab4');
+    expect(await url(named(FIRST_SCREEN))).toBe('http://app/tab4');
   });
 });
 

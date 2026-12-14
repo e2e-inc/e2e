@@ -400,8 +400,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   const focusScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.focus);
   const closeScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.close);
   const openScreenRaw = guard('opening a screen', (h) => h.screens, (screens) => screens.open);
-  const pageUrlRaw = guard('page URL', (h) => h.page, (page) => page.url);
-  const pageTitleRaw = guard('page title', (h) => h.page, (page) => page.title);
+  const screenTitle = guard('screen title', (h) => h.screens, (screens) => screens.title, { bound: true });
   const locateRaw = guard('locators (screen)', onHandle, (h) => h.locate);
   const observeRaw = guard('observation', onHandle, (h) => h.observe);
   const viewportIntersectionRaw = guard('viewport geometry (toBeInViewport)', onHandle, (h) => h.measureViewportIntersection);
@@ -863,14 +862,21 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         memories.delete(id);
       },
       open: async (operation) => checkScreen(await openScreenRaw(operation)),
-    },
-    page: {
-      get available() {
-        return handle?.page !== undefined;
+      get hasUrl() {
+        return handle?.screens?.url !== undefined;
       },
-      url: (operation) => pageUrlRaw(operation),
-      title: (operation) => pageTitleRaw(operation),
-      resolveUrl: (expected, api) => handle?.page?.resolveUrl?.(expected, api),
+      url: guard('screen URL', (h) => h.screens, (screens) => screens.url, { bound: true }),
+      async title(operation) {
+        if (handle?.screens?.title !== undefined) return screenTitle(operation);
+        const listed = await listWindows(operation);
+        const { screenId } = operation;
+        const found = listed.find((each) => {
+          if (screenId === undefined) return each.focused;
+          return screenId === FIRST_SCREEN ? each.first : each.id === screenId;
+        });
+        if (found === undefined) throw new TestError('ACTION_FAILED', 'the screen has closed; context.screens() lists the open ones');
+        return found.title;
+      },
     },
     keyboard: {
       type: (text, typeOptions, operation) => typeRaw(operation, { text, ...(typeOptions.replace ? { replace: true } : {}) }),

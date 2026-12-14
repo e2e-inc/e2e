@@ -1,6 +1,6 @@
 /**
- * What this engine adds to each `screen` of a `context`: the window's own
- * URL and a wait for it, a CSS locator in it, code run in its page, its
+ * What this engine adds to each `screen` of a `context`: a wait for the
+ * window's URL, a CSS locator in it, code run in its page, its
  * reload, and its mouse.
  * Its keys are `extend().keyboard`'s. The harness makes one set per screen,
  * with a step builder whose calls name that window, and copies them onto
@@ -16,7 +16,7 @@ import { createMouse } from './input-members.ts';
 import type { ElectronSurface } from './surface.ts';
 
 /** What `ElectronScreen` has beside the core screen. */
-export type ElectronScreenMembers = Pick<ElectronScreen, 'url' | 'waitForURL' | 'locator' | 'evaluate' | 'reload' | 'keyboard' | 'mouse'>;
+export type ElectronScreenMembers = Pick<ElectronScreen, 'waitForURL' | 'locator' | 'evaluate' | 'reload' | 'keyboard' | 'mouse'>;
 
 /** Each member reads or acts on the screen's own window, which needs the app running: `app.open()` it first. */
 export function createScreenMembers(surface: ElectronSurface, screen: ScreenScope, step: EngineStepFactory): Omit<ElectronScreenMembers, 'keyboard'> {
@@ -27,7 +27,6 @@ export function createScreenMembers(surface: ElectronSurface, screen: ScreenScop
   });
   return {
     mouse: createMouse(surface, step),
-    url: step({ name: 'screen.url' }, async (call) => surface.screenWindow(call.screenId).page.url()),
     waitForURL: step(
       { name: 'screen.waitForURL', verifies: true, label: (url: string | RegExp) => String(url), timeout: (_url, options?: { readonly timeout?: number }) => timeoutOption(options) ?? 'test' },
       (call, url: string | RegExp, options?: { readonly timeout?: number }) => waitForURL(surface, url, options, call),

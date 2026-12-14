@@ -83,25 +83,26 @@ export function addMembers<T extends object>(core: T, members: object, what: str
 function windowMembers(context: ScreenContext, id: string): Omit<WindowScreen, keyof Screen> {
   const { engine, steps } = context;
   const { windows } = engine.session;
-  const find = async (readTitle = false): Promise<EngineScreen | undefined> => {
-    // Only a title reads the named screen. A closed screen can still report isClosed() and accept close().
+  const find = async (): Promise<EngineScreen | undefined> => {
+    // A closed screen can still report isClosed() and accept close().
     const { screenId: _screen, ...operation } = engine.operation();
-    const listed = await windows.list(readTitle ? { ...operation, screenId: id } : operation);
-    return listed.find((each) => (id === FIRST_SCREEN ? each.first : each.id === id));
+    return (await windows.list(operation)).find((each) => (id === FIRST_SCREEN ? each.first : each.id === id));
+  };
+  const read = async (key: 'url' | 'title'): Promise<string> => {
+    try {
+      return await windows[key](engine.operation());
+    } catch (cause) {
+      const error = asEngineError(cause);
+      if (error?.retryable) throw new TestError('ACTION_FAILED', error.message, { cause });
+      throw translateEngineError(cause);
+    }
   };
   const { logs, errors } = steps.appLogs.streams({ owner: 'screen', screen: id, steps, session: engine.session });
   return {
     logs,
     errors,
-    async title(): Promise<string> {
-      try {
-        const found = await find(true);
-        if (found !== undefined) return found.title;
-      } catch (cause) {
-        throw translateEngineError(cause);
-      }
-      throw new TestError('ACTION_FAILED', 'the screen has closed; context.screens() lists the open ones');
-    },
+    title: () => read('title'),
+    ...(windows.hasUrl && { url: () => steps.run('resource', 'screen.url', '', () => read('url')) }),
     isClosed: async (): Promise<boolean> => (await find()) === undefined,
     isActive: async (): Promise<boolean> => (await find())?.focused === true,
     activate: (): Promise<void> => steps.run('screen', 'screen.activate', '', () => windows.focus(id, engine.operation())),

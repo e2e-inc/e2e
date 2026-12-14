@@ -2579,9 +2579,9 @@ await webContext.screen.back({ timeout: 1_000 });
 await expect(webContext.screen).toHaveURL('/');
 await expect(webContext.screen).not.toHaveTitle('Gone');
 await expect.soft(webContext.screen).toHaveClass(webContext.screen.locator('.card'), 'card');
-// @ts-expect-error page matchers belong only to web-backed PageScreen targets, not plain WindowScreen or Screen
+// @ts-expect-error browser matchers require a screen with url()
 await expect(plainContext.screen).toHaveURL('/');
-// @ts-expect-error page matchers belong only to web-backed PageScreen targets, not plain WindowScreen or Screen
+// @ts-expect-error browser matchers require a screen with url()
 await expect(plainContext.screen).toHaveTitle('Home');
 // @ts-expect-error FrameScreen is scoped and does not expose page matchers
 await expect(webContext.screen.frameLocator('iframe')).toHaveURL('/');
@@ -2647,6 +2647,8 @@ const windowsEngine = defineEngine({ name: 'windows', version: '1.0.0', platform
 const windowsContext = await launch(windowsEngine);
 void ((await windowsContext.screens()) satisfies readonly WindowScreen[]);
 void (windowsContext.screen satisfies WindowScreen);
+// @ts-expect-error A window with a title alone has no URL.
+await expect(windowsContext.screen).toHaveURL('/');
 // @ts-expect-error an engine that opens no screen of its own has no newScreen()
 void windowsContext.newScreen();
 const windowsConfig = { targets: [{ engine: windowsEngine }, { engine: handsetEngine }] } satisfies E2EConfig;

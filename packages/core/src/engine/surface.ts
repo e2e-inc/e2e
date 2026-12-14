@@ -225,18 +225,9 @@ export interface SessionWindows {
   focus(id: string, operation: EngineCall): Promise<void>;
   close(id: string, operation: EngineCall): Promise<void>;
   open(operation: EngineCall): Promise<EngineScreen>;
-}
-
-/** The document on the selected screen, when supported. */
-export interface SessionPage {
-  /** Whether the engine declared `page` reads. */
-  readonly available: boolean;
-  /** Current URL of the screen `operation.screenId` names, within `operation`'s budget. */
+  readonly hasUrl: boolean;
   url(operation: SessionCall): Promise<string>;
-  /** Current title of the screen `operation.screenId` names, within `operation`'s budget. */
   title(operation: SessionCall): Promise<string>;
-  /** Returns undefined when the engine omits a custom URL resolver. */
-  resolveUrl(expected: string, api: string): string | undefined;
 }
 
 export interface SessionArtifacts {
@@ -379,7 +370,6 @@ export interface TargetSession {
   };
   readonly app: SessionApp;
   readonly windows: SessionWindows;
-  readonly page: SessionPage;
   readonly artifacts: SessionArtifacts;
   readonly appLog: AppLogRoute;
   readonly screens: ScreenRoute;

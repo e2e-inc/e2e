@@ -182,7 +182,6 @@ camera. Every operation takes an [`EngineCall`](#enginecall) last.
 | [`flush`](#flush) | method |
 | [`keyboard`](#keyboard) | `EngineKeyboard` |
 | [`screens`](#screens) | `EngineScreens` |
-| [`page`](#expectations) | `EnginePage` |
 | [`storage`](#storage) | `EngineStorage` |
 | [`artifacts`](#artifacts) | `EngineArtifacts` |
 | [`logs`, `errors`](#events) | `boolean` |
@@ -208,7 +207,6 @@ export interface EngineSessionHandle<Extension extends EngineExtension = EngineE
   flush?(call: EngineCall): Promise<void>;
   readonly keyboard?: EngineKeyboard;
   readonly screens?: EngineScreens;
-  readonly page?: EnginePage;
   readonly storage?: EngineStorage;
   readonly artifacts?: EngineArtifacts;
   readonly logs?: boolean;
@@ -1481,6 +1479,8 @@ export interface EngineScreens {
   focus(options: EngineScreenTarget, call: EngineCall): Promise<void>;
   close(options: EngineScreenTarget, call: EngineCall): Promise<void>;
   open?(call: EngineCall): Promise<EngineScreen>;
+  url?(call: EngineCall): Promise<string>;
+  title?(call: EngineCall): Promise<string>;
 }
 ```
 
@@ -1489,6 +1489,8 @@ export interface EngineScreens {
 | `list` | Returns the open screens in the order they opened. Return an empty list before launch. For a named read such as `screen.title()`, check that the app is running. |
 | `focus({ id })` | Makes a screen the focused one, and brings it to the front where the platform has a front. |
 | `close({ id })` | Closes a screen. The engine focuses another when it was the focused one. |
+| `url` | Reads the selected screen's URL. Implement it to provide `screen.url()` and [browser matchers](#expectations). |
+| `title` | Reads the selected screen's title directly. Without it, `screen.title()` uses the title in `list()`. |
 | `open` | Opens a blank screen, which becomes neither focused nor first. Leave it out where only the app opens screens. |
 
 - A handle that declares `screens` honors `EngineCall.screenId` on every
@@ -1739,7 +1741,7 @@ async locate(expression) {
 export function urlMatches(
   current: string,
   expected: string | RegExp,
-  baseHref: string,
+  baseHref?: string,
   ignoreCase?: boolean,
 ): boolean;
 ```
@@ -2255,8 +2257,8 @@ With inferred types, a handle implementing `observe` and `screens` gives
 the context its window methods. TypeScript exposes `newScreen()` when
 `screens.open` is required on the returned handle. If you declare
 `newScreen(url?: string): Promise<MyWindow>` on a named context, every
-handle must implement it. Use `Required<EngineScreens>` for a handle
-that always supports opening a window.
+handle must implement `screens.open`. Likewise, a window with `url()` requires
+`screens.url`.
 
 `MultiContext` defaults to `true`. For a single-client runtime, use
 `EngineExtensionOf<KioskContext, false>` so the runner omits
@@ -2323,12 +2325,9 @@ export interface EngineStepOptions<Args extends unknown[]> {
 
 #### Context and screen members
 
-Import `navigationLabel` from `@e2e-dev/core/engine` to keep credentials,
-queries, and fragments out of navigation labels.
-
-`screen(screen, info, step)` adds members to each screen, such as `url` and
-`navigate` on a browser's tabs. It runs once per screen, and `step` there names
-that screen in every `EngineCall`. Both `screen` and `keyboard` receive an
+`screen(screen, info, step)` adds members such as `reload()` to each tab.
+It runs once per screen. Each `EngineCall` from `step` names that screen.
+Both `screen` and `keyboard` receive an
 `EngineScreenRef`, available from `e2e` 0.27.0.
 
 - `{ first: true }` refers to the context's first screen. Resolve
@@ -2343,11 +2342,7 @@ Implement [`screens.open`](#screens) to provide `context.newScreen()`.
 extend(step) {
   return {
     screen: (screen, info, step) => ({
-      url: step({ name: 'screen.url' }, (call) => session.url(call)),
-      navigate: step(
-        { name: 'screen.navigate', label: (url: string) => navigationLabel(url), timeout: 'navigation' },
-        (call, url: string) => session.navigate(url, call),
-      ),
+      reload: step({ name: 'screen.reload', timeout: 'navigation' }, (call) => session.reload(call)),
     }),
   };
 },
@@ -2410,22 +2405,16 @@ screen: (screen) => ({
 
 #### Expectations
 
-For a page-backed screen, implement `page` on the handle. The runner calls
-these reads on the selected screen under one assertion timeout. The engine
-can signal a transient navigation by throwing a retryable `EngineError`.
+Implement [`screens.url`](#screens) to enable the runner's
+[browser matchers](/reference/expect#browser-matchers). The runner resolves
+relative URLs against `app.url`. For a window without a base URL, use an
+absolute URL or a regular expression.
 
-```ts
-export interface EnginePage {
-  url(call: EngineCall): Promise<string>;
-  title(call: EngineCall): Promise<string>;
-  resolveUrl?(expected: string, api: string): string;
-}
-```
+Implement `screens.title` if listing windows can return a placeholder title.
+Both direct reads and assertions use the same hooks. Each call reads once.
+During navigation, throw a retryable `EngineError` if the value is temporarily
+unavailable. The runner retries within the assertion timeout.
 
-`resolveUrl` resolves a relative URL against the app. Without it, pass
-an absolute URL or a regular expression to `toHaveURL`.
-
-The runner supplies [browser matchers](/reference/expect#browser-matchers).
 For custom checks, expose the value through the screen or context and use
 [`expect.poll()`](/reference/expect#polling-a-value) in the test.
 

@@ -64,6 +64,16 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await bob.screen.evaluate(profile)).toEqual(defaults);
   });
 
+  it('distinguishes a closed app from a closed popup when reading a title', async () => {
+    await using context = await open();
+    await context.app.open();
+    const popup = await context.newScreen();
+    await context.app.close();
+    await expect(popup.title()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+    await context.app.open();
+    await expect(popup.title()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+  });
+
   it('retries the app URL after a failed first navigation and respects an explicit blank page', async () => {
     const context = await open();
     try {

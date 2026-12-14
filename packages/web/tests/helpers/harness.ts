@@ -192,7 +192,8 @@ export function drive(handle: PlaywrightSurface, step: EngineStepFactory, resolv
       timeout: (_url, options) => options?.timeout ?? 'navigation',
     }, (operation, url) => handle.navigate({ url, options: { waitUntil: 'load' } }, operation)),
     back: step<[options?: { timeout?: number }], void>({ name: 'screen.back', timeout: (options) => options?.timeout ?? 'navigation' }, (operation) => handle.back(operation)),
-    title: step({ name: 'screen.title' }, (operation) => handle.guard(operation, 'title', () => handle.requirePage().title())),
+    url: step({ name: 'screen.url' }, (operation) => handle.screens.url(operation)),
+    title: step({ name: 'screen.title' }, (operation) => handle.screens.title(operation)),
   }) satisfies WebScreenMembers & Pick<WebScreen, 'navigate' | 'back' | 'title'>;
   return { ...members, metadata, shown };
 }

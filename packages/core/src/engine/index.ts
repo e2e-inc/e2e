@@ -40,7 +40,7 @@ export { Deadline, pollCondition, sleep, withTimeout, withinCleanupBudget, type 
 export { navigationLabel, resolveNavigationUrl, sameSite, urlMatches, type NormalizedBaseUrl } from '../internal/urls.ts';
 export { customLocator, scopeScreen, type CustomLocatorOptions } from './extend.ts';
 import type { NormalizedBaseUrl } from '../internal/urls.ts';
-import type { ActionOptions, AgentTool, App, Keyboard, LogLevel, LogLocation, PageScreen, Screen, ScreenScope, Secret, WindowScreen } from '../types.ts';
+import type { ActionOptions, AgentTool, App, Keyboard, LogLevel, LogLocation, Screen, ScreenScope, Secret, WindowScreen } from '../types.ts';
 import type {
   EngineCall,
   KeyModifier,
@@ -95,7 +95,7 @@ export {
   isTimeoutReason,
   parseKey,
 } from './contract.ts';
-export type { AppPermissionState, JsonValue, Locator, LogLevel, LogLocation, PageScreen, Screen, ScreenScope, Secret, WebResponse } from '../types.ts';
+export type { AppPermissionState, JsonValue, Locator, LogLevel, LogLocation, Screen, ScreenScope, Secret, WebResponse } from '../types.ts';
 export { isSecret } from '../secrets.ts';
 export { guardKeyboard, keyLabel } from '../internal/keys.ts';
 
@@ -174,12 +174,15 @@ export type EngineSessionHandle<Extension extends EngineExtension = EngineExtens
   & WindowOperations<Extension>
   & ({} extends Extension ? {} : Required<Pick<HandleOperations<Extension>, 'extend'>>);
 
+type ScreenMethods<C> =
+  | (C extends { newScreen: unknown } ? 'open' : never)
+  | (C extends { screen: { url(): Promise<string> } } ? 'url' : never);
+
 // A named context is a guarantee that every handle implements the operations it advertises.
 type WindowOperations<X> = X extends { readonly [engineSurfaceTypes]?: { context: infer C } }
   ? C extends { newScreen: unknown } | WindowScreens<WindowScreen> | { screen: WindowScreen }
     ? Required<Pick<HandleOperations<EngineExtension>, 'observe'>>
-      & { screens: C extends { newScreen: unknown } ? Required<EngineScreens> : EngineScreens }
-      & (C extends { screen: PageScreen } ? { page: EnginePage } : {})
+      & { screens: EngineScreens & Required<Pick<EngineScreens, ScreenMethods<C>>> }
     : {}
   : {};
 
@@ -263,8 +266,6 @@ interface HandleOperations<Extension extends EngineExtension> extends EngineDisp
   readonly keyboard?: EngineKeyboard;
   /** Requires `observe`. The handle's tabs or windows, each addressable. */
   readonly screens?: EngineScreens;
-  /** Document reads for browser tabs and Electron windows. */
-  readonly page?: EnginePage;
   /** Reads and replaces persisted app or browser storage. */
   readonly storage?: EngineStorage;
   /** Screenshots and videos. */
@@ -789,28 +790,10 @@ export interface EngineScreens {
   close(options: EngineScreenTarget, call: EngineCall): Promise<void>;
   /** Opens a blank screen, neither focused nor first. Absent where only the app opens screens. */
   open?(call: EngineCall): Promise<EngineScreen>;
-}
-
-/** Single reads against the document on the selected screen. */
-export interface EnginePage {
-  /**
-   * Current URL of the screen `call.screenId` names, within `call`'s budget.
-   * Throw a retryable `EngineError` while a navigation or transient window
-   * transition leaves nothing to read yet.
-   */
-  url(call: EngineCall): Promise<string>;
-  /**
-   * Current title of the screen `call.screenId` names, within `call`'s budget.
-   * Throw a retryable `EngineError` while a navigation or transient window
-   * transition leaves nothing to read yet.
-   */
-  title(call: EngineCall): Promise<string>;
-  /**
-   * Resolves a URL string into the absolute URL to compare
-   * against (for example against `app.url` on the web, or refusing relative
-   * strings on Electron). When omitted, `expected` must parse as an absolute URL.
-   */
-  resolveUrl?(expected: string, api: string): string;
+  /** Current URL of the selected screen. Supplying it adds screen.url(). */
+  url?(call: EngineCall): Promise<string>;
+  /** Read only the selected screen's title. Defaults to its title in list(). */
+  title?(call: EngineCall): Promise<string>;
 }
 
 /** Persisted storage, as `storage.get` reads it and `storage.set` replaces it. */
@@ -961,7 +944,7 @@ export type EngineExtensionOf<C extends ContextBase, MultiContext extends boolea
     app: Omit<C['app'], keyof App>;
     context: Omit<C, keyof ContextBase | keyof WindowScreens<WindowScreen> | 'newScreen'>;
     metadata: C['metadata'];
-    screen: Omit<C['screen'], C['screen'] extends WindowScreen ? keyof WindowScreen : keyof Screen>;
+    screen: Omit<C['screen'], C['screen'] extends WindowScreen ? keyof WindowScreen | Extract<ScreenMethods<C>, 'url'> : keyof Screen>;
   }>
   & (Keyboard extends C['screen']['keyboard'] ? {} : { readonly keyboard: KeyboardHook<C['screen']['keyboard']> })
   & { readonly [engineSurfaceTypes]?: { readonly context: C; readonly multiContext: MultiContext } };

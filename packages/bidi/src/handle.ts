@@ -45,22 +45,8 @@ export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExt
       focus: ({ id }, call) => surface.focusScreen(id, call),
       close: ({ id }, call) => surface.closeScreen(id, call),
       open: (call) => surface.openScreen(call),
-    },
-    page: {
-      url: (call) => surface.currentUrl(surface.tabFor(call), call),
-      title: (call) => surface.titleOf(surface.tabFor(call), call),
-      resolveUrl: (expected) => {
-        const baseHref = surface.app.base?.href;
-        if (baseHref !== undefined) {
-          try {
-            return new URL(expected, baseHref).href;
-          } catch {
-            return expected;
-          }
-        }
-        if (URL.canParse(expected)) return new URL(expected).href;
-        return resolveUrl(expected);
-      },
+      url: async (call) => surface.currentUrl(surface.tabFor(call), call),
+      title: (call) => surface.currentTitle(call),
     },
     storage: {
       get: (call) => surface.getStorage(call),
@@ -76,7 +62,7 @@ export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExt
         context: members,
         metadata,
         app: { get baseUrl() { return resolveUrl('').replace(/\/$/, ''); } },
-        screen: (screen, _info, screenStep): Omit<BidiScreenMembers, 'keyboard'> => ({
+        screen: (screen, _info, screenStep): Omit<BidiScreenMembers, 'url' | 'keyboard'> => ({
           ...screenMembers(surface, screen, screenStep),
           waitForURL: waitForUrlStep(surface, screenStep, resolveUrl),
         }),
