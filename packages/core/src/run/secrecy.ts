@@ -32,8 +32,8 @@ export function redactsDownloads(ledger: SecretLedger): boolean {
  * What the sessions in one process share about secrets. A value typed into
  * one session reaches the others through the app, and through the text a
  * test builds from what it read, so a session that redacted only its own
- * values would print another's: a test's own session and the `launch()`
- * host the test opened beside it, a browser and a phone alike. Every owner
+ * values would print another's: a test's own session and a context it made
+ * beside it, or two `launch()` contexts, a browser and a phone alike. Every owner
  * of values (a run's config, an open host, an open session) shares them for
  * as long as it lives, and every ledger redacts what is shared beside it
  * without storing it: what a session carries into a saved state stays its
@@ -74,9 +74,11 @@ interface Sharing {
 function share(entries: SecretList): Sharing {
   const state = shared();
   const mine = new Set<string>();
+  let withdrawn = false;
   const add = (name: string, value: string): void => {
     const key = `${name}\0${value}`;
-    if (mine.has(key)) return;
+    // Withdrawal is terminal: a secret provider that resolves after close must not repopulate shared secrets.
+    if (withdrawn || mine.has(key)) return;
     mine.add(key);
     const held = state.values.get(key);
     if (held !== undefined) {
@@ -90,6 +92,7 @@ function share(entries: SecretList): Sharing {
   return {
     add,
     withdraw: () => {
+      withdrawn = true;
       for (const key of mine) {
         const held = state.values.get(key);
         if (held === undefined) continue;
@@ -248,7 +251,12 @@ export function registerProviderKeys(env: Readonly<Record<string, string | undef
   for (const name of PROVIDER_KEY_VARIABLES) registerKey(name, env[name]);
 }
 
-const beside: SecretsBeside = {
+/**
+ * What every session in this process shares and the provider keys, for a
+ * ledger of the process's own text to redact beside its own values
+ * (`processSecrets`, an app command's quoted log).
+ */
+export const processSecretsBeside: SecretsBeside = {
   get revision() {
     return shared().revision + providerKeys().values.size;
   },
@@ -262,7 +270,7 @@ const besideStatic: SecretsBeside = {
     return providerKeys().values.size;
   },
   values: () => [],
-  providerKeys: beside.providerKeys,
+  providerKeys: processSecretsBeside.providerKeys,
 };
 
 /**
@@ -271,7 +279,7 @@ const besideStatic: SecretsBeside = {
  * the worker through here. Holds the static values as they are declared;
  * provider-backed values join as they resolve.
  */
-export const processSecrets = new SecretLedger([], beside);
+export const processSecrets = new SecretLedger([], processSecretsBeside);
 
 /**
  * `processSecrets.redact` for an error with no session to redact it. Reads
@@ -359,8 +367,7 @@ function seedProcess(secrets: ResolvedConfig['allSecrets']): SecretList {
 /**
  * Shares the static values of `secrets` with every session in the process
  * from now on, and seeds `processSecrets` with them, so output before any
- * session opens is covered too. What a run does with its config: the
- * sessions of a `launch()` host a test opens redact its values.
+ * session opens is covered too. What a run does with its config.
  */
 export function registerStaticSecrets(secrets: ResolvedConfig['allSecrets']): void {
   share(seedProcess(secrets));
@@ -368,7 +375,7 @@ export function registerStaticSecrets(secrets: ResolvedConfig['allSecrets']): vo
 
 /**
  * Shares the static values of `secrets` until the returned function is
- * called: what a `launch()` host does while it is open, so a session beside
+ * called: what a `launch()` worker does while it is open, so a session beside
  * it redacts them before the host opens a session of its own, and between
  * two.
  */
@@ -445,7 +452,7 @@ export function sessionLedger(
   let ledger = ledgerBySession.get(session);
   if (ledger === undefined) {
     const own = seedProcess(secrets);
-    ledger = new SecretLedger(own, beside);
+    ledger = new SecretLedger(own, processSecretsBeside);
     sharingByLedger.set(ledger, share(own));
     ledgerBySession.set(session, ledger);
   }

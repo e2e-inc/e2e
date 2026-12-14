@@ -45,7 +45,6 @@ import { foldLastRun } from '../report/fold.ts';
 import { writeJsonReport } from '../report/write.ts';
 import { toEventAttempt, toEventResult, type CollectedTestInfo, type RunEventSink, type RunExitCode, type RunStatus, type RunEventFact, type SetupOutcome, type SetupStep } from './events.ts';
 import { allocateAppPorts } from './app-ports.ts';
-import { inProcessSpawner } from './in-process.ts';
 import { cleanupErrorsOf, someSkippedAfterFailure, tracedResultIds, type ResultRecord, type RunError, type SerialGroupRecord } from '@e2e-dev/core/lib/run/records';
 import { runUnits, type TargetFailure } from './scheduler.ts';
 import { applyLoadWarning, ranUnstable, startSystemLoadMonitor } from './system-load.ts';
@@ -1074,7 +1073,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     // of tests registered in memory, so either runs in-process against one
     // worker: `workerConfigPath` is the file a child process would load, and
     // there is none in either case.
-    const workerConfigPath = options.tests === undefined ? config.configPath : undefined;
+    const workerConfigPath = options.rawConfig === undefined && options.tests === undefined ? config.configPath : undefined;
     const inProcess = workerConfigPath === undefined;
     const runWorkers = inProcess ? 1 : config.workers;
     // The work units, built once: the same plans tell each engine's `prepare`
@@ -1245,7 +1244,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     const holdSteps = options.hold?.steps === true;
     const spawn =
       workerConfigPath === undefined
-        ? inProcessSpawner({
+        ? (await import('./in-process.ts')).inProcessSpawner({
             config,
             selection,
             inMemory: options.tests,
@@ -1596,7 +1595,12 @@ async function loadRunConfig(
 ): Promise<ResolvedRunConfig> {
   validateRunOptions(options);
   if (options.rawConfig !== undefined) {
-    return resolveConfig(options.rawConfig, { projectRoot: cwd, env, cli });
+    return resolveConfig(options.rawConfig, {
+      projectRoot: cwd,
+      ...(options.configPath === undefined ? {} : { configPath: options.configPath }),
+      env,
+      cli,
+    });
   }
   const discovered = discoverConfig(cwd, options.configPath);
   // A run with no config file has nothing to run against: `targets` is

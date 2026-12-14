@@ -18,7 +18,7 @@ import { sleep } from '../internal/time.ts';
 import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare } from '../internal/geometry.ts';
 import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, Momentum, ScrollDirection, Secret } from '../types.ts';
 import { PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName } from './action-names.ts';
-import { actionEvent, containerKey, describeAction, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
+import { actionEvent, containerText, describeAction, withinKey, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
 import { describePosition, hasTwinsWithoutTestId } from '../cache/relocate.ts';
 import type { CompletedToolCall } from '../cache/recorder.ts';
 import { jsonWords, plainToolOutput, sanitizeToolInput } from '../cache/tool-call.ts';
@@ -1075,12 +1075,13 @@ export class ActionDispatcher {
   }
 
   /**
-   * One action against a resolved node. A node the engine reports stale is
-   * re-found by its descriptor against a fresh capture and the action retried
-   * (`MAX_STALE_RELOCATIONS` times): a list that remounts its rows between
-   * the observation and the action keeps the control on screen under a dead
-   * handle, and the control, not the handle, is what the model asked for. A
-   * descriptor that matches nothing or several nodes fails the action instead.
+   * One action against a resolved node. A node the engine reports stale,
+   * and says the action may be retried on, is re-found by its descriptor
+   * against a fresh capture and the action retried (`MAX_STALE_RELOCATIONS`
+   * times): a list that remounts its rows between the observation and the
+   * action keeps the control on screen under a dead handle, and the control,
+   * not the handle, is what the model asked for. A descriptor that matches
+   * nothing or several nodes fails the action instead.
    */
   private commitTargeted(
     name: GrammarActionName,
@@ -1106,7 +1107,8 @@ export class ActionDispatcher {
       try {
         return { ...(await perform(node, observation)), ...placement };
       } catch (cause) {
-        if (asEngineError(cause)?.code !== 'NODE_STALE') throw cause;
+        const engineError = asEngineError(cause);
+        if (engineError?.code !== 'NODE_STALE' || !engineError.retryable) throw cause;
         const relocated = relocations < MAX_STALE_RELOCATIONS ? await this.feed.relocate(node) : undefined;
         if (relocated === undefined) {
           throw new AgentError('LOCATOR_NOT_FOUND', 'the target node left the screen before the action reached it', {
@@ -1127,12 +1129,13 @@ export class ActionDispatcher {
    * ran from is marked: that action may have changed the twins.
    */
   private placementOf({ node, observation }: Resolved): Placement {
-    const within = containerKey(node.ref.id, observation.nodes, observation.parents);
+    const whole = containerText(node.ref.id, observation.nodes, observation.parents);
+    const within = whole === undefined ? undefined : withinKey(whole);
     const position = describePosition(node, within, observation.nodes);
     const twinned = hasTwinsWithoutTestId(node, within, observation.nodes);
     const earlier = (position !== undefined || twinned) && observation === this.actedFrom;
     return {
-      ...(within === undefined ? {} : { within }),
+      ...(whole === undefined ? {} : { within: whole }),
       ...(position === undefined ? {} : { position }),
       ...(twinned ? { twinsWithoutTestId: true } : {}),
       ...(earlier ? { countedOnEarlierLook: true } : {}),

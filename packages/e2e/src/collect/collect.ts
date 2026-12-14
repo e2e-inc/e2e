@@ -531,7 +531,7 @@ async function collectFiles(
     const skippable = narrowed && !isSelected(file);
     let registration: ModuleRegistration;
     try {
-      registration = await collectFile(absolutePath, 'collect', redact, graph);
+      registration = await collectFile(absolutePath, 'collect', redact, graph, config);
     } catch (cause) {
       if (isVersionSkewError(cause)) {
         throw cause instanceof ConfigurationError ? cause : new ConfigurationError(cause.code, cause.message, { cause });
@@ -540,6 +540,8 @@ async function collectFiles(
         uncollected.push({ file, reason: isCollectionError(cause) ? cause.message : explainModuleError(cause, absolutePath) });
         continue;
       }
+      // A test can be the first file to need the native parser, even after a TypeScript config loaded.
+      if (isE2EError(cause) && cause.code === 'TYPESCRIPT_COMPILER_UNAVAILABLE') throw cause;
       // A registration error names the option but not the module it came from.
       if (isCollectionError(cause)) throw new CollectionError(`${declarationSite(cause, config.projectRoot, file)}: ${cause.message}`, { cause });
       throw new CollectionError(
