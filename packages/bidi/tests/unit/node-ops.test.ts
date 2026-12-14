@@ -509,16 +509,20 @@ describe('activeUnder', () => {
 });
 
 describe('range input validation', () => {
-  it('rejects non-numeric and empty values on range inputs without mutating the element', () => {
+  it('rejects non-numeric, empty, and non-HTML floating-point values on range inputs without mutating the element', () => {
     const range = new FakeInput(doc);
     range.type = 'range';
     range.value = '25';
-    expect(nodeOp(asNode(range), 'setValue', ['not-a-range'])).toMatchObject({ ok: false });
-    expect(nodeOp(asNode(range), 'setValue', [''])).toMatchObject({ ok: false });
-    expect(nodeOp(asNode(range), 'setValue', ['Infinity'])).toMatchObject({ ok: false });
+    for (const invalid of ['not-a-range', '', 'Infinity', '+25', '0x10', '5.', '1e500']) {
+      expect(nodeOp(asNode(range), 'setValue', [invalid])).toMatchObject({ ok: false });
+    }
     expect(range.value).toBe('25');
 
     expect(nodeOp(asNode(range), 'setValue', [' 75 '])).toEqual({ ok: true });
     expect(range.value).toBe('75');
+    expect(nodeOp(asNode(range), 'setValue', ['.5'])).toEqual({ ok: true });
+    expect(range.value).toBe('.5');
+    expect(nodeOp(asNode(range), 'setValue', ['-1.5e2'])).toEqual({ ok: true });
+    expect(range.value).toBe('-1.5e2');
   });
 });
