@@ -412,7 +412,7 @@ describe('htmlDrag', () => {
     expect(fired).toEqual(['intended:dragstart', 'intended:drag', 'intended:dragend']);
   });
 
-  it('falls back to pointer drag (none) for a refused default-draggable link or image dragged to a different point, but keeps refused at the same point', async () => {
+  it('falls back to pointer drag (none) for a refused default-draggable link or image past the drag threshold, but keeps refused below threshold or inside the same link', async () => {
     for (const localName of ['a', 'img']) {
       const el = {
         localName,
@@ -424,13 +424,41 @@ describe('htmlDrag', () => {
       };
       const zone = { dispatchEvent: () => true };
       await expect(runHtmlDrag(el, zone, { sourceId: 'n1', registered: el })).resolves.toBe('none');
-      // Same-point drag must stay refused so pointer fallback does not click/navigate the link.
+      // Same-point and sub-threshold drags (e.g. 1px or 4px) must stay refused so pointer fallback does not click/navigate.
       const samePoint = {
         ...el,
         getBoundingClientRect: () => ({ left: 40, top: 40, width: 20, height: 20 }),
       };
       await expect(runHtmlDrag(samePoint, zone, { sourceId: 'n1', registered: samePoint })).resolves.toBe('refused');
+      const onePxAway = {
+        ...el,
+        getBoundingClientRect: () => ({ left: 39, top: 40, width: 20, height: 20 }),
+      };
+      await expect(runHtmlDrag(onePxAway, zone, { sourceId: 'n1', registered: onePxAway })).resolves.toBe('refused');
+      const fourPxAway = {
+        ...el,
+        getBoundingClientRect: () => ({ left: 36, top: 40, width: 20, height: 20 }),
+      };
+      await expect(runHtmlDrag(fourPxAway, zone, { sourceId: 'n1', registered: fourPxAway })).resolves.toBe('refused');
     }
+    // Dragging >5px onto a child still inside the same <a href> must also stay refused so Chromium does not navigate.
+    const wideLink = {
+      localName: 'a',
+      draggable: true,
+      isConnected: true,
+      parentElement: null,
+      getRootNode: () => null,
+      hasAttribute: (name: string) => name === 'href',
+      getBoundingClientRect: () => ({ left: 0, top: 40, width: 200, height: 20 }),
+      dispatchEvent: () => true,
+    };
+    const innerSpan = {
+      localName: 'span',
+      parentElement: wideLink,
+      getRootNode: () => null,
+      dispatchEvent: () => true,
+    };
+    await expect(runHtmlDrag(wideLink, innerSpan, { sourceId: 'n1', registered: wideLink })).resolves.toBe('refused');
   });
 
   it('finds an explicit draggable="true" child inside a non-draggable located wrapper', async () => {

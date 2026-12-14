@@ -83,9 +83,13 @@ test.describe('Shadow DOM, slots, and advanced iframe edge cases', () => {
     await screen.getByTestId('direct-pointer-img').dragTo(dropZone);
     await expect(status).toHaveText('dropped-direct-pointer-img');
 
-    // Plain <a href> dragged to the same point or across to another box must not navigate the page hash.
+    // Plain <a href> dragged to the same point, 1px away, farther inside the same link, or across to another box must not navigate.
     const plainLink = screen.getByTestId('plain-nav-link');
     await plainLink.dragTo(screen.getByTestId('plain-nav-link-target'));
+    await expect(screen).toHaveURL(/\/components$/);
+    await plainLink.dragTo(screen.getByTestId('plain-nav-link-1px'));
+    await expect(screen).toHaveURL(/\/components$/);
+    await plainLink.dragTo(screen.getByTestId('plain-nav-link-far'));
     await expect(screen).toHaveURL(/\/components$/);
     await plainLink.dragTo(dropZone);
     await expect(screen).toHaveURL(/\/components$/);

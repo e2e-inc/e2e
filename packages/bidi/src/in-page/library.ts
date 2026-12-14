@@ -181,6 +181,22 @@ export function createPageLibrary(deps: PageLibraryDeps) {
     if (right > left && bottom > top) return { x: left + (right - left) / 2, y: top + (bottom - top) / 2 };
     return null;
   };
+  const MIN_POINTER_DRAG_DISTANCE = 5;
+  const enclosingLink = (el: Element | null): Element | null => {
+    for (let at: Element | null = el; at !== null; at = dragParentOf(at)) {
+      if (at.localName === 'a' && (typeof at.hasAttribute !== 'function' || at.hasAttribute('href'))) return at;
+    }
+    return null;
+  };
+  const elementPoint = (el: Element): { readonly x: number; readonly y: number } | null => {
+    const center = clippedCenter(el);
+    if (center !== null) return center;
+    if (typeof el.getBoundingClientRect === 'function') {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    }
+    return null;
+  };
   const resolveHtmlDragSource = (
     fromX: number,
     fromY: number,
@@ -194,16 +210,10 @@ export function createPageLibrary(deps: PageLibraryDeps) {
     // Re-measure `located` (not the walked-up draggable ancestor) clipped to the visible viewport so offscreen target
     // scrolling refreshes the press point without moving it outside the viewport or shifting a handle to its outer card.
     if (sourceId !== undefined && located !== null) {
-      const center = clippedCenter(located);
-      if (center !== null) {
-        startX = center.x;
-        startY = center.y;
-      } else if (typeof located.getBoundingClientRect === 'function') {
-        const rect = located.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          startX = rect.left + rect.width / 2;
-          startY = rect.top + rect.height / 2;
-        }
+      const pt = elementPoint(located);
+      if (pt !== null) {
+        startX = pt.x;
+        startY = pt.y;
       }
     }
     let source: Element | null = null;
@@ -337,7 +347,7 @@ export function createPageLibrary(deps: PageLibraryDeps) {
         if (liveSource === undefined || !liveSource.isConnected) throw new Error('Node is detached: it is no longer in the document');
         source = liveSource;
         const liveLocated = entry.located?.deref();
-        const refreshed = liveLocated !== undefined && liveLocated.isConnected ? clippedCenter(liveLocated) : null;
+        const refreshed = liveLocated !== undefined && liveLocated.isConnected ? elementPoint(liveLocated) : null;
         startX = refreshed?.x ?? entry.startX;
         startY = refreshed?.y ?? entry.startY;
       } else {
@@ -362,12 +372,14 @@ export function createPageLibrary(deps: PageLibraryDeps) {
       }
       fire(source, 'dragend', toX, toY);
       // When a default-draggable <a> or <img> without explicit draggable="true" is refused by HTML5 drop targets and
-      // dragged to a different point, fall back to pointer drag so pointer-driven link/image cards still work (keeping
-      // same-point drags as `refused` so pointer fallback never triggers a stray link click/navigation).
+      // dragged past the browser drag threshold outside the same link, fall back to pointer drag so pointer-driven
+      // link/image cards still work without triggering a click/navigation on sub-threshold or in-link drags.
       const isDefaultDraggable =
         (source.localName === 'a' || source.localName === 'img') &&
         source.getAttribute?.('draggable')?.toLowerCase() !== 'true';
-      if (result === 'refused' && isDefaultDraggable && (Math.round(startX) !== Math.round(toX) || Math.round(startY) !== Math.round(toY))) {
+      const sourceLink = enclosingLink(source);
+      const landsInSameLink = sourceLink !== null && target !== null && enclosingLink(target) === sourceLink;
+      if (result === 'refused' && isDefaultDraggable && !landsInSameLink && Math.hypot(toX - startX, toY - startY) >= MIN_POINTER_DRAG_DISTANCE) {
         return 'none';
       }
       return result;

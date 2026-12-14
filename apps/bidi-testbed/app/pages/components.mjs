@@ -95,7 +95,7 @@ export function renderComponents({ crossOrigin }) {
           </div>
           <a href="#direct-link" id="direct-pointer-link" data-testid="direct-pointer-link" class="sortable-card">Direct link card</a>
           <img id="direct-pointer-img" data-testid="direct-pointer-img" alt="Direct image card" width="72" height="32" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" style="display:inline-block;background:#86efac;border-radius:6px;" />
-          <a href="#plain-nav" id="plain-nav-link" data-testid="plain-nav-link"><span data-testid="plain-nav-link-target">Plain link no prevent</span></a>
+          <a href="#plain-nav" id="plain-nav-link" data-testid="plain-nav-link" style="display:inline-flex;align-items:center;gap:12px;padding:0 2px;"><span data-testid="plain-nav-link-target">Plain link</span><span data-testid="plain-nav-link-1px" style="margin-left:1px;">1px</span><span data-testid="plain-nav-link-far" style="margin-left:20px;">far</span></a>
           <div id="pointer-link-drop" aria-label="Pointer link drop zone" class="drop-target">Drop card here</div>
           <output id="pointer-link-status" role="status" aria-label="Pointer link drag status">idle</output>
         </div>
