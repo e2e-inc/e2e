@@ -953,6 +953,20 @@ describe('modal dialog inertness', () => {
       expect(nodeOp(asNode(outerSelect), 'checkEnabled', [true])).toEqual({ ok: false, reason: 'it is inert (a modal or the app blocks it)' });
       expect(nodeOp(asNode(outside), 'checkEnabled', [true])).toEqual({ ok: false, reason: 'it is inert (a modal or the app blocks it)' });
 
+      // When both nested modals have a complete recorded `modalOrder` and `outer` opened last (e.g. with a
+      // pointer-transparent backdrop so every hit lands inside the full-viewport `inner`), complete `modalOrder`
+      // must beat the nested-hit fallback so live controls in `outer` stay actionable.
+      (globalThis as Record<symbol, unknown>)[key] = new WeakMap<Element, number>([
+        [inner as unknown as Element, 1],
+        [outer as unknown as Element, 2],
+      ]);
+      expect(nodeOp(asNode(outerSelect), 'checkEnabled', [true])).toEqual({ ok: true });
+      expect(nodeOp(asNode(innerSelect), 'checkEnabled', [true])).toEqual({ ok: true });
+      expect(nodeOp(asNode(outside), 'checkEnabled', [true])).toEqual({ ok: false, reason: 'it is inert (a modal or the app blocks it)' });
+
+      // Restore partial `modalOrder` to test unambiguous outer hit and fully ambiguous fallback.
+      (globalThis as Record<symbol, unknown>)[key] = new WeakMap<Element, number>([[outer as unknown as Element, 1]]);
+
       // When `outer` is topmost over `inner`, `(0, 0)` hits `outer` alone, keeping `outerSelect` live.
       Object.assign(doc, { elementFromPoint: () => outer });
       expect(nodeOp(asNode(outerSelect), 'checkEnabled', [true])).toEqual({ ok: true });

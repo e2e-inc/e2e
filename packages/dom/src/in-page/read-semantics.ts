@@ -1476,12 +1476,13 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   };
 
   /**
-   * Resolves the topmost modal dialog from native top-layer hit-testing when a
-   * probe yields an unambiguous winner: either a hit inside only one open modal
-   * (inert lower modals cannot be hit), or a hit on a dialog's own `::backdrop`
-   * outside its border box.
+   * Resolves the topmost modal dialog from native top-layer hit-testing:
+   * `definite` is an unambiguous winner (a hit inside only one open modal, or
+   * a hit on a dialog's own `::backdrop` outside its border box); `nested` is
+   * a consistent innermost nested dialog across all probes, kept as a fallback
+   * after complete `modalOrder` and single-modal focus.
    */
-  const hitTopModalIn = (doc: Document, open: ReadonlySet<Element>, dialogs: readonly Element[]): Element | undefined => {
+  const hitTopModalIn = (doc: Document, open: ReadonlySet<Element>, dialogs: readonly Element[]): { readonly definite?: Element; readonly nested?: Element } => {
     const win = doc.defaultView;
     const vw = win?.innerWidth ?? 0;
     const vh = win?.innerHeight ?? 0;
@@ -1501,7 +1502,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       return undefined;
     };
     const fromViewport = probeAt(0, 0) ?? (vw > 0 && vh > 0 ? probeAt(Math.floor(vw / 2), Math.floor(vh / 2)) : undefined);
-    if (fromViewport !== undefined) return fromViewport;
+    if (fromViewport !== undefined) return { definite: fromViewport };
     for (const dialog of dialogs) {
       if (typeof dialog.getBoundingClientRect !== 'function') continue;
       const rect = dialog.getBoundingClientRect();
@@ -1511,26 +1512,25 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       const bottom = Math.min(vh, rect.bottom);
       if (right <= left || bottom <= topEdge) continue;
       const hit = probeAt(Math.floor((left + right) / 2), Math.floor((topEdge + bottom) / 2)) ?? probeAt(Math.floor(left + 1), Math.floor(topEdge + 1));
-      if (hit !== undefined) return hit;
+      if (hit !== undefined) return { definite: hit };
     }
-    return nestedConsistent ? nestedCandidate : undefined;
+    return nestedConsistent && nestedCandidate !== undefined ? { nested: nestedCandidate } : {};
   };
 
   /**
    * The modal dialog on top of several open ones, the only one left live:
-   * first native top-layer hit-testing when unambiguous (which reflects the
+   * first an unambiguous native top-layer hit-test (which reflects the
    * browser's real top-layer order even for `show-modal` invokers or reentrant
    * `beforetoggle` handlers); else the recorded `showModal()` order when every
-   * open modal has one; else focus when it sits inside a single open modal.
-   * When multiple nested modals hold focus and neither hit-testing nor a
-   * complete `modalOrder` disambiguates them, none is picked: a guess can drop
-   * the one dialog that takes input, which is worse than listing the page.
+   * open modal has one; else focus when it sits inside a single open modal;
+   * else a consistent innermost nested hit (for full-viewport unrecorded
+   * `show-modal` dialogs after blur).
    */
   const topModalOf = (doc: Document, dialogs: readonly Element[]): Element | undefined => {
     if (dialogs.length <= 1) return dialogs[0];
     const open = new Set(dialogs);
-    const hitTop = hitTopModalIn(doc, open, dialogs);
-    if (hitTop !== undefined) return hitTop;
+    const hit = hitTopModalIn(doc, open, dialogs);
+    if (hit.definite !== undefined) return hit.definite;
     let top: Element | undefined;
     let topOrder = 0;
     let complete = true;
@@ -1550,7 +1550,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     for (let current = focusedElement; current !== null; current = flatParentOf(current)) {
       if (open.has(current)) focusedModals.push(current);
     }
-    return focusedModals.length === 1 ? focusedModals[0] : undefined;
+    if (focusedModals.length === 1) return focusedModals[0];
+    return hit.nested;
   };
 
   /** What an open modal dialog leaves of the page for the walk (`modalScopeOf`). */

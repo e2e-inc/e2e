@@ -232,7 +232,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     return ancestors.length > 0 ? { hit, ancestors } : undefined;
   };
-  const hitTopModalIn = (doc: Document, open: ReadonlySet<Element>, dialogs: readonly Element[]): Element | undefined => {
+  const hitTopModalIn = (doc: Document, open: ReadonlySet<Element>, dialogs: readonly Element[]): { readonly definite?: Element; readonly nested?: Element } => {
     let nestedCandidate: Element | undefined;
     let nestedConsistent = true;
     const probeAt = (x: number, y: number): Element | undefined => {
@@ -247,14 +247,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         const rect = innermost.getBoundingClientRect();
         if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return innermost;
       }
-      // Track a consistent innermost nested modal across all probes so a full-viewport nested `show-modal` dialog
-      // (whose border box covers every probe point while the enclosing modal is inert) still resolves cleanly.
+      // Track a consistent innermost nested modal as a fallback for full-viewport unrecorded `show-modal` dialogs,
+      // without overriding complete recorded `modalOrder` (an enclosing modal opened last can leave inner hits live).
       if (nestedCandidate === undefined) nestedCandidate = innermost;
       else if (nestedCandidate !== innermost) nestedConsistent = false;
       return undefined;
     };
     const fromViewport = probeAt(0, 0) ?? probeAt(Math.floor(innerWidth / 2), Math.floor(innerHeight / 2));
-    if (fromViewport !== undefined) return fromViewport;
+    if (fromViewport !== undefined) return { definite: fromViewport };
     for (const dialog of dialogs) {
       if (typeof dialog.getBoundingClientRect !== 'function') continue;
       const rect = dialog.getBoundingClientRect();
@@ -264,19 +264,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const bottom = Math.min(innerHeight, rect.bottom);
       if (right <= left || bottom <= topEdge) continue;
       const hit = probeAt(Math.floor((left + right) / 2), Math.floor((topEdge + bottom) / 2)) ?? probeAt(Math.floor(left + 1), Math.floor(topEdge + 1));
-      if (hit !== undefined) return hit;
+      if (hit !== undefined) return { definite: hit };
     }
-    return nestedConsistent ? nestedCandidate : undefined;
+    return nestedConsistent && nestedCandidate !== undefined ? { nested: nestedCandidate } : {};
   };
   const topModalIn = (doc: Document, dialogs: readonly Element[]): Element | undefined => {
     if (dialogs.length <= 1) return dialogs[0];
     const open = new Set(dialogs);
     // Prefer an unambiguous native top-layer hit-test first: it reflects completed top-layer insertion even for
     // `show-modal` invokers or reentrant `beforetoggle` handlers.
-    const hitTop = hitTopModalIn(doc, open, dialogs);
-    if (hitTop !== undefined) return hitTop;
+    const hit = hitTopModalIn(doc, open, dialogs);
+    if (hit.definite !== undefined) return hit.definite;
     // Next, use recorded showModal() order when every open modal has one: a nested dialog opened before its enclosing
-    // dialog can still hold focus even though the outer dialog is topmost in the top layer.
+    // dialog can still hold focus or cover the viewport even though the outer dialog is topmost in the top layer.
     let top: Element | undefined;
     let topOrder = 0;
     let complete = true;
@@ -293,7 +293,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     if (complete && top !== undefined) return top;
     // Fall back to focus only when focus sits inside a single open modal: if multiple nested modals contain focus and
-    // neither hit-testing nor a complete order disambiguated them, guessing the nearest one can lock out the outer top modal.
+    // neither an unambiguous hit nor a complete order disambiguated them, fall back to a consistent nested hit.
     let active = doc.activeElement;
     while (active !== null) {
       const inner = shadowOf(active)?.activeElement ?? null;
@@ -304,7 +304,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     for (let at: Element | null = active; at !== null; at = flatParent(at)) {
       if (open.has(at)) focusedModals.push(at);
     }
-    return focusedModals.length === 1 ? focusedModals[0] : undefined;
+    if (focusedModals.length === 1) return focusedModals[0];
+    return hit.nested;
   };
   // Compute modal state at most once per `nodeOp` invocation so repeated checks inside one op do not re-scan the DOM.
   let modalState: { readonly doc: Document; readonly hasModals: boolean; readonly topModal: Element | undefined } | undefined;
