@@ -195,6 +195,41 @@ describe('reportRun', () => {
     expect(gh.calls.map((call) => call.method)).toEqual(['GET', 'GET', 'POST']);
   });
 
+  it('writes the job summary and skips the pull request comment when the run was interrupted', async () => {
+    const interruptedRun = finished(
+      report({
+        status: 'interrupted',
+        results: [
+          result({ title: 'ran', status: 'passed', attempts: [attempt()] }),
+          result({ title: 'stopped', status: 'interrupted', attempts: [attempt({ status: 'interrupted' })] }),
+        ],
+      }),
+    );
+    const d = deps({ ...actionsEnv, GITHUB_TOKEN: 'ghs' });
+    await expect(reportRun(interruptedRun, signal, {}, d.deps)).resolves.toEqual([
+      { label: 'GitHub', text: 'not posted: run was interrupted; written to the job summary' },
+    ]);
+    expect(d.calls).toHaveLength(0);
+    expect(d.written['/summary.md']).toContain('### ⏹️ e2e: 1 interrupted, 1 passed');
+  });
+
+  it('skips the pull request comment when a --last-failed rerun was interrupted, even over a failed first pass', async () => {
+    const firstPass = report({
+      status: 'failed',
+      results: [result({ title: 'checkout', status: 'failed', attempts: [attempt({ status: 'failed', error: { code: 'ASSERTION_FAILED', message: 'no cart' } })] })],
+    });
+    const interruptedRerun = report({
+      status: 'interrupted',
+      results: [result({ title: 'checkout', status: 'interrupted', attempts: [attempt({ status: 'interrupted' })] })],
+    });
+    const d = deps({ ...actionsEnv, GITHUB_TOKEN: 'ghs' });
+    await expect(reportRun(finished(interruptedRerun, firstPass), signal, {}, d.deps)).resolves.toEqual([
+      { label: 'GitHub', text: 'not posted: run was interrupted; written to the job summary' },
+    ]);
+    expect(d.calls).toHaveLength(0);
+    expect(d.written['/summary.md']).toBeDefined();
+  });
+
   it.each([
     ['a push', { GITHUB_EVENT_NAME: 'push', GITHUB_EVENT_PATH: '/event/push.json', GITHUB_REF: 'refs/heads/main' }, 'push is not a pull request'],
     ['an issue_comment on a plain issue', { GITHUB_EVENT_NAME: 'issue_comment', GITHUB_EVENT_PATH: '/event/issue.json' }, 'issue_comment is not a pull request'],
