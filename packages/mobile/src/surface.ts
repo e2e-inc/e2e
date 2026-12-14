@@ -12,7 +12,7 @@
  * scrolls the whole screen.
  */
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, openAsBlob, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -152,6 +152,9 @@ export interface OpenAppOptions {
  */
 type RawSnapshot = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'viewport' | 'truncated' | 'appName' | 'appBundleId' | 'snapshotQuality' | 'keyboard' | 'refsGeneration' | 'warnings'>>;
 
+/** A snapshot with when it was requested, how long it took, and how many actions this surface had sent by then. */
+type Capture = RawSnapshot & { readonly startedAt: number; readonly durationMs: number; readonly action: number };
+
 /**
  * How far the dismissing drag travels, as a share of the viewport: short
  * enough that a list under the finger barely moves, long enough for a scroll
@@ -190,11 +193,50 @@ function keyboardTop(raw: RawSnapshot, viewport: ViewportSize): number | undefin
 }
 
 /**
- * One projection and the keyboard state captured with it, kept together
- * across an action. `originUnknown` is set when the capture could not place
- * its window on the screen, so its rects may be window-local.
+ * What the transition and rest checks know of one capture, kept with every
+ * projection and binding made from it: when it was requested and how long
+ * it took, how many actions this surface had sent by then, whether it lists
+ * every node on screen (see {@link isTruncated}), its layout (see
+ * {@link layoutOf}), and the soft keyboard in it, with the keyboard's top
+ * edge where the capture bounds it.
  */
-type ProjectedScreen = ProjectedSnapshot & { readonly keyboardVisible: boolean; readonly originUnknown: boolean };
+interface ScreenRead {
+  readonly startedAt: number;
+  readonly durationMs: number;
+  readonly action: number;
+  readonly complete: boolean;
+  readonly layout: string;
+  readonly keyboardVisible: boolean;
+  readonly keyboardTop: number | undefined;
+}
+
+/**
+ * One projection and what its capture read, kept together across an action.
+ * `originUnknown` is set when the capture could not place its window on the
+ * screen, so its rects may be window-local.
+ */
+type ProjectedScreen = ProjectedSnapshot & { readonly originUnknown: boolean; readonly read: ScreenRead };
+
+/**
+ * Where a screen's controls are, as a short digest two captures of the same
+ * layout share, small enough for every binding to keep: the role, test id
+ * and rounded rect of every node but static text and the soft keyboard's,
+ * sorted. Names, text and values are left out, so a counter or a spinner
+ * changing its label is no transition; a label's rect goes too, since a
+ * label sized to its text changes width with it. The keyboard's keys and
+ * suggestion bar change with every field it types into, and keyboard
+ * visibility is compared on its own.
+ */
+function layoutOf(index: readonly ProjectedNode[]): string {
+  const rects = index
+    .flatMap(({ onKeyboard, node: { role, testId, rect } }) =>
+      onKeyboard || role === 'text' || rect === undefined
+        ? []
+        : [`${role ?? ''} ${testId ?? ''} ${Math.round(rect.x)},${Math.round(rect.y)},${Math.round(rect.width)},${Math.round(rect.height)}`])
+    .toSorted()
+    .join('\n');
+  return createHash('sha1').update(rects).digest('base64');
+}
 
 /**
  * Whether the capture's producer measured the soft keyboard on screen:
@@ -241,13 +283,14 @@ interface NodeBinding {
   readonly controlRef: string;
   /** The capture `ref` and `controlRef` came from, pinned on every action so agent-device refuses them once a newer capture supersedes it. */
   readonly refsGeneration: number | undefined;
-  readonly keyboardVisible: boolean;
   /** Whether the capture `node.rect` came from could not place its window on the screen. */
   readonly originUnknown: boolean;
   /** The size that capture read off its own tree, which `viewportFor` checks against the screen. */
   readonly captureViewport: ViewportSize | undefined;
   /** Whether `fill` and `clear` may type into the node, judged with the children `node` leaves out. */
   readonly takesText: boolean;
+  /** What the capture the node came from read. */
+  readonly read: ScreenRead;
 }
 
 /**
@@ -258,21 +301,41 @@ interface NodeBinding {
  * keeps sliding for about half a second after the action that opened it and
  * a tap aimed from either frame lands on whatever is behind the control.
  * Once the budget has passed the control is found again in a fresh
- * snapshot. Unmoved controls are immediate only when keyboard state also
- * stayed the same; a visible keyboard can precede the app's relayout.
+ * snapshot. Since iOS shows a pushed or dismissed screen in its final frames
+ * at once, a control that did not move says nothing about the rest of the
+ * screen: a tab bar under a push stays put while the push slides in. So a
+ * control is immediate only when the whole screen's layout is the one
+ * before the action, and keyboard state also stayed the same; a visible
+ * keyboard can precede the app's relayout.
  */
 const DEFAULT_TRANSITION_MS = 500;
 
 /**
- * How long after a test's swipe or scroll skipped agent-device's stabilization
- * wait the next action on a control first confirms the control stopped moving.
- * A list still coasting swallows a tap to stop itself, so the press would
- * report success and change nothing.
+ * How long after an action a capture must start to count as a read of the
+ * screen the action left. A push starts a frame or more after the tap that
+ * asked for it: a read right after the tap can still list the old screen
+ * with only the header title gone, so an unchanged layout from that read
+ * says nothing yet. The same holds for the read an action is aimed from,
+ * which the next action compares against.
  */
-const GESTURE_STEADY_MS = 2_000;
+const SAME_SCREEN_READ_MS = 100;
 
-/** Pause between the reads that confirm a control stopped moving after a gesture. */
-const GESTURE_STEADY_POLL_MS = 100;
+/**
+ * How long a test's action on a control reads the screen until two reads
+ * agree on its layout and the control's bounds, when the screen may still
+ * move on its own: after a test's swipe or scroll skipped agent-device's
+ * stabilization wait (counted from the gesture; a list still coasting
+ * swallows a tap to stop itself, so the press would report success and
+ * change nothing), and for the first action on a control after an Android
+ * launch other than a fill or a clear (counted from the check's start;
+ * Android reports frames in flight, so a list still sliding in reads as
+ * moving). An app may animate for as long as it likes, so at this cap the
+ * action goes ahead on the latest read.
+ */
+const STEADY_MS = 2_000;
+
+/** Pause between the reads that confirm the screen stopped moving. */
+const STEADY_POLL_MS = 100;
 
 /** How one screenshot is taken. */
 interface ScreenshotCapture {
@@ -445,12 +508,6 @@ function gestureStabilization(operation: EngineCall): GestureStabilizationOption
   return operation.origin === 'test' ? { postGestureStabilization: false } : {};
 }
 
-/** True when two bounds are the same; a control without bounds has nothing to compare, so it counts as unmoved. */
-function sameBounds(a: NodeBinding['node']['rect'], b: NodeBinding['node']['rect']): boolean {
-  if (a === undefined || b === undefined) return true;
-  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
-}
-
 /** Resolves the `settle` option: the default window, a custom one, or no wait at all. */
 function settleOptions(settle: MobileOptions['settle']): SettleOptions {
   if (settle === false) return {};
@@ -547,6 +604,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private appIdentity: string | undefined;
   /** True from a launch until a snapshot succeeds: an app iOS reports not running in between is still starting, not gone. */
   private launching = false;
+  /**
+   * On Android, from a launch until the next action is sent, when a test's
+   * action on a control stops reading until the screen rests: unbounded
+   * until the first such action starts the check, so a retry of it keeps
+   * the check's deadline; see STEADY_MS. Undefined when there is no check.
+   */
+  private launchRestUntil: number | undefined;
   /** The app the build `appPath` installed, once `start` has, itself or through a lease. */
   private installedApp: string | undefined;
   /** The target's app, as `start` received it. */
@@ -581,9 +645,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   readonly settleOptions: SettleOptions;
   /** When this surface last acted on the device (an input or an app launch); the screen may be in transition for a while after. */
   private lastActionAt = 0;
+  /** How many actions this surface has sent, so a capture tells which screen it can have read. */
+  private actions = 0;
   /** When a test's swipe or scroll last went out without agent-device's stabilization wait; 0 when nothing is pending. */
   private skippedStabilizationAt = 0;
-  /** The screen as last projected before that action, to tell controls that were already there from ones that came with it. */
+  /** The screen the last action was aimed from, when it was read late enough after the one before (see SAME_SCREEN_READ_MS), to tell controls that were already there from ones that came with the action. */
   private screenBeforeAction: ProjectedScreen | undefined;
   /** The most recent projection of the screen, from any observe or locate. */
   private latestScreen: ProjectedScreen | undefined;
@@ -1258,6 +1324,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (identity !== undefined) this.appIdentity = identity;
     this.launching = true;
     this.screenReplaced();
+    this.launchRestUntil = this.options.platform === 'android' ? Number.POSITIVE_INFINITY : undefined;
   }
 
   /**
@@ -1443,19 +1510,18 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return target;
   }
 
-  private async snapshot(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<RawSnapshot> {
-    let last: RawSnapshot = {};
-    let captureMs = 0;
+  private async snapshot(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<Capture> {
+    let last: Capture = { startedAt: Date.now(), durationMs: 0, action: this.actions };
     for (const backoffMs of SPARSE_RETRY_BACKOFF_MS) {
       if (backoffMs > 0) {
         // A sparse capture is still the screen: a retry the budget cannot fit returns it instead of timing out.
-        if (budget !== undefined && budget.remainingMs() <= backoffMs + captureMs) return last;
+        if (budget !== undefined && budget.remainingMs() <= backoffMs + last.durationMs) return last;
         await sleep(backoffMs, signal);
       }
       if (signal.aborted) throw new EngineError('CANCELLED', 'snapshot cancelled', { retryable: false });
       const startedAt = Date.now();
-      last = await this.capture(signal, interactiveOnly, budget);
-      captureMs = Date.now() - startedAt;
+      const action = this.actions;
+      last = { ...(await this.capture(signal, interactiveOnly, budget)), startedAt, durationMs: Date.now() - startedAt, action };
       this.launching = false;
       if (last.appBundleId !== undefined || last.appName !== undefined) {
         this.appIdentity = last.appBundleId ?? last.appName;
@@ -1488,11 +1554,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * anything is open is an empty screen rather than a fault: the model's next
    * move is the open tool, and failing the step would take that move away.
    */
-  private async snapshotOrEmpty(operation: EngineCall, interactiveOnly: boolean, budget: InputBudget): Promise<RawSnapshot> {
+  private async snapshotOrEmpty(operation: EngineCall, interactiveOnly: boolean, budget: InputBudget): Promise<Capture> {
     try {
       return await this.snapshot(operation.signal, interactiveOnly, budget);
     } catch (cause) {
-      if (!this.managesApp && cause instanceof EngineError && cause.code === 'INVALID_STATE') return { nodes: [] };
+      if (!this.managesApp && cause instanceof EngineError && cause.code === 'INVALID_STATE') return { nodes: [], startedAt: Date.now(), durationMs: 0, action: this.actions };
       throw cause;
     }
   }
@@ -1507,7 +1573,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * an unreadable one never outlasts it, and the wait that ends on an
    * unreadable screen says so.
    */
-  private async locateSnapshot(operation: EngineCall, budget: InputBudget): Promise<RawSnapshot | undefined> {
+  private async locateSnapshot(operation: EngineCall, budget: InputBudget): Promise<Capture | undefined> {
     const startedMs = Date.now();
     try {
       return await this.snapshotOrEmpty(operation, false, budget);
@@ -1526,23 +1592,33 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * observation's `viewportFor` checks it against the device before it
    * replaces the known one.
    */
-  private project(raw: RawSnapshot): ProjectedScreen {
+  private project(raw: Capture): ProjectedScreen {
+    const snapshot = projectSnapshot(raw.nodes ?? [], {
+      mintId: () => {
+        this.idCounter += 1;
+        return `n${this.idCounter}`;
+      },
+      viewport: raw.viewport,
+      refsGeneration: raw.refsGeneration,
+      keyboard: keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport),
+    });
+    const viewport = snapshot.viewport;
+    if (viewport !== undefined && (this.knownViewport === undefined || sameScreen(viewport, this.knownViewport))) this.knownViewport = viewport;
+    const keyboardOn = viewport ?? this.knownViewport;
     const projected = {
-      ...projectSnapshot(raw.nodes ?? [], {
-        mintId: () => {
-          this.idCounter += 1;
-          return `n${this.idCounter}`;
-        },
-        viewport: raw.viewport,
-        refsGeneration: raw.refsGeneration,
-        keyboard: keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport),
-      }),
-      keyboardVisible: keyboardShowing(raw),
+      ...snapshot,
       originUnknown: raw.warnings?.includes(ORIGIN_WARNING) === true,
+      read: {
+        startedAt: raw.startedAt,
+        durationMs: raw.durationMs,
+        action: raw.action,
+        complete: !isTruncated(raw),
+        layout: layoutOf(snapshot.index),
+        keyboardVisible: keyboardShowing(raw),
+        keyboardTop: keyboardOn === undefined ? undefined : keyboardTop(raw, keyboardOn),
+      },
     };
     this.latestScreen = projected;
-    const read = projected.viewport;
-    if (read !== undefined && (this.knownViewport === undefined || sameScreen(read, this.knownViewport))) this.knownViewport = read;
     return projected;
   }
 
@@ -1732,11 +1808,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       ref: entry.ref,
       node,
       controlRef: control.ref,
-      keyboardVisible: snapshot.keyboardVisible,
       originUnknown: snapshot.originUnknown,
       captureViewport: snapshot.viewport,
       takesText: mayTakeText(entry.node),
       refsGeneration: snapshot.refsGeneration,
+      read: snapshot.read,
     };
   }
 
@@ -1800,20 +1876,35 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     }, operation.signal, 'transition wait');
   }
 
+  /** Whether a capture started SAME_SCREEN_READ_MS or more after the last action, so it shows the screen the action left. */
+  private readsLastAction(read: ScreenRead): boolean {
+    return read.action === this.actions && read.startedAt - this.lastActionAt >= SAME_SCREEN_READ_MS;
+  }
+
   /**
-   * Waits for a control that arrived or moved with the last action, returning
-   * whether it needs a fresh capture. Controls already present at the same
-   * place need no wait, unless keyboard state changed: a keyboard change can
-   * precede the app's relayout.
+   * How long after the last action a test's input aimed from `entry`'s
+   * capture must wait: nothing once the transition budget has passed, or
+   * when the capture reads the screen the action left (see
+   * SAME_SCREEN_READ_MS) and it is the screen the action was aimed from, with
+   * the same layout and keyboard visibility and the control in the same
+   * place. A capture taken sooner waits until SAME_SCREEN_READ_MS for a read
+   * to compare; anything else waits out the budget. With the `snapshot:
+   * 'interactive'` option an agent's observation keeps interactive nodes
+   * only, so it never matches a test's full capture and the next tap waits,
+   * never early.
    */
-  private async waitForTransition(entry: NodeBinding, operation: EngineCall, budget: InputBudget): Promise<boolean> {
-    const since = Date.now() - this.lastActionAt;
-    const remaining = this.transitionMs - since;
-    if (remaining <= 0) return false;
+  private transitionWait(entry: NodeBinding): number {
+    if (Date.now() - this.lastActionAt >= this.transitionMs) return 0;
     const before = this.screenBeforeAction;
-    if (before !== undefined && before.keyboardVisible === entry.keyboardVisible && this.samePlace(entry, before.index) !== undefined) return false;
-    await this.waitOutTransition(operation, budget);
-    return true;
+    if (before === undefined) return this.transitionMs;
+    if (!this.readsLastAction(entry.read)) return Math.min(SAME_SCREEN_READ_MS, this.transitionMs);
+    const unchanged =
+      before.read.complete &&
+      entry.read.complete &&
+      before.read.keyboardVisible === entry.read.keyboardVisible &&
+      before.read.layout === entry.read.layout &&
+      this.samePlace(entry, before.index) !== undefined;
+    return unchanged ? 0 : this.transitionMs;
   }
 
   /** Records that a test's gesture skipped the stabilization wait, so the next action on a control checks it stopped moving. */
@@ -1822,36 +1913,55 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * After a gesture that skipped the stabilization wait, re-reads the control
-   * until two reads agree on where it is, so an action does not land on a list
-   * still coasting. Costs one extra snapshot when the screen already rests,
-   * and nothing once GESTURE_STEADY_MS has passed. An input action keeps the
-   * checks `relocated` makes on every read, and the poll never outlasts the
-   * action's budget.
+   * The control as a test's input is aimed at it: found again in a fresh
+   * capture after each transition wait (see {@link transitionWait}) until
+   * the capture it comes from needs none. `read` asks for a capture of this
+   * action's own even when none is needed, as a fill's checks and a swipe's
+   * region do; the wait is decided on that capture too, so a control that
+   * arrived while it was taken is not missed.
    */
-  private async steadied(entry: NodeBinding, operation: EngineCall, budget: InputBudget, input: boolean): Promise<NodeBinding> {
-    const deadline = this.skippedStabilizationAt + GESTURE_STEADY_MS;
-    if (this.skippedStabilizationAt === 0 || Date.now() >= deadline) return entry;
+  private async settled(entry: NodeBinding, operation: EngineCall, budget: InputBudget, input: boolean, read: boolean): Promise<NodeBinding> {
     let current = entry;
+    let fresh = !read;
     for (;;) {
-      const next = await this.relocated(current, operation, budget, input);
-      const steady = sameBounds(current.node.rect, next.node.rect);
-      current = next;
-      if (steady || Date.now() >= deadline) break;
-      if (budget.remainingMs() <= GESTURE_STEADY_POLL_MS) {
-        throw new EngineError('OPERATION_TIMEOUT', 'the control kept moving until the action budget ran out', { retryable: false });
-      }
-      await this.timed('wait.stability', sleep(GESTURE_STEADY_POLL_MS, operation.signal));
-      if (operation.signal.aborted) throw new EngineError('CANCELLED', 'gesture wait cancelled', { retryable: false });
+      const wait = this.transitionWait(current);
+      if (wait === 0 && fresh) return current;
+      await this.waitOutTransition(operation, budget, wait);
+      current = await this.relocated(current, operation, budget, input);
+      fresh = true;
     }
-    this.skippedStabilizationAt = 0;
-    return current;
   }
 
-  /** Refreshes a control after a transition wait, keeping the binding when no wait was needed. */
-  private async settled(entry: NodeBinding, operation: EngineCall, budget: InputBudget): Promise<NodeBinding> {
-    if (await this.waitForTransition(entry, operation, budget)) return this.relocated(entry, operation, budget);
-    return entry;
+  /**
+   * Reads the control's screen again until two complete reads at least
+   * STEADY_POLL_MS apart agree on the screen's layout and the control's
+   * measured bounds; see STEADY_MS for when. A read starts only while the
+   * pause and a read as long as the last one fit before `deadline` and
+   * before the action's budget ends. When `deadline` comes first the action
+   * goes ahead on the latest read; when the budget does, it fails with
+   * nothing sent. An input action keeps the checks `relocated` makes on
+   * every read.
+   */
+  private async steadied(entry: NodeBinding, operation: EngineCall, budget: InputBudget, input: boolean, deadline: number): Promise<NodeBinding> {
+    let current = entry;
+    for (;;) {
+      const needed = STEADY_POLL_MS + current.read.durationMs;
+      const budgetEnd = Date.now() + budget.remainingMs();
+      if (Date.now() + needed >= Math.min(deadline, budgetEnd)) {
+        if (deadline <= budgetEnd) return current;
+        throw new EngineError('OPERATION_TIMEOUT', 'the action budget cannot fit the check that the screen stopped moving', { retryable: false });
+      }
+      await this.timed('wait.stability', sleep(STEADY_POLL_MS, operation.signal));
+      if (operation.signal.aborted) throw new EngineError('CANCELLED', 'stability wait cancelled', { retryable: false });
+      const next = await this.relocated(current, operation, budget, input);
+      const steady =
+        current.read.complete &&
+        next.read.complete &&
+        next.read.layout === current.read.layout &&
+        sameRect(current.node.rect, next.node.rect);
+      current = next;
+      if (steady) return current;
+    }
   }
 
   /**
@@ -1882,13 +1992,20 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * Records an action the device received: the screen as it was projected
-   * before it, and when it returned. The transition budget counts from the
-   * return, since the input lands late in the command's own round trip.
+   * Records an action the device received: the screen it was aimed from, and
+   * when it returned. The transition budget counts from the return, since
+   * the input lands late in the command's own round trip. A `before` that
+   * does not read the screen the previous action left (see
+   * SAME_SCREEN_READ_MS) may show the screen from before that one, which may
+   * have changed it unseen (a tap that opened an alert, then a dismiss), so
+   * there is no screen to compare against. An action also ends the Android
+   * launch check: the screen after it is the action's, not the launch's.
    */
   private markAction(before: ProjectedScreen | undefined): void {
-    this.screenBeforeAction = before;
+    this.screenBeforeAction = before !== undefined && this.readsLastAction(before.read) ? before : undefined;
+    this.actions += 1;
     this.lastActionAt = Date.now();
+    this.launchRestUntil = undefined;
   }
 
   async perform(ref: NodeRef, action: LocatorAction, operation: EngineCall, input: InputBudget): Promise<void> {
@@ -1952,20 +2069,41 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if ((action.kind === 'check' || action.kind === 'uncheck') && entry.node.states?.checked === (action.kind === 'check')) {
       return;
     }
-    const before = this.latestScreen;
+    let before = this.latestScreen;
+    let dispatched = true;
+    const refuseUnknownOrigin = (): never => {
+      throw notActionable(
+        `${label} failed: the ${ORIGIN_UNKNOWN_BOUNDS} Nothing was sent. Swipe the screen with screen.swipe({ direction }), or between screen points with screen.swipe({ from, to }) not taken from those bounds.`,
+      );
+    };
+    // A swipe's node is found again by its bounds, which mean nothing next
+    // to a capture whose window was placed.
+    if (action.kind === 'swipe' && entry.originUnknown) refuseUnknownOrigin();
     const run = async (): Promise<unknown> => {
-      let target = entry;
-      if (filling) {
-        if (deterministic) await this.waitForTransition(entry, operation, input);
-        target = await this.relocated(entry, operation, input, true);
-        if (!target.takesText) throw refuseFill(target);
-      } else if (deterministic) {
-        target = await this.settled(entry, operation, input);
-      }
+      // A fill checks the field in a capture of its own, and a swipe reads
+      // its region off one.
+      const reads = filling || action.kind === 'swipe';
+      // A drag takes both of its refs from the newest capture, so the wait
+      // is decided on that one.
+      let target = action.kind === 'dragTo' ? this.current(entry) : entry;
+      if (deterministic) target = await this.settled(target, operation, input, filling, reads);
+      else if (reads) target = await this.relocated(target, operation, input, filling);
+      if (filling && !target.takesText) throw refuseFill(target);
       if (deterministic) {
-        target = await this.steadied(target, operation, input, filling);
-        if (filling && !target.takesText) throw refuseFill(target);
+        if (this.launchRestUntil !== undefined && !filling) this.launchRestUntil = Math.min(this.launchRestUntil, Date.now() + STEADY_MS);
+        const afterGesture = this.skippedStabilizationAt === 0 ? 0 : this.skippedStabilizationAt + STEADY_MS;
+        const deadline = Math.max(afterGesture, filling ? 0 : this.launchRestUntil ?? 0);
+        if (deadline > Date.now()) {
+          // The reads that confirm the screen rests may show it changed since
+          // the transition check, so the check runs again on the last one.
+          target = await this.settled(await this.steadied(target, operation, input, filling, deadline), operation, input, filling, false);
+          if (filling && !target.takesText) throw refuseFill(target);
+        }
+        this.skippedStabilizationAt = 0;
       }
+      // The screen the action is aimed from, after any read above, is the
+      // one the next action compares against.
+      before = this.latestScreen;
       switch (action.kind) {
         case 'tap':
           return input.press(client, { ...this.actionTarget(target, true), ...settle });
@@ -2003,7 +2141,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           if (checked === undefined) {
             throw unsupported(`agent-device cannot read whether node ${target.id} is checked; tap it instead`);
           }
-          if (checked === wanted) return undefined;
+          if (checked === wanted) {
+            dispatched = false;
+            return undefined;
+          }
           return input.press(client, { ...this.actionTarget(target, true), ...settle });
         }
         case 'press':
@@ -2011,30 +2152,24 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         case 'swipe': {
           const rect = target.node.rect;
           if (rect === undefined) throw notActionable(`node ${target.id} has no bounds to swipe within`);
-          const refuseUnknownOrigin = (): never => {
-            throw notActionable(
-              `${label} failed: the ${ORIGIN_UNKNOWN_BOUNDS} Nothing was sent. Swipe the screen with screen.swipe({ direction }), or between screen points with screen.swipe({ from, to }) not taken from those bounds.`,
-            );
-          };
-          if (target.originUnknown) refuseUnknownOrigin();
           // The gesture runs inside the node's box cut off above the soft
           // keyboard, as scrollTo does: agent-device cuts its swipe viewport
           // at the keyboard's top edge on iOS, so a gesture built from the
-          // full rect ends under the keyboard and fails there. The fresh
-          // capture is the one scrollRegion reads the keyboard from, and a
+          // full rect ends under the keyboard and fails there. The keyboard
+          // is the one in the capture the node was just found in, and a
           // capture that lost the window origin is refused with this swipe's
           // message, not scrollTo's.
-          const raw = await this.snapshotOrEmpty(operation, false, input);
-          const projected = this.project(raw);
-          if (projected.originUnknown) refuseUnknownOrigin();
-          const region = this.scrollRegion(target, raw, projected);
+          if (target.originUnknown) refuseUnknownOrigin();
+          const region = this.scrollRegion(rect, target.captureViewport ?? this.knownViewport, target.read, `node ${target.id}`);
           const stabilization = gestureStabilization(operation);
           const sent = await input.swipe(() => client.interactions.swipe({ ...swipeWithin(region, action.direction, action.momentum), ...stabilization }));
           this.noteGesture(operation);
           return sent;
         }
         case 'scrollTo':
-          return this.scrollToEdge(target, action.edge, operation, input);
+          // A wait skipped within the transition budget was decided on the
+          // control's own read, so the first drag needs that screen still.
+          return this.scrollToEdge(target, action.edge, operation, input, deterministic && Date.now() - this.lastActionAt < this.transitionMs);
         case 'dragTo': {
           // A test locates the drop target in a capture of its own, after the
           // source's; agent-device takes both refs from the newest one only.
@@ -2061,7 +2196,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     } catch (cause) {
       throw staleOr(cause, label, this.where);
     }
-    this.markAction(before);
+    // A toggle the transition wait found already in the wanted state sent nothing.
+    if (dispatched) this.markAction(before);
   }
 
   /**
@@ -2072,16 +2208,36 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * list's own label can change as it scrolls, and the node is never looked
    * up again once input went out. Each drag keeps agent-device's post-gesture
    * stabilization, which holds the next read until the content rests, so a
-   * list still coasting is never read as at its edge.
+   * list still coasting is never read as at its edge. With `recheck`, a
+   * first capture that is not the screen the node was found on (complete,
+   * with its layout and keyboard visibility, the node at its bounds) is a
+   * retryable NODE_STALE with nothing sent, so the transition check runs
+   * again.
    */
-  private async scrollToEdge(entry: NodeBinding | undefined, edge: ScrollEdge, operation: EngineCall, input: InputBudget): Promise<void> {
+  private async scrollToEdge(entry: NodeBinding | undefined, edge: ScrollEdge, operation: EngineCall, input: InputBudget, recheck = false): Promise<void> {
     const client = this.requireClient();
     const capture = async (): Promise<{ raw: RawSnapshot; projected: ProjectedScreen }> => {
       const raw = await this.snapshotOrEmpty(operation, false, input);
       return { raw, projected: this.project(raw) };
     };
     const first = await capture();
-    const region = this.scrollRegion(entry, first.raw, first.projected);
+    const viewport = first.projected.viewport ?? this.knownViewport;
+    let rect: Rect | undefined;
+    if (entry === undefined) {
+      rect = viewport === undefined ? undefined : { x: 0, y: 0, width: viewport.width, height: viewport.height };
+    } else {
+      const found = this.refind(entry, first.projected.index);
+      if (found === undefined) throw new EngineError('NODE_STALE', `node ${entry.id} is gone from the screen; re-resolve`, { retryable: true });
+      const { read } = first.projected;
+      if (recheck && !(read.complete && read.layout === entry.read.layout && read.keyboardVisible === entry.read.keyboardVisible && sameRect(found.node.rect, entry.node.rect))) {
+        throw new EngineError('NODE_STALE', 'the screen changed after the transition check; re-resolve', { retryable: true });
+      }
+      if (first.projected.originUnknown) {
+        throw notActionable(`perform scrollTo failed: the ${ORIGIN_UNKNOWN_BOUNDS} Nothing was sent. Scroll the screen with screen.scrollTo(edge).`);
+      }
+      rect = found.node.rect;
+    }
+    const region = this.scrollRegion(rect, viewport, first.projected.read, entry === undefined ? 'the screen' : `node ${entry.id}`);
     // A capture that leaves nodes out never reads as unchanged, so it never ends the scroll.
     const signature = ({ raw, projected }: { raw: RawSnapshot; projected: ProjectedScreen }): string | undefined =>
       isTruncated(raw) ? undefined : regionSignature(projected.index, region);
@@ -2098,29 +2254,16 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * Where `scrollTo` drags: the node's box, or the screen for the root,
-   * clipped to the screen and cut off above the soft keyboard. Refuses, with
-   * nothing sent, a node whose bounds may be window-local, a region with no
-   * area, and a keyboard that is up with bounds the capture does not give.
+   * Where a swipe or `scrollTo` drags: `rect` (a node's box, or the screen)
+   * clipped to the screen and cut off above the soft keyboard `read` saw.
+   * Refuses, with nothing sent, a region with no area and a keyboard that is
+   * up with bounds the capture does not give.
    */
-  private scrollRegion(entry: NodeBinding | undefined, raw: RawSnapshot, projected: ProjectedScreen): Rect {
-    const viewport = projected.viewport ?? this.knownViewport;
-    let rect: Rect | undefined;
-    if (entry === undefined) {
-      rect = viewport === undefined ? undefined : { x: 0, y: 0, width: viewport.width, height: viewport.height };
-    } else {
-      const found = this.refind(entry, projected.index);
-      if (found === undefined) throw new EngineError('NODE_STALE', `node ${entry.id} is gone from the screen; re-resolve`, { retryable: true });
-      if (projected.originUnknown) {
-        throw notActionable(`perform scrollTo failed: the ${ORIGIN_UNKNOWN_BOUNDS} Nothing was sent. Scroll the screen with screen.scrollTo(edge).`);
-      }
-      rect = found.node.rect;
-    }
-    const target = entry === undefined ? 'the screen' : `node ${entry.id}`;
-    if (rect !== undefined && viewport !== undefined) rect = clipTo(rect, viewport);
+  private scrollRegion(bounds: Rect | undefined, viewport: ViewportSize | undefined, read: ScreenRead, target: string): Rect {
+    const rect = bounds !== undefined && viewport !== undefined ? clipTo(bounds, viewport) : bounds;
     if (rect === undefined || rect.width < 1 || rect.height < 1) throw notActionable(`${target} has no bounds on screen to scroll within`);
-    const keyboard = viewport === undefined ? undefined : keyboardTop(raw, viewport);
-    if (keyboard === undefined && keyboardShowing(raw)) {
+    const keyboard = read.keyboardTop;
+    if (keyboard === undefined && read.keyboardVisible) {
       throw notActionable('the soft keyboard is up and its bounds are unknown, so a drag could land on it; dismiss it first');
     }
     const region = above(rect, keyboard);
@@ -2177,11 +2320,19 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /**
    * One pointer action at a screen point in logical pixels, the space every
    * node's bounds are in, with no element resolved behind it. `settle` waits
-   * for the UI to go quiet, as the node taps do.
+   * for the UI to go quiet, as the node taps do. A test's point has no control
+   * to check for movement, so when nothing read the screen since the last
+   * action it waits out the remaining transition budget, as a screen swipe
+   * does: the point may belong to a modal still sliding in. A point placed
+   * from a read after the action (a percentage resolved on the viewport, a
+   * `position` inside a control's box, a replayed `tap_at`) is current, and
+   * waiting would send it late.
    */
   async performAt(point: ViewportPoint, action: PointerAction, operation: EngineCall, input: InputBudget): Promise<void> {
     this.requireApp();
-    const settle = operation.origin === 'test' ? {} : this.settleOptions;
+    const deterministic = operation.origin === 'test';
+    const settle = deterministic ? {} : this.settleOptions;
+    if (deterministic && this.latestScreen?.read.action !== this.actions) await this.waitOutTransition(operation, input);
     const before = this.latestScreen;
     const label = `${action.kind} at point`;
     await this.command(label, (client) => pointerInteraction(client, point, action, settle, gestureStabilization(operation), input).catch(async (cause: unknown) => {
@@ -2250,6 +2401,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       }
       const startedAt = Date.now();
       const raw = await this.snapshot(signal, false, input);
+      // A keyboard check reads the screen like any other read.
+      this.project(raw);
       captureMs = Date.now() - startedAt;
       reading = { raw, shown: keyboardShownIn(raw, isTruncated(raw)) };
       if (typeof reading.shown === 'boolean' || reading.shown.settling !== true) return reading;
