@@ -1,13 +1,4 @@
-/**
- * The contexts a test makes beside its own with `context.create()`: each a
- * second host of the test's target, with one session on a handle the test's
- * own engine worker opens beside the test's (`EngineRuntime.open`). It joins
- * the attempt (`guest-steps.ts`): its steps are in the test's record under
- * its name, its video and screenshots among the test's artifacts, and it
- * closes with the test. It is built from the attempt's own environment, so
- * its `agent` is the test's, with a replay cache keyed by the context's key
- * (`ContextNames.take`).
- */
+/** Each context.create() opens an isolated client on the test's engine. The runner owns its name, report and cleanup. */
 
 import type { TestContext, TestContextOptions } from '../types/context.ts';
 import { testContext } from './test-context.ts';
@@ -18,10 +9,8 @@ import { checkContextName, checkSignal, checkStorage } from '@e2e-dev/core/lib/r
 import { restoredStorage } from '@e2e-dev/core/lib/run/storage-blob';
 import type { EngineHost, RestoredState } from '@e2e-dev/core/lib/run/engine-host';
 import type { ClientEnvironment } from '@e2e-dev/core/lib/run/client';
-import type { AttemptGuests, GuestSession, GuestSteps, MadeGuest } from './guest-steps.ts';
+import type { AttemptGuestSessions, GuestName } from './guests.ts';
 import { cleanupFailure, openWithOutput, throwClosingErrors, type ClosingFailure, type HostOutput } from '@e2e-dev/core/lib/run/host-lifecycle';
-import type { SessionDownload, SessionRecording, SessionRecordingLink, SessionScreenshot, SessionVideo } from './records.ts';
-import type { StepProgress, StepRecord } from '@e2e-dev/core/lib/run/steps';
 import { launchSession, type AutomationSession, type SessionHost } from '@e2e-dev/core/lib/run/automation-session';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
 
@@ -54,8 +43,7 @@ function contextState(options: object | undefined): Pick<TestContextOptions, 'st
 
 /** What the attempt a test runs in gives the contexts the test makes. */
 export interface ContextHosting {
-  /** What the attempt offers the sessions opened in it: the seat a made context takes. */
-  readonly guests: AttemptGuests;
+  readonly guests: AttemptGuestSessions;
   /** The saved sessions the test listed, in its `session` and `sessions` options: the ones a context may start from. */
   readonly sessions: readonly string[];
   /** Loads a saved session of the test's target. */
@@ -73,7 +61,7 @@ export interface ContextHosting {
 
 
 /** A name a test's context took for as long as it is open, with the key its files are named after. */
-export interface NamedContext extends MadeGuest {
+export interface NamedContext extends GuestName {
   /** Frees the name once the context closed: the next context of that name opens under a key of its own. */
   release(): void;
   /** Frees the name and its key, for a context that never opened: the next of its name takes that key, so a retry keeps its recordings' keys from run to run. */
@@ -131,101 +119,7 @@ export class ContextNames {
   }
 }
 
-/** What the session of a context a test made hands the test as it closes. */
-interface ClosingHandoff {
-  /** Waits for the screenshots, recordings, and downloads still being handed on. */
-  settleScreenshots(): Promise<void>;
-  /** Hands on the videos the session recorded. */
-  videos(recordings: readonly SessionVideo[]): Promise<void>;
-}
-
-/**
- * Ends the session of a context a test made: its attempt, then the
- * screenshots and the videos it hands the test, which must hold its copies
- * before the host removes the originals. Returns what it found.
- */
-async function closeGuestSession(attempt: Pick<AutomationSession, 'close' | 'videos'>, guest: ClosingHandoff): Promise<ClosingFailure[]> {
-  const errors: ClosingFailure[] = [...await attempt.close()];
-  try { await guest.settleScreenshots(); } catch (cause) { errors.push(cleanupFailure(cause)); }
-  try { await guest.videos(attempt.videos()); } catch (cause) { errors.push(cleanupFailure(cause)); }
-  return errors;
-}
-
-/** A context's part in the test that made it: the seat it holds in the attempt, and where its steps and files go once the test takes it. */
-interface OwnedGuest extends ClosingHandoff {
-  /** Whether the context records a video for the test. */
-  readonly recordsVideo: boolean;
-  /** Aborts when the test gives the context up while it opens. */
-  readonly signal: AbortSignal;
-  /** Whether the test took the open session (`attach`). */
-  readonly attached: boolean;
-  /** Takes the error the opening failed with: told already when the test gave the context up, else the caller's to meet, and the test's seat is given back. */
-  failed(error: unknown): void;
-  /**
-   * Hands the opening to the attempt to wait out (`GuestSeat.wait`), and
-   * returns the caller's promise of it. A fork: the attempt's handler on the
-   * opening marks that promise handled, and an opening the caller never
-   * awaits must still reject as one nobody handled, which fails its test.
-   */
-  opening<T>(work: Promise<T>): Promise<T>;
-  /** Hands over the open session. False when the test gave the context up meanwhile: it is the caller's to close. */
-  attach(session: GuestSession): boolean;
-  readonly mirror: (progress: StepProgress, record: StepRecord) => void;
-  readonly screenshot: (capture: SessionScreenshot) => void;
-  readonly recording: (capture: SessionRecording) => void;
-  readonly recordingLink: (link: SessionRecordingLink) => void;
-  readonly download: (capture: SessionDownload) => void;
-  /** See `GuestSteps.verified`. Nothing before the session is attached. */
-  verified(index: number): void;
-  /** See `GuestSteps.placed`. Undefined before the session is attached. */
-  placed(index: number): number | undefined;
-}
-
-/** Seats the context `made` in the attempt `guests` offers, before anything of it is awaited. */
-function ownedGuest(guests: AttemptGuests, made: MadeGuest): OwnedGuest {
-  const seat = guests.session(made);
-  let steps: GuestSteps | undefined;
-  /** The screenshots, recordings, and downloads the context's steps are still handing on, which its close waits out. */
-  const pending = new Set<Promise<void>>();
-  const track = (work: Promise<void> | undefined): void => {
-    if (work === undefined) return;
-    pending.add(work);
-    void work.finally(() => pending.delete(work));
-  };
-  return {
-    recordsVideo: guests.video,
-    signal: seat.signal,
-    failed: (error) => {
-      if (seat.signal.aborted) guests.gaveUp(error);
-      // The caller meets this rejection, so nothing of the opening is left running in the test.
-      else seat.release();
-    },
-    opening: (work) => {
-      seat.wait(work);
-      return work.then((opened) => opened);
-    },
-    mirror: (progress, record) => steps?.progress(progress, record),
-    attach: (session) => {
-      steps = seat.take(session);
-      return steps !== undefined;
-    },
-    get attached() {
-      return steps !== undefined;
-    },
-    screenshot: (capture) => track(steps?.screenshot(capture)),
-    recording: (capture) => track(steps?.recording(capture)),
-    recordingLink: (link) => track(steps?.recordingLink(link)),
-    download: (capture) => track(steps?.download(capture)),
-    settleScreenshots: async () => {
-      while (pending.size > 0) await Promise.all(pending);
-    },
-    videos: async (recordings) => {
-      for (const recording of recordings) await steps?.video(recording);
-    },
-    verified: (index) => steps?.verified(index),
-    placed: (index) => steps?.placed(index),
-  };
-}
+type Guest = ReturnType<AttemptGuestSessions['session']>;
 
 /** The contexts of one attempt: none for most tests. */
 export class MadeContexts {
@@ -244,16 +138,16 @@ export class MadeContexts {
     } catch (cause) {
       return Promise.reject(cause);
     }
-    // The seat is reserved before anything is awaited too, so what opens is this test's however long it takes.
-    // One seat for the host and its session: the context is both, and its close ends both.
-    const guest = ownedGuest(this.hosting.guests, made);
-    return guest.opening(this.open(made, guest, checked).catch((cause: unknown) => {
-      // Nothing was recorded under the key of a context never seated.
-      if (guest.attached) made.release();
+    const guest = this.hosting.guests.session(made);
+    const opening = this.open(made, guest, checked).catch((cause: unknown) => {
+      if (guest.steps) made.release();
       else made.giveBack();
       guest.failed(cause);
       throw cause;
-    }));
+    });
+    guest.wait(opening);
+    // The runner observes cleanup. A caller that forgets to await a failed create() must still see an unhandled rejection.
+    return opening.then((context) => context);
   }
 
   private checkOptions(options: unknown): TestContextOptions {
@@ -280,7 +174,7 @@ export class MadeContexts {
     return { name, session, signal };
   }
 
-  private async open(made: NamedContext, guest: OwnedGuest, options: TestContextOptions): Promise<TestContext> {
+  private async open(made: NamedContext, guest: Guest, options: TestContextOptions): Promise<TestContext> {
     const { environment, hosting } = this;
     const { name } = made;
     const { target } = environment;
@@ -312,15 +206,34 @@ export class MadeContexts {
   }
 
   /** Open an isolated session on the engine the runner already owns. */
-  private async openSession(made: NamedContext, host: SessionHost, output: HostOutput, state: RestoredState | undefined, guest: OwnedGuest, release: () => void): Promise<TestContext> {
+  private async openSession(made: NamedContext, host: SessionHost, output: HostOutput, state: RestoredState | undefined, guest: Guest, release: () => void): Promise<TestContext> {
     const { environment, hosting } = this;
     const { name, key } = made;
     let single: AutomationSession | undefined;
     let closing: Promise<void> | undefined;
+    // The runner must finish copying this context's files before we remove its temporary directory.
+    const pending = new Set<Promise<void>>();
+    const track = (work: Promise<void> | undefined): void => {
+      if (!work) return;
+      pending.add(work);
+      void work.finally(() => pending.delete(work));
+    };
     const close = (): Promise<void> => {
       closing ??= (async () => {
         try {
-          if (single) throwClosingErrors(await closeGuestSession(single, guest), `closing context "${name}"`, `context "${name}": `);
+          if (!single) return;
+          const errors: ClosingFailure[] = [...await single.close()];
+          try {
+            while (pending.size > 0) await Promise.all(pending);
+          } catch (cause) {
+            errors.push(cleanupFailure(cause));
+          }
+          try {
+            for (const video of single.videos()) await guest.steps?.video(video);
+          } catch (cause) {
+            errors.push(cleanupFailure(cause));
+          }
+          throwClosingErrors(errors, `closing context "${name}"`, `context "${name}": `);
         } finally {
           await output.remove();
           made.release();
@@ -334,23 +247,23 @@ export class MadeContexts {
       }, {
         signal: host.signal,
         agent: environment.agent,
-        mirror: (progress, record) => {
-          guest.mirror(progress, record);
+        onProgress: (progress, record) => {
+          guest.steps?.progress(progress, record);
           // A check that passed here confirms what the test's other contexts did before it, as one of the test's own does.
-          if (progress.phase === 'end' && single !== undefined) guest.verified(single.steps.lastVerifiedStepIndex);
+          if (progress.phase === 'end' && single !== undefined) guest.steps?.verified(single.steps.lastVerifiedStepIndex);
         },
-        onScreenshot: guest.screenshot,
-        onRecording: guest.recording,
-        onRecordingLink: guest.recordingLink,
-        onDownload: guest.download,
-        ...(guest.recordsVideo ? { video: { keep: 'always', policy: 'best-effort' } as const } : {}),
+        onScreenshot: (capture) => track(guest.steps?.screenshot(capture)),
+        onRecording: (capture) => track(guest.steps?.recording(capture)),
+        onRecordingLink: (capture) => track(guest.steps?.recordingLink(capture)),
+        onDownload: (capture) => track(guest.steps?.download(capture)),
+        ...(hosting.guests.recordsVideo ? { video: { keep: 'always', policy: 'best-effort' } as const } : {}),
         cancelsOnClose: {
           closed: () => new E2EError('infrastructure', 'CANCELLED', `context "${name}" is closed`),
           cut: (call) => new E2EError('infrastructure', 'CANCELLED', `context "${name}" closed while ${call} was running`),
         },
         ...(state === undefined ? {} : { state }),
         environment: (own) => {
-          const cache = hosting.cache(key, guest.placed);
+          const cache = hosting.cache(key, (index) => guest.steps?.placed(index));
           return {
             // Keep the test's baselines, but name unnamed screenshots per context and attach failures to this session.
             screenshots: environment.screenshots && { ...environment.screenshots, context: key, artifacts: own.artifacts },
@@ -362,7 +275,7 @@ export class MadeContexts {
         },
       });
       const opened = single;
-      if (!guest.attach({ root: environment.config.projectRoot, busy: () => opened.steps.busy, abandonRunning: () => opened.steps.abandonRunning(), close, release })) {
+      if (!guest.take({ root: environment.config.projectRoot, busy: () => opened.steps.busy, abandonRunning: () => opened.steps.abandonRunning(), close, release })) {
         throw new E2EError('infrastructure', 'CANCELLED', `the test that made context "${name}" ended before it was open`);
       }
       return testContext(opened.client, environment.target.name, { kind: 'made', contexts: this, name, close });

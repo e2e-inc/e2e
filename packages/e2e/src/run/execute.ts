@@ -859,7 +859,7 @@ export class TargetExecutor implements SerialHost {
       const { fixtures: builtIns, agentRuntime } = createFixtures({
         ...environment,
         contextOwner: { kind: 'test', contexts: new MadeContexts(environment, {
-          guests: guests.offer,
+          guests,
           sessions: consumedSessions(pair.options),
           restore: (name) => this.options.sessionStore.load(name, this.sessionIdentity),
           cache: (key, placed) => contextRecordings.cache(key, placed),

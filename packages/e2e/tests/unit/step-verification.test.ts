@@ -53,7 +53,7 @@ it('redacts a guest step cache with the host ledger and drops attribution that n
     mode: 'self-finalized', replayedActions: 2, totalActions: 2, entry: 'entry-key',
     recordedBy: { provider: 'provider!', model: 'model!' },
   };
-  const guest = steps.guest({ kind: 'agent', api: 'agent.act', label: 'guest step', actor: 'fixture-guest', source: undefined });
+  const guest = steps.beginExternalStep({ kind: 'agent', api: 'agent.act', label: 'guest step', actor: 'fixture-guest', source: undefined });
   guest.end({ status: 'passed', durationMs: 1, cache });
   expect(steps.all()[0]?.cache?.recordedBy).toEqual({ provider: 'provider<secret:fixture>', model: 'model<secret:fixture>' });
   expect(cache.recordedBy).toEqual({ provider: 'provider!', model: 'model!' });

@@ -236,10 +236,10 @@ describe('StepRecorder.group', () => {
   it('ends after a call another session runs inside it', async () => {
     const cut = new AbortController();
     const steps = new StepRecorder('a');
-    let guest: ReturnType<StepRecorder['guest']> | undefined;
+    let guest: ReturnType<StepRecorder['beginExternalStep']> | undefined;
     const pending = steps
       .group('Second user waits', () => {
-        guest = steps.guest({ kind: 'locator', api: 'locator.waitFor', label: 'button', actor: 'launch-1', source: undefined });
+        guest = steps.beginExternalStep({ kind: 'locator', api: 'locator.waitFor', label: 'button', actor: 'launch-1', source: undefined });
         return new Promise<void>(() => {});
       }, { signal: cut.signal })
       .catch((error: unknown) => error);
@@ -257,13 +257,13 @@ describe('StepRecorder.group', () => {
   it('ends after a call its body starts in answer to the cut', async () => {
     const cut = new AbortController();
     const steps = new StepRecorder('a', { signal: cut.signal });
-    let cleanup: ReturnType<StepRecorder['guest']> | undefined;
+    let cleanup: ReturnType<StepRecorder['beginExternalStep']> | undefined;
     const pending = steps
       .group('Log in', async () => {
         try {
           await tap(steps, 'button', () => new Promise<void>(() => {}));
         } catch {
-          cleanup = steps.guest({ kind: 'locator', api: 'locator.tap', label: 'cleanup', actor: 'launch-1', source: undefined });
+          cleanup = steps.beginExternalStep({ kind: 'locator', api: 'locator.tap', label: 'cleanup', actor: 'launch-1', source: undefined });
           await new Promise<void>(() => {});
         }
       })

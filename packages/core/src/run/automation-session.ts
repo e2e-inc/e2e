@@ -16,7 +16,7 @@ import { createClient, type Client, type ClientEnvironment } from './client.ts';
 import { routeDownloads } from './downloads.ts';
 import type { SessionDownload, SessionRecording, SessionRecordingLink, SessionScreenshot, SessionVideo } from './records.ts';
 import { redactForSession, sessionLedger } from './secrecy.ts';
-import { StepRecorder, type StepProgress, type StepRecord } from './steps.ts';
+import { StepRecorder, type StepRecorderOptions } from './steps.ts';
 import { ModelAdapters } from './model-adapters.ts';
 
 export interface StandaloneSessionOptions {
@@ -26,9 +26,7 @@ export interface StandaloneSessionOptions {
   /** Session deadline from launch, positive and finite; omit for an unlimited session. */
   readonly timeoutMs?: number | undefined;
   readonly agent?: string | undefined;
-  readonly onProgress?: (progress: StepProgress) => void;
-  /** See `StepRecorderOptions.mirror`. */
-  readonly mirror?: (progress: StepProgress, record: StepRecord) => void;
+  readonly onProgress?: StepRecorderOptions['onProgress'];
   /** Called when a screenshot artifact is registered in this session, while its file is on disk. */
   readonly onScreenshot?: (screenshot: SessionScreenshot) => void;
   /** Called when a recording of `screen.startRecording` is registered in this session, while its file is on disk. */
@@ -150,7 +148,6 @@ export async function launchSession(
   const steps = new StepRecorder(attemptId, {
     maxEventsPerStep: config.limits.maxEventsPerStep, projectRoot: config.projectRoot, redact, signal: attemptSignal,
     ...(options.onProgress === undefined ? {} : { onProgress: options.onProgress }),
-    ...(options.mirror === undefined ? {} : { mirror: options.mirror }),
     ...(options.redactThrown === true ? { redactThrown: true } : {}),
     ...(options.retainSteps === undefined ? {} : { retainSteps: options.retainSteps }),
   });
