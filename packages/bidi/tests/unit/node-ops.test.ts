@@ -163,6 +163,9 @@ class FakeLabelElement extends FakeBox {
 }
 class FakeSlotElement extends FakeBox {
   assigned: FakeElement[] = [];
+  hasAttribute(name: string): boolean {
+    return this.attributes.has(name);
+  }
   assignedElements(): FakeElement[] {
     return this.assigned;
   }
@@ -773,6 +776,176 @@ describe('slotted Shadow DOM intersection and scrolling', () => {
       realSlot.computed = { position: 'fixed', overflowX: 'hidden', overflowY: 'hidden', display: 'contents' } as FakeBox['computed'];
       slottedItem.rect = { left: 10, top: 250, width: 100, height: 30 };
       expect(nodeOp(asNode(slottedItem), 'viewportIntersection', [])).toEqual({ intersects: false, ratio: 0 });
+    } finally {
+      (globalThis as Record<symbol, unknown>)[key] = prev;
+    }
+  });
+});
+
+describe('modal dialog inertness', () => {
+  class FakeModalElement extends FakeHTMLElement {
+    modal = false;
+    visible = true;
+    get localName(): string {
+      return this.tagName.toLowerCase();
+    }
+    hasAttribute(name: string): boolean {
+      return this.attributes.has(name);
+    }
+    matches(selector: string): boolean {
+      return selector === 'dialog:modal' && this.modal;
+    }
+    closest(): null {
+      return null;
+    }
+    checkVisibility(): boolean {
+      return this.visible;
+    }
+  }
+
+  it('marks background controls inert behind an open modal dialog while keeping controls inside it live', () => {
+    const dialog = new FakeModalElement('DIALOG', doc);
+    dialog.modal = true;
+    const inside = new FakeModalElement('BUTTON', doc);
+    inside.parentElement = dialog;
+    const outside = new FakeModalElement('BUTTON', doc);
+    Object.assign(doc, { querySelectorAll: () => [dialog, inside, outside] });
+    vi.stubGlobal('getComputedStyle', () => ({ visibility: 'visible', position: 'static', overflowX: 'visible', overflowY: 'visible' }));
+
+    expect(nodeOp(asNode(inside), 'checkEnabled', [true])).toEqual({ ok: true });
+    expect(nodeOp(asNode(outside), 'checkEnabled', [true])).toEqual({ ok: false, reason: 'it is inert (a modal or the app blocks it)' });
+  });
+
+  it('marks a lower stacked modal inert using modalDialogOrder when a newer modal is on top', () => {
+    const first = new FakeModalElement('DIALOG', doc);
+    first.modal = true;
+    const second = new FakeModalElement('DIALOG', doc);
+    second.modal = true;
+    const inFirst = new FakeModalElement('BUTTON', doc);
+    inFirst.parentElement = first;
+    const inSecond = new FakeModalElement('BUTTON', doc);
+    inSecond.parentElement = second;
+    Object.assign(doc, { querySelectorAll: () => [first, second, inFirst, inSecond] });
+    const order = new WeakMap<Element, number>([
+      [first as unknown as Element, 1],
+      [second as unknown as Element, 2],
+    ]);
+    const key = Symbol.for('e2e.modalDialogOrder');
+    const prev = (globalThis as Record<symbol, unknown>)[key];
+    (globalThis as Record<symbol, unknown>)[key] = order;
+    vi.stubGlobal('getComputedStyle', () => ({ visibility: 'visible', position: 'static', overflowX: 'visible', overflowY: 'visible' }));
+    try {
+      expect(nodeOp(asNode(inSecond), 'checkEnabled', [true])).toEqual({ ok: true });
+      expect(nodeOp(asNode(inFirst), 'checkEnabled', [true])).toEqual({ ok: false, reason: 'it is inert (a modal or the app blocks it)' });
+    } finally {
+      (globalThis as Record<symbol, unknown>)[key] = prev;
+    }
+  });
+
+  it('prefers modalDialogOrder over activeElement when an inner nested dialog opened before its enclosing modal', () => {
+    const outer = new FakeModalElement('DIALOG', doc);
+    outer.modal = true;
+    const inner = new FakeModalElement('DIALOG', doc);
+    inner.modal = true;
+    inner.parentElement = outer;
+    const innerButton = new FakeModalElement('BUTTON', doc);
+    innerButton.parentElement = inner;
+    const outerSibling = new FakeModalElement('BUTTON', doc);
+    outerSibling.parentElement = outer;
+    doc.activeElement = innerButton;
+    Object.assign(doc, { querySelectorAll: () => [outer, inner, innerButton, outerSibling] });
+    const key = Symbol.for('e2e.modalDialogOrder');
+    const prev = (globalThis as Record<symbol, unknown>)[key];
+    (globalThis as Record<symbol, unknown>)[key] = new WeakMap<Element, number>([
+      [inner as unknown as Element, 1],
+      [outer as unknown as Element, 2],
+    ]);
+    vi.stubGlobal('getComputedStyle', () => ({ visibility: 'visible', position: 'static', overflowX: 'visible', overflowY: 'visible' }));
+    try {
+      expect(nodeOp(asNode(outerSibling), 'checkEnabled', [true])).toEqual({ ok: true });
+      expect(nodeOp(asNode(innerButton), 'checkEnabled', [true])).toEqual({ ok: true });
+    } finally {
+      (globalThis as Record<symbol, unknown>)[key] = prev;
+    }
+  });
+
+  it('resolves closed shadow root slots inside a modal dialog for both isInert and topModalIn', () => {
+    const host = new FakeModalElement('X-MODAL', doc);
+    const shadow = new FakeShadowRoot();
+    const dialog = new FakeModalElement('DIALOG', doc);
+    dialog.modal = true;
+    dialog.getRootNode = () => shadow as unknown as FakeDocument;
+    const slot = new FakeSlotElement(doc);
+    slot.parentElement = dialog;
+    const slottedSelect = new FakeModalElement('SELECT', doc);
+    slottedSelect.parentElement = host;
+    const backgroundButton = new FakeModalElement('BUTTON', doc);
+    Object.assign(shadow, { host, slotAssignment: 'named', querySelectorAll: (selector: string) => (selector === 'slot' ? [slot] : [dialog, slot]) });
+    Object.assign(doc, { querySelectorAll: () => [host, slottedSelect, backgroundButton] });
+
+    const key = Symbol.for('e2e.closedShadowRoots');
+    const prev = (globalThis as Record<symbol, unknown>)[key];
+    (globalThis as Record<symbol, unknown>)[key] = new WeakMap([[host, shadow]]);
+    vi.stubGlobal('getComputedStyle', () => ({ visibility: 'visible', position: 'static', overflowX: 'visible', overflowY: 'visible' }));
+    try {
+      expect(nodeOp(asNode(slottedSelect), 'checkEnabled', [true])).toEqual({ ok: true });
+      expect(nodeOp(asNode(backgroundButton), 'checkEnabled', [true])).toEqual({ ok: false, reason: 'it is inert (a modal or the app blocks it)' });
+    } finally {
+      (globalThis as Record<symbol, unknown>)[key] = prev;
+    }
+  });
+
+  it('identifies an unrecorded show-modal dialog via top-layer hit testing and avoids locking out an enclosing modal when nested focus is ambiguous', () => {
+    const first = new FakeModalElement('DIALOG', doc);
+    first.modal = true;
+    const second = new FakeModalElement('DIALOG', doc);
+    second.modal = true;
+    const inFirst = new FakeModalElement('BUTTON', doc);
+    inFirst.parentElement = first;
+    const inSecond = new FakeModalElement('BUTTON', doc);
+    inSecond.parentElement = second;
+    const outside = new FakeModalElement('BUTTON', doc);
+    doc.activeElement = null;
+    Object.assign(doc, {
+      querySelectorAll: () => [first, second, inFirst, inSecond, outside],
+      elementFromPoint: () => second,
+    });
+    const key = Symbol.for('e2e.modalDialogOrder');
+    const prev = (globalThis as Record<symbol, unknown>)[key];
+    // Even if `first` has a higher stale order than `second`, unambiguous top-layer hit testing picks `second`.
+    (globalThis as Record<symbol, unknown>)[key] = new WeakMap<Element, number>([
+      [first as unknown as Element, 5],
+      [second as unknown as Element, 2],
+    ]);
+    vi.stubGlobal('getComputedStyle', () => ({ visibility: 'visible', position: 'static', overflowX: 'visible', overflowY: 'visible' }));
+    try {
+      expect(nodeOp(asNode(inSecond), 'checkEnabled', [true])).toEqual({ ok: true });
+      expect(nodeOp(asNode(inFirst), 'checkEnabled', [true])).toEqual({ ok: false, reason: 'it is inert (a modal or the app blocks it)' });
+
+      // Nested case without recorded order for `inner`: `inner` opened via show-modal, enclosing `outer` opened after,
+      // focus moved inside `inner`. Top-layer hit testing selects `outer`; if hit testing is unavailable, ambiguity
+      // must not lock out controls directly inside `outer` while still blocking elements outside all modals.
+      const outer = new FakeModalElement('DIALOG', doc);
+      outer.modal = true;
+      const inner = new FakeModalElement('DIALOG', doc);
+      inner.modal = true;
+      inner.parentElement = outer;
+      const innerButton = new FakeModalElement('BUTTON', doc);
+      innerButton.parentElement = inner;
+      const outerSelect = new FakeModalElement('SELECT', doc);
+      outerSelect.parentElement = outer;
+      doc.activeElement = innerButton;
+      (globalThis as Record<symbol, unknown>)[key] = new WeakMap<Element, number>([[outer as unknown as Element, 1]]);
+      Object.assign(doc, {
+        querySelectorAll: () => [outer, inner, innerButton, outerSelect, outside],
+        elementFromPoint: () => outer,
+      });
+      expect(nodeOp(asNode(outerSelect), 'checkEnabled', [true])).toEqual({ ok: true });
+      expect(nodeOp(asNode(outside), 'checkEnabled', [true])).toEqual({ ok: false, reason: 'it is inert (a modal or the app blocks it)' });
+
+      Object.assign(doc, { elementFromPoint: () => null });
+      expect(nodeOp(asNode(outerSelect), 'checkEnabled', [true])).toEqual({ ok: true });
+      expect(nodeOp(asNode(outside), 'checkEnabled', [true])).toEqual({ ok: false, reason: 'it is inert (a modal or the app blocks it)' });
     } finally {
       (globalThis as Record<symbol, unknown>)[key] = prev;
     }
