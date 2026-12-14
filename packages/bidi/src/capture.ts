@@ -51,22 +51,23 @@ async function captureUnderMasks(tab: Tab, region: EngineScreenshotOptions | und
   let shot: Shot;
   let frames: string[] | undefined;
   let after: (MaskState | undefined)[] = [];
+  let placing: Promise<MaskState[]> | undefined;
   try {
-    const [maskedStates, metrics] = await Promise.all([
-      Promise.all(
-        documents.map((context) =>
-          pageCall(tab.connection, context, 'placeMasks', SECURE_FIELD_SELECTOR).catch(() => {
-            unmasked.add(context);
-            return { count: 0, boxes: '', placed: context !== tab.context };
-          }),
-        ),
+    placing = Promise.all(
+      documents.map((context) =>
+        pageCall(tab.connection, context, 'placeMasks', SECURE_FIELD_SELECTOR).catch(() => {
+          unmasked.add(context);
+          return { count: 0, boxes: '', placed: context !== tab.context };
+        }),
       ),
-      tab.call('metrics'),
-    ]);
+    );
+    const [maskedStates, metrics] = await Promise.all([placing, tab.call('metrics')]);
     placed = maskedStates;
     shot = region === undefined ? await captureViewport(tab, metrics) : await capturePage(tab, region, metrics);
     frames = await documentsOf(tab).catch(() => undefined);
   } finally {
+    // Wait for every in-flight placeMasks call to settle so a failed metrics read cannot remove masks before a late frame places one.
+    await placing;
     after = await Promise.all(documents.map((context) => pageCall(tab.connection, context, 'removeMasks', SECURE_FIELD_SELECTOR).catch(() => undefined)));
   }
   const masked = placed.reduce((sum, state) => sum + state.count, 0);
