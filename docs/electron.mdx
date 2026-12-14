@@ -411,9 +411,7 @@ xvfb-run --auto-servernum bunx e2e run
 ```
 </CodeGroup>
 
-The engine adds `--no-sandbox` on Linux. Starting with `@e2e-dev/electron`
-0.2.0, it also adds [`--disable-frame-rate-limit`](/reference/electron#launch-arguments)
-on every Linux launch to prevent mouse input delays in hidden windows.
+The engine adds `--no-sandbox` on Linux automatically.
 
 ## What differs from the web
 

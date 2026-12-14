@@ -83,6 +83,9 @@ const FAILURE_REPORT_MS = 3 * FAILURE_ANSWER_MS;
 /** How long setting the downloads directory may take of a launch's budget. */
 const DOWNLOADS_SETUP_MS = 2_000;
 
+/** How long a pointer gesture can wait for an optional window visibility check. */
+const VISIBILITY_MS = 25;
+
 /** How long reading a window's OS title may take. */
 const TITLE_MS = 1_000;
 
@@ -479,6 +482,18 @@ export class AppProcess {
     const app = this.app;
     if (app === undefined) throw this.notRunning();
     return await (await this.main(app)).evaluate(() => (globalThis as { e2eDownloads?: AppDownload[] }).e2eDownloads ?? [], undefined);
+  }
+
+  /** The page can report visible even when its native window was opened with show: false. */
+  async windowHidden(page: PageTarget): Promise<boolean> {
+    // A missing or busy inspector must not hold up input.
+    const hidden = this.evaluate(({ BrowserWindow, webContents }, targetId) => {
+      const contents = webContents.fromDevToolsTargetId(targetId);
+      if (contents === undefined) return false;
+      const window = BrowserWindow.fromWebContents(contents);
+      return window !== null && (!window.isVisible() || window.isMinimized());
+    }, page.targetId);
+    return (await answerWithin(hidden, VISIBILITY_MS)) === true;
   }
 
   /** The OS window title of a page's `BrowserWindow`, read in the main process; undefined for a view, or when the app does not answer. */

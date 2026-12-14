@@ -1779,6 +1779,30 @@ describe('video', () => {
   });
 });
 
+describe.skipIf(process.platform !== 'linux')('frame-aligned input', () => {
+  it('keeps a hidden window drawing during a wheel turn and leaves it alone once shown', async () => {
+    const html = `<title>Scroll</title><body style="height: 5000px"><script>addEventListener('wheel', () => document.title = 'Scrolled')</script>`;
+    const { app, windows, dialogs, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL(${dataUrl(html)}));`);
+    await launch();
+    const surface = surfaceOver();
+    Object.assign(surface, { app, windowList: windows, dialogs });
+    const { page } = windows.require();
+    const operation = { signal: new AbortController().signal, timeoutMs: 5000, origin: 'test' } satisfies EngineCall;
+    expect(await app.evaluate(({ app: electronApp }) => electronApp.commandLine.hasSwitch('disable-frame-rate-limit'), undefined)).toBe(false);
+    let starts = 0;
+    const off = page.session.on('Page.screencastVisibilityChanged', () => starts++);
+    const wheel = () => surface.input('mouse.wheel', (window, budget) => sendWheel(budget, window, 0, 100), operation);
+    await wheel();
+    expect(await page.title()).toBe('Scrolled');
+    expect(starts).toBe(1);
+
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.show(), undefined);
+    await wheel();
+    expect(starts).toBe(1);
+    off();
+  });
+});
+
 describe('held input across windows', () => {
   it('applies a held modifier and mouse button in another window, releases them on up or close, and isolates a hung chord', async () => {
     const html = `<input id="field" value="abc" /><script>globalThis.moves = []; globalThis.wheels = []; addEventListener('mousemove', (event) => globalThis.moves.push([event.buttons, event.shiftKey])); addEventListener('wheel', (event) => globalThis.wheels.push([event.buttons, event.shiftKey]));</script>`;

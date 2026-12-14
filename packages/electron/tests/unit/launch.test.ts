@@ -105,19 +105,10 @@ describe('processArguments', () => {
     expect(processArguments(['--force-color-profile=display-p3-d65', '--disable-features=Other'], 'win32')).toEqual(['--inspect=0', '--remote-debugging-pipe', ...drawing, '--force-color-profile=display-p3-d65', '--disable-features=Other']);
   });
 
-  it('unblocks frame-aligned input only on Linux', () => {
-    const flag = '--disable-frame-rate-limit';
-    expect(processArguments([], 'linux')).toContain(flag);
-    expect(processArguments([flag], 'linux').filter((arg) => arg === flag)).toHaveLength(1);
-    expect(processArguments([], 'darwin')).not.toContain(flag);
-    expect(processArguments([], 'win32')).not.toContain(flag);
-  });
-
-  it('keeps a positional argument after -- separate from the Linux frame rate switch', () => {
-    const flag = '--disable-frame-rate-limit';
-    const args = processArguments(['/app', '--', flag], 'linux');
-    expect(args.slice(0, args.indexOf('--'))).toContain(flag);
-    expect(args.slice(-3)).toEqual(['/app', '--', flag]);
+  it('treats switches after -- as positional arguments', () => {
+    const args = processArguments(['/app', '--', '--no-sandbox'], 'linux');
+    expect(args.slice(0, args.indexOf('--'))).toContain('--no-sandbox');
+    expect(args.slice(-3)).toEqual(['/app', '--', '--no-sandbox']);
   });
 
   it('turns Chromium\'s sandbox off on Linux, once', () => {
