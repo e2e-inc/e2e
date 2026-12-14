@@ -609,6 +609,36 @@ describe('Firefox client window sizing', () => {
       { width: 800, height: 600 },
     ]);
   });
+
+  it('aborts queued Firefox window growth when the caller budget expires before its turn runs', async () => {
+    const fake = fakeBrowser();
+    let releaseFirst!: () => void;
+    const blockFirst = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let resizeCalls = 0;
+    fake.answers.set('browser.getClientWindows', () => ({
+      result: { clientWindows: [{ active: true, clientWindow: 'win-1', state: 'normal', x: 0, y: 0, width: 1366, height: 768 }] },
+    }));
+    fake.answers.set('browser.setClientWindowState', async (params) => {
+      resizeCalls += 1;
+      if (resizeCalls === 2) await blockFirst;
+      const req = params as { width: number; height: number };
+      return { result: { clientWindow: 'win-1', state: 'normal', x: 0, y: 0, width: req.width, height: req.height, active: true } };
+    });
+    const surface = await started(fake, { browser: 'firefox' });
+
+    const first = surface.resize({ width: 1400, height: 850 }, operation());
+    const queuedExpired = surface.resize({ width: 1920, height: 1200 }, { signal, timeoutMs: 15, origin: 'test' });
+    await expect(queuedExpired).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+
+    releaseFirst();
+    await first;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    // Only the initial open (1280x720) and `first` (1400x850) should have resized the window; `queuedExpired` must not.
+    expect(fake.calls('browser.setClientWindowState')).toHaveLength(2);
+  });
 });
 
 describe('bidi().doctor', () => {

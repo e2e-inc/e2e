@@ -18,6 +18,7 @@ import {
   type EngineWorker,
   type ViewportSize,
 } from '@e2e-dev/core/engine';
+import type { Budget } from './budget.ts';
 import { invalidState, unsupported } from './errors.ts';
 import type { BidiExtension } from './fixtures.ts';
 import { sessionHandle } from './handle.ts';
@@ -178,15 +179,18 @@ export class BidiWorker implements EngineWorker<BidiExtension> {
    * window, so Fission drops pointer events in cross-origin iframes below the
    * window's bottom edge. Only grows, so concurrent handles never lose room.
    */
-  async ensureWindowFits(viewport: ViewportSize): Promise<void> {
+  async ensureWindowFits(viewport: ViewportSize, budget?: Budget): Promise<void> {
     if (this.options.browser !== 'firefox') return;
+    if (budget !== undefined && !budget.live()) return;
     const needWidth = viewport.width + FIREFOX_CHROME_WIDTH;
     const needHeight = viewport.height + FIREFOX_CHROME_HEIGHT;
     if (this.windowSize !== undefined && this.windowSize.width >= needWidth && this.windowSize.height >= needHeight) return;
     const run = this.windowResize.then(async () => {
+      if (budget !== undefined && !budget.live()) return;
       if (this.windowSize !== undefined && this.windowSize.width >= needWidth && this.windowSize.height >= needHeight) return;
       const connection = this.connection();
       const clientWindows = (await connection.send('browser.getClientWindows', {}).catch(() => undefined))?.clientWindows ?? [];
+      if (budget !== undefined && !budget.live()) return;
       const win = clientWindows.find((each) => each.active) ?? clientWindows[0];
       if (win === undefined) return;
       const width = Math.max(win.width, this.windowSize?.width ?? 0, needWidth);

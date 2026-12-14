@@ -334,7 +334,7 @@ export class BidiSurface implements EngineDisposable {
   }
 
   private async sizeUserContext(userContext: string, viewport: ViewportSize, budget?: Budget): Promise<void> {
-    await this.worker.ensureWindowFits(viewport);
+    await this.worker.ensureWindowFits(viewport, budget);
     const send = () => this.connection().send('browsingContext.setViewport', { userContexts: [userContext], viewport: { width: viewport.width, height: viewport.height } });
     await (budget !== undefined ? budget.send(send) : send());
   }
