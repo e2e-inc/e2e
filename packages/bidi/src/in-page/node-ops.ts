@@ -170,14 +170,15 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (control?.matches(':disabled') === true) return true;
     return above(target, '[aria-disabled]')?.getAttribute('aria-disabled')?.toLowerCase() === 'true';
   };
-  const closedRoots = (globalThis as Record<symbol, WeakMap<Element, ShadowRoot> | undefined>)[Symbol.for('e2e.closedShadowRoots')];
+  const closedRoots = (globalThis as Record<symbol, (WeakMap<Element, ShadowRoot> & { readonly count?: number }) | undefined>)[Symbol.for('e2e.closedShadowRoots')];
   const modalOrder = (globalThis as Record<symbol, WeakMap<Element, number> | undefined>)[Symbol.for('e2e.modalDialogOrder')];
-  const shadowOf = (el: Element): ShadowRoot | null => el.shadowRoot ?? closedRoots?.get(el) ?? null;
+  const hasClosedRoots = closedRoots !== undefined && closedRoots.count !== 0;
+  const shadowOf = (el: Element): ShadowRoot | null => el.shadowRoot ?? (hasClosedRoots ? closedRoots.get(el) ?? null : null);
   /** An element's parent in the flat tree: its slot (open or tracked closed shadow root), parentElement, or shadow host. */
   const flatParent = (at: Element): Element | null => {
     if (at.assignedSlot != null) return at.assignedSlot;
     if (at.parentElement !== null) {
-      const closed = closedRoots?.get(at.parentElement);
+      const closed = hasClosedRoots ? closedRoots.get(at.parentElement) : undefined;
       if (closed !== undefined && typeof closed.querySelectorAll === 'function') {
         const wanted = at.getAttribute('slot') ?? '';
         for (const slot of closed.querySelectorAll('slot')) {
@@ -195,15 +196,18 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     return root instanceof ShadowRoot ? root.host : null;
   };
   const openModalDialogsIn = (root: Document | ShadowRoot, found: Element[] = []): Element[] => {
-    if (typeof root.querySelectorAll !== 'function') return found;
-    for (const el of root.querySelectorAll('*')) {
-      if (el.localName === 'dialog') {
-        try {
-          if (el.matches('dialog:modal')) found.push(el);
-        } catch {
-          // A browser without `:modal` support leaves no modal dialog to block on.
+    if (typeof root.querySelectorAll === 'function') {
+      try {
+        for (const el of root.querySelectorAll('dialog:modal')) {
+          if (el.localName === 'dialog' && el.matches('dialog:modal')) found.push(el);
         }
+      } catch {
+        // A browser without `:modal` support leaves no modal dialog to block on.
       }
+    }
+    const elements = typeof (root as Document).getElementsByTagName === 'function' ? (root as Document).getElementsByTagName('*') : typeof root.querySelectorAll === 'function' ? root.querySelectorAll('*') : [];
+    for (let i = 0; i < elements.length; i += 1) {
+      const el = elements[i]!;
       const shadow = shadowOf(el);
       if (shadow !== null) openModalDialogsIn(shadow, found);
     }
@@ -229,7 +233,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     return ancestors.length > 0 ? { hit, ancestors } : undefined;
   };
   const hitTopModalIn = (doc: Document, open: ReadonlySet<Element>, dialogs: readonly Element[]): Element | undefined => {
-    const winnerAt = (x: number, y: number): Element | undefined => {
+    let nestedCandidate: Element | undefined;
+    let nestedConsistent = true;
+    const probeAt = (x: number, y: number): Element | undefined => {
       const res = modalAncestorsAt(doc, open, x, y);
       if (res === undefined) return undefined;
       // Only one open modal contains the hit: inert lower modals cannot be hit, so this modal is guaranteed topmost.
@@ -241,9 +247,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         const rect = innermost.getBoundingClientRect();
         if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return innermost;
       }
+      // Track a consistent innermost nested modal across all probes so a full-viewport nested `show-modal` dialog
+      // (whose border box covers every probe point while the enclosing modal is inert) still resolves cleanly.
+      if (nestedCandidate === undefined) nestedCandidate = innermost;
+      else if (nestedCandidate !== innermost) nestedConsistent = false;
       return undefined;
     };
-    const fromViewport = winnerAt(0, 0) ?? winnerAt(Math.floor(innerWidth / 2), Math.floor(innerHeight / 2));
+    const fromViewport = probeAt(0, 0) ?? probeAt(Math.floor(innerWidth / 2), Math.floor(innerHeight / 2));
     if (fromViewport !== undefined) return fromViewport;
     for (const dialog of dialogs) {
       if (typeof dialog.getBoundingClientRect !== 'function') continue;
@@ -253,10 +263,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const right = Math.min(innerWidth, rect.right);
       const bottom = Math.min(innerHeight, rect.bottom);
       if (right <= left || bottom <= topEdge) continue;
-      const hit = winnerAt(Math.floor((left + right) / 2), Math.floor((topEdge + bottom) / 2)) ?? winnerAt(Math.floor(left + 1), Math.floor(topEdge + 1));
+      const hit = probeAt(Math.floor((left + right) / 2), Math.floor((topEdge + bottom) / 2)) ?? probeAt(Math.floor(left + 1), Math.floor(topEdge + 1));
       if (hit !== undefined) return hit;
     }
-    return undefined;
+    return nestedConsistent ? nestedCandidate : undefined;
   };
   const topModalIn = (doc: Document, dialogs: readonly Element[]): Element | undefined => {
     if (dialogs.length <= 1) return dialogs[0];
@@ -296,6 +306,14 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     }
     return focusedModals.length === 1 ? focusedModals[0] : undefined;
   };
+  // Compute modal state at most once per `nodeOp` invocation so repeated checks inside one op do not re-scan the DOM.
+  let modalState: { readonly doc: Document; readonly hasModals: boolean; readonly topModal: Element | undefined } | undefined;
+  const resolveModalState = (doc: Document): { readonly hasModals: boolean; readonly topModal: Element | undefined } => {
+    if (modalState !== undefined && modalState.doc === doc) return modalState;
+    const modals = openModalDialogsIn(doc);
+    modalState = { doc, hasModals: modals.length > 0, topModal: modals.length > 0 ? topModalIn(doc, modals) : undefined };
+    return modalState;
+  };
   /**
    * Whether an `inert` attribute or an open modal `<dialog>` blocks the
    * element in the tree as rendered: through the slot it is assigned to and
@@ -304,20 +322,18 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
    * and makes everything outside it - including lower modal dialogs - inert.
    */
   const isInert = (target: Element): boolean => {
-    const modals = openModalDialogsIn(target.ownerDocument);
-    const open = modals.length > 0 ? new Set(modals) : undefined;
-    const topModal = modals.length > 0 ? topModalIn(target.ownerDocument, modals) : undefined;
+    const { hasModals, topModal } = resolveModalState(target.ownerDocument);
     for (let at: Element | null = target; at !== null; at = flatParent(at)) {
       if (at.hasAttribute('inert')) return true;
-      if (open !== undefined) {
-        // When no signal could tell which of multiple open modals is topmost, do not lock out controls inside an
-        // ambiguous modal while still treating everything outside all open modals as inert.
-        if (topModal !== undefined ? at === topModal : open.has(at)) return false;
+      if (hasModals) {
+        // Only the resolved topmost modal stays live; if multiple open modals cannot be ordered by any signal,
+        // conservatively treat them as inert so actions never mutate a lower modal behind an undecided top modal.
+        if (topModal !== undefined && at === topModal) return false;
       } else if (at.matches('dialog:modal')) {
         return false;
       }
     }
-    return modals.length > 0;
+    return hasModals;
   };
   const holdsFocus = (target: Element): boolean => {
     const root = target.getRootNode();

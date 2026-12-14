@@ -1485,7 +1485,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const win = doc.defaultView;
     const vw = win?.innerWidth ?? 0;
     const vh = win?.innerHeight ?? 0;
-    const winnerAt = (x: number, y: number): Element | undefined => {
+    let nestedCandidate: Element | undefined;
+    let nestedConsistent = true;
+    const probeAt = (x: number, y: number): Element | undefined => {
       const res = modalAncestorsAt(doc, open, x, y);
       if (res === undefined) return undefined;
       if (res.ancestors.length === 1) return res.ancestors[0];
@@ -1494,9 +1496,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         const rect = innermost.getBoundingClientRect();
         if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return innermost;
       }
+      if (nestedCandidate === undefined) nestedCandidate = innermost;
+      else if (nestedCandidate !== innermost) nestedConsistent = false;
       return undefined;
     };
-    const fromViewport = winnerAt(0, 0) ?? (vw > 0 && vh > 0 ? winnerAt(Math.floor(vw / 2), Math.floor(vh / 2)) : undefined);
+    const fromViewport = probeAt(0, 0) ?? (vw > 0 && vh > 0 ? probeAt(Math.floor(vw / 2), Math.floor(vh / 2)) : undefined);
     if (fromViewport !== undefined) return fromViewport;
     for (const dialog of dialogs) {
       if (typeof dialog.getBoundingClientRect !== 'function') continue;
@@ -1506,10 +1510,10 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       const right = Math.min(vw, rect.right);
       const bottom = Math.min(vh, rect.bottom);
       if (right <= left || bottom <= topEdge) continue;
-      const hit = winnerAt(Math.floor((left + right) / 2), Math.floor((topEdge + bottom) / 2)) ?? winnerAt(Math.floor(left + 1), Math.floor(topEdge + 1));
+      const hit = probeAt(Math.floor((left + right) / 2), Math.floor((topEdge + bottom) / 2)) ?? probeAt(Math.floor(left + 1), Math.floor(topEdge + 1));
       if (hit !== undefined) return hit;
     }
-    return undefined;
+    return nestedConsistent ? nestedCandidate : undefined;
   };
 
   /**
