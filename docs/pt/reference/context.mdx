@@ -45,7 +45,7 @@ o que essa engine adiciona.
 | [os membros da engine](#engine-members) | os da engine |
 | [`screens`](#screens) | `Promise<readonly WindowScreen[]>` |
 | [`waitForScreen`](#waitforscreen) | `Promise<WindowScreen>` |
-| [`newScreen`](#newscreen) | `Promise<WebScreen>`, no bidi `Promise<BidiScreen>` |
+| [`newScreen`](#newscreen) | `Promise<WebScreen>` |
 | [`create`](#create) | `Promise<this>` |
 | [`close`](#close) | `Promise<void>` |
 
@@ -77,9 +77,9 @@ await context.storage.clear();
 await app.open();
 ```
 
-- `get` e `set` precisam de uma engine que salva sessões: web e bidi, mas não
-  um [contexto persistente da web](/reference/web#recovering-a-cdp-transport).
-  Nas outras, falham com `UNSUPPORTED_CAPABILITY`.
+- `get` e `set` funcionam só na web. Em um
+  [contexto persistente da web](/reference/web#recovering-a-cdp-transport) ou
+  em outra plataforma, falham com `UNSUPPORTED_CAPABILITY`.
 - `get`, `set` e `clear` são limitados pelo
   [`timeout`](/reference/config#timeout).
 
@@ -107,13 +107,12 @@ um navegador e `context.setLocale()` em um dispositivo.
 
 | Engine | Membros | Referência |
 | --- | --- | --- |
-| `web()`, `bidi()` | rotas, cookies, diálogos, downloads | [O navegador](/reference/web#the-browser) |
+| `web()` | rotas, cookies, diálogos, downloads | [O navegador](/reference/web#the-browser) |
 | `mobile()` | ajustes do dispositivo, botões físicos | [Dispositivo](/reference/mobile#device) |
 | `desktop()` | nenhum | [Desktop](/reference/desktop#context-members) |
 | `electron()` | diálogos, downloads | [Electron](/reference/electron#context-members) |
 
 ```ts
-// web() only: bidi() has no waitForDownload.
 test('exports a report', async ({ screen, context }) => {
   await screen.navigate('/reports');
   const file = await context.waitForDownload(() => screen.getByRole('button', 'Export').tap());
@@ -128,7 +127,7 @@ aos membros de uma engine.
 
 Web e mobile mantêm as fixtures obsoletas `browser` e `device`.
 O runner avisa no primeiro uso em cada alvo.
-Electron, desktop e BiDi usam `app`, `context` e `screen` diretamente.
+Electron e desktop usam `app`, `context` e `screen` diretamente.
 
 #### `platform`
 
@@ -150,7 +149,7 @@ navegador, aparece assim que é conhecido.
 
 | Engine | `metadata` |
 | --- | --- |
-| `web()`, `bidi()` | `{ browser, version }`: `'chromium'`, `'firefox'` ou `'webkit'`, e a versão que o navegador em execução informa |
+| `web()` | `{ browser, version }`: `'chromium'`, `'firefox'` ou `'webkit'`, e a versão que o navegador em execução informa |
 | `mobile()` | `{ deviceId, deviceName, session }`: um UDID de simulador ou serial Android, o nome do dispositivo e a sessão do agent-device |
 | `desktop()` | `{ driverVersion }`: a versão do driver |
 | `electron()` | `{ version, chromium }`: as versões do Electron e do Chromium, `undefined` até serem conhecidas |
@@ -250,7 +249,7 @@ const docs = await context.waitForScreen({ url: /\/docs\// });
 
 #### `newScreen`
 
-Só web e bidi. Abre uma aba com os cookies e o armazenamento do contexto, em
+Só web. Abre uma aba com os cookies e o armazenamento do contexto, em
 branco ou em `url`. Ela abre em segundo plano. Chame `app.open()` ou
 `screen.navigate()` antes, ou a chamada falha com `APP_NOT_OPEN`.
 
@@ -299,10 +298,9 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
   navegadores com escopo `'worker'` não reserva nenhum. Um com escopo
   `'attempt'` reserva um navegador novo para ele, e um que roda o app ao lado
   de cada navegador, como o [smol](/integrations/smol) com `app`, dá a ele uma
-  cópia própria do app. No bidi é um segundo contexto de usuário no navegador
-  do teste, no Electron um segundo processo do app, e no mobile outro
-  dispositivo livre do pool do alvo. Usa o app do alvo como configurado e não
-  roda nenhum comando de app.
+  cópia própria do app. No Electron, o novo contexto inicia um segundo
+  processo do app, e no mobile usa outro dispositivo livre do pool do alvo.
+  Usa o app do alvo como configurado e não roda nenhum comando de app.
 - Tem `app`, `screen`, `agent`, `storage` e membros da engine próprios, e os
   mesmos membros de tela que o contexto do teste. O app dele não está aberto:
   chame `app.open()` ou `screen.navigate()` nele antes.
@@ -388,8 +386,8 @@ fechou.
 
 #### `screen.activate`
 
-Torna esta a [tela ativa](#which-screen-a-call-goes-to). O bidi e o Electron
-também a trazem para a frente. Um navegador headed no `@e2e-dev/web` continua
+Torna esta a [tela ativa](#which-screen-a-call-goes-to). O Electron
+também a traz para a frente. Um navegador headed no `@e2e-dev/web` continua
 mostrando a aba que mostrava, e o desktop deixa a janela onde está. É um passo
 registrado com o nome `screen.activate`.
 
@@ -400,12 +398,12 @@ o nome `screen.close`.
 
 #### `screen.url`
 
-Web, bidi e Electron. A URL atual da página.
+Web e Electron. A URL atual da página.
 
 #### `screen.waitForURL`
 
-Web, bidi e Electron. Espera a URL desta tela corresponder: uma string como
-um glob de URL relativo a `app.url`, ou uma RegExp. O Electron aceita uma URL
+Web e Electron. Espera a URL desta tela corresponder: uma string como um
+glob de URL relativo a `app.url`, ou uma RegExp. O Electron aceita uma URL
 absoluta ou uma RegExp. A espera é limitada pelo tempo limite do teste, ou
 pela opção `timeout` da própria chamada.
 
@@ -416,7 +414,7 @@ await screen.waitForURL('**/receipt');
 
 #### `screen.locator`
 
-Web, bidi e Electron. Um localizador CSS nesta tela, para um elemento que
+Web e Electron. Um localizador CSS nesta tela, para um elemento que
 nenhum papel, rótulo, texto ou test id nomeia. Na web também aceita XPath e
 `{ within }`: veja [`locator`](/reference/web#locator). Disponível a partir
 do `@e2e-dev/web` 0.18.0 na `screen` do próprio teste: as releases anteriores
@@ -424,7 +422,7 @@ têm `browser.locator()`.
 
 #### `screen.evaluate`
 
-Web, bidi e Electron. Roda código de teste confiável na página da tela, com
+Web e Electron. Roda código de teste confiável na página da tela, com
 JSON na entrada e na saída, pelas regras de
 [`screen.evaluate`](/reference/web#evaluate) na web e do
 [`evaluate` de uma janela](/reference/electron#windows-and-the-active-window)
@@ -432,7 +430,7 @@ no Electron.
 
 #### `screen.reload`
 
-Web, BiDi e Electron. Recarrega a página e espera ela carregar de novo.
+Web e Electron. Recarrega a página e espera ela carregar de novo.
 Passe `{ timeout }` para substituir o padrão nesta chamada.
 
 ```ts
@@ -441,15 +439,15 @@ await popup.reload();
 
 #### `screen.forward`
 
-Web e bidi. Avança uma vez no histórico da aba.
+Só web. Avança uma vez no histórico da aba.
 [`screen.back()`](/reference/screen#screen-back) vai no sentido contrário.
 
 #### `screen.keyboard`, `screen.mouse`
 
-Web, bidi e Electron adicionam `down(key)` e `up(key)` a
-[`screen.keyboard`](/reference/screen#keyboard) para segurar uma tecla, e o
-Electron adiciona `insertText(text)`. `screen.mouse` envia entrada de ponteiro
-a essa tela em pixels CSS do viewport: `move`, `wheel`, `down` e `up`.
+Na web e no Electron, [`screen.keyboard`](/reference/screen#keyboard)
+adiciona `down(key)`, `up(key)` e `insertText(text)`. Use `screen.mouse` para
+enviar entrada de ponteiro em pixels CSS do viewport com `move`, `wheel`,
+`down` e `up`.
 
 ```ts
 await screen.keyboard.down('Shift');
@@ -476,7 +474,7 @@ await screen.keyboard.up('Shift');
   `expect(browser)` também verificam a aba ativa.
 - Quando a primeira tela fecha enquanto outra está aberta, as chamadas de
   `screen` falham com `ACTION_FAILED`. Elas nunca leem outra tela no lugar
-  dela. Na web e no bidi, `app.open()` ou `screen.navigate(url)` abre uma nova
+  dela. Na web, `app.open()` ou `screen.navigate(url)` abre uma nova
   primeira aba e mantém as outras abertas.
 - Um localizador pertence à tela que o criou. Passá-lo a um método de outra
   tela é `INVALID_LOCATOR`. O mesmo vale ao combinar localizadores de telas
@@ -502,7 +500,7 @@ await agent.act('Pay with the saved card');
 
 ## O que cada engine tem
 
-| Membro | Web, bidi | Electron | Desktop | Mobile |
+| Membro | Web | Electron | Desktop | Mobile |
 | --- | --- | --- | --- | --- |
 | `context.screens`, `context.waitForScreen` | sim | sim | sim | - |
 | `screen.navigate` | sim | - | - | sim |
@@ -591,12 +589,12 @@ export interface ScreenMatcher {
 }
 ```
 
-O `@e2e-dev/web` exporta `WebContext` e `WebScreen`, o `@e2e-dev/bidi`
-`BidiContext` e `BidiScreen`, o `@e2e-dev/electron` `ElectronContext` e
-`ElectronScreen`, o `@e2e-dev/desktop` `DesktopContext`, e o `@e2e-dev/mobile`
-`MobileContext`, `MobileScreen` e `MobileKeyboard`. O tipo de contexto de cada
-engine estende `Context` com o rótulo de plataforma, o `metadata` e os membros
-dela, como `WebContext`, que adiciona `WebContextMembers`.
+O `@e2e-dev/web` exporta `WebContext` e `WebScreen`, e o `@e2e-dev/electron`
+exporta `ElectronContext` e `ElectronScreen`. O `@e2e-dev/desktop` exporta
+`DesktopContext`. O `@e2e-dev/mobile` exporta `MobileContext`, `MobileScreen` e
+`MobileKeyboard`. Cada tipo de contexto estende `Context` com o rótulo de
+plataforma, o `metadata` e os membros da engine. Por exemplo, `WebContext`
+adiciona `WebContextMembers`.
 
 ## Relacionados
 
