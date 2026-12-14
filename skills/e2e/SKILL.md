@@ -49,10 +49,11 @@ Never guess e2e APIs, config keys, or CLI flags from memory. Full, version-match
 ## Example
 
 ```ts
-import { credentials, describe, expect, test as base, unique } from 'e2e';
+import { test as base } from '@e2e-dev/web';
+import { credentials, describe, expect, unique } from 'e2e';
 
 const test = base.extend<{ signedIn: { runId: string } }>({
-  signedIn: async ({ app, request, screen }, use) => {
+  signedIn: async ({ app, context, request, screen }, use) => {
     const runId = String(Date.now());
     await app.open();
     await screen.getByLabel('Email').fill(credentials.user('demo').username);
@@ -62,7 +63,11 @@ const test = base.extend<{ signedIn: { runId: string } }>({
     try {
       await use({ runId });
     } finally {
-      const cleaned = await request.delete(`/api/tasks?prefix=${runId}`);
+      const cookie = (await context.cookies('/api/tasks')).map((c) => `${c.name}=${c.value}`).join('; ');
+      const cleaned = await request.delete(`/api/tasks?prefix=${runId}`, {
+        ...(cookie ? { headers: { cookie } } : {}),
+        redirect: 'manual',
+      });
       expect(cleaned).toBeOK();
     }
   },
