@@ -322,7 +322,7 @@ export function renderAppPatterns() {
           }, 180);
         });
 
-        // --- Re-render storm (replaces button node on the first action read so tap() must retry a stale node) ---
+        // --- Re-render storm (replaces button node across two reads so tap() must retry NODE_STALE even with tracing on) ---
         let rerenderCount = 0;
         let rerenderReplaced = 0;
         const bindRerenderBtn = () => {
@@ -334,7 +334,8 @@ export function renderAppPatterns() {
           });
         };
         bindRerenderBtn();
-        document.getElementById('start-rerender-btn').addEventListener('click', () => {
+        const armRerender = (remaining) => {
+          if (remaining <= 0) return;
           const slot = document.getElementById('rerender-slot');
           const current = document.getElementById('rerender-target');
           if (!current) return;
@@ -343,15 +344,19 @@ export function renderAppPatterns() {
           current.getBoundingClientRect = () => {
             if (armed) {
               armed = false;
-              // Replace immediately after the locate read completes so the first action attempt hits a detached node and retries.
+              // Replace right after the read completes so a traced post-tap read cannot consume the only swap before tap() locates.
               queueMicrotask(() => {
                 slot.innerHTML = '<button type="button" id="rerender-target">Stable target</button>';
                 rerenderReplaced += 1;
                 bindRerenderBtn();
+                armRerender(remaining - 1);
               });
             }
             return origRect();
           };
+        };
+        document.getElementById('start-rerender-btn').addEventListener('click', () => {
+          armRerender(2);
         });
 
         // --- Optimistic checkbox removing its row ---
