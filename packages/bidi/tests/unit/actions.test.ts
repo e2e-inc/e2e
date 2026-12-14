@@ -272,6 +272,7 @@ describe('dragTo', () => {
               ? { ok: true, point: { x: 20, y: 30 }, ownBox: { x: 10, y: 20, width: 20, height: 20 } }
               : { ok: true, point: { x: 70, y: 30 }, ownBox: { x: 60, y: 20, width: 20, height: 20 } };
         } else if (opName === 'frameBox') value = { x: 100, y: 200, hit: true };
+        else if (opName === 'prepareHtmlDrag') value = 'e2e-drag:1';
         else if (opName === 'htmlDrag') value = 'dropped';
         reply({ type: 'success', result: { type: 'string', value: JSON.stringify(value) }, realm: 'r' });
       },
@@ -287,8 +288,10 @@ describe('dragTo', () => {
     const dst = { tab, context: 'iframe-1', pageId: 'n2' };
     const context = { projectRoot: '.', home: () => dst };
     await performOnNode(context, src, { kind: 'dragTo', target: { id: 'n2', revision: 'r1' } }, budgetFor('dragTo'));
+    const prepareCall = calls.find((c) => c.name === 'prepareHtmlDrag');
     const htmlDragCall = calls.find((c) => c.name === 'htmlDrag');
-    expect(htmlDragCall).toEqual({ context: 'iframe-1', name: 'htmlDrag', args: [20, 30, 70, 30, 'n1'] });
+    expect(prepareCall).toEqual({ context: 'iframe-1', name: 'prepareHtmlDrag', args: [20, 30, 'n1'] });
+    expect(htmlDragCall).toEqual({ context: 'iframe-1', name: 'htmlDrag', args: [20, 30, 70, 30, 'e2e-drag:1'] });
   });
 
   it('translates an iframe element probe point through its frame offset before clicking', async () => {

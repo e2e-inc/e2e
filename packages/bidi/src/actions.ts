@@ -607,17 +607,28 @@ async function drag(budget: Budget, tab: Tab, from: ViewportPoint, target: () =>
   if (htmlContext !== undefined) {
     const fromOffset = htmlContext === tab.context ? { x: 0, y: 0 } : await tab.offsetOf(htmlContext);
     if (fromOffset === undefined) throw stale('the frame the element is in went away');
-    const to = await target();
-    const toOffset = htmlContext === tab.context ? { x: 0, y: 0 } : await tab.offsetOf(htmlContext);
-    if (toOffset === undefined) throw stale('the frame the element is in went away');
-    const dragged = await budget.send(() =>
+    const localFromX = from.x - fromOffset.x;
+    const localFromY = from.y - fromOffset.y;
+    // Capture the actual draggable source element before `target()` can scroll a located wrapper offscreen.
+    const prepared = await budget.send(() =>
       htmlSourceId === undefined
-        ? pageCall(tab.connection, htmlContext, 'htmlDrag', from.x - fromOffset.x, from.y - fromOffset.y, to.x - toOffset.x, to.y - toOffset.y)
-        : pageCall(tab.connection, htmlContext, 'htmlDrag', from.x - fromOffset.x, from.y - fromOffset.y, to.x - toOffset.x, to.y - toOffset.y, htmlSourceId),
+        ? pageCall(tab.connection, htmlContext, 'prepareHtmlDrag', localFromX, localFromY)
+        : pageCall(tab.connection, htmlContext, 'prepareHtmlDrag', localFromX, localFromY, htmlSourceId),
     );
-    if (dragged === 'dropped' || dragged === 'refused') {
-      await budget.send(() => mouse.move(to.x, to.y));
-      return;
+    if (prepared !== 'none') {
+      const to = await target();
+      const toOffset = htmlContext === tab.context ? { x: 0, y: 0 } : await tab.offsetOf(htmlContext);
+      if (toOffset === undefined) throw stale('the frame the element is in went away');
+      const dragSource = typeof prepared === 'string' ? prepared : htmlSourceId;
+      const dragged = await budget.send(() =>
+        dragSource === undefined
+          ? pageCall(tab.connection, htmlContext, 'htmlDrag', localFromX, localFromY, to.x - toOffset.x, to.y - toOffset.y)
+          : pageCall(tab.connection, htmlContext, 'htmlDrag', localFromX, localFromY, to.x - toOffset.x, to.y - toOffset.y, dragSource),
+      );
+      if (dragged === 'dropped' || dragged === 'refused') {
+        await budget.send(() => mouse.move(to.x, to.y));
+        return;
+      }
     }
     // An app that cancels `dragstart` follows the pointer itself (a sortable list), so the drag is the pointer's. The pointer's own
     // drag fires `dragstart` once more, which the app cancels again.

@@ -412,7 +412,7 @@ describe('htmlDrag', () => {
     expect(fired).toEqual(['intended:dragstart', 'intended:drag', 'intended:dragend']);
   });
 
-  it('keeps refused for a default-draggable link or image when no HTML drop target cancels dragover', async () => {
+  it('falls back to pointer drag (none) for a refused default-draggable link or image dragged to a different point, but keeps refused at the same point', async () => {
     for (const localName of ['a', 'img']) {
       const el = {
         localName,
@@ -423,7 +423,13 @@ describe('htmlDrag', () => {
         dispatchEvent: () => true,
       };
       const zone = { dispatchEvent: () => true };
-      await expect(runHtmlDrag(el, zone, { sourceId: 'n1', registered: el })).resolves.toBe('refused');
+      await expect(runHtmlDrag(el, zone, { sourceId: 'n1', registered: el })).resolves.toBe('none');
+      // Same-point drag must stay refused so pointer fallback does not click/navigate the link.
+      const samePoint = {
+        ...el,
+        getBoundingClientRect: () => ({ left: 40, top: 40, width: 20, height: 20 }),
+      };
+      await expect(runHtmlDrag(samePoint, zone, { sourceId: 'n1', registered: samePoint })).resolves.toBe('refused');
     }
   });
 
@@ -557,6 +563,97 @@ describe('htmlDrag', () => {
         },
       }),
     ).resolves.toBe('dropped');
+    expect(fired).toEqual(['inner:dragstart', 'inner:drag', 'inner:dragend']);
+  });
+
+  it('captures an explicit draggable child in prepareHtmlDrag before target scrolling moves the wrapper offscreen', () => {
+    const fired: string[] = [];
+    const outerCard = {
+      localName: 'div',
+      draggable: true,
+      isConnected: true,
+      parentElement: null,
+      getRootNode: () => null,
+      getAttribute: (name: string) => (name === 'draggable' ? 'true' : null),
+      dispatchEvent: (event: { type: string }) => {
+        fired.push(`outer:${event.type}`);
+        return true;
+      },
+    };
+    let scrolledOffscreen = false;
+    const wrapper = {
+      localName: 'div',
+      draggable: false,
+      isConnected: true,
+      parentElement: outerCard,
+      getRootNode: () => null,
+      getAttribute: () => null,
+      getBoundingClientRect: () => (scrolledOffscreen ? { left: 0, top: -400, width: 100, height: 40 } : { left: 0, top: 0, width: 100, height: 40 }),
+      dispatchEvent: () => true,
+    };
+    const innerChild = {
+      localName: 'div',
+      draggable: true,
+      isConnected: true,
+      parentElement: wrapper,
+      getRootNode: () => null,
+      getAttribute: (name: string) => (name === 'draggable' ? 'true' : null),
+      dispatchEvent: (event: { type: string }) => {
+        fired.push(`inner:${event.type}`);
+        return true;
+      },
+    };
+    const zone = {
+      dispatchEvent: (event: { type: string; preventDefault(): void }) => {
+        if (event.type === 'dragover') {
+          event.preventDefault();
+          return false;
+        }
+        return true;
+      },
+    };
+    class FakeShadowRoot {
+      readonly host = null;
+    }
+    class FakeDataTransfer {
+      readonly types: string[] = [];
+    }
+    class FakeDragEvent {
+      defaultPrevented = false;
+      constructor(readonly type: string) {}
+      preventDefault(): void {
+        this.defaultPrevented = true;
+      }
+    }
+    const registry = new Map<string, { deref(): unknown }>([['n1', { deref: () => wrapper }]]);
+    const page = vm.createContext({
+      ShadowRoot: FakeShadowRoot,
+      DataTransfer: FakeDataTransfer,
+      DragEvent: FakeDragEvent,
+      innerWidth: 800,
+      innerHeight: 600,
+      document: {
+        elementFromPoint: (x: number, y: number) => {
+          if (y < 0 || y >= 600) return null;
+          if (!scrolledOffscreen && x === 50 && y === 20) return innerChild;
+          return zone;
+        },
+      },
+      [Symbol.for(REGISTRY_KEY)]: registry,
+    });
+    const lib = vm.runInContext(
+      `(${createPageLibrary.toString()})({readSemantics:()=>{},encodeJsonTransfer:(v)=>v,nodeOp:()=>{},activeUnder:()=>null,placeMasks:()=>{},removeMasks:()=>{},nextFrame:async()=>{},closedShadowRootsKey:${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)},registryKey:${JSON.stringify(REGISTRY_KEY)}})`,
+      page,
+    ) as {
+      prepareHtmlDrag(fromX: number, fromY: number, sourceId?: string): string | 'none';
+      htmlDrag(fromX: number, fromY: number, toX: number, toY: number, sourceId?: string): string;
+    };
+
+    const token = lib.prepareHtmlDrag(50, 20, 'n1');
+    expect(token).not.toBe('none');
+    // Simulate target resolution scrolling the wrapper offscreen before htmlDrag runs.
+    scrolledOffscreen = true;
+    expect(lib.htmlDrag(50, 20, 200, 300, token)).toBe('dropped');
     expect(fired).toEqual(['inner:dragstart', 'inner:drag', 'inner:dragend']);
   });
 });
