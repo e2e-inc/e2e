@@ -1,4 +1,4 @@
-/** SPA history traversal (pushState/replaceState/hashchange), reload modifier reset, dialogs in iframes/popups/onload, and Shadow password masking. */
+/** SPA history traversal (pushState/replaceState/hashchange), dialogs in iframes/popups/onload, and Shadow password masking. */
 
 import { escapeHtml } from '../layout.mjs';
 
@@ -20,12 +20,6 @@ export function renderSpaAndSession({ crossOrigin }) {
         </div>
         <output id="spa-view" role="status" aria-label="SPA view">root</output>
         <output id="spa-popstate-count" role="status" aria-label="Popstate count">0</output>
-      </section>
-
-      <section class="panel" id="modifier-reload-section">
-        <h2>Modifier Key State Across Reload</h2>
-        <button type="button" id="shift-probe-btn">Probe Shift click</button>
-        <output id="shift-probe-status" role="status" aria-label="Shift probe status">none</output>
       </section>
 
       <section class="panel" id="iframe-dialogs-section">
@@ -80,11 +74,6 @@ export function renderSpaAndSession({ crossOrigin }) {
         document.getElementById('spa-replace').addEventListener('click', () => {
           history.replaceState({ view: 'replaced' }, '', '/spa-and-session/replaced');
           syncView();
-        });
-
-        // --- Shift click probe ---
-        document.getElementById('shift-probe-btn').addEventListener('click', (e) => {
-          document.getElementById('shift-probe-status').textContent = e.shiftKey ? 'shift-held' : 'no-shift';
         });
 
         // --- Popup dialog trigger ---

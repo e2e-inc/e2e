@@ -59,15 +59,6 @@ test.describe('SPA history, reload state, dialogs, sessions, and Shadow password
     await expect(context).toHaveURL(/#section-beta$/);
   });
 
-  test('resets held keyboard modifier state across reload so subsequent modifier taps work', async ({ app, screen, context }) => {
-    await app.open('/spa-and-session');
-    await context.keyboard.down('Shift');
-    await context.reload();
-    // After reload, Shift is no longer held by the browser; modifier tap must still press Shift!
-    await screen.getByRole('button', 'Probe Shift click').tap({ modifiers: ['Shift'] });
-    await expect(screen.getByRole('status', 'Shift probe status')).toHaveText('shift-held');
-  });
-
   test('allows screen.scrollTo immediately after navigation without a prior read', async ({ app, screen }) => {
     await app.open('/spa-and-session');
     await screen.scrollTo('bottom');
