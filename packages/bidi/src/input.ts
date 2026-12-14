@@ -352,7 +352,12 @@ export class Mouse {
     await this.connection.send('input.performActions', {
       context: this.context(),
       actions: [
-        { type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', ...to, origin: 'viewport' }] },
+        {
+          type: 'pointer',
+          id: 'e2e-mouse',
+          parameters: { pointerType: 'mouse' },
+          actions: [{ type: 'pointerMove', ...to, origin: 'viewport', ...(this.pressed.size > 0 ? { pressure: PRESSED } : {}) }],
+        },
         { type: 'wheel', id: 'e2e-wheel', actions: [{ type: 'pause', duration: 0 }, { type: 'scroll', ...to, deltaX: Math.round(deltaX), deltaY: Math.round(deltaY), origin: 'viewport' }] },
       ],
     });

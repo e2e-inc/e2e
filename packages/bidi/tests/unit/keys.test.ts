@@ -218,4 +218,31 @@ describe('Mouse', () => {
       ],
     });
   });
+
+  it('preserves pressed-button pressure on pointerMove in wheelAt', async () => {
+    const sent: unknown[] = [];
+    let receive: (message: string) => void = () => undefined;
+    const transport: BidiTransport = {
+      send: (message) => {
+        const parsed = JSON.parse(message) as { id: number; params: unknown };
+        sent.push(parsed.params);
+        queueMicrotask(() => receive(JSON.stringify({ type: 'success', id: parsed.id, result: {} })));
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const mouse = new Mouse(new BidiConnection(transport), () => 'context');
+    await mouse.down('left');
+    await mouse.wheelAt(20, 30, 0, 120);
+    expect(sent[1]).toEqual({
+      context: 'context',
+      actions: [
+        { type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', x: 20, y: 30, origin: 'viewport', pressure: 0.5 }] },
+        { type: 'wheel', id: 'e2e-wheel', actions: [{ type: 'pause', duration: 0 }, { type: 'scroll', x: 20, y: 30, deltaX: 0, deltaY: 120, origin: 'viewport' }] },
+      ],
+    });
+  });
 });
