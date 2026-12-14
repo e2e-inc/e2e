@@ -12,10 +12,10 @@ test.describe('real-world app patterns', () => {
     await screen.getByRole('button', 'Open feed item').tap();
     await expect(screen.getByRole('status', 'Feed status')).toHaveText('opened-item');
 
-    // Mid-action DOM replacement: tap retries through detached nodes until click lands.
+    // Mid-action DOM replacement: tap retries through a detached node replaced right after locate until click lands.
     await screen.getByRole('button', 'Start re-render storm').tap();
     await screen.getByRole('button', 'Stable target').tap();
-    await expect(screen.getByRole('status', 'Re-render status')).toHaveText('1');
+    await expect(screen.getByRole('status', 'Re-render status')).toHaveText('1:1');
 
     // Checking an optimistic todo that removes its own row succeeds.
     await screen.getByLabel('Complete and archive task').check();

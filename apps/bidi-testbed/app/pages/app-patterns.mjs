@@ -296,6 +296,9 @@ export function renderAppPatterns() {
           primaryModal.close();
           modalStatus.textContent = 'closed';
         });
+        stackedModal.addEventListener('close', () => {
+          if (modalStatus.textContent === 'stacked-open') modalStatus.textContent = 'primary-open';
+        });
         primaryModal.addEventListener('close', () => {
           if (!stackedModal.open && modalStatus.textContent === 'primary-open') modalStatus.textContent = 'closed';
         });
@@ -304,11 +307,13 @@ export function renderAppPatterns() {
         });
 
         // --- Async Skeleton Feed ---
+        let feedTimer = null;
         document.getElementById('load-skeleton-btn').addEventListener('click', () => {
+          clearTimeout(feedTimer);
           const container = document.getElementById('feed-container');
           container.innerHTML = '<div role="progressbar" aria-label="Loading feed">Loading...</div>';
           document.getElementById('feed-status').textContent = 'loading';
-          setTimeout(() => {
+          feedTimer = setTimeout(() => {
             container.innerHTML = '<article><h3>Loaded Item</h3><button type="button" id="feed-item-btn">Open feed item</button></article>';
             document.getElementById('feed-status').textContent = 'loaded';
             document.getElementById('feed-item-btn').addEventListener('click', () => {
@@ -317,26 +322,36 @@ export function renderAppPatterns() {
           }, 180);
         });
 
-        // --- Re-render storm (replaces button node a few times before settling) ---
+        // --- Re-render storm (replaces button node on the first action read so tap() must retry a stale node) ---
         let rerenderCount = 0;
+        let rerenderReplaced = 0;
         const bindRerenderBtn = () => {
           const btn = document.getElementById('rerender-target');
           if (!btn) return;
           btn.addEventListener('click', () => {
             rerenderCount += 1;
-            document.getElementById('rerender-status').textContent = String(rerenderCount);
+            document.getElementById('rerender-status').textContent = String(rerenderCount) + ':' + String(rerenderReplaced);
           });
         };
         bindRerenderBtn();
         document.getElementById('start-rerender-btn').addEventListener('click', () => {
           const slot = document.getElementById('rerender-slot');
-          let ticks = 0;
-          const timer = setInterval(() => {
-            ticks += 1;
-            slot.innerHTML = '<button type="button" id="rerender-target">Stable target</button>';
-            bindRerenderBtn();
-            if (ticks >= 4) clearInterval(timer);
-          }, 40);
+          const current = document.getElementById('rerender-target');
+          if (!current) return;
+          const origRect = current.getBoundingClientRect.bind(current);
+          let armed = true;
+          current.getBoundingClientRect = () => {
+            if (armed) {
+              armed = false;
+              // Replace immediately after the locate read completes so the first action attempt hits a detached node and retries.
+              queueMicrotask(() => {
+                slot.innerHTML = '<button type="button" id="rerender-target">Stable target</button>';
+                rerenderReplaced += 1;
+                bindRerenderBtn();
+              });
+            }
+            return origRect();
+          };
         });
 
         // --- Optimistic checkbox removing its row ---
@@ -348,6 +363,8 @@ export function renderAppPatterns() {
         });
         document.getElementById('rejected-todo').addEventListener('click', (e) => {
           e.preventDefault();
+          // Keep a strong reference so GC cannot clear the WeakRef before BiDi's post-click checked probe.
+          window.__detachedRejectedTodo = e.currentTarget;
           document.getElementById('todo-reject-row').remove();
           document.getElementById('rejected-todo-status').textContent = 'removed-unchecked';
         });
@@ -397,6 +414,9 @@ export function renderAppPatterns() {
         };
         comboInput.addEventListener('input', () => {
           clearTimeout(comboTimer);
+          filteredCities = [];
+          activeIdx = -1;
+          renderOptions();
           const q = comboInput.value.trim().toLowerCase();
           comboTimer = setTimeout(() => {
             filteredCities = q ? CITIES.filter((c) => c.toLowerCase().includes(q)) : [];
@@ -405,6 +425,13 @@ export function renderAppPatterns() {
           }, 80);
         });
         comboInput.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape') {
+            clearTimeout(comboTimer);
+            filteredCities = [];
+            activeIdx = -1;
+            renderOptions();
+            return;
+          }
           if (filteredCities.length === 0) return;
           if (e.key === 'ArrowDown') {
             e.preventDefault();
@@ -417,10 +444,6 @@ export function renderAppPatterns() {
           } else if (e.key === 'Enter' && activeIdx >= 0) {
             e.preventDefault();
             selectCity(filteredCities[activeIdx]);
-          } else if (e.key === 'Escape') {
-            filteredCities = [];
-            activeIdx = -1;
-            renderOptions();
           }
         });
 
