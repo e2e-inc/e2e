@@ -464,6 +464,11 @@ export class BidiSurface implements EngineDisposable {
     const tab = await this.tabToNavigate(call, budget);
     await tab.exclusive(() =>
       tab.navigating(async () => {
+        // Drop an uncommitted initial tab synchronously on abort so a caller released by an outer timeout race never observes it as open.
+        const dropUncommitted = (): void => {
+          if (tab.needsNavigation) this.tabs.drop(tab);
+        };
+        if (tab.needsNavigation) call.signal.addEventListener('abort', dropUncommitted, { once: true });
         try {
           const navigate = () => budget.send(() => this.connection().send('browsingContext.navigate', { context: tab.context, url, wait }));
           await (tab.needsNavigation ? raceAbort(navigate, call.signal, 'initial navigation') : navigate());
@@ -475,6 +480,8 @@ export class BidiSurface implements EngineDisposable {
             await this.closeContext(tab).catch(() => undefined);
           }
           throw unreachable(cause);
+        } finally {
+          call.signal.removeEventListener('abort', dropUncommitted);
         }
         tab.keyboard.reset();
         tab.mouse.reset();
