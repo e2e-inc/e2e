@@ -400,6 +400,10 @@ sort copies before comparing the complete observed and expected lists.
   `'Save'` misses `Save changes`, unlike Playwright. `exact: false` is a
   case-insensitive substring; a `RegExp` matches as written. A missed query
   makes a negated assertion pass, so check it positively.
+- **Checked state:** use `toBeChecked()` or `.not.toBeChecked()` on a native
+  checkbox or radio, rather than asserting its `aria-checked` attribute.
+  See [checked-state semantics](https://e2e.com/docs/reference/expect#tobechecked-tobeselected-and-tobeexpanded),
+  including controls moved between documents.
 - **Exactly one match** per action, read, or assertion. Two fail at once
   with `LOCATOR_AMBIGUOUS`; at zero, actions and reads end in
   `LOCATOR_NOT_FOUND` and assertions in `ASSERTION_FAILED`. Any number is

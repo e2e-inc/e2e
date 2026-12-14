@@ -1799,19 +1799,25 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return (el.textContent ?? '').trim() === '';
   };
 
+  /** An adopted input keeps its original document's prototype, so its native state is identified by HTML name. */
+  const nativeCheckedOf = (el: Element): boolean | null => {
+    if (!isHtml(el) || el.localName !== 'input') return null;
+    const input = el as HTMLInputElement;
+    return input.type === 'checkbox' || input.type === 'radio' ? input.checked : null;
+  };
+
   const describe = (el: Element, style = styleOf(el)): RawNodeData => {
     const tag = el.tagName.toLowerCase();
     const autocomplete = (el.getAttribute('autocomplete') ?? '').toLowerCase();
 
     let value: string | null = null;
-    let checked: boolean | null = null;
+    let checked = nativeCheckedOf(el);
     let selectedState: boolean | null = null;
     if (el instanceof HTMLInputElement) {
       // A checkbox or radio submits its value attribute (`on` by default)
       // whatever its checked state, so a locator read reports both; the tree
       // drops that token as it drops an option's.
       const checkable = el.type === 'checkbox' || el.type === 'radio';
-      if (checkable) checked = el.checked;
       if (!checkable || projection.checkableValue) value = el.value;
     } else if (el instanceof HTMLTextAreaElement) {
       value = el.value;

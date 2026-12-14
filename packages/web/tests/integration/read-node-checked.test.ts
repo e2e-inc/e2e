@@ -163,6 +163,51 @@ describe('checked and selected', () => {
     expect(await page.getByRole('switch', { checked: true }).count()).toBe(1);
   });
 
+  it.each(['checkbox', 'radio'])('reads an adopted native %s from the control in node reads and observations', async (type) => {
+    await page.setContent('<iframe></iframe>');
+    await page.evaluate((kind) => {
+      const source = document.querySelector('iframe')!.contentDocument!;
+      for (const [id, checked, aria] of [
+        ['plain-on', true, undefined],
+        ['plain-off', false, undefined],
+        ['stale-off', true, 'false'],
+        ['stale-on', false, 'true'],
+      ] as const) {
+        const input = source.createElement('input');
+        input.type = kind;
+        input.checked = checked;
+        input.setAttribute('data-testid', id);
+        input.setAttribute('aria-label', id);
+        if (aria !== undefined) input.setAttribute('aria-checked', aria);
+        document.body.append(input);
+      }
+    }, type);
+    const ids = ['plain-on', 'plain-off', 'stale-off', 'stale-on'];
+    const facts = await page.locator('input').evaluateAll((inputs) => inputs.map((input) => ({
+      checked: (input as HTMLInputElement).checked,
+      ownerIsMain: input.ownerDocument === document,
+      mainPrototype: input instanceof HTMLInputElement,
+    })));
+    expect(facts).toEqual([true, false, true, false].map((checked) => ({ checked, ownerIsMain: true, mainPrototype: false })));
+    const nodes = await captureByTestId();
+    const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' as const } };
+    for (const id of ids) {
+      const locator = page.getByTestId(id);
+      const actual = await locator.isChecked();
+      expect(nodes.get(id)?.states?.checked, id).toBe(actual);
+      const read = await locator.evaluate(readSemanticsFunction<typeof options.mode>, options);
+      expect(read.states.checked, id).toBe(actual);
+    }
+  });
+
+  it('reads a non-HTML input by its ARIA state rather than a checked property', async () => {
+    await page.setContent('<svg><input role="checkbox" aria-checked="false" data-testid="svg-input" /></svg>');
+    const input = page.getByTestId('svg-input');
+    await input.evaluate((el) => { Object.assign(el, { checked: true }); });
+    const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' as const } };
+    expect((await input.evaluate(readSemanticsFunction<typeof options.mode>, options)).states.checked).toBe(false);
+  });
+
   it('keeps a range widget\'s value out of the tree, which the model and recordings read', async () => {
     await page.setContent('<div role="slider" aria-label="Volume" aria-valuenow="50" tabindex="0" data-testid="volume" style="width:100px;height:10px"></div>');
     const nodes = await captureByTestId();

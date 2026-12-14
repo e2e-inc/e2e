@@ -207,6 +207,11 @@ await expect(screen.getByRole('tab', 'Billing')).toBeSelected();
 A missing `checked`, `selected`, or `expanded` state counts as `false`, so
 `.not.toBeChecked()` passes on a button or a heading.
 
+On web targets, `toBeChecked()` reads a native checkbox or radio's current
+state even after it's moved from another document, such as an iframe.
+Available from `@e2e-dev/web` 0.18.0; earlier releases could read a checked
+control moved this way as unchecked.
+
 #### `toBeFocused`
 
 Waits for focused state.
