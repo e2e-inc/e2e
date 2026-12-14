@@ -32,7 +32,7 @@ export { rejectUnknownKeys, rejectUnknownOptions, timeoutOption } from '../inter
 export { validateJsonValue, type JsonValueRules } from '../internal/json-value.ts';
 export { describePattern, matchesText, toTextPattern } from '../internal/text.ts';
 export { resolveExpression, type ResolveExpressionOptions } from './resolve.ts';
-import type { ContextBase } from '../types/context.ts';
+import type { ContextBase, WindowScreens } from '../types/context.ts';
 export type { ContextBase, WindowScreens } from '../types/context.ts';
 export type { TextMatch } from '../types.ts';
 export { callAborted, CallBudget, raceAbort, translateCallFailure, waitDeadline, type CallFailureTranslation } from './timing.ts';
@@ -867,6 +867,13 @@ export interface VideoLink {
 // Engine extensions (in-process JS engines)
 // =====================================================================
 
+type ScreenHook<Members = Record<string, unknown>> = (screen: Screen, info: EngineScreenRef, step: EngineStepFactory) => Members;
+type KeyboardHook<K extends Keyboard = Keyboard> = (
+  core: Keyboard & { dismiss?(options?: ActionOptions): Promise<void> },
+  info: EngineScreenRef,
+  step: EngineStepFactory,
+) => K;
+
 /** Platform operations bound to one open handle. */
 export interface EngineExtension {
   readonly app?: object;
@@ -890,14 +897,14 @@ export interface EngineExtension {
    * shadow core ones (`INVALID_CONFIG`). Use the handle's `navigate` and `back`
    * operations for navigation and the `keyboard` hook for custom keys.
    */
-  readonly screen?: (screen: Screen, info: EngineScreenRef, step: EngineStepFactory) => Record<string, unknown>;
+  readonly screen?: ScreenHook;
   /**
    * Each screen's `keyboard`, built once per screen from core's (`core`),
    * as `screen` is: core's with keys of the engine's own beside it, or a
    * keyboard of the engine's own, as a browser's takes every key name.
    * Left out, a screen has core's.
    */
-  readonly keyboard?: (core: Keyboard & { dismiss?(options?: ActionOptions): Promise<void> }, info: EngineScreenRef, step: EngineStepFactory) => Keyboard;
+  readonly keyboard?: KeyboardHook;
   /**
    * Platform-specific tools offered to the agent beside the built-in grammar,
    * by the name the model calls each one: `defineTool` values, as an agent's
@@ -906,22 +913,22 @@ export interface EngineExtension {
   readonly agentTools?: Readonly<Record<string, AgentTool>>;
 }
 
-/** Every extra method advertised on the app or context needs an implementation. */
-type Members<Key extends string, T extends object> = [keyof T] extends [never] ? { readonly [K in Key]?: T } : { readonly [K in Key]: T };
-
-/** Require hooks for members core cannot construct for a screen. */
-type ScreenMembers<S extends Screen> = Omit<S, S extends WindowScreen ? keyof WindowScreen : keyof Screen>;
-type ScreenHooks<S extends Screen> =
-  ([keyof ScreenMembers<S>] extends [never] ? {} : { readonly screen: (...args: Parameters<NonNullable<EngineExtension['screen']>>) => ScreenMembers<S> })
-  & (Keyboard extends S['keyboard'] ? {} : { readonly keyboard: (...args: Parameters<NonNullable<EngineExtension['keyboard']>>) => S['keyboard'] });
+/** Even metadata with only optional fields needs a hook. Only screens build their members per instance. */
+type RequiredHooks<T> = {
+  readonly [K in keyof T as keyof T[K] extends never ? never : K]:
+    K extends 'screen' ? ScreenHook<T[K]> : T[K];
+};
 
 /** Derive the handle contract from the context that callers receive. */
 export type EngineExtensionOf<C extends ContextBase, MultiContext extends boolean = true> =
   EngineExtension
-  & Members<'app', Omit<C['app'], keyof App>>
-  & Members<'context', Omit<C, keyof ContextBase | 'screens' | 'waitForScreen' | 'newScreen'>>
-  & Members<'metadata', C['metadata']>
-  & ScreenHooks<C['screen']>
+  & RequiredHooks<{
+    app: Omit<C['app'], keyof App>;
+    context: Omit<C, keyof ContextBase | keyof WindowScreens<WindowScreen> | 'newScreen'>;
+    metadata: C['metadata'];
+    screen: Omit<C['screen'], C['screen'] extends WindowScreen ? keyof WindowScreen : keyof Screen>;
+  }>
+  & (Keyboard extends C['screen']['keyboard'] ? {} : { readonly keyboard: KeyboardHook<C['screen']['keyboard']> })
   & { readonly [engineSurfaceTypes]?: { readonly context: C; readonly multiContext: MultiContext } };
 
 /**

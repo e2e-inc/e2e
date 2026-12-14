@@ -4,8 +4,18 @@
  * below must stay necessary.
  */
 
-import { launch, prepare, type App, type Context } from '../../src/core/index.ts';
-import { defineEngine, type Engine, type EngineCall, type ContextBase, type EngineExtensionOf } from '../../src/engine/index.ts';
+import { launch, prepare, type App, type Context, type SupportsMultipleContexts, type WindowScreen } from '../../src/core/index.ts';
+import {
+  defineEngine,
+  type ContextBase,
+  type Engine,
+  type EngineCall,
+  type EngineExtension,
+  type EngineExtensionOf,
+  type EngineScreenRef,
+  type EngineStepFactory,
+  type WindowScreens,
+} from '../../src/engine/index.ts';
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 const assertType = <T extends true>(): T | undefined => undefined;
@@ -26,7 +36,49 @@ type CustomKeyboard = PrintScreen['keyboard'] & { eject(): Promise<void> };
 const missingKeys: EngineExtensionOf<ContextBase & { screen: PrintScreen & { keyboard: CustomKeyboard } }> = { screen: () => ({ print: async () => undefined }) };
 // @ts-expect-error Optional metadata fields still require a metadata object.
 const missingMetadata: EngineExtensionOf<ContextBase & { metadata: { version?: string } }> = {};
-void [missingMetadata, incomplete, missing, missingScreen, wrongScreen, missingKeys];
+const asExtension = <C extends ContextBase>(hooks: EngineExtensionOf<C>): EngineExtension => hooks;
+asExtension<ContextBase & { metadata: { version?: string } }>({ metadata: {} });
+type ContextMethodExtension = EngineExtensionOf<ContextBase & { ping(): Promise<void> }>;
+// @ts-expect-error An engine advertising extra context methods must provide a context hook.
+const missingContext: ContextMethodExtension = {};
+
+// Core provides WindowScreens, newScreen, and WindowScreen members on windowed contexts.
+interface WindowedContext extends ContextBase<'win', { driver: string }>, WindowScreens<WindowScreen> {
+  readonly screen: WindowScreen;
+  newScreen(url?: string): Promise<WindowScreen>;
+}
+type WindowedExtension = EngineExtensionOf<WindowedContext, false>;
+const windowedExtension: WindowedExtension = { metadata: { driver: '1' } };
+assertType<Equal<SupportsMultipleContexts<Engine<undefined, 'win', WindowedExtension>>, false>>();
+assertType<Equal<SupportsMultipleContexts<Engine<undefined, 'win', EngineExtensionOf<WindowedContext>>>, true>>();
+
+// Windowed screen extensions still require extra screen members and custom keyboard hooks with contextual param types.
+interface CustomWindowScreen extends WindowScreen {
+  readonly keyboard: CustomKeyboard;
+  print(): Promise<void>;
+}
+type CustomWindowExtension = EngineExtensionOf<ContextBase & WindowScreens<CustomWindowScreen> & { readonly screen: CustomWindowScreen }>;
+const customWindowHooks: CustomWindowExtension = {
+  screen: (screen, info, step) => {
+    assertType<Equal<typeof screen, ContextBase['screen']>>();
+    assertType<Equal<typeof info, EngineScreenRef>>();
+    assertType<Equal<typeof step, EngineStepFactory>>();
+    return { print: async () => undefined };
+  },
+  keyboard: (core, info, step) => {
+    assertType<Equal<typeof info, EngineScreenRef>>();
+    assertType<Equal<typeof step, EngineStepFactory>>();
+    return { ...core, eject: async () => undefined };
+  },
+};
+
+// @ts-expect-error Non-windowed screens do not inherit WindowScreen members from core.
+const missingTitle: EngineExtensionOf<ContextBase & { screen: ContextBase['screen'] & { title(): Promise<string> } }> = {};
+
+// A context with no extra members needs no runtime.
+defineEngine<undefined, 'plain', EngineExtensionOf<ContextBase>>({ name: 'plain', version: '1', platform: 'plain' });
+
+void [missingMetadata, missingContext, windowedExtension, customWindowHooks, missingTitle, incomplete, missing, missingScreen, wrongScreen, missingKeys];
 
 // @ts-expect-error A declared context extension needs a runtime.
 defineEngine<undefined, 'printer', PrintExtension>({ name: 'printer', version: '1', platform: 'printer' });
