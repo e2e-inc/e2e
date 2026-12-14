@@ -72,7 +72,7 @@ export function renderComponents({ crossOrigin }) {
         <h2>Closed Shadow DOM, Nested Shadow DOM &amp; delegatesFocus</h2>
         <div id="closed-shadow-host"></div>
         <div id="nested-shadow-host" style="margin-top: 0.75rem;"></div>
-        <div id="delegates-focus-host" style="margin-top: 0.75rem;"></div>
+        <div id="delegates-focus-host" data-testid="delegates-focus-host" style="margin-top: 0.75rem;"></div>
         <div id="shadow-ce-host" style="margin-top: 0.75rem;"></div>
       </section>
 
@@ -113,6 +113,7 @@ export function renderComponents({ crossOrigin }) {
         <div class="row" style="margin-top: 0.75rem;">
           <button type="button" id="mount-dynamic-frame">Mount dynamic iframe</button>
           <button type="button" id="navigate-dynamic-frame">Navigate dynamic iframe</button>
+          <output id="dynamic-frame-status" role="status" aria-label="Dynamic frame status">idle</output>
         </div>
         <div id="dynamic-frame-slot" style="margin-top: 0.5rem;"></div>
 
@@ -226,9 +227,19 @@ export function renderComponents({ crossOrigin }) {
         });
 
         // 8. Dynamic iframe mount & navigate
+        const dynamicFrameStatus = document.getElementById('dynamic-frame-status');
         document.getElementById('mount-dynamic-frame').addEventListener('click', () => {
-          document.getElementById('dynamic-frame-slot').innerHTML =
-            '<iframe id="dynamic-frame" title="Dynamic frame" src="/frames/nested" style="width: 100%; height: 95px; border: 1px solid #cbd5e1; border-radius: 6px;"></iframe>';
+          const slot = document.getElementById('dynamic-frame-slot');
+          slot.textContent = '';
+          const frame = document.createElement('iframe');
+          frame.id = 'dynamic-frame';
+          frame.title = 'Dynamic frame';
+          frame.style.cssText = 'width: 100%; height: 95px; border: 1px solid #cbd5e1; border-radius: 6px;';
+          frame.addEventListener('load', () => {
+            dynamicFrameStatus.textContent = 'loaded:' + (frame.getAttribute('src')?.split('/').pop() ?? 'unknown');
+          });
+          frame.src = '/frames/nested';
+          slot.appendChild(frame);
         });
         document.getElementById('navigate-dynamic-frame').addEventListener('click', () => {
           const frame = document.getElementById('dynamic-frame');

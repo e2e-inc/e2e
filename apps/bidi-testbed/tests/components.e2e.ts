@@ -14,8 +14,9 @@ test.describe('Shadow DOM, slots, and advanced iframe edge cases', () => {
     await screen.getByRole('button', 'Nested shadow button').tap();
     await expect(screen.getByRole('status', 'Nested shadow status')).toHaveText('nested-clicked');
 
+    const delegatedHost = screen.getByTestId('delegates-focus-host');
     const delegated = screen.getByLabel('Delegated input');
-    await delegated.focus();
+    await delegatedHost.focus();
     await screen.keyboard.type('focused-via-shadow');
     await expect(delegated).toHaveValue('focused-via-shadow');
 
@@ -31,11 +32,13 @@ test.describe('Shadow DOM, slots, and advanced iframe edge cases', () => {
     await expect(srcdoc.getByRole('status', 'Srcdoc status')).toHaveText('sd:inline-doc');
 
     await screen.getByRole('button', 'Mount dynamic iframe').tap();
+    await expect(screen.getByRole('status', 'Dynamic frame status')).toHaveText('loaded:nested');
     const dyn = screen.frameLocator('#dynamic-frame');
     await dyn.getByRole('button', 'Deep action').tap();
     await expect(dyn.getByRole('status', 'Nested frame status')).toHaveText('deep-clicked');
 
     await screen.getByRole('button', 'Navigate dynamic iframe').tap();
+    await expect(screen.getByRole('status', 'Dynamic frame status')).toHaveText('loaded:inner');
     await dyn.getByLabel('Frame note').fill('after-nav');
     await dyn.getByRole('button', 'Apply inner').tap();
     await expect(dyn.getByRole('status', 'Inner frame status')).toHaveText('inner:after-nav');
