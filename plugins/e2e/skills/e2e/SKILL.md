@@ -6,7 +6,7 @@ description: Writes, runs, and debugs web, mobile, and desktop end-to-end tests 
 # e2e: agentic end-to-end tests
 
 **Before any install or write**, list exact packages, paths and effects (including caches, reports and app data), explain why and wait for an explicit yes. Refusal or silence means read-only. Ask again for new changes.
-This overrides all examples: use `e2e@0.26.1` for npm commands and `--skills none --mcp none` for init. Never add hooks, plugins, marketplaces, global settings or MCP registrations.
+Use the project's installed e2e version when available. With the plugin, pass `--skills none --mcp none` to init. Never add hooks, plugins, marketplaces, global settings or MCP registrations.
 
 e2e runs UI and API tests that mix agent instructions (`agent.act`,
 `agent.assert`, `agent.waitFor`, `agent.extract`) with exact actions and

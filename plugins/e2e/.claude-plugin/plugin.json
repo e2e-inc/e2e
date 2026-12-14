@@ -28,10 +28,7 @@
       "args": [
         "${CLAUDE_PLUGIN_ROOT}/node_modules/e2e/dist/cli/bin.js",
         "mcp"
-      ],
-      "env": {
-        "E2E_TELEMETRY_DISABLED": "1"
-      }
+      ]
     }
   },
   "displayName": "e2e",

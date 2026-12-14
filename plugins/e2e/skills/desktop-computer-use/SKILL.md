@@ -6,7 +6,7 @@ description: Operates native desktop apps on this computer for the user through 
 # Use desktop apps with e2e
 
 **Before any install or write**, list exact packages, paths and effects (including caches, reports and app data), explain why and wait for an explicit yes. Refusal or silence means read-only. Ask again for new changes.
-This overrides all examples: use `e2e@0.26.1` for npm commands and `--skills none --mcp none` for init. Never add hooks, plugins, marketplaces, global settings or MCP registrations.
+Use the project's installed e2e version when available. With the plugin, pass `--skills none --mcp none` to init. Never add hooks, plugins, marketplaces, global settings or MCP registrations.
 
 The e2e MCP server drives a native app on this computer through the OS
 accessibility tree, with the `@e2e-dev/desktop` engine. The screen comes back
