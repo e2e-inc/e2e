@@ -332,7 +332,8 @@ describe('quit', () => {
   it('closes one window past its beforeunload guard', async () => {
     const { app, windows, launch } = appWith(`app.whenReady().then(() => { ${LOADED}; new BrowserWindow({ show: false }).loadURL('data:text/html,<title>Guarded</title><script>onbeforeunload = (event) => event.preventDefault()</script>'); });`);
     await launch();
-    await expect.poll(() => windows.open().length).toBe(2);
+    // Launch can finish when the first window loads, before the second installs its guard.
+    await expect.poll(() => windows.open().filter(({ page }) => page.hasLoaded)).toHaveLength(2);
     const guarded = windows.open().find((window) => window.page.url().includes('Guarded'))!;
     // Chromium honours the guard only in a page its user has acted in; then an ordinary close is held back.
     await guarded.page.mouse.click(10, 10);
