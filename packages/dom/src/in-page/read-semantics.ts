@@ -41,6 +41,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     keep?: ReadonlySet<Element>;
   },
 ): SemanticResult<Mode, Registry> => {
+  // A named form control can shadow a method on its form.
+  const hasAttribute = Element.prototype.hasAttribute;
   const SKIP_TAGS = [
     'script',
     'style',
@@ -249,7 +251,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   /** True when the element carries a global ARIA attribute that counts on `role`. */
   const hasGlobalAriaAttribute = (el: Element, role: string | null): boolean =>
     GLOBAL_ARIA_ATTRIBUTES.some(([name, prohibited]) =>
-      (role === null || prohibited.indexOf(role) === -1) && el.hasAttribute(name));
+      (role === null || prohibited.indexOf(role) === -1) && hasAttribute.call(el, name));
 
   /** True when `tabindex` parses as a number, as Playwright reads it. */
   const hasTabIndex = (el: Element): boolean => !Number.isNaN(Number(String(el.getAttribute('tabindex'))));
@@ -261,7 +263,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       return false;
     }
     if (hasTabIndex(el) || ['button', 'details', 'select', 'textarea'].indexOf(tag) !== -1) return true;
-    if (tag === 'a' || tag === 'area') return el.hasAttribute('href');
+    if (tag === 'a' || tag === 'area') return hasAttribute.call(el, 'href');
     return tag === 'input' && !(el as HTMLInputElement).hidden;
   };
 
@@ -307,13 +309,13 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const type = (el.getAttribute('type') ?? '').toLowerCase();
     switch (tag) {
       case 'a':
-        return el.hasAttribute('href') ? 'link' : null;
+        return hasAttribute.call(el, 'href') ? 'link' : null;
       case 'button':
         return 'button';
       // HTML-AAM: a select that shows several rows is a listbox; only a
       // one-row drop-down is a combobox.
       case 'select':
-        return el.hasAttribute('multiple') || (el as HTMLSelectElement).size > 1 ? 'listbox' : 'combobox';
+        return hasAttribute.call(el, 'multiple') || (el as HTMLSelectElement).size > 1 ? 'listbox' : 'combobox';
       case 'textarea':
         return 'textbox';
       case 'img':
@@ -705,7 +707,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     // Only a native range control has a value beyond its ARIA attributes, so a
     // stray `value` attribute on a generic widget is not read. By name, since
     // an element adopted from another frame keeps that frame's prototype.
-    if (!isHtml(el) || (el.localName !== 'meter' && el.localName !== 'progress') || !el.hasAttribute('value')) {
+    if (!isHtml(el) || (el.localName !== 'meter' && el.localName !== 'progress') || !hasAttribute.call(el, 'value')) {
       return null;
     }
     // The built-in getter, never `el.value`, which a page's own getter (a
@@ -752,8 +754,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       return selected.map((option) => contentNameOf(option, styleOf(option), walk)).join(' ');
     }
     if (RANGE_ROLES.indexOf(role ?? '') !== -1) {
-      if (el.hasAttribute('aria-valuetext')) return el.getAttribute('aria-valuetext') ?? '';
-      if (el.hasAttribute('aria-valuenow')) return el.getAttribute('aria-valuenow') ?? '';
+      if (hasAttribute.call(el, 'aria-valuetext')) return el.getAttribute('aria-valuetext') ?? '';
+      if (hasAttribute.call(el, 'aria-valuenow')) return el.getAttribute('aria-valuenow') ?? '';
       return el.getAttribute('value') ?? '';
     }
     return role === 'menu' ? '' : null;
@@ -1094,7 +1096,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const offersAction = memoized((el: Element): boolean => {
     const tabindex = el.getAttribute('tabindex');
     if (tabindex !== null && /^\s*[-+]?\d/.test(tabindex)) return true;
-    if (el.tagName.toLowerCase() === 'a' || el.hasAttribute('onclick')) return true;
+    if (el.tagName.toLowerCase() === 'a' || hasAttribute.call(el, 'onclick')) return true;
     return el instanceof HTMLElement && el.onclick !== null;
   });
 
@@ -1369,7 +1371,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    * (`modalScopeOf`).
    */
   const isInert = (el: Element, style: CSSStyleDeclaration | undefined): boolean =>
-    el.hasAttribute('inert') || style?.getPropertyValue('interactivity') === 'inert';
+    hasAttribute.call(el, 'inert') || style?.getPropertyValue('interactivity') === 'inert';
 
   /**
    * The order the context's init script saw each modal dialog shown in, when
@@ -1772,7 +1774,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    * read-only state: Playwright's `toBeEditable` throws on it.
    */
   const readOnlyOf = (el: Element, tag: string, role: string | null): boolean | null => {
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') return el.hasAttribute('readonly');
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return hasAttribute.call(el, 'readonly');
     // Playwright reads `aria-readonly` by the element's ARIA role, and an
     // editing host with no ARIA role is editable whatever that attribute says.
     const ariaRole = isEditingHost(el) ? ariaRoleOf(el) : role;
@@ -2059,7 +2061,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   if (options.mode.kind === 'all') {
     const { keep } = options;
-    const filter = options.mode.filter;
+    const { filter, countSkipped = false } = options.mode;
     if (filter !== undefined) {
       // Candidate-filtered locator read: skips getComputedStyle, describe, and
       // serialization for elements that cannot match the query.
@@ -2088,14 +2090,14 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           case 'label':
             if (!listed) return false;
             return (
-              el.hasAttribute('aria-label') ||
-              el.hasAttribute('aria-labelledby') ||
+              hasAttribute.call(el, 'aria-label') ||
+              hasAttribute.call(el, 'aria-labelledby') ||
               ((el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels?.length ?? 0) > 0
             );
           case 'testId':
-            return el.hasAttribute(options.testIdAttribute);
+            return hasAttribute.call(el, options.testIdAttribute);
           case 'placeholder':
-            return listed && el.hasAttribute('placeholder');
+            return listed && hasAttribute.call(el, 'placeholder');
           case 'keep':
             return keep?.has(el) === true;
         }
@@ -2148,9 +2150,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         if (registry === undefined) elements.push(element);
         ids.push(stamp(element));
       }
-      if (filter.kind === 'role' && rootAriaHidden) return observation() as SemanticResult<Mode, Registry>;
+      // Counting skipped elements rules out stopping at an aria-hidden subtree or the last selector match.
+      let visited = 1;
+      if (!countSkipped && filter.kind === 'role' && rootAriaHidden) return observation() as SemanticResult<Mode, Registry>;
       let remaining = -1;
-      if (filter.kind === 'keep') {
+      if (!countSkipped && filter.kind === 'keep') {
         if (keep === undefined || keep.size === 0) return observation() as SemanticResult<Mode, Registry>;
         remaining = keep.size - (keep.has(element) ? 1 : 0);
       }
@@ -2160,10 +2164,18 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         const tag = el.tagName.toLowerCase();
         const unread = aboveUnread || SKIP_TAGS.indexOf(tag) !== -1;
         const ariaHidden = aboveAriaHidden || (el.getAttribute('aria-hidden') ?? '').toLowerCase() === 'true' || slotAriaHiddenOf(el);
-        if (filter.kind === 'role' && ariaHidden) return;
-        const listed = !unread || keep?.has(el) === true || el.hasAttribute(options.testIdAttribute);
+        const skipRole = filter.kind === 'role' && ariaHidden;
+        if (skipRole && !countSkipped) return;
+        const listed = !unread || keep?.has(el) === true || hasAttribute.call(el, options.testIdAttribute);
+        if (countSkipped && listed) {
+          if (visited >= maxNodes) {
+            truncated = true;
+            return;
+          }
+          visited += 1;
+        }
         let index = parent;
-        if (matchesCandidate(el, tag, listed)) {
+        if (!skipRole && matchesCandidate(el, tag, listed)) {
           const added = includeCandidate(el, parent, tag, ariaHidden);
           if (added !== undefined) {
             index = added;
@@ -2185,21 +2197,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       for (let i = 0; i < rootKids.length; i += 1) walkFiltered(rootKids[i]!, 0, false, rootAriaHidden);
       return observation() as SemanticResult<Mode, Registry>;
     }
-    const { candidates } = options.mode;
-    // A form control named "hasAttribute" shadows the method on its form.
-    const hasAttribute = Element.prototype.hasAttribute;
-    let visited = 1; // The document element is always included.
-    /** A necessary condition only. The engine still applies its full matcher to the results. */
-    const candidate = (el: Element, tag: string): boolean => {
-      switch (candidates) {
-        case undefined: return true;
-        case 'selected': return keep?.has(el) === true;
-        case 'testId': return hasAttribute.call(el, options.testIdAttribute);
-        case 'placeholder': return hasAttribute.call(el, 'placeholder');
-        case 'label': return hasAttribute.call(el, 'aria-label') || hasAttribute.call(el, 'aria-labelledby') || 'labels' in el;
-        default: return (roleOf(el, tag) ?? '') === candidates.role;
-      }
-    };
     /** What an element inherits from the elements above it. */
     interface Above {
       /** Under an element the walk does not read: only an element a locator asks for is listed. */
@@ -2223,21 +2220,20 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       // An element the walk does not read (a `<title>`, a `<col>`, a canvas's fallback content) is still one a CSS
       // selector or a test id names, as a browser's own locator finds it: it is listed when a locator asks for it.
       if (!unread || keep?.has(el) === true || hasAttribute.call(el, options.testIdAttribute)) {
-        if (visited >= maxNodes) {
+        if (nodes.length >= maxNodes) {
           truncated = true;
           return;
         }
-        visited += 1;
-        if (candidate(el, tag)) {
-          index = include(el, parent, style);
-          const node = nodes[index]!;
-          if (ariaHidden) node.ariaHidden = true;
-          // The observation lists such an input as shown, and a role query has to find what the model was shown.
-          // It lists none the tree walk drops whole (`display: none`, `aria-hidden`, inert), so those stay hidden here.
-          if (node.states.hidden && !dropped && isDrawnByLabel(el, style)) node.states.hidden = false;
-          if (tag === 'iframe') markFrame(node, el, style);
+        index = include(el, parent, style);
+        const node = nodes[index]!;
+        if (ariaHidden) node.ariaHidden = true;
+        // The observation lists such an input as shown, and a role query has to find what the model was shown.
+        // It lists none the tree walk drops whole (`display: none`, `aria-hidden`, inert), so those stay hidden here.
+        if (node.states.hidden && !dropped && isDrawnByLabel(el, style)) node.states.hidden = false;
+        if (tag === 'iframe') {
+          markFrame(node, el, style);
+          return;
         }
-        if (tag === 'iframe') return;
       }
       // A locator reaches into SVG and MathML (a focusable `<mi>`), whose parts the model's read leaves out.
       const inner: Above = { unread: unread || (OPAQUE_TAGS.indexOf(tag) !== -1 && tag !== 'svg' && tag !== 'math'), dropped, ariaHidden };
@@ -2257,7 +2253,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   /** True when a node carries semantics worth sending to a model. */
   const isInteresting = (el: Element): boolean => {
-    if (el.hasAttribute(options.testIdAttribute)) return true;
+    if (hasAttribute.call(el, options.testIdAttribute)) return true;
     if (implicitRole(el) !== null && !isPresentational(el)) return true;
     if (accessibleName(el) !== null) return true;
     if (offersAction(el) && isReadInLine(el)) return lineTextOf(el) !== '';

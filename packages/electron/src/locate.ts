@@ -18,7 +18,7 @@ import {
   type LocatorExpression,
   type SemanticNode,
 } from '@e2e-dev/core/engine';
-import { assembleTree, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
+import { assembleTree, SECURE_FIELD_SELECTOR, type AllCandidateFilter } from '@e2e-dev/dom';
 import type { DevTools, PageNodes, PageRead, PageReadOptions } from './devtools.ts';
 import { stale } from './errors.ts';
 import type { PageTarget } from './page.ts';
@@ -102,19 +102,19 @@ export async function readWindow(devtools: DevTools, window: AppWindow, mode: Re
 }
 
 /** Only simple queries and their indices can discard unrelated elements before resolution. */
-function candidatesFor(expression: LocatorExpression | undefined): Extract<PageReadOptions['mode'], { kind: 'all' }>['candidates'] {
+function filterFor(expression: LocatorExpression | undefined): AllCandidateFilter | undefined {
   if (expression === undefined) return undefined;
-  if (expression.kind === 'index') return candidatesFor(expression.source);
-  if (expression.kind === 'custom' && expression.type === SELECTOR_TYPE && expression.source === undefined && expression.scope === undefined) return 'selected';
+  if (expression.kind === 'index') return filterFor(expression.source);
+  if (expression.kind === 'custom' && expression.type === SELECTOR_TYPE && expression.source === undefined && expression.scope === undefined) return { kind: 'keep' };
   if (expression.kind !== 'query' || expression.scope !== undefined) return undefined;
   const { query } = expression;
   switch (query.kind) {
     case 'testId':
     case 'label':
     case 'placeholder':
-      return query.kind;
+      return { kind: query.kind };
     case 'role':
-      return query.value.kind === 'string' ? { role: query.value.value } : undefined;
+      return query.value.kind === 'string' && query.value.value !== '' ? { kind: 'role', role: query.value.value } : undefined;
     default:
       return undefined;
   }
@@ -127,7 +127,7 @@ function candidatesFor(expression: LocatorExpression | undefined): Extract<PageR
  * it, not every element with the attributes an observation leaves out.
  */
 async function readAll(devtools: DevTools, window: AppWindow, context: ReadContext, expression: LocatorExpression | undefined, withScreen: boolean): Promise<LocateRead> {
-  const candidates = candidatesFor(expression);
+  const filter = filterFor(expression);
   const { page } = window;
   const { generation } = page;
   const answer = await inDocument(window, generation, () =>
@@ -135,7 +135,7 @@ async function readAll(devtools: DevTools, window: AppWindow, context: ReadConte
       page,
       {
         ...readOptions(context),
-        mode: { kind: 'all', maxNodes: MAX_LOCATE_NODES, idSeed: page.reserveIds(MAX_LOCATE_NODES), ...(candidates === undefined ? {} : { candidates }) },
+        mode: { kind: 'all', maxNodes: MAX_LOCATE_NODES, idSeed: page.reserveIds(MAX_LOCATE_NODES), ...(filter === undefined ? {} : { filter, countSkipped: true }) },
         ...(withScreen ? { screen: treeMode(page) } : {}),
       },
       expression === undefined ? [] : expressionSelectors(expression),

@@ -485,15 +485,15 @@ export class AppProcess {
   }
 
   /** The page can report visible even when its native window was opened with show: false. */
-  async windowHidden(page: PageTarget): Promise<boolean> {
-    // A missing or busy inspector must not hold up input.
-    const hidden = this.evaluate(({ BrowserWindow, webContents }, targetId) => {
+  async windowVisible(page: PageTarget): Promise<boolean> {
+    // Only a confirmed visible window can skip the gesture's temporary drawing request.
+    const visible = this.evaluate(({ BrowserWindow, webContents }, targetId) => {
       const contents = webContents.fromDevToolsTargetId(targetId);
       if (contents === undefined) return false;
       const window = BrowserWindow.fromWebContents(contents);
-      return window !== null && (!window.isVisible() || window.isMinimized());
+      return window !== null && window.isVisible() && !window.isMinimized();
     }, page.targetId);
-    return (await answerWithin(hidden, VISIBILITY_MS)) === true;
+    return (await answerWithin(visible, VISIBILITY_MS)) === true;
   }
 
   /** The OS window title of a page's `BrowserWindow`, read in the main process; undefined for a view, or when the app does not answer. */

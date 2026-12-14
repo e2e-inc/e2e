@@ -36,21 +36,32 @@ async function locate(expression: LocatorExpression): Promise<readonly SemanticN
 describe('candidate reads', () => {
   it.each(['testId', 'placeholder', 'label'] as const)('finds a field by %s beside a form with a control named hasAttribute', async (kind) => {
     await opened.setContent(`
-      <div hidden><form><input name="hasAttribute"></form></div>
+      <form><input name="hasAttribute"></form>
+      <canvas><form><input name="hasAttribute"></form></canvas>
       <label>Search<input data-testid="Search" placeholder="Search"></label>
     `);
     expect(await locate({ kind: 'query', query: { kind, value: text('Search') } })).toMatchObject([{ role: 'textbox', name: 'Search' }]);
   });
 
-  it('counts skipped elements against the limit so a partial match is never conclusive', async () => {
-    await opened.setContent('<button>First</button><div></div><div></div><button>Last</button>');
-    const read = await devtools.read(window.page, {
+  it('walks past a form with a control named hasAttribute in unread canvas content', async () => {
+    await opened.setContent('<div hidden><canvas><form><input name="hasAttribute"></form></canvas></div><button>Save</button>');
+    expect(await locate({ kind: 'query', query: { kind: 'text', value: text('Save') } })).toMatchObject([{ role: 'button' }]);
+  });
+
+  it('reads a button beside a visible form with a control named hasAttribute', async () => {
+    await opened.setContent('<form><input name="hasAttribute"></form><button>Save</button>');
+    expect((await locateIn(devtools, window, role('button'), { testIdAttribute: 'data-testid' }, true)).nodes).toMatchObject([{ name: 'Save' }]);
+  });
+
+  it('counts skipped elements only when the locator limits the whole document', async () => {
+    await opened.setContent('<button>First</button><div aria-hidden="true"><div></div></div><button>Last</button>');
+    const read = (countSkipped: boolean) => devtools.read(window.page, {
       testIdAttribute: 'data-testid',
       secureFieldSelector: SECURE_FIELD_SELECTOR,
-      mode: { kind: 'all', candidates: { role: 'button' }, idSeed: window.page.reserveIds(4), maxNodes: 4 },
+      mode: { kind: 'all', filter: { kind: 'role', role: 'button' }, countSkipped, idSeed: window.page.reserveIds(4), maxNodes: 4 },
     }, []);
-    expect(read.nodes.map((node) => node.role)).toEqual([null, 'button']);
-    expect(read.truncated).toBe(true);
+    expect(await read(true)).toMatchObject({ nodes: [{ role: null }, { name: 'First' }], truncated: true });
+    expect(await read(false)).toMatchObject({ nodes: [{ role: null }, { name: 'First' }, { name: 'Last' }], truncated: false });
   });
 
   it('reuses ids across queries but gives a replacement a fresh id and reads its current state', async () => {

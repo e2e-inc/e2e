@@ -409,7 +409,7 @@ export class ElectronSurface {
     try {
       await withBudget(operation, label, (budget) => page.exclusive(async () => {
         // Hidden X11 windows can go a second between frames. Wake only this window for the gesture.
-        if (process.platform === 'linux' && FRAME_INPUT.has(label) && await this.app.windowHidden(page)) {
+        if (process.platform === 'linux' && FRAME_INPUT.has(label) && !(await this.app.windowVisible(page))) {
           budget.check();
           release = page.keepDrawing();
         }

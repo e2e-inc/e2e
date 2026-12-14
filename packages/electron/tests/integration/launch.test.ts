@@ -8,7 +8,7 @@ import { decodeSync } from '@swc/anyfiles-image';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EngineCall, SemanticNode } from '@e2e-dev/core/engine';
 import type { Protocol } from 'devtools-protocol';
 import { pressKey, sendWheel } from '../../src/actions.ts';
@@ -878,6 +878,17 @@ describe('downloads', () => {
   });
 });
 
+/** Simulate a packaged binary with the EnableNodeCliInspectArguments fuse off. */
+async function launchWithoutInspector(launched: Launched): Promise<void> {
+  const wrapper = path.join(launched.directory, 'no-inspector');
+  writeFileSync(wrapper, `#!/bin/sh\nshift\nexec "${electronBinary()}" "$@"\n`, { mode: 0o755 });
+  const events = appEvents(launched.logs);
+  const data = path.join(launched.directory, 'data');
+  const setup: LaunchSetup = { executable: wrapper, projectRoot: launched.directory, app: { appPath: '.' }, env: process.env, userDataDir: data, events };
+  await launched.app.launch(setup, { signal: new AbortController().signal, timeoutMs: 20_000, origin: 'test' } satisfies EngineCall);
+  expect(launched.logs.join('\n')).toMatch(/opened no inspector/);
+}
+
 describe('an app with no inspector', () => {
   it.skipIf(process.platform === 'win32')('opens and saves a download inside the attempt', async () => {
     const launched = appWith(`app.whenReady().then(() => {
@@ -888,14 +899,8 @@ describe('an app with no inspector', () => {
       });
       server.listen(0, '127.0.0.1', () => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + server.address().port + '/'));
     });`);
-    // Drops the engine's first switch, --inspect=0, as a binary with the EnableNodeCliInspectArguments fuse off ignores it.
-    const wrapper = path.join(launched.directory, 'no-inspector');
-    writeFileSync(wrapper, `#!/bin/sh\nshift\nexec "${electronBinary()}" "$@"\n`, { mode: 0o755 });
-    const events = appEvents(launched.logs);
+    await launchWithoutInspector(launched);
     const data = path.join(launched.directory, 'data');
-    const setup: LaunchSetup = { executable: wrapper, projectRoot: launched.directory, app: { appPath: '.' }, env: process.env, userDataDir: data, events };
-    await launched.app.launch(setup, { signal: new AbortController().signal, timeoutMs: 20_000, origin: 'test' } satisfies EngineCall);
-    expect(launched.logs.join('\n')).toMatch(/opened no inspector/);
     expect(await launched.app.evaluate(() => 1, undefined).then(() => undefined, (error: unknown) => error)).toMatchObject({ message: expect.stringMatching(/opened no inspector/) });
     await launched.windows.require().page.evaluate(() => document.querySelector('a')?.click());
     await expect.poll(() => (existsSync(path.join(data, 'Downloads')) ? readdirSync(path.join(data, 'Downloads')) : [])).toContain('saved.txt');
@@ -1780,6 +1785,29 @@ describe('video', () => {
 });
 
 describe.skipIf(process.platform !== 'linux')('frame-aligned input', () => {
+  it('keeps pointer gestures drawing without a main-process inspector', async () => {
+    const launched = appWith(`app.whenReady().then(() => { ${LOADED}; });`);
+    await launchWithoutInspector(launched);
+    const { app, windows, dialogs } = launched;
+    const surface = surfaceOver();
+    Object.assign(surface, { app, windowList: windows, dialogs });
+    const { page } = windows.require();
+    const operation = { signal: new AbortController().signal, timeoutMs: 5000, origin: 'test' } satisfies EngineCall;
+    const drawing = vi.spyOn(page, 'keepDrawing');
+    const from = { x: 20, y: 40 };
+    const target = { x: 80, y: 60 };
+    await surface.input('mouse.move', (_, budget) => budget.send(() => page.mouse.move(from.x, from.y)), operation);
+    expect(drawing).toHaveBeenCalledOnce();
+    for (const action of [
+      { kind: 'hover' }, { kind: 'longPress', durationMs: 10 }, { kind: 'dragTo', target },
+      { kind: 'swipe', direction: 'down' }, { kind: 'swipeTo', target, durationMs: 20 },
+    ] as const) {
+      drawing.mockClear();
+      await surface.performAt(from, action, operation);
+      expect(drawing, action.kind).toHaveBeenCalledOnce();
+    }
+  });
+
   it('keeps a hidden window drawing during a wheel turn and leaves it alone once shown', async () => {
     const html = `<title>Scroll</title><body style="height: 5000px"><script>addEventListener('wheel', () => document.title = 'Scrolled')</script>`;
     const { app, windows, dialogs, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadURL(${dataUrl(html)}));`);
@@ -1799,6 +1827,11 @@ describe.skipIf(process.platform !== 'linux')('frame-aligned input', () => {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.show(), undefined);
     await wheel();
     expect(starts).toBe(1);
+
+    // A busy inspector cannot confirm the window is still visible.
+    vi.spyOn(app, 'evaluate').mockImplementationOnce(() => new Promise(() => {}));
+    await wheel();
+    expect(starts).toBe(2);
     off();
   });
 });

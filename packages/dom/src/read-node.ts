@@ -152,8 +152,8 @@ export type SemanticMode =
   /** Every element under the root, hidden ones too, each read as `node` reads it, for locator resolution. */
   | {
       kind: 'all';
-      /** For unscoped lookups, describe only possible matches and the root. The walk still counts every eligible element. */
-      candidates?: 'testId' | 'placeholder' | 'label' | 'selected' | { readonly role: string };
+      /** Count eligible elements skipped by the filter toward maxNodes as well as emitted nodes. */
+      countSkipped?: boolean;
       maxNodes: number;
       idSeed: number;
       /** Restricts emitted nodes to candidates for one locator query when set. */

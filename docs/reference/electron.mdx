@@ -709,7 +709,9 @@ await screen.mouse.up();
   event when it resolves. If the page reports itself hidden, `wheel`
   resolves once the event is sent.
 - On Linux, the engine keeps a hidden window drawing during mouse moves,
-  drags, and scrolling. Chromium's frame rate limit stays in effect.
+  drags, and scrolling. If the main-process inspector is unavailable or
+  slow to confirm visibility, the engine keeps the window drawing for
+  that gesture too. Chromium's frame rate limit stays in effect.
   Available from `@e2e-dev/electron` 0.2.0. In earlier releases, each
   move or wheel event could take a second in a `show: false` window.
 - `button` is `'left'`, `'right'`, or `'middle'`. Default: `'left'`.
