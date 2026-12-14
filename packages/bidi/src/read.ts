@@ -574,7 +574,33 @@ export async function locateInTab(tab: Tab, context: ReadContext, expression: Lo
         return { ...part, left: rewrite(part.left, scope), right: rewrite(part.right, scope) };
     }
   };
-  const resolved = framed ? rewrite(expression, tab.context) : expression;
+  let resolved: LocatorExpression;
+  try {
+    resolved = framed ? rewrite(expression, tab.context) : expression;
+  } catch (cause) {
+    if (steps !== undefined && cause instanceof EngineError && (cause.code === 'FRAME_NOT_FOUND' || cause.code === 'FRAME_AMBIGUOUS')) {
+      // Frame-chain reads send only each depth's selector, so an invalid inner selector would be skipped when an
+      // outer frame is absent (`FRAME_NOT_FOUND` maps to 0 matches in core). Validate deeper selectors on the tab
+      // document before propagating the frame error so broken locators still fail with `INVALID_STATE`.
+      const unvalidated = [...new Set(steps.slice(1).flatMap((step) => step.selectors))];
+      if (unvalidated.length > 0) {
+        const check = await pageRead(
+          tab.connection,
+          tab.context,
+          {
+            testIdAttribute: context.testIdAttribute,
+            secureFieldSelector: SECURE_FIELD_SELECTOR,
+            mode: { kind: 'all', maxNodes: 1, idSeed: context.reserveIds(1), filter: { kind: 'role', role: '' } },
+          },
+          unvalidated,
+          context.base64Transfer,
+        );
+        const invalid = Object.entries(check.invalid)[0];
+        if (invalid !== undefined) throw new EngineError('INVALID_STATE', `the selector ${JSON.stringify(invalid[0])} is not one the page can read: ${invalid[1]}`, { retryable: false });
+      }
+    }
+    throw cause;
+  }
   const nodes = resolveExpression(resolved, [read.tree], { textQuery: 'text', offTree, labels, custom: answerIn(documentIn(resolved) ?? tab.context) });
   // A read cut at its node cap (or a frame that closed under it) can leave the one match out: no match is not proof of absence, so the locator reads again until its deadline.
   if (read.truncated && nodes.length === 0) throw stale(`the page was read only in part (more than ${MAX_LOCATE_NODES} elements, or a frame that changed under the read), so no match does not show the element is absent`);

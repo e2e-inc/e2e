@@ -464,4 +464,55 @@ describe('locateInTab', () => {
     expect(nodes.map((found) => found.name)).toEqual(['Target']);
     expect(readContexts).toEqual(['top', 'frame-wanted']);
   });
+
+  it('validates inner selector syntax with INVALID_STATE even when an outer frame is missing', async () => {
+    let receive: (message: string) => void = () => undefined;
+    const seenSelectors: string[][] = [];
+    const transport: BidiTransport = {
+      send: (message) => {
+        const { id, params } = JSON.parse(message) as { id: number; params: { arguments?: { value: string }[] } };
+        if (params.arguments?.[0]?.value !== 'read') {
+          queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'object', handle: 'library' } } })));
+          return;
+        }
+        const [, selectors] = JSON.parse(params.arguments[1]!.value) as [unknown, string[]];
+        seenSelectors.push(selectors);
+        const invalid: Record<string, string> = {};
+        for (const selector of selectors) {
+          if (selector === '[') invalid[selector] = "Failed to execute 'querySelectorAll': '[' is not a valid selector.";
+        }
+        const meta = {
+          nodes: [node({ parent: -1, role: 'document' })],
+          ids: ['1'],
+          truncated: false,
+          href: 'http://localhost/',
+          title: '',
+          baseURI: 'http://localhost/',
+          viewport: { width: 800, height: 600 },
+          selected: {},
+          invalid,
+        };
+        queueMicrotask(() =>
+          receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result: { type: 'array', value: [{ type: 'string', value: JSON.stringify(meta) }] } } })),
+        );
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const invalidInner: LocatorExpression = { kind: 'custom', type: 'frame', value: '#missing', source: { kind: 'custom', type: 'selector', value: '[' } };
+    await expect(locateInTab(new Tab(new BidiConnection(transport), 'top'), readContext(), invalidInner, Date.now() + 5_000)).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+      retryable: false,
+    });
+    expect(seenSelectors).toEqual([['#missing'], ['[']]);
+
+    const validInner: LocatorExpression = { kind: 'custom', type: 'frame', value: '#missing', source: { kind: 'custom', type: 'selector', value: 'button' } };
+    await expect(locateInTab(new Tab(new BidiConnection(transport), 'top'), readContext(), validInner, Date.now() + 5_000)).rejects.toMatchObject({
+      code: 'FRAME_NOT_FOUND',
+      retryable: true,
+    });
+  });
 });
