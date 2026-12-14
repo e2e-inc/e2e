@@ -392,10 +392,46 @@ describe('locateInTab', () => {
   });
 
   it('answers with the matches a truncated read found', async () => {
-    const page = fakePage({ top: { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'button', name: 'Go' })], ids: ['1', '2'], truncated: true } });
-    const { nodes, screen } = await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), button, Date.now() + 5_000);
+    const page = fakePage({ top: { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'button', name: 'Go', text: 'Go' })], ids: ['1', '2'], truncated: true } });
+    // Unfiltered query (text) still returns the full screen snapshot with its truncated flag.
+    const textQuery: LocatorExpression = { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Go', exact: true } } };
+    const { nodes, screen } = await locateInTab(new Tab(new BidiConnection(page), 'top'), readContext(), textQuery, Date.now() + 5_000);
     expect(nodes.map((found) => found.name)).toEqual(['Go']);
-    expect(screen.truncated).toBe(true);
+    expect(screen?.truncated).toBe(true);
+  });
+
+  it('passes candidate filters for direct queries and pure frame chains and omits sparse trace screens', async () => {
+    const seen: { context: string; filter: unknown; selectors: string[] }[] = [];
+    const page = fakePage({
+      top: {
+        nodes: [
+          node({ parent: -1, role: 'document' }),
+          node({ parent: 0, role: 'iframe', frameSelector: '#wanted', frame: 0, frameInset: { x: 0, y: 0, width: 300, height: 150 } }),
+        ],
+        ids: ['1', '2'],
+        frames: ['frame-wanted'],
+        selected: { '#wanted': ['2'] },
+      },
+      'frame-wanted': { nodes: [node({ parent: -1, role: 'document' }), node({ parent: 0, role: 'button', name: 'Target' })], ids: ['4', '5'] },
+    });
+    const tracking: BidiTransport = {
+      ...page,
+      send: (message) => {
+        const parsed = JSON.parse(message) as { method: string; params: { target?: { context: string }; arguments?: { value: string }[] } };
+        if (parsed.method === 'script.callFunction' && parsed.params.arguments?.[0]?.value === 'read' && parsed.params.target?.context !== undefined) {
+          const [options, selectors] = JSON.parse(parsed.params.arguments[1]!.value) as [{ mode: { filter?: unknown } }, string[]];
+          seen.push({ context: parsed.params.target.context, filter: options.mode.filter, selectors });
+        }
+        page.send(message);
+      },
+    };
+    const { nodes, screen } = await locateInTab(new Tab(new BidiConnection(tracking), 'top'), readContext(), { kind: 'custom', type: 'frame', value: '#wanted', source: button }, Date.now() + 5_000);
+    expect(nodes.map((found) => found.name)).toEqual(['Target']);
+    expect(screen).toBeUndefined();
+    expect(seen).toEqual([
+      { context: 'top', filter: { kind: 'keep' }, selectors: ['#wanted'] },
+      { context: 'frame-wanted', filter: { kind: 'role', role: 'button' }, selectors: [] },
+    ]);
   });
 
   it('skips reading unrelated iframes that do not match any frame selector in the expression', async () => {
