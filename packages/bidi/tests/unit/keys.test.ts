@@ -143,4 +143,40 @@ describe('Keyboard', () => {
     });
     expect(keys.holds('Shift')).toBe(true);
   });
+
+  it('deduplicates resolved modifier key codes in pressChord', async () => {
+    const sent: unknown[] = [];
+    let receive: (message: string) => void = () => undefined;
+    const transport: BidiTransport = {
+      send: (message) => {
+        const parsed = JSON.parse(message) as { id: number; params: unknown };
+        sent.push(parsed.params);
+        queueMicrotask(() => receive(JSON.stringify({ type: 'success', id: parsed.id, result: {} })));
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const keys = new Keyboard(new BidiConnection(transport), () => 'context');
+    await keys.pressChord('Enter', ['Meta', 'MetaLeft']);
+    expect(sent).toEqual([
+      {
+        context: 'context',
+        actions: [
+          {
+            type: 'key',
+            id: 'e2e-keyboard',
+            actions: [
+              { type: 'keyDown', value: '\uE03D' },
+              { type: 'keyDown', value: '\uE006' },
+              { type: 'keyUp', value: '\uE006' },
+              { type: 'keyUp', value: '\uE03D' },
+            ],
+          },
+        ],
+      },
+    ]);
+  });
 });

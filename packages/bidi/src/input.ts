@@ -187,11 +187,16 @@ export class Keyboard {
     return right !== undefined && this.held.has(right);
   }
 
-  /** Key codes for the modifiers in `names` that are not currently held. */
+  /** Unique key codes for the modifiers in `names` that are not currently held. */
   unheldValues(names: readonly string[]): readonly string[] {
     const values: string[] = [];
+    const seen = new Set<string>();
     for (const name of names) {
-      if (!this.holds(name)) values.push(keyValue(name));
+      if (this.holds(name)) continue;
+      const value = keyValue(name);
+      if (seen.has(value)) continue;
+      seen.add(value);
+      values.push(value);
     }
     return values;
   }
