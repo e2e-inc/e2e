@@ -332,7 +332,7 @@ describe('compact read payload', () => {
         role: 'document',
         name: 'Home',
         labels: null,
-        text: null,
+        text: 'Welcome home',
         value: null,
         selection: null,
         inputPurpose: 'none',
@@ -341,6 +341,38 @@ describe('compact read payload', () => {
         attributes: {},
         testId: null,
         rect: { x: 0, y: 0, width: 1280, height: 720 },
+        origin: null,
+      },
+      {
+        parent: 0,
+        role: 'main',
+        name: null,
+        labels: null,
+        text: 'Welcome home',
+        value: null,
+        selection: null,
+        inputPurpose: 'none',
+        states: { checked: null, disabled: false, selected: null, expanded: null, pressed: null, focused: false, hidden: false, secure: false, readonly: null, empty: null },
+        level: null,
+        attributes: {},
+        testId: null,
+        rect: { x: 0, y: 0, width: 1280, height: 720 },
+        origin: null,
+      },
+      {
+        parent: 1,
+        role: 'button',
+        name: 'Save',
+        labels: ['Save'],
+        text: 'Save',
+        value: null,
+        selection: null,
+        inputPurpose: 'none',
+        states: { checked: null, disabled: false, selected: null, expanded: null, pressed: null, focused: false, hidden: false, secure: false, readonly: null, empty: null },
+        level: null,
+        attributes: {},
+        testId: null,
+        rect: { x: 10, y: 10, width: 60, height: 24 },
         origin: null,
       },
       {
@@ -375,7 +407,7 @@ describe('compact read payload', () => {
     });
     const build = vm.runInContext(`(${createPageLibrary.toString()})`, page) as typeof createPageLibrary;
     const lib = build({
-      readSemantics: () => ({ nodes: rawNodes, ids: ['n1', 'n2'], truncated: false, frames: [{} as Window] }),
+      readSemantics: () => ({ nodes: rawNodes, ids: ['n1', 'n2', 'n3', 'n4'], truncated: false, frames: [{} as Window] }),
       encodeJsonTransfer: (value, base64) => encodeJsonTransfer(value as object, base64) as never,
       nodeOp: (() => null) as never,
       activeUnder: () => null,
@@ -387,8 +419,14 @@ describe('compact read payload', () => {
     });
     const wire = lib.read(options, [], false);
     const encoded = wire[0] as string;
-    expect(JSON.parse(encoded)).toHaveProperty('packed');
-    expect(JSON.parse(encoded)).not.toHaveProperty('nodes');
+    const parsedWire = JSON.parse(encoded) as { packed: { t?: unknown; la?: unknown }[]; idBase?: number; ids?: string[] };
+    expect(parsedWire).toHaveProperty('packed');
+    expect(parsedWire).not.toHaveProperty('nodes');
+    expect(parsedWire.idBase).toBe(1);
+    expect(parsedWire.ids).toBeUndefined();
+    expect(parsedWire.packed[1]?.t).toBe(1);
+    expect(parsedWire.packed[2]?.t).toBe(2);
+    expect(parsedWire.packed[2]?.la).toBe(1);
 
     let receive: (message: string) => void = () => undefined;
     const transport: BidiTransport = {
@@ -408,6 +446,7 @@ describe('compact read payload', () => {
     };
     const answer = await pageRead(new BidiConnection(transport), 'top', options, [], false);
     expect(answer.frames).toEqual(['child-1']);
+    expect(answer.ids).toEqual(['n1', 'n2', 'n3', 'n4']);
     expect(answer.nodes).toEqual(rawNodes);
   });
 });
