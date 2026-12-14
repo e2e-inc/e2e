@@ -10,7 +10,7 @@
  * inside; `navigate` narrows that further (`navigationLink`).
  */
 
-import { ConfigurationError, navigationLabel, TestError } from '@e2e-dev/core/engine';
+import { ConfigurationError, TestError } from '@e2e-dev/core/engine';
 
 /** The schemes a device link may not take: the ones that read local content or inline a document, and the browser wrappers that carry one inside. */
 const REFUSED_LINK_SCHEMES: ReadonlySet<string> = new Set(['file:', 'data:', 'javascript:', 'view-source:', 'blob:', 'filesystem:']);
@@ -200,8 +200,4 @@ export function screenLink(input: string, linkBase: string | undefined): URL {
   return linkTarget(joinLink(linkBase, trimmed));
 }
 
-/** Shared label rule for mobile links: strips credentials, query strings, and fragments. */
-export function screenLinkLabel(input: string, linkBase?: string): string {
-  if (typeof input !== 'string') return typeof input;
-  return navigationLabel(input, linkBase) || LINK_PLACEHOLDER;
-}
+

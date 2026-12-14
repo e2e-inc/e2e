@@ -23,7 +23,7 @@ export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExt
     info: async () => surface.info(),
     // Resolved here, so screen and agent navigations follow the same scheme policy.
     navigate: async ({ url, options }, call) => {
-      rejectUnknownOptions('screen.navigate', options as object | undefined, []);
+      rejectUnknownOptions('screen.navigate', options as object | undefined, ['timeout']);
       await surface.navigate(resolveUrl(url), 'interactive', call, 'navigation');
     },
     back: (call) => surface.back(call),

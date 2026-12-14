@@ -704,10 +704,11 @@ export class SessionHost {
     } else {
       let opened: boolean;
       setOpening(true);
+      const canNavigate = live.step.context.target.verbs.has('navigate');
       try {
         opened = await openInitialApp(live.attempt.fixtures.app);
       } catch (cause) {
-        if (base === undefined) throw cause;
+        if (base === undefined || !canNavigate) throw cause;
         return `Opening ${base} failed: ${errorMessage(cause)}\nUse navigate once the app is reachable.`;
       } finally {
         setOpening(false);
@@ -716,7 +717,7 @@ export class SessionHost {
         return `No screen to show: target "${live.target.name}" has no app.url and its engine launches no pinned app, so nothing is open yet.`;
       }
       live.openedApp = true;
-      live.catalog.lines.opened(base);
+      live.catalog.lines.opened(canNavigate ? base : undefined);
     }
     const observation = await live.step.run(() => live.catalog.context.observe());
     return firstScreenLine(live.screen, observation);

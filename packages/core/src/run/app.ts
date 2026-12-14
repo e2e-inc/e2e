@@ -59,14 +59,21 @@ function unreachableApp(cause: unknown, url: string, command: CommandConfig | un
         ? "check that the process serving the target's app.url still runs. With reuseExisting the runner may use a process it did not start, and app.command.log captures only a command the runner started"
         : "check the target's app.command output and app.url. Set app.command.log if output is not captured";
   const trimmed = reason.trim();
-  // Never repeat a raw engine message that quotes a URL (which may carry credentials or tokens).
-  const detail = trimmed.includes('://') ? '' : trimmed;
+  // Only echo a bare network error token (never free-form messages or relative paths that could carry query tokens).
+  const detail = /^[A-Za-z0-9_.-]{1,64}$/.test(trimmed) ? trimmed : '';
   return new InfrastructureError(
     'APP_UNREACHABLE',
     detail === '' ? `nothing answered at ${url}; ${hint}` : `nothing answered at ${url} (${detail}); ${hint}`,
     // Driver errors and nested causes can echo the original URL.
     { cause: new Error(detail === '' ? 'APP_UNREACHABLE' : detail) },
   );
+}
+
+/** The target's navigation base for step labels: `app.url`, else a declared deep-link base such as `app.linkBase`. */
+function labelBaseOf(app: ResolvedTarget['app']): string | undefined {
+  if (app.base !== undefined) return app.base.href;
+  const linkBase = app.declared['linkBase'];
+  return typeof linkBase === 'string' && linkBase.trim() !== '' ? linkBase : undefined;
 }
 
 /** Preserve the error category without carrying a credential-bearing driver log, stack or nested cause into the report. */
@@ -77,8 +84,19 @@ function failedOpen(target: Pick<ResolvedTarget, 'app'>, url: string, cause: unk
     const unreachable = unreachableApp(cause, printableUrl(resolved.href), target.app.command);
     if (unreachable !== undefined) return unreachable;
   }
-  const label = navigationLabel(url, base?.href);
-  if (label === url) return cause;
+  const label = navigationLabel(url, labelBaseOf(target.app));
+  const trimmed = url.trim();
+  if (label === trimmed) return cause;
+  // Keep URL-free configuration/setup diagnostics (e.g. APP_URL_REQUIRED, TEST_SETUP_FAILED) when they never echo the raw input.
+  if (
+    isE2EError(cause) &&
+    (cause.code === 'APP_URL_REQUIRED' || cause.code === 'TEST_SETUP_FAILED' || cause.code === 'POLICY_DENIED' || cause.code === 'INVALID_ARGUMENT') &&
+    !cause.message.includes(trimmed) &&
+    (trimmed.indexOf('?') === -1 || !cause.message.includes(trimmed.slice(trimmed.indexOf('?')))) &&
+    (trimmed.indexOf('#') === -1 || !cause.message.includes(trimmed.slice(trimmed.indexOf('#'))))
+  ) {
+    return cause;
+  }
   const { category, code, retryable } = classifyError(cause);
   return new E2EError(category, code, label === '' ? 'navigation failed' : `navigation to ${label} failed`, { retryable });
 }
@@ -115,8 +133,14 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
           await this.open();
           return true;
         } catch (cause) {
-          // An engine with no configured app.url and no pinned app signals APP_URL_REQUIRED when nothing is open yet.
-          if (base === undefined && isE2EError(cause) && cause.code === 'APP_URL_REQUIRED') return false;
+          // An engine with no configured app.url and no pinned app has nothing to open yet (APP_URL_REQUIRED on browsers, UNSUPPORTED_CAPABILITY on unpinned devices).
+          if (
+            base === undefined &&
+            isE2EError(cause) &&
+            (cause.code === 'APP_URL_REQUIRED' || (target.app.appIdentity === undefined && cause.code === 'UNSUPPORTED_CAPABILITY'))
+          ) {
+            return false;
+          }
           throw cause;
         }
       }
@@ -156,7 +180,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
     },
     navigate: (url, options) => {
       const api = 'screen.navigate';
-      return steps.run('app', api, navigationLabel(url, target.app.base?.href), async () => {
+      return steps.run('app', api, navigationLabel(url, labelBaseOf(target.app)), async () => {
         if (typeof url !== 'string') throw new TestError('INVALID_ARGUMENT', `${api} takes the URL to open, as a string`);
         if (options !== undefined && !isPlainObject(options)) throw new TestError('INVALID_ARGUMENT', `${api} takes an options object`);
         if (!engine.session.verbs.has('navigate')) {

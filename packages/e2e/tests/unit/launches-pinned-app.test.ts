@@ -55,6 +55,43 @@ describe('openInitialApp', () => {
     expect(openApp).toHaveBeenCalledTimes(1);
   });
 
+  it('treats UNSUPPORTED_CAPABILITY without app.url or pinned app identity as nothing to open yet', async () => {
+    const openApp = vi.fn(async () => {
+      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', 'mobile() needs app.bundleId or app.appPath');
+    });
+    await using context = await launch(engineOf({ openApp, navigate: async () => undefined }));
+    expect(await openInitialApp(context.app)).toBe(false);
+    expect(openApp).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves URL-free APP_URL_REQUIRED diagnostics for query-bearing relative paths and drops unsafe APP_UNREACHABLE detail', async () => {
+    const { EngineError } = await import('@e2e-dev/core/engine');
+    await using noBase = await launch(
+      engineOf({
+        navigate: async () => {
+          throw new ConfigurationError('APP_URL_REQUIRED', 'screen.navigate() needs app.linkBase to join a path to; the target declares none');
+        },
+      }),
+    );
+    await expect(noBase.screen.navigate('/orders?token=secret')).rejects.toMatchObject({
+      code: 'APP_URL_REQUIRED',
+      message: expect.stringContaining('app.linkBase'),
+    });
+
+    await using unreachable = await launch(
+      engineOf({
+        navigate: async () => {
+          throw new EngineError('APP_UNREACHABLE', 'failed at /login?token=secret123', { retryable: false });
+        },
+      }),
+      { app: { url: 'http://127.0.0.1:4599' } },
+    );
+    const error = await unreachable.screen.navigate('/login').then(() => undefined, (cause: unknown) => cause as Error);
+    expect(error).toMatchObject({ code: 'APP_UNREACHABLE' });
+    expect(error?.message).not.toContain('secret123');
+    expect(String(error?.cause)).not.toContain('secret123');
+  });
+
   it('returns false when neither openApp nor app.url is present', async () => {
     await using context = await launch(engineOf({ navigate: async () => undefined }));
     expect(await openInitialApp(context.app)).toBe(false);

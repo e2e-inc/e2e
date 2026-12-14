@@ -21,7 +21,7 @@ import type { CommandConfig } from '@e2e-dev/core/lib/types';
  */
 export function appLines(
   target: ResolvedTarget,
-  session: Pick<TargetSession, 'app'>,
+  session: Pick<TargetSession, 'app' | 'verbs'>,
   ranTest: boolean,
   services: readonly string[],
   opened: readonly string[] = [],
@@ -34,7 +34,7 @@ export function appLines(
     const assigned = app.portRequest?.port;
 
     lines.push(`App: ${app.base.href}${assigned === undefined ? '' : ` (port ${assigned}, assigned for the declared port 0)`}.`);
-  } else if (openedApp || (ranTest && session.app.hasOpen)) {
+  } else if (openedApp || (ranTest && (app.appIdentity !== undefined || (session.app.hasOpen && !session.verbs.has('navigate'))))) {
     const pinned = app.appIdentity ?? `the app engine ${target.engine.name} launches`;
 
     lines.push(ranTest ? `App: ${pinned}.` : `App: ${pinned}${howOpened(opened)}`);
