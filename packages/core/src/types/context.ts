@@ -23,8 +23,9 @@ export interface ContextBase<Platform extends string = string, Metadata = object
   /** The first screen of this context, for its lifetime. */
   readonly screen: Screen;
   /**
-   * Cancels outstanding calls and closes this context. Closing the first
-   * context also closes its siblings and the engine. Repeated calls are safe.
+   * Cancels outstanding calls on this context and closes it. Other contexts
+   * stay open. The last context of a launch releases the shared worker.
+   * Repeated calls are safe.
    * Cleanup failures are reported together in an `AggregateError`.
    */
   close(): Promise<void>;

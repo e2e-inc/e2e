@@ -3,7 +3,7 @@ import type { ResolvedConfig } from '@e2e-dev/core/lib/config/resolve';
 import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import type { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { serializeError, TestError } from '@e2e-dev/core/lib/internal/errors';
-import { adoptSecrets, carriedSecrets, processSecrets, redactForSession, registerStaticSecrets, registerProviderKey, releaseSessionLedger, sessionLedger, shareStaticSecrets, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
+import { adoptSecrets, carriedSecrets, processSecrets, redactForSession, registerStaticSecrets, registerProviderKey, releaseSessionLedger, sessionLedger, shareLaunchSecrets, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
 
 const STATIC_VALUE = 'static-config-password-5521';
 const PROVIDER_VALUE = 'provider-minted-token-8804';
@@ -94,7 +94,7 @@ describe('secrets shared by the sessions in one process', () => {
   it('redacts a host\'s values in every session while they are shared, holds them in none, and stops once they are withdrawn', () => {
     const value = 'declared-by-a-host-4410';
     const before = sessionLedger(newSession(), none);
-    const withdraw = shareStaticSecrets(one('invite', value));
+    const withdraw = shareLaunchSecrets(one('invite', value));
     const after = sessionLedger(newSession(), none);
     for (const ledger of [before, after]) {
       expect(ledger.redact(`saw ${value}`)).toBe('saw <secret:invite>');
@@ -144,7 +144,7 @@ describe('secrets shared by the sessions in one process', () => {
     const theirs = copy.sessionLedger(newSession(), none);
 
     const fromCopy = 'declared-in-the-other-copy-6120';
-    const withdraw = copy.shareStaticSecrets(one('other', fromCopy));
+    const withdraw = copy.shareLaunchSecrets(one('other', fromCopy));
     expect(mine.redact(fromCopy)).toBe('<secret:other>');
     expect(processSecrets.redact(fromCopy)).toBe('<secret:other>');
     withdraw();
@@ -171,7 +171,7 @@ describe('secrets shared by the sessions in one process', () => {
     releaseSessionLedger(session);
     watching.redact('again');
     expect(compiled(watching)).toBe(built);
-    const withdraw = shareStaticSecrets(one('fresh', 'a-value-nobody-shared-9920'));
+    const withdraw = shareLaunchSecrets(one('fresh', 'a-value-nobody-shared-9920'));
     expect(watching.redact('a-value-nobody-shared-9920')).toBe('<secret:fresh>');
     expect(compiled(watching)).not.toBe(built);
     withdraw();
