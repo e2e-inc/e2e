@@ -1157,8 +1157,8 @@ importers:
   packages/revyl:
     dependencies:
       '@agent-device/revyl':
-        specifier: 0.22.0
-        version: 0.22.0
+        specifier: 0.22.1
+        version: 0.22.1
     devDependencies:
       '@e2e-dev/mobile':
         specifier: workspace:*
@@ -1263,8 +1263,8 @@ packages:
     resolution: {integrity: sha512-2H17QPU0dheWUTnLtoY79fSbxthO7ICMytvxu7qLnf5hbeiw3mNXMSI7xhPr8SC6LHtqXPmToHFknHK8CoxerQ==}
     engines: {node: '>=22.12'}
 
-  '@agent-device/revyl@0.22.0':
-    resolution: {integrity: sha512-iyfcAnJCX9LmJQXHXPFk5O3M06LDQeYbkLCwE4bHMDby7AzWUlIQeK3SSJVNHcYwr39O0DdrK9pPTu9gO9EGyA==}
+  '@agent-device/revyl@0.22.1':
+    resolution: {integrity: sha512-PjLEvEJAyfTpaD9pALsHi3lBwBv4Eo1r6MVdTtNrn+YuulBLwcaJF+dSfWsGCdOFFmTYcFDCFNfy1Qt5YbCWIA==}
     engines: {node: '>=22.12'}
 
   '@agent-device/testmu@0.22.0':
@@ -7002,7 +7002,7 @@ snapshots:
       - supports-color
       - utf-8-validate
 
-  '@agent-device/revyl@0.22.0': {}
+  '@agent-device/revyl@0.22.1': {}
 
   '@agent-device/testmu@0.22.0': {}
 
