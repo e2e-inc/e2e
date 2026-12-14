@@ -1249,15 +1249,15 @@ video: 'retain-on-failure', // default: 'off'
 #### Engine yang tidak dapat merekam
 
 Tempat mode `video` diatur menentukan tindakan untuk engine yang tidak dapat
-merekam video, sebelum tes apa pun dimulai:
+merekam video, saat handle setiap attempt dibuka:
 
 - Jika diatur di tingkat teratas konfigurasi atau dengan `--video`, mode
-  berlaku pada target yang engine-nya dapat merekam. Saat perencanaan, run
-  mencetak satu pemberitahuan yang menyebut target yang tidak mendukungnya,
-  lalu menjalankan target tersebut tanpa video.
+  berlaku pada target dengan handle yang dapat merekam video. Target tanpa
+  `artifacts.startVideo` tetap berjalan tanpa video dan mendapat satu
+  pemberitahuan per target.
 - Jika diatur pada target atau tes yang berjalan di target tersebut, mode
-  wajib didukung. Target dengan engine yang tidak dapat merekam akan
-  ditolak saat konfigurasi divalidasi.
+  wajib didukung. Handle tanpa `artifacts.startVideo` menggagalkan attempt
+  dengan `UNSUPPORTED_CAPABILITY`.
 
 Hanya mode yang merekam minimal satu percobaan yang diperhitungkan: run yang
 semua tesnya menggunakan `off` atau mode percobaan ulang dengan `retries: 0`

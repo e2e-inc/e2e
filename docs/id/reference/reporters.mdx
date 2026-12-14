@@ -859,8 +859,8 @@ Setiap fase langkah yang dikirim runner menyertakan `progress.identity`:
 - Gunakan `stepId` untuk mencocokkan fase start, activity, event, replay, dan
   end, termasuk langkah bertingkat.
 - `actor` menyebutkan sesi tempat langkah berjalan jika bukan sesi milik tes
-  itu sendiri, yaitu sesi yang dibuka tes dengan
-  [`launch()`](/core#open-a-host-inside-a-test).
+  itu sendiri, yaitu context yang dibuat tes dengan
+  [`context.create()`](/reference/context#create).
 - `parentStepId` adalah `stepId` dari [`test.step`](/reference/test#test-step)
   tempat langkah ini berjalan. `test.step` sendiri merupakan langkah jenis
   `step` dengan API `test.step` dan judulnya sebagai label.
