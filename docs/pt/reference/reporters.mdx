@@ -974,8 +974,18 @@ cada resultado com falha guarda:
 | `error` | O código, a mensagem, a linha do código-fonte e os detalhes da asserção |
 | `failure` | Os artefatos de tela e de captura de tela, e quaisquer candidatos do localizador |
 | `steps` | As chamadas que levaram à falha. Os `events` de cada passo guardam o que ele fez (`engine`), o que ele consultou em polling (`poll`) e para onde o app foi (`navigation`). Os passos do agente acrescentam `cache` e os turnos recentes do modelo. `observationTruncated: true` significa que pelo menos uma observação semântica ficou incompleta. |
-| `appLog` | O que o app registrou no log. O `step` de cada linha é o `index` do passo dela, ausente antes do primeiro passo. Em `bidi({ browser: 'chromium' })`, as linhas correspondem às de `web()`, exceto que o bidi escreve `…` para strings com mais de 100 caracteres dentro de objetos ou arrays, em vez de manter os primeiros 50 e os últimos 49. Ele também registra métodos do console que o `web()` descarta, como `debug`, `count`, `table`, `dir` e `trace`. Disponível a partir do `@e2e-dev/bidi` 0.1.0. |
+| `appLog` | Os eventos do app capturados. O `step` de cada linha é o `index` do passo dela, ausente antes do primeiro passo. |
 | `artifacts` | Os arquivos capturados |
+
+Em `web()`, o `appLog` registra como erros as exceções não capturadas, as
+requisições que falharam e as respostas HTTP 5xx. As respostas HTTP 4xx
+aparecem como avisos. O log ignora as respostas 404 para `/favicon.ico` e as
+requisições que o navegador informa como canceladas (`net::ERR_ABORTED`,
+`NS_BINDING_ABORTED` ou um erro que contém `cancelled`).
+
+Na saída do console, `web()` captura `log`, `info`, `warn`, `error` e as
+chamadas de `assert` que falharam. Ele ignora os outros métodos, como `debug`,
+e qualquer mensagem do console que comece com `Failed to load resource:`.
 
 Os testes de um grupo serial não têm `attempts` próprios. Os resultados
 deles ficam em `run.serialGroups`, um membro para cada teste em cada

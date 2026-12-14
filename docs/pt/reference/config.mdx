@@ -514,7 +514,7 @@ targets: [
 | Opção | Tipo | Padrão |
 | --- | --- | --- |
 | [`name`](#name) | `string` | a plataforma |
-| [`engine`](#engine) | `EngineHandle` | obrigatório |
+| [`engine`](#engine) | `Engine` | obrigatório |
 | [`app`](#the-app-under-test) | `TargetApp` | - |
 | [`trace`](#trace) | `RecordingMode` | o `trace` da configuração |
 | [`video`](#video) | `RecordingMode` | o `video` da configuração |
@@ -543,7 +543,7 @@ name: 'chromium', // default: the platform
 #### `engine`
 
 A engine que controla a superfície: `web(...)`, `mobile(...)` ou qualquer
-handle de `defineEngine`.
+`Engine` (como uma criada com `defineEngine`).
 
 ```ts
 engine: web({ browser: 'firefox' }),
@@ -608,8 +608,8 @@ Cada engine verifica as chaves ao carregar a configuração, com um
   de `appPath`, que `bundleId` precisa nomear: o bundle id do build no macOS,
   o nome do executável no Windows (com ou sem `.exe`, em maiúsculas ou
   minúsculas).
-- `app.linkBase` é para `mobile()`, que verifica a chave; `web()`, `bidi()`,
-  `electron()` e `desktop()` a recusam.
+- `app.linkBase` só está disponível em `mobile()`. As outras engines
+  embutidas a recusam.
 - Uma chave desconhecida em `app` ou `app.command` falha com uma sugestão do
   tipo “você quis dizer”.
 
@@ -671,7 +671,7 @@ app: {
   credencial em base64 do cabeçalho `Authorization` que ela vira também é
   ocultada.
 - [`web()`](/reference/web#basicauth) a envia, também para as origens em
-  `credentialOrigins`. `bidi()` a recusa.
+  `credentialOrigins`.
 
 | Lança | Quando |
 | --- | --- |
@@ -1969,7 +1969,7 @@ um segredo, e `CI` troca os padrões abaixo.
 
 | Configuração | Ordem |
 | --- | --- |
-| URL base | o `app.url` do alvo, obrigatório no carregamento da configuração para `web()` e `bidi()` (`INVALID_CONFIG` se faltar); [`app.linkBase`](#linkbase) para `screen.navigate(path)` em um dispositivo sem `app.url`; um app fixado de mobile, Electron ou desktop é iniciado sem URL antes da primeira operação de tela |
+| URL base | o `app.url` do alvo, obrigatório no carregamento da configuração para `web()` (`INVALID_CONFIG` se faltar); [`app.linkBase`](#linkbase) para `screen.navigate(path)` em um dispositivo sem `app.url`; um app fixado de mobile, Electron ou desktop é iniciado sem URL antes da primeira operação de tela |
 | Modelo do agente embutido | `agents.<name>.model`, depois `MODEL_UNAVAILABLE` na aquisição de `agent` |
 | Modelo do executor personalizado | `agents.<name>.model`, ou o modelo que o executor trouxe; dois valores diferentes são `INVALID_CONFIG` |
 | Credencial do modelo | a variável do próprio pacote do provedor ou a chave passada na construção, lida pelo provedor na primeira chamada ao modelo |
@@ -2175,7 +2175,7 @@ export interface E2EConfig<Services = Readonly<Record<string, unknown>>> {
 ```ts
 export interface Target<Services = Readonly<Record<string, unknown>>> {
   name?: string;
-  engine: EngineHandle;
+  engine: Engine;
   app?: TargetApp<Services>;
   trace?: RecordingMode;
   video?: RecordingMode;
