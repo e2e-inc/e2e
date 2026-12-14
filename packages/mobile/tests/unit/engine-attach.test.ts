@@ -322,12 +322,14 @@ describe('a worker on an attached session', () => {
     for (const each of [h, gone]) expect(owning(each)).toEqual([]);
   });
 
-  it('refuses a second context and context.closeApp(), each of which would need the session ended or another device', async () => {
+  it('refuses a second context, app.close() and device.closeApp(), each of which would need the session ended or another device', async () => {
     const h = attached();
     await openHandle(h, { worker: attachedWorker() });
     await expect(h.worker.open({ signal: new AbortController().signal, onEvent: () => undefined })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-    await expect(deviceOn(h.handle).closeApp()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringMatching(/externally managed/) });
+    await expect(h.surface.closeApp(operation().signal)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringMatching(/^app\.close\(\) .*externally managed.*restart: true/) });
+    await expect(deviceOn(h.handle).closeApp()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringMatching(/^device\.closeApp\(\) .*externally managed/) });
     expect(h.fake.methods()).not.toContain('apps.close');
+    expect(h.fake.methods()).not.toContain('sessions.close');
     await h.worker.dispose(cleanup());
     expect(owning(h)).toEqual([]);
   });

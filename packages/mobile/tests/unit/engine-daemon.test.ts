@@ -40,7 +40,7 @@ describe('agent-device daemon start', () => {
     const handle = buildEngine(mobileRuntime({ platform: 'ios', session: 'qa-session', externallyManaged: true }, () => createFakeClient({ 'sessions.list': () => listed }).client, startDaemon));
     const signal = new AbortController().signal;
     const prepared = await handle.prepare!({ ...common, runId: 'run-1', targetName: 'ios', maxWorkers: 1, signal });
-    const worker = await handle.start({ ...common, worker: prepared.workers![0]!, signal });
+    const worker = await handle.start!({ ...common, worker: prepared.workers![0]!, signal });
     await worker.dispose({ signal, timeoutMs: 5_000 });
     await prepared.dispose!({ signal, timeoutMs: 5_000 });
     expect(startDaemon).not.toHaveBeenCalled();
