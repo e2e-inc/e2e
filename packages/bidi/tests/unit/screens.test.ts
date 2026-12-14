@@ -733,6 +733,17 @@ describe('BidiSurface tabs that could not be set up', () => {
     await surface.navigate('http://app/next', 'complete', named(FIRST_SCREEN), 'navigation');
     expect(await surface.listScreens(operation())).toMatchObject([{ focused: true, first: true }]);
   });
+  it('forgets a first tab whose navigation outlived its budget before the call signal aborted', async () => {
+    const fake = fakeBrowser();
+    withPages(fake);
+    const surface = await started(fake);
+    await surface.closeScreen(FIRST_SCREEN, operation());
+    fake.answers.set('browsingContext.navigate', () => deferred<Answer>().promise);
+    // The test signal never aborts, so only the budget's own timer ends the call, as it can when it fires first.
+    await expect(surface.navigate('http://app/next', 'complete', operation(100, FIRST_SCREEN), 'navigation')).rejects.toThrow(/timed out/);
+    expect(surface.openTabs()).toEqual([]);
+    expect(await surface.listScreens(operation())).toEqual([]);
+  });
 });
 
 describe('the screen members', () => {

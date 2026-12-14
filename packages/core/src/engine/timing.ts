@@ -116,6 +116,9 @@ export class CallBudget {
   private committed = false;
   /** Set when the budget ran out. The timer and the deadline read different clocks, so the timer can fire a millisecond before the deadline says it expired. */
   private ended = false;
+  /** Aborted when the budget's own timer ends the call. */
+  private readonly ending = new AbortController();
+  private combined: AbortSignal | undefined;
 
   constructor(
     readonly call: EngineCall,
@@ -129,6 +132,17 @@ export class CallBudget {
   /** Whether input went out. */
   get sent(): boolean {
     return this.committed;
+  }
+
+  /**
+   * Aborts once the call ended: its caller cancelled it, or its budget ran
+   * out. The budget's timer can fire before the call's signal aborts, and the
+   * caller stops waiting at that moment, so cleanup that must happen before
+   * the caller sees the failure listens here rather than on `call.signal`.
+   */
+  get signal(): AbortSignal {
+    this.combined ??= AbortSignal.any([this.call.signal, this.ending.signal]);
+    return this.combined;
   }
 
   /** Whether the call still runs: not cancelled, and neither its timer nor its deadline says it ended. */
@@ -203,7 +217,9 @@ export class CallBudget {
 
   private end(): EngineError {
     this.ended = true;
-    return this.timedOut();
+    const error = this.timedOut();
+    this.ending.abort(error);
+    return error;
   }
 
   private timedOut(): EngineError {

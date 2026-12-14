@@ -1897,6 +1897,7 @@ export class CallBudget {
   readonly deadline: Deadline;
   readonly waits: Deadline;
   readonly sent: boolean;
+  readonly signal: AbortSignal;
   live(): boolean;
   check(): void;
   send<T>(input: () => Promise<T>): Promise<T>;
@@ -1922,6 +1923,7 @@ async tap(ref: NodeRef, call: EngineCall) {
 | --- | --- |
 | `deadline` | When the call ends. |
 | `waits` | A little before `deadline` (`waitDeadline`), for a wait inside the call, so it reports what it waited for rather than a bare timeout. |
+| `signal` | Aborts once the call is cancelled or its budget ran out. The budget's timer can end `run` before `call.signal` aborts, so cleanup the caller must not see undone, such as dropping a tab that never opened, listens here. Available from `e2e` 0.27.0 |
 | `check()` | Throws `CANCELLED` once the call is cancelled, and `OPERATION_TIMEOUT` once its budget ran out. `live()` asks the same without throwing. |
 | `send(input)` | Checks, then runs one input. From here on `sent` is `true`, and a timeout, a cancellation, or a retryable failure is `ACTION_MAY_HAVE_COMMITTED`, which the runner never retries. |
 | `withdraw()` | Takes back what `send` marked, for an input that reached nothing after all, such as a refusal; returns what marks it sent again. Only for the call's first input. |

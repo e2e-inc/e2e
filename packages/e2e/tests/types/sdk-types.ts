@@ -2660,6 +2660,7 @@ void (callBudget.run(() => callBudget.send(async () => 'sent')) satisfies Promis
 void (callBudget.withdraw() satisfies () => void);
 void (callBudget.sent satisfies boolean);
 void (callBudget.waits satisfies typeof callBudget.deadline);
+void (callBudget.signal satisfies AbortSignal);
 void (callAborted(primitiveCall.signal, 'tap').code satisfies string);
 void (raceAbort(async () => 1, primitiveCall.signal, 'tap') satisfies Promise<number>);
 void (waitDeadline(1000).remaining() satisfies number);
