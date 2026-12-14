@@ -152,7 +152,7 @@ export const LIBRARY_CALL = `async function (name, json) {
  */
 const libraries = new WeakMap<BidiConnection, Map<string, Promise<string | undefined>>>();
 
-/** The handles kept for `connection`'s contexts; a context the browser destroyed or loaded anew drops its own. */
+/** The handles kept for `connection`'s contexts; a context the browser destroyed or started navigating drops its own. */
 function librariesOf(connection: BidiConnection): Map<string, Promise<string | undefined>> {
   let kept = libraries.get(connection);
   if (kept === undefined) {
@@ -162,7 +162,8 @@ function librariesOf(connection: BidiConnection): Map<string, Promise<string | u
       for (const child of info.children ?? []) forget(child);
     };
     connection.on('browsingContext.contextDestroyed', forget);
-    connection.on('browsingContext.load', (info) => {
+    // Evict on navigationStarted rather than load so a handle installed between DOMContentLoaded and load stays cached.
+    connection.on('browsingContext.navigationStarted', (info) => {
       map.delete(info.context);
     });
     libraries.set(connection, map);

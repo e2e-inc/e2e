@@ -118,6 +118,7 @@ function browserWithDocuments(install?: (context: string) => unknown, holdInstal
   connection: BidiConnection;
   commands: LibraryCommand[];
   navigate(context: string): void;
+  startNavigation(context: string): void;
   load(context: string): void;
   destroy(context: string): void;
 } {
@@ -152,9 +153,12 @@ function browserWithDocuments(install?: (context: string) => unknown, holdInstal
     connection: new BidiConnection(transport),
     commands,
     navigate: (context) => documents.set(context, (documents.get(context) ?? 0) + 1),
-    load: (context) => {
+    startNavigation: (context) => {
       documents.set(context, (documents.get(context) ?? 0) + 1);
-      receive(JSON.stringify({ type: 'event', method: 'browsingContext.load', params: { context, navigation: null, timestamp: 0, url: 'http://app/' } }));
+      receive(JSON.stringify({ type: 'event', method: 'browsingContext.navigationStarted', params: { context, navigation: 'nav-1', timestamp: 0, url: 'http://app/' } }));
+    },
+    load: (context) => {
+      receive(JSON.stringify({ type: 'event', method: 'browsingContext.load', params: { context, navigation: 'nav-1', timestamp: 0, url: 'http://app/' } }));
     },
     destroy: (context) => receive(JSON.stringify({ type: 'event', method: 'browsingContext.contextDestroyed', params: { context, children: [], url: 'about:blank', userContext: 'default', clientWindow: 'w', originalOpener: null, parent: null } })),
   };
@@ -212,12 +216,21 @@ describe('the library kept in each document', () => {
     expect(commands.filter((command) => command.args.length === 0)).toHaveLength(2);
   });
 
-  it('drops the cached handle on browsingContext.load so the next call skips a stale round-trip', async () => {
-    const { connection, commands, load } = browserWithDocuments();
+  it('drops the cached handle on browsingContext.navigationStarted and keeps a handle installed before load', async () => {
+    const { connection, commands, startNavigation, load } = browserWithDocuments();
     await expect(pageCall(connection, 'top', 'readyState')).resolves.toBe('top#0');
+    startNavigation('top');
+    // Installed between DOMContentLoaded and load: must survive the load event for the same document.
+    await expect(pageCall(connection, 'top', 'readyState')).resolves.toBe('top#1');
     load('top');
     await expect(pageCall(connection, 'top', 'readyState')).resolves.toBe('top#1');
-    expect(commands.map((command) => command.handle ?? (command.args.length === 0 ? 'install' : 'whole'))).toEqual(['install', 'library@top#0', 'install', 'library@top#1']);
+    expect(commands.map((command) => command.handle ?? (command.args.length === 0 ? 'install' : 'whole'))).toEqual([
+      'install',
+      'library@top#0',
+      'install',
+      'library@top#1',
+      'library@top#1',
+    ]);
   });
 
   // The dispatcher is a function the call runs directly: nothing a page can replace takes it, and nothing set on it changes what it runs.
