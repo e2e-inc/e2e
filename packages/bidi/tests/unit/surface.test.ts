@@ -598,7 +598,7 @@ describe('Firefox client window sizing', () => {
     // While expired's window sizing resolves late, a smaller resize (no window growth needed) applies its viewport.
     await surface.resize({ width: 800, height: 600 }, operation());
     releaseResize();
-    for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
 
     const viewports = fake.calls('browsingContext.setViewport').map((c) => {
       const params = c.params as { viewport: { width: number; height: number } };
