@@ -51,7 +51,8 @@ const test = base.extend<{ signedIn: { runId: string } }>({
     try {
       await use({ runId });
     } finally {
-      await request.delete(`/api/tasks?prefix=${runId}`);
+      const cleaned = await request.delete(`/api/tasks?prefix=${runId}`);
+      expect(cleaned).toBeOK();
     }
   },
 });
