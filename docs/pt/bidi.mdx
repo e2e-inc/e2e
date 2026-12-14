@@ -98,11 +98,11 @@ de usuário, então começa sem cookies, armazenamento ou abas de outro teste.
 import { test } from '@e2e-dev/bidi';
 import { expect } from 'e2e';
 
-test('signs in', async ({ app, screen, context }) => {
-  await app.open('/sign-in');
+test('signs in', async ({ screen, context }) => {
+  await screen.navigate('/sign-in');
   await screen.getByLabel('Email').fill('ada@example.test');
   await screen.getByRole('button', 'Sign in').tap();
-  await expect(context).toHaveURL(/\/dashboard$/);
+  await expect(screen).toHaveURL(/\/dashboard$/);
   expect(await context.cookies()).toContainEqual(expect.objectContaining({ name: 'session' }));
 });
 ```
@@ -114,14 +114,14 @@ os membros abaixo.
 
 | Área | Membros |
 | --- | --- |
-| Navegação | `goto`, `reload`, `back`, `forward`, `url`, `title`, `waitForURL` |
+| Navegação | `screen.navigate(url, { timeout })` e o `app.open()` inicial esperam o `DOMContentLoaded` (`interactive` no BiDi). Use localizadores para esperar por controles. `screen.reload`, `screen.back`, `screen.forward`; `url`, `title`, `waitForURL` |
 | Página | `evaluate`, e `screen.locator` e `screen.frameLocator` em cada tela |
-| Entrada | `keyboard.press`, `down`, `up`, `type`; `mouse.move`, `wheel`, `down`, `up` |
+| Entrada | `screen.keyboard.press`, `down`, `up`, `type`; `screen.mouse.move`, `wheel`, `down`, `up` |
 | Cookies | `cookies`, `setCookies`, `clearCookies` |
 | Diálogos | `onDialog` |
 | Telas | Cada aba é uma tela do [`context`](/reference/context) do teste, como na engine web: `context.screens()`, `waitForScreen()`, `newScreen()` e `context.create()` para um segundo usuário |
 | Viewport | `setViewport` |
-| Matchers | `expect(context).toHaveURL`, `toHaveTitle`, `toHaveClass` |
+| Matchers | `expect(screen).toHaveURL`, `toHaveTitle`, `toHaveClass` |
 
 As sessões também funcionam: o `session.save()` de um teste de preparação
 guarda os cookies do contexto de usuário e o `localStorage` de cada origem

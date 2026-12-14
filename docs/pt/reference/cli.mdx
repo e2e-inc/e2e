@@ -190,8 +190,9 @@ comando, depois o npm. A instalação pode mudar o lockfile, também na CI.
 | Cria | Conteúdo |
 | --- | --- |
 | `package.json` | Criado como um pacote ESM privado quando não existe; caso contrário, recebe só as dependências e os scripts que faltam. Os pacotes irmãos (`@e2e-dev/core`, `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/electron`, `@e2e-dev/desktop`) recebem o intervalo com circunflexo da versão lançada com a CLI, ou essa versão exata quando a CLI é uma versão de pré-lançamento. Adiciona um script `test:e2e` que roda `e2e run`, a menos que já exista um |
-| `e2e.config.ts` | Um alvo por engine selecionada, com o app na chave `app` do alvo. O Playwright lê `APP_URL` (padrão `http://localhost:3000`) e o usa em `app.url` e mostra `app.command` em um comentário. Em um app Next.js ou Vite, define `app.url` e `app.command` em vez disso; veja [Apps Next.js](#nextjs-apps) e [Apps Vite](#vite-apps). O mobile define `app: { bundleId: 'Settings' }` no iOS e `com.android.settings` no Android, e `workers: 1`. O desktop define `app: { bundleId: 'com.apple.calculator' }`. Com um gateway, `agents.default` é `{ model, system }` |
-| `tests/example.e2e.ts` | Só com uma configuração nova. Um teste que abre o app e passa em qualquer página, mais um teste de agente comentado. Uma configuração de dispositivo recebe uma verificação do Settings em vez disso, e o desktop, uma verificação da Calculadora. Com várias engines, um arquivo por engine no lugar deste, como `tests/web.e2e.ts` e `tests/electron.e2e.ts`, cada teste com `platforms` definido como a plataforma do próprio alvo, para que o outro alvo pule esse teste |
+| `e2e.config.ts` | A partir do `e2e` 0.27.0, escrito com `defineConfig` e um alvo por engine selecionada, com o app na chave `app` do alvo. O Playwright lê `APP_URL` (padrão `http://localhost:3000`) e o usa em `app.url` e mostra `app.command` em um comentário. Em um app Next.js ou Vite, define `app.url` e `app.command` em vez disso; veja [Apps Next.js](#nextjs-apps) e [Apps Vite](#vite-apps). O mobile define `app: { bundleId: 'Settings' }` no iOS e `com.android.settings` no Android, e `workers: 1`. O desktop define `app: { bundleId: 'com.apple.calculator' }`. Com um gateway, `agents.default` é `{ model, system }` |
+| `tests/e2e-fixtures.ts` | Só com uma configuração nova. Chama [`createTest(config)`](/reference/test#createtest) em `../e2e.config.js` e exporta `test`, `describe`, `beforeEach`, `afterEach`, `beforeAll` e `afterAll` tipados a partir dos alvos e serviços da configuração. Disponível a partir do `e2e` 0.27.0. |
+| `tests/example.e2e.ts` | Só com uma configuração nova. Importa `test` de `./e2e-fixtures.js` e `expect` de `e2e`. Um teste que abre o app e passa em qualquer página, mais um teste de agente comentado. Uma configuração de dispositivo recebe uma verificação do Settings em vez disso, e o desktop, uma verificação da Calculadora. Com várias engines, um arquivo por engine no lugar deste, como `tests/web.e2e.ts` e `tests/electron.e2e.ts`, cada teste com `platforms` definido como a plataforma do próprio alvo, para que o outro alvo pule esse teste |
 | `.gitignore` | Acrescenta `node_modules/`, `.e2e/results/`, `.e2e/cache/`, `.e2e/sessions/`, `.e2e/report.json`, `.e2e/ai-trace.json`, `.e2e/timings.json`, `.e2e/junit.xml`, `.e2e/summary.md`, `.e2e/ctrf.json`, `.e2e/logs/` e `.e2e/videos/`. Fazer commit do cache é opcional; veja [faça commit do cache de replay](/cache#commit-the-replay-cache) |
 | `.agents/skills/e2e/`, `.claude/skills/e2e/` | `SKILL.md` e um `references/<topic>.md` por tópico do `e2e guide`. Com os dois escolhidos, o diretório do Claude Code é um link simbólico relativo (`../../.agents/skills/e2e`) para a cópia |
 | `AGENTS.md`, `CLAUDE.md` | Acrescenta `End-to-end tests use e2e; read .agents/skills/e2e/SKILL.md before writing or running one.` ao `AGENTS.md` quando a skill está em `.agents/skills/`, e a mesma linha com `.claude/skills/e2e/SKILL.md` ao `CLAUDE.md` quando ela está em `.claude/skills/`. Criados quando não existem; o resto de um arquivo existente fica inalterado. Nenhum dos dois com `--skills none` |
@@ -854,7 +855,7 @@ Arquivos de teste, diretórios ou globs relativos à raiz do projeto:
 | Opção | Descrição |
 | --- | --- |
 | `--headed` | UI visível quando a engine oferece suporte. |
-| `--device <name>` | O simulador, emulador ou telefone em que o alvo mobile selecionado roda nesta execução, no lugar da opção `device` dele: um nome de dispositivo, um UDID de simulador ou um serial de emulador (`emulator-5554`). Ela vale para o único alvo selecionado que aceita um dispositivo; os outros alvos selecionados (`web()`, ou um alvo cujos dispositivos um provedor reserva) continuam rodando como configurados. Com vários alvos selecionados que aceitam um dispositivo, escolha um com `--target`, ou a execução falha com `TARGET_REQUIRED`. Quando nenhum aceita, é `UNSUPPORTED_CAPABILITY`. `e2e login --device` é outra flag. |
+| `--device <name>` | O simulador, emulador ou telefone em que os alvos mobile rodam nesta execução, no lugar da opção `device` deles: um nome de dispositivo, um UDID de simulador ou um serial de emulador (`emulator-5554`). Ela define [`E2E_DEVICE`](/reference/environment#engines), que todo alvo `mobile()` lê; os outros alvos (`web()`, ou um alvo cujos dispositivos um provedor reserva) rodam como configurados. Todo alvo mobile selecionado lê essa variável, iOS e Android igualmente, então escolha um alvo com `--target` quando vários alvos mobile estiverem selecionados: um alvo Android que recebe o nome de um simulador não encontra esse dispositivo e faz a execução falhar. Um `launch(mobile())` dentro de um teste também lê a variável, mas controla o dispositivo em sessões próprias, que o agent-device mantém longe do dispositivo que a execução detém: com `--device` ele falha por não haver dispositivo livre, e sem a flag pega outro dispositivo livre. `context.create()` pega outro dispositivo livre da opção `device` do próprio alvo ou dos dispositivos inicializados. A partir do `e2e` 0.27.0: as versões anteriores aplicavam a flag a um único alvo selecionado e falhavam com `TARGET_REQUIRED` ou `UNSUPPORTED_CAPABILITY` nos outros casos. `e2e login --device` é outra flag. |
 | `--agent <names>` | Roda os testes sem agente fixado uma vez por agente selecionado, separados por vírgula ou repetidos. Padrão: `default`. Para um teste com `{ agent }`, seleciona os nomes em comum quando eles se sobrepõem, caso contrário mantém os do próprio teste. Um nome desconhecido é `INVALID_CONFIG`. |
 | `--retries <n>` | Substitui `config.retries`; um inteiro de 0 a 10. Padrão: a configuração. |
 | `--workers <n>` | Substitui `config.workers`; um inteiro de 1 a 1024. Padrão: a configuração. |
@@ -882,7 +883,7 @@ Arquivos de teste, diretórios ou globs relativos à raiz do projeto:
 | `--debug` | Tempos por fase e uma tabela de passos do agente no stderr depois da execução; veja [Saída de depuração](#debug-output). |
 | `--ai-trace` | Registra toda chamada ao modelo em `<output>/ai-trace.json`; veja [Saída](#output). |
 | `--trace [mode]` | Quais testes mantêm uma página de trace (`<output>/results/<test>/trace.md`): `off`, `on`, `retain-on-failure`, `on-first-retry` ou `on-all-retries`. Padrão: a configuração. `--trace off` não escreve nenhuma página para um teste sem `trace` próprio. Veja [trace](/reference/config#trace). |
-| `--video [mode]` | Quais tentativas gravam um vídeo (WebM em uma engine de navegador, MP4 em uma engine de dispositivo), com os modos de `--trace`. Padrão: a configuração. Só os alvos cuja engine consegue gravar ganham um vídeo; a execução nomeia os outros em um único aviso. Veja [video](/reference/config#video). |
+| `--video [mode]` | Quais tentativas gravam um vídeo (WebM em uma engine de navegador, MP4 em uma engine de dispositivo), com os modos de `--trace`. Padrão: a configuração. Só os alvos cuja engine consegue gravar ganham um vídeo; a execução imprime um aviso para cada um dos outros alvos. Veja [video](/reference/config#video). |
 
 `--trace` e `--video` prevalecem sobre o valor da configuração e de cada
 alvo; o `trace` ou o `video` do próprio teste ainda prevalece. Uma flag sem
@@ -1014,6 +1015,12 @@ entre o runner e todos os workers. A tabela de passos do agente lista cada
 passo do agente na ordem de execução: a divisão por fase, as chamadas ao
 modelo, os tokens e o custo, quando o provedor informou um.
 
+No mobile, compare `mobile.wait.transition` e `mobile.wait.stability` com
+`mobile.launch`, `mobile.snapshot`, `mobile.swipe` e outras entradas
+(`mobile.input`). A contagem de gestos de deslizar mede os comandos de
+deslizar enviados. `mobile.relocate` inclui o snapshot usado para encontrar um
+controle de novo, então somar essas linhas contaria parte do tempo duas vezes.
+
 ```console
 $ npx e2e run --debug
 ...
@@ -1067,8 +1074,8 @@ Toda execução que chega aos testes escreve, no
 
 Uma execução encerrada antes dos testes não escreve nenhum deles e deixa os
 arquivos da execução anterior no lugar. Isso inclui um erro de configuração
-ou de coleta, `NO_TESTS`, `NO_LAST_RUN`, `UNSUPPORTED_ARTIFACT`, um comando
-de app que falha ao iniciar e uma interrupção. Os erros dela ficam no
+ou de coleta, `NO_TESTS`, `NO_LAST_RUN`, um comando de app que falha ao
+iniciar e uma interrupção. Os erros dela ficam no
 terminal e no código de saída. Um `junit.xml`, `summary.md` ou `ctrf.json`
 que não pôde ser escrito é uma linha no stderr, nunca um erro da execução.
 
@@ -1230,7 +1237,7 @@ O passo pausado aparece sob o teste dele, abaixo dos passos que já rodaram:
 ```text
  ❯ |web| tests/checkout.e2e.ts 0/1
    └── pays with a card (k3f9)
-       ✓ app.open "/checkout" 412ms
+       ✓ screen.navigate "/checkout" 412ms
        ⏸ step 2  locator.fill "getByLabel("Email")"  tests/checkout.e2e.ts:9
 
  Test Files  0 passed (1)
@@ -1309,7 +1316,7 @@ bunx e2e run --step next
 </CodeGroup>
 
 ```text
-✓ app.open "/checkout" 124ms
+✓ screen.navigate "/checkout" 124ms
 Paused (k3f9) before step 2 of pays with a card [web]:
   locator.fill "getByLabel("Email")" (tests/checkout.e2e.ts:9)
 Screen:
