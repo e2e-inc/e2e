@@ -19,7 +19,7 @@ export type ClosingFailure = Pick<SerializedError, 'category' | 'code' | 'messag
 /** A host's output directory, and what removes it when the host made it. */
 export interface HostOutput {
   readonly dir: string;
-  /** Removes the directory when it is a temporary one; never rejects. */
+  /** Removes the directory when it is a temporary one, and rejects when it could not. */
   remove(): Promise<void>;
 }
 
@@ -35,13 +35,14 @@ export async function openWithOutput<Opened>(given: string | undefined, prefix: 
   const dir = given ?? await mkdtemp(path.join(os.tmpdir(), prefix));
   const output: HostOutput = {
     dir,
-    remove: () => (given === undefined ? rm(dir, { recursive: true, force: true }).catch(() => undefined) : Promise.resolve()),
+    // Retries ride out a file another process still holds for a moment, as Windows reports with EBUSY or EPERM.
+    remove: () => (given === undefined ? rm(dir, { recursive: true, force: true, maxRetries: 3 }) : Promise.resolve()),
   };
   try {
     return { opened: await open(output), output };
   } catch (cause) {
     // The opening's failure is what the caller meets, not a cleanup's after it.
-    await output.remove();
+    await output.remove().catch(() => undefined);
     throw cause;
   }
 }
@@ -85,7 +86,7 @@ export async function closeHost(parts: {
 }): Promise<ClosingFailure[]> {
   const errors = [...await parts.session()];
   errors.push(...await parts.host.close());
-  await parts.output.remove();
+  try { await parts.output.remove(); } catch (cause) { errors.push(cleanupFailure(cause)); }
   return errors;
 }
 

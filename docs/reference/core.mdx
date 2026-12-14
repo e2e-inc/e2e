@@ -352,7 +352,9 @@ artifacts directory. `await using` calls `close()` at the end of the block.
 Repeated calls return the same promise. If cleanup fails, `close()` rejects
 with an `AggregateError`. An explicit `close()` and the disposal at the end
 of an `await using` block both report that failure. The last close also
-reports worker cleanup failures.
+reports worker cleanup failures, and a temporary artifacts directory it
+could not remove. Available from `@e2e-dev/core` 0.27.0; earlier releases
+ignored that failure.
 
 #### `cache`
 
