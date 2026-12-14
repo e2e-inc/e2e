@@ -64,13 +64,13 @@ Each launch gets its own cookies and local storage.
 import { launch, prepare } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
-await using browser = prepare(web());
 const app = { url: 'https://shop.example.com' };
-await using alice = await launch(browser, { app, name: 'alice' });
-await using bob = await launch(browser, { app, name: 'bob', options: { locale: 'de-DE' } });
+await using browser = prepare(web(), { app });
+await using alice = await launch(browser, { name: 'alice' });
+await using bob = await launch(browser, { name: 'bob', options: { locale: 'de-DE' } });
 ```
 
-Keep the same settings across launches except for `name`, `storage`,
+Pass shared settings to `prepare()`. Each `launch()` accepts `name`, `storage`,
 `signal` and `options`. Closing a context leaves the browser available.
 Closing the prepared engine closes all remaining contexts.
 
@@ -137,7 +137,9 @@ keep its recordings separate. Closing the context saves verified steps.
 Everything under `@e2e-dev/core/lib/*` is internal to `e2e` and the engines,
 and may change in any release.
 
-Pass these options to `launch(engine, options)` or `launch(prepared, options)`.
+A direct `launch(engine, options)` takes all of these options. For a shared
+engine, pass `name`, `storage`, `signal` and `options` to each launch and the
+rest to `prepare(engine, settings)`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |

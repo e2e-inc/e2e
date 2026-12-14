@@ -117,7 +117,7 @@ own `SIGINT` handler and close each context with `await using` or in `finally`.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | An invalid engine or name, unknown option, non-JSON `options`, invalid `storage` or `signal`, or `app` with `command`, `readyUrl` or `environment`. Also thrown if shared settings change on a prepared engine. |
+| `INVALID_ARGUMENT` | An invalid engine or name, unknown option, non-JSON `options`, invalid `storage` or `signal`, or `app` with `command`, `readyUrl` or `environment`. A prepared launch also rejects settings that belong to `prepare()`. |
 | `POLICY_DENIED` | `options` contains a `Secret`. |
 | `CANCELLED` | The signal aborted or the prepared engine is closed. |
 | `UNSUPPORTED_CAPABILITY` | The engine can't open another context alongside the open ones. |
@@ -203,7 +203,7 @@ instead, and had no app events or `error`.
 
 Available from `@e2e-dev/core` 0.27.0.
 
-`prepare(engine)` synchronously returns a `PreparedEngine`. The first
+`prepare(engine, settings?)` synchronously returns a `PreparedEngine`. The first
 `launch()` starts the engine. With local `web()`, the contexts share
 a browser process and have separate cookies and local storage.
 
@@ -211,16 +211,17 @@ a browser process and have separate cookies and local storage.
 import { launch, prepare } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
-await using browser = prepare(web());
 const app = { url: 'https://shop.example.com' };
-await using alice = await launch(browser, { app, name: 'alice' });
-await using bob = await launch(browser, { app, name: 'bob', options: { locale: 'de-DE' } });
+await using browser = prepare(web(), { app });
+await using alice = await launch(browser, { name: 'alice' });
+await using bob = await launch(browser, { name: 'bob', options: { locale: 'de-DE' } });
 ```
 
-Only `name`, `storage`, `signal` and `options` can vary between launches.
-Repeat the first launch's other settings each time, including `app`. Reuse
-the same functions for callbacks and secret providers. To change shared
-settings, prepare another engine.
+`launch(browser, client)` accepts only `name`, `storage`, `signal` and
+`options` (`ContextOptions`). Pass all other [launch options](#launch),
+including `app`, `agents` and `headed`, once to `prepare()` (`PrepareOptions`).
+The first launch resolves those settings for every client. To change
+them, prepare another engine.
 
 A prepared engine stays open between launches, even after all its contexts
 close. `await browser.close()` closes any remaining contexts and releases
@@ -229,7 +230,7 @@ several parallel launches fails.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | The argument to `prepare()` isn't an engine. |
+| `INVALID_ARGUMENT` | The first argument isn't an engine, or the settings include a client or unknown option. |
 | `AggregateError` | `close()` encounters cleanup failures, including any left by a failed launch. |
 
 <a id="secret" />

@@ -1,7 +1,6 @@
 /** Standalone automation. A direct launch owns its engine, a prepared one borrows it. */
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 import type { Engine } from '../engine/index.ts';
 import { canonicalDigest } from '../internal/ids.ts';
 import { snapshotJsonOptions } from '../internal/json-value.ts';
@@ -16,7 +15,6 @@ import { engineProblem } from '../engine/results.ts';
 import type { SessionEvent } from '../engine/session.ts';
 import { tell } from '../engine/session-routes.ts';
 import { classifyErrors, ConfigurationError, E2EError, isE2EError, TestError } from '../internal/errors.ts';
-import { obj } from '../internal/objects.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
 import { NEVER_ABORTS, cancelledError, waitAtMost, withAbort } from '../internal/time.ts';
 import { createLaunchedContext } from '../run/context.ts';
@@ -33,9 +31,8 @@ import type { AgentsConfig } from '../types/agent-config.ts';
 import type { Context, ContextOptions, LaunchEngine } from '../types/context.ts';
 import { FailureWatch } from './internals.ts';
 
-export interface LaunchOptions<Options extends object = object> extends ContextOptions {
-  /** Engine-specific settings for this client. */
-  readonly options?: Options | undefined;
+/** Settings shared by every client of a runtime. */
+export interface PrepareOptions {
   /** The app: `url` on a browser; `bundleId` or `appPath` on a device, and `linkBase` for `screen.navigate(path)` there. */
   readonly app?: AppConfig | undefined;
   /**
@@ -90,7 +87,11 @@ export interface LaunchOptions<Options extends object = object> extends ContextO
   readonly onEvent?: ((event: SessionEvent) => void) | undefined;
 }
 
-const LAUNCH_OPTION_KEYS = ['name', 'options', 'app', 'secrets', 'storage', 'agents', 'cache', 'headed', 'timeout', 'signal', 'artifactsDir', 'cwd', 'onEvent'] as const;
+export type LaunchOptions<Options extends object = object> = PrepareOptions & ContextOptions<Options>;
+
+const CLIENT_KEYS = ['name', 'options', 'storage', 'signal'];
+const RUNTIME_KEYS = ['app', 'secrets', 'agents', 'cache', 'headed', 'timeout', 'artifactsDir', 'cwd', 'onEvent'];
+
 /** The finished steps a context keeps, what its agent reads as the steps before its own; a bot's context runs for days. */
 const RETAINED_STEPS = 500;
 
@@ -102,34 +103,30 @@ const prepared = Symbol('prepared');
 
 /** A process-local owner. Nothing starts before its first launch. */
 export interface PreparedEngine<E extends LaunchEngine> extends AsyncDisposable {
-  readonly [prepared]: { readonly engine: E; open(options: LaunchOptions, checked: CheckedLaunch): Promise<Context> };
+  readonly [prepared]: { readonly engine: E; open(client: ContextOptions): Promise<Context> };
   close(): Promise<void>;
 }
 
 /** Share one runtime across independent clients until the owner closes. */
-export function prepare<E extends LaunchEngine>(engine: E): PreparedEngine<E> {
-  checkEngine(engine);
+export function prepare<E extends LaunchEngine>(engine: E, settings: PrepareOptions = {}): PreparedEngine<E> {
+  checkEngine(engine, 'prepare');
+  rejectUnknownOptions('prepare', settings, RUNTIME_KEYS);
   const startup = new AbortController();
   const startupCleanup: ClosingFailure[] = [];
   const opening = new Map<Promise<Context>, AbortController>();
   let running: Family | undefined;
   let started: Promise<Family> | undefined;
-  let settings: object | undefined;
   let closing: Promise<void> | undefined;
 
-  const open = async (options: LaunchOptions, checked: CheckedLaunch): Promise<Context> => {
+  const open = async (client: ContextOptions): Promise<Context> => {
     if (closing !== undefined) throw cancelledError();
-    const { signal, storage: _storage, name, options: _profile, cwd: _cwd, ...shared } = options;
-    const requested = obj({ ...shared, cwd: checked.projectRoot });
+    const { signal } = client;
     if (started === undefined) {
-      const resolved = resolveLaunchConfig(engine, shared, checked);
-      settings = snapshotSettings(requested);
-      started = startFamily({ ...shared, signal: startup.signal }, checked, resolved, startupCleanup).then((family) => {
+      const resolved = resolveLaunchConfig(engine, settings, client.storage);
+      started = startFamily(settings, startup.signal, resolved, startupCleanup).then((family) => {
         running = family;
         return family;
       });
-    } else if (!isDeepStrictEqual(settings, requested)) {
-      throw new TestError('INVALID_ARGUMENT', 'launch() on a prepared engine requires the same runtime settings. Only name, options, storage and signal can vary between clients.');
     }
     const startupSignal = signal ? AbortSignal.any([signal, startup.signal]) : startup.signal;
     const family = await withAbort(started, startupSignal, cancelledError);
@@ -137,7 +134,7 @@ export function prepare<E extends LaunchEngine>(engine: E): PreparedEngine<E> {
     const controller = new AbortController();
     const clientSignal = signal === undefined ? controller.signal : AbortSignal.any([controller.signal, signal]);
     const own: ContextLifetime = { dedicated: false };
-    const pending = openClient(family, { storage: checked.storage, name, signal: clientSignal, options: checked.profile }, own);
+    const pending = openClient(family, { ...client, signal: clientSignal }, own);
     opening.set(pending, controller);
     // Until acquisition the caller can leave immediately. The owner still waits for cleanup of a late handle.
     const settled = () => opening.delete(pending);
@@ -170,85 +167,46 @@ export function prepare<E extends LaunchEngine>(engine: E): PreparedEngine<E> {
 }
 
 /** Open one isolated context on a fresh or explicitly shared engine. */
-export function launch<E extends LaunchEngine>(engine: PreparedEngine<E>, options?: LaunchOptions<OptionsOf<NoInfer<E>>>): Promise<Context<E>>;
+export function launch<E extends LaunchEngine>(engine: PreparedEngine<E>, options?: ContextOptions<OptionsOf<NoInfer<E>>>): Promise<Context<E>>;
 export function launch<E extends LaunchEngine>(engine: E, options?: LaunchOptions<OptionsOf<NoInfer<E>>>): Promise<Context<E>>;
 export async function launch(engine: LaunchEngine | PreparedEngine<LaunchEngine>, options: LaunchOptions = {}): Promise<Context> {
   if (typeof engine === 'object' && engine !== null && prepared in engine) {
-    return engine[prepared].open(options, checkLaunch(options));
+    rejectUnknownOptions('launch', options, CLIENT_KEYS);
+    return engine[prepared].open(checkClient(options));
   }
-  checkEngine(engine);
-  const checked = checkLaunch(options);
-  const { name, signal } = options;
-  const family = await startFamily(options, checked, resolveLaunchConfig(engine, options, checked));
-  return openClient(family, { name, signal, storage: checked.storage, options: checked.profile }, { dedicated: true });
+  checkEngine(engine, 'launch');
+  rejectUnknownOptions('launch', options, [...CLIENT_KEYS, ...RUNTIME_KEYS]);
+  const client = checkClient(options);
+  const resolved = resolveLaunchConfig(engine, options, client.storage);
+  const family = await startFamily(options, client.signal ?? NEVER_ABORTS, resolved);
+  return openClient(family, client, { dedicated: true });
 }
 
-/** Copy configuration records without cloning stateful agent executors, models or secret handles. */
-function snapshotSettings(options: LaunchOptions): object {
-  const { app, secrets, agents, cache } = options;
-  return {
-    ...options,
-    ...(app && { app: {
-      ...app,
-      ...(app.basicAuth && { basicAuth: { ...app.basicAuth } }),
-      ...(app.launchArguments && { launchArguments: structuredClone(app.launchArguments) }),
-      ...(app.headers && { headers: { ...app.headers } }),
-      ...(app.permissions && { permissions: structuredClone(app.permissions) }),
-    } }),
-    ...(secrets && { secrets: { ...secrets } }),
-    ...(agents && { agents: Object.fromEntries(Object.entries(agents).map(([name, agent]) => [name, agent && {
-      ...agent,
-      ...(agent.tools && { tools: { ...agent.tools } }),
-      ...(agent.providerOptions && { providerOptions: Object.fromEntries(
-        Object.entries(agent.providerOptions).map(([provider, values]) => [provider, values && { ...values }]),
-      ) }),
-    }])) }),
-    ...(typeof cache === 'object' && { cache: { ...cache } }),
-  };
-}
-
-/** What `launch` reads off its arguments before it opens anything. */
-interface CheckedLaunch {
-  readonly timeout: number | undefined;
-  readonly projectRoot: string;
-  readonly artifactsDir: string | undefined;
-  readonly storage: Blob | undefined;
-  readonly profile: object | undefined;
-}
-
-function checkEngine(engine: unknown): void {
+function checkEngine(engine: unknown, api: 'launch' | 'prepare'): void {
   if (typeof engine !== 'object' || engine === null) {
     const got = typeof engine === 'function' ? 'a function' : engine === null ? 'null' : typeof engine;
-    throw new TestError('INVALID_ARGUMENT', `launch takes an engine as its first argument and got ${got}: call the engine's factory, such as launch(web()) with web from @e2e-dev/web/engine`);
+    throw new TestError('INVALID_ARGUMENT', `${api} takes an engine as its first argument and got ${got}: call the engine's factory, such as ${api}(web()) with web from @e2e-dev/web/engine`);
   }
   const problem = engineProblem(engine);
   if (problem !== undefined) {
-    throw new TestError('INVALID_ARGUMENT', `launch takes an engine as its first argument (${problem})`);
+    throw new TestError('INVALID_ARGUMENT', `${api} takes an engine as its first argument (${problem})`);
   }
 }
 
-function checkLaunch(options: LaunchOptions): CheckedLaunch {
-  rejectUnknownOptions('launch', options, LAUNCH_OPTION_KEYS);
+function checkClient(options: ContextOptions): ContextOptions {
   if (options.name !== undefined) checkContextName(options.name, 'launch()');
   const profile = options.options;
-  if (profile !== undefined) {
-    if (typeof profile !== 'object' || profile === null || Array.isArray(profile)) throw new TestError('INVALID_ARGUMENT', 'launch options must be an object');
+  if (profile !== undefined && (typeof profile !== 'object' || profile === null || Array.isArray(profile))) {
+    throw new TestError('INVALID_ARGUMENT', 'launch options must be an object');
   }
-  if (options.app !== undefined) checkLaunchApp(options.app);
   checkSignal('launch', options.signal);
   // Before anything is prepared: an aborted launch downloads no browser and leases no device.
   if (options.signal?.aborted === true) throw new E2EError('infrastructure', 'CANCELLED', 'launch was cancelled before it started');
-  const timeout = options.timeout;
-  if (timeout !== undefined && (!Number.isInteger(timeout) || timeout <= 0)) {
-    throw new TestError('INVALID_ARGUMENT', 'launch timeout must be a positive integer number of milliseconds');
-  }
   return {
-    timeout,
-    // It throws for a `cwd` that is no path, or a working directory deleted under the process.
-    projectRoot: path.resolve(options.cwd ?? process.cwd()),
-    artifactsDir: options.artifactsDir,
+    name: options.name,
+    signal: options.signal,
     storage: checkStorage('launch', options.storage),
-    profile: profile === undefined ? undefined : snapshotJsonOptions(profile, 'launch options'),
+    options: profile === undefined ? undefined : snapshotJsonOptions(profile, 'launch options'),
   };
 }
 
@@ -289,7 +247,13 @@ interface ContextLifetime {
 type LaunchConfig = { target: ResolvedTarget; config: Omit<ResolvedConfig, 'output'> };
 
 /** Validate storage before memoizing startup or provisioning anything. */
-function resolveLaunchConfig(engine: LaunchEngine, options: LaunchOptions, checked: CheckedLaunch): LaunchConfig {
+function resolveLaunchConfig(engine: LaunchEngine, options: PrepareOptions, storage: Blob | undefined): LaunchConfig {
+  if (options.app !== undefined) checkLaunchApp(options.app);
+  const { timeout } = options;
+  if (timeout !== undefined && (!Number.isInteger(timeout) || timeout <= 0)) {
+    throw new TestError('INVALID_ARGUMENT', 'launch timeout must be a positive integer number of milliseconds');
+  }
+  const projectRoot = path.resolve(options.cwd ?? process.cwd());
   try {
     const env = process.env;
     // Before the engine prepares with it: a failure there can quote a key only this environment holds.
@@ -298,8 +262,10 @@ function resolveLaunchConfig(engine: LaunchEngine, options: LaunchOptions, check
       Object.entries(options.secrets).map(([name, value]) => [name, value === undefined ? env[envName('E2E_SECRET', name)] : value]),
     );
     const { platform } = engine;
-    const declaredApp = checkTargetApp(platform, engine, options.app);
-    const target = { name: platform, platform, engine, app: resolveTargetApp(platform, declaredApp, checked.projectRoot) };
+    // Keep the Secret handle intact while isolating the engine's app data from caller mutations.
+    const { basicAuth, ...app } = options.app ?? {};
+    const declaredApp = checkTargetApp(platform, engine, { ...structuredClone(app), basicAuth });
+    const target = { name: platform, platform, engine, app: resolveTargetApp(platform, declaredApp, projectRoot) };
     const auth = resolveSecrets(secrets === undefined ? {} : { secrets }, env, basicAuthPasswords([target]));
     checkBasicAuthSecrets([target], auth.secrets, auth.credentials);
     const agents = resolveAgents(options.agents, undefined);
@@ -307,14 +273,14 @@ function resolveLaunchConfig(engine: LaunchEngine, options: LaunchOptions, check
       checkPlainTools(agent.tools, `agents.${name}`, (message) => new ConfigurationError('INVALID_CONFIG', message));
     }
     const ci = isCiMode(env);
-    const { cache } = resolveCacheConfig(options.cache ?? 'off', ci, checked.projectRoot, {}, env);
-    if (checked.storage !== undefined) restorableStorage('launch()', checked.storage, target);
+    const { cache } = resolveCacheConfig(options.cache ?? 'off', ci, projectRoot, {}, env);
+    if (storage !== undefined) restorableStorage('launch()', storage, target);
     return {
       target,
       config: {
         ...auth, ...agents, limits: runLimits(agents.agents.values()), ci, cache,
-        projectRoot: checked.projectRoot, artifactStore: undefined, timeout: 120_000, cleanupTimeout: 30_000,
-        launchTimeout: checked.timeout ?? 60_000, actionTimeout: checked.timeout ?? 30_000, assertionTimeout: checked.timeout ?? 5_000,
+        projectRoot, artifactStore: undefined, timeout: 120_000, cleanupTimeout: 30_000,
+        launchTimeout: timeout ?? 60_000, actionTimeout: timeout ?? 30_000, assertionTimeout: timeout ?? 5_000,
       },
     };
   } catch (cause) {
@@ -323,21 +289,21 @@ function resolveLaunchConfig(engine: LaunchEngine, options: LaunchOptions, check
 }
 
 /** Starts the runtime once. Each launch opens its own client. */
-async function startFamily(options: LaunchOptions, checked: CheckedLaunch, { config: resolved, target }: LaunchConfig, ownerErrors?: ClosingFailure[]): Promise<Family> {
+async function startFamily(options: PrepareOptions, signal: AbortSignal, { config: resolved, target }: LaunchConfig, ownerErrors?: ClosingFailure[]): Promise<Family> {
+  const { artifactsDir, timeout, headed, onEvent: listener } = options;
   const cleanup = ownerErrors ?? [];
   const withdrawSecrets = shareLaunchSecrets(resolved.allSecrets);
   try {
-    const { opened, output } = await openWithOutput(checked.artifactsDir === undefined ? undefined : path.resolve(checked.projectRoot, checked.artifactsDir), 'e2e-core-', ({ dir }) => redactOpening(async () => {
+    const { opened, output } = await openWithOutput(artifactsDir === undefined ? undefined : path.resolve(resolved.projectRoot, artifactsDir), 'e2e-core-', ({ dir }) => redactOpening(async () => {
       const config: ResolvedConfig = { ...resolved, output: dir };
-      const listener = options.onEvent;
       // Wrapped once here, where the program's listener enters: a throw or a rejection of an async one is the program's.
       const onEvent = listener === undefined ? undefined : (event: SessionEvent) => tell(listener, event);
       const host = await openCoreHost({
         onStartupCleanup: (error) => cleanup.push(error),
-        config, target, env: process.env, headed: options.headed ?? false,
+        config, target, env: process.env, headed: headed ?? false,
         // Artifact paths must be distinct even across processes sharing an output directory.
         hostId: randomBytes(12).toString('hex'),
-        signal: options.signal ?? NEVER_ABORTS,
+        signal,
         onEvent,
         ...(onEvent === undefined ? {} : { notice: (_target: string, message: string) => onEvent({ type: 'notice', message }) }),
       });
@@ -345,7 +311,7 @@ async function startFamily(options: LaunchOptions, checked: CheckedLaunch, { con
     }));
     return {
       ...opened, output, withdrawSecrets, recordings: storedRecordingsFor(opened.config.cache),
-      timeout: checked.timeout, open: new Set(), lostCleanups: [],
+      timeout, open: new Set(), lostCleanups: [],
     };
   } catch (cause) {
     withdrawSecrets();
@@ -364,9 +330,7 @@ function launchFailure(cause: unknown, cleanup: readonly ClosingFailure[]): Aggr
   return isE2EError(cause) ? Object.assign(failure, { code: cause.code }) : failure;
 }
 
-type Opening = ContextOptions & { readonly options?: object | undefined };
-
-async function openClient(family: Family, options: Opening, own: ContextLifetime): Promise<Context> {
+async function openClient(family: Family, options: ContextOptions, own: ContextLifetime): Promise<Context> {
   family.open.add(own);
   try {
     return await openSession(family, own, options);
@@ -411,7 +375,7 @@ function contextDisposed(): E2EError {
 }
 
 /** Opens the context's session and builds the members its engine supplies. */
-async function openSession(family: Family, own: ContextLifetime, options: Opening): Promise<Context> {
+async function openSession(family: Family, own: ContextLifetime, options: ContextOptions): Promise<Context> {
   const { config, target } = family;
   const { storage, signal = NEVER_ABORTS } = options;
   const close = (): Promise<void> => closeContext(family, own);

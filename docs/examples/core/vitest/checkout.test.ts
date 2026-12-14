@@ -11,13 +11,13 @@ const settings = {
 
 const test = base.extend<{ engine: PreparedEngine<WebEngine> }>({
   engine: [async ({}, use) => {
-    await using engine = prepare(web());
+    await using engine = prepare(web(), settings);
     await use(engine);
   }, { scope: 'file' }],
 });
 
 test('applies-a-coupon', async ({ engine, signal, task }) => {
-  await using context = await launch(engine, { ...settings, name: task.name, signal });
+  await using context = await launch(engine, { name: task.name, signal });
   await context.screen.navigate('/products/A-1001');
   await context.agent.act('add the item to the cart and apply SAVE10');
   await context.screen.getByRole('button', /pay now/i).waitFor();

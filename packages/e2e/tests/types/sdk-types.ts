@@ -2370,7 +2370,11 @@ void (gadgetContext.app.open() satisfies Promise<void>);
 void (gadgetContext.close() satisfies Promise<void>);
 // @ts-expect-error storage restores a Blob storage.get() read, nothing else
 await gadgetContext.storage.set('state');
-await using gadgets = prepare(gadgetEngine);
+await using gadgets = prepare(gadgetEngine, { headed: true });
+// @ts-expect-error Shared settings belong to the owner.
+void launch(gadgets, { headed: true });
+// @ts-expect-error A name identifies one client.
+void prepare(gadgetEngine, { name: 'second' });
 const gadgetSibling = await launch(gadgets, { name: 'second', storage: new Blob(), signal: AbortSignal.timeout(1_000) });
 await gadgetSibling.gadget.poke('typed on a sibling too');
 void (launch(gadgets, { storage: new Blob() }) satisfies Promise<Context<typeof gadgetEngine>>);

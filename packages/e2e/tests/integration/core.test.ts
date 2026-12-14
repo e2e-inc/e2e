@@ -61,12 +61,11 @@ describe('e2e/core', { timeout: 60_000 }, () => {
 
   it('prepares lazily, shares a single start across concurrent launches and owns outstanding contexts', async () => {
     const fake = createFakeEngine({ scene: shop, preparedWorkers: 1 });
-    await using runtime = prepare(fake.engine);
+    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
     expect(fake.events).toEqual([]);
-    const options = { cwd: dir, app: FAKE_APP };
     const [alice, bob] = await Promise.all([
-      launch(runtime, { ...options, name: 'alice' }),
-      launch(runtime, { ...options, name: 'bob' }),
+      launch(runtime, { name: 'alice' }),
+      launch(runtime, { name: 'bob' }),
     ]);
     expect(fake.events.filter((event) => event === 'prepare')).toHaveLength(1);
     expect(fake.stats()).toMatchObject({ starts: 1, opens: 2 });
@@ -76,26 +75,24 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     expect(await bob.screen.getByTestId('sale-price').textContent()).toBe('39,000');
     await bob.close();
     expect(fake.stats()).toMatchObject({ closes: 2, disposes: 0 });
-    const next = await launch(runtime, options);
+    const next = await launch(runtime);
     await next.app.open();
     const closing = runtime.close();
     expect(runtime.close()).toBe(closing);
     await closing;
     await expect(next.screen.getByTestId('sale-price').count()).rejects.toMatchObject({ code: 'CANCELLED' });
-    await expect(launch(runtime, options)).rejects.toMatchObject({ code: 'CANCELLED' });
+    await expect(launch(runtime)).rejects.toMatchObject({ code: 'CANCELLED' });
     expect(fake.stats()).toMatchObject({ starts: 1, opens: 3, closes: 3, disposes: 1 });
     expect(fake.events.filter((event) => event === 'prepare.dispose')).toHaveLength(1);
   });
 
-  it('detects changes to the same app object between launches', async () => {
+  it('rejects shared settings on a prepared launch before starting the runtime', async () => {
     const fake = createFakeEngine();
-    await using runtime = prepare(fake.engine);
-    const app: { url: string } = { ...FAKE_APP };
-    await launch(runtime, { cwd: dir, app });
-    app.url = 'http://127.0.0.1:9/other';
-    await expect(launch(runtime, { cwd: dir, app })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    await launch(runtime, { cwd: dir, app: FAKE_APP });
-    expect(fake.stats()).toMatchObject({ starts: 1, opens: 2 });
+    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
+    await expect(launch(runtime, { app: FAKE_APP } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(fake.events).toEqual([]);
+    await launch(runtime);
+    expect(fake.stats()).toMatchObject({ starts: 1, opens: 1 });
   });
 
   it('snapshots each launch profile before startup and passes it to open', async () => {
@@ -110,18 +107,17 @@ describe('e2e/core', { timeout: 60_000 }, () => {
         dispose: async () => undefined,
       }),
     });
-    await using runtime = prepare(engine);
-    const settings = { cwd: dir, app: FAKE_APP };
+    await using runtime = prepare(engine, { cwd: dir, app: FAKE_APP });
     const options = { viewport: { width: 390, height: undefined }, locale: undefined };
-    const opening = launch(runtime, { ...settings, options });
+    const opening = launch(runtime, { options });
     options.viewport.width = 1200;
     await opening;
-    await expect(launch(runtime, { ...settings, headed: true })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    await launch(runtime, { ...settings, options });
+    await expect(launch(runtime, { headed: true } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await launch(runtime, { options });
     const secret = { ...options, password: secrets.get('PASSWORD') };
-    await expect(launch(runtime, { ...settings, options: secret })).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    await expect(launch(runtime, { options: secret })).rejects.toMatchObject({ code: 'POLICY_DENIED' });
     const invalid = { ...options, list: [undefined] };
-    await expect(launch(runtime, { ...settings, options: invalid })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(launch(runtime, { options: invalid })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(profiles).toStrictEqual([{ viewport: { width: 390 } }, { viewport: { width: 1200 } }]);
   });
 
@@ -253,10 +249,9 @@ test('needs db', async () => {});
   it('keeps the downloads a context reported before it was disposed of, and none the engine reports after', async () => {
     const fake = createFakeEngine();
     const artifactsDir = path.join(dir, 'kept');
-    await using runtime = prepare(fake.engine);
-    const options = { cwd: dir, app: FAKE_APP, artifactsDir };
-    const context = await launch(runtime, options);
-    const sibling = await launch(runtime, options);
+    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP, artifactsDir });
+    const context = await launch(runtime);
+    const sibling = await launch(runtime);
     fake.emit(1, { type: 'download', data: new Blob(['before.txt']), suggestedFilename: 'before.txt' });
     await sibling.close();
     fake.emit(1, { type: 'download', data: new Blob(['after.txt']), suggestedFilename: 'after.txt' });
@@ -364,10 +359,9 @@ test('needs db', async () => {});
   it('cancels only the closing context\'s running calls, each by name at its own line', async () => {
     const slow = gate();
     const fake = createFakeEngine({ scene: shop, onNavigate: (url) => (url.endsWith('/slow') ? slow.promise : undefined) });
-    await using runtime = prepare(fake.engine);
-    const options = { cwd: dir, app: FAKE_APP };
-    const root = await launch(runtime, options);
-    const sibling = await launch(runtime, options);
+    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
+    const root = await launch(runtime);
+    const sibling = await launch(runtime);
     await sibling.screen.navigate('/');
     const missing = sibling.screen.getByRole('button', 'Missing');
     const failed = (call: Promise<unknown>) => call.then(() => undefined, (cause: Error) => cause);
@@ -382,7 +376,7 @@ test('needs db', async () => {});
       expect(failure?.message.endsWith('" was running'), failure?.message).toBe(true);
       expect(failure?.stack).toContain(path.basename(import.meta.filename));
     }
-    const next = await launch(runtime, options);
+    const next = await launch(runtime);
     const open = failed(next.screen.navigate('/slow'));
     const own = failed(root.screen.navigate('/slow'));
     await root.close();
@@ -396,14 +390,13 @@ test('needs db', async () => {});
 
   it('restores a storage Blob across shared and independent runtimes', async () => {
     const fake = createFakeEngine({ scene: shop, storage: true });
-    await using runtime = prepare(fake.engine);
-    const options = { cwd: dir, app: FAKE_APP };
-    const context = await launch(runtime, options);
+    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
+    const context = await launch(runtime);
     const storage = await context.storage.get();
     expect(storage).toBeInstanceOf(Blob);
     expect(new Uint8Array(await storage.arrayBuffer())).toEqual(FAKE_STORAGE);
 
-    const sibling = await launch(runtime, { ...options, storage });
+    const sibling = await launch(runtime, { storage });
     await sibling.storage.set(storage);
     // An engine with no reset cannot clear, and says so with nothing of its own attached.
     await expect(sibling.storage.clear()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
@@ -412,8 +405,8 @@ test('needs db', async () => {});
     expect(fake.restoredStates).toHaveLength(3);
     for (const restored of fake.restoredStates) expect(new Uint8Array(await restored.data.arrayBuffer())).toEqual(FAKE_STORAGE);
     await expect(context.storage.set('saved' as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    await expect(launch(runtime, { ...options, storage: {} as never })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    await expect(launch(runtime, { ...options, nmae: 'second' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(launch(runtime, { storage: {} as never })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(launch(runtime, { nmae: 'second' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 
   it('fails a storage read with the error classified and redacted, carrying no engine cause', async () => {
@@ -437,9 +430,8 @@ test('needs db', async () => {});
     expect(await browser.screen.tree()).toContain(PHONE);
 
     // A context opened before the other launch redacts its values from the moment it declares them; one opened after does too.
-    await using runtime = prepare(createFakeEngine({ scene: showing(`the browser sent ${BROWSER}`) }).engine);
-    const options = { cwd: dir, app: FAKE_APP, secrets: { PHONE } };
-    const phone = await launch(runtime, options);
+    await using runtime = prepare(createFakeEngine({ scene: showing(`the browser sent ${BROWSER}`) }).engine, { cwd: dir, app: FAKE_APP, secrets: { PHONE } });
+    const phone = await launch(runtime);
     expect(await browser.screen.tree()).toContain('the phone sent <secret:PHONE>');
     await phone.screen.navigate('/');
     expect(await phone.screen.tree()).toContain('the browser sent <secret:BROWSER>');
@@ -448,7 +440,7 @@ test('needs db', async () => {});
     expect(failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND', message: expect.stringContaining('<secret:PHONE>'), details: { locator: expect.stringContaining('<secret:PHONE>') } });
     expect(`${failure?.message} ${failure?.stack} ${JSON.stringify((failure as { details?: unknown }).details)}`).not.toContain(PHONE);
 
-    const sibling = await launch(runtime, options);
+    const sibling = await launch(runtime);
     await phone.close();
     expect(await browser.screen.tree()).toContain('the phone sent <secret:PHONE>');
     await sibling.close();
@@ -969,11 +961,10 @@ test('needs db', async () => {});
           },
         };
         const cacheDir = path.join(dir, 'cache');
-        await using runtime = prepare(createFakeEngine({ scene: shop }).engine);
-        const settings = { cwd: dir, app: FAKE_APP, agents: { default: { executor } }, cache: { dir: cacheDir, mode: 'read-write' as const } };
+        await using runtime = prepare(createFakeEngine({ scene: shop }).engine, { cwd: dir, app: FAKE_APP, agents: { default: { executor } }, cache: { dir: cacheDir, mode: 'read-write' as const } });
         const results = [];
         for (let round = 1; round <= 2; round += 1) {
-          const session = await launch(runtime, { ...settings, name: 'custom' });
+          const session = await launch(runtime, { name: 'custom' });
           await session.screen.navigate('/');
           results.push(await session.agent.act('buy the book', { tools: { lookup_item: stepLookup } }));
           await session.screen.getByRole('status', 'Paid').waitFor();
@@ -1009,11 +1000,10 @@ test('needs db', async () => {});
           },
         };
         const cacheDir = path.join(dir, 'cache');
-        await using runtime = prepare(createFakeEngine({ scene: shop }).engine);
-        const settings = { cwd: dir, app: FAKE_APP, agents: { default: { executor } }, cache: { dir: cacheDir, mode: 'read-write' as const } };
+        await using runtime = prepare(createFakeEngine({ scene: shop }).engine, { cwd: dir, app: FAKE_APP, agents: { default: { executor } }, cache: { dir: cacheDir, mode: 'read-write' as const } });
         const results = [];
         for (let round = 1; round <= 2; round += 1) {
-          const session = await launch(runtime, { ...settings, name: 'custom' });
+          const session = await launch(runtime, { name: 'custom' });
           await session.screen.navigate('/');
           results.push(await session.agent.act('buy the book and check it', { tools: { slow_check: slowCheck, fast_check: fastCheck } }));
           await session.screen.getByRole('status', 'Paid').waitFor();
@@ -1340,10 +1330,9 @@ test('needs db', async () => {});
     it('records a flow under its context name and replays it with no model', async () => {
       const brain = scripted();
       const cacheDir = path.join(dir, 'cache');
-      await using runtime = prepare(createFakeEngine({ scene: shop }).engine);
-      const settings = { cwd: dir, app: FAKE_APP, agents: { default: { executor: brain } }, cache: { dir: cacheDir, mode: 'read-write' as const } };
+      await using runtime = prepare(createFakeEngine({ scene: shop }).engine, { cwd: dir, app: FAKE_APP, agents: { default: { executor: brain } }, cache: { dir: cacheDir, mode: 'read-write' as const } });
       for (const round of [1, 2]) {
-        const session = await launch(runtime, { ...settings, name: 'checkout' });
+        const session = await launch(runtime, { name: 'checkout' });
         await session.screen.navigate('/');
         const { agent } = session;
         const result = await agent.act('checkout with the coupon');
@@ -1396,10 +1385,9 @@ test('needs db', async () => {});
       };
       const cacheDir = path.join(dir, 'cache');
       const recordings = () => readdirSync(cacheDir, { recursive: true }).filter((file) => String(file).endsWith('.json'));
-      await using runtime = prepare(createFakeEngine({ scene: shop }).engine);
-      const settings = { cwd: dir, app: FAKE_APP, agents: { default: { executor: flaky } }, cache: { dir: cacheDir, mode: 'read-write' as const } };
+      await using runtime = prepare(createFakeEngine({ scene: shop }).engine, { cwd: dir, app: FAKE_APP, agents: { default: { executor: flaky } }, cache: { dir: cacheDir, mode: 'read-write' as const } });
       const round = async (steps: (agent: Context['agent'], session: Context) => Promise<void>, name = 'checkout') => {
-        const session = await launch(runtime, { ...settings, name });
+        const session = await launch(runtime, { name });
         await session.screen.navigate('/');
         await steps(session.agent, session);
         await session.close();

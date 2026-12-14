@@ -6,10 +6,12 @@
 
 ```ts
 import { launch, prepare } from '@e2e-dev/core';
+import { web } from '@e2e-dev/web/engine';
 
-await using runtime = prepare(web());
-await using alice = await launch(runtime, { app, name: 'alice' });
-await using bob = await launch(runtime, { app, name: 'bob', options: { locale: 'pl-PL' } });
+const app = { url: 'https://shop.example.com' };
+await using runtime = prepare(web(), { app });
+await using alice = await launch(runtime, { name: 'alice' });
+await using bob = await launch(runtime, { name: 'bob', options: { locale: 'pl-PL' } });
 ```
 
 The first launch starts the runtime. Each client closes independently. Closing the runtime closes any remaining clients.
@@ -42,7 +44,7 @@ Configure named agents and replay on `launch()`. Each context records verified s
 | Removed | Use |
 | --- | --- |
 | `Host`, `Session`, `SessionContext`, `SessionControls`, `SessionMembers`, `CoreFixtures` | `Context` |
-| `NewSessionOptions`, `host.newSession()` | `LaunchOptions`, `launch(runtime, options)` |
+| `NewSessionOptions`, `host.newSession()` | `ContextOptions`, `launch(runtime, options)` |
 | `session.saveState()`, `SessionState`, `SessionStateKeyOptions` | `context.storage.get()`, then `launch(engine, { storage })` |
 | `newSession({ state })` | `launch(engine, { storage })` |
 | `SessionState.export({ key })`, `SessionState.import(data, { key })` | the plaintext `Blob`: encrypt it yourself before you write it anywhere. Bytes read back restore with no secrets to redact. |

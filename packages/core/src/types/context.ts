@@ -44,7 +44,9 @@ export interface ContextStorage {
 }
 
 /** Inputs that vary between clients of a prepared engine. */
-export interface ContextOptions {
+export interface ContextOptions<Options extends object = object> {
+  /** Engine-specific settings for this client. */
+  readonly options?: Options | undefined;
   /** Distinguishes replay recordings for different clients. */
   readonly name?: string | undefined;
   /** Storage `context.storage.get()` read on a context of the same engine and app, restored into the new context. */

@@ -13,12 +13,12 @@ type Shop = Context<WebEngine>;
 
 export const test = base.extend<{ shop: Shop }, { engine: PreparedEngine<WebEngine> }>({
   engine: [async ({}, use) => {
-    await using engine = prepare(web());
+    await using engine = prepare(web(), settings);
     await use(engine);
   }, { scope: 'worker' }],
 
   shop: async ({ engine }, use, testInfo) => {
-    await using shop = await launch(engine, { ...settings, name: testInfo.testId });
+    await using shop = await launch(engine, { name: testInfo.testId });
     await shop.app.open();
     await use(shop);
     if (testInfo.status !== testInfo.expectedStatus) {

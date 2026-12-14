@@ -90,12 +90,11 @@ Pass `options` to [`launch`](/reference/core#launch) to override `viewport`,
 import { launch, prepare } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
-await using browser = prepare(web({ locale: 'en-US' }));
 const app = { url: 'https://example.com' };
-await using alice = await launch(browser, { name: 'alice', app });
+await using browser = prepare(web({ locale: 'en-US' }), { app });
+await using alice = await launch(browser, { name: 'alice' });
 await using bob = await launch(browser, {
   name: 'bob',
-  app,
   options: { locale: 'pl-PL', timezoneId: 'Europe/Warsaw', viewport: { width: 390, height: 844 } },
 });
 ```

@@ -5,7 +5,7 @@
  * test runner, `e2e`, is built on it.
  */
 
-export { launch, prepare, type LaunchOptions, type PreparedEngine } from './launch.ts';
+export { launch, prepare, type LaunchOptions, type PrepareOptions, type PreparedEngine } from './launch.ts';
 export { secrets } from '../secrets.ts';
 export type { AgentConfig, AgentsConfig } from '../types/agent-config.ts';
 export type { AppConfig, Secrets, SecretsConfig } from '../types.ts';

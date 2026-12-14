@@ -16,14 +16,27 @@ describe('prepared engine ownership', () => {
     expect(acquired).toBe(false);
   });
 
-  it('pins nested app settings and accepts an unchanged undefined agent', async () => {
-    await using runtime = prepare(defineEngine({ name: 'local', platform: 'local', version: '1' }));
+  it('rejects client options on the owner', () => {
+    const engine = defineEngine({ name: 'local', platform: 'local', version: '1' });
+    expect(() => prepare(engine, { name: 'alice' } as never)).toThrow('name');
+  });
+
+  it('keeps the same app for every client without reading the settings again', async () => {
     const args = ['original'];
-    const options = { app: { launchArguments: args }, agents: { optional: undefined } };
-    await launch(runtime, options);
-    await launch(runtime, { ...options, headed: undefined });
+    const engine = defineEngine({
+      name: 'local', platform: 'local', version: '1',
+      start: async ({ app }) => ({
+        open: async () => {
+          expect(app.declared['launchArguments']).toEqual(['original']);
+          return { dispose: async () => undefined };
+        },
+        dispose: async () => undefined,
+      }),
+    });
+    await using runtime = prepare(engine, { app: { launchArguments: args }, agents: { optional: undefined } });
+    await launch(runtime);
     args[0] = 'changed';
-    await expect(launch(runtime, options)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await launch(runtime);
   });
 
   it.each(['start', 'open'])('cancels an uncooperative %s and disposes the late result once', async (stage) => {
@@ -51,9 +64,9 @@ describe('prepared engine ownership', () => {
           },
         };
       },
-    }));
+    }), { timeout: 2_000 });
     const signal = new AbortController();
-    const opening = expect(launch(runtime, { signal: signal.signal, timeout: 2_000 })).rejects.toMatchObject({ code: 'CANCELLED' });
+    const opening = expect(launch(runtime, { signal: signal.signal })).rejects.toMatchObject({ code: 'CANCELLED' });
     await blocked.promise;
     if (stage === 'open') signal.abort();
     const closing = runtime.close();

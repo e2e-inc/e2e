@@ -45,13 +45,12 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     const defaults = { locale: 'en-US', timezoneId: 'UTC', viewport: { width: 1024, height: 768 } };
     const options = { locale: 'pl-PL', timezoneId: 'Europe/Warsaw', viewport: { width: 390, height: 844 } };
     const engine = web(defaults);
-    await using prepared = prepare(engine);
-    const app = { url };
-    await using alice = await launch(prepared, { name: 'alice', app, options });
-    await expect(launch(prepared, { app, options: { locale: '!!' } })).rejects.toMatchObject({
+    await using prepared = prepare(engine, { app: { url } });
+    await using alice = await launch(prepared, { name: 'alice', options });
+    await expect(launch(prepared, { options: { locale: '!!' } })).rejects.toMatchObject({
       code: 'INVALID_ARGUMENT', message: expect.stringContaining('web launch options'),
     });
-    await using bob = await launch(prepared, { name: 'bob', app });
+    await using bob = await launch(prepared, { name: 'bob' });
     await Promise.all([alice.app.open(), bob.app.open()]);
     const profile = () => ({
       viewport: { width: innerWidth, height: innerHeight },

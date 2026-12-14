@@ -25,7 +25,7 @@ export interface TestContext<Platform extends string = string, Metadata = object
 }
 
 /** What `context.create()` takes. */
-export interface TestContextOptions extends ContextOptions {
+export interface TestContextOptions extends Omit<ContextOptions, 'options'> {
   /**
    * A session a setup test saved, which the context starts from. The test
    * lists it in its `sessions` option, so that setup runs first. Use either

@@ -37,8 +37,8 @@ describe('dispose() with a stalled cache flush', { timeout: 60_000 }, () => {
         },
       } },
     } satisfies LaunchOptions;
-    const runtime = owner === 'runtime' ? prepare(fake.engine) : undefined;
-    const context = runtime ? await launch(runtime, options) : await launch(fake.engine, options);
+    const runtime = owner === 'runtime' ? prepare(fake.engine, options) : undefined;
+    const context = runtime ? await launch(runtime) : await launch(fake.engine, options);
     await context.screen.navigate('/');
     await context.agent.act('checkout with the coupon');
     await context.screen.getByRole('status', 'Paid').waitFor();
