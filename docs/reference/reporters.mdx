@@ -923,8 +923,13 @@ result holds:
 | `error` | The code, message, source line, and assertion details |
 | `failure` | The screen and screenshot artifacts, and any locator candidates |
 | `steps` | The calls that led to the failure. Each step's `events` hold what it did (`engine`), what it polled (`poll`), and where the app went (`navigation`). Agent steps add `cache` and recent model turns. `observationTruncated: true` means at least one semantic observation was incomplete. |
-| `appLog` | What the app logged. Each line's `step` is the `index` of its step, absent before the first step. |
+| `appLog` | Captured app events. Each line's `step` is the `index` of its step, absent before the first step. |
 | `artifacts` | The captured files |
+
+On `web()`, `appLog` captures uncaught exceptions, network failures, and
+console messages from `log`, `info`, `warn`, `error`, and failed `assert` calls.
+It skips other console methods such as `debug` and any console message
+that starts with `Failed to load resource:`.
 
 A serial group's tests have no `attempts` of their own. Their results are in
 `run.serialGroups`, one member for each test in each attempt. A retry the run
