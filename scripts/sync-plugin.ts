@@ -2,7 +2,7 @@
  * Copy the maintained skills into the shared Claude, Codex, Cursor, GitHub
  * Copilot, and Devin plugin. Each skill's agents/openai.yaml and the plugin's assets belong
  * to the plugin; every other skill file, the license, every manifest's version
- * (the runner's, so plugin installs update with each release), the Claude,
+ * (the published runner pinned in the plugin lockfile), the Claude,
  * Cursor, Devin, and Agent Plugins manifests (from Codex's), and mcp.json,
  * which pins the MCP server's `npx` launcher to that version, are generated
  * here. `version-packages` runs it after `changeset version`. Use --check in
@@ -12,7 +12,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import codexManifest from '../plugins/e2e/.codex-plugin/plugin.json' with { type: 'json' };
-import runner from '../packages/e2e/package.json' with { type: 'json' };
+import lock from '../plugins/e2e/package-lock.json' with { type: 'json' };
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const plugin = join(root, 'plugins/e2e');
@@ -80,7 +80,9 @@ for (const skill of skills) {
       if (/^\s*openclaw:/m.test(stripped.slice(0, stripped.indexOf('\n---\n', 4)))) {
         problems.push(`skills/${skill}/SKILL.md: could not strip metadata.openclaw from the plugin copy`);
       }
-      content = Buffer.from(stripped.replace(/^(# .+)$/m, `$1\n\n${consent}`));
+      const bundled = stripped.replace(/\n---\n\n# .+/, `$&\n\n${consent}`);
+      if (bundled === stripped) problems.push(`skills/${skill}/SKILL.md: expected a heading after frontmatter for the consent block`);
+      content = Buffer.from(bundled);
     }
     generated.set(join(plugin, 'skills', skill, relative(source, path)), content);
   }
@@ -94,6 +96,10 @@ for (const skill of skills) {
 /** Serialize a manifest the way the committed files are formatted. */
 const json = (value: unknown) => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
 
+const runner = lock.packages['node_modules/e2e'];
+if (lock.packages[''].dependencies.e2e !== runner.version || !/^\d+\.\d+\.\d+$/.test(runner.version)) {
+  problems.push('plugins/e2e/package-lock.json must pin the exact installed e2e version');
+}
 const versioned = { ...codexManifest, version: runner.version };
 generated.set(join(plugin, '.codex-plugin/plugin.json'), json(versioned));
 generated.set(join(plugin, 'package.json'), json({ name: 'e2e-plugin', private: true, dependencies: { e2e: runner.version } }));

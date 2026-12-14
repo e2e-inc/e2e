@@ -45,8 +45,8 @@ changing app data. Decline or don't answer to keep the task read-only.
 The [e2e-inc/e2e](https://github.com/e2e-inc/e2e) repository is a
 marketplace for Claude Code, Codex, and Cursor. All three marketplace files
 point to `plugins/e2e`, and installation copies this directory into the
-client's cache. Grok Build reads the Claude Code files, and GitHub Copilot
-CLI reads the Claude Code marketplace.
+client's cache. Grok Build and GitHub Copilot CLI can read the Claude Code
+marketplace.
 
 Claude Code:
 
@@ -117,6 +117,8 @@ model: an AI SDK provider key, or a ChatGPT subscription through
 ## MCP server
 
 Claude Code runs the CLI from `package.json` via `.claude-plugin/plugin.json`.
+Grok Build prefers the root `plugin.json`, not Claude's launcher. For MCP in
+Grok, use the pinned `npx` command from `mcp.json` in your client settings.
 In Codex, Cursor, GitHub Copilot and Devin, the
 plugin registers the e2e MCP server as `npx -y e2e@<version> mcp` (from
 `mcp.json`, or Devin's manifest), pinned to the e2e release the plugin version
@@ -148,8 +150,10 @@ Edit skill Markdown in the monorepo's `skills/` directory, then run
 `pnpm plugins:sync`. Commit the generated copies with the source changes.
 `pnpm plugins:check`, also part of `pnpm check` and CI, catches drift.
 
-Release sync pins `package.json`. Once the release is on npm, run
-`npm install --package-lock-only` here and commit `package-lock.json`.
+Keep the plugin on the last published version during release preparation.
+After npm publication, run `npm install --package-lock-only --save-exact e2e@<version>`
+here, then `pnpm plugins:sync` at the repo root. Commit `package.json`,
+`package-lock.json` and the generated manifests and launchers together.
 
 The Codex manifest owns the plugin's metadata. The sync command generates
 the Claude and Cursor manifests from it, the root `plugin.json` that
