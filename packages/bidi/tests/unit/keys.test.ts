@@ -87,4 +87,60 @@ describe('Keyboard', () => {
     await keys.type('ab');
     expect(keys.holds('a')).toBe(false);
   });
+
+  it('batches modifier chords into one input.performActions call and skips modifiers already held', async () => {
+    const sent: unknown[] = [];
+    let receive: (message: string) => void = () => undefined;
+    const transport: BidiTransport = {
+      send: (message) => {
+        const parsed = JSON.parse(message) as { id: number; params: unknown };
+        sent.push(parsed.params);
+        queueMicrotask(() => receive(JSON.stringify({ type: 'success', id: parsed.id, result: {} })));
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const keys = new Keyboard(new BidiConnection(transport), () => 'context');
+    await keys.pressChord('a', ['Control', 'Shift']);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toEqual({
+      context: 'context',
+      actions: [
+        {
+          type: 'key',
+          id: 'e2e-keyboard',
+          actions: [
+            { type: 'keyDown', value: '\uE009' },
+            { type: 'keyDown', value: '\uE008' },
+            { type: 'keyDown', value: 'a' },
+            { type: 'keyUp', value: 'a' },
+            { type: 'keyUp', value: '\uE008' },
+            { type: 'keyUp', value: '\uE009' },
+          ],
+        },
+      ],
+    });
+    await keys.down('Shift');
+    await keys.pressChord('a', ['Control', 'Shift']);
+    expect(sent).toHaveLength(3);
+    expect(sent[2]).toEqual({
+      context: 'context',
+      actions: [
+        {
+          type: 'key',
+          id: 'e2e-keyboard',
+          actions: [
+            { type: 'keyDown', value: '\uE009' },
+            { type: 'keyDown', value: 'a' },
+            { type: 'keyUp', value: 'a' },
+            { type: 'keyUp', value: '\uE009' },
+          ],
+        },
+      ],
+    });
+    expect(keys.holds('Shift')).toBe(true);
+  });
 });

@@ -496,6 +496,87 @@ describe('stableBox', () => {
   });
 });
 
+describe('probeActionable', () => {
+  class FakeActionable extends FakeBox {
+    disabled = false;
+    onScroll: (() => void) | undefined;
+    constructor(owner: FakeDocument) {
+      super(owner);
+      Object.assign(this.computed, { display: 'block', visibility: 'visible' });
+    }
+    closest(selector: string): FakeActionable | null {
+      return selector.includes('button') ? this : null;
+    }
+    hasAttribute(name: string): boolean {
+      return this.attributes.has(name);
+    }
+    matches(selector: string): boolean {
+      return selector === ':disabled' ? this.disabled : false;
+    }
+    contains(other: unknown): boolean {
+      return other === this;
+    }
+    checkVisibility(): boolean {
+      return true;
+    }
+    override getClientRects(): { x: number; y: number; left: number; top: number; right: number; bottom: number; width: number; height: number }[] {
+      const rect = this.getBoundingClientRect();
+      return this.rendered ? [{ x: rect.left, y: rect.top, ...rect }] : [];
+    }
+    override scrollIntoView(): void {
+      super.scrollIntoView();
+      this.onScroll?.();
+    }
+  }
+
+  function stubFrames(): void {
+    vi.stubGlobal('requestAnimationFrame', (callback: () => void) => setTimeout(callback, 0));
+    vi.stubGlobal('cancelAnimationFrame', (id: ReturnType<typeof setTimeout>) => clearTimeout(id));
+  }
+
+  it('does not scroll a disabled element', async () => {
+    stubFrames();
+    const button = new FakeActionable(doc);
+    button.disabled = true;
+    button.rect = { left: 100, top: 2000, width: 40, height: 20 };
+    await expect(nodeOp(asNode(button), 'probeActionable', [true, false])).resolves.toEqual({ ok: false, reason: 'it is disabled' });
+    expect(button.scrolledIntoView).toBe(false);
+  });
+
+  it('re-checks enabled state after scroll and stability settle', async () => {
+    stubFrames();
+    const button = new FakeActionable(doc);
+    button.rect = { left: 100, top: 2000, width: 40, height: 20 };
+    button.onScroll = () => {
+      button.rect = { left: 100, top: 200, width: 40, height: 20 };
+      button.disabled = true;
+    };
+    await expect(nodeOp(asNode(button), 'probeActionable', [true, false])).resolves.toEqual({ ok: false, reason: 'it is disabled' });
+    expect(button.scrolledIntoView).toBe(true);
+  });
+
+  it('clips an oversized element box to the document viewport before hit-testing', async () => {
+    stubFrames();
+    vi.stubGlobal('innerWidth', 200);
+    vi.stubGlobal('innerHeight', 100);
+    const button = new FakeActionable(doc);
+    button.rect = { left: 0, top: 0, width: 200, height: 420 };
+    const hitPoints: [number, number][] = [];
+    Object.assign(doc, {
+      elementFromPoint: (x: number, y: number) => {
+        hitPoints.push([x, y]);
+        return button;
+      },
+    });
+    await expect(nodeOp(asNode(button), 'probeActionable', [true, false])).resolves.toEqual({
+      ok: true,
+      point: { x: 100, y: 50 },
+      box: { x: 0, y: 0, width: 200, height: 420 },
+    });
+    expect(hitPoints).toEqual([[100, 50]]);
+  });
+});
+
 describe('activeUnder', () => {
   it('follows focus into a closed shadow root the preload recorded', () => {
     const host = new FakeHTMLElement('X-FIELD', doc);
