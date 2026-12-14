@@ -832,6 +832,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (box === null) return { ok: false, reason: 'it has no box on screen (hidden, or empty)' };
       if (moving) return { ok: false, reason: 'it is still moving' };
       // Checked again once the box holds still: an app can disable or block the element as it scrolls in or settles.
+      modalState = undefined;
       const settledState = ops.checkEnabled(enabled);
       if (!settledState.ok) return { ok: false, reason: settledState.reason };
       // Clip against the element's own document viewport so oversized or partially scrolled elements inside an iframe hit-test their visible area.
