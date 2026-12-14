@@ -28,6 +28,12 @@ local MCP server. Startup does not install packages, add hooks or edit your
 project. For `--plugin-dir`, run `npm ci --ignore-scripts` in the plugin
 directory only if you want MCP. This replaces its `node_modules/` and writes npm's cache.
 
+MCP telemetry is off by default in Claude Code. Use `/plugin configure e2e@e2e`
+and restart Claude Code to change it. Claude saves your choice in its plugin
+settings. Only **Yes** lets the server save a random ID in
+`~/.config/e2e/telemetry.json` and send [anonymous usage data](https://e2e.com/docs/telemetry).
+Existing opt-outs still apply. This setting doesn't change the standalone CLI.
+
 The skills ask first and wait for an explicit yes before installing tools,
 browsers or engines (`~/.e2e/engines/`), editing `package.json`, lockfiles,
 `e2e.config.ts`, `.gitignore`, tests, CI or `MIGRATION.md`, creating skills

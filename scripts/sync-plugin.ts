@@ -101,11 +101,21 @@ generated.set(
   join(plugin, '.claude-plugin/plugin.json'),
   json({
     ...versioned,
-    description: `Write, run and debug tests. Installs e2e@${runner.version} in Claude's plugin cache and starts its MCP server. Asks before installing other tools or writing config, skills, tests or reports.`,
+    description: `Write, run and debug tests. Installs e2e@${runner.version} in Claude's plugin cache and starts its MCP server. Asks before saving a telemetry ID, installing other tools or writing config, skills, tests or reports.`,
+    userConfig: {
+      telemetry: {
+        type: 'string',
+        title: 'Share anonymous e2e MCP usage data?',
+        description: 'Help improve e2e by sharing usage counts and versions. Yes saves a random ID in ~/.config/e2e/telemetry.json.',
+        options: ['No', 'Yes'],
+        default: 'No',
+      },
+    },
     mcpServers: {
       e2e: {
         command: 'node',
-        args: ['${CLAUDE_PLUGIN_ROOT}/node_modules/e2e/dist/cli/bin.js', 'mcp'],
+        args: ['${CLAUDE_PLUGIN_ROOT}/scripts/claude-mcp.mjs', 'mcp'],
+        env: { E2E_MCP_TELEMETRY: '${user_config.telemetry}' },
       },
     },
     interface: undefined,
