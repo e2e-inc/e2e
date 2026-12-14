@@ -24,7 +24,7 @@ import {
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
 import { REGISTRY_KEY } from '@e2e-dev/dom';
-import { answerOr, answerWithin, type Budget } from './budget.ts';
+import { answerOr, type Budget } from './budget.ts';
 import { closingWindow, WaitEnded, withInputWindow } from './input-window.ts';
 import { isGone, lostFocus, notActionable, stale, unsupported } from './errors.ts';
 import { parseChord, type MouseButton } from './input.ts';
@@ -633,8 +633,7 @@ async function swipe(budget: Budget, tab: Tab, at: ViewportPoint, box: { readonl
   const extent = direction === 'up' || direction === 'down' ? box.height : box.width;
   const distance = Math.max(1, Math.round(extent * WHEEL_SHARE[action.momentum ?? 'none']));
   const [deltaX, deltaY] = direction === 'down' ? [0, distance] : direction === 'up' ? [0, -distance] : direction === 'right' ? [distance, 0] : [-distance, 0];
-  // Let a painted frame commit before wheel input so Firefox's APZ hit-tests the current scroll tree.
-  await answerWithin(tab.call('nextFrame'), budget.deadline.remaining());
+  await tab.syncWheelFrame(budget);
   await budget.send(() => tab.mouse.wheelAt(at.x, at.y, deltaX, deltaY));
   await tab.call('nextFrame').catch(() => undefined);
 }
