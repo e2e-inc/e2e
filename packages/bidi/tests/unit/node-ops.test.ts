@@ -596,16 +596,17 @@ describe('probeActionable', () => {
     Object.assign(checkbox, {
       closest: () => null,
       hasAttribute: () => false,
-      matches: () => false,
+      matches: (selector: string) => selector.includes('input'),
       contains: () => false,
       checkVisibility: () => true,
     });
-    const label = new FakeLabel(doc);
+    const label = new FakeLabelElement(doc);
+    label.control = checkbox;
     label.rect = { left: 100, top: 50, width: 40, height: 20 };
     Object.assign(label, {
       assignedSlot: null,
       parentNode: null,
-      control: checkbox,
+      checkVisibility: () => true,
       closest: (selector: string) => (selector === 'label' ? label : null),
       contains: () => false,
     });
