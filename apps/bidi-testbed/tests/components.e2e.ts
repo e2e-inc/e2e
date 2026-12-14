@@ -107,5 +107,10 @@ test.describe('Shadow DOM, slots, and advanced iframe edge cases', () => {
     // source capture before target scrolling must drop inner-card, not outer-card.
     await screen.getByTestId('nested-offscreen-wrap').dragTo(screen.getByTestId('offscreen-html-drop'));
     await expect(screen.getByRole('status', 'Nested offscreen drag status')).toHaveText('dropped:inner-card');
+
+    // Direct default-draggable <a> pointer card dragged to an offscreen pointer drop zone:
+    // target scrolling during htmlDrag must not leave pointer fallback pressing at stale source coordinates.
+    await screen.getByTestId('direct-pointer-link').dragTo(screen.getByTestId('offscreen-pointer-drop'));
+    await expect(status).toHaveText('dropped-offscreen-direct-pointer-link');
   });
 });

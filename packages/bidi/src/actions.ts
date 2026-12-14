@@ -546,6 +546,7 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
     undefined,
     step.home.context === target.context ? step.home.context : undefined,
     step.home.context === target.context ? step.home.pageId : undefined,
+    () => actionablePoint(step, true),
   );
 }
 
@@ -601,14 +602,24 @@ async function longPress(budget: Budget, tab: Tab, at: ViewportPoint, durationMs
  * nor in Firefox for a paced swipe or inside an iframe. Those events are not
  * trusted, so an app that checks `isTrusted` on them ignores the drop.
  */
-async function drag(budget: Budget, tab: Tab, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number, htmlContext?: string, htmlSourceId?: string): Promise<void> {
+async function drag(
+  budget: Budget,
+  tab: Tab,
+  from: ViewportPoint,
+  target: () => Promise<ViewportPoint>,
+  durationMs?: number,
+  htmlContext?: string,
+  htmlSourceId?: string,
+  reacquireFrom?: () => Promise<ViewportPoint>,
+): Promise<void> {
   const { mouse } = tab;
-  await budget.send(() => mouse.move(from.x, from.y));
+  let start = from;
+  await budget.send(() => mouse.move(start.x, start.y));
   if (htmlContext !== undefined) {
     const fromOffset = htmlContext === tab.context ? { x: 0, y: 0 } : await tab.offsetOf(htmlContext);
     if (fromOffset === undefined) throw stale('the frame the element is in went away');
-    const localFromX = from.x - fromOffset.x;
-    const localFromY = from.y - fromOffset.y;
+    const localFromX = start.x - fromOffset.x;
+    const localFromY = start.y - fromOffset.y;
     // Capture the actual draggable source element before `target()` can scroll a located wrapper offscreen.
     const prepared = await budget.send(() =>
       htmlSourceId === undefined
@@ -629,6 +640,12 @@ async function drag(budget: Budget, tab: Tab, from: ViewportPoint, target: () =>
         await budget.send(() => mouse.move(to.x, to.y));
         return;
       }
+      // `target()` above may have scrolled an offscreen drop zone into view and moved the source away from `start`.
+      // Reacquire the source point before pressing down for the pointer-drag fallback.
+      if (reacquireFrom !== undefined) {
+        start = await reacquireFrom();
+        await budget.send(() => mouse.move(start.x, start.y));
+      }
     }
     // An app that cancels `dragstart` follows the pointer itself (a sortable list), so the drag is the pointer's. The pointer's own
     // drag fires `dragstart` once more, which the app cancels again.
@@ -639,7 +656,7 @@ async function drag(budget: Budget, tab: Tab, from: ViewportPoint, target: () =>
     const to = await target();
     const steps = durationMs === undefined ? 2 : Math.max(2, Math.round(durationMs / FRAME_MS));
     for (let index = 1; index <= steps; index += 1) {
-      await budget.send(() => mouse.move(from.x + ((to.x - from.x) * index) / steps, from.y + ((to.y - from.y) * index) / steps));
+      await budget.send(() => mouse.move(start.x + ((to.x - start.x) * index) / steps, start.y + ((to.y - start.y) * index) / steps));
       if (durationMs !== undefined) await sleep(durationMs / steps, budget.call.signal);
     }
     await budget.send(() => mouse.move(to.x, to.y));

@@ -148,6 +148,7 @@ export function renderComponents({ crossOrigin }) {
       <section class="panel" id="below-fold-cross-section">
         <h2>Below-the-Fold Cross-Origin Iframe</h2>
         <div id="offscreen-html-drop" data-testid="offscreen-html-drop" class="drop-target" style="margin-bottom: 0.75rem;">Offscreen HTML drop zone</div>
+        <div id="offscreen-pointer-drop" data-testid="offscreen-pointer-drop" class="drop-target" style="margin-bottom: 0.75rem;">Offscreen pointer drop zone</div>
         <iframe
           id="cross-below-fold"
           title="Below fold cross-origin frame"
@@ -248,8 +249,11 @@ export function renderComponents({ crossOrigin }) {
           const label = activePointerCard;
           activePointerCard = null;
           const r = linkDrop.getBoundingClientRect();
+          const offR = document.getElementById('offscreen-pointer-drop').getBoundingClientRect();
           if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
             linkStatus.textContent = 'dropped-' + label;
+          } else if (e.clientX >= offR.left && e.clientX <= offR.right && e.clientY >= offR.top && e.clientY <= offR.bottom) {
+            linkStatus.textContent = 'dropped-offscreen-' + label;
           } else {
             linkStatus.textContent = 'missed-' + label;
           }
