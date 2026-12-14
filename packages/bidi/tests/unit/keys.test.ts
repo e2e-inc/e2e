@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { hasKey, Keyboard, parseChord } from '../../src/input.ts';
+import { hasKey, Keyboard, Mouse, parseChord } from '../../src/input.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
 
 /** A keyboard over a connection that answers every command with success. */
@@ -178,5 +178,44 @@ describe('Keyboard', () => {
         ],
       },
     ]);
+  });
+});
+
+describe('Mouse', () => {
+  it('releases modifiers on a failed batched modified click before rethrowing', async () => {
+    const sent: unknown[] = [];
+    let receive: (message: string) => void = () => undefined;
+    const transport: BidiTransport = {
+      send: (message) => {
+        const parsed = JSON.parse(message) as { id: number; params: unknown };
+        sent.push(parsed.params);
+        if (sent.length === 1) {
+          queueMicrotask(() => receive(JSON.stringify({ type: 'error', id: parsed.id, error: 'move target out of bounds', message: 'out of bounds' })));
+        } else {
+          queueMicrotask(() => receive(JSON.stringify({ type: 'success', id: parsed.id, result: {} })));
+        }
+      },
+      onMessage: (handler) => {
+        receive = handler;
+      },
+      onClose: () => undefined,
+      close: () => undefined,
+    };
+    const mouse = new Mouse(new BidiConnection(transport), () => 'context');
+    await expect(mouse.click(9999, 9999, 'left', 1, ['\uE009', '\uE008'])).rejects.toThrow(/out of bounds/);
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual({
+      context: 'context',
+      actions: [
+        {
+          type: 'key',
+          id: 'e2e-keyboard',
+          actions: [
+            { type: 'keyUp', value: '\uE008' },
+            { type: 'keyUp', value: '\uE009' },
+          ],
+        },
+      ],
+    });
   });
 });

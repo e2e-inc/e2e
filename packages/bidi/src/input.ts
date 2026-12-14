@@ -232,7 +232,14 @@ export class Keyboard {
     for (const mod of mods) actions.push({ type: 'keyDown', value: mod });
     actions.push({ type: 'keyDown', value }, { type: 'keyUp', value });
     for (let index = mods.length - 1; index >= 0; index -= 1) actions.push({ type: 'keyUp', value: mods[index]! });
-    await this.send(actions);
+    try {
+      await this.send(actions);
+    } catch (cause) {
+      if (mods.length > 0) {
+        await this.send(mods.toReversed().map((mod): KeyAction => ({ type: 'keyUp', value: mod }))).catch(() => undefined);
+      }
+      throw cause;
+    }
     this.held.delete(value);
   }
 
@@ -314,13 +321,24 @@ export class Mouse {
       for (let index = 0; index < 1 + count * 2; index += 1) keys.push({ type: 'pause', duration: 0 });
       for (let index = modifierValues.length - 1; index >= 0; index -= 1) keys.push({ type: 'keyUp', value: modifierValues[index]! });
       for (let index = 0; index < modifierValues.length; index += 1) steps.push({ type: 'pause', duration: 0 });
-      await this.connection.send('input.performActions', {
-        context: this.context(),
-        actions: [
-          { type: 'key', id: 'e2e-keyboard', actions: keys },
-          { type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: steps },
-        ],
-      });
+      try {
+        await this.connection.send('input.performActions', {
+          context: this.context(),
+          actions: [
+            { type: 'key', id: 'e2e-keyboard', actions: keys },
+            { type: 'pointer', id: 'e2e-mouse', parameters: { pointerType: 'mouse' }, actions: steps },
+          ],
+        });
+      } catch (cause) {
+        // WebDriver BiDi aborts on a failing pointer tick before trailing keyUp ticks run, leaving modifiers held.
+        await this.connection
+          .send('input.performActions', {
+            context: this.context(),
+            actions: [{ type: 'key', id: 'e2e-keyboard', actions: modifierValues.toReversed().map((value): KeyAction => ({ type: 'keyUp', value })) }],
+          })
+          .catch(() => undefined);
+        throw cause;
+      }
     }
     this.x = to.x;
     this.y = to.y;
