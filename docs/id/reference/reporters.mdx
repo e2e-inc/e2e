@@ -661,7 +661,7 @@ type RunEventFact =
   | { type: 'run-error'; error: SerializedError }
   | { type: 'run-interrupted'; mode: 'graceful' | 'forced' }
   | { type: 'run-stopped'; failures; limit }
-  | { type: 'run-finished'; status; exitCode; durationMs?; reportPath?; aiTracePath?; traces? };
+  | { type: 'run-finished'; status; exitCode; durationMs?; reportPath?; aiTracePath?; traces?; systemLoad? };
 ```
 
 - `run-started` muncul pertama. Setelah `run-finished`, hanya dua event yang
@@ -995,6 +995,38 @@ jq '.run.serialGroups[] | (.attempts | map(select(.cutRetry != true)) | last).me
   `run.report` kepada reporter.
 - [Yang diambil oleh run](/reference/config#what-a-run-captures)
   mencantumkan file yang dirujuk oleh `artifacts`.
+
+### Beban sistem
+
+Tersedia mulai `e2e` 0.27.0. Saat tes berjalan, e2e mengambil sampel beban
+mesin. `run.systemLoad` menyimpan hasilnya dan tidak ada jika tidak ada sampel.
+Jika beban cukup tinggi untuk berisiko menyebabkan timeout dan tes flaky,
+`warning` menjelaskan risikonya; ringkasan terminal serta laporan Markdown
+dan HTML menampilkan peringatan yang sama. Kurangi
+[`workers`](/reference/config#workers), [bagi run ke beberapa shard](/ci#sharding),
+atau gunakan mesin yang lebih besar.
+
+```bash
+jq '.run.systemLoad' .e2e/report.json
+```
+
+| Kolom | Isi |
+| --- | --- |
+| `workers` | Jumlah maksimum worker yang berjalan bersamaan |
+| `cpus` | Jumlah CPU yang tersedia untuk run |
+| `samples` | Jumlah sampel saat tes berjalan |
+| `saturatedPercent` | Persentase sampel saat mesin jenuh, 0–100 |
+| `peakCpuPercent` | Penggunaan CPU tertinggi, 0–100 |
+| `peakEventLoopDelayMs` | Keterlambatan p99 event loop tertinggi per sampel, dalam milidetik |
+| `peakMemoryPercent` | Penggunaan memori tertinggi, 0–100, jika diketahui |
+| `peakCgroupThrottledPercent` | Persentase periode kuota CPU yang terkena throttling, dalam kontainer dengan kuota CPU |
+| `warning` | Alasan beban berisiko menyebabkan kegagalan, maksimal 1024 karakter. Tidak ada jika tidak berisiko. |
+
+[Laporan gabungan](#merged-shard-reports) mempertahankan `systemLoad` setiap
+shard pada `run.merge.shards`. Penggabungan hasil run ulang `--last-failed`
+mempertahankan `systemLoad` dari hasil lulus sebelumnya jika memberi
+peringatan dan run ulang tidak.
+
 
 ## Dampak `--reporter` pada objek reporter
 

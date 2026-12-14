@@ -182,8 +182,9 @@ pilihan terakhir. Proses instalasi dapat mengubah lockfile, termasuk di CI.
 | Dibuat | Isi |
 | --- | --- |
 | `package.json` | Jika belum ada, dibuat sebagai paket ESM privat; jika sudah ada, hanya dependensi dan skrip yang belum tersedia yang ditambahkan. Paket terkait (`@e2e-dev/core`, `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/electron`, `@e2e-dev/desktop`) menggunakan rentang versi caret dari rilis yang sama dengan CLI, atau versi tersebut secara persis jika CLI merupakan prarilis. Skrip `test:e2e` yang menjalankan `e2e run` juga ditambahkan jika belum ada. |
-| `e2e.config.ts` | Satu target untuk setiap engine yang dipilih, dengan aplikasi di dalam `app`. Playwright membaca `APP_URL` (default `http://localhost:3000`) ke `app.url` dan menampilkan `app.command` sebagai komentar. Untuk aplikasi Next.js atau Vite, `app.url` dan `app.command` ditetapkan sebagai gantinya; lihat [Aplikasi Next.js](#nextjs-apps) dan [Aplikasi Vite](#vite-apps). Pada iOS, Mobile menetapkan `app: { bundleId: 'Settings' }`; pada Android, `com.android.settings`; serta `workers: 1`. Desktop menetapkan `app: { bundleId: 'com.apple.calculator' }`. Jika menggunakan gateway, `agents.default` bernilai `{ model, system }`. |
-| `tests/example.e2e.ts` | Hanya dibuat bersama konfigurasi baru. Berisi tes pembuka aplikasi yang berhasil pada halaman apa pun, serta tes agent yang dikomentari. Untuk pengaturan perangkat, isinya berupa pemeriksaan Settings; untuk desktop, pemeriksaan Calculator. Jika beberapa engine dipilih, satu file dibuat untuk tiap engine, misalnya `tests/web.e2e.ts` dan `tests/electron.e2e.ts`. Setiap tes menetapkan `platforms` ke platform targetnya sendiri agar target lain melewatinya. |
+| `e2e.config.ts` | Mulai `e2e` 0.27.0, dibuat dengan `defineConfig` dan satu target untuk setiap engine yang dipilih, dengan aplikasi di dalam `app`. Playwright membaca `APP_URL` (default `http://localhost:3000`) ke `app.url` dan menampilkan `app.command` sebagai komentar. Untuk aplikasi Next.js atau Vite, `app.url` dan `app.command` ditetapkan sebagai gantinya; lihat [Aplikasi Next.js](#nextjs-apps) dan [Aplikasi Vite](#vite-apps). Pada iOS, Mobile menetapkan `app: { bundleId: 'Settings' }`; pada Android, `com.android.settings`; serta `workers: 1`. Desktop menetapkan `app: { bundleId: 'com.apple.calculator' }`. Jika menggunakan gateway, `agents.default` bernilai `{ model, system }`. |
+| `tests/e2e-fixtures.ts` | Hanya dibuat bersama konfigurasi baru. Memanggil [`createTest(config)`](/reference/test#createtest) pada `../e2e.config.js` lalu mengekspor `test`, `describe`, `beforeEach`, `afterEach`, `beforeAll`, dan `afterAll` dengan tipe dari target dan service konfigurasi. Tersedia mulai `e2e` 0.27.0. |
+| `tests/example.e2e.ts` | Hanya dibuat bersama konfigurasi baru. Mengimpor `test` dari `./e2e-fixtures.js` dan `expect` dari `e2e`. Berisi tes pembuka aplikasi yang berhasil pada halaman apa pun, serta tes agent yang dikomentari. Untuk pengaturan perangkat, isinya berupa pemeriksaan Settings; untuk desktop, pemeriksaan Calculator. Jika beberapa engine dipilih, satu file dibuat untuk tiap engine, misalnya `tests/web.e2e.ts` dan `tests/electron.e2e.ts`. Setiap tes menetapkan `platforms` ke platform targetnya sendiri agar target lain melewatinya. |
 | `.gitignore` | Menambahkan `node_modules/`, `.e2e/results/`, `.e2e/cache/`, `.e2e/sessions/`, `.e2e/report.json`, `.e2e/ai-trace.json`, `.e2e/timings.json`, `.e2e/junit.xml`, `.e2e/summary.md`, `.e2e/ctrf.json`, `.e2e/logs/`, dan `.e2e/videos/`. Cache hanya disertakan dalam commit jika dipilih; lihat [menyertakan cache pemutaran ulang dalam commit](/cache#commit-the-replay-cache). |
 | `.agents/skills/e2e/`, `.claude/skills/e2e/` | `SKILL.md` dan satu file `references/<topic>.md` untuk tiap topik `e2e guide`. Jika keduanya dipilih, direktori Claude Code menjadi symlink relatif (`../../.agents/skills/e2e`) ke salinan tersebut. |
 | `AGENTS.md`, `CLAUDE.md` | Menambahkan baris `End-to-end tests use e2e; read .agents/skills/e2e/SKILL.md before writing or running one.` ke `AGENTS.md` jika skill dipasang di `.agents/skills/`, dan baris yang sama dengan `.claude/skills/e2e/SKILL.md` ke `CLAUDE.md` jika dipasang di `.claude/skills/`. File dibuat jika belum ada; isi file yang sudah ada selain baris tersebut tidak diubah. Keduanya tidak disentuh jika menggunakan `--skills none`. |
@@ -629,8 +630,8 @@ Guide for e2e 0.24.0, but package.json declares e2e 0.23.0 and no installed copy
 
 ##### Plugin dan registri skill
 
-Plugin e2e memasang skill `e2e`, `create-verification-skill`, dan
-`migrate-to-e2e` di berbagai proyek, bukan paket npm. Repositori e2e
+Plugin e2e memasang skill `e2e`, `create-verification-skill`,
+`migrate-to-e2e`, dan `desktop-computer-use` di berbagai proyek, bukan paket npm. Repositori e2e
 merupakan marketplace plugin untuk Claude Code dan Codex, serta Grok Build
 yang membaca file Claude Code. Cursor memuat plugin dari folder plugin lokal.
 
@@ -686,6 +687,7 @@ Ketiga skill juga diterbitkan di [ClawHub](https://clawhub.ai/) dengan nama
 openclaw skills install @e2e/e2e
 openclaw skills install @e2e/create-verification-skill
 openclaw skills install @e2e/migrate-to-e2e
+openclaw skills install @e2e/desktop-computer-use
 ```
 
 ```bash Hermes
@@ -848,13 +850,13 @@ File tes, direktori, atau pola glob relatif terhadap root proyek:
 | Opsi | Deskripsi |
 | --- | --- |
 | `--headed` | Menampilkan antarmuka jika engine mendukungnya. |
-| `--device <name>` | Simulator, emulator, atau ponsel yang digunakan target mobile terpilih untuk run ini, menggantikan opsi `device`-nya: nama perangkat, UDID simulator, atau serial emulator (`emulator-5554`). Berlaku pada satu target terpilih yang dapat menggunakan perangkat; target terpilih lain (`web()` atau target dengan perangkat yang disewa provider) tetap berjalan sesuai konfigurasi. Jika beberapa target terpilih dapat menggunakan perangkat, pilih satu dengan `--target`, atau run gagal dengan `TARGET_REQUIRED`. Jika tidak ada target yang dapat menggunakannya, hasilnya `UNSUPPORTED_CAPABILITY`. `e2e login --device` adalah flag yang berbeda. |
+| `--device <name>` | Perangkat yang digunakan semua target mobile untuk run ini, menggantikan opsi `device`: nama perangkat, UDID simulator, atau serial emulator (`emulator-5554`). Nilainya mengatur [`E2E_DEVICE`](/reference/environment#engines), yang dibaca setiap target `mobile()`; target lain (`web()` atau target dengan perangkat sewaan provider) tetap berjalan sesuai konfigurasi. Semua target mobile terpilih membacanya, baik iOS maupun Android, jadi jika beberapa target mobile dipilih, gunakan `--target` untuk memilih satu. Contohnya, target Android dengan nama simulator tidak akan menemukan perangkat dan run gagal. `launch(mobile())` di dalam tes juga membacanya, tetapi berjalan dalam sesi tersendiri: agent-device tidak akan memakai perangkat milik run, sehingga `--device` akan gagal jika tidak ada perangkat bebas, dan tanpa flag itu akan mengambil perangkat bebas lain. `context.create()` mengambil perangkat bebas lain dari opsi `device` target atau perangkat yang sudah boot. Mulai `e2e` 0.27.0; sebelumnya flag ini hanya diterapkan pada satu target terpilih dan dalam kondisi lain menghasilkan `TARGET_REQUIRED` atau `UNSUPPORTED_CAPABILITY`. `e2e login --device` adalah flag berbeda. |
 | `--agent <names>` | Menjalankan tes yang tidak dipatok sekali untuk setiap agent terpilih; nama dipisahkan koma atau flag diulang. Default: `default`. Untuk tes dengan `{ agent }`, nama yang sama-sama dipilih akan digunakan jika ada; jika tidak, nama milik tes dipertahankan. Nama yang tidak dikenal menghasilkan `INVALID_CONFIG`. |
 | `--retries <n>` | Menggantikan `config.retries`; bilangan bulat 0–10. Default: nilai konfigurasi. |
 | `--workers <n>` | Menggantikan `config.workers`; bilangan bulat 1–1024. Default: nilai konfigurasi. |
 | `--fully-parallel` | Menjalankan tes dalam satu file secara paralel pada setiap target, mengesampingkan [`fullyParallel`](/reference/config#fullyparallel) di konfigurasi dan target. |
 | `--action-timeout <ms>` | Menggantikan [`actionTimeout`](/reference/config#actiontimeout) untuk run ini; bilangan bulat 1–2147483647. Nilai lain menghasilkan kesalahan penggunaan dengan kode keluar 2. Default: nilai konfigurasi atau `30000`. Nilai `timeout` milik pemanggilan tetap diutamakan. |
-| `--assertion-timeout <ms>` | Menggantikan [`assertionTimeout`](/reference/config#assertiontimeout) untuk run ini; bilangan bulat 1–2147483647. Nilai lain menghasilkan kesalahan penggunaan dengan kode keluar 2. Default: nilai konfigurasi atau `5000`. Nilai `timeout` milik matcher tetap diutamakan. |
+| `--assertion-timeout <ms>` | Menggantikan [`expect.timeout`](/reference/config#expect-timeout) untuk run ini; bilangan bulat 1–2147483647. Nilai lain menghasilkan kesalahan penggunaan dengan kode keluar 2. Default: nilai konfigurasi atau `5000`. Nilai `timeout` milik matcher tetap diutamakan. |
 | `--max-failures <n>` | Menghentikan run setelah sejumlah tes ini (minimal 1) gagal atau kehabisan waktu. Tes yang sedang berjalan di worker lain berakhir dengan status `interrupted`. Tes yang belum dimulai, termasuk sisa file yang tesnya mencapai batas, dilewati dengan penyebab `failure-limit` dan alasan `run stopped after 3 failures (--max-failures 3)`. Kode keluarnya 1, mengikuti kode kegagalan, bukan 130. |
 | `--max-duration <ms>` | Mengganti [`maxDuration`](/reference/config#maxduration) untuk satu run; bilangan bulat 1–2147483647. Default: nilai konfigurasi. Kode keluarnya 1, bukan 130. |
 | `--repeat-each <n>` | Menjalankan setiap tes terpilih sebanyak jumlah yang ditentukan, minimal 1 kali. Default: `1`. Setiap eksekusi menjadi hasil tersendiri, dengan `repeat` dari 0 sampai `n - 1` dan `id` masing-masing. Reporter list memberi judul `(repeat #1)`, `(repeat #2)`, dan menyimpan artefaknya dalam direktori `repeat-<n>`. Tes penyiapan dijalankan sekali. Jika cache pemutaran ulang aktif, eksekusi pertama merekam dan sisanya memutar ulang; tambahkan `--no-cache` agar model dipanggil setiap kali. Ringkasan `list` menambahkan baris `Repeats` (`1 of 2 tests passed all 5 runs`) dan satu baris untuk setiap tes yang tidak lulus di semua eksekusi, dengan menyebut eksekusi yang gagal. Halaman `markdown` menampilkan rekap yang sama. |
@@ -1071,7 +1073,7 @@ Setiap run yang mencapai tahap tes menulis file berikut di
 Run yang berhenti sebelum tes dimulai tidak menulis file tersebut dan
 membiarkan file dari run sebelumnya tetap ada. Kondisi ini mencakup error
 konfigurasi atau pengumpulan, `NO_TESTS`, `NO_LAST_RUN`,
-`UNSUPPORTED_ARTIFACT`, perintah aplikasi yang gagal dijalankan, dan
+perintah aplikasi yang gagal dijalankan, dan
 interupsi. Pesan error ditampilkan di terminal dan tercermin pada kode keluar.
 Jika `junit.xml`, `summary.md`, atau `ctrf.json` tidak dapat ditulis, satu
 baris pesan ditampilkan di stderr; hal itu bukan error run.

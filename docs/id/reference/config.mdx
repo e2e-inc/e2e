@@ -571,6 +571,7 @@ targets: [
 | Opsi | Tipe | Default |
 | --- | --- | --- |
 | [`url`](#url) | `string` | - |
+| [`basicAuth`](#basicauth) | `{ username: string; password: string \| Secret }` | - |
 | [`bundleId`](#bundleid) | `string` | - |
 | [`appPath`](#apppath) | `string` | - |
 | [`linkBase`](#linkbase) | `string` | - |
@@ -593,8 +594,8 @@ menyebutkan target yang bermasalah. Target yang memiliki `app` memerlukan
   `app.url` serta `app.permissions`. Jika keduanya diberikan, target akan
   meluncurkan build `appPath`, yang bundle ID-nya harus sama dengan
   `bundleId`.
-- `app.linkBase` memerlukan engine yang dapat membuka tautan, seperti
-  `mobile()`.
+- `app.linkBase` digunakan oleh `mobile()`; engine `web()`, `bidi()`,
+  `electron()`, dan `desktop()` menolaknya.
 - Kunci yang tidak dikenal di `app` atau `app.command` menghasilkan saran
   nama yang mungkin dimaksud.
 
@@ -630,7 +631,38 @@ url: 'http://localhost:3000',
 | `INVALID_APP_URL` | Port `0` pada host selain `127.0.0.1` atau `[::1]`, termasuk `localhost`. |
 | `INVALID_APP_URL` | URL `file:` memiliki host atau menunjuk direktori. |
 | `INVALID_CONFIG` | `url` dengan port `0` tidak memiliki proses yang akan dijalankan (tidak ada `app.command`). |
-| `INVALID_CONFIG` | URL `file:` pada target `web()` dengan provider browser, `connect`, `headers`, atau `basicAuth`, atau pada engine yang tidak mendeklarasikan `fileApps`. |
+| `INVALID_CONFIG` | URL `file:` pada target `web()` dengan provider browser, `connect`, `headers`, atau `basicAuth`, atau pada engine yang [menolak file](/reference/engine#validate). |
+
+#### `basicAuth`
+
+Tersedia mulai `e2e` 0.27.0 dan `@e2e-dev/web` 0.18.0. Rilis sebelumnya
+menerimanya pada engine sebagai `web({ basicAuth })`; sekarang konfigurasi
+tersebut menghasilkan `INVALID_CONFIG`.
+
+Kredensial HTTP Basic untuk origin `url`. Browser mengirimkannya sebagai
+jawaban atas tantangan `401` dari origin tersebut.
+
+```ts
+import { secrets } from 'e2e';
+
+app: {
+  url: 'https://staging.example.com',
+  basicAuth: { username: 'staging', password: secrets.get('stagingPassword') },
+},
+```
+
+- `password` berupa string atau handle [`secrets.get(name)`](#secrets-get).
+  String biasa didaftarkan sebagai secret `<target>.basicAuth.password`,
+  sehingga disamarkan seperti secret yang dikonfigurasi.
+- Engine menerima password setelah diresolusikan saat context tes dibuka.
+  Kredensial base64 pada header `Authorization` yang dihasilkan juga
+  disamarkan.
+- [`web()`](/reference/web#basicauth) mengirimkannya, termasuk ke origin yang
+  ada dalam `credentialOrigins`. `bidi()` menolaknya.
+
+| Melempar | Kondisi |
+| --- | --- |
+| `INVALID_CONFIG` | Tidak ada `url`, URL menggunakan `file:`, `username` kosong atau berisi `:`, `password` kosong, ada kunci yang tidak dikenal, nama `secrets.get()` tidak memiliki entri `secrets`, atau password biasa terlalu pendek untuk disamarkan. |
 
 #### `bundleId`
 
@@ -643,7 +675,7 @@ bundleId: 'com.example.app',
 ```
 
 Tautan tidak valid dan menghasilkan `INVALID_CONFIG`: tes membuka tautan
-dengan `device.openLink`.
+dengan `context.openLink`.
 
 #### `appPath`
 
@@ -671,28 +703,31 @@ linkBase: 'shopapp://', // app.open('/orders/42') opens shopapp://orders/42
 
 - Satu garis miring menggabungkan base dengan path; garis miring tidak
   ditambahkan setelah skema saja (`shopapp://`).
-- Tautan absolut yang diberikan ke `app.open` dibuka sebagaimana adanya,
-  termasuk skema app kustom. Tautan `file:`, `data:`, `javascript:`,
-  `view-source:`, `blob:`, dan `filesystem:` menghasilkan `POLICY_DENIED`.
-- Tanpa `linkBase`, `app.open()` pada perangkat meluncurkan app dan tidak
-  menerima path (`APP_URL_REQUIRED`).
+- Tautan absolut yang diberikan ke `app.open` hanya dibuka jika memakai
+  `http:`, `https:`, atau skema milik link base; skema lain menghasilkan
+  `POLICY_DENIED`. Untuk tautan app lain, gunakan
+  [`context.openLink`](/reference/mobile#openlink).
+- Tanpa `linkBase`, `app.open()` di perangkat meluncurkan app, sedangkan
+  `app.open(path)` memerlukan URL web; path menghasilkan `APP_URL_REQUIRED`.
 
 | Error | Kondisi |
 | --- | --- |
-| `INVALID_CONFIG` | Engine tidak membuka tautan (target `web()`), nilai bukan URL absolut atau skema, memiliki query atau fragmen (termasuk `?` atau `#` kosong), diawali atau diakhiri spasi, atau menggunakan skema `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, atau `filesystem:`. |
-| `POLICY_DENIED` | `app.open` menerima tautan absolut dengan salah satu skema tersebut. |
+| `INVALID_CONFIG` | Engine tidak membuka tautan (target `web()`), target mendeklarasikan `app.url`, nilai bukan URL absolut atau skema, memiliki query atau fragmen (termasuk `?` atau `#` kosong), diawali atau diakhiri spasi, atau menggunakan skema terlarang. |
+| `POLICY_DENIED` | `app.open` menerima skema selain `http:`, `https:`, atau skema link base, atau tautan berisi kredensial (`user:pass@`). |
 
 #### `identity`
 
 Identitas stabil yang menjadi kunci untuk entri cache pemutaran ulang dan sesi.
 
 ```ts
-identity: 'checkout-web', // default: the URL's origin and base path, else bundleId, else appPath
+identity: 'checkout-web', // default: the URL's origin and base path (a file: URL whole), else bundleId, else appPath
 ```
 
-Atur nilai stabil agar entri dapat digunakan ulang di antara URL pratinjau
-atau path build berversi. Dengan [port bebas](#free-ports), nilai default
-diturunkan dari `:0` yang dideklarasikan, bukan port yang dipilih run.
+URL `file:` tidak memiliki origin, jadi identitas default-nya adalah URL
+secara keseluruhan. Atur nilai stabil agar entri dapat digunakan ulang di
+antara URL pratinjau atau path build berversi. Dengan [port bebas](#free-ports),
+nilai default diturunkan dari `:0` yang dideklarasikan, bukan port yang
+dipilih run.
 
 <Note>
 App yang berbeda harus memiliki identitas berbeda. Identitas yang sama akan
@@ -805,7 +840,12 @@ command: {
 | `reuseExisting` | `true` | `false` |
 
 - `executable` dicari melalui `PATH` dan tidak pernah diinterpretasikan oleh
-  shell.
+  shell. Di Windows native, ini biasanya mengecualikan `npm`, `npx`, dan
+  `pnpm`: ketiganya dipasang sebagai shim perintah `.cmd` yang hanya berjalan
+  melalui shell. `executable: 'npm'` gagal dengan `spawn npm ENOENT`,
+  sedangkan `'npm.cmd'` gagal dengan `spawn EINVAL`. Jalankan server dengan
+  `node` dan skripnya, misalnya `executable: 'node', args: ['server.mjs']`,
+  atau gunakan WSL seperti pada [quickstart](/quickstart).
 - `args` diteruskan apa adanya. `{port}` dalam `args` dan nilai `env` diganti
   dengan port dari `url`.
 - `cwd` dihitung relatif terhadap root proyek.
@@ -821,8 +861,8 @@ command: {
   `{ services }`, dengan nilai [`services`](#services) yang sama seperti di
   tes (misalnya `env: ({ services }) => ({ EMAIL_API_URL: services.email.url })`).
   Fungsi dipanggil setelah services dimulai dan sebelum perintah app mana pun:
-  sekali per run, sekali per sesi `e2e mcp`, sekali per host `openHost`, dan
-  sekali untuk semua target yang menggunakannya bersama. Nilai baliknya
+  sekali per run, sekali per sesi `e2e mcp`, dan sekali untuk semua target
+  yang menggunakannya bersama. Nilai baliknya
   diperlakukan seperti objek `env`.
 - Jika `reuseExisting` digunakan saat proses sudah berjalan, fungsi tetap
   dipanggil, tetapi proses tersebut tidak menerima variabel hasilnya dan
@@ -919,16 +959,17 @@ app: { url: pathToFileURL('dist/index.html').href },
   menyimpan screenshot.
 - `command` yang menyertai file memerlukan `readyUrl` karena file tidak
   merespons pemeriksaan URL.
-- Target `web()` dengan provider browser atau `connect` menolak file ini.
-  Engine hanya membuka file app jika
-  [mendeklarasikan dukungan tersebut](/reference/engine#capabilities).
+- Target `web()` dengan provider browser atau `connect` menolaknya, begitu
+  juga semua engine bawaan lainnya. Mulai `e2e` 0.27.0, core menerima app
+  file untuk semua engine, lalu engine [menolaknya](/reference/engine#validate)
+  jika tidak dapat membukanya. Sebelumnya core menolaknya kecuali engine
+  mendeklarasikan dukungan `fileApps`.
 - Rekaman `agent.act` menggunakan path absolut file sebagai kunci, sehingga
   hanya dapat diputar ulang jika file berada di path tersebut.
 
-[`headers`](/reference/web#headers) dan [`basicAuth`](/reference/web#basicauth)
-engine browser dibatasi lebih ketat: hanya pada origin `url` (skema, host,
-dan port, termasuk port bebas run) serta origin yang Anda cantumkan. Lihat
-[kredensial request](/reference/security#request-credentials).
+[`headers`](/reference/web#headers) dan `app.basicAuth` dibatasi pada origin
+`url` (skema, host, dan port, termasuk port bebas run) serta origin yang
+Anda cantumkan. Lihat [kredensial request](/reference/security#request-credentials).
 
 #### Port yang tersedia
 
@@ -977,7 +1018,7 @@ mengganti direktori ini untuk satu run.
 | `videos/<session>/` | Rekaman sesi [`e2e mcp`](/reference/mcp#recording) |
 
 - Run yang berhenti sebelum tes dimulai tidak menulis apa pun di sini:
-  `NO_TESTS`, error pengumpulan, `UNSUPPORTED_ARTIFACT`, `NO_LAST_RUN`,
+  `NO_TESTS`, error pengumpulan, `NO_LAST_RUN`,
   perintah app yang gagal dimulai, atau interupsi. Hanya
   `since-last-run.json` yang tetap ditulis. `report.json`, `ai-trace.json`,
   dan `results/` dari run sebelumnya tetap seperti semula sehingga
@@ -1216,8 +1257,7 @@ merekam video, sebelum tes apa pun dimulai:
   lalu menjalankan target tersebut tanpa video.
 - Jika diatur pada target atau tes yang berjalan di target tersebut, mode
   wajib didukung. Target dengan engine yang tidak dapat merekam akan
-  menggagalkan run dengan `UNSUPPORTED_ARTIFACT`, menyebut target dan, jika
-  pengaturan berasal dari tes, nama tesnya.
+  ditolak saat konfigurasi divalidasi.
 
 Hanya mode yang merekam minimal satu percobaan yang diperhitungkan: run yang
 semua tesnya menggunakan `off` atau mode percobaan ulang dengan `retries: 0`
@@ -1400,7 +1440,17 @@ membawa prompt sendiri.
 Tool proyek dari `defineTool` (`e2e/agent`), tersedia bersama tool bawaan.
 
 ```ts
-tools: { lookupOrder },
+tools: {
+  lookupOrder,
+  readInbox: ({ services }) =>
+    defineTool(
+      tool({
+        inputSchema: z.object({ address: z.string() }),
+        execute: async ({ address }) => (await services.email.received(address)).length,
+      }),
+      { mutates: false },
+    ),
+},
 ```
 
 `tools` bersama `executor` menghasilkan `INVALID_CONFIG`: executor memiliki
@@ -1594,8 +1644,6 @@ Siklus hidup service:
   perintah app berhenti.
 - `e2e mcp`: services dimulai bersama sesi pertama pada file konfigurasi dan
   dihentikan saat sesi terakhir pada file itu ditutup.
-- `openHost`: services dimulai saat host dibuka dan dihentikan dalam
-  `host.close()`.
 
 Jika service gagal dimulai, service yang sudah dimulai akan dihentikan.
 Entri bernilai `undefined` tidak memulai apa pun dan nilainya dalam tes juga
@@ -1734,30 +1782,24 @@ await screen.getByLabel('API key').fill(secrets.get('apiKey'));
   menghapusnya dari log, trace, serta laporan.
 - Nama yang tidak dikonfigurasi melempar `SECRET_UNAVAILABLE`.
 
-#### Secret dalam opsi engine
+#### Secret dalam `app.basicAuth`
 
-Saat `e2e.config.ts` dievaluasi, sebelum run dimulai, `secrets.get(name)`
-mengembalikan referensi berdasarkan nama yang dapat disimpan sebagai opsi
-konfigurasi engine.
+Password pada `app.basicAuth`, baik berupa handle `secrets.get(name)` maupun
+string biasa, bukan pengisian field. Sebelum `e2e` 0.27.0, opsi ini berada
+pada `web()`.
 
 ```ts
-engine: web({ basicAuth: { username, password: secrets.get('previewPassword') } }),
+app: { url, basicAuth: { username, password: secrets.get('previewPassword') } },
 ```
 
-- Engine harus mendeklarasikan referensi tersebut. Jika tidak ada entri
-  `secrets` dengan nama itu, pemuatan konfigurasi gagal dengan
-  `INVALID_CONFIG`. Password kredensial tidak dapat digunakan: deklarasikan
-  nilai yang diperlukan opsi engine di bawah `secrets`.
-- Engine menyelesaikan nilai saat setiap percobaan dimulai, jadi provider
-  dijalankan lagi setiap kali. Nilainya lalu ditambahkan ke daftar penyamaran
-  percobaan. Nilai dikirim ke engine, bukan ke halaman, sehingga tidak
-  memiliki pembatasan screenshot seperti pengisian field.
-- Referensi bukan nilainya. Jika diubah menjadi string (template literal,
-  `String()`, `+`, `JSON.stringify`), pemanggilan menghasilkan
-  `INVALID_CONFIG`. Referensi di entri `args` atau nilai `env` pada
-  `app.command` juga tidak valid karena hanya menerima string dan placeholder.
-  Baca sendiri dari `process.env` nilai string yang dibutuhkan, seperti
-  kunci API app.
+- Runner menyelesaikan password di host saat context tes dibuka dan
+  meneruskannya ke engine.
+- Nilainya didaftarkan untuk penyamaran beserta bentuk turunannya. String
+  biasa didaftarkan saat konfigurasi dimuat sebagai
+  `<target>.basicAuth.password`. Untuk Basic auth, bentuk turunannya adalah
+  nilai base64 `user:password` pada header `Authorization`.
+- Password tidak dikirim ke halaman. Nilainya disamarkan dari laporan,
+  `screen-at-failure.txt`, halaman trace, dan pesan error engine.
 
 ### cache
 
@@ -1845,8 +1887,7 @@ cache: { strict: true }, // default: false
 - `agent.assert`, `agent.waitFor`, dan `agent.extract` tetap memanggil model.
 - Strict hanya berlaku pada alur yang menggunakan cache. `e2e explore`,
   sesi `e2e mcp` (kecuali [`open_session {test}`](/reference/mcp#running-a-test)),
-  dan sesi `openHost` tidak menggunakan cache, sehingga `agent.act` tetap
-  berjalan langsung di sana.
+  sehingga `agent.act` tetap berjalan langsung di sana.
 - [Executor](/executors) dengan `cache: 'off'` membuat langkah `act` gagal
   dengan `REPLAY_MISSING`.
 
@@ -2062,9 +2103,9 @@ export interface E2EConfig<Services = Readonly<Record<string, unknown>>> {
     toPass?: PassOptions;
     toHaveScreenshot?: Pick<ScreenshotOptions, 'threshold' | 'maxDiffPixels' | 'maxDiffPixelRatio'>;
   };
-  /** The older spelling of `expect.timeout`. */
+  /** @deprecated Use `expect.timeout`. */
   assertionTimeout?: number;
-  /** The older spelling of `expect.toPass`. */
+  /** @deprecated Use `expect.toPass`. */
   toPass?: PassOptions;
   cleanupTimeout?: number;
   retries?: number;
@@ -2078,7 +2119,7 @@ export interface E2EConfig<Services = Readonly<Record<string, unknown>>> {
   output?: string;
   snapshotPathTemplate?: string;
   reporters?: readonly (BuiltinReporter | Reporter)[];
-  agents?: Readonly<Record<string, AgentConfig | undefined>>;
+  agents?: Readonly<Record<string, AgentConfig<Services> | undefined>>;
   filters?: readonly TestFilter[];
   services?: Readonly<Record<string, Service | undefined>>;
   cache?: CacheMode | CacheConfig;
@@ -2227,11 +2268,19 @@ export interface AgentOptions {
   providerOptions?: Readonly<Record<string, ProviderOptions[string] | undefined>>;
 }
 
-export type AgentConfig = AgentOptions &
+export type AgentToolFactory<Services = Readonly<Record<string, unknown>>> = (
+  context: { readonly services: Services },
+) => AgentTool;
+
+export type AgentToolEntry<Services = Readonly<Record<string, unknown>>> =
+  | AgentTool
+  | AgentToolFactory<Services>;
+
+export type AgentConfig<Services = Readonly<Record<string, unknown>>> = AgentOptions &
   (
     | {
         system?: string;
-        tools?: Readonly<Record<string, AgentTool | undefined>>;
+        tools?: Readonly<Record<string, AgentToolEntry<Services> | undefined>>;
       }
     | {
         executor: StepExecutor;
@@ -2267,6 +2316,7 @@ interface TestFilterCandidate {
   readonly titlePath: readonly string[];
   readonly tags: readonly string[];
   readonly setupFile?: string;
+  readonly setupFiles?: readonly string[];
 }
 
 interface TestFilterContext {

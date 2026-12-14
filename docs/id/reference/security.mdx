@@ -16,11 +16,11 @@ merinci aturan yang diterapkan oleh kode.
 | [Pemanggilan tool](#tool-calls) | Tool bawaan dan tool proyek, ID node |
 | [Penolakan kebijakan](#policy-denials) | Pemanggilan yang gagal dengan `POLICY_DENIED` |
 | [Navigasi](#navigation) | Skema URL untuk setiap titik masuk |
-| [Kredensial permintaan](#request-credentials) | `headers`, `basicAuth` |
+| [Kredensial permintaan](#request-credentials) | `headers`, `app.basicAuth` |
 | [Pemeriksaan situs](#site-check) | Frame anak |
 | [Pengisian secret](#secret-fills) | `type_secret`, `fill(secret)` |
 | [Screenshot setelah secret diisi](#screenshots-after-a-secret-fill) | Cakupan penyamaran |
-| [Secret di opsi engine](#secrets-in-engine-options) | `basicAuth` dan opsi engine lainnya |
+| [Secret dalam `app.basicAuth`](#secrets-in-app-basicauth) | Kata sandi HTTP Basic app |
 | [Penyamaran](#redaction) | Input model, laporan, unduhan, keluaran |
 | [Batas penyamaran](#where-redaction-stops) | Nilai yang diubah, video, `command.log` |
 | [Unduhan](#downloads) | File yang disajikan aplikasi |
@@ -106,15 +106,15 @@ Pemanggilan berikut gagal dengan `POLICY_DENIED`.
 
 | Titik masuk | Menerima | Menolak |
 | --- | --- | --- |
-| `app.open`, `browser.goto`, kata kerja agent `navigate` | `http:`, `https:`, dan `about:blank` persis | Semua skema lain |
+| `app.open`, `context.goto`, kata kerja agent `navigate` pada target browser | `http:`, `https:`, dan `about:blank` persis; agent menolak URL berkredensial. Engine menegakkannya | Semua skema lain |
 | Fixture [`request`](/reference/request) | `http:` dan `https:`, tanpa kredensial di URL | Semua skema lain, termasuk `about:blank` |
 | `app.open(path)` pada target perangkat dengan `app.linkBase` | Tautan hasil penggabungan atau tautan absolut: skema khusus aplikasi, `http:`, atau `https:` | `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:` |
-| `device.openLink` | URL absolut apa pun: skema khusus aplikasi, `http:`, atau `https:` | `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:` |
+| `context.openLink` | URL absolut apa pun: skema khusus aplikasi, `http:`, atau `https:` | `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:` |
 | `device.openApp`, tool `open_app` | ID aplikasi | Tautan |
 | Browser yang dibuka `e2e login` | `http:` dan `https:` | Semua skema lain; tautan dicetak agar Anda membukanya sendiri |
 
 - Runner tidak memeriksa ulang pengalihan dan tidak menyambungkan diri ke
-  halaman popup. Daftarkan `browser.onDialog` untuk menangani dialog browser.
+  halaman popup. Daftarkan `context.onDialog` untuk menangani dialog browser.
 - Pada target file, tautan atau skrip di halaman tetap dapat membawa browser ke
   file apa pun yang dapat dibacanya. Observasi model, layar trace, atau teks
   layar bukti kegagalan tidak diambil di sana. Pembacaan langsung oleh tes
@@ -142,7 +142,7 @@ oleh `credentialOrigins`.
 | Opsi | Dikirim ke |
 | --- | --- |
 | `headers` | Setiap permintaan yang dimulai dari origin yang diizinkan |
-| `basicAuth` | Respons atas challenge `401` dari origin yang diizinkan |
+| `app.basicAuth` | Respons atas challenge `401` dari origin yang diizinkan |
 
 - Port lain pada host yang sama, subdomain, dan host saudara di domain bersama
   seperti `vercel.app` merupakan origin berbeda. Permintaan yang dimulai dari
@@ -167,7 +167,11 @@ oleh `credentialOrigins`.
 
 Observasi tidak menyertakan frame anak dari situs lain maupun frame `data:`.
 Engine browser membandingkan nama host tanpa daftar public suffix, sehingga
-domain hosting bersama seperti `vercel.app` dianggap satu situs.
+domain hosting bersama seperti `vercel.app` dianggap satu situs. Pada target
+dengan `app.url` file (yang tidak memiliki site), hanya frame yang ditampilkan
+browser sebagai kosong atau `srcdoc` yang dibaca. Pemeriksaan juga memastikan
+URL frame tetap sesuai setelah dibaca, sehingga frame yang berpindah ke file
+lain tetap dikecualikan.
 
 ### Pengisian secret
 
@@ -207,10 +211,11 @@ model juga menerima gambar tersebut. Gunakan kredensial tes dan perlakukan
 screenshot seperti [video](#where-redaction-stops).
 </Warning>
 
-### Secret di opsi engine
+### Secret dalam `app.basicAuth`
 
-Secret yang digunakan pada opsi engine, misalnya
-`web({ basicAuth: { password: secrets.get(name) } })`, bukan pengisian secret.
+Password pada `app.basicAuth`, baik handle `secrets.get(name)` maupun string
+biasa, bukan pengisian secret. Sebelum `e2e` 0.27.0, opsi ini berada di
+`web()`.
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -220,20 +225,23 @@ import { web } from '@e2e-dev/web';
 export default {
   targets: [
     {
-      engine: web({
+      engine: web(),
+      app: {
+        url: 'https://staging.example.com',
         basicAuth: { username: 'preview', password: secrets.get('previewPassword') },
-      }),
-      app: { url: 'https://staging.example.com' },
+      },
     },
   ],
   secrets: { previewPassword: () => process.env.PREVIEW_PASSWORD ?? '' },
 } satisfies E2EConfig;
 ```
 
-- Runner meresolusikannya pada host saat setiap attempt dimulai.
-- Runner mendaftarkan nilainya untuk disamarkan, beserta nilai turunan yang
-  dibuat engine darinya. Untuk basic auth, nilainya berupa `user:password`
-  dalam format base64 pada header `Authorization`.
+- Runner meresolusikan password di host saat context setiap tes dibuka, lalu
+  meneruskan nilainya ke engine.
+- Nilai didaftarkan untuk penyamaran beserta bentuk turunannya. String biasa
+  didaftarkan saat konfigurasi dimuat sebagai `<target>.basicAuth.password`.
+  Untuk Basic auth, bentuk turunannya adalah nilai base64 `user:password`
+  pada header `Authorization`.
 - Nilai tersebut disamarkan dari laporan, `screen-at-failure.txt`, halaman
   trace, konten yang dibaca model dan sesi `e2e mcp`, serta unduhan teks.
 - Screenshot dan piksel yang dilihat model tetap aktif. Jika halaman
@@ -271,7 +279,7 @@ agent bawaan, serta tujuan `e2e explore`.
 | Keluaran konfigurasi | Keluaran yang dicetak saat konfigurasi dimuat ditampilkan setelah pemuatan selesai. Jika pemuatan gagal, keluaran tersebut ditahan. |
 | Panjang minimum | Nilai statis yang lebih pendek dari 6 karakter menghasilkan `INVALID_CONFIG`. Provider yang mengembalikan nilai sependek itu menyebabkan pengisian gagal. |
 | Assertion | Tidak terpengaruh. Penyamaran hanya mengubah hal yang dilaporkan runner. |
-| Entri cache | Nilai secret dan bagian nilai yang terpotong tidak pernah disimpan di dalamnya. |
+| Entri cache | e2e menyamarkan secret yang sudah diketahui ketika langkah direkam. Nilai yang baru diketahui kemudian dapat tetap tercatat di cache. |
 
 ### Kunci provider
 
@@ -387,9 +395,10 @@ Seberapa dalam batas itu bergantung pada mesin dan prosesnya.
 Runner memindai unduhan teks UTF-8 (`.txt`, `.csv`, `.json`, `.html`, atau
 `.htm`) jika sesi mengetahui secret aplikasi atau [kunci provider](#provider-keys).
 Jika hanya kunci provider yang diketahui, file hingga 16 MiB akan dipindai.
-Pemindaian berjalan setelah file disimpan, sehingga pembacaan tepat setelah
-`waitForDownload` dapat melihat byte aslinya. Pemindaian mengganti hal berikut
-dengan `<secret:name>`:
+Pemindaian dilakukan pada salinan untuk laporan. File yang dikembalikan
+`waitForDownload` tetap milik tes: byte aslinya dipertahankan dan file dihapus
+saat context browser tes ditutup. Pemindaian mengganti hal berikut dengan
+`<secret:name>`:
 
 - setiap kemunculan utuh suatu nilai;
 - untuk secret, rangkaian minimal 8 karakter dari nilainya, baik spasinya
@@ -423,6 +432,18 @@ secret tanpa enkripsi, tetapi tetap diautentikasi.
 Runner menolak sesi yang tidak valid, kedaluwarsa, tidak tersedia, atau tidak
 cocok. Lihat [error sesi](/reference/errors).
 
+`Blob` dari [`context.storage.get()`](/core#keep-a-signed-in-state) menyimpan
+isi storage dalam teks biasa. Dalam satu proses, context yang memulihkannya
+melalui `storage.set()`, `create({ storage })`, atau `launch({ storage })`
+menyamarkan nilai secret yang diketahui context pembaca, serta menolak blob
+dari engine, versi engine, atau app lain (`SESSION_MISMATCH`) dan blob yang
+kedaluwarsa (`SESSION_EXPIRED`). Hanya objek `Blob` yang sama membawa secret,
+identitas, dan waktu kedaluwarsa; byte blob tidak memuat informasi itu. Salinan
+(`blob.slice()`, `new Blob([blob])`) atau blob yang disimpan ke disk lalu
+muat ulang akan memulihkan tanpa pemeriksaan tersebut. Jika app menampilkan
+nilai tersimpan, berikan secret itu juga ke context pemulih. Tersedia mulai
+`@e2e-dev/core` 0.27.0.
+
 ### Kepercayaan cache
 
 Entri cache memutar ulang tindakan tanpa model dan tidak ditandatangani.
@@ -432,7 +453,9 @@ Entri cache memutar ulang tindakan tanpa model dan tidak ditandatangani.
 | Validasi | Setiap entri divalidasi sebelum digunakan. Entri yang tidak valid dianggap cache miss. |
 | Nama file | Hash dari kunci yang diharapkan. File yang lebih besar dari 1 MiB ditolak. |
 | Kunci | Konteks agent hanya disimpan sebagai hash teksnya yang sudah disamarkan. |
-| Isi | Tindakan dan ringkasan tersamar. Pemutaran ulang hanya menjalankan tindakan. Nilai lain yang diketik disimpan apa adanya. |
+| Isi | Tindakan dan ringkasan tersamar. Replay hanya menjalankan tindakan dan pemanggilan tool baca-saja. Nilai non-secret yang diketik disimpan apa adanya, termasuk nilai yang diketik agent dari keluaran tool baca-saja. Pemanggilan tool proyek baca-saja menyimpan nama tool, input, dan hash SHA-256 tanpa salt dari keluarannya, bukan keluarannya. Hash tanpa salt memungkinkan keluaran pendek seperti kode enam digit ditebak dengan mencoba semua nilai. Langkah yang memutar ulang tool tersebut tidak menyimpan ringkasan agent dan memakai ringkasan umum. Jika input sebelum tool berjalan atau keluarannya saat selesai memuat secret yang diketahui, rekaman terputus dan hanya mempertahankan tindakan sebelumnya. |
+| Tool proyek | Replay hanya menjalankan tool baca-saja yang masih didefinisikan oleh langkah, tanpa `needsApproval` atau `toModelOutput`. Input divalidasi terhadap skema sebelum dipanggil. Jika input atau output berisi secret terkonfigurasi, e2e tidak menyimpannya dan menyerahkan langkah kepada agent. Lihat [Cached runs](/tools#cached-runs). Tersedia mulai `e2e` 0.27.0. |
+| Input tool | Sebelum `execute`, e2e memvalidasi input tersimpan terhadap `inputSchema`, lalu meneruskannya tanpa perubahan. Pengedit cache dapat memilih input apa pun yang diterima skema; saat hand-off, keluaran tool diteruskan ke agent. Tinjau perubahan entri cache committed seperti kode tes. |
 | Pengisian secret | Nama secret disimpan dan pengisian harus diizinkan ulang saat diputar ulang. |
 | Agent | Entri yang direkam satu agent tidak pernah diputar ulang untuk agent lain. |
 | Layar awal | Entri yang tidak dimulai dengan navigasi hanya diputar ulang pada rute tempat entri direkam: path dan query yang sama, dengan mengabaikan ID yang dibuat otomatis. Rute pada origin aplikasi cocok di setiap deployment yang berbagi `app.identity`. Rute pada origin lain tetap terikat ke origin tersebut. Lihat [Caching](/cache). |
@@ -458,7 +481,7 @@ konfigurasikan.
 | `ai-trace.json` | Semua pemanggilan model kecuali milik filter tes; diaktifkan dengan `--ai-trace`. Prompt yang disimpan sama dengan prompt tersamar yang dilihat model. Byte gambar inline diganti dengan ukuran file. | as the prompt |
 | `sessions/<runId>/` | Sesi terenkripsi yang dihapus saat pembersihan. | encrypted |
 | `videos/<session>/*.webm`, `*.mp4` | Video yang direkam sesi `e2e mcp` dengan `start_recording`, disimpan sampai Anda menghapusnya. Tidak pernah diteruskan ke `artifacts.store`. | none |
-| `cache.dir` (default `.e2e/cache/`) | Entri cache pemutaran ulang. | secret-free by construction |
+| `cache.dir` (default `.e2e/cache/`) | Entri cache pemutaran ulang. | Secret yang diketahui saat direkam |
 | Path di `command.log` | stdout dan stderr aplikasi Anda, apa adanya. Harus berada di dalam root proyek. | none |
 
 `artifacts.store` menerima byte setiap artefak saat dihasilkan, setelah
@@ -503,3 +526,20 @@ aplikasi Anda dapat membuat koneksi tambahan.
 | `e2e mcp` | Menggunakan stdio dan otorisasi tindakan yang sama dengan run tes. Secara bawaan, maksimal empat sesi terbuka ([`--max-sessions`](/reference/mcp), dari 1 sampai 16). Sesi yang menganggur ditutup. `open_session {engine}` memuat paket terinstal yang disebut agent dan memanggil ekspor yang disebutnya. Kode tersebut berjalan dengan kewenangan penuh server, seperti impor konfigurasi. `engine` hanya boleh menyebut paket, bukan path atau URL; server tidak menginstal apa pun. |
 | `e2e explore` | Menawarkan semua kredensial terkonfigurasi pada setiap langkah. Explorer melihat nama akun dan nama pengguna. Kata sandi tetap berupa handle dan memerlukan engine yang mendukung pengisian sensitif; tanpa dukungan itu, explorer melewatinya. Jika tidak ada kredensial, explorer mungkin mencoba login menggunakan kredensial tes rekaan yang diketik sebagai teks biasa. |
 | `e2e explore --changed-since` | Mengirim pesan commit, nama file yang berubah, dan patch commit sejak basis ke model, dipotong agar muat di konteks. Pada job GitHub Actions `pull_request` atau `pull_request_target`, atau pipeline merge request GitLab, judul dan deskripsi pull request juga dikirim. File yang tidak diubah commit, misalnya file yang dibuat CI, dan perubahan lokal setelah commit hanya disebutkan namanya; isinya tidak dibaca. Nilai secret yang diberikan konfigurasi sebagai string, beserta rangkaian minimal 8 karakter darinya, disamarkan. Nilai dari provider secret dan secret yang di-commit ke repositori tetapi tidak disebut konfigurasi akan diterima model. |
+
+### Aplikasi desktop yang dilampirkan
+
+[`desktop({ attach: true })`](/reference/desktop#attach) memungkinkan sesi
+atau tes mengendalikan salinan app macOS yang sudah Anda jalankan. Sebelum
+`@e2e-dev/desktop` 0.2.0, hanya sesi `e2e mcp` tanpa tes yang dapat
+melakukannya.
+
+| Aturan | Rincian |
+| --- | --- |
+| Siapa yang dapat melampirkan | Worker macOS dengan target `attach: true`, dalam sesi `e2e mcp` atau run tes. Pada Windows worker gagal dimulai dengan `INVALID_CONFIG`. Tes yang dilampirkan membaca dan mengubah data salinan app, jadi jangan jalankan di CI. |
+| Salinan yang dipilih | Hanya app yang Anda jalankan. Salinan yang diluncurkan run atau sesi e2e lain membawa token peluncuran dan engine tidak akan melampirkannya, karena run tersebut akan menutupnya saat selesai. |
+| Keluar | Engine tidak menutup app yang dilampirkan. Penutupan sesi membiarkannya tetap terbuka, `context.closeApp()` menghasilkan `UNSUPPORTED_CAPABILITY`, dan tidak ada catatan peluncuran untuk dibersihkan oleh run berikutnya. |
+| Environment | Salinan mempertahankan environment saat Anda menjalankannya. Environment run tidak diteruskan, jadi [aturan environment](/reference/desktop#environment) tidak berlaku. |
+| Argumen peluncuran | App yang sudah berjalan tidak dapat menerima `launchArguments` target. Karena itu `app.open()` menghasilkan `INVALID_STATE`, alih-alih mengendalikan salinan dengan konfigurasi berbeda. |
+| Input model | Sama seperti app yang diluncurkan: tree tersamar dan screenshot dengan field aman disamarkan atau tidak disertakan. Konten lain yang terlihat app, seperti pesan dan dokumen Anda, dikirim ke provider model. |
+| Pengisian secret | Diizinkan seperti pada sesi lain. Lihat [pengisian secret](#secret-fills). |

@@ -122,7 +122,7 @@ open_session {target: "web", headed: true}
 | `target` | string | tidak | Target yang dibuka. Jika tidak diisi, gunakan `--target`, lalu satu-satunya target. |
 | `config` | string (path) | tidak | Konfigurasi untuk sesi ini, berupa path absolut atau relatif terhadap direktori kerja server (`cwd` dalam konfigurasi MCP klien). Jika tidak diisi, gunakan `--config`, lalu pencarian konfigurasi standar `e2e run`. |
 | `headed` | boolean | tidak | `true` menampilkan browser atau simulator sesi ini, `false` menyembunyikannya. Jika tidak diisi, sesi mengikuti `--headed`. |
-| `path` | string | tidak | Path pada URL app yang dibuka sebagai pengganti root, misalnya `/settings/members`. Sesi dibuka pada halaman itu. Tidak dapat digunakan bersama `test`. |
+| `path` | string | tidak | URL app atau path pada perangkat yang dibuka sebagai pengganti root, misalnya `/settings/members`. Pada perangkat, path dibuka di bawah [`app.linkBase`](/reference/config#linkbase). Sesi dibuka pada halaman tersebut. Tidak dapat digunakan bersama `test`. |
 | `test` | string | tidak | Satu tes yang dijalankan pertama, dengan format seperti argumen posisi `e2e run`. Sesi berhenti di tempat tes berhenti. Lihat [Menjalankan tes](#running-a-test). |
 | `engine` | string or object | tidak | Engine sesi dalam direktori tanpa file konfigurasi, berupa nama paket atau `{package, export, options}`. Lihat [Tanpa konfigurasi](#without-a-config). |
 | `app` | object | tidak | App yang diuji untuk sesi `engine`, ditulis seperti [`app`](/reference/config#the-app-under-test) suatu target. |
@@ -290,8 +290,8 @@ call {tool: "run_code", args: {code: "const rows = screen.getByRole('listitem');
 
 | Input | Fungsi |
 | --- | --- |
-| `code` | Isi fungsi async. `screen`, `app`, `expect`, `credentials`, `secrets`, `services`, `console`, dan fixture engine (`browser`, `device`, `desktop`, atau `electron`) tersedia dalam cakupan, termasuk pada sesi yang dilampirkan ke tes tertahan. |
-| `timeout` | Opsional. Waktu tunggu default setiap aksi atau matcher pada `screen`, dalam milidetik, dari 1 hingga 120000. |
+| `code` | Isi fungsi async. `screen`, `app`, `expect`, `credentials`, `secrets`, `services`, `console`, dan `context` dengan anggota engine tersedia langsung, termasuk pada sesi yang dilampirkan ke tes tertahan. Tersedia mulai `e2e` 0.27.0; sebelumnya fixture engine seperti `browser`, `device`, `desktop`, atau `electron` tersedia. Nama lama masih didukung dan deprecated; baris tes yang dicatat memakai `context.<method>()`. |
+| `timeout` | Opsional. Waktu tunggu default tiap aksi atau matcher pada `screen`, dalam milidetik, dari 1 hingga 120000. |
 
 ```txt
 Returned: [12.5,18,24]
@@ -344,7 +344,7 @@ Test lines: 2, 1 failed.
   default. Nilai `timeout` di opsi barisnya sendiri akan menggantikannya.
   Tanpa `timeout`, setiap aksi menunggu 5000 ms atau menggunakan nilai yang
   lebih singkat dari [`actionTimeout`](/reference/config#actiontimeout) atau
-  [`assertionTimeout`](/reference/config#assertiontimeout) konfigurasi. `app`
+  [`expect.timeout`](/reference/config#expect-timeout) konfigurasi. `app`
   dan fixture engine menunggu seperti dalam tes.
 - `await import()` menerima modul bawaan Node atau path absolut file. Path
   relatif dicari dari lokasi instalasi e2e, bukan dari proyek.
@@ -434,7 +434,7 @@ Viewport yang disamarkan dalam bentuk gambar.
 
 | Argumen | Tipe | Deskripsi |
 | --- | --- | --- |
-| `path` | `string` | Opsional. Juga menyimpan screenshot sebagai file PNG, dengan path relatif terhadap root proyek, lalu mengembalikan path absolutnya. Path di luar proyek, file tersembunyi, atau file di dalam direktori tersembunyi menghasilkan `POLICY_DENIED`. |
+| `path` | `string` | Opsional. Juga menyimpan screenshot sebagai file PNG, dengan path relatif terhadap root proyek, lalu mengembalikan path absolutnya. Path absolut mengikuti ejaan path oleh filesystem. Path di luar proyek, file tersembunyi, atau file dalam direktori tersembunyi menghasilkan `POLICY_DENIED`; path yang tidak dapat diresolusikan filesystem (symlink loop atau direktori tidak dapat dibaca) menghasilkan `INVALID_ARGUMENT`. |
 
 ```json
 { "tool": "screenshot", "args": { "path": "screenshots/checkout.png" } }
@@ -613,11 +613,14 @@ ulang.
 Di direktori tanpa file konfigurasi, `open_session` memerlukan `engine`.
 Sesi memiliki satu target pada engine tersebut. Semua pengaturan lain
 menggunakan nilai default, sehingga sesi tidak memiliki kredensial, secret,
-atau tool proyek.
+atau tool proyek. Mulai `e2e` 0.27.0, instruksi server juga memberi tahu agent
+bahwa ia dapat membuka app desktop dengan cara ini, sehingga permintaan
+seperti “buka kalkulator” diteruskan ke `e2e mcp` tanpa perlu skill khusus.
 
 ```txt
 open_session {engine: "@e2e-dev/web", app: {url: "http://localhost:3000"}}
 open_session {engine: {package: "@e2e-dev/mobile", options: {platform: "ios"}}, app: {bundleId: "com.example.app"}}
+open_session {engine: "@e2e-dev/desktop", app: {bundleId: "com.apple.calculator"}}
 ```
 
 Untuk memberikan opsi atau menyebut ekspor tertentu, tulis `engine` sebagai
@@ -764,7 +767,7 @@ disimpan di latar belakang. Runner mencatat path hasil penyimpanan atau error
 yang terjadi.
 Server MCP mencatat hasil yang sama jika masih terhubung.
 
-[`run_code`](#run_code) menggunakan fixture engine pada app milik tes yang
+[`run_code`](#run_code) menggunakan anggota engine pada context tes yang
 ditahan, seperti kode di sesi biasa. Jadi, `activate()` pada jendela desktop
 mengubah jendela yang dibaca tes setelah dilanjutkan.
 
@@ -798,7 +801,7 @@ On screen, closest to what the locator asked for:
   dalam badan tes tidak memilih apa pun.
 - **Yang dijalankan.** Hook `beforeAll` tes, fixture `test.extend()`-nya,
   hook `beforeEach`, dan badan tes, dengan fixture, locator, `expect`,
-  `timeout`, `actionTimeout`, dan `assertionTimeout` yang sama seperti pada
+  `timeout`, `actionTimeout`, dan `expect.timeout` yang sama seperti pada
   run. Sesi tidak membuka URL app atau meluncurkan app yang dipatok terlebih
   dahulu; tes akan membuka app sendiri.
 - **Titik berhenti.** Pada kegagalan pertama atau akhir badan tes. Tidak ada

@@ -1,21 +1,21 @@
 ---
 title: "@e2e-dev/core"
-description: "Referensi API @e2e-dev/core yang mencakup launch, host, sesi, status tersimpan, dan createAgent untuk program yang mengendalikan browser, perangkat, atau aplikasi Mac tanpa test runner."
+description: "Referensi API @e2e-dev/core: launch, context, penyimpanan, secret, dan agent untuk program yang mengendalikan browser, perangkat, atau aplikasi Mac tanpa test runner."
 ---
 
 `@e2e-dev/core` adalah API untuk program yang mengendalikan browser,
-perangkat, atau aplikasi Mac tanpa test runner. `launch` mengembalikan host,
-host membuka sesi, dan `createAgent` menambahkan agent ke sesi. [Panduan](/core)
-menunjukkan cara menggunakan semuanya.
+perangkat, atau aplikasi Mac tanpa test runner. `launch` mengembalikan sebuah
+context, `context.create()` membuka context tambahan, dan `context.agent`
+menjalankan tindakan pada salah satunya. [Panduan](/core) memperlihatkan
+penggunaannya.
 
 ```ts title="prices.ts"
 import { launch } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
-await using shop = await launch(web(), { app: { url: 'https://shop.example.com' } });
-await using session = await shop.newSession();
-await session.app.open('/products/A-1001');
-console.log(await session.screen.getByTestId('sale-price').textContent());
+await using context = await launch(web(), { app: { url: 'https://shop.example.com' } });
+await context.app.open('/products/A-1001');
+console.log(await context.screen.getByTestId('sale-price').textContent());
 ```
 
 ## Referensi
@@ -24,8 +24,8 @@ console.log(await session.screen.getByTestId('sale-price').textContent());
 
 | Impor | Dari |
 | --- | --- |
-| [`launch`](#launch), [`SessionState`](#sessionstate), `isE2EError` | `@e2e-dev/core` |
-| [`createAgent`](#createagent), `defineTool` | `@e2e-dev/core/agent` |
+| [`launch`](#launch), [`secrets`](#secrets), `isE2EError` | `@e2e-dev/core` |
+| `defineTool`, `defineExecutor`, `builtInAgent` | `@e2e-dev/core/agent` |
 | `web` | `@e2e-dev/web/engine` |
 | `mobile` | `@e2e-dev/mobile/engine` |
 | `desktop` | `@e2e-dev/desktop/engine` |
@@ -38,16 +38,28 @@ console.log(await session.screen.getByTestId('sale-price').textContent());
 
 | Fungsi | Nilai kembalian |
 | --- | --- |
-| [`launch`](#launch) | `Promise<Host>` |
+| [`launch`](#launch) | `Promise<Context>` |
+| [`secrets`](#secrets) | `{ get(name): Secret }` |
 
 #### `launch`
 
-Menyiapkan engine dan mengembalikan host yang membuka sesi di dalamnya.
-Pemanggilan pertama `web()` akan mengunduh browser.
+Tersedia mulai `@e2e-dev/core` 0.27.0. Rilis sebelumnya mengembalikan
+`Host` yang membuka sesi dengan `newSession()`.
+
+Menyiapkan engine, menjalankan worker, lalu mengembalikan context pertama.
+Pemanggilan pertama `web()` mengunduh browser.
+
+`launch()` berjalan terpisah dari test runner, termasuk saat dipanggil di
+dalam tes `e2e`. Runner tidak lagi menutup context atau memasukkan langkah,
+screenshot, dan videonya ke laporan tes. Gunakan `await using` atau panggil
+`await context.close()`. Untuk pembersihan dan pelaporan otomatis, panggil
+[`context.create()`](/reference/context#create) pada fixture `context` milik
+tes.
 
 ```ts
-const shop = await launch(web(), {
+await using context = await launch(web(), {
   app: { url: 'https://shop.example.com' },
+  agents: { default: { model: gateway('anthropic/claude-sonnet-5-5') } },
   timeout: 10_000,
   artifactsDir: 'artifacts',
 });
@@ -55,57 +67,73 @@ const shop = await launch(web(), {
 
 | Opsi | Tipe | Bawaan |
 | --- | --- | --- |
-| [`app`](#app) | `LaunchApp` | - |
-| `secrets` | `Record<string, string>` | - |
+| [`app`](#app) | `AppConfig` | - |
+| `secrets` | `SecretsConfig` | - |
+| `storage` | `Blob` | - |
+| `agents` | `AgentsConfig` | - |
+| `cache` | `CacheConfig \| CacheMode` | `'off'` |
 | `headed` | `boolean` | `false` |
-| [`timeout`](#timeout) | `number` | setiap operasi |
+| [`timeout`](#timeout) | `number` | per operasi |
 | `signal` | `AbortSignal` | - |
-| `handleSignals` | `boolean` | `true` |
 | `artifactsDir` | `string` | direktori sementara |
 | `cwd` | `string` | `process.cwd()` |
-| `env` | `NodeJS.ProcessEnv` | `process.env` |
-| `onNotice` | `(message: string) => void` | - |
+| [`onEvent`](#onevent) | `(event: SessionEvent) => void` | - |
 
-- `secrets`: nilai secret berdasarkan nama, masing-masing minimal 6
-  karakter. Lihat [Meneruskan secret](/core#pass-secrets).
+- `secrets`: nilai berdasarkan nama, masing-masing minimal 6 karakter, atau
+  fungsi yang mengembalikan nilai, seperti pada `config.secrets`. Baca dengan
+  [`secrets.get(name)`](#secrets). Nilai di sini mengalahkan variabel
+  `E2E_SECRET_<NAME>`. Entri `undefined` membaca variabel tersebut.
+- `storage`: data yang dibaca oleh [`context.storage.get()`](#storage) pada
+  context dengan engine dan aplikasi yang sama, lalu dipulihkan ke context
+  pertama. Objek `Blob` yang sama dalam proses yang sama akan diperiksa seperti
+  oleh [`storage.set`](#storage).
+- `agents`: agent yang dijalankan oleh [`context.agent`](#agent), sesuai entri
+  [`agents`](/reference/config#agents), misalnya `{ default: { model } }`.
+  Gunakan nilai `defineTool` secara langsung. Hanya konfigurasi runner yang
+  menerima factory tool. AI SDK dimuat saat pemanggilan agent pertama.
+- `cache`: cache replay untuk `agent.act`, sesuai deklarasi
+  [konfigurasi `cache`](/reference/config). Lihat
+  [Putar ulang langkah yang direkam](/core#replay-recorded-steps).
 - `headed`: menampilkan jendela browser atau membawa aplikasi desktop ke depan
-  saat dibuka. Perangkat mengabaikan opsi ini.
-- `signal`: membatalkan proses peluncuran beserta semua sesi dan operasi pada
-  host.
-- `handleSignals`: menutup host saat menerima SIGINT, SIGTERM, atau SIGHUP,
-  lalu membiarkan sinyal mengakhiri program, kecuali program itu sendiri
-  menanganinya.
-- `artifactsDir`: lokasi penyimpanan screenshot, unduhan, dan rekaman,
-  diresolusikan dari `cwd`. Direktori bawaan dihapus saat host ditutup.
-- `cwd`: direktori dasar untuk path unggahan, `artifactsDir`, dan direktori
-  cache agent.
-- `onNotice`: melaporkan progres di luar operasi, misalnya pengunduhan browser
-  atau lease perangkat.
+  saat dibuka. Perangkat mengabaikannya.
+- `signal`: membatalkan proses launch beserta setiap context dan operasinya.
+- `artifactsDir`: lokasi screenshot, unduhan, dan rekaman, dihitung dari
+  `cwd`. Direktori bawaan dihapus saat context pertama ditutup.
+- `cwd`: direktori dasar untuk path unggahan, `artifactsDir`, dan cache.
+- `onEvent`: melaporkan kejadian di luar operasi pada semua context dari
+  launch ini. Lihat [`onEvent`](#onevent).
 
-| Error | Kondisi |
+`launch` tidak memasang penangan sinyal. Tutup context dalam penangan
+`SIGINT` milik program Anda.
+
+| Melempar | Kondisi |
 | --- | --- |
-| `INVALID_ARGUMENT` | Argumen pertama bukan engine, atau ada opsi maupun kunci `app` yang tidak dikenal. |
-| `INVALID_CONFIG` | Engine menolak aplikasi: `web()` tanpa `app.url`, `mobile()` atau `desktop()` tanpa `app.bundleId` atau `app.appPath`, `desktop()` dengan `app.url` atau `app.permissions`, atau `app.appPath` yang bukan bundel `.app`. |
-| `WORKER_PROTOCOL` | Host lain memiliki instance engine ini. Panggil factory lagi, misalnya `launch(web())`. |
+| `INVALID_ARGUMENT` | Argumen pertama bukan engine, opsi tidak dikenal, `storage` bukan `Blob`, `signal` bukan `AbortSignal`, atau `app` berisi `command`, `readyUrl`, atau `environment`. |
+| `SESSION_MISMATCH` | `storage` adalah `Blob` yang dibaca proses ini dengan engine, versi engine, atau app lain. |
+| `SESSION_EXPIRED` | Masa berlaku penyimpanan di dalam `Blob` sudah berakhir. |
+| `SESSION_INVALID` | `storage` tidak berisi data yang ditulis engine. |
+| `INVALID_CONFIG` | Engine menolak app: `web()` tanpa `app.url`, `mobile()` atau `desktop()` tanpa `app.bundleId` atau `app.appPath`, `desktop()` dengan `app.url`, `app.permissions`, atau `app.appPath` yang bukan bundel `.app`, atau kunci `app` yang tidak didukung engine. |
 
 <a id="app" />
 
 ##### `app`
 
-Hal yang dibuka oleh `app.open()` di browser, atau diluncurkan di perangkat
+Yang dibuka oleh `app.open()` di browser, atau yang diluncurkan di perangkat
 atau Mac.
 
 | Kolom | Untuk | Arti |
 | --- | --- | --- |
-| `url` | `web()` | URL aplikasi. `app.open(path)` akan menguraikan path relatif terhadap URL ini. |
-| `bundleId` | `mobile()`, `desktop()` | Aplikasi terpasang yang akan diluncurkan. |
-| `appPath` | `mobile()`, `desktop()` | Build aplikasi yang dijalankan program, berupa `.app` atau `.apk` (`desktop()` hanya menerima `.app`). Lihat [konfigurasi](/reference/config#apppath). |
-| `linkBase` | `mobile()` | Lokasi dasar yang digabungkan dengan path oleh `app.open(path)` sebelum dibuka sebagai tautan. Lihat [konfigurasi](/reference/config#linkbase). |
-| `identity` | all | Nama aplikasi untuk status tersimpan dan rekaman. Bawaan: origin dan path dasar untuk `url` HTTP(S); URL file untuk `url` `file:`; tanpa `url`, gunakan `bundleId`, atau `appPath` jika tidak ada. Lihat [konfigurasi](/reference/config#identity). |
-| `launchArguments` | `mobile()`, `desktop()` | Argumen peluncuran aplikasi, berupa daftar atau objek. Lihat [konfigurasi](/reference/config#launcharguments). |
+| `url` | `web()` | URL app. `app.open(path)` menguraikan path relatif terhadap URL ini. |
+| `basicAuth` | `web()` | Kredensial HTTP Basic untuk origin `url`. Lihat [konfigurasi](/reference/config#basicauth). |
+| `bundleId` | `mobile()`, `desktop()` | App terpasang yang akan diluncurkan. |
+| `appPath` | `mobile()`, `desktop()` | Build app yang dijalankan program, berupa `.app` atau `.apk` (`desktop()` hanya menerima `.app`). Lihat [konfigurasi](/reference/config#apppath). |
+| `linkBase` | `mobile()` | Dasar yang digabung dengan path oleh `app.open(path)` untuk membuka tautan. Lihat [konfigurasi](/reference/config#linkbase). |
+| `identity` | semua | Nama app untuk rekaman. Bawaan: origin dan path dasar untuk `url` HTTP(S), URL file untuk `url` `file:`, atau `bundleId` lalu `appPath` jika tidak ada `url`. Lihat [konfigurasi](/reference/config#identity). |
+| `launchArguments` | `mobile()`, `desktop()` | Argumen untuk meluncurkan app, berupa daftar atau objek. Lihat [konfigurasi](/reference/config#launcharguments). |
 | `permissions` | `web()`, `mobile()` | Izin yang diberikan atau ditolak, atau `'all'` untuk memberikan semua izin yang didukung engine. Lihat [konfigurasi](/reference/config#permissions). |
 
 <a id="timeout" />
+<a id="setdefaulttimeout" />
 
 ##### `timeout`
 
@@ -113,182 +141,224 @@ Batas waktu bawaan untuk satu operasi, dalam milidetik. Tanpa opsi ini:
 
 | Operasi | Bawaan |
 | --- | --- |
-| Satu aksi, tunggu, atau baca | 30000 |
-| `app.open()`, `app.restart()`, `app.clearState()` | 120000 |
-| Satu langkah agent | 120000, atau `timeout` milik pemanggilan |
+| Aksi, penantian, atau pembacaan | 30000 |
+| `app.open()`, `app.restart()`, `context.storage.*` | 120000 |
+| Peluncuran app | 60000 |
+| Langkah agent | 120000, atau nilai `timeout` milik pemanggilan |
 
-`timeout` mengatur dua baris pertama. Tidak ada batas waktu sesi.
+`timeout` mengatur tiga baris pertama. Peluncuran app tidak memakai jatah
+waktu operasi atau langkah agent. Tidak ada batas waktu context.
 
-### Host
+<a id="onevent" />
 
-| Anggota | Nilai kembalian |
-| --- | --- |
-| `platform` | `string` |
-| [`newSession`](#newsession) | `Promise<Session>` |
-| [`secret`](#secret) | `Secret` |
-| [`close`](#close) | `Promise<void>` |
+##### `onEvent`
 
-`platform` bernilai `web`, `ios`, `android`, atau label milik engine khusus.
+Kejadian di luar operasi pada setiap context dari launch ini, dikirim sebagai
+`SessionEvent` yang diekspor dari `@e2e-dev/core`:
 
-#### `newSession`
-
-Membuka sesi: satu konteks browser terisolasi atau aplikasi di perangkat. Host
-hanya menampung satu sesi dalam satu waktu.
-
-```ts
-const session = await shop.newSession({ state, signal: AbortSignal.timeout(60_000) });
-```
-
-| Opsi | Tipe | Bawaan |
+| `type` | Kolom | Arti |
 | --- | --- | --- |
-| `state` | [`SessionState`](#sessionstate) | - |
-| `signal` | `AbortSignal` | - |
+| `notice` | `message` | Progres, seperti unduhan browser atau lease perangkat. Secret disamarkan. |
+| `console` | `level`, `text` | Baris dari console app. |
+| `pageError` | `text` | Error yang tidak ditangani app. |
+| `network` | `method`, `url`, `status?`, `error?` | Permintaan yang gagal atau dijawab dengan status error. |
+| `system` | `level`, `text` | Baris dari sistem tempat app berjalan, misalnya crash. |
+| `navigation` | `line` | Navigasi yang dilakukan app sendiri. |
+| `error` | `error` | Kegagalan pada jalur yang tidak ditunggu pemanggilan, seperti handler route yang melempar error. `context.close()` juga gagal, bukan pemanggilan berikutnya. |
 
-| Error | Kondisi |
-| --- | --- |
-| `WORKER_PROTOCOL` | Sesi sudah terbuka di host atau host sudah ditutup. |
-| `SESSION_MISMATCH` | `state` disimpan pada engine, platform, atau aplikasi lain. |
-| `SESSION_EXPIRED` | Masa berlaku `state` sudah berakhir. |
-
-#### `secret`
-
-Mengembalikan handle secret yang diteruskan ke `launch`, untuk digunakan
-oleh `fill` atau parameter agent. Nama yang tidak dikenal menghasilkan
-`SECRET_UNAVAILABLE`.
+Secret disamarkan di setiap event, termasuk kata sandi `app.basicAuth`. Event
+`error` berisi salinan error dengan pesan dan stack yang disamarkan serta
+tanpa `cause`. Error yang dilempar `onEvent` atau penolakan promise yang
+dikembalikannya diabaikan.
 
 ```ts
-await session.screen.getByLabel('Password').fill(shop.secret('SHOP_PASSWORD'));
+await using context = await launch(web(), {
+  app: { url: 'http://localhost:3000' },
+  onEvent: (event) => {
+    if (event.type === 'notice') console.log(event.message);
+    if (event.type === 'error') console.error(event.error);
+  },
+});
 ```
 
-#### `close`
+Tersedia mulai `@e2e-dev/core` 0.27.0. Rilis sebelumnya menerima
+`onNotice(message)` dan belum memiliki event app atau `error`.
 
-Menutup sesi yang terbuka, lalu engine. Pemanggilan kedua tidak melakukan apa
-pun. Host juga dapat di-dispose: `await using` akan menutupnya. Jika pembersihan
-gagal, fungsi melempar `AggregateError` yang berisi semua kegagalan.
+<a id="secret" />
 
-### Session
+#### `secrets`
+
+Tersedia mulai `@e2e-dev/core` 0.27.0.
+
+`secrets.get(name)` mengembalikan handle secret yang diteruskan ke `launch`,
+untuk `fill`, `app.basicAuth`, atau parameter agent. Pemanggilan langkah
+dengan nama yang tidak diberikan ke `launch` melempar `SECRET_UNAVAILABLE`.
+
+```ts
+import { secrets } from '@e2e-dev/core';
+
+await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
+```
+
+### Context
+
+Tersedia mulai `@e2e-dev/core` 0.27.0.
+
+`launch()` dan `create()` mengembalikan `Context<Engine>`. TypeScript
+menyimpulkan tipe engine: `launch(web())` menyediakan `context.cookies()`,
+sedangkan `launch(mobile(...))` menyediakan `context.setLocale()`. Impor
+`Context` dari `@e2e-dev/core` untuk helper yang mendukung semua engine, atau
+gunakan `Context<WebEngine>` untuk helper yang memerlukan metode browser.
+
+[Fixture tes](/reference/context#types) menggunakan `Context` dari `e2e`.
+Fixture itu memiliki `name` dan `target`, dan `create()`-nya memerlukan nama
+serta menerima sesi tersimpan secara opsional. Hanya context hasil `launch`
+yang menyediakan `storage`.
 
 | Anggota | Nilai kembalian |
 | --- | --- |
 | `screen` | [`Screen`](/reference/screen) |
 | `app` | [`App`](/reference/app) |
+| [`agent`](#agent) | [`Agent`](/reference/agent) |
 | `platform` | `string` |
-| `browser` | [`Browser`](/reference/web), with `web()` |
-| `device` | [`Device`](/reference/mobile), with `mobile()` |
-| `desktop` | [`Desktop`](/reference/desktop), with `desktop()` |
-| [`saveState`](#savestate) | `Promise<SessionState>` |
-| [`setDefaultTimeout`](#setdefaulttimeout) | `void` |
-| `close` | `Promise<void>` |
+| `metadata` | metadata milik engine |
+| [`storage`](#storage) | `ContextStorage` |
+| [`create`](#create) | `Promise<Context>` |
+| [`close`](#close) | `Promise<void>` |
 
-`close` mengakhiri sesi, begitu juga `await using`. Pemanggilan yang masih
-berjalan akan gagal dengan `CANCELLED`, begitu pula setiap operasi setelah
-`close`.
+- `platform` bernilai `web`, `ios`, `android`, atau label milik engine khusus.
+- Pada engine dengan tab atau jendela, `screens()`, `waitForScreen()`, dan
+  `newScreen()` menyediakan yang lain. `context.screen` tetap menunjuk ke
+  yang pertama.
 
 <Note>
-  Tunggu setiap pemanggilan. Pemanggilan yang tidak ditunggu akan ditolak tanpa
-  penanganan saat sesinya ditutup, dan Node.js akan mengakhiri program saat itu.
+  Tunggu setiap pemanggilan. Pemanggilan yang tidak ditunggu akan ditolak
+  tanpa penanganan saat context ditutup, lalu Node.js mengakhiri program.
 </Note>
 
-#### `saveState`
+#### `agent`
 
-Menangkap cookie dan penyimpanan sesi di memori. Engine yang tidak memiliki
-status untuk ditangkap, seperti `mobile()`, menghasilkan
-`UNSUPPORTED_CAPABILITY`.
-
-```ts
-const state = await session.saveState();
-```
-
-#### `setDefaultTimeout`
-
-Mengatur batas waktu bawaan dalam milidetik untuk operasi yang dimulai
-setelahnya: tindakan, penantian, pembacaan, serta pembukaan dan pemulaian ulang
-aplikasi.
+Konfigurasikan agent berdasarkan nama di `launch`. Metode [agent yang sama](/reference/agent)
+berfungsi di program maupun tes. Pemanggilan menggunakan `default` kecuali
+Anda memilih agent lain. Agent bawaan tanpa model melempar `MODEL_UNAVAILABLE`.
 
 ```ts
-session.setDefaultTimeout(5_000);
-```
-
-### SessionState
-
-| Anggota | Nilai kembalian |
-| --- | --- |
-| `engine` | `string` |
-| `platform` | `string` |
-| [`export`](#export) | `Promise<Uint8Array>` |
-| [`SessionState.import`](#sessionstate-import) | `Promise<SessionState>` |
-
-#### `export`
-
-Mengenkripsi status dengan kunci 32 byte (AES-256-GCM) menjadi byte yang dapat
-ditulis ke disk. Status tidak dapat diekspor dalam bentuk teks biasa.
-
-```ts
-const bytes = await state.export({ key });
-```
-
-Byte tersebut menyimpan nama engine, platform, dan nama secret dalam bentuk
-teks biasa. Cookie, penyimpanan, dan nilai secret dienkripsi.
-
-#### `SessionState.import`
-
-Mendekripsi byte yang ditulis oleh `export`.
-
-```ts
-const state = await SessionState.import(bytes, { key });
-```
-
-| Error | Kondisi |
-| --- | --- |
-| `SESSION_INVALID` | Kunci berbeda digunakan, ada byte yang berubah, atau byte tersebut tidak ditulis oleh `export`. |
-| `SESSION_EXPIRED` | Masa berlaku status sudah berakhir. |
-| `INVALID_ARGUMENT` | Panjang kunci bukan 32 byte. |
-
-### Agent
-
-| Fungsi | Nilai kembalian |
-| --- | --- |
-| [`createAgent`](#createagent) | satu agent |
-
-#### `createAgent`
-
-Membuat agent untuk satu sesi. `assert`, `waitFor`, dan `extract` sama seperti
-yang ada di [fixture agent](/reference/agent). Ada satu perbedaan pada `act`:
-jika menggunakan `cache`, fungsi ini menerima `cacheKey`.
-
-```ts
-const agent = createAgent(session, {
-  model: gateway('anthropic/claude-sonnet-5-5'),
-  cache: { dir: '.shop-bot/cache' },
+await using root = await launch(web(), {
+  app: { url },
+  agents: { shopper: { model } },
+  cache: 'read-write',
 });
-const step = await agent.act('Add the item to the cart', { cacheKey: 'add-to-cart' });
+await using cart = await root.create({ name: 'add-to-cart' });
+await cart.app.open('/products/A-1001');
+await cart.agent.act('Add the item to the cart', { agent: 'shopper' });
+await cart.screen.getByText('View cart').waitFor();
+```
+
+<a id="createagent" />
+
+Mulai `@e2e-dev/core` 0.27.0, pindahkan opsi `createAgent` ke
+`launch({ agents })` dan atur `cache` pada `launch`. Ganti `cacheKey` milik
+`act` dengan `name` context.
+
+<a id="sessionstate" />
+<a id="savestate" />
+<a id="export" />
+<a id="sessionstate-import" />
+
+#### `storage`
+
+Penyimpanan persisten context dalam satu `Blob`: cookie dan local storage
+pada browser.
+
+| Metode | Nilai kembalian |
+| --- | --- |
+| `get()` | `Promise<Blob>` |
+| `set(storage)` | `Promise<void>` |
+| `clear()` | `Promise<void>` |
+
+`set` mengganti seluruh penyimpanan dengan data dari `get()`, sedangkan
+`clear` mengosongkannya. Buka kembali app dengan `app.open()` setelahnya.
+Blob berisi kredensial dalam teks biasa: jangan masukkan ke log atau kontrol
+versi. Saat dipulihkan dalam proses yang sama, objek `Blob` yang sama dari
+`get()` membuat nilai secret yang diketahui context pembaca disamarkan.
+Context dengan engine, versi engine, atau app lain akan mendapat
+`SESSION_MISMATCH`; data kedaluwarsa menghasilkan `SESSION_EXPIRED`. Salinan
+(`blob.slice()`, `new Blob([blob])`) atau byte yang dimuat dari disk tidak
+membawa informasi ini, sehingga atur secret pada context pemulih. Blob tanpa
+data dari engine menghasilkan `SESSION_INVALID`. Pada `web()`, error itu
+membiarkan tab dan penyimpanannya tetap terbuka. Tersedia mulai
+`@e2e-dev/web` 0.18.0. Engine tanpa penyimpanan, seperti `mobile()`, melempar
+`UNSUPPORTED_CAPABILITY` dari `get` dan `set`.
+
+```ts
+const storage = await context.storage.get();
+await using next = await launch(web(), { app, storage });
+```
+
+<a id="newsession" />
+
+#### `create`
+
+Membuka context lain pada worker yang sama dengan penyimpanan terpisah:
+pengguna kedua. Beberapa context dapat terbuka sekaligus jika engine
+mendukungnya.
+
+```ts
+await using second = await context.create({ storage, signal: AbortSignal.timeout(60_000) });
 ```
 
 | Opsi | Tipe | Bawaan |
 | --- | --- | --- |
-| `model`, `judge`, `context`, dan seterusnya | entri [`agents`](/reference/config#agents) | - |
-| [`cache`](#cache) | `AgentCacheOptions` | no cache |
+| `name` | `string` | tanpa nama |
+| `storage` | `Blob` | - |
+| `signal` | `AbortSignal` | - |
 
-<a id="cache" />
+`ContextOptions.name` memisahkan rekaman berdasarkan alur. Gunakan 1–64
+huruf ASCII, angka, garis bawah, titik, atau tanda hubung. Nama yang hanya
+berisi titik serta nama `default` dan `video` dicadangkan tanpa membedakan
+huruf besar-kecil. Context root dan context tanpa nama berbagi cakupan replay
+bawaan.
 
-##### `cache`
+| Melempar | Kondisi |
+| --- | --- |
+| `INVALID_ARGUMENT` | Opsi tidak dikenal, `name` bukan nilai yang diterima `context.create()`, `storage` bukan `Blob`, atau `signal` bukan `AbortSignal`. |
+| `SESSION_MISMATCH` | `storage` adalah `Blob` yang dibaca proses ini dengan engine, versi engine, atau app lain. |
+| `SESSION_EXPIRED` | Masa berlaku penyimpanan dalam `Blob` sudah berakhir. |
+| `SESSION_INVALID` | `storage` tidak berisi data yang ditulis engine. |
+| `CANCELLED` | Context ini atau context dari `launch` sudah ditutup, atau `signal` dibatalkan. |
+| `UNSUPPORTED_CAPABILITY` | Engine tidak dapat membuka context tambahan. |
+
+<a id="dispose" />
+
+#### `close`
+
+Mengakhiri context dan membatalkan pemanggilan yang masih berjalan: semuanya
+gagal dengan `CANCELLED`, begitu pula operasi berikutnya. Pada context hasil
+`launch`, metode ini menutup semua context dari `create()` lalu engine.
+Pemanggilan kedua tidak melakukan apa pun. Context dapat di-dispose;
+`await using` memanggil `close()`. Jika pembersihan gagal, metode ini melempar
+`AggregateError` yang berisi semua kegagalan.
+
+#### `cache`
+
+Berikan string mode atau objek `CacheConfig` kepada `launch`. Jika `cache`
+dihilangkan, replay dinonaktifkan. Semua context menggunakan pengaturan
+launch yang sama.
 
 | Kolom | Tipe | Bawaan |
 | --- | --- | --- |
-| `dir` | `string` | `.e2e/cache` |
-| `mode` | `'read-write' \| 'read-only'` | `'read-write'` |
+| `dir` | `string` | `E2E_CACHE_DIR`, atau `.e2e/cache` |
+| `mode` | `'read-write' \| 'read-only' \| 'off'` | `'read-write'`, atau `'read-only'` jika `CI` ditetapkan |
 | `strict` | `boolean` | `false` |
-| `store` | [`CacheStore`](/cache) | penyimpanan berkas |
+| `store` | [`CacheStore`](/cache) | penyimpanan file |
 
-Dengan `cache`, setiap `act` meneruskan `{ cacheKey: '<name>' }`, atau
-`{ cache: false }` untuk menjalankan langkah secara langsung. Bagian [Putar
-ulang langkah yang direkam](/core#replay-recorded-steps) menjelaskan kapan
-rekaman disimpan.
+[Putar ulang langkah yang direkam](/core#replay-recorded-steps) menjelaskan
+cara kunci rekaman dibuat dan kapan rekaman disimpan.
 
 ## Terkait
 
 - [Panduan @e2e-dev/core](/core)
-- [screen](/reference/screen), [app](/reference/app), dan
-  [agent](/reference/agent): isi sesi dan agent.
+- [screen](/reference/screen), [context](/reference/context), dan
+  [agent](/reference/agent): isi context dan agent.
 - [Error](/reference/errors): semua kode error.
 - [Engine](/engines): cara menulis engine sendiri.

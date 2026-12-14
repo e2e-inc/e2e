@@ -122,7 +122,7 @@ Menggantikan [`cache.dir`](/reference/config#cache) untuk `e2e run` dan
 | `TERM` | `TERM=dumb` | value | `dumb` menampilkan logo `e2e init` dalam keadaan diam tanpa animasi, seperti di CI |
 | `GITHUB_SHA`, `GITHUB_HEAD_REF`, `GITHUB_REF_NAME` | `GITHUB_REF_NAME=main` | value | Commit dan branch yang dicatat laporan pada `run.git` (`run.vcs` sebelum `e2e` 0.27.0) jika `git` tidak dapat membaca root proyek. `GITHUB_HEAD_REF` lebih diutamakan daripada `GITHUB_REF_NAME` |
 | `GITHUB_ACTIONS`, `GITLAB_CI`, `CIRCLECI`, `BUILDKITE` | `GITLAB_CI=true` | `true` | Penyedia CI yang dicatat laporan pada `run.ci`, beserta ID run, job, halaman run, dan pull request dari variabel penyedia itu sendiri, serta percobaan run pada GitHub Actions. `run-started` juga membawanya. Tersedia mulai `e2e` 0.27.0 |
-| `NODE_DEBUG` | `NODE_DEBUG=child_process` | value | Keluaran debug Node sendiri. Jika `child_process` diaktifkan, Node mencetak lingkungan setiap proses yang dijalankan, sedangkan `net` mencetak header permintaan `node:http`, termasuk kunci API. Pada keluaran yang ditulis e2e, hanya secret dan [kunci provider](/reference/security#provider-keys) yang disamarkan; program yang memanggil `openHost` tetap menggunakan stderr-nya sendiri. `e2e run`, `e2e mcp`, dan `openHost` mengeluarkan satu peringatan ke stderr lalu melanjutkan. Agent yang dijalankan `acp()` tidak pernah menerima variabel ini |
+| `NODE_DEBUG` | `NODE_DEBUG=child_process` | value | Keluaran debug Node sendiri. Jika `child_process` diaktifkan, Node mencetak lingkungan setiap proses yang dijalankan, sedangkan `net` mencetak header permintaan `node:http`, termasuk kunci API. Pada keluaran yang ditulis e2e, hanya secret dan [kunci provider](/reference/security#provider-keys) yang disamarkan. `e2e run` dan `e2e mcp` mengeluarkan satu peringatan ke stderr lalu melanjutkan. Agent yang dijalankan `acp()` tidak pernah menerima variabel ini |
 
 `--debug` dan `--ai-trace` adalah flag, bukan variabel; lihat
 [CLI](/reference/cli#e2e-run).
@@ -181,6 +181,10 @@ berakhir:
 | `GITHUB_STEP_SUMMARY` | `GITHUB_STEP_SUMMARY=<file>` | value | File ringkasan job tempat teks komentar ditambahkan |
 
 ### Engine
+
+| Variabel | Contoh | Dibaca sebagai | Dampak |
+| --- | --- | --- | --- |
+| `E2E_DEVICE` | `E2E_DEVICE=emulator-5554` | value | Perangkat lokal—simulator, emulator, atau ponsel—yang digunakan semua target `mobile()`, menggantikan opsi `device`. Target dengan perangkat yang disewa provider mengabaikannya. `e2e run --device` menetapkannya. Tersedia mulai `@e2e-dev/mobile` 0.14.0 |
 
 | Variabel | Contoh | Dibaca sebagai | Dampak |
 | --- | --- | --- | --- |
