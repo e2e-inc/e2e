@@ -78,16 +78,10 @@ export interface NodeOps {
   /** A `<select>` that is enabled and holds the option, enabled. */
   checkSelect(wanted: WantedOption): Readiness;
   selectOption(wanted: WantedOption): Readiness;
-  /** An enabled file input. */
-  checkFileInput(): Readiness;
-  /** Whether the file input takes `count` files: more than one needs `multiple`. */
-  takesFiles(count: number): Readiness;
   /** Empties a file input, with its input and change events. */
   clearFiles(): void;
   /** A native radio: one a click never clears. A custom one clears if its app says so. */
   isNativeRadio(): boolean;
-  /** Whether the node is a file input, which takes files itself. */
-  isFileInput(): boolean;
   /** Whether the node, the focused element, takes typed text, typed keys as a widget's typeahead, or keys the app handles itself. */
   takesText(): boolean;
   /** How much of the element's box is inside the window, past what its scrolling ancestors clip. */
@@ -426,18 +420,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       fire(element);
       return { ok: true };
     },
-    checkFileInput() {
-      const element = live();
-      if (!(element instanceof HTMLInputElement) || element.type !== 'file') return { ok: false, reason: 'it is not a file input' };
-      if (isDisabled(element)) return { ok: false, reason: 'it is disabled' };
-      if (isInert(element)) return { ok: false, reason: 'it is inert (a modal or the app blocks it)' };
-      return { ok: true };
-    },
-    takesFiles(count) {
-      const input = live();
-      if (count > 1 && input instanceof HTMLInputElement && !input.multiple) return { ok: false, reason: `the file input takes one file, not ${count}: it has no multiple attribute` };
-      return { ok: true };
-    },
     clearFiles() {
       const input = live();
       if (!(input instanceof HTMLInputElement) || input.files === null || input.files.length === 0) return;
@@ -447,10 +429,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     isNativeRadio() {
       const target = live();
       return target instanceof HTMLInputElement && target.type === 'radio';
-    },
-    isFileInput() {
-      const target = live();
-      return target instanceof HTMLInputElement && target.type === 'file';
     },
     // Measured from the boxes rather than with an IntersectionObserver, which answers at the page's next frame: a
     // window the app keeps hidden draws none.
