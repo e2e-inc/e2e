@@ -221,7 +221,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const hitTestFor = (element: Element, x: number, y: number): Readiness => {
     if (typeof element.ownerDocument.elementFromPoint !== 'function') return { ok: false, reason: 'its centre is outside the window' };
     let hit = element.ownerDocument.elementFromPoint(x, y);
-    for (let depth = 0; hit !== null && depth < 32; depth += 1) {
+    const visited = new Set<Element>();
+    while (hit !== null && !visited.has(hit)) {
+      visited.add(hit);
       const shadow = hit.shadowRoot ?? closedRoots?.get(hit) ?? null;
       if (shadow === null || typeof shadow.elementFromPoint !== 'function') break;
       const inner = shadow.elementFromPoint(x, y);

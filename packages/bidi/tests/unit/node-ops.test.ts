@@ -658,4 +658,30 @@ describe('sr-only checkbox label fallback', () => {
       moving: false,
     });
   });
+
+  it('hit-tests targets nested deeper than 32 shadow roots without truncating traversal', () => {
+    let outermost: FakeHTMLElement | undefined;
+    let parentShadow: FakeShadowRoot | undefined;
+    for (let depth = 0; depth < 35; depth += 1) {
+      const host = new FakeHTMLElement('X-WRAP', doc);
+      if (parentShadow !== undefined) {
+        const hostShadow = parentShadow;
+        host.getRootNode = () => hostShadow as unknown as FakeDocument;
+        Object.assign(hostShadow, { elementFromPoint: () => host });
+      } else {
+        outermost = host;
+      }
+      const shadow = new FakeShadowRoot();
+      Object.assign(shadow, { host });
+      host.shadowRoot = shadow;
+      parentShadow = shadow;
+    }
+    const deepButton = new FakeHTMLElement('BUTTON', doc);
+    deepButton.getRootNode = () => parentShadow as unknown as FakeDocument;
+    Object.assign(deepButton, { matches: () => false, closest: () => deepButton });
+    Object.assign(parentShadow!, { elementFromPoint: () => deepButton });
+    Object.assign(doc, { elementFromPoint: () => outermost });
+
+    expect(nodeOp(asNode(deepButton), 'hitTest', [10, 10])).toEqual({ ok: true });
+  });
 });
