@@ -1,7 +1,8 @@
 import vm from 'node:vm';
 import { sleep } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
-import { CLOSED_SHADOW_ROOTS_KEY, READER_INIT_SCRIPTS, SECURE_FIELD_SELECTOR } from '@e2e-dev/dom';
+import { CLOSED_SHADOW_ROOTS_KEY, encodeJsonTransfer, READER_INIT_SCRIPTS, REGISTRY_KEY, SECURE_FIELD_SELECTOR, type RawObservedNode } from '@e2e-dev/dom';
+import { createPageLibrary } from '../../src/in-page/library.ts';
 import { focusedFrame, installPreloadScripts, LIBRARY_CALL, pageCall, pageRead, type ReadOptions } from '../../src/page-lib.ts';
 import { Budget } from '../../src/budget.ts';
 import { BidiConnection, type BidiTransport } from '../../src/protocol/connection.ts';
@@ -324,42 +325,71 @@ describe('shadow root selector queries', () => {
 });
 
 describe('compact read payload', () => {
-  it('round-trips every observed node field and tristate through pageRead', async () => {
-    const packedNodes = [
-      { p: -1, r: 'document', n: 'Home', rc: [0, 0, 1280, 720] },
+  it('round-trips every observed node field and tristate through createPageLibrary().read() and pageRead', async () => {
+    const rawNodes: RawObservedNode[] = [
       {
-        p: 0,
-        // disabled(1) | focused(2) | hidden(4) | secure(8) | ariaHidden(16)
-        // checked=true(2<<5) | selected=false(1<<7) | expanded=true(2<<9) | pressed=false(1<<11) | readonly=true(2<<13) | empty=false(1<<15)
-        b: 1 | 2 | 4 | 8 | 16 | (2 << 5) | (1 << 7) | (2 << 9) | (1 << 11) | (2 << 13) | (1 << 15),
-        r: 'textbox',
-        n: 'Password',
-        la: ['Password', 'Secret'],
-        t: '',
-        v: '',
-        se: 'sel',
-        ip: 'password',
-        lv: 2,
-        ti: 'pw',
-        a: { type: 'password' },
-        rc: [10, 20, 200, 30],
-        or: [12, 22],
-        f: 0,
-        fs: 'iframe#auth',
-        fi: [1, 1, 198, 28],
+        parent: -1,
+        role: 'document',
+        name: 'Home',
+        labels: null,
+        text: null,
+        value: null,
+        selection: null,
+        inputPurpose: 'none',
+        states: { checked: null, disabled: false, selected: null, expanded: null, pressed: null, focused: false, hidden: false, secure: false, readonly: null, empty: null },
+        level: null,
+        attributes: {},
+        testId: null,
+        rect: { x: 0, y: 0, width: 1280, height: 720 },
+        origin: null,
+      },
+      {
+        parent: 0,
+        role: 'textbox',
+        name: 'Password',
+        labels: ['Password', 'Secret'],
+        text: '',
+        value: '',
+        selection: 'sel',
+        inputPurpose: 'password',
+        states: { checked: true, disabled: true, selected: false, expanded: true, pressed: false, focused: true, hidden: true, secure: true, readonly: true, empty: false },
+        level: 2,
+        attributes: { type: 'password' },
+        testId: 'pw',
+        rect: { x: 10, y: 20, width: 200, height: 30 },
+        origin: { x: 12, y: 22 },
+        frame: 0,
+        frameSelector: 'iframe#auth',
+        frameInset: { x: 1, y: 1, width: 198, height: 28 },
+        ariaHidden: true,
       },
     ];
-    const meta = {
-      packed: packedNodes,
-      ids: ['n1', 'n2'],
-      truncated: false,
-      href: 'http://app/',
-      title: 'Home',
-      baseURI: 'http://app/',
-      viewport: { width: 1280, height: 720 },
-      selected: {},
-      invalid: {},
-    };
+    const options: ReadOptions = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'all', maxNodes: 100, idSeed: 1 } };
+    const page = vm.createContext({
+      Symbol,
+      Reflect,
+      document: { documentElement: {}, title: 'Home', baseURI: 'http://app/' },
+      location: { href: 'http://app/' },
+      innerWidth: 1280,
+      innerHeight: 720,
+    });
+    const build = vm.runInContext(`(${createPageLibrary.toString()})`, page) as typeof createPageLibrary;
+    const lib = build({
+      readSemantics: () => ({ nodes: rawNodes, ids: ['n1', 'n2'], truncated: false, frames: [{} as Window] }),
+      encodeJsonTransfer: (value, base64) => encodeJsonTransfer(value as object, base64) as never,
+      nodeOp: (() => null) as never,
+      activeUnder: () => null,
+      placeMasks: () => ({ count: 0, boxes: '', placed: true }),
+      removeMasks: () => ({ count: 0, boxes: '', placed: true }),
+      nextFrame: () => Promise.resolve(),
+      closedShadowRootsKey: CLOSED_SHADOW_ROOTS_KEY,
+      registryKey: REGISTRY_KEY,
+    });
+    const wire = lib.read(options, [], false);
+    const encoded = wire[0] as string;
+    expect(JSON.parse(encoded)).toHaveProperty('packed');
+    expect(JSON.parse(encoded)).not.toHaveProperty('nodes');
+
     let receive: (message: string) => void = () => undefined;
     const transport: BidiTransport = {
       send: (message) => {
@@ -367,7 +397,7 @@ describe('compact read payload', () => {
         const result =
           params.arguments === undefined
             ? { type: 'object', handle: 'lib' }
-            : { type: 'array', value: [{ type: 'string', value: JSON.stringify(meta) }, { type: 'window', value: { context: 'child-1' } }] };
+            : { type: 'array', value: [{ type: 'string', value: encoded }, { type: 'window', value: { context: 'child-1' } }] };
         queueMicrotask(() => receive(JSON.stringify({ type: 'success', id, result: { type: 'success', realm: 'r', result } })));
       },
       onMessage: (handler) => {
@@ -376,44 +406,8 @@ describe('compact read payload', () => {
       onClose: () => undefined,
       close: () => undefined,
     };
-    const options: ReadOptions = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'all', maxNodes: 100, idSeed: 1 } };
     const answer = await pageRead(new BidiConnection(transport), 'top', options, [], false);
     expect(answer.frames).toEqual(['child-1']);
-    expect(answer.nodes[0]).toEqual({
-      parent: -1,
-      role: 'document',
-      name: 'Home',
-      labels: null,
-      text: null,
-      value: null,
-      selection: null,
-      inputPurpose: 'none',
-      states: { checked: null, disabled: false, selected: null, expanded: null, pressed: null, focused: false, hidden: false, secure: false, readonly: null, empty: null },
-      level: null,
-      attributes: {},
-      testId: null,
-      rect: { x: 0, y: 0, width: 1280, height: 720 },
-      origin: null,
-    });
-    expect(answer.nodes[1]).toEqual({
-      parent: 0,
-      role: 'textbox',
-      name: 'Password',
-      labels: ['Password', 'Secret'],
-      text: '',
-      value: '',
-      selection: 'sel',
-      inputPurpose: 'password',
-      states: { checked: true, disabled: true, selected: false, expanded: true, pressed: false, focused: true, hidden: true, secure: true, readonly: true, empty: false },
-      level: 2,
-      attributes: { type: 'password' },
-      testId: 'pw',
-      rect: { x: 10, y: 20, width: 200, height: 30 },
-      origin: { x: 12, y: 22 },
-      frame: 0,
-      frameSelector: 'iframe#auth',
-      frameInset: { x: 1, y: 1, width: 198, height: 28 },
-      ariaHidden: true,
-    });
+    expect(answer.nodes).toEqual(rawNodes);
   });
 });
