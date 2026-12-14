@@ -29,7 +29,7 @@ describe('context apps and settings', () => {
     expect(Object.keys(extension.app ?? {})).toEqual(['install', 'uninstall', 'isInstalled']);
     const info = { id: 'first', title: '', first: true, focused: true };
     const screen = extension.screen!(UNREAD_SCREEN, info, stepFactory()) as { locator(selector: string): unknown };
-    expect(Object.keys(screen)).toEqual(['navigate', 'locator']);
+    expect(Object.keys(screen)).toEqual(['locator']);
     expect(() => screen.locator('id=ABOUT')).toThrow(expect.objectContaining({ code: 'INVALID_LOCATOR' }));
     // The keyboard keeps core's keys and adds isShown beside them.
     const core = { type: async () => undefined, press: async () => undefined };
