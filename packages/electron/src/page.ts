@@ -108,9 +108,8 @@ export class PageTarget implements InputTarget {
   }
 
   /**
-   * How many documents the page has left behind. A node id carries it, so a
-   * node of a document the window no longer shows is told from one that left
-   * the document it is in.
+   * A node id carries this generation to reject nodes of an old document.
+   * Both context teardown and frame navigation can advance it in one load.
    */
   get generation(): number {
     return this.documents;

@@ -411,6 +411,8 @@ export class AppProcess {
       this.windows.markLoaded(page);
       page.markLoaded();
     });
+    // A javascript: URL that returns HTML replaces the document without a frameNavigated event.
+    session.on('Runtime.executionContextsCleared', () => page.documentChanged());
     session.on('Page.frameNavigated', ({ frame }) => {
       if (frame.parentId !== undefined) {
         page.navigatedInChildFrame();

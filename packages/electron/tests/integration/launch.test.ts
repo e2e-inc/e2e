@@ -1237,6 +1237,21 @@ async function surfaceOn(page: string): Promise<{ surface: ElectronSurface; wind
   return { surface, windows, operation, named };
 }
 
+it('reads and acts on the document a javascript: link returns', async () => {
+  const replacement = '<title>Replacement</title><label><input type=checkbox>After</label>';
+  const { surface, windows, operation, named } = await surfaceOn(`<a href="javascript:'${replacement}'">Replace</a>`);
+  const { page } = windows.require();
+  const link = await named('link', 'Replace');
+  await surface.perform(link.ref, { kind: 'tap' }, operation);
+  await expect.poll(() => page.title()).toBe('Replacement');
+
+  const checkbox = await named('checkbox', 'After');
+  expect((await surface.observe({}, operation)).root.name).toBe('Replacement');
+  await expect(surface.perform(link.ref, { kind: 'tap' }, operation)).rejects.toMatchObject({ code: 'NODE_STALE' });
+  await surface.perform(checkbox.ref, { kind: 'check' }, operation);
+  expect((await named('checkbox', 'After')).states?.checked).toBe(true);
+});
+
 describe('check()', () => {
   it('checks a switch Chromium knows by ElementInternals, a role list, or an upper-case aria-checked', async () => {
     const page = `<body>
