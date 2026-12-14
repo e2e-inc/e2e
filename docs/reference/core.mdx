@@ -83,7 +83,8 @@ letters, digits, underscores, dots or hyphens. Use at least one character other 
 Omitting the name uses the replay key `default`.
 
 The engine defines which settings you can override in `options` for one
-context. Pass a plain JSON object. With `@e2e-dev/web` 0.18.0, `options`
+context. Pass a plain JSON object. Core omits properties set to `undefined`
+and rejects `undefined` entries in arrays. With `@e2e-dev/web` 0.18.0, `options`
 accepts `viewport`, `locale` and `timezoneId`. They override the matching
 `web()` settings for this launch and count toward the replay key.
 Persistent browser contexts reject `locale` and `timezoneId`.
@@ -120,7 +121,7 @@ own `SIGINT` handler and close each context with `await using` or in `finally`.
 | `POLICY_DENIED` | `options` contains a `Secret`. |
 | `CANCELLED` | The signal aborted or the prepared engine is closed. |
 | `UNSUPPORTED_CAPABILITY` | The engine can't open another context alongside the open ones. |
-| `WORKER_PROTOCOL` | Cleanup failed on a shared engine. Close it and prepare another. |
+| `ENGINE_FAILURE` | Cleanup failed on a shared engine. Close it and prepare another. |
 | `SESSION_MISMATCH` | `storage` is a `Blob` this process read on another engine, engine version, or app. |
 | `SESSION_EXPIRED` | `storage` is a `Blob` this process read whose storage has expired. |
 | `SESSION_INVALID` | `storage` holds no storage the engine wrote. |

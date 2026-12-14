@@ -501,7 +501,7 @@ A failure ends the run before any test:
 | A runner error class, such as a `ConfigurationError` for an option the engine cannot honour | The same code. |
 | An `EngineError` with code `CANCELLED` | A cancellation. |
 | Any other `EngineError`, or a plain `Error` | Infrastructure `ENGINE_FAILURE`. |
-| A result that is not `{ resources?, dispose? }`, or an empty `resources` list | Infrastructure `ENGINE_FAILURE`. |
+| A result that is not `{ resources?, dispose? }`, or an empty `resources` list when `demand` is positive | Infrastructure `ENGINE_FAILURE`. |
 
 ```ts
 export interface EnginePrepareOptions {
@@ -2212,8 +2212,8 @@ export interface EngineExtension {
 | --- | --- |
 | `context` | Members copied flat onto the test's `context` and a context `launch()` returns, such as `context.cookies()` or `context.setLocale()`. An expectation surface attached with [`expectable`](#expectations) comes along, so `expect(context)` reaches it. |
 | `app` | Members copied flat onto `app` beside `open` and `close`, such as `app.baseUrl` or `app.install()`. Implement every required method your app type adds to `App`. Available from `e2e` 0.27.0. |
-| [`screen`](#context-and-screen-members) | Members copied onto each screen of the handle. Only `navigate` and `back` can replace a core member. Build the replacement with `step`. |
-| `keyboard` | Builds each screen's `screen.keyboard` from core's (`core`): core's with keys of the engine's own beside it, such as a device's `isShown`, or a keyboard of the engine's own, such as a browser's that takes every key name. Without it, a screen has core's. |
+| [`screen`](#context-and-screen-members) | Members copied onto each screen of the handle. Implement `navigate` and `back` on the session handle. |
+| `keyboard` | Builds each screen's `screen.keyboard` from core's (`core`): core's with keys of the engine's own beside it, such as a device's `isShown`, or a keyboard of the engine's own, such as a browser's that takes every key name. Without it, a screen has core's. Available from `e2e` 0.27.0. |
 | [`agentTools`](#agent-tools) | Platform-specific tools offered to the agent beside the built-in grammar. |
 
 | Throws | When |
@@ -2339,7 +2339,7 @@ extend(step) {
 
 - Every screen of the handle gets them: the context's own screen on a
   handle with one, each tab or window on one that declares `screens`.
-- Only `navigate` and `back` can replace a core member. Other name collisions fail with `INVALID_CONFIG`.
+- Core member name collisions fail with `INVALID_CONFIG`.
 - `screen.keyboard` comes from the `keyboard` hook beside `screen`, built
   once per screen with that screen's `step`.
 

@@ -4,7 +4,7 @@
  * target's `app`.
  */
 
-import { ConfigurationError, rejectUnknownKeys, type ViewportSize } from '@e2e-dev/core/engine';
+import { ConfigurationError, rejectUnknownOptions, TestError, type ViewportSize } from '@e2e-dev/core/engine';
 import type { BrowserName } from './browser-connection.ts';
 import type { CdpEndpointResolver } from './cdp-recovery.ts';
 import type { WebInitScript } from './init-scripts.ts';
@@ -220,44 +220,45 @@ export function persistentContextLimit(settings: PersistentSettings): Configurat
 const CREATION_OPTION_KEYS = ['headers', 'userAgent', 'locale', 'timezoneId', 'deviceScaleFactor'] as const satisfies readonly (keyof WebOptions)[];
 
 /** Validate the final context settings before provisioning a remote browser. */
-export function validateContextOptions(options: WebOptions | WebSettings, mode: string | undefined): void {
-  if (options.locale !== undefined) validateLocale(options.locale, options.headers);
-  if (options.timezoneId !== undefined) validateTimezoneId(options.timezoneId);
-  if (options.viewport !== undefined && options.viewport !== null) validatePixelSize('web({ viewport })', options.viewport);
-  if (options.deviceScaleFactor !== undefined && options.viewport === null) {
-    throw new ConfigurationError('INVALID_CONFIG', 'web({ deviceScaleFactor }) needs a viewport size; viewport: null leaves the window at its own scale');
+export function validateContextOptions(options: WebOptions | WebSettings, mode: string | undefined, launch = false): void {
+  const invalid = (key: string, message: string) => launch
+    ? new TestError('INVALID_ARGUMENT', `web launch options.${key} ${message}`)
+    : new ConfigurationError('INVALID_CONFIG', `web({ ${key} }) ${message}`);
+  const { locale, timezoneId, viewport, headers } = options;
+  if (locale !== undefined) {
+    if (typeof locale !== 'string' || !isLanguageTag(locale)) {
+      throw invalid('locale', `must be a BCP 47 language tag such as "de-DE", got ${JSON.stringify(locale)}`);
+    }
+    if (headers && Object.keys(headers).some((name) => name.toLowerCase() === 'accept-language')) {
+      throw invalid('locale', 'and an accept-language header in web({ headers }) conflict; set locale only');
+    }
+  }
+  if (timezoneId !== undefined && (typeof timezoneId !== 'string' || !isTimeZone(timezoneId))) {
+    throw invalid('timezoneId', `must be an IANA time zone such as "Europe/Berlin", got ${JSON.stringify(timezoneId)}`);
+  }
+  if (viewport !== undefined && viewport !== null) {
+    const problem = pixelSizeProblem(viewport);
+    if (problem) throw invalid('viewport', problem);
+  }
+  if (options.deviceScaleFactor !== undefined && viewport === null) {
+    if (launch) throw invalid('viewport', 'cannot be null when web({ deviceScaleFactor }) is set');
+    throw invalid('deviceScaleFactor', 'needs a viewport size; viewport: null leaves the window at its own scale');
   }
   const creationOptions = CREATION_OPTION_KEYS.filter((key) => options[key] !== undefined);
   if (mode !== undefined && creationOptions.length > 0) {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `${mode} uses a persistent context; ${creationOptions.join(', ')} ${creationOptions.length === 1 ? 'requires' : 'require'} a newly created context`,
-    );
+    const message = `${mode} uses a persistent context; ${creationOptions.join(', ')} ${creationOptions.length === 1 ? 'requires' : 'require'} a newly created context`;
+    if (launch) throw new TestError('INVALID_ARGUMENT', `web launch options: ${message}`);
+    throw new ConfigurationError('INVALID_CONFIG', message);
   }
 }
 
 /** Apply only the settings that can change between clients sharing a browser. */
 export function contextSettings(settings: WebSettings, options?: WebLaunchOptions): WebSettings {
   if (options === undefined) return settings;
-  if (!isPlainObject(options)) throw new ConfigurationError('INVALID_CONFIG', 'web launch options must be a plain object');
-  rejectUnknownKeys('web launch options', options, ['viewport', 'locale', 'timezoneId']);
+  rejectUnknownOptions('web launch', options, ['viewport', 'locale', 'timezoneId']);
   const profile = { ...settings, ...obj(options) };
-  validateContextOptions(profile, persistentMode(settings));
+  validateContextOptions(profile, persistentMode(settings), true);
   return profile;
-}
-
-/**
- * Refuses a locale that is not a BCP 47 tag, and one an `accept-language`
- * header would override on the app's origin while `navigator.language` kept
- * reporting it.
- */
-function validateLocale(locale: unknown, headers: Readonly<Record<string, string>> | undefined): void {
-  if (typeof locale !== 'string' || locale === '' || !isLanguageTag(locale)) {
-    throw new ConfigurationError('INVALID_CONFIG', `web({ locale }) must be a BCP 47 language tag such as "de-DE", got ${JSON.stringify(locale)}`);
-  }
-  if (headers !== undefined && Object.keys(headers).some((name) => name.toLowerCase() === 'accept-language')) {
-    throw new ConfigurationError('INVALID_CONFIG', 'web({ locale }) and an accept-language header in web({ headers }) conflict; set locale only');
-  }
 }
 
 /**
@@ -271,18 +272,6 @@ function isLanguageTag(tag: string): boolean {
     return language !== undefined && language !== 'und';
   } catch {
     return false;
-  }
-}
-
-/**
- * Refuses, at config load, a time zone the browser would otherwise refuse at
- * the first context. Best effort: Node cannot tell a miscased alias
- * (`us/eastern`) from the real one, so the browser's own `Invalid timezone ID`
- * stays the final word.
- */
-function validateTimezoneId(timezoneId: unknown): void {
-  if (typeof timezoneId !== 'string' || timezoneId === '' || !isTimeZone(timezoneId)) {
-    throw new ConfigurationError('INVALID_CONFIG', `web({ timezoneId }) must be an IANA time zone such as "Europe/Berlin", got ${JSON.stringify(timezoneId)}`);
   }
 }
 
@@ -304,15 +293,21 @@ function isTimeZone(timeZone: string): boolean {
 
 /** A `{ width, height }` size in whole pixels, each at least 1, with no other key; `option` names it in the message. */
 export function validatePixelSize(option: string, size: unknown): void {
+  const problem = pixelSizeProblem(size);
+  if (problem) throw new ConfigurationError('INVALID_CONFIG', `${option} ${problem}`);
+}
+
+function pixelSizeProblem(size: unknown): string | undefined {
   const fields = isPlainObject(size) ? size : {};
   const { width, height } = fields as { width?: unknown; height?: unknown };
   const unknownKey = Object.keys(fields).find((key) => key !== 'width' && key !== 'height');
   if (unknownKey !== undefined) {
-    throw new ConfigurationError('INVALID_CONFIG', `${option} has unknown key "${unknownKey}"; it is { width, height }`);
+    return `has unknown key "${unknownKey}"; it is { width, height }`;
   }
   if (!Number.isInteger(width) || !Number.isInteger(height) || (width as number) < 1 || (height as number) < 1) {
-    throw new ConfigurationError('INVALID_CONFIG', `${option} must be { width, height } in whole pixels, each at least 1`);
+    return 'must be { width, height } in whole pixels, each at least 1';
   }
+  return undefined;
 }
 
 /** An object literal (or `Object.create(null)`): not an array, a class instance, or a primitive. */

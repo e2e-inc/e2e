@@ -886,10 +886,9 @@ export interface EngineExtension {
   /**
    * Members copied onto each screen of the handle, built once per screen.
    * `step` there is bound to that screen's `screenId`. The context's own
-   * screen gets `{ first: true }`. Resolve it at call time. Other members may
-   * not shadow core ones (`INVALID_CONFIG`), `keyboard` included: it has
-   * a hook of its own. An engine may specialize `navigate` or `back`
-   * here. Attach an expectation surface with `expectable` for `expect(screen)`.
+   * screen gets `{ first: true }`. Resolve it at call time. Members cannot
+   * shadow core ones (`INVALID_CONFIG`). Use the handle's `navigate` and `back`
+   * operations for navigation and the `keyboard` hook for custom keys.
    */
   readonly screen?: (screen: Screen, info: EngineScreenRef, step: EngineStepFactory) => Record<string, unknown>;
   /**
@@ -908,12 +907,12 @@ export interface EngineExtension {
 }
 
 /** Every extra method advertised on the app or context needs an implementation. */
-type Members<Key extends string, T extends object> = {} extends T ? { readonly [K in Key]?: T } : { readonly [K in Key]: T };
+type Members<Key extends string, T extends object> = [keyof T] extends [never] ? { readonly [K in Key]?: T } : { readonly [K in Key]: T };
 
 /** Require hooks for members core cannot construct for a screen. */
 type ScreenMembers<S extends Screen> = Omit<S, S extends WindowScreen ? keyof WindowScreen : keyof Screen>;
 type ScreenHooks<S extends Screen> =
-  ({} extends ScreenMembers<S> ? {} : { readonly screen: (...args: Parameters<NonNullable<EngineExtension['screen']>>) => ScreenMembers<S> })
+  ([keyof ScreenMembers<S>] extends [never] ? {} : { readonly screen: (...args: Parameters<NonNullable<EngineExtension['screen']>>) => ScreenMembers<S> })
   & (Keyboard extends S['keyboard'] ? {} : { readonly keyboard: (...args: Parameters<NonNullable<EngineExtension['keyboard']>>) => S['keyboard'] });
 
 /** Derive the handle contract from the context that callers receive. */

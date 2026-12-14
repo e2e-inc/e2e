@@ -24,7 +24,9 @@ const wrongScreen: PrintExtension = { screen: () => ({}) };
 type CustomKeyboard = PrintScreen['keyboard'] & { eject(): Promise<void> };
 // @ts-expect-error An engine advertising extra keys must implement its keyboard hook.
 const missingKeys: EngineExtensionOf<ContextBase & { screen: PrintScreen & { keyboard: CustomKeyboard } }> = { screen: () => ({ print: async () => undefined }) };
-void [incomplete, missing, missingScreen, wrongScreen, missingKeys];
+// @ts-expect-error Optional metadata fields still require a metadata object.
+const missingMetadata: EngineExtensionOf<ContextBase & { metadata: { version?: string } }> = {};
+void [missingMetadata, incomplete, missing, missingScreen, wrongScreen, missingKeys];
 
 // @ts-expect-error A declared context extension needs a runtime.
 defineEngine<undefined, 'printer', PrintExtension>({ name: 'printer', version: '1', platform: 'printer' });

@@ -55,6 +55,7 @@ export interface ClosingRecord {
  * whether it keeps a trace, which decides whether screens are taken at all.
  */
 export interface SessionPlan {
+  readonly onAcquired?: (() => void) | undefined;
   readonly onEvent?: EngineHostOptions['onEvent'];
   readonly holdSecrets?: SessionClose['holdSecrets'];
   readonly options?: object | undefined;
@@ -245,7 +246,7 @@ export class EngineHost {
         : await launch('resolving app.basicAuth', (launchSignal) => withAbort(this.resolveBasicAuth(session), launchSignal, cancelledError));
       await this.debug.time('session.launch', () =>
         launch(`opening a handle on engine ${engine.name}`, (launchSignal) =>
-          open(runtime, { id: plan.attemptId, ...(plan.options === undefined ? {} : { options: plan.options }), ...(basicAuth === undefined ? {} : { basicAuth }), signal: launchSignal }),
+          open(runtime, { id: plan.attemptId, onAcquired: plan.onAcquired, ...(plan.options === undefined ? {} : { options: plan.options }), ...(basicAuth === undefined ? {} : { basicAuth }), signal: launchSignal }),
         ),
       );
       if (restore !== undefined) {

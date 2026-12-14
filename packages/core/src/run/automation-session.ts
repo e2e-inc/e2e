@@ -20,6 +20,7 @@ import { StepRecorder, type StepProgress, type StepRecord } from './steps.ts';
 import { ModelAdapters } from './model-adapters.ts';
 
 export interface StandaloneSessionOptions {
+  readonly onAcquired?: SessionPlan['onAcquired'];
   readonly options?: object | undefined;
   readonly signal: AbortSignal;
   /** Session deadline from launch, positive and finite; omit for an unlimited session. */
@@ -177,7 +178,7 @@ export async function launchSession(
   let launchCleanup: ClosingRecord['cleanup'] = 'complete';
   try {
     session = await engine.launchSession(
-      { attemptId, options: options.options, session: options.state, recordings: { trace: undefined, video }, onEvent: host.onEvent, holdSecrets: host.holdSecrets }, artifacts.dir, attemptSignal,
+      { attemptId, onAcquired: options.onAcquired, options: options.options, session: options.state, recordings: { trace: undefined, video }, onEvent: host.onEvent, holdSecrets: host.holdSecrets }, artifacts.dir, attemptSignal,
       (cause) => { launchCleanup = 'failed'; recordFailure(cause, 'cleanup'); },
     );
   } catch (cause) { return failLaunch(cause, launchCleanup); }

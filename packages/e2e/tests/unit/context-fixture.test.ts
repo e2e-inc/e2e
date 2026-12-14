@@ -78,15 +78,11 @@ describe('the context fixture', () => {
   });
 
   it('does not treat a deep link as the URL of an unreachable browser app', async () => {
-    const extend = () => (): EngineExtension => ({
-      screen: (_screen, _info, step) => ({
-        navigate: step({ name: 'screen.navigate', label: (_url: string) => 'myapp://reset' }, async (_call, _url: string) => {
-          throw new TestError('ACTION_FAILED', 'ECONNREFUSED on device');
-        }),
-      }),
+    const { context, steps } = await windowed({
+      device: true, links: true,
+      onNavigate: () => { throw new TestError('ACTION_FAILED', 'ECONNREFUSED on device'); },
     });
-    const { context, steps } = await windowed({ navigation: true, extend });
-    await expect(context.screen.navigate('myapp://reset?token=SECRET#HASH')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'ECONNREFUSED on device' });
+    await expect(context.screen.navigate('myapp://reset?token=SECRET#HASH')).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'navigation to myapp://reset failed' });
     expect(JSON.stringify(steps.all())).not.toMatch(/SECRET|HASH|app\.url|app\.command/);
   });
 
@@ -528,15 +524,11 @@ describe('context.newScreen', () => {
   });
 
   it('closes the screen it opened when navigating it to the URL fails, and rethrows', async () => {
-    const extend = () => (_handle: FakeHandle, _step: EngineStepFactory): EngineExtension => ({
-      screen: (_screen, _info, screenStep) => ({
-        navigate: screenStep({ name: 'screen.navigate' }, async () => {
-          throw new TestError('APP_UNREACHABLE', 'connection refused');
-        }),
-      }),
+    const { context, windows } = await windowed({
+      screens: { open: true },
+      onNavigate: () => { throw new TestError('APP_UNREACHABLE', 'connection refused'); },
     });
-    const { context, windows } = await windowed({ screens: { open: true }, device: true, extend });
-    const opening = (context as WindowContext & { newScreen(url: string): Promise<WindowScreen> }).newScreen('/down');
+    const opening = (context as WindowContext & { newScreen(url: string): Promise<WindowScreen> }).newScreen('https://example.com/down');
     await expect(opening).rejects.toMatchObject({ code: 'APP_UNREACHABLE' });
     expect(windows.list()).toHaveLength(1);
   });
@@ -603,6 +595,8 @@ describe('engine members', () => {
 
   it.each([
     ['context', 'name', 'the engine\'s context member "name" would replace the core one'],
+    ['screen', 'navigate', 'the engine\'s screen member "navigate" would replace the core one'],
+    ['screen', 'back', 'the engine\'s screen member "back" would replace the core one'],
     ['screen', 'getByRole', 'the engine\'s screen member "getByRole" would replace the core one'],
     ['screen', 'keyboard', 'the engine\'s screen member "keyboard" would replace the core one'],
   ] as const)('refuses a %s member named %s, which a core member already is', async (where, name, message) => {
@@ -631,24 +625,6 @@ describe('engine members', () => {
     expect(first!.keyboard).toBe(first!.keyboard);
     expect(fake.extensionCalls).toEqual([`down:Shift:${FIRST_SCREEN}:true`, `down:Alt:${id}:false`]);
     expect(apis(steps)).toEqual(['screen.keyboard.down:passed', 'screen.keyboard.down:passed', 'keyboard.press:passed']);
-  });
-
-  it('runs the engine\'s screen navigate, with options of its own, over each screen\'s id', async () => {
-    const extend = (calls: string[]) => (_handle: FakeHandle, _step: EngineStepFactory): EngineExtension => ({
-      screen: (_screen, _info, screenStep) => ({
-        navigate: screenStep({ name: 'screen.navigate' }, async (call, url: string, options?: unknown) => {
-          calls.push(`navigate:${url}:${JSON.stringify(options)}:${call.screenId}`);
-        }),
-      }),
-    });
-    const { fake, context, windows, fixtures } = await windowed({ extend });
-    const id = windows.add('Popup');
-    const [, popup] = await context.screens();
-    type Navigating = { navigate(url: string, options?: unknown): Promise<void> };
-    await (fixtures.screen as unknown as Navigating).navigate('/a', { waitUntil: 'commit' });
-    await (popup as unknown as Navigating).navigate('/b');
-    expect(fake.extensionCalls).toEqual([`navigate:/a:{"waitUntil":"commit"}:${FIRST_SCREEN}`, `navigate:/b:undefined:${id}`]);
-    expect(screensNamed(fake, 'navigate')).toEqual([]);
   });
 
   it.each([

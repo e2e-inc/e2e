@@ -63,6 +63,40 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
     });
   });
 
+  it('releases an acquired handle before reporting cancellation during restore', async () => {
+    const restoring = gate();
+    const resume = gate();
+    const closing = gate();
+    const release = gate();
+    const events: string[] = [];
+    const fake = createFakeEngine({
+      storage: true, maxHandles: 1,
+      onRestore: async () => { restoring.open(); await resume.promise; },
+      onClose: async (index) => {
+        if (index !== 1) return;
+        closing.open();
+        await release.promise;
+        events.push('closed');
+      },
+    });
+    await using runtime = prepare(fake.engine);
+    const settings = { cwd: dir, app: FAKE_APP };
+    const first = await launch(runtime, settings);
+    const storage = await first.storage.get();
+    await first.close();
+    const controller = new AbortController();
+    const opening = launch(runtime, { ...settings, storage, signal: controller.signal });
+    const rejected = expect(opening.finally(() => events.push('rejected'))).rejects.toMatchObject({ code: 'CANCELLED' });
+    await restoring.promise;
+    controller.abort();
+    resume.open();
+    await closing.promise;
+    release.open();
+    await rejected;
+    expect(events).toEqual(['closed', 'rejected']);
+    await launch(runtime, settings);
+  });
+
   it('keeps starting the shared engine when the first caller cancels', async () => {
     const starting = gate();
     const release = gate();

@@ -342,7 +342,8 @@ export const test = base.extend<{}, {}, typeof config>();
 | `customLocator(screen, expression)` | Return a `Locator` for your own query, a `{ kind: 'custom', type, value }` expression that reaches `locate` untouched |
 | `scopeScreen(screen, wrap)` | Return a `ScreenScope` whose every query runs inside something, such as a WebView, by wrapping it in a custom expression |
 
-Only `navigate` and `back` may replace core members. `agentTools`
+Implement `navigate` and `back` on the session handle. Screen extensions
+cannot replace core members. `agentTools`
 is a record of `defineTool` values by the name the model calls. An engine
 with keys of its own returns a `keyboard(core, info, step)` hook that
 builds each screen's `screen.keyboard`, such as core's with `isShown`

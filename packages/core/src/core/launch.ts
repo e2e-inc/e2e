@@ -4,7 +4,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Engine } from '../engine/index.ts';
 import { canonicalDigest } from '../internal/ids.ts';
-import { validateJsonValue } from '../internal/json-value.ts';
+import { snapshotJsonOptions } from '../internal/json-value.ts';
 import { createAgentCacheContext, settleStagedTraces } from '../cache/context.ts';
 import { storedRecordingsFor, type StoredRecordings } from '../cache/rekeyed.ts';
 import { checkPlainTools, runLimits } from '../config/agent.ts';
@@ -15,7 +15,7 @@ import { isCiMode, resolveAgents, resolveCacheConfig, resolveSecrets, type Resol
 import { engineProblem } from '../engine/results.ts';
 import type { SessionEvent } from '../engine/session.ts';
 import { tell } from '../engine/session-routes.ts';
-import { classifyErrors, ConfigurationError, E2EError, TestError } from '../internal/errors.ts';
+import { classifyErrors, ConfigurationError, E2EError, isE2EError, TestError } from '../internal/errors.ts';
 import { obj } from '../internal/objects.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
 import { NEVER_ABORTS, cancelledError, waitAtMost, withAbort } from '../internal/time.ts';
@@ -139,14 +139,14 @@ export function prepare<E extends LaunchEngine>(engine: E): PreparedEngine<E> {
     const own: ContextLifetime = { dedicated: false };
     const pending = openClient(family, { storage: checked.storage, name, signal: clientSignal, options: checked.profile }, own);
     opening.set(pending, controller);
-    // The caller can leave immediately. The owner still waits for cleanup of a late handle.
+    // Until acquisition the caller can leave immediately. The owner still waits for cleanup of a late handle.
     const settled = () => opening.delete(pending);
     void pending.then(settled, settled);
     try {
       return await withAbort(pending, clientSignal, cancelledError);
     } catch (cause) {
       // Once a handle exists, cancellation must finish closing it before returning its slot.
-      if (own.closeAttempt && clientSignal.aborted) return pending;
+      if (own.acquired && clientSignal.aborted) return pending;
       throw cause;
     }
   };
@@ -233,7 +233,6 @@ function checkLaunch(options: LaunchOptions): CheckedLaunch {
   const profile = options.options;
   if (profile !== undefined) {
     if (typeof profile !== 'object' || profile === null || Array.isArray(profile)) throw new TestError('INVALID_ARGUMENT', 'launch options must be an object');
-    validateJsonValue(profile, 'launch options');
   }
   if (options.app !== undefined) checkLaunchApp(options.app);
   checkSignal('launch', options.signal);
@@ -249,7 +248,7 @@ function checkLaunch(options: LaunchOptions): CheckedLaunch {
     projectRoot: path.resolve(options.cwd ?? process.cwd()),
     artifactsDir: options.artifactsDir,
     storage: checkStorage('launch', options.storage),
-    profile: profile === undefined ? undefined : structuredClone(profile),
+    profile: profile === undefined ? undefined : snapshotJsonOptions(profile, 'launch options'),
   };
 }
 
@@ -280,6 +279,7 @@ interface Family {
 
 interface ContextLifetime {
   readonly dedicated: boolean;
+  acquired?: boolean;
   /** Set as soon as the attempt opens, before the engine builds its context members. */
   closeAttempt?: () => Promise<ClosingFailure[]>;
   /** Shared by close(), async disposal and any reentrant close from an abort listener. */
@@ -361,7 +361,7 @@ async function startFamily(options: LaunchOptions, checked: CheckedLaunch, { con
 function launchFailure(cause: unknown, cleanup: readonly ClosingFailure[]): AggregateError {
   const message = cause instanceof Error ? cause.message : String(cause);
   const failure = new AggregateError([cause, ...cleanup], `launch() failed, and so did closing what it opened: ${message}`, { cause });
-  return cause instanceof E2EError ? Object.assign(failure, { code: cause.code }) : failure;
+  return isE2EError(cause) ? Object.assign(failure, { code: cause.code }) : failure;
 }
 
 type Opening = ContextOptions & { readonly options?: object | undefined };
@@ -431,6 +431,7 @@ async function openSession(family: Family, own: ContextLifetime, options: Openin
   const opened = await redactOpening(() => family.host.openSession({
     signal,
     options: options.options,
+    onAcquired: () => { own.acquired = true; },
     onProgress: failures.onProgress,
     cancelsOnClose: {
       closed: contextDisposed,

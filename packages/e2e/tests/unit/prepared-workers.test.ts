@@ -125,7 +125,16 @@ describe('PreparedEngines.prepare', () => {
     });
   });
 
+  it('accepts an empty allocation for preflight and disposes it', async () => {
+    const disposed: string[] = [];
+    const engines = new PreparedEngines();
+    await expect(prepareResources(engines, targetPreparing([], disposed), 0, scope)).resolves.toMatchObject({ limit: 0 });
+    await engines.dispose({ timeoutMs: 1000, onFailure: (cause) => { throw cause; } });
+    expect(disposed).toEqual(['fake']);
+  });
+
   it.each([
+    ['no resources', [], 'no resources', 1],
     ['a function', [{ connect: () => undefined }], 'prepare() resource 0 must be JSON-safe, found function'],
     ['a class instance', [{ url: new URL('https://grid.example.com') }], 'prepare() resource 0 must be JSON-safe'],
     ['a non-finite number', [{ port: 1 }, { port: Number.NaN }], 'prepare() resource 1 contains a non-finite number'],

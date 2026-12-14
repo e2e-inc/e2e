@@ -19,8 +19,10 @@ describe('per-context web options', () => {
     expect(() => contextSettings(settings, { viewport: null })).toThrow(/deviceScaleFactor/);
     expect(() => contextSettings(settings, { viewport: { width: 0, height: 800 } })).toThrow(/viewport/);
     expect(() => contextSettings(settings, { timezoneId: 'unknown' })).toThrow(/timezoneId/);
+    const invalid = expect.objectContaining({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('web launch options') });
+    expect(() => contextSettings(settings, { locale: '!!' })).toThrow(invalid);
     // @ts-expect-error engine settings cannot be changed on a single context
-    expect(() => contextSettings(settings, { browser: 'firefox' })).toThrow(/browser/);
+    expect(() => contextSettings(settings, { browser: 'firefox' })).toThrow(invalid);
   });
 });
 

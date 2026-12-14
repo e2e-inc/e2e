@@ -61,7 +61,7 @@ export type OwnScreen =
 
 /**
  * Copies an engine's members onto a core object, refusing one that would
- * replace a core member except for screen navigation. Own properties only: `members` is a plain object
+ * replace a core member. Own properties only: `members` is a plain object
  * (`EngineExtension`), and what a prototype holds stays behind. An
  * expectation surface `expectable` attached comes along, so `expect()` of
  * the core object reaches it.
@@ -71,8 +71,7 @@ export function addMembers<T extends object>(core: T, members: object, what: str
     if (name === 'then') {
       throw new ConfigurationError('INVALID_CONFIG', `the engine's ${what} cannot define "then" because promises would treat it as a thenable`);
     }
-    const navigation = what === 'screen' && (name === 'navigate' || name === 'back') && typeof descriptor.value === 'function';
-    if ((!navigation && name in core) || reserved.includes(name)) {
+    if (name in core || reserved.includes(name)) {
       throw new ConfigurationError('INVALID_CONFIG', `the engine's ${what} member "${name}" would replace the core one of that name; rename it`);
     }
     Object.defineProperty(core, name, descriptor);

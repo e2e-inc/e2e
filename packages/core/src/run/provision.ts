@@ -72,7 +72,7 @@ export class PreparedEngines {
     } catch (cause) {
       throw translateProvisioningError(cause, label);
     }
-    const { dispose, resources, problem } = parsePrepareResult(result);
+    const { dispose, resources, problem } = parsePrepareResult(result, demand);
     // Registered before any problem is thrown: what the hook provisioned is in `prepared`, which the run disposes.
     if (dispose !== undefined) this.prepared.push({ target, dispose });
     if (problem !== undefined) throw translateProvisioningError(new EngineError('ENGINE_FAILURE', problem, { retryable: false }), label);
@@ -148,7 +148,7 @@ interface ParsedPrepareResult {
  * A `dispose` is kept whatever else is wrong, so what the hook provisioned
  * is still released.
  */
-function parsePrepareResult(result: unknown): ParsedPrepareResult {
+function parsePrepareResult(result: unknown, demand: number): ParsedPrepareResult {
   if (result === undefined) return {};
   const shape = 'prepare() must return { resources?, dispose? }, resources an array';
   if (typeof result !== 'object' || result === null) return { problem: shape };
@@ -156,7 +156,7 @@ function parsePrepareResult(result: unknown): ParsedPrepareResult {
   const kept = typeof hook === 'function' ? { dispose: (options: EngineDisposeOptions) => (hook as PreparedTarget['dispose']).call(result, options) } : {};
   if ((hook !== undefined && typeof hook !== 'function') || (resources !== undefined && !Array.isArray(resources))) return { ...kept, problem: shape };
   if (resources === undefined) return kept;
-  if (resources.length === 0) return { ...kept, problem: 'prepare() returned no resources to start a runtime with' };
+  if (resources.length === 0 && demand > 0) return { ...kept, problem: 'prepare() returned no resources to start a runtime with' };
   return { ...kept, resources };
 }
 

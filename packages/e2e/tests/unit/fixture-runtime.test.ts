@@ -351,9 +351,15 @@ describe('engine extension members', () => {
     }));
     const { fixtures } = await runtime(engine, { actionTimeout: 2_000, assertionTimeout: 3_000 });
     const { gadget } = fixtures.context as unknown as { gadget: { expect(options?: { timeout?: number }): Promise<void> } };
-    await gadget.expect();
-    await gadget.expect({ timeout: 500 });
-    expect(budgets).toEqual([3_000, 500]);
+    // A millisecond between creating the deadline and reading its remaining budget changes the value.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await gadget.expect();
+      await gadget.expect({ timeout: 500 });
+      expect(budgets).toEqual([3_000, 500]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('refuses a step named other than as a dotted lower-camel API', async () => {

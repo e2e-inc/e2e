@@ -90,6 +90,8 @@ export type SessionEvent = Extract<EngineEvent, { readonly type: 'notice' | 'net
 
 /** What `HandleSession.open` hands `EngineRuntime.open` besides the session's own callbacks. */
 export interface HandleSessionOpenOptions {
+  /** After ownership transfers, before any async inspection or restore. */
+  readonly onAcquired?: (() => void) | undefined;
   readonly options?: object;
   /** See `EngineOpenOptions.id`. */
   readonly id?: string;
@@ -946,6 +948,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         throw new EngineError('INVALID_STATE', `the session on target "${targetName}" closed while its handle was opening`, { retryable: false });
       }
       handle = opening;
+      openOptions.onAcquired?.();
       declared = declaredOf(opening);
       await readFacts(openOptions.signal);
       if (ended) {

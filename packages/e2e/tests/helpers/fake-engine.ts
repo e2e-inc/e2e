@@ -463,6 +463,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
                     }
                     calls.push({ kind: 'session', handle: index, method: 'navigate', url });
                     sceneOf(handle, call)?.open(url);
+                    await behavior.onNavigate?.(url, index, call.screenId);
                   },
                 }
               : {}),

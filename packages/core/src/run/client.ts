@@ -177,8 +177,8 @@ export function pinnedScreenContext(context: ScreenContext): ScreenContext {
 }
 
 
-/** Bind lazily so inspecting the app never selects a model or opens a screen. */
-export function createClient(environment: ClientEnvironment): Client {
+/** Build the same lazy context for a client and for code attached to an existing session. */
+function clientSurface(environment: EngineMemberEnvironment) {
   const ledger = sessionLedger(environment.session, environment.config.allSecrets);
   const secrets: SecretResolver = {
     resolve: (secret) => resolveSecretValue(secret, environment.config, ledger),
@@ -201,6 +201,28 @@ export function createClient(environment: ClientEnvironment): Client {
   /** What the engine adds over the session (`Engine.extend`), built on first read, with its steps in this attempt. */
   const extension = lazily(() => environment.session.extend(engineStepFactory(environment, engine), createScreen(screenContext)));
 
+  // A test's `screen` and `app` stay on the first screen; the agent and the engine's context members go to the focused one.
+  const pinned = pinnedScreenContext(screenContext);
+  const screenExtension = engineScreenExtender(extension, (over) => engineStepFactory(environment, over), environment.target);
+  const lifecycleOf = (over: LocatorEngine): AppLifecycle => appLifecycle(environment, over);
+  const screen = lazily(() => ownScreen(pinned, screenExtension, lifecycleOf));
+  const app = lazily(() => createApp(lifecycleOf(pinned.engine), extension()?.app));
+  const context = lazily(() => createSessionContext({
+    platform: environment.target.platform,
+    screen: screen(),
+    app,
+    base: screenContext,
+    lifecycle: lifecycleOf,
+    members: () => extension()?.context ?? {},
+    metadata: () => extension()?.metadata,
+    screenExtension,
+  }));
+  return { ledger, secrets, engine, extension, screen, app, context };
+}
+
+/** Bind lazily so inspecting the app never selects a model or opens a screen. */
+export function createClient(environment: ClientEnvironment): Client {
+  const { ledger, secrets, engine, extension, screen, app, context } = clientSurface(environment);
   /**
    * The agents this attempt can run with, resolved once each: the test's pin
    * (else the run's agent) when a call names none, or any configured agent a
@@ -272,23 +294,7 @@ export function createClient(environment: ClientEnvironment): Client {
     withEngineTools: (project, label) => withEngineTools(project, extension()?.agentTools, environment.target.engine.name, label),
   };
 
-  // A test's `screen` and `app` stay on the first screen; the agent and the engine's context members go to the focused one.
-  const pinned = pinnedScreenContext(screenContext);
-  const screenExtension = engineScreenExtender(extension, (over) => engineStepFactory(environment, over), environment.target);
-  const lifecycleOf = (over: LocatorEngine): AppLifecycle => appLifecycle(environment, over);
-  const screen = lazily(() => ownScreen(pinned, screenExtension, lifecycleOf));
-  const app = lazily(() => createApp(lifecycleOf(pinned.engine), extension()?.app));
   const agent = lazily(() => createAgentFixture(agentRuntime));
-  const context = lazily(() => createSessionContext({
-    platform: environment.target.platform,
-    screen: screen(),
-    app,
-    base: screenContext,
-    lifecycle: lifecycleOf,
-    members: () => extension()?.context ?? {},
-    metadata: () => extension()?.metadata,
-    screenExtension,
-  }));
   return {
     agentRuntime,
     get agent() { return agent(); },
@@ -347,7 +353,7 @@ function withEngineTools(
 }
 
 /** What an engine's context members are built from: the session, and the step recorder and budget their calls run under. */
-type EngineMemberEnvironment = Pick<ClientEnvironment, 'config' | 'target' | 'session' | 'steps' | 'budget' | 'runId' | 'attemptId' | 'artifacts'>;
+type EngineMemberEnvironment = Pick<ClientEnvironment, 'config' | 'target' | 'session' | 'steps' | 'budget' | 'runId' | 'attemptId' | 'artifacts' | 'screenshots'>;
 
 /** A context over one session, outside any attempt's fixtures. */
 export interface EngineMembers {
@@ -371,37 +377,8 @@ export interface EngineMembers {
  * member changes lives in the session, so the held test sees it.
  */
 export function createEngineMembers(environment: EngineMemberEnvironment): EngineMembers {
-  const { config, target } = environment;
-  const ledger = sessionLedger(environment.session, config.allSecrets);
-  const screenContext = createScreenContext({
-    session: environment.session,
-    budget: environment.budget,
-    runId: environment.runId,
-    attemptId: environment.attemptId,
-    config,
-    steps: environment.steps,
-    secrets: { resolve: (secret) => resolveSecretValue(secret, config, ledger) },
-    artifacts: environment.artifacts,
-    redaction: ledger,
-    appOrigin: target.app.base?.origin,
-  });
-  const extension = environment.session.extend(engineStepFactory(environment, screenContext.engine), createScreen(screenContext));
-  const screenExtension = engineScreenExtender(() => extension, (engine) => engineStepFactory(environment, engine), target);
-  const lifecycle = (engine: LocatorEngine): AppLifecycle => appLifecycle(environment, engine);
-  const pinned = pinnedScreenContext(screenContext);
-  const screen = ownScreen(pinned, screenExtension, lifecycle);
-  const app = createApp(lifecycle(pinned.engine), extension?.app);
-  const context = createSessionContext({
-    platform: target.platform,
-    screen,
-    app: () => app,
-    base: screenContext,
-    lifecycle,
-    members: () => extension?.context ?? {},
-    metadata: () => extension?.metadata,
-    screenExtension,
-  });
-  return { engine: screenContext.engine, context, app };
+  const { engine, context, app } = clientSurface(environment);
+  return { engine, context: context(), app: app() };
 }
 
 /**

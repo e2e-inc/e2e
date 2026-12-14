@@ -112,13 +112,17 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     });
     await using runtime = prepare(engine);
     const settings = { cwd: dir, app: FAKE_APP };
-    const options = { viewport: { width: 390 } };
+    const options = { viewport: { width: 390, height: undefined }, locale: undefined };
     const opening = launch(runtime, { ...settings, options });
     options.viewport.width = 1200;
     await opening;
     await expect(launch(runtime, { ...settings, headed: true })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await launch(runtime, { ...settings, options });
-    expect(profiles).toEqual([{ viewport: { width: 390 } }, { viewport: { width: 1200 } }]);
+    const secret = { ...options, password: secrets.get('PASSWORD') };
+    await expect(launch(runtime, { ...settings, options: secret })).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    const invalid = { ...options, list: [undefined] };
+    await expect(launch(runtime, { ...settings, options: invalid })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(profiles).toStrictEqual([{ viewport: { width: 390 } }, { viewport: { width: 1200 } }]);
   });
 
   it('closes an unused runtime without starting it', async () => {
