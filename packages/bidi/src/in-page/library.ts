@@ -218,10 +218,12 @@ export function createPageLibrary(deps: PageLibraryDeps) {
     readyState(): string {
       return document.readyState;
     },
-    htmlDrag(fromX: number, fromY: number, toX: number, toY: number): 'none' | 'cancelled' | 'dropped' | 'refused' {
+    htmlDrag(fromX: number, fromY: number, toX: number, toY: number, sourceId?: string): 'none' | 'cancelled' | 'dropped' | 'refused' {
       const deepAt = (x: number, y: number): Element | null => {
         let at: Element | null = document.elementFromPoint(x, y);
-        for (let depth = 0; at !== null && depth < 32; depth += 1) {
+        const visited = new Set<Element>();
+        while (at !== null && !visited.has(at)) {
+          visited.add(at);
           const shadow = at.shadowRoot ?? closedRoots?.get(at);
           const inner = shadow?.elementFromPoint(x, y) ?? null;
           if (inner === null || inner === at) break;
@@ -229,18 +231,63 @@ export function createPageLibrary(deps: PageLibraryDeps) {
         }
         return at;
       };
-      let source = deepAt(fromX, fromY);
+      const parentOf = (el: Element): Element | null => {
+        const root = typeof el.getRootNode === 'function' ? el.getRootNode() : null;
+        return el.assignedSlot ?? el.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+      };
+      const isContainedIn = (child: Element, ancestor: Element): boolean => {
+        for (let at: Element | null = child; at !== null; at = parentOf(at)) {
+          if (at === ancestor) return true;
+        }
+        return false;
+      };
+      const findDraggable = (start: Element | null, explicitOnly: boolean): Element | null => {
+        for (let at: Element | null = start; at !== null; at = parentOf(at)) {
+          if (explicitOnly ? at.getAttribute?.('draggable')?.toLowerCase() === 'true' : (at as HTMLElement).draggable === true) return at;
+        }
+        return null;
+      };
+      const located = sourceId === undefined ? deepAt(fromX, fromY) : (element(sourceId) as Element);
       // An iframe's document gets its own drag; the pointer drags into it.
-      if (source?.localName === 'iframe') return 'none';
-      while (source !== null && (source as HTMLElement).draggable !== true) {
-        const root = source.getRootNode();
-        source = source.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+      if (located?.localName === 'iframe') return 'none';
+      let startX = fromX;
+      let startY = fromY;
+      // Re-measure `located` (not the walked-up draggable ancestor) clipped to the visible viewport so offscreen target
+      // scrolling refreshes the press point without moving it outside the viewport or shifting a handle to its outer card.
+      if (sourceId !== undefined && located !== null && typeof located.getBoundingClientRect === 'function') {
+        const rect = located.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const vw = typeof innerWidth === 'number' && innerWidth > 0 ? innerWidth : Number.POSITIVE_INFINITY;
+          const vh = typeof innerHeight === 'number' && innerHeight > 0 ? innerHeight : Number.POSITIVE_INFINITY;
+          const left = Math.max(0, rect.left);
+          const top = Math.max(0, rect.top);
+          const right = Math.min(vw, rect.left + rect.width);
+          const bottom = Math.min(vh, rect.top + rect.height);
+          if (right > left && bottom > top) {
+            startX = left + (right - left) / 2;
+            startY = top + (bottom - top) / 2;
+          } else {
+            startX = rect.left + rect.width / 2;
+            startY = rect.top + rect.height / 2;
+          }
+        }
       }
+      let source: Element | null = null;
+      if (sourceId !== undefined && located !== null) {
+        // Prefer an explicit draggable="true" descendant at the press point inside `located` before walking out to an
+        // outer draggable ancestor, while skipping default-draggable `<a>`/`<img>` descendants so pointer cards fall back.
+        const hit = deepAt(startX, startY);
+        if (hit !== null && isContainedIn(hit, located)) {
+          const child = findDraggable(hit, true);
+          if (child !== null && isContainedIn(child, located)) source = child;
+        }
+      }
+      source ??= findDraggable(located, false);
       if (source === null) return 'none';
       const data = new DataTransfer();
       const fire = (target: Element, type: string, x: number, y: number): boolean =>
         target.dispatchEvent(new DragEvent(type, { bubbles: true, composed: true, cancelable: type !== 'dragleave' && type !== 'dragend', clientX: x, clientY: y, screenX: x, screenY: y, dataTransfer: data }));
-      if (!fire(source, 'dragstart', fromX, fromY)) return 'cancelled';
+      if (!fire(source, 'dragstart', startX, startY)) return 'cancelled';
       fire(source, 'drag', toX, toY);
       const target = deepAt(toX, toY);
       let result: 'dropped' | 'refused' = 'refused';

@@ -76,7 +76,7 @@ export interface PageLibrary {
    * `cancelled` when the app cancelled `dragstart`, so the drag is the
    * pointer's; `refused` when the element under `to` took no drop.
    */
-  htmlDrag(fromX: number, fromY: number, toX: number, toY: number): 'none' | 'cancelled' | 'dropped' | 'refused';
+  htmlDrag(fromX: number, fromY: number, toX: number, toY: number, sourceId?: string): 'none' | 'cancelled' | 'dropped' | 'refused';
 }
 
 export interface PageMetrics {

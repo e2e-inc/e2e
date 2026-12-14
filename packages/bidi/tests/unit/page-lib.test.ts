@@ -293,6 +293,274 @@ describe('the library kept in each document', () => {
   });
 });
 
+describe('htmlDrag', () => {
+  function runHtmlDrag(
+    atFrom: Record<string, unknown>,
+    target: Record<string, unknown>,
+    options: {
+      readonly sourceId?: string;
+      readonly registered?: Record<string, unknown>;
+      readonly innerWidth?: number;
+      readonly innerHeight?: number;
+      readonly elementFromPoint?: (x: number, y: number) => unknown;
+    } = {},
+  ): Promise<unknown> {
+    class FakeShadowRoot {
+      readonly host = null;
+    }
+    class FakeDataTransfer {
+      readonly types: string[] = [];
+    }
+    class FakeDragEvent {
+      defaultPrevented = false;
+      readonly clientX: number | undefined;
+      readonly clientY: number | undefined;
+      constructor(
+        readonly type: string,
+        init?: { clientX?: number; clientY?: number },
+      ) {
+        this.clientX = init?.clientX;
+        this.clientY = init?.clientY;
+      }
+      preventDefault(): void {
+        this.defaultPrevented = true;
+      }
+    }
+    const registry = new Map<string, { deref(): unknown }>();
+    if (options.sourceId !== undefined && options.registered !== undefined) {
+      registry.set(options.sourceId, { deref: () => options.registered });
+    }
+    const page = vm.createContext({
+      ShadowRoot: FakeShadowRoot,
+      DataTransfer: FakeDataTransfer,
+      DragEvent: FakeDragEvent,
+      ...(options.innerWidth !== undefined ? { innerWidth: options.innerWidth } : {}),
+      ...(options.innerHeight !== undefined ? { innerHeight: options.innerHeight } : {}),
+      document: {
+        elementFromPoint: options.elementFromPoint ?? ((x: number) => (x === 10 ? atFrom : target)),
+      },
+      [Symbol.for(REGISTRY_KEY)]: registry,
+    });
+    const run = vm.runInContext(`(${LIBRARY_CALL})`, page) as (name: string, json: string) => Promise<string>;
+    const args = options.sourceId === undefined ? [10, 10, 50, 50] : [10, 10, 50, 50, options.sourceId];
+    return run('htmlDrag', JSON.stringify(args)).then((raw) => JSON.parse(raw) as unknown);
+  }
+
+  it('returns none without firing synthetic drag events when sourceId targets a non-draggable card holding a link', async () => {
+    const fired: string[] = [];
+    const card = {
+      localName: 'div',
+      draggable: false,
+      isConnected: true,
+      parentElement: null,
+      getRootNode: () => null,
+      dispatchEvent: (event: { type: string }) => {
+        fired.push(event.type);
+        return true;
+      },
+    };
+    const innerLink = {
+      localName: 'a',
+      draggable: true,
+      isConnected: true,
+      parentElement: card,
+      getRootNode: () => null,
+      dispatchEvent: (event: { type: string }) => {
+        fired.push(`link:${event.type}`);
+        return true;
+      },
+    };
+    const zone = { dispatchEvent: () => true };
+    await expect(runHtmlDrag(innerLink, zone, { sourceId: 'n1', registered: card })).resolves.toBe('none');
+    expect(fired).toEqual([]);
+  });
+
+  it('drags the registered sourceId element even if another draggable scrolled under stale from coordinates', async () => {
+    const fired: string[] = [];
+    const intended = {
+      localName: 'div',
+      draggable: true,
+      isConnected: true,
+      parentElement: null,
+      getRootNode: () => null,
+      dispatchEvent: (event: { type: string }) => {
+        fired.push(`intended:${event.type}`);
+        return true;
+      },
+    };
+    const scrolledIn = {
+      localName: 'div',
+      draggable: true,
+      isConnected: true,
+      parentElement: null,
+      getRootNode: () => null,
+      dispatchEvent: (event: { type: string }) => {
+        fired.push(`other:${event.type}`);
+        return true;
+      },
+    };
+    const zone = {
+      dispatchEvent: (event: { type: string; preventDefault(): void }) => {
+        if (event.type === 'dragover') {
+          event.preventDefault();
+          return false;
+        }
+        return true;
+      },
+    };
+    await expect(runHtmlDrag(scrolledIn, zone, { sourceId: 'n1', registered: intended })).resolves.toBe('dropped');
+    expect(fired).toEqual(['intended:dragstart', 'intended:drag', 'intended:dragend']);
+  });
+
+  it('keeps refused for a default-draggable link or image when no HTML drop target cancels dragover', async () => {
+    for (const localName of ['a', 'img']) {
+      const el = {
+        localName,
+        draggable: true,
+        isConnected: true,
+        parentElement: null,
+        getRootNode: () => null,
+        dispatchEvent: () => true,
+      };
+      const zone = { dispatchEvent: () => true };
+      await expect(runHtmlDrag(el, zone, { sourceId: 'n1', registered: el })).resolves.toBe('refused');
+    }
+  });
+
+  it('finds an explicit draggable="true" child inside a non-draggable located wrapper', async () => {
+    const fired: string[] = [];
+    const wrapper = {
+      localName: 'li',
+      draggable: false,
+      isConnected: true,
+      parentElement: null,
+      getRootNode: () => null,
+      getAttribute: () => null,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 20, height: 20 }),
+      dispatchEvent: () => true,
+    };
+    const innerDraggable = {
+      localName: 'div',
+      draggable: true,
+      isConnected: true,
+      parentElement: wrapper,
+      getRootNode: () => null,
+      getAttribute: (name: string) => (name === 'draggable' ? 'True' : null),
+      dispatchEvent: (event: { type: string }) => {
+        fired.push(event.type);
+        return true;
+      },
+    };
+    const zone = {
+      dispatchEvent: (event: { type: string; preventDefault(): void }) => {
+        if (event.type === 'dragover') {
+          event.preventDefault();
+          return false;
+        }
+        return true;
+      },
+    };
+    await expect(runHtmlDrag(innerDraggable, zone, { sourceId: 'n1', registered: wrapper })).resolves.toBe('dropped');
+    expect(fired).toEqual(['dragstart', 'drag', 'dragend']);
+  });
+
+  it('uses the located drag handle coordinates rather than the enclosing draggable card center', async () => {
+    const starts: { x: number; y: number }[] = [];
+    const card = {
+      localName: 'div',
+      draggable: true,
+      isConnected: true,
+      parentElement: null,
+      getRootNode: () => null,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 100 }),
+      dispatchEvent: (event: { type: string; clientX: number; clientY: number }) => {
+        if (event.type === 'dragstart') starts.push({ x: event.clientX, y: event.clientY });
+        return true;
+      },
+    };
+    const handle = {
+      localName: 'span',
+      draggable: false,
+      isConnected: true,
+      parentElement: card,
+      getRootNode: () => null,
+      getBoundingClientRect: () => ({ left: 10, top: 10, width: 20, height: 20 }),
+      dispatchEvent: () => true,
+    };
+    const zone = {
+      dispatchEvent: (event: { type: string; preventDefault(): void }) => {
+        if (event.type === 'dragover') {
+          event.preventDefault();
+          return false;
+        }
+        return true;
+      },
+    };
+    await expect(runHtmlDrag(handle, zone, { sourceId: 'n1', registered: handle })).resolves.toBe('dropped');
+    expect(starts).toEqual([{ x: 20, y: 20 }]);
+  });
+
+  it('clips re-measured press points to the visible viewport and prefers explicit draggable descendants over outer draggable ancestors', async () => {
+    const fired: string[] = [];
+    const outerCard = {
+      localName: 'div',
+      draggable: true,
+      isConnected: true,
+      parentElement: null,
+      getRootNode: () => null,
+      getAttribute: (name: string) => (name === 'draggable' ? 'true' : null),
+      dispatchEvent: (event: { type: string }) => {
+        fired.push(`outer:${event.type}`);
+        return true;
+      },
+    };
+    const wideWrapper = {
+      localName: 'div',
+      draggable: false,
+      isConnected: true,
+      parentElement: outerCard,
+      getRootNode: () => null,
+      getAttribute: () => null,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 2000, height: 60 }),
+      dispatchEvent: () => true,
+    };
+    const innerChild = {
+      localName: 'div',
+      draggable: true,
+      isConnected: true,
+      parentElement: wideWrapper,
+      getRootNode: () => null,
+      getAttribute: (name: string) => (name === 'draggable' ? 'true' : null),
+      dispatchEvent: (event: { type: string }) => {
+        fired.push(`inner:${event.type}`);
+        return true;
+      },
+    };
+    const zone = {
+      dispatchEvent: (event: { type: string; preventDefault(): void }) => {
+        if (event.type === 'dragover') {
+          event.preventDefault();
+          return false;
+        }
+        return true;
+      },
+    };
+    await expect(
+      runHtmlDrag(innerChild, zone, {
+        sourceId: 'n1',
+        registered: wideWrapper,
+        innerWidth: 800,
+        innerHeight: 600,
+        elementFromPoint: (x, y) => {
+          if (x < 0 || x >= 800 || y < 0 || y >= 600) return null;
+          return x === 400 && y === 30 ? innerChild : zone;
+        },
+      }),
+    ).resolves.toBe('dropped');
+    expect(fired).toEqual(['inner:dragstart', 'inner:drag', 'inner:dragend']);
+  });
+});
+
 describe('shadow root selector queries', () => {
   it('collects nested shadow roots when ShadowRoot lacks getElementsByTagName', async () => {
     const queried: string[] = [];
