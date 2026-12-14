@@ -470,6 +470,10 @@ await app.open({ restart: true, permissions: { camera: 'deny' } });
   `app.launchArguments` and `app.permissions` for a fresh launch. With the
   app running, they need `restart: true`.
 - `timeout` bounds the launch. Without it, [`timeout`](/reference/config#timeout) does.
+- To open a path or deep link, use `screen.navigate(path)`. Passing a
+  string to `app.open()` throws `INVALID_ARGUMENT`.
+- To start with cleared data, call `await context.storage.clear()`, then
+  `await app.open()`.
 - The deprecated [`device.openApp()`](#openapp) opens another app.
 
 | Throws | When |

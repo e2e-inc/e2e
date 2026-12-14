@@ -311,7 +311,7 @@ flow. Full reference: docs/debugging.mdx.
    `ServiceValues<...>` from `e2e`.
    A read-only tool (`mutates: false`) can call
    `getToolContext(options).observe({ tree: true })` for the redacted screen.
-   For exact CSS values, use `context.evaluate()` in a web test.
+   For exact CSS values, use `screen.evaluate()` in a web test.
 5. **The model.** `providerOptions` for reasoning effort, or another model
    for one persona.
 

@@ -12,11 +12,11 @@ export function screenLifecycle(build: () => AppLifecycle): Pick<Screen, ScreenL
   // Built on the first call: a screen nothing captures or navigates on never reads the session's lifecycle inputs.
   const lifecycle = lazily(build);
   return {
-    screenshot: (labelOrOptions?: string | AppScreenshotOptions, options?: AppScreenshotOptions) => lifecycle().screenshot('screen.screenshot', labelOrOptions, options),
-    startRecording: (options) => lifecycle().startRecording('screen.startRecording', options),
-    stopRecording: () => lifecycle().stopRecording('screen.stopRecording'),
+    screenshot: (labelOrOptions?: string | AppScreenshotOptions, options?: AppScreenshotOptions) => lifecycle().screenshot(labelOrOptions, options),
+    startRecording: (options) => lifecycle().startRecording(options),
+    stopRecording: () => lifecycle().stopRecording(),
     navigate: (url, options) => lifecycle().navigate(url, options),
-    back: (options) => lifecycle().back('screen.back', options),
+    back: (options) => lifecycle().back(options),
   };
 }
 

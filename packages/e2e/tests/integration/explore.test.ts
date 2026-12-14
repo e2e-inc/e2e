@@ -764,20 +764,20 @@ describe('e2e explore --session', () => {
    */
   const files = {
     'tests/acted.setup.e2e.ts': `import { test } from 'e2e';
-test.setup('has the agent save the marker', { sessions: ['acted'] }, async ({ app, agent, session }) => {
-  await app.open('/storage');
+test.setup('has the agent save the marker', { sessions: ['acted'] }, async ({ screen, agent, session }) => {
+  await screen.navigate('/storage');
   await agent.act('Tap Save marker');
   await session.save('acted');
 });`,
     'tests/marker.setup.e2e.ts': `import { test } from 'e2e';
-test.setup('saves the marker', { sessions: ['marker'] }, async ({ app, screen, session }) => {
-  await app.open('/storage');
+test.setup('saves the marker', { sessions: ['marker'] }, async ({ screen, session }) => {
+  await screen.navigate('/storage');
   await screen.getByRole('button', { name: 'Save marker' }).tap();
   await session.save('marker');
 });`,
     'tests/password.setup.e2e.ts': `import { test, credentials } from 'e2e';
-test.setup('fills the password', { sessions: ['signed-in'] }, async ({ app, screen, session }) => {
-  await app.open('/');
+test.setup('fills the password', { sessions: ['signed-in'] }, async ({ screen, session }) => {
+  await screen.navigate('/');
   await screen.getByLabel('Password').fill(credentials.user('ada').password);
   await session.save('signed-in');
 });`,

@@ -104,7 +104,7 @@ export interface OpenSessionOptions {
   readonly headed?: boolean | undefined;
   /** One test to run in the session before it is handed over, named as `e2e run` takes a positional (`tests/a.e2e.ts:12`). */
   readonly test?: string | undefined;
-  /** Where on the app's URL the session opens instead of its root, as `app.open(path)` takes it. Excludes `test`. */
+  /** Where on the app's URL the session opens instead of its root, as `screen.navigate(path)` takes it. Excludes `test`. */
   readonly path?: string | undefined;
   /**
    * The engine to open on where the project has no config file: a package

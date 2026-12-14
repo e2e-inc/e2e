@@ -1367,7 +1367,7 @@ these hooks unless the engine [specializes them](#context-and-screen-members).
 | Hook | Behind |
 | --- | --- |
 | `navigate({ url }, call)` | the agent's `navigate` verb and `screen.navigate()` |
-| `back(call)` | the agent's `back` verb, and the deprecated `app.back()` |
+| `back(call)` | `screen.back()` and the agent's `back` verb |
 | `resize(size, call)` | the agent's `resize_viewport` verb |
 | `openApp(options, call)` | `app.open(options)`, including `app.open({ restart: true })` |
 | `reset(call)` | `context.storage.clear()` |

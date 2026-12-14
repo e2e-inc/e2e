@@ -516,7 +516,7 @@ describe('context.waitForDownload', () => {
   });
 });
 
-describe('app.back()', () => {
+describe('agent history navigation', () => {
   it('ends once the window shows the page before, loaded', async () => {
     const { app, windows, dialogs, directory, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }).loadFile(require('node:path').join(__dirname, 'a.html')));`);
     writeFileSync(path.join(directory, 'a.html'), '<title>A</title><h1>A</h1>');

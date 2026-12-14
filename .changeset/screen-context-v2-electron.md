@@ -6,6 +6,8 @@
 
 #### Migration
 
+Use `app.open({ restart: true })` to restart. Replace `app.clearState()` with `context.storage.clear()`, then `app.open()`. Take screenshots and control recordings through `screen`.
+
 Replace `context.launch()` or `electron.launch()` with `app.open()`. Use `ElectronAppOpenOptions` for launch options, `app.evaluate()` for the main process, `app.menu`, and `app.userDataDir`. Register dialogs and wait for downloads on `context`.
 
 ```diff

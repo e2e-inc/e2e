@@ -71,7 +71,7 @@ export class BidiSurface implements EngineDisposable {
   private userContext: string | undefined;
   /** Created user context whose initial `setViewport` is still in flight; tracked for teardown without exposing an unsized context to `requireUserContext()`. */
   private pendingUserContext: string | undefined;
-  /** User-context replacement currently in flight (`clearState` / `setStorage`), so `resize` waits for the new context instead of failing mid-swap. */
+  /** User-context replacement currently in flight (`context.storage.clear()` or `context.storage.set()`), so `resize` waits for the new context instead of failing mid-swap. */
   private replacing: Promise<void> | undefined;
   private readonly tabs = new TabSet();
   /**
@@ -434,7 +434,7 @@ export class BidiSurface implements EngineDisposable {
 
   /** `reset`: a fresh user context, with nothing of the handle's cookies, storage, or tabs. */
   reset(call: EngineCall): Promise<void> {
-    return this.mutate(call, 'app.clearState', () => this.replaceUserContext());
+    return this.mutate(call, 'context.storage.clear', () => this.replaceUserContext());
   }
 
   /** `resize`: the viewport of every open tab, and of each one that opens after it. */

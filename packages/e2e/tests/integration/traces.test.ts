@@ -17,8 +17,8 @@ import { runProject } from '../helpers/run-project.ts';
 
 const SUITE = `import { test, expect } from 'e2e';
 
-test.beforeEach(async ({ app }) => {
-  await app.open('/');
+test.beforeEach(async ({ screen }) => {
+  await screen.navigate('/');
 });
 
 test('saves, then expects two buttons', async ({ screen }) => {
@@ -150,8 +150,8 @@ describe('traces', () => {
       });
       const suite = `import { test, expect } from 'e2e';
 
-test.beforeEach(async ({ app }) => {
-  await app.open('/');
+test.beforeEach(async ({ screen }) => {
+  await screen.navigate('/');
 });
 
 test('tolerates a missing banner, then expects two buttons', async ({ screen }) => {
@@ -205,8 +205,8 @@ test('tolerates a missing banner, then expects two buttons', async ({ screen }) 
       const fake = createFakeEngine({ platform: 'web' });
       const suite = `import { test, expect } from 'e2e';
 
-test('split call', async ({ app, screen }) => {
-  await app.open('/');
+test('split call', async ({ screen }) => {
+  await screen.navigate('/');
   await expect(screen.getByRole('button', { name: 'Submit' }))
     .toHaveCount(2, { timeout: 300 });
 });
@@ -257,12 +257,12 @@ test('split call', async ({ app, screen }) => {
     async () => {
       const suite = `import { test, expect } from 'e2e';
 
-test('passes', async ({ app }) => {
-  await app.open('/');
+test('passes', async ({ screen }) => {
+  await screen.navigate('/');
 });
 
-test('fails', async ({ app }) => {
-  await app.open('/');
+test('fails', async ({ screen }) => {
+  await screen.navigate('/');
   throw new Error('nope');
 });
 `;

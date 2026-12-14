@@ -21,8 +21,8 @@ test('settings open', async ({ app, screen }) => {
 });
 ```
 
-Available from `e2e` 0.27.0. `context.app` is the same object without the
-[deprecated members](#deprecated-members).
+Available from `e2e` 0.27.0. The `app` fixture and `context.app` are the same object.
+See [Migrating from 0.26](#migration) for the removed methods.
 
 ## Reference
 
@@ -67,7 +67,7 @@ await app.open({ timeout: 60_000 }); // default: the config's timeout
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | An unknown option, or launch options while the app runs without `restart: true`. |
+| `INVALID_ARGUMENT` | A path, an unknown option, or launch options while the app runs without `restart: true`. |
 | `APP_URL_REQUIRED` | On a browser, no `app.url` to open. |
 | `APP_UNREACHABLE` | On a browser, nothing answered at `app.url`. |
 | `ACTION_FAILED`, `ENGINE_FAILURE` | The operation or the engine failed. |
@@ -138,12 +138,15 @@ await app.open();
 <a id="startrecording" />
 <a id="stoprecording" />
 
-## Deprecated members
+<a id="deprecated-members" />
 
-The test's `app` fixture keeps these for tests written before `e2e` 0.27.0.
-Reports show `app.open(path)` as `screen.navigate` and `app.restart()` as `app.open`.
+## Migration
 
-| Deprecated | Use |
+In `e2e` 0.27.0, `app.open()` takes options. Passing a path from JavaScript
+throws `INVALID_ARGUMENT`. Web, BiDi, and mobile support `screen.navigate()`
+and `screen.back()`. Electron and desktop reject both with `UNSUPPORTED_CAPABILITY`.
+
+| Removed from `App` | Replacement |
 | --- | --- |
 | `app.open(path)` | [`screen.navigate(path)`](/reference/screen#screen-navigate) |
 | `app.restart()` | `app.open({ restart: true })` |
@@ -152,7 +155,7 @@ Reports show `app.open(path)` as `screen.navigate` and `app.restart()` as `app.o
 | `app.screenshot()` | [`screen.screenshot()`](/reference/screen#screen-screenshot) |
 | `app.startRecording()` | [`screen.startRecording()`](/reference/screen#screen-startrecording) |
 | `app.stopRecording()` | [`screen.stopRecording()`](/reference/screen#screen-stoprecording) |
-| `app.baseUrl` from `e2e` | `app.baseUrl` with `test` from `@e2e-dev/web` or `@e2e-dev/bidi` |
+| `app.baseUrl` | Only on `WebApp` and `BidiApp`. Import `test` from `@e2e-dev/web` or `@e2e-dev/bidi`. |
 
 ## Types
 
@@ -166,9 +169,8 @@ export interface App<OpenOptions extends AppOpenOptions = AppOpenOptions> {
   open(options?: OpenOptions): Promise<void>;
   close(options?: ActionOptions): Promise<void>;
 }
-
-export type TestApp<OpenOptions extends AppOpenOptions = AppOpenOptions> = App<OpenOptions> & DeprecatedAppMembers;
 ```
 
-`@e2e-dev/web` exports `WebApp`, and `@e2e-dev/mobile` `MobileApp` and
-`MobileAppOpenOptions`.
+The engine packages export `WebApp`, `BidiApp`, `MobileApp`, `ElectronApp`, and
+`DesktopApp`. Mobile and Electron also export `MobileAppOpenOptions` and
+`ElectronAppOpenOptions`.

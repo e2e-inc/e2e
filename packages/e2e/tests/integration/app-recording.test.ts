@@ -16,11 +16,11 @@ import { resultByTitle, runProject, type FixtureProject, type RunOutcome } from 
 
 const SUITE = `import { expect, test } from 'e2e';
 
-test('records one span', async ({ app }) => {
+test('records one span', async ({ app, screen }) => {
   await app.open();
-  await app.startRecording({ name: 'span' });
+  await screen.startRecording({ name: 'span' });
   await new Promise((resolve) => setTimeout(resolve, 300));
-  const videos = await app.stopRecording();
+  const videos = await screen.stopRecording();
   expect(videos).toHaveLength(1);
   expect(videos[0].path.endsWith('recordings/001-span.webm')).toBe(true);
 });
@@ -74,9 +74,9 @@ describe('screen recordings', () => {
       }));
   };
 
-  it('keeps the deprecated app recording methods and links the video from app.stopRecording', () => {
+  it('links the video from screen.stopRecording', () => {
     const videos = videosOf('records one span');
-    expect(videos).toEqual([{ path: expect.stringMatching(/recordings\/001-span\.webm$/), step: 'app.stopRecording' }]);
+    expect(videos).toEqual([{ path: expect.stringMatching(/recordings\/001-span\.webm$/), step: 'screen.stopRecording' }]);
     const file = path.join(project.dir, '.e2e', 'results', videos[0]!.path);
     expect(existsSync(file) && statSync(file).size).toBeGreaterThan(0);
   });

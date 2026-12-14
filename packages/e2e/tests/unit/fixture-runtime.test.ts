@@ -77,7 +77,7 @@ describe('explicit screenshot secrecy', () => {
     setSecretRegistry(config);
     try {
       const before = path.join('screenshots', '001-before-fill.png');
-      await expect(fixtures.app.screenshot('before-fill')).resolves.toBe(path.join(ARTIFACTS, before));
+      await expect(fixtures.screen.screenshot('before-fill')).resolves.toBe(path.join(ARTIFACTS, before));
       expect(screenshot).toHaveBeenCalledOnce();
       expect(registerArtifact).toHaveBeenCalledExactlyOnceWith('screenshot', before);
       screenshot.mockClear();
@@ -86,10 +86,10 @@ describe('explicit screenshot secrecy', () => {
       await fixtures.screen.getByRole('textbox').fill(credentials.user('member').password);
       expect(filled).toBe(sentinel);
       const after = path.join('screenshots', '002-after-fill.png');
-      await expect(fixtures.app.screenshot('after-fill')).resolves.toBe(path.join(ARTIFACTS, after));
+      await expect(fixtures.screen.screenshot('after-fill')).resolves.toBe(path.join(ARTIFACTS, after));
       expect(screenshot).toHaveBeenCalledOnce();
       expect(registerArtifact).toHaveBeenCalledExactlyOnceWith('screenshot', after);
-      expect(steps.all().at(-1)).toMatchObject({ api: 'app.screenshot', status: 'passed' });
+      expect(steps.all().at(-1)).toMatchObject({ api: 'screen.screenshot', status: 'passed' });
       expect(JSON.stringify(steps.all())).not.toContain(sentinel);
     } finally {
       setSecretRegistry(undefined);
@@ -108,7 +108,7 @@ describe('explicit screenshot secrecy', () => {
         code: 'AUTH_CREDENTIAL_UNAVAILABLE',
       });
       const unlabelled = path.join('screenshots', '001-screenshot.png');
-      await expect(fixtures.app.screenshot()).resolves.toBe(path.join(ARTIFACTS, unlabelled));
+      await expect(fixtures.screen.screenshot()).resolves.toBe(path.join(ARTIFACTS, unlabelled));
       expect(screenshot).toHaveBeenCalledOnce();
       expect(registerArtifact).toHaveBeenCalledExactlyOnceWith('screenshot', unlabelled);
     } finally {
@@ -131,7 +131,7 @@ describe('explicit screenshot secrecy', () => {
         code: 'AUTH_CREDENTIAL_UNAVAILABLE',
         message: expect.stringContaining('at least 6 characters (code points)'),
       });
-      await expect(fixtures.app.screenshot()).resolves.toBe(path.join(ARTIFACTS, 'screenshots', '001-screenshot.png'));
+      await expect(fixtures.screen.screenshot()).resolves.toBe(path.join(ARTIFACTS, 'screenshots', '001-screenshot.png'));
     } finally {
       setSecretRegistry(undefined);
     }
@@ -625,44 +625,40 @@ describe('app steering hooks', () => {
     await expect(fixtures.app.open()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
 
-  it('fails the initial open of a URL with UNSUPPORTED_CAPABILITY when the handle can neither open nor navigate', async () => {
+  it.each(['https://app.example.test/', 'file:///work/site/index.html'])('names %s when the handle can neither open nor navigate', async (url) => {
     const observe = vi.fn(async () => snapshot([]));
-    const { fixtures, steps } = await runtime(engineOf({ observe }), {}, { url: 'https://app.example.test/' });
+    const { fixtures, steps } = await runtime(engineOf({ observe }), {}, { url });
     await expect(openInitialApp(fixtures.app)).rejects.toMatchObject({
       code: 'UNSUPPORTED_CAPABILITY',
-      message: expect.stringContaining('can neither open the app nor navigate to https://app.example.test/'),
+      message: expect.stringContaining(`can neither open the app nor navigate to ${url}`),
     });
     expect(observe).not.toHaveBeenCalled();
     expect(steps.all()).toEqual([]);
   });
 
-  it('the deprecated restart and clearState pass restart and reset through to openApp and reset', async () => {
+  it('restarts the app and reopens it after clearing storage', async () => {
     const { engine, calls, app } = steerable({ url: 'http://127.0.0.1:4599' });
     const { fixtures, steps } = await runtime(engine, {}, app);
-    await fixtures.app.restart();
-    await fixtures.app.clearState();
-    expect(calls).toEqual(['restart', 'open http://127.0.0.1:4599/', 'reset', 'open http://127.0.0.1:4599/']);
-    expect(steps.all().map((step) => [step.api, step.label])).toEqual([['app.open', '{ restart: true }'], ['app.clearState', ''], ['app.open', '']]);
-  });
-
-  it('baseUrl has no trailing slash, so a template joins a path onto it; app.open dispatches a path to navigate and options to openApp', async () => {
-    const origin = steerable({ url: 'http://127.0.0.1:4599' });
-    expect((await runtime(origin.engine, {}, origin.app)).fixtures.app.baseUrl).toBe('http://127.0.0.1:4599');
-    const nested = steerable({ url: 'http://127.0.0.1:4599/app/' });
-    const { fixtures } = await runtime(nested.engine, {}, nested.app);
-    expect(fixtures.app.baseUrl).toBe('http://127.0.0.1:4599/app');
-    expect(`${fixtures.app.baseUrl}/api/hooks`).toBe('http://127.0.0.1:4599/app/api/hooks');
+    await fixtures.app.open({ restart: true });
+    await fixtures.context.storage.clear();
     await fixtures.app.open();
-    await fixtures.app.open('settings');
-    expect(nested.calls).toEqual(['open http://127.0.0.1:4599/app/', 'open settings']);
-    expect((await runtime(empty())).fixtures.app.baseUrl).toBeUndefined();
+    expect(calls).toEqual(['restart', 'open http://127.0.0.1:4599/', 'reset', 'open http://127.0.0.1:4599/']);
+    expect(steps.all().map((step) => [step.api, step.label])).toEqual([['app.open', '{ restart: true }'], ['context.storage.clear', ''], ['app.open', '']]);
   });
 
-  it('opens nothing on a surface without an address: a restart is APP_URL_REQUIRED, and a clear leaves the app closed before it fails the same way', async () => {
+  it('shares one app with the context and exposes only the lifecycle on a generic engine', async () => {
+    const { engine, app } = steerable({ url: 'http://127.0.0.1:4599/app/' });
+    const { fixtures } = await runtime(engine, {}, app);
+    expect(fixtures.app).toBe(fixtures.context.app);
+    expect(Object.keys(fixtures.app).toSorted()).toEqual(['close', 'open']);
+  });
+
+  it('opens nothing on a surface without an address: a restart is APP_URL_REQUIRED, and opening after a clear fails the same way', async () => {
     const { engine, calls, app } = steerable({});
     const { fixtures } = await runtime(engine, {}, app);
-    await expect(fixtures.app.restart()).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
-    await expect(fixtures.app.clearState()).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
+    await expect(fixtures.app.open({ restart: true })).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
+    await fixtures.context.storage.clear();
+    await expect(fixtures.app.open()).rejects.toMatchObject({ code: 'APP_URL_REQUIRED' });
     expect(calls).toEqual(['reset']);
   });
 
@@ -713,15 +709,15 @@ describe('app steering hooks', () => {
     expect(openApp).toHaveBeenCalledWith({ restart: true }, expect.objectContaining({ timeoutMs: 123 }));
   });
 
-  it('routes deprecated path opens through the screen hook without labeling raw credentials', async () => {
-    const navigate = vi.fn(async (_url: string) => undefined);
-    const { fixtures, steps } = await runtime(engineOf({ extend: () => ({ screen: () => ({ navigate }) }) }));
-    for (const link of ['myapp://user:secret@example/test', '/user:secret@example/test']) {
-      await fixtures.app.open(link);
-      expect(navigate).toHaveBeenCalledWith(link);
-      await expect(Reflect.apply(fixtures.app.open, fixtures.app, [link, {}])).rejects.toThrow(/^((?!secret).)*$/);
-    }
-    expect(JSON.stringify(steps.all())).not.toContain('secret');
+  it('rejects a path from JavaScript without dispatching it or echoing credentials', async () => {
+    const navigate = vi.fn(async () => undefined);
+    const { fixtures, steps } = await runtime(engineOf({ navigate }));
+    await expect(Reflect.apply(fixtures.app.open, fixtures.app, ['myapp://user:secret@example/test'])).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT',
+      message: 'app.open() takes options, not a path: open one with screen.navigate(path)',
+    });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(steps.all()).toEqual([]);
   });
 
   it('keeps URL credentials out of navigation steps, unreachable errors and their causes', async () => {
@@ -767,15 +763,15 @@ describe('app steering hooks', () => {
     const { engine, calls } = device();
     const { fixtures, steps } = await runtime(engine);
     const links = ['myapp://user:secret@example/test', '/user:secret@example/test', '/test?token=secret#secret'];
-    for (const link of links) await fixtures.app.open(link);
+    for (const link of links) await fixtures.screen.navigate(link);
     expect(calls).toEqual(links.map((link) => `navigate ${link}`));
     expect(steps.all().map((step) => step.label)).toEqual(['myapp://example/test', '', '/test']);
   });
 
-  it('app.open(path) on a device hands the path to the engine as written, which resolves it against its link base', async () => {
+  it('screen.navigate(path) on a device hands the path to the engine as written, which resolves it against its link base', async () => {
     const { engine, calls } = device();
     const { fixtures, steps } = await runtime(engine, {}, { bundleId: 'com.example.app' });
-    await fixtures.app.open('/orders');
+    await fixtures.screen.navigate('/orders');
     expect(calls).toEqual(['navigate /orders']);
     expect(steps.all().map((step) => [step.api, step.label, step.status])).toEqual([['screen.navigate', '/orders', 'passed']]);
   });
@@ -802,9 +798,8 @@ describe('app steering hooks', () => {
   it('rejects navigation and back with UNSUPPORTED_CAPABILITY on engines without them', async () => {
     const { engine, calls } = device(true, false);
     const { fixtures } = await runtime(engine);
-    const refused = await fixtures.app.open('/settings').then(() => undefined, (error: unknown) => error);
+    const refused = await fixtures.screen.navigate('/settings').then(() => undefined, (error: unknown) => error);
     expect(refused).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('takes no path') });
-    await expect(fixtures.screen.navigate('/settings')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     await expect(fixtures.screen.back()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     expect(String((refused as Error).message)).not.toContain('linkBase');
     expect(calls).toEqual([]);

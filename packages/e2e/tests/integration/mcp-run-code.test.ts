@@ -100,7 +100,7 @@ describe('e2e mcp run_code', { timeout: 120_000 }, () => {
   });
 
   it("runs lines on the session's fixtures with the test API's semantics, shows reads, and reports what changed", async () => {
-    const result = await runCode(`await app.open('/');
+    const result = await runCode(`await screen.navigate('/');
 await screen.getByRole('button', 'Increment').tap();
 await expect(screen.getByRole('status', 'Counter')).toHaveText('1');
 await screen.getByRole('status', 'Counter').textContent();
@@ -109,7 +109,7 @@ await expect(screen.getByLabel('Plan')).toHaveValue('pro');
 await expect(screen.getByText('Late arrival')).toBeVisible();
 await screen.getByTestId('item').allTextContents();`);
     expect(result.isError, result.text).toBe(false);
-    expect(result.text).toMatch(/^Ran; the code returned nothing\.\nTest lines: 8\.\n1\. await app\.open\('\/'\);\n/);
+    expect(result.text).toMatch(/^Ran; the code returned nothing\.\nTest lines: 8\.\n1\. await screen\.navigate\('\/'\);\n/);
     expect(result.text).toContain("4. await screen.getByRole('status', 'Counter').textContent(); -> \"1\"\n");
     expect(result.text).toContain('-> ["Item Alpha","Item Beta","Item Gamma"]\n');
     expect(result.text).toMatch(/\n\n(?:Screen changes since revision|The screen changed substantially)/);
@@ -133,11 +133,11 @@ await screen.getByRole('button', 'Increment').tap();`,
     );
     expect(missing.text).not.toContain('Increment');
 
-    const ambiguous = await runCode("await screen.getByRole('button', 'Increment').tap();\nawait screen.getByText('Duplicated').tap();\nawait app.back();");
+    const ambiguous = await runCode("await screen.getByRole('button', 'Increment').tap();\nawait screen.getByText('Duplicated').tap();\nawait screen.back();");
     expect(ambiguous.isError).toBe(true);
     expect(ambiguous.text).toContain("Test lines: 2, 1 failed.\n1. await screen.getByRole('button', 'Increment').tap();\n2. failed: await screen.getByText('Duplicated').tap();\n");
     expect(ambiguous.text).toContain('LOCATOR_AMBIGUOUS: locator matched 2 nodes, expected exactly one: getByText("Duplicated")');
-    expect(ambiguous.text).not.toContain('app.back');
+    expect(ambiguous.text).not.toContain('screen.back');
 
     const assertion = await runCode("await expect(screen.getByRole('status', 'Counter')).toHaveText('99');", 300);
     expect(assertion.isError).toBe(true);
@@ -167,7 +167,7 @@ await screen.getByRole('button', 'Increment').tap();`,
     const drafted = await call('test_lines');
     expect(drafted.text.split('\n').filter((line) => line.startsWith('await '))).toEqual([
       'await screen.navigate("/");',
-      "await app.open('/');",
+      "await screen.navigate('/');",
       "await screen.getByRole('button', 'Increment').tap();",
       "await expect(screen.getByRole('status', 'Counter')).toHaveText('1');",
       "await screen.getByLabel('Plan').selectOption('Pro');",
@@ -177,10 +177,10 @@ await screen.getByRole('button', 'Increment').tap();`,
       "await expect(screen.getByRole('status', 'Counter')).toHaveText('2');",
     ]);
     // The next action's test line is read from the screen run_code returned.
-    const echo = await runCode("await app.open('/echo');");
+    const echo = await runCode("await screen.navigate('/echo');");
     const typed = await call('type', { target: nodeId(echo.text, /textbox "Token"/), value: 'typed by id' });
     expect(typed.text.split('\n')[1]).toBe('Test line: await screen.getByRole("textbox", "Token").fill("typed by id");');
-    const home = await runCode("await app.open('/');");
+    const home = await runCode("await screen.navigate('/');");
     expect(home.isError, home.text).toBe(false);
   });
 
@@ -222,7 +222,7 @@ return requests > 0;`);
   });
 
   it("keeps screen on the first window, as a test's is, after a popup takes focus", async () => {
-    const result = await runCode(`await app.open('/');
+    const result = await runCode(`await screen.navigate('/');
 await screen.evaluate(() => {
   const marker = document.createElement('p');
   marker.id = 'opener-marker';
@@ -252,7 +252,7 @@ return (await screen.reload()) === undefined;`);
     expect(result.text).toMatch(/^Returned: true\n/);
     const drafted = await call('test_lines');
     expect(drafted.text).toMatch(/\nconst (newScreen\d+) = await context\.newScreen\(\);\nawait \1\.activate\(\);\nawait \1\.close\(\);\nawait screen\.reload\(\);\n/);
-    expect(drafted.text).toContain('async ({ screen, app, context }) => { ... }');
+    expect(drafted.text).toContain('async ({ screen, context }) => { ... }');
   });
 
   it('gives the code the deprecated browser alias too, written down as a context call, and as itself for a screen member', async () => {
@@ -269,13 +269,13 @@ return (await screen.reload()) === undefined;`);
   });
 
   it("gives the code's screen the window members a test's screen has, on the first tab", async () => {
-    const result = await runCode("await app.open('/');\nawait screen.evaluate(() => { document.title = 'Run code title'; });\nreturn [await screen.title(), await screen.isActive(), await screen.isClosed(), typeof screen.locator].join(' ');");
+    const result = await runCode("await screen.navigate('/');\nawait screen.evaluate(() => { document.title = 'Run code title'; });\nreturn [await screen.title(), await screen.isActive(), await screen.isClosed(), typeof screen.locator].join(' ');");
     expect(result.isError, result.text).toBe(false);
     expect(result.text).toMatch(/^Returned: "Run code title true false function"\n/);
   });
 
   it('keeps the alias for a screen member while another tab is in front, where screen. would reach the first tab', async () => {
-    const opened = await runCode("await app.open('/');\nconst tab = await context.newScreen();\nawait tab.activate();");
+    const opened = await runCode("await screen.navigate('/');\nconst tab = await context.newScreen();\nawait tab.activate();");
     expect(opened.isError, opened.text).toBe(false);
     const result = await runCode('await browser.reload();');
     expect(result.isError, result.text).toBe(false);
@@ -286,7 +286,7 @@ return (await screen.reload()) === undefined;`);
   });
 
   it('keeps the alias for a screen member after the code itself brings another tab to the front', async () => {
-    const result = await runCode("await app.open('/');\nconst tab = await context.newScreen();\nawait tab.activate();\nawait browser.reload();\nawait tab.close();");
+    const result = await runCode("await screen.navigate('/');\nconst tab = await context.newScreen();\nawait tab.activate();\nawait browser.reload();\nawait tab.close();");
     expect(result.isError, result.text).toBe(false);
     expect(result.text).toContain('await browser.reload();\n');
     expect(result.text).not.toContain('await screen.reload();');
@@ -302,7 +302,7 @@ try {
   code = error.code;
 }
 const elapsed = Date.now() - started;
-await app.open('/');
+await screen.navigate('/');
 return [code, elapsed];`;
     const hung = await runCode(timed("await screen.navigate('/hang')"), 1_000);
     expect(hung.isError, hung.text).toBe(false);
@@ -382,7 +382,7 @@ return { added: after - before, code, items };`,
     expect(result.isError, result.text).toBe(false);
     expect(result.text).toMatch(/^Returned: "early"\nNote: 1 call\(s\) on the app were not awaited when the code ended\. .*\nTest lines: 1\.\n1\. await screen\.getByRole\('button', 'Increment'\)\.tap\(\);\n/);
     // A script of lines with no await: the note is not the code speaking, so the read still shows its value.
-    const flat = await runCode("app.open('/');\nscreen.getByRole('button', 'Increment').tap();\nscreen.getByRole('status', 'Counter').textContent();");
+    const flat = await runCode("screen.navigate('/');\nscreen.getByRole('button', 'Increment').tap();\nscreen.getByRole('status', 'Counter').textContent();");
     expect(flat.text, flat.text).toMatch(/^Ran; the code returned nothing\.\nNote: 3 call\(s\) /);
     expect(flat.text).toMatch(/textContent\(\); -> "\d+"\n/);
     expect(flat.text).not.toContain('console:');
@@ -550,7 +550,7 @@ await screen.getByLabel('Password').fill(credentials.user('admin').password);`);
     });
 
     it('redacts a secret from every read, failure, and value that comes back', async () => {
-      const filled = await runCode(`await app.open('/echo');
+      const filled = await runCode(`await screen.navigate('/echo');
 await screen.getByLabel('Token').fill(secrets.get('apiKey'));`);
       expect(filled.isError, filled.text).toBe(false);
       // The short timeout is for the assertion meant to fail; the open and the fill above need the default one under load.

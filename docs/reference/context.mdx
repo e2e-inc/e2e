@@ -86,7 +86,6 @@ await app.open();
 | --- | --- |
 | `INVALID_ARGUMENT` | `set` gets anything but a `Blob`. |
 | `SESSION_INVALID` | `set` gets a `Blob` that holds no storage the engine wrote. |
-| `UNSUPPORTED_CAPABILITY` | `get` or `set` on an engine without storage. |
 | `ACTION_FAILED`, `ENGINE_FAILURE` | The operation or the engine failed. |
 | `UNSUPPORTED_CAPABILITY` | `get` or `set` on an engine with no storage, `clear` on one that can't reset, or on a device with no `app.bundleId`, the build not installed yet. |
 
@@ -107,8 +106,8 @@ browser and `context.setLocale()` on a device.
 
 | Engine | Members | Reference |
 | --- | --- | --- |
-| `web()`, `bidi()` | routes, cookies, dialogs, downloads, page code | [The browser](/reference/web#the-browser) |
-| `mobile()` | device settings, other apps, hardware keys | [Device](/reference/mobile#device) |
+| `web()`, `bidi()` | routes, cookies, dialogs, downloads | [The browser](/reference/web#the-browser) |
+| `mobile()` | device settings, hardware keys | [Device](/reference/mobile#device) |
 | `desktop()` | none | [Desktop](/reference/desktop#context-members) |
 | `electron()` | dialogs, downloads | [Electron](/reference/electron#context-members) |
 
@@ -174,12 +173,12 @@ that names `context` sets up their overrides, as if it named them,
 except an override that needs that code: a fixture that wraps a member of
 `context` and a `screen` override that names that fixture are no cycle, and
 the fixture's context holds the built-in `screen`. A context made by
-[`create`](#create) holds its own and gets no override. The `app` fixture
-also keeps [deprecated members](/reference/app#deprecated-members) that
-`context.app` doesn't have.
+[`create`](#create) holds its own and gets no override. The built-in `app` and
+`context.app` share the same [lifecycle methods](/reference/app).
 
 ```ts
-test('same objects', async ({ screen, context }) => {
+test('same objects', async ({ app, screen, context }) => {
+  expect(context.app).toBe(app);
   expect(context.screen === screen).toBe(true);
 });
 ```
@@ -513,6 +512,7 @@ await agent.act('Pay with the saved card');
 
 A member marked - is a type error when `test` comes from the engine's
 package or from [`createTest`](/reference/test#createtest), with these exceptions, which compile and fail at run time:
+`screen.navigate` and `screen.back` on Electron and desktop (`UNSUPPORTED_CAPABILITY`),
 `context.storage.get` and `context.storage.set` on Electron, desktop, and
 mobile (`UNSUPPORTED_CAPABILITY`); `context.create({ session })` on Electron
 and mobile, where no setup test can save a session to name; `context.create()`

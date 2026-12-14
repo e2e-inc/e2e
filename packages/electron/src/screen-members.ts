@@ -26,7 +26,7 @@ export function createScreenMembers(surface: ElectronSurface, screen: ScreenScop
     return await surface.evaluateInWindow(surface.screenWindow(call.screenId), fn, arg, call);
   });
   const members: Omit<ElectronScreenMembers, 'keyboard' | keyof Expectable<ElectronExpectation>> & { readonly back: null } = {
-    // Refused to tests: the agent and the deprecated app.back() still go back through the handle's `back`.
+    // Refused to tests: the agent can still go back through the handle's `back`.
     back: null,
     mouse: createMouse(surface, step),
     url: step({ name: 'screen.url' }, async (call) => surface.screenWindow(call.screenId).page.url()),

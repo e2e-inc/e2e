@@ -614,7 +614,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.hideTouches = settings.hideTouches;
   }
 
-  /** Whether the target pins an app for `app.open()`, `app.restart()`, and `app.clearState()` to launch. */
+  /** Whether the target pins an app to launch or reset. */
   private get managesApp(): boolean {
     return this.app.bundleId !== undefined || this.app.appPath !== undefined;
   }
@@ -2362,7 +2362,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   reset(operation: EngineCall): Promise<void> {
     return this.lifecycle(operation.signal, async () => {
       const app = this.pinnedApp;
-      if (app === undefined) throw unsupported(`app.clearState needs the target's \`app.bundleId\`, or ${UNINSTALLED_BUILD}`);
+      if (app === undefined) throw unsupported(`context.storage.clear needs the target's \`app.bundleId\`, or ${UNINSTALLED_BUILD}`);
       await this.appCommand(
         'clear app state',
         (client) => client.settings.update({ ...this.selection(), setting: 'clear-app-state', state: 'clear', app }),

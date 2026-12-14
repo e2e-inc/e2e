@@ -2,7 +2,7 @@
  * Media emulation in a real browser: `web({ colorScheme, reducedMotion })`
  * and `context.emulateMedia` reach the page's own `@media` rules, not only
  * `matchMedia`, from the first paint of every page the attempt opens, through
- * `app.restart()` and `app.clearState()`. Driven through the engine and
+ * `app.open({ restart: true })` and `context.storage.clear()`. Driven through the engine and
  * the `browser` fixture, as the attempt executor drives them.
  */
 

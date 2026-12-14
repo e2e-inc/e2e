@@ -233,9 +233,9 @@ function compose<T extends object>(...parts: readonly object[]): T {
 function baseMembers(parts: ContextParts): Pick<Context, 'platform' | 'metadata' | 'app' | 'screen' | 'storage'> {
   const lifecycle = parts.lifecycle(pinnedEngine(parts.base.engine));
   const storage: ContextStorage = {
-    get: () => lifecycle.readStorage('context.storage.get'),
-    set: (data) => lifecycle.writeStorage('context.storage.set', data),
-    clear: () => lifecycle.clear('context.storage.clear'),
+    get: lifecycle.readStorage,
+    set: lifecycle.writeStorage,
+    clear: lifecycle.clear,
   };
   return {
     platform: parts.platform,

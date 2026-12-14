@@ -14,7 +14,7 @@ import { ConfigurationError, TestError } from '../internal/errors.ts';
 import { didYouMean } from '../internal/suggest.ts';
 import { createScreenshotContext, type ScreenshotContext, type WrittenScreenshots } from './screenshots.ts';
 import { resolveSecretValue, sessionLedger } from './secrecy.ts';
-import { appLifecycle, createApp, withDeprecatedMembers, type AppLifecycle } from './app.ts';
+import { appLifecycle, createApp, type AppLifecycle } from './app.ts';
 import { engineStepFactory } from './engine-steps.ts';
 import { lazily, pinnedEngine } from './screen-lifecycle.ts';
 import { createContext, createLaunchedContext, createSessionContext, ownScreen, type ContextMaker, type ContextOwnerParts, type ContextParts, type OwnerlessContext, type OwnScreen, type ScreenExtender } from './context.ts';
@@ -26,7 +26,7 @@ import { createScreen, type ScreenContext, type SecretResolver } from '../locato
 import { resolveAgentTools, resolveTools } from '../config/agent.ts';
 import type { ResolvedAgentConfig, ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import type { Context } from '../types/context.ts';
-import type { AgentTool, App, FixtureScope, SetupSession, TestApp, TestContext, TestFixtures } from '../types.ts';
+import type { AgentTool, App, FixtureScope, SetupSession, TestContext, TestFixtures } from '../types.ts';
 import type { StepRecord, StepRecorder } from './steps.ts';
 
 export interface ArtifactSink {
@@ -136,7 +136,7 @@ export type ContextOwner =
 
 /** Builds the lazy fixture graph for one attempt. */
 export interface AttemptFixtures<Client extends TestContext | Context = TestContext> {
-  readonly fixtures: Omit<TestFixtures, 'context' | 'app'> & { readonly context: Client; readonly app: Client extends TestContext ? TestApp : App; readonly session: SetupSession };
+  readonly fixtures: Omit<TestFixtures, 'context'> & { readonly context: Client; readonly session: SetupSession };
   /** The runtime behind `fixtures.agent`, for a host that opens steps itself (`e2e mcp`). */
   readonly agentRuntime: AgentContext;
   /** What the engine adds to `context` (`EngineExtension.context`), built on first read. */
@@ -335,12 +335,7 @@ export function createFixtures(environment: AttemptEnvironment): AttemptFixtures
     environment, engine, screenContext, pinned, agentRuntime, fixtures, extension, screenExtension,
     builtInScreen: lazily(() => ownScreen(pinned, screenExtension, lifecycleOf)),
     lifecycleOf,
-    builtInApp: lazily(() => {
-      const lifecycle = lifecycleOf(pinned.engine);
-      const app = createApp(lifecycle, extension()?.app);
-      // A program's context holds the app alone; a test's keeps what tests written for 0.26 call.
-      return environment.contextOwner.kind === 'launched' ? app : withDeprecatedMembers(app, lifecycle, () => context.builtInScreen().screen);
-    }),
+    builtInApp: lazily(() => createApp(lifecycleOf(pinned.engine), extension()?.app)),
   };
   // Not enumerable, so a spread of the fixtures leaves the deprecated aliases out. One the engine does not keep reads undefined, as ConfigFixtures types it.
   for (const name of DEPRECATED_CONTEXT_ALIASES) {
@@ -632,8 +627,8 @@ export interface EngineMembers {
    * expectation surface.
    */
   readonly context: OwnerlessContext;
-  /** The context's `app`, with the members tests written for 0.26 call. */
-  readonly app: TestApp;
+  /** The context's `app`. */
+  readonly app: App;
   /** The deprecated top-level fixtures the engine keeps (`EngineExtension.aliases`). */
   readonly aliases: EngineContextAliases;
 }
@@ -664,9 +659,8 @@ export function createEngineMembers(environment: EngineMemberEnvironment): Engin
   const screenExtension = engineScreenExtender(() => extension, (engine) => engineStepFactory(environment, engine), target);
   const lifecycle = (engine: LocatorEngine): AppLifecycle => appLifecycle(environment, engine);
   const pinned = pinnedScreenContext(screenContext);
-  const appLife = lifecycle(pinned.engine);
   const screen = ownScreen(pinned, screenExtension, lifecycle);
-  const app = withDeprecatedMembers(createApp(appLife, extension?.app), appLife, () => screen.screen);
+  const app = createApp(lifecycle(pinned.engine), extension?.app);
   const context = createSessionContext({
     name: DEFAULT_CONTEXT,
     target: target.name,

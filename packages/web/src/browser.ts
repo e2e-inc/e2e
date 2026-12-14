@@ -506,7 +506,7 @@ export interface Browser extends Expectable<BrowserExpectation> {
    * Controls time in the attempt's pages, as Playwright's `page.clock` does:
    * `Date`, timers, and `requestAnimationFrame` in every tab and frame, the
    * ones the app opens included. It covers the whole browser, survives
-   * navigation, `app.restart()`, and `app.clearState()`, and ends with the
+   * navigation, `app.open({ restart: true })`, and `context.storage.clear()`, and ends with the
    * attempt.
    */
   readonly clock: BrowserClock;

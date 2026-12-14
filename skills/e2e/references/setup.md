@@ -225,7 +225,7 @@ app: {
   itself, not a wrapper script.
 - `url: 'http://127.0.0.1:0'` (never `localhost:0`) takes a free port; the
   command receives it as `{port}` in `args`, `env`, and `readyUrl`. Tests
-  read the URL from `app.baseUrl`.
+  read the URL from `app.baseUrl` on web and BiDi.
 
 For an app started elsewhere, point `app.url` at it, literally or via
 `process.env.APP_URL ?? 'http://localhost:3000'`; the runner reads no
@@ -331,7 +331,7 @@ export default {
   per test with `screen` actions or `agent.act` (topic `writing-tests`,
   "Sign-in sessions").
 - `test` from `@e2e-dev/mobile` types the device methods on `context`
-  (`setPermission`, `setNetwork`, `clearKeychain`, `openApp`, and more),
+  (`setPermission`, `setNetwork`, `clearKeychain`, and more),
   `app.install()`, and `screen.navigate(link)`.
   Portable suites declare `platforms: ['ios', 'android']`; a check for one
   platform takes `{ platforms: ['ios'] }`.

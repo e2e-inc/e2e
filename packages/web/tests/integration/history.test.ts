@@ -90,7 +90,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
       });
     });
 
-    it.skipIf(!installed)('app.back on the first entry of a fresh tab fails and leaves the URL', async () => {
+    it.skipIf(!installed)('screen.back on the first entry of a fresh tab fails and leaves the URL', async () => {
       await attempt(async (browser, handle) => {
         const first = await atFirstEntry(browser);
         await expect(handle.back(operation())).rejects.toMatchObject(NO_PAGE_BEFORE);

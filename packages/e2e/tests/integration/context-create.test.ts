@@ -688,9 +688,9 @@ describe('a test that lists a session whose setup failed', { timeout: 60_000 }, 
 
 const SCREENSHOTS = `import { test, expect } from 'e2e';
 
-test('Both users see the counter', async ({ app, screen, context }) => {
+test('Both users see the counter', async ({ screen, context }) => {
   const reviewer = await context.create({ name: 'Reviewer' });
-  await app.open('/');
+  await screen.navigate('/');
   await reviewer.screen.navigate('/');
   await expect(screen).toHaveScreenshot({ timeout: 1000 });
   await expect(reviewer.screen).toHaveScreenshot({ timeout: 1000 });

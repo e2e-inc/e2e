@@ -9,39 +9,33 @@ import { addMembers } from './context.ts';
 import { ConfigurationError, errorMessage, InfrastructureError, isE2EError, TestError } from '../internal/errors.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
 import { stepTimeout } from '../internal/time.ts';
-import { baseUrlOf, navigationLabel, printableUrl } from '../internal/urls.ts';
+import { navigationLabel, printableUrl } from '../internal/urls.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import { launchesPinnedApp } from '../config/targets.ts';
 import type { ResolvedTarget } from '../config/resolve.ts';
-import type { ActionOptions, App, AppOpenOptions, AppScreenshotOptions, CommandConfig, DeprecatedAppMembers, RecordedVideo, RecordingOptions, Screen, TestApp } from '../types.ts';
+import type { ActionOptions, App, AppScreenshotOptions, CommandConfig, RecordedVideo, RecordingOptions } from '../types.ts';
 import { captureAppScreenshot, describeAppScreenshot, parseAppScreenshotCall } from './app-screenshot.ts';
 import type { AttemptEnvironment } from './fixtures.ts';
 import { sessionRecordings } from './recordings.ts';
 import { adoptSecrets, sessionLedger } from './secrecy.ts';
 import { rememberStorage, restorableStorage } from './storage-blob.ts';
 
-/**
- * The app lifecycle of one session, over the screen `engine` names: each
- * call a step under the API name its caller gives, so `app`, the deprecated
- * members of the test's `app`, `screen`, and `context` share one
- * implementation.
- */
+/** Lifecycle, screen actions and storage for one session. */
 export interface AppLifecycle extends App {
-  readonly baseUrl: string | undefined;
   /** Opens the configured URL or pinned app before the first observation. */
   openInitial(): Promise<void>;
   /** Opens `url` as written on the first screen, as the engine's `navigate` resolves it. */
   navigate(url: string, options?: ActionOptions): Promise<void>;
   /** Closes the app when it runs and clears persisted storage; the app stays closed. */
-  clear(api: string): Promise<void>;
-  back(api: string, options?: ActionOptions): Promise<void>;
-  screenshot(api: string, labelOrOptions?: string | AppScreenshotOptions, options?: AppScreenshotOptions): Promise<string>;
-  startRecording(api: string, options?: RecordingOptions): Promise<void>;
-  stopRecording(api: string): Promise<readonly [RecordedVideo, ...RecordedVideo[]]>;
+  clear(): Promise<void>;
+  back(options?: ActionOptions): Promise<void>;
+  screenshot(labelOrOptions?: string | AppScreenshotOptions, options?: AppScreenshotOptions): Promise<string>;
+  startRecording(options?: RecordingOptions): Promise<void>;
+  stopRecording(): Promise<readonly [RecordedVideo, ...RecordedVideo[]]>;
   /** Reads the persisted storage as one opaque blob. */
-  readStorage(api: string): Promise<Blob>;
+  readStorage(): Promise<Blob>;
   /** Closes the app when it runs and replaces the persisted storage with a blob `readStorage` read; the app stays closed. */
-  writeStorage(api: string, storage: unknown): Promise<void>;
+  writeStorage(storage: unknown): Promise<void>;
 }
 
 /**
@@ -99,17 +93,16 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
   /** What bounds an open or a close: the default a program set, else the test's timeout. */
   const lifecycleMs = (): number => engine.lifecycleTimeout ?? config.timeout;
 
-  /** The engine's storage capability, or `UNSUPPORTED_CAPABILITY` naming `api`. */
-  const storage = (api: string) => {
+  /** The engine's storage capability, or a refusal naming the requested operation. */
+  const storage = (operation: 'get' | 'set') => {
     const { captureState, restoreState } = engine.session;
     if (captureState === undefined || restoreState === undefined) {
-      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `${api}() cannot run on target "${target.name}": engine ${target.engine.name} has no storage capability`);
+      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `context.storage.${operation}() cannot run on target "${target.name}": engine ${target.engine.name} has no storage capability`);
     }
     return { capture: captureState, restore: restoreState };
   };
 
   return {
-    baseUrl: target.app.base === undefined ? undefined : baseUrlOf(target.app.base),
     async openInitial() {
       const { base } = target.app;
       if (base === undefined) {
@@ -121,7 +114,7 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
       } else {
         throw new ConfigurationError(
           'UNSUPPORTED_CAPABILITY',
-          `target "${target.name}" sets app.url, but engine ${target.engine.name} can neither open the app nor navigate to ${printableUrl(base.href)}`,
+          `target "${target.name}" sets app.url, but engine ${target.engine.name} can neither open the app nor navigate to ${base.href}`,
         );
       }
     },
@@ -163,48 +156,50 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
       });
     },
     // Like restore, reset owns the close so a refused operation leaves the running app alone.
-    clear: (api) => steps.run('app', api, '', () => engine.session.app.reset(engine.operation(lifecycleMs()))),
-    back: (api, options) => steps.run('app', api, '', async () => {
+    clear: () => steps.run('app', 'context.storage.clear', '', () => engine.session.app.reset(engine.operation(lifecycleMs()))),
+    back: (options) => steps.run('app', 'screen.back', '', async () => {
+      const api = 'screen.back';
       rejectUnknownOptions(api, options, ['timeout']);
       if (!engine.session.verbs.has('back')) {
         throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `${api}() is unavailable on target "${target.name}"`);
       }
       await engine.session.app.back(engine.operation(stepTimeout(options?.timeout, api) ?? engine.actionTimeout));
     }),
-    screenshot: async (api, labelOrOptions, options) => {
-      const call = parseAppScreenshotCall(labelOrOptions, options, api);
-      return steps.run('app', api, describeAppScreenshot(call), async () => {
+    screenshot: async (labelOrOptions, options) => {
+      const call = parseAppScreenshotCall(labelOrOptions, options);
+      return steps.run('app', 'screen.screenshot', describeAppScreenshot(call), async () => {
         const relative = await captureAppScreenshot(engine, environment.artifacts.dir, call);
         environment.steps.attachArtifact(environment.artifacts.register('screenshot', relative));
         return path.join(environment.artifacts.dir, relative);
       });
     },
-    startRecording: (api, options) => {
+    startRecording: (options) => {
       const name = options?.name;
-      return steps.run('app', api, typeof name === 'string' ? name : '', async () => {
+      return steps.run('app', 'screen.startRecording', typeof name === 'string' ? name : '', async () => {
         await recordings.startSpan(name, recordingOperation());
       });
     },
-    stopRecording: (api) =>
-      steps.run('app', api, '', async () => {
+    stopRecording: () =>
+      steps.run('app', 'screen.stopRecording', '', async () => {
         const { ids, videos } = await recordings.stopSpan(recordingOperation(), environment.artifacts);
         for (const id of ids) environment.steps.attachArtifact(id);
         // Save the recording before surfacing a pending engine error.
         engine.session.throwPending();
         return videos;
       }),
-    readStorage: (api) =>
-      steps.run('app', api, '', async () => {
-        const { capture } = storage(api);
+    readStorage: () =>
+      steps.run('app', 'context.storage.get', '', async () => {
+        const { capture } = storage('get');
         const { data, expiresAt } = await capture(engine.operation(lifecycleMs()));
         rememberStorage(data, sessionLedger(environment.session, config.allSecrets), target, expiresAt);
         return data;
       }),
-    writeStorage: (api, data) =>
-      steps.run('app', api, '', async () => {
+    writeStorage: (data) =>
+      steps.run('app', 'context.storage.set', '', async () => {
+        const api = 'context.storage.set';
         if (!(data instanceof Blob)) throw new TestError('INVALID_ARGUMENT', `${api}() takes the Blob storage.get() returned`);
         const secrets = restorableStorage(`${api}()`, data, target);
-        const { restore } = storage(api);
+        const { restore } = storage('set');
         // The engine replaces the live app only after it accepts the storage. A failed web restore keeps its tabs.
         // Adopt secrets first since the restored app can echo a value this context never configured.
         adoptSecrets(sessionLedger(environment.session, config.allSecrets), secrets);
@@ -227,40 +222,4 @@ export function createApp(lifecycle: AppLifecycle, members: object | undefined):
   if (members !== undefined) addMembers(app, members, 'app');
   lifecycles.set(app, lifecycle);
   return app;
-}
-
-/**
- * The test's `app` fixture: the context's `app` with the members kept for
- * tests written for 0.26 (`DeprecatedAppMembers`), with path opens and restarts
- * recorded under the API they forward to. A member the engine adds of the same name, as the web's
- * `baseUrl`, is the engine's.
- */
-export function withDeprecatedMembers(app: App, lifecycle: AppLifecycle, screen: () => Screen): TestApp {
-  const open = app.open.bind(app);
-  const shims: DeprecatedAppMembers = {
-    baseUrl: lifecycle.baseUrl,
-    // Async, so a refused argument rejects as every other failure of the call does.
-    open: async (pathOrOptions?: unknown, ...rest: readonly unknown[]): Promise<void> => {
-      if (typeof pathOrOptions !== 'string') return open(pathOrOptions as AppOpenOptions | undefined);
-      if (rest.some((each) => each !== undefined)) {
-        throw new TestError('INVALID_ARGUMENT', `app.open(path) takes no options: use screen.navigate(path, options)`);
-      }
-      await screen().navigate(pathOrOptions);
-    },
-    restart: () => open({ restart: true }),
-    clearState: async () => {
-      await lifecycle.clear('app.clearState');
-      await open();
-    },
-    back: () => lifecycle.back('app.back'),
-    screenshot: (labelOrOptions?: string | AppScreenshotOptions, options?: AppScreenshotOptions) => lifecycle.screenshot('app.screenshot', labelOrOptions, options),
-    startRecording: (options?: RecordingOptions) => lifecycle.startRecording('app.startRecording', options),
-    stopRecording: () => lifecycle.stopRecording('app.stopRecording'),
-  };
-  for (const [name, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(shims))) {
-    // `open` is the shim either way: it hands an options object to the app's own.
-    if (name !== 'open' && name in app) continue;
-    Object.defineProperty(app, name, descriptor);
-  }
-  return app as TestApp;
 }

@@ -23,7 +23,6 @@ import {
   type APIRequest,
   type WebResponse,
   type App,
-  type TestApp,
   type ArtifactStore,
   type AsyncExpectation,
   type Context as TestContext,
@@ -160,9 +159,12 @@ exploreFromE2E;
 removedOpenHost;
 
 declare const agent: Agent;
-declare const appFixture: TestApp;
+declare const appFixture: TestFixtures['app'];
 declare const coreApp: App;
-// The deprecated members are the test fixture's alone: core's app opens and closes.
+// @ts-expect-error restart is an open option on the fixture too
+void appFixture.restart();
+// @ts-expect-error generic fixtures take the same options as context.app
+void appFixture.open('/cart');
 // @ts-expect-error a plain app has no screenshot: screen.screenshot() replaces it
 void coreApp.screenshot();
 void (coreApp.open({ restart: true, timeout: 1_000 }) satisfies Promise<void>);
@@ -190,8 +192,8 @@ type ToyEngine = Engine<undefined, string>;
 declare function startExtending<const Extension extends AnyEngineExtension>(extend: (step: EngineStepFactory, screen: Screen) => Extension): () => Promise<EngineWorker<Extension>>;
 
 void (async () => {
-  await appFixture.startRecording({ name: 'dialog' });
-  const [video] = await appFixture.stopRecording();
+  await screen.startRecording({ name: 'dialog' });
+  const [video] = await screen.stopRecording();
   // A recording returns at least one video, so the first needs no undefined check.
   if ('path' in video) video.path satisfies string;
   else video.url satisfies string;
@@ -1024,17 +1026,17 @@ void screen.getByLabel('Plan').selectOption({ value: 'pro', index: 1 });
 // @ts-expect-error role queries never match hidden nodes; visible is the one visibility knob
 screen.getByRole('button', { hidden: true });
 
-// A locator's screenshot is a file path under a label, as app.screenshot's is.
+// A locator's screenshot is a file path under a label, as screen.screenshot's is.
 void (screen.getByTestId('summary').screenshot('summary') satisfies Promise<string>);
 // @ts-expect-error the file goes with the attempt's artifacts; there is no path option.
 void screen.getByTestId('summary').screenshot({ path: 'summary.png' });
-// app.screenshot takes the whole page or a clip, with a label or without one.
-void (appFixture.screenshot('home', { fullPage: true }) satisfies Promise<string>);
-void (appFixture.screenshot({ clip: { x: 0, y: 0, width: 320, height: 200 } }) satisfies Promise<string>);
+// screen.screenshot takes the whole page or a clip, with a label or without one.
+void (screen.screenshot('home', { fullPage: true }) satisfies Promise<string>);
+void (screen.screenshot({ clip: { x: 0, y: 0, width: 320, height: 200 } }) satisfies Promise<string>);
 // @ts-expect-error the file goes with the attempt's artifacts; there is no path option.
-void appFixture.screenshot({ path: 'home.png' });
+void screen.screenshot({ path: 'home.png' });
 // @ts-expect-error a clip is a rectangle in CSS pixels
-void appFixture.screenshot({ clip: { x: 0, y: 0 } });
+void screen.screenshot({ clip: { x: 0, y: 0 } });
 
 // Coordinate input: a viewport point on screen, a node-relative one on a locator.
 declare const point: import('../../src/index.ts').Point;
@@ -1101,11 +1103,8 @@ void executorContext.actions.tapAt({ x: '50%', y: 0 });
 void screen.getByRole('image').swipe({ from: point, to: point });
 // @ts-expect-error a directional swipe takes no duration.
 void screen.swipe({ direction: 'up', duration: 300 });
-// @ts-expect-error a surface without a url has no base URL; a test must handle undefined
-const appOrigin: string = appFixture.baseUrl;
-void appOrigin;
-// @ts-expect-error the base URL is the runner's to resolve, never a test's to set
-appFixture.baseUrl = 'http://127.0.0.1:3000/';
+// @ts-expect-error only WebApp and BidiApp have a base URL
+void appFixture.baseUrl;
 
 const actResult = await agent.act('open billing', { params: { plan: 'pro' }, timeout: 10_000 });
 await agent.act('open billing', { onBeforeAction: async event => {
@@ -1321,8 +1320,8 @@ deviceTest.beforeAll(async ({ device }) => {
 deviceTest.beforeAll(async ({ app }) => { await app.open(); });
 
 // A fixture named like a built-in extends it: its own name is the built-in, and it keeps the built-in's type. Its scope is the one it declares, else test.
-test.extend({ app: async ({ app, screen: s }, use) => { void s; await app.open('/'); await use(app); } })('opens first', async ({ app }) => {
-  await app.open('/next');
+test.extend({ app: async ({ app, screen: s }, use) => { await s.navigate('/'); await use(app); } })('opens first', async ({ app }) => {
+  await app.open({ restart: true });
 });
 test.extend({ screen: [async ({ screen: s }, use) => { await use(s); }, { scope: 'test' }] });
 // @ts-expect-error an override hands over the built-in's type
@@ -1344,7 +1343,7 @@ testScopedDevice.beforeAll(async ({ device }) => { await device.reset(); });
 // With type arguments for new fixtures, an override sits beside them and sees them.
 test.extend<{ draft: string }>({
   draft: async ({ app }, use) => { void app; await use('draft'); },
-  app: async ({ app, draft }, use) => { await app.open(`/${draft}`); await use(app); },
+  app: async ({ app, draft, screen: s }, use) => { await s.navigate(`/${draft}`); await use(app); },
 });
 // A fixture of an earlier extend is extended the same way.
 withWorkspace.extend({ workspace: async ({ workspace }, use) => { await use(workspace); } });
@@ -1367,7 +1366,7 @@ const handsetEngine = defineEngine({
 const mixedConfig = { targets: [{ engine: paneEngine }, { engine: handsetEngine }] } satisfies E2EConfig;
 const configTest = test.extend<{}, {}, typeof mixedConfig>();
 configTest('narrows on the platform', async ({ app, platform, context }) => {
-  await app.open('/');
+  await app.open();
   if (platform === 'web') {
     await context.goto('/');
     return;
@@ -1458,7 +1457,7 @@ configTest('runs on web', { platforms: ['web'] }, async ({ platform, context }) 
 });
 configTest('runs on ios', { platforms: ['ios'] }, async ({ context }) => { await context.closeApp(); });
 configTest.skipIf(false)('runs on ios after skipIf', { platforms: ['ios'] }, async ({ app, context }) => {
-  await app.open('/');
+  await app.open();
   await context.closeApp();
 });
 // A targets option keeps every target's context type, and narrows with platforms beside it.
@@ -1480,7 +1479,7 @@ configTest.extend({ context: async ({}, use) => { await use('not a context'); } 
 const stringEngine = defineEngine<undefined, string>({ name: 'plain', version: '1.0.0', platform: 'plain', start: toyStart });
 const plainConfig = { targets: [{ engine: stringEngine }, { engine: handsetEngine }] } satisfies E2EConfig;
 test.extend<{}, {}, typeof plainConfig>()('opens on a string platform', async ({ app, screen: view }) => {
-  await app.open('/');
+  await app.open();
   void view;
 });
 // With engines that declare a literal platform, a platform check narrows the context.
@@ -1494,7 +1493,7 @@ const constConfig = {
   ],
 } as const satisfies E2EConfig;
 test.extend<{}, {}, typeof constConfig>()('narrows a target platform', async ({ app, platform, context }) => {
-  await app.open('/');
+  await app.open();
   if (platform === 'ios') await context.closeApp();
   platform satisfies 'api' | 'plain' | 'ios';
 });
@@ -1557,7 +1556,7 @@ const mixedDefined = defineConfig({
 });
 const createdTest = createTest(mixedDefined);
 createdTest('narrows on platform or context', async ({ app, platform, context }) => {
-  await app.open('/');
+  await app.open();
   if (platform === 'web') {
     await context.goto('/');
     return;
@@ -2381,7 +2380,7 @@ await using disposed = gadgetContext;
 void disposed;
 // @ts-expect-error a program's context has no test name
 void gadgetContext.name;
-// @ts-expect-error nor the deprecated app members
+// @ts-expect-error restart is an option on app.open()
 void gadgetContext.app.restart();
 // @ts-expect-error the app restarts with app.open({ restart: true })
 void gadgetContext.restart();
@@ -2555,6 +2554,8 @@ void webContext.target;
 await webContext.create({ name: 'guest', session: 'saved' });
 // web() refuses a launch() without app.url, so its context's baseUrl is a string.
 void (webContext.app.baseUrl satisfies string);
+// @ts-expect-error the resolved base URL is read-only
+webContext.app.baseUrl = 'http://127.0.0.1:3000/';
 void new URL('/api', webContext.app.baseUrl);
 // @ts-expect-error the base URL is the app's
 void webContext.baseUrl;
@@ -2601,6 +2602,7 @@ test.extend<{}, {}, typeof nativeConfig>()('opens either native app', async ({ a
   await app.open();
   await app.open({ restart: true });
   const p: string | undefined = process.env['TEST_PATH'];
+  // @ts-expect-error paths belong to screen.navigate()
   await app.open(p);
 });
 test('navigates with the shared screen', async ({ screen: shared, context }) => {

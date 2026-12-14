@@ -6,6 +6,10 @@
 
 `app.open({ launchArguments, permissions })` cold-launches the app when it is not running and brings it forward when it is. Launch options while it runs fail with `INVALID_ARGUMENT` unless you pass `restart: true` or call `app.close()` first. `screen.navigate(url)` takes a path against `app.linkBase`, an `http(s)` URL, or a custom scheme, and launches the app on the first call; `file:`, `data:`, `javascript:`, `intent:`, `content:`, and similar schemes are refused.
 
+#### Migration
+
+Replace `app.open(path)` with `screen.navigate(path)`, `app.restart()` with `app.open({ restart: true })`, and `app.back()` or `context.back()` with `screen.back()`. Use `app.open()` and `app.close()` for the pinned app in place of `context.openApp()` and `context.closeApp()`.
+
 ```diff
   test('opens an order', async ({ app, screen }) => {
 -   await device.openLink('shopapp://orders/42');

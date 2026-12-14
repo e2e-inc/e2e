@@ -61,8 +61,8 @@ import { createFakeEngine, FAKE_APP } from '../../../helpers/fake-engine.ts';
 
 let standalone: Context;
 
-test('launch inside a test', async ({ app }) => {
-  await app.open('/reported');
+test('launch inside a test', async ({ screen }) => {
+  await screen.navigate('/reported');
   standalone = await launch(createFakeEngine({ video: true }).engine, { app: FAKE_APP });
   await standalone.screen.navigate('/standalone');
 });

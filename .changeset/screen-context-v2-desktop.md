@@ -6,6 +6,8 @@
 
 #### Migration
 
+Use `app.open({ restart: true })` to restart. Replace `app.clearState()` with `context.storage.clear()`, then `app.open()`. Take screenshots and control recordings through `screen`.
+
 Open the app before using a screen. Replace `windows()` with `context.screens()` and `window({ title })` with `context.waitForScreen({ title })`. Use `context.platform` for the OS.
 
 ```diff

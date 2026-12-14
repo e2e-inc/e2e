@@ -674,7 +674,7 @@ describe('SessionTestLines', () => {
 
   it('asks for a fixture the drafted lines call only inside a callback', async () => {
     const session = await harness({ screen: [save], matches: {} });
-    session.lines.ran(["const download1 = await context.waitForDownload(async () => app.open('/download'));", "await expect(download1).toBeDefined();"]);
+    session.lines.ran(["const download1 = await context.waitForDownload(async () => app.open());", "await expect(download1).toBeDefined();"]);
     expect(session.lines.draft()).toContain('async ({ screen, context, app }) =>');
   });
 

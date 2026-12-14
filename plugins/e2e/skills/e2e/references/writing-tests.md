@@ -87,6 +87,19 @@ under `app.linkBase`, launching the app first. `app.close()` closes it again
 and `app.open({ restart: true })` starts it fresh with its data kept.
 On Electron and desktop, `app.open()` leaves a running app's focus unchanged.
 
+When migrating to `e2e` 0.27.0, update the fixtures in each test's
+parameters too. The `app` fixture and `context.app` are the same object.
+
+| Removed from `App` | Use instead |
+| --- | --- |
+| `app.open(path)` | `screen.navigate(path)` on web, BiDi, or mobile |
+| `app.restart()` | `app.open({ restart: true })` |
+| `app.clearState()` | `await context.storage.clear()`, then `await app.open()` |
+| `app.back()` | `screen.back()` on web, BiDi, or mobile |
+| `app.screenshot()` | `screen.screenshot()` |
+| `app.startRecording()`, `app.stopRecording()` | `screen.startRecording()`, `screen.stopRecording()` |
+| `app.baseUrl` | `app.baseUrl` on `WebApp` or `BidiApp` only |
+
 ## Structure: one describe, arrange-act-assert, one behavior
 
 Write every test so a failing title names what broke.

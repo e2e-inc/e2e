@@ -356,7 +356,7 @@ export interface TargetSession {
   readonly restoreState?: ((state: EngineStorageData, operation: SessionCall) => Promise<void>) | undefined;
   /**
    * Throws the first failure the engine reported as an `error` event that no
-   * step threw yet, as a step does before it starts: `app.stopRecording()`
+   * step threw yet, as a step does before it starts: `screen.stopRecording()`
    * does once its recording is saved.
    */
   throwPending(): void;

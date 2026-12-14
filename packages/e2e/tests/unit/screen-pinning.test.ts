@@ -13,12 +13,12 @@ const BEHAVIOR: FakeEngineBehavior = { artifacts: true, keyboard: true, navigati
 async function driveScreenAndApp(behavior: FakeEngineBehavior): Promise<readonly RecordedOperation[]> {
   const fake = createFakeEngine({ ...BEHAVIOR, ...behavior });
   const { fixtures } = await attemptFixtures(fake.engine, { app: FAKE_APP });
-  await fixtures.app.open('/');
+  await fixtures.app.open();
   await fixtures.screen.getByRole('button').tap();
   await fixtures.screen.tree();
   await fixtures.screen.tapAt({ x: 10, y: 10 });
-  await fixtures.app.back();
-  await fixtures.app.screenshot();
+  await fixtures.screen.back();
+  await fixtures.screen.screenshot();
   return fake.operations;
 }
 

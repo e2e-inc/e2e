@@ -1008,7 +1008,7 @@ describe('web engine lifecycle', () => {
     });
   });
 
-  it('renders at deviceScaleFactor: app.screenshot() is at device pixels, the observation at CSS pixels', async () => {
+  it('renders at deviceScaleFactor: screen.screenshot() is at device pixels, the observation at CSS pixels', async () => {
     const engine = web({ viewport: { width: 400, height: 300 }, deviceScaleFactor: 2 });
     await withHandle(engine, app, async (handle) => {
       await handle.navigate({ url: `${app.url}/form` }, operation());

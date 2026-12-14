@@ -215,7 +215,7 @@ describe('web({ browser: provider })', () => {
         await expect(handle.reset(call())).rejects.toMatchObject({
           code: 'UNSUPPORTED_CAPABILITY',
           message:
-            'app.clearState() is unavailable with browser provider "toy-cloud" with scope "attempt": it replaces the browser context, and the context rides one persistent context; every context already starts on a fresh browser, and scope "worker" can clear one mid-test',
+            'context.storage.clear() is unavailable with browser provider "toy-cloud" with scope "attempt": it replaces the browser context, and the context rides one persistent context; every context already starts on a fresh browser, and scope "worker" can clear one mid-test',
         });
       }
       await worker.dispose(cleanup());

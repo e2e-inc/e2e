@@ -829,40 +829,6 @@ export interface App<OpenOptions extends AppOpenOptions = AppOpenOptions> {
   close(options?: ActionOptions): Promise<void>;
 }
 
-/** The members of the `app` fixture kept for tests written for 0.26. */
-export interface DeprecatedAppMembers {
-  /**
-   * The resolved base URL of the target's app, with no trailing slash;
-   * undefined for a target that declares no `app.url`.
-   * @deprecated Read `app.baseUrl` on a web target.
-   */
-  readonly baseUrl: string | undefined;
-  /** Common overload for tests that run on several engines with different launch options. */
-  open(options?: AppOpenOptions): Promise<void>;
-  /**
-   * Opens the app, then `path` on the first screen.
-   * @deprecated Use `screen.navigate(path)`.
-   */
-  open(path: string | undefined): Promise<void>;
-  /** @deprecated Use `app.open({ restart: true })`. */
-  restart(): Promise<void>;
-  /** @deprecated Use `context.storage.clear()`, then `app.open()`. */
-  clearState(): Promise<void>;
-  /** @deprecated Use `screen.back()`. */
-  back(): Promise<void>;
-  /** @deprecated Use `screen.screenshot()`. */
-  screenshot(label?: string, options?: AppScreenshotOptions): Promise<string>;
-  /** @deprecated Use `screen.screenshot()`. */
-  screenshot(options: AppScreenshotOptions): Promise<string>;
-  /** @deprecated Use `screen.startRecording()`. */
-  startRecording(options?: RecordingOptions): Promise<void>;
-  /** @deprecated Use `screen.stopRecording()`. */
-  stopRecording(): Promise<readonly [RecordedVideo, ...RecordedVideo[]]>;
-}
-
-/** The test's `app` fixture: the context's `app`, with the members kept for tests written for 0.26. */
-export type TestApp<OpenOptions extends AppOpenOptions = AppOpenOptions> = App<OpenOptions> & DeprecatedAppMembers;
-
 /** A rectangle of a screenshot to keep, in CSS pixels from its top-left corner. */
 export interface ScreenshotClip {
   x: number;
@@ -1004,7 +970,7 @@ export interface TestFixtures {
   /** Agent steps. Acquiring the built-in agent without a configured model is `MODEL_UNAVAILABLE`. */
   readonly agent: Agent;
   /** The app under test: `app.open()` and `app.close()`; `context.app` is the same object. */
-  readonly app: TestApp;
+  readonly app: App;
   /** Semantic queries and the actions on their matches, on the first screen of the test's context for the whole test. */
   readonly screen: Screen;
   /** The test's own context: its `app`, `screen`, and `agent`, and on an engine with tabs or windows, its other screens. */

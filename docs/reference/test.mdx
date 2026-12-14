@@ -1074,9 +1074,8 @@ mobile, `screen.evaluate()` on web, and `app.evaluate()` on Electron.
 | [`session`](#test-setup) | `SetupSession` | test |
 
 `app` opens and closes the app: a test calls `app.open()`, or
-`screen.navigate()`, before its first screen read or action. Its 0.26
-members, such as `app.open(url)` and `app.clearState()`, still work,
-deprecated: see [`app`](/reference/app#deprecated-members).
+`screen.navigate()`, before its first screen read or action. See the
+[app migration table](/reference/app#migration) for calls removed in 0.27.0.
 
 From `e2e` 0.27.0, use `app`, `context`, and `screen` on all engines,
 including mobile. Web and mobile keep the deprecated `browser` and `device`
@@ -1504,7 +1503,7 @@ export interface SetupOptions extends Omit<TestOptions, 'session' | 'sessions' |
 ```ts
 export interface TestFixtures {
   readonly agent: Agent;
-  readonly app: TestApp;
+  readonly app: App;
   readonly screen: Screen;
   readonly context: Context;
   readonly platform: string;

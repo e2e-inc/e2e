@@ -76,29 +76,29 @@ test('a textarea value is never normalized to match', async ({ app, screen }) =>
   await expect(screen.getByLabel('Notes')).toHaveValue('line1 line2', { timeout: 500 });
 });
 
-test('toHaveAttribute reads the value attribute of plain fields', async ({ app, screen }) => {
-  await app.open('/value-attributes');
+test('toHaveAttribute reads the value attribute of plain fields', async ({ screen }) => {
+  await screen.navigate('/value-attributes');
   await expect(screen.getByLabel('Plain')).toHaveAttribute('value', 'marker-5e0c');
   await expect(screen.getByLabel('Blank')).not.toHaveAttribute('value', { timeout: 200 });
 });
 
-test('toHaveAttribute never judges a secure field', async ({ app, screen }) => {
-  await app.open('/value-attributes');
+test('toHaveAttribute never judges a secure field', async ({ screen }) => {
+  await screen.navigate('/value-attributes');
   await expect(screen.getByLabel('Secret')).toHaveAttribute('value');
 });
 
-test('a negated toHaveAttribute never judges a secure field', async ({ app, screen }) => {
-  await app.open('/value-attributes');
+test('a negated toHaveAttribute never judges a secure field', async ({ screen }) => {
+  await screen.navigate('/value-attributes');
   await expect(screen.getByLabel('Secret')).not.toHaveAttribute('value');
 });
 
-test('a negated toHaveAttribute fails on a plain field that holds the same marker', async ({ app, screen }) => {
-  await app.open('/value-attributes');
+test('a negated toHaveAttribute fails on a plain field that holds the same marker', async ({ screen }) => {
+  await screen.navigate('/value-attributes');
   await expect(screen.getByLabel('Plain')).not.toHaveAttribute('value', { timeout: 500 });
 });
 
-test('toHaveRole compares the role the tree reads', async ({ app, screen }) => {
-  await app.open('/role-matcher');
+test('toHaveRole compares the role the tree reads', async ({ screen }) => {
+  await screen.navigate('/role-matcher');
   await expect(screen.getByLabel('Name')).toHaveRole('textbox');
   await expect(screen.getByLabel('Secret')).toHaveRole('textbox');
   await expect(screen.getByTestId('logo')).toHaveRole('img');
@@ -111,18 +111,18 @@ test('toHaveRole compares the role the tree reads', async ({ app, screen }) => {
   await expect(screen.getByRole('heading', { name: 'Untitled' })).toHaveRole('textbox');
 });
 
-test('toHaveRole fails on another role', async ({ app, screen }) => {
-  await app.open('/role-matcher');
+test('toHaveRole fails on another role', async ({ screen }) => {
+  await screen.navigate('/role-matcher');
   await expect(screen.getByText('Wi-Fi')).toHaveRole('checkbox', { timeout: 500 });
 });
 
-test('toHaveRole fails on a secure field without its value', async ({ app, screen }) => {
-  await app.open('/role-matcher');
+test('toHaveRole fails on a secure field without its value', async ({ screen }) => {
+  await screen.navigate('/role-matcher');
   await expect(screen.getByLabel('Secret')).toHaveRole('searchbox', { timeout: 300 });
 });
 
-test('toBeEmpty reads an input or textarea by value and anything else by text content', async ({ app, screen }) => {
-  await app.open('/empty-matcher');
+test('toBeEmpty reads an input or textarea by value and anything else by text content', async ({ screen }) => {
+  await screen.navigate('/empty-matcher');
   await expect(screen.getByTestId('blank-input')).toBeEmpty();
   await expect(screen.getByTestId('blank-textarea')).toBeEmpty();
   await expect(screen.getByTestId('blank-div')).toBeEmpty();
@@ -137,13 +137,13 @@ test('toBeEmpty reads an input or textarea by value and anything else by text co
   await expect(screen.getByTestId('blank-input')).not.toBeEmpty();
 });
 
-test('toBeEmpty is denied on a secure field', async ({ app, screen }) => {
-  await app.open('/empty-matcher');
+test('toBeEmpty is denied on a secure field', async ({ screen }) => {
+  await screen.navigate('/empty-matcher');
   await expect(screen.getByLabel('Secret')).not.toBeEmpty();
 });
 
-test('toBeEditable reads readonly, aria-readonly, and the disabled state', async ({ app, screen }) => {
-  await app.open('/editable-matcher');
+test('toBeEditable reads readonly, aria-readonly, and the disabled state', async ({ screen }) => {
+  await screen.navigate('/editable-matcher');
   await expect(screen.getByLabel('Name')).toBeEditable();
   await expect(screen.getByLabel('Size')).toBeEditable();
   // A native select reads readonly and ignores aria-readonly.
@@ -169,13 +169,13 @@ test('toBeEditable reads readonly, aria-readonly, and the disabled state', async
   await expect(screen.getByTestId('grid-cell')).not.toBeEditable();
 });
 
-test('toBeEditable fails on a read-only field', async ({ app, screen }) => {
-  await app.open('/editable-matcher');
+test('toBeEditable fails on a read-only field', async ({ screen }) => {
+  await screen.navigate('/editable-matcher');
   await expect(screen.getByLabel('Notes')).toBeEditable({ timeout: 500 });
 });
 
-test('toBeEditable fails on a button, negated too', async ({ app, screen }) => {
-  await app.open('/editable-matcher');
+test('toBeEditable fails on a button, negated too', async ({ screen }) => {
+  await screen.navigate('/editable-matcher');
   await expect(screen.getByRole('button', { name: 'Save' })).not.toBeEditable({ timeout: 300 });
 });
 
@@ -197,14 +197,15 @@ test('toHaveValue reads a plain field that holds the same marker', async ({ app,
   await expect(screen.getByLabel('Email')).toHaveValue('', { timeout: 500 });
 });
 
-test('routes are attempt-scoped: registered before the first page, kept across restart and clearState', async ({ app, context, screen }) => {
+test('routes are attempt-scoped: registered before the first page, kept across restart and clearing storage', async ({ app, context, screen }) => {
   await context.route('**/api/flags', (route) => route.fulfill({ json: { betaBoard: true } }));
-  await app.open('/flags');
-  await expect(screen.getByRole('status', { name: 'Flags' })).toHaveText('beta on');
-  await app.restart();
   await screen.navigate('/flags');
   await expect(screen.getByRole('status', { name: 'Flags' })).toHaveText('beta on');
-  await app.clearState();
+  await app.open({ restart: true });
+  await screen.navigate('/flags');
+  await expect(screen.getByRole('status', { name: 'Flags' })).toHaveText('beta on');
+  await context.storage.clear();
+  await app.open();
   await screen.navigate('/flags');
   await expect(screen.getByRole('status', { name: 'Flags' })).toHaveText('beta on');
 });
@@ -220,8 +221,8 @@ test('evaluate keeps a nested named binding the loader compiled', async ({ app, 
   expect(total).toBe(42);
 });
 
-test('reads under an absent frame answer with no match', async ({ app, screen }) => {
-  await app.open('/frame');
+test('reads under an absent frame answer with no match', async ({ screen }) => {
+  await screen.navigate('/frame');
   const absent = screen.frameLocator('#absent').getByRole('button');
   expect(await absent.count()).toBe(0);
   expect(await absent.all()).toEqual([]);
@@ -230,13 +231,13 @@ test('reads under an absent frame answer with no match', async ({ app, screen })
   expect(await absent.isHidden()).toBe(true);
 });
 
-test('a nested absent frame counts as zero matches at once', async ({ app, screen }) => {
-  await app.open('/frame-nested');
+test('a nested absent frame counts as zero matches at once', async ({ screen }) => {
+  await screen.navigate('/frame-nested');
   expect(await screen.frameLocator('#outer').frameLocator('#absent').getByRole('button').count()).toBe(0);
 });
 
-test('absence matchers and waits under an absent frame pass at once', async ({ app, screen }) => {
-  await app.open('/frame');
+test('absence matchers and waits under an absent frame pass at once', async ({ screen }) => {
+  await screen.navigate('/frame');
   const absent = screen.frameLocator('#absent').getByRole('button');
   await expect(absent).toBeAttached({ attached: false, timeout: 3000 });
   await expect(absent).toBeVisible({ visible: false, timeout: 3000 });
@@ -245,13 +246,13 @@ test('absence matchers and waits under an absent frame pass at once', async ({ a
   await absent.waitFor({ state: 'hidden', timeout: 3000 });
 });
 
-test('an action under an absent frame polls for the frame until its timeout', async ({ app, screen }) => {
-  await app.open('/frame');
+test('an action under an absent frame polls for the frame until its timeout', async ({ screen }) => {
+  await screen.navigate('/frame');
   await screen.frameLocator('#absent').getByRole('button').tap({ timeout: 800 });
 });
 
-test('downloads are captured as artifacts', async ({ app, context, screen }) => {
-  await app.open('/downloads');
+test('downloads are captured as artifacts', async ({ context, screen }) => {
+  await screen.navigate('/downloads');
   const download = await context.waitForDownload(() => screen.locator('a[download]').tap());
   if (download.suggestedFilename !== 'report.csv') throw new Error(download.suggestedFilename);
   if (!download.path.endsWith('report.csv')) throw new Error(download.path);
@@ -284,8 +285,8 @@ test('clicks hold the modifiers they name', async ({ app, screen, context }) => 
   await expect(status).toHaveText('click');
 });
 
-test('a trigger that starts no download times out saying so', async ({ app, context }) => {
-  await app.open('/downloads');
+test('a trigger that starts no download times out saying so', async ({ screen, context }) => {
+  await screen.navigate('/downloads');
   await context.waitForDownload(() => new Promise((resolve) => setTimeout(resolve, 200)), { timeout: 500 });
 });
 
@@ -296,13 +297,13 @@ test('a viewport set before the first navigation holds through app.open', async 
   await app.open();
   const width = await screen.evaluate(() => window.innerWidth);
   if (width !== 390) throw new Error('innerWidth ' + width);
-  await app.restart();
+  await app.open({ restart: true });
   const restarted = await screen.evaluate(() => window.innerWidth);
   if (restarted !== 390) throw new Error('innerWidth after restart ' + restarted);
-  await app.clearState();
+  await context.storage.clear();
   await app.open();
   const cleared = await screen.evaluate(() => window.innerWidth);
-  if (cleared !== 390) throw new Error('innerWidth after clearState ' + cleared);
+  if (cleared !== 390) throw new Error('innerWidth after clearing storage ' + cleared);
 });
 
 test('record the viewport after a successful resize', async ({ context }) => {
@@ -328,21 +329,21 @@ test('a *css= capture is refused before the last selector part', async ({ app, s
   expect(capture).toContain('a selector that captures with * (*css=article >> text=Hello) is not supported');
 });
 
-test('forbidden URL schemes are refused', async ({ app }) => {
+test('forbidden URL schemes are refused', async ({ app, screen }) => {
   await app.open();
-  await app.open('javascript:alert(1)');
+  await screen.navigate('javascript:alert(1)');
 });
 
-test('a route handler assertion that no step follows', async ({ app, context }) => {
+test('a route handler assertion that no step follows', async ({ context, screen }) => {
   await context.route('**/api/flags.js', async (route) => {
     await route.fulfill({ body: '', contentType: 'text/javascript' });
     expect(route.request.method).toBe('POST');
   });
-  await app.open('/script-flags');
+  await screen.navigate('/script-flags');
 });
 
-test('a dialog handler assertion that no step follows', async ({ app, context, screen }) => {
-  await app.open('/dialog');
+test('a dialog handler assertion that no step follows', async ({ context, screen }) => {
+  await screen.navigate('/dialog');
   await context.onDialog(async (dialog) => {
     await dialog.accept();
     expect(dialog.message).toBe('Are you sure?');
@@ -355,16 +356,16 @@ test('a dialog handler assertion that no step follows', async ({ app, context, s
 const LATE_HANDLER_THEN_TEARDOWN = `import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test.afterEach(async ({ app }) => {
-  await app.open('/');
+test.afterEach(async ({ screen }) => {
+  await screen.navigate('/');
 });
 
-test('a route handler assertion that no step follows, then a teardown that navigates', async ({ app, context, screen }) => {
+test('a route handler assertion that no step follows, then a teardown that navigates', async ({ context, screen }) => {
   await context.route('**/api/flags.js', async (route) => {
     await route.fulfill({ body: '', contentType: 'text/javascript' });
     expect(route.request.method).toBe('POST');
   });
-  await app.open('/script-flags');
+  await screen.navigate('/script-flags');
 });
 `;
 
@@ -372,20 +373,20 @@ test('a route handler assertion that no step follows, then a teardown that navig
 // fails with POLICY_DENIED; a navigation that went through fails differently.
 const WRAPPED_SCHEMES = `import { test } from '@e2e-dev/web';
 const marker = new URL('../marker.txt', import.meta.url).href;
-const leakCheck = async (context) => {
+const leakCheck = async (screen) => {
   const text = String(await screen.evaluate(() => document.body?.innerText ?? ''));
   if (text.includes('marker-local-file')) throw new Error('LEAKED');
 };
 for (const url of ['view-source:' + marker, 'VIEW-SOURCE:' + marker, '  view-source:' + marker, 'blob:http://127.0.0.1/x', 'about:srcdoc']) {
-  test('app.open refuses ' + JSON.stringify(url), async ({ app, context }) => {
+  test('screen.navigate refuses ' + JSON.stringify(url), async ({ app, screen }) => {
     await app.open();
-    await app.open(url);
-    await leakCheck(context);
+    await screen.navigate(url);
+    await leakCheck(screen);
   });
 }
-test('app.open and browser.goto admit about:blank', async ({ app, browser, screen }) => {
+test('screen.navigate and browser.goto admit about:blank', async ({ app, browser, screen }) => {
   await app.open();
-  await app.open('about:blank');
+  await screen.navigate('about:blank');
   await browser.goto('about:blank');
   if ((await screen.url()) !== 'about:blank') throw new Error('not blank: ' + (await screen.url()));
 });
@@ -393,10 +394,10 @@ test('setCookies refuses about:blank', async ({ app, context }) => {
   await app.open();
   await context.setCookies([{ name: 'flavor', value: 'oatmeal', url: 'about:blank' }]);
 });
-test('browser.goto refuses view-source', async ({ app, browser, context, screen }) => {
+test('browser.goto refuses view-source', async ({ app, browser, screen }) => {
   await app.open();
   await browser.goto('view-source:' + marker);
-  await leakCheck(context);
+  await leakCheck(screen);
 });
 `;
 
@@ -406,72 +407,72 @@ test('browser.goto refuses view-source', async ({ app, browser, context, screen 
 const CLASSES = `import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
 
-test('class assertions poll for a node that arrives late', async ({ app, context, screen }) => {
-  await app.open('/classes');
+test('class assertions poll for a node that arrives late', async ({ context, screen }) => {
+  await screen.navigate('/classes');
   await expect(screen).toHaveClass(screen.locator('#late-card'), 'card late', { timeout: 1800 });
 });
 
-test('reads wait for a node that arrives late', async ({ app, screen }) => {
-  await app.open('/classes');
+test('reads wait for a node that arrives late', async ({ screen }) => {
+  await screen.navigate('/classes');
   expect(await screen.locator('#late-card').getAttribute('class')).toBe('card late');
   expect(await screen.getByText('Late card').textContent()).toBe('Late card');
 });
 
-test('a read of a node that never arrives fails with LOCATOR_NOT_FOUND', async ({ app, screen }) => {
-  await app.open('/classes');
+test('a read of a node that never arrives fails with LOCATOR_NOT_FOUND', async ({ screen }) => {
+  await screen.navigate('/classes');
   await screen.getByText('Never card').textContent();
 });
 
-test('class assertions on an ambiguous locator fail at once', async ({ app, screen }) => {
-  await app.open('/classes');
+test('class assertions on an ambiguous locator fail at once', async ({ screen }) => {
+  await screen.navigate('/classes');
   await expect(screen).toHaveClass(screen.locator('.dup'), 'dup', { timeout: 1800 });
 });
 
-test('an empty class attribute is an empty class list', async ({ app, screen }) => {
-  await app.open('/classes');
+test('an empty class attribute is an empty class list', async ({ screen }) => {
+  await screen.navigate('/classes');
   await expect(screen).toHaveClass(screen.locator('#blank-card'), '');
 });
 
-test('class assertions on a node that never arrives fail as assertions', async ({ app, screen }) => {
-  await app.open('/classes');
+test('class assertions on a node that never arrives fail as assertions', async ({ screen }) => {
+  await screen.navigate('/classes');
   await expect(screen).toHaveClass(screen.locator('#never-card'), 'card', { timeout: 300 });
 });
 
-test('a missing class attribute is not an empty class list', async ({ app, screen }) => {
-  await app.open('/classes');
+test('a missing class attribute is not an empty class list', async ({ screen }) => {
+  await screen.navigate('/classes');
   await expect(screen).toHaveClass(screen.getByTestId('items'), '', { timeout: 300 });
 });
 
-test('toHaveURL ignoreCase folds the comparison', async ({ app, screen }) => {
-  await app.open('/classes');
+test('toHaveURL ignoreCase folds the comparison', async ({ screen }) => {
+  await screen.navigate('/classes');
   await expect(screen).toHaveURL('/CLASSES', { ignoreCase: true });
   await expect(screen).toHaveURL(/CLASSES$/, { ignoreCase: true });
   await expect(screen).not.toHaveURL('/CLASSES', { timeout: 300 });
 });
 
-test('a negated toHaveURL ignoreCase fails on a case-folded match', async ({ app, screen }) => {
-  await app.open('/classes');
+test('a negated toHaveURL ignoreCase fails on a case-folded match', async ({ screen }) => {
+  await screen.navigate('/classes');
   await expect(screen).not.toHaveURL('/CLASSES', { ignoreCase: true, timeout: 300 });
 });
 
-test('a relative toHaveURL prints the expected URL resolved', async ({ app, screen }) => {
-  await app.open('/classes');
+test('a relative toHaveURL prints the expected URL resolved', async ({ screen }) => {
+  await screen.navigate('/classes');
   await expect(screen).toHaveURL('/about', { timeout: 300 });
 });
 
-test('waitForURL reads URL globs, and toHaveURL compares exactly, as in Playwright', async ({ app, screen }) => {
-  await app.open('/classes?tab=a');
+test('waitForURL reads URL globs, and toHaveURL compares exactly, as in Playwright', async ({ screen }) => {
+  await screen.navigate('/classes?tab=a');
   await screen.waitForURL('**/classes?tab=a');
   await screen.waitForURL('/class*?tab=*');
   await screen.waitForURL('**/{about,classes}?tab=a');
   // toHaveURL reads \`*\` and \`{\` as themselves, so a URL with braces in its query compares exactly.
   await expect(screen).not.toHaveURL('**/classes?tab=a', { timeout: 300 });
-  await app.open('/classes?filter={"a":1}');
+  await screen.navigate('/classes?filter={"a":1}');
   await expect(screen).toHaveURL('/classes?filter={"a":1}');
 });
 
-test('a URL glob prints as written', async ({ app, context, screen }) => {
-  await app.open('/classes');
+test('a URL glob prints as written', async ({ context, screen }) => {
+  await screen.navigate('/classes');
   await screen.waitForURL('**/checkout', { timeout: 300 });
 });
 `;
@@ -513,9 +514,9 @@ test('an expect in a predicate fails as an assertion', async ({ app, context, sc
   ]);
 });
 
-test('route with a predicate', async ({ app, context, screen }) => {
+test('route with a predicate', async ({ context, screen }) => {
   await context.route(toOther, (route) => route.abort());
-  await app.open('/flags');
+  await screen.navigate('/flags');
   await expect(screen.getByRole('status', { name: 'Flags' })).toHaveText('beta off');
 });
 
@@ -524,8 +525,8 @@ test('unroute with a predicate', async ({ app, context }) => {
   await context.unroute(toOther);
 });
 
-test('string and RegExp URL patterns match what they name', async ({ app, context, screen }) => {
-  await app.open('/about');
+test('string and RegExp URL patterns match what they name', async ({ context, screen }) => {
+  await screen.navigate('/about');
   await expect(screen).toHaveURL('/about');
   await expect(screen).toHaveURL(/\\/about$/);
   await expect(screen).not.toHaveURL('/other', { timeout: 200 });
@@ -597,7 +598,7 @@ describe('web platform integration', () => {
     'class assertions report the observed class on failure',
     'a textarea value compares raw',
     'toHaveAttribute reads the value attribute of plain fields',
-    'routes are attempt-scoped: registered before the first page, kept across restart and clearState',
+    'routes are attempt-scoped: registered before the first page, kept across restart and clearing storage',
     'reads under an absent frame answer with no match',
     'a nested absent frame counts as zero matches at once',
     'absence matchers and waits under an absent frame pass at once',
@@ -817,13 +818,13 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
     expect(result.attempts[0]!.error?.code).toBe('POLICY_DENIED');
   });
 
-  it('denies a wrapped or non-http(s) scheme on app.open and browser.goto before it loads', () => {
+  it('denies a wrapped or non-http(s) scheme on screen.navigate and browser.goto before it loads', () => {
     const titles = [
-      'app.open refuses "view-source:file://',
-      'app.open refuses "VIEW-SOURCE:file://',
-      'app.open refuses "  view-source:file://',
-      'app.open refuses "blob:http://127.0.0.1/x"',
-      'app.open refuses "about:srcdoc"',
+      'screen.navigate refuses "view-source:file://',
+      'screen.navigate refuses "VIEW-SOURCE:file://',
+      'screen.navigate refuses "  view-source:file://',
+      'screen.navigate refuses "blob:http://127.0.0.1/x"',
+      'screen.navigate refuses "about:srcdoc"',
       'browser.goto refuses view-source',
     ];
     for (const title of titles) {
@@ -833,7 +834,7 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
       expect(result!.attempts[0]!.error?.code, title).toBe('POLICY_DENIED');
       expect(result!.attempts[0]!.error?.message, title).toMatch(/^forbidden URL scheme: (view-source|blob|about):$/);
     }
-    expect(resultByTitle(outcome, 'app.open and browser.goto admit about:blank').status).toBe('passed');
+    expect(resultByTitle(outcome, 'screen.navigate and browser.goto admit about:blank').status).toBe('passed');
     const cookie = resultByTitle(outcome, 'setCookies refuses about:blank');
     expect(cookie.status).toBe('failed');
     expect(cookie.attempts[0]!.error).toMatchObject({ code: 'POLICY_DENIED', message: 'cookie URL must be http(s): about:blank' });

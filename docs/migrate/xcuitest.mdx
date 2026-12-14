@@ -195,7 +195,7 @@ included. Like XCUITest without `.firstMatch`, an e2e action fails with
 | `XCTAssertTrue(el.isSelected)` | `await expect(el).toBeSelected()` |
 | `XCTAssertEqual(app.cells.count, 5)` | `await expect(screen.getByRole('listitem')).toHaveCount(5)` |
 | `XCTNSPredicateExpectation`, `wait(for:timeout:)` | `await expect.poll(async () => ...).toBe(...)` |
-| `XCTAttachment(screenshot: app.screenshot())` | `app.screenshot('label')`, `locator.screenshot('label')`, or [`toHaveScreenshot`](/visual-testing) to compare |
+| `XCTAttachment(screenshot: app.screenshot())` | `screen.screenshot('label')`, `locator.screenshot('label')`, or [`toHaveScreenshot`](/visual-testing) to compare |
 
 </Accordion>
 <Accordion title="App, device, and lifecycle">

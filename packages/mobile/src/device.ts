@@ -201,7 +201,7 @@ export interface Device {
   closeApp(): Promise<void>;
   /**
    * Resets the simulator's keychain, every app's, since simctl has no
-   * per-app reset: what `app.clearState()` leaves behind (a session token, a
+   * per-app reset: what `context.storage.clear()` leaves behind (a session token, a
    * Firebase sign-in). iOS simulator only; Android is
    * `UNSUPPORTED_CAPABILITY`. Launch the app afterwards to see it signed out.
    */

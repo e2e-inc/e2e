@@ -376,7 +376,7 @@ describe('e2e mcp', { timeout: 120_000 }, () => {
     expect(afterFill.images).toBe(1);
     expect(afterFill.text).not.toContain('admin-pass');
 
-    // With a path, the masked capture app.screenshot keeps is saved there, relative to the project root, beside the attached image.
+    // With a path, the masked capture screen.screenshot keeps is saved there, relative to the project root, beside the attached image.
     const saved = await call('screenshot', { path: 'shots/after-fill.png' });
     expect(saved.isError, saved.text).toBe(false);
     expect(saved.images).toBe(1);

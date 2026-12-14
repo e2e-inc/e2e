@@ -424,9 +424,9 @@ await screen.getByRole('row').nth(2).getByRole('checkbox').check();
 | [`screen.startRecording`](#screen-startrecording) | `Promise<void>` |
 | [`screen.stopRecording`](#screen-stoprecording) | `Promise<readonly [RecordedVideo, ...RecordedVideo[]]>` |
 
-Available from `e2e` 0.27.0. Earlier releases have them on the
-[`app`](/reference/app#deprecated-members) fixture, which keeps them,
-deprecated.
+Available from `e2e` 0.27.0. These methods replace the old
+[`app` calls](/reference/app#migration). Reports use the
+`screen` method names.
 
 These drive the whole screen, so a locator and a frame scope don't have
 them. Every `Screen` has `navigate` and `back`. Web, bidi, and mobile support

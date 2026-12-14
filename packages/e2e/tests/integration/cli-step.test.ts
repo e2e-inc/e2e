@@ -22,10 +22,10 @@ const projects: FixtureProject[] = [];
 
 const SUITE = `import { test } from 'e2e';
 
-test('opens three pages', async ({ app }) => {
-  await app.open('/one');
-  await app.open('/two');
-  await app.open('/three');
+test('opens three pages', async ({ screen }) => {
+  await screen.navigate('/one');
+  await screen.navigate('/two');
+  await screen.navigate('/three');
 });
 `;
 
@@ -172,9 +172,9 @@ test.afterEach(async () => {
   await new Promise((resolve) => setTimeout(resolve, 60_000));
 });
 
-test('holds before a slow teardown', async ({ app }) => {
-  await app.open('/one');
-  await app.open('/two');
+test('holds before a slow teardown', async ({ screen }) => {
+  await screen.navigate('/one');
+  await screen.navigate('/two');
 });
 `,
       workerFakeConfigSource(1, '\n  cleanupTimeout: 30_000,'),
@@ -225,11 +225,11 @@ test('holds before a slow teardown', async ({ app }) => {
   it('prints the step a killed command missed, without running it, and says the action was not applied', async () => {
     const { dir } = project(`import { test } from 'e2e';
 
-test('waits between pages', async ({ app }) => {
-  await app.open('/one');
-  await app.open('/two');
+test('waits between pages', async ({ screen }) => {
+  await screen.navigate('/one');
+  await screen.navigate('/two');
   await new Promise((resolve) => setTimeout(resolve, 1_000));
-  await app.open('/three');
+  await screen.navigate('/three');
 });
 `);
     expect(e2e(dir, ['run', '--step']).exitCode).toBe(0);
@@ -253,12 +253,12 @@ test('waits between pages', async ({ app }) => {
   it('delivers a long answer before a stopped run exits', async () => {
     const { dir } = project(`import { test } from 'e2e';
 
-test('prints a lot while held', async ({ app }) => {
-  await app.open('/one');
+test('prints a lot while held', async ({ screen }) => {
+  await screen.navigate('/one');
   setTimeout(() => {
     for (let line = 0; line < 500; line += 1) console.log(\`\${line} \${'x'.repeat(1_000)}\`);
   }, 1_000);
-  await app.open('/two');
+  await screen.navigate('/two');
 });
 `);
     expect(e2e(dir, ['run', '--step']).exitCode).toBe(0);
@@ -274,8 +274,8 @@ test('prints a lot while held', async ({ app }) => {
     const { dir } = project(
       `import { test } from 'e2e';
 
-test('acts', async ({ app, agent }) => {
-  await app.open('/one');
+test('acts', async ({ screen, agent }) => {
+  await screen.navigate('/one');
   await agent.act('press the button');
 });
 `,
@@ -290,9 +290,9 @@ test('acts', async ({ app, agent }) => {
   it('keeps the end of a run that ended with no command waiting for the next command', async () => {
     const { dir } = project(`import { test } from 'e2e';
 
-test('waits after the last page', async ({ app }) => {
-  await app.open('/one');
-  await app.open('/two');
+test('waits after the last page', async ({ screen }) => {
+  await screen.navigate('/one');
+  await screen.navigate('/two');
   await new Promise((resolve) => setTimeout(resolve, 1_000));
 });
 `);
@@ -313,8 +313,8 @@ test('waits after the last page', async ({ app }) => {
     const { dir } = project(
       `import { test } from 'e2e';
 
-test('taps', async ({ app, screen }) => {
-  await app.open('/one');
+test('taps', async ({ screen }) => {
+  await screen.navigate('/one');
   await screen.getByRole('button', 'Submit').tap();
 });
 `,

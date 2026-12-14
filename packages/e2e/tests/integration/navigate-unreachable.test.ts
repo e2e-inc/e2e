@@ -23,8 +23,8 @@ describe('navigating to a stopped app', () => {
 test('navigates', async ({ screen }) => {
   await screen.navigate('/login');
 });
-test('opens', async ({ app }) => {
-  await app.open('/login');
+test('opens', async ({ screen }) => {
+  await screen.navigate('/login');
 });
 `;
     const { outcome, project } = await runProject({ 'tests/a.e2e.ts': file }, { config: { targets: [{ name: 'web', engine: web(), app: { url } }] } });

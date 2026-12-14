@@ -24,7 +24,7 @@ export interface MobileAppDeclaration {
   readonly launchArguments?: ResolvedLaunchArguments | undefined;
   /** Permissions the pinned app holds before a relaunch. */
   readonly permissions?: LaunchPermissions | undefined;
-  /** The link base a path `navigate` opens joins: `app.open('/orders/42')` opens `shopapp://orders/42` under `shopapp://`. */
+  /** The link base a path `navigate` opens joins: `screen.navigate('/orders/42')` opens `shopapp://orders/42` under `shopapp://`. */
   readonly linkBase?: string | undefined;
 }
 

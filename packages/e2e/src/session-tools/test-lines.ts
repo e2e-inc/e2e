@@ -38,7 +38,7 @@ import type { RedactedNode } from '@e2e-dev/core/lib/agent/observation';
 import { relocateDescriptor } from '@e2e-dev/core/lib/cache/relocate';
 import { DECLARED_BUILT_INS } from '@e2e-dev/core/lib/run/fixtures';
 import type { Role } from '@e2e-dev/core/lib/types';
-import { oxc } from '../config/typescript.ts';
+import { oxcParser, oxcTransform } from '../config/typescript.ts';
 
 /** Matches read per locator while looking for the target among them. */
 const MAX_READ_MATCHES = 50;
@@ -906,16 +906,15 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
  * as fixtures. Keep screen first, then the names in draft order.
  */
 function fixturesIn(body: readonly string[], engine: readonly string[]): readonly string[] {
-  const { transform, parser } = oxc();
   const source = body.join('\n');
   const names = [...DECLARED_BUILT_INS.names, ...engine];
   const inject = Object.fromEntries(names.map((name) => [name, 'fixtures']));
-  const { code, errors } = transform.transformSync('draft.ts', `${source}\n;void screen;`, { inject });
+  const { code, errors } = oxcTransform().transformSync('draft.ts', `${source}\n;void screen;`, { inject });
   // Duplicate bindings across calls can leave a draft unparseable. Skip quoted text and member names then.
   const candidates = errors.length === 0 ? source : source.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|\.\s*[\w$]+/g, ' ');
   const ordered = [...new Set(['screen', ...(candidates.match(/[\w$]+/g) ?? [])])];
   if (errors.length > 0) return ordered.filter((name) => names.includes(name));
-  const { staticImports } = parser.parseSync('draft.js', code).module;
+  const { staticImports } = oxcParser().parseSync('draft.js', code).module;
   const used = new Set(staticImports.filter((entry) => entry.moduleRequest.value === 'fixtures').flatMap((entry) => entry.entries.map(({ localName }) => localName.value)));
   // Injection order is unspecified. Only use the source for ordering, never for deciding which names are free.
   return ordered.filter((name) => used.has(name));

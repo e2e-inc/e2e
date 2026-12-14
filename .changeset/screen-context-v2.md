@@ -5,20 +5,21 @@
 
 **Breaking:** Open the app explicitly with `app.open()` or `screen.navigate()`: a screen read or action before it, or after `app.close()`, fails with `APP_NOT_OPEN`.
 
-`app` is the app under test on every engine: `app.open({ restart, timeout })` opens it (a no-op when it is already open, a fresh launch with `restart: true`) and `app.close()` closes it. `screen` drives the screen, `context` holds what the client keeps. The old `app` members still work as deprecated forwards:
-
-| Before | After |
-| --- | --- |
-| `app.open(path)` | `screen.navigate(path)` (web, bidi, mobile) |
-| `app.back()` | `screen.back()` (web, bidi, mobile) |
-| `app.screenshot()` | `screen.screenshot()` |
-| `app.startRecording()`, `app.stopRecording()` | `screen.startRecording()`, `screen.stopRecording()` |
-| `app.restart()` | `app.open({ restart: true })` |
-| `app.clearState()` | `context.storage.clear()`, then `app.open()` |
-
-Reports show `app.open(path)` as `screen.navigate` and `app.restart()` as `app.open`.
+The `app` fixture and `context.app` now share one `App` type. Passing a string to `app.open()` throws `INVALID_ARGUMENT`.
 
 #### Migration
+
+| Removed from `App` | Use instead |
+| --- | --- |
+| `app.open(path)` | `screen.navigate(path)` on web, BiDi, or mobile |
+| `app.restart()` | `app.open({ restart: true })` |
+| `app.clearState()` | `await context.storage.clear()`, then `await app.open()` |
+| `app.back()` | `screen.back()` on web, BiDi, or mobile |
+| `app.screenshot()` | `screen.screenshot()` |
+| `app.startRecording()`, `app.stopRecording()` | `screen.startRecording()`, `screen.stopRecording()` |
+| `app.baseUrl` | `app.baseUrl` on `WebApp` or `BidiApp` only |
+
+Reports use the new method names. Electron and desktop reject `screen.navigate()` and `screen.back()` with `UNSUPPORTED_CAPABILITY`.
 
 ```diff
 - test('saves a draft', async ({ screen }) => {
@@ -33,11 +34,10 @@ Reports show `app.open(path)` as `screen.navigate` and `app.restart()` as `app.o
 - **Storage**: a test's `context` has `storage` too. `context.storage.set()` and `clear()` close the app and leave it closed: call `app.open()` after them.
 - **Keyboard**: `screen.keyboard.type()` and `press()` refuse a `Secret` with `POLICY_DENIED` on every engine.
 - **Downloads**: a download from `context.waitForDownload()` has no `absolutePath`; `path` is absolute.
-- Every `Screen` has `navigate()` and `back()`. Electron and desktop reject both with `UNSUPPORTED_CAPABILITY`.
 
 #### `@e2e-dev/core`
 
-After `launch()`, open the app with `app.open()` or `screen.navigate()`. `context.app.open()` takes options, not a path, and has none of the deprecated `app` members.
+After `launch()`, open the app with `context.app.open()` or navigate on its screen.
 
 ```diff
   await using context = await launch(web(), { app: { url } });

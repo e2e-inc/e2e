@@ -18,7 +18,7 @@ import { expect } from 'e2e';
 test('opens the file and a page beside it', async ({ app, context, screen }) => {
   await app.open();
   await expect(screen.getByRole('heading', 'Home')).toBeVisible();
-  await app.open('pages/about.html');
+  await screen.navigate('pages/about.html');
   await expect(screen.getByRole('heading', 'About')).toBeVisible();
   await screen.getByRole('link', 'Home').tap();
   await expect(screen.getByRole('heading', 'Home')).toBeVisible();
@@ -26,9 +26,9 @@ test('opens the file and a page beside it', async ({ app, context, screen }) => 
 });
 
 for (const target of ['../secret.html', '/etc/hosts', 'file:///etc/hosts', '..%2fsecret.html', 'pages']) {
-  test('app.open refuses ' + JSON.stringify(target), async ({ app }) => {
+  test('screen.navigate refuses ' + JSON.stringify(target), async ({ app, screen }) => {
     await app.open();
-    await app.open(target);
+    await screen.navigate(target);
   });
 }
 
@@ -137,10 +137,10 @@ describe('a file app', () => {
 
   it('refuses a file outside the directory, however it is spelled, and a directory', () => {
     for (const target of ['../secret.html', '/etc/hosts', 'file:///etc/hosts', '..%2fsecret.html']) {
-      const error = resultByTitle(outcome, `app.open refuses ${JSON.stringify(target)}`).attempts[0]!.error;
+      const error = resultByTitle(outcome, `screen.navigate refuses ${JSON.stringify(target)}`).attempts[0]!.error;
       expect(error, target).toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining("stays in the directory of the app's file") });
     }
-    expect(resultByTitle(outcome, 'app.open refuses "pages"').attempts[0]!.error).toMatchObject({
+    expect(resultByTitle(outcome, 'screen.navigate refuses "pages"').attempts[0]!.error).toMatchObject({
       code: 'POLICY_DENIED',
       message: expect.stringContaining('opens a file, not a directory'),
     });

@@ -495,8 +495,9 @@ await screen.navigate('/orders'); // the same screen, open again
 
 Available from `@e2e-dev/web` 0.18.0.
 
-The target's `app.url` with the run's port and no trailing slash. A web
-target always declares `app.url`, so it is always set.
+Only `WebApp` and `BidiApp` expose `app.baseUrl`. Import `test` from
+`@e2e-dev/web` or `@e2e-dev/bidi` to read the target's `app.url` with the
+run's port and no trailing slash. Both engines require `app.url`.
 
 ```ts
 const response = await request.get(`${app.baseUrl}/api/users`);
