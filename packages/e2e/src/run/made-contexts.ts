@@ -220,21 +220,27 @@ export class MadeContexts {
         };
       },
     }, hosting.onLaunchCleanup);
+    const finish = async () => {
+      const errors = await opened.close();
+      if (errors.length) hosting.engine.retire();
+      return errors;
+    };
     const close = async (): Promise<void> => {
       try {
-        throwClosingErrors(await opened.close(), `closing context "${name}"`, `context "${name}": `);
+        throwClosingErrors(await finish(), `closing context "${name}"`, `context "${name}": `);
       } finally {
         made.release();
       }
     };
     try {
-      const context = testContext(opened.client, environment.target.name, { kind: 'made', contexts: this, name, close });
       if (!guest.take({ busy: () => opened.steps.busy, abandonRunning: () => opened.steps.abandonRunning(), close })) {
         throw new E2EError('infrastructure', 'CANCELLED', `the test that made context "${name}" ended before it was open`);
       }
-      return context;
+      return testContext(opened.client, environment.target.name, { kind: 'made', contexts: this, name, close });
     } catch (cause) {
-      for (const error of await opened.close()) hosting.onLaunchCleanup(error);
+      // An adopted session keeps its recording key and reports close errors at attempt teardown.
+      const errors = await finish();
+      if (!guest.taken) for (const error of errors) hosting.onLaunchCleanup(error);
       throw cause;
     }
   }
