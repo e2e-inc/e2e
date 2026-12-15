@@ -890,22 +890,41 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null;
 }
 
-const fixtureImports = Object.fromEntries(BUILT_IN_NAMES.map((name) => [name, 'fixtures']));
+/** Unique virtual module specifier for `fixturesIn` so user code cannot collide with it. */
+const FIXTURE_INJECT_MODULE = '\0e2e-fixtures';
+
+const fixtureImports = Object.fromEntries(BUILT_IN_NAMES.map((name) => [name, [FIXTURE_INJECT_MODULE, name] as [string, string]]));
+
+/** Strips comments, string/template literals, and member accesses for token ordering and syntax-error fallback. */
+const NON_REFERENCE_TEXT = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|\.\s*[\w$]+/g;
 
 /**
- * Oxc injects imports only for unbound references. It handles local bindings,
- * destructuring and nested scopes without treating strings or property names
- * as fixtures. Keep screen first, then the names in draft order.
+ * Oxc injects imports only for unbound references. Wrapping the draft in an
+ * async arrow lets `await` and `return` statements parse without falling back
+ * to regex scanning, while handling local bindings, destructuring and nested
+ * scopes without treating strings, comments or property names as fixtures.
+ * Keep `screen` first, then the remaining names in draft order.
  */
 function fixturesIn(body: readonly string[]): readonly string[] {
   const source = body.join('\n');
-  const { code, errors } = oxcTransform().transformSync('draft.ts', `${source}\n;void screen;`, { inject: fixtureImports });
-  // Duplicate bindings across calls can leave a draft unparseable. Skip quoted text and member names then.
-  const candidates = errors.length === 0 ? source : source.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|\.\s*[\w$]+/g, ' ');
+  const { code, errors } = oxcTransform().transformSync('draft.ts', `void (async () => {\n${source}\n});`, { inject: fixtureImports });
+  const hasError = errors.some((error) => error.severity === 'Error');
+  const candidates = source.replace(NON_REFERENCE_TEXT, ' ');
   const ordered = [...new Set(['screen', ...(candidates.match(/[\w$]+/g) ?? [])])];
-  if (errors.length > 0) return ordered.filter((name) => BUILT_IN_NAMES.includes(name));
+  if (hasError) return ordered.filter((name) => BUILT_IN_NAMES.includes(name));
   const { staticImports } = oxcParser().parseSync('draft.js', code).module;
-  const used = new Set(staticImports.filter((entry) => entry.moduleRequest.value === 'fixtures').flatMap((entry) => entry.entries.map(({ localName }) => localName.value)));
-  // Injection order is unspecified. Only use the source for ordering, never for deciding which names are free.
-  return ordered.filter((name) => used.has(name));
+  const used = new Set(
+    staticImports
+      .filter((entry) => entry.moduleRequest.value === FIXTURE_INJECT_MODULE)
+      .flatMap((entry) => entry.entries.map(({ importName }) => importName.name))
+      .filter((name): name is string => name !== null),
+  );
+  // Injection order is unspecified. Use the source for ordering, and keep any
+  // used fixture that appeared only inside a stripped template interpolation.
+  const orderedSet = new Set(ordered);
+  return [
+    'screen',
+    ...ordered.filter((name) => name !== 'screen' && used.has(name)),
+    ...[...used].filter((name) => name !== 'screen' && !orderedSet.has(name)),
+  ];
 }
