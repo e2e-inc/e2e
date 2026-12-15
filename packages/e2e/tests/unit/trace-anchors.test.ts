@@ -568,6 +568,28 @@ describe('deltaMismatch', () => {
     expect(holds([{ text: 'Due 15.11.2026' }], [node('d', { text: 'Due 16.11.2026' })])).toBe(false);
   });
 
+  it('reads an old recording of one dated alert replacing another as the old alert still showing', () => {
+    const due = (id: string, day: number) => node(id, { role: 'alert', text: `Due ${day}.11.2026` });
+    const replaced = (live: SemanticNode[], start: SemanticNode[]) => holds([{ role: 'alert', text: 'Due 16.11.2026' }], live, start, [{ role: 'alert', text: 'Due 15.11.2026' }]);
+    expect(replaced([due('b', 16)], [due('a', 15)])).toBe(false);
+    expect(replaced([due('b', 17)], [due('a', 16)])).toBe(false);
+    expect(describeDelta(nodes([heading, due('a', 15)]), nodes([heading, due('b', 16)]), false)).toEqual({ appeared: [], gone: [] });
+  });
+
+  it('keeps a number that is not a real month, day and year exact, in a recorded anchor and in an alert', () => {
+    const before = nodes([heading]);
+    for (const text of ['Build 1.42.1234 deployed', 'Build 1.12.1234 deployed', 'Tel 12-34-5678', 'Order #12/34/5678', 'Ref 13/13/2026', 'Ref 0.5.2026', 'Ref 2026/13/1', 'Ref 2026/11/32', 'Ref 2026. 0. 15.', 'Ref 2026.11.32.', 'Ref 1234/5/6']) {
+      const after = nodes([heading, node('s', { role: 'status', text: 'Task created' }), node('r', { text })]);
+      expect(describeDelta(before, after, false).appeared, text).toHaveLength(2);
+    }
+    const alert = (id: string, text: string) => node(id, { role: 'alert', text });
+    expect(holds([{ role: 'alert', text: 'Build 1.42.1234 deployed' }], [alert('a', 'Build 1.42.1235 deployed')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Call 12-34-5678' }], [alert('a', 'Call 12-34-5679')])).toBe(false);
+    expect(holds([{ role: 'alert', text: 'Due 12/31/2026' }], [alert('a', 'Due 1/13/2027')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'Due 31/12/2026' }], [alert('a', 'Due 13/1/2027')])).toBe(true);
+    expect(holds([{ role: 'alert', text: 'Due 2026/12/31' }], [alert('a', 'Due 2027/01/01')])).toBe(true);
+  });
+
   it('skips a date with an ordinal suffix as volatile when the step has a stable result', () => {
     const before = nodes([heading]);
     const after = nodes([heading, node('s', { role: 'status', text: 'Task created' }), node('d', { text: 'Due October 26th' })]);

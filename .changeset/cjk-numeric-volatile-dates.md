@@ -3,4 +3,6 @@
 '@e2e-dev/core': patch
 ---
 
-Fix replay so changes to Chinese, Japanese and Korean dates and times or numeric dates with four-digit years no longer invalidate a step that also shows a stable change. A recorded alert with one of these values now matches the same alert with a different value, with no re-recording. Any other recorded anchor with one of these values still has to match exactly, so re-record those steps before running with `--strict-cache`.
+Fix replay so changes to Chinese, Japanese and Korean dates and times or numeric dates with four-digit years no longer invalidate a step that also shows a stable change.
+
+A recorded alert with one of these values now matches the same alert with a different value, with no re-recording. Before running with `--strict-cache`, re-record steps where any other recorded anchor has one of these values, which still has to match exactly, and steps recorded while one such alert replaced the same alert with another date (`Due 15.11.2026` to `Due 16.11.2026`), which now read as one unchanged alert.
