@@ -305,6 +305,29 @@ function inputFactsChanged(was: SemanticNode, now: SemanticNode): boolean {
     was.states?.hidden !== now.states?.hidden;
 }
 
+/** Whether a string that names a field is the value the field holds, so a clear takes that name with the value: Android names a field by its text, iOS an unlabeled one by its value. */
+function heldAs(field: SemanticNode, was: string | undefined): boolean {
+  return field.value !== undefined && was === field.value;
+}
+
+/**
+ * The nodes a field named by the value it holds can be taken for once a clear
+ * empties it: those with its role and test id, and with its name and text
+ * wherever the value is not what names it.
+ */
+function lookalikes(field: SemanticNode, index: readonly ProjectedNode[]): ProjectedNode[] {
+  return index.filter((candidate) =>
+    candidate.node.role === field.role &&
+    candidate.node.testId === field.testId &&
+    (heldAs(field, field.name) || candidate.node.name === field.name) &&
+    (heldAs(field, field.text) || candidate.node.text === field.text));
+}
+
+/** How many of the nodes hold no value: an empty field, or one showing only its hint. */
+function emptyCount(nodes: readonly ProjectedNode[]): number {
+  return nodes.filter((candidate) => candidate.node.value === undefined).length;
+}
+
 /** Whether a field a fill just cleared still takes text: as before an input, or an iOS `Other` the clear left with no value and no children. */
 function stillTakesText(node: SemanticNode): boolean {
   return mayTakeText(node) || (node.role === 'other' && node.value === undefined && (node.children ?? []).length === 0);
@@ -2163,9 +2186,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     };
     // The screen the target was just read from, before the clear can take a
     // node out of the snapshot and leave a sibling looking unique.
-    const { role, testId } = target.node;
-    const uniqueTestId = testId !== undefined &&
-      this.latestScreen?.index.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId).length === 1;
+    const read = this.latestScreen;
     // oxlint-disable-next-line unicorn/no-array-fill-with-reference-type -- agent-device fill, not Array#fill
     await input.send((signal) => client.interactions.fill({ ...this.actionTarget(target), text: '', ...settle, signal }));
     let step = 'could not find it again to type';
@@ -2173,7 +2194,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       cancelled();
       // The value goes wherever focus is, so the field is read again, with the
       // checks a fill makes before it types, and pressed unless it holds focus.
-      const cleared = await this.clearedField(target, uniqueTestId, operation, input);
+      const cleared = await this.clearedField(target, read, operation, input);
       if (cleared.node.states?.focused !== true) {
         cancelled();
         step = 'could not focus it to type';
@@ -2212,31 +2233,42 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * found by name and text as before an input, unless the clear took one of
    * them: Android names a field by its text, iOS an unlabeled one by its
    * value. Such a field keeps only the role, test id, and whichever of name
-   * and text it was not named by, so a node still showing the old value, such
-   * as the next box of a code that holds the same digit, is never taken for
-   * it, wherever it moved; it is the one node with its test id, here and in
-   * the screen before the clear (`uniqueTestId`), counting any that still show
-   * the value, else the one exactly where it was. The input facts `relocated` checks must still hold, and it must
-   * still take text: an iOS `Other` that qualified by its value or text may
-   * be left with nothing, never with another control.
+   * and text it was not named by (`lookalikes`), so it is told from the boxes
+   * beside it one of two ways, both judged against `read`, the screen before
+   * the clear:
+   * - By its test id, when it is the one node with that id here and in
+   *   `read`, counting any that still show the value. A node still showing
+   *   the old value, such as the next box of a code that holds the same
+   *   digit, is never taken for it.
+   * - Else by where it was, which alone proves nothing: a row that closes up
+   *   puts the next box there. The node must now be empty, and the empty
+   *   lookalikes must outnumber those of `read`, or a box that was empty all
+   *   along may have moved in while the cleared one dropped out.
+   *
+   * The input facts `relocated` checks must still hold, and it must still
+   * take text: an iOS `Other` that qualified by its value or text may be left
+   * with nothing, never with another control.
    */
-  private async clearedField(entry: NodeBinding, uniqueTestId: boolean, operation: EngineCall, budget: InputBudget): Promise<NodeBinding> {
+  private async clearedField(entry: NodeBinding, read: ProjectedScreen | undefined, operation: EngineCall, budget: InputBudget): Promise<NodeBinding> {
     const raw = await this.snapshotOrEmpty(operation, false, budget);
     const projected = this.project(raw);
-    const { name, text, value, testId } = entry.node;
-    const held = (was: string | undefined): boolean => value !== undefined && was === value;
+    const { role, name, text, value, testId } = entry.node;
     let found: ProjectedNode | undefined;
-    if (held(name) || held(text)) {
+    if (heldAs(entry.node, name) || heldAs(entry.node, text)) {
+      const was = read?.index ?? [];
+      const same = lookalikes(entry.node, projected.index);
       // The test id must have been unique before the clear too, and is judged
       // before any node is left out for its value, so a box missing from the
       // snapshot never makes its sibling look like the only one.
-      const same = projected.index.filter((candidate) =>
-        candidate.node.role === entry.node.role &&
-        candidate.node.testId === testId &&
-        (held(name) || candidate.node.name === name) &&
-        (held(text) || candidate.node.text === text));
-      const at = uniqueTestId && same.length === 1 ? same[0] : same.find((candidate) => sameRect(candidate.node.rect, entry.node.rect));
-      found = at?.node.value === value ? undefined : at;
+      const uniqueTestId = testId !== undefined &&
+        was.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId).length === 1;
+      if (uniqueTestId && same.length === 1) {
+        found = same[0]?.node.value === value ? undefined : same[0];
+      } else {
+        const at = same.find((candidate) => sameRect(candidate.node.rect, entry.node.rect));
+        const cleared = at !== undefined && at.node.value === undefined;
+        found = cleared && read !== undefined && emptyCount(same) > emptyCount(lookalikes(entry.node, was)) ? at : undefined;
+      }
     } else {
       found = this.refind(entry, projected.index);
     }

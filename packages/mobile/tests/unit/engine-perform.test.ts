@@ -612,6 +612,73 @@ describe("fillMode: 'focused'", () => {
     expect(inputs(h, before)).toEqual([['interactions.fill', { ref: '@e2', text: '' }]]);
   });
 
+  it('never takes a box holding another digit that shifted to where the one it cleared was', async () => {
+    const h = harness({ fillMode: 'focused', platform: 'android' });
+    const root = { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout' };
+    const box = (ref: string, index: number, x: number, digit?: string) => ({
+      ref, index, parentIndex: 0, depth: 1, type: 'android.widget.EditText', rect: { x, y: 220, width: 48, height: 48 },
+      ...(digit === undefined ? {} : { label: digit, value: digit }),
+    });
+    // The clear empties the 4 and shifts the row: the 7 lands where the 4 was, and does not show the cleared digit.
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: h.fake.methods().includes('interactions.fill')
+        ? [root, box('e2', 1, 60), box('e3', 2, 0, '7')]
+        : [root, box('e2', 1, 0, '4'), box('e3', 2, 60, '7')],
+    }));
+    await openHandle(h);
+    const first = await observed(h, '4');
+    const before = h.fake.calls.length;
+    await expect(h.handle.perform!(first.ref, { kind: 'fill', value: '9', sensitive: false }, testCall())).rejects.toMatchObject({
+      code: 'ACTION_MAY_HAVE_COMMITTED',
+      retryable: false,
+    });
+    expect(inputs(h, before)).toEqual([['interactions.fill', { ref: '@e2', text: '' }]]);
+  });
+
+  it('never takes the one empty box left where it cleared for its own when a box that was already empty is gone', async () => {
+    const h = harness({ fillMode: 'focused', platform: 'android' });
+    const root = { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout' };
+    const box = (ref: string, index: number, x: number, digit?: string) => ({
+      ref, index, parentIndex: 0, depth: 1, type: 'android.widget.EditText', rect: { x, y: 220, width: 48, height: 48 },
+      ...(digit === undefined ? {} : { label: digit, value: digit }),
+    });
+    // One empty box is left where the 4 was: the 4 cleared, or the box beside it, empty all along, moved up.
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: h.fake.methods().includes('interactions.fill')
+        ? [root, box('e3', 2, 0)]
+        : [root, box('e2', 1, 0, '4'), box('e3', 2, 60)],
+    }));
+    await openHandle(h);
+    const first = await observed(h, '4');
+    const before = h.fake.calls.length;
+    await expect(h.handle.perform!(first.ref, { kind: 'fill', value: '9', sensitive: false }, testCall())).rejects.toMatchObject({
+      code: 'ACTION_MAY_HAVE_COMMITTED',
+      retryable: false,
+    });
+    expect(inputs(h, before)).toEqual([['interactions.fill', { ref: '@e2', text: '' }]]);
+  });
+
+  it('takes the box it cleared where it was while every box that was already empty is still listed', async () => {
+    const h = harness({ fillMode: 'focused', platform: 'android' });
+    const root = { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout' };
+    const box = (ref: string, index: number, x: number, digit?: string) => ({
+      ref, index, parentIndex: 0, depth: 1, type: 'android.widget.EditText', rect: { x, y: 220, width: 48, height: 48 },
+      ...(digit === undefined ? {} : { label: digit, value: digit }),
+    });
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [root, box('e2', 1, 0, h.fake.methods().includes('interactions.fill') ? undefined : '4'), box('e3', 2, 60)],
+    }));
+    await openHandle(h);
+    const first = await observed(h, '4');
+    const before = h.fake.calls.length;
+    await h.handle.perform!(first.ref, { kind: 'fill', value: '9', sensitive: false }, testCall());
+    expect(inputs(h, before)).toEqual([
+      ['interactions.fill', { ref: '@e2', text: '' }],
+      ['interactions.press', { ref: '@e2' }],
+      ['interactions.type', { text: '9', delayMs: 80 }],
+    ]);
+  });
+
   it('never takes a sibling for a box with a shared test id that is gone after the clear', async () => {
     const h = harness({ fillMode: 'focused', platform: 'android' });
     const root = { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout' };

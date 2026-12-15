@@ -4,6 +4,8 @@ import type { DeviceLease, DeviceProvider, DeviceRequest, DeviceSession, MobileO
 ({ platform: 'ios', device: 'iPhone 16' }) satisfies MobileOptions;
 ({ platform: 'android', device: ['Pixel_8', 'Pixel_9'] }) satisfies MobileOptions;
 ({ platform: 'ios', settle: 200, transition: 500, snapshot: 'interactive' }) satisfies MobileOptions;
+({ platform: 'ios', fillMode: 'focused' }) satisfies MobileOptions;
+({ platform: 'android', fillMode: 'targeted' }) satisfies MobileOptions;
 // `false` skips the settle wait, and a value read from the environment needs no conditional spread.
 ({ platform: 'ios', settle: false, device: process.env['E2E_DEVICE'] }) satisfies MobileOptions;
 
@@ -23,6 +25,8 @@ const farm = {
 ({ platform: 'web' }) satisfies MobileOptions;
 // @ts-expect-error the snapshot mode is full or interactive.
 ({ platform: 'ios', snapshot: 'all' }) satisfies MobileOptions;
+// @ts-expect-error the fill mode is targeted or focused.
+({ platform: 'ios', fillMode: 'keyboard' }) satisfies MobileOptions;
 // @ts-expect-error settle is milliseconds or false; true names no window.
 ({ platform: 'ios', settle: true }) satisfies MobileOptions;
 // @ts-expect-error the transition budget is a number of milliseconds.
