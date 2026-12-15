@@ -234,7 +234,8 @@ async function closeClients() {
 /** Stops every run still going, then removes the projects. */
 async function stopRuns() {
   try {
-    for (const created of projects) await sendStep(stepAddress(created.dir), 'stop').catch(() => undefined);
+    // A stalled socket must not hold the hook past its timeout, or the runs below are never killed.
+    for (const created of projects) await Promise.race([sendStep(stepAddress(created.dir), 'stop').catch(() => undefined), sleep(2_000)]);
   } finally {
     for (const run of runs.splice(0)) run.kill();
     for (const created of projects.splice(0)) created.cleanup();

@@ -78,9 +78,16 @@ afterAll(() => seed?.cleanup());
 /** Gives each merge-only case its own writable copies of passing shard reports and artifacts, each shard run as a GitLab CI job. */
 function projectWithShards(): FixtureProject {
   if (seed === undefined) {
-    seed = project(true);
-    expect(shard(seed, 1, gitlab('e2e 1/2')).status).toBe(0);
-    expect(shard(seed, 2, gitlab('e2e 2/2')).status).toBe(0);
+    const built = project(true);
+    try {
+      expect(shard(built, 1, gitlab('e2e 1/2')).status).toBe(0);
+      expect(shard(built, 2, gitlab('e2e 2/2')).status).toBe(0);
+    } catch (error) {
+      built.cleanup();
+      throw error;
+    }
+
+    seed = built;
   }
   const fixture = project();
   for (const name of ['shard-1', 'shard-2']) {
