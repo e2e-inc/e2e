@@ -74,6 +74,7 @@ describe('dot reporter output at the process boundary', () => {
     const result = runReporters(['dot'], `process.stdout.write('runner log\\n'); process.stdout.write('stdout tail'); process.stderr.write('stderr tail');`);
     expect(result.stdout).toContain('\nrunner log\nstdout tail\n');
     expect(result.stdout).not.toContain('stdout | runner');
+    expect(result.stdout).not.toContain('stderr | runner');
     expect(result.stderr).toBe('stderr tail\n');
   });
 

@@ -520,9 +520,10 @@ test('selected retry', { retries: 1 }, () => {
 test('selected failure', () => { throw new Error('fails'); });
 test.skip('selected skip', () => {});
 test('left out', () => {});
+test('selected but excluded', () => { throw new Error('excluded ran'); });
 `,
       },
-      ['run', '--grep', 'selected'],
+      ['run', '--grep', 'selected', '--grep-invert', 'excluded'],
     );
     expect(exitCode).toBe(1);
     const marks = stdout.split('\n').filter((line) => /^[.~FTI-]+$/u.test(line)).join('');

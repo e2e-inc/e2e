@@ -402,7 +402,7 @@ test('pauses after a wait', { timeout: 30_000 }, async ({ screen }) => {
 
   it('fails a pause while another run in the directory is controlled with e2e run --step, and leaves that run alone', async () => {
     const { dir } = project({
-      'tests/pages.e2e.ts': `import { test } from 'e2e';\n\ntest('opens two pages', async ({ screen }) => {\n  await screen.navigate('/one');\n  await screen.navigate('/two');\n});\n`,
+      'tests/pages.e2e.ts': `import { test } from 'e2e';\n\ntest('opens three pages', async ({ screen }) => {\n  await screen.navigate('/one');\n  await screen.navigate('/two');\n  await screen.navigate('/three');\n});\n`,
       'tests/pause.e2e.ts': `import { existsSync } from 'node:fs';
 import { test } from 'e2e';
 
@@ -426,6 +426,7 @@ test('pauses later', { timeout: 30_000 }, async ({ screen }) => {
     const other = e2e(dir, ['run', '--step', 'next']);
     expect(other.exitCode).toBe(0);
     expect(other.stdout).toContain('✓ screen.navigate "/two"');
+    expect(e2e(dir, ['run', '--step', 'stop']).exitCode).toBe(130);
     writeFileSync(path.join(dir, 'go'), '');
     await run.shows(pauseMessage('Paused ({id}) in pauses later'));
 
@@ -780,6 +781,7 @@ export default {
     await last.shows('The run has ended.');
     expect(await last.exited).toBe(0);
     expect((await run.outcome).exitCode).toBe(0);
+    expect(run.printed()).toContain('1 passed (1)');
   }, 60_000);
 
   it('keeps the keys and says so when another run in the directory is controlled with e2e run --step', async () => {

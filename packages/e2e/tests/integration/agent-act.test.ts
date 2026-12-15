@@ -11,7 +11,7 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
-import { resultByTitle, runProject, type FixtureProject } from '../helpers/run-project.ts';
+import { counterTarget, resultByTitle, runProject, type FixtureProject } from '../helpers/run-project.ts';
 import type { RunOutcome } from '../helpers/run-project.ts';
 import type { StepExecutor, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
 
@@ -620,13 +620,13 @@ describe('loop guards and transcripts', () => {
       // only what changed, and the opening screen is never elided while only
       // change updates follow it, so the id is read from the prompt, as a
       // model would.
-      const id = nodeIdFor(call.prompt, /button "Submit"/);
+      const id = nodeIdFor(call.prompt, /button "Increment"/);
       return [{ toolName: 'tap', input: { target: id } }];
     });
     const { outcome, project } = await runProject(
       { 'tests/loop-guard.e2e.ts': LOOP_GUARD_SUITE },
       {
-        config: { tests: 'tests/**/*.e2e.ts', agents: { default: { model } } },
+        config: { tests: 'tests/**/*.e2e.ts', targets: [counterTarget('counter')], agents: { default: { model } } },
         runOptions: { debug: true },
       },
     );
