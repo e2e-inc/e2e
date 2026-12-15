@@ -5,6 +5,9 @@ description: Writes, migrates, runs, and debugs web, mobile, desktop, and Electr
 
 # e2e
 
+**Before any install or write**, list exact packages, paths and effects (including caches, reports and app data), explain why and wait for an explicit yes. Refusal or silence means read-only. Ask again for new changes.
+Use the project's installed e2e version when available. With the plugin, pass `--skills none --mcp none` to init. Never add hooks, plugins, marketplaces, global settings or MCP registrations.
+
 e2e runs UI and API tests that combine agent steps (`agent.act`, `agent.assert`, `agent.waitFor`, `agent.extract`) with deterministic locators and assertions (`app`, `context`, `screen`, `request`, `expect`) across `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/desktop`, and `@e2e-dev/electron`.
 
 ## Verify against bundled docs

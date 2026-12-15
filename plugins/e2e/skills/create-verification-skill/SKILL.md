@@ -6,6 +6,9 @@ disable-model-invocation: true
 
 # Create a verification skill
 
+**Before any install or write**, list exact packages, paths and effects (including caches, reports and app data), explain why and wait for an explicit yes. Refusal or silence means read-only. Ask again for new changes.
+Use the project's installed e2e version when available. With the plugin, pass `--skills none --mcp none` to init. Never add hooks, plugins, marketplaces, global settings or MCP registrations.
+
 Generate a project-local proof recipe at `.agents/skills/verify-<app>/` built on e2e, written for the next agent reading it cold mid-task.
 
 Read the sibling `e2e` skill first (`../e2e/SKILL.md` beside this skill, `.agents/skills/e2e/SKILL.md`, `.claude/skills/e2e/SKILL.md`, or `node_modules/e2e/skills/e2e/SKILL.md` once step 1 installs e2e) and link to it instead of restating e2e rules. Full version-matched e2e docs live in `node_modules/e2e/docs/`.
