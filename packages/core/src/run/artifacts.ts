@@ -131,8 +131,11 @@ export function createAttemptArtifacts(options: {
   const storeTimeoutMs = options.storeTimeoutMs ?? STORE_CALL_TIMEOUT_MS;
   const records: ArtifactRecord[] = [];
   const pending: Promise<void>[] = [];
+  const downloads = new AbortController();
 
   const settle = async (): Promise<void> => {
+    // A session that exceeded its cleanup budget can still have a Blob read in flight.
+    downloads.abort();
     // Registrations may land while earlier ones are still hashing.
     while (pending.length > 0) await Promise.all(pending.splice(0));
   };
@@ -145,6 +148,7 @@ export function createAttemptArtifacts(options: {
     const currentStepId = context === undefined ? options.currentStepId : context.currentStepId;
     const sink: ArtifactSink = {
       dir,
+      downloadSignal: downloads.signal,
       register: (kind, relativePath, registration?: ArtifactRegistration) => {
         const absolute = artifactFile(dir, relativePath);
         // Normalized, with `/`: the report and the store take no other spelling.

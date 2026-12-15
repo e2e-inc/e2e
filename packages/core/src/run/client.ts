@@ -29,6 +29,8 @@ import type { StepRecord, StepRecorder } from './steps.ts';
 export interface ArtifactSink {
   /** Absolute attempt artifact directory, for runner-written artifacts. */
   readonly dir: string;
+  /** Queued downloads must stop before the attempt releases its shared secrets. */
+  readonly downloadSignal?: AbortSignal;
   /** Registers a produced artifact and returns its report artifact ID. */
   register(
     kind: 'screenshot' | 'video' | 'download' | 'log',

@@ -238,7 +238,7 @@ export class AttemptGuestSessions {
     return {
       ...filed,
       sink: {
-        dir: filed.dir,
+        ...filed.sink,
         register: (kind, relativePath, registration) => {
           refuseLate();
           if (kind !== 'video' || registration?.recording === true) return filed.sink.register(kind, relativePath, registration);

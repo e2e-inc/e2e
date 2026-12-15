@@ -10,6 +10,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
+import { gate } from '../helpers/gate.ts';
 import { contentsUnder, resultByTitle, runProject } from '../helpers/run-project.ts';
 
 const CODE_VALUE = 'one-time-code-558201';
@@ -137,14 +138,19 @@ test('keeps the worker fixture launch open across tests without mirroring its st
   });
 });
 
-it('redacts a primary secret from every queued download during teardown', async () => {
+it.each(['normal', 'timed out'])('protects secrets in queued downloads when teardown is %s', async (teardown) => {
+  const slow = teardown === 'timed out';
+  const resume = gate();
+  const closed = gate();
+  const first = new Blob([CODE_VALUE], { type: 'text/plain' });
+  const second = new Blob([CODE_VALUE], { type: 'text/plain' });
+  if (slow) first.arrayBuffer = async () => { await resume.promise; return Blob.prototype.arrayBuffer.call(first); };
   const fake = createFakeEngine({
     scene: () => [{ id: 'code', role: 'textbox', name: 'Code', value: '' }],
     onClose(index) {
-      if (index !== 0) return;
-      for (const suggestedFilename of ['invoice.txt', 'receipt.txt']) {
-        fake.emit(1, { type: 'download', data: new Blob([CODE_VALUE], { type: 'text/plain' }), suggestedFilename });
-      }
+      if (index === 1) return closed.open();
+      fake.emit(1, { type: 'download', data: first, suggestedFilename: 'invoice.txt' });
+      fake.emit(1, { type: 'download', data: second, suggestedFilename: 'receipt.txt' });
     },
   });
   const suite = `import { test, secrets } from 'e2e';
@@ -155,11 +161,19 @@ it('redacts a primary secret from every queued download during teardown', async 
       await guest.screen.navigate('/');
     });`;
   const { outcome, project } = await runProject({ 'tests/download.e2e.ts': suite }, {
-    config: engineConfig(fake.engine, { secrets: { CODE: () => CODE_VALUE, API_KEY: 'unrelated-static-key' } }),
+    config: engineConfig(fake.engine, { cleanupTimeout: slow ? 200 : 5_000, secrets: { CODE: () => CODE_VALUE, API_KEY: 'unrelated-static-key' } }),
   });
   try {
     const attempt = resultByTitle(outcome, 'download').attempts[0]!;
     expect(attempt.status).toBe('passed');
+    if (slow) {
+      expect(attempt.secondaryErrors.map((error) => error.code)).toContain('CLEANUP_TIMEOUT');
+      resume.open();
+      await closed.promise;
+      const files = contentsUnder(path.join(project.dir, '.e2e', 'results'));
+      expect(files.filter(([file]) => file.includes(`${path.sep}downloads${path.sep}`))).toEqual([]);
+      return;
+    }
     const downloads = attempt.artifacts.filter(({ kind }) => kind === 'download');
     expect(downloads).toHaveLength(2);
     for (const download of downloads) {
