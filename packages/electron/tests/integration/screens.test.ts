@@ -311,9 +311,8 @@ describe('screens', () => {
     await screens(3);
     const shot = await handle.artifacts!.screenshot({}, call());
     expect(shot.type).toBe('image/png');
-    // Match the window's content width (Windows subtracts frame chrome from BrowserWindow width).
-    const contentWidth = await members(FIRST_SCREEN).evaluate(() => window.innerWidth);
-    expect(decodeSync(Buffer.from(await shot.arrayBuffer())).width).toBe(contentWidth);
+    const pixelWidth = await members(FIRST_SCREEN).evaluate(() => Math.round(window.innerWidth * window.devicePixelRatio));
+    expect(decodeSync(Buffer.from(await shot.arrayBuffer())).width).toBe(pixelWidth);
 
     await handle.artifacts!.startVideo!(call());
     await new Promise((resolve) => setTimeout(resolve, 500));
