@@ -23,7 +23,7 @@ import * as install from '../../src/install.ts';
 import { selectorNode } from '../../src/locators.ts';
 import { parseStorageState, serializeStorageState } from '../../src/storage-state.ts';
 import { BackgroundHandlers } from '../../src/support.ts';
-import { appAt, chromiumOf, openHandle, startWorker, testPage } from '../helpers/harness.ts';
+import { appAt, chromiumOf, driverOf, openHandle, startWorker, testPage } from '../helpers/harness.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 
 /** A second port on the same host must never receive a challenge response. */
@@ -54,6 +54,10 @@ async function listen() {
       const body = gzipSync('żółw');
       res.writeHead(200, { 'Content-Encoding': 'gzip', 'Content-Length': body.length });
       res.end(body);
+    } else if (req.url === '/encoded') {
+      res.writeHead(200, { 'Content-Encoding': 'custom' });
+      res.write('opaque');
+      res.end();
     } else if (req.url === '/dedicated.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript' });
       res.end(`onmessage = () => fetch('/offline').then(() => postMessage('online'), () => postMessage('offline'));
@@ -249,7 +253,31 @@ describe('direct Chromium services', () => {
     }
   });
 
-  it('applies route changes made while storage is replacing the context', async () => {
+  it('lets a one-shot route replace itself during first-screen navigation', async () => {
+    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    try {
+      const { handle, errors } = await openHandle(worker);
+      const driver = driverOf(handle);
+      await driver.route('/', async (route) => {
+        await driver.unroute('/');
+        await driver.route('/', async (next) => {
+          await driver.unrouteAll();
+          await next.fulfill({ body: 'second' });
+        });
+        await route.fulfill({ contentType: 'text/html', body: '<title>first</title>' });
+      });
+      await driver.shown.navigate('/', { timeout: 5000 });
+      expect(await driver.shown.title()).toBe('first');
+      const tab = await testPage(handle);
+      expect(await tab.evaluate("fetch('/').then(r => r.text())")).toBe('second');
+      expect(await tab.evaluate("fetch('/').then(r => r.text())")).toContain('<body>test</body>');
+      expect(errors).toEqual([]);
+    } finally {
+      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+    }
+  });
+
+  it.each(['setup', 'route replay'])('keeps concurrent route changes during storage replacement: %s', async (phase) => {
     const { worker } = await startWorker({}, { app: appAt(app.origin) });
     let resume!: () => void;
     const held = new Promise<string>((resolve) => { resume = () => resolve(dir); });
@@ -257,14 +285,24 @@ describe('direct Chromium services', () => {
       const surface = chromiumOf((await openHandle(worker)).handle);
       await surface.route('/old', (route) => route.fulfill({ body: 'stale' }), call());
       const saved = await surface.storage!.get(call());
-      // The new context has replayed its routes but has not replaced the old one yet.
-      using configure = vi.spyOn(CdpDownloadManager.prototype, 'configure').mockReturnValueOnce(held);
+      const addRoute = CdpNetworkManager.prototype.addRoute;
+      using paused = phase === 'setup'
+        ? vi.spyOn(CdpDownloadManager.prototype, 'configure').mockReturnValueOnce(held)
+        : vi.spyOn(CdpNetworkManager.prototype, 'addRoute').mockImplementationOnce(async function (this: CdpNetworkManager, ...args) {
+          await addRoute.apply(this, args);
+          await held;
+        });
       const replacement = surface.storage!.set(saved, call());
-      await vi.waitFor(() => expect(configure).toHaveBeenCalledOnce());
-      const removal = surface.unroute('/old');
-      const addition = surface.route('/new', (route) => route.fulfill({ body: 'fresh' }), call());
+      await vi.waitFor(() => expect(paused).toHaveBeenCalledOnce());
+      const changes = Promise.all([
+        surface.unroute('/old'),
+        surface.route('/new', (route) => route.fulfill({ body: 'fresh' }), call()),
+      ]);
+      // Setup can overlap route changes. Replay and publication must share a single turn.
+      if (phase === 'setup') await changes;
+      else await new Promise<void>((resolve) => setImmediate(resolve));
       resume();
-      await Promise.all([replacement, removal, addition]);
+      await Promise.all([replacement, changes]);
       const tab = await testPage(surface);
       await tab.goto(app.origin);
       expect(await tab.evaluate("fetch('/old').then(r => r.json()).then(r => r.method)")).toBe('GET');
@@ -372,6 +410,21 @@ describe('direct Chromium services', () => {
       r.headers.get('content-encoding'), r.headers.get('content-length'), await r.text()
     ])`)).toEqual([null, String(Buffer.byteLength('żółw')), 'żółw']);
     expect(errors).toEqual([]);
+  });
+
+  it('preserves the headers of an encoding route.fetch cannot decode', async () => {
+    const { manager } = network();
+    await manager.attachSession(session);
+    await navigate(session);
+    await manager.addRoute('/encoded', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ json: {
+        encoding: response.headers['content-encoding'] ?? null,
+        length: response.headers['content-length'] ?? null,
+        body: await response.text(),
+      } });
+    }, call());
+    expect(await evaluate("fetch('/encoded').then(r => r.json())")).toEqual({ encoding: 'custom', length: null, body: 'opaque' });
   });
 
   it('infers document and asset types from fixture paths', async () => {
@@ -550,6 +603,36 @@ describe('direct Chromium services', () => {
     expect(await evaluate('JSON.parse(document.body.innerText).headers["x-gate"]')).toBe('open');
     await navigate(session, other.origin + '/cross');
     expect(await evaluate('JSON.parse(document.body.innerText).headers["x-gate"]')).toBeUndefined();
+  });
+
+  it('recognizes a worker redirect when only the Network ID survives across origins', async () => {
+    const { manager } = network(true);
+    const worker = connection.session('redirect-worker');
+    await manager.attachSession(session);
+    await manager.attachSession(worker, 'worker');
+    const routed: string[] = [];
+    await manager.addRoute(/\/(cross|echo)$/, (route) => {
+      routed.push(route.request.url);
+      return route.continue();
+    }, call());
+    using send = vi.spyOn(connection, 'send').mockResolvedValue({});
+    const first = { url: resolveUrl('/cross'), method: 'GET', headers: {} };
+    const second = { ...first, url: other.origin + '/echo' };
+    const requestId = 'worker-request';
+    const initiator = { type: 'script' };
+    worker.emit('Network.requestWillBeSent', { requestId, request: first, initiator });
+    session.emit('Fetch.requestPaused', { requestId: 'first', networkId: requestId, request: first });
+    worker.emit('Network.requestWillBeSent', {
+      requestId, request: second, initiator, redirectResponse: { url: first.url, status: 302, headers: {} },
+    });
+    session.emit('Fetch.requestPaused', { requestId: 'second', networkId: requestId, request: second });
+    worker.emit('Network.loadingFinished', { requestId });
+    expect(routed).toEqual([first.url]);
+    expect(send).toHaveBeenCalledWith('Fetch.continueRequest', {
+      requestId: 'second', headers: [{ name: 'x-gate', value: 'open' }],
+    }, session.sessionId);
+    expect(manager['sessions'].get(session)?.redirects.size).toBe(0);
+    connection.detachSession(worker.sessionId);
   });
 
   it('reads and releases an iframe document that finishes in a different renderer', async () => {

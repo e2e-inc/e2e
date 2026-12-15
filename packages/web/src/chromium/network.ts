@@ -61,6 +61,7 @@ interface SessionState {
   readonly fetchIds: Map<string, string>;
   readonly off: (() => void)[];
   registrationBlock?: string;
+  activeRoutes: number;
   intercepting: boolean;
   bypassing: boolean;
   cacheDisabled: boolean;
@@ -286,7 +287,7 @@ export class CdpNetworkManager {
     if (this.sessions.has(session)) return;
     const state: SessionState = {
       worker: type === 'worker', requests: new Map(), paused: new Map(), redirects: new Map(), fetchIds: new Map(), authAttempts: new Set(),
-      off: [], intercepting: false, bypassing: false, cacheDisabled: false,
+      off: [], activeRoutes: 0, intercepting: false, bypassing: false, cacheDisabled: false,
     };
     this.sessions.set(session, state);
     const announce = (sent: InFlight, paused?: Interception) => {
@@ -301,7 +302,7 @@ export class CdpNetworkManager {
       }
     };
     // A worker reports Network events while its parent handles Fetch. Frame navigations can switch sessions too.
-    const ownerOf = (id: string, field: 'requests' | 'fetchIds' = 'requests') => {
+    const ownerOf = (id: string, field: 'requests' | 'fetchIds' | 'redirects' = 'requests') => {
       if (state[field].has(id)) return state;
       for (const candidate of this.sessions.values()) {
         if (candidate[field].has(id)) return candidate;
@@ -348,8 +349,11 @@ export class CdpNetworkManager {
       session.on('Fetch.requestPaused', (event) => {
         const paused: Interception = { request: requestView(event.request) };
         const preflight = this.routes.length > 0 && paused.request.method === 'OPTIONS' && !!paused.request.headers['access-control-request-method'];
+        let redirected = event.redirectedRequestId !== undefined;
         if (event.networkId && !preflight) {
           const sent = ownerOf(event.networkId).requests.get(event.networkId);
+          // A cross-origin redirect can start a fresh Fetch job with only the Network id in common.
+          redirected ||= sent?.redirected === true;
           if (sent?.waiting) announce(sent, paused);
           else state.paused.set(event.networkId, paused);
           const earlier = state.fetchIds.get(event.networkId);
@@ -357,6 +361,7 @@ export class CdpNetworkManager {
           state.fetchIds.set(event.networkId, event.requestId);
         }
         const work = (preflight ? this.preflight(session, event.requestId, paused.request.headers)
+          : redirected ? this.continueRedirect(session, event.networkId ? ownerOf(event.networkId, 'redirects') : state, event, paused.request)
           : this.route(session, state, event, paused)).catch(() => {
           // A target can close before an automatic continuation reaches Chromium.
           return session.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Aborted' }).catch(() => undefined);
@@ -493,6 +498,8 @@ export class CdpNetworkManager {
 
   /** Dispatch the first setup before the target resumes, then serialize changes for that session. */
   private configure(session: Session, state: SessionState, detach = false): Promise<void> {
+    // Fetch.disable would resume a paused request when its own handler removes the last route.
+    if (!detach && state.activeRoutes > 0 && !this.routes.length) return Promise.resolve();
     const bypass = !detach && (this.routes.length > 0 || this.headers !== undefined);
     const handleAuthRequests = !detach && this.settings.basicAuth !== undefined;
     const intercept = bypass || handleAuthRequests;
@@ -582,7 +589,8 @@ export class CdpNetworkManager {
     const body = await readResponseBody('route.fetch', async () => {
       const bytes = Buffer.from(await result.arrayBuffer());
       // Node fetch decodes the body but keeps the upstream representation headers.
-      if (result.headers.has('content-encoding')) {
+      const encodings = responseHeaders['content-encoding']?.toLowerCase().split(',');
+      if (encodings?.every((encoding) => ['gzip', 'x-gzip', 'deflate', 'br', 'zstd'].includes(encoding.trim()))) {
         delete responseHeaders['content-encoding'];
         responseHeaders['content-length'] = String(bytes.byteLength);
       }
@@ -603,18 +611,17 @@ export class CdpNetworkManager {
     });
   }
 
+  /** Retain the first hop's overrides without entering a test route twice. */
+  private continueRedirect(session: Session, state: SessionState, { networkId, requestId }: Protocol.Fetch.RequestPausedEvent, request: WebRequest): Promise<void> {
+    const original = networkId === undefined ? undefined : state.redirects.get(networkId);
+    const headers = original?.replace ? original.headers : { ...request.headers, ...original?.headers };
+    return session.send('Fetch.continueRequest', { requestId, ...(original === undefined ? {} : { headers: continueHeaders(request, headers) }) });
+  }
+
   /** Takes one snapshot of the handler stack for a paused request. */
   private async route(session: Session, state: SessionState, event: Protocol.Fetch.RequestPausedEvent, interception: Interception): Promise<void> {
     const { requestId, networkId, frameId } = event;
     const { request } = interception;
-    // A cross-origin redirect can start a fresh Fetch job with only the Network id in common.
-    if (event.redirectedRequestId !== undefined || (networkId && state.requests.get(networkId)?.redirected)) {
-      // A redirect retains the starting request's overrides and never enters a test route twice.
-      const original = networkId === undefined ? undefined : state.redirects.get(networkId);
-      const headers = original?.replace ? original.headers : { ...request.headers, ...original?.headers };
-      await session.send('Fetch.continueRequest', { requestId, ...(original === undefined ? {} : { headers: continueHeaders(request, headers) }) });
-      return;
-    }
     const resume = async ({ headers, postData, ...changes }: ContinueDecision = {}): Promise<void> => {
       const configured = this.configured(changes.url ?? request.url);
       const merged = headers === undefined && configured === undefined ? undefined : { ...lowercaseNames(headers ?? request.headers), ...configured };
@@ -703,6 +710,13 @@ export class CdpNetworkManager {
         else await decision.catch(() => undefined);
       }
     };
-    await next();
+    if (!routes.length) return resume();
+    state.activeRoutes += 1;
+    try {
+      await next();
+    } finally {
+      state.activeRoutes -= 1;
+      if (state.activeRoutes === 0 && !this.routes.length && this.sessions.get(session) === state) await this.configure(session, state);
+    }
   }
 }

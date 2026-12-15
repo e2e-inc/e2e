@@ -256,6 +256,7 @@ export class Mouse {
     const start = this.state();
     for (let i = 1; i <= steps; i += 1) {
       proceed(options);
+      const rest = { x: this.x, y: this.y, placed: this.placed };
       this.x = start.x + (x - start.x) * i / steps;
       this.y = start.y + (y - start.y) * i / steps;
       this.placed = true;
@@ -270,12 +271,26 @@ export class Mouse {
         continue;
       }
       this.dragPending = false;
-      await this.moveMaybeDragging(button, state);
+      await this.moveMaybeDragging(button, state, () => {
+        try {
+          proceed(options);
+        } catch (cause) {
+          // No move went out: the pointer rests where it was, and the first move with the button held is still to come.
+          ({ x: this.x, y: this.y, placed: this.placed } = rest);
+          this.dragPending = true;
+          throw cause;
+        }
+      });
     }
   }
 
-  /** The first move with the left button held: a drag it starts is held back from the browser and taken over. */
-  private async moveMaybeDragging(button: MouseButton | 'none', state: ReturnType<Mouse['state']>): Promise<void> {
+  /**
+   * The first move with the left button held: a drag it starts is held back
+   * from the browser and taken over. `ready` runs once interception is set,
+   * a round trip the gesture's call can end under, and throws when it did:
+   * no move goes out then.
+   */
+  private async moveMaybeDragging(button: MouseButton | 'none', state: ReturnType<Mouse['state']>, ready: () => void): Promise<void> {
     let intercepted: Protocol.Input.DragData | undefined;
     let intercepting = false;
     const off = this.session.on('Input.dragIntercepted', ({ data }) => {
@@ -283,6 +298,7 @@ export class Mouse {
     });
     try {
       intercepting = await this.session.send('Input.setInterceptDrags', { enabled: true }).then(() => true, () => false);
+      ready();
       await this.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button, ...state });
       if (!intercepting) return;
       // The browser reports the drag as the move starts it, ahead of the move's own answer; a turn of the loop lets a late report land.

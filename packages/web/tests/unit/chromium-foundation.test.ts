@@ -1,6 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { PassThrough, Writable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
 import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws';
@@ -195,6 +197,44 @@ it('reports history changes during script startup after the engine navigation co
   } finally {
     server.close();
   }
+});
+
+describe('Chromium watchdog', () => {
+  const entry = fileURLToPath(new URL('../../src/chromium/watchdog.ts', import.meta.url));
+
+  /** Run the stdin protocol in its own process with simulated OS process tables. */
+  function cleanup(platform: 'win32' | 'darwin', starts: string[], input = '') {
+    return execFileSync(process.execPath, ['--input-type=module', '-e', `
+      import child from 'node:child_process';
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { pathToFileURL } from 'node:url';
+      const starts = ${JSON.stringify(starts)};
+      Object.defineProperty(process, 'platform', { value: '${platform}' });
+      child.spawnSync = (command, args) => {
+        if (command === 'taskkill') process.stdout.write(args.join(' '));
+        if (command === 'powershell.exe' && !args.at(-1).includes('(Get-Process -Id 123).StartTime.ToFileTimeUtc()')) throw Error('bad start time query');
+        return { status: 0, stdout: starts.shift() ?? '' };
+      };
+      process.kill = (pid, signal) => process.stdout.write(pid + ' ' + signal);
+      fs.rmSync = () => {};
+      syncBuiltinESMExports();
+      await import(pathToFileURL(process.argv[1]));
+    `, entry, '123', 'profile'], { input, encoding: 'utf8', timeout: 5000 });
+  }
+
+  it('kills the Windows tree unless the browser exited or its PID was reused', () => {
+    expect(cleanup('win32', ['100', '100'])).toBe('/PID 123 /T /F');
+    expect(cleanup('win32', [])).toBe('/PID 123 /T /F');
+    expect(cleanup('win32', ['100', '101'])).toBe('');
+    expect(cleanup('win32', [], 'exited\n')).toBe('');
+  });
+
+  it('kills leftover POSIX helpers after the group leader disappears', () => {
+    expect(cleanup('darwin', ['100'])).toBe('-123 SIGKILL');
+    expect(cleanup('darwin', ['100', '101'])).toBe('');
+    expect(cleanup('darwin', ['100'], 'released\n')).toBe('');
+  });
 });
 
 describe('shared Chromium browser', () => {

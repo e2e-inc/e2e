@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createServer, type Server } from 'node:http';
@@ -96,6 +96,27 @@ const PAGES: Readonly<Record<string, string>> = {
   '/frame-resizes': `<!doctype html><body><iframe srcdoc="<input type=password value=hunter2 style='position:absolute;left:0;top:0'>${resizes('150px', '100px')}" style="width:300px;height:100px"></iframe></body>`,
   '/frame-reflows': `<!doctype html><body><iframe srcdoc="<input type=password value=hunter2 style='float:right'>${resizes('150px', '100px')}" style="width:300px;height:100px"></iframe></body>`,
   '/frame-one-pixel': `<!doctype html><body><iframe srcdoc="<input type=password value=hunter2 style='float:right'>${resizes('1px', '1px')}" style="width:300px;height:100px"></iframe></body>`,
+  // The declared closed root's host is drawn only once its animation ends, which placing the masks does.
+  '/declared-closed-animated': `<!doctype html><style>@keyframes hide { from, 99% { display: none } } #host { animation: hide 1000s }</style><body><div id="host"><template shadowrootmode="closed"><input type="password" value="hunter2"></template></div></body>`,
+  // An XML document, which names its elements in lower case, given a host whose closed root another document's parser made.
+  '/declared-closed.xhtml': `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>XML</title></head><body><script>
+    const parsed = Document.parseHTMLUnsafe('&lt;div id="host"&gt;&lt;template shadowrootmode="closed"&gt;&lt;input type="password" value="hunter2"&gt;&lt;/template&gt;&lt;/div&gt;');
+    document.body.append(document.adoptNode(parsed.getElementById('host')));
+  </script></body></html>`,
+  // The button stops taking a press, or stops being the one the locator named, as the pointer enters it.
+  '/disables-on-hover': `<!doctype html><body><button onclick="globalThis.taps += 1" onpointerenter="this.disabled = true">Save</button><script>globalThis.taps = 0;</script></body>`,
+  '/renames-on-hover': `<!doctype html><body><button onclick="globalThis.taps += 1" onpointerenter="this.textContent = 'Delete'">Save</button><script>globalThis.taps = 0;</script></body>`,
+  // A drag inside a frame an ancestor scales: a point of the frame's viewport is not the page's point less the frame's origin.
+  '/scaled-drag': `<!doctype html><body style="margin:0"><div style="transform:scale(0.5);transform-origin:0 0;margin-left:100px">
+    <iframe id="f" srcdoc="<body style='margin:0'><div id='src' draggable='true' ondragstart=&quot;event.dataTransfer.setData('text/plain','x')&quot; style='position:absolute;left:20px;top:20px;width:60px;height:30px;background:#ccc'>Drag</div><div id='dst' ondragover='event.preventDefault()' ondrop=&quot;this.dataset.dropped='yes'&quot; style='position:absolute;left:240px;top:200px;width:80px;height:40px;background:#eee'>Drop</div></body>" style="display:block;width:400px;height:300px;border:0"></iframe>
+  </div></body>`,
+  // `dragstart` takes the source out of the document and the drop zone off the screen.
+  '/drag-loses-both': `<!doctype html><body><div id="src" draggable="true" style="width:60px;height:30px;background:#ccc">Drag</div><div id="dst" ondragover="event.preventDefault()" style="width:60px;height:30px;background:#eee">Drop</div><script>
+    globalThis.ended = 0;
+    const src = document.querySelector('#src');
+    src.addEventListener('dragend', () => { globalThis.ended += 1; });
+    src.addEventListener('dragstart', () => { src.remove(); document.querySelector('#dst').style.display = 'none'; });
+  </script></body>`,
 };
 
 /** A script for a frame's `srcdoc`: sizes the frame once the watch's probe and both worlds' masks are in its document, and puts it back after that layout was rendered. */
@@ -147,7 +168,7 @@ function evaluate<T>(expression: string): Promise<T> {
 beforeAll(async () => {
   server = createServer((request, response) => {
     const { port } = server.address() as AddressInfo;
-    response.setHeader('content-type', 'text/html');
+    response.setHeader('content-type', request.url?.endsWith('.xhtml') === true ? 'application/xhtml+xml' : 'text/html');
     // The same server under another host name is another site, so its frames run out of process.
     const own = PAGES[request.url ?? '']?.replaceAll('OTHER_SITE', `http://localhost:${port}`);
     response.end(own ?? (request.url === '/remote' ? REMOTE : MAIN.replace('REMOTE', `http://localhost:${port}/remote`)));
@@ -441,6 +462,24 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('withholds a capture of a declared closed root\'s password field that is drawn only once the masks ended its animation', async () => {
+    const own = await tab('/declared-closed-animated');
+    try {
+      await expect(captureScreenshot(own, {}, call())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('no mask reaches') });
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('withholds a capture of a declared closed root\'s password field in a document that names elements in lower case', async () => {
+    const own = await tab('/declared-closed.xhtml');
+    try {
+      await expect(captureScreenshot(own, {}, call())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('no mask reaches') });
+    } finally {
+      await own.close();
+    }
+  });
+
   it('forgets the frames inside a frame that loaded another document, with no word that they detached', async () => {
     const own = await tab('/nests');
     try {
@@ -470,6 +509,106 @@ describe('CdpPage regressions on real Chromium', () => {
       expect(await taps()).toBe(0);
       await performOnNode(own, registry, (await onlyNode(own, '#b')).ref, { kind: 'tap' }, call());
       expect(await taps()).toBe(1);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('presses nothing on a button that disables itself as the pointer enters', async () => {
+    const own = await tab('/disables-on-hover');
+    try {
+      const [button] = await nodesOn(own, role('button', 'Save'));
+      await expect(performOnNode(own, registry, button!.ref, { kind: 'tap' }, call())).rejects.toMatchObject({ code: 'NODE_STALE' });
+      expect(await own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.taps')).toBe(0);
+      expect(own.mouse.pressed()).toEqual([]);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('still taps a button whose label changes on hover (e.g. Following -> Unfollow)', async () => {
+    const own = await tab('/renames-on-hover');
+    try {
+      const [button] = await nodesOn(own, role('button', 'Save'));
+      await performOnNode(own, registry, button!.ref, { kind: 'tap' }, call());
+      expect(await own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.taps')).toBe(1);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('drags with HTML drag events inside a frame an ancestor scales', async () => {
+    const own = await tab('/scaled-drag');
+    try {
+      await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
+      const [source] = await nodesOn(own, frameNode('#f', selectorNode('#src')));
+      const [target] = await nodesOn(own, frameNode('#f', selectorNode('#dst')));
+      await performOnNode(own, registry, source!.ref, { kind: 'dragTo', target: target!.ref }, call());
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, `document.querySelector('#f').contentDocument.querySelector('#dst').dataset.dropped`)).toBe('yes');
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('ends a drag whose drop failed, through the target when the source left the document', async () => {
+    const own = await tab('/drag-loses-both');
+    try {
+      const source = await onlyNode(own, '#src');
+      const target = await onlyNode(own, '#dst');
+      await expect(performOnNode(own, registry, source.ref, { kind: 'dragTo', target: target.ref }, call(1_500))).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
+      await expect.poll(() => own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.ended')).toBe(1);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('releases a drag once when the reply to its release outlasts the call', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld<void>(own.mainFrame, `globalThis.ups = 0; addEventListener('mouseup', () => { globalThis.ups += 1; }, true)`);
+      let releases = 0;
+      const send = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
+      own.session.send = ((method: string, params?: { type?: string }) => {
+        const reply = send(method, params);
+        if (method !== 'Input.dispatchMouseEvent' || params?.type !== 'mouseReleased') return reply;
+        releases += 1;
+        return reply.then((answer) => new Promise<unknown>((resolve) => setTimeout(() => resolve(answer), 1_200)));
+      }) as typeof own.session.send;
+      // The call's deadline and its signal both end the gesture while the one release is still unanswered.
+      await expect(performAtPoint(own, { x: 20, y: 20 }, { kind: 'dragTo', target: { x: 120, y: 80 } }, call(500))).rejects.toMatchObject({ code: expect.any(String) });
+      await expect.poll(() => own.mouse.holds('left'), { timeout: 3_000 }).toBe(false);
+      expect(releases).toBe(1);
+      expect(await own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.ups')).toBe(1);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('sends no move for a drag once its call ended while drag interception was set up', async () => {
+    const own = await tab('/plain');
+    try {
+      const sent: { readonly method: string; readonly params: unknown }[] = [];
+      let ended = false;
+      const send = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
+      own.session.send = ((method: string, params?: { enabled?: boolean }) => {
+        sent.push({ method, params });
+        if (method === 'Input.setInterceptDrags' && params?.enabled === true) ended = true;
+        return send(method, params);
+      }) as typeof own.session.send;
+      await own.mouse.downAt(10, 10);
+      const over = new Error('the call ended');
+      const check = (): void => {
+        if (ended) throw over;
+      };
+      await expect(own.mouse.move(50, 50, { check })).rejects.toBe(over);
+      const setup = sent.findIndex(({ method }) => method === 'Input.setInterceptDrags');
+      // Interception is taken off again, and nothing else went out: the pointer never left the press.
+      expect(sent.slice(setup)).toEqual([
+        { method: 'Input.setInterceptDrags', params: { enabled: true } },
+        { method: 'Input.setInterceptDrags', params: { enabled: false } },
+      ]);
+      expect(own.mouse.isAt(10, 10)).toBe(true);
+      await own.mouse.up();
     } finally {
       await own.close();
     }
@@ -505,6 +644,66 @@ describe('CdpPage regressions on real Chromium', () => {
       // A path means nothing to a browser that does not share this machine's files.
       expect(methods).not.toContain('DOM.setFileInputFiles');
       await expect(performOnNode(own, registry, (await onlyNode(own, '#u')).ref, { kind: 'setInputFiles', paths: ['/no/such/file'] }, call(), { remote: true })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('refuses a file past the remote upload limit by its size, before reading it', async () => {
+    const own = await tab('/upload');
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'e2e-upload-'));
+    try {
+      // Sparse, and past what one read takes: read first, it fails as unreadable, not as too large.
+      const file = path.join(directory, 'huge.bin');
+      writeFileSync(file, '');
+      truncateSync(file, 3 * 1024 ** 3);
+      const upload = performOnNode(own, registry, (await onlyNode(own, '#u')).ref, { kind: 'setInputFiles', paths: [file] }, call(), { remote: true });
+      await expect(upload).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('larger than the 50 MB') });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+      await own.close();
+    }
+  });
+
+  it('keeps a queued upload whose budget ran out from starting the next one ahead of the upload still running', async () => {
+    const own = await tab('/upload');
+    try {
+      const events: string[] = [];
+      const open = (): Promise<void> => own.evaluateMainWorld<void>(own.mainFrame, 'document.querySelector("#u").click()', [], true);
+      const note = (event: string) => async (): Promise<void> => {
+        events.push(event);
+      };
+      // The first control opens its chooser long after the second upload's budget ran out behind it.
+      const first = own.withFileChooser(async () => {
+        events.push('first clicks');
+        setTimeout(() => void open().catch(() => undefined), 500);
+      }, note('first uploads'), 5_000);
+      const second = own.withFileChooser(note('second clicks'), note('second uploads'), 100).catch((caught: unknown) => caught);
+      const third = own.withFileChooser(async () => {
+        events.push('third clicks');
+        await open();
+      }, note('third uploads'), 5_000);
+      await Promise.all([first, third]);
+      expect(await second).toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      expect(events).toEqual(['first clicks', 'first uploads', 'third clicks', 'third uploads']);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('never hands a chooser to an upload whose click never answered', async () => {
+    const own = await tab('/upload');
+    try {
+      const events: string[] = [];
+      const open = (): Promise<void> => own.evaluateMainWorld<void>(own.mainFrame, 'document.querySelector("#u").click()', [], true);
+      const dead = own.withFileChooser(() => new Promise<void>(() => undefined), async () => {
+        events.push('dead uploads');
+      }, 100).catch((caught: unknown) => caught);
+      await own.withFileChooser(open, async () => {
+        events.push('next uploads');
+      }, 3_000);
+      expect(await dead).toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      expect(events).toEqual(['next uploads']);
     } finally {
       await own.close();
     }

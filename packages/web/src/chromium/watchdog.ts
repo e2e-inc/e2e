@@ -49,12 +49,9 @@ export function startWatchdog(pid: number, profile: string): Watchdog {
 
 /**
  * When the process `pid` started, or undefined when no such process runs or
- * its start cannot be read (on Windows, or with no `ps`). Two reads that agree
- * name the same process: a process id another process took over has another
- * start time. Linux's is read from `/proc`, so no other program is needed.
+ * its start cannot be read. A different start time means the PID was reused.
  */
 function startedAt(pid: number): string | undefined {
-  if (process.platform === 'win32') return undefined;
   if (process.platform === 'linux') {
     try {
       // The fields after the command's closing parenthesis; the start time is the stat file's 22nd field.
@@ -64,7 +61,10 @@ function startedAt(pid: number): string | undefined {
       return undefined;
     }
   }
-  const answer = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5_000 });
+  const options = { encoding: 'utf8', timeout: 5_000, windowsHide: true } as const;
+  const answer = process.platform === 'win32'
+    ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).StartTime.ToFileTimeUtc()`], options)
+    : spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], options);
   const started = answer.status === 0 ? answer.stdout.trim() : '';
   return started === '' ? undefined : started;
 }
@@ -109,7 +109,11 @@ function watch(pid: number, profile: string): void {
     done = true;
     if (!released) {
       // The worker may have died before it could report an exit and the PID may have been reused.
-      if (!exited && browserStarted !== undefined && startedAt(pid) === browserStarted) killGroup(pid);
+      if (!exited) {
+        const now = browserStarted === undefined ? undefined : startedAt(pid);
+        const takenOver = browserStarted !== undefined && now !== undefined && now !== browserStarted;
+        if (!takenOver) killGroup(pid);
+      }
       // The browser's helpers can hold files for a moment after the kill.
       rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }

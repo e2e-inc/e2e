@@ -166,15 +166,16 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
 
 /**
  * Checks, once the pointer rests on the point `actionableTarget` found, that
- * a press there still reaches the node: an app that remounts, moves, or
- * covers its target as the pointer enters it has another element at the point
- * by then. Stale when it does not, so the node is located again before
- * anything is pressed.
+ * a press there still reaches the node and the node still takes it: an app
+ * that remounts, moves, covers, or disables its target as the pointer enters
+ * it has another element at the point by then, or one a press does nothing
+ * to. Stale when it does not, so the node is located and waited for again
+ * before anything is pressed.
  */
 export async function confirmUnderPointer(target: NodeTarget, found: ActionableTarget): Promise<void> {
   // A node that left its document fails the read as a stale one.
-  const hit = await op(target, 'hitTest', found.local.x, found.local.y);
-  if (!hit.ok) throw stale(`the element moved or was covered as the pointer reached it: ${hit.reason}`);
+  const pressable = await target.page.checkPressable(target.frameId, target.registryId, found.local.x, found.local.y);
+  if (!pressable.ok) throw stale(`the element moved, was covered, or stopped taking the action as the pointer reached it: ${pressable.reason}`);
   if (target.frameId === target.page.mainFrame) return;
   const placed = await toPage(target.page, target.frameId, found.local);
   const now = whole(placed.point);

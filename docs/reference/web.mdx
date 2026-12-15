@@ -587,6 +587,11 @@ const conditions = screen.locator(
 - `locator` stops at a closed shadow root, which `screen` queries reach into.
   See [Shadow DOM](#shadow-dom).
 
+In Chromium, an unfiltered locator that reads more than 50,000 elements
+treats the result as stale and retries until its deadline. It never returns
+partial matches. On large pages, narrow the query with `getByRole`,
+`getByLabel`, or `getByTestId`.
+
 Pass `within` to run the selector inside another locator, as Playwright's
 `within.locator(selector)` does:
 

@@ -201,7 +201,8 @@ async function closedFields(session: Session): Promise<ClosedField[]> {
     const rendered = new Set(document.layout.nodeIndex);
     const frameId = strings[document.frameId] ?? '';
     for (const [index, name] of nodeName.entries()) {
-      if (strings[name] !== 'INPUT' || !rendered.has(index)) continue;
+      // An XML document names its elements in the case its markup wrote.
+      if ((strings[name] ?? '').toLowerCase() !== 'input' || !rendered.has(index)) continue;
       const pairs = attributes[index] ?? [];
       let password = false;
       for (let at = 0; at + 1 < pairs.length; at += 2) {
@@ -363,7 +364,8 @@ function heldFailure(before: FrameMasks, now: FrameMasks | undefined): string | 
 /**
  * Places masks in every frame, takes the pixels, takes the masks away, and
  * judges whether the image could show anything the masks were meant to
- * cover. No pixels are taken unless every frame's masks were placed, and the
+ * cover. No pixels are taken unless every frame's masks were placed and,
+ * with them in, no password field is drawn where none reaches, and the
  * capture is withheld when any frame attached, went away, or loaded another
  * document under it. The masks never outlive the capture, whatever became
  * of it.
@@ -378,14 +380,16 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
   const frames = all.filter((frame) => frame.mainWorldId !== undefined).map((frame) => frame.frameId);
   // Only a capture past the viewport moves it: a viewport capture paints what is shown, and a scroll the app made just before would withhold it for nothing.
   const watch = region.fullPage;
-  const [placed, unreached] = await Promise.all([Promise.all(frames.map((frameId) => placeInFrame(page, frameId, selector, watch))), unreachedFields(page)]);
+  const placed = await Promise.all(frames.map((frameId) => placeInFrame(page, frameId, selector, watch)));
   // Both worlds cover the secure fields outside closed shadow roots: a frame counts the regions of the world that found more.
   const masked = placed.reduce((sum, { own, guard }) => sum + Math.max(own?.count ?? 0, guard?.count ?? 0), 0);
   const main = placed[frames.indexOf(page.mainFrame)];
-  const refused = placementFailure(placed, main) ?? unreached;
+  let refused = placementFailure(placed, main);
   let shot: Shot | undefined;
   let after: FrameLayers[];
   try {
+    // Read once the masks are in, never beside them: placing them ends the animations, and a field one of those kept from being drawn is drawn from then on.
+    refused ??= await unreachedFields(page);
     if (refused === undefined) {
       // Bounded by the call that asked: a capture Chromium never answers must not keep the masks in the page, or the page's next capture waiting.
       budget.check();

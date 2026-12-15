@@ -16,7 +16,7 @@ import type { Connection, Session } from './cdp/connection.ts';
 import { HeldInput, Keyboard, Mouse } from './cdp/input.ts';
 import { isNavigationRaceError, PageScriptError, stale } from './errors.ts';
 import { CLOCK_INIT_SCRIPT, clockControl } from './in-page/clock.ts';
-import { nodeOp, type NodeOps } from './in-page/node-ops.ts';
+import { nodeOp, type NodeOps, type Readiness } from './in-page/node-ops.ts';
 
 /** The isolated world the engine's own reads run in, apart from the app's globals. */
 const WORLD_NAME = '__e2e_web__';
@@ -62,6 +62,13 @@ const CALL_REGISTRY_OP = `function (id, op, args) {
   const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
   if (!element?.isConnected) throw new Error('Node is detached: it is no longer in the document');
   return this(element, op, args);
+}`;
+/** `checkEnabled` then `hitTest` on a reader id, in one call: the page runs nothing between the two. */
+const CALL_PRESSABLE = `function (id, x, y) {
+  const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
+  if (!element?.isConnected) throw new Error('Node is detached: it is no longer in the document');
+  const enabled = this(element, 'checkEnabled', [true]);
+  return enabled.ok ? this(element, 'hitTest', [x, y]) : enabled;
 }`;
 
 /**
@@ -761,6 +768,24 @@ export class CdpPage {
     return result.value as Awaited<ReturnType<NodeOps[K]>>;
   }
 
+  /**
+   * Whether a press at a point of the node's document reaches the node and
+   * the node takes it: enabled, visible, and the topmost thing there, read
+   * in one call so the two answers are of the same moment.
+   */
+  async checkPressable(frameId: string, registryId: string, x: number, y: number): Promise<Readiness> {
+    const frame = this.live(frameId);
+    const contextId = await this.mainWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installed(frame, contextId, NODE_OP_SOURCE),
+      functionDeclaration: CALL_PRESSABLE,
+      arguments: [{ value: registryId }, { value: x }, { value: y }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return result.value as Readiness;
+  }
+
   /** Runs one of `NodeOps` that answers an element, and keeps that element as a handle in `objectGroup`; null when it answered none. */
   async callNodeOpForObject(frameId: string, objectId: string, op: 'followLabel' | 'activeUnder', objectGroup: string): Promise<string | null> {
     const frame = this.live(frameId);
@@ -1127,21 +1152,33 @@ export class CdpPage {
    * from the screen. Fails `NOT_ACTIONABLE` when none opens by `timeoutMs`.
    * A chooser names no click that opened it, so one such upload runs on the
    * page at a time, through `use`: two that waited at once could each take
-   * the other's chooser. The next one waits no longer than this one's
-   * budget, so a reply that never comes holds up no later upload.
+   * the other's chooser. The next one waits for every upload before it,
+   * each no longer than its own budget, so a reply that never comes holds
+   * up no later upload, and one whose budget ran out while it waited
+   * neither clicks nor lets the next start ahead of the one still running.
    */
   withFileChooser<T>(trigger: () => Promise<void>, use: (chooser: FileChooser) => Promise<T>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
     const deadline = Date.now() + timeoutMs;
+    const left = (): number => Math.max(1, deadline - Date.now());
+    /** Takes this upload's wait out of the queue: a chooser must never answer one nobody reads. */
+    let forget = (): void => undefined;
     const run = async (): Promise<T> => {
       if (signal?.aborted) throw callAborted(signal, 'file chooser');
+      // Its budget ran out behind the upload before it: a click now would open a chooser nobody waits for.
+      if (Date.now() >= deadline) throw new EngineError('OPERATION_TIMEOUT', `file chooser timed out after ${timeoutMs}ms`, { retryable: false });
       let opened!: (chooser: FileChooser) => void;
       const chooser = new Promise<FileChooser>((resolve) => {
         opened = resolve;
       });
       this.chooserWaits.push(opened);
+      forget = () => {
+        const at = this.chooserWaits.indexOf(opened);
+        if (at !== -1) this.chooserWaits.splice(at, 1);
+      };
       try {
-        await trigger();
-        const found = await this.raceWait(chooser, Math.max(1, deadline - Date.now()), signal, 'file chooser').catch((cause: unknown) => {
+        // Bounded as the wait is: a trigger that never answers must not keep its wait in the queue.
+        await this.raceWait(trigger(), left(), signal, 'file chooser');
+        const found = await this.raceWait(chooser, left(), signal, 'file chooser').catch((cause: unknown) => {
           if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
             throw new EngineError('NOT_ACTIONABLE', 'upload clicked the control but it opened no file chooser', { retryable: false, cause });
           }
@@ -1149,12 +1186,15 @@ export class CdpPage {
         });
         return await use(found);
       } finally {
-        const at = this.chooserWaits.indexOf(opened);
-        if (at !== -1) this.chooserWaits.splice(at, 1);
+        forget();
       }
     };
-    const turn = this.chooserTurn.then(run);
-    this.chooserTurn = this.raceWait(turn, Math.max(1, timeoutMs), signal, 'file chooser').then(() => undefined, () => undefined);
+    const before = this.chooserTurn;
+    const turn = before.then(run);
+    // Its wait leaves the queue before the next upload starts, even when its own work has not noticed the end yet.
+    const ended = this.raceWait(turn, Math.max(1, timeoutMs), signal, 'file chooser').then(() => undefined, () => forget());
+    // The uploads before it are kept in the chain: one that ends early, its budget spent waiting, does not end theirs.
+    this.chooserTurn = Promise.all([before, ended]);
     return turn;
   }
 

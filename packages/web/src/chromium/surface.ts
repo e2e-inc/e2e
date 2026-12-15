@@ -376,6 +376,8 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   private firstPage = true;
   private step: EngineStepFactory | undefined;
   private readonly lifecycle = new OperationQueue();
+  // Navigation waits for route handlers, which can change routes before resuming the request.
+  private readonly routeOps = new OperationQueue();
 
   /** `dir` is the handle's own directory for its video segments and downloads, removed when it closes. */
   private constructor(readonly worker: ChromiumWorker, options: EngineLaunchOptions<WebLaunchOptions>, readonly dir: string) {
@@ -551,7 +553,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     const router = TargetRouter.of(connection);
     binding.offs.push(router.own(contextId, (event) => this.attached(binding, event)));
     try {
-      for (const route of this.routes) await network.addRoute(route.pattern, route.handler, { ...unboundCall(), timeoutMs: route.timeoutMs });
+      if (identity !== undefined) await this.replayRoutes(network);
       if (this.offline) await network.setOffline(true);
       await router.enable();
       if (binding.opening !== undefined) await this.collectOpen(binding);
@@ -1335,9 +1337,14 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     return read.length === 0 ? undefined : Math.max(...read);
   }
 
+  /** Restores handlers on a replacement context or a reconnected browser. */
+  private async replayRoutes(network: CdpNetworkManager): Promise<void> {
+    for (const route of this.routes) await network.addRoute(route.pattern, route.handler, { ...unboundCall(), timeoutMs: route.timeoutMs });
+  }
+
   /** Registers one route above the earlier ones, on this context and every one that replaces it. */
   route(pattern: StoredRoute['pattern'], handler: StoredRoute['handler'], call: EngineCall): Promise<void> {
-    return this.lifecycle.run(async () => {
+    return this.routeOps.run(async () => {
       const binding = this.current();
       await binding.network.addRoute(pattern, handler, call);
       this.routes.push({ pattern, handler, timeoutMs: call.timeoutMs });
@@ -1346,7 +1353,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   /** Removes the routes registered with the same pattern. */
   unroute(pattern: StoredRoute['pattern']): Promise<void> {
-    return this.lifecycle.run(async () => {
+    return this.routeOps.run(async () => {
       const binding = this.current();
       await binding.network.removeRoutes(pattern);
       const removed = toRoutePattern('context.unroute', pattern);
@@ -1358,7 +1365,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   /** Removes every route, keeping the configured headers. */
   unrouteAll(): Promise<void> {
-    return this.lifecycle.run(async () => {
+    return this.routeOps.run(async () => {
       await this.current().network.clearRoutes();
       this.routes.length = 0;
     });
@@ -1580,35 +1587,35 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   private replaceStorage(state: StorageSnapshot | undefined, operation: EngineCall): Promise<void> {
     return this.guard(operation, 'state replacement', async ({ signal }) => {
       const previous = this.current();
-      if (state === undefined) {
-        await this.video.pageClosing();
-        this.tabs.dropAll();
-        this.shown = undefined;
-        this.invalidate();
-        this.binding = undefined;
-        await this.release(previous).catch(() => undefined);
-      }
-      let next: Binding;
+      let next = state === undefined ? undefined : await this.openContext(previous.browser, state, signal);
       try {
-        next = await this.openContext(previous.browser, state, signal);
+        if (!signal.aborted) await this.video.pageClosing();
+        await this.routeOps.run(async () => {
+          if (signal.aborted) throw callAborted(signal, 'state replacement');
+          // Providers can limit us to one context. A reset has no binding to route against until the new one opens.
+          if (next === undefined) {
+            this.tabs.dropAll();
+            this.shown = undefined;
+            this.invalidate();
+            this.binding = undefined;
+            await this.release(previous).catch(() => undefined);
+            next = await this.openContext(previous.browser, undefined, signal);
+          }
+          await this.replayRoutes(next.network);
+          if (signal.aborted) throw callAborted(signal, 'state replacement');
+          if (state !== undefined) {
+            this.tabs.dropAll();
+            this.shown = undefined;
+          }
+          this.accept(next);
+          this.firstPage = true;
+          this.invalidate();
+        });
       } catch (cause) {
-        if (state === undefined) this.failure = cause instanceof Error ? cause : new Error(String(cause));
+        if (next !== undefined) await this.release(next).catch(() => undefined);
+        if (state === undefined && this.binding === undefined) this.failure = cause instanceof Error ? cause : new Error(String(cause));
         throw cause;
       }
-      try {
-        if (state !== undefined && !signal.aborted) await this.video.pageClosing();
-        if (signal.aborted) throw callAborted(signal, 'state replacement');
-      } catch (cause) {
-        await this.release(next).catch(() => undefined);
-        throw cause;
-      }
-      if (state !== undefined) {
-        this.tabs.dropAll();
-        this.shown = undefined;
-      }
-      this.accept(next);
-      this.firstPage = true;
-      this.invalidate();
       if (state !== undefined) await this.release(previous).catch(() => undefined);
     }, translateCdpError, 'mutation');
   }
