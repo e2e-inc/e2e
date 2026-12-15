@@ -84,7 +84,10 @@ Available from `@e2e-dev/web` 0.18.0 and `@e2e-dev/core` 0.27.0.
 
 Pass `profile` to [`launch`](/reference/core#launch) or [`context.create`](/reference/context#create) to override `viewport`,
 `locale`, or `timezoneId` for one context. Omitted settings come from
-`web()`. Alice and Bob share a browser process and keep separate settings.
+`web()`. The profile applies to this launch only. It doesn't load or save a
+browser user data directory. To restore a signed-in session, pass
+[`storage`](/reference/core#storage). Alice and Bob share a browser process
+and keep separate settings.
 
 ```ts
 import { launch, prepare } from '@e2e-dev/core';
@@ -667,7 +670,7 @@ that completes the navigation.
 | --- | --- |
 | `'domcontentloaded'` (default) | The document fires `DOMContentLoaded`. |
 | `'load'` | The page fires `load`. Use this to keep the default wait of the removed `browser.goto()`. |
-| `'networkidle'` | The page has no network connections for at least 500 ms. |
+| `'networkidle'` | The page has no network connections for at least 500 ms. Background requests can keep this wait open until the timeout. |
 
 ```ts
 await screen.navigate('/dashboard', { waitUntil: 'load', timeout: 10_000 });
@@ -755,8 +758,9 @@ const title = await screen.evaluate<string>('document.title');
 #### `reload`, `forward`
 
 `reload` reloads the tab's document, and `forward` navigates its history
-forward once. Both wait for the document load, as
-[`screen.back()`](/reference/screen) does. A back/forward-cache restore can
+forward once. Both wait for `load`, as [`screen.back()`](/reference/screen)
+does. Only `screen.navigate()` accepts `waitUntil` and defaults to
+`domcontentloaded`. A back/forward-cache restore can
 reuse an already-loaded document. Use locators and assertions to wait for
 app content.
 

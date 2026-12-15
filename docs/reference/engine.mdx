@@ -440,8 +440,12 @@ the harness tapped first, or the model said the field already has it.
 
 Each runtime can open one or more isolated handles. Most engines need only
 `prepare` and `runtime.launch`. Add `provision` for downloads or reservations that
-must survive a runtime restart. The public `prepare(engine)` creates a lazy
-owner. The first `launch(owner)` invokes the engine hooks.
+must survive a runtime restart. The public `prepare(engine)` returns a lazy
+owner synchronously. On the first `launch(owner)`, core awaits the engine's
+`prepare` hook to start the runtime. Later launches reuse that runtime.
+
+Closing a handle, runtime or reservation ends its lifetime. To stop the
+app and open it again on the same handle, use `app.close()` and `app.open()`.
 
 ```ts
 const provisioned = await engine.provision?.({ demand, ...options });

@@ -246,8 +246,13 @@ const second = await context.newScreen('/settings');
 
 #### `create`
 
-Makes another context of the test on the same target: a second user, with
-cookies, storage, and app data of its own.
+Creates a context for another user on the same target, with separate
+cookies, storage, and app data. The test owns every context. If Alice
+creates Bob with `alice.create()`, closing Alice's context leaves Bob's
+open. Only the runner can close the test's original context.
+
+In a standalone script, [prepare the engine](/reference/core#prepare)
+once and call `launch()` for each user.
 
 ```ts
 test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
