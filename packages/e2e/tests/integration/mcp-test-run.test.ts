@@ -87,7 +87,8 @@ test('signed in', { session: 'member' }, async ({ screen }) => {
 });
 `;
 
-const SLOPPY = `import { writeFileSync } from 'node:fs';
+const SLOPPY = `import { existsSync, unlinkSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'e2e';
 
 async function seed(): Promise<void> {
@@ -100,18 +101,22 @@ test('forgets an await', async ({ screen }) => {
   await screen.getByRole('button', { name: 'Increment' }).tap();
 });
 
+async function rejectOnSignal(signal: string, message: string) {
+  const file = new URL('../' + signal, import.meta.url);
+  while (!existsSync(file)) await delay(20, undefined, { ref: false });
+  // Node delivers the unhandled rejection before the next event loop turn.
+  setImmediate(() => unlinkSync(file));
+  throw new Error(message);
+}
+
 test('leaves a promise behind', async ({ screen }) => {
   await screen.navigate('/');
-  setTimeout(() => {
-    void Promise.reject(new Error('late failure'));
-  }, 50);
+  void rejectOnSignal('after-body', 'late failure');
 });
 
 test('leaves a promise for after the close', async ({ screen }) => {
   await screen.navigate('/');
-  setTimeout(() => {
-    void Promise.reject(new Error('later failure'));
-  }, 1_500);
+  void rejectOnSignal('after-close', 'later failure');
 });
 
 test('outlives its timeout', { timeout: 1_000 }, async ({ screen, launch }) => {
@@ -425,17 +430,23 @@ test('named handler fails', async ({ launch }) => {
 
       // One that rejects after the body ended is the test's too, reported at close.
       const left = await invoke('open_session', { test: `tests/sloppy.e2e.ts:${lineOf(SLOPPY, "test('leaves a promise behind'")}` });
+      const signal = path.join(project.dir, 'after-body');
+      let closed: ToolText;
+      try {
+        writeFileSync(signal, '');
+        await expect.poll(() => existsSync(signal), { timeout: 5_000 }).toBe(false);
+      } finally {
+        closed = await invoke('close_session');
+      }
       expect(left.text).toMatch(/^Test "leaves a promise behind" \(tests\/sloppy\.e2e\.ts:\d+\) passed/);
-      await new Promise((resolve) => setTimeout(resolve, 300));
-      const closed = await invoke('close_session');
       expect(closed.text).toContain('Cleanup: UNHANDLED_REJECTION: a promise rejected after the test\'s body ended, most likely left by "leaves a promise behind": late failure');
 
       // One that rejects once its session closed is a warning for the operator, not a crash.
       const early = await invoke('open_session', { test: `tests/sloppy.e2e.ts:${lineOf(SLOPPY, "test('leaves a promise for after the close'")}` });
-      expect(early.text).toMatch(/^Test "leaves a promise for after the close" .* passed/);
       await invoke('close_session');
-      await new Promise((resolve) => setTimeout(resolve, 2_500));
-      expect(stderr).toContain('e2e mcp: [warning] a promise rejected after its session closed, most likely left by test "leaves a promise for after the close": later failure');
+      expect(early.text).toMatch(/^Test "leaves a promise for after the close" .* passed/);
+      writeFileSync(path.join(project.dir, 'after-close'), '');
+      await expect.poll(() => stderr, { timeout: 5_000 }).toContain('e2e mcp: [warning] a promise rejected after its session closed, most likely left by test "leaves a promise for after the close": later failure');
 
       const after = await invoke('open_session', { test: `tests/counter.e2e.ts:${PASSING}` });
       expect(after.text).toMatch(/^Test "counts to one" .* passed/);
