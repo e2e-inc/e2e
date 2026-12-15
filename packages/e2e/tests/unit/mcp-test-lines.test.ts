@@ -719,8 +719,9 @@ describe('SessionTestLines', () => {
     // Comments do not leak fixtures in the syntax-error fallback or distort order.
     expect(drafted('const x = 1; const x = 2; // agent\nawait context.goto("/");')).toBe('screen, context');
     expect(drafted('// mention app first\nawait context.goto("/"); await app.open();')).toBe('screen, context, app');
-    // Fixtures referenced only inside a template interpolation are preserved.
-    expect(drafted('await screen.fill(`hello ${app.name}`);')).toBe('screen, app');
+    expect(drafted('await screen.fill(`hello ${app.name}`); await context.goto("/");')).toBe('screen, app, context');
+    expect(drafted("await screen.getByText(/Don't/).tap(); await app.open(); await screen.getByText(/Can't/).tap(); await context.goto('/');")).toBe('screen, app, context');
+    expect(drafted('log(item.app, { app: context }); await app.open();')).toBe('screen, context, app');
   });
 
   it("asks the draft's test body for services, whether a line starts from them or only passes them along", () => {
