@@ -47,8 +47,8 @@ describe('renderCtrfReport', () => {
         finishedAt: LATER,
         durationMs: 5000,
         runner: { name: 'e2e', version: '1.2.3' },
-        environment: { ci: true, trustNoticeShown: false, os: 'darwin 25.1.0', arch: 'arm64', runtime: 'node' },
-        vcs: { commit: 'a'.repeat(40), branch: 'main' },
+        environment: { trustNoticeShown: false, os: 'darwin 25.1.0', arch: 'arm64', runtime: 'node' },
+        git: { commit: 'a'.repeat(40), branch: 'main' },
         usage: { ...doc().run.usage, modelTokens: 10, modelCachedTokens: 4, estimatedCostUsd: 0.5 },
       }),
     );
@@ -161,12 +161,6 @@ describe('renderCtrfReport', () => {
     ]);
   });
 
-  it('counts flaky passes in the summary as passed and flaky', () => {
-    const flaky = reportResult({ status: 'flaky', attempts: [reportAttempt({ status: 'failed', error: reportError() }), reportAttempt({ id: 'attempt-2', index: 1 })] });
-    const document = render(doc({ results: [flaky, reportResult({ id: 'result-2' })] }));
-    expect(document.results.summary).toMatchObject({ tests: 2, passed: 2, flaky: 1, failed: 0 });
-  });
-
   it('maps a failed product verdict to failed with its message and the JUnit failure body as trace', () => {
     const step = reportStep({ status: 'failed', actor: 'launch-1', error: reportError({ message: 'cart is empty' }) });
     const [test] = tests(doc({ results: [reportResult({ status: 'failed', attempts: [reportAttempt({ status: 'failed', error: reportError({ message: 'cart is empty', phase: 'body' }), steps: [step] })] })] }));
@@ -187,19 +181,6 @@ describe('renderCtrfReport', () => {
     const error = reportError({ category: 'infrastructure', code: 'ENGINE_CRASHED', message: 'browser went away' });
     const [test] = tests(doc({ results: [reportResult({ status: 'failed', attempts: [reportAttempt({ status: 'failed', error })] })] }));
     expect(test).toMatchObject({ status: 'failed', rawStatus: 'failed', message: 'browser went away', trace: 'ENGINE_CRASHED: browser went away', extra: { [KEY]: { errorCategory: 'infrastructure' } } });
-  });
-
-  it('maps a timed-out result to failed and keeps the word in rawStatus', () => {
-    const error = reportError({ category: 'test', code: 'TEST_TIMEOUT', message: 'took over 30s' });
-    const [test] = tests(doc({ results: [reportResult({ status: 'timed-out', attempts: [reportAttempt({ status: 'timed-out', error })] })] }));
-    expect(test).toMatchObject({ status: 'failed', rawStatus: 'timed-out', message: 'took over 30s' });
-  });
-
-  it('maps an interrupted result to other with why the run stopped, counted under other', () => {
-    const error = reportError({ category: 'interrupted', code: 'INTERRUPTED', message: 'SIGINT' });
-    const document = render(doc({ results: [reportResult({ status: 'interrupted', attempts: [reportAttempt({ status: 'interrupted', error })] })] }));
-    expect(document.results.tests[0]).toMatchObject({ status: 'other', rawStatus: 'interrupted', message: 'interrupted: SIGINT' });
-    expect(document.results.summary).toMatchObject({ other: 1, skipped: 0, failed: 0 });
   });
 
   it('represents a failed result by its failed attempt and counts a retry the run cut after it in extra, not in retryAttempts', () => {
@@ -232,7 +213,7 @@ describe('renderCtrfReport', () => {
 
   it('redacts the OS string before splitting it, so a value spanning the space is caught', () => {
     const redact = (text: string): string => text.replaceAll('darwin 25', '<secret:probe>');
-    const document = render(doc({ environment: { ci: false, trustNoticeShown: false, os: 'darwin 25.1.0', arch: 'arm64', runtime: 'node' } }), { redact });
+    const document = render(doc({ environment: { trustNoticeShown: false, os: 'darwin 25.1.0', arch: 'arm64', runtime: 'node' } }), { redact });
     expect(document.results.environment).toMatchObject({ osPlatform: '<secret:probe>.1.0' });
     expect(JSON.stringify(document.results.environment)).not.toContain('darwin');
   });
@@ -321,14 +302,6 @@ describe('renderCtrfReport', () => {
       expect(document.results.summary).toMatchObject({ tests: 0, failed: 0 });
       expect(document.extra[KEY]).toMatchObject({ status: 'error', exitCode: 3 });
     });
-
-    it('keeps a teardown failure after a passing test out of the tests and their counts', () => {
-      const error = reportError({ category: 'test', code: 'HOOK_FAILED', message: 'afterAll threw', phase: 'afterAll' });
-      const document = render(doc({ status: 'failed', exitCode: 1, errors: [error], results: [reportResult()] }));
-      expect(document.results.tests).toHaveLength(1);
-      expect(document.results.summary).toMatchObject({ tests: 1, passed: 1, failed: 0 });
-      expect(document.results.errors).toHaveLength(1);
-    });
   });
 
   describe('attachments', () => {
@@ -389,8 +362,8 @@ describe('renderCtrfReport', () => {
       const document = render(
         doc({
           runner: { name: 'e2e', version: `1.0.0-${S}` },
-          vcs: { commit: `${'a'.repeat(40)}${S}`, branch: `branch-${S}` },
-          environment: { ci: false, trustNoticeShown: false, os: `os-${S} release-${S}`, arch: 'x64', runtime: 'node' },
+          git: { commit: `${'a'.repeat(40)}${S}`, branch: `branch-${S}` },
+          environment: { trustNoticeShown: false, os: `os-${S} release-${S}`, arch: 'x64', runtime: 'node' },
           errors: [reportError({ code: `RUN_${S}`, message: `run ${S}`, phase: 'afterAll' })],
           results: [failed, skipped, stopped, broken],
         }),

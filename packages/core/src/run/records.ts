@@ -49,6 +49,7 @@ export type SkipInfo =
       readonly cause:
         | SelfSkipCause
         | 'platform-unavailable'
+        | 'target-unavailable'
         | 'setup-failed'
         | 'serial-predecessor-failed'
         | 'hook-failed'
@@ -77,6 +78,33 @@ export type SessionVideo =
   | { readonly path: string; readonly startedAt?: string | undefined }
   | { readonly url: string; readonly mediaType: string; readonly startedAt: string };
 
+/** A screenshot a session captured, as its owner hands it on: the file on disk, its relative path, and the step that produced it. */
+export interface SessionScreenshot {
+  readonly path: string;
+  readonly relativePath: string;
+  readonly stepId?: string | undefined;
+}
+
+/** A file the app downloaded in a session, as its owner hands it on while the file is on disk: where the session keeps it, and the step it came in. */
+export interface SessionDownload {
+  readonly path: string;
+  readonly relativePath: string;
+  readonly stepId?: string | undefined;
+}
+
+/** A recording `screen.startRecording` made in a session, as its owner hands it on while the file is on disk. */
+export interface SessionRecording extends SessionScreenshot {
+  readonly startedAt?: string | undefined;
+}
+
+/** A recording `screen.startRecording` made in a session that a hosted service keeps, as its owner hands it on: the link and the step that produced it. */
+export interface SessionRecordingLink {
+  readonly url: string;
+  readonly mediaType: string;
+  readonly startedAt: string;
+  readonly stepId?: string | undefined;
+}
+
 export interface ArtifactRecord {
   id: string;
   kind: 'screenshot' | 'video' | 'download' | 'log';
@@ -94,7 +122,7 @@ export interface ArtifactRecord {
    * is the step's offset into it.
    */
   startedAt?: string;
-  /** The session that produced the artifact when it is not the test's own: one the test opened with `launch()`. */
+  /** The context that produced the artifact when it is not the test's own: one the test made with `context.create()`. */
   actor?: string;
   /**
    * Mirrors report-1: how much of the file the runner masked. A screenshot is
@@ -249,8 +277,17 @@ export function memberRan(member: { readonly status: string; readonly skip?: { r
   return member.status !== 'skipped' || skippedItself(member.skip?.cause);
 }
 
+/**
+ * Whether a skip cause is the test's own `platforms` or `targets` list
+ * keeping it off the target: no run of that target would ever carry the
+ * test out.
+ */
+export function isOffTarget(cause: string | undefined): boolean {
+  return cause === 'platform-unavailable' || cause === 'target-unavailable';
+}
+
 /** Whether a skip cause is a `SelfSkipCause`, one a test gives itself rather than one the runner gives it. */
-function skippedItself(cause: string | undefined): cause is SelfSkipCause {
+export function skippedItself(cause: string | undefined): cause is SelfSkipCause {
   return (SELF_SKIP_CAUSES as readonly (string | undefined)[]).includes(cause);
 }
 

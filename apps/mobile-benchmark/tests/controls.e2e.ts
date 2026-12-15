@@ -5,7 +5,7 @@
  * assertion pairs with the status line the app prints.
  */
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { Screen } from 'e2e';
 import { expect, openScenario, test } from './fixtures.ts';
@@ -24,8 +24,8 @@ async function showSection(screen: Screen, name: 'Fields' | 'Toggles' | 'Gesture
 }
 
 test.describe('control inventory', () => {
-  test.beforeEach(async ({ app, device, screen }) => {
-    await openScenario({ app, device, screen }, 'Control Inventory');
+  test.beforeEach(async ({ context }) => {
+    await openScenario(context, 'Control Inventory');
   });
 
   // iOS reports a React Native text input twice, as a host view and the
@@ -93,6 +93,19 @@ test.describe('control inventory', () => {
     await expect(screen.getByTestId('key-status')).toHaveText('key: Enter');
   });
 
+  test('device.keyboard types into the focused field and Backspace deletes', async ({ screen }) => {
+    const key = screen.getByTestId('key-input');
+    await key.tap();
+    await screen.keyboard.type('abc');
+    await expect(key).toHaveValue('abc');
+    await screen.keyboard.press('Backspace');
+    await expect(key).toHaveValue('ab');
+    await key.press('Backspace');
+    await expect(key).toHaveValue('a');
+    await screen.keyboard.press('Enter');
+    await expect(screen.getByTestId('key-status')).toHaveText('key: Enter');
+  });
+
   test('a field autofocuses on mount and focus() moves the focus', async ({ screen }) => {
     await screen.getByRole('button', 'Show focus fields').tap();
     const status = screen.getByTestId('focus-status');
@@ -107,6 +120,17 @@ test.describe('control inventory', () => {
 
     await screen.getByRole('textbox', 'Autofocus field').press('Enter');
     await expect(status).toHaveText('focus: none');
+  });
+
+  test('press on a disabled field sends no key to the field that kept focus', async ({ screen }) => {
+    await screen.getByRole('button', 'Show focus fields').tap();
+    const first = screen.getByRole('textbox', 'Autofocus field');
+    await expect(first).toBeFocused();
+    for (const key of ['x', 'Enter']) {
+      expect((await rejection(screen.getByTestId('locked-input').press(key)))?.code).toBe('ACTION_FAILED');
+    }
+    await expect(first).toHaveValue('');
+    await expect(screen.getByTestId('focus-status')).toHaveText('focus: Autofocus field');
   });
 
   test('toBeFocused follows the focus', async ({ screen }) => {
@@ -411,22 +435,45 @@ test.describe('control inventory', () => {
     expect(ambiguous?.code).toBe('LOCATOR_AMBIGUOUS');
   });
 
-  test('screenshot, restart, and clearState reopen the app on its home list', async ({ app, screen }) => {
-    const shot = await app.screenshot('inventory');
+  test('a clip cuts the screen as a locator screenshot cuts its match, and a full page is refused', async ({ screen }) => {
+    const header = screen.getByTestId('inventory-header');
+    // Both are cut from the device's screenshot at its own density, so a still header comes out the same bytes. Right
+    // after the scenario opens, its push transition can still move and repaint the header, so each round measures it again.
+    await expect.poll(async () => {
+      const box = await header.boundingBox();
+      if (box === null) return false;
+      const clipped = await screen.screenshot('header-clip', { clip: box });
+      const matched = await header.screenshot('header-match');
+      return readFileSync(clipped).equals(readFileSync(matched));
+    }, { timeout: 15_000 }).toBe(true);
+    expect(await rejection(screen.screenshot({ clip: { x: 0, y: 100_000, width: 10, height: 10 } }))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+    // A device screen has no page past it to capture.
+    expect(await rejection(screen.screenshot({ fullPage: true }))).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(await rejection(expect(screen).toHaveScreenshot('inventory-page', { fullPage: true }))).toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  });
+
+  test('screenshot, restart, and clearState reopen the app on its home list', async ({ app, context, screen }) => {
+    const shot = await screen.screenshot('inventory');
     expect(isAbsolute(shot)).toBe(true);
     expect(shot).toMatch(/[\\/]screenshots[\\/]\d{3}-inventory\.png$/);
     expect(existsSync(shot)).toBe(true);
 
-    await app.restart();
+    await app.close();
+    await app.open();
     await expect(screen.getByTestId('Login Form')).toBeVisible();
     await expect(screen.getByTestId('inventory-header')).toBeHidden();
 
-    await app.clearState();
+    await context.storage.clear();
+    await app.open();
     await expect(screen.getByTestId('Login Form')).toBeVisible();
   });
 });
 
 test.describe('refusals', () => {
+  test.beforeEach(async ({ app }) => {
+    await app.open();
+  });
+
   test('verbs a device never declares are refused before the engine', async ({ screen }) => {
     const row = screen.getByTestId('Login Form');
     for (const attempt of [
@@ -450,6 +497,9 @@ test.describe('refusals', () => {
     const named = await rejection(row.press('Escape'));
     expect(named?.code).toBe('UNSUPPORTED_CAPABILITY');
     expect(named?.message).toContain('cannot press Escape');
+    const tab = await rejection(row.press('Tab'));
+    expect(tab?.code).toBe('UNSUPPORTED_CAPABILITY');
+    expect(tab?.message).toContain('cannot press Tab');
   });
 
   test('a missing locator fails as not found once its timeout passes', async ({ screen }) => {

@@ -59,45 +59,54 @@
         "groups": [
           {
             "group": "Get started",
+            "icon": "rocket",
             "pages": [
               "index",
               "quickstart",
               "core-concepts",
-              "agentic-vs-deterministic",
               "coding-agents",
-              "mcp-server",
               "ci"
             ]
           },
           {
             "group": "Platforms",
+            "icon": "display",
             "pages": [
               "web",
               "mobile",
               "desktop",
-              "api-testing",
-              "core"
-            ]
-          },
-          {
-            "group": "Frameworks",
-            "pages": [
-              "frameworks/nextjs"
+              "electron",
+              "api-testing"
             ]
           },
           {
             "group": "Features",
+            "icon": "wand-magic-sparkles",
             "pages": [
               "cache",
               "explore",
               "visual-testing",
               "authentication",
-              "bug-bash",
-              "agents"
+              "filters",
+              "debugging",
+              "html-report",
+              "agents",
+              "core"
+            ]
+          },
+          {
+            "group": "Extend",
+            "icon": "puzzle-piece",
+            "pages": [
+              "tools",
+              "fixtures",
+              "services",
+              "executors"
             ]
           },
           {
             "group": "Models and agents",
+            "icon": "brain",
             "pages": [
               "models",
               "decision-models",
@@ -106,6 +115,7 @@
           },
           {
             "group": "Run in CI",
+            "icon": "code-branch",
             "pages": [
               "ci/github-actions",
               "ci/vercel-previews",
@@ -118,49 +128,59 @@
             ]
           },
           {
-            "group": "Hosted browsers and devices",
+            "group": "Frameworks",
+            "icon": "cube",
             "pages": [
-              "integrations/index",
+              "frameworks/nextjs"
+            ]
+          },
+          {
+            "group": "Browsers and devices",
+            "icon": "cloud",
+            "pages": [
               "integrations/kernel",
               "integrations/browser-run",
               "integrations/notte",
               "integrations/lightpanda",
               "integrations/moli",
-              "integrations/eas",
               "integrations/smol",
+              "integrations/eas",
               "integrations/limrun",
-              "integrations/testmu",
+              "integrations/argent",
               "integrations/browserstack",
+              "integrations/testmu",
               "integrations/e2b",
               "integrations/revyl"
             ]
           },
           {
-            "group": "Extend",
+            "group": "Email",
+            "icon": "plug",
             "pages": [
-              "community-packages",
-              "tools",
-              "fixtures",
-              "services",
-              "executors",
-              "filters"
+              "integrations/agentmail",
+              "integrations/resend"
             ]
           },
           {
-            "group": "Engines",
+            "group": "Digital twins",
+            "icon": "server",
             "pages": [
-              "engines",
-              "writing-an-engine",
-              "engine-servers"
+              "integrations/emulate"
             ]
           },
           {
-            "group": "Deep dive",
+            "group": "Integrations",
+            "hidden": true,
             "pages": [
-              "browser",
+              "integrations/index"
+            ]
+          },
+          {
+            "group": "Guides",
+            "icon": "book-open",
+            "pages": [
               "security",
               "telemetry",
-              "debugging",
               "agent-steps",
               "self-healing",
               "page-object-model"
@@ -168,6 +188,7 @@
           },
           {
             "group": "Migrate",
+            "icon": "right-left",
             "pages": [
               "migrate/index",
               "migrate/playwright",
@@ -175,8 +196,17 @@
               "migrate/selenium",
               "migrate/appium",
               "migrate/detox",
+              "migrate/espresso",
               "migrate/maestro",
+              "migrate/xcuitest",
               "migrate/testerarmy"
+            ]
+          },
+          {
+            "group": "Ecosystem",
+            "icon": "users",
+            "pages": [
+              "community-packages"
             ]
           }
         ]
@@ -187,23 +217,26 @@
         "groups": [
           {
             "group": "Test API",
+            "icon": "flask-vial",
             "pages": [
               "reference/test",
               "reference/expect",
               "reference/screen",
+              "reference/context",
               "reference/app",
               "reference/request",
-              "reference/agent",
-              "reference/core"
+              "reference/agent"
             ]
           },
           {
             "group": "Project",
+            "icon": "gear",
             "pages": [
               "reference/config",
               "reference/cli",
               "reference/runner",
               "reference/mcp",
+              "reference/core",
               "reference/reporters",
               "reference/environment",
               "reference/errors",
@@ -211,22 +244,22 @@
             ]
           },
           {
-            "group": "Web",
+            "group": "Platforms",
+            "icon": "display",
             "pages": [
-              "reference/web"
-            ]
-          },
-          {
-            "group": "Mobile",
-            "pages": [
-              "reference/mobile"
+              "reference/web",
+              "reference/mobile",
+              "reference/desktop",
+              "reference/electron"
             ]
           },
           {
             "group": "Engines",
+            "icon": "gears",
             "pages": [
-              "reference/engine",
-              "reference/engine-protocol"
+              "engines",
+              "writing-an-engine",
+              "reference/engine"
             ]
           }
         ]
@@ -242,12 +275,20 @@
   },
   "redirects": [
     {
+      "source": "/bidi",
+      "destination": "/web"
+    },
+    {
       "source": "/acp",
       "destination": "/subscriptions#use-your-coding-agent"
     },
     {
       "source": "/page-objects",
       "destination": "/page-object-model"
+    },
+    {
+      "source": "/guides/agentmail",
+      "destination": "/integrations/agentmail"
     },
     {
       "source": "/integrations/testmu-browsers",
@@ -332,6 +373,30 @@
     {
       "source": "/locators",
       "destination": "/core-concepts#locators"
+    },
+    {
+      "source": "/bug-bash",
+      "destination": "/explore#bug-bashes"
+    },
+    {
+      "source": "/mcp-server",
+      "destination": "/coding-agents#let-the-agent-use-the-app"
+    },
+    {
+      "source": "/browser",
+      "destination": "/reference/web"
+    },
+    {
+      "source": "/engine-servers",
+      "destination": "/engines"
+    },
+    {
+      "source": "/reference/engine-protocol",
+      "destination": "/reference/engine"
+    },
+    {
+      "source": "/agentic-vs-deterministic",
+      "destination": "/core-concepts"
     }
   ]
 }

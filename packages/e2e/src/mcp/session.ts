@@ -15,19 +15,21 @@
 import { z } from 'zod';
 import { loadAiSdkIfInstalled } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { openInteractiveStep, type InteractiveStep } from '../agent/interactive-step.ts';
-import { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
+import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { ResolvedConfig, ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
-import { launchesPinnedApp } from '@e2e-dev/core/lib/config/targets';
-import { classifyError, ConfigurationError, errorMessage, InfrastructureError, serializeError, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
+import { isAgentError } from '@e2e-dev/core/lib/agent/error';
+import { classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError, serializeError, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
+import { openInitialApp } from '@e2e-dev/core/lib/run/app';
+import { checkAgentTools, resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
 import { NEVER_ABORTS, abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
+import { hasResidualSensitiveUrl, navigationLabel, redactUrlsInText } from '@e2e-dev/core/lib/internal/urls';
 import { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
 import { allocateTargetPorts } from '../run/app-ports.ts';
-import { selectTarget } from '../run/select-target.ts';
 import { NO_HELD_TEST, type HeldTestAttachment } from '../run/step-attachment-wire.ts';
 import { SharedProcesses } from '@e2e-dev/core/lib/run/process-pool';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
-import { openStandaloneAttempt, type OneShotAttempt } from '../run/standalone-kinds.ts';
+import { openStandaloneAttempt, type OneShotAttempt } from './attempt.ts';
 import { copyServiceValues, NO_SERVICES, startServices, type RunServices } from '../run/services.ts';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
 import type { StandaloneAttempt } from '@e2e-dev/core/lib/run/standalone-attempt';
@@ -43,7 +45,7 @@ import { SessionRegistry } from './sessions.ts';
 import { describeTestOutcome } from './test-outcome.ts';
 import { SessionUsage, type McpSessionSummary, type SessionEndedBy } from './usage.ts';
 import { runCodeApi } from '../session-tools/run-code.ts';
-import { actionResult, catalogLine, toolSignature, defineMcpTool, describeToolDetail, errorResult, firstScreenLine, invokeTool, redacting, redactResult, textResult, unavailableSessionTool, type McpToolCallExtra, type McpToolResult, type McpToolSpec } from '../session-tools/tools.ts';
+import { actionResult, catalogLine, catalogTool, toolSignature, defineMcpTool, describeToolDetail, errorResult, firstScreenLine, invokeTool, redacting, redactResult, sessionScreen, textResult, unavailableSessionTool, type McpToolCallExtra, type McpToolResult, type McpToolSpec } from '../session-tools/tools.ts';
 
 /** How long one session may live, whatever happens. */
 const SESSION_TTL_MS = 4 * 60 * 60 * 1000;
@@ -55,7 +57,7 @@ const SESSION_INSTRUCTION = 'Interactive session: a coding agent drives the app 
 /** The `session` argument of every tool that takes one. */
 const SESSION_ARGUMENT = 'Session ID from open_session; optional while one session is open';
 /** Where an agent reads how to write a test, said in the server's instructions and every session's opening. */
-export const READ_WRITING_GUIDE = 'Before you write or edit a test, read the writing-tests guide: the resource e2e://guide/writing-tests, or npx e2e guide writing-tests in a shell.';
+export const READ_WRITING_GUIDE = 'Before you write or edit a test, read the e2e skill: the resource e2e://guide, or .agents/skills/e2e/SKILL.md.';
 
 interface LiveSession {
   readonly id: string;
@@ -70,6 +72,10 @@ interface LiveSession {
   readonly catalog: SessionCatalog;
   /** The session's recordings, when the engine records video. */
   readonly recorder: SessionRecorder | undefined;
+  /** What the engine logged while the session opened its pinned app, such as that it attached to a copy already running. */
+  readonly opened: readonly string[];
+  /** Whether the session opened a pinned app via app.open() on startup. */
+  openedApp: boolean;
   /** Cancels the attempt wherever it is. */
   readonly abort: AbortController;
   /** The session's hold on its config's services, released after the attempt closes. */
@@ -100,7 +106,7 @@ export interface OpenSessionOptions {
   readonly headed?: boolean | undefined;
   /** One test to run in the session before it is handed over, named as `e2e run` takes a positional (`tests/a.e2e.ts:12`). */
   readonly test?: string | undefined;
-  /** Where on the app's URL the session opens instead of its root, as `app.open(path)` takes it. Excludes `test`. */
+  /** Where on the app's URL the session opens instead of its root, as `screen.navigate(path)` takes it. Excludes `test`. */
   readonly path?: string | undefined;
   /**
    * The engine to open on where the project has no config file: a package
@@ -150,8 +156,8 @@ export interface SessionHostOptions {
 /** Owns the live sessions, up to the server's limit, and the fixed MCP tools that drive them. */
 export class SessionHost {
   private readonly sessions: SessionRegistry<Session>;
-  /** Sessions on one app command share its process: the last one to close stops it. */
-  private readonly apps = new SharedProcesses();
+  /** Sessions share app commands and keep their services until an abandoned app start has stopped. */
+  private readonly apps = new SharedProcesses({ waitForAbandonedStart: true });
   /**
    * Sessions on the same config file share its services, keyed by the file's
    * absolute path. The first session starts them, and the last one to close
@@ -280,11 +286,6 @@ export class SessionHost {
 
     const cleanupErrors = attempt === undefined ? [] : [...await attempt.close()];
 
-    // An open that was cancelled while its app command was starting leaves
-    // that start to stop in the background, so wait for it before the last
-    // hold on the services can stop them under the app.
-    await this.apps.drained();
-
     await services.stop((cause) => {
       cleanupErrors.push(serializeError(classifyError(cause), { phase: 'cleanup', redact: processSecrets.redact }));
     });
@@ -319,7 +320,7 @@ export class SessionHost {
     if (tool === undefined) {
       return [`Session ${live.id} on target "${live.target.name}": ${Object.keys(live.catalog.tools).length} tools. Run one with call {tool, args}; tools {tool} shows a tool's arguments.`, ...this.catalogLines(live)].join('\n');
     }
-    const found = live.catalog.tools[tool];
+    const found = catalogTool(live.catalog, tool);
     if (found === undefined) throw unavailableSessionTool(live.target.name, live.catalog, tool);
     return describeToolDetail(tool, found, live.catalog.readOnly.has(tool));
   }
@@ -345,7 +346,7 @@ export class SessionHost {
       );
     }
 
-    const tool = live.catalog.tools[name];
+    const tool = catalogTool(live.catalog, name);
     live.usage.called(name, live.catalog.project.has(name));
     if (tool === undefined) {
       const error = unavailableSessionTool(live.target.name, live.catalog, name);
@@ -425,9 +426,8 @@ export class SessionHost {
     // here when installed. Without it the catalog reads the tools' Standard
     // Schemas, and only a model-backed call needs the package.
     await loadAiSdkIfInstalled();
-    // The config is claimed before it evaluates: its top-level code resolves
-    // secrets against the registry an open session installed, which only
-    // knows that session's config.
+    // Claim the config before it evaluates so open sessions stay on one config
+    // (credentials resolve through a single process-wide registry).
     const source = this.configSource(options);
     this.sessions.claimConfig(id, 'file' in source ? `config ${source.file}` : ENGINE_DEFAULTS);
     const withhold = this.options.withholdOutput ?? ((load) => load());
@@ -446,15 +446,12 @@ export class SessionHost {
     // for the opened target alone, so another target's URL cannot fail the open.
     // An engine session has one target, whatever `--target` names in a config.
     const named = 'file' in source ? (options.target ?? this.options.defaultTarget) : undefined;
-    const { config, target } = await allocateTargetPorts(loaded, selectTarget(loaded, named, 'pass target to open_session, or start e2e mcp --target <name>'));
+    const { config, target } = await allocateTargetPorts(loaded, selectSessionTarget(loaded, named));
     usage.resolved(target.platform, target.engine);
     this.sessions.claimEngine(id, target.name, target.engine);
     // Selected before anything boots: a name that selects no test, or several, costs no engine.
     if (options.path !== undefined && options.test !== undefined) {
       throw new ConfigurationError('INVALID_ARGUMENT', 'open_session: test leaves the session on the screen where the test stopped, so path has nothing to open; pass one or the other');
-    }
-    if (options.path !== undefined && target.app.base === undefined) {
-      throw new ConfigurationError('INVALID_ARGUMENT', `open_session: path opens a page of the app URL, and target "${target.name}" declares no app.url`);
     }
     const test = options.test === undefined ? undefined : await selectStandaloneTest(config, target, options.test, graph);
     const ttlMs = this.options.ttlMs ?? SESSION_TTL_MS;
@@ -467,6 +464,9 @@ export class SessionHost {
     let attemptToClose: OneShotAttempt | undefined;
     let services: RunServices = NO_SERVICES;
     let step: InteractiveStep | undefined;
+    // The lines the target's worker logs while the pinned app opens: how it opened, which only the engine knows.
+    const opened: string[] = [];
+    let openingApp = false;
 
     try {
       // Start or join the services before the app command runs, since its
@@ -489,6 +489,8 @@ export class SessionHost {
           abort.signal,
         );
       }
+      const serviceValues = copyServiceValues(services.wire, services.call);
+      checkAgentTools(config.agents, serviceValues);
 
       const attempt = await openStandaloneAttempt({
         // A session records video only between start_recording and
@@ -501,15 +503,27 @@ export class SessionHost {
         signal: abort.signal,
         timeoutMs: ttlMs + CLOSE_GRACE_MS,
         processes: this.apps,
-        services: copyServiceValues(services.wire, services.call),
-        notice: (scope, message) => this.log('info', `${scope}: ${message}`),
+        services: serviceValues,
+        notice: (scope, message, level = 'info') => {
+          if (openingApp && scope === target.name) opened.push(message);
+          this.log(level, `${scope}: ${message}`);
+        },
         ...(test === undefined ? {} : { test, agent: test.pair.agent }),
       });
       attemptToClose = attempt;
-      // A device has no URL for the first screen to navigate to, so its
-      // pinned app launches here, as a test's `app.open()` launches it, or
-      // the first observation finds no app open. A test opens the app itself.
-      if (test === undefined && launchesPinnedApp(target)) await attempt.fixtures.app.open();
+      // When opening a path on a target without app.url (e.g. a mobile deep link), launch any pinned app first.
+      let openedApp = false;
+      if (test === undefined && target.app.base === undefined && options.path !== undefined) {
+        if (!attempt.session.verbs.has('navigate')) {
+          throw new ConfigurationError('INVALID_ARGUMENT', `open_session: path opens a page by navigating, and target "${target.name}"'s engine has no navigate`);
+        }
+        openingApp = true;
+        try {
+          openedApp = await openInitialApp(attempt.fixtures.app);
+        } finally {
+          openingApp = false;
+        }
+      }
       // The test runs before the step opens, so its steps are its own, and
       // the session takes over wherever it stopped.
       const ran = await attempt.test?.run();
@@ -521,13 +535,13 @@ export class SessionHost {
         ...(params === undefined ? {} : { params }),
         timeout: ttlMs,
       });
-      const screen = new ScreenPresenter();
+      const screen = sessionScreen();
       const recorder = this.recorder(id, config, attempt);
       const catalog = createSessionCatalog({
         context: step.context,
         screen,
         session: attempt.session,
-        tools: config.agent.tools,
+        tools: attempt.agentRuntime.withEngineTools(resolveAgentTools(config.agent.tools, serviceValues, `agents.${config.agentNames[0]}`), `agents.${config.agentNames[0]}`),
         redaction: { redact: attempt.agentRuntime.redact, redactCut: attempt.agentRuntime.redactCut },
         projectRoot: config.projectRoot,
         attemptDir: attempt.artifactsDir,
@@ -536,7 +550,7 @@ export class SessionHost {
         fills: sessionFills(config),
         testRan: test === undefined ? undefined : testLocation(test.pair.test),
         hasAgent: config.agent.model !== undefined || config.agent.executor !== undefined,
-        locator: new LocatorEngine({
+        locator: LocatorEngine.create({
           session: attempt.session,
           budget: attempt.budget,
           runId: attempt.runId,
@@ -547,7 +561,7 @@ export class SessionHost {
         warn: (message) => this.log('warning', message),
         onActionFailed: (cause) => usage.failed(classifyError(cause).code),
         onRunCodeFailed: (code) => usage.failed(code),
-        runCode: { attempt: () => attempt, engineFixtures: Object.keys(target.engine?.fixtures ?? {}) },
+        runCode: { attempt: () => attempt },
       });
       const live: LiveSession = {
         kind: 'standalone',
@@ -563,6 +577,8 @@ export class SessionHost {
         screen,
         catalog,
         recorder,
+        opened,
+        openedApp,
         abort,
         services,
         idleTimer: undefined,
@@ -571,8 +587,11 @@ export class SessionHost {
       };
       // The code frame reads the test file as it is on disk, so the text passes the session's ledger like a tool result.
       const outcome = test === undefined || ran === undefined ? undefined : attempt.agentRuntime.redact(describeTestOutcome(test, ran, config.projectRoot));
-      // The screen a test stopped on is the one to show; only a fresh session opens the app URL.
-      const text = this.openingText(live, config, await this.firstScreen(live, outcome === undefined, options.path), outcome);
+      // The screen a test stopped on is the one to show; only a fresh session opens the app.
+      const screenLine = await this.firstScreen(live, outcome === undefined, options.path, (active) => {
+        openingApp = active;
+      });
+      const text = this.openingText(live, config, screenLine, outcome);
       // A first screen that came back despite the cancel must not become a live session nobody asked for.
       if (abort.signal.aborted) throw new InfrastructureError('CANCELLED', `opening session ${id} was cancelled`);
       opening.removeEventListener('abort', cancel);
@@ -654,7 +673,12 @@ export class SessionHost {
    * page is most of an opening's size, and an agent that navigates or runs
    * code first never reads it.
    */
-  private async firstScreen(live: LiveSession, open: boolean, path: string | undefined): Promise<string> {
+  private async firstScreen(
+    live: LiveSession,
+    open: boolean,
+    path: string | undefined,
+    setOpening: (opening: boolean) => void,
+  ): Promise<string> {
     if (!open) {
       try {
         return firstScreenLine(live.screen, await live.step.run(() => live.catalog.context.observe()));
@@ -663,19 +687,72 @@ export class SessionHost {
       }
     }
     const base = live.target.app.base?.href;
-    if (path !== undefined && !live.step.context.target.verbs.has('navigate')) {
-      throw new ConfigurationError('INVALID_ARGUMENT', `open_session: path opens a page by navigating, and target "${live.target.name}"'s engine has no navigate`);
-    }
-    if (base !== undefined && live.step.context.target.verbs.has('navigate')) {
-      const url = path ?? base;
+    if (path !== undefined) {
+      if (!live.step.context.target.verbs.has('navigate')) {
+        throw new ConfigurationError('INVALID_ARGUMENT', `open_session: path opens a page by navigating, and target "${live.target.name}"'s engine has no navigate`);
+      }
       try {
-        await live.step.run((context) => context.actions.navigate(url));
+        // The engine's navigate resolves a path against app.url, or a device's app.linkBase.
+        await live.step.run((context) => context.actions.navigate(path));
       } catch (cause) {
-        return `Opening ${url} failed: ${errorMessage(cause)}\nUse navigate once the app is reachable.`;
+        // With no app.url a path the engine cannot resolve (no app.linkBase on a device) is the call's mistake, APP_URL_REQUIRED: no later navigate fixes it.
+        // The action reports the engine's refusal as its own failure, with what the engine threw as its cause.
+        const rawLabel = navigationLabel(path, base);
+        const shown = rawLabel || 'the app';
+        const trimmedUrl = path.trim();
+        const replaceUrlSpan = (text: string, needle: string, replacement: string): string => {
+          let out = '';
+          let cursor = 0;
+          while (cursor < text.length) {
+            const idx = text.indexOf(needle, cursor);
+            if (idx === -1) break;
+            // Consume any trailing URL-continuation characters (e.g. `;session=SECRET`, `&session=SECRET`) while leaving enclosing quotes/brackets/punctuation.
+            let end = idx + needle.length;
+            while (end < text.length && !/[\s"<>]/.test(text[end]!)) end += 1;
+            while (end > idx + needle.length && /[),.;:!?'`\]}]/.test(text[end - 1]!)) end -= 1;
+            out += text.slice(cursor, idx) + replacement;
+            cursor = end;
+          }
+          return cursor === 0 ? text : out + text.slice(cursor);
+        };
+        const scrub = (text: string, fallback: string): string => {
+          let cleaned = text;
+          if (trimmedUrl.length > 1 && rawLabel !== trimmedUrl) cleaned = replaceUrlSpan(cleaned, trimmedUrl, shown);
+          if (path.length > 1 && path !== trimmedUrl && rawLabel !== path) cleaned = replaceUrlSpan(cleaned, path, shown);
+          cleaned = redactUrlsInText(cleaned);
+          return hasResidualSensitiveUrl(cleaned) ? fallback : cleaned;
+        };
+        const refusal = isAgentError(cause) && cause.cause !== undefined ? cause.cause : cause;
+        if (base === undefined && classifyError(refusal).category === 'configuration') {
+          const rawMessage = errorMessage(refusal);
+          const cleanMessage = scrub(rawMessage, `navigation to ${shown} failed`);
+          if (cleanMessage === rawMessage) throw refusal;
+          const { category, code, retryable } = classifyError(refusal);
+          throw new E2EError(category, code, cleanMessage, { retryable });
+        }
+        return `Opening ${shown} failed: ${scrub(errorMessage(cause), 'navigation failed')}\nUse navigate once the app is reachable.`;
       }
       live.catalog.lines.opened(path);
-    } else if (launchesPinnedApp(live.target)) {
-      live.catalog.lines.opened();
+    } else {
+      let opened: boolean;
+      setOpening(true);
+      const canNavigate = live.step.context.target.verbs.has('navigate');
+      try {
+        opened = await openInitialApp(live.attempt.fixtures.app);
+      } catch (cause) {
+        if (base === undefined || !canNavigate) throw cause;
+        const shownBase = navigationLabel(base, base) || 'the app';
+        const scrubbedBase = redactUrlsInText(errorMessage(cause));
+        const reason = hasResidualSensitiveUrl(scrubbedBase) ? 'navigation failed' : scrubbedBase;
+        return `Opening ${shownBase} failed: ${reason}\nUse navigate once the app is reachable.`;
+      } finally {
+        setOpening(false);
+      }
+      if (!opened) {
+        return `No screen to show: target "${live.target.name}" has no app.url and its engine launches no pinned app, so nothing is open yet.`;
+      }
+      live.openedApp = true;
+      live.catalog.lines.opened(canNavigate ? base : undefined);
     }
     const observation = await live.step.run(() => live.catalog.context.observe());
     return firstScreenLine(live.screen, observation);
@@ -686,9 +763,9 @@ export class SessionHost {
     const engine = live.target.engine;
     const lines = [
       ...(outcome === undefined ? [] : [outcome, '']),
-      `Session ${live.id} open on target "${live.target.name}" (platform ${live.target.platform}, engine ${engine === undefined ? 'none' : `${engine.name} ${engine.version}`}), ${live.headed ? 'headed' : 'headless'}; ${live.origin}`,
+      `Session ${live.id} open on target "${live.target.name}" (platform ${live.target.platform}, engine ${engine.name} ${engine.version}), ${live.headed ? 'headed' : 'headless'}; ${live.origin}`,
     ];
-    lines.push(...appLines(live.target, outcome !== undefined, Object.keys(live.attempt.fixtures.services)));
+    lines.push(...appLines(live.target, live.attempt.session, outcome !== undefined, Object.keys(live.attempt.fixtures.services), live.opened, live.openedApp));
     lines.push(...sessionSecretLines(config));
     lines.push(
       `Pass session "${live.id}" to tools, call, and close_session.`,
@@ -704,10 +781,10 @@ export class SessionHost {
     );
     const runCode = live.catalog.tools['run_code'];
     if (runCode !== undefined) {
-      lines.push(`- ${toolSignature('run_code', runCode)}: JavaScript with loops, variables, and return values. Use it for most of the work: one call that reads, computes, acts, and asserts, in place of many single actions. A read's value shows in the result unless the code returns or logs. Its API:`, ...runCodeApi({ attempt: () => live.attempt, engineFixtures: Object.keys(live.target.engine?.fixtures ?? {}) }).map((line) => `  ${line}`));
+      lines.push(`- ${toolSignature('run_code', runCode)}: JavaScript with loops, variables, and return values. Use it for most of the work: one call that reads, computes, acts, and asserts, in place of many single actions. A read's value shows in the result unless the code returns or logs. Its API:`, ...runCodeApi({ attempt: () => live.attempt }).map((line) => `  ${line}`));
     }
     lines.push(
-      'Node ids ("n42") are valid only for the newest observation. Every action prints the test line that repeats it. Call close_session when you are done.',
+      'Node ids ("n42") come from the newest observation; an older id works only when exactly one node on the newest screen reads like its node. Every action prints the test line that repeats it. Call close_session when you are done.',
       READ_WRITING_GUIDE,
     );
     return `${lines.join('\n')}\n\n${screen}`;
@@ -737,9 +814,9 @@ export class SessionHost {
     return defineMcpTool({
       name: 'open_session',
       description: [
-        'Open a live session on one target of an e2e project. The reply has the session ID and its tools.',
+        'Open a live session on one target of an e2e project, or on an app with no project. The reply has the session ID and its tools.',
         "The target's config decides the engine, the app URL or pinned app, and any app command.",
-        'In a project without an e2e config file, pass engine and app: {engine: "@e2e-dev/web", app: {url: "http://localhost:3000"}}.',
+        'In a project without an e2e config file, pass engine and app: {engine: "@e2e-dev/web", app: {url: "http://localhost:3000"}}, or, for a desktop app on this computer, {engine: "@e2e-dev/desktop", app: {bundleId: "<app>"}}.',
         'Pass test to run one test first; the session opens on the screen where it passed or failed, and a failure and its line lead the reply.',
         'To use a held test, pass only attach: {attach: "k3f9"}.',
       ].join(' '),
@@ -755,7 +832,7 @@ export class SessionHost {
           .string()
           .min(1)
           .optional()
-          .describe('The page of the app URL to open instead of its root: "/settings/members"'),
+          .describe('The page to open instead of the app\'s root: "/settings/members", against the app URL, or on a device against its app.linkBase'),
         test: z
           .string()
           .min(1)
@@ -780,16 +857,18 @@ export class SessionHost {
             'Only where the project has no config file: the engine to open on. A package name calls its default export with no options: "@e2e-dev/web". An object passes options, and an option of this same shape is called first and replaced by its result, which is how an engine gets a device or browser provider: {package: "@e2e-dev/mobile", options: {platform: "ios", device: {package: "@e2e-dev/limrun", export: "limrun", options: {region: "eu"}}}}. Excludes target, config, and test',
           ),
         app: z
-          .object({
+          .looseObject({
             url: z.string().min(1).optional().describe('The URL the session opens, and the base of relative navigation'),
-            bundleId: z.string().min(1).optional().describe('An installed app to launch: its bundle id, package, or display name'),
-            appPath: z.string().min(1).optional().describe("A build to install and launch: an .app, .ipa, or .apk, relative to the server's working directory"),
+            bundleId: z.string().min(1).optional().describe("An installed app to launch, as the engine names one: a bundle id, a package, an app's name, or an executable's name"),
+            appPath: z.string().min(1).optional().describe("A build, relative to the server's working directory: a desktop .app or .exe the engine launches, or a mobile .app, .ipa, or .apk it installs and launches"),
           })
-          .strict()
           .optional()
-          .describe('With engine: the app under test. @e2e-dev/web needs url; @e2e-dev/mobile needs bundleId or appPath'),
+          .describe(
+            "With engine: the app under test, with any key of a config target's app, such as launchArguments, permissions, or command. @e2e-dev/web needs url; @e2e-dev/mobile and @e2e-dev/desktop need bundleId or appPath",
+          ),
       }).strict(),
       readOnly: false,
+      openWorld: true,
       call: async (args, extra) => textResult(await this.open(args, extra.signal)),
     });
   }
@@ -803,6 +882,7 @@ export class SessionHost {
         session: z.string().min(1).optional().describe(SESSION_ARGUMENT),
       }).strict(),
       readOnly: true,
+      openWorld: false,
       call: async (args) => textResult(await this.catalog(args.session, args.tool)),
     });
   }
@@ -818,6 +898,7 @@ export class SessionHost {
         session: z.string().min(1).optional().describe(SESSION_ARGUMENT),
       }).catchall(z.unknown()),
       readOnly: false,
+      openWorld: true,
       call: ({ tool, args, session, ...beside }, extra) => {
         // Agents often write the tool's arguments beside its name; the tool's own schema still refuses a key it does not declare.
         if (args !== undefined && Object.keys(beside).length > 0) {
@@ -836,7 +917,24 @@ export class SessionHost {
         session: z.string().min(1).optional().describe(SESSION_ARGUMENT),
       }).strict(),
       readOnly: false,
+      openWorld: true,
       call: async (args) => textResult(await this.close('closed by the agent', args.session)),
     });
   }
+}
+
+/** Selects the named target, or the only one the config declares. */
+function selectSessionTarget(config: ResolvedConfig, name: string | undefined): ResolvedTarget {
+  const names = config.targets.map((target) => `"${target.name}"`).join(', ');
+  if (name !== undefined) {
+    const target = config.targets.find((candidate) => candidate.name === name);
+    if (target === undefined) throw new ConfigurationError('UNKNOWN_TARGET', `unknown target "${name}"; the config declares ${names}`);
+    return target;
+  }
+  const [only] = config.targets;
+  if (only === undefined) throw new ConfigurationError('INVALID_CONFIG', 'the config declares no targets');
+  if (config.targets.length > 1) {
+    throw new ConfigurationError('TARGET_REQUIRED', `the config declares several targets (${names}); pass target to open_session, or start e2e mcp --target <name>`);
+  }
+  return only;
 }

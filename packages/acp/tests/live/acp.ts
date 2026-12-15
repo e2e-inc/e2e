@@ -43,7 +43,7 @@ const app = createServer((request, response) => {
   const login = (request.url ?? '').startsWith('/login');
   response.end(
     login
-      ? `<!doctype html><html><body><h1>Login</h1><label>Name<input id="name"></label><label>Password<input id="password" type="password"></label><button id="go">Sign in</button><p role="status" id="status"></p><script>document.getElementById("go").onclick = () => { document.getElementById("status").textContent = document.getElementById("password").value === ${JSON.stringify(password)} ? "Hello " + document.getElementById("name").value : "Invalid password"; };</script></body></html>`
+      ? `<!doctype html><html><body><h1>Login</h1><label>Name<input id="name"></label><label>Password<input id="password" type="password"></label><button id="go">Sign in</button><p role="status" id="status"></p><script>document.getElementById("go").onclick = () => { document.getElementById("status").textContent = document.getElementById("password").value === decodeURIComponent("${encodeURIComponent(password)}") ? "Hello " + document.getElementById("name").value : "Invalid password"; };</script></body></html>`
       : '<!doctype html><html><body><h1>Todos</h1><label>New todo<input id="name"></label><button id="add">Add</button><ul id="list"></ul><script>document.getElementById("add").onclick = () => { const li = document.createElement("li"); li.textContent = document.getElementById("name").value; document.getElementById("list").appendChild(li); };</script></body></html>',
   );
 });
@@ -80,22 +80,22 @@ await writeFile(
   join(directory, 'acp.e2e.ts'),
   [
     'import { test, expect, credentials } from "e2e";',
-    'test("todo flow", async ({ app, screen, agent }) => {',
-    '  await app.open("/todos");',
+    'test("todo flow", async ({ screen, agent }) => {',
+    '  await screen.navigate("/todos");',
     '  await agent.act("Add a todo named Buy milk.");',
     '  await expect(screen.getByText("Buy milk")).toBeVisible();',
     '  await agent.assert("The list shows Buy milk.");',
     '});',
-    'test("wrong assertion", async ({ app, agent }) => {',
-    '  await app.open("/todos");',
+    'test("wrong assertion", async ({ screen, agent }) => {',
+    '  await screen.navigate("/todos");',
     '  await agent.assert("The list shows Buy bread.");',
     '});',
-    'test("tool inventory", async ({ app, agent }) => {',
-    '  await app.open("/todos");',
+    'test("tool inventory", async ({ screen, agent }) => {',
+    '  await screen.navigate("/todos");',
     `  await agent.act(${JSON.stringify(INVENTORY)});`,
     '});',
-    'test("secret login", async ({ app, screen, agent }) => {',
-    '  await app.open("/login");',
+    'test("secret login", async ({ screen, agent }) => {',
+    '  await screen.navigate("/login");',
     '  await agent.act("Sign in as Ada.", { params: { password: credentials.user("admin").password } });',
     '  await expect(screen.getByRole("status")).toHaveText("Hello Ada");',
     '});',

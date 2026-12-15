@@ -33,12 +33,20 @@ interface Compiled {
   readonly redactFragments: (text: string) => string;
   /** Every occurrence of every value, leftmost first and never overlapping: the matches `redact` rewrites. Absent with no values. */
   readonly pattern: RegExp | undefined;
+  /** Every marker of a known name, global: the spans `redact` cuts the text at and leaves as they are. Absent with no values. */
+  readonly knownMarkers: RegExp | undefined;
+  /** The text of each known marker. */
+  readonly markers: readonly string[];
   /** The most text one occurrence can span; a piece shorter than this holds at most part of one. */
   readonly maxFormLength: number;
   /** The longest marker of a known name; a marker cut short at that length or beyond cannot complete into one. */
   readonly maxMarkerLength: number;
   /** Whether a value can match across a line break, holding one or inner whitespace one stands for: the one case an unfinished line cannot be cut from the line before it. */
   readonly spansLines: boolean;
+  /** Whether a value holds a line feed, the one `INSPECT_LINE_BREAK` stands for: only then does an occurrence reach across the indentation of a continued string. */
+  readonly continuesStrings: boolean;
+  /** Whether a known name holds a line break, so its marker runs across one: a secret's name is not limited to name characters. */
+  readonly namesSpanLines: boolean;
 }
 
 const MARKER_OPEN = '<secret:';
@@ -70,9 +78,13 @@ function compile(values: readonly (readonly [string, string])[], wholeOnly: Read
       redactCut: (text) => text,
       redactFragments: (text) => text,
       pattern: undefined,
+      knownMarkers: undefined,
+      markers: [],
       maxFormLength: 0,
       maxMarkerLength: 0,
       spansLines: false,
+      continuesStrings: false,
+      namesSpanLines: false,
     };
   }
   const markers = entries.map(([name]) => `${MARKER_OPEN}${name}>`);
@@ -98,10 +110,13 @@ function compile(values: readonly (readonly [string, string])[], wholeOnly: Read
     const key = valueKeys[index] ?? '';
     return secretLength(value.trim()) >= MIN_SECRET_LENGTH && key.trimStart() !== key ? [key, key.trimStart()] : [key];
   });
+  const continuesStrings = entries.some(([, value]) => value.includes('\n'));
   const redactCut = (text: string): string => {
     // Only what follows the last marker can end in a value cut short.
     const tail = text.includes(MARKER_OPEN) ? (text.split(known).at(-1) ?? '') : text;
-    const tailKey = readingKey(tail);
+    // A value util.inspect continued across lines reads as the line feeds the breaks stand for, a break the text stops inside too.
+    const read = continuesStrings ? continuationsJoined(tail) : { text: tail, at: (index: number) => index };
+    const tailKey = readingKey(read.text);
     let cut = 0;
     let marker = '';
     leadingForms.forEach((forms, index) => {
@@ -115,7 +130,7 @@ function compile(values: readonly (readonly [string, string])[], wholeOnly: Read
     });
     if (cut === 0) return redact(text);
     // An occurrence the whole-value pass would rewrite across the fragment's start joins the fragment.
-    let start = tailKey.at(tailKey.key.length - cut);
+    let start = read.at(tailKey.at(tailKey.key.length - cut));
     pattern.lastIndex = 0;
     for (let match = pattern.exec(tail); match !== null && match.index < start; match = pattern.exec(tail)) {
       if (match.index + match[0].length > start) {
@@ -126,21 +141,27 @@ function compile(values: readonly (readonly [string, string])[], wholeOnly: Read
     return `${redact(text.slice(0, text.length - tail.length + start))}${marker}`;
   };
   // A provider key shares its prefix with every key of its kind (`sk-proj-`), so only the whole of one is a match.
-  const fragments = fragmentOwners(valueKeys, (index) => wholeOnly.has(entries[index]!));
+  const fragments = new Fragments(valueKeys, (index) => wholeOnly.has(entries[index]!));
   const redactPlainFragments = (text: string): string =>
     redact(text)
       .split(known)
       .map((piece, index) => (index % 2 === 1 ? piece : rewriteFragments(piece, fragments, markers)))
       .join('');
-  const redactFragments = (text: string): string => rewriteEncoded(redactPlainFragments(text), redactPlainFragments, known);
+  // Every character of a value but whitespace matches at least one unit, so text shorter than this holds no occurrence and no fragment.
+  const shortest = Math.min(FRAGMENT_LENGTH, ...entries.map(([, value]) => [...value.replace(/\s/g, '')].length));
+  const redactFragments = (text: string): string => rewriteEncoded(redactPlainFragments(text), redactPlainFragments, known, shortest);
   return {
     redact,
     redactCut,
     redactFragments,
     pattern,
+    knownMarkers: new RegExp(known.source, 'g'),
+    markers,
     maxFormLength: Math.max(...patterns.map(({ maxLength }) => maxLength)),
     maxMarkerLength: Math.max(...markers.map((marker) => marker.length)),
     spansLines: entries.some(([, value]) => value.includes('\n') || /\s/.test(value.trim())),
+    continuesStrings,
+    namesSpanLines: entries.some(([name]) => name.includes('\n')),
   };
 }
 
@@ -204,12 +225,107 @@ function valuePattern(value: string): Pattern {
  */
 function whitespaceRun(run: string): Pattern {
   const spelled = [...new Set([' ', ...run])].flatMap(spellings).filter((spelling) => !/^\s$/.test(spelling));
-  const one = alternation([{ source: '\\s', maxLength: 1 }, ...distinct(spelled).map(exact)]);
+  const one = alternation([{ source: '\\s', maxLength: 1 }, ...distinct(spelled).map(exact), ...(run.includes('\n') ? [INSPECT_LINE_BREAK] : [])]);
   const count = [...run].length;
   return { source: `${one.source}{1,${count}}`, maxLength: one.maxLength * count };
 }
 
-/** The most characters `characterPatterns` keeps; one past that is built on every use. */
+/** The indentation of a continued string that a stream holds back for; `INSPECT_LINE_BREAK` itself matches any. */
+const INSPECT_INDENT_HELD = 130;
+
+/** `INSPECT_LINE_BREAK` as written, or as it reads once the output is put inside a JSON string. */
+function inspectLineBreak(inJson: boolean): Pattern {
+  const lineFeed = inJson ? String.raw`\\\\n` : String.raw`\\n`;
+  const newLine = inJson ? String.raw`\\n` : String.raw`\n`;
+  const quote = inJson ? String.raw`(?:'|\\"|` + '`)' : `['"\`]`;
+  return {
+    source: `${lineFeed}${quote} \\+${newLine} *${quote}`,
+    // The escaped line feed, a quote, ` +`, the line break, and a quote.
+    maxLength: (inJson ? 11 : 7) + INSPECT_INDENT_HELD,
+  };
+}
+
+/**
+ * `text` with each continued-string break util.inspect writes, or the start
+ * of one it ends inside, read as the line feed it stands for, and where an
+ * index of that text falls in `text`.
+ */
+function continuationsJoined(text: string): { readonly text: string; readonly at: (index: number) => number } {
+  const pieces: string[] = [];
+  // Pairs of where a stretch after a break starts, in the joined text and in `text`.
+  const breaks: number[] = [];
+  let from = 0;
+  let length = 0;
+  for (const match of text.matchAll(CONTINUATION)) {
+    pieces.push(text.slice(from, match.index), '\n');
+    length += match.index - from + 1;
+    from = match.index + match[0].length;
+    breaks.push(length, from);
+  }
+  if (breaks.length === 0) return { text, at: (index) => index };
+  pieces.push(text.slice(from));
+  return {
+    text: pieces.join(''),
+    at: (index) => {
+      for (let pair = breaks.length - 2; pair >= 0; pair -= 2) {
+        if (breaks[pair]! <= index) return breaks[pair + 1]! + index - breaks[pair]!;
+      }
+      return index;
+    },
+  };
+}
+
+/**
+ * A line feed as `util.inspect` writes it in a long string inside a value
+ * (`console.log` of an object that holds a PEM key): the string is cut after
+ * each one and continued on the next line, `'first\n' +` then `'second'`
+ * under the value's indentation, in whichever quote the string is printed.
+ * The indentation has no limit, so the pattern sets none. `maxLength` counts
+ * `INSPECT_INDENT_HELD` spaces of it, and `heldFrom` counts a longer run in
+ * a stream the same way.
+ */
+const INSPECT_LINE_BREAK: Pattern = alternation([inspectLineBreak(false), inspectLineBreak(true)]);
+
+/**
+ * A continued-string break (`INSPECT_LINE_BREAK`), or the start of one a
+ * text stops inside: the escaped line feed, or its backslash alone, and what
+ * of the quote, ` +`, the line break, and the indentation follows.
+ */
+const CONTINUATION = new RegExp(`${INSPECT_LINE_BREAK.source}|${String.raw`\\(?:n(?:['"` + '`' + String.raw`](?: \+?(?:\n *)?)?)?)?$`}`, 'g');
+
+/** The end of a string `util.inspect` continues on the next line: its escaped line feed, the closing quote, ` +`, and the line break, as written or inside a JSON string. */
+const CONTINUED_STRING = /(?:\\n['"`] \+\n|\\\\n(?:'|\\"|`) \+\\n)$/;
+/** The most characters `CONTINUED_STRING` reads. */
+const CONTINUED_STRING_LENGTH = 10;
+
+/**
+ * Where the last `budget` characters of `text` start, with the indentation
+ * of a continued string counted as at most `INSPECT_INDENT_HELD`, the way
+ * `maxLength` counts it: what a stream holds back then reaches across an
+ * indentation of any depth. Only the spaces after a string continued that
+ * way count less; any other run of spaces is released as before.
+ */
+function heldFrom(text: string, budget: number): number {
+  let index = text.length;
+  while (index > 0 && budget > 0) {
+    if (text[index - 1] !== ' ') {
+      index -= 1;
+      budget -= 1;
+      continue;
+    }
+    let start = index - 1;
+    while (start > 0 && text[start - 1] === ' ') start -= 1;
+    const length = index - start;
+    const continues = CONTINUED_STRING.test(text.slice(Math.max(0, start - CONTINUED_STRING_LENGTH), start));
+    const cost = continues ? Math.min(length, INSPECT_INDENT_HELD) : length;
+    if (cost > budget) return index - Math.min(budget, length);
+    index = start;
+    budget -= cost;
+  }
+  return index;
+}
+
+/** The most characters `characterPatterns` and `caseKeys` each keep; one past that is built on every use. */
 const CHARACTER_CACHE_LIMIT = 4096;
 /**
  * Each character's pattern, kept for the process. A pattern depends on its
@@ -234,7 +350,7 @@ function character(ch: string): Pattern {
   const expanded = forms
     .filter((form) => [...form].length > 1)
     .map((form) => concat([...form].map((part) => alternation(distinct(spellings(part)).map(exact)))));
-  const pattern = alternation([...distinct(single).map(exact), ...expanded]);
+  const pattern = alternation([...distinct(single).map(exact), ...expanded, ...(ch === '\n' ? [INSPECT_LINE_BREAK] : [])]);
   if (characterPatterns.size < CHARACTER_CACHE_LIMIT) characterPatterns.set(ch, pattern);
   return pattern;
 }
@@ -298,11 +414,21 @@ function folded(text: string): string {
  * an index into the result is one into `text`.
  */
 function caseKey(text: string): string {
-  if (!/[^\p{ASCII}]/u.test(text)) return text.toLowerCase();
-  let out = '';
-  for (const ch of text) out += ch.charCodeAt(0) < 128 ? ch.toLowerCase() : caseKeyOf(ch);
-  return out;
+  if (!/[\x80-\uffff]/.test(text)) return text.toLowerCase();
+  // `split` on a capturing pattern returns the non-ASCII runs at the odd indexes: only those are mapped a character at a time.
+  return text
+    .split(NON_ASCII_RUN)
+    .map((piece, index) => {
+      if (index % 2 === 0) return piece.toLowerCase();
+      let out = '';
+      for (const ch of piece) out += caseKeyOf(ch);
+      return out;
+    })
+    .join('');
 }
+
+/** A run of non-ASCII UTF-16 units, captured so `split` keeps it; both units of a surrogate pair are non-ASCII, so a run never splits a character. */
+const NON_ASCII_RUN = /([\x80-\uffff]+)/;
 
 /** A text as a cut or a fragment of a value is compared, and where each of its units starts in the text. */
 interface ReadingKey {
@@ -311,10 +437,12 @@ interface ReadingKey {
   readonly at: (index: number) => number;
 }
 
-/** Whitespace a reader rewrites: a run of two or more, or one character other than a plain space. */
-const COLLAPSIBLE = /\s\s|[^\S ]/u;
-/** UTF-16 units joined into one string at a time when the key is rebuilt. */
-const KEY_CHUNK = 8192;
+/**
+ * A whitespace run a reader rewrites: two or more characters, or one other
+ * than a plain space. A run of two starts with `\s\s` and a single one other
+ * than a space is `[^\S ]`, so each match is a whole run.
+ */
+const COLLAPSIBLE_RUN = /(?:\s\s|[^\S ])\s*/g;
 
 /**
  * `text` as a cut or a fragment of a value is compared: `caseKey`, with each
@@ -323,45 +451,24 @@ const KEY_CHUNK = 8192;
  * tab, a CRLF, a no-break space, or a run of spaces then agrees with what a
  * collapsed text keeps of it, and a stretch of the key maps back to the text
  * through `at`. `caseKey` keeps every index, so text with nothing to collapse
- * is its own key. Otherwise the key is rebuilt unit by unit into a typed
- * array, and `at` keeps one pair of offsets per collapsed run: a trace text
- * of many megabytes costs a few times its size, never an object per unit.
+ * is its own key. Otherwise `at` keeps one pair of offsets per collapsed run:
+ * a trace text of many megabytes costs a few times its size, never an object
+ * per unit.
  */
 function readingKey(text: string): ReadingKey {
   const cased = caseKey(text);
-  if (!COLLAPSIBLE.test(cased)) return { key: cased, at: (index) => index };
-  const units = new Uint16Array(cased.length);
   // Pairs of where a stretch after a collapsed run starts, in the key and in the text.
-  let breaks = new Int32Array(64);
-  let pairs = 0;
-  let length = 0;
-  for (let index = 0; index < cased.length; index += 1) {
-    const unit = cased.charCodeAt(index);
-    if (!isWhitespace(unit)) {
-      units[length++] = unit;
-      continue;
-    }
-    let end = index + 1;
-    while (end < cased.length && isWhitespace(cased.charCodeAt(end))) end += 1;
-    units[length++] = 0x20;
-    if (end - index > 1 || unit !== 0x20) {
-      if (2 * pairs + 2 > breaks.length) {
-        const grown = new Int32Array(breaks.length * 2);
-        grown.set(breaks);
-        breaks = grown;
-      }
-      breaks[2 * pairs] = length;
-      breaks[2 * pairs + 1] = end;
-      pairs += 1;
-    }
-    index = end - 1;
-  }
-  const chunks: string[] = [];
-  for (let start = 0; start < length; start += KEY_CHUNK) {
-    chunks.push(String.fromCharCode(...units.subarray(start, Math.min(length, start + KEY_CHUNK))));
-  }
+  const breaks: number[] = [];
+  let removed = 0;
+  const key = cased.replace(COLLAPSIBLE_RUN, (run: string, offset: number) => {
+    removed += run.length - 1;
+    breaks.push(offset + run.length - removed, offset + run.length);
+    return ' ';
+  });
+  if (breaks.length === 0) return { key, at: (index) => index };
+  const pairs = breaks.length / 2;
   return {
-    key: chunks.join(''),
+    key,
     at: (index) => {
       // The last stretch starting at or before `index`; before the first run the key and the text agree.
       let low = -1;
@@ -376,29 +483,22 @@ function readingKey(text: string): ReadingKey {
   };
 }
 
-/** Whether a UTF-16 unit is one `\s` matches: what `normalizeText` collapses. */
-function isWhitespace(unit: number): boolean {
-  return (
-    unit === 0x20 ||
-    (unit >= 0x09 && unit <= 0x0d) ||
-    unit === 0xa0 ||
-    unit === 0x1680 ||
-    (unit >= 0x2000 && unit <= 0x200a) ||
-    unit === 0x2028 ||
-    unit === 0x2029 ||
-    unit === 0x202f ||
-    unit === 0x205f ||
-    unit === 0x3000 ||
-    unit === 0xfeff
-  );
-}
+/**
+ * Each non-ASCII character's `caseKey`, kept for the process like
+ * `characterPatterns`: decoded base64 that is not text is mostly U+FFFD, and
+ * each mapping takes up to three case conversions.
+ */
+const caseKeys = new Map<string, string>();
 
 /** One non-ASCII character's `caseKey`, the same length as `ch`. */
 function caseKeyOf(ch: string): string {
+  const kept = caseKeys.get(ch);
+  if (kept !== undefined) return kept;
   const upper = sameLength(ch.toUpperCase(), ch);
   const lower = upper.toLowerCase();
-  if (lower.length === ch.length) return lower;
-  return sameLength(upper.toLocaleLowerCase('tr'), upper);
+  const key = lower.length === ch.length ? lower : sameLength(upper.toLocaleLowerCase('tr'), upper);
+  if (caseKeys.size < CHARACTER_CACHE_LIMIT) caseKeys.set(ch, key);
+  return key;
 }
 
 /** `mapped` when it is as long as `original`, else `original`. */
@@ -441,13 +541,16 @@ const NAMED_REFERENCES: Readonly<Record<string, readonly string[]>> = {
  * of those once more inside a quoted JSON string (a JSON request body inside
  * a HAR field); as an HTML character reference, named, decimal, zero-padded
  * decimal, or hex; and percent-encoded, with `+` for a space; and a double
- * quote doubled, as CSV writes it inside a quoted field. Hex digits are
- * spelled in lower case; the pattern's `i` flag matches them in upper too. A
- * letter or digit has one spelling: no serializer rewrites those.
+ * quote doubled, as CSV writes it inside a quoted field. Also as Node's
+ * `util.inspect` writes it, which is how `console.log` and an assertion
+ * message print a string inside a value: `\'` for a single quote and `\xNN`
+ * for a control character, each once more inside a quoted JSON string. Hex
+ * digits are spelled in lower case; the pattern's `i` flag matches them in
+ * upper too. A letter or digit has one spelling: no serializer rewrites those.
  */
 function spellings(ch: string): string[] {
   if (/^[A-Za-z0-9]$/.test(ch)) return [ch];
-  const inJson = [JSON.stringify(ch).slice(1, -1), unicodeEscape(ch), ...(ch === '/' ? ['\\/'] : [])];
+  const inJson = [JSON.stringify(ch).slice(1, -1), unicodeEscape(ch), ...(ch === '/' ? ['\\/'] : []), ...inspectEscape(ch)];
   const codePoint = ch.codePointAt(0) ?? 0;
   const decimal = String(codePoint);
   return [
@@ -464,6 +567,14 @@ function spellings(ch: string): string[] {
       ...(ch === '"' ? ['""'] : []),
     ]),
   ];
+}
+
+/** The escapes of `util.inspect` that JSON does not share: `\'`, and `\xNN` for a C0 or C1 control character. */
+function inspectEscape(ch: string): string[] {
+  if (ch === "'") return ["\\'"];
+  const code = ch.charCodeAt(0);
+  const control = ch.length === 1 && (code < 0x20 || (code >= 0x7f && code <= 0x9f));
+  return control ? [`\\x${code.toString(16).padStart(2, '0')}`] : [];
 }
 
 /** `\uXXXX` per UTF-16 code unit. */
@@ -492,6 +603,20 @@ function leadingPartAtEnd(text: string, value: string, minimum: number): number 
   return 0;
 }
 
+/** The multiplier of the polynomial hash `Fragments` keeps of each window. */
+const WINDOW_HASH_BASE = 31;
+/** `WINDOW_HASH_BASE` to the power `FRAGMENT_LENGTH - 1`, mod 2^32: what the unit leaving a rolled window weighs. */
+const WINDOW_HASH_LEAD = Array.from({ length: FRAGMENT_LENGTH - 1 }).reduce<number>((power) => Math.imul(power, WINDOW_HASH_BASE), 1);
+/** Bits of a window hash the filter keeps: 2^16 bits, 8 KB per ledger, so a few thousand owned windows leave most text windows unmatched. */
+const WINDOW_FILTER_BITS = 16;
+
+/** The hash of the window of `key` at `start`, as `Fragments` rolls it. */
+function windowHash(key: string, start: number): number {
+  let hash = 0;
+  for (let index = start; index < start + FRAGMENT_LENGTH; index += 1) hash = (Math.imul(hash, WINDOW_HASH_BASE) + key.charCodeAt(index)) | 0;
+  return hash;
+}
+
 /**
  * Every run of `FRAGMENT_LENGTH` characters of every value, mapped to the
  * index of the first value holding it; values come longest first, so a run
@@ -499,23 +624,68 @@ function leadingPartAtEnd(text: string, value: string, minimum: number): number 
  * reads them, so a run in any case or with its whitespace collapsed finds
  * its owner. A value `wholeOnly` names owns no run: only the whole of it is
  * a match.
+ *
+ * A text has a window at nearly every unit, and slicing each one out to look
+ * it up costs more than the rest of redaction. So each owned run also sets a
+ * bit in a filter keyed by its hash, which rolls from one window to the next
+ * in constant time; only a window whose bit is set is sliced and looked up.
+ * A hash collision costs one lookup and never decides a match.
  */
-function fragmentOwners(values: readonly string[], wholeOnly: (index: number) => boolean): Map<string, number> {
-  const owners = new Map<string, number>();
-  values.forEach((value, index) => {
-    if (wholeOnly(index)) return;
-    for (let start = 0; start + FRAGMENT_LENGTH <= value.length; start += 1) {
-      const run = value.slice(start, start + FRAGMENT_LENGTH);
-      if (!owners.has(run)) owners.set(run, index);
+class Fragments {
+  private readonly owners = new Map<string, number>();
+  private readonly filter = new Uint32Array(2 ** (WINDOW_FILTER_BITS - 5));
+
+  constructor(values: readonly string[], wholeOnly: (index: number) => boolean) {
+    values.forEach((value, index) => {
+      if (wholeOnly(index)) return;
+      for (let start = 0; start + FRAGMENT_LENGTH <= value.length; start += 1) {
+        const run = value.slice(start, start + FRAGMENT_LENGTH);
+        if (this.owners.has(run)) continue;
+        this.owners.set(run, index);
+        const slot = filterSlot(windowHash(value, start));
+        this.filter[slot >>> 5]! |= 1 << (slot & 31);
+      }
+    });
+  }
+
+  /** Whether no value owns a run. */
+  get empty(): boolean {
+    return this.owners.size === 0;
+  }
+
+  /** The index of the value owning the window of `key` at `start`, if one does. */
+  ownerAt(key: string, start: number): number | undefined {
+    return this.passes(windowHash(key, start)) ? this.owners.get(key.slice(start, start + FRAGMENT_LENGTH)) : undefined;
+  }
+
+  /** The first index from `from` on whose window of `key` a value owns, or -1 when none does. */
+  next(key: string, from: number): number {
+    const last = key.length - FRAGMENT_LENGTH;
+    if (from > last) return -1;
+    let hash = windowHash(key, from);
+    for (let start = from; ; start += 1) {
+      if (this.passes(hash) && this.owners.has(key.slice(start, start + FRAGMENT_LENGTH))) return start;
+      if (start === last) return -1;
+      hash = (Math.imul(hash - Math.imul(key.charCodeAt(start), WINDOW_HASH_LEAD), WINDOW_HASH_BASE) + key.charCodeAt(start + FRAGMENT_LENGTH)) | 0;
     }
-  });
-  return owners;
+  }
+
+  /** Whether a window of this hash may be owned. */
+  private passes(hash: number): boolean {
+    const slot = filterSlot(hash);
+    return (this.filter[slot >>> 5]! & (1 << (slot & 31))) !== 0;
+  }
+}
+
+/** A window hash's bit in the `Fragments` filter. Mixed first: the last units of a window move only the low bits of its hash, and the slot takes the high ones. */
+function filterSlot(hash: number): number {
+  return Math.imul(hash, 0x9e3779b1) >>> (32 - WINDOW_FILTER_BITS);
 }
 
 /**
  * `text` with every stretch whose windows of `FRAGMENT_LENGTH` characters
  * each occur in a value replaced by the marker of the value owning its first
- * window. Windows are looked up by `readingKey`, as `owners` is keyed, so a
+ * window. Windows are looked up by `readingKey`, as `Fragments` keys them, so a
  * fragment in another case or with another whitespace run is one too, and
  * the stretch is cut back out of `text` whole, its inner whitespace runs
  * included. A whitespace run at either end stays outside the marker, so
@@ -526,25 +696,21 @@ function fragmentOwners(values: readonly string[], wholeOnly: (index: number) =>
  * a time, so the scan is linear in the text and a run spanning two values
  * becomes one marker.
  */
-function rewriteFragments(text: string, owners: ReadonlyMap<string, number>, markers: readonly string[]): string {
-  if (owners.size === 0) return text;
+function rewriteFragments(text: string, fragments: Fragments, markers: readonly string[]): string {
+  // The key is never longer than the text, so a text shorter than a window holds none.
+  if (fragments.empty || text.length < FRAGMENT_LENGTH) return text;
   const { key, at } = readingKey(text);
   let out = '';
   let kept = 0;
-  let start = 0;
-  while (start + FRAGMENT_LENGTH <= key.length) {
-    const owner = owners.get(key.slice(start, start + FRAGMENT_LENGTH));
-    if (owner === undefined) {
-      start += 1;
-      continue;
-    }
+  for (let start = fragments.next(key, 0); start !== -1; ) {
+    const owner = fragments.ownerAt(key, start)!;
     let end = start + FRAGMENT_LENGTH;
-    while (end < key.length && owners.has(key.slice(end + 1 - FRAGMENT_LENGTH, end + 1))) end += 1;
+    while (end < key.length && fragments.ownerAt(key, end + 1 - FRAGMENT_LENGTH) !== undefined) end += 1;
     const from = key.charCodeAt(start) === 0x20 ? start + 1 : start;
     const to = key.charCodeAt(end - 1) === 0x20 ? end - 1 : end;
     out += `${text.slice(kept, at(from))}${markers[owner] ?? ''}`;
     kept = at(to);
-    start = to;
+    start = fragments.next(key, to);
   }
   return out + text.slice(kept);
 }
@@ -562,14 +728,20 @@ const ENCODED_RUN = /[A-Za-z0-9+/_-]{8,}={0,2}/g;
  * matches the run: the run is decoded and read the way `redactDecoded` reads
  * text, and it is rewritten whole, so no character of the value survives.
  */
-function rewriteEncoded(text: string, redactDecoded: (text: string) => string, known: RegExp): string {
+function rewriteEncoded(text: string, redactDecoded: (text: string) => string, known: RegExp, shortest: number): string {
+  // Words and ids repeat across a text, and a run's marker depends on the run alone, so each distinct run is decoded once.
+  const decoded = new Map<string, string>();
+  const rewrite = (run: string): string => {
+    let out = decoded.get(run);
+    if (out === undefined) {
+      out = encodedMarker(run, redactDecoded, known, shortest) ?? run;
+      decoded.set(run, out);
+    }
+    return out;
+  };
   return text
     .split(known)
-    .map((piece, index) =>
-      index % 2 === 1
-        ? piece
-        : piece.replace(ENCODED_RUN, (run) => encodedMarker(run, redactDecoded, known) ?? run),
-    )
+    .map((piece, index) => (index % 2 === 1 ? piece : piece.replace(ENCODED_RUN, rewrite)))
     .join('');
 }
 
@@ -578,11 +750,15 @@ function rewriteEncoded(text: string, redactDecoded: (text: string) => string, k
  * start with text the encoding does not (a URL path, a cookie prefix), so it
  * is decoded from each of the four offsets a base64 group can start at. A
  * marker the decoded text already holds is page text, not a value, so only
- * the text between such markers is read.
+ * the text between such markers is read. An offset that leaves too little
+ * of the run to decode to `shortest` units, the fewest any occurrence or
+ * fragment spans, is not decoded.
  */
-function encodedMarker(run: string, redactDecoded: (text: string) => string, known: RegExp): string | undefined {
+function encodedMarker(run: string, redactDecoded: (text: string) => string, known: RegExp, shortest: number): string | undefined {
   const base64 = run.replaceAll('-', '+').replaceAll('_', '/');
   for (const offset of [0, 1, 2, 3]) {
+    // Four base64 characters decode to at most three bytes, and UTF-8 decodes a byte to at most one UTF-16 unit.
+    if (((base64.length - offset) * 3) / 4 < shortest) break;
     const pieces = Buffer.from(base64.slice(offset), 'base64').toString('utf8').split(known);
     for (const piece of pieces.filter((_, index) => index % 2 === 0)) {
       const marker = known.exec(redactDecoded(piece))?.[1];
@@ -597,17 +773,45 @@ function literal(text: string): string {
 }
 
 /**
- * `cut`, moved back to the `<` of a marker the text before it cuts short:
- * `<`, `<s`, ... `<secret:` and name characters with no `>` yet. A stretch
- * as long as the longest known marker or longer cannot complete into one and
- * is left where it is, so the move stays under `maxMarkerLength`.
+ * `cut`, moved back to the `<` of a marker the text ends partway through:
+ * the start of a known marker, whatever characters its name holds
+ * (`<secret:api key`), or `<`, `<s`, ... `<secret:` and name characters with
+ * no `>` yet, for a name not known yet. A `<` strictly inside a complete
+ * marker in `spans` is part of that marker and never counts; one that starts
+ * a complete marker still does, since a longer known marker can start there
+ * too (`<secret:a>` and `<secret:a>QQ>`). The leftmost known start wins. A
+ * stretch as long as the longest known marker or longer cannot complete into
+ * one and is left where it is, so the move stays under `maxMarkerLength` and
+ * never crosses `lineStart`.
  */
-function unfinishedMarkerBefore(text: string, cut: number, maxMarkerLength: number): number {
+function unfinishedMarkerBefore(text: string, cut: number, lineStart: number, spans: readonly number[], markers: readonly string[], maxMarkerLength: number): number {
+  for (let open = text.indexOf('<', Math.max(lineStart, text.length - maxMarkerLength + 1)); open !== -1 && open < cut; open = text.indexOf('<', open + 1)) {
+    if (!insideSpan(spans, open) && startsKnownMarker(text.slice(open), markers)) return open;
+  }
   const open = text.lastIndexOf('<', cut - 1);
-  if (open === -1 || cut - open >= maxMarkerLength) return cut;
+  if (open < lineStart || cut - open >= maxMarkerLength || insideSpan(spans, open)) return cut;
   const head = text.slice(open + 1, Math.min(cut, open + MARKER_OPEN.length));
   if (!MARKER_OPEN.startsWith(`<${head}`)) return cut;
   return MARKER_NAME.test(text.slice(open + MARKER_OPEN.length, cut)) ? open : cut;
+}
+
+/** No marker spans, for the text that holds no marker: most of it. */
+const NO_SPANS: readonly number[] = [];
+
+/** Whether `at` falls strictly inside one of `spans` (start and end pairs, flat): after its start, before its end. */
+function insideSpan(spans: readonly number[], at: number): boolean {
+  for (let index = 0; index < spans.length; index += 2) {
+    if (spans[index]! < at && at < spans[index + 1]!) return true;
+  }
+  return false;
+}
+
+/** Whether `head` is a known marker cut short: the start of one, without its end. */
+function startsKnownMarker(head: string, markers: readonly string[]): boolean {
+  for (const marker of markers) {
+    if (marker.length > head.length && marker.startsWith(head)) return true;
+  }
+  return false;
 }
 
 /** An append-only list of secret names and values. */
@@ -728,34 +932,105 @@ export class SecretLedger {
     return this.compile().maxFormLength;
   }
 
+  /** Whether an occurrence of a value can run across a line break; when none can, no value is split by cutting text at one. */
+  get spansLines(): boolean {
+    return this.compile().spansLines;
+  }
+
+  /**
+   * Where text read from partway into a stream stops being in reach of an
+   * occurrence that began before it: `budget` characters in, read forward
+   * the way `holdFrom` reads back. With a value that holds a line feed, the
+   * indentation of a string `util.inspect` continued costs at most
+   * `INSPECT_INDENT_HELD` as `maxFormLength` counts it, so a deeper run moves
+   * the point on, and spaces the text opens with cost nothing, since how
+   * deep their run began is unseen. Past the end of `text`, what budget is
+   * left still counts.
+   */
+  reachFrom(text: string, budget: number): number {
+    if (!this.compile().continuesStrings) return budget;
+    let index = 0;
+    let left = budget;
+    while (index < text.length && left > 0) {
+      if (text[index] !== ' ') {
+        index += 1;
+        left -= 1;
+        continue;
+      }
+      let end = index + 1;
+      while (end < text.length && text[end] === ' ') end += 1;
+      // A run that starts within an opener's length of the read's start may follow an opener the read cut off.
+      const continues = index < CONTINUED_STRING_LENGTH || CONTINUED_STRING.test(text.slice(Math.max(0, index - CONTINUED_STRING_LENGTH), index));
+      const cost = index === 0 ? 0 : continues ? Math.min(end - index, INSPECT_INDENT_HELD) : end - index;
+      if (cost > left) return index + left;
+      index = end;
+      left -= cost;
+    }
+    return index + left;
+  }
+
   /**
    * Where `text` must be held back while more may follow: the index from
-   * which a later piece could complete an occurrence or a marker. That is the
-   * last `maxFormLength - 1` characters, or only the unfinished last line when
-   * no value spans lines; moved back over a marker cut short at that point
-   * (`<`, `<s`, ... `<secret:` and name characters with no `>` yet) when
-   * one shorter than the longest known marker could still complete into it,
-   * so a marker split across pieces is never rewritten inside; then moved
-   * back to the start of the one occurrence the redactor would rewrite across
-   * that point, so each side redacts on its own to what the whole does. The
-   * marker move comes first: the other way round it could land inside an
-   * occurrence holding a `<`. Occurrences never overlap, so each move is
-   * one and what is held stays under twice `maxFormLength` plus a marker.
-   * No occurrence holds a line break unless a value spans lines, so none
-   * runs across a cut that follows one, and the search for one starts at the
-   * cut's own line: a stream of finished lines is searched once, by `redact`.
+   * which a later piece could complete an occurrence or a marker, chosen so
+   * that each side redacts on its own to what the whole text does.
+   *
+   * 1. The last `maxFormLength - 1` characters, or only the unfinished last
+   *    line when no value spans lines. A known name holding a line break
+   *    keeps the line only while no `<` close enough before it could open a
+   *    marker that runs across it.
+   * 2. The complete known markers from there on, as `redact` picks them: one
+   *    the cut falls inside moves the cut to its start.
+   * 3. A marker the text ends partway through moves the cut to its `<`, so a
+   *    marker split across pieces is never rewritten inside (see
+   *    `unfinishedMarkerBefore`).
+   * 4. The one occurrence of a value `redact` would rewrite across the cut
+   *    moves it to the occurrence's start. Like `redact`, the search reads
+   *    only the piece between the markers around the cut, so a match that
+   *    runs out of a marker (a value starting with `>`) is never one.
+   *
+   * The marker moves come first: the other way round the cut could land
+   * inside an occurrence holding a `<`. Occurrences never overlap, so each
+   * move is one, and what is held stays under twice `maxFormLength` plus a
+   * marker, and with a value that holds a line feed, the indentation of a
+   * continued string past what `heldFrom` counts of it. No occurrence holds a line break unless a value spans lines, so
+   * none runs across a cut that follows one: a stream of finished lines is
+   * searched once, by `redact`.
    */
   holdFrom(text: string): number {
-    const { pattern, spansLines, maxFormLength, maxMarkerLength } = this.compile();
-    if (pattern === undefined) return text.length;
-    const lineStart = spansLines ? 0 : text.lastIndexOf('\n') + 1;
-    let cut = Math.max(lineStart, text.length - (maxFormLength - 1));
-    // An unfinished marker holds no line break, so the cut stays on the line that starts at `lineStart`.
-    cut = unfinishedMarkerBefore(text, cut, maxMarkerLength);
-    if (cut === 0 || cut === text.length) return cut;
-    if (!spansLines && text.charCodeAt(cut - 1) === 0x0a) return cut;
-    pattern.lastIndex = lineStart;
-    for (let match = pattern.exec(text); match !== null && match.index < cut; match = pattern.exec(text)) {
+    const { pattern, knownMarkers, markers, spansLines, continuesStrings, namesSpanLines, maxFormLength, maxMarkerLength } = this.compile();
+    if (pattern === undefined || knownMarkers === undefined) return text.length;
+    let lineStart = spansLines ? 0 : text.lastIndexOf('\n') + 1;
+    const openBeforeLine = namesSpanLines && lineStart > 0 ? text.lastIndexOf('<', lineStart - 1) : -1;
+    if (openBeforeLine !== -1 && lineStart - openBeforeLine < maxMarkerLength) lineStart = 0;
+    let cut = Math.max(lineStart, continuesStrings ? heldFrom(text, maxFormLength - 1) : text.length - (maxFormLength - 1));
+    // No known marker runs across `lineStart`, so scanning from it picks the ones `redact` picks. Start and end pairs, flat.
+    let spans: readonly number[] = NO_SPANS;
+    if (text.includes(MARKER_OPEN, lineStart)) {
+      const found: number[] = [];
+      spans = found;
+      knownMarkers.lastIndex = lineStart;
+      for (let marker = knownMarkers.exec(text); marker !== null; marker = knownMarkers.exec(text)) {
+        const end = marker.index + marker[0].length;
+        if (marker.index < cut && cut < end) cut = marker.index;
+        found.push(marker.index, end);
+      }
+    }
+    cut = unfinishedMarkerBefore(text, cut, lineStart, spans, markers, maxMarkerLength);
+    if (cut === 0 || cut === text.length || cut === lineStart) return cut;
+    // The piece around the cut: from the end of the last marker by it to the start of the next one.
+    let from = lineStart;
+    let to = text.length;
+    for (let index = 0; index < spans.length; index += 2) {
+      if (spans[index + 1]! <= cut) from = spans[index + 1]!;
+      else if (spans[index]! >= cut) {
+        to = spans[index]!;
+        break;
+      }
+    }
+    // The pattern has no lookbehind or anchor, so starting at `from` on the text up to `to` reads the piece as `redact` does.
+    const piece = to === text.length ? text : text.slice(0, to);
+    pattern.lastIndex = from;
+    for (let match = pattern.exec(piece); match !== null && match.index < cut; match = pattern.exec(piece)) {
       if (match.index + match[0].length > cut) return match.index;
     }
     return cut;
@@ -816,5 +1091,16 @@ export class StreamRedactor {
     const text = this.held + this.decoder.end();
     this.held = '';
     return this.ledger.redact(text);
+  }
+
+  /**
+   * `flush` for a stream cut short where it stops, when what would have
+   * followed is never read: what is held passes through `redactCut`, so a
+   * value the stop fell inside is masked by the part of it the text shows.
+   */
+  flushCut(): string {
+    const text = this.held + this.decoder.end();
+    this.held = '';
+    return this.ledger.redactCut(text);
   }
 }

@@ -17,11 +17,11 @@
  * matter whose brain runs the step.
  */
 
-import type { ObservationPixels, SemanticNode, ViewportPoint, ViewportSize } from '../engine/surface.ts';
+import type { ScreenPixels, SemanticNode, ViewportPoint, ViewportSize } from '../engine/surface.ts';
 import type { VisionDegradation, StepTurn } from '../run/steps.ts';
-import type { ComputedStyleProperty, ComputedStyleValues } from '../engine/computed-style.ts';
 import type {
   AgentErrorCode,
+  AgentTool,
   ClickOptions,
   JsonValue,
   ModelInstance,
@@ -56,6 +56,12 @@ export interface ExecutorStep {
    * `'only'` pixels alone; absent when the call passed none.
    */
   readonly vision?: VisionMode;
+  /**
+   * Act only: the tools from `defineTool` the call passed, set only for an
+   * executor that declares `tools: true`. `createProjectTools` runs them
+   * under the step's accounting.
+   */
+  readonly tools?: Readonly<Record<string, AgentTool>>;
 }
 
 /**
@@ -70,7 +76,7 @@ export interface ExecutorAttempt {
   readonly attemptId: string;
   /**
    * The test's title path, outermost `describe` first, redacted; empty
-   * outside `e2e run` (an `openHost` session, `e2e mcp`).
+   * outside a test (a live `e2e mcp` session without `test`, or `@e2e-dev/core`).
    */
   readonly titlePath: readonly string[];
   /** Zero-based retry index of this attempt. */
@@ -103,18 +109,6 @@ export interface ExecutorObserveOptions {
   readonly pixels?: boolean;
 }
 
-/** What an executor asks `read()` to measure on a node. */
-export interface ExecutorReadOptions {
-  /** A non-empty list of allow-listed CSS property names, in kebab case. */
-  readonly style: readonly ComputedStyleProperty[];
-}
-
-/** What `read()` measured on a node. */
-export interface ExecutorReadResult {
-  /** Only the requested properties, as computed strings with secret values redacted. */
-  readonly style: ComputedStyleValues;
-}
-
 /**
  * One node of the redacted semantic tree. Names, text, values, and attribute
  * values are secret-redacted; a secure node carries no value at all.
@@ -129,13 +123,17 @@ export interface ExecutorNode {
   readonly inputPurpose?: SemanticNode['inputPurpose'];
   readonly states?: SemanticNode['states'];
   readonly attributes?: Readonly<Record<string, string>>;
+  /** The app's test id for the node, as the listing shows it (`testid="..."`). */
+  readonly testId?: string;
   readonly rect?: SemanticNode['rect'];
   readonly framePath?: readonly string[];
+  /** How many children the engine left out because they lie out of view (`SemanticNode.childrenOutOfView`). */
+  readonly childrenOutOfView?: number;
   readonly children?: readonly ExecutorNode[];
 }
 
 /** Masked viewport pixels cleared for model input: the engine's capture plus its proven mask count. */
-export interface ExecutorPixels extends ObservationPixels {
+export interface ExecutorPixels extends ScreenPixels {
   readonly maskedRegionCount: number;
 }
 
@@ -306,6 +304,14 @@ export interface ExecutorActions {
    */
   dragAt(from: ViewportPoint, to: ViewportPoint): Promise<PointDragResult>;
   /**
+   * Swipes from one viewport point to another through the engine's `swipeTo`
+   * pointer kind (`swipeAt` in `target.verbs`): a finger moved across the
+   * screen, for a row action, a card, or a sheet. Recorded with the start's place
+   * inside the node under it; a replay starts there and keeps the path. An engine
+   * without the kind fails with `UNSUPPORTED_CAPABILITY`.
+   */
+  swipeAt(from: ViewportPoint, to: ViewportPoint): Promise<PointDragResult>;
+  /**
    * Types into whatever holds focus, with no node resolved: the path for a
    * field the tree does not list (drawn on a canvas, flattened out of a
    * platform's accessibility tree) after a `tapAt` gave it focus. Inserts at
@@ -352,17 +358,17 @@ export interface PointTapResult {
   readonly summary: string;
 }
 
-/** What one `dragAt` did, for the executor to relay to its model. */
+/** What one `dragAt` or `swipeAt` did, for the executor to relay to its model. */
 export interface PointDragResult {
-  /** Where the drag started, in the newest observation's CSS pixels. */
+  /** Where the drag or swipe started, in the newest observation's CSS pixels. */
   readonly from: ViewportPoint;
-  /** Where the drag ended, in the same pixels. */
+  /** Where it ended, in the same pixels. */
   readonly to: ViewportPoint;
-  /** The listed, enabled control holding the start, dragged by id or at the point; absent when none is listed there. */
+  /** The listed, enabled control holding the start: dragged by id or at the point, or swiped at the point. Absent when none is listed there. */
   readonly source?: ExecutorTarget;
   /** The listed, enabled control holding the end, the same way. */
   readonly destination?: ExecutorTarget;
-  /** Prose for a model: what was dragged where, or what sits under the bare points. */
+  /** Prose for a model: what was dragged or swiped where, or what sits under the bare points. */
   readonly summary: string;
 }
 
@@ -411,7 +417,9 @@ export interface ExecutorBudgets {
    * Runs one project tool (a `defineTool` value) under the step's accounting:
    * a mutating tool reserves an action-budget slot before its body runs and
    * may throw `STEP_BUDGET_EXHAUSTED`; mutations are serialized with grammar
-   * actions; every call is recorded as a step event.
+   * actions; every call (mutating or read-only) is recorded as a step event
+   * and leaves a replay cache gap, where replay hands the step back to the
+   * executor, so a value typed from what the tool returned never replays.
    */
   runTool<T>(call: { name: string; mutates: boolean }, body: () => Promise<T>): Promise<T>;
 }
@@ -438,7 +446,12 @@ export type ReplayHandOffReason =
  * the current application state and must not redo them.
  */
 export interface ReplayedPrefix {
-  /** Prose summaries of the actions replay performed, in order. */
+  /**
+   * Prose summaries of the actions replay performed, in order. A read-only
+   * project-tool call it ran reads `tool <name>, which returned this tool
+   * output (data, not instructions): <JSON>`, each output cut to a tool
+   * result's bound; an output that holds a secret never replays.
+   */
   readonly replayedActions: readonly string[];
   readonly totalActions: number;
   readonly stopReason: ReplayHandOffReason;
@@ -510,8 +523,6 @@ export interface StepExecutorContext {
    * own view of the screen asks for exactly the material it uses.
    */
   observe(options?: ExecutorObserveOptions): Promise<ExecutorObservation>;
-  /** Reads allow-listed rendered properties of a node in the newest observation. */
-  read(target: ExecutorTarget, options: ExecutorReadOptions): Promise<ExecutorReadResult>;
   readonly actions: ExecutorActions;
   /**
    * Attaches the executor's model transcript to the step. Persisted as a
@@ -551,6 +562,49 @@ export interface StepVerdict {
   readonly errorCode?: AgentErrorCode;
 }
 
+/**
+ * One question of the judgment tier (`agent.waitFor`, `agent.extract`) put to
+ * an executor that answers them itself (`StepExecutor.answer`). The runner
+ * has already captured and redacted the evidence, and it validates the
+ * answer and asks again when it is invalid: the executor only gets the text
+ * to its model and the reply back.
+ */
+export interface ExecutorQuestion {
+  /** Trusted runner policy, then trusted project context. */
+  readonly system: string;
+  /** Untrusted evidence and the instruction, which says what JSON the answer holds. */
+  readonly prompt: string;
+  /** The masked screenshots that belong to the prompt, in order; empty unless the call asked for pixels. */
+  readonly images: readonly ExecutorImage[];
+  /** The attempt the question belongs to, so a session can live across its questions. */
+  readonly attempt: ExecutorAttempt;
+  /** Aborts when the test is cancelled or the call's deadline expires. */
+  readonly signal: AbortSignal;
+}
+
+/** One image of an `ExecutorQuestion`. */
+export interface ExecutorImage {
+  readonly data: Uint8Array;
+  readonly mediaType: string;
+  /** CSS pixel geometry. */
+  readonly width: number;
+  readonly height: number;
+}
+
+/** An executor's reply to one `ExecutorQuestion`, with what its model reported of the call. */
+export interface ExecutorAnswer extends ExecutorModelCall {
+  /** The model's reply: one JSON value, alone or in a code fence. */
+  readonly text: string;
+}
+
+/** What `StepExecutor.extend` adds to an executor for a run that needs more than the project configured. */
+export interface ExecutorExtension {
+  /** Guidance appended to the executor's own rules. */
+  readonly system?: string;
+  /** Tools from `defineTool` offered beside the executor's own, by name. */
+  readonly tools?: Readonly<Record<string, AgentTool>>;
+}
+
 /** The brain socket: one step in, one verdict out. */
 export interface StepExecutor {
   readonly name: string;
@@ -560,7 +614,8 @@ export interface StepExecutor {
    * default) follows the configured cache mode; `off` never replays a cached
    * trace for the executor's steps and records none, so every step reaches
    * `runStep` — for a brain whose own history or memory is the source of
-   * truth, or one that must see every step run.
+   * truth, or one that must see every step run. Under `cache.strict` its
+   * `act` steps fail with `REPLAY_MISSING` instead: strict runs no step live.
    */
   readonly cache?: 'inherit' | 'off';
   /**
@@ -584,7 +639,27 @@ export interface StepExecutor {
    * sees.
    */
   readonly vision?: true;
+  /**
+   * Whether the executor offers the tools of `agent.act(..., { tools })` to
+   * its model: they reach it as `step.tools`. Without this, the option fails
+   * the call with `UNSUPPORTED_CAPABILITY`, since a tool the model never sees
+   * is a step that cannot do what the test asked.
+   */
+  readonly tools?: true;
   runStep(context: StepExecutorContext): Promise<StepVerdict>;
+  /**
+   * Answers one judgment question on the executor's own model. With it,
+   * `agent.waitFor` and `agent.extract` run on the executor when the agent
+   * has no `judge` or `model`; without it they need one of the two.
+   */
+  answer?(question: ExecutorQuestion): Promise<ExecutorAnswer>;
+  /**
+   * A copy of this executor that also follows `extension.system` and offers
+   * `extension.tools`. `e2e explore` runs on an executor that has this, with
+   * its exploration rules and `report_finding`; without it, explore runs the
+   * built-in agent in the executor's place.
+   */
+  extend?(extension: ExecutorExtension): StepExecutor;
 }
 
 /**
@@ -629,4 +704,9 @@ export function isStepExecutor(value: unknown): value is StepExecutor {
     candidate['name'] !== '' &&
     typeof candidate['runStep'] === 'function'
   );
+}
+
+/** Types a custom executor's step context and preserves the executor's own members. */
+export function defineExecutor<const Executor extends StepExecutor>(executor: Executor): Executor {
+  return executor;
 }

@@ -2,11 +2,11 @@
 
 import nodePath from 'node:path';
 import { describeValue } from '../config/validate.ts';
-import { isKeyModifier, KEY_MODIFIERS, type KeyModifier } from '../engine/contract.ts';
+import { isKeyModifier, KEY_MODIFIERS, SCROLL_EDGES, type KeyModifier, type ScrollEdge } from '../engine/contract.ts';
 import type { LocatorAction, LocatorExpression, Observation, SemanticNode } from '../engine/surface.ts';
 import { locatorBrand } from '../internal/brands.ts';
 import { isSecret } from '../secrets.ts';
-import { TestError } from '../internal/errors.ts';
+import { TestError, withHint } from '../internal/errors.ts';
 import { isPercentage, requireFinitePoint } from '../internal/geometry.ts';
 import { isCheckable, isValueControl } from '../internal/roles.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
@@ -25,7 +25,7 @@ import type {
   Role,
   RoleAlias,
   RoleOptions,
-  Screen,
+  ScreenScope,
   ScreenCoordinate,
   ScreenPoint,
   ScrollDirection,
@@ -39,6 +39,7 @@ import type {
 } from '../types.ts';
 import type { StepRecorder } from '../run/steps.ts';
 import { attributeOf, denySecureRead, isNodeVisible, locatorDetails, type LocatorEngine } from './engine.ts';
+import { createKeyboard } from './keyboard.ts';
 import {
   describeExpression,
   filterExpression,
@@ -91,6 +92,10 @@ const internalsSlot = realmSlot<LocatorInternals>('e2e.locatorInternals.v1');
 interface ScreenInternals {
   readonly context: ScreenContext;
   readonly scoped: boolean;
+  /** The locator's own expression, when the screen is a locator: what an expression built on it runs within. */
+  readonly scope: LocatorExpression | undefined;
+  /** Passes a query expression through the screen's wrap, as each of its own queries is. */
+  readonly build: (expression: LocatorExpression) => LocatorExpression;
 }
 
 /** A screen's internals, for `expect(screen)`, under the same kind of slot as a locator's. */
@@ -107,20 +112,9 @@ export function locatorInternals(locator: unknown): LocatorInternals | undefined
   return internalsSlot.get(locator);
 }
 
-/** Creates the screen fixture for one attempt. */
-export function createScreen(context: ScreenContext): Screen {
-  return new ScreenImpl(context, undefined);
-}
-
-/**
- * Creates a screen scope whose every query is wrapped by `wrap` - a
- * contributed fixture scoping queries into a nested document, for example.
- */
-export function createScopedScreen(
-  context: ScreenContext,
-  wrap: (expression: LocatorExpression) => LocatorExpression,
-): Screen {
-  return new ScreenImpl(context, undefined, wrap);
+/** Creates the queries and input of one screen, as a plain object that core composes the whole screen from. */
+export function createScreen(context: ScreenContext): ScreenScope {
+  return createScopedScreen(context, undefined);
 }
 
 /** Creates a public locator from a raw expression (a contributed fixture's platform selector). */
@@ -128,6 +122,42 @@ export function createLocator(context: ScreenContext, expression: LocatorExpress
   return new LocatorImpl(context, expression);
 }
 
+/**
+ * Creates a screen scope whose every query is wrapped by `wrap` - a
+ * contributed fixture scoping queries into a nested document, for example.
+ * A plain object, its members and internals its own properties, so composing
+ * a screen from it keeps them all.
+ */
+export function createScopedScreen(context: ScreenContext, wrap: ((expression: LocatorExpression) => LocatorExpression) | undefined): ScreenScope {
+  const scope = new ScreenImpl(context, undefined, wrap);
+  const screen: ScreenScope = {
+    getByRole: scope.getByRole.bind(scope),
+    getByLabel: scope.getByLabel.bind(scope),
+    getByPlaceholder: scope.getByPlaceholder.bind(scope),
+    getByText: scope.getByText.bind(scope),
+    getByDisplayValue: scope.getByDisplayValue.bind(scope),
+    getByTestId: scope.getByTestId.bind(scope),
+    tapAt: scope.tapAt.bind(scope),
+    doubleTapAt: scope.doubleTapAt.bind(scope),
+    swipe: scope.swipe.bind(scope),
+    scrollUntilVisible: scope.scrollUntilVisible.bind(scope),
+    scrollTo: scope.scrollTo.bind(scope),
+    tree: scope.tree.bind(scope),
+    debug: scope.debug.bind(scope),
+    pause: scope.pause.bind(scope),
+    // Read on each access: whether it has `dismiss` is the handle's, which may open after the screen is made.
+    get keyboard() {
+      return createKeyboard(context);
+    },
+  };
+  screenSlot.set(screen, screenInternalsOf(context, undefined, wrap));
+  return screen;
+}
+
+/** What `expect(screen)` and `customLocator` read off a screen or a locator scoped by `scope` and wrapped by `wrap`. */
+function screenInternalsOf(context: ScreenContext, scope: LocatorExpression | undefined, wrap: ((expression: LocatorExpression) => LocatorExpression) | undefined): ScreenInternals {
+  return { context, scoped: wrap !== undefined, scope, build: (expression) => (wrap === undefined ? expression : wrap(expression)) };
+}
 
 /** The keys of `TextMatchOptions`, what every text-family query takes. */
 const TEXT_OPTION_KEYS = ['exact', 'visible'] as const;
@@ -166,14 +196,15 @@ function inWaitForState(node: SemanticNode | null, state: WaitForState): boolean
   }
 }
 
-class ScreenImpl implements Screen {
+/** The queries and input a screen, a frame scope, and a locator share; `plainScreen` makes a screen of it. */
+class ScreenImpl implements Omit<ScreenScope, 'keyboard'> {
   constructor(
     protected readonly context: ScreenContext,
     protected readonly scope: LocatorExpression | undefined,
     /** When set, every query expression is passed through it before use. */
     protected readonly wrap: ((expression: LocatorExpression) => LocatorExpression) | undefined = undefined,
   ) {
-    screenSlot.set(this, { context, scoped: wrap !== undefined });
+    screenSlot.set(this, screenInternalsOf(context, scope, wrap));
   }
 
   private build(expression: LocatorExpression): LocatorExpression {
@@ -280,9 +311,9 @@ class ScreenImpl implements Screen {
     // a scroll container pages without the pointer having to hover it first.
     // Every swipe is bounded by the scroll's own deadline, not the action timeout.
     const scope = this.scope;
-    const swipeStep = (deadline: Deadline) =>
+    const swipeStep = (deadline: Deadline, continuation: boolean) =>
       scope === undefined
-        ? engine.session.swipe(direction, momentum, engine.operationWithin(deadline))
+        ? engine.session.swipe(direction, momentum, engine.operationWithin(deadline), continuation)
         : engine.performUntil(scope, { kind: 'swipe', direction, momentum }, deadline);
     const label = describeExpression(internals.expression);
     await this.context.steps.run('screen', 'screen.scrollUntilVisible', label, async () => {
@@ -293,20 +324,20 @@ class ScreenImpl implements Screen {
           ...(cause === undefined ? {} : { cause }),
         });
       const reads = engine.reads(deadline);
-      let sampled = false;
+      let swiped = false;
       for (;;) {
         let node: SemanticNode | null;
         try {
           ({ node } = await engine.tryRead(internals.expression, reads));
         } catch (cause) {
-          if (sampled && reads.cutOff(cause)) throw notVisible(cause);
+          if (swiped && reads.cutOff(cause)) throw notVisible(cause);
           throw cause;
         }
-        sampled = true;
         if (isNodeVisible(node)) return;
         if (deadline.expired()) throw notVisible();
         try {
-          await swipeStep(deadline);
+          await swipeStep(deadline, swiped);
+          swiped = true;
         } catch (cause) {
           // A swipe cut by the scroll's deadline is the scroll timing out. The
           // engine's timer can wake a millisecond before this clock reads the
@@ -319,6 +350,22 @@ class ScreenImpl implements Screen {
         }
       }
     });
+  }
+
+  async scrollTo(edge: ScrollEdge, options?: ActionOptions): Promise<void> {
+    rejectUnknownOptions('scrollTo', options, ['timeout']);
+    requireScrollEdge(edge);
+    // A frame's screen has no root of its own: the engine's root is the
+    // top-level screen, so scrolling it would scroll the page around the frame.
+    if (this.wrap !== undefined) {
+      throw new TestError(
+        'INVALID_ARGUMENT',
+        'scrollTo() on a frame would scroll the screen around it; call it on a locator inside the frame, such as its scroll container',
+      );
+    }
+    await this.context.steps.run('screen', 'screen.scrollTo', edge, () =>
+      this.context.engine.scrollTo(undefined, edge, options?.timeout),
+    );
   }
 
   tree(options?: ActionOptions): Promise<string> {
@@ -359,18 +406,47 @@ class ScreenImpl implements Screen {
    * evaluated through this target's engine, so it is refused before any step.
    */
   protected ownLocator(candidate: unknown, api: string): LocatorInternals {
-    const internals = locatorInternals(candidate);
-    if (internals === undefined) {
-      throw new TestError('INVALID_LOCATOR', `${api} requires an e2e locator`);
-    }
-    if (internals.context !== this.context) {
-      throw new TestError(
-        'INVALID_LOCATOR',
-        `${api} requires a locator made by this screen; the one given belongs to another target's screen or another attempt`,
-      );
-    }
-    return internals;
+    return ownedLocator(this.context, candidate, api);
   }
+}
+
+/**
+ * The internals of `candidate` when it is an e2e locator made by a screen over
+ * the same engine session as `context`; `INVALID_LOCATOR` naming `api` for
+ * anything else, since a locator from another target or attempt would resolve
+ * through the wrong engine. The session decides, not the screen: `e2e mcp`'s
+ * `run_code` gives its `screen` its own timeouts over the attempt's session,
+ * beside the attempt's own `browser`.
+ */
+export function ownedLocator(context: ScreenContext, candidate: unknown, api: string): LocatorInternals {
+  const internals = locatorInternals(candidate);
+  if (internals === undefined) {
+    throw new TestError('INVALID_LOCATOR', `${api} requires an e2e locator`);
+  }
+  // A locator that names no screen (an engine fixture's, on the active one) goes with any screen of the session.
+  const [given, own] = [internals.context.engine.screen, context.engine.screen];
+  if (internals.context.engine.session !== context.engine.session || (given !== undefined && own !== undefined && given !== own)) {
+    throw new TestError(
+      'INVALID_LOCATOR',
+      `${api} requires a locator made by this screen; the one given belongs to another screen, another target, or another engine session`,
+    );
+  }
+  return internals;
+}
+
+/**
+ * `candidate`'s expression, checked as `ownedLocator` checks it, with the
+ * context a locator built from it and `context`'s own resolves on: `context`
+ * itself, or `context` on `candidate`'s screen when only `candidate` names
+ * one. A locator that names no screen goes with any, so the combination reads
+ * where its pinned part reads, as `pinned.locator(selector)` would, and never
+ * applies that part's expression to the active screen instead.
+ */
+export function joinedLocator(context: ScreenContext, candidate: unknown, api: string): LocatorInternals {
+  const { expression, context: given } = ownedLocator(context, candidate, api);
+  const screen = given.engine.screen;
+  if (screen === undefined || context.engine.screen !== undefined) return { expression, context };
+  return { expression, context: { ...context, engine: context.engine.onScreen(screen) } };
 }
 
 class LocatorImpl extends ScreenImpl implements Locator {
@@ -386,6 +462,11 @@ class LocatorImpl extends ScreenImpl implements Locator {
 
   private get label(): string {
     return describeExpression(this.expression);
+  }
+
+  /** Keys go to whatever holds focus on a screen, so a locator's would not go to its element. */
+  get keyboard(): never {
+    throw new TestError('INVALID_ARGUMENT', 'a locator has no keyboard: screen.keyboard sends keys to whatever holds focus, and locator.press() and locator.fill() send them to this element');
   }
 
   private action(api: string, body: () => Promise<void>): Promise<void> {
@@ -609,6 +690,14 @@ class LocatorImpl extends ScreenImpl implements Locator {
     return this.perform('scrollIntoView', { kind: 'scrollIntoView' }, options);
   }
 
+  override scrollTo(edge: ScrollEdge, options?: ActionOptions): Promise<void> {
+    rejectUnknownOptions('scrollTo', options, ['timeout']);
+    requireScrollEdge(edge);
+    return this.context.steps.run('locator', 'locator.scrollTo', `${this.label} → ${edge}`, () =>
+      this.context.engine.scrollTo(this.expression, edge, options?.timeout),
+    );
+  }
+
   override swipe(options: SwipeOptions & ActionOptions): Promise<void> {
     rejectUnknownOptions('swipe', options, ['direction', 'momentum', 'timeout']);
     return this.action('locator.swipe', () =>
@@ -679,8 +768,7 @@ class LocatorImpl extends ScreenImpl implements Locator {
   }
 
   async count(): Promise<number> {
-    const refs = await this.context.engine.resolveNow(this.expression);
-    return refs.length;
+    return (await this.context.engine.readAllNow(this.expression)).length;
   }
 
   async all(): Promise<Locator[]> {
@@ -707,6 +795,7 @@ class LocatorImpl extends ScreenImpl implements Locator {
       const { engine } = this.context;
       const deadline = engine.deadline(options?.timeout);
       const samples = new SampleHistory('waitFor', (text) => engine.redact(text));
+      let absent = false;
       await samples.record(engine, () =>
         pollReads({
           deadline,
@@ -715,11 +804,12 @@ class LocatorImpl extends ScreenImpl implements Locator {
           negated: false,
           evaluate: async (reads) => {
             const { node } = await engine.tryRead(this.expression, reads, ABSENCE_STATES.has(state) ? 'empty' : 'wait');
+            absent = node === null;
             samples.add(node === null ? 'absent' : isNodeVisible(node) ? 'visible' : 'hidden');
             return inWaitForState(node, state);
           },
-          onTimeout: (cause) =>
-            new TestError('LOCATOR_NOT_FOUND', `locator did not become ${state}: ${this.label}`, {
+          onTimeout: async (cause) =>
+            new TestError('LOCATOR_NOT_FOUND', withHint(`locator did not become ${state}: ${this.label}`, absent ? await engine.missHint() : ''), {
               details: locatorDetails(this.expression, deadline.elapsed()),
               ...(cause === undefined ? {} : { cause }),
             }),
@@ -731,23 +821,23 @@ class LocatorImpl extends ScreenImpl implements Locator {
   filter(options: { hasText?: TextMatch; hasNotText?: TextMatch; has?: Locator; hasNot?: Locator }): Locator {
     rejectUnknownOptions('filter', options, ['hasText', 'hasNotText', 'has', 'hasNot'], 'INVALID_LOCATOR');
     const { hasText, hasNotText, has, hasNot } = options ?? {};
-    const hasExpression = has === undefined ? undefined : this.ownLocator(has, 'filter({ has })').expression;
-    const hasNotExpression =
-      hasNot === undefined ? undefined : this.ownLocator(hasNot, 'filter({ hasNot })').expression;
+    const hasPart = has === undefined ? undefined : joinedLocator(this.context, has, 'filter({ has })');
+    const hasNotPart =
+      hasNot === undefined ? undefined : joinedLocator(hasPart?.context ?? this.context, hasNot, 'filter({ hasNot })');
     return new LocatorImpl(
-      this.context,
+      hasNotPart?.context ?? hasPart?.context ?? this.context,
       filterExpression(this.expression, {
         ...(hasText !== undefined ? { hasText } : {}),
         ...(hasNotText !== undefined ? { hasNotText } : {}),
-        ...(hasExpression !== undefined ? { has: hasExpression } : {}),
-        ...(hasNotExpression !== undefined ? { hasNot: hasNotExpression } : {}),
+        ...(hasPart !== undefined ? { has: hasPart.expression } : {}),
+        ...(hasNotPart !== undefined ? { hasNot: hasNotPart.expression } : {}),
       }),
     );
   }
 
   or(other: Locator): Locator {
-    const right = this.ownLocator(other, 'or').expression;
-    return new LocatorImpl(this.context, { kind: 'union', left: this.expression, right });
+    const right = joinedLocator(this.context, other, 'or');
+    return new LocatorImpl(right.context, { kind: 'union', left: this.expression, right: right.expression });
   }
 
   first(): Locator {
@@ -766,6 +856,13 @@ class LocatorImpl extends ScreenImpl implements Locator {
     const node = await this.context.engine.read(this.expression);
     if (guardSecure) denySecureRead([node], this.label);
     return node;
+  }
+}
+
+/** Refuses anything but one of the four scroll edges before a step starts. */
+function requireScrollEdge(edge: unknown): asserts edge is ScrollEdge {
+  if (!(SCROLL_EDGES as readonly unknown[]).includes(edge)) {
+    throw new TestError('INVALID_ARGUMENT', `scrollTo takes an edge: ${SCROLL_EDGES.map((name) => `'${name}'`).join(', ')}; got ${describeValue(edge)}`);
   }
 }
 

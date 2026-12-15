@@ -18,6 +18,7 @@ import {
   targetLabel,
   type NodeActionName,
   type PointActionName,
+  type PointPathActionName,
   type TraceTargetDescriptor,
   type TracePosition,
 } from '../cache/trace.ts';
@@ -79,14 +80,21 @@ export type RecordableAction =
    */
   | ({ readonly name: PointActionName; readonly viewport: ViewportSize } & PlacedPoint)
   /**
-   * A drag from one bare viewport point to another, with the viewport it was
-   * placed in; each end is placed the way a point action's one point is, so
-   * the trace can follow both nodes when the layout shifts.
+   * A drag or swipe from one bare viewport point to another, with the viewport
+   * it was placed in; each end is placed the way a point action's one point
+   * is. The trace follows both nodes of a drag when the layout shifts, and
+   * the start's node of a swipe.
    */
-  | { readonly name: 'dragAt'; readonly from: PlacedPoint; readonly to: PlacedPoint; readonly viewport: ViewportSize };
+  | { readonly name: PointPathActionName; readonly from: PlacedPoint; readonly to: PlacedPoint; readonly viewport: ViewportSize };
 
 /** Where the node sat when it was acted on: its container's key and its place among identical twins. */
 export interface Placement {
+  /**
+   * The container's key whole (`containerText`): describing the action
+   * redacts it with the ledger as it is then, and only then cuts it to the
+   * length `containerKey` gives, so a secret learned after the look is
+   * matched whole.
+   */
   readonly within?: string;
   readonly position?: TracePosition;
   /** Other controls matched the node's fields apart from its test id (`TraceTargetDescriptor.twinsWithoutTestId`). */
@@ -107,6 +115,11 @@ const CONTAINER_ROLES: ReadonlySet<string> = new Set(['row', 'listitem', 'articl
 /** Longest container key kept. */
 const MAX_WITHIN_CHARS = 80;
 
+/** A container key as the trace keeps it and replay compares it: `containerText` cut to its length. */
+export function withinKey(text: string): string {
+  return bound(text, MAX_WITHIN_CHARS);
+}
+
 /**
  * The key of the nearest named container a node sits in, the first text of
  * its row or list item or else the container's own label, when that key says
@@ -126,6 +139,16 @@ export function containerKey(
   nodes: ReadonlyMap<string, RedactedNode>,
   parents: ReadonlyMap<string, string>,
 ): string | undefined {
+  const text = containerText(id, nodes, parents);
+  return text === undefined ? undefined : withinKey(text);
+}
+
+/** `containerKey` before it is cut to length, for the trace to redact whole. */
+export function containerText(
+  id: string,
+  nodes: ReadonlyMap<string, RedactedNode>,
+  parents: ReadonlyMap<string, string>,
+): string | undefined {
   const node = nodes.get(id);
   const own = node === undefined ? '' : squash(node.name ?? node.text ?? '');
   let came = id;
@@ -134,8 +157,8 @@ export function containerKey(
     const container = nodes.get(cursor);
     if (container !== undefined && CONTAINER_ROLES.has(container.role ?? '')) {
       const key = (namedAfterTwinOf(container, nodes.get(came)) ? undefined : firstLeafText(container)) ?? ownLabel(container);
-      const clean = key === undefined ? '' : bound(collapseText(key), MAX_WITHIN_CHARS);
-      return clean === '' || squash(clean) === own ? undefined : clean;
+      const clean = key === undefined ? '' : collapseText(key);
+      return clean === '' || squash(withinKey(clean)) === own ? undefined : clean;
     }
     came = cursor;
     cursor = parents.get(cursor);
@@ -202,8 +225,15 @@ export interface DescribedAction {
    * secret's stable name stands in.
    */
   readonly summary: string;
-  /** Where a drag was dropped, described like its target; only a drag has one. */
+  /** Where a drag was dropped or a swipe ended, described like its target; only a drag or a swipe has one. */
   readonly destination?: TraceTargetDescriptor;
+  /**
+   * A container key the ledger as it is now redacts: a secret learned after
+   * the look was in it. Its twins were counted on the key as the look read
+   * it, and rows the secret told apart now read alike, so replay could take
+   * one row's control for another's: the action cannot replay.
+   */
+  readonly regrouped?: true;
 }
 
 /** How each node action reads, around the node it acted on: `tap button "Save"`, `scroll link "Terms" into view`. */
@@ -235,6 +265,7 @@ const DETAILED_EVENTS: {
   tapAt: (action, fields) => ({ ...fields, action: action.name, point: { ...action.point } }),
   hoverAt: (action, fields) => ({ ...fields, action: action.name, point: { ...action.point } }),
   dragAt: (action, fields) => ({ ...fields, action: action.name, from: { ...action.from.point }, to: { ...action.to.point } }),
+  swipeAt: (action, fields) => ({ ...fields, action: action.name, from: { ...action.from.point }, to: { ...action.to.point } }),
 };
 
 /** Whether `onAction` reports `ActionDetails` for the action. */
@@ -262,20 +293,16 @@ export function actionEvent(action: RecordableAction, fields: ActionEventFields)
  * capture (inside the action itself) masks what the capture still shows.
  */
 export function describeAction(action: RecordableAction, redaction: NodeRedaction): DescribedAction {
-  const target =
-    'node' in action
-      ? describePlaced(action.node, action, redaction)
-      : 'point' in action
-        ? describePlaced(action.under, action, redaction)
-        : action.name === 'dragAt'
-          ? describePlaced(action.from.under, action.from, redaction)
-          : undefined;
-  const destination =
-    action.name === 'drag'
-      ? describePlaced(action.destination.node, action.destination, redaction)
-      : action.name === 'dragAt'
-        ? describePlaced(action.to.under, action.to, redaction)
-        : undefined;
+  const [targetNode, targetPlace] =
+    'node' in action ? [action.node, action] : 'point' in action ? [action.under, action] : 'from' in action ? [action.from.under, action.from] : [];
+  const [destinationNode, destinationPlace] =
+    action.name === 'drag' ? [action.destination.node, action.destination] : 'to' in action ? [action.to.under, action.to] : [];
+  const target = targetPlace === undefined ? undefined : describePlaced(targetNode, targetPlace, redaction);
+  const destination = destinationPlace === undefined ? undefined : describePlaced(destinationNode, destinationPlace, redaction);
+  // Compared as replay compares keys: a secret past the cut leaves the key, and so the twins counted on it, as they were.
+  const regrouped = [targetPlace, destinationPlace].some(
+    (place) => place?.within !== undefined && withinKey(redaction.redact(place.within)) !== withinKey(place.within),
+  );
   const where = describeForSummary(target);
   const safe = (value: string) => quote(redaction.redact(sanitizeText(value)));
   const prose = (() => {
@@ -328,10 +355,11 @@ export function describeAction(action: RecordableAction, redaction: NodeRedactio
         const at = `${POINT_ACTION_PROSE[action.name]} the point (${String(action.point.x)}, ${String(action.point.y)})`;
         return target === undefined ? at : `${at} on ${where}`;
       }
-      case 'dragAt': {
+      case 'dragAt':
+      case 'swipeAt': {
         const { point: start } = action.from;
         const { point: end } = action.to;
-        const from = `drag from the point (${String(start.x)}, ${String(start.y)})${target === undefined ? '' : ` on ${where}`}`;
+        const from = `${action.name === 'dragAt' ? 'drag' : 'swipe'} from the point (${String(start.x)}, ${String(start.y)})${target === undefined ? '' : ` on ${where}`}`;
         const to = `the point (${String(end.x)}, ${String(end.y)})${destination === undefined ? '' : ` on ${describeForSummary(destination)}`}`;
         return `${from} to ${to}`;
       }
@@ -341,6 +369,7 @@ export function describeAction(action: RecordableAction, redaction: NodeRedactio
     target,
     summary: bound(prose, MAX_TRACE_SUMMARY_CHARS),
     ...(destination === undefined ? {} : { destination }),
+    ...(regrouped ? { regrouped } : {}),
   };
 }
 
@@ -356,7 +385,7 @@ function describePlaced(
   if (described === undefined) return undefined;
   return {
     ...described,
-    ...(placement.within === undefined ? {} : { within: bound(redaction.redact(placement.within), MAX_WITHIN_CHARS) }),
+    ...(placement.within === undefined ? {} : { within: withinKey(redaction.redact(placement.within)) }),
     ...(placement.position === undefined ? {} : { position: placement.position }),
     ...(placement.twinsWithoutTestId === undefined ? {} : { twinsWithoutTestId: placement.twinsWithoutTestId }),
     ...(placement.countedOnEarlierLook === undefined ? {} : { countedOnEarlierLook: placement.countedOnEarlierLook }),

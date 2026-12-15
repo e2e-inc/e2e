@@ -1,8 +1,9 @@
 ---
 title: API
-description: Check your API with the request fixture and value matchers, in the same files and run as UI tests.
+description: "Test HTTP APIs with the request fixture and value matchers, in the same files, run, and report as your UI tests, with no model calls."
 "og:image": "https://e2e.com/docs/images/og/api-testing.png?v=bd427bf4fd"
 "twitter:image": "https://e2e.com/docs/images/og/api-testing.png?v=bd427bf4fd"
+keywords: [HTTP, REST, request]
 ---
 
 API tests use the [`request`](/reference/request) fixture and value matchers
@@ -51,37 +52,48 @@ matcher passes.
 
 `request` does not send the browser's cookies. To call the API as the user
 the test signed in, send the cookies the browser holds for that URL in a
-header. `browser` needs a web target:
+header. `context.cookies()` needs a web target:
 
 ```ts title="tests/orders-api.e2e.ts"
 import { expect } from 'e2e';
 import { test } from '@e2e-dev/web';
 
-test('lists my orders', async ({ app, browser, request }) => {
-  await app.open('/sign-in');
+test('lists my orders', async ({ context, request, screen }) => {
+  await screen.navigate('/sign-in');
   // ...sign in through the UI...
-  const cookies = await browser.cookies('/api/orders');
+  const cookies = await context.cookies('/api/orders');
   const headers = { cookie: cookies.map((c) => `${c.name}=${c.value}`).join('; ') };
   expect(await request.get('/api/orders', { headers })).toBeOK();
 });
 ```
 
-[`browser.cookies(url)`](/reference/web#cookies) returns only the cookies
+[`context.cookies(url)`](/reference/web#cookies) returns only the cookies
 the browser would send to that URL, so another site's, such as a sign-in
 provider's, stay out of the header. Without a URL it returns every cookie
 of the browser.
 
 ## Without a browser
 
-On a web target, an API test still opens a browser context. If you want
-pure API tests with no browser overhead, omit the engine on the target and
-pass an absolute URL from an environment variable:
+On a web target, an API test still opens a browser context. To run API
+tests without a browser, use a target with an engine that drives nothing:
+
+```ts title="e2e.config.ts"
+import type { E2EConfig } from 'e2e';
+import { defineEngine } from 'e2e/engine';
+
+const empty = defineEngine({ name: 'empty', version: '1.0.0', platform: 'none' });
+
+export default {
+  targets: [{ name: 'api', engine: empty }],
+} satisfies E2EConfig;
+```
+
+This target has no app to open. Pass an absolute URL to `request`, for
+example from an environment variable:
 
 ```ts
 const response = await request.get(`${process.env.API_URL}/api/users`);
 ```
-
-`e2e init` can scaffold an engine-free target for you.
 
 ## Next
 

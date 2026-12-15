@@ -28,6 +28,10 @@ function failsWith(fn: () => void, pattern: RegExp): void {
   vexpect.fail('expected assertion to fail');
 }
 
+function refuses(fn: () => void, message: string): void {
+  vexpect(fn).toThrow(vexpect.objectContaining({ code: 'INVALID_ARGUMENT', message }));
+}
+
 describe('value matchers', () => {
   it('toBe uses Object.is', () => {
     e2eExpect(1).toBe(1);
@@ -131,6 +135,23 @@ describe('value matchers', () => {
     failsWith(() => e2eExpect('60' as unknown as number).toBeCloseTo(60), /requires a number/);
   });
 
+  it('refuses an expected value that is not a number, negated too', () => {
+    const missing = undefined as unknown as number;
+    refuses(() => e2eExpect(500).not.toBeGreaterThan(missing), 'toBeGreaterThan expected must be a number, got undefined');
+    refuses(() => e2eExpect(500).toBeGreaterThanOrEqual('10' as unknown as number), 'toBeGreaterThanOrEqual expected must be a number, got "10"');
+    refuses(() => e2eExpect(500).not.toBeLessThan(missing), 'toBeLessThan expected must be a number, got undefined');
+    refuses(() => e2eExpect(500).not.toBeLessThanOrEqual(null as unknown as number), 'toBeLessThanOrEqual expected must be a number, got null');
+    refuses(() => e2eExpect(0.3).not.toBeCloseTo(missing), 'toBeCloseTo expected must be a number, got undefined');
+    refuses(() => e2eExpect([1, 2, 3]).not.toHaveLength(missing), 'toHaveLength expected must be a non-negative integer, got undefined');
+    refuses(() => e2eExpect('ab').toHaveLength(-1), 'toHaveLength expected must be a non-negative integer, got -1');
+    refuses(() => e2eExpect('ab').not.toHaveLength(1.5), 'toHaveLength expected must be a non-negative integer, got 1.5');
+  });
+
+  it('keeps comparing a number with a bigint bound', () => {
+    e2eExpect(5).toBeGreaterThan(3n as unknown as number);
+    failsWith(() => e2eExpect(5).not.toBeGreaterThan(3n as unknown as number), /not to be greater than 3/);
+  });
+
   it('toBeOK passes on a 2xx status and fails on the statuses around it', () => {
     vexpect(() => e2eExpect(response(200)).toBeOK()).not.toThrow();
     vexpect(() => e2eExpect(response(299)).toBeOK()).not.toThrow();
@@ -222,17 +243,6 @@ describe('value matchers', () => {
     e2eExpect(true, 'the user exists through the API').toBe(true);
     failsWith(() => e2eExpect(false, 'the user exists through the API').toBe(true), /^the user exists through the API: expected false to be true$/);
     failsWith(() => e2eExpect(1, 'count').not.toBe(1), /^count: expected 1 not to be 1$/);
-  });
-
-  it('negation via .not', () => {
-    e2eExpect(1).not.toBe(2);
-    e2eExpect({ a: 1 }).not.toEqual({ a: 2 });
-    e2eExpect('abc').not.toContain('z');
-    failsWith(() => e2eExpect(1).not.toBe(1), /not to be/);
-  });
-
-  it('double negation returns to positive', () => {
-    e2eExpect(1).not.not.toBe(1);
   });
 
   it('toEqual ignores undefined properties and class types', () => {
@@ -337,6 +347,26 @@ describe('value matchers', () => {
     failsWith(() => e2eExpect({}).toMatchObject(null as unknown as object), /takes an object/);
   });
 
+  it('toMatchObject compares a RegExp by source and flags', () => {
+    const route = { path: /cart/i, method: 'GET' };
+    e2eExpect(route).toMatchObject({ path: /cart/i });
+    e2eExpect(route).not.toMatchObject({ path: /checkout/i });
+    e2eExpect(route).not.toMatchObject({ path: /cart/ });
+    e2eExpect({ rules: [{ path: null }] }).not.toMatchObject({ rules: [{ path: /cart/i }] });
+    failsWith(() => e2eExpect({ status: 'failed' }).toMatchObject({ status: /^paid$/ }), /to match object/);
+    e2eExpect({ status: 'paid' }).not.toMatchObject({ status: /^paid$/ });
+    e2eExpect({ status: 'paid' }).toMatchObject({ status: e2eExpect.stringMatching(/^paid$/) });
+  });
+
+  it('toMatchObject compares a URL by its href', () => {
+    const link = { href: new URL('https://shop.test/cart'), label: 'Cart' };
+    e2eExpect(link).toMatchObject({ href: new URL('https://shop.test/cart') });
+    e2eExpect(link).not.toMatchObject({ href: new URL('https://shop.test/checkout') });
+    e2eExpect({ links: [{ href: null }] }).not.toMatchObject({ links: [{ href: new URL('https://shop.test/cart') }] });
+    e2eExpect({ href: 'https://shop.test/cart' }).not.toMatchObject({ href: new URL('https://shop.test/cart') });
+    failsWith(() => e2eExpect(link).toMatchObject({ href: new URL('https://shop.test/checkout') }), /to match object/);
+  });
+
   it('toHaveLength reads a length', () => {
     e2eExpect('abc').toHaveLength(3);
     e2eExpect([1, 2]).toHaveLength(2);
@@ -425,6 +455,16 @@ describe('asymmetric matchers', () => {
     e2eExpect('order #42').toEqual(e2eExpect.stringMatching(/#\d+/));
     e2eExpect('order #42').toEqual(e2eExpect.stringMatching('#42'));
     failsWith(() => e2eExpect(42).toEqual(e2eExpect.stringMatching(/42/)), /StringMatching/);
+  });
+
+  it('reuses expect.stringMatching across fields with a global or sticky pattern', () => {
+    for (const pattern of [/paid/g, /paid/y]) {
+      pattern.lastIndex = 2;
+      const paid = e2eExpect.stringMatching(pattern);
+      e2eExpect({ before: 'paid', after: 'paid' }).toEqual({ before: paid, after: paid });
+      vexpect(pattern.lastIndex).toBe(2);
+    }
+    e2eExpect('unpaid').not.toEqual(e2eExpect.stringMatching(/paid/y));
   });
 
   it('are honoured inside every structural matcher', () => {

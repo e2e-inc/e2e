@@ -1,6 +1,6 @@
 ---
 title: Community packages
-description: Find third-party packages that extend e2e and submit an integration.
+description: "Find third-party tools, engines, and reporters that extend e2e, and submit your own community package or integration."
 ---
 
 Community packages extend e2e with tools, engines, and reporters. Their maintainers, not the e2e core team, maintain and support them. A listing is not an endorsement.
@@ -16,6 +16,18 @@ Runs [CIGE](https://www.amazon.science/publications/cige-an-agentic-ai-test-case
 Maintainer: [Vivek Krishna](https://github.com/vivekkrishna). Version `0.1.0` declares `e2e >=0.21.0 <1`.
 
 [npm](https://www.npmjs.com/package/e2e-cige) · [Repository and setup](https://github.com/vivekkrishna/cige)
+
+### `e2e-cost`
+
+A reporter that reads each agent step's model usage and replay cache outcome from `report.json`, keeps a history across runs, and writes a report of AI cost per test and step, the `agent.act` replay rate, and steps that keep missing the cache. Each finding comes with a suggested fix. Includes an `e2e-cost analyze` CLI for saved reports.
+
+```ts
+reporters: ['list', costReporter({ runsPerDay: 30 })],
+```
+
+Maintainer: [Pratik Mahalle](https://github.com/pratik-mahalle). Version `0.1.1`, published December 9, 2026, declares `e2e >=0.26.0 <1`.
+
+[npm](https://www.npmjs.com/package/e2e-cost) · [Repository and setup](https://github.com/pratik-mahalle/e2e-cost)
 
 ### `@appduct/e2e`
 

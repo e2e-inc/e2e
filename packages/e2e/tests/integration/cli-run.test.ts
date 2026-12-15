@@ -30,7 +30,7 @@ import { createFakeEngine, FAKE_APP } from '../../helpers/fake-engine.ts';
 
 export default {
   tests: 'tests/**/*.e2e.ts',
-  targets: [{ name: 'fake', platform: 'fake', engine: createFakeEngine(${behavior}).engine, app: FAKE_APP }],
+  targets: [{ name: 'fake', engine: createFakeEngine(${behavior}).engine, app: FAKE_APP }],
   workers: 1,
   cache: 'off',${extra}
 } satisfies E2EConfig;
@@ -86,7 +86,7 @@ describe('the run command through the CLI', () => {
     const shared = (name: string, body: string) =>
       `import { test } from 'e2e';\ntest('${name}', { session: 'member' }, async () => { ${body} });\n`;
     const fixtureProject = fixture({
-      'e2e.config.ts': fakeConfig('{ state: true }', `secrets: { token: '${token}' },`),
+      'e2e.config.ts': fakeConfig('{ storage: true }', `secrets: { token: '${token}' },`),
       'tests/a.e2e.ts': shared('a', ''),
       'tests/b.e2e.ts': shared('b', `throw new Error('other shard consumer failed: ${token}')`),
       'tests/auth.setup.e2e.ts': `import { existsSync } from 'node:fs';
@@ -135,6 +135,67 @@ test('x', async () => { if (!existsSync('x-ready')) throw new Error('x failed');
     expect(folded.run.results.map((row) => [row.titlePath.at(-1), row.status, row.attempts.length])).toEqual([['x', 'flaky', 3]]);
   });
 
+  it('names the CI run on a report the config failed to load, without a provider key it quotes', () => {
+    const key = 'gw-ci-name-key-5f3a9c';
+    const ran = cli({ 'e2e.config.ts': 'export default { targets: [] };\n' }, ['run', '--reporter', 'json'], {
+      CI: 'true', GITHUB_ACTIONS: '', GITLAB_CI: 'true', CI_PIPELINE_ID: '991', CI_JOB_NAME: `e2e ${key}`,
+      CI_PIPELINE_URL: `https://ci.example/p/991?token=${key}`, CI_MERGE_REQUEST_IID: '', AI_GATEWAY_API_KEY: key,
+    });
+    expect(ran.exitCode, ran.output).toBe(2);
+    const report = JSON.parse(ran.stdout) as Report1Document;
+    assertValidReport(report);
+    expect(report.run.errors[0]).toMatchObject({ phase: 'config' });
+    expect(report.run.ci).toMatchObject({ provider: 'gitlab', runId: '991' });
+    expect(report.run.ci?.job).toMatch(/^e2e /);
+    expect(ran.output).not.toContain(key);
+  });
+
+  it('lists tests without loading the worker executor', () => {
+    const hook = `import { registerHooks } from 'node:module';
+registerHooks({ load(url, context, next) {
+  if (url.endsWith('/dist/run/execute.js')) throw new Error('loaded the executor while listing');
+  return next(url, context);
+} });
+`;
+    const listed = cli(
+      { 'e2e.config.ts': fakeConfig(), 'tests/one.e2e.ts': test('listed') },
+      ['list'],
+      { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(hook)}` },
+    );
+    expect(listed.exitCode, listed.output).toBe(0);
+    expect(listed.stdout).toContain('listed');
+  });
+
+  it('bounds worker semi-spaces on large hosts and respects NODE_OPTIONS', () => {
+    const project = fixture({
+      'e2e.config.ts': fakeConfig(),
+      'memory.mjs': `import os from 'node:os';
+import { syncBuiltinESMExports } from 'node:module';
+os.totalmem = () => Number(process.env.HOST_GIB) * 1024 ** 3;
+syncBuiltinESMExports();
+process.constrainedMemory = () => Number(process.env.LIMIT_GIB) * 1024 ** 3;
+`,
+      'tests/args.e2e.ts': `import { writeFileSync } from 'node:fs';
+import { test } from 'e2e';
+test('records worker flags', () => writeFileSync('flags', process.execArgv.join(' ')));
+`,
+    });
+    const flags = (hostGiB: number, limitGiB: number, options = '') => {
+      const run = rerun(project, ['run'], {
+        NODE_OPTIONS: `--import=./memory.mjs ${options}`,
+        HOST_GIB: String(hostGiB),
+        LIMIT_GIB: String(limitGiB),
+      });
+      expect(run.exitCode, run.output).toBe(0);
+      return readFileSync(path.join(project.dir, 'flags'), 'utf8');
+    };
+    expect(flags(8, 0)).toContain('--max-semi-space-size=8');
+    expect(flags(8, 1)).not.toContain('--max-semi-space-size');
+    expect(flags(8, 2)).toContain('--max-semi-space-size=8');
+    expect(flags(1, 8)).not.toContain('--max-semi-space-size');
+    expect(flags(8, 0, '--max-semi-space-size=16')).not.toContain('--max-semi-space-size');
+  });
+
   it('exits 3 when a worker dies under a test', () => {
     const { project, exitCode } = cli(
       { 'e2e.config.ts': fakeConfig(), 'tests/crash.e2e.ts': test('crashes the worker', 'process.exit(7);') },
@@ -148,7 +209,7 @@ test('x', async () => { if (!existsSync('x-ready')) throw new Error('x failed');
 
   it('splits one selection into shards that cover every test once, each with the setup its tests need', () => {
     const files: Record<string, string> = {
-      'e2e.config.ts': fakeConfig('{ state: true }'),
+      'e2e.config.ts': fakeConfig('{ storage: true }'),
       'tests/auth.setup.e2e.ts': `import { test } from 'e2e';\ntest.setup('sign in', { sessions: ['member'] }, async ({ app, session }) => {\n  await app.open();\n  await session.save('member');\n});\n`,
     };
     for (const name of ['a', 'b', 'c', 'd', 'e']) {
@@ -314,14 +375,14 @@ test('fails once', async ({ app }) => {
     expect(reportOf(project).run.exitCode).toBe(0);
     expect(rerun(project, ['run', 'tests/fail.e2e.ts']).exitCode).toBe(1);
     const listed = rerun(project, ['list']);
-    expect(listed.exitCode).toBe(0);
+    expect(listed.exitCode, listed.output).toBe(0);
     expect(listed.output).toContain('passes');
   });
 
   it('exits 3 when a passed test failed its cleanup and the config leaves a timer open', () => {
     const { exitCode } = cli(
       {
-        'e2e.config.ts': fakeConfig("{ onEndAttempt() { throw new Error('cleanup failed'); } }") + openTimer,
+        'e2e.config.ts': fakeConfig("{ onClose() { throw new Error('cleanup failed'); } }") + openTimer,
         'tests/pass.e2e.ts': test('passes'),
       },
       ['run'],
@@ -417,6 +478,42 @@ test('second', () => { console.log('test log'); });
   });
 });
 
+function exploreConfig(log: string, settings: string): string {
+  return `import { json } from 'e2e/reporters';
+import { extracted, installFakeModel } from '../../helpers/fake-model.ts';
+import { installFakeLoopModel } from '../../helpers/fake-loop-model.ts';
+${log}
+let plans = 0;
+` + fakeConfig('{}', `
+  agents: { default: {
+    model: installFakeLoopModel(() => [{ toolName: 'complete_step', input: { status: 'passed', summary: 'Checked the app.' } }]),
+    judge: installFakeModel(() => extracted(++plans === 1
+      ? { decision: 'step', title: 'Home', instruction: 'Check the home screen', summary: '' }
+      : { decision: 'finish', title: '', instruction: '', summary: 'The home screen passed its check.' })),
+  } },
+  ${settings}
+`);
+}
+
+it.each([
+  { source: 'CLI', configured: "'list'", flags: ['--reporter', 'json'] },
+  { source: 'config', configured: 'json()', flags: [] },
+])('writes only the JSON report to stdout during explore ($source reporter selection)', ({ configured, flags }) => {
+  const config = exploreConfig(
+    "console.log('loading config: fixture-token');",
+    `secrets: { token: 'fixture-token' },
+    reporters: [${configured}, { name: 'audit', onSummary() { console.log('audit summary'); } }],`,
+  );
+  const { exitCode, stdout, stderr } = cli({ 'e2e.config.ts': config }, ['explore', 'Check the app', ...flags]);
+  expect(exitCode, stderr).toBe(0);
+  const report = JSON.parse(stdout) as Report1Document;
+  assertValidReport(report);
+  expect(report.run.explore?.ended).toBe('finished');
+  expect(stderr).toMatch(/^loading config: <secret:token>$/mu);
+  expect(stderr).toMatch(/^audit summary$/mu);
+  expect(stdout + stderr).not.toContain('fixture-token');
+});
+
 describe('fixture rules through the CLI', () => {
   const SUPPORT = `import { test as base } from 'e2e';
 
@@ -429,7 +526,7 @@ export const test = base.extend<{ workspace: string }>({
 
   /** The run's one error for `files`, through `e2e run`. */
   function collectionError(files: Record<string, string>): string {
-    const ran = cli({ 'e2e.config.ts': fakeConfig('{ fixtures: true }'), 'tests/support.ts': SUPPORT, ...files }, ['run', '--reporter', 'json']);
+    const ran = cli({ 'e2e.config.ts': fakeConfig('{ gadget: true }'), 'tests/support.ts': SUPPORT, ...files }, ['run', '--reporter', 'json']);
     expect(ran.exitCode).toBe(2);
     const report = JSON.parse(ran.stdout) as Report1Document;
     assertValidReport(report);
@@ -446,30 +543,20 @@ export const test = base.extend<{ workspace: string }>({
     expect(collectionError({ 'tests/a.e2e.ts': `${header}test.describe('group', () => {\n  test.afterEach(async ({ workspace, ...rest }) => void [workspace, rest]);\n  test('one', () => {});\n});\n` })).toMatch(
       /^tests\/a\.e2e\.ts:4: afterEach hook takes the rest property "\.\.\.rest"/,
     );
-    expect(collectionError({ 'tests/a.e2e.ts': `${header}test('one', () => {});\n\ntest('typo', async ({ workspce }) => void workspce);\n` })).toMatch(
-      /^tests\/a\.e2e\.ts:5: test "typo" names "workspce": target "fake" has no "workspce" fixture; available: agent, app, gadget, platform, request, screen, services, session, workspace \(engine fake contributes gadget\); did you mean "workspace"\?$/,
+    expect(collectionError({ 'tests/a.e2e.ts': `${header}test('one', () => {});\n\ntest.afterAll(({ workspce }) => void workspce);\n` })).toMatch(
+      /^tests\/a\.e2e\.ts:5: afterAll hook names "workspce": target "fake" has no "workspce" fixture; available: agent, app, browser, context, device, platform, request, screen, services, session, workspace; did you mean "workspace"\?$/,
     );
-    expect(collectionError({ 'tests/a.e2e.ts': `${header}test.beforeAll(({ platform }) => void platform);\n\ntest.beforeAll(({ gadget }) => void gadget);\ntest('one', () => {});\n` })).toMatch(
-      /^tests\/a\.e2e\.ts:5: beforeAll hook names "gadget", a test fixture on target "fake"/,
+    expect(collectionError({ 'tests/a.e2e.ts': `${header}test.beforeAll(({ platform }) => void platform);\n\ntest.beforeAll(({ app }) => void app);\ntest('one', () => {});\n` })).toMatch(
+      /^tests\/a\.e2e\.ts:5: beforeAll hook names "app", a test fixture on target "fake"/,
     );
     // Declared in a module the test file imports: the error points there.
     const cyclic = `import { test as base } from 'e2e';\n\nexport const test = base.extend({\n  a: async ({ b }, use) => use(b),\n  b: async ({ a }, use) => use(a),\n});\n`;
     expect(collectionError({ 'tests/cyclic.ts': cyclic, 'tests/a.e2e.ts': `import { test } from './cyclic.ts';\ntest('one', () => {});\n` })).toMatch(
       /^tests\/cyclic\.ts:3: fixtures depend on each other in a cycle: "a" -> "b" -> "a"/,
     );
-    const late = `import { test as base } from 'e2e';\n\nexport const test = base\n  .extend({\n    early: async ({ gadget, nope }, use) => use(String(gadget) + String(nope)),\n  });\n`;
+    const late = `import { test as base } from 'e2e';\n\nexport const test = base\n  .extend({\n    early: [async ({ platform, nope }, use) => use(String(platform) + String(nope)), { scope: 'worker' }],\n  });\n`;
     expect(collectionError({ 'tests/late.ts': late, 'tests/a.e2e.ts': `import { test } from './late.ts';\ntest('unused is fine', () => {});\ntest('one', ({ early }) => void early);\n` })).toMatch(
-      /^tests\/late\.ts:\d: fixture "early" names "nope": target "fake" has no "nope" fixture/,
+      /^tests\/late\.ts:\d: worker fixture "early" names "nope": no fixture is called "nope"/,
     );
-  });
-
-  it('lists a file whose fixture names a target does not have while no test there uses it', () => {
-    const late = `import { test as base } from 'e2e';\n\nexport const test = base.extend({\n  early: async ({ nope }, use) => use(String(nope)),\n});\n`;
-    const listed = cli(
-      { 'e2e.config.ts': fakeConfig(), 'tests/late.ts': late, 'tests/a.e2e.ts': `import { test } from './late.ts';\ntest('unused is fine', () => {});\ntest('elsewhere', { platforms: ['other'] }, ({ early }) => void early);\n` },
-      ['list'],
-    );
-    expect(listed.exitCode).toBe(0);
-    expect(listed.stdout).toContain('unused is fine');
   });
 });

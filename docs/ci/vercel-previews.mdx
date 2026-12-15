@@ -1,6 +1,6 @@
 ---
 title: Vercel Previews
-description: Test Vercel preview and production deployments with GitHub Actions, and hold production releases until e2e passes.
+description: "Test every Vercel preview and production deployment with e2e and GitHub Actions, and hold a production release until the end-to-end tests pass."
 ---
 
 import { SetupPrompt } from '../snippets/setup-prompt-card.jsx';
@@ -72,7 +72,7 @@ export default {
 } satisfies E2EConfig;
 ```
 
-Use `app.open('/')` in tests so navigation follows the configured URL.
+Use `screen.navigate('/')` in tests so navigation follows the configured URL.
 
 ### Enable events and deployment access
 

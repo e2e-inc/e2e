@@ -11,8 +11,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { crc32 } from 'node:zlib';
-import type { Device } from '@e2e-dev/mobile';
-import type { Agent, AgentParam, App, Screen } from 'e2e';
+import type { MobileContext } from '@e2e-dev/mobile';
+import type { Agent, AgentParam, Screen } from 'e2e';
 import { credentials } from 'e2e';
 import { expect, openScenario, test } from '../tests/fixtures.ts';
 
@@ -32,13 +32,20 @@ interface Scenario {
   /** A step budget above the default, for a flow that legitimately needs more actions. */
   readonly maxSteps?: number;
   /**
+   * The act cannot replay whole: it types a value it reads off the screen,
+   * which records as a gap.
+   * `--strict-cache` fails such a step, so the test carries the `live` tag
+   * and CI runs it with the model in a pass of its own.
+   */
+  readonly live?: true;
+  /**
    * The screen's tree is merged or hidden on purpose, so the success message
    * never enters it: the goal tells the model the screen lists nothing and
    * success is judged from a screenshot.
    */
   readonly pixels?: true;
   /** Puts the device in the state the scenario expects before it opens. */
-  readonly prepare?: (fixtures: { device: Device; platform: string }) => void | Promise<void>;
+  readonly prepare?: (fixtures: { device: MobileContext; platform: string }) => void | Promise<void>;
   /** Values the goal refers to; a `Secret` is filled by the runner, never shown to the model. */
   readonly params?: () => Readonly<Record<string, AgentParam>>;
 }
@@ -47,7 +54,7 @@ interface Scenario {
  * A reused simulator keeps an earlier grant, and the recorded Allow tap then
  * has no button. CI's Android emulator starts without the grant.
  */
-async function resetMicrophonePermission({ device, platform }: { device: Device; platform: string }): Promise<void> {
+async function resetMicrophonePermission({ device, platform }: { device: MobileContext; platform: string }): Promise<void> {
   if (platform === 'ios') await device.setPermission('microphone', 'reset');
 }
 
@@ -203,6 +210,7 @@ const SCENARIOS: readonly Scenario[] = [
     goal: 'complete the flow the screen describes until it says Access granted',
     success: 'Access granted',
     pixels: true,
+    live: true,
   },
   {
     name: 'Vision Only',
@@ -212,15 +220,14 @@ const SCENARIOS: readonly Scenario[] = [
   },
   {
     // The card is a plain View the tree does not list, so the swipe goes
-    // through the device tool pack, a gap in the recording: replay performs
-    // the long press and hands the swipe and the double tap to the model.
+    // between two points of a screenshot (swipe_at), recorded inside the
+    // node under each and replayed with the long press and the double tap.
     name: 'Gestures',
     goal: 'long-press the first target, swipe the card left, then double-tap the last target',
     success: 'All gestures completed',
   },
-  // "Scroll up" names the grammar verb the recording replays; a free-form
-  // swipe from the device tool pack is a gap in the trace, and the model
-  // reached for it when told to pull.
+  // "Scroll up" names the grammar verb that pulls the list down; told to
+  // pull, the model reached for a free-form swipe.
   {
     name: 'Async States',
     goal: 'wait for the screen to load, scroll up on the reward area to refresh it, then claim the reward',
@@ -260,6 +267,7 @@ const SCENARIOS: readonly Scenario[] = [
     goal: 'log in with the email and password the screen shows as a hint',
     success: 'Logged in successfully',
     pixels: true,
+    live: true,
   },
   {
     name: 'Sticky Chrome Target',
@@ -270,6 +278,7 @@ const SCENARIOS: readonly Scenario[] = [
     name: 'WebView Accessibility',
     goal: 'read the coupon code inside the web view, enter it in the web form, accept the terms, and apply it',
     success: 'Coupon applied',
+    live: true,
   },
   {
     name: 'Permission Prompt',
@@ -348,11 +357,11 @@ const SCENARIOS: readonly Scenario[] = [
 
 async function complete(
   scenario: Scenario,
-  { agent, app, device, platform, screen }: { agent: Agent; app: App; device: Device; platform: string; screen: Screen },
+  { agent, context, platform, screen }: { agent: Agent; context: MobileContext; platform: string; screen: Screen },
 ): Promise<void> {
   if (platform === 'ios') setSimulatorLocale();
-  await scenario.prepare?.({ device, platform });
-  await openScenario({ app, device, screen }, scenario.name);
+  await scenario.prepare?.({ device: context, platform });
+  await openScenario(context, scenario.name);
   const instruction = scenario.pixels === true
     ? `Complete this scenario as the screen instructs: ${scenario.goal}. The screen lists nothing useful; take a screenshot and work from it.`
     : `Complete this scenario as the screen instructs: ${scenario.goal}`;
@@ -373,10 +382,10 @@ for (const scenario of SCENARIOS) {
   test(
     `act completes ${scenario.name}`,
     {
-      tags: [scenario.name],
+      tags: [scenario.name, ...(scenario.live === true ? ['live'] : [])],
       ...(scenario.gap === undefined ? {} : { skip: scenario.gap }),
       ...(scenario.platforms === undefined ? {} : { platforms: scenario.platforms }),
     },
-    ({ agent, app, device, platform, screen }) => complete(scenario, { agent, app, device, platform, screen }),
+    ({ agent, context, platform, screen }) => complete(scenario, { agent, context, platform, screen }),
   );
 }

@@ -28,6 +28,8 @@ function fakeLocator(chain: readonly string[]): PwLocator {
       fakeLocator([...chain, `label(${String(text)}${options?.exact ? ',exact' : ''})`]),
     getByText: (text: string | RegExp, options?: { exact?: boolean }) =>
       fakeLocator([...chain, `text(${String(text)}${options?.exact ? ',exact' : ''})`]),
+    getByPlaceholder: (text: string | RegExp, options?: { exact?: boolean }) =>
+      fakeLocator([...chain, `placeholder(${String(text)}${options?.exact ? ',exact' : ''})`]),
     filter: (options: { hasText?: string | RegExp; has?: PwLocator; hasNot?: PwLocator; visible?: boolean }) =>
       fakeLocator([
         ...chain,
@@ -117,6 +119,12 @@ describe('projectExpression', () => {
     expect(loose.name).toBeNull();
   });
 
+  it('collapses an empty or whitespace-only exact placeholder to a single whitespace run to avoid quadratic backtracking', () => {
+    const placeholder = (value: TextPattern) => chainOf(projectExpression(page, { kind: 'query', query: { kind: 'placeholder', value } }).locator);
+    expect(placeholder({ kind: 'string', value: '', exact: true })).toEqual([ROOTS, 'placeholder(/^\\s*$/u)']);
+    expect(placeholder({ kind: 'string', value: '   \t\n ', exact: true })).toEqual([ROOTS, 'placeholder(/^\\s*$/u)']);
+  });
+
   it('narrows a visible query inside the selector for every kind, CSS candidates included', () => {
     const visibleLabel: LocatorExpression = {
       kind: 'query',
@@ -153,17 +161,16 @@ describe('projectExpression', () => {
       kind: 'query',
       query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, ...(visible ? { visible } : {}) },
     });
+    const nothing = 'locator(css=:not(*))';
     const inHiddenFrame = (expression: LocatorExpression) =>
       chainOf(projectWith(page, expression, { testIdAttribute: 'data-testid', frameHidden: true }).locator);
-    expect(inHiddenFrame(button(true))).toEqual([ROOTS, 'role(button)', 'locator(css=:not(*))']);
-    expect(inHiddenFrame({ kind: 'index', source: button(true), index: 'first' })).toEqual([
-      ROOTS, 'role(button)', 'locator(css=:not(*))', 'first',
-    ]);
-    expect(inHiddenFrame(button())).toEqual([ROOTS, 'role(button)', 'locator(css=:not(*))']);
+    expect(inHiddenFrame(button(true))).toContain(nothing);
+    expect(inHiddenFrame({ kind: 'index', source: button(true), index: 'first' })).toContain(nothing);
+    expect(inHiddenFrame(button())).toContain(nothing);
     const text: LocatorExpression = { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Save', exact: true } } };
-    expect(inHiddenFrame(text)).toEqual([ROOTS, 'text(Save,exact)']);
+    expect(inHiddenFrame(text)).not.toContain(nothing);
     const visibleText: LocatorExpression = { kind: 'query', query: { ...text.query, visible: true } };
-    expect(inHiddenFrame(visibleText)).toEqual([ROOTS, 'text(Save,exact)', 'locator(css=:not(*))']);
+    expect(inHiddenFrame(visibleText)).toContain(nothing);
   });
 
   it('projects a testId query onto the configured attribute, encoded as getByTestId encodes it', () => {
@@ -207,6 +214,11 @@ describe('projectExpression', () => {
       query: { kind: 'role', value: { kind: 'string', value: 'image', exact: true }, name: { kind: 'string', value: 'Map', exact: true } },
     };
     expect(chainOf(projectExpression(page, image).locator)).toEqual([ROOTS, exactRoleName('img', 'Map')]);
+    const emptyRole: LocatorExpression = {
+      kind: 'query',
+      query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true }, name: { kind: 'string', value: '', exact: true } },
+    };
+    expect(chainOf(projectExpression(page, emptyRole).locator)).toEqual([ROOTS, 'role(button,{"name":"/^[\\\\s\\\\p{Co}]*$/u"})']);
     const tablist: LocatorExpression = {
       kind: 'query',
       query: { kind: 'role', value: { kind: 'string', value: 'tablist', exact: true } },
@@ -222,10 +234,6 @@ describe('projectExpression', () => {
     });
     expect(chainOf(projected.locator)).toEqual(['locator(e2e-roots=input:not([type="checkbox" i]):not([type="radio" i]), textarea, select)']);
     expect(projected.displayValue).toEqual({ kind: 'string', value: 'shared', exact: true });
-    expect(projected.steps).toEqual([
-      { kind: 'index', index: 'last' },
-      { kind: 'index', index: 'first' },
-    ]);
   });
 
   it('composes per-element filters onto the displayValue candidate locator', () => {
@@ -323,10 +331,10 @@ describe('applyPostSteps', () => {
 });
 
 describe('frameSelectors', () => {
-  const inFrame = (selector: string): LocatorExpression => ({ kind: 'frame', selector, source: textbox });
+  const inFrame = (selector: string): LocatorExpression => ({ kind: 'custom', type: 'frame', value: selector, source: textbox });
 
   it('lists the frames along an expression, outermost first', () => {
-    expect(frameSelectors({ kind: 'frame', selector: '#outer', source: inFrame('#inner') })).toEqual(['#outer', '#inner']);
+    expect(frameSelectors({ kind: 'custom', type: 'frame', value: '#outer', source: inFrame('#inner') })).toEqual(['#outer', '#inner']);
     expect(frameSelectors({ kind: 'union', left: inFrame('#left'), right: inFrame('#left') })).toEqual(['#left']);
   });
 

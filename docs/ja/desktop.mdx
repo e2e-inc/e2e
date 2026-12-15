@@ -1,13 +1,24 @@
 ---
 title: デスクトップ
-description: アクセシビリティツリーを通じて、macOS のネイティブデスクトップアプリをテストします。
+description: "@e2e-dev/desktop を使って、Web テストと同じ API でアクセシビリティツリー経由でネイティブ macOS または Windows デスクトップアプリを読み取り、操作してテストします。"
+keywords: [macOS, Mac, Windows, native app]
 ---
 
-`@e2e-dev/desktop` はネイティブデスクトップアプリでテストを実行します。[agent-desktop](https://github.com/vercel-labs/agent-desktop) を使い、OS のアクセシビリティツリーを通じてアプリを読み取り、操作します。ブラウザテストと同じ `agent`、`screen`、`expect` API を使えます。
+`@e2e-dev/desktop` はネイティブデスクトップアプリ上でテストを実行します。テストプロセス内で動作する
+ネイティブドライバーを使い、OS のアクセシビリティツリー経由でアプリを読み取り、操作します。テストには
+ブラウザテストと同じ `agent`、`screen`、`expect` API を使います。
 
-<Note>
-  デスクトップエンジンはプロトタイプで、macOS のみで動作します。デスクトップターゲットを含む設定は Windows と Linux でも読み込めます。`--target` で他のターゲットを選べば、それらを実行できます。デスクトップターゲットを含む実行は、テスト開始前に停止します。
-</Note>
+<Warning>
+  **デスクトップ対応は実験的機能です。** 安定版になるまでは、パッチリリースを含むあらゆるリリースで
+  `desktop()` のオプション、`desktop` フィクスチャ、エンジンの挙動が変わる可能性があります。
+  `package.json` では `^` を付けずに `@e2e-dev/desktop` のバージョンを固定し、アップグレード前に
+  [リリースノート](https://github.com/e2e-inc/e2e/releases) を確認してください。
+</Warning>
+
+このエンジンは macOS 13 以降、および x64 の Windows 10 以降で動作します。プラットフォームは設定を
+読み込む OS に応じて `macos` または `windows` になるため、テストの `platforms` で実行対象の OS を
+選べます。デスクトップターゲットを含む設定でも Linux で読み込め、`--target` で他のターゲットを
+選べば実行できます。デスクトップターゲットを含む実行は、テスト開始前に停止します。
 
 ## セットアップ
 
@@ -27,12 +38,25 @@ bun add --dev e2e @e2e-dev/desktop
 ```
 </CodeGroup>
 
-macOS では、e2e を起動するアプリに **システム設定 > プライバシーとセキュリティ** で 2 つの権限を付与する必要があります。対象はターミナル、IDE、または CI エージェントです。
+<Tabs>
+  <Tab title="macOS">
+  e2e を起動するアプリ（ターミナル、IDE、または CI エージェント）に
+  **システム設定 > プライバシーとセキュリティ** で 2 つの権限が必要です。
 
-- **アクセシビリティ**：アプリの読み取りと操作に使います。
-- **画面収録**：スクリーンショットに使います。
+  - **アクセシビリティ**: アプリの読み取りと操作に必要です。
+  - **画面収録**: スクリーンショットの撮影に必要です。
 
-初回実行時に agent-desktop をダウンロードし、SHA-256 ダイジェストを検証します。Homebrew などでインストール済みのものを使うには、`desktop({ binary: '/path/to/agent-desktop' })` を設定します。
+  npm はエンジンと一緒に Mac 向けのドライバー（`@e2e-dev/desktop-darwin-arm64` または
+  `@e2e-dev/desktop-darwin-x64`）をインストールします。Rust や Xcode は不要です。
+  </Tab>
+  <Tab title="Windows">
+  Windows では権限は不要です。サービスではなくサインイン済みのデスクトップセッション内で e2e を
+  実行してください。エンジンは UI Automation 経由でウィンドウを読み取り、操作します。
+
+  npm はエンジンと一緒にドライバー（`@e2e-dev/desktop-win32-x64`）をインストールします。Rust や
+  Visual Studio は不要です。
+  </Tab>
+</Tabs>
 
 セットアップを確認します。
 
@@ -50,14 +74,25 @@ bunx e2e doctor
 ```
 </CodeGroup>
 
-agent-desktop、両方の権限、`appPath` のビルドを確認します。
+ドライバー、macOS の権限、`appPath` のビルドを確認します。
+
+Mac でまだ e2e 設定がないプロジェクトでは、`npx e2e init --yes --engine desktop` を実行すると設定と
+サンプルテストが作成されます。Windows では、以下の設定を手動で作成してください。動作するアプリから
+始めたい場合は、`npx e2e init my-app --example with-swiftui` で macOS と iOS の両方で動く
+[SwiftUI サンプル](https://github.com/e2e-inc/e2e/tree/main/examples/with-swiftui) をコピーできます。
 
 ## アプリを指定する
 
-ターゲットの `app.appPath` にビルド済みの `.app` バンドルを設定します。または、`app.bundleId` に `com.apple.calculator` など、インストール済みアプリのバンドル ID や名前を指定します。両方を設定した場合は `appPath` のビルドを起動し、そのバンドル ID が `bundleId` と一致する必要があります。
-`app.launchArguments` は起動のたびに渡されます。オブジェクトの各エントリーは iOS と同じく `-name value` になるため、`{ AppleLanguages: ['fr'] }` を指定するとフランス語で起動します。
+macOS ではビルド済みの `.app` バンドル、Windows では `.exe` をターゲットの `app.appPath` に設定します。
+またはインストール済みアプリを `app.bundleId` に設定します（macOS では `com.apple.calculator` などの
+バンドル ID または名前、Windows では `mspaint` などの実行ファイル名で、レジストリの App Paths、次に
+`PATH` から検索されます）。両方を指定すると `appPath` のビルドが起動し、`bundleId` がそれを指している
+必要があります。`app.launchArguments` は毎回の起動に渡されます。オブジェクトエントリーは iOS と同様に
+`-name value` に変換されるため、macOS では `{ AppleLanguages: ['fr'] }` でアプリをフランス語で開けます。
 
-起動したアプリに渡される環境変数は最小限です。`HOME`、`USER`、`LOGNAME`、`SHELL`、`PATH`、`TMPDIR`、`LANG`、`LC_*`、`__CF_USER_TEXT_ENCODING` と、プロセス追跡用の `E2E_DESKTOP_LAUNCH`、または `bundleId` による起動時の `AGENT_DESKTOP_HOME` のみなので、シークレット、モデルのキー、CI トークンがアプリに漏れることはありません。macOS 標準アプリや `restrict` フラグ付きで署名したビルドは、`appPath` ではなく `bundleId` で起動する必要があります。
+起動されたアプリには最小限の環境変数しか渡されないため、シークレット、モデルキー、CI トークンが
+アプリに漏れることはありません。渡される変数と一部のアプリに付与される起動引数についてはリファレンスの
+[環境](/reference/desktop#environment) を参照してください。
 
 ```ts title="e2e.config.ts"
 import type { E2EConfig } from 'e2e';
@@ -77,10 +112,28 @@ export default {
 } satisfies E2EConfig;
 ```
 
+Windows では `appPath` に `build/MyApp.exe` のように `.exe` を指定します。ターゲット名は `windows`
+など自由に付けられます。
+
 ## テストを書く
 
-`@e2e-dev/desktop` から `test` をインポートします。デフォルトでは `app.open()` はアプリをバックグラウンドに置きます。前面に出ないとウィンドウを表示しないアプリには `desktop({ headed: true })` を使います。
-`e2e run --headed` でも前面で起動しますが、後述の物理入力を有効にするのは `desktop({ headed: true })` のみです。以前にエンジンが起動したインスタンスがあれば、先に終了します。自分で開いたインスタンスには触れず、読み取りも操作もしません。各テストの終了時にアプリを終了し、前回の終了時に保存されたウィンドウも復元しません。
+`@e2e-dev/desktop` から `test` をインポートします。デフォルトでは、`app.open()` はアプリを
+バックグラウンドのままにします。ウィンドウを表示するために前面へ出す必要があるアプリでは `--headed` で
+実行してください。`desktop({ physicalInput: true })` もアプリを前面へ出し、後述する物理入力を
+有効にします。エンジンが以前に起動したコピーがある場合は、先にそれを終了します。自分で開いたコピーには
+触れず、エンジンが読み取ったり操作したりすることもありません。1 つしかインスタンスを持てないアプリは
+すでに起動中のコピーへ起動を引き渡すため、`app.open()` がそのコピーを示して失敗します。先に終了して
+ください。各テストの終了時にアプリは終了されます。macOS では、前回の終了時に保存されたウィンドウは
+復元されません。
+
+macOS では、[`desktop({ attach: true })`](/reference/desktop#attach) を指定することで、`e2e mcp`
+セッションからすでに実行中のコピーをそのまま操作できます。セッションを閉じてもそのコピーは開いたまま
+残ります。テスト実行ではこのオプションは拒否されます。実行中のコピーには起動引数を渡せないため、
+`launchArguments` を宣言したターゲットでアプリがすでに起動している場合、`app.open()` は
+`INVALID_STATE` で失敗します。
+
+e2e プロジェクトを用意せずにコーディングエージェントにデスクトップアプリを操作させる方法については、
+[デスクトップアプリを使う](/coding-agents#use-a-desktop-app) を参照してください。
 
 ```ts title="tests/sign-in.e2e.ts"
 import { test } from '@e2e-dev/desktop';
@@ -97,56 +150,79 @@ test('signs in', async ({ app, screen }) => {
 });
 ```
 
-ロールは Web と同じ `textbox`、`checkbox`、`combobox`、`button` を使います。静的テキストのロールは `text` なので、`getByText` で検索します。コントロールの名前は、macOS のアクセシビリティが返すタイトルまたはアクセシビリティラベルです。
-ボタンのタイトルは名前でもテキストでもあるため、`getByText('Sign in')` はボタンと同じ文字列の静的テキストを見つけます。`getByRole('button', 'Sign in')` はボタンだけを見つけます。
-`getByPlaceholder` は未対応です。macOS はプレースホルダーを報告せず、ラベルのないフィールドにはプレースホルダーを名前として使うため、`getByRole('textbox', 'Username')` で検索します。`getByTestId` はコントロールの `AXIdentifier` を検索します。AppKit では `accessibilityIdentifier`、SwiftUI では `.accessibilityIdentifier` です。
+ロールには Web と同じ名前（`textbox`、`checkbox`、`combobox`、`button`）を使います。静的テキストは
+`getByText` で探します。エンジンはラベルのないフィールドにプレースホルダーを名前として付けるため、
+`getByRole('textbox', 'Username')` または `getByLabel('Username')` で見つけます。`getByPlaceholder` は
+未対応です。`getByTestId` は macOS ではコントロールの `AXIdentifier`（AppKit と SwiftUI の
+`accessibilityIdentifier`）、Windows では UI Automation の `AutomationId`（Windows Forms の `Name`、
+WPF・WinUI の `AutomationProperties.AutomationId`）を探します。要素がロールにどう対応するかは
+[ロールと名前](/reference/desktop#roles-and-names) を参照してください。
 
-`desktop` フィクスチャで、アプリのウィンドウを列挙（`desktop.windows()`）、`screen` が読むウィンドウを選択（`desktop.useWindow(window)`）、アプリを終了（`desktop.closeApp()`）できます。
+## desktop フィクスチャ
+
+`desktop` はデスクトップ自体に対する操作を提供します。`keyboard.press()` と `keyboard.type()` で
+キーを送信し、`closeApp()` でアプリを終了します。ウィンドウ操作メソッドは非推奨になっており、
+ウィンドウは [`context`](/reference/context) のスクリーンとして扱います。すべてのメンバーの
+パラメーター、デフォルト、エラーは
+[デスクトップエンジンリファレンス](/reference/desktop#context-members) に記載しています。
+
+## 複数のウィンドウを扱う
+
+`e2e` 0.27.0 および `@e2e-dev/desktop` 0.2.0 から利用できます。それ以前のリリースでは `screen` が
+アクティブなウィンドウを読み取ります。
+
+各ウィンドウはテストの [`context`](/reference/context) のスクリーンです。`screen` はテスト全体を
+通じてアプリの最初のウィンドウ（シートや開いているメニューを含む）を指します。`context.waitForScreen()`
+は別のウィンドウを開くステップを実行し、独立したスクリーンとして返します。
+
+```ts
+const settings = await context.waitForScreen(() =>
+  screen.getByRole('button', 'Settings…').tap(),
+);
+await expect(settings.getByRole('checkbox', 'Launch at login')).toBeVisible();
+await settings.close();
+```
+
+各スクリーンは `screen` と同じ機能に加え、`title()`、`isClosed()`、`activate()`、`close()` を
+備えています。読み取りやタップはウィンドウの位置にかかわらず届きます。OS は最前面のウィンドウにキーを
+送るため、`settings.keyboard` は先にウィンドウを前面へ出します。アプリが自発的に表示したダイアログなど
+すでに開いているウィンドウは、`context.screens({ title })` から取得します。
+
+一方、`desktop` フィクスチャとエージェントは 1 つのアクティブなウィンドウ（テストが `activate()` で
+アクティブにしたウィンドウ、なければアプリのフォーカス中ウィンドウ）を対象に動作します。詳細は
+[ウィンドウとアクティブウィンドウ](/reference/desktop#windows-and-the-active-window) を参照してください。
 
 ## Web との違い
 
-| 項目 | デスクトップターゲットの動作 |
+| 項目 | デスクトップターゲットでの挙動 |
 | --- | --- |
-| 入力 | macOS Accessibility API を使ってバックグラウンドで動作するため、マウスとキーボードは自由に使えます。書類ベースのアプリなど、バックグラウンドでウィンドウを開かないアプリには `headed: true` または `--headed` が必要です。 |
-| 物理入力 | `doubleTap`、`hover`、`press`、座標指定のタップ、フォーカス中のフィールドへの入力には `desktop({ headed: true })` が必要です。アプリを前面に出し、実際のポインターとキーボードで入力します。フローティングウィンドウが対象領域に重ならないよう注意してください。 |
-| キー | `press` はアクティブウィンドウのフォーカス中のコントロールにのみキーを送ります（`headed: true`）。名前付きキー、英字、数字、``, . / ; ' [ ] \ - = ` `` に対応し、`!` や `é` など他の文字は拒否します。`ControlOrMeta+q` などのシステムショートカットはブロックします。代わりに `desktop.closeApp()` を使います。 |
-| 選択 | `selectOption` はインデックスではなく選択肢のラベルで照合します。編集可能なコンボボックスには `fill()` を使います。 |
-| ウィンドウ | `screen` は `desktop.useWindow()` で選んだウィンドウ、なければフォーカス中のウィンドウ、それもなければ最初の可視ウィンドウを読みます。シートは含みますが、閉じる・最小化・拡大のウィンドウ枠の操作部は含みません。最小化したウィンドウは非表示として扱い、別の macOS Space にあるウィンドウは読み取れます。 |
-| 読み取り | 開いたウィンドウがないアプリだけを空として読み取ります。画面がロックされている場合やウィンドウツリーが `maxDepth` より深い場合、ロケーターは誤って「見つからない」と判定せず、タイムアウトまで再試行します。ロック中の画面では `app.open()` が失敗します。 |
-| メニューバー | アプリのメニューバーはまだ読み取れません。キーショートカット（`press` + `headed: true`）でメニュー項目を実行します。 |
-| Web コンテンツ | ブラウザウィンドウ、Electron アプリ、Web ビューは未対応です。これらには `@e2e-dev/web` を使います。 |
-| ワーカー | デスクトップターゲットごとに 1 ワーカーに制限されます。`headed: true` のデスクトップターゲットを 2 つ実行する場合、カーソルとキーボードが競合しないよう `workers: 1` に設定します。 |
-| 状態 | `app.clearState()` は未対応です。 |
-| シークレット | パスワードフィールドは値を公開せず、スクリーンショットでは黒く塗りつぶします。状態を読み取れないフィールドは塗りつぶさず、ドットで表示します。読み取り可能なパスワードフィールドを覆えない場合や、ウィンドウが `maxDepth` を超える場合は、保存せずに失敗します。 |
+| 入力 | アプリはバックグラウンドで動作します。操作には macOS Accessibility API または Windows UI Automation を使うため、マウスとキーボードは自由に使えます。Windows では WPF・WinUI アプリや管理者権限で動作するアプリなど、一部の操作でアプリが前面に出ることがあります。ドキュメントベースアプリのようにバックグラウンドでウィンドウを開かないアプリには `--headed` または `physicalInput: true` が必要です。[入力](/reference/desktop#input) を参照してください。 |
+| 物理入力 | `doubleTap`、`hover`、座標タップには `desktop({ physicalInput: true })` が必要で、アプリを前面に出して実際のポインターとキーボードを使います。[物理入力](/reference/desktop#physical-input) を参照してください。 |
+| キー | `press` と文字入力はアプリのキーウィンドウ内でフォーカスされているコントロールにのみ届きます。macOS の `ControlOrMeta+q` や Windows の `Alt+F4` のように終了・ロック・ログアウトを行うショートカットはブロックされるため、代わりに `desktop.closeApp()` でアプリを終了します。`ControlOrMeta` は macOS では Command、Windows では Control になり、一部のショートカットには `physicalInput` が必要です。[キー](/reference/desktop#keys) を参照してください。 |
+| 選択 | `selectOption` はインデックスではなく選択肢のラベルで一致させます。編集可能なコンボボックスには代わりに `fill()` を使ってください。[選択](/reference/desktop#select) を参照してください。 |
+| ウィンドウ | `screen` はシートや開いているメニューを含め、アプリの [最初のウィンドウ](#work-with-several-windows) を読み取ります。最小化されたウィンドウやリスト外にスクロールされた行は非表示として扱われるため、`getByRole` はスキップします。[可視性](/reference/desktop#visibility) を参照してください。 |
+| 読み取り | 画面がロックされていることを検出した読み取りは即座に失敗します。ウィンドウが深すぎる・大きすぎるため全体を読み取れない場合、ロケーターは偽陰性を返すのではなくタイムアウトまでリトライを続けます。[ウィンドウの読み取り](/reference/desktop#reading-a-window) を参照してください。 |
+| メニューバー | アプリのメニューバーはまだ読み取れません。メニュー項目はキーショートカット（`press`）で実行してください。 |
+| Web コンテンツ | ブラウザウィンドウ、Electron アプリ、WebView には対応していません。Web アプリには `@e2e-dev/web`、Electron アプリには [`@e2e-dev/electron`](/electron) を使ってください。 |
+| ワーカー | デスクトップターゲットごとに 1 ワーカーに制限されます。`physicalInput: true` を指定したデスクトップターゲットを 2 つ実行する場合は、カーソルとキーボードの競合を防ぐため `workers: 1` を設定してください。 |
+| スクロール | `scrollTo(edge)` は未対応です。代わりに `scrollUntilVisible` を使ってください。 |
+| 状態 | `app.clearState()` と `app.back()` はまだ未対応です。`test.setup` セッションや `video: 'on'` も未対応です。 |
+| 未対応 | `getByPlaceholder`、`toBeInViewport`、`toBeEmpty`、`blur`、`longPress`、`dragTo`、`setInputFiles`、タップの `modifiers`、`selectOption({ index })` は未対応である旨のメッセージとともに失敗します。 |
+| シークレット | パスワードフィールドは値を公開せず、スクリーンショットでは黒く塗りつぶされます。覆えないスクリーンショットは保存せず失敗します。 |
 
-実行終了時に一時的なアクセシビリティ状態をクリーンアップします。途中でアプリやワーカーが強制終了した場合は、次のデスクトップ実行で残ったアプリプロセスを自動的にクリーンアップします。
-
-<Accordion title="デスクトップのその他の注意点">
-- **読み取れないウィンドウ：** 空として扱わないため、`not.toBeVisible()` は成功しません。
-- **大きなフィールド値：** 64 KiB を超える値、または agent-desktop が読み取れなかった値は空として扱います。
-- **ポップアップメニュー：** ポップアップボタンで存在しない選択肢を選ぶと、メニューが開いたままになることがあります。e2e は Escape で閉じようとしますが、アプリに届くのは `headed: true` モードのみです。
-</Accordion>
-
-## オプション
-
-| オプション | 型 | デフォルト |
-| --- | --- | --- |
-| `binary` | `string` | ダウンロードしたリリース |
-| `snapshot` | `'full' \| 'interactive'` | `'full'` |
-| `headed` | `boolean` | `false` |
-| `settle` | `number \| false` | `150` |
-| `maxDepth` | `number` | `24` |
-
-`snapshot: 'interactive'` では、エージェントの観察は静的テキストを除いたコントロールだけを読み取ります。どちらの設定でも、ロケーターと `expect` はウィンドウ全体を読み取ります。
-`settle` はエージェントのアクション後、画面を読み取る前にエンジンが待つ時間で、単位はミリ秒です。`maxDepth` は読み取り時にウィンドウをたどる深さで、1 から 50 を指定します。深くネストしたアプリで一部しか読み取れずロケーターがタイムアウトする場合は、値を増やしてください。
+`desktop()` には `snapshot`、`physicalInput`、`settle`、`maxDepth` の 4 つのオプションがあります。
+[オプション](/reference/desktop#options) を参照してください。
 
 ## 次のステップ
 
 <CardGroup cols={2}>
+  <Card title="デスクトップエンジンリファレンス" icon="book" href="/reference/desktop">
+    すべてのオプションと `desktop` フィクスチャのメンバー、デフォルト、エラーを確認します。
+  </Card>
   <Card title="モバイル" icon="mobile" href="/mobile">
     同じテストを iOS シミュレーターと Android エミュレーターで実行します。
   </Card>
-  <Card title="エージェントのステップ" icon="robot" href="/agent-steps">
-    フォーム入力や画面の確認をエージェントに任せます。
+  <Card title="エージェントステップ" icon="robot" href="/agent-steps">
+    エージェントにフォーム入力や画面確認を任せます。
   </Card>
 </CardGroup>

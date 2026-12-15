@@ -1,7 +1,7 @@
 ---
 title: Migrating to e2e
 sidebarTitle: Overview
-description: Move a Playwright, Cypress, Selenium, Appium, Detox, Maestro, or TesterArmy suite to e2e one test at a time.
+description: "Migrate a Playwright, Cypress, Selenium, Appium, Detox, Espresso, Maestro, XCUITest, or TesterArmy test suite to e2e one test at a time, by hand or with a coding agent."
 ---
 
 A migration guide maps one test runner's config, API, and commands to e2e.
@@ -28,8 +28,14 @@ suite installed while you move one test at a time, so both suites stay green.
   <Card title="Detox" icon="/images/integrations/detox.png" href="/migrate/detox">
     Mobile. Your app build and testIDs, with no Detox framework.
   </Card>
+  <Card title="Espresso" icon="/images/integrations/espresso.png" href="/migrate/espresso">
+    Android. Your existing APK and view IDs, with no instrumentation APK or IdlingResource.
+  </Card>
   <Card title="Maestro" icon="/images/integrations/maestro.svg" href="/migrate/maestro">
     Mobile. YAML flows become TypeScript tests.
+  </Card>
+  <Card title="XCUITest" icon="/images/integrations/xcuitest.png" href="/migrate/xcuitest">
+    iOS. Swift UI tests become TypeScript tests, with your existing `.app` build and identifiers.
   </Card>
   <Card title="TesterArmy" icon="/images/integrations/testerarmy.png" href="/migrate/testerarmy">
     Web and mobile. Saved tests become agent steps in your repository.
@@ -56,10 +62,15 @@ Each guide follows the same steps:
 
 ## Let an agent migrate the suite
 
-To move one test with a coding agent, copy the agent prompt at the top of
-your runner's guide. For a migration over many sessions, use the
-[`migrate-to-e2e` skill](/coding-agents#migrate-an-existing-suite). It
-records progress in a `MIGRATION.md` file and keeps the old suite running.
+Copy the agent prompt at the top of your runner's guide, or install the `e2e`
+skill (`npx e2e init` or `npx skills add e2e-inc/e2e`) and ask your coding
+agent to port one slice at a time.
+
+- The `e2e` skill points the agent at the bundled migration guide under
+  `node_modules/e2e/docs/migrate/` for your runner.
+- Keep the old suite running beside the new e2e tests, so both suites stay
+  green after every slice.
+- Delete an old test only when you confirm the ported test replaces it.
 
 ## Migrate from a runner with no guide
 

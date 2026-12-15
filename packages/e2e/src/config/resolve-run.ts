@@ -1,14 +1,14 @@
 /**
  * The runner's config: the project config `@e2e-dev/core` resolves too
- * (`resolveProjectConfig`), plus the reporters, test filters, and services
- * only a run reads.
+ * (`resolveProjectConfig`), plus the reporters, test filters, services,
+ * and telemetry switch only a run reads.
  */
 
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import { isPlainObject, rejectUnknownKeys } from '@e2e-dev/core/lib/internal/options';
-import { timerMs } from '@e2e-dev/core/lib/config/validate';
+import { optionalBoolean, timerMs } from '@e2e-dev/core/lib/config/validate';
 import { didYouMean } from '@e2e-dev/core/lib/internal/suggest';
-import type { Service } from '@e2e-dev/core/lib/types';
+import type { Service } from '../types/services.ts';
 import { BUILTIN_REPORTER_LIST, builtinReporter } from '../report/builtin.ts';
 import { BUILTIN_REPORTERS, builtinMark, isBuiltinReporter } from '../report/builtin-id.ts';
 import { ellipsize } from '../report/format.ts';
@@ -28,6 +28,8 @@ export interface ResolvedRunConfig extends ResolvedConfig {
   readonly filters: readonly TestFilter[];
   /** Configured services as name and service pairs in startup order. Empty when unset. */
   readonly services: readonly (readonly [string, Service])[];
+  /** False when the config turned telemetry off; the CLI then sends nothing for the command. */
+  readonly telemetry: boolean;
 }
 
 /** The flags that replace config keys, `--reporter` among them. */
@@ -35,7 +37,7 @@ export interface RunCliOverrides extends CliOverrides {
   reporters?: readonly BuiltinReporter[];
 }
 
-/** Resolves a config file's export for the runner: the project config, then its reporters, filters, and services. */
+/** Resolves a config file's export for the runner: the project config, then its reporters, filters, services, and telemetry switch. */
 export function resolveConfig(
   raw: E2EConfig,
   options: {
@@ -52,6 +54,7 @@ export function resolveConfig(
     reporters: resolveReporters(raw, options.cli ?? {}),
     filters: resolveTestFilters(raw.filters),
     services: resolveServices(raw.services),
+    telemetry: optionalBoolean(raw.telemetry, 'telemetry') ?? true,
   };
 }
 
@@ -69,7 +72,11 @@ function resolveServices(raw: E2EConfig['services']): readonly (readonly [string
     throw new ConfigurationError('INVALID_CONFIG', 'services must be a plain object keyed by name, like services: { email: defineService({ ... }) }');
   }
 
-  return Object.entries(raw).map(([name, service]) => {
+  return Object.entries(raw).flatMap(([name, service]): (readonly [string, Service])[] => {
+    if (service === undefined) {
+      return [];
+    }
+
     if (!isPlainObject(service) || typeof service['start'] !== 'function') {
       throw new ConfigurationError('INVALID_CONFIG', `services.${name} must be a service from defineService({ async *start() { ... } })`);
     }
@@ -78,7 +85,7 @@ function resolveServices(raw: E2EConfig['services']): readonly (readonly [string
     timerMs(service.startupTimeout, `services.${name}.startupTimeout`);
     timerMs(service.shutdownTimeout, `services.${name}.shutdownTimeout`);
 
-    return [name, service];
+    return [[name, service]];
   });
 }
 
@@ -91,8 +98,6 @@ function resolveServices(raw: E2EConfig['services']): readonly (readonly [string
  * interactive reporter at most shows the run. A `list`, `dot`, or `line` id, or
  * its factory called without a `stream`, prints to stderr beside `json`,
  * leaving stdout to the report. An id named twice runs once.
- * Workers resolve this too and never call a reporter, which the factories
- * allow: constructing one has no side effects.
  */
 export function resolveReporters(raw: Pick<E2EConfig, 'reporters'>, cli: RunCliOverrides): readonly Reporter[] {
   const configured = raw.reporters ?? ['list'];

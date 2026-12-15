@@ -9,7 +9,6 @@
  * engine name and the platform are declared names and reach it as they are.
  */
 
-import { ENGINE_SPI_VERSION } from '@e2e-dev/core/lib/engine/contract';
 import type { Report1Document, ReportStep } from '../../src/report/build.ts';
 import { reportAttempt, reportDocument, reportError, reportResult, reportStep, reportTarget } from './report.ts';
 
@@ -43,14 +42,14 @@ export function sampleReport(): Report1Document {
     finishedAt: '2026-09-08T10:00:05.000Z',
     durationMs: 4500,
     project: { id: '@acme/secret-app', configDigest: 'a'.repeat(64) },
-    environment: { ci: false, trustNoticeShown: false, os: 'darwin 25.6.0', arch: 'arm64', runtime: 'node v26.4.0' },
+    environment: { trustNoticeShown: false, os: 'darwin 25.6.0', arch: 'arm64', runtime: 'node v26.4.0' },
     targets: [
       reportTarget({ baseOrigin: 'http://acme.example' }),
       reportTarget({
         id: 'headset',
         index: 1,
         platform: 'vision-pro',
-        engine: { name: 'homegrown', version: '9.9.9', spiVersion: ENGINE_SPI_VERSION },
+        engine: { name: 'homegrown', version: '9.9.9' },
       }),
     ],
     serialGroups: [

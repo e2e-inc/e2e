@@ -25,7 +25,7 @@
  * `.cts` is CommonJS. A JSON file imported without `with { type: 'json' }`
  * loads as a module whose default export is the parsed file.
  *
- * Freshness: a module imported with the `e2e-graph` query parameter hands it
+ * Freshness: a module the loader puts in a fresh graph hands its graph key
  * on to every file it reaches by path or `#` import outside `node_modules`,
  * so the project's own graph (a config and the base config or targets file
  * it imports) evaluates afresh with it, while packages stay one shared
@@ -35,7 +35,7 @@
  * Registrars: a project file that registered a test or a hook while it
  * evaluated (`registrar-modules.ts`), and every project file that imports
  * it, evaluates again with each fresh load that reaches it, by taking the
- * importer's `e2e` query. A test file imported again then gets the tests and
+ * importer's load key. A test file imported again then gets the tests and
  * hooks of the helper it imports again, where one shared instance of the
  * helper would register them for its first importer alone. The load that
  * first reached a file keeps the one instance it evaluated. `require()` has
@@ -51,14 +51,14 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import nodeModule, { type LoadHookSync, type ResolveHookContext, type ResolveHookSync } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { onBun, unsupportedRuntimeMessage } from '../internal/runtime.ts';
 import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
-import { registrarModuleSlot } from '../internal/registrar-modules.ts';
+import { originalModuleURLSlot, registrarModuleSlot } from '../internal/registrar-modules.ts';
 import { compiledSource, HOOKED_REQUIRE_KEY, IMPLIED_EXTENSIONS, isProjectFile, writtenCandidates, type CompiledSource } from './compiled-files.ts';
 import { isPathSpecifier, pathTarget, type Target } from './specifiers.ts';
 import { projectView, ProjectView } from './tsconfig.ts';
@@ -83,14 +83,68 @@ const registrars = new Set<string>();
  * file turns out to be a registrar while the load is still importing.
  */
 const firstLoads = new Map<string, string>();
-/**
- * The key of the fresh load at work: the one importing its module, or the
- * one whose module's code runs (a test or a hook of the file it imported).
- * A file that carries no query is one instance for every load, so an import
- * it makes (a function of it that a test file or a test calls, say) belongs
- * to the load at work, not to the load that first reached the file.
- */
-const atWork = new AsyncLocalStorage<string>();
+/** The loader's state, one for every copy of e2e in the process. */
+interface FreshnessState {
+  /**
+   * The key of the fresh load at work: the one importing its module, or the
+   * one whose module's code runs (a test or a hook of the file it imported).
+   * A file that carries no query is one instance for every load, so an import
+   * it makes (a function of it that a test file or a test calls, say) belongs
+   * to the load at work, not to the load that first reached the file.
+   */
+  readonly atWork: AsyncLocalStorage<string>;
+  /**
+   * Every fresh-load key (`e2e`) the loader wrote into a module URL in this
+   * process. An `e2e` parameter in a module's URL is the loader's when its
+   * decoded value is one of these (an `e2e-graph` one, when it is in
+   * `graphs`), however another resolver moved or re-encoded it; any other
+   * `e2e` or `e2e-graph` parameter is one the user wrote.
+   */
+  readonly keys: Set<string>;
+  /** Every fresh-graph name (`e2e-graph`) the loader wrote in this process. */
+  readonly graphs: Set<string>;
+  /** How many fresh loads the copies of e2e in the process started. */
+  sequence: number;
+}
+
+/** The process installs one resolver, but any installed copy can start a load. */
+const freshnessSlot = realmSlot<FreshnessState>('e2e.typescript-loader-freshness.v1');
+const freshness = freshnessSlot.get(globalThis) ?? {
+  atWork: new AsyncLocalStorage<string>(),
+  keys: new Set<string>(),
+  graphs: new Set<string>(),
+  sequence: 0,
+};
+freshnessSlot.set(globalThis, freshness);
+const { atWork, keys, graphs } = freshness;
+
+/** Active `loadConfigModule` scope: captures the canonical resolved entry URL. */
+interface LoadingConfigScope {
+  readonly key: string;
+  resolvedUrl: string | undefined;
+}
+
+/** Loaded config URLs shared across copies of `e2e` in one process, so test files importing the active config receive the same instance. */
+interface LoadedConfigState {
+  readonly loading: AsyncLocalStorage<LoadingConfigScope>;
+  readonly byFile: Map<string, string>;
+  readonly basenames: Set<string>;
+}
+
+const MAX_LOADED_CONFIGS = 64;
+const loadedConfigsSlot = realmSlot<LoadedConfigState>('e2e.typescript-loader-configs.v1');
+const loadedConfigs = loadedConfigsSlot.get(globalThis) ?? {
+  loading: new AsyncLocalStorage<LoadingConfigScope>(),
+  byFile: new Map<string, string>(),
+  basenames: new Set<string>(),
+};
+loadedConfigsSlot.set(globalThis, loadedConfigs);
+
+/** A sequence shared by every copy using the process loader. */
+export function nextFreshLoadSequence(): number {
+  freshness.sequence += 1;
+  return freshness.sequence;
+}
 
 /** Runs `work` as part of the fresh load `key`: the import of its module, or code of that module. */
 export function runInLoad<T>(key: string, work: () => T): T {
@@ -109,7 +163,7 @@ function addRegistrar(file: string): void {
  * of the import graph and, for a registrar imported from a fresh load,
  * moved into that load.
  */
-function inFreshLoad(parentURL: string | undefined, resolution: Resolution): Resolution {
+function inFreshLoad(parentURL: string | undefined, resolution: Resolution, key: string | undefined): Resolution {
   if (parentURL?.startsWith('file:') !== true || !resolution.url.startsWith('file:')) return resolution;
   const parent = new URL(parentURL);
   const child = new URL(resolution.url);
@@ -119,12 +173,20 @@ function inFreshLoad(parentURL: string | undefined, resolution: Resolution): Res
   if (known === undefined) importers.set(childFile, (known = new Set()));
   known.add(parentFile);
   if (registrars.has(childFile)) addRegistrar(parentFile);
-  const key = parent.searchParams.get(FRESH_PARAM) ?? atWork.getStore();
   if (key === undefined) return resolution;
   if (!firstLoads.has(childFile)) firstLoads.set(childFile, key);
+  // An existing query parameter is user data. Preserve it in the resolved URL.
   if (!registrars.has(childFile) || firstLoads.get(childFile) === key || child.searchParams.has(FRESH_PARAM)) return resolution;
-  child.searchParams.set(FRESH_PARAM, key);
-  return { ...resolution, url: child.href };
+  return { ...resolution, url: appendQuery(child, FRESH_PARAM, key) };
+}
+
+/** Adds a loader query parameter without re-encoding any user query or fragment. */
+function appendQuery(url: URL, name: string, value: string): string {
+  const fragment = url.href.indexOf('#');
+  const end = fragment === -1 ? url.href.length : fragment;
+  const beforeHash = url.href.slice(0, end);
+  const separator = beforeHash.includes('?') ? '&' : '?';
+  return `${beforeHash}${separator}${new URLSearchParams([[name, value]])}${url.href.slice(end)}`;
 }
 
 /**
@@ -140,21 +202,86 @@ function reach(specifier: string): Reach {
   return specifier.startsWith('#') ? 'own-imports' : 'package';
 }
 
-/** The `e2e-graph` value of a module URL: the fresh graph it belongs to, or null. */
-function graphOf(url: string | undefined): string | null {
-  return url?.startsWith('file:') === true ? new URL(url).searchParams.get(GRAPH_PARAM) : null;
+/**
+ * Evaluates `absolutePath` afresh as the entry of the load `key`; with
+ * `graph`, every project file it imports by path or `#` import is fresh too,
+ * shared with every other module loaded under the same `graph`. The key and
+ * the graph go into the entry's query, and into the parameters the loader
+ * knows as its own.
+ */
+export function importFreshModule(absolutePath: string, key: string, graph: string | undefined): Promise<unknown> {
+  const url = pathToFileURL(absolutePath);
+  url.searchParams.set(FRESH_PARAM, key);
+  keys.add(key);
+  if (graph !== undefined) {
+    url.searchParams.set(GRAPH_PARAM, graph);
+    graphs.add(graph);
+  }
+  return atWork.run(key, () => import(url.href));
+}
+
+/** Resolves symlinks for a config's cache key, keeping the absolute path if the file is gone. */
+function realFileOrSame(file: string): string {
+  try {
+    return realpathSync(file);
+  } catch {
+    return path.resolve(file);
+  }
 }
 
 /**
- * A URL that evaluates `absolutePath` afresh under `key`; with `graph`,
- * every project file it imports by path or `#` import is fresh too, shared
- * with every other module loaded under the same `graph`.
+ * Evaluates a config module afresh and returns a `commit` callback that
+ * records its resolved URL once default-export validation succeeds, so project
+ * files (such as `tests/e2e-fixtures.ts`) importing that exact config file receive
+ * the same module instance instead of evaluating it a second time.
  */
-export function freshModuleURL(absolutePath: string, key: string, graph: string | undefined): string {
-  const url = pathToFileURL(absolutePath);
-  url.searchParams.set(FRESH_PARAM, key);
-  if (graph !== undefined) url.searchParams.set(GRAPH_PARAM, graph);
-  return url.href;
+export function importFreshConfigModule(
+  absolutePath: string,
+  key: string,
+  graph: string | undefined,
+): { readonly module: Promise<unknown>; readonly commit: () => void } {
+  const fallbackUrl = pathToFileURL(absolutePath);
+  fallbackUrl.searchParams.set(FRESH_PARAM, key);
+  if (graph !== undefined) fallbackUrl.searchParams.set(GRAPH_PARAM, graph);
+  const scope: LoadingConfigScope = { key, resolvedUrl: undefined };
+  const module = loadedConfigs.loading.run(scope, () => importFreshModule(absolutePath, key, graph));
+  const commit = (): void => {
+    const resolvedUrl = scope.resolvedUrl ?? fallbackUrl.href;
+    const realFile = realFileOrSame(absolutePath);
+    const cacheKey = `${realFile}\0${graph ?? ''}`;
+    loadedConfigs.byFile.delete(cacheKey);
+    loadedConfigs.byFile.set(cacheKey, resolvedUrl);
+    loadedConfigs.basenames.add(path.basename(absolutePath));
+    loadedConfigs.basenames.add(path.basename(realFile));
+    while (loadedConfigs.byFile.size > MAX_LOADED_CONFIGS) {
+      const oldest = loadedConfigs.byFile.keys().next().value;
+      if (oldest === undefined) break;
+      loadedConfigs.byFile.delete(oldest);
+    }
+  };
+  return { module, commit };
+}
+
+/** Reuses the active loaded config URL when a project file imports that exact config file with a plain specifier (no written query or hash). */
+function reuseLoadedConfig(specifier: string, parentURL: string | undefined, graph: string | null, resolution: Resolution): Resolution {
+  const scope = loadedConfigs.loading.getStore();
+  if (scope !== undefined) {
+    if (resolution.url.startsWith('file:') && writtenIn(resolution.url)?.key === scope.key) {
+      scope.resolvedUrl = resolution.url;
+    }
+    return resolution;
+  }
+  // The hooks stay installed after list() or run() returns. Leave the host's own imports alone.
+  if (atWork.getStore() === undefined || loadedConfigs.byFile.size === 0 || parentURL?.startsWith('file:') !== true || !resolution.url.startsWith('file:')) return resolution;
+  // A leading `#` is a package subpath import (`#e2e-config`), not a URL fragment.
+  if (specifier.includes('?') || specifier.indexOf('#', 1) !== -1) return resolution;
+  const child = new URL(resolution.url);
+  const childFile = fileURLToPath(child);
+  if (!loadedConfigs.basenames.has(path.basename(childFile))) return resolution;
+  const parent = new URL(parentURL);
+  if (!isProjectFile(parent) || !isProjectFile(child)) return resolution;
+  const cachedUrl = loadedConfigs.byFile.get(`${realFileOrSame(childFile)}\0${graph ?? ''}`);
+  return cachedUrl === undefined ? resolution : { ...resolution, url: cachedUrl };
 }
 
 /** The first of `candidates` that is a file. */
@@ -248,18 +375,16 @@ function withFormat(resolution: Resolution): Resolution {
 
 /**
  * The resolution, joined to its importer's fresh graph: a project file
- * reached by path or by a `#` import from a module that carries
- * `GRAPH_PARAM` carries it too. A package reached by name keeps its shared
+ * reached by path or by a `#` import from a module in a fresh graph
+ * joins that graph. A package reached by name keeps its shared
  * instance, even a workspace package that resolves outside `node_modules`: a
  * second instance of it would import a second instance of e2e itself.
  */
-function inGraph(how: Reach, parentURL: string | undefined, resolution: Resolution): Resolution {
-  if (how === 'package' || !resolution.url.startsWith('file:')) return resolution;
-  const graph = graphOf(parentURL);
+function inGraph(how: Reach, graph: string | null, resolution: Resolution): Resolution {
+  if (graph === null || how === 'package' || !resolution.url.startsWith('file:')) return resolution;
   const file = new URL(resolution.url);
-  if (graph === null || !isProjectFile(file) || file.searchParams.has(GRAPH_PARAM)) return resolution;
-  file.searchParams.set(GRAPH_PARAM, graph);
-  return { ...resolution, url: file.href };
+  if (!isProjectFile(file) || file.searchParams.has(GRAPH_PARAM)) return resolution;
+  return { ...resolution, url: appendQuery(file, GRAPH_PARAM, graph) };
 }
 
 /** The file TypeScript's rules find for `missing`, a target URL that is not on disk, as a URL with the target's query and hash. */
@@ -302,10 +427,75 @@ function resolveExport(request: string, context: ResolveHookContext, nextResolve
   return file === undefined ? resolution : nextResolve(requires(context) ? fileURLToPath(file) : file, context);
 }
 
+/** What the loader wrote into a module's URL. */
+interface Written {
+  /** The key of the fresh load the module is evaluated for. */
+  readonly key: string | undefined;
+  /** The fresh graph the module is in. */
+  readonly graph: string | undefined;
+  /** The URL without the loader's parameters, which names the module across the loads that evaluate it again. */
+  readonly original: string;
+}
+
+/**
+ * Decodes one `name=value` query slice when its decoded name and value match
+ * a fresh-load key or graph name the loader wrote in this process.
+ */
+function loaderParameter(parameter: string): { readonly name: string; readonly value: string } | undefined {
+  if (!parameter.includes('=')) return undefined;
+  const encoded = parameter.startsWith('?') ? `%3F${parameter.slice(1)}` : parameter;
+  const [name, value] = [...new URLSearchParams(encoded)][0] ?? [];
+  if (name === FRESH_PARAM && value !== undefined && keys.has(value)) return { name, value };
+  if (name === GRAPH_PARAM && value !== undefined && graphs.has(value)) return { name, value };
+  return undefined;
+}
+
+/**
+ * What the loader wrote into `url`, the one answer to which load, which
+ * graph, and which original URL a module has; undefined for a URL the loader
+ * left as it was written. It matches decoded parameter names and values
+ * against `keys` and `graphs`, so the answer holds wherever another resolver
+ * moved or re-encoded them, appended a fragment or parameter, appended a
+ * literal `?` query, or answered for an entry `importFreshModule` started.
+ * Everything else in the URL is kept as it was written.
+ */
+function writtenIn(url: string | undefined): Written | undefined {
+  if (url === undefined) return undefined;
+  const hashAt = url.indexOf('#');
+  const end = hashAt === -1 ? url.length : hashAt;
+  const queryAt = url.indexOf('?');
+  if (queryAt === -1 || queryAt > end) return undefined;
+  const kept: { readonly separator: '?' | '&'; readonly parameter: string }[] = [];
+  let key: string | undefined;
+  let graph: string | undefined;
+  for (const parameter of url.slice(queryAt + 1, end).split('&')) {
+    const exact = loaderParameter(parameter);
+    if (exact !== undefined) {
+      if (exact.name === FRESH_PARAM) key = exact.value;
+      else graph = exact.value;
+      continue;
+    }
+    const extraQueryAt = parameter.indexOf('?');
+    const head = extraQueryAt > 0 ? loaderParameter(parameter.slice(0, extraQueryAt)) : undefined;
+    if (head !== undefined) {
+      if (head.name === FRESH_PARAM) key = head.value;
+      else graph = head.value;
+      kept.push({ separator: '?', parameter: parameter.slice(extraQueryAt + 1) });
+      continue;
+    }
+    kept.push({ separator: '&', parameter });
+  }
+  if (key === undefined && graph === undefined) return undefined;
+  const query = kept.map((entry, index) => `${index === 0 ? '?' : entry.separator}${entry.parameter}`).join('');
+  return { key, graph, original: `${url.slice(0, queryAt)}${query}${url.slice(end)}` };
+}
+
 export const resolve: ResolveHookSync = (specifier, context, nextResolve) => {
   const importer = compiledSource(context.parentURL);
+  const parent = writtenIn(context.parentURL);
+  const graph = parent?.graph ?? null;
   // Only an import written in a compiled file looks at the project's files.
-  const view = importer === undefined ? undefined : projectView(graphOf(context.parentURL));
+  const view = importer === undefined ? undefined : projectView(graph);
   const target = importer === undefined || view === undefined ? undefined : typeScriptTarget(specifier, importer, requires(context), view);
   const how: Reach = target === undefined ? reach(specifier) : 'path';
   const request = target === undefined ? specifier : targetSpecifier(target, context);
@@ -313,7 +503,10 @@ export const resolve: ResolveHookSync = (specifier, context, nextResolve) => {
     view !== undefined && how !== 'path' ? resolveExport(request, context, nextResolve, view) : nextResolve(request, context),
   );
   // CommonJS caches modules by file, with no query to make one fresh.
-  return requires(context) ? resolution : inFreshLoad(context.parentURL, inGraph(how, context.parentURL, resolution));
+  if (requires(context)) return resolution;
+  const reused = reuseLoadedConfig(specifier, context.parentURL, graph, resolution);
+  if (reused !== resolution) return reused;
+  return inFreshLoad(context.parentURL, inGraph(how, graph, resolution), parent?.key ?? atWork.getStore());
 };
 
 export const load: LoadHookSync = (url, context, nextLoad) => {
@@ -321,7 +514,7 @@ export const load: LoadHookSync = (url, context, nextLoad) => {
   if (source !== undefined) {
     const { format } = source.kind;
     const loaded = nextLoad(url, { ...context, format });
-    const compilerOptions = source.project ? (projectView(graphOf(url)).tsconfigFor(source.file)?.compilerOptions ?? {}) : {};
+    const compilerOptions = source.project ? (projectView(writtenIn(url)?.graph ?? null).tsconfigFor(source.file)?.compilerOptions ?? {}) : {};
     return { format, source: compileTypeScript(source.file, text(loaded.source, source.file), source.kind, compilerOptions), shortCircuit: true };
   }
   // A require() has no import attributes, whatever the hook types say.
@@ -383,6 +576,7 @@ export function registerLoader(): void {
   if (!onBun) {
     nodeModule.registerHooks({ resolve, load });
     registrarModuleSlot.set(globalThis, addRegistrar);
+    originalModuleURLSlot.set(globalThis, (url) => writtenIn(url)?.original);
     hookedRequireSlot.set(globalThis, hookedRequire);
     process.setSourceMapsEnabled(true);
   }

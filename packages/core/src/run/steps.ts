@@ -10,17 +10,21 @@ import { readRecordedModel } from '../cache/trace-fields.ts';
 import { bound } from '../internal/text.ts';
 import { markAbandonedRejection, relocateStack } from '../internal/abandoned.ts';
 import { withAiTraceStep } from '../internal/ai-trace.ts';
-import { classifyError, redactErrorDetails, serializeError, TestError, withHint, type SerializedError } from '../internal/errors.ts';
+import { asEngineError, classifyError, redactErrorDetails, serializeError, TestError, withHint, type SerializedError } from '../internal/errors.ts';
 import { timestamp } from '../internal/ids.ts';
 import { abortError, cancelledError, withAbort } from '../internal/time.ts';
 import { sourceLocation, type SourceLocation } from '../internal/source.ts';
+import type { PhaseTimeout } from './budget.ts';
 import type { GuestRecord } from './guest-steps.ts';
-import type { AppLogEntry, AppLogSource } from '../engine/index.ts';
-import { APP_LOG_LIMITS } from '../engine/session.ts';
+import type { AppLogEntry, AppLogSource } from '../engine/surface.ts';
+import { APP_LOG_LIMITS } from '../engine/session-routes.ts';
 import type { AppEvent } from '../engine/surface.ts';
+import { MAX_EVENT_DETAIL_CHARS, type StepEvent } from './step-event.ts';
 import { compareScreens, type ScreenText, type StepScreen } from './step-screens.ts';
 import { insidePollRead, pollReadSignal } from '../expect/poll-scope.ts';
 import { processSecrets, registerProviderKeys } from './secrecy.ts';
+
+export { MAX_EVENT_DETAIL_CHARS, type StepEvent };
 
 /** The closed step kind set; the type is derived from it, so the two cannot drift. */
 export const STEP_KINDS = ['agent', 'locator', 'assertion', 'screen', 'app', 'session', 'resource', 'step'] as const;
@@ -29,51 +33,6 @@ export const STEP_KINDS = ['agent', 'locator', 'assertion', 'screen', 'app', 'se
 export const TEST_STEP_API = 'test.step';
 
 export type StepKind = (typeof STEP_KINDS)[number];
-
-/**
- * Child event of one public step: polls, model calls, policy decisions.
- * `tool-proposal` (report-1) belongs to the planning tier and is not emitted
- * by this milestone.
- */
-export interface StepEvent {
-  /** `navigation` is where the app went on its own (a navigation the engine did not start, a tab, a frame), in `detail`. */
-  kind: 'poll' | 'observation' | 'model' | 'policy' | 'engine' | 'schema' | 'navigation';
-  /**
-   * When the event began, not when it was recorded. A `model` event carries
-   * the moment the request went out even when the executor reports the turn
-   * after the tool calls it made, so events sorted by `startedAt` are in
-   * causal order while `events` itself is in recording order.
-   */
-  startedAt: string;
-  durationMs: number;
-  status: 'passed' | 'failed' | 'cancelled';
-  name?: string;
-  count?: number;
-  /**
-   * Prompt and completion tokens of one model call, when the provider
-   * reported both; `count` is their sum. Lets a live reporter show the split.
-   */
-  inputTokens?: number;
-  outputTokens?: number;
-  bytes?: number;
-  decision?: 'allowed' | 'denied';
-  code?: string;
-  /**
-   * Redacted human prose for what the event did — `tap button "Approve"`,
-   * `fill secret "password" into textbox "Password"`. Driver action events
-   * carry one so a live reporter can render the act without a side lookup;
-   * secret values never appear (the name stands in), and the text is bounded.
-   */
-  detail?: string;
-  /**
-   * Bounded, redacted excerpt of the reasoning a model turn produced, when
-   * the provider returns one. Lets a live reporter show why the model acted,
-   * not just that it did. Secrets never reach model input, and the attempt
-   * redactor runs over the excerpt regardless; the full text lives in the AI
-   * trace, never here.
-   */
-  reasoning?: string;
-}
 
 /** Required accounting for every agent step. */
 export interface StepMetrics {
@@ -118,7 +77,9 @@ export interface StepModelInfo {
  * How the trace cache participated in one agent step. `self-finalized` means
  * the full trace replayed and the step passed with zero model calls;
  * `agent-concluded` means a replayed prefix handed the step to the executor;
- * `missed` means the executor ran the step from the top.
+ * `missed` means the executor ran the step from the top, or under
+ * `cache.strict` that the step failed without reaching the executor
+ * (`replayedActions` says how far a replay got).
  */
 export interface StepCacheInfo {
   mode: 'self-finalized' | 'agent-concluded' | 'missed';
@@ -201,10 +162,9 @@ export interface StepRecord {
   api: string;
   label: string;
   /**
-   * The session the step ran on, when it is not the test's own: one the test
-   * drives beside it through `launch()`, named in the order they joined it
-   * (`launch-1`), which is when the test opened one, or first used one
-   * opened outside it. Absent for a step of the test's own session.
+   * The context the step ran on, when it is not the test's own: one the test
+   * made beside it with `context.create()`, by its name. Absent for a step
+   * of the test's own session.
    */
   actor?: string;
   /** The index of the `test.step` the step ran inside; absent for a step outside one. */
@@ -284,6 +244,8 @@ export type StepProgressFact =
       readonly status: StepRecord['status'];
       readonly durationMs: number;
       readonly modelCalls: number;
+      /** How the trace cache took part, as the finished step records it; absent when the cache was not consulted. */
+      readonly cache?: Pick<StepCacheInfo, 'mode' | 'reason'>;
       /** The same redacted error the finished step records. */
       readonly error?: SerializedError;
       readonly explanation?: string;
@@ -505,8 +467,6 @@ export interface AppLogRecord {
   readonly at: string;
   readonly step?: number;
 }
-/** Characters of an event's detail the report admits. */
-export const MAX_EVENT_DETAIL_CHARS = 300;
 
 /** Characters of a step label an error message quotes before clipping it. */
 const MAX_QUOTED_LABEL_CHARS = 80;
@@ -551,16 +511,31 @@ interface ActiveStep {
 interface ActiveGroup extends ActiveStep {
   /** What the steps that failed inside it threw on. Each is that step's error, which this one does not record again. */
   readonly rethrown: Set<unknown>;
-  /** The calls still running directly inside it, a `launch()` session's included. */
+  /** The calls still running directly inside it, a made context's included. */
   readonly inside: Set<Promise<unknown>>;
 }
+
+/** What one recorder's calls run inside in an async context. */
+interface StepScope {
+  /** The step whose body this code was started in, running or not. */
+  readonly record?: StepRecord;
+  /** The `test.step` this code runs inside, with the ones around it. Apart from `record`: a step called in a `test.step` is still a top-level step, held and verified as one. */
+  readonly group?: ActiveGroup;
+}
+
+/**
+ * Every recorder's scope, by its `scopeKey`. One store for all of them: Node
+ * 22 copies each AsyncLocalStorage that has run into every new promise until
+ * the process exits, so a store per recorder slowed a worker down with every
+ * test it had run.
+ */
+const scopes = new AsyncLocalStorage<ReadonlyMap<symbol, StepScope>>();
 
 export class StepRecorder {
   private readonly attempt: { readonly id: string; readonly index: number };
   private readonly steps: StepRecord[] = [];
-  private readonly scope = new AsyncLocalStorage<StepRecord>();
-  /** The `test.step` this code runs inside, with the ones around it. Apart from `scope`: a step called in a `test.step` is still a top-level step, held and verified as one. */
-  private readonly groups = new AsyncLocalStorage<ActiveGroup>();
+  /** Not the recorder itself: work an attempt left behind keeps its scope, and must not keep the attempt's records with it. */
+  private readonly scopeKey = Symbol('StepRecorder');
   /** The hook steps run in from now on; undefined while the test body runs. */
   phase: StepPhase | undefined = undefined;
   /**
@@ -575,6 +550,8 @@ export class StepRecorder {
    * of the attempt, and after the body ends.
    */
   holdable = false;
+  /** What times the running phase out, while a race does. */
+  private phaseTimeout: PhaseTimeout | undefined;
   /** Step calls waiting at their hold, in call order. */
   private readonly held = new Set<HeldCall>();
   /** Pauses waiting at `hold`, ordered by when they were called. */
@@ -620,6 +597,14 @@ export class StepRecorder {
     this.redactThrown = options.redactThrown === true;
     this.retainSteps = options.retainSteps;
     this.hold = options.hold;
+  }
+
+  /** Names what times the running phase out, until the returned function is called. One at a time: a phase has one timeout. */
+  timedBy(timeout: PhaseTimeout): () => void {
+    this.phaseTimeout = timeout;
+    return () => {
+      if (this.phaseTimeout === timeout) this.phaseTimeout = undefined;
+    };
   }
 
   /** Replaces secret values in text the way every record is redacted; identity without a redactor. */
@@ -712,7 +697,7 @@ export class StepRecorder {
     const reading = pollReadSignal();
     const cut = this.cutAfterCallsInside(step, this.cutSignal(reading, options.signal));
     try {
-      const work = this.groups.run(step, async () => body());
+      const work = this.inside({ group: step }, async () => body());
       // A body waiting on something that is no step would never end it.
       return await (cut === undefined ? work : withAbort(work, cut.signal, () => cut.signal.reason));
     } catch (thrown) {
@@ -936,7 +921,7 @@ export class StepRecorder {
     const signal = this.cutSignal(reading);
     try {
       // Model calls made inside the body are attributed to this step.
-      const work = this.scope.run(record, () => withAiTraceStep(record.api, record.label, body));
+      const work = this.inside({ record }, () => withAiTraceStep(record.api, record.label, body));
       const result = await (signal === undefined ? work : withAbort(work, signal, () => new TestError('CANCELLED', `${record.api} cancelled`)));
       if (step.abandoned) return result;
       record.durationMs = Date.now() - startedMs;
@@ -954,10 +939,14 @@ export class StepRecorder {
         throw rejection;
       }
       record.durationMs = Date.now() - startedMs;
-      const error = classifyError(cause);
+      const failed = classifyError(cause);
+      // A step that fails as its phase's deadline arrives lost to the deadline: it is cut, as the timeout cuts a step still running.
+      const cut = failed.code !== 'CANCELLED' && this.phaseTimeout?.timeOutIfDue() === true ? cancelledError(failure ?? cause) : undefined;
+      const error = cut ?? failed;
       record.status = failedStatus(error, cause);
       record.error = serializeError(error, { projectRoot: this.projectRoot, redact: this.redact });
-      const onward = failure ?? (this.redactThrown ? error : cause);
+      // A test catching a handle failure must see the same public code as the step report.
+      const onward = cut ?? failure ?? (this.redactThrown || asEngineError(cause) !== undefined ? error : cause);
       if (reading?.aborted === true && (error.code === 'CANCELLED' || thrown === reading.reason)) {
         markAbandonedRejection(onward);
       }
@@ -1070,6 +1059,7 @@ export class StepRecorder {
       status: record.status,
       durationMs: record.durationMs,
       modelCalls: record.events.filter((event) => event.kind === 'model').length,
+      ...(record.cache === undefined ? {} : { cache: { mode: record.cache.mode, ...(record.cache.reason === undefined ? {} : { reason: record.cache.reason }) } }),
       ...(record.error === undefined ? {} : { error: record.error }),
       ...(record.explanation === undefined ? {} : { explanation: record.explanation }),
     });
@@ -1081,10 +1071,24 @@ export class StepRecorder {
    * step (a fixture call that clicked a link, say) still owns what it produced.
    */
   attachArtifact(artifactId: string): void {
+    this.captureAttachment().attach(artifactId);
+  }
+
+  /**
+   * Captures the step that owns an artifact right now, so an asynchronous
+   * write (such as a streamed download) still attaches to the step that
+   * triggered it after that step returns.
+   */
+  captureAttachment(): { readonly stepId: string | undefined; readonly attach: (artifactId: string) => void } {
     // Cleanup outside a scope may attach to the last step. Work inherited
     // from a closed scope must never attach to a newer step.
-    const target = this.scope.getStore() === undefined ? this.lastOwn() : this.current();
-    if (target !== undefined) target.artifacts.push(artifactId);
+    const target = this.scope()?.record === undefined ? this.lastOwn() : this.current();
+    return {
+      stepId: target?.id,
+      attach: (artifactId: string): void => {
+        if (target !== undefined) target.artifacts.push(artifactId);
+      },
+    };
   }
 
   /** Records one child event of the running step. */
@@ -1230,16 +1234,27 @@ export class StepRecorder {
    * Files a step another session runs (`run/guest-steps.ts`) and tells
    * reporters it started. The step takes the next index, so the report tells
    * both sessions' steps in the order they began. It is the other session's
-   * in every other way: never the running step here, so it is not held and
-   * it verifies nothing.
+   * in every other way: never the running step here, so it is not held, and
+   * it verifies nothing unless the session says it did (`GuestRecord.verified`).
    */
   guest(step: Pick<StepRecord, 'kind' | 'api' | 'label' | 'actor'> & { readonly source: SourceLocation | undefined }): GuestRecord {
     const group = this.enclosingGroup();
+    // The test's own call the session's step began inside, such as an `agent.act` whose `onAction` drives the session.
+    const enclosing = this.current();
     const record = this.file({ ...step, label: this.redactText(step.label), parent: group?.record.index });
     let ended = (): void => undefined;
     this.runsInside(group, new Promise<void>((resolve) => { ended = resolve; }));
     this.publishStart(record);
     return {
+      id: record.id,
+      index: record.index,
+      verified: () => {
+        // As a check nested in one of the test's own calls: it confirms what came before that call, never the call.
+        this.lastVerified = Math.max(this.lastVerified, enclosing !== undefined && enclosing.kind !== 'step' ? enclosing.index : record.index);
+      },
+      attachArtifact: (artifactId) => {
+        record.artifacts.push(artifactId);
+      },
       tell: (progress) => {
         if (progress.phase === 'event') this.push(record, progress.event);
         else this.publish(record, progress);
@@ -1268,9 +1283,19 @@ export class StepRecorder {
     return this.steps.findLast((step) => isOwnStep(step) && step.kind !== 'step');
   }
 
+  /** This recorder's scope in the running async context. */
+  private scope(): StepScope | undefined {
+    return scopes.getStore()?.get(this.scopeKey);
+  }
+
+  /** Runs `body` with `scope` laid over this recorder's own, and every other recorder's as it is here. */
+  private inside<T>(scope: StepScope, body: () => T): T {
+    return scopes.run(new Map(scopes.getStore()).set(this.scopeKey, { ...this.scope(), ...scope }), body);
+  }
+
   /** The step whose body this call runs inside, unless it ended or was abandoned. */
   private currentStep(): ActiveStep | undefined {
-    const record = this.scope.getStore();
+    const record = this.scope()?.record;
     const step = record === undefined ? undefined : this.active.get(record.id);
     return step?.abandoned === undefined ? step : undefined;
   }
@@ -1281,7 +1306,7 @@ export class StepRecorder {
 
   /** The innermost `test.step` still running that this call is inside; one that ended is no parent to work it left behind. */
   private enclosingGroup(): ActiveGroup | undefined {
-    for (let group = this.groups.getStore(); group !== undefined; group = group.group) {
+    for (let group = this.scope()?.group; group !== undefined; group = group.group) {
       if (this.active.has(group.record.id) && group.abandoned === undefined) return group;
     }
     return undefined;

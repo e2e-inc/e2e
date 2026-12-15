@@ -20,7 +20,7 @@ import { pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { unsupportedRuntimeMessage } from '../../src/internal/runtime.ts';
-import { createTypeScriptProject, FILES, PACKAGE_ROOT, writeFiles } from '../helpers/typescript-project.ts';
+import { createTypeScriptProject, FILES, LOCAL_ENGINE, PACKAGE_ROOT, writeFiles } from '../helpers/typescript-project.ts';
 
 const CLI = path.join(PACKAGE_ROOT, 'dist', 'cli', 'bin.js');
 
@@ -171,7 +171,7 @@ for (const title of ['one', 'two', 'three']) {
     const value = 'bun-console-sentinel-4521';
     createTypeScriptProject(dir, { type: 'module' }, {
       ...BUN_FILES,
-      'e2e.config.ts': "console.log(`config ${process.env.API_KEY}`);\nexport default { targets: [{ name: 'local', platform: 'test' }], secrets: { apiKey: process.env.API_KEY! } };\n",
+      'e2e.config.ts': `${LOCAL_ENGINE}console.log(\`config \${process.env.API_KEY}\`);\nexport default { targets: [{ name: 'local', engine }], secrets: { apiKey: process.env.API_KEY! } };\n`,
       'tests/secret.e2e.ts': "import { test } from 'e2e';\n\nconsole.log(`collected ${process.env.API_KEY}`);\n\ntest('prints a secret', () => {\n  console.log(`body ${process.env.API_KEY}`);\n  console.error(`error ${process.env.API_KEY}`);\n});\n",
     });
     const { code, stdout, stderr } = await runBun([CLI, 'run', '--no-cache', 'tests/secret.e2e.ts', '--reporter', 'json'], { API_KEY: value });
@@ -208,6 +208,45 @@ for (const title of ['one', 'two', 'three']) {
     }
   });
 
+  it('points a wrapped test.each at the line its call opens on, and a skipIf or runIf registrar at each call', async () => {
+    // JavaScriptCore places the second call of `test.each(rows)(title, fn)` at the `)` before it, one column before V8.
+    const wrapped = `import { test } from 'e2e';
+
+test.each([
+  ['a'],
+  [/b\\)/.source],
+])('row %s', () => {});
+
+test.skipIf(
+  false,
+)('wrapped condition', () => {});
+
+const kept = test.runIf(true);
+kept('kept', () => {});
+kept('kept again', () => {});
+const wrap = (registrar: typeof kept) => registrar;
+wrap(
+  test.runIf(true),
+).bind(null)('through a helper and bind', () => {});
+test.runIf(
+  true,
+).bind(null)('bound', () => {});
+`;
+    createTypeScriptProject(dir, { type: 'module' }, { ...BUN_FILES, 'tests/wrapped.e2e.ts': wrapped });
+    const { code, stdout, stderr } = await runBun([CLI, 'list', '--reporter', 'json', 'tests/wrapped.e2e.ts']);
+    expect(code, stderr).toBe(0);
+    const { pairs } = JSON.parse(stdout) as { pairs: { title: string; source?: { line: number } }[] };
+    expect(pairs.map((pair) => [pair.title, pair.source?.line])).toEqual([
+      ['row a', 3],
+      ['row b\\)', 3],
+      ['wrapped condition', 10],
+      ['kept', 13],
+      ['kept again', 14],
+      ['through a helper and bind', 18],
+      ['bound', 21],
+    ]);
+  });
+
   it('names the file, line, and column of a syntax error in the config', async () => {
     createTypeScriptProject(dir, { type: 'module' }, { ...BUN_FILES, 'e2e.config.ts': 'const broken: = 1;\nexport default {};\n' });
     const { code, stdout } = await runBun([CLI, 'run', '--no-cache']);
@@ -221,7 +260,7 @@ for (const title of ['one', 'two', 'three']) {
       ...BUN_FILES,
       // A dotted alias, an import with a query, which Bun keeps in the module's identity, an import in a .js file holding JSX, and a data file.
       'e2e.config.ts':
-        "import { first } from '@lib/value.config';\nimport { second } from './lib/queried.ts?v=1';\nimport { third } from './lib/view.js';\nimport data from './lib/data.toml';\nexport default { targets: [{ name: `${first}-${second}-${third}-${data.fourth}`, platform: 'test' }] };\n",
+        `${LOCAL_ENGINE}import { first } from '@lib/value.config';\nimport { second } from './lib/queried.ts?v=1';\nimport { third } from './lib/view.js';\nimport data from './lib/data.toml';\nexport default { targets: [{ name: \`\${first}-\${second}-\${third}-\${data.fourth}\`, engine }] };\n`,
       'lib/view.js': "/** @jsxRuntime classic */\n/** @jsx h */\nexport { third } from './third.ts';\nconst h = (tag) => tag;\nexport const view = () => <b />;\n",
     });
     const helpers = (value: string): string =>
@@ -238,9 +277,9 @@ for (const title of ['one', 'two', 'three']) {
 const { loadConfigModule } = await import(${JSON.stringify(pathToFileURL(path.join(PACKAGE_ROOT, 'dist', 'config', 'load.js')).href)});
 const name = async (graph) => (await loadConfigModule(${JSON.stringify(path.join(dir, 'e2e.config.ts'))}, { graph })).targets[0].name;
 ${helpers('a')}
-const seen = [await name(false), await name(true)];
+const seen = [await name(undefined), await name('g1')];
 ${helpers('b')}
-seen.push(await name(false), await name(true), await name('watch-1'));
+seen.push(await name(undefined), await name('g2'), await name('watch-1'));
 ${helpers('c')}
 seen.push(await name('watch-1'), await name('watch-2'));
 process.stdout.write(JSON.stringify(seen));
@@ -258,7 +297,7 @@ process.stdout.write(JSON.stringify(seen));
     writeFiles(dir, {
       'runner.mjs': `const runner = await import(${JSON.stringify(pathToFileURL(path.join(PACKAGE_ROOT, 'dist', 'runner.js')).href)});
 const outcomes = [];
-for (const call of [() => runner.run(), () => runner.list(), () => runner.explore(), () => runner.openHost()]) {
+for (const call of [() => runner.run(), () => runner.list(), () => runner.explore()]) {
   try {
     await call();
     outcomes.push('resolved');
@@ -271,14 +310,14 @@ process.stdout.write(JSON.stringify(outcomes));
     });
     const { code, stdout } = await runBun(['runner.mjs']);
     expect(code).toBe(0);
-    expect(JSON.parse(stdout)).toEqual(Array.from({ length: 4 }, () => 'NODE_UNSUPPORTED: e2e/runner needs Node.js: on Bun, run tests with the e2e CLI'));
+    expect(JSON.parse(stdout)).toEqual(Array.from({ length: 3 }, () => 'NODE_UNSUPPORTED: e2e/runner needs Node.js: on Bun, run tests with the e2e CLI'));
   });
 
   it('serves e2e mcp, one session at a time', async () => {
     createTypeScriptProject(dir, { type: 'module' }, {
       ...BUN_FILES,
       // A target with an engine, which a session needs.
-      'kiosk.config.ts': `import { createFakeEngine } from ${JSON.stringify(path.join(PACKAGE_ROOT, 'tests', 'helpers', 'fake-engine.ts'))};\n\nexport default { targets: [{ name: 'kiosk', platform: 'kiosk', engine: createFakeEngine().engine }] };\n`,
+      'kiosk.config.ts': `import { createFakeEngine } from ${JSON.stringify(path.join(PACKAGE_ROOT, 'tests', 'helpers', 'fake-engine.ts'))};\n\nexport default { targets: [{ name: 'kiosk', engine: createFakeEngine({ platform: 'kiosk' }).engine }] };\n`,
     });
     const transport = new StdioClientTransport({ command: path.join(bin, 'bun'), args: [CLI, 'mcp', '--max-sessions', '3'], cwd: dir, env: env as Record<string, string>, stderr: 'pipe' });
     let stderr = '';
@@ -301,4 +340,78 @@ process.stdout.write(JSON.stringify(outcomes));
       await client.close();
     }
   }, 90_000);
+
+  it('runs a createTest() fixture under its matching config', async () => {
+    createTypeScriptProject(dir, { type: 'module' }, {
+      'e2e.config.ts': `import { defineConfig } from 'e2e';
+import { defineEngine } from 'e2e/engine';
+
+export default defineConfig({
+  targets: [{
+    name: 'default',
+    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }),
+  }],
+});
+`,
+      'tests/e2e-fixtures.ts': `import { createTest } from 'e2e';
+import config from '../e2e.config.js';
+
+export const test = createTest(config);
+`,
+      'tests/example.e2e.ts': `import { expect } from 'e2e';
+import { test } from './e2e-fixtures.js';
+
+test('runs under matching config on Bun', ({ platform }) => {
+  expect(platform).toBe('test');
+});
+`,
+    });
+
+    const result = await runBun([CLI, 'run', '--workers', '1', '--no-cache']);
+    expect(result.stdout).toContain('1 passed');
+    expect(result.code).toBe(0);
+  });
+
+  it('rejects collecting a createTest() fixture under a different --config, naming the active config', async () => {
+    createTypeScriptProject(dir, { type: 'module' }, {
+      'e2e.config.ts': `import { defineConfig } from 'e2e';
+import { defineEngine } from 'e2e/engine';
+
+export default defineConfig({
+  targets: [{
+    name: 'default',
+    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }),
+  }],
+});
+`,
+      'e2e.other.config.ts': `import { defineConfig } from 'e2e';
+import { defineEngine } from 'e2e/engine';
+
+export default defineConfig({
+  targets: [{
+    name: 'other',
+    engine: defineEngine({ name: 'other', version: '1.0.0', platform: 'other-test', start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }),
+  }],
+});
+`,
+      'tests/e2e-fixtures.ts': `import { createTest } from 'e2e';
+import config from '../e2e.config.js';
+
+export const test = createTest(config);
+`,
+      'tests/example.e2e.ts': `import { expect } from 'e2e';
+import { test } from './e2e-fixtures.js';
+
+test('runs under alternate config on Bun', () => {
+  expect(true).toBe(true);
+});
+`,
+    });
+
+    const result = await runBun([CLI, 'run', '--config', 'e2e.other.config.ts', '--workers', '1', '--no-cache']);
+    expect(result.code).toBe(2);
+    expect(result.stdout).toMatch(
+      /a fixture created with createTest\(config\) does not match e2e\.other\.config\.ts; run with the config file it imports, import it with a plain path, and restart a process that already hit this error \(or keep variants in one config\)/,
+    );
+  });
 });

@@ -44,8 +44,10 @@ export type RelocationResult =
   | { readonly kind: 'failed'; readonly failure: 'target-not-found' }
   /**
    * Several nodes share the matched identity; a caller with other evidence (a recorded point) may still tell them apart.
-   * `twinLeft` marks one named match refused because the recording saw twins of it: it is as likely one of them, so no
-   * other evidence settles it. A replay that looks again keeps the mark on later looks of that relocation.
+   * `twinLeft` marks named matches refused as twins of the recorded node: one match where the recording saw twins of it,
+   * or one or more once the test id an earlier look found the node by is gone. Each is as likely a twin, so no other
+   * evidence settles it and no candidate may be picked. A replay that looks again keeps the mark on later looks of that
+   * relocation.
    */
   | { readonly kind: 'failed'; readonly failure: 'target-ambiguous'; readonly candidates: readonly string[]; readonly twinLeft?: true };
 
@@ -273,38 +275,60 @@ function matchingIds(
   descriptor: TraceTargetDescriptor,
   nodes: ReadonlyMap<string, RedactedNode>,
 ): { readonly ids: readonly string[]; readonly tier?: DescriptorTier } {
-  const keyed = candidatesWithin(descriptor.within, nodes);
   for (const tier of descriptorTiers(descriptor)) {
     // A shape is tried only where a place means something, as for an unnamed
     // control: alone when recorded (`describePosition`), or in a named container.
     if (tier.kind === 'shape' && !isPlaced(descriptor)) continue;
-    const matches = tierMatches(tier, keyed);
+    const matches = tierMatches(tier, nodes, descriptor.within);
     if (matches.length > 0) return { ids: matches, tier };
   }
   return { ids: [] };
 }
 
-/** The candidates in the recorded container. */
-function candidatesWithin(within: string | undefined, nodes: ReadonlyMap<string, RedactedNode>): readonly DescribedNode[] {
+/** Check the container only for candidates that already match the tier. */
+function tierMatches(tier: DescriptorTier, nodes: ReadonlyMap<string, RedactedNode>, within: string | undefined): string[] {
   const candidates = describeNodes(nodes);
-  if (within === undefined) return candidates;
-  // A recorded container key must hold: the same "Delete" in another row is
-  // a different control. Checked against the tree the candidates came from,
-  // never guessed.
-  const parents = parentsOf(nodes);
-  return candidates.filter((candidate) => containerKey(candidate.id, nodes, parents) === within);
-}
-
-function tierMatches(tier: DescriptorTier, candidates: readonly DescribedNode[]): string[] {
+  let parents: ReadonlyMap<string, string> | undefined;
   const recorded = tier.descriptor;
   const equal = isAnonymous(recorded) ? fieldsIdentical : fieldsEqual;
   const fields = recorded.testId === undefined && recorded.name === undefined ? IDENTITY_FIELDS_WITH_TEXT : IDENTITY_FIELDS;
   return candidates
     .filter((candidate) => {
       const view = tierView(tier, candidate.descriptor);
-      return view !== undefined && equal(recorded, view, fields);
+      if (view === undefined || !equal(recorded, view, fields)) return false;
+      if (within === undefined) return true;
+      parents ??= parentsOf(nodes);
+      return containerKey(candidate.id, nodes, parents) === within;
     })
     .map((candidate) => candidate.id);
+}
+
+/**
+ * A counter of the group a descriptor matched on `nodes`: how many nodes of
+ * a later observation the tier that matched here still matches, even when a
+ * stronger or weaker tier matches there. The caller defines which nodes
+ * count. Nothing when no tier matches.
+ */
+export function relocationGroupCounter(
+  descriptor: TraceTargetDescriptor,
+  nodes: ReadonlyMap<string, RedactedNode>,
+): ((current: ReadonlyMap<string, RedactedNode>, eligible: (node: RedactedNode | undefined) => boolean) => number) | undefined {
+  const { tier } = matchingIds(descriptor, nodes);
+  if (tier === undefined) return undefined;
+  return (current, eligible) => tierMatches(tier, current, descriptor.within).filter((id) => eligible(current.get(id))).length;
+}
+
+/**
+ * How strict the tier a descriptor matches on `nodes` is: its place in
+ * `descriptorTiers`, 0 for the strict tier. Tiers are not nested (the
+ * semantic tier of a nameless target compares its text, the strict tier does
+ * not), so whether a match is on a weaker tier than another look's is read
+ * from this rank, never from whether that look's tier still matches.
+ * Nothing when no tier matches.
+ */
+export function matchedTierRank(descriptor: TraceTargetDescriptor, nodes: ReadonlyMap<string, RedactedNode>): number | undefined {
+  const { tier } = matchingIds(descriptor, nodes);
+  return tier === undefined ? undefined : descriptorTiers(descriptor).findIndex((rung) => rung.kind === tier.kind);
 }
 
 /**
@@ -322,7 +346,7 @@ export function hasTwinsWithoutTestId(
   const described = describeTarget(node);
   if (described === undefined) return false;
   const semantic = descriptorTiers(described).find((tier) => tier.kind === 'semantic');
-  return semantic !== undefined && tierMatches(semantic, candidatesWithin(within, nodes)).length > 1;
+  return semantic !== undefined && tierMatches(semantic, nodes, within).length > 1;
 }
 
 /** Beyond this many twins a description is not a control set but a list; a position there would be noise. */
@@ -350,7 +374,7 @@ export function describePosition(
   const loosest = tiers[tiers.length - 1];
   if (loosest === undefined) return undefined;
   const byPlace = matchesByPlace(loosest);
-  const ids = byPlace ? tierMatches(loosest, candidatesWithin(within, nodes)) : matchingIds(probe, nodes).ids;
+  const ids = byPlace ? tierMatches(loosest, nodes, within) : matchingIds(probe, nodes).ids;
   if (ids.length < (byPlace ? 1 : 2) || ids.length > MAX_POSITIONED_TWINS) return undefined;
   const index = ids.indexOf(node.ref.id);
   return index === -1 ? undefined : { index, of: ids.length };

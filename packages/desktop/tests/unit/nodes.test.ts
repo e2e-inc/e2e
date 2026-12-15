@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolveExpression, type SemanticNode } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
-import { projectSnapshot, type RawSnapshot } from '../../src/nodes.ts';
+import { projectSnapshot, withStatusItems, type RawSnapshot } from '../../src/nodes.ts';
 
 function load(name: string): RawSnapshot {
   return JSON.parse(readFileSync(new URL(`../fixtures/snapshots/${name}.json`, import.meta.url), 'utf8')) as RawSnapshot;
@@ -43,11 +43,34 @@ describe('projectSnapshot', () => {
     expect(bindings.get(signIn.ref.id)).toMatchObject({ ref: '@s1y1hxmo5pexrl:e5', actions: ['Click', 'SetFocus'] });
   });
 
-  it('reports a secure field as a password field with no value', () => {
-    const { root } = project('macos/appkit-form');
-    const password = byTestId(root, 'password')!;
-    expect(password).toMatchObject({ role: 'textbox', name: 'Password', inputPurpose: 'password', states: { secure: true } });
-    expect(password.value).toBeUndefined();
+  it("reads a heading's level from the app, else from its description", () => {
+    const { root } = projectSnapshot(
+      {
+        snapshot_id: 's',
+        tree: {
+          role: 'window',
+          name: 'W',
+          children: [
+            { role: 'heading', name: 'Summary', level: 2 },
+            { role: 'heading', name: 'Notes', description: 'heading level 3' },
+            { role: 'heading', name: 'Plain' },
+          ],
+        },
+      },
+      minter(),
+    );
+    expect(all(root).filter((node) => node.role === 'heading').map((node) => [node.name, node.level])).toEqual([
+      ['Summary', 2],
+      ['Notes', 3],
+      ['Plain', undefined],
+    ]);
+    const heading = (level: number) =>
+      resolveExpression(
+        { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'heading', exact: true }, name: { kind: 'string', value: 'Summary', exact: true }, level } },
+        [root],
+      );
+    expect(heading(2)).toHaveLength(1);
+    expect(heading(1)).toEqual([]);
   });
 
   it('drops anonymous wrappers and keeps the controls', () => {
@@ -58,28 +81,11 @@ describe('projectSnapshot', () => {
     expect(byTestId(root, 'password')).toMatchObject({ inputPurpose: 'password', states: { secure: true } });
   });
 
-  it("leaves out the window's own title-bar buttons, and keeps the app's", () => {
+  it("keeps every Close button the driver reports: it leaves the window's own out by their subrole", () => {
     const { root } = project('macos/sign-in-form');
     expect(all(root).filter((node) => node.role === 'button').map((node) => node.name)).toEqual(['Sign in']);
-    const own = projectSnapshot(
-      {
-        snapshot_id: 's',
-        tree: {
-          role: 'window',
-          name: 'W',
-          children: [
-            { role: 'button', name: 'Close', native_id: { kind: 'ax_identifier', value: 'close' }, ref_id: '@s:e1' },
-            { role: 'group', name: 'Toolbar', children: [{ role: 'button', name: 'Close', ref_id: '@s:e2' }] },
-          ],
-        },
-      },
-      minter(),
-    );
-    expect(all(own.root).filter((node) => node.role === 'button' && node.name === 'Close')).toHaveLength(2);
-    const sheet = projectSnapshot({ snapshot_id: 's', tree: { role: 'window', name: 'About', children: [{ role: 'button', name: 'Close', ref_id: '@s:e1', bounds: { x: 0, y: 0, width: 80, height: 18 } }] } }, minter());
-    expect(all(sheet.root).filter((node) => node.role === 'button' && node.name === 'Close')).toHaveLength(1);
-    // A small Close button of the app's, below the title bar, is the app's; the one in the title bar is the window's.
     const small = { width: 16, height: 16 };
+    // An app's own small Close button, even in the title bar beside another, is the app's.
     const panel = projectSnapshot(
       {
         snapshot_id: 's',
@@ -90,33 +96,12 @@ describe('projectSnapshot', () => {
           children: [
             { role: 'button', name: 'Close', ref_id: '@s:e1', bounds: { x: 108, y: 208, ...small } },
             { role: 'button', name: 'Minimize', ref_id: '@s:e3', bounds: { x: 131, y: 208, ...small } },
-            { role: 'button', name: 'Zoom', ref_id: '@s:e4', bounds: { x: 154, y: 208, ...small } },
-            { role: 'button', name: 'Close', ref_id: '@s:e2', bounds: { x: 460, y: 320, ...small } },
           ],
         },
       },
       minter(),
     );
-    expect(all(panel.root).filter((node) => node.role === 'button' && node.name === 'Close').map((node) => node.rect)).toEqual([{ x: 360, y: 120, ...small }]);
-    expect(all(panel.root).filter((node) => node.name === 'Minimize' || node.name === 'Zoom')).toEqual([]);
-    // An app's own small Close button in the title bar's far corner stands alone, apart from the window's row of buttons: it is kept.
-    const corner = projectSnapshot(
-      {
-        snapshot_id: 's',
-        tree: {
-          role: 'window',
-          name: 'Panel',
-          bounds: { x: 100, y: 200, width: 400, height: 300 },
-          children: [
-            { role: 'button', name: 'Close', ref_id: '@s:e1', bounds: { x: 108, y: 208, ...small } },
-            { role: 'button', name: 'Minimize', ref_id: '@s:e3', bounds: { x: 131, y: 208, ...small } },
-            { role: 'button', name: 'Close', ref_id: '@s:e2', bounds: { x: 476, y: 208, ...small } },
-          ],
-        },
-      },
-      minter(),
-    );
-    expect(all(corner.root).filter((node) => node.role === 'button' && node.name === 'Close').map((node) => node.rect)).toEqual([{ x: 376, y: 8, ...small }]);
+    expect(all(panel.root).filter((node) => node.role === 'button').map((node) => node.name)).toEqual(['Close', 'Minimize']);
   });
 
   it('marks no id stable that sits inside a look-alike, whose own id is new every snapshot', () => {
@@ -125,16 +110,6 @@ describe('projectSnapshot', () => {
     const stable = (name: string) => [...screen.bindings.values()].filter((binding) => binding.name === name).map((binding) => binding.stable);
     expect(stable('Name')).toEqual([false, false]);
     expect(stable('Search')).toEqual([true]);
-  });
-
-  it('answers role and test-id queries through the shared resolver', () => {
-    const { root } = project('macos/sign-in-form');
-    const [field] = resolveExpression(
-      { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true }, name: { kind: 'string', value: 'Username', exact: true } } },
-      [root],
-    );
-    expect(field?.testId).toBe('username');
-    expect(resolveExpression({ kind: 'query', query: { kind: 'testId', value: { kind: 'string', value: 'password', exact: true } } }, [root])).toHaveLength(1);
   });
 
   it("reads an empty text field's value as the empty string, so getByDisplayValue('') finds it, and a password field's never", () => {
@@ -173,6 +148,29 @@ describe('projectSnapshot', () => {
     const ids = (screen: typeof before, name: string) => (screen.root.children ?? []).filter((node) => node.name === name).map((node) => node.ref.id);
     expect(ids(after, 'Delete').some((id) => ids(before, 'Delete').includes(id))).toBe(false);
     expect(ids(after, 'Done')).toEqual(ids(before, 'Done'));
+  });
+
+  it('gives a row read without its content no identity, so it never takes the id of another row that scrolled out', () => {
+    const mint = minter();
+    const row = (name: string, unread: boolean) => ({ role: 'row', ref_id: `@s:${name}`, states: unread ? ['offscreen', 'unread'] : [], ...(unread ? {} : { name, children: [{ role: 'statictext', value: name }] }) });
+    const list = (a: boolean, b: boolean): RawSnapshot => ({ snapshot_id: 's', tree: { role: 'window', name: 'List', children: [{ role: 'table', name: 'Items', children: [row('A', a), row('B', b)] }] } });
+    const rows = (screen: ReturnType<typeof projectSnapshot>) => screen.root.children?.[0]?.children ?? [];
+    const [shownA, unreadB] = rows(projectSnapshot(list(false, true), mint));
+    const [unreadA, shownB] = rows(projectSnapshot(list(true, false), mint));
+    expect(unreadA?.ref.id).not.toBe(unreadB?.ref.id);
+    expect(unreadA?.states?.hidden).toBe(true);
+    // Back on screen, a row takes the id its content gave it before.
+    expect(rows(projectSnapshot(list(false, false), mint)).map((node) => node.ref.id)).toEqual([shownA?.ref.id, shownB?.ref.id]);
+  });
+
+  it('keeps a row read without its content among its look-alikes, so a sibling never takes over their shared id', () => {
+    const mint = minter();
+    const row = (ref: string, unread: boolean) => ({ role: 'row', ref_id: `@s:${ref}`, native_id: { kind: 'ax_identifier', value: 'item' }, states: unread ? ['offscreen', 'unread'] : [] });
+    const list = (...rows: ReturnType<typeof row>[]): RawSnapshot => ({ snapshot_id: 's', tree: { role: 'window', name: 'List', children: [{ role: 'table', name: 'Items', children: rows }] } });
+    const ids = (screen: ReturnType<typeof projectSnapshot>) => (screen.root.children?.[0]?.children ?? []).map((node) => node.ref.id);
+    const [alone] = ids(projectSnapshot(list(row('a', false)), mint));
+    const [, shown] = ids(projectSnapshot(list(row('a', true), row('b', false)), mint));
+    expect(shown).not.toBe(alone);
   });
 
   it('keeps an unnamed field its id while it is typed into', () => {
@@ -243,7 +241,7 @@ describe('projectSnapshot', () => {
   });
 
   it('reads everything under a hidden node as hidden, under a wrapper it leaves out too, and swipes none of it', () => {
-    const pane = (name: string, ref: string) => ({ role: 'scrollarea', name, ref_id: ref, available_actions: ['Scroll'], children: [{ role: 'button', name: `${name} item`, ref_id: `${ref}b` }] });
+    const pane = (name: string, ref: string) => ({ role: 'scrollarea', name, ref_id: ref, available_actions: ['Scroll'], scroll_axes: ['vertical'], children: [{ role: 'button', name: `${name} item`, ref_id: `${ref}b` }] });
     const screen = projectSnapshot(
       {
         snapshot_id: 's',
@@ -263,7 +261,7 @@ describe('projectSnapshot', () => {
     for (const name of ['Drawer', 'Drawer item', 'Panel', 'Panel item']) expect(byName(name)?.states?.hidden).toBe(true);
     expect(byName('Main')?.states?.hidden).toBeUndefined();
     expect(byName('Main item')?.states?.hidden).toBeUndefined();
-    expect(screen.scrollTarget).toBe(byName('Main')?.ref.id);
+    expect(screen.scrollTargets?.vertical).toBe(byName('Main')?.ref.id);
   });
 
   it('reads every node of a minimized window as hidden, the window itself too', () => {
@@ -272,13 +270,25 @@ describe('projectSnapshot', () => {
     expect(all(root).every((node) => node.states?.hidden === true)).toBe(true);
   });
 
+  it("reads an app's status items with no window: under the menubar role, each box where it is on the screen", () => {
+    const item = { ref_id: '@s:e1', role: 'menuitem', name: 'Focus', states: ['expanded'], bounds: { x: 1409, y: 3, width: 59, height: 24 } };
+    const screen = projectSnapshot({ snapshot_id: 's', tree: { role: 'application', children: [{ role: 'menubar', children: [item] }] } }, minter());
+    expect(screen.windowId).toBeUndefined();
+    expect(screen.viewport).toEqual({ width: 0, height: 0 });
+    expect(screen.root).toMatchObject({
+      role: 'application',
+      children: [{ role: 'menubar', children: [{ role: 'menuitem', name: 'Focus', states: { expanded: true }, rect: { x: 1409, y: 3, width: 59, height: 24 } }] }],
+    });
+    expect([...screen.bindings.values()].every((binding) => binding.windowId === undefined)).toBe(true);
+  });
+
   it("takes the window's title from its accessibility root, not the window list's app name", () => {
     const screen = projectSnapshot({ snapshot_id: 's', window: { id: 'w-1', title: 'SignInForm' }, tree: { role: 'window', name: 'Sign In', children: [] } }, minter());
     expect(screen.title).toBe('Sign In');
     expect(projectSnapshot({ snapshot_id: 's', window: { id: 'w-1', title: 'Untitled' }, tree: { role: 'window', children: [] } }, minter()).title).toBe('Untitled');
   });
 
-  it('swipes the first visible, enabled node agent-desktop offers Scroll, past a list or table that cannot scroll', () => {
+  it('swipes the first visible, enabled node the driver offers Scroll, past a list or table that cannot scroll', () => {
     const screen = projectSnapshot(
       {
         snapshot_id: 's',
@@ -288,15 +298,72 @@ describe('projectSnapshot', () => {
           children: [
             { role: 'table', name: 'Filters', ref_id: '@s:e1', available_actions: ['Select'] },
             { role: 'list', name: 'Sidebar', ref_id: '@s:e2', available_actions: ['Select'] },
-            { role: 'scrollarea', name: 'Drawer', ref_id: '@s:e3', states: ['offscreen'], available_actions: ['Scroll'] },
-            { role: 'scrollarea', name: 'Archive', ref_id: '@s:e4', states: ['disabled'], available_actions: ['Scroll'] },
-            { role: 'group', name: 'Posts', ref_id: '@s:e5', available_actions: ['Scroll'] },
+            { role: 'scrollarea', name: 'Drawer', ref_id: '@s:e3', states: ['offscreen'], available_actions: ['Scroll'], scroll_axes: ['vertical', 'horizontal'] },
+            { role: 'scrollarea', name: 'Archive', ref_id: '@s:e4', states: ['disabled'], available_actions: ['Scroll'], scroll_axes: ['vertical', 'horizontal'] },
+            { role: 'group', name: 'Posts', ref_id: '@s:e5', available_actions: ['Scroll'], scroll_axes: ['vertical', 'horizontal'] },
           ],
         },
       },
       minter(),
     );
-    expect(screen.scrollTarget).toBe(screen.root.children?.[4]?.ref.id);
+    expect(screen.scrollTargets).toEqual({ vertical: screen.root.children?.[4]?.ref.id, horizontal: screen.root.children?.[4]?.ref.id });
+  });
+
+  it('swipes each way the first node that scrolls that way, past a carousel for a swipe down', () => {
+    const screen = projectSnapshot(
+      {
+        snapshot_id: 's',
+        tree: {
+          role: 'window',
+          name: 'Store',
+          children: [
+            { role: 'scrollarea', name: 'Carousel', ref_id: '@s:e1', available_actions: ['Scroll'], scroll_axes: ['horizontal'] },
+            { role: 'scrollarea', name: 'List', ref_id: '@s:e2', available_actions: ['Scroll'], scroll_axes: ['vertical'] },
+          ],
+        },
+      },
+      minter(),
+    );
+    const [carousel, list] = screen.root.children ?? [];
+    expect(screen.scrollTargets).toEqual({ vertical: list?.ref.id, horizontal: carousel?.ref.id });
+  });
+
+  it("swipes a status item's popover on an axis the window has nothing to scroll on, and the window's node on the other", () => {
+    // One minter for both reads, as the surface hands out ids: the window's and the status items' nodes never share one.
+    const mint = minter();
+    const window = projectSnapshot(
+      {
+        snapshot_id: 's',
+        window: { id: 'w-1', title: 'Store' },
+        tree: { role: 'window', name: 'Store', children: [{ role: 'scrollarea', name: 'Carousel', ref_id: '@s:e1', available_actions: ['Scroll'], scroll_axes: ['horizontal'] }] },
+      },
+      mint,
+    );
+    const popover = { role: 'scrollarea', name: 'Timers', ref_id: '@t:e2', available_actions: ['Scroll'], scroll_axes: ['vertical', 'horizontal'] };
+    const items = projectSnapshot(
+      { snapshot_id: 't', tree: { role: 'application', children: [{ role: 'menubar', children: [{ ref_id: '@t:e1', role: 'menuitem', name: 'Focus', states: ['expanded'], children: [popover] }] }] } },
+      mint,
+    );
+    const merged = withStatusItems(window, items);
+    expect(merged.scrollTargets).toEqual({ vertical: items.scrollTargets?.vertical, horizontal: window.scrollTargets?.horizontal });
+    expect(merged.scrollTargets?.vertical).not.toBe(merged.scrollTargets?.horizontal);
+    expect(merged.bindings.get(merged.scrollTargets!.vertical!)).toMatchObject({ ref: '@t:e2', name: 'Timers' });
+    expect(merged.bindings.get(merged.scrollTargets!.vertical!)?.windowId).toBeUndefined();
+    expect(merged.bindings.get(merged.scrollTargets!.horizontal!)).toMatchObject({ ref: '@s:e1', name: 'Carousel', windowId: 'w-1' });
+  });
+
+  it("keeps a status popover's list with items left out of view as a screen that left some out, beside a window that left none out", () => {
+    const mint = minter();
+    const window = projectSnapshot({ snapshot_id: 's', window: { id: 'w-1', title: 'Store' }, tree: { role: 'window', name: 'Store', children: [] } }, mint);
+    const list = { role: 'table', name: 'Timers', ref_id: '@t:e2', elided: 80, children: [{ role: 'row', name: 'Timer 1', ref_id: '@t:e3' }] };
+    const items = projectSnapshot(
+      { snapshot_id: 't', tree: { role: 'application', children: [{ role: 'menubar', children: [{ ref_id: '@t:e1', role: 'menuitem', name: 'Focus', states: ['expanded'], children: [list] }] }] } },
+      mint,
+    );
+    expect(window.elided).toBe(false);
+    expect(items.elided).toBe(true);
+    expect(withStatusItems(window, items).elided).toBe(true);
+    expect(withStatusItems(window, { ...items, elided: false }).elided).toBe(false);
   });
 
   it('counts a node with children it did not list as a cut-short tree', () => {
@@ -307,6 +374,21 @@ describe('projectSnapshot', () => {
   it('reads a placeholder from its own field, not from a hint', () => {
     const { root } = projectSnapshot({ snapshot_id: 's', tree: { role: 'window', name: 'W', children: [{ role: 'textfield', name: 'Email', placeholder: 'Email address', hint: 'column 1 of 2', ref_id: '@s:e1' }] } }, minter());
     expect(root.children?.[0]?.attributes).toMatchObject({ placeholder: 'Email address', hint: 'column 1 of 2' });
+  });
+
+  it('reads a node\'s name and developer id as its label and identifier attributes', () => {
+    const { root } = projectSnapshot({ snapshot_id: 's', tree: { role: 'window', name: 'W', children: [{ role: 'button', name: 'Delete', native_id: { kind: 'ax_identifier', value: 'delete' }, ref_id: '@s:e1' }] } }, minter());
+    expect(root.children?.[0]?.attributes).toMatchObject({ label: 'Delete', identifier: 'delete' });
+  });
+
+  it('gives a text node, and a name longer than any control has, no label, so no paragraph rides along whole in an observation', () => {
+    const paragraph = 'word '.repeat(20_000);
+    const { root } = projectSnapshot(
+      { snapshot_id: 's', tree: { role: 'window', name: 'W', children: [{ role: 'statictext', value: paragraph }, { role: 'button', name: paragraph, ref_id: '@s:e1' }, { role: 'statictext', value: 'Signed in' }] } },
+      minter(),
+    );
+    // A short text gets none either: its name is its text, which textContent reads.
+    expect(root.children?.map((child) => child.attributes?.label)).toEqual([undefined, undefined, undefined]);
   });
 
   it('keeps ids for siblings that share a developer id but not a name', () => {
@@ -362,6 +444,140 @@ describe('projectSnapshot', () => {
     expect(byTestId(root, 'username')?.text).toBeUndefined();
   });
 
+  it("finds a value by its text and by its label, and the label's text only once", () => {
+    const { root } = projectSnapshot(
+      {
+        snapshot_id: 's',
+        tree: {
+          role: 'window',
+          name: 'W',
+          children: [
+            { role: 'statictext', value: 'Words' },
+            { role: 'statictext', name: 'Words', value: '5' },
+          ],
+        },
+      },
+      minter(),
+    );
+    const find = (kind: 'text' | 'label', value: string) => resolveExpression({ kind: 'query', query: { kind, value: { kind: 'string', value, exact: true } } }, [root]).map((node) => node.text);
+    expect(root.children?.[1]).toMatchObject({ role: 'text', name: 'Words', text: '5' });
+    expect(find('text', 'Words')).toEqual(['Words']);
+    expect(find('text', '5')).toEqual(['5']);
+    expect(find('label', 'Words')).toEqual(['Words', '5']);
+  });
+
+  it('reads a row and a cell by the text inside them, where the driver names them by the names inside', () => {
+    const { root } = projectSnapshot(
+      {
+        snapshot_id: 's',
+        tree: {
+          role: 'window',
+          name: 'W',
+          children: [
+            { role: 'statictext', value: 'Words' },
+            {
+              role: 'table',
+              children: [
+                {
+                  role: 'row',
+                  name: 'Words Total',
+                  children: [
+                    { role: 'cell', name: 'Words', children: [{ role: 'statictext', name: 'Words', value: '5' }] },
+                    { role: 'cell', name: 'Total', children: [{ role: 'group', children: [{ role: 'statictext', value: ' Total ' }] }] },
+                    { role: 'cell', name: 'Delete', children: [{ role: 'button', name: 'Delete' }] },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      },
+      minter(),
+    );
+    const find = (kind: 'text' | 'label', value: string) => resolveExpression({ kind: 'query', query: { kind, value: { kind: 'string', value, exact: true } } }, [root]).map((node) => `${node.role} ${node.text}`);
+    expect(find('text', 'Words')).toEqual(['text Words']);
+    expect(find('text', '5')).toEqual(['text 5']);
+    expect(find('text', '5 Total')).toEqual(['row 5 Total']);
+    expect(find('label', 'Words')).toEqual(['text Words', 'text 5']);
+    // A cell with no text inside shows nothing of its own, so its name stands in.
+    expect(find('text', 'Delete')).toEqual(['button Delete']);
+  });
+
+  it('leaves text that is off screen out of the text of a row that is on screen', () => {
+    const offscreen = { states: ['offscreen'] };
+    const { root } = projectSnapshot(
+      {
+        snapshot_id: 's',
+        tree: {
+          role: 'window',
+          name: 'W',
+          children: [
+            {
+              role: 'table',
+              children: [
+                {
+                  role: 'row',
+                  name: 'Inventory Archived Old Gone',
+                  children: [
+                    { role: 'cell', name: 'Inventory', children: [{ role: 'statictext', value: 'Inventory' }] },
+                    { role: 'cell', name: 'Archived', ...offscreen, children: [{ role: 'statictext', value: 'Archived', ...offscreen }] },
+                    { role: 'group', ...offscreen, children: [{ role: 'statictext', value: 'Old' }] },
+                    { role: 'statictext', value: 'Gone', bounds: { x: 0, y: 0, width: 0, height: 12 } },
+                  ],
+                },
+                { role: 'row', name: 'Stock', children: [{ role: 'statictext', value: 'Sold out', ...offscreen }] },
+                { role: 'row', name: 'Orders Shipped', ...offscreen, children: [{ role: 'statictext', name: 'Orders', value: '7', ...offscreen }, { role: 'statictext', value: 'Shipped', ...offscreen }] },
+              ],
+            },
+          ],
+        },
+      },
+      minter(),
+    );
+    const find = (value: string, visible?: true) =>
+      resolveExpression({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value, exact: false }, ...(visible === true ? { visible } : {}) } }, [root]).map((node) => `${node.role} ${node.text}`);
+    expect(find('Inventory', true)).toEqual(['text Inventory']);
+    for (const hidden of ['Archived', 'Old', 'Gone', 'Sold out']) expect(find(hidden, true)).toEqual([]);
+    expect(find('Archived')).toEqual(['text Archived']);
+    // A row with none of its text on screen shows nothing, so its name stands in.
+    expect(find('Stock', true)).toEqual(['row Stock']);
+    // A row that is off screen itself keeps its text, which is how a query finds it to scroll to.
+    expect(find('7 Shipped')).toEqual(['row 7 Shipped']);
+    expect(find('7 Shipped', true)).toEqual([]);
+  });
+
+  it('reads the text under a heading that has none of its own into its row and cell', () => {
+    const { root } = projectSnapshot(
+      {
+        snapshot_id: 's',
+        tree: {
+          role: 'window',
+          name: 'W',
+          children: [
+            {
+              role: 'table',
+              children: [
+                {
+                  role: 'row',
+                  children: [
+                    { role: 'cell', children: [{ role: 'heading', level: 2, children: [{ role: 'statictext', value: 'Settings' }] }, { role: 'statictext', value: 'Badge' }] },
+                    { role: 'cell', children: [{ role: 'heading', name: 'Billing', level: 2, children: [{ role: 'statictext', value: 'Billing' }] }, { role: 'statictext', value: 'New' }] },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      },
+      minter(),
+    );
+    const find = (value: string) => resolveExpression({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value, exact: true } } }, [root]).map((node) => `${node.role} ${node.text}`);
+    expect(find('Settings Badge')).toEqual(['cell Settings Badge']);
+    // A heading with text of its own is read once, not again through the text inside it.
+    expect(find('Billing New')).toEqual(['cell Billing New']);
+    expect(find('Settings Badge Billing New')).toEqual(['row Settings Badge Billing New']);
+  });
+
   it('withholds masking when a secure field has no bounds, and measures rects from the window', () => {
     expect(project('macos/appkit-form').secureRects).toBeUndefined();
     const raw = load('macos/appkit-form');
@@ -384,5 +600,29 @@ describe('projectSnapshot', () => {
     expect(screen.secureRects).toEqual([{ x: 19, y: 110, width: 262, height: 26 }]);
     expect(screen.windowId).toBeDefined();
     expect(byTestId(screen.root, 'status')).toMatchObject({ role: 'text', name: 'Not signed in', text: 'Not signed in', rect: { x: 19, y: 230 } });
+  });
+
+  it('sets expanded on expandable treeitem rows and omits it on leaf rows', () => {
+    const screen = projectSnapshot(
+      {
+        snapshot_id: 's',
+        tree: {
+          role: 'window',
+          name: 'W',
+          children: [
+            { role: 'treeitem', name: 'Collapsed', available_actions: ['Expand', 'Collapse'], ref_id: '@s:e1' },
+            { role: 'treeitem', name: 'Expanded', states: ['expanded'], available_actions: ['Expand', 'Collapse'], ref_id: '@s:e2' },
+            { role: 'treeitem', name: 'Leaf', ref_id: '@s:e3' },
+          ],
+        },
+      },
+      minter(),
+    );
+    const items = all(screen.root).filter((node) => node.role === 'treeitem');
+    expect(items.map((node) => [node.name, node.states?.expanded])).toEqual([
+      ['Collapsed', false],
+      ['Expanded', true],
+      ['Leaf', undefined],
+    ]);
   });
 });

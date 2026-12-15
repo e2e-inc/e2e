@@ -1,7 +1,7 @@
 ---
 title: TestMu AI
 sidebarTitle: TestMu AI
-description: Run mobile targets on TestMu AI (formerly LambdaTest) emulators, simulators, and real devices, and web targets in its hosted Chrome and Edge, with @e2e-dev/testmu.
+description: "Run e2e mobile tests on TestMu AI (formerly LambdaTest) emulators, simulators, and real devices, and web tests in its hosted Chrome and Edge, with @e2e-dev/testmu."
 "og:image": "https://e2e.com/docs/images/og/integrations/testmu.png?v=4bc1e43b07"
 "twitter:image": "https://e2e.com/docs/images/og/integrations/testmu.png?v=4bc1e43b07"
 ---
@@ -10,7 +10,7 @@ description: Run mobile targets on TestMu AI (formerly LambdaTest) emulators, si
 [TestMu AI](https://www.lambdatest.com) (formerly LambdaTest). `testmu()` is
 a [device provider](/mobile#hosted-devices) for Android emulators, iOS
 simulators, and real devices. `testmuBrowsers()` from `@e2e-dev/testmu/web`
-is a [browser provider](/browser#hosted-browsers) for hosted Chrome and
+is a [browser provider](/reference/web#hosted-browsers) for hosted Chrome and
 Edge. Tests stay the same.
 
 ## Authenticate
@@ -95,7 +95,8 @@ Android. Real and virtual devices have separate catalogs.
 an `https` URL, or a local path, resolved against the directory of
 `e2e.config.ts` and uploaded. Use an `.apk` or `.aab` on Android, a zipped
 `.app` on an iOS simulator, and a signed `.ipa` on a real iOS device. Leave
-the target's `app.appPath` out, and keep `app.bundleId` for `app.open()`.
+the target's `app.appPath` out, and keep `app.bundleId` so the test knows
+which app to launch.
 
 <Accordion title="Example test">
 
@@ -238,6 +239,10 @@ An attempt that records [video](/reference/config#video) gets:
   network, appearance), system alerts, recording and device logs through
   agent-device, and port reverse are not available. Read logs on the TestMu
   AI dashboard, and use TestMu AI Tunnel to reach a server on your network.
+- **Backspace on Android devices.** `press('Backspace')` and
+  `screen.keyboard.press('Backspace')` fail with `UNSUPPORTED_CAPABILITY`:
+  these devices take text through WebDriver, and agent-device sends no delete
+  key there. Use `clear()` or `fill()`.
 - **60-second browser connect.** The web engine waits at most 60 seconds for
   a browser session to accept the CDP connection. A shorter `launchTimeout`
   ends the wait sooner, but a longer one does not extend it. A session still
@@ -246,7 +251,7 @@ An attempt that records [video](/reference/config#video) gets:
 - **Dropped browser connections.** A browser session cannot be resumed, so
   a dropped connection fails the attempt.
 - **Browser downloads.** TestMu AI's browsers save downloads on their own
-  machines, so `browser.waitForDownload` fails with `ENGINE_FAILURE`. Assert
+  machines, so `context.waitForDownload` fails with `ENGINE_FAILURE`. Assert
   on the download link or the request instead.
 
 ## Next
@@ -255,7 +260,7 @@ An attempt that records [video](/reference/config#video) gets:
   <Card title="Hosted devices" icon="mobile" href="/mobile#hosted-devices">
     How a device provider leases devices.
   </Card>
-  <Card title="Hosted browsers" icon="globe" href="/browser#hosted-browsers">
+  <Card title="Hosted browsers" icon="globe" href="/reference/web#hosted-browsers">
     How a browser provider leases browsers.
   </Card>
 </CardGroup>

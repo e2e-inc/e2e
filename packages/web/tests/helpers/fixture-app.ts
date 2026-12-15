@@ -1,7 +1,7 @@
 /**
  * Minimal HTTP fixture for engine-level integration tests.
  *
- * Engine tests assert on the engine's own behaviour: pooling, attempt
+ * Engine tests assert on the engine's own behaviour: pooling, handle
  * lifecycle, navigation, location, state, artifacts. They need a reachable
  * origin and a few stable pages, not the runner's full multi-page fixture app.
  */
@@ -324,6 +324,38 @@ const ROWS = `<!doctype html>
 </html>`;
 
 /**
+ * Placeholders whose whitespace differs from the text a person reads: a
+ * doubled space, a trailing space, a line break, and characters a selector or
+ * a RegExp treats specially. A query string matches them after whitespace
+ * normalization, as every other engine compares them.
+ */
+const PLACEHOLDERS = `<!doctype html>
+<html>
+<head><title>Fixture Placeholders</title></head>
+<body>
+<h1>Placeholders</h1>
+<input data-testid="doubled" placeholder="Search  products">
+<input data-testid="lower" placeholder="search products">
+<input data-testid="search" placeholder="Search">
+<input data-testid="trailing" placeholder="Email ">
+<textarea data-testid="broken" placeholder="Line one
+Line two"></textarea>
+<input data-testid="quoted" placeholder="Say &quot;hi&quot; &gt;&gt; now">
+<input data-testid="special" placeholder="a/b (c) [d]*">
+<input data-testid="backslashes" placeholder="a\\\\&quot;b &#39;c\\\\&#39; d\\\\&#96;">
+<input data-testid="one-backslash" placeholder="a\\&quot;b &#39;c\\&#39; d\\&#96;">
+<input data-testid="adjacent-double" placeholder="Example: {&quot;name&quot;:&quot;&quot;}">
+<input data-testid="adjacent-single" placeholder="e.g. 5&#39; 10&#39;&#39;">
+<input data-testid="sharp-s" placeholder="PLZ / STRAẞE">
+<input data-testid="kelvin" placeholder="Scale &#x212A;">
+<input data-testid="deseret" placeholder="&#x10400;">
+<input data-testid="empty" placeholder="">
+<input data-testid="spaces" placeholder="   ">
+<input data-testid="long-spaces-x" placeholder="${' '.repeat(30_000)}x">
+</body>
+</html>`;
+
+/**
  * Styled by the media features the browser reports, and recording what a
  * script in the head read before first paint, so a test can tell an emulation
  * the page loaded with from one applied after.
@@ -367,7 +399,9 @@ setTimeout(() => { document.getElementById('timer').textContent = 'fired'; }, 10
 /**
  * A form for the screenshot caret test: light-DOM editables, a secure field,
  * an editable inside a closed shadow root whose own stylesheet asks for a red
- * caret, and an iframe holding one more input.
+ * caret, one more inside an open root nested in it, an editing host holding a
+ * nested `[contenteditable]` with its own red caret, and an iframe holding one
+ * more input.
  */
 const CARET = `<!doctype html>
 <html>
@@ -376,11 +410,14 @@ const CARET = `<!doctype html>
 <input id="plain" value="plain" style="width:120px;height:20px">
 <textarea id="notes" style="width:120px;height:40px">notes</textarea>
 <input id="secret" type="password" value="secret" style="width:120px;height:20px">
+<div id="editor" contenteditable="true" style="width:120px">editor</div>
+<div id="outer" contenteditable="true" style="width:120px">outer <span id="leaf" contenteditable="true" style="caret-color:rgb(255,0,0)">leaf</span></div>
 <x-caret id="caret-host"></x-caret>
 <iframe id="framed-page" srcdoc='<input id="framed" value="framed" style="width:120px;height:20px;background:#fff">'></iframe>
 <script>
   const root = document.getElementById('caret-host').attachShadow({ mode: 'closed' });
-  root.innerHTML = '<style>input { caret-color: rgb(255, 0, 0); }</style><input id="shadowed" value="shadow">';
+  root.innerHTML = '<style>input { caret-color: rgb(255, 0, 0); }</style><input id="shadowed" value="shadow"><x-inner id="inner-host"></x-inner>';
+  root.getElementById('inner-host').attachShadow({ mode: 'open' }).innerHTML = '<input id="nested" value="nested">';
 </script>
 </body>
 </html>`;
@@ -437,6 +474,7 @@ const PAGES: Readonly<Record<string, string>> = {
   '/state': STATE,
   '/twins': TWINS,
   '/rows': ROWS,
+  '/placeholders': PLACEHOLDERS,
   '/media': MEDIA,
   '/pwa': PWA,
   '/clock': CLOCK,
