@@ -126,6 +126,48 @@ it('cleans a device when allocation or install fails, using a fresh cleanup sign
   expect(mocks.ios.delete.mock.calls[0]![1].signal.aborted).toBe(false);
 });
 
+it.each(['connects', 'fails', 'fails and cannot stop'] as const)('deletes the instance on cancellation and cleans up when startup later %s', async (outcome) => {
+  const controller = new AbortController();
+  const log = vi.fn();
+  let finish!: () => void;
+  mocks.ensure.mockImplementationOnce(async ({ stateDir }) => {
+    await new Promise<void>((resolve) => { finish = resolve; });
+    if (outcome !== 'connects') throw new Error('readiness failed');
+    return { stateDir, daemon: { pid: 42 }, started: true };
+  });
+  const acquisition = limrun().acquire(request({ signal: controller.signal, log }));
+  await vi.waitFor(() => expect(mocks.ensure).toHaveBeenCalled());
+  const { stateDir } = mocks.ensure.mock.calls[0]![0];
+  controller.abort();
+  await expect(acquisition).rejects.toMatchObject({ code: 'CANCELLED' });
+  expect(mocks.ios.delete).toHaveBeenCalledWith('ios-test', { signal: expect.any(AbortSignal) });
+  expect(existsSync(dirname(stateDir))).toBe(true);
+  expect(mocks.stop).not.toHaveBeenCalled();
+  expect(mocks.stopAfterFailedStart).not.toHaveBeenCalled();
+
+  if (outcome === 'fails and cannot stop') mocks.stopAfterFailedStart.mockRejectedValueOnce(new Error('stop failed'));
+  finish();
+  if (outcome === 'fails and cannot stop') {
+    try {
+      await vi.waitFor(() => expect(log).toHaveBeenCalledWith(expect.stringContaining(stateDir)));
+      expect(existsSync(dirname(stateDir))).toBe(true);
+    } finally {
+      rmSync(dirname(stateDir), { recursive: true, force: true });
+    }
+    return;
+  }
+  await vi.waitFor(() => expect(existsSync(dirname(stateDir))).toBe(false));
+  expect(mocks.start).not.toHaveBeenCalled();
+  expect(mocks.ios.delete).toHaveBeenCalledTimes(1);
+  if (outcome === 'connects') {
+    expect(mocks.stop).toHaveBeenCalledWith({ stateDir, daemon: { pid: 42 }, started: true }, expect.objectContaining({ clean: true, signal: expect.objectContaining({ aborted: false }) }));
+    expect(mocks.stopAfterFailedStart).not.toHaveBeenCalled();
+  } else {
+    expect(mocks.stopAfterFailedStart).toHaveBeenCalledWith(stateDir, expect.anything(), expect.objectContaining({ aborted: false }));
+    expect(mocks.stop).not.toHaveBeenCalled();
+  }
+});
+
 it('checks for a registered daemon before removing its directory when startup fails', async () => {
   mocks.ensure.mockRejectedValueOnce(new Error('daemon did not start'));
   await expect(limrun().acquire(request())).rejects.toThrow('daemon did not start');

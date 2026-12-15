@@ -8,4 +8,4 @@
 '@e2e-dev/e2b': patch
 ---
 
-Bump agent-device and the `@agent-device/*` provider plugins to 0.22.4. Limrun and providers that use `agentDeviceLeases()` now start and stop lease daemons directly from the test process.
+Bump `agent-device` and the `@agent-device/*` provider plugins to 0.22.4.
