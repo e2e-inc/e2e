@@ -2119,9 +2119,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * the action is done, as it was before the read-back; only a control found
    * still in its old state fails. Lookalikes are counted in `pressed`, the
    * screen the tap aimed at. Reads go on until the budget is nearly spent,
-   * each bounded by what is left of it. Nothing here is retryable: the tap
-   * went out, and a retry reading a state the app has not reported yet would
-   * tap it again and flip it back.
+   * each bounded by what is left of it. When no read showed the control's
+   * state (every capture cut short, unreadable, or failed), the tap's effect
+   * is unknown and the failure is `ACTION_MAY_HAVE_COMMITTED`, so a replay
+   * hands the action off as uncertain instead of failed. Nothing here is
+   * retryable: the tap went out, and a retry reading a state the app has not
+   * reported yet would tap it again and flip it back.
    */
   private async confirmChecked(
     entry: NodeBinding,
@@ -2135,6 +2138,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       const error = notActionable(`${verb} tapped node ${entry.id} but its checked state did not change${detail}`);
       return cause === undefined ? error : new EngineError(error.code, error.message, { retryable: false, cause });
     };
+    const unconfirmed = (cause?: unknown): EngineError =>
+      new EngineError('ACTION_MAY_HAVE_COMMITTED', `${verb} tapped node ${entry.id} but no read after the tap showed its checked state; the tap may have changed it`, {
+        retryable: false,
+        cause,
+      });
+    // Whether a read after the tap found the control still in its old state.
+    let seenUnchanged = false;
     for (;;) {
       let found: ProjectedNode | undefined;
       let truncated = false;
@@ -2150,21 +2160,28 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         if (cause instanceof EngineError && (cause.code === 'ACTION_MAY_HAVE_COMMITTED' || cause.code === 'OPERATION_TIMEOUT')) {
           throw unchanged(' before the device answered the last read', cause);
         }
+        if (!isUnreadableCapture(cause)) {
+          // A device fault says nothing about the toggle either. Any other
+          // code keeps its own diagnosis.
+          const blind = !seenUnchanged && cause instanceof EngineError && cause.code === 'ENGINE_FAILURE';
+          throw blind ? unconfirmed(cause) : cause;
+        }
         // A capture the app is still drawing says nothing about the toggle.
-        if (!isUnreadableCapture(cause)) throw cause;
         unreadable = cause;
         truncated = true;
       }
       const remainingMs = budget.remainingMs();
-      if (unreadable !== undefined && remainingMs <= 0) throw unreadable;
+      if (unreadable !== undefined && remainingMs <= 0) throw seenUnchanged ? unreadable : unconfirmed(unreadable);
       // A truncated or sparse capture may simply omit the control, so a miss
       // there says nothing about replacement: read again.
       if (found === undefined && !truncated) return;
-      if (found?.node.states?.checked === wanted) return;
+      const checked = found?.node.states?.checked;
+      if (checked === wanted) return;
+      if (checked !== undefined) seenUnchanged = true;
       // Read again while a read can still start with a margin to spare: each
       // read is bounded by the budget, so a slow one cannot overrun it, and
       // the last one is not begun just to be cut off.
-      if (remainingMs <= CHECKED_MARGIN_MS) throw unchanged('', unreadable);
+      if (remainingMs <= CHECKED_MARGIN_MS) throw seenUnchanged ? unchanged('', unreadable) : unconfirmed(unreadable);
       const sleepMs = Math.min(CHECKED_POLL_MS, remainingMs - CHECKED_MARGIN_MS);
       await sleep(sleepMs, operation.signal);
       if (operation.signal.aborted) throw new EngineError('CANCELLED', `${verb} cancelled`, { retryable: false });

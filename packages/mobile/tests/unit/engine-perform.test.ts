@@ -909,6 +909,74 @@ describe('perform', () => {
     expect(reads).toBe(2);
   });
 
+  /** Checks Airplane Mode on a device whose press changes nothing it reports and whose every capture after it is `afterPress(read)`. */
+  async function checkWithReads(afterPress: (read: number) => unknown, timeoutMs = 400): Promise<{ result: Promise<void>; h: Harness; reads: () => number }> {
+    const h = harness();
+    let pressed = false;
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => {
+      if (!pressed) return SETTINGS_SNAPSHOT;
+      reads += 1;
+      return afterPress(reads);
+    });
+    h.fake.respond('interactions.press', () => {
+      pressed = true;
+    });
+    await openHandle(h);
+    const toggle = await observed(h, 'Airplane Mode');
+    return { result: h.handle.perform!(toggle.ref, { kind: 'check' }, { ...operation(), timeoutMs }), h, reads: () => reads };
+  }
+
+  it('fails a check as possibly committed when every capture after the tap is truncated and lacks the toggle', async () => {
+    const withoutAirplane = SETTINGS_NODES.filter((node) => node.label !== 'Airplane Mode');
+    const run = await checkWithReads(() => ({ ...SETTINGS_SNAPSHOT, nodes: withoutAirplane, truncated: true }));
+    const failure = await run.result.then(() => undefined, (cause: unknown) => cause as Error & { code?: string });
+    expect(failure).toMatchObject({
+      code: 'ACTION_MAY_HAVE_COMMITTED',
+      retryable: false,
+      message: expect.stringContaining('no read after the tap showed its checked state'),
+    });
+    expect(failure?.cause).toBeUndefined();
+    expect(run.reads()).toBeGreaterThan(1);
+    expect(run.h.fake.methods().filter((method) => method === 'interactions.press')).toHaveLength(1);
+  });
+
+  it('fails a check as possibly committed, keeping the cause, when every capture after the tap is unreadable', async () => {
+    const run = await checkWithReads(() => {
+      throw new AppError('COMMAND_FAILED', 'Android snapshot helper returned insufficient foreground app content', {
+        androidSnapshotHelperFailureReason: 'content-poor-app-window',
+      });
+    });
+    await expect(run.result).rejects.toMatchObject({
+      code: 'ACTION_MAY_HAVE_COMMITTED',
+      retryable: false,
+      cause: expect.objectContaining({ code: 'ENGINE_FAILURE', message: expect.stringContaining('insufficient foreground app content') }),
+    });
+    expect(run.reads()).toBeGreaterThan(1);
+    expect(run.h.fake.methods().filter((method) => method === 'interactions.press')).toHaveLength(1);
+  });
+
+  it('fails a check as possibly committed, keeping the cause, when the first capture after the tap throws', async () => {
+    const run = await checkWithReads(() => {
+      throw new AppError('COMMAND_FAILED', 'the device stopped answering');
+    });
+    await expect(run.result).rejects.toMatchObject({
+      code: 'ACTION_MAY_HAVE_COMMITTED',
+      retryable: false,
+      cause: expect.objectContaining({ code: 'ENGINE_FAILURE', message: expect.stringContaining('the device stopped answering') }),
+    });
+    expect(run.reads()).toBe(1);
+  });
+
+  it('keeps a capture failure as it is once a read after the tap showed the toggle unchanged', async () => {
+    const run = await checkWithReads((read) => {
+      if (read === 1) return SETTINGS_SNAPSHOT;
+      throw new AppError('COMMAND_FAILED', 'the device stopped answering');
+    });
+    await expect(run.result).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('the device stopped answering') });
+    expect(run.reads()).toBe(2);
+  });
+
   it('refuses what a device surface cannot express, and reports daemon ref misses as retryable', async () => {
     const h = harness();
     await openHandle(h);
