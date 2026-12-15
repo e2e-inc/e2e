@@ -329,7 +329,9 @@ export function createPageLibrary(deps: PageLibraryDeps) {
       const token = `e2e-drag:${String(store.seq)}`;
       store.map.set(token, {
         source: new WeakRef(resolved.source),
-        located: resolved.located === null ? null : new WeakRef(resolved.located),
+        // Preserve the caller's supplied origin for coordinate-based drags (`sourceId === undefined`) instead of
+        // re-centering on the hit element's bounding box.
+        located: sourceId === undefined || resolved.located === null ? null : new WeakRef(resolved.located),
         startX: resolved.startX,
         startY: resolved.startY,
       });

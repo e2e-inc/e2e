@@ -729,6 +729,31 @@ describe('htmlDrag', () => {
     linkOffscreen = true;
     expect(freshLib.htmlDrag(50, 20, 50, 20, linkToken)).toBe('none');
     expect(linkStartCoords).toEqual([{ x: 50, y: 20 }]);
+
+    // Coordinate-based drag/swipe (sourceId omitted) across a wide 200px image from (10, 50) to (102, 50) moves 92px
+    // (only 2px from the image's center at (100, 50)): it must preserve the supplied origin for both dragstart and the
+    // pointer-fallback distance threshold.
+    const imgStartCoords: { x: number; y: number }[] = [];
+    const wideImg = {
+      localName: 'img',
+      draggable: true,
+      isConnected: true,
+      parentElement: null,
+      getRootNode: () => null,
+      getAttribute: () => null,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 100 }),
+      dispatchEvent: (event: { type: string; clientX?: number; clientY?: number }) => {
+        if (event.type === 'dragstart' && event.clientX !== undefined && event.clientY !== undefined) {
+          imgStartCoords.push({ x: event.clientX, y: event.clientY });
+        }
+        return true;
+      },
+    };
+    page.document = { elementFromPoint: () => wideImg };
+    const coordToken = lib.prepareHtmlDrag(10, 50);
+    expect(coordToken).not.toBe('none');
+    expect(freshLib.htmlDrag(10, 50, 102, 50, coordToken)).toBe('none');
+    expect(imgStartCoords).toEqual([{ x: 10, y: 50 }]);
   });
 });
 
