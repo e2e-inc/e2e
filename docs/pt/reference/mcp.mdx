@@ -100,9 +100,9 @@ Retorna o id da sessão, o catálogo e uma linha que identifica a primeira tela:
 revisão, caminho e contagem de nós. [`observe`](#observe) lista os nós, e os
 resultados das ações informam mudanças em relação a essa tela. O catálogo na
 resposta traz as ações individuais só pelo nome e pelos argumentos;
-[`tools`](#tools-2) descreve cada uma. O resumo diz ao agente para ler o guia
-`writing-tests` (`e2e://guide/writing-tests`) antes de escrever ou editar um
-teste.
+[`tools`](#tools-2) descreve cada uma. O resumo diz ao agente para ler a skill
+do e2e (`e2e://guide` ou `.agents/skills/e2e/SKILL.md`) antes de escrever ou
+editar um teste.
 
 O resumo indica a URL do app, com a porta atribuída a uma `url` de porta
 livre, e o comando do app: o executável, a URL de prontidão, os nomes em `env`
@@ -287,7 +287,7 @@ call {tool: "run_code", args: {code: "const rows = screen.getByRole('listitem');
 
 | Entrada | Faz |
 | --- | --- |
-| `code` | O corpo de uma função assíncrona. `screen`, `app`, `expect`, `credentials`, `secrets`, `services`, `console` e `context`, com os membros da engine direto nele (`context.cookies()`, `context.setLocale()`), estão no escopo, inclusive em uma sessão conectada a um teste pausado. A partir do `e2e` 0.27.0, só a web e o mobile mantêm os nomes obsoletos `browser` e `device`. |
+| `code` | O corpo de uma função assíncrona. `screen`, `app`, `expect`, `credentials`, `secrets`, `services`, `console` e `context`, com os membros da engine direto nele (`context.cookies()`, `context.setLocale()`), estão no escopo, inclusive em uma sessão conectada a um teste pausado. Só a web e o mobile mantêm os nomes obsoletos `browser` e `device`. |
 | `timeout` | Opcional. Quanto tempo cada ação, matcher, `screen.navigate()` e `screen.back()` espera por padrão, em ms, de 1 a 120000. |
 
 ```txt
@@ -456,7 +456,7 @@ e `swipe_at` recebem o ponto final como `to_x` e `to_y`.
 | `tap_at` | `x`, `y` | Toca o ponto diretamente pelo `performAt` da engine. Sem `performAt`, o ponto precisa cair em um controle listado, que é tocado pelo id. | `tap` ou `performAt` |
 | `hover_at` | `x`, `y` | Passa o mouse da mesma forma: no ponto diretamente pelo `performAt`, com o tipo `hover`; caso contrário, sobre um controle listado sob o ponto, pelo id. | a ação ou o tipo de ponteiro `hover` |
 | `drag_at` | `x`, `y`, `to_x`, `to_y` | Arrasta do primeiro ponto ao segundo pelo `performAt`, com o tipo `dragTo`. Sem esse tipo, os pontos precisam cair em dois controles listados diferentes, que são arrastados pelo id, ou a chamada falha com `UNSUPPORTED_CAPABILITY`. | a ação ou o tipo de ponteiro `dragTo` |
-| `swipe_at` | `x`, `y`, `to_x`, `to_y` | Desliza do primeiro ponto ao segundo pelo `performAt`, com o tipo `swipeTo`. Disponível a partir do `e2e` 0.27.0. | o tipo de ponteiro `swipeTo` e nenhum `dragTo` |
+| `swipe_at` | `x`, `y`, `to_x`, `to_y` | Desliza do primeiro ponto ao segundo pelo `performAt`, com o tipo `swipeTo`. | o tipo de ponteiro `swipeTo` e nenhum `dragTo` |
 | `type_at` | `x`, `y`, `value`; `replace` em uma engine com teclado | Preenche pelo id um input listado sob o ponto. Com teclado, qualquer outra coisa é tocada para receber o foco e recebe o texto digitado, na posição do cursor, a menos que `replace` esteja definido. Sem teclado, um ponto sobre nada listado falha. | `type` ou um teclado |
 | `press_at` | `x`, `y`, `key` | Envia a tecla pelo id a um controle listado sob o ponto. Com teclado, qualquer outra coisa é tocada para receber o foco, e a tecla passa pelo teclado. | `press` ou um teclado |
 | `select_at` | `x`, `y`, `value` (o rótulo visível da opção) | Escolhe a opção no controle do tipo select listado sob o ponto. Um ponto sem nada listado falha. | `select` |
@@ -623,10 +623,9 @@ open_session {engine: {package: "@e2e-dev/mobile", options: {platform: "ios"}}, 
 open_session {engine: "@e2e-dev/desktop", app: {bundleId: "com.apple.calculator"}}
 ```
 
-A partir do `e2e` 0.27.0, as instruções do servidor dizem ao agente que ele
-pode abrir um app desktop dessa forma, então um pedido como “abra a
-calculadora” chega ao `e2e mcp` mesmo sem a
-[skill `desktop-computer-use`](/coding-agents#use-a-desktop-app).
+As instruções do servidor dizem ao agente que ele pode abrir um app desktop
+dessa forma, então um pedido como “abra a calculadora” chega ao `e2e mcp`
+diretamente (veja [Use um app desktop](/coding-agents#use-a-desktop-app)).
 
 Para passar opções, ou para indicar um export, escreva `engine` como um
 objeto:
@@ -661,11 +660,10 @@ objeto:
   provedor lê a chave de API dele do ambiente do servidor.
 - **Busca.** O servidor procura cada pacote no projeto, depois ao lado do `e2e`
   em execução, depois em `~/.e2e/engines`. Se o pacote não estiver instalado, o
-  erro dá o comando que o instala para todos os projetos. A partir do `e2e`
-  0.27.0, o comando fixa `e2e` e `@e2e-dev/core` na versão do servidor, como em
+  erro dá o comando que o instala para todos os projetos, fixando `e2e` e
+  `@e2e-dev/core` na versão do servidor, como em
   `npm install --prefix ~/.e2e/engines @e2e-dev/web e2e@<version> @e2e-dev/core@<version>`.
-  As versões anteriores deixavam o npm escolher essas dependências. A partir da
-  mesma versão, um import de `~/.e2e/engines` que falha dá o mesmo comando para
+  Um import de `~/.e2e/engines` que falha dá o mesmo comando para
   atualizar a instalação. Reinicie o servidor depois de rodar o comando.
 - **`app`** aceita todas as chaves que o
   [`app`](/reference/config#the-app-under-test) de um alvo aceita, como
@@ -921,8 +919,7 @@ assim: cada um abre uma sessão e passa o id dela em todo `tools`, `call` e
 
 | URI | Conteúdo |
 | --- | --- |
-| `e2e://guide` | A visão geral da skill do agente, o texto que `e2e guide` imprime. |
-| `e2e://guide/{topic}` | Um tópico: `setup`, `writing-tests`, `agent`, `running`, `explore`, `debugging`, `mcp`, `bug-bash`. |
+| `e2e://guide` | A skill de agente `e2e` incluída no pacote (`SKILL.md`). |
 
 ## Códigos de saída
 

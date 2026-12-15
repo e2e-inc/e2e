@@ -11,11 +11,6 @@ armazenamento do app, o que a engine adiciona
 dispositivo) e, em uma engine com abas ou janelas, todas as outras telas que
 o app abriu.
 
-Disponível a partir do `e2e` 0.27.0, com o `@e2e-dev/web` 0.18.0,
-o `@e2e-dev/electron` 0.2.0, o `@e2e-dev/desktop` 0.2.0 ou o `@e2e-dev/mobile`
-0.14.0. As releases anteriores não têm `context`, e `screen` segue a aba ou a
-janela ativa.
-
 ```ts title="tests/checkout.e2e.ts"
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
@@ -97,9 +92,6 @@ de que o grupo depende: use-o no `beforeEach` de um grupo comum.
 </Warning>
 
 #### Membros da engine
-
-Disponível a partir do `e2e` 0.27.0. As releases anteriores os têm em
-fixtures próprias: `async ({ browser }) => {}`.
 
 O que a engine do alvo adiciona ao contexto, direto nele: controle
 determinístico da plataforma ao lado de `screen`, como `context.cookies()` em
@@ -289,10 +281,10 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
   contextos de navegador e do Electron começam sem login; no mobile, o
   contexto pega outro dispositivo livre do pool, com os dados do app que esse
   dispositivo tiver (mobile e Electron não salvam sessões).
-- A partir do `e2e` 0.27.0, `storage` restaura um
-  [Blob de armazenamento](/reference/core#storage) da mesma engine e do mesmo
-  app. Passar `storage` e `session` juntos lança `INVALID_ARGUMENT`. Use
-  `signal` para cancelar a abertura e as operações seguintes.
+- `storage` restaura um [Blob de armazenamento](/reference/core#storage) da
+  mesma engine e do mesmo app. Passar `storage` e `session` juntos lança
+  `INVALID_ARGUMENT`. Use `signal` para cancelar a abertura e as operações
+  seguintes.
 - Na engine web, o novo contexto é um segundo contexto de navegador no próprio
   navegador do teste: nenhum segundo navegador é iniciado, e um provedor de
   navegadores com escopo `'worker'` não reserva nenhum. Um com escopo
@@ -416,9 +408,7 @@ await screen.waitForURL('**/receipt');
 
 Web e Electron. Um localizador CSS nesta tela, para um elemento que
 nenhum papel, rótulo, texto ou test id nomeia. Na web também aceita XPath e
-`{ within }`: veja [`locator`](/reference/web#locator). Disponível a partir
-do `@e2e-dev/web` 0.18.0 na `screen` do próprio teste: as releases anteriores
-têm `browser.locator()`.
+`{ within }`: veja [`locator`](/reference/web#locator).
 
 #### `screen.evaluate`
 
@@ -480,8 +470,8 @@ await screen.keyboard.up('Shift');
   tela é `INVALID_LOCATOR`. O mesmo vale ao combinar localizadores de telas
   diferentes com `filter({ has })` ou `or()`.
 
-Os métodos de aba da web estão obsoletos a partir do `e2e` 0.27.0 e serão
-removidos não antes de 7 de junho de 2027.
+Os métodos de aba da web estão obsoletos e serão removidos não antes de 7 de
+junho de 2027.
 
 | Obsoleto | Use |
 | --- | --- |

@@ -27,10 +27,9 @@ sem o runner de testes: não há arquivo de configuração, nem relatório, nem
 | Controlar as engines e o agente do e2e dentro do Playwright Test, do Vitest ou de outro runner de testes | `@e2e-dev/core`. Veja [Use em outro runner de testes](#use-in-another-test-runner). |
 | Incluir os passos e o vídeo de um segundo usuário no relatório de um teste `e2e` | [`context.create()`](/reference/context#create). O teste fecha o contexto automaticamente. |
 
-A partir do `@e2e-dev/core` 0.27.0, `launch()` roda de forma independente
-mesmo dentro de um teste `e2e`. Os passos e os vídeos dele ficam fora do
-relatório do teste. Feche cada contexto com `await using` ou
-`await context.close()`.
+`launch()` roda de forma independente mesmo dentro de um teste `e2e`. Os passos
+e os vídeos dele ficam fora do relatório do teste. Feche cada contexto com
+`await using` ou `await context.close()`.
 
 ## Instale
 
@@ -86,9 +85,6 @@ for (const sku of ['A-1001', 'B-2040']) {
 
 Rode com `node prices.ts`. O Node.js roda um arquivo `.ts` sem etapa de
 build.
-
-A partir do `@e2e-dev/core` 0.27.0, `launch` retorna um contexto. Versões
-anteriores retornavam um host cujo `newSession()` abria um contexto.
 
 `screen` é a mesma API de um teste: veja [screen](/reference/screen).
 Use `await using` para cada contexto. Ele fecha esse contexto no fim do
@@ -385,7 +381,7 @@ Veja [Cache](/cache) para entender como o replay e a autocorreção funcionam.
 | --- | --- | --- |
 | `dir` | `E2E_CACHE_DIR`, senão `.e2e/cache` | Diretório do cache (relativo ao que `launch` recebe como `cwd`). |
 | `mode` | `read-write`, `read-only` quando `CI` está definida | Defina `read-only` para reproduzir sem escrever, ou `off`. Passe só o modo como uma string, como em `cache: 'read-write'`. |
-| `strict` | `false` | Falha com gravações desatualizadas ou ausentes em vez de chamar o modelo. Uma gravação ausente falha a partir do `@e2e-dev/core` 0.27.0; versões anteriores rodam o passo ao vivo. |
+| `strict` | `false` | Falha com gravações desatualizadas ou ausentes em vez de chamar o modelo. |
 | `store` | - | [`CacheStore`](/cache) personalizado em vez de arquivos locais. |
 
 ## Use em outro runner de testes

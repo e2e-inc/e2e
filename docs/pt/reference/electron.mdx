@@ -265,12 +265,11 @@ Nenhuma das duas camadas pode definir `ELECTRON_RUN_AS_NODE` nem
 
 ### App
 
-Disponível a partir do `@e2e-dev/electron` 0.2.0. Use `app` para iniciar e
-fechar o app, acessar o diretório de dados e o menu dele, e rodar código no
-processo principal. Ao migrar do `e2e` 0.26.1, substitua a fixture
-`electron`, que foi removida, por `app` para o processo, `context` para os
-eventos compartilhados e `screen` para uma janela. Substitua `app.back()` por
-`screen.back()` na janela que você quiser.
+Use `app` para iniciar e fechar o app, acessar o diretório de dados e o menu
+dele, e rodar código no processo principal. Ao migrar do `e2e` 0.26.1, substitua
+a fixture `electron`, que foi removida, por `app` para o processo, `context`
+para os eventos compartilhados e `screen` para uma janela. Substitua
+`app.back()` por `screen.back()` na janela que você quiser.
 
 ```ts
 test('opens on saved settings', async ({ app, screen }) => {
@@ -433,8 +432,6 @@ await app.evaluate(({ dialog }, filePath) => {
 
 #### `menu`
 
-Disponível a partir do `@e2e-dev/electron` 0.2.0.
-
 ```ts
 readonly menu: ElectronMenu;
 ```
@@ -585,8 +582,7 @@ Os outros erros aparecem no próximo passo, não em `onDialog`:
 
 Cada tela de um alvo Electron, `screen` e cada janela de
 [`context.screens()`](/reference/context#screens), tem estes membros além da
-[API de `screen`](/reference/screen), na própria janela. Disponível a partir
-do `@e2e-dev/electron` 0.2.0.
+[API de `screen`](/reference/screen), na própria janela.
 
 | Membro | Retorna |
 | --- | --- |
@@ -658,9 +654,9 @@ await screen.keyboard.type('hello');
 - `type` digita texto simples tecla por tecla, com `delay` milissegundos
   entre elas (padrão: 0). `insertText` envia eventos de input e nenhum
   evento de tecla, como faz a confirmação de um método de entrada.
-- A partir do `e2e` 0.27.0, `press` e `type` são deste teclado, no lugar dos
-  do [teclado do core](/reference/screen#keyboard), e cada chamada inicia o
-  app antes quando o teste ainda não o iniciou.
+- `press` e `type` são deste teclado, no lugar dos do [teclado do
+  core](/reference/screen#keyboard), e cada chamada inicia o app antes quando o
+  teste ainda não o iniciou.
 - Um atalho que a página trata funciona. Um acelerador de menu não funciona,
   e `before-input-event` nunca recebe as teclas, a menos que `press` receba
   `{ native: true }`. Fora isso, acione um item de menu com [`menu`](#menu)
@@ -672,7 +668,6 @@ await screen.keyboard.type('hello');
   permissão de Acessibilidade para o app que inicia o e2e, pelo driver nativo
   da engine desktop (`@e2e-dev/desktop-darwin-arm64` ou `-x64`, instalado com
   este pacote). A janela precisa estar na tela e ser a key window do app.
-  Disponível a partir do `@e2e-dev/electron` 0.2.0.
 - Cada chamada é um passo `screen.keyboard.<method>` limitado por
   `actionTimeout`, ou pelo próprio `timeout`. `type` com um `delay` é
   limitado pelo timeout do teste.
@@ -795,12 +790,11 @@ await expect(screen).not.toHaveTitle('Sign in');
 
 #### Janelas e a janela ativa
 
-A partir do `@e2e-dev/electron` 0.2.0 com o `e2e` 0.27.0, `screen` continua
-na primeira janela. [`context.screens()`](/reference/context#screens) lista
-as janelas abertas. Use
-[`context.waitForScreen()`](/reference/context#waitforscreen) para esperar
-uma nova janela ou encontrar uma pelo título ou pela URL. Chame `activate()`
-na tela retornada para direcionar o agente para essa janela.
+`screen` continua na primeira janela.
+[`context.screens()`](/reference/context#screens) lista as janelas abertas. Use
+[`context.waitForScreen()`](/reference/context#waitforscreen) para esperar uma
+nova janela ou encontrar uma pelo título ou pela URL. Chame `activate()` na tela
+retornada para direcionar o agente para essa janela.
 
 ```ts
 const settings = await context.waitForScreen({ title: 'Settings' });

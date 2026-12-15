@@ -11,7 +11,7 @@ export const migrationPrompt = `Migre os testes do Detox deste projeto para o e2
 
 1. Leia o guia de migração acima. Ele mapeia o \`.detoxrc.js\` e a API do Detox para o e2e, e lista o que o e2e ainda não tem. O guia mobile cobre dispositivos e builds do app.
 2. Se o projeto não tiver uma configuração do e2e (\`e2e.config.ts\`, \`.mts\`, \`.js\` ou \`.mjs\`), rode \`npx e2e init --yes --engine mobile\` (ou o equivalente em pnpm ou bun). Ele escreve uma configuração mobile com um alvo para a plataforma desta máquina e um teste de exemplo contra o app Settings, e ainda não instala nada. Reescreva \`tests/example.e2e.ts\` para o seu app ou apague esse arquivo.
-3. Leia a skill do e2e (\`npx e2e guide\` a exibe, \`npx e2e guide <topic>\` exibe um tópico) e siga-a em todos os passos abaixo.
+3. Leia a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`; se nenhum existir ainda, rode \`npx skills add e2e-inc/e2e\` ou instale as dependências primeiro) e siga-a em todos os passos abaixo.
 4. Se você rodou o init, me pergunte qual modelo usar nos passos do agente: uma assinatura do ChatGPT, GitHub Copilot, OpenCode Console ou SuperGrok, uma chave de API ou um modelo local. Configure o modelo com o pacote do provedor dele. Se o modelo exigir login, me passe o comando \`npx e2e login\` e espere até eu confirmar.
 5. Porte o \`.detoxrc.js\` para a configuração do e2e: um alvo por plataforma com \`mobile({ platform })\`, o \`bundleId\` e o \`appPath\` do app no alvo, e o tipo de dispositivo como \`mobile({ device })\`. O e2e usa o build normal de debug ou de release, sem o framework do Detox.
 6. Instale as dependências, depois rode \`npx e2e doctor\` (e2e 0.23.0 ou mais recente) e corrija o que ele apontar.
@@ -31,7 +31,7 @@ normal de debug ou de release, sem o framework do Detox no app. Suas props
 
 </SetupPrompt>
 
-Para uma migração que se estende por várias sessões, a [skill `migrate-to-e2e`](/migrate#let-an-agent-migrate-the-suite) registra o que foi movido em um arquivo de progresso e mantém a suíte antiga rodando até você aposentar cada teste.
+Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que seu agente continue portando uma fatia por vez enquanto a suíte antiga continua passando.
 
 ## Porte a configuração
 
@@ -175,7 +175,7 @@ deixado de fora de propósito.
 | `.setDatePickerDate()`, `.setColumnToValue()`, `.adjustSliderToPosition()` | Um objetivo `agent.act`, ou `screen.swipe({ from, to })` em um slider |
 | `permissions` para `health`, `homekit`, `speech`, `faceid`, `userTracking`; valores `always`, `inuse`, `limited` | Toque no botão do prompt ou use `context.alert('accept')` |
 | `device.sendUserNotification()`, `.pinch()` | `client.apps.push()`, `client.interactions.pinch()` em [`unstable_raw`](/reference/mobile#unstable_raw) |
-| `launchApp({ languageAndLocale })` | `context.setLocale('fr-FR')` antes de o app ser iniciado (a partir do `@e2e-dev/mobile` 0.14.0), veja [Rode o app em outro idioma](/mobile#run-the-app-in-another-language) |
+| `launchApp({ languageAndLocale })` | `context.setLocale('fr-FR')` antes de o app ser iniciado, veja [Rode o app em outro idioma](/mobile#run-the-app-in-another-language) |
 | `device.reverseTcpPort()` | Rode `adb reverse` em um step da CI |
 | `.getAttributes()` | `.textContent()`, `.inputValue()`, `.getAttribute()`, `.isEnabled()`, `.isVisible()`, `.isChecked()`, `.boundingBox()` |
 | `device.setStatusBar()` | `xcrun simctl status_bar`. `toHaveScreenshot` mantém a barra de status fixa |

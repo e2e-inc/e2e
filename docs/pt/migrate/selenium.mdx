@@ -12,7 +12,7 @@ export const migrationPrompt = `Migre os testes do Selenium deste projeto para o
 1. Leia o guia de migração acima. Ele mapeia a configuração do Selenium e as chamadas do WebDriver para o e2e, e lista o que o e2e ainda não tem.
 2. Os testes do e2e são em TypeScript. Se a suíte do Selenium for em Java, Python ou outra linguagem, me pergunte onde o novo projeto de testes deve ficar, por exemplo uma pasta \`e2e/\` com o próprio \`package.json\`.
 3. Se esse projeto não tiver uma configuração do e2e (\`e2e.config.ts\`, \`.mts\`, \`.js\` ou \`.mjs\`), rode \`npx e2e init --yes\` (ou o equivalente em pnpm ou bun) nele. Ele escreve uma configuração e um teste de exemplo, e ainda não instala nada.
-4. Leia a skill do e2e (\`npx e2e guide\` a exibe, \`npx e2e guide <topic>\` exibe um tópico) e siga-a em todos os passos abaixo.
+4. Leia a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`; se nenhum existir ainda, rode \`npx skills add e2e-inc/e2e\` ou instale as dependências primeiro) e siga-a em todos os passos abaixo.
 5. Se você rodou o init, me pergunte qual modelo usar nos passos do agente: uma assinatura do ChatGPT, GitHub Copilot, OpenCode Console ou SuperGrok, uma chave de API ou um modelo local. Configure o modelo com o pacote do provedor dele. Se o modelo exigir login, me passe o comando \`npx e2e login\` e espere até eu confirmar.
 6. Defina no \`app\` do alvo a URL que todo \`driver.get\` usava e, se a suíte inicia o app, o comando que o inicia. Mova senhas e tokens para \`credentials\` ou \`secrets\`.
 7. Instale as dependências.
@@ -33,7 +33,7 @@ precisa ser reescrita, então rode as duas suítes e mova um fluxo por vez.
 
 </SetupPrompt>
 
-Para uma migração que se estende por várias sessões, a [skill `migrate-to-e2e`](/migrate#let-an-agent-migrate-the-suite) registra o que foi movido em um arquivo de progresso e mantém a suíte antiga rodando até você aposentar cada teste.
+Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que seu agente continue portando uma fatia por vez enquanto a suíte antiga continua passando.
 
 ## Porte a configuração
 
@@ -81,12 +81,12 @@ test('signs in', async ({ screen, context }) => {
 | --- | --- |
 | `driver.get(url)`, `navigate().back()`, `.forward()`, `.refresh()` | `screen.navigate(path)`, `screen.back()`, `screen.forward()`, `screen.reload()` |
 | `getCurrentUrl()`, `getTitle()`, `manage().addCookie`, `getScreenshotAs` | `screen.url()`, `screen.title()`, `context.setCookies`, `screen.screenshot('label')` |
-| `element.getScreenshotAs()`, `getFullPageScreenshotAs()` | `locator.screenshot('label')`, `screen.screenshot('label', { fullPage: true })`. `fullPage` está disponível a partir do `e2e` 0.27.0 e precisa do `@e2e-dev/web` 0.18.0 |
+| `element.getScreenshotAs()`, `getFullPageScreenshotAs()` | `locator.screenshot('label')`, `screen.screenshot('label', { fullPage: true })` |
 | `By.id('x')` | `screen.locator('#x')`, ou `'[id="x"]'` quando o id tem `:`, `.`, `$` ou começa com um dígito |
 | `By.name`, `By.cssSelector`, `By.xpath` | `screen.locator('[name="x"]')`, `screen.locator('css or xpath')` |
 | `By.linkText`, `By.partialLinkText` | `screen.getByRole('link', { name })`, `name: /part/` |
 | `findElements(...).size()`, `.get(n)` | `await locator.count()`, `locator.nth(n)` |
-| `element.findElement(By.cssSelector)`, `$('a').$('b')` do WebdriverIO | `screen.locator('b', { within: a })`, em que `a` é um localizador, disponível a partir do `e2e` 0.27.0 e do `@e2e-dev/web` 0.18.0. Versões anteriores usam um único seletor na fixture `browser`: `browser.locator('a >> b')` |
+| `element.findElement(By.cssSelector)`, `$('a').$('b')` do WebdriverIO | `screen.locator('b', { within: a })`, em que `a` é um localizador |
 | `.click()`, `.clear()`, `Actions.moveToElement`, `Actions.dragAndDrop` | `.tap()`, `.clear()`, `.hover()`, `.dragTo(target)` |
 | `.sendKeys('text')` | `.fill('text')` substitui o conteúdo, `.pressSequentially('text')` acrescenta ao final |
 | `.sendKeys(Keys.ENTER)`, `Actions.keyDown(CONTROL).sendKeys('a')` | `.press('Enter')`, `.press('ControlOrMeta+a')` |

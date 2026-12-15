@@ -16,9 +16,8 @@ peer dependency, então roda tanto sob o runner quanto sob o
 [@e2e-dev/core](/core).
 
 <Note>
-Esta página descreve o contrato de engine 2, disponível a partir do `e2e`
-0.27.0. Versões anteriores aceitam só engines construídas para o contrato 1,
-cujos hooks e membros são diferentes.
+Esta página descreve o contrato de engine 2. Versões anteriores aceitam só
+engines construídas para o contrato 1, cujos hooks e membros são diferentes.
 </Note>
 
 Este esboço supõe um adaptador `connect` para a plataforma, cujas sessões têm
@@ -352,7 +351,7 @@ Um verbo não declarado fica fora do conjunto de ferramentas.
 | `switch_tab`, `close_tab` | `screens` |
 | `tap_at`, `hover_at` | o tipo `tap` ou `hover`, em `actions.kinds` ou em `pointerActions.kinds` |
 | `drag_at` | o tipo `dragTo`, em `actions.kinds` ou em `pointerActions.kinds` |
-| `swipe_at` | o tipo `swipeTo` em `pointerActions.kinds`, sem `dragTo` ali. Disponível a partir do `e2e` 0.27.0 |
+| `swipe_at` | o tipo `swipeTo` em `pointerActions.kinds`, sem `dragTo` ali |
 | `type_at` | `fill` ou `keyboard` |
 | `press_at` | `press` ou `keyboard` |
 | `select_at` | `selectOption` |
@@ -394,8 +393,8 @@ As APIs voltadas aos testes que cada membro do handle sustenta. Um método de
 | Sessões de `test.setup`, a opção `session:`, `context.storage.get()` e `set()` | `storage` |
 | `screen.screenshot()`, a evidência de asserções, a captura de tela da falha | `artifacts` |
 | `locator.screenshot()` | `artifacts`, com `observe` e `locate`; a ação `scrollIntoView`, quando declarada |
-| `screen.screenshot({ clip })` | `artifacts`, com `observe`. Disponível a partir do `e2e` 0.27.0 |
-| `screen.screenshot({ fullPage })`, `toHaveScreenshot({ fullPage })` | `artifacts` que conseguem capturar a página inteira; uma engine que não consegue lança `UNSUPPORTED_CAPABILITY`. Disponível a partir do `e2e` 0.27.0 |
+| `screen.screenshot({ clip })` | `artifacts`, com `observe` |
+| `screen.screenshot({ fullPage })`, `toHaveScreenshot({ fullPage })` | `artifacts` que conseguem capturar a página inteira; uma engine que não consegue lança `UNSUPPORTED_CAPABILITY` |
 | todo [modo `video`](/reference/config#recording) exceto `off`, vindo da configuração, de um alvo, de um teste ou de `--video` | `artifacts` |
 | `screen.navigate(url)`, `screen.back()` | os hooks `navigate` e `back`, ou [membros de `screen`](#context-and-screen-members) especializados |
 | `app.open(options)` | `openApp(options, call)` |
@@ -871,7 +870,6 @@ campo com uma tela só aberta; uma engine de tela única, como a mobile, nunca o
 define. O harness nunca lista as telas para preenchê-lo, então uma engine que
 declara o grupo `screens` e omite este campo mesmo assim dá ao modelo `switch_tab` e
 `close_tab`, mas nenhuma linha `tab N of M` nem aviso de que uma aba abriu.
-Disponível a partir do `e2e` 0.27.0.
 
 `maskedRegionCount` é o número de regiões mascaradas na captura de tela; o
 harness verifica se ele cobre todo nó seguro. Uma engine que recebe um pedido
@@ -919,12 +917,12 @@ export interface EngineObserveOptions {
 | `keyboardVisible` | Se um teclado virtual está aparecendo, conforme a engine mediu à parte de `root`. Defina `false` quando a medição não encontrou nenhum; omita só quando a engine não fez a medição. |
 | `pixels` | Pixels mascarados, quando pedidos e possíveis de produzir; omitidos caso contrário. |
 | `pixels.data` | Os bytes do PNG. O e2e lê o tamanho da imagem no cabeçalho do PNG; bytes sem um cabeçalho PNG legível fazem a observação falhar com `ENGINE_FAILURE`. |
-| `pixels.logicalWidth` | Quantas unidades lógicas (pixels CSS na web, pontos em plataformas nativas) a imagem tem de largura. O e2e divide a largura da imagem em pixels por esse valor para obter a escala. O padrão é `viewport.width`. Disponível a partir do `e2e` 0.27.0. |
-| `pixels.scale` | Pixels de imagem por unidade lógica, para uma engine que conhece a proporção, como o fator de escala de uma tela. Quando definido como um número positivo finito, o e2e não lê `logicalWidth`. Opcional a partir do `e2e` 0.27.0; versões anteriores exigem `width`, `height` e `scale`. |
+| `pixels.logicalWidth` | Quantas unidades lógicas (pixels CSS na web, pontos em plataformas nativas) a imagem tem de largura. O e2e divide a largura da imagem em pixels por esse valor para obter a escala. O padrão é `viewport.width`. |
+| `pixels.scale` | Pixels de imagem por unidade lógica, para uma engine que conhece a proporção, como o fator de escala de uma tela. Quando definido como um número positivo finito, o e2e não lê `logicalWidth`. |
 | `options.pixels` | Pede pixels mascarados do viewport, ou da página inteira com `fullPage`, para a mesma revisão da árvore. |
 | `options.pixelFallback` | Permite o [fallback de pixels](#pixel-fallback). |
 | `options.comparable` | Os pixels são comparados com uma captura de tela armazenada: mantenha a interface do sistema, como o relógio e a bateria de uma barra de status, em um estado fixo onde a plataforma permitir. |
-| `options.fullPage` | Com `pixels`, a página rolável inteira em vez do viewport. Mascare todo campo seguro da página e conte todos eles em `maskedRegionCount`: o harness confere a contagem com os nós seguros da árvore, então uma árvore lida só até o viewport não prova nada abaixo dele. Lance `UNSUPPORTED_CAPABILITY` quando a superfície não conseguir capturar além do viewport. Disponível a partir do `e2e` 0.27.0. |
+| `options.fullPage` | Com `pixels`, a página rolável inteira em vez do viewport. Mascare todo campo seguro da página e conte todos eles em `maskedRegionCount`: o harness confere a contagem com os nós seguros da árvore, então uma árvore lida só até o viewport não prova nada abaixo dele. Lance `UNSUPPORTED_CAPABILITY` quando a superfície não conseguir capturar além do viewport. |
 
 Pixels de página inteira definem `ObservationPixels.scroll` como o quanto a
 página está rolada, em unidades lógicas, e `logicalWidth` como a largura da
@@ -1034,8 +1032,6 @@ Em um gesto de deslizar no viewport, `continuation: true` significa que a
 mesma chamada de `screen.scrollUntilVisible()` já deslizou e verificou o alvo
 de novo. As engines podem usar isso para encurtar a espera entre os gestos. O
 primeiro gesto, os gestos avulsos e o replay do agente omitem o campo.
-Disponível a partir do `e2e` 0.27.0. Versões anteriores não enviavam nenhuma
-dica.
 
 ```ts
 async perform(ref, action, call) {
@@ -1419,9 +1415,9 @@ export interface EngineNavigateOptions {
 | `navigate` | Abre `url` como o teste ou o agente a escreveu: um caminho, uma URL absoluta ou um link para o app em teste. A engine a resolve e aplica a própria política de esquemas: uma engine de navegador com [`resolveNavigationUrl`](#resolvenavigationurl), uma engine de dispositivo com base no link base dela. Lance `APP_URL_REQUIRED` para um caminho sem nada com base em que resolver e `POLICY_DENIED` para um esquema recusado. Omita esse hook em uma superfície sem localizações endereçáveis. |
 | `back` | Volta uma vez no histórico da superfície. |
 | `resize` | Define o viewport como `size` em pixels CSS, para esta tela e para toda tela aberta depois dela. |
-| `openApp` | Inicia o app ou o traz para o primeiro plano. Com `{ restart: true }`, inicia o app de novo com o mesmo armazenamento. Um navegador substitui as abas dele e abre a URL configurada. Disponível a partir do `e2e` 0.27.0. |
+| `openApp` | Inicia o app ou o traz para o primeiro plano. Com `{ restart: true }`, inicia o app de novo com o mesmo armazenamento. Um navegador substitui as abas dele e abre a URL configurada. |
 | `reset` | Limpa o armazenamento persistido e deixa o app fechado. Rejeite um reset sem suporte antes de fechar o app. |
-| `closeApp` | Fecha o app e mantém o handle: todas as abas em um navegador, o processo do app nos demais casos. O armazenamento fica para o próximo `app.open()`. Sem esse hook, `app.close()` lança `UNSUPPORTED_CAPABILITY`. Disponível a partir do `e2e` 0.27.0. |
+| `closeApp` | Fecha o app e mantém o handle: todas as abas em um navegador, o processo do app nos demais casos. O armazenamento fica para o próximo `app.open()`. Sem esse hook, `app.close()` lança `UNSUPPORTED_CAPABILITY`. |
 
 - Deixe o app fechado até `app.open()` ou `screen.navigate()`, para que o
   teste possa definir permissões ou uma localização antes da inicialização.
@@ -1436,8 +1432,6 @@ export interface EngineNavigateOptions {
   `UNSUPPORTED_CAPABILITY`.
 
 ### Telas
-
-Disponível a partir do `e2e` 0.27.0.
 
 Um handle com abas ou janelas declara `screens`, para que um teste possa
 endereçar cada uma delas pelo [`context`](/reference/context) dele.
@@ -1628,8 +1622,6 @@ funções em vez de manter uma cópia própria.
 | `timeoutOption(options)` | O `timeout` validado em milissegundos, ou `undefined` quando omitido. |
 | `navigationLabel(input, base?)` | Um rótulo de passo sem credenciais, query nem fragmento da URL. |
 
-`OperationQueue`, `guardKeyboard`, `timeoutOption` e `navigationLabel` estão disponíveis a partir do `e2e` 0.27.0.
-
 #### Padrões de texto
 
 Correspondência de `TextPattern` para `locate` e para os matchers de texto.
@@ -1694,7 +1686,7 @@ async locate(expression) {
 - Com `offTree`, uma consulta `role` deixa de fora cada nó para o qual a opção
   responde `true`: um nó fora da árvore de acessibilidade que ainda é
   renderizado, como sob `aria-hidden` na web. Outros tipos de consulta e
-  `visible` mesmo assim o mantêm. Disponível a partir do `e2e` 0.27.0.
+  `visible` mesmo assim o mantêm.
 - Com `labels`, uma consulta `label` corresponde às strings que o callback
   retorna para um nó, em vez do `name` dele. Na web, isso inclui
   `aria-label`, cada alvo de `aria-labelledby` e cada `<label>` associado,
@@ -1702,7 +1694,6 @@ async locate(expression) {
   mantém toda correspondência, em vez de só a mais interna. Sem `labels`, uma
   consulta `label` corresponde ao `name`, que em um dispositivo ou em um app
   desktop é o rótulo de acessibilidade.
-  Disponível a partir do `e2e` 0.27.0.
 - Uma engine cuja árvore é toda a verdade (um dispositivo, um app desktop)
   chama essa função. Uma engine de navegador responde com o próprio motor de
   consultas, em que `text` lê o conteúdo de texto e nunca um nome acessível.
@@ -2069,7 +2060,7 @@ provedor mantém.
 `screenshot` é obrigatório e retorna um PNG como um `Blob` do tipo
 `image/png`; o harness nomeia e escreve o arquivo. A captura de tela sai com
 os dados ocultados: mascare os campos seguros na origem.
-Com `options.fullPage`, a partir do `e2e` 0.27.0, capture a página inteira na
+Com `options.fullPage`, capture a página inteira na
 densidade de uma captura de tela do viewport, e recorte-a em `options.clip`,
 em pixels CSS da página, quando um for passado. Mascare todo campo seguro da
 página, não só os do viewport. Um `clip` do viewport chega sem `fullPage`: o
@@ -2206,8 +2197,7 @@ aos orçamentos dessa chamada. `screen` é um `ScreenScope` sobre a tela com foc
 do contexto, qualquer que seja ela quando uma chamada roda: as consultas e a
 entrada da tela, sem `navigate`, `back` e `screenshot`. Um membro de `context`
 monta um localizador sobre ela com
-[`customLocator`](#context-and-screen-members). `ScreenScope` está disponível
-a partir do `e2e` 0.27.0: versões anteriores passam uma `Screen`.
+[`customLocator`](#context-and-screen-members).
 
 ```ts
 type AppExtension<Members extends object> = {} extends Members
@@ -2239,9 +2229,9 @@ export type AnyEngineExtension = EngineExtension<object, object, EngineContextAl
 | Membro | Descrição |
 | --- | --- |
 | `context` | Membros copiados diretamente para o `context` do teste e para um contexto que `launch()` retorna, como `context.cookies()` ou `context.setLocale()`. Uma superfície de expectativas anexada com [`expectable`](#expectations) vem junto, então `expect(context)` chega até ela. |
-| `app` | Membros copiados diretamente para `app` ao lado de `open` e `close`, como `app.baseUrl` ou `app.install()`. Forneça todo membro obrigatório que `AppType` acrescenta a `App`. Disponível a partir do `e2e` 0.27.0. |
+| `app` | Membros copiados diretamente para `app` ao lado de `open` e `close`, como `app.baseUrl` ou `app.install()`. Forneça todo membro obrigatório que `AppType` acrescenta a `App`. |
 | [`screen`](#context-and-screen-members) | Membros copiados para cada tela do handle. Só `navigate` e `back` podem substituir um membro do core. Monte a substituição com `step`. |
-| `keyboard` | Monta o `screen.keyboard` de cada tela a partir do teclado do core (`core`): o do core com teclas próprias da engine ao lado, como o `isShown` de um dispositivo, ou um teclado próprio da engine, como o de um navegador, que aceita todo nome de tecla. Sem esse membro, uma tela tem o teclado do core. Disponível a partir do `e2e` 0.27.0. |
+| `keyboard` | Monta o `screen.keyboard` de cada tela a partir do teclado do core (`core`): o do core com teclas próprias da engine ao lado, como o `isShown` de um dispositivo, ou um teclado próprio da engine, como o de um navegador, que aceita todo nome de tecla. Sem esse membro, uma tela tem o teclado do core. |
 | [`agentTools`](#agent-tools) | Ferramentas específicas da plataforma oferecidas ao agente ao lado da gramática embutida. |
 | `aliases` | As fixtures de nível superior obsoletas que a engine mantém para testes escritos antes de os membros dela irem para `context`: `{ browser }` faz a fixture de teste `({ browser })` ler esse objeto. Só `browser` e `device` são aceitos. Engines novas não declaram nenhum. Um alias que a engine não mantém lê `undefined`. |
 
@@ -2260,7 +2250,7 @@ Os quatro últimos parâmetros são só tipos, sem nenhum membro por trás:
 | `ScreenMembers` | O que cada tela tem além de `Screen`, como os membros que `screen` adiciona. |
 | `Windowed` | `true` quando o handle detém as janelas que o app abre, para que `context` tenha `screens()` e `waitForScreen()` e cada tela seja uma `WindowScreen`; `'opens'` quando `context.newScreen()` também abre uma; `false`, ou sem valor, para uma tela só. |
 | `AppType` | O `app` que os testes leem, como um com `baseUrl` sempre definido ou com opções de `open()` próprias. |
-| `MultiContext` | Se a engine aceita `context.create()` (`boolean` por padrão). Defina como `false` em uma engine de contexto único, para que `createTest` e `test.extend` omitam `context.create()` do tipo do contexto em vez de deixar as chamadas compilarem e falharem em tempo de execução com `UNSUPPORTED_CAPABILITY`. Disponível a partir do `e2e` 0.27.0. |
+| `MultiContext` | Se a engine aceita `context.create()` (`boolean` por padrão). Defina como `false` em uma engine de contexto único, para que `createTest` e `test.extend` omitam `context.create()` do tipo do contexto em vez de deixar as chamadas compilarem e falharem em tempo de execução com `UNSUPPORTED_CAPABILITY`. |
 
 #### Passos
 
@@ -2349,7 +2339,7 @@ extend(step) {
   uma só, cada aba ou janela em um que declara `screens`.
 - Só `navigate` e `back` podem substituir um membro do core. Outras colisões de nome falham com `INVALID_CONFIG`.
 - `screen.keyboard` vem do hook `keyboard` ao lado de `screen`, montado uma
-  vez por tela com o `step` dessa tela. Disponível a partir do `e2e` 0.27.0.
+  vez por tela com o `step` dessa tela.
 
 ```ts title="src/index.ts"
 extend(step) {
@@ -2518,7 +2508,7 @@ export interface SemanticNode {
 | `origin` | O ponto a partir do qual um deslocamento dentro do nó é medido, no espaço de `rect`, quando não é o canto superior esquerdo de `rect`: a padding box de um elemento de documento, dentro da borda, ou o canto de uma caixa da qual um frame recortou `rect`. `tap({ position })` soma o deslocamento a esse ponto. |
 | `selector` | Um seletor da plataforma que endereça o nó dentro do próprio documento, quando a plataforma tem um. Ele é estrutural, não semântico: sobrevive às mudanças de conteúdo que renomeiam um nó, e um runner pode armazená-lo para encontrar o nó de novo em uma execução posterior. Ele nunca faz parte da identidade do nó, então o resultado da resolução é verificado mesmo assim antes do uso. Ancore o seletor em um atributo que nomeia o nó ou um dos ancestrais dele. Deixe o seletor de fora em vez de torná-lo posicional até a raiz do documento, já que qualquer coisa inserida acima do nó desloca um caminho assim. |
 | `framePath` | A cadeia de documentos aninhados que envolve o nó, como o seletor de cada nó de fronteira, do mais externo para o mais interno. Ausente para nós no documento principal. |
-| `childrenOutOfView` | Quantos filhos a engine deixou de fora de `children` porque estão inteiramente fora de vista, como as linhas de uma lista longa que saíram da área visível com a rolagem; uma rolagem os traz para uma observação posterior. Ausente quando todo filho lido está listado. O harness mostra o valor na linha do nó, `(1125 more out of view)`, para que o modelo não tome as linhas listadas pela lista inteira. Disponível a partir do `e2e` 0.27.0. |
+| `childrenOutOfView` | Quantos filhos a engine deixou de fora de `children` porque estão inteiramente fora de vista, como as linhas de uma lista longa que saíram da área visível com a rolagem; uma rolagem os traz para uma observação posterior. Ausente quando todo filho lido está listado. O harness mostra o valor na linha do nó, `(1125 more out of view)`, para que o modelo não tome as linhas listadas pela lista inteira. |
 
 ### Limites dos campos observados
 

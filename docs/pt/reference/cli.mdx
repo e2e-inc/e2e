@@ -68,7 +68,6 @@ $ npx e2e --version
 | [`e2e login`](#e2e-login) | Faz login em uma assinatura de modelo |
 | [`e2e logout`](#e2e-logout) | Remove um login salvo |
 | [`e2e models`](#e2e-models) | Lista os modelos de um login salvo |
-| [`e2e guide`](#e2e-guide) | Imprime a skill do agente |
 | [`e2e mcp`](#e2e-mcp) | Serve sessões ao vivo por MCP |
 | [`e2e run`](#e2e-run) | Roda os testes |
 | [`e2e explore`](#e2e-explore) | Explora o app rumo a um objetivo |
@@ -111,8 +110,8 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 | `-y`, `--yes` | Pula as perguntas. Cada resposta não dada como flag assume o padrão: engine Web, Vercel AI Gateway, skill e configuração do MCP nos dois locais, sem pipeline de CI, sem instalação. |
 | `--example [name]` | Começa a partir de um app de exemplo: `with-vite`, `with-next`, `with-astro`, `with-angular`, `with-expo`, `with-swiftui`, `with-compose`, `with-kotlin-multiplatform`, `with-flutter`, `with-maui` ou `with-electron`. O prefixo `with-` é opcional. Sem um nome, lista os exemplos para você escolher. Veja [Começar a partir de um exemplo](#starting-from-an-example). |
 | `--engine <ids>` | As engines de uma configuração nova: `web`, `mobile`, `electron` ou `desktop`. Separadas por vírgula ou repetidas; `web,mobile` escreve um alvo para cada uma. Padrão: o assistente pergunta. |
-| `--gateway <id>` | Quem roda os passos do agente em uma configuração nova: `vercel`, `openrouter`, `openai-compatible`, `claude-code`, `codex`, `chatgpt`, `copilot`, `opencode-console`, `grok` ou `none`. `claude-code` e `codex` escrevem um [agente de código](/subscriptions#use-your-coding-agent) como `executor` e estão disponíveis a partir do `e2e` 0.27.0. Padrão: o assistente pergunta. |
-| `--model <id>` | O id do modelo para o gateway, como `anthropic/claude-sonnet-5`. Ignorada para `claude-code` e `codex`. Padrão: escolhido em uma lista pesquisável dos modelos que o `vercel` ou o `openrouter` disponibiliza; nos outros casos, o modelo padrão do gateway, também com `--yes`. Disponível a partir do `e2e` 0.27.0. |
+| `--gateway <id>` | Quem roda os passos do agente em uma configuração nova: `vercel`, `openrouter`, `openai-compatible`, `claude-code`, `codex`, `chatgpt`, `copilot`, `opencode-console`, `grok` ou `none`. `claude-code` e `codex` escrevem um [agente de código](/subscriptions#use-your-coding-agent) como `executor`. Padrão: o assistente pergunta. |
+| `--model <id>` | O id do modelo para o gateway, como `anthropic/claude-sonnet-5`. Ignorada para `claude-code` e `codex`. Padrão: escolhido em uma lista pesquisável dos modelos que o `vercel` ou o `openrouter` disponibiliza; nos outros casos, o modelo padrão do gateway, também com `--yes`. |
 | `--endpoint <url>` | URL base para `--gateway openai-compatible`, e implica esse gateway. HTTPS, ou HTTP em um host de loopback. Padrão: o assistente pergunta; `http://127.0.0.1:11434/v1` com `--yes`. |
 | `--skills <dirs>` | Onde instalar a skill do agente: `.agents/skills`, `.claude/skills` ou `none`. `.agents/skills` também adiciona a linha da skill ao `AGENTS.md`, e `.claude/skills`, ao `CLAUDE.md`; `none` não mexe em nenhum dos dois arquivos. Separados por vírgula ou repetidos. Padrão: o assistente pergunta. |
 | `--mcp <files>` | Onde registrar o servidor MCP: `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml` ou `none`. Separados por vírgula ou repetidos. Padrão: o assistente pergunta. |
@@ -156,7 +155,7 @@ Para um projeto novo, o assistente pergunta:
   pesquisável dos modelos que aceitam chamadas de ferramenta e imagens. Os
   outros provedores de modelo recebem o modelo padrão deles; o Claude Code e
   o Codex escolhem o próprio modelo.
-- **Onde instalar a skill do agente** (veja [e2e guide](#e2e-guide)).
+- **Onde instalar a skill do agente** (veja [Coding agents](/coding-agents)).
   `.agents/skills/` atende Codex, Cursor, Copilot, Gemini CLI, OpenCode e
   Zed; `.claude/skills/` atende o Claude Code. Os dois vêm pré-selecionados.
 - **Onde registrar o [servidor MCP](/reference/mcp).** `.mcp.json` para o
@@ -190,11 +189,11 @@ comando, depois o npm. A instalação pode mudar o lockfile, também na CI.
 | Cria | Conteúdo |
 | --- | --- |
 | `package.json` | Criado como um pacote ESM privado quando não existe; caso contrário, recebe só as dependências e os scripts que faltam. Os pacotes irmãos (`@e2e-dev/core`, `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/electron`, `@e2e-dev/desktop`) recebem o intervalo com circunflexo da versão lançada com a CLI, ou essa versão exata quando a CLI é uma versão de pré-lançamento. Adiciona um script `test:e2e` que roda `e2e run`, a menos que já exista um |
-| `e2e.config.ts` | A partir do `e2e` 0.27.0, escrito com `defineConfig` e um alvo por engine selecionada, com o app na chave `app` do alvo. O Playwright lê `APP_URL` (padrão `http://localhost:3000`) e o usa em `app.url` e mostra `app.command` em um comentário. Em um app Next.js ou Vite, define `app.url` e `app.command` em vez disso; veja [Apps Next.js](#nextjs-apps) e [Apps Vite](#vite-apps). O mobile define `app: { bundleId: 'Settings' }` no iOS e `com.android.settings` no Android, e `workers: 1`. O desktop define `app: { bundleId: 'com.apple.calculator' }`. Com um gateway, `agents.default` é `{ model, system }` |
-| `tests/e2e-fixtures.ts` | Só com uma configuração nova. Chama [`createTest(config)`](/reference/test#createtest) em `../e2e.config.js` e exporta `test`, `describe`, `beforeEach`, `afterEach`, `beforeAll` e `afterAll` tipados a partir dos alvos e serviços da configuração. Disponível a partir do `e2e` 0.27.0. |
+| `e2e.config.ts` | Escrito com `defineConfig` e um alvo por engine selecionada, com o app na chave `app` do alvo. O Playwright lê `APP_URL` (padrão `http://localhost:3000`) e o usa em `app.url` e mostra `app.command` em um comentário. Em um app Next.js ou Vite, define `app.url` e `app.command` em vez disso; veja [Apps Next.js](#nextjs-apps) e [Apps Vite](#vite-apps). O mobile define `app: { bundleId: 'Settings' }` no iOS e `com.android.settings` no Android, e `workers: 1`. O desktop define `app: { bundleId: 'com.apple.calculator' }`. Com um gateway, `agents.default` é `{ model, system }` |
+| `tests/e2e-fixtures.ts` | Só com uma configuração nova. Chama [`createTest(config)`](/reference/test#createtest) em `../e2e.config.js` e exporta `test`, `describe`, `beforeEach`, `afterEach`, `beforeAll` e `afterAll` tipados a partir dos alvos e serviços da configuração |
 | `tests/example.e2e.ts` | Só com uma configuração nova. Importa `test` de `./e2e-fixtures.js` e `expect` de `e2e`. Um teste que abre o app e passa em qualquer página, mais um teste de agente comentado. Uma configuração de dispositivo recebe uma verificação do Settings em vez disso, e o desktop, uma verificação da Calculadora. Com várias engines, um arquivo por engine no lugar deste, como `tests/web.e2e.ts` e `tests/electron.e2e.ts`, cada teste com `platforms` definido como a plataforma do próprio alvo, para que o outro alvo pule esse teste |
 | `.gitignore` | Acrescenta `node_modules/`, `.e2e/results/`, `.e2e/cache/`, `.e2e/sessions/`, `.e2e/report.json`, `.e2e/ai-trace.json`, `.e2e/timings.json`, `.e2e/junit.xml`, `.e2e/summary.md`, `.e2e/ctrf.json`, `.e2e/logs/` e `.e2e/videos/`. Fazer commit do cache é opcional; veja [faça commit do cache de replay](/cache#commit-the-replay-cache) |
-| `.agents/skills/e2e/`, `.claude/skills/e2e/` | `SKILL.md` e um `references/<topic>.md` por tópico do `e2e guide`. Com os dois escolhidos, o diretório do Claude Code é um link simbólico relativo (`../../.agents/skills/e2e`) para a cópia |
+| `.agents/skills/e2e/`, `.claude/skills/e2e/` | `SKILL.md`, que aponta para a documentação incluída em `node_modules/e2e/docs/`. Com os dois escolhidos, o diretório do Claude Code é um link simbólico relativo (`../../.agents/skills/e2e`) para a cópia |
 | `AGENTS.md`, `CLAUDE.md` | Acrescenta `End-to-end tests use e2e; read .agents/skills/e2e/SKILL.md before writing or running one.` ao `AGENTS.md` quando a skill está em `.agents/skills/`, e a mesma linha com `.claude/skills/e2e/SKILL.md` ao `CLAUDE.md` quando ela está em `.claude/skills/`. Criados quando não existem; o resto de um arquivo existente fica inalterado. Nenhum dos dois com `--skills none` |
 | `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml` | Registra o `e2e mcp` com o gerenciador de pacotes do projeto (`npx e2e mcp`, `pnpm exec e2e mcp`, `yarn exec e2e mcp`, `bunx e2e mcp`) sem mudar outros servidores |
 | `.github/workflows/e2e.yml`, `.gitlab-ci.yml` | Com `--ci`: um job para cada plataforma em que os alvos rodam. Na raiz do repositório, também para um projeto em uma subpasta. Veja [Pipeline de CI](#ci-pipeline) |
@@ -401,6 +400,77 @@ permissions:
   depois rode `pnpm install --force` para renomear o link para `e2e`. Os dois
   comandos preservam os links do pnpm.
 
+<a id="plugins-and-skill-registries" />
+
+##### Plugins e registries de skills
+
+O plugin do e2e instala as skills `e2e` e `create-verification-skill` para
+todos os projetos, não o pacote npm. O repositório do e2e é um marketplace de plugins para Claude Code e
+Codex, e para o Grok Build, que lê os arquivos do Claude Code. O Cursor
+carrega o plugin da própria pasta de plugins locais.
+
+<CodeGroup>
+```bash Claude
+claude plugin marketplace add e2e-inc/e2e
+claude plugin install e2e@e2e
+```
+
+```bash Codex
+codex plugin marketplace add e2e-inc/e2e
+codex plugin add e2e@e2e
+```
+
+```bash Cursor
+repo=$(mktemp -d)
+git clone --depth 1 https://github.com/e2e-inc/e2e "$repo"
+mkdir -p ~/.cursor/plugins/local
+rm -rf ~/.cursor/plugins/local/e2e
+cp -R "$repo/plugins/e2e" ~/.cursor/plugins/local/
+```
+</CodeGroup>
+
+- Inicie uma nova sessão depois de instalar. No Cursor, rode **Developer:
+  Reload Window**.
+- No Cursor Teams e Enterprise, plugins locais precisam da configuração de
+  administrador **Allow Local Plugin Imports**, ou um administrador importa
+  `e2e-inc/e2e` como marketplace da equipe.
+- Invoque `create-verification-skill` sob o nome do plugin:
+  `/e2e:create-verification-skill` no Claude Code,
+  `$e2e:create-verification-skill` no Codex e `/create-verification-skill` no
+  Cursor.
+- O plugin também adiciona o [servidor MCP](/reference/mcp#setup).
+
+A versão do plugin acompanha as releases do e2e. Para atualizá-lo, rode
+estes comandos e inicie uma nova sessão. No Cursor, rode de novo os comandos
+de instalação.
+
+<CodeGroup>
+```bash Claude
+claude plugin marketplace update e2e
+claude plugin update e2e@e2e
+```
+
+```bash Codex
+codex plugin marketplace upgrade e2e
+```
+</CodeGroup>
+
+As skills também estão publicadas no [ClawHub](https://clawhub.ai/) sob
+`@e2e`, para o OpenClaw.
+O Hermes Agent lê o repositório como um tap:
+
+<CodeGroup>
+```bash OpenClaw
+openclaw skills install @e2e/e2e
+openclaw skills install @e2e/create-verification-skill
+```
+
+```bash Hermes
+hermes skills tap add e2e-inc/e2e
+hermes skills install e2e-inc/e2e/e2e
+```
+</CodeGroup>
+
 ##### Rodar o init de novo
 
 - Uma configuração existente e os arquivos de teste existentes ficam
@@ -583,123 +653,6 @@ Só uma chamada descobre se uma conta do Copilot pode usar um modelo listado.
 
 Veja [Escolha um modelo](/subscriptions#pick-a-model).
 
-#### `e2e guide`
-
-Imprime a skill que o `init` instala; `npx skills add e2e-inc/e2e`
-instala a mesma skill. Veja [Agentes de código](/coding-agents).
-
-<CodeGroup>
-```bash npm
-npx e2e guide            # the overview
-npx e2e guide setup      # one topic
-```
-
-```bash pnpm
-pnpm exec e2e guide            # the overview
-pnpm exec e2e guide setup      # one topic
-```
-
-```bash bun
-bunx e2e guide            # the overview
-bunx e2e guide setup      # one topic
-```
-</CodeGroup>
-
-| Opção | Descrição |
-| --- | --- |
-| `[topic]` | Um destes: `setup`, `writing-tests`, `agent`, `running`, `explore`, `debugging`, `mcp` ou `bug-bash`. Padrão: a visão geral. Um tópico desconhecido sai com código 2 e lista os válidos. |
-
-O guia vai para o stdout, e uma linha com a versão dele vai para o stderr.
-Essa versão acompanha o projeto:
-
-| O projeto | `guide` imprime |
-| --- | --- |
-| tem instalada uma versão do e2e diferente da versão da CLI que roda | o guia e os tópicos da versão instalada |
-| tem instalada uma versão anterior ao lançamento do guia | o guia da CLI, e avisa que a versão instalada não traz nenhum |
-| declara uma versão ou um intervalo que deixa a CLI de fora, sem nada instalado | o guia da CLI, e os comandos que imprimem o guia do projeto |
-| tem instalada uma versão que o intervalo do próprio `package.json` deixa de fora | o guia da CLI quando o intervalo inclui a CLI, caso contrário o da versão instalada, e pede que você reinstale |
-
-Um intervalo é lido do jeito que o npm lê. Uma dist-tag, um link de workspace
-ou um alias não indica nenhuma versão, então a linha não acrescenta nada.
-Com um intervalo, instale primeiro: o lockfile escolhe a release, e
-`npx "e2e@^0.23.0" guide` imprime a mais recente do intervalo.
-
-```text
-Guide for e2e 0.24.0, but package.json declares e2e 0.23.0 and no installed copy was found. For the matching guide, run `npm install` and then `npm exec -- e2e guide`, or run `npx e2e@0.23.0 guide`.
-```
-
-<a id="plugins-and-skill-registries" />
-
-##### Plugins e registries de skills
-
-O plugin do e2e instala as skills `e2e`, `create-verification-skill`,
-`migrate-to-e2e` e `desktop-computer-use` para todos os projetos, não o pacote
-npm. O repositório do e2e é um marketplace de plugins para Claude Code e
-Codex, e para o Grok Build, que lê os arquivos do Claude Code. O Cursor
-carrega o plugin da própria pasta de plugins locais.
-
-<CodeGroup>
-```bash Claude
-claude plugin marketplace add e2e-inc/e2e
-claude plugin install e2e@e2e
-```
-
-```bash Codex
-codex plugin marketplace add e2e-inc/e2e
-codex plugin add e2e@e2e
-```
-
-```bash Cursor
-repo=$(mktemp -d)
-git clone --depth 1 https://github.com/e2e-inc/e2e "$repo"
-mkdir -p ~/.cursor/plugins/local
-rm -rf ~/.cursor/plugins/local/e2e
-cp -R "$repo/plugins/e2e" ~/.cursor/plugins/local/
-```
-</CodeGroup>
-
-- Inicie uma nova sessão depois de instalar. No Cursor, rode **Developer:
-  Reload Window**.
-- No Cursor Teams e Enterprise, plugins locais precisam da configuração de
-  administrador **Allow Local Plugin Imports**, ou um administrador importa
-  `e2e-inc/e2e` como marketplace da equipe.
-- Invoque as outras skills sob o nome do plugin: `/e2e:<skill>` no
-  Claude Code, `$e2e:<skill>` no Codex e `/<skill>` no Cursor.
-- O plugin também adiciona o [servidor MCP](/reference/mcp#setup).
-
-A versão do plugin acompanha as releases do e2e. Para atualizá-lo, rode
-estes comandos e inicie uma nova sessão. No Cursor, rode de novo os comandos
-de instalação.
-
-<CodeGroup>
-```bash Claude
-claude plugin marketplace update e2e
-claude plugin update e2e@e2e
-```
-
-```bash Codex
-codex plugin marketplace upgrade e2e
-```
-</CodeGroup>
-
-As skills também estão publicadas no [ClawHub](https://clawhub.ai/) sob
-`@e2e`, para o OpenClaw (a `desktop-computer-use` a partir do `e2e` 0.27.0).
-O Hermes Agent lê o repositório como um tap:
-
-<CodeGroup>
-```bash OpenClaw
-openclaw skills install @e2e/e2e
-openclaw skills install @e2e/create-verification-skill
-openclaw skills install @e2e/migrate-to-e2e
-openclaw skills install @e2e/desktop-computer-use
-```
-
-```bash Hermes
-hermes skills tap add e2e-inc/e2e
-hermes skills install e2e-inc/e2e/e2e
-```
-</CodeGroup>
-
 #### `e2e mcp`
 
 Um servidor MCP por stdio que dá a um agente de código uma sessão ao vivo no
@@ -845,7 +798,7 @@ Arquivos de teste, diretórios ou globs relativos à raiz do projeto:
 | `--grep <pattern>` | Só os testes cujo título corresponde a uma das expressões regulares; repetível. O título é formado pelos títulos de describe e pelo título do teste, unidos por um espaço (`checkout pays`), sem o arquivo nem as tags. Um padrão simples diferencia maiúsculas de minúsculas; `'/pattern/i'` adiciona flags. Um padrão que não compila é um erro de uso, código de saída 2. |
 | `--grep-invert <pattern>` | Deixa de fora os testes cujo título corresponde a uma das expressões regulares; repetível, com o texto e as formas de `--grep`. Com as duas, a execução mantém o que corresponde a `--grep`, menos o que corresponde a `--grep-invert`. |
 | `--changed-since <ref>` | Roda os [filtros de testes](/filters) configurados sobre a mudança desde a ref: todo arquivo que difere da base de merge entre a ref e `HEAD`, incluindo arquivos sem commit e não rastreados. Cada alvo começa pelos arquivos dos testes que os filtros pontuam como mais prováveis. Sem ela, nenhum filtro roda. Sem filtros configurados, um aviso diz que todos os testes rodam. |
-| `--since-last-run` | Deixa de fora todo teste que já passou com a árvore de trabalho como ela está: só rodam os testes que não passaram desde a última mudança de arquivo. Nenhum filtro de testes é chamado; [a lista depois destas tabelas](#since-last-run) diz como. Não combina com `--changed-since`. Disponível a partir do `e2e` 0.27.0. |
+| `--since-last-run` | Deixa de fora todo teste que já passou com a árvore de trabalho como ela está: só rodam os testes que não passaram desde a última mudança de arquivo. Nenhum filtro de testes é chamado; [a lista depois destas tabelas](#since-last-run) diz como. Não combina com `--changed-since`. |
 | `--last-failed` | Só os testes que não passaram na execução anterior; a lista depois destas tabelas diz quais. |
 | `--shard <index/total>` | Roda uma fatia contínua dos testes selecionados, como `2/3`, cortada depois de aplicadas todas as outras flags. As fatias diferem em no máximo um teste. Um grupo serial conta como um e nunca é dividido. Cada shard traz só os testes de preparação de que os próprios testes precisam. Cada teste pulado é informado por um único shard. Todo shard roda o mesmo comando com um índice diferente, e uma suíte é dividida em shards do mesmo jeito em toda máquina. Um shard sem nenhum teste é `NO_TESTS`, a menos que haja `--pass-with-no-tests`. O relatório registra o shard como `run.shard` e marca cada teste que o corte dá a outro shard com `skip.otherShard`. Com `--last-failed`, o corte fatia os testes que não passaram na última execução. Veja [Sharding](/ci#sharding). |
 | `--pass-with-no-tests` | Sai com código 0 em vez de `NO_TESTS` quando nada é selecionado. Uma execução sem nada para rodar não prepara nenhuma engine e não inicia nenhum comando de app ou de serviço. |
@@ -855,7 +808,7 @@ Arquivos de teste, diretórios ou globs relativos à raiz do projeto:
 | Opção | Descrição |
 | --- | --- |
 | `--headed` | UI visível quando a engine oferece suporte. |
-| `--device <name>` | O simulador, emulador ou telefone em que os alvos mobile rodam nesta execução, no lugar da opção `device` deles: um nome de dispositivo, um UDID de simulador ou um serial de emulador (`emulator-5554`). Ela define [`E2E_DEVICE`](/reference/environment#engines), que todo alvo `mobile()` lê; os outros alvos (`web()`, ou um alvo cujos dispositivos um provedor reserva) rodam como configurados. Todo alvo mobile selecionado lê essa variável, iOS e Android igualmente, então escolha um alvo com `--target` quando vários alvos mobile estiverem selecionados: um alvo Android que recebe o nome de um simulador não encontra esse dispositivo e faz a execução falhar. Um `launch(mobile())` dentro de um teste também lê a variável, mas controla o dispositivo em sessões próprias, que o agent-device mantém longe do dispositivo que a execução detém: com `--device` ele falha por não haver dispositivo livre, e sem a flag pega outro dispositivo livre. `context.create()` pega outro dispositivo livre da opção `device` do próprio alvo ou dos dispositivos inicializados. A partir do `e2e` 0.27.0: as versões anteriores aplicavam a flag a um único alvo selecionado e falhavam com `TARGET_REQUIRED` ou `UNSUPPORTED_CAPABILITY` nos outros casos. `e2e login --device` é outra flag. |
+| `--device <name>` | O simulador, emulador ou telefone em que os alvos mobile rodam nesta execução, no lugar da opção `device` deles: um nome de dispositivo, um UDID de simulador ou um serial de emulador (`emulator-5554`). Ela define [`E2E_DEVICE`](/reference/environment#engines), que todo alvo `mobile()` lê; os outros alvos (`web()`, ou um alvo cujos dispositivos um provedor reserva) rodam como configurados. Todo alvo mobile selecionado lê essa variável, iOS e Android igualmente, então escolha um alvo com `--target` quando vários alvos mobile estiverem selecionados: um alvo Android que recebe o nome de um simulador não encontra esse dispositivo e faz a execução falhar. Um `launch(mobile())` dentro de um teste também lê a variável, mas controla o dispositivo em sessões próprias, que o agent-device mantém longe do dispositivo que a execução detém: com `--device` ele falha por não haver dispositivo livre, e sem a flag pega outro dispositivo livre. `context.create()` pega outro dispositivo livre da opção `device` do próprio alvo ou dos dispositivos inicializados. `e2e login --device` é outra flag. |
 | `--agent <names>` | Roda os testes sem agente fixado uma vez por agente selecionado, separados por vírgula ou repetidos. Padrão: `default`. Para um teste com `{ agent }`, seleciona os nomes em comum quando eles se sobrepõem, caso contrário mantém os do próprio teste. Um nome desconhecido é `INVALID_CONFIG`. |
 | `--retries <n>` | Substitui `config.retries`; um inteiro de 0 a 10. Padrão: a configuração. |
 | `--workers <n>` | Substitui `config.workers`; um inteiro de 1 a 1024. Padrão: a configuração. |
@@ -865,9 +818,9 @@ Arquivos de teste, diretórios ou globs relativos à raiz do projeto:
 | `--max-failures <n>` | Interrompe a execução quando esse número de testes (pelo menos 1) falhou ou excedeu o tempo limite. Os testes que estão rodando em outros workers terminam `interrupted`. Os testes não iniciados, incluindo o resto do arquivo cujo teste atingiu o limite, são pulados com a causa `failure-limit` e o motivo `run stopped after 3 failures (--max-failures 3)`. Sai com código 1, o código das próprias falhas, não com 130. |
 | `--max-duration <ms>` | Substitui [`maxDuration`](/reference/config#maxduration) em uma execução; um inteiro de 1 a 2147483647. Padrão: a configuração. Sai com código 1, não com 130. |
 | `--repeat-each <n>` | Roda cada teste selecionado esse número de vezes, pelo menos 1. Padrão: `1`. Cada rodada é um resultado próprio, com `repeat` de 0 a `n - 1` e um `id` próprio. O reporter list dá às rodadas seguintes os títulos `(repeat #1)`, `(repeat #2)` e coloca os artefatos delas em um diretório `repeat-<n>`. Os testes de preparação rodam uma vez. Com o cache de replay ligado, a primeira rodada grava e as demais reproduzem; adicione `--no-cache` para chamar o modelo a cada vez. O resumo do `list` ganha uma linha `Repeats` (`1 of 2 tests passed all 5 runs`) e uma linha por teste que não passou em todas as rodadas, nomeando as rodadas que falharam. A página `markdown` traz a mesma contagem. |
-| `--ignore-snapshots` | Liga [`ignoreSnapshots`](/reference/config#ignoresnapshots) nesta execução: todo [`toHaveScreenshot`](/reference/expect#screenshot-matchers) passa sem comparar, e nenhum é escrito. Disponível a partir do `e2e` 0.27.0. |
+| `--ignore-snapshots` | Liga [`ignoreSnapshots`](/reference/config#ignoresnapshots) nesta execução: todo [`toHaveScreenshot`](/reference/expect#screenshot-matchers) passa sem comparar, e nenhum é escrito. |
 | `--no-cache` | Desliga o cache de replay nesta execução, seja o que for que `config.cache` diga. |
-| `--strict-cache` | Liga `cache.strict` nesta execução. `agent.act` nunca chama um modelo: uma gravação que não é mais reproduzida falha com `REPLAY_STALE`, e um passo sem gravação reproduzível falha com `REPLAY_MISSING`. As novas tentativas também reproduzem, e a execução nunca escreve no cache. Com `--no-cache`, é `INVALID_CONFIG`. `REPLAY_MISSING` está disponível a partir do `e2e` 0.27.0: releases anteriores rodam ao vivo um passo sem gravação reproduzível. Veja [Falhe quando uma gravação estiver desatualizada](/cache#fail-on-a-stale-recording). |
+| `--strict-cache` | Liga `cache.strict` nesta execução. `agent.act` nunca chama um modelo: uma gravação que não é mais reproduzida falha com `REPLAY_STALE`, e um passo sem gravação reproduzível falha com `REPLAY_MISSING`. As novas tentativas também reproduzem, e a execução nunca escreve no cache. Com `--no-cache`, é `INVALID_CONFIG`. Veja [Falhe quando uma gravação estiver desatualizada](/cache#fail-on-a-stale-recording). |
 | `-u`, `--update-snapshots` | Escreve cada captura de tela armazenada que [`toHaveScreenshot`](/reference/expect#screenshot-matchers) encontra ausente ou diferente, e faz o matcher passar. Sem a flag, uma captura ausente é escrita e falha; na CI, ela só é anexada aos resultados. |
 | `-w`, `--watch` | Roda e depois roda de novo quando um arquivo de teste ou a configuração muda, ou quando você aperta uma tecla. Veja [Modo watch](#watch-mode). |
 | `--step` | Roda o primeiro passo e depois pausa cada passo seguinte até você apertar uma tecla no prompt dele, ou até `--step next` em um shell sem terminal. Roda um worker. Veja [Modo passo a passo](#step-mode) e [Comandos do modo passo a passo](#step-commands). |
@@ -897,7 +850,7 @@ flag.
 `--since-last-run` deixa de fora todo teste que já passou com a árvore de
 trabalho como ela está, seja qual for a ref do checkout. Ela serve para o
 ciclo local: em um checkout novo, como na CI, não há registro e todos os
-testes rodam. Disponível a partir do `e2e` 0.27.0.
+testes rodam.
 
 - Cada execução com a flag escreve a árvore de trabalho como um objeto tree
   do git, incluindo arquivos não rastreados, e `since-last-run.json` no
@@ -1903,8 +1856,8 @@ e2e merge-reports <directories...> --output <dir>
 Passe um diretório de saída de cada shard da mesma execução. Diretórios de
 entrada relativos são resolvidos a partir do diretório de trabalho. Baixe a
 saída mais recente de cada shard da mesma execução de CI. Com um provedor de
-CI que o e2e conhece, cada relatório nomeia essa execução em `run.ci.runId`
-(disponível a partir do `e2e` 0.27.0), mas o comando não compara esses ids. Um
+CI que o e2e conhece, cada relatório nomeia essa execução em `run.ci.runId`,
+mas o comando não compara esses ids. Um
 `report-with-reruns.json` correspondente prevalece sobre o `report.json`. O comando verifica os índices e os totais dos
 shards, o projeto, a versão do runner, os commits registrados, os alvos e os
 ambientes deles, e a seleção de testes e de agentes. Shards sem reexecução que

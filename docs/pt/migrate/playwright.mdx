@@ -11,7 +11,7 @@ export const migrationPrompt = `Migre os testes do Playwright deste projeto para
 
 1. Leia o guia de migração acima. Ele mapeia as chaves de configuração, as APIs e as flags da CLI do Playwright que funcionam no e2e, e lista o que o e2e ainda não tem.
 2. Se o projeto não tiver uma configuração do e2e (\`e2e.config.ts\`, \`.mts\`, \`.js\` ou \`.mjs\`), rode \`npx e2e init --yes\` (ou o equivalente em pnpm ou bun). Ele escreve uma configuração e um teste de exemplo, e ainda não instala nada.
-3. Leia a skill do e2e (\`npx e2e guide\` a exibe, \`npx e2e guide <topic>\` exibe um tópico) e siga-a em todos os passos abaixo.
+3. Leia a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`; se nenhum existir ainda, rode \`npx skills add e2e-inc/e2e\` ou instale as dependências primeiro) e siga-a em todos os passos abaixo.
 4. Se você rodou o init, me pergunte qual modelo usar nos passos do agente: uma assinatura do ChatGPT, GitHub Copilot, OpenCode Console ou SuperGrok, uma chave de API ou um modelo local. Configure o modelo com o pacote do provedor dele. Se o modelo exigir login, me passe o comando \`npx e2e login\` e espere até eu confirmar.
 5. Porte \`playwright.config.ts\` para a configuração do e2e com a tabela de configuração do guia. Mantenha \`@playwright/test\` instalado e os dois padrões de arquivo separados.
 6. Instale as dependências.
@@ -34,7 +34,7 @@ separados.
 
 </SetupPrompt>
 
-Para uma migração que se estende por várias sessões, a [skill `migrate-to-e2e`](/migrate#let-an-agent-migrate-the-suite) registra o que foi movido em um arquivo de progresso e mantém a suíte antiga rodando até você aposentar cada teste.
+Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que seu agente continue portando uma fatia por vez enquanto a suíte antiga continua passando.
 
 ## Porte a configuração
 
@@ -52,11 +52,11 @@ Uma chave do Playwright como `testDir`, `baseURL`, `use`, `webServer` ou
 | `projects` | `targets`, uma instância de engine em cada |
 | `testDir`, `testMatch`, `testIgnore` | `tests`, globs a partir da raiz do projeto; um `!` no início exclui |
 | `retries`, `workers`, `timeout` | os mesmos nomes, com [outros padrões](#defaults-that-differ); `workers` é um inteiro |
-| `expect.timeout`, `use.actionTimeout`, `globalTimeout` | `expect.timeout`, `actionTimeout`, `maxDuration`; o relógio de `maxDuration` começa com os testes, não com a inicialização do app. `expect` está disponível a partir do `e2e` 0.27.0; versões anteriores usam `assertionTimeout` |
-| `expect.toPass` | [`expect.toPass`](/reference/config#expect-topass), disponível a partir do `e2e` 0.27.0; versões anteriores usam um `toPass` no nível superior |
-| `snapshotPathTemplate`, `snapshotDir` | [`snapshotPathTemplate`](/reference/config#snapshotpathtemplate), a partir da raiz do projeto; `{target}` no lugar de `{projectName}`, e sem `{testDir}`, `{snapshotDir}` ou `{testName}`. Disponível a partir do `e2e` 0.27.0 |
+| `expect.timeout`, `use.actionTimeout`, `globalTimeout` | `expect.timeout`, `actionTimeout`, `maxDuration`; o relógio de `maxDuration` começa com os testes, não com a inicialização do app |
+| `expect.toPass` | [`expect.toPass`](/reference/config#expect-topass) |
+| `snapshotPathTemplate`, `snapshotDir` | [`snapshotPathTemplate`](/reference/config#snapshotpathtemplate), a partir da raiz do projeto; `{target}` no lugar de `{projectName}`, e sem `{testDir}`, `{snapshotDir}` ou `{testName}` |
 | `maxFailures`, `use.headless: false` | `--max-failures <n>` e `--headed` na CLI |
-| `ignoreSnapshots` | igual, veja [`ignoreSnapshots`](/reference/config#ignoresnapshots), disponível a partir do `e2e` 0.27.0; versões anteriores pulam testes visuais com uma tag e `--exclude-tag` |
+| `ignoreSnapshots` | igual, veja [`ignoreSnapshots`](/reference/config#ignoresnapshots) |
 | `reporter`, `outputDir` | `reporters: ['list', 'junit', htmlReporter()]`, com `htmlReporter` de `@e2e-dev/html-reporter`; também `dot`, `line`, `json`, `markdown` e `ctrf`; `output`, padrão `.e2e` |
 | `use.viewport`, `deviceScaleFactor`, `locale`, `timezoneId`, `colorScheme`, `reducedMotion`, `userAgent`, `testIdAttribute` | as mesmas chaves em `web({ ... })` |
 | `use.browserName`, `httpCredentials`, `extraHTTPHeaders` | `web({ browser, headers })` e `app: { url, basicAuth }`; `basicAuth` e `headers` valem só para a origem do app, [`credentialOrigins`](/reference/web#credentialorigins) adiciona outras |
@@ -140,7 +140,7 @@ chamadas declara `platforms: ['web']` e os outros alvos pulam esse teste.
 | `getByAltText(alt)` | `getByRole('image', alt)` |
 | `filter({ hasText, hasNotText, has, hasNot })`, `first()`, `last()`, `nth(i)`, `count()`, `or()`, `all()` | igual |
 | `page.locator(selector)`, `page.frameLocator(selector)` | igual em `screen`; CSS, `xpath=` e cadeias `>>` funcionam |
-| `locator.locator(selector)` | `screen.locator(selector, { within: locator })`, disponível a partir do `e2e` 0.27.0 e do `@e2e-dev/web` 0.18.0; uma consulta `getBy*` é encadeada no próprio localizador, e versões anteriores usam um único seletor na fixture `browser`, como `browser.locator('.card >> .close')` |
+| `locator.locator(selector)` | `screen.locator(selector, { within: locator })`; uma consulta `getBy*` é encadeada no próprio localizador |
 | `page.click(selector)`, `page.fill(selector, value)`, `page.waitForSelector(selector)` | `screen.locator(selector).tap()`, `.fill(value)`, `.waitFor()` |
 
 </Accordion>
@@ -169,8 +169,8 @@ chamadas declara `platforms: ['web']` e os outros alvos pulam esse teste.
 | `.not` em um matcher de localizador ou de `expect(page)` | igual em um matcher de localizador ou de `expect(screen)`: passa na primeira leitura que satisfaz a negação |
 | `toHaveId(id)`, `toContainClass(name)` | `toHaveAttribute('id', id)`, `toHaveAttribute('class', RegExp)` |
 | `expect(page).toHaveURL()`, `toHaveTitle()` | `expect(screen).toHaveURL()`, `toHaveTitle()` |
-| `expect(page).toHaveScreenshot()`, `expect(locator).toHaveScreenshot()` | `expect(screen).toHaveScreenshot()`, que aceita `{ fullPage, clip }`, e a forma com localizador, veja [Comparação visual](/visual-testing). As opções estão disponíveis a partir do `e2e` 0.27.0, e `fullPage` também precisa do `@e2e-dev/web` 0.18.0 ou do `@e2e-dev/electron` 0.2.0 |
-| `expect(value)` com `toBe()`, `toEqual()`, `toStrictEqual()`, `toMatchObject()`, `toContain()`, `toContainEqual()`, `toHaveLength()`, `toHaveProperty()`, `toMatch()`, `toBeInstanceOf()`, `toThrow()`, `.resolves`, `.rejects`, `expect.closeTo()` e os matchers de veracidade e de números | igual, veja [matchers de valor](/reference/expect#value-matchers). `toContain()` em uma coleção compara os itens por igualdade profunda, como `toContainEqual()` faz. `toBeNaN()` é `toBe(NaN)`. `toStrictEqual()`, `toContainEqual()`, `toBeInstanceOf()`, `toThrow()`, `.resolves`, `.rejects` e `expect.closeTo()` estão disponíveis a partir do `e2e` 0.27.0 |
+| `expect(page).toHaveScreenshot()`, `expect(locator).toHaveScreenshot()` | `expect(screen).toHaveScreenshot()`, que aceita `{ fullPage, clip }`, e a forma com localizador, veja [Comparação visual](/visual-testing) |
+| `expect(value)` com `toBe()`, `toEqual()`, `toStrictEqual()`, `toMatchObject()`, `toContain()`, `toContainEqual()`, `toHaveLength()`, `toHaveProperty()`, `toMatch()`, `toBeInstanceOf()`, `toThrow()`, `.resolves`, `.rejects`, `expect.closeTo()` e os matchers de veracidade e de números | igual, veja [matchers de valor](/reference/expect#value-matchers). `toContain()` em uma coleção compara os itens por igualdade profunda, como `toContainEqual()` faz. `toBeNaN()` é `toBe(NaN)` |
 | `expect(locator, 'message')`, `expect(page, 'message').toHaveScreenshot()`, `expect(value, 'message')` | igual, `expect(screen, 'message')` para a página; a falha começa com a mensagem, veja [matchers de localizador](/reference/expect#locator-matchers) |
 | `expect.any()`, `anything()`, `objectContaining()`, `arrayContaining()`, `stringMatching()`, `stringContaining()`, `expect.poll()`, `expect.soft()` | igual |
 | `expect.poll(read, { intervals })` | igual. Veja [Fazer polling de um valor](/reference/expect#polling-a-value) |
@@ -185,7 +185,7 @@ chamadas declara `platforms: ['web']` e os outros alvos pulam esse teste.
 | `page.goto(path)` | `screen.navigate(path)`, ou `screen.navigate(url, { timeout })` |
 | `page.goBack()`, `goForward()`, `reload()`, `url()`, `title()`, `setViewportSize()` | `screen.back()`, `forward()`, `reload()`, `url()`, `title()`; `context.setViewport()` |
 | `page.waitForURL(url)` | `screen.waitForURL(url)` com um glob, uma `RegExp` ou uma URL exata |
-| `page.screenshot({ fullPage, clip })` | `screen.screenshot(label, { fullPage, clip })`, anexada ao relatório; `fullPage` só na web e no Electron. As opções estão disponíveis a partir do `e2e` 0.27.0, e `fullPage` também precisa do `@e2e-dev/web` 0.18.0 ou do `@e2e-dev/electron` 0.2.0 |
+| `page.screenshot({ fullPage, clip })` | `screen.screenshot(label, { fullPage, clip })`, anexada ao relatório; `fullPage` só na web e no Electron |
 | `locator.screenshot()` | `locator.screenshot(label)`, uma captura da parte do elemento encontrado que está dentro do viewport, anexada ao relatório |
 | Um `context` novo para cada teste | igual para cada tentativa; `app.open({ restart: true })` o recria mantendo o armazenamento; `context.storage.clear()` e depois `app.open()` o recriam sem o armazenamento |
 

@@ -501,8 +501,6 @@ export const test = base.extend<MobileFixtures>(); // types only
 
 #### `createTest`
 
-Disponível a partir do `e2e` 0.27.0.
-
 Retorna uma função `test` vinculada a `config`, tipada com as fixtures de
 teste e de worker de cada alvo e de cada entrada de
 [`services`](/reference/config#services) em `config`.
@@ -716,9 +714,7 @@ O hook recebe só [fixtures de worker](#worker-fixtures):
 
 `screen` e `context` são fixtures de teste em todo alvo, então um hook de
 suíte nunca abre o app. Coloque a preparação da UI em `beforeEach`, ou salve o
-estado que ela constrói com [`test.setup`](#test-setup). A partir do `e2e`
-0.27.0: as versões anteriores davam aos hooks `beforeAll` e `afterAll` do
-mobile as fixtures `device`, `app` e `screen`.
+estado que ela constrói com [`test.setup`](#test-setup).
 
 Os passos que um hook de suíte dá não ficam no registro de nenhum teste. Uma
 falha nomeia o escopo do hook.
@@ -882,8 +878,6 @@ test('uses Face ID', { platforms: ['ios'] }, async ({ screen }) => {});
 ```
 
 #### `targets`
-
-Disponível a partir do `e2e` 0.27.0.
 
 Nomes dos [alvos](/reference/config#targets) da configuração em que o teste
 roda. Os outros alvos pulam o teste. O valor mais interno prevalece. Use essa
@@ -1060,9 +1054,6 @@ describe('reports', { parallel: true }, () => {
 Um nome, duas opções: em `test`, a opção lista as sessões das quais um teste
 inicia contextos, e em `test.setup`, as que uma preparação salva.
 
-`sessions` em `test` e `describe` está disponível a partir do `e2e` 0.27.0:
-versões anteriores só a aceitam em `test.setup`.
-
 Em `test` e `describe`: as sessões salvas das quais o teste inicia mais
 contextos, com [`context.create({ name, session })`](/reference/context#create).
 Os testes de preparação delas rodam primeiro, como o de [`session`](#session).
@@ -1112,10 +1103,9 @@ As fixtures embutidas são as oito fixtures que um `test` tem sem
 [tabela de migração do app](/reference/app#migration) para as chamadas
 removidas no 0.27.0.
 
-A partir do `e2e` 0.27.0, use `app`, `context` e `screen` em todas as
-engines, incluindo o mobile. A web e o mobile mantêm as fixtures obsoletas
-`browser` e `device`. Uma sobrescrita de qualquer uma delas com
-`test.extend()` deixa `context` como está.
+Use `app`, `context` e `screen` em todas as engines, incluindo o mobile. A web e
+o mobile mantêm as fixtures obsoletas `browser` e `device`. Uma sobrescrita de
+qualquer uma delas com `test.extend()` deixa `context` como está.
 
 O escopo decide que código pode usar uma fixture embutida:
 
@@ -1143,11 +1133,11 @@ fixtures no parâmetro que vem depois da linha.
 | `COLLECTION_ERROR` | Um corpo de teste, um hook ou uma função de fixture recebe o objeto inteiro (`async (fixtures) => {}`), uma propriedade rest (`{ screen, ...rest }`) ou uma propriedade computada, ou é uma função vinculada (`fn.bind()`), cujos parâmetros não podem ser lidos. |
 
 <Note>
-A partir do `e2e` 0.27.0, nada abre o app sozinho: um teste chama
-[`app.open()`](/reference/app#open) ou `screen.navigate()` primeiro, e uma
-leitura ou ação de tela antes disso falha com `APP_NOT_OPEN`. Um teste que só
-chama [`request`](/reference/request) nunca abre o app. [Suas próprias
-fixtures](#your-own-fixtures) são preparadas antes do primeiro `beforeEach`.
+Nada abre o app sozinho: um teste chama [`app.open()`](/reference/app#open) ou
+`screen.navigate()` primeiro, e uma leitura ou ação de tela antes disso falha
+com `APP_NOT_OPEN`. Um teste que só chama [`request`](/reference/request) nunca
+abre o app. [Suas próprias fixtures](#your-own-fixtures) são preparadas antes do
+primeiro `beforeEach`.
 </Note>
 
 #### `services`
@@ -1343,11 +1333,10 @@ export const test = base.extend<{}, { database: Database }>({
 
 #### Fixtures de engine em vários alvos
 
-Na web, `context.clearKeychain` é `undefined`, então um teste que verifica
-esse membro também pode rodar lá. As fixtures de todos os alvos são inferidas
-do `e2e.config.ts` por [`createTest`](#createtest) (disponível a partir do
-`e2e` 0.27.0) ou pelo terceiro argumento de tipo de
-[`test.extend`](#test-extend):
+Na web, `context.clearKeychain` é `undefined`, então um teste que verifica esse
+membro também pode rodar lá. As fixtures de todos os alvos são inferidas do
+`e2e.config.ts` por [`createTest`](#createtest) ou pelo terceiro argumento de
+tipo de [`test.extend`](#test-extend):
 
 ```ts title="tests/e2e-fixtures.ts"
 import { createTest } from 'e2e';

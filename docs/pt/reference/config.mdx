@@ -195,10 +195,6 @@ actionTimeout: 10_000, // default: 30000
 
 #### `expect`
 
-Disponível a partir do `e2e` 0.27.0. Releases anteriores recebem
-[`assertionTimeout`](#assertiontimeout) e [`toPass`](#topass) no nível
-superior.
-
 Os padrões dos matchers.
 
 ```ts
@@ -220,8 +216,6 @@ ao carregar a configuração.
 
 #### `expect.timeout`
 
-Disponível a partir do `e2e` 0.27.0, antes como `assertionTimeout`.
-
 O prazo padrão de `expect`, em milissegundos.
 
 - A opção `timeout` do próprio matcher prevalece sobre esse valor.
@@ -230,8 +224,6 @@ O prazo padrão de `expect`, em milissegundos.
 - `--assertion-timeout <ms>` substitui esse valor em uma execução.
 
 #### `expect.toPass`
-
-Disponível a partir do `e2e` 0.27.0, antes como `toPass` no nível superior.
 
 O tempo limite e as pausas padrão para
 [tentar um bloco novamente](/reference/expect#retrying-a-block).
@@ -253,8 +245,6 @@ configurados valem para `expect.poll` e `toPass`. As novas tentativas são
 limitadas pelo prazo do hook.
 
 #### `expect.toHaveScreenshot`
-
-Disponível a partir do `e2e` 0.27.0.
 
 A tolerância padrão de toda chamada de
 [`toHaveScreenshot`](/reference/expect#screenshot-matchers).
@@ -303,10 +293,7 @@ retries: 2, // default: 1 in CI, else 0
 - De 0 a 10.
 - Uma tentativa com falha ou que estourou o tempo limite é tentada novamente
   quer a falha seja do teste, da engine, do dispositivo, do app ou do provedor
-  do modelo. Um teste que depois passa é `flaky`. Tentar novamente falhas da
-  engine, do dispositivo, do app e do provedor do modelo está disponível a
-  partir do `e2e` 0.27.0: releases anteriores tentam novamente só falhas e
-  estouros de tempo limite do teste.
+  do modelo. Um teste que depois passa é `flaky`.
 - Não são tentadas novamente: uma falha de configuração (código de saída 2),
   que falha do mesmo jeito de novo; uma engine que não conseguiu iniciar no
   worker dela; uma falha de hook de suíte
@@ -366,13 +353,12 @@ workers: 4, // default: 1 in CI, else half the cores
   segundo o [histórico de tempos](/ci#cache-the-timings-history). Com
   `--changed-since`, os
   [arquivos mais prováveis começam primeiro](/filters#start-the-likeliest-first).
-- A partir do `e2e` 0.27.0, o e2e avisa quando a máquina está carregada demais
-  para os workers que ele roda. Veja [Carga do sistema](/reference/reporters#system-load).
-- A partir do `e2e` 0.27.0, os processos worker do Node.js usam
-  `--max-semi-space-size=8` quando tanto a memória do host quanto qualquer
-  limite de contêiner passam de 1 GiB. As versões anteriores usavam o padrão
-  do Node. Para substituir o limite, defina `--max-semi-space-size` em
-  `NODE_OPTIONS` antes de iniciar o e2e. Por exemplo,
+- O e2e avisa quando a máquina está carregada demais para os workers que ele
+  roda. Veja [Carga do sistema](/reference/reporters#system-load).
+- Os processos worker do Node.js usam `--max-semi-space-size=8` quando tanto
+  a memória do host quanto qualquer limite de contêiner passam de 1 GiB. Para
+  substituir o limite, defina `--max-semi-space-size` em `NODE_OPTIONS` antes
+  de iniciar o e2e. Por exemplo,
   `NODE_OPTIONS=--max-semi-space-size=16` define o limite como 16 MiB por
   semi-space. Nas versões do Node.js que aceitam `--max-heap-size` em
   `NODE_OPTIONS`, definir essa flag também impede o e2e de aplicar o limite
@@ -422,8 +408,6 @@ Um id equivale à factory dele chamada sem opções. Um id desconhecido é
 
 #### `snapshotPathTemplate`
 
-Disponível a partir do `e2e` 0.27.0.
-
 Onde [`toHaveScreenshot`](/reference/expect#screenshot-matchers) guarda cada
 captura de tela armazenada, como um caminho a partir da raiz do projeto.
 
@@ -456,8 +440,6 @@ snapshotPathTemplate: '__screenshots__/{testFilePath}/{arg}-{target}{ext}',
 
 #### `telemetry`
 
-Disponível a partir do `e2e` 0.27.0.
-
 Desativa a [telemetria](/telemetry) anônima de uso para o projeto, em toda
 máquina e na CI.
 
@@ -477,8 +459,6 @@ telemetry: false, // default: true
 - Ela não altera o cache de replay.
 
 #### `ignoreSnapshots`
-
-Disponível a partir do `e2e` 0.27.0.
 
 Faz toda chamada de [`toHaveScreenshot`](/reference/expect#screenshot-matchers)
 passar sem comparar, para uma máquina sem capturas de tela armazenadas
@@ -646,10 +626,6 @@ url: 'http://localhost:3000',
 | `INVALID_CONFIG` | Uma URL `file:` em um alvo `web()` com um provedor de navegadores, `connect`, `headers` ou `basicAuth`, ou em uma engine que [recusa um arquivo](/reference/engine#validate). |
 
 #### `basicAuth`
-
-Disponível a partir do `e2e` 0.27.0 e do `@e2e-dev/web` 0.18.0. As versões
-anteriores definiam a chave na engine: `web({ basicAuth })`, que agora é
-`INVALID_CONFIG`.
 
 Credenciais HTTP Basic para a origem de `url`. O navegador responde com elas a
 um desafio `401` dessa origem.
@@ -981,11 +957,9 @@ app: { url: pathToFileURL('dist/index.html').href },
 - Um `command` junto com essa URL precisa de um `readyUrl`, já que um arquivo
   não responde a nenhuma consulta.
 - Um alvo `web()` com um provedor de navegadores ou `connect` recusa esse
-  arquivo, assim como todas as outras engines embutidas. A partir do `e2e`
-  0.27.0, o core aceita um arquivo para qualquer engine, e a engine
-  [recusa um arquivo](/reference/engine#validate) que não consegue abrir: as
-  versões anteriores recusavam o arquivo a menos que a engine declarasse
-  `fileApps`.
+  arquivo, assim como todas as outras engines embutidas. O core aceita um
+  arquivo para qualquer engine, e a engine
+  [recusa um arquivo](/reference/engine#validate) que não consegue abrir.
 - Uma gravação de `agent.act` tem como chave o caminho absoluto do arquivo,
   então ela só é reproduzida onde o arquivo está nesse caminho.
 
@@ -1099,9 +1073,8 @@ artifacts: {
 - Um `put` ou `putLink` que falha nunca faz a execução falhar.
 - A tentativa espera cada chamada por no máximo 5 minutos. Depois disso, ela
   aborta o `signal` da chamada, não registra `ref` e segue em frente, então um
-  armazenamento que trava atrasa o teste em no máximo 5 minutos. Tente
-  novamente dentro desse tempo. O limite e `signal` estão disponíveis a partir
-  do `e2e` 0.27.0.
+  armazenamento que trava atrasa o teste em no máximo 5 minutos. Tente novamente
+  dentro desse tempo.
 
 As formas removidas (uma lista de tipos, `artifacts.kinds`, `artifacts.trace`
 e `artifacts.video`) falham com um `INVALID_CONFIG` que nomeia o modo `trace`
@@ -1121,10 +1094,8 @@ async put(artifact, { signal }) {
 ```
 
 - Obrigatório em todo armazenamento.
-- `artifact.file` é o caminho absoluto do arquivo. Faça streaming a partir
-  dali, para que um vídeo longo nunca fique na memória. Está disponível a
-  partir do `e2e` 0.27.0: releases anteriores passam o conteúdo como
-  `artifact.bytes`.
+- `artifact.file` é o caminho absoluto do arquivo. Faça streaming a partir dali,
+  para que um vídeo longo nunca fique na memória.
 - `artifact.bytes` está obsoleto: ele lê o arquivo inteiro de forma síncrona
   na primeira vez que você acessa a propriedade. Ele será removido não antes
   de 1º de abril de 2027.
@@ -1452,11 +1423,10 @@ Com `executor`, é `INVALID_CONFIG`: o executor traz o próprio prompt.
 
 #### `tools`
 
-Ferramentas personalizadas que o agente pode chamar ao lado das ações
-embutidas. Cada entrada é um valor de `defineTool` (`e2e/agent`), ou uma função
-síncrona `({ services }) => defineTool(...)` para ler os
-[serviços](#services) configurados. Entradas de função estão disponíveis a
-partir do `e2e` 0.27.0.
+Ferramentas personalizadas que o agente pode chamar ao lado das ações embutidas.
+Cada entrada é um valor de `defineTool` (`e2e/agent`), ou uma função síncrona
+`({ services }) => defineTool(...)` para ler os [serviços](#services)
+configurados.
 
 ```ts
 tools: {
@@ -1556,8 +1526,8 @@ maxInputTokens: 128_000, // default: 64000
 - Uma tela densa é cortada para caber abaixo desse limite.
 - A instrução e os `params` do passo contam para esse limite e deixam menos
   espaço para a tela. Um passo `agent.act`, e um `agent.assert` que explora ou
-  roda em um executor personalizado, contam os `params` a partir do `e2e`
-  0.27.0: releases anteriores contam só a instrução.
+  roda em um executor personalizado, contam tanto a instrução quanto os
+  `params`.
 
 #### `maxContextBytes`
 
@@ -1920,8 +1890,6 @@ cache: { strict: true }, // default: false
 
 - `--strict-cache` o liga para uma execução.
 - A execução então nunca escreve no cache.
-- `REPLAY_MISSING` está disponível a partir do `e2e` 0.27.0: releases
-  anteriores rodam ao vivo um passo sem gravação reproduzível.
 - Com `mode: 'off'`, é `INVALID_CONFIG`. `--no-cache` ainda substitui uma
   configuração que liga o modo estrito.
 - `agent.assert`, `agent.waitFor` e `agent.extract` continuam chamando o modelo
@@ -2289,9 +2257,6 @@ export interface StoredArtifactLink {
 
 ### `AgentConfig`
 
-`AgentToolFactory` e `AgentToolEntry` estão disponíveis a partir do `e2e`
-0.27.0.
-
 ```ts
 export interface AgentTool {
   readonly tool: object;
@@ -2392,7 +2357,7 @@ interface TestFilterResult {
 | `TestFilterCandidate.titlePath` | Os títulos dos describes, depois o título do teste. |
 | `TestFilterCandidate.tags` | As tags da cadeia de describes, depois as do próprio teste. |
 | `TestFilterCandidate.setupFile` | Caminho, relativo ao projeto, do arquivo do teste de preparação que salva a sessão do teste. Ausente quando não há um. |
-| `TestFilterCandidate.setupFiles` | Caminhos, relativos ao projeto, dos arquivos dos testes de preparação que salvam a `session` do teste e cada uma das suas [`sessions`](/reference/test#sessions). Ausente quando não há nenhum. Disponível a partir do `e2e` 0.27.0. |
+| `TestFilterCandidate.setupFiles` | Caminhos, relativos ao projeto, dos arquivos dos testes de preparação que salvam a `session` do teste e cada uma das suas [`sessions`](/reference/test#sessions). Ausente quando não há nenhum. |
 | `TestFilterContext.projectRoot` | Raiz absoluta do projeto, escrita como no disco, assim como `changes.root`. |
 | `TestFilterContext.configFile` | O arquivo de configuração que a execução carregou, relativo a `changes.root`, assim como `changes.files`. `undefined` para um objeto de configuração ou um arquivo fora do repositório. |
 | `TestFilterContext.signal` | É abortado quando a execução é interrompida, ou com um `TimeoutError` depois de 5 minutos. |
