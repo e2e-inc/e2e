@@ -234,8 +234,8 @@ describe('console messages and uncaught errors', () => {
     const second = (await started.screens.list(operation())).screens[1]!;
     const from = (id: string) => entries().filter((entry) => entry.screenId === id);
     await expect.poll(() => texts(from(second.id))).toEqual(expect.arrayContaining(['[row]', 'broken 42', 'checked', 'details', 'note', 'ready', 'slow']));
-    expect(texts(from(primaryId))).toEqual(['init about:', 'init http:']);
-    expect(from(primaryId).every((entry) => entry.firstScreen === true)).toBe(true);
+    expect(texts(from(primaryId!))).toEqual(['init about:', 'init http:']);
+    expect(from(primaryId!).every((entry) => entry.firstScreen === true)).toBe(true);
     expect(entries().filter((entry) => entry.screenId === undefined)).toEqual([]);
   });
 
@@ -264,8 +264,8 @@ describe('console messages and uncaught errors', () => {
     expect(texts(from(second.id))).toEqual(['[row]', 'broken 42', 'checked', 'details', 'note', 'ready', 'slow']);
     expect(messages(from(second.id))).toEqual(['rejected', 'thrown']);
     expect(from(second.id).some((entry) => entry.firstScreen !== undefined)).toBe(false);
-    expect(texts(from(primaryId))).toEqual(['from frame', 'from worker']);
-    expect(from(primaryId).every((entry) => entry.firstScreen === true)).toBe(true);
+    expect(texts(from(primaryId!))).toEqual(['from frame', 'from worker']);
+    expect(from(primaryId!).every((entry) => entry.firstScreen === true)).toBe(true);
     expect((await started.screens.list(operation())).activeId).toBe(primaryId);
   });
 
