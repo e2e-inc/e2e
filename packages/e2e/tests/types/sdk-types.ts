@@ -1495,6 +1495,16 @@ configTest.skipIf(false)('runs on ios after skipIf', { platforms: ['ios'] }, asy
 });
 configTest('filters by both options', { targets: ['web', 'ios'], platforms: ['ios'] }, async ({ context }) => { await context.closeApp(); });
 configTest('uses the platform as the default target name', { targets: ['ios'] }, async ({ context }) => { await context.closeApp(); });
+const conditionalTargets = process.env['IOS_ONLY'] ? { targets: ['ios'] as const } : {};
+configTest('an optional target filter may be absent', conditionalTargets, async ({ context }) => {
+  // @ts-expect-error web is still possible
+  await context.closeApp();
+});
+const conditionalPlatforms = process.env['IOS_ONLY'] ? { platforms: ['ios'] as const } : {};
+configTest('an optional platform filter may be absent', conditionalPlatforms, async ({ context }) => {
+  // @ts-expect-error web is still possible
+  await context.closeApp();
+});
 const options: TestOptions = { platforms: ['ios'] };
 // @ts-expect-error options typed as TestOptions keep every target
 configTest('takes options', options, async ({ context }) => { await context.closeApp(); });
@@ -1646,9 +1656,15 @@ createTest({});
 // @ts-expect-error createTest requires a config object
 createTest(42);
 
+// Calling a union of launch signatures must stay tractable with many targets.
+const webTarget = { engine: webEngine(), app: { url: 'https://shop.example' } };
 const multiTarget = createTest(defineConfig({
   targets: [
-    { name: 'shop', engine: webEngine(), app: { url: 'https://shop.example' } },
+    { name: 'shop', ...webTarget },
+    { name: 'admin', ...webTarget },
+    { name: 'billing', ...webTarget },
+    { name: 'profile', ...webTarget },
+    { name: 'search', ...webTarget },
     { name: 'phone', engine: mobile({ platform: 'ios' }) },
   ],
 }));
@@ -1662,7 +1678,11 @@ multiTarget.setup('infers setup clients by target name', { sessions: ['buyer'] }
   await session.save('buyer');
 });
 multiTarget('selects the destination engine', async ({ launch: launchClient }) => {
-  await launchClient({ name: 'peer' });
+  const guest = await launchClient({ name: 'peer' });
+  // @ts-expect-error the guest could be on the phone
+  await guest.newScreen();
+  // @ts-expect-error saved sessions and storage are mutually exclusive
+  await launchClient({ name: 'guest', session: 'auth', storage: new Blob() });
   // @ts-expect-error the current target could be web
   await launchClient({ name: 'guest', overrides: { device: 'iPhone' } });
   const browser = await launchClient({ name: 'admin', target: 'shop', overrides: { dedicatedProcess: true } });

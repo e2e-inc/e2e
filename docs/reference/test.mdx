@@ -1330,8 +1330,9 @@ test('signs out', async ({ context }) => {
 - On a test, `platforms` and `targets` narrow the fixture types to the
   targets that match both filters. With `platforms: ['ios']`, `context` has
   the mobile context methods. With `targets: ['shop']`, `launch` can restore
-  a saved session on `target: 'shop'`. Neither option narrows the types on
-  a `describe`.
+  a saved session on `target: 'shop'`. A filter that might be absent, such
+  as `flag ? { targets: ['shop'] as const } : {}`, leaves all targets possible.
+  Neither option narrows the types on a `describe`.
 - With a type annotation such as `const config: E2EConfig`, `typeof config` is
   plain `E2EConfig`. Calling `test.extend<{}, {}, typeof config>()` with that
   type fails with a type error because the target types aren't inferred.
@@ -1395,10 +1396,10 @@ export interface DescribeAPI extends DescribeRegistrar {
 
 export interface TestRegistrar<Fixtures = TestFixtures & WorkerFixtures> {
   (title: string, fn: TestFn<Fixtures>): TestCase;
-  <const Platform extends string = string, const Target extends string = string>(
+  <const Options extends TestOptions>(
     title: string,
-    options: TestOptions & { readonly platforms?: readonly Platform[]; readonly targets?: readonly Target[] },
-    fn: TestFn<SelectedFixtures<Fixtures, Platform, Target>>,
+    options: Options & (string extends keyof Options ? TestOptions : Record<Exclude<keyof Options, keyof TestOptions>, never>),
+    fn: TestFn<SelectedFixtures<Fixtures, Options>>,
   ): TestCase;
 }
 

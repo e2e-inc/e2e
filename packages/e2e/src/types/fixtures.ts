@@ -191,27 +191,31 @@ type NamedTargets<Config> = Config extends { readonly targets: readonly (infer E
 type EngineByName<Entry, Name> = Entry extends { name: infer Target; engine: infer Engine } ? Name extends Target ? Engine : never : never;
 type LaunchEngine<Config, Engine, Name> = Name extends string ? EngineByName<NamedTargets<Config>, Name> : Engine;
 
-type OverrideKeys<Engine> = Engine extends unknown
-  ? [EngineOverridesOf<Engine>] extends [never] ? never : keyof EngineOverridesOf<Engine>
-  : never;
+type LaunchRequest<Config, Engine, Name> = Name extends string
+  ? { target: Name } & TestLaunchOptions<EngineOverridesOf<LaunchEngine<Config, Engine, Name>>>
+  : SupportsMultipleContexts<Engine> extends false ? never : { target?: never } & TestLaunchOptions<EngineOverridesOf<Engine>>;
 
-// Calling a union of launch signatures intersects their options. Reject keys
-// from other engines explicitly, or an all-optional override accepts them.
-type OwnOverrides<Config, Engine, Own = EngineOverridesOf<Engine>> = Own & {
-  [K in Exclude<OverrideKeys<NamedTargets<Config>['engine']>, keyof Own>]?: never;
-};
+type KnownKeys<Options, Shape> = Record<Exclude<keyof Options, keyof Shape>, never>;
 
-type LaunchRequest<Config, Engine, Self, Name> = Name extends string
-  ? { target: Name } & TestLaunchOptions<EngineOverridesOf<LaunchEngine<Config, Engine, Name>>> & (Name extends Self ? {} : { session?: never })
-  : SupportsMultipleContexts<Engine> extends false ? never : { target?: never } & TestLaunchOptions<OwnOverrides<Config, Engine>>;
+// The config's launch signatures intersect at a call. Check the inferred
+// options against each request without expanding every combination of unions.
+type CheckedLaunch<Options extends TestLaunchOptions, Request extends TestLaunchOptions> = Options
+  & KnownKeys<Options, Request>
+  & { overrides?: KnownKeys<NonNullable<Options['overrides']>, NonNullable<Request['overrides']>> | undefined }
+  & ([Options] extends [Request] ? {} : never);
 
 /** A target name selects the engine. A union name is safe without engine-specific overrides. */
 export interface ConfigLaunch<Config, Engine, Self extends string = NamedTargets<Config>['name']> {
-  <Name extends NamedTargets<Config>['name'] | undefined = undefined>(
-    options: { target?: Name } & (SupportsMultipleContexts<Engine> extends false ? { target: Exclude<Name, Self> } : {}) & (
-      | LaunchRequest<Config, Engine, Self, Name>
-      | ({ target: Name & string; session?: never } & TestLaunchOptions<never>)
-    ),
+  <
+    Name extends NamedTargets<Config>['name'] | undefined = undefined,
+    const Options extends TestLaunchOptions = LaunchRequest<Config, Engine, Name>,
+  >(
+    options: { target?: Name; session?: [Name] extends [Self | undefined] ? string : never }
+      & (SupportsMultipleContexts<Engine> extends false ? { target: Exclude<Name, Self> } : {})
+      & CheckedLaunch<Options,
+        | LaunchRequest<Config, Engine, Name>
+        | ({ target: Name & string; session?: never } & TestLaunchOptions<never>)
+      >,
   ): Promise<EngineContextOf<LaunchEngine<Config, Engine, Name>> & TestContext>;
 }
 
@@ -282,9 +286,12 @@ type UninferredTarget<Each> = Each extends unknown
 
 type FixtureTarget<Fixtures> = Fixtures extends { readonly context: { readonly target: infer Name } } ? Name : string;
 
+// An optional filter may be absent when the test runs.
+type FilterValues<Options, Key extends string> = Options extends Record<Key, readonly (infer Name)[]> ? Name : string;
+
 /** Keep each target that can match both filters, including names inferred as `string`. */
-export type SelectedFixtures<Fixtures, Platform, Target> = Fixtures extends { readonly platform: infer Own }
-  ? [Own & Platform] extends [never] ? never
-    : [FixtureTarget<Fixtures> & Target] extends [never] ? never
+export type SelectedFixtures<Fixtures, Options> = Fixtures extends { readonly platform: infer Own }
+  ? [Own & FilterValues<Options, 'platforms'>] extends [never] ? never
+    : [FixtureTarget<Fixtures> & FilterValues<Options, 'targets'>] extends [never] ? never
     : Fixtures
   : Fixtures;
