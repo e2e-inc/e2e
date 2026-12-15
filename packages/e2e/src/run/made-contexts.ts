@@ -101,7 +101,6 @@ export class ContextNames {
     const stem = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(name) ? `~${name}` : name;
     const key = stem.endsWith('.') ? `${stem}~` : stem;
     let held = true;
-    let counted = true;
     const release = (): void => {
       if (!held) return;
       held = false;
@@ -112,11 +111,10 @@ export class ContextNames {
       key: count === 1 ? key : `${key}~${count}`,
       release,
       giveBack: () => {
+        // Once released, the recording key belongs to the session that used it.
+        if (!held) return;
         release();
-        if (!counted) return;
-        counted = false;
-        // A failed opening frees the name before it gives the count back, so a retry may have counted past it meanwhile; its key stays its own.
-        if (this.made.get(lower) === count) this.made.set(lower, count - 1);
+        this.made.set(lower, count - 1);
       },
     };
   }
@@ -143,8 +141,7 @@ export class MadeContexts {
     }
     const guest = this.hosting.guests.session(made);
     const opening = this.open(made, guest, checked).catch((cause: unknown) => {
-      if (guest.taken) made.release();
-      else made.giveBack();
+      made.giveBack();
       guest.failed(cause);
       throw cause;
     });
@@ -222,25 +219,21 @@ export class MadeContexts {
     }, hosting.onLaunchCleanup);
     const finish = async () => {
       const errors = await opened.close();
+      made.release();
       if (errors.length) hosting.engine.retire();
       return errors;
     };
     const close = async (): Promise<void> => {
-      try {
-        throwClosingErrors(await finish(), `closing context "${name}"`, `context "${name}": `);
-      } finally {
-        made.release();
-      }
+      throwClosingErrors(await finish(), `closing context "${name}"`, `context "${name}": `);
     };
     try {
+      const context = testContext(opened.client, environment.target.name, { kind: 'made', contexts: this, name, close });
       if (!guest.take({ busy: () => opened.steps.busy, abandonRunning: () => opened.steps.abandonRunning(), close })) {
         throw new E2EError('infrastructure', 'CANCELLED', `the test that made context "${name}" ended before it was open`);
       }
-      return testContext(opened.client, environment.target.name, { kind: 'made', contexts: this, name, close });
+      return context;
     } catch (cause) {
-      // An adopted session keeps its recording key and reports close errors at attempt teardown.
-      const errors = await finish();
-      if (!guest.taken) for (const error of errors) hosting.onLaunchCleanup(error);
+      for (const error of await finish()) hosting.onLaunchCleanup(error);
       throw cause;
     }
   }

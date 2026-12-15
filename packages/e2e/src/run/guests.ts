@@ -176,7 +176,6 @@ export class AttemptGuestSessions {
 
   /** Register a context before it opens so teardown can cancel it and wait for cleanup. */
   session(made: GuestName) {
-    let taken = false;
     const opening = new AbortController();
     if (this.taking) this.opening.add(opening);
     else opening.abort();
@@ -191,12 +190,10 @@ export class AttemptGuestSessions {
     return {
       signal: opening.signal,
       report,
-      get taken() { return taken; },
       take: (opened: GuestSession) => {
         this.opening.delete(opening);
         if (!this.taking || opening.signal.aborted) return false;
         this.sessions.push({ opened, label: `the context "${made.name}" the test made with context.create()` });
-        taken = true;
         return true;
       },
       failed: (error: unknown) => {
