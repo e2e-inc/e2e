@@ -95,9 +95,21 @@ describe('argentCloud', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const controller = new AbortController();
     const call = argentCloud({ bin, env: { PATH: process.env['PATH'] } }, ['login'], controller.signal, 300);
+    let settled = false;
+    void call.then(() => { settled = true; }, () => { settled = true; });
     try {
       // expect.poll advances fake timers while it waits, which would time the call out before the client traps TERM.
+      // Date is not faked, so the deadline runs on real time.
+      const deadline = Date.now() + 5_000;
       while (!existsSync(ready)) {
+        if (settled) {
+          throw new Error('argent-cloud exited before it trapped TERM');
+        }
+
+        if (Date.now() > deadline) {
+          throw new Error('argent-cloud did not trap TERM within 5 s');
+        }
+
         await sleep(10);
       }
 

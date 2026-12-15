@@ -72,7 +72,7 @@ function nodesOf(snapshot: EngineSnapshot): SemanticNode[] {
 describe('screens', () => {
   /** The answers to the requests for `/held`, each sent when it is called. */
   const held: (() => void)[] = [];
-  /** What `/stall` answers a page `stallOnCue` holds, and how often it asked while told to block. */
+  /** What `/stall` answers a page `stallOnCue` holds, and how many synchronous requests it sent. */
   const stalling = { phase: 'idle' as 'idle' | 'block' | 'go', blocked: 0 };
   let server: Server;
   let url: string;
@@ -87,7 +87,12 @@ describe('screens', () => {
         return;
       }
       if (request.url === '/stall') {
-        if (stalling.phase === 'block') stalling.blocked += 1;
+        response.end(stalling.phase);
+        return;
+      }
+      // Only the synchronous requests count, so a count above zero means the page's thread is stuck.
+      if (request.url === '/stall-sync') {
+        stalling.blocked += 1;
         response.end(stalling.phase);
         return;
       }
@@ -174,7 +179,7 @@ describe('screens', () => {
       while ((await (await fetch('/stall')).text()) === 'idle') await new Promise((resolve) => setTimeout(resolve, 10));
       for (;;) {
         const request = new XMLHttpRequest();
-        request.open('GET', '/stall', false);
+        request.open('GET', '/stall-sync', false);
         request.send();
         if (request.responseText === 'go') break;
       }
