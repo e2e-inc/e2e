@@ -321,8 +321,8 @@ export interface LocateOptions {
  * Resolves an expression in the page, once. Each match comes back without
  * its children, its box in the page's viewport, its ref kept in the
  * registry so `perform` acts on that very element. A read the page replaced
- * a document under starts over; a read cut short that matched nothing is
- * stale, since no match then does not show the element is absent.
+ * a document under starts over; a read cut short is stale, since its matches
+ * may not be all the page holds.
  */
 export async function locate(page: CdpPage, expression: LocatorExpression, options: LocateOptions): Promise<Located> {
   const { registry, settings, deadline, signal } = options;
@@ -363,6 +363,8 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
       for (const child of node.children ?? []) index(child);
     };
     index(read.tree);
+    // A role query finds an editing host by its tag's role too, which only a rewrite of each query adds.
+    const roleQueried = read.ariaReads.size > 0 && allParts(expression).some((part) => part.kind === 'query' && part.query.kind === 'role');
     const offTree = (node: SemanticNode): boolean => read.ariaHidden.has(node.ref.id);
     const mixed = (node: SemanticNode): boolean => read.mixed.has(node.ref.id);
     const labels = (node: SemanticNode): readonly string[] | undefined => read.labels.get(node.ref.id);
@@ -393,10 +395,10 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
         : found.toSorted((a, b) => (placed.get(a.ref.id) ?? 0) - (placed.get(b.ref.id) ?? 0));
     };
     const markOrder = new Map<string, ReadonlyMap<string, number>>();
-    /** Matches in the order a locator counts them: those outside a closed shadow root first, then each closed root's, in order. */
+    /** Matches in the order a locator counts them, as Playwright's selectors do: those outside a shadow root first, then each shadow root's, a closed one's last, in order. */
     const locatorOrder = (nodes: readonly SemanticNode[]): SemanticNode[] => {
-      if (read.closedRoots.size === 0) return [...nodes];
-      const rank = (node: SemanticNode): number => read.closedRoots.get(node.ref.id) ?? 0;
+      if (read.shadowOrder.size === 0) return [...nodes];
+      const rank = (node: SemanticNode): number => read.shadowOrder.get(node.ref.id) ?? 0;
       return nodes.map((node, at) => ({ node, at })).toSorted((a, b) => rank(a.node) - rank(b.node) || a.at - b.at).map(({ node }) => node);
     };
     let marks = 0;
@@ -415,7 +417,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
     };
     const markDocuments = new Map<string, string>();
     /** Replaces a part by a mark carrying its matches, which are in `document`. */
-    const markOf = (matched: readonly SemanticNode[], document: string): LocatorExpression => {
+    const markOf = (matched: readonly SemanticNode[], document: string): CustomLocatorExpression => {
       marks += 1;
       const mark = `${MARK}${marks}`;
       answers.set(mark, new Set(matched.map((node) => node.ref.id)));
@@ -510,6 +512,29 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
       textFilters.set(key, (id) => (hasText === undefined || has?.has(id) === true) && hasNot?.has(id) !== true);
       return { kind: 'custom', type: TEXT_FILTER, value: key, source };
     };
+    /**
+     * A role query's matches in `document` with the editing hosts it finds by
+     * their tag's role, name, and level, as Playwright's role selector reads
+     * them (`<h1 contenteditable>` is a heading there), in document order.
+     * The tree lists such a host as a textbox, and a match keeps that role.
+     */
+    const withEditingHosts = (query: Extract<LocatorExpression, { kind: 'query' }>, roots: readonly SemanticNode[], found: readonly SemanticNode[], document: string): readonly SemanticNode[] => {
+      const hosts: SemanticNode[] = [];
+      for (const [id, aria] of read.ariaReads) {
+        const node = byId.get(id);
+        if (node === undefined || read.documentOf.get(id) !== document) continue;
+        const { children: _children, name: _name, level: _level, ...rest } = node;
+        hosts.push({ ...rest, role: aria.role, ...(aria.name === null ? {} : { name: aria.name }), ...(aria.level === null ? {} : { level: aria.level }) });
+      }
+      const reads = resolveOptions(document);
+      const asTagRole = resolveExpression({ kind: 'query', query: query.query }, hosts, reads).flatMap((host) => byId.get(host.ref.id) ?? []);
+      if (asTagRole.length === 0) return found;
+      // Kept to the query's scope, and to the document's own nodes, as the query itself is.
+      const mark = markOf(asTagRole, document);
+      const placed = resolveExpression(query.scope === undefined ? mark : { ...mark, scope: query.scope }, roots, reads);
+      const all = new Map([...found, ...placed].map((node) => [node.ref.id, node]));
+      return [...all.values()].toSorted((a, b) => position(a) - position(b));
+    };
     const scopeRoots = new Map<string, readonly SemanticNode[]>([[main, [read.tree]]]);
     /**
      * Rewrites each `frame` part into a mark whose matches are its source's,
@@ -548,7 +573,9 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
           if (within !== undefined) oneDocument(within, scope);
           const document = (within === undefined ? undefined : documentIn(within)) ?? scope;
           const query = within === undefined ? part : { ...part, scope: within };
-          return markOf(resolveExpression(query, documentRoots(document, scopeRoots.get(document) ?? []), resolveOptions(document)), document);
+          const roots = documentRoots(document, scopeRoots.get(document) ?? []);
+          const found = resolveExpression(query, roots, resolveOptions(document));
+          return markOf(roleQueried && part.query.kind === 'role' ? withEditingHosts(query, roots, found, document) : found, document);
         }
         case 'filter': {
           const source = await rewrite(part.source, scope, nested);
@@ -574,7 +601,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
         case 'index': {
           const source = await rewrite(part.source, scope, nested);
           // Under a `has`, a position picks within each candidate, which the resolver does; elsewhere it picks here, in locator order.
-          if (nested || read.closedRoots.size === 0) return { ...part, source };
+          if (nested || read.shadowOrder.size === 0) return { ...part, source };
           const document = documentIn(source) ?? scope;
           const roots = documentRoots(document, scopeRoots.get(document) ?? []);
           const ordered = markOf(locatorOrder(resolveExpression(source, roots, resolveOptions(document))), document);
@@ -587,15 +614,16 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
     let resolved: LocatorExpression;
     try {
       if (patterns.size > 0) await readTexts();
-      resolved = framed || scopedSelector || read.closedRoots.size > 0 || patterns.size > 0 ? await rewrite(expression, main) : expression;
+      resolved = framed || scopedSelector || roleQueried || read.shadowOrder.size > 0 || patterns.size > 0 ? await rewrite(expression, main) : expression;
     } catch (cause) {
       // A frame chain reads only each depth's selector, so a broken inner selector would hide behind a frame that is not there yet.
       if (steps !== undefined && cause instanceof EngineError && (cause.code === 'FRAME_NOT_FOUND' || cause.code === 'FRAME_AMBIGUOUS')) await validateSelectors(page, settings, registry, steps);
       throw cause;
     }
     const matched = locatorOrder(resolveExpression(resolved, [read.tree], resolveOptions(documentIn(resolved) ?? main)));
-    if (read.truncated && matched.length === 0) {
-      throw stale(`the page was read only in part (more than ${MAX_LOCATE_NODES} elements, or a frame that changed under the read), so no match does not show the element is absent`);
+    // A read cut short can leave a match out, so neither no match nor the last of several nor a single one is what the page holds: the locator reads again until its deadline.
+    if (read.truncated) {
+      throw stale(`the page was read only in part (more than ${MAX_LOCATE_NODES} elements, or a frame that changed under the read), so its matches may not be all of them`);
     }
     if (options.store === false) {
       return { nodes: [], homes: matched.map((node) => (node.ref.id === ROOT_NODE_ID ? registry.lookup(node.ref) : read.homes.get(node.ref.id))) };
@@ -613,7 +641,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
       return { ...rest, ref: { ...node.ref, id } };
     });
     if (filtered) return { nodes };
-    const screen: EngineSnapshot = { location: read.location, root: read.tree, viewport: read.main.viewport, ...(read.truncated ? { truncated: true } : {}) };
+    const screen: EngineSnapshot = { location: read.location, root: read.tree, viewport: read.main.viewport };
     return { nodes, screen };
   });
 }

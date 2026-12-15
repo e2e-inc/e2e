@@ -12,6 +12,14 @@ const IS_MAC = process.platform === 'darwin';
 interface Gesture {
   readonly delay?: number;
   readonly signal?: AbortSignal;
+  /** Throws once the call that sends the gesture ended, with its signal not aborted: run before each new press, move, or insertion, never before a release. */
+  readonly check?: () => void;
+}
+
+/** Refuses a gesture's next input once its caller stopped waiting for it. */
+function proceed({ signal, check }: Gesture): void {
+  signal?.throwIfAborted();
+  check?.();
 }
 
 interface ButtonOptions {
@@ -118,19 +126,19 @@ export class Keyboard {
   }
 
   /** Keeps pre-existing holds and unwinds the gesture's modifiers in reverse order. */
-  async withModifiers(modifiers: readonly string[], signal: AbortSignal | undefined, action: () => Promise<void>): Promise<void> {
+  async withModifiers(modifiers: readonly string[], gesture: Gesture, action: () => Promise<void>): Promise<void> {
     const added: string[] = [];
     const failures: unknown[] = [];
     try {
       for (const name of modifiers) {
-        signal?.throwIfAborted();
+        proceed(gesture);
         const modifier = modifierOf(name);
         if (modifier === undefined) throw new Error(`Unknown modifier ${JSON.stringify(name)}`);
         if (this.modifiers().has(modifier)) continue;
         await this.down(name);
         added.push(name);
       }
-      signal?.throwIfAborted();
+      proceed(gesture);
       await action();
     } catch (cause) {
       failures.push(cause);
@@ -144,7 +152,7 @@ export class Keyboard {
   async press(key: string, options: Gesture = {}): Promise<void> {
     const parts = key === '+' ? ['+'] : key.endsWith('++') ? [...key.slice(0, -2).split('+'), '+'] : key.split('+');
     const name = parts.pop()!;
-    await this.withModifiers(parts, options.signal, async () => {
+    await this.withModifiers(parts, options, async () => {
       await this.down(name);
       try {
         if (options.delay) await sleep(options.delay, options.signal);
@@ -158,12 +166,15 @@ export class Keyboard {
   /** Types code points in order, one `delay` each, as Playwright does: held between a key's down and up, or before a character outside the layout, which uses the IME path. */
   async type(text: string, options: Gesture = {}): Promise<void> {
     for (const character of text) {
-      options.signal?.throwIfAborted();
+      proceed(options);
       if (KEY_LAYOUT.has(character)) {
         await this.press(character, options);
         continue;
       }
-      if (options.delay) await sleep(options.delay, options.signal);
+      if (options.delay) {
+        await sleep(options.delay, options.signal);
+        proceed(options);
+      }
       await this.insertText(character);
     }
   }
@@ -196,6 +207,8 @@ export class Keyboard {
 export class Mouse {
   private x = 0;
   private y = 0;
+  /** Whether a move told the browser where the pointer is. */
+  private placed = false;
   /** The HTML drag in progress: the data its `dragstart` set. */
   private dragData: Protocol.Input.DragData | undefined;
   /** Whether the first move since the button went down still has to check for a drag. */
@@ -215,8 +228,14 @@ export class Mouse {
     return this.buttons.includes(button);
   }
 
+  /** Whether the pointer was last moved to this point: a press there needs no move ahead of it, and enters nothing new. */
+  isAt(x: number, y: number): boolean {
+    return this.placed && this.x === x && this.y === y;
+  }
+
   /** Drops the buttons a closed or crashed tab held. */
   reset(): void {
+    this.placed = false;
     this.buttons.length = 0;
     this.held.mice.delete(this);
     this.dragData = undefined;
@@ -231,14 +250,15 @@ export class Mouse {
   }
 
   /** Sends evenly spaced moves, retaining the button during a drag. */
-  async move(x: number, y: number, options: { steps?: number; signal?: AbortSignal } = {}): Promise<void> {
+  async move(x: number, y: number, options: Pick<Gesture, 'signal' | 'check'> & { steps?: number } = {}): Promise<void> {
     const steps = options.steps ?? 1;
     if (!Number.isSafeInteger(steps) || steps < 1) throw new Error('mouse.move steps must be a positive integer');
     const start = this.state();
     for (let i = 1; i <= steps; i += 1) {
-      options.signal?.throwIfAborted();
+      proceed(options);
       this.x = start.x + (x - start.x) * i / steps;
       this.y = start.y + (y - start.y) * i / steps;
+      this.placed = true;
       const button = this.buttons.at(-1) ?? 'none';
       const state = this.state();
       if (this.dragData !== undefined) {
@@ -337,19 +357,21 @@ export class Mouse {
   /** Clicks with the requested modifiers and consecutive click counts. */
   async click(x: number, y: number, options: ClickOptions = {}): Promise<void> {
     const { signal, delay, button = 'left' } = options;
-    await this.keyboard.withModifiers(options.modifiers ?? [], signal, async () => {
+    await this.keyboard.withModifiers(options.modifiers ?? [], options, async () => {
       const count = options.clickCount ?? 1;
+      // A pointer that rests on the point is pressed where it is: a move would only cost its reply.
+      const resting = this.isAt(x, y);
       if (!delay && count === 1 && this.buttons.length === 0) {
         // Every send settles before a failure is reported: none rejects unheard, and a release that failed leaves its button held for `HeldInput.release`.
-        const settled = await Promise.allSettled([this.move(x, y), this.down({ button }), this.up({ button })]);
+        const settled = await Promise.allSettled([...(resting ? [] : [this.move(x, y)]), this.down({ button }), this.up({ button })]);
         const failed = settled.find((result) => result.status === 'rejected');
         if (failed !== undefined) throw failed.reason;
         signal?.throwIfAborted();
         return;
       }
       for (let clickCount = 1; clickCount <= count; clickCount += 1) {
-        signal?.throwIfAborted();
-        if (clickCount === 1) await this.downAt(x, y, { button });
+        proceed(options);
+        if (clickCount === 1 && !resting) await this.downAt(x, y, { button });
         else await this.down({ button, clickCount });
         try {
           if (delay) await sleep(delay, signal);

@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { EngineError, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
 import { CLOSED_SHADOW_ROOTS_KEY, REGISTRY_KEY } from '@e2e-dev/dom';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -19,6 +20,7 @@ import { exportStorageState, importStorageState } from '../../src/chromium/stora
 import { TargetRouter } from '../../src/chromium/targets.ts';
 import { VideoRecorder } from '../../src/chromium/video.ts';
 import * as install from '../../src/install.ts';
+import { selectorNode } from '../../src/locators.ts';
 import { parseStorageState, serializeStorageState } from '../../src/storage-state.ts';
 import { BackgroundHandlers } from '../../src/support.ts';
 import { appAt, chromiumOf, openHandle, startWorker, testPage } from '../helpers/harness.ts';
@@ -48,6 +50,15 @@ async function listen() {
     }
     if (req.url === '/bytes') {
       req.pipe(res);
+    } else if (req.url === '/compressed') {
+      const body = gzipSync('żółw');
+      res.writeHead(200, { 'Content-Encoding': 'gzip', 'Content-Length': body.length });
+      res.end(body);
+    } else if (req.url === '/dedicated.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript' });
+      res.end(`onmessage = () => fetch('/offline').then(() => postMessage('online'), () => postMessage('offline'));
+        Promise.all([fetch('/worker-data').then(r => r.text()), fetch('/echo').then(r => r.json())])
+          .then(([body, echo]) => postMessage([body, echo.headers['x-gate']]))`);
     } else if (req.url === '/worker.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript' });
       res.end("console.log('worker started')");
@@ -194,19 +205,18 @@ afterAll(async () => {
 });
 
 describe('direct Chromium services', () => {
-  it('reports missing Chromium libraries alongside the original launch error', async () => {
+  it.each([false, '/headless-shell'] as const)('probes the build that failed to launch with shell %s', async (executable) => {
     const cause = new EngineError('ENGINE_FAILURE', 'Chromium exited before it answered', { retryable: false });
-    const start = vi.spyOn(launch, 'launchChromium').mockRejectedValueOnce(cause);
-    const probe = vi.spyOn(install, 'missingBrowserLibraries').mockResolvedValueOnce(['libnss3.so']);
-    try {
-      await expect(startWorker()).rejects.toMatchObject({
-        cause, code: 'ENGINE_FAILURE',
-        message: expect.stringMatching(/libnss3\.so.*npx @e2e-dev\/web install chromium --with-deps.*\nlaunch error: Chromium exited/),
-      });
-    } finally {
-      probe.mockRestore();
-      start.mockRestore();
-    }
+    using start = vi.spyOn(launch, 'launchChromium').mockRejectedValueOnce(cause);
+    using shell = vi.spyOn(install, 'installedExecutable').mockResolvedValue(executable);
+    using probe = vi.spyOn(install, 'missingBrowserLibraries').mockResolvedValueOnce(['libnss3.so']);
+    await expect(startWorker()).rejects.toMatchObject({
+      cause, code: 'ENGINE_FAILURE',
+      message: expect.stringMatching(/libnss3\.so.*npx @e2e-dev\/web install chromium --with-deps.*\nlaunch error: Chromium exited/),
+    });
+    expect(start).toHaveBeenCalledOnce();
+    expect(shell).toHaveBeenCalledWith('chromium', process.env, false);
+    expect(probe).toHaveBeenCalledWith('chromium', process.env, !executable, expect.anything());
   });
 
   it('closes the remaining tabs even when the first close fails', async () => {
@@ -220,6 +230,47 @@ describe('direct Chromium services', () => {
       await expect(surface.closeApp(call())).rejects.toThrow('first close failed');
       await vi.waitFor(() => expect(second.page.isClosed()).toBe(true));
     } finally {
+      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+    }
+  });
+
+  it('disposes the browser context even when a session never finishes detaching', async () => {
+    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    try {
+      const opened = await openHandle(worker);
+      const surface = chromiumOf(opened.handle);
+      await testPage(surface);
+      const tab = surface.target(undefined).page;
+      vi.spyOn(surface.network(), 'detachSession').mockReturnValueOnce(new Promise(() => {}));
+      await opened.close();
+      await vi.waitFor(() => expect(tab.isClosed()).toBe(true));
+    } finally {
+      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+    }
+  });
+
+  it('applies route changes made while storage is replacing the context', async () => {
+    const { worker } = await startWorker({}, { app: appAt(app.origin) });
+    let resume!: () => void;
+    const held = new Promise<string>((resolve) => { resume = () => resolve(dir); });
+    try {
+      const surface = chromiumOf((await openHandle(worker)).handle);
+      await surface.route('/old', (route) => route.fulfill({ body: 'stale' }), call());
+      const saved = await surface.storage!.get(call());
+      // The new context has replayed its routes but has not replaced the old one yet.
+      using configure = vi.spyOn(CdpDownloadManager.prototype, 'configure').mockReturnValueOnce(held);
+      const replacement = surface.storage!.set(saved, call());
+      await vi.waitFor(() => expect(configure).toHaveBeenCalledOnce());
+      const removal = surface.unroute('/old');
+      const addition = surface.route('/new', (route) => route.fulfill({ body: 'fresh' }), call());
+      resume();
+      await Promise.all([replacement, removal, addition]);
+      const tab = await testPage(surface);
+      await tab.goto(app.origin);
+      expect(await tab.evaluate("fetch('/old').then(r => r.json()).then(r => r.method)")).toBe('GET');
+      expect(await tab.evaluate("fetch('/new').then(r => r.text())")).toBe('fresh');
+    } finally {
+      resume();
       await worker.dispose({ signal: AbortSignal.timeout(10_000) });
     }
   });
@@ -307,6 +358,35 @@ describe('direct Chromium services', () => {
     await manager.clearRoutes();
     expect(await evaluate("fetch('/echo').then(r=>r.json())")).toMatchObject({ headers: { 'x-gate': 'open' } });
     expect(errors).toEqual([]);
+  });
+
+  it('forwards decoded route.fetch bytes with matching headers', async () => {
+    const { manager, errors } = network();
+    await manager.attachSession(session);
+    await navigate(session);
+    await manager.addRoute('/compressed', async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ headers: response.headers, body: await response.body() });
+    }, call());
+    expect(await evaluate(`fetch('/compressed').then(async r => [
+      r.headers.get('content-encoding'), r.headers.get('content-length'), await r.text()
+    ])`)).toEqual([null, String(Buffer.byteLength('żółw')), 'żółw']);
+    expect(errors).toEqual([]);
+  });
+
+  it('infers document and asset types from fixture paths', async () => {
+    const { manager } = network();
+    await manager.attachSession(session);
+    await navigate(session);
+    for (const [extension, type] of Object.entries({
+      XHTML: 'application/xhtml+xml', map: 'application/json', ics: 'text/calendar', otf: 'font/otf',
+      cjs: 'text/javascript', bmp: 'image/bmp', ogg: 'audio/ogg', unknown: 'application/octet-stream',
+    })) {
+      const file = `fixture.${extension}`;
+      await writeFile(path.join(dir, file), 'fixture');
+      await manager.addRoute('/' + file, (route) => route.fulfill({ path: file }), call());
+      expect(await evaluate(`fetch('/${file}').then(r => r.headers.get('content-type'))`)).toBe(type);
+    }
   });
 
   it('retries a failed Fetch.enable and serializes a concurrent disable behind its acknowledgment', async () => {
@@ -523,9 +603,6 @@ describe('direct Chromium services', () => {
     const wait = manager.waitForResponse('**/frame-data', undefined, call());
     expect(await evaluate("fetch('/frame-data').then(r=>r.arrayBuffer()).then(b=>[...new Uint8Array(b)])", frame)).toEqual([255, 1, 0]);
     expect(await (await wait).body()).toEqual(Buffer.from([255, 1, 0]));
-    await evaluate("localStorage.setItem('frame', 'saved')", frame);
-    const state = await exportStorageState(connection, contextId, [session, frame]);
-    expect(state.origins).toMatchObject([{ origin: other.origin.replace('127.0.0.1', 'localhost'), localStorage: [{ name: 'frame', value: 'saved' }] }]);
     await manager.detachSession(frame);
     expect(await evaluate("fetch('/frame-data').then(r=>r.json()).then(r=>r.method)", frame)).toBe('GET');
   });
@@ -676,6 +753,51 @@ describe('direct Chromium services', () => {
     expect(() => parseStorageState('{"format":"playwright-storage-state","version":1,"state":"secret"}')).toThrow('not a storage-state object');
   });
 
+  it('restores IndexedDB Blob and File bytes, metadata and shared references', async () => {
+    await navigate(session);
+    await evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('assets');
+      open.onupgradeneeded = () => {
+        const blob = new Blob([new Uint8Array([0, 255, 7])], {type:'image/png'});
+        const file = new File([blob], 'photo.png', {type:'image/png', lastModified:12345});
+        open.result.createObjectStore('images').add({blob, file, copy:blob}, 'key');
+      };
+      open.onsuccess = () => { open.result.close(); resolve(true); };
+      open.onerror = () => reject(open.error);
+    })`);
+    const saved = await exportStorageState(connection, contextId, [session]);
+    const restored = await context();
+    await importStorageState(connection, restored, parseStorageState(await serializeStorageState(saved).text()));
+    const tab = await page(restored);
+    await navigate(tab.session);
+    expect(await evaluate(`new Promise((resolve, reject) => {
+      const open = indexedDB.open('assets');
+      open.onsuccess = () => {
+        const read = open.result.transaction('images').objectStore('images').get('key');
+        read.onsuccess = () => resolve(read.result);
+        read.onerror = () => reject(read.error);
+      };
+      open.onerror = () => reject(open.error);
+    }).then(async ({blob, file, copy}) => [
+      blob.constructor.name, blob.type, [...new Uint8Array(await blob.arrayBuffer())], blob === copy,
+      file.constructor.name, file.name, file.type, file.lastModified, [...new Uint8Array(await file.arrayBuffer())]
+    ])`, tab.session)).toEqual(['Blob', 'image/png', [0, 255, 7], true, 'File', 'photo.png', 'image/png', 12345, [0, 255, 7]]);
+  });
+
+  it('excludes a third-party frame when it is the only live frame for its origin', async () => {
+    await navigate(session);
+    const frame = await otherFrame(session);
+    await evaluate("localStorage.setItem('token', 'third-party')", frame);
+    const state = await exportStorageState(connection, contextId, [session, frame]);
+    expect(state.origins).toEqual([]);
+    const origin = other.origin.replace('127.0.0.1', 'localhost');
+    const firstParty = await page(contextId);
+    await navigate(firstParty.session, origin);
+    await evaluate("localStorage.setItem('token', 'first-party')", firstParty.session);
+    const both = await exportStorageState(connection, contextId, [session, frame, firstParty.session]);
+    expect(both.origins).toMatchObject([{ origin, localStorage: [{ name: 'token', value: 'first-party' }] }]);
+  });
+
   it('exports local storage and IndexedDB after closing the last tab and before reopening a restored origin', async () => {
     const { worker } = await startWorker({}, { app: appAt(app.origin) });
     try {
@@ -709,6 +831,31 @@ describe('direct Chromium services', () => {
     }
   });
 
+  it.skipIf(process.platform === 'win32')('shares an async ffmpeg probe and lets one recording cancel independently', async () => {
+    const binaries = new Ffmpeg();
+    const env = { E2E_BROWSERS_PATH: dir };
+    const executable = path.join(dir, 'ffmpeg');
+    await writeFile(executable, `#!/bin/sh
+echo probe >> "$0.log"
+sleep 0.2
+echo libvpx-vp9
+`, { mode: 0o755 });
+    vi.stubEnv('PATH', dir + path.delimiter + process.env['PATH']);
+    try {
+      const cancelled = new AbortController();
+      const first = binaries.ensure(env, cancelled.signal);
+      const second = binaries.ensure(env, call().signal);
+      setImmediate(() => cancelled.abort());
+      await expect(first).rejects.toMatchObject({ code: 'CANCELLED' });
+      expect(await second).toBe('ffmpeg');
+      expect(await binaries.ensure(env, call().signal)).toBe('ffmpeg');
+      expect(await readFile(executable + '.log', 'utf8')).toBe('probe\n');
+    } finally {
+      binaries.dispose();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('rejects a failed encoder even if the output file contains bytes', async () => {
     const binaries = new Ffmpeg();
     // Node rejects ffmpeg's arguments, leaving the incomplete output untouched.
@@ -718,6 +865,59 @@ describe('direct Chromium services', () => {
     await writeFile(path.join(dir, 'video.webm'), 'partial');
     await recorder.arm(session);
     await expect(recorder.stop()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('could not be finalized') });
+  });
+
+  it('sends upload bytes to a connected browser without exposing the local path', async () => {
+    const { worker } = await startWorker({ connect: { cdpEndpoint: () => chrome.endpoint } }, { app: appAt(app.origin) });
+    try {
+      const surface = chromiumOf((await openHandle(worker)).handle);
+      const tab = await testPage(surface);
+      await tab.setContent('<input id="file" type="file">');
+      const file = path.join(dir, 'sample.txt');
+      await writeFile(file, 'uploaded');
+      const [input] = await surface.locate(selectorNode('#file'), call());
+      using send = vi.spyOn(surface.target(undefined).page.session, 'send');
+      await surface.perform(input!.ref, { kind: 'setInputFiles', paths: [file] }, call());
+      expect(send.mock.calls.some(([method]) => method === 'DOM.setFileInputFiles')).toBe(false);
+      expect(await tab.evaluate("document.getElementById('file').files[0].text()")).toBe('uploaded');
+    } finally {
+      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+    }
+  });
+
+  it('routes and observes dedicated worker fetches with the configured headers', async () => {
+    const { worker } = await startWorker({ headers: { 'X-Gate': 'open' } }, { app: appAt(app.origin) });
+    try {
+      const surface = chromiumOf((await openHandle(worker)).handle);
+      const tab = await testPage(surface);
+      await tab.goto(app.origin);
+      await tab.evaluate(() => { document.cookie = 'worker=ready'; });
+      await surface.route('/worker-data', (route) => route.fulfill({ body: 'routed' }), call());
+      const [request, response, upstream, result] = await Promise.all([
+        surface.network().waitForRequest('/worker-data', undefined, call()),
+        surface.network().waitForResponse('/worker-data', undefined, call()),
+        surface.network().waitForResponse('/echo', undefined, call()),
+        tab.evaluate(() => new Promise((resolve, reject) => {
+          const child = new Worker('/dedicated.js');
+          Object.assign(window, { child });
+          child.addEventListener('message', (event) => resolve(event.data), { once: true });
+          child.addEventListener('error', (event) => reject(new Error(event.message)), { once: true });
+        })),
+      ]);
+      expect(request.url).toBe(resolveUrl('/worker-data'));
+      expect(request.headers['cookie']).toContain('worker=ready');
+      expect(await response.text()).toBe('routed');
+      expect(await upstream.json()).toMatchObject({ headers: { 'x-gate': 'open' } });
+      expect(result).toEqual(['routed', 'open']);
+      await surface.unrouteAll();
+      await surface.network().setOffline(true);
+      expect(await tab.evaluate(`new Promise(resolve => {
+        child.onmessage = event => resolve(event.data);
+        child.postMessage('check');
+      })`)).toBe('offline');
+    } finally {
+      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+    }
   });
 
   it('records service-worker console output from the first script instruction', async () => {

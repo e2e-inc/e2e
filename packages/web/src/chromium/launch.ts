@@ -77,20 +77,26 @@ const CHROMIUM_ARGS = [
 
 /** Chromium reads only the last occurrence of a switch, including feature lists. */
 function chromiumArgs(profile: string, options: LaunchOptions, fullBuild: boolean): string[] {
-  const features = new Set<string>();
+  const enabled = new Set<string>();
+  const disabled = new Set<string>();
   const args: string[] = [];
   for (const arg of [...CHROMIUM_ARGS, ...(options.launch?.args ?? [])]) {
     if (arg === '--remote-debugging-port' || arg.startsWith('--remote-debugging-port=')) continue;
-    if (arg.startsWith('--enable-features=')) {
-      for (const feature of arg.slice('--enable-features='.length).split(',')) if (feature) features.add(feature);
-    } else args.push(arg);
+    const match = /^--(enable|disable)-features=(.*)$/.exec(arg);
+    if (!match) {
+      args.push(arg);
+      continue;
+    }
+    const features = match[1] === 'enable' ? enabled : disabled;
+    for (const feature of match[2]!.split(',')) if (feature) features.add(feature);
   }
   if (!options.chromiumSandbox) args.push('--no-sandbox');
   if (!options.headed) {
     args.push(fullBuild ? '--headless=new' : '--headless', '--hide-scrollbars', '--mute-audio',
       '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4');
   }
-  return [...args, `--enable-features=${[...features].join(',')}`, '--remote-debugging-pipe', `--user-data-dir=${profile}`, 'about:blank'];
+  args.push(`--enable-features=${[...enabled].join(',')}`, `--disable-features=${[...disabled].join(',')}`);
+  return [...args, '--remote-debugging-pipe', `--user-data-dir=${profile}`, 'about:blank'];
 }
 
 /** One deadline includes the version round trip, even when a provider accepts a socket and never answers. */
@@ -163,8 +169,11 @@ export async function launchChromium(options: LaunchOptions): Promise<LaunchedCh
       await withTimeout(connection.root.send('Browser.close').then(() => exited), 3000, () => new Error('Chromium did not exit')).catch(() => undefined);
     }
     connection?.close();
-    if (child?.pid !== undefined && child.exitCode === null && child.signalCode === null) killGroup(child.pid);
-    await exited;
+    if (child?.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      const killed = killGroup(child.pid);
+      if (!killed && process.platform === 'win32') child.kill('SIGKILL');
+    }
+    if (exited) await withTimeout(exited, 5_000, () => new Error('Chromium did not exit after SIGKILL')).catch(() => undefined);
     try {
       await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     } finally {

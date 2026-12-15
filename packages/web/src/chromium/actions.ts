@@ -7,6 +7,7 @@
  */
 
 import { statSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
   CallBudget,
@@ -16,6 +17,7 @@ import {
   pollCondition,
   sleep,
   TestError,
+  withTimeout,
   type Deadline,
   type EngineActions,
   type EngineCall,
@@ -30,7 +32,7 @@ import {
   type ScrollDirection,
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
-import { actionablePoint, actionableTarget, op, requireEditableFocus, waitReady, whole, type Box, type NodeTarget } from './actionability.ts';
+import { actionablePoint, actionableTarget, confirmUnderPointer, op, requireEditableFocus, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
 import type { MouseButton } from './cdp/input.ts';
 import { classifyCdpActionError, classifyCdpInputError, isStaleProtocolError, lostFocus, notActionable, stale } from './errors.ts';
 import { nextFrame } from './in-page/node-ops.ts';
@@ -54,6 +56,19 @@ const FRAME_MS = 16;
 const WHEEL_SHARE: Readonly<Record<Momentum, number>> = { none: 0.5, slow: 0.75, fast: 1.5 };
 /** Below this much budget no `scrollTo` jump starts: a jump is a round trip and a rendered frame. */
 const MIN_JUMP_MS = 50;
+/** The most bytes one upload carries to a browser on another machine: they cross the protocol in one message. */
+const MAX_REMOTE_UPLOAD_BYTES = 50 * 1024 * 1024;
+/** The type a browser gives a chosen file by its extension, for the ones an app is likely to check; any other file has none. */
+const UPLOAD_TYPES: Readonly<Record<string, string>> = {
+  '.txt': 'text/plain', '.csv': 'text/csv', '.html': 'text/html', '.htm': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.md': 'text/markdown',
+  '.json': 'application/json', '.xml': 'text/xml', '.pdf': 'application/pdf', '.zip': 'application/zip', '.gz': 'application/gzip',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif', '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.ico': 'image/x-icon',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
+  '.doc': 'application/msword', '.xls': 'application/vnd.ms-excel', '.ppt': 'application/vnd.ms-powerpoint',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
 
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
 
@@ -61,15 +76,15 @@ type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readon
 interface Step extends NodeTarget {
   readonly registry: CdpRefRegistry;
   readonly budget: CallBudget;
+  /** The browser runs on another machine: it reads no path of this one. */
+  readonly remote: boolean;
 }
 
-/**
- * Performs one locator action on the node a ref names. A `swipe` on the
- * observation root is the viewport swipe and a `scrollTo` on it scrolls the
- * page; any other action on the root acts on the document element. Stale
- * when the ref no longer binds; `ACTION_MAY_HAVE_COMMITTED` once input may
- * have reached the app.
- */
+/** What a multi-command gesture checks before each new input: the call's signal, and its budget, which can end with the signal not aborted. */
+function gesture(budget: CallBudget): { readonly signal: AbortSignal; readonly check: () => void } {
+  return { signal: budget.call.signal, check: () => budget.check() };
+}
+
 /** Confirms a single-match located ref still uniquely names the same element before acting on it. */
 async function verifyUnique(page: CdpPage, registry: CdpRefRegistry, home: RefHome, deadline: Deadline, signal: AbortSignal): Promise<void> {
   const { unique } = home;
@@ -86,12 +101,21 @@ async function verifyUnique(page: CdpPage, registry: CdpRefRegistry, home: RefHo
   }
 }
 
-export function performOnNode(page: CdpPage, registry: CdpRefRegistry, ref: NodeRef, action: LocatorAction, call: EngineCall): Promise<void> {
+/**
+ * Performs one locator action on the node a ref names. A `swipe` on the
+ * observation root is the viewport swipe and a `scrollTo` on it scrolls the
+ * page; any other action on the root acts on the document element. Stale
+ * when the ref no longer binds; `ACTION_MAY_HAVE_COMMITTED` once input may
+ * have reached the app. With `options.remote` the browser runs on another
+ * machine, so `setInputFiles` carries the files' bytes instead of their
+ * paths.
+ */
+export function performOnNode(page: CdpPage, registry: CdpRefRegistry, ref: NodeRef, action: LocatorAction, call: EngineCall, options?: { readonly remote?: boolean }): Promise<void> {
   const budget = new CallBudget(call, action.kind, (cause, _label, committed) => classifyCdpActionError(cause, action, committed));
   return budget.run(async () => {
     if (action.kind === 'swipe' && ref.id === ROOT_NODE_ID) return swipeViewport(page, budget, action);
     const home = registry.lookup(ref);
-    const step: Step = { page, frameId: home.frameId, registryId: home.registryId, call: budget.call, deadline: budget.waits, registry, budget };
+    const step: Step = { page, frameId: home.frameId, registryId: home.registryId, call: budget.call, deadline: budget.waits, registry, budget, remote: options?.remote === true };
     if (action.kind === 'scrollTo' && ref.id === ROOT_NODE_ID) return scrollTo(step, action, true);
     await verifyUnique(page, registry, home, budget.waits, budget.call.signal);
     return act(step, action);
@@ -140,7 +164,7 @@ function act(step: Step, action: LocatorAction): Promise<void> {
     case 'selectOption':
       return selectOption(step, action);
     case 'setInputFiles':
-      return setInputFiles(step, resolvePaths(action.paths));
+      return step.remote ? readForRemote(resolvePaths(action.paths)).then((upload) => setInputFiles(step, upload)) : setInputFiles(step, resolvePaths(action.paths));
     case 'setInputFilePayloads':
       return setInputFiles(step, { kind: 'payloads', files: action.files.map((file) => ({ name: file.name, mimeType: file.mimeType, base64: Buffer.from(file.buffer).toString('base64') })) });
     case 'dragTo':
@@ -193,9 +217,9 @@ export function dispatchTypeText(page: CdpPage, { text, replace }: EngineTypeOpt
       if (replace === true) {
         // Selected in the page rather than with a shortcut, whose binding differs by platform. Focus that left meanwhile would take the Delete.
         if (!(await budget.send(() => page.callNodeOp(focused.frameId, focused.objectId, 'selectAll', [])))) throw lostFocus();
-        await budget.send(() => page.keyboard.press('Delete', { signal: call.signal }));
+        await budget.send(() => page.keyboard.press('Delete', gesture(budget)));
       }
-      await budget.send(() => page.keyboard.type(text, { signal: call.signal }));
+      await budget.send(() => page.keyboard.type(text, gesture(budget)));
     } finally {
       page.releaseGroup(focused.frameId, objectGroup);
     }
@@ -205,7 +229,7 @@ export function dispatchTypeText(page: CdpPage, { text, replace }: EngineTypeOpt
 /** Sends one key, its modifiers held, to whatever holds focus. */
 export function pressKey(page: CdpPage, { key, modifiers = [] }: EnginePressOptions, call: EngineCall): Promise<void> {
   const budget = new CallBudget(call, 'keyboard.press', classifyCdpInputError);
-  return budget.run(() => budget.send(() => page.keyboard.press(chord(key, modifiers), { signal: call.signal })));
+  return budget.run(() => budget.send(() => page.keyboard.press(chord(key, modifiers), gesture(budget))));
 }
 
 /** A key with its modifiers, in the chord form the keyboard presses. */
@@ -216,8 +240,7 @@ function chord(key: string, modifiers: readonly KeyModifier[]): string {
 // --- node actions ---
 
 async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondaryTap' | 'multiTap'>): Promise<void> {
-  const point = await actionablePoint(step, true);
-  await click(step.page, step.budget, point, {
+  await clickNode(step, await actionableTarget(step, true), {
     clickCount: action.kind === 'doubleTap' ? 2 : action.kind === 'multiTap' ? action.count : 1,
     button: action.kind === 'secondaryTap' ? 'right' : 'left',
     modifiers: action.modifiers ?? [],
@@ -246,6 +269,8 @@ async function scrollIntoView(step: Step): Promise<void> {
       // A box of no size (an empty element) still has a place to scroll to.
       if (box === null) {
         reason = noBox;
+        // The read above can answer after the call ended: nothing more scrolls then.
+        step.budget.check();
         return op(step, 'scrollIntoViewIfNeeded');
       }
       if (moving) {
@@ -256,8 +281,9 @@ async function scrollIntoView(step: Step): Promise<void> {
       const frame = step.page.frame(step.frameId);
       if (frame === undefined) throw new EngineError('NODE_STALE', 'the frame the element is in went away', { retryable: true });
       return withHandle(step, (objectId) => step.budget.send(() => frame.session.send('DOM.scrollIntoViewIfNeeded', { objectId }))).then(() => true, (cause: unknown) => {
-        if (cause instanceof Error && /layout object/i.test(cause.message)) return op(step, 'scrollIntoViewIfNeeded');
-        throw cause;
+        if (!(cause instanceof Error) || !/layout object/i.test(cause.message)) throw cause;
+        step.budget.check();
+        return op(step, 'scrollIntoViewIfNeeded');
       });
     },
     onTimeout: () => notActionable(`the element cannot be scrolled into view: ${reason}`),
@@ -282,8 +308,8 @@ async function fill(step: Step, value: string, sensitive: boolean): Promise<void
   if (outcome.kind === 'lostFocus') throw lostFocus();
   if (outcome.kind === 'inserted') return;
   if (sensitive && value !== '') throw notActionable('the field refused the inserted value, and a sensitive value is never typed key by key');
-  if (value === '') await budget.send(() => page.keyboard.press('Delete'));
-  else await budget.send(() => page.keyboard.type(value, { signal: step.call.signal }));
+  if (value === '') await budget.send(() => page.keyboard.press('Delete', gesture(budget)));
+  else await budget.send(() => page.keyboard.type(value, gesture(budget)));
 }
 
 /**
@@ -299,7 +325,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
   if (initial.kind === 'none') throw notActionable(`Not a checkbox or radio button: the element has no checked state to ${verb}`);
   if (initial.kind === 'already') return;
   if (initial.kind === 'radio') throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
-  await click(step.page, step.budget, await actionablePoint(step, true), {});
+  await clickNode(step, await actionableTarget(step, true), {});
   const unchanged = (detail = ''): EngineError => notActionable(`${verb} clicked the control but its checked state did not change${detail}`);
   let first = true;
   await pollCondition({
@@ -329,7 +355,7 @@ function isDetached(cause: unknown): boolean {
 async function press(step: Step, key: string): Promise<void> {
   await waitReady(step, 'checkConnected');
   await step.budget.send(() => op(step, 'focus'));
-  await step.budget.send(() => step.page.keyboard.press(key, { signal: step.call.signal }));
+  await step.budget.send(() => step.page.keyboard.press(key, gesture(step.budget)));
 }
 
 async function selectOption(step: Step, action: ActionOf<'selectOption'>): Promise<void> {
@@ -339,10 +365,17 @@ async function selectOption(step: Step, action: ActionOf<'selectOption'>): Promi
   if (!outcome.ok) throw notActionable(outcome.reason);
 }
 
-/** Files for an upload: paths on this machine, or in-memory payloads. */
+/** One file as the page is given it. */
+interface FilePayload {
+  readonly name: string;
+  readonly mimeType: string;
+  readonly base64: string;
+}
+
+/** Files for an upload: paths on this machine, or in-memory payloads. `carried` is set for a browser on another machine: the files' bytes, none for a directory. */
 type Upload =
-  | { readonly kind: 'paths'; readonly paths: readonly string[]; readonly directory: boolean }
-  | { readonly kind: 'payloads'; readonly files: readonly { readonly name: string; readonly mimeType: string; readonly base64: string }[] };
+  | { readonly kind: 'paths'; readonly paths: readonly string[]; readonly directory: boolean; readonly carried?: readonly FilePayload[] }
+  | { readonly kind: 'payloads'; readonly files: readonly FilePayload[] };
 
 /**
  * Absolute paths for `setInputFiles`, each one that exists: files, or one
@@ -363,6 +396,33 @@ function resolvePaths(paths: readonly string[]): Upload & { readonly kind: 'path
   if (directories > 1) throw new TestError('INVALID_ARGUMENT', 'setInputFiles: Multiple directories are not supported');
   if (directories === 1 && resolved.length > 1) throw new TestError('INVALID_ARGUMENT', 'setInputFiles: File paths must be all files or a single directory');
   return { kind: 'paths', paths: resolved, directory: directories === 1 };
+}
+
+/**
+ * Reads an upload's files here, for a browser on another machine, which
+ * would open their paths on its own disk. A directory is carried by no
+ * payload: `attach` refuses it once the input's own checks passed. A file
+ * that cannot be read, or more bytes than one message carries, fails before
+ * anything is clicked.
+ */
+async function readForRemote(upload: Upload & { readonly kind: 'paths' }): Promise<Upload> {
+  if (upload.directory) return { ...upload, carried: [] };
+  let bytes = 0;
+  const carried: FilePayload[] = [];
+  for (const file of upload.paths) {
+    let content: Buffer;
+    try {
+      content = await readFile(file);
+    } catch (cause) {
+      throw new TestError('INVALID_ARGUMENT', `setInputFiles could not read ${file}: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    }
+    bytes += content.byteLength;
+    if (bytes > MAX_REMOTE_UPLOAD_BYTES) {
+      throw new TestError('INVALID_ARGUMENT', `setInputFiles: the files are larger than the ${MAX_REMOTE_UPLOAD_BYTES / (1024 * 1024)} MB one upload carries to a browser on another machine`);
+    }
+    carried.push({ name: path.basename(file), mimeType: UPLOAD_TYPES[path.extname(file).toLowerCase()] ?? '', base64: content.toString('base64') });
+  }
+  return { ...upload, carried };
 }
 
 /**
@@ -392,28 +452,42 @@ async function setInputFiles(step: Step, upload: Upload): Promise<void> {
     onTimeout: () => notActionable(`the element cannot take the action: ${reason}`),
   });
   if (state === 'chooser') {
-    const point = await actionablePoint(step, true);
-    const chooser = await step.page.waitForFileChooser(() => click(step.page, step.budget, point, {}), Math.max(1, step.deadline.remaining()), step.call.signal);
-    const { frameId, backendNodeId } = chooser;
-    return withHandle(step, (objectId) => attach(step.budget, { page: step.page, frameId, objectId }, upload), { frameId, backendNodeId: backendNodeId ?? -1 });
+    // One chooser-opened upload of a page at a time, through its files: a chooser names no click, so two waiting at once could take each other's.
+    return step.page.withFileChooser(
+      async () => clickNode(step, await actionableTarget(step, true), {}),
+      ({ frameId, backendNodeId }) => withHandle(step, (objectId) => attach(step.budget, { page: step.page, frameId, objectId }, upload, false), { frameId, backendNodeId: backendNodeId ?? -1 }),
+      Math.max(1, step.deadline.remaining()),
+      step.call.signal,
+    );
   }
-  await withHandle(step, (objectId) => attach(step.budget, { page: step.page, frameId: step.frameId, objectId }, upload));
+  await withHandle(step, (objectId) => attach(step.budget, { page: step.page, frameId: step.frameId, objectId }, upload, true));
 }
 
-/** Sets an upload's files on a file input: paths through the browser, payloads written in the page. */
-async function attach(budget: CallBudget, input: { page: CdpPage; frameId: string; objectId: string }, upload: Upload): Promise<void> {
+/**
+ * Sets an upload's files on a file input: paths through the browser,
+ * payloads and the bytes carried to a remote browser written in the page.
+ * `inDocument` is false for a chooser's input, which the app need not have
+ * placed in the document.
+ */
+async function attach(budget: CallBudget, input: { page: CdpPage; frameId: string; objectId: string }, upload: Upload, inDocument: boolean): Promise<void> {
   if (upload.kind === 'payloads') {
-    if (upload.files.length === 0) await budget.send(() => op(input, 'clearFiles'));
-    else await budget.send(() => op(input, 'setFiles', upload.files));
+    if (upload.files.length === 0) await budget.send(() => op(input, 'clearFiles', inDocument));
+    else await budget.send(() => op(input, 'setFiles', upload.files, inDocument));
     return;
   }
   if (upload.paths.length === 0) {
-    await budget.send(() => op(input, 'clearFiles'));
+    await budget.send(() => op(input, 'clearFiles', inDocument));
     return;
   }
   const takesDirectory = await budget.send(() => op(input, 'takesDirectory'));
   if (upload.directory && !takesDirectory) throw new TestError('INVALID_ARGUMENT', 'setInputFiles: File input does not support directories, pass individual files instead');
   if (!upload.directory && takesDirectory) throw new TestError('INVALID_ARGUMENT', 'setInputFiles: [webkitdirectory] input requires passing a path to a directory');
+  const { carried } = upload;
+  if (carried !== undefined) {
+    if (upload.directory) throw new EngineError('UNSUPPORTED_CAPABILITY', 'setInputFiles: a directory cannot be uploaded to a browser on another machine, which reads no path of this one', { retryable: false });
+    await budget.send(() => op(input, 'setFiles', carried, inDocument));
+    return;
+  }
   const frame = input.page.frame(input.frameId);
   if (frame === undefined) throw new EngineError('NODE_STALE', 'the frame the file input is in went away', { retryable: true });
   await budget.send(() => frame.session.send('DOM.setFileInputFiles', { files: [...upload.paths], objectId: input.objectId }));
@@ -444,13 +518,29 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
   let from = await actionablePoint(step, true);
   if (other.frameId === step.frameId) {
     // Over the source first, as a person starts a drag: a drop zone can show only while the source is hovered.
+    budget.check();
     await page.mouse.move(from.x, from.y);
     // The page's own drag events go to the target too: it must still be the one element the locator named.
-    const to = await targetPoint();
-    const offset = step.frameId === page.mainFrame ? { x: 0, y: 0 } : await page.frameOffset(step.frameId);
-    if (offset === undefined) throw new EngineError('NODE_STALE', 'the frame the element is in went away', { retryable: true });
-    const dragged = await budget.send(() => op(step, 'dispatchDragEvents', from.x - offset.x, from.y - offset.y, to.x - offset.x, to.y - offset.y));
-    if (dragged === 'dropped' || dragged === 'refused') {
+    const before = await targetPoint();
+    const offset = await frameOrigin(step);
+    const dragged = await budget.send(() => op(step, 'startDrag', from.x - offset.x, from.y - offset.y));
+    if (dragged === 'started') {
+      // `dragstart` can move the drop zone (a list that opens a gap, a zone that shows): it is dropped where the target is now.
+      let to = before;
+      try {
+        const still = await op(other, 'hitTest', before.x - offset.x, before.y - offset.y).catch(() => undefined);
+        if (still?.ok !== true) to = await targetPoint();
+      } catch (cause) {
+        // The drag has no target left: it ends where it started, and the failure says the source was pressed.
+        await op(step, 'finishDrag').catch(() => undefined);
+        throw cause;
+      }
+      const now = await frameOrigin(step);
+      // Ended through the target, which was just found in the document: the source may have left it since `dragstart`.
+      await budget.send(() => op(other, 'finishDrag', to.x - now.x, to.y - now.y)).catch(async (cause: unknown) => {
+        await op(step, 'finishDrag').catch(() => undefined);
+        throw cause;
+      });
       await budget.send(() => page.mouse.move(to.x, to.y));
       return;
     }
@@ -460,6 +550,14 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
     from = again;
   }
   await pointerDrag(page, budget, from, targetPoint);
+}
+
+/** Where a step's frame sits in the page's viewport now, bounded by the step's deadline; stale when the frame went away. */
+async function frameOrigin(step: Step): Promise<ViewportPoint> {
+  if (step.frameId === step.page.mainFrame) return { x: 0, y: 0 };
+  const offset = await withTimeout(step.page.frameOffset(step.frameId), Math.max(1, step.deadline.remaining()), () => new EngineError('OPERATION_TIMEOUT', 'the frame the element is in did not answer in time', { retryable: false }));
+  if (offset === undefined) throw new EngineError('NODE_STALE', 'the frame the element is in went away', { retryable: true });
+  return offset;
 }
 
 async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
@@ -507,21 +605,89 @@ async function scrollTo(step: Step, action: ActionOf<'scrollTo'>, page: boolean)
 
 // --- gestures at a point, which node and point actions share ---
 
+/** What a click takes beside its point. */
+interface ClickOptions {
+  readonly clickCount?: number;
+  readonly button?: MouseButton;
+  readonly modifiers?: readonly KeyModifier[];
+}
+
 /** Clicks at a point with the requested modifiers, button, and consecutive click count. */
-async function click(page: CdpPage, budget: CallBudget, at: ViewportPoint, options: { readonly clickCount?: number; readonly button?: MouseButton; readonly modifiers?: readonly KeyModifier[] }): Promise<void> {
+async function click(page: CdpPage, budget: CallBudget, at: ViewportPoint, options: ClickOptions): Promise<void> {
   const { clickCount = 1, button = 'left', modifiers = [] } = options;
-  await budget.send(() => page.mouse.click(at.x, at.y, { clickCount, button, modifiers, signal: budget.call.signal }));
+  await budget.send(() => page.mouse.click(at.x, at.y, { clickCount, button, modifiers, ...gesture(budget) }));
+}
+
+/**
+ * Clicks a node at the point its actionability check found. A pointer that
+ * rests there already is pressed where it is. Any other is moved there
+ * first, ahead of the call's first input, and the node checked again under
+ * it: an app that remounts, moves, or covers its target as the pointer
+ * enters has another element at the point by then, and a press sent with
+ * the move would land on that one. Stale then, with nothing pressed, so the
+ * harness locates the node again.
+ */
+async function clickNode(step: Step, target: ActionableTarget, options: ClickOptions): Promise<void> {
+  const { page, budget } = step;
+  const { point } = target;
+  if (!page.mouse.isAt(point.x, point.y)) {
+    budget.check();
+    await page.mouse.move(point.x, point.y, gesture(budget));
+    await confirmUnderPointer(step, target);
+  }
+  await click(page, budget, point, options);
+}
+
+/**
+ * Presses the left button with `down`, runs `held` with it down, and
+ * releases it once, at whichever comes first: the end of `held`, the call's
+ * cancellation, or its deadline. A press whose reply never comes, or a read
+ * that stalls with the button down, would otherwise outlive its call with
+ * the button held. A release that went out is never sent again, so a late
+ * reply cannot release the press of a later gesture.
+ */
+async function holding<T>(page: CdpPage, budget: CallBudget, down: () => Promise<void>, held: () => Promise<T>): Promise<T> {
+  const { mouse } = page;
+  const { signal } = budget.call;
+  let pressed = false;
+  let over = false;
+  let released = false;
+  const release = async (): Promise<void> => {
+    over = true;
+    if (!pressed || released || !mouse.holds('left')) return;
+    released = true;
+    await mouse.up();
+  };
+  const end = (): void => void release().catch(() => undefined);
+  signal.addEventListener('abort', end, { once: true });
+  const timer = setTimeout(end, Math.max(0, budget.deadline.remaining()));
+  try {
+    // The timer and the budget read different clocks: an end that found nothing to release still forbids the press.
+    if (over) throw new EngineError('OPERATION_TIMEOUT', "the step's timeout ran out before the press", { retryable: false });
+    await budget.send(() => {
+      pressed = true;
+      return down();
+    });
+    const result = await held();
+    await release();
+    return result;
+  } catch (cause) {
+    // The gesture's own failure is the one to report.
+    await release().catch(() => undefined);
+    throw cause;
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', end);
+  }
 }
 
 /** Presses at a point and holds for `durationMs`, never past the call's end, and releases whatever happens. */
 async function longPress(page: CdpPage, budget: CallBudget, at: ViewportPoint, durationMs = DEFAULT_LONG_PRESS_MS): Promise<void> {
-  await budget.send(() => page.mouse.downAt(at.x, at.y));
-  const held = Math.min(durationMs, Math.max(0, budget.deadline.remaining() - RELEASE_MARGIN_MS));
-  try {
-    await sleep(held, budget.call.signal);
-  } finally {
-    await page.mouse.up();
-  }
+  const held = await holding(page, budget, () => page.mouse.downAt(at.x, at.y), async () => {
+    const time = Math.min(durationMs, Math.max(0, budget.deadline.remaining() - RELEASE_MARGIN_MS));
+    await sleep(time, budget.call.signal);
+    return time;
+  });
   budget.check();
   if (held < durationMs) throw new EngineError('OPERATION_TIMEOUT', `the press was released after ${Math.round(held)}ms of ${durationMs}ms: the step's timeout ran out`, { retryable: false });
 }
@@ -534,8 +700,7 @@ async function longPress(page: CdpPage, budget: CallBudget, at: ViewportPoint, d
  */
 async function pointerDrag(page: CdpPage, budget: CallBudget, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number, hovered = false): Promise<void> {
   const { mouse } = page;
-  await budget.send(() => hovered ? mouse.down() : mouse.downAt(from.x, from.y));
-  try {
+  await holding(page, budget, () => hovered ? mouse.down() : mouse.downAt(from.x, from.y), async () => {
     const to = whole(await target());
     if (durationMs === undefined) {
       const middle = whole({ x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 });
@@ -551,9 +716,7 @@ async function pointerDrag(page: CdpPage, budget: CallBudget, from: ViewportPoin
       await sleep(Math.max(0, due - performance.now()), budget.call.signal);
       await budget.send(() => mouse.move(from.x + ((to.x - from.x) * index) / steps, from.y + ((to.y - from.y) * index) / steps));
     }
-  } finally {
-    if (mouse.holds('left')) await mouse.up();
-  }
+  });
 }
 
 /** A swipe on the page itself: a wheel where the pointer is, sized by the viewport. */

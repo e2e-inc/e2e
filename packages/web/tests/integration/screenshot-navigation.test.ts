@@ -5,12 +5,23 @@
  */
 
 import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Page } from 'playwright-core';
+import { webkit, type Page } from 'playwright-core';
+import { missingBrowserLibraries } from '../../src/install.ts';
 import { blobBytes, decodePng } from '../helpers/png.ts';
 import { appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker, playwrightOf } from '../helpers/harness.ts';
+
+let hasWebKit = existsSync(webkit.executablePath());
+if (hasWebKit && process.platform === 'linux') {
+  // WebKit can use a wrapper script, which ldd cannot inspect.
+  const missing = await missingBrowserLibraries('webkit', process.env, false);
+  const browser = missing.length === 0 ? await webkit.launch({ timeout: 10_000 }).catch(() => undefined) : undefined;
+  hasWebKit = browser !== undefined;
+  await browser?.close();
+}
 
 // Caret cleanup awaits a frame evaluate before a capture rejection reaches the
 // caller, which lets a short timer fire before the retry decides. This file
@@ -68,7 +79,7 @@ it('captures each screenshot, masked, while the page hops between documents', as
   }
 });
 
-describe('Playwright screenshot retries during navigation', () => {
+describe.runIf(hasWebKit)('Playwright screenshot retries during navigation', () => {
   let worker: AnyWorker;
   let opened: OpenedHandle;
   let surface: AnySurface;

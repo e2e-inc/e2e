@@ -75,6 +75,19 @@ describe('flat CDP sessions', () => {
     expect(connection.isClosed()).toBe(true);
   });
 
+  it('keeps delivering events and replies after a listener throws', async () => {
+    const { connection, emit, commands } = wire();
+    const tab = connection.session('a');
+    tab.on('Page.loadEventFired', () => { throw new Error('listener failed'); });
+    const loaded = tab.once('Page.loadEventFired');
+    const enabled = tab.send('Page.enable');
+    emit({ sessionId: 'a', method: 'Page.loadEventFired', params: { timestamp: 42 } });
+    emit({ id: commands[0]!.id, result: {} });
+    expect(await loaded).toEqual({ timestamp: 42 });
+    await enabled;
+    connection.close();
+  });
+
   it('preserves protocol error codes', async () => {
     const { connection } = wire(() => ({ error: { code: -32000, message: 'target gone' } }));
     await expect(connection.root.send('Browser.getVersion')).rejects.toMatchObject({ method: 'Browser.getVersion', code: -32000 });
@@ -132,12 +145,18 @@ describe('Chromium debugging pipe', () => {
 
   it('launches a local browser on the pipe without a debugging port', async () => {
     const browser = await launchChromium({
-      headed: false, chromiumSandbox: false, timeoutMs: 20_000, launch: { args: ['--enable-automation', '--remote-debugging-port=0'] },
+      headed: false, chromiumSandbox: false, timeoutMs: 20_000,
+      launch: { args: ['--enable-automation', '--remote-debugging-port=0', '--disable-features=Translate,ExtraFeature', '--disable-features=AnotherFeature'] },
     });
     try {
       const { arguments: args } = await browser.connection.root.send('Browser.getBrowserCommandLine');
       expect(args).toContain('--remote-debugging-pipe');
       expect(args.some((arg) => arg.startsWith('--remote-debugging-port'))).toBe(false);
+      const disabled = args.filter((arg) => arg.startsWith('--disable-features='));
+      expect(disabled).toHaveLength(1);
+      const features = disabled[0]!.slice('--disable-features='.length).split(',');
+      expect(features).toEqual(expect.arrayContaining(['PaintHolding', 'ExtraFeature', 'AnotherFeature']));
+      expect(features.filter((name) => name === 'Translate')).toHaveLength(1);
       expect(browser.version).toMatch(/^\d+\./);
     } finally {
       await browser.close();

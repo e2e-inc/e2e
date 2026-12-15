@@ -64,7 +64,7 @@ function startedAt(pid: number): string | undefined {
       return undefined;
     }
   }
-  const answer = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' });
+  const answer = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8', timeout: 5_000 });
   const started = answer.status === 0 ? answer.stdout.trim() : '';
   return started === '' ? undefined : started;
 }
@@ -75,15 +75,14 @@ function startedAt(pid: number): string | undefined {
  * process until the whole group is gone. So the group's leader is never
  * killed alone, since its id may by then name another process.
  */
-export function killGroup(pid: number): void {
+export function killGroup(pid: number): boolean {
   if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
-    return;
+    return spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5_000 }).status === 0;
   }
   try {
-    process.kill(-pid, 'SIGKILL');
+    return process.kill(-pid, 'SIGKILL');
   } catch {
-    // No process of the group is left.
+    return false;
   }
 }
 
@@ -109,12 +108,8 @@ function watch(pid: number, profile: string): void {
     if (done) return;
     done = true;
     if (!released) {
-      // The worker may have died before it could say the browser exited. The group is killed unless another process, one
-      // with another start time, took the browser's id: then its group may be that process's. With no process at the id,
-      // the group holds only the browser's helpers, if any. A start time that cannot be read is no evidence of a takeover.
-      const now = startedAt(pid);
-      const takenOver = browserStarted !== undefined && now !== undefined && now !== browserStarted;
-      if (!exited && !takenOver) killGroup(pid);
+      // The worker may have died before it could report an exit and the PID may have been reused.
+      if (!exited && browserStarted !== undefined && startedAt(pid) === browserStarted) killGroup(pid);
       // The browser's helpers can hold files for a moment after the kill.
       rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
     }

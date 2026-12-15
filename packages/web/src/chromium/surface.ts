@@ -24,6 +24,7 @@ import {
   rejectUnknownOptions,
   TestError,
   withinCleanupBudget,
+  withTimeout,
   type EngineArtifacts,
   type EngineCall,
   type EngineDisposeOptions,
@@ -590,15 +591,19 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   /** Stops serving a binding: an isolated context is removed, a persistent browser's socket dropped. */
   private async release(binding: Binding): Promise<void> {
-    for (const off of binding.offs) off();
-    for (const page of binding.pages.values()) await binding.network.detachSession(page.session).catch(() => undefined);
-    if (binding.commandContextId === undefined) {
-      await binding.browser.close();
-      return;
+    try {
+      for (const off of binding.offs) off();
+      await Promise.allSettled([...binding.pages.values()].map((page) =>
+        withTimeout(binding.network.detachSession(page.session), 2_000, () => new Error('Chromium did not detach the session in time'))));
+    } finally {
+      if (binding.commandContextId === undefined) {
+        await binding.browser.close();
+      } else {
+        await binding.browser.connection.root.send('Target.disposeBrowserContext', { browserContextId: binding.commandContextId }).catch((cause: unknown) => {
+          if (binding.browser.isConnected()) throw cause;
+        });
+      }
     }
-    await binding.browser.connection.root.send('Target.disposeBrowserContext', { browserContextId: binding.commandContextId }).catch((cause: unknown) => {
-      if (binding.browser.isConnected()) throw cause;
-    });
   }
 
   /** A page of the binding's context attached: a page the engine is creating, the app's, or, while the binding opens, one the browser had. */
@@ -740,7 +745,11 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       ...(info.type === 'page' && popupUrl !== undefined ? { popupUrl } : {}),
     });
     if (info.type === 'worker') {
-      await session.send('Runtime.enable');
+      await Promise.all([
+        binding.network.attachSession(session, 'worker'),
+        session.send('Network.enable'),
+        session.send('Runtime.enable'),
+      ]);
       return;
     }
     const remember = (href: string) => {
@@ -1327,26 +1336,32 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   }
 
   /** Registers one route above the earlier ones, on this context and every one that replaces it. */
-  async route(pattern: StoredRoute['pattern'], handler: StoredRoute['handler'], call: EngineCall): Promise<void> {
-    const binding = this.current();
-    await binding.network.addRoute(pattern, handler, call);
-    this.routes.push({ pattern, handler, timeoutMs: call.timeoutMs });
+  route(pattern: StoredRoute['pattern'], handler: StoredRoute['handler'], call: EngineCall): Promise<void> {
+    return this.lifecycle.run(async () => {
+      const binding = this.current();
+      await binding.network.addRoute(pattern, handler, call);
+      this.routes.push({ pattern, handler, timeoutMs: call.timeoutMs });
+    }, call.signal);
   }
 
   /** Removes the routes registered with the same pattern. */
-  async unroute(pattern: StoredRoute['pattern']): Promise<void> {
-    const binding = this.current();
-    await binding.network.removeRoutes(pattern);
-    const removed = toRoutePattern('context.unroute', pattern);
-    for (let index = this.routes.length - 1; index >= 0; index -= 1) {
-      if (routePatternsEqual(toRoutePattern('context.unroute', this.routes[index]!.pattern), removed)) this.routes.splice(index, 1);
-    }
+  unroute(pattern: StoredRoute['pattern']): Promise<void> {
+    return this.lifecycle.run(async () => {
+      const binding = this.current();
+      await binding.network.removeRoutes(pattern);
+      const removed = toRoutePattern('context.unroute', pattern);
+      for (let index = this.routes.length - 1; index >= 0; index -= 1) {
+        if (routePatternsEqual(toRoutePattern('context.unroute', this.routes[index]!.pattern), removed)) this.routes.splice(index, 1);
+      }
+    });
   }
 
   /** Removes every route, keeping the configured headers. */
-  async unrouteAll(): Promise<void> {
-    await this.current().network.clearRoutes();
-    this.routes.length = 0;
+  unrouteAll(): Promise<void> {
+    return this.lifecycle.run(async () => {
+      await this.current().network.clearRoutes();
+      this.routes.length = 0;
+    });
   }
 
   /** The network of the context, for waits and routes. */
@@ -1665,7 +1680,9 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     return this.acted(operation, this.input(operation, action.kind, async (tab, current) => {
       if ((action.kind === 'swipe' || action.kind === 'scrollTo') && ref.id === 'root') tab.requireObservation();
       try {
-        await performOnNode(tab.page, tab.refs, ref, action, current);
+        await performOnNode(tab.page, tab.refs, ref, action, current, {
+          remote: this.worker.settings.connect !== undefined || this.worker.settings.provider !== undefined,
+        });
       } catch (cause) {
         // The input went out and its own tab closed: closing was what it did.
         if (cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED' && tab.closed()) return;

@@ -68,6 +68,19 @@ const ROLES: ReadonlySet<string> = new Set(
   } satisfies Record<Role, true>),
 );
 
+/**
+ * Roles an observation names from their content though ARIA's accessible
+ * name does not: a `{ role, name }` query for one matches where the engine
+ * answers a role query from the tree and nowhere else, so a line never uses
+ * it and stays portable across browsers.
+ */
+const TREE_NAMED_ROLES: ReadonlySet<string> = new Set(['listitem', 'status', 'alert']);
+
+/** Whether `getByRole(role, name)` is a query every engine answers alike for a node of `role`. */
+function namedByRole(role: string | undefined): role is string {
+  return role !== undefined && ROLES.has(role) && !TREE_NAMED_ROLES.has(role);
+}
+
 /** One query a line can use, as `locate` takes it. */
 export interface LineQuery {
   readonly role?: string;
@@ -690,7 +703,7 @@ export class SessionTestLines {
 export function nodeQueries(node: ExecutorNode): readonly LineQuery[] {
   const queries: LineQuery[] = [];
   const name = clean(node.name);
-  if (name !== undefined && node.role !== undefined && ROLES.has(node.role)) queries.push({ role: node.role, name });
+  if (name !== undefined && namedByRole(node.role)) queries.push({ role: node.role, name });
   if (name !== undefined) queries.push({ label: name });
   const placeholder = clean(node.attributes?.['placeholder']);
   if (placeholder !== undefined) queries.push({ placeholder });
@@ -737,7 +750,7 @@ function containerScopes(listed: Listed, query: (query: LineQuery) => Located): 
     if (containers >= MAX_CONTAINERS) break;
     containers += 1;
     const name = clean(ancestor.name);
-    if (name !== undefined) scopes.push({ located: query({ role, name }), within: ancestor });
+    if (name !== undefined && namedByRole(role)) scopes.push({ located: query({ role, name }), within: ancestor });
     const text = firstText(ancestor, listed.node.id) ?? clean(ancestor.text);
     if (text !== undefined && text !== name) {
       const base = query({ role });

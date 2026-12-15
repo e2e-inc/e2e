@@ -68,6 +68,9 @@ const SETTLE_TIMEOUT_MS = 5_000;
 /** Time left for a fresh masked screenshot when the semantic read runs out. */
 const PIXEL_FALLBACK_RESERVE_MS = 2_000;
 
+/** Below this much budget an image that shows another document than the tree is left out, not taken again. */
+const MIN_PIXEL_RETRY_MS = 250;
+
 /** Located refs are pruned oldest-first past this bound. */
 const MAX_LOCATED_REFS = 4_096;
 
@@ -159,9 +162,21 @@ export interface ReadSettings {
   readonly base64Transfer: boolean;
 }
 
+/**
+ * What a role query reads of an editing host whose tag has a role of its
+ * own: that role, with the name and level it reads with. The tree lists the
+ * host as a textbox; Playwright's role selector finds it by its tag's role.
+ */
+export interface AriaRead {
+  readonly role: string;
+  readonly name: string | null;
+  readonly level: number | null;
+}
+
 /** One document's read, as the page answers it. */
 export interface DocumentRead {
-  readonly nodes: RawObservedNode[];
+  /** Each node as the reader lists it; an `all` read adds `ariaRead` to an editing host. */
+  readonly nodes: (RawObservedNode & { readonly ariaRead?: AriaRead })[];
   readonly ids: string[];
   readonly truncated: boolean;
   readonly href: string;
@@ -172,8 +187,8 @@ export interface DocumentRead {
   readonly selected: Record<string, string[]>;
   /** Selectors the page could not parse, with why. */
   readonly invalid: Record<string, string>;
-  /** The closed shadow root each listed element inside one sits in, innermost, numbered from 1 in the read's order; absent from an older page answer. */
-  readonly closed?: Record<string, number>;
+  /** Where a locator counts each listed element inside a shadow root, after the elements outside any: by its root, numbered from 1 (see `PAGE_READ`). Set by a locator read. */
+  readonly order?: Record<string, number>;
   /** The frame each listed iframe shows, by `RawObservedNode.frame`; null for one the browser names none for. */
   readonly frameIds: (string | null)[];
 }
@@ -220,24 +235,63 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames) {
   const selected = Object.create(null);
   for (const selector in matched) selected[selector] = matched[selector].map((element) => element[REF_KEY]).filter((id) => listed.has(id));
   const registry = globalThis[Symbol.for(registryKey)];
-  // The closed root each listed element sits in, innermost, numbered in the order the read meets them: a locator counts
-  // the matches outside closed roots first. Only a document that attached a closed root pays for the walk.
+  // Where a locator counts each listed element inside a shadow root, as Playwright's selectors walk them: a root's own
+  // elements first, then each shadow root its elements host, in their order, the same way. A closed root, which
+  // Playwright never enters, comes after all of those, in the order the read meets them. Only a locator read pays for it.
   const closedRoots = globalThis[Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)})];
-  const closed = Object.create(null);
-  if (closedRoots !== undefined && closedRoots.count !== 0) {
-    const ordinals = new Map();
+  const order = Object.create(null);
+  if (options.mode.kind === 'all') {
+    const rootOf = new Map();
+    const hosted = new Map();
+    const adopt = (root) => {
+      const above = root.host.getRootNode();
+      const beside = hosted.get(above);
+      if (beside !== undefined) {
+        if (!beside.includes(root)) beside.push(root);
+        return;
+      }
+      hosted.set(above, [root]);
+      if (above.nodeType === 11 && above.host != null) adopt(above);
+    };
     for (const id of read.ids) {
-      const element = registry?.get(id)?.deref();
-      if (element === undefined) continue;
-      for (let root = element.getRootNode(); root.nodeType === 11 && root.host !== undefined; root = root.host.getRootNode()) {
-        if (root.mode !== 'closed') continue;
-        if (!ordinals.has(root)) ordinals.set(root, ordinals.size + 1);
-        closed[id] = ordinals.get(root);
-        break;
+      const root = registry?.get(id)?.deref()?.getRootNode();
+      if (root === undefined || root.nodeType !== 11 || root.host == null) continue;
+      rootOf.set(id, root);
+      adopt(root);
+    }
+    if (rootOf.size !== 0) {
+      const ranks = new Map();
+      const closedOver = new Map();
+      const walk = (above, closed) => {
+        const roots = hosted.get(above);
+        if (roots === undefined) return;
+        roots.sort((a, b) => (a.host.compareDocumentPosition(b.host) & 4 ? -1 : 1));
+        for (const root of roots) {
+          const within = closed ?? (root.mode === 'closed' || closedRoots?.get(root.host) === root ? root : undefined);
+          if (within === undefined) ranks.set(root, ranks.size + 1);
+          else closedOver.set(root, within);
+          walk(root, within);
+        }
+      };
+      walk(document, undefined);
+      const open = ranks.size;
+      const ordinals = new Map();
+      for (const id of read.ids) {
+        const root = rootOf.get(id);
+        if (root === undefined) continue;
+        const rank = ranks.get(root);
+        if (rank !== undefined) {
+          order[id] = rank;
+          continue;
+        }
+        const within = closedOver.get(root);
+        if (within === undefined) continue;
+        if (!ordinals.has(within)) ordinals.set(within, ordinals.size + 1);
+        order[id] = open + ordinals.get(within);
       }
     }
   }
-  const data = { nodes: read.nodes, ids: read.ids, truncated: read.truncated, href: location.href, title: document.title, viewport: { width: innerWidth, height: innerHeight }, scroll: { x: scrollX, y: scrollY }, selected, invalid, closed };
+  const data = { nodes: read.nodes, ids: read.ids, truncated: read.truncated, href: location.href, title: document.title, viewport: { width: innerWidth, height: innerHeight }, scroll: { x: scrollX, y: scrollY }, selected, invalid, order };
   const sent = encodeJsonTransfer(data, base64);
   if (!enterFrames) return sent;
   const frames = [];
@@ -337,6 +391,8 @@ export interface Walked {
   readonly ariaHidden: Set<string>;
   /** Ids of nodes whose `checked` or `pressed` state is mixed, across every document read. */
   readonly mixed: Set<string>;
+  /** What a role query reads of each editing host a tag's role names, by node id. */
+  readonly ariaReads: Map<string, AriaRead>;
   /** The labels the reader found for each labelled node. */
   readonly labels: Map<string, readonly string[]>;
   /** The frame each node's document is. */
@@ -345,8 +401,8 @@ export interface Walked {
   readonly frameDocuments: Map<string, string>;
   /** Where each listed node lives, for the registry to publish once the walk is whole. */
   readonly homes: Map<string, RefHome>;
-  /** The closed shadow root each node inside one sits in, as `DocumentRead.closed` numbers them, by node id. */
-  readonly closedRoots: Map<string, number>;
+  /** Where a locator counts each node inside a shadow root, as `DocumentRead.order` numbers them, by node id. */
+  readonly shadowOrder: Map<string, number>;
 }
 
 /** A child frame read past its budget. */
@@ -416,11 +472,18 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
   const { nodes } = read;
   const ids = [...read.ids];
   if (!Array.isArray(ids) || ids.length !== nodes.length || nodes.length === 0) throw stale('the page had no document to read');
-  const shown = page.frame(frameId)?.url ?? read.href;
+  const frameNow = page.frame(frameId);
+  const shown = frameNow?.url ?? read.href;
   const location = framePath.length === 0 ? observedLocation(read.href, shown, settings.site) : read.href;
   const main = mainDocument ?? documentOf(location);
-  // A frame can navigate between the check on its URL and its read: it stays in only if the document read is the app's.
-  if (framePath.length > 0 && walk.mode === 'tree' && !isOnSiteFrame(read.href, settings.site) && documentOf(read.href) !== main) throw new OffSiteDocument();
+  if (framePath.length > 0 && walk.mode === 'tree') {
+    if (frameNow === undefined) throw stale(`frame ${frameId} is no longer in the page`);
+    // A frame can navigate between the check on its URL and its read: it stays in only if the document read is the app's
+    // (on its site, or the main document again, as a blank frame the page wrote into reads) and the browser still shows
+    // it on the site, blank, or `srcdoc`. The browser's URL is never admitted for matching the main document's.
+    const readIsApps = isOnSiteFrame(read.href, settings.site) || documentOf(read.href) === main;
+    if (!readIsApps || !isOnSiteFrame(frameNow.url, settings.site)) throw new OffSiteDocument();
+  }
   const homes = new Map<string, RefHome>();
   for (const id of ids) homes.set(id, { frameId, registryId: id, framePath });
   if (framePath.length === 0) {
@@ -435,12 +498,15 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
   const ariaHidden = new Set(ids.filter((_, index) => nodes[index]?.ariaHidden === true));
   const mixed = new Set(ids.filter((_, index) => nodes[index]?.mixed === true));
   const labels = new Map<string, readonly string[]>();
+  const ariaReads = new Map<string, AriaRead>();
   for (const [index, id] of ids.entries()) {
     const found = nodes[index]?.labels;
     if (found !== null && found !== undefined) labels.set(id, found);
+    const aria = nodes[index]?.ariaRead;
+    if (aria !== undefined) ariaReads.set(id, aria);
   }
   const documentOfId = new Map<string, string>(ids.map((id) => [id, frameId]));
-  const closedRoots = new Map<string, number>(Object.entries(read.closed ?? {}).map(([id, root]) => [alias(id), root]));
+  const shadowOrder = new Map<string, number>(Object.entries(read.order ?? {}).map(([id, root]) => [alias(id), root]));
   const frameDocuments = new Map<string, string>();
   let nodeCount = nodes.length;
   let truncated = read.truncated;
@@ -455,7 +521,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     // A frame whose document has not committed shows nothing yet.
     if (childFrame === undefined || childFrame.mainWorldId === undefined) continue;
     // Third-party frames (ads, trackers, embeds) are not the agent's to read: they stay boundary nodes by design.
-    if (walk.mode === 'tree' && !isOnSiteFrame(childFrame.url, settings.site) && documentOf(childFrame.url) !== main) continue;
+    if (walk.mode === 'tree' && !isOnSiteFrame(childFrame.url, settings.site)) continue;
     if (framePath.length >= MAX_FRAME_DEPTH || budget - nodeCount <= 0 || Date.now() >= walk.deadline) {
       truncated = true;
       continue;
@@ -477,12 +543,13 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     for (const [id, document] of inner.documentOf) documentOfId.set(id, document);
     for (const [id, document] of inner.frameDocuments) frameDocuments.set(id, document);
     for (const [id, home] of inner.homes) homes.set(id, home);
-    for (const [id, root] of inner.closedRoots) closedRoots.set(id, root);
+    for (const [id, root] of inner.shadowOrder) shadowOrder.set(id, root);
     nodeCount += inner.nodeCount;
     truncated ||= inner.truncated;
     // A frame under aria-hidden is out of the accessibility tree with everything in it.
     for (const id of raw.ariaHidden === true ? inner.documentOf.keys() : inner.ariaHidden) ariaHidden.add(id);
     for (const id of inner.mixed) mixed.add(id);
+    for (const [id, aria] of inner.ariaReads) ariaReads.set(id, aria);
     for (const [id, found] of inner.labels) labels.set(id, found);
     for (const [matchedSelector, matched] of inner.selected) {
       const into = selected.get(matchedSelector) ?? new Set<string>();
@@ -499,11 +566,12 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     selected,
     ariaHidden,
     mixed,
+    ariaReads,
     labels,
     documentOf: documentOfId,
     frameDocuments,
     homes,
-    closedRoots,
+    shadowOrder,
   };
 }
 
@@ -551,9 +619,20 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
     : Promise.resolve(undefined);
   let snapshot: EngineSnapshot;
   try {
-    const walked = await readThroughNavigation(page, semanticDeadline, call.signal, () =>
-      walkFrames({ page, registry, settings, mode: 'tree', enterFrames: true, selectors: [], deadline: semanticDeadline, signal: call.signal }, page.mainFrame, [], MAX_OBSERVED_NODES));
-    const shot = await pixels;
+    const { walked, generation } = await readThroughNavigation(page, semanticDeadline, call.signal, async () => {
+      const read = await walkFrames({ page, registry, settings, mode: 'tree', enterFrames: true, selectors: [], deadline: semanticDeadline, signal: call.signal }, page.mainFrame, [], MAX_OBSERVED_NODES);
+      return { walked: read, generation: page.generation };
+    });
+    let shot = await pixels;
+    // The image and the tree are read apart: a navigation between them would publish one document's refs over another's
+    // pixels. The image is optional, so it is taken once more for the tree's document, and left out if that moved on too.
+    if (shot !== undefined && shot.generation !== generation) {
+      const left = deadline - Date.now();
+      shot = left < MIN_PIXEL_RETRY_MS || page.generation !== generation
+        ? undefined
+        : await capturePixels(page, { ...call, timeoutMs: left }, { fullPage }).catch(() => undefined);
+      if (shot?.generation !== generation) shot = undefined;
+    }
     if (call.signal.aborted) throw callAborted(call.signal, 'observe');
     registry.publish(capture, walked.homes);
     snapshot = {

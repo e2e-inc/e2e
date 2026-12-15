@@ -4,7 +4,7 @@
  * downloaded on the first recording.
  */
 
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -38,13 +38,51 @@ function cachedFfmpeg(env: Env): string {
   return path.join(cacheDirectory(env), `ffmpeg-${BUILD}`, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
 }
 
-/** `ffmpeg` on the PATH when it encodes VP9, else null; probed once. */
-let systemFfmpeg: string | null | undefined;
+interface Probe {
+  readonly controller: AbortController;
+  readonly result: Promise<boolean>;
+  waiters: number;
+}
 
-/** Whether this executable provides the encoder we need. */
-function encodesVp9(executable: string): boolean {
-  const result = spawnSync(executable, ['-hide_banner', '-encoders'], { encoding: 'utf8', timeout: 10_000 });
-  return result.status === 0 && result.stdout.includes('libvpx-vp9');
+let probe: Probe | undefined;
+
+/** Checks the system encoder without blocking browser events while ffmpeg starts. */
+function encodesVp9(signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    const child = spawn('ffmpeg', ['-hide_banner', '-encoders'], {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]), killSignal: 'SIGKILL',
+      stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
+    });
+    const encoder = 'libvpx-vp9';
+    let tail = '';
+    let found = false;
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      if (found) return;
+      const text = tail + chunk;
+      found = text.includes(encoder);
+      tail = text.slice(1 - encoder.length);
+    });
+    child.once('error', () => resolve(false));
+    child.once('close', (code) => resolve(code === 0 && found));
+  });
+}
+
+/** Cache a completed probe, but cancel an abandoned probe so the next caller can retry. */
+async function systemFfmpeg(signal: AbortSignal): Promise<boolean> {
+  if (!probe) {
+    const controller = new AbortController();
+    probe = { controller, result: encodesVp9(controller.signal), waiters: 0 };
+  }
+  const active = probe;
+  active.waiters++;
+  try {
+    return await raceAbort(active.result, signal, 'checking ffmpeg');
+  } finally {
+    if (--active.waiters === 0 && signal.aborted) {
+      probe = undefined;
+      active.controller.abort();
+    }
+  }
 }
 
 interface Download {
@@ -57,18 +95,20 @@ const downloads = new Map<string, Download>();
 
 /** Shares a cache fill across workers until its last owner disposes. */
 export class Ffmpeg {
-  private disposed = false;
+  private readonly lifetime = new AbortController();
 
   /** A canceled recording stops waiting without interrupting other recordings. */
   async ensure(env: Env, signal: AbortSignal): Promise<string> {
     signal.throwIfAborted();
-    if (this.disposed) throw new EngineError('INVALID_STATE', 'the worker was disposed', { retryable: false });
+    if (this.lifetime.signal.aborted) throw new EngineError('INVALID_STATE', 'the worker was disposed', { retryable: false });
     const configured = env['E2E_FFMPEG_PATH'];
     if (configured !== undefined && configured !== '') return configured;
     const cached = cachedFfmpeg(env);
     if (existsSync(cached)) return cached;
-    if (systemFfmpeg === undefined) systemFfmpeg = encodesVp9('ffmpeg') ? 'ffmpeg' : null;
-    if (systemFfmpeg !== null) return systemFfmpeg;
+    const active = AbortSignal.any([signal, this.lifetime.signal]);
+    const available = await systemFfmpeg(active);
+    active.throwIfAborted();
+    if (available) return 'ffmpeg';
     // Windows on Arm runs the x64 build.
     const platform = process.platform === 'win32' ? 'win32-x64' : `${process.platform}-${process.arch}`;
     const sha256 = SHA256[platform];
@@ -85,12 +125,12 @@ export class Ffmpeg {
       downloads.set(cached, pending);
     }
     pending.owners.add(this);
-    return raceAbort(pending.result, signal, 'downloading ffmpeg');
+    return raceAbort(pending.result, active, 'downloading ffmpeg');
   }
 
   /** Cancels only downloads no other worker still owns. */
   dispose(): void {
-    this.disposed = true;
+    this.lifetime.abort();
     for (const [cached, pending] of downloads) {
       if (pending.owners.delete(this) && !pending.owners.size) {
         downloads.delete(cached);

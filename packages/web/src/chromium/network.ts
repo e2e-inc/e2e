@@ -53,6 +53,7 @@ interface InFlight {
 }
 
 interface SessionState {
+  readonly worker: boolean;
   readonly requests: Map<string, InFlight>;
   readonly paused: Map<string, Interception>;
   readonly redirects: Map<string, { headers: HeadersMap; replace: boolean }>;
@@ -74,12 +75,20 @@ interface Candidate<T> {
 type Listener<T> = (request: WebRequest, make: (signal: AbortSignal) => Candidate<T>) => void;
 
 const MIME: Record<string, string> = {
-  '.html': 'text/html', '.htm': 'text/html', '.txt': 'text/plain', '.csv': 'text/csv', '.css': 'text/css',
-  '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.xml': 'application/xml',
+  '.html': 'text/html', '.htm': 'text/html', '.xhtml': 'application/xhtml+xml', '.xml': 'application/xml',
+  '.txt': 'text/plain', '.csv': 'text/csv', '.ics': 'text/calendar', '.md': 'text/markdown', '.css': 'text/css',
+  '.js': 'text/javascript', '.mjs': 'text/javascript', '.cjs': 'text/javascript', '.wasm': 'application/wasm',
+  '.json': 'application/json', '.map': 'application/json', '.webmanifest': 'application/manifest+json',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.gif': 'image/gif',
-  '.ico': 'image/x-icon', '.webp': 'image/webp', '.avif': 'image/avif', '.pdf': 'application/pdf', '.zip': 'application/zip',
-  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.wasm': 'application/wasm', '.mp4': 'video/mp4',
-  '.mp3': 'audio/mpeg', '.webm': 'video/webm', '.wav': 'audio/wav', '.webmanifest': 'application/manifest+json',
+  '.ico': 'image/x-icon', '.webp': 'image/webp', '.avif': 'image/avif', '.bmp': 'image/bmp', '.tiff': 'image/tiff', '.tif': 'image/tiff',
+  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf', '.eot': 'application/vnd.ms-fontobject',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.ogv': 'video/ogg', '.mov': 'video/quicktime', '.vtt': 'text/vtt',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.m4a': 'audio/mp4', '.flac': 'audio/flac',
+  '.pdf': 'application/pdf', '.zip': 'application/zip', '.gz': 'application/gzip', '.tar': 'application/x-tar',
+  '.doc': 'application/msword', '.xls': 'application/vnd.ms-excel', '.ppt': 'application/vnd.ms-powerpoint',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 };
 
 /** Converts a request to the public view before any route overrides apply. */
@@ -273,10 +282,10 @@ export class CdpNetworkManager {
   }
 
   /** Installs listeners before enabling delivery, including when a popup is paused on startup. */
-  async attachSession(session: Session): Promise<void> {
+  async attachSession(session: Session, type: 'page' | 'worker' = 'page'): Promise<void> {
     if (this.sessions.has(session)) return;
     const state: SessionState = {
-      requests: new Map(), paused: new Map(), redirects: new Map(), fetchIds: new Map(), authAttempts: new Set(),
+      worker: type === 'worker', requests: new Map(), paused: new Map(), redirects: new Map(), fetchIds: new Map(), authAttempts: new Set(),
       off: [], intercepting: false, bypassing: false, cacheDisabled: false,
     };
     this.sessions.set(session, state);
@@ -291,11 +300,11 @@ export class CdpNetworkManager {
         if (this.requests.has(listener)) listener(sent.request, () => ({ view: sent.request }));
       }
     };
-    // An out-of-process iframe's navigation starts on the parent and can finish on the child.
-    const ownerOf = (id: string) => {
-      if (state.requests.has(id)) return state;
+    // A worker reports Network events while its parent handles Fetch. Frame navigations can switch sessions too.
+    const ownerOf = (id: string, field: 'requests' | 'fetchIds' = 'requests') => {
+      if (state[field].has(id)) return state;
       for (const candidate of this.sessions.values()) {
-        if (candidate.requests.has(id)) return candidate;
+        if (candidate[field].has(id)) return candidate;
       }
       return state;
     };
@@ -304,6 +313,7 @@ export class CdpNetworkManager {
       const sent = owner.requests.get(id);
       if (sent) announce(sent);
       sent?.finish?.(failure ?? session);
+      if (owner.worker) forgetRequest(ownerOf(id, 'fetchIds'), id);
       forgetRequest(owner, id);
       if (owner !== state) forgetRequest(state, id);
     };
@@ -321,8 +331,9 @@ export class CdpNetworkManager {
         const sent: InFlight = { request: view, redirected: redirectResponse !== undefined, waiting: [...this.requests] };
         state.requests.set(requestId, sent);
         // Only Fetch carries cookies added by the browser. Either event can arrive first.
-        const paused = state.paused.get(requestId);
-        state.paused.delete(requestId);
+        const fetchState = state.worker && state.intercepting ? ownerOf(requestId, 'fetchIds') : state;
+        const paused = fetchState.paused.get(requestId);
+        fetchState.paused.delete(requestId);
         if (paused || !state.intercepting || !/^https?:/.test(view.url)) announce(sent, paused);
       }),
       session.on('Network.responseReceived', ({ requestId, response }) => {
@@ -338,7 +349,7 @@ export class CdpNetworkManager {
         const paused: Interception = { request: requestView(event.request) };
         const preflight = this.routes.length > 0 && paused.request.method === 'OPTIONS' && !!paused.request.headers['access-control-request-method'];
         if (event.networkId && !preflight) {
-          const sent = state.requests.get(event.networkId);
+          const sent = ownerOf(event.networkId).requests.get(event.networkId);
           if (sent?.waiting) announce(sent, paused);
           else state.paused.set(event.networkId, paused);
           const earlier = state.fetchIds.get(event.networkId);
@@ -360,7 +371,7 @@ export class CdpNetworkManager {
     try {
       await Promise.all([
         this.configure(session, state), this.emulate(session),
-        ...(this.headers === undefined ? [] : [this.blockRegistration(session, state)]),
+        ...(type === 'page' && this.headers !== undefined ? [this.blockRegistration(session, state)] : []),
       ]);
       state.off.push(session.onDetach(() => void this.detachSession(session).catch(() => undefined)));
     } catch (cause) {
@@ -393,6 +404,12 @@ export class CdpNetworkManager {
     this.sessions.delete(session);
     for (const remove of state.off) remove();
     for (const request of state.requests.values()) request.finish?.('session detached');
+    if (state.worker) {
+      for (const id of state.requests.keys()) {
+        for (const parent of this.sessions.values()) if (parent.fetchIds.has(id)) forgetRequest(parent, id);
+      }
+      return;
+    }
     state.requests.clear();
     state.paused.clear();
     state.redirects.clear();
@@ -479,6 +496,11 @@ export class CdpNetworkManager {
     const bypass = !detach && (this.routes.length > 0 || this.headers !== undefined);
     const handleAuthRequests = !detach && this.settings.basicAuth !== undefined;
     const intercept = bypass || handleAuthRequests;
+    // Dedicated workers inherit interception and connectivity from the page and cannot configure either directly.
+    if (state.worker) {
+      state.intercepting = intercept;
+      return Promise.resolve();
+    }
     const apply = async () => {
       const changes: Promise<void>[] = [];
       if (state.cacheDisabled !== bypass) {
@@ -507,6 +529,7 @@ export class CdpNetworkManager {
 
   /** Applies the network state to one page or frame. */
   private emulate(session: Session, offline = this.offline): Promise<void> {
+    if (this.sessions.get(session)?.worker) return Promise.resolve();
     return session.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   }
 
@@ -556,7 +579,15 @@ export class CdpNetworkManager {
     const responseHeaders = Object.fromEntries(result.headers);
     const setCookies = result.headers.getSetCookie();
     if (setCookies.length) responseHeaders['set-cookie'] = setCookies.join('\n');
-    const body = await readResponseBody('route.fetch', async () => Buffer.from(await result.arrayBuffer()));
+    const body = await readResponseBody('route.fetch', async () => {
+      const bytes = Buffer.from(await result.arrayBuffer());
+      // Node fetch decodes the body but keeps the upstream representation headers.
+      if (result.headers.has('content-encoding')) {
+        delete responseHeaders['content-encoding'];
+        responseHeaders['content-length'] = String(bytes.byteLength);
+      }
+      return bytes;
+    });
     return webResponse(result.url, result.status, responseHeaders, body);
   }
 

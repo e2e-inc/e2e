@@ -64,7 +64,55 @@ const PAGES: Readonly<Record<string, string>> = {
   '/two-frames': `<!doctype html><body><iframe id="a" srcdoc="<input id=f value=alpha><script>Object.defineProperty(document, 'activeElement', { get: () => document.querySelector('#f') });</script>"></iframe><iframe id="b" srcdoc="<input id=f value=beta>"></iframe></body>`,
   // A body with no height of its own: everything in it is positioned or a script.
   '/script-text': '<!doctype html><body><div style="position:fixed;top:0;left:0">Shown text</div><script>window.x = "HYDRATION_TOKEN"</script></body>',
+  // A frame with a frame of its own, which leaves with its document when the outer one loads another.
+  '/nests': '<!doctype html><body><iframe id="outer" src="/nested" style="width:300px;height:120px"></iframe></body>',
+  '/nested': '<!doctype html><body><p>Nested</p><iframe srcdoc="<p>Deep</p>" style="width:100px;height:40px"></iframe></body>',
+  // The button is mounted anew the first time the pointer arrives over it, as a component that renders its hover state does.
+  '/remounts': `<!doctype html><body><button id="b" onclick="globalThis.taps += 1">Save</button><script>
+    globalThis.taps = 0;
+    document.addEventListener('mouseover', (event) => {
+      const old = event.target.closest('button');
+      if (old === null || old.dataset.fresh !== undefined) return;
+      const fresh = old.cloneNode(true);
+      fresh.dataset.fresh = '';
+      old.replaceWith(fresh);
+    }, true);
+  </script></body>`,
+  // Both frames are scaled by an ancestor, not by a transform of their own.
+  '/scaled-frames': `<!doctype html><body style="margin:0"><div style="transform:scale(0.5);transform-origin:0 0;margin-left:100px">
+    <iframe id="near" srcdoc="<body style='margin:0'><button style='position:absolute;left:150px;top:100px;width:80px;height:40px' onclick=&quot;this.textContent='Clicked'&quot;>Deep</button></body>" style="display:block;width:400px;height:300px;border:0"></iframe>
+    <iframe id="far" src="OTHER_SITE/scaled-inner" style="display:block;width:400px;height:300px;border:0"></iframe>
+  </div></body>`,
+  '/scaled-inner': `<!doctype html><body style="margin:0"><button style="position:absolute;left:150px;top:100px;width:80px;height:40px" onclick="this.textContent='Clicked'">Deep</button></body>`,
+  '/upload': '<!doctype html><body><input id="u" type="file"></body>',
+  // A closed shadow root the parser made: no script attached it, so nothing recorded it.
+  '/declared-closed': '<!doctype html><body><div><template shadowrootmode="closed"><input type="password" value="hunter2"></template></div></body>',
+  '/attached-closed': `<!doctype html><body><div id="host"></div><script>
+    document.querySelector('#host').attachShadow({ mode: 'closed' }).innerHTML = '<input type="password" value="hunter2">';
+  </script></body>`,
+  // The frame is resized for one rendering once every mask is in it, and put back. Its field is pinned to a corner in
+  // the first, so the narrower layout leaves it under its mask, and floats to the far edge in the others. The last is
+  // the one pixel Chromium itself makes the view for a moment before a capture past the viewport.
+  '/frame-resizes': `<!doctype html><body><iframe srcdoc="<input type=password value=hunter2 style='position:absolute;left:0;top:0'>${resizes('150px', '100px')}" style="width:300px;height:100px"></iframe></body>`,
+  '/frame-reflows': `<!doctype html><body><iframe srcdoc="<input type=password value=hunter2 style='float:right'>${resizes('150px', '100px')}" style="width:300px;height:100px"></iframe></body>`,
+  '/frame-one-pixel': `<!doctype html><body><iframe srcdoc="<input type=password value=hunter2 style='float:right'>${resizes('1px', '1px')}" style="width:300px;height:100px"></iframe></body>`,
 };
+
+/** A script for a frame's `srcdoc`: sizes the frame once the watch's probe and both worlds' masks are in its document, and puts it back after that layout was rendered. */
+function resizes(width: string, height: string): string {
+  return `<script>
+    const added = new MutationObserver(() => {
+      if (document.documentElement.childElementCount < 5) return;
+      added.disconnect();
+      Object.assign(frameElement.style, { width: '${width}', height: '${height}' });
+      new ResizeObserver((entries, sized) => {
+        sized.disconnect();
+        setTimeout(() => Object.assign(frameElement.style, { width: '300px', height: '100px' }), 0);
+      }).observe(document.documentElement);
+    });
+    added.observe(document.documentElement, { childList: true });
+  </script>`.replaceAll('"', '&quot;');
+}
 
 let server: Server;
 let browser: LaunchedChromium;
@@ -100,7 +148,8 @@ beforeAll(async () => {
   server = createServer((request, response) => {
     const { port } = server.address() as AddressInfo;
     response.setHeader('content-type', 'text/html');
-    const own = PAGES[request.url ?? ''];
+    // The same server under another host name is another site, so its frames run out of process.
+    const own = PAGES[request.url ?? '']?.replaceAll('OTHER_SITE', `http://localhost:${port}`);
     response.end(own ?? (request.url === '/remote' ? REMOTE : MAIN.replace('REMOTE', `http://localhost:${port}/remote`)));
   });
   server.listen(0, '127.0.0.1');
@@ -334,7 +383,128 @@ describe('CdpPage regressions on real Chromium', () => {
   it('withholds a capture past the viewport during which the viewport scrolled', async () => {
     const own = await tab('/scrolls');
     try {
-      await expect(captureScreenshot(own, { fullPage: true }, call())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('resized or scrolled') });
+      await expect(captureScreenshot(own, { fullPage: true }, call())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('the page scrolled') });
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('captures past the viewport through a resize that left every secure field under its mask, and withholds one that did not', async () => {
+    const held = await tab('/frame-resizes');
+    try {
+      await expect.poll(() => held.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
+      const full = await captureScreenshot(held, { fullPage: true }, call());
+      expect(full.size).toBeGreaterThan(0);
+      // The frame did narrow under the capture, and is as wide as it was.
+      expect(await held.evaluateMainWorld<string>(held.mainFrame, 'document.querySelector("iframe").style.width')).toBe('300px');
+    } finally {
+      await held.close();
+    }
+    const moved = await tab('/frame-reflows');
+    try {
+      await expect.poll(() => moved.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
+      await expect(captureScreenshot(moved, { fullPage: true }, call())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('away from its mask') });
+    } finally {
+      await moved.close();
+    }
+  });
+
+  it('captures past the viewport through the single pixel Chromium sizes the view to before it', async () => {
+    const own = await tab('/frame-one-pixel');
+    try {
+      await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
+      // No field is where its mask is in that layout, and none of it is in the picture.
+      const full = await captureScreenshot(own, { fullPage: true }, call());
+      expect(full.size).toBeGreaterThan(0);
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, 'document.querySelector("iframe").style.width')).toBe('300px');
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('withholds a capture of a password field in a closed shadow root the markup declared, and masks one a script attached', async () => {
+    const declared = await tab('/declared-closed');
+    try {
+      await expect(captureScreenshot(declared, {}, call())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('closed shadow root') });
+      const settings: ReadSettings = { testIdAttribute: 'data-testid', site: origin, base64Transfer: true };
+      const observed = await observePage(declared, registry, settings, { pixels: true }, call());
+      expect(observed.pixels).toBeUndefined();
+    } finally {
+      await declared.close();
+    }
+    const attached = await tab('/attached-closed');
+    try {
+      const blob = await captureScreenshot(attached, {}, call());
+      expect(blob.size).toBeGreaterThan(0);
+    } finally {
+      await attached.close();
+    }
+  });
+
+  it('forgets the frames inside a frame that loaded another document, with no word that they detached', async () => {
+    const own = await tab('/nests');
+    try {
+      await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(3);
+      // Chromium reports each of them detached. A report that never arrives must not leave its frame behind.
+      const emit = own.session.emit.bind(own.session);
+      own.session.emit = (event, params) => {
+        if (event !== 'Page.frameDetached') emit(event, params);
+      };
+      await own.evaluateMainWorld<void>(own.mainFrame, `document.querySelector('#outer').src = '/plain'`);
+      await expect.poll(() => own.frames().find((frame) => frame.frameId !== own.mainFrame && frame.url === `${origin}/plain`)?.mainWorldId).toBeDefined();
+      expect(own.frames()).toHaveLength(2);
+      const blob = await captureScreenshot(own, {}, call());
+      expect(blob.size).toBeGreaterThan(0);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('fails a tap as stale when the pointer\'s arrival remounts the button, and taps the new one', async () => {
+    const own = await tab('/remounts');
+    const taps = (): Promise<number> => own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.taps');
+    try {
+      const first = await onlyNode(own, '#b');
+      await expect(performOnNode(own, registry, first.ref, { kind: 'tap' }, call())).rejects.toMatchObject({ code: 'NODE_STALE' });
+      // Nothing was pressed on whatever took the button's place.
+      expect(await taps()).toBe(0);
+      await performOnNode(own, registry, (await onlyNode(own, '#b')).ref, { kind: 'tap' }, call());
+      expect(await taps()).toBe(1);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('taps inside frames an ancestor scales, in process and out of it', async () => {
+    const own = await tab('/scaled-frames');
+    try {
+      await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(3);
+      for (const frame of ['#near', '#far']) {
+        const [button] = await nodesOn(own, frameNode(frame, role('button', 'Deep')));
+        await performOnNode(own, registry, button!.ref, { kind: 'tap' }, call());
+        await expect.poll(async () => (await nodesOn(own, frameNode(frame, role('button', 'Clicked')))).length).toBe(1);
+      }
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('carries the files of a browser on another machine in the call, never as paths', async () => {
+    const own = await tab('/upload');
+    try {
+      const methods: string[] = [];
+      const send = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
+      own.session.send = ((method: string, params?: unknown) => {
+        methods.push(method);
+        return send(method, params);
+      }) as typeof own.session.send;
+      const file = path.join(mkdtempSync(path.join(os.tmpdir(), 'e2e-upload-')), 'notes.txt');
+      writeFileSync(file, 'carried');
+      await performOnNode(own, registry, (await onlyNode(own, '#u')).ref, { kind: 'setInputFiles', paths: [file] }, call(), { remote: true });
+      expect(await own.evaluateMainWorld<string[]>(own.mainFrame, `(async () => { const [file] = document.querySelector('#u').files; return [file.name, file.type, await file.text()]; })()`)).toEqual(['notes.txt', 'text/plain', 'carried']);
+      // A path means nothing to a browser that does not share this machine's files.
+      expect(methods).not.toContain('DOM.setFileInputFiles');
+      await expect(performOnNode(own, registry, (await onlyNode(own, '#u')).ref, { kind: 'setInputFiles', paths: ['/no/such/file'] }, call(), { remote: true })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     } finally {
       await own.close();
     }

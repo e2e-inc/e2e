@@ -21,6 +21,7 @@ interface Encoded {
   e?: { n: string; m: string; s: string };
   r?: { p: string; f: string };
   ab?: { b: string };
+  blob?: { b: string; type: string; file?: { name: string; lastModified: number } };
   ta?: { k: string; b: string };
   a?: unknown[];
   o?: { k: string; v: unknown }[];
@@ -41,6 +42,7 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
     return btoa(text);
   };
   const buffer = (encoded: string) => Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0)).buffer;
+  const readBlobs: (() => Promise<void>)[] = [];
   const pack = (name: 'key' | 'value', data: unknown) => {
     const refs = new Map<object, number>();
     let plain = true;
@@ -65,6 +67,15 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
         }
         const id = refs.size + 1;
         refs.set(item, id);
+        if (item instanceof Blob) {
+          const blob = {
+            b: '', type: item.type,
+            ...(item instanceof File ? { file: { name: item.name, lastModified: item.lastModified } } : {}),
+          };
+          // Assign reference ids synchronously, then read the bytes after walking the records.
+          readBlobs.push(async () => { blob.b = base64(new Uint8Array(await item.arrayBuffer())); });
+          return { id, blob };
+        }
         if (Array.isArray(item)) return { id, a: item.map(encode) };
         if (object) {
           return { id, o: Object.entries(item).map(([k, value]) => ({ k, v: encode(value) })) };
@@ -100,6 +111,13 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
         return new ArrayType(buffer(tag.ta.b));
       }
       const id = tag.id ?? 0;
+      if (tag.blob) {
+        const { b, type, file } = tag.blob;
+        const bytes = buffer(b);
+        const blob = file ? new File([bytes], file.name, { type, lastModified: file.lastModified }) : new Blob([bytes], { type });
+        refs.set(id, blob);
+        return blob;
+      }
       if (tag.a) {
         const array: unknown[] = [];
         refs.set(id, array);
@@ -194,6 +212,7 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
       db.close();
     }
   }
+  await Promise.all(readBlobs.map((read) => read()));
   const entries = Object.keys(localStorage).filter((name) => !name.startsWith('__pwCoverage.'))
     .map((name) => ({ name, value: localStorage.getItem(name)! }));
   return { origin, localStorage: entries, indexedDB: databases };
@@ -251,7 +270,7 @@ export async function exportStorageState(
     const url = URL.parse(frame.url);
     if (url && (url.protocol === 'http:' || url.protocol === 'https:') && frame.securityOrigin !== '://') {
       const { storageKey } = await session.send('Storage.getStorageKeyForFrame', { frameId: frame.id });
-      if (storageKey === `${url.origin}/` || !frames.has(url.origin)) frames.set(url.origin, { session, id: frame.id });
+      if (storageKey === `${url.origin}/`) frames.set(url.origin, { session, id: frame.id });
     }
     for (const child of childFrames ?? []) await visit(session, child);
   };

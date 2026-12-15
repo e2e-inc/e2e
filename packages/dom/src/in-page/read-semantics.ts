@@ -9,6 +9,15 @@
 import type { FrameInset, RawNodeData, RawObservation, RawObservedNode, SemanticMode, SemanticResult } from '../read-node.ts';
 
 /**
+ * What an `all` read adds to an editing host's node when its tag's role is
+ * not the textbox the tree lists it as: that role, and the name and level it
+ * reads with, for an engine whose role queries answer from the read.
+ */
+interface AriaRead {
+  ariaRead?: { role: string; name: string | null; level: number | null };
+}
+
+/**
  * Serialized into the page by the engine. Must stay self-contained: no outer
  * captures beyond its two arguments.
  *
@@ -1145,7 +1154,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return fits && !isHidden(parent);
   });
 
-  const accessibleName = memoized((el: Element): string | null => {
+  /** The element's accessible name when it reads as `role`. */
+  const nameAs = (el: Element, role: string | null): string | null => {
     // accname reads a labelledby reference (2B) before the element's own aria-label (2C).
     const referenced = referencedNamesOf(el, nameWalk([], true));
     if (referenced !== null) return referenced.join(' ');
@@ -1170,7 +1180,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (el.type === 'submit') return 'Submit';
       if (el.type === 'reset') return 'Reset';
     }
-    const role = implicitRole(el);
     if (role !== null && NAME_FROM_CONTENT_ROLES.has(role)) {
       const text = nameTextOf(el, true, el, ACCNAME_CONTENT_ROLES.has(role));
       if (text !== '') return text;
@@ -1179,7 +1188,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (title !== null && title.trim() !== '') return title.trim();
     // HTML-AAM names an unlabeled text control by its placeholder, after the
     // title: a bare search box is `textbox "Search…"`, not an anonymous field.
-    if (isPlaceholderNamed(el)) {
+    if (isPlaceholderNamed(el, role)) {
       const placeholder = el.getAttribute('placeholder');
       if (placeholder !== null && placeholder.trim() !== '') return placeholder.trim();
       const ariaPlaceholder = el.getAttribute('aria-placeholder');
@@ -1187,17 +1196,18 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (isEditingHost(el)) return editorPlaceholderOf(el);
     }
     return null;
-  });
+  };
+
+  const accessibleName = memoized((el: Element): string | null => nameAs(el, implicitRole(el)));
 
   /**
    * The controls a placeholder may name: text-like inputs and textareas
    * (HTML-AAM 4.1.1), and the textbox and searchbox roles `aria-placeholder`
    * applies to, an editing host among them.
    */
-  const isPlaceholderNamed = (el: Element): boolean => {
+  const isPlaceholderNamed = (el: Element, role: string | null): boolean => {
     if (el instanceof HTMLTextAreaElement) return true;
     if (el instanceof HTMLInputElement) return PLACEHOLDER_NAMED_INPUT_TYPES.indexOf(el.type) !== -1;
-    const role = implicitRole(el);
     return role === 'textbox' || role === 'searchbox';
   };
 
@@ -1944,6 +1954,16 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return (el.textContent ?? '').trim() === '';
   };
 
+  /** The level of an element that reads as `role`, for the roles `aria-level` applies to, as Playwright's role selector reads one, which web()'s role queries run on; null for any other. */
+  const levelOf = (el: Element, tag: string, role: string | null): number | null => {
+    if (role !== 'heading' && role !== 'listitem' && role !== 'row' && role !== 'treeitem') return null;
+    // A heading tag's own level wins over `aria-level`.
+    if (role === 'heading' && /^h[1-6]$/.test(tag)) return Number(tag.slice(1));
+    const ariaLevel = Number.parseInt(el.getAttribute('aria-level') ?? '', 10);
+    // A role="heading" with no aria-level has no level a query can ask for, as in Playwright's role selector.
+    return Number.isInteger(ariaLevel) && ariaLevel > 0 ? ariaLevel : null;
+  };
+
   const describe = (el: Element, style = styleOf(el)): RawNodeData => {
     const tag = el.tagName.toLowerCase();
     const autocomplete = (el.getAttribute('autocomplete') ?? '').toLowerCase();
@@ -2057,15 +2077,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const borderLeft = Number.parseFloat(style?.borderLeftWidth ?? '') || 0;
     const borderTop = Number.parseFloat(style?.borderTopWidth ?? '') || 0;
     const role = isDocumentRoot ? 'document' : roleOf(el, tag);
-    let level: number | null = null;
-    // The roles `aria-level` applies to, read as Playwright's role selector reads a level, which web()'s role queries run on.
-    if (role === 'heading' || role === 'listitem' || role === 'row' || role === 'treeitem') {
-      const ariaLevel = Number.parseInt(el.getAttribute('aria-level') ?? '', 10);
-      // A heading tag's own level wins over `aria-level`.
-      if (role === 'heading' && /^h[1-6]$/.test(tag)) level = Number(tag.slice(1));
-      // A role="heading" with no aria-level has no level a query can ask for, as in Playwright's role selector.
-      else if (Number.isInteger(ariaLevel) && ariaLevel > 0) level = ariaLevel;
-    }
+    const level = levelOf(el, tag, role);
 
     return {
       role,
@@ -2204,10 +2216,20 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   if (options.mode.kind === 'all') {
     const { keep } = options;
     const { filter, countSkipped = false } = options.mode;
-    /** Marks what a role query reads of a listed node beside its states: whether it is out of the accessibility tree, and whether it is mixed. */
-    const markRoleRead = (node: RawObservedNode, el: Element, ariaHidden: boolean): void => {
+    /**
+     * Marks what a role query reads of a listed node beside its states: whether
+     * it is out of the accessibility tree, whether it is mixed, and for an
+     * editing host its tag's role with the name and level that role reads
+     * (`ariaRead`), which Playwright's role selector finds it by though the
+     * tree lists it as a textbox.
+     */
+    const markRoleRead = (node: RawObservedNode & AriaRead, el: Element, ariaHidden: boolean): void => {
       if (ariaHidden || (isHidden(el) && isHiddenForAria(el))) node.ariaHidden = true;
       if (isMixed(el, node.role)) node.mixed = true;
+      if (!isEditingHost(el)) return;
+      const role = ariaRoleOf(el);
+      if (role === null || role === node.role) return;
+      node.ariaRead = { role, name: reportedName(el, nameAs(el, role)), level: levelOf(el, el.tagName.toLowerCase(), role) };
     };
     if (filter !== undefined) {
       // Candidate-filtered locator read: skips getComputedStyle, describe, and
@@ -2230,7 +2252,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           case 'role': {
             if (!listed) return false;
             const implicit = implicitRole(el);
-            if (implicit !== null) return implicit === filter.role;
+            // An editing host is a candidate for its tag's role too.
+            if (implicit !== null) return implicit === filter.role || (isEditingHost(el) && ariaRoleOf(el) === filter.role);
             if (tag === 'iframe') return filter.role === 'iframe';
             return filter.role === 'box' && isVisibleEmptyBox(el);
           }

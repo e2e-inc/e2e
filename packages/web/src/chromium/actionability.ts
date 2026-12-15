@@ -28,9 +28,10 @@ export interface NodeTarget {
   readonly deadline: Deadline;
 }
 
-/** Where a pointer action goes: the point in the page's viewport, and the element's own box in its document (null when only a label draws it). */
+/** Where a pointer action goes: the point in the page's viewport, the same point in the viewport of the element's own document, and the element's own box there (null when only a label draws it). */
 export interface ActionableTarget {
   readonly point: ViewportPoint;
+  readonly local: ViewportPoint;
   readonly ownBox: Box | null;
 }
 
@@ -135,12 +136,14 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
       covered = checked.covered === true;
       return checked.reason;
     }
-    const placed = await toPage(target.page, target.frameId, checked.point);
+    // The frames on the way are measured over the protocol: one that does not answer must not outlast the wait.
+    const placed = await beforeDeadline(target, toPage(target.page, target.frameId, checked.point));
+    if (placed === ENDED) return reason;
     if (!placed.hit) {
       covered = true;
       return 'the frame it is in is hidden, or something covers the frame there';
     }
-    return { point: whole(placed.point), ownBox: checked.ownBox };
+    return { point: whole(placed.point), local: checked.point, ownBox: checked.ownBox };
   };
   await pollCondition({
     deadline: target.deadline,
@@ -159,6 +162,23 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
   });
   if (found === undefined) throw notActionable(`the element cannot take the action: ${reason}`);
   return found;
+}
+
+/**
+ * Checks, once the pointer rests on the point `actionableTarget` found, that
+ * a press there still reaches the node: an app that remounts, moves, or
+ * covers its target as the pointer enters it has another element at the point
+ * by then. Stale when it does not, so the node is located again before
+ * anything is pressed.
+ */
+export async function confirmUnderPointer(target: NodeTarget, found: ActionableTarget): Promise<void> {
+  // A node that left its document fails the read as a stale one.
+  const hit = await op(target, 'hitTest', found.local.x, found.local.y);
+  if (!hit.ok) throw stale(`the element moved or was covered as the pointer reached it: ${hit.reason}`);
+  if (target.frameId === target.page.mainFrame) return;
+  const placed = await toPage(target.page, target.frameId, found.local);
+  const now = whole(placed.point);
+  if (!placed.hit || now.x !== found.point.x || now.y !== found.point.y) throw stale('the frame the element is in moved or was covered as the pointer reached it');
 }
 
 /** The point `actionableTarget` finds. */

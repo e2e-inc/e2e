@@ -294,7 +294,13 @@ export class Session {
   /** Delivers an event to the subscribers present at dispatch. */
   emit(event: string, params: unknown): void {
     const listeners = [...(this.listeners.get(event) ?? [])];
-    for (const handler of listeners) (handler as (params: unknown) => void)(params);
+    for (const handler of listeners) {
+      try {
+        (handler as (params: unknown) => void)(params);
+      } catch {
+        // A subscriber must not interrupt delivery to other listeners or the next protocol message.
+      }
+    }
   }
 
   /** Ends the session and releases listeners and pending event waits. */

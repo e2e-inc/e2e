@@ -4,15 +4,26 @@
  * and a character no US key types.
  */
 
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { webkit } from 'playwright-core';
 import { launch, prepare } from '@e2e-dev/core';
+import { missingBrowserLibraries } from '../../src/install.ts';
 import { ChromiumWorker } from '../../src/chromium/worker.ts';
 import { surfaceOf, web } from '../../src/engine.ts';
+
+let hasWebKit = existsSync(webkit.executablePath());
+if (hasWebKit && process.platform === 'linux') {
+  // WebKit can use a wrapper script, which ldd cannot inspect.
+  const missing = await missingBrowserLibraries('webkit', process.env, false);
+  const browser = missing.length === 0 ? await webkit.launch({ timeout: 10_000 }).catch(() => undefined) : undefined;
+  hasWebKit = browser !== undefined;
+  await browser?.close();
+}
 
 const TIMEOUT_MS = 1_500;
 
@@ -76,7 +87,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await bob.screen.evaluate(profile)).toEqual(defaults);
   });
 
-  it('exposes the live Playwright page and context until the client closes', async () => {
+  it.runIf(hasWebKit)('exposes the live Playwright page and context until the client closes', async () => {
     await using client = await launch(web({ browser: 'webkit' }), { app: { url } });
     await client.app.open();
     const live = surfaceOf(client)!;

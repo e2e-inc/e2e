@@ -20,7 +20,7 @@ import {
 import type { WebExtension } from '../fixtures.ts';
 import { missingLibrariesMessage } from '../host-libraries.ts';
 import { ConfiguredInitScripts } from '../init-scripts.ts';
-import { missingBrowserLibraries } from '../install.ts';
+import { installedExecutable, missingBrowserLibraries } from '../install.ts';
 import { contextSettings, isPersistent, type WebLaunchOptions } from '../options.ts';
 import { credentialOrigins } from '../protected-app.ts';
 import { WorkerLeases, type BrowserLease } from '../provider.ts';
@@ -180,8 +180,12 @@ export class ChromiumWorker implements EngineRuntime<WebExtension, WebLaunchOpti
       if (cause instanceof EngineError && (verb !== 'launch' || cause.code !== 'ENGINE_FAILURE' || cause.message.includes('web({ chromiumSandbox: false })'))) {
         throw cause;
       }
-      // The probe is the one await after the launch settled, so it stops with the signal too.
-      const missing = verb === 'launch' ? await missingBrowserLibraries(settings.browserName, process.env, this.headed, { signal }).catch(() => []) : [];
+      let missing: string[] = [];
+      if (verb === 'launch') {
+        // A headless launch falls back to the full build when the shell is absent.
+        const fullBuild = this.headed || !await installedExecutable(settings.browserName, process.env, false);
+        missing = await missingBrowserLibraries(settings.browserName, process.env, fullBuild, { signal }).catch(() => []);
+      }
       if (!missing.length && cause instanceof EngineError) throw cause;
       const reason = missing.length > 0 ? `${missingLibrariesMessage(settings.browserName, missing)}\nlaunch error: ${message(cause)}` : message(cause);
       throw new EngineError('ENGINE_FAILURE', `browser ${verb} failed: ${reason}`, { retryable: false, cause });

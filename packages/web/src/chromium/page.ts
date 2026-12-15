@@ -66,24 +66,52 @@ const CALL_REGISTRY_OP = `function (id, op, args) {
 
 /**
  * Page-side: where a point of an iframe's viewport is in its document's
- * viewport, through the iframe's own transform, and with `hitTest` whether a
- * click there reaches the iframe (it is shown and nothing covers it). The
- * transform maps the iframe's untransformed box about its origin; the box's
- * untransformed place is what its transformed bounds leave once the mapped
- * corners are taken away. A transform on an element around the iframe is not
- * followed.
+ * viewport, through the iframe's own transform and those of every element
+ * around it, and with `hitTest` whether a click there reaches the iframe (it
+ * is shown and nothing covers it). The iframe's own transform maps its
+ * untransformed box about its origin, and the linear part of each transform
+ * around it (a scale, a rotation, a skew; where it moves the box does not
+ * matter) maps the result on; the box's place is what its bounds on screen
+ * leave once the mapped corners are taken away. The `scale` and `rotate`
+ * properties count as `transform` does.
  */
 const FRAME_BOX = `function (x, y, hitTest) {
+  const matrixOf = (style) => {
+    if (typeof DOMMatrix !== 'function') return undefined;
+    const parts = [];
+    if (style.rotate && style.rotate !== 'none') {
+      const turn = style.rotate.split(' ');
+      parts.push(turn.length === 1 ? 'rotate(' + turn[0] + ')' : turn.length === 2 ? 'rotate' + turn[0].toUpperCase() + '(' + turn[1] + ')' : 'rotate3d(' + turn.join(',') + ')');
+    }
+    if (style.scale && style.scale !== 'none') {
+      const [sx, sy = sx, sz = '1'] = style.scale.split(' ');
+      parts.push('scale3d(' + sx + ',' + sy + ',' + sz + ')');
+    }
+    if (style.transform && style.transform !== 'none') parts.push(style.transform);
+    return parts.length === 0 ? undefined : new DOMMatrix(parts.join(' '));
+  };
   const style = getComputedStyle(this);
   const width = this.offsetWidth;
   const height = this.offsetHeight;
   const origin = style.transformOrigin.split(' ').map((part) => parseFloat(part) || 0);
-  const matrix = style.transform !== 'none' && typeof DOMMatrix === 'function' ? new DOMMatrix(style.transform) : undefined;
+  const matrix = matrixOf(style);
+  // The transforms around the iframe, outermost last: [a, b, c, d] maps (px, py) to (a * px + c * py, b * px + d * py).
+  let around = [1, 0, 0, 1];
+  const above = (element) => element.assignedSlot ?? element.parentElement ?? (element.getRootNode().host ?? null);
+  for (let at = above(this); at !== null; at = above(at)) {
+    const outer = matrixOf(getComputedStyle(at));
+    if (outer === undefined) continue;
+    const [a, b, c, d] = around;
+    around = [outer.a * a + outer.c * b, outer.b * a + outer.d * b, outer.a * c + outer.c * d, outer.b * c + outer.d * d];
+  }
   const map = (px, py) => {
-    if (matrix === undefined) return { x: px, y: py };
-    const at = matrix.transformPoint({ x: px - origin[0], y: py - origin[1], z: 0, w: 1 });
-    const w = at.w === 0 ? 1 : at.w;
-    return { x: at.x / w + origin[0], y: at.y / w + origin[1] };
+    let mapped = { x: px, y: py };
+    if (matrix !== undefined) {
+      const at = matrix.transformPoint({ x: px - origin[0], y: py - origin[1], z: 0, w: 1 });
+      const w = at.w === 0 ? 1 : at.w;
+      mapped = { x: at.x / w + origin[0], y: at.y / w + origin[1] };
+    }
+    return { x: around[0] * mapped.x + around[2] * mapped.y, y: around[1] * mapped.x + around[3] * mapped.y };
   };
   const corners = [map(0, 0), map(width, 0), map(0, height), map(width, height)];
   const bounds = this.getBoundingClientRect();
@@ -297,13 +325,64 @@ export function newObjectGroup(): string {
 /** The clock's install, skipped in a document an earlier clock script already installed it in. */
 const CLOCK_INSTALL = `if (!('__pwClock' in globalThis)) ${CLOCK_INIT_SCRIPT}`;
 
-/** The source of a clock script a new document runs: the clock, installed once per document, then each call, each in its own try. */
+/** Where a document keeps what its clock scripts replayed so far. */
+const CLOCK_REPLAY_KEY = 'e2e.clockReplay';
+
+/**
+ * Page-side: replays one clock call in a new document. The call was made at
+ * `at` (the runner's epoch milliseconds), and a clock that was running then
+ * has run on since: the time between the call before and this one is added
+ * ahead of it, and the time since this one after it, so a reload or a new
+ * tab finds the clock where the tabs already open have it, never back at
+ * its first install. A paused clock, or one with a fixed time, stays where
+ * the call left it. The time is read off the native `Date` the first clock
+ * script of the document kept, and nothing has a timer yet, so the clock is
+ * moved without firing any.
+ */
+const CLOCK_REPLAY = `function (call, at) {
+  const key = Symbol.for(${JSON.stringify(CLOCK_REPLAY_KEY)});
+  let replay = globalThis[key];
+  if (replay === undefined) {
+    const NativeDate = Date;
+    replay = { realNow: '__pwClock' in globalThis ? undefined : () => NativeDate.now(), at: undefined, ahead: 0, paused: false, fixed: false };
+    Object.defineProperty(globalThis, key, { value: replay });
+  }
+  ${CLOCK_INSTALL}
+  const controller = globalThis.__pwClock.controller;
+  const running = () => !replay.paused && !replay.fixed;
+  const shift = (ms) => { if (ms !== 0) controller.setSystemTime(controller.now() + ms); };
+  try {
+    // What the call before ran ahead to reach this moment comes back off: only the time up to this call passed before it.
+    if (running() && replay.at !== undefined) shift(Math.max(0, at - replay.at) - replay.ahead);
+    replay.ahead = 0;
+    replay.at = at;
+    if (call.method === 'resume') {
+      controller.resume();
+      replay.paused = false;
+    } else {
+      // The time added on the way can pass a pause a millisecond after its target: the clock pauses there, as it did.
+      if (call.method === 'pauseAt' && controller.now() > call.ms) controller.setSystemTime(call.ms);
+      // No timer is due yet, so a call that advances the clock has nothing to fire: it settles with nothing to report.
+      controller[call.method](call.ms)?.catch(() => {});
+      if (call.method === 'pauseAt') replay.paused = true;
+      if (call.method === 'install' || call.method === 'setFixedTime') replay.paused = false;
+      if (call.method !== 'fastForward' && call.method !== 'runFor') replay.fixed = call.method === 'setFixedTime';
+    }
+    if (running() && replay.realNow !== undefined) {
+      replay.ahead = Math.max(0, replay.realNow() - at);
+      shift(replay.ahead);
+    }
+  } catch {}
+}`;
+
+/**
+ * The source of a clock script a new document runs: the clock, installed
+ * once per document, then each call as it was made now, each in its own
+ * try, with the time a running clock has run since (`CLOCK_REPLAY`).
+ */
 export function clockScript(calls: readonly ClockCall[]): string {
-  const replay = calls.map((call) => {
-    const invoke = call.method === 'resume' ? 'resume()' : `${call.method}(${JSON.stringify(call.ms)})`;
-    return `try { globalThis.__pwClock.controller.${invoke}; } catch {}`;
-  });
-  return [CLOCK_INSTALL, ...replay].join('\n');
+  const at = Date.now();
+  return calls.map((call) => `(${CLOCK_REPLAY})(${JSON.stringify(call)}, ${at});`).join('\n');
 }
 
 export class CdpPage {
@@ -321,7 +400,10 @@ export class CdpPage {
   private readonly listeners = new Set<() => void>();
   private readonly closeHandlers = new Set<() => void>();
   private readonly crashHandlers = new Set<() => void>();
-  private readonly chooserHandlers = new Set<(chooser: FileChooser) => void>();
+  /** The waits for a file chooser, oldest first: each chooser the page opens answers one. */
+  private readonly chooserWaits: ((chooser: FileChooser) => void)[] = [];
+  /** The page's chooser-opened upload in progress, which the next one waits for. */
+  private chooserTurn: Promise<unknown> = Promise.resolve();
   private readonly initScripts: string[];
   private readonly runInitScriptsNow: boolean;
   private emulation: PageEmulation;
@@ -772,13 +854,17 @@ export class CdpPage {
    * reach the page's: through the content box of each iframe between them,
    * and each one's own transform, measured now. With `point`, `hit` says
    * whether a click there reaches every iframe on the way: each shown and
-   * uncovered. Undefined when a frame on the way is gone.
+   * uncovered. Undefined when the frame, or one on the way, is gone, or the
+   * way does not end at the main frame: the point is then no point of the
+   * page's viewport.
    */
   async frameOffset(frameId: string, point?: { readonly x: number; readonly y: number }): Promise<{ x: number; y: number; hit: boolean } | undefined> {
     const start = point ?? { x: 0, y: 0 };
     let at = start;
     let hit = true;
-    for (let frame = this.frameStates.get(frameId); frame !== undefined && frame.parentId !== undefined; ) {
+    let frame = this.frameStates.get(frameId);
+    if (frame === undefined) return undefined;
+    while (frame.parentId !== undefined) {
       const parent = this.frameStates.get(frame.parentId);
       if (parent === undefined) return undefined;
       const objectGroup = newObjectGroup();
@@ -796,9 +882,9 @@ export class CdpPage {
       }
       frame = parent;
     }
+    if (frame.frameId !== this.mainFrameId) return undefined;
     return { x: at.x - start.x, y: at.y - start.y, hit };
   }
-
 
   // --- navigation ---
 
@@ -1037,27 +1123,39 @@ export class CdpPage {
   // --- file choosers ---
 
   /**
-   * Runs `trigger` and answers the file chooser it opened, held back from
-   * the screen. Fails `NOT_ACTIONABLE` when none opens by `timeoutMs`.
+   * Runs `trigger`, then `use` with the file chooser it opened, held back
+   * from the screen. Fails `NOT_ACTIONABLE` when none opens by `timeoutMs`.
+   * A chooser names no click that opened it, so one such upload runs on the
+   * page at a time, through `use`: two that waited at once could each take
+   * the other's chooser. The next one waits no longer than this one's
+   * budget, so a reply that never comes holds up no later upload.
    */
-  async waitForFileChooser(trigger: () => Promise<void>, timeoutMs: number, signal?: AbortSignal): Promise<FileChooser> {
-    let opened: ((chooser: FileChooser) => void) | undefined;
-    const chooser = new Promise<FileChooser>((resolve) => {
-      opened = resolve;
-    });
-    const handler = (found: FileChooser): void => opened?.(found);
-    this.chooserHandlers.add(handler);
-    try {
-      await trigger();
-      return await this.raceWait(chooser, Math.max(1, timeoutMs), signal, 'file chooser').catch((cause: unknown) => {
-        if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
-          throw new EngineError('NOT_ACTIONABLE', 'upload clicked the control but it opened no file chooser', { retryable: false, cause });
-        }
-        throw cause;
+  withFileChooser<T>(trigger: () => Promise<void>, use: (chooser: FileChooser) => Promise<T>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
+    const deadline = Date.now() + timeoutMs;
+    const run = async (): Promise<T> => {
+      if (signal?.aborted) throw callAborted(signal, 'file chooser');
+      let opened!: (chooser: FileChooser) => void;
+      const chooser = new Promise<FileChooser>((resolve) => {
+        opened = resolve;
       });
-    } finally {
-      this.chooserHandlers.delete(handler);
-    }
+      this.chooserWaits.push(opened);
+      try {
+        await trigger();
+        const found = await this.raceWait(chooser, Math.max(1, deadline - Date.now()), signal, 'file chooser').catch((cause: unknown) => {
+          if (cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
+            throw new EngineError('NOT_ACTIONABLE', 'upload clicked the control but it opened no file chooser', { retryable: false, cause });
+          }
+          throw cause;
+        });
+        return await use(found);
+      } finally {
+        const at = this.chooserWaits.indexOf(opened);
+        if (at !== -1) this.chooserWaits.splice(at, 1);
+      }
+    };
+    const turn = this.chooserTurn.then(run);
+    this.chooserTurn = this.raceWait(turn, Math.max(1, timeoutMs), signal, 'file chooser').then(() => undefined, () => undefined);
+    return turn;
   }
 
   // --- lifetime ---
@@ -1224,6 +1322,11 @@ export class CdpPage {
         state.isolated = undefined;
       }
     }
+    if (navigated) {
+      // The frames of the document it replaced went with it. Chromium reports each of them detached, but one whose report
+      // never arrived reads as a frame that paints with no document to mask, which would withhold every screenshot after.
+      for (const child of this.childFrames(frame.id)) this.removeFrame(child.frameId);
+    }
     if (navigated && frame.id === this.mainFrameId && frame.parentId === undefined) {
       this.documents += 1;
       this.crashedFlag = false;
@@ -1374,8 +1477,8 @@ export class CdpPage {
         if (record !== undefined) this.dialogDone(record);
       }),
       session.on('Page.fileChooserOpened', ({ frameId, mode, backendNodeId }) => {
-        const chooser: FileChooser = { session, frameId, mode, backendNodeId };
-        for (const handler of Array.from(this.chooserHandlers)) handler(chooser);
+        // One wait per chooser, the oldest: two waits never share one.
+        this.chooserWaits.shift()?.({ session, frameId, mode, backendNodeId });
       }),
       session.on('Target.attachedToTarget', (event) => void this.childAttached(event)),
       session.on('Target.detachedFromTarget', ({ sessionId }) => this.childDetached(sessionId)),

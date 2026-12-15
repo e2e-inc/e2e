@@ -46,7 +46,20 @@ export interface NodeOps {
   isEditable(): boolean;
   clear(): FillOutcome;
   activeUnder(): Element | null;
-  dispatchDragEvents(fromX: number, fromY: number, toX: number, toY: number): 'none' | 'cancelled' | 'dropped' | 'refused';
+  /**
+   * Starts an HTML drag at a point of the element's document, on the element
+   * or the `draggable` one around it: `none` when neither is draggable,
+   * `cancelled` when the page cancelled `dragstart`, else `started`, with
+   * the drag kept in the document until `finishDrag`.
+   */
+  startDrag(x: number, y: number): 'none' | 'cancelled' | 'started';
+  /**
+   * Ends the drag `startDrag` started in the element's document: over what
+   * is at the point, which accepts the drop by cancelling `dragover`, or
+   * with no point nowhere. The source's `dragend` follows either way.
+   * `refused` too when the document holds no drag.
+   */
+  finishDrag(x?: number, y?: number): 'dropped' | 'refused';
   followLabel(): Element | null;
   checkControlEnabled(): Readiness;
   readCheckedAsLeft(): boolean | null;
@@ -446,6 +459,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     target.dispatchEvent(new NativeEvent('input', { bubbles: true, composed: true }));
     target.dispatchEvent(new NativeEvent('change', { bubbles: true }));
   };
+  /** Where a document keeps the HTML drag `startDrag` started, until `finishDrag` ends it. */
+  const DRAG_KEY = Symbol.for('e2e.drag');
+  /** Dispatches one drag event at a point; false when the page cancelled it. */
+  const dragEvent = (target: Element, type: string, data: DataTransfer, x: number, y: number): boolean =>
+    target.dispatchEvent(new DragEvent(type, { bubbles: true, composed: true, cancelable: type !== 'dragleave' && type !== 'dragend', clientX: x, clientY: y, screenX: x, screenY: y, dataTransfer: data }));
   /** Hit-test `element` at `(x, y)` from the document down through open and closed shadow roots. */
   const hitTestFor = (element: Element, x: number, y: number): Readiness => {
     const hit = deepAt(element.ownerDocument, x, y);
@@ -687,24 +705,33 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       }
       return active;
     },
-    dispatchDragEvents(fromX, fromY, toX, toY) {
+    startDrag(x, y) {
       let source: Element | null = live();
       while (source !== null && !(source instanceof HTMLElement && source.draggable)) source = flatParent(source);
       if (source === null) return 'none';
       const data = new DataTransfer();
-      const dispatch = (target: Element, type: string, x = toX, y = toY): boolean =>
-        target.dispatchEvent(new DragEvent(type, { bubbles: true, composed: true, cancelable: type !== 'dragleave' && type !== 'dragend', clientX: x, clientY: y, screenX: x, screenY: y, dataTransfer: data }));
-      if (!dispatch(source, 'dragstart', fromX, fromY)) return 'cancelled';
-      dispatch(source, 'drag');
-      const target = deepAt(source.ownerDocument, toX, toY);
+      if (!dragEvent(source, 'dragstart', data, x, y)) return 'cancelled';
+      dragEvent(source, 'drag', data, x, y);
+      Reflect.set(globalThis, DRAG_KEY, { source, data, x, y });
+      return 'started';
+    },
+    finishDrag(x, y) {
+      const drag: { readonly source: Element; readonly data: DataTransfer; readonly x: number; readonly y: number } | undefined = Reflect.get(globalThis, DRAG_KEY);
+      if (drag === undefined) return 'refused';
+      Reflect.deleteProperty(globalThis, DRAG_KEY);
+      const { source, data } = drag;
+      // The source may have left the document since `dragstart`: its drag still ends where it was dropped.
+      const target = x === undefined || y === undefined ? null : deepAt(source.ownerDocument, x, y);
+      const atX = x ?? drag.x;
+      const atY = y ?? drag.y;
       let dropped = false;
       if (target !== null) {
-        dispatch(target, 'dragenter');
+        dragEvent(target, 'dragenter', data, atX, atY);
         // A target accepts a drop by cancelling dragover.
-        dropped = !dispatch(target, 'dragover');
-        dispatch(target, dropped ? 'drop' : 'dragleave');
+        dropped = !dragEvent(target, 'dragover', data, atX, atY);
+        dragEvent(target, dropped ? 'drop' : 'dragleave', data, atX, atY);
       }
-      dispatch(source, 'dragend');
+      dragEvent(source, 'dragend', data, atX, atY);
       return dropped ? 'dropped' : 'refused';
     },
     followLabel() {
@@ -1291,8 +1318,12 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   };
   let scopes: (QueryRoot | Element)[] = Array.isArray(roots) ? [...(roots as readonly QueryRoot[])] : [roots as QueryRoot];
   const parts = split(selector, (index) => (selector.startsWith('>>', index) ? 2 : 0)).map((part) => part.trim());
-  for (const [index, part] of parts.entries()) {
-    if (part === '') throw new Error(`${JSON.stringify(selector)} has an empty part`);
+  for (const [index, written] of parts.entries()) {
+    if (written === '') throw new Error(`${JSON.stringify(selector)} has an empty part`);
+    // A leading `*` captures its part's matches instead of the last part's. On the last part that is what a selector answers anyway.
+    const captures = /^\*[a-z][a-z-]*=/.test(written);
+    if (captures && index < parts.length - 1) throw new Error('a selector that captures with * (*css=article >> text=Hello) is not supported: use filter({ has }) instead');
+    const part = captures ? written.slice(1) : written;
     const nth = /^nth=(-?\d+)$/.exec(part);
     if (nth !== null && index > 0) {
       const at = Number(nth[1]);
