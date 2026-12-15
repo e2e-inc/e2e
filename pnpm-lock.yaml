@@ -238,6 +238,9 @@ importers:
       '@e2e-dev/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@e2e-dev/dom':
+        specifier: workspace:*
+        version: link:../../packages/dom
       '@types/node':
         specifier: 26.6.12
         version: 26.6.12

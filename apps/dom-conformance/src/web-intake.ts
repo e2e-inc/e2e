@@ -1,5 +1,6 @@
 /** The web engine's intake: Playwright carries the reader into Chromium. */
 
+import { prefersBase64Transfer } from '@e2e-dev/dom';
 import { chromium, type Frame } from 'playwright-core';
 import { captureDocument } from '../../../packages/web/src/observation.ts';
 import { installReaderScripts } from '../../../packages/web/src/document-scripts.ts';
@@ -55,7 +56,7 @@ export const webIntake: Intake = {
           const { tree } = await captureDocument(
             {
               testIdAttribute: TEST_ID_ATTRIBUTE,
-              base64Transfer: true,
+              base64Transfer: prefersBase64Transfer('chromium'),
               site,
               reserveIds: (count) => {
                 const first = nextId;
