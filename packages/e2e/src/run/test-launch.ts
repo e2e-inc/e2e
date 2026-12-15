@@ -1,5 +1,4 @@
 import { ConfigurationError, E2EError, InfrastructureError, TestError, withHint, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
-import { cancelledError, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { isRecord } from '@e2e-dev/core/lib/internal/objects';
 import { rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
 import { launchSession, type AutomationSession } from '@e2e-dev/core/lib/run/automation-session';
@@ -9,6 +8,7 @@ import type { EngineHost, RestoredState } from '@e2e-dev/core/lib/run/engine-hos
 import { throwClosingErrors } from '@e2e-dev/core/lib/run/host-lifecycle';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import type { ReserveHost } from '@e2e-dev/core/lib/run/reservations';
 import { startHost, type StandaloneHost } from '@e2e-dev/core/lib/run/standalone';
 import { restoredStorage } from '@e2e-dev/core/lib/run/storage-blob';
 import type { ResolvedConfig } from '../config/project.ts';
@@ -20,7 +20,7 @@ import { testContext } from './test-context.ts';
 interface Hosting {
   readonly config: ResolvedConfig;
   readonly headed: boolean;
-  readonly reservedResources?: Readonly<Record<string, readonly string[]>> | undefined;
+  readonly reserveHost?: ReserveHost | undefined;
   readonly guests: AttemptGuestSessions;
   readonly sessions?: readonly string[];
   restore?(session: string): Promise<RestoredState>;
@@ -65,20 +65,19 @@ function checkOptions(input: unknown, environment: ClientEnvironment, hosting: H
 /** Names stay reserved after close because recordings and artifacts outlive their clients. */
 export function createLaunch(environment: ClientEnvironment, hosting: Hosting): LaunchFixture {
   const names = new Set<string>();
-  const hosts = new Map<Promise<StandaloneHost>, string>();
   return async (input: unknown) => {
     const { signal: phase, deadline } = environment.budget;
     if (phase.aborted || deadline.expired()) throw new InfrastructureError('CANCELLED', 'launch() called after the test phase ended');
     const options = checkOptions(input, environment, hosting);
     const { name } = options;
     const lower = name.toLowerCase();
-    if (names.has(lower)) throw new TestError('INVALID_ARGUMENT', `launch() already used the name "${name}" in this test: use a unique name even after close()`);
+    if (names.has(lower)) throw new TestError('INVALID_ARGUMENT', `launch() already used the name "${name}" in this test: use a unique name even after dispose()`);
     names.add(lower);
     // Escape Windows device names and trailing dots only on disk. The replay actor is always the original name.
     const stem = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(name) ? `~${name}` : name;
     const made = { name, key: stem.endsWith('.') ? `${stem}~` : stem };
-    const guest = hosting.guests.session(made);
-    const opening = openClient(environment, hosting, made, guest, options, hosts, () => names.delete(lower));
+    const guest = hosting.guests.session(made, options.destination ? undefined : () => hosting.engine.retire());
+    const opening = openClient(environment, hosting, made, guest, options, () => names.delete(lower));
     guest.wait(opening);
     try {
       return await opening;
@@ -89,33 +88,11 @@ export function createLaunch(environment: ClientEnvironment, hosting: Hosting): 
   };
 }
 
-/** Concurrent launches on the same engine must see the reservations acquired before them. */
-async function startDedicated(
-  hosts: Map<Promise<StandaloneHost>, string>, options: Parameters<typeof startHost>[0],
-  identify: Parameters<typeof startHost>[1], signal: AbortSignal,
-): Promise<StandaloneHost> {
-  const engine = options.target.engine.name;
-  const earlier = [...hosts.keys()].filter((host) => hosts.get(host) === engine);
-  const pending = withAbort(Promise.allSettled(earlier), signal, cancelledError).then((results) => {
-    const held = results.flatMap((result, index) =>
-      result.status === 'fulfilled' && hosts.has(earlier[index]!) ? result.value.reservedResources : []);
-    return startHost({ ...options, startupSignal: signal, reservedResources: [...(options.reservedResources ?? []), ...held] }, identify);
-  });
-  hosts.set(pending, engine);
-  try {
-    const host = await pending;
-    return { ...host, close: () => host.close().finally(() => hosts.delete(pending)) };
-  } catch (cause) {
-    hosts.delete(pending);
-    throw cause;
-  }
-}
-
 /** A client borrows the worker runtime on its own target and owns a host on another. */
 async function openClient(
   environment: ClientEnvironment, hosting: Hosting, { name, key }: GuestName,
   guest: ReturnType<AttemptGuestSessions['session']>, options: ReturnType<typeof checkOptions>,
-  hosts: Map<Promise<StandaloneHost>, string>, releaseName: () => void,
+  releaseName: () => void,
 ): Promise<TestContext> {
   const { session, storage, overrides, destination } = options;
   const target = destination ?? environment.target;
@@ -152,11 +129,11 @@ async function openClient(
   try {
     const state = storage !== undefined ? restoredStorage('launch()', storage, target) : session === undefined ? undefined : await hosting.restore!(session);
     if (destination) {
-      dedicated = await startDedicated(hosts, {
+      dedicated = await startHost({
         config, target, headed: hosting.headed, signal: interrupt,
-        reservedResources: hosting.reservedResources?.[target.engine.name], overrides,
+        reserveHost: hosting.reserveHost, startupSignal: signal, overrides,
         notice: (_target, message) => notice(message), onStartupCleanup: onCleanup,
-      }, identify, signal);
+      }, identify);
     }
     const engine = dedicated?.engine ?? hosting.engine;
     opened = await launchSession({
@@ -182,7 +159,7 @@ async function openClient(
       },
     }, onCleanup);
     const client = opened;
-    const context = testContext(client.client, target.name, { name, close: () => close(true) });
+    const context = testContext(client.client, target.name, { name, dispose: () => close(true) });
     if (signal.aborted || !guest.take({
       busy: () => client.steps.busy, abandonRunning: () => client.steps.abandonRunning(),
       settle: async () => { if (!closing && !interrupt.aborted) await client.settle(); },

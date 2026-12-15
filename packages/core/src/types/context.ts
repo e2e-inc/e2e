@@ -33,7 +33,7 @@ export interface ContextBase<Platform extends string = string, Metadata = object
    * Repeated calls return the same promise, including any rejection.
    * Cleanup failures are reported together in an `AggregateError`.
    */
-  close(): Promise<void>;
+  dispose(): Promise<void>;
   /** Called by `await using` to close the context at the end of its scope. */
   [Symbol.asyncDispose](): Promise<void>;
 }
@@ -60,7 +60,7 @@ export interface ContextOptions<Overrides extends object = object> {
   readonly signal?: AbortSignal | undefined;
 }
 
-type RuntimeOf<E> = E extends { prepare?(...args: never[]): Promise<infer R> } ? R : {};
+type RuntimeOf<E> = E extends { start?(...args: never[]): Promise<infer R> } ? R : {};
 type OpenedHandle<E> = RuntimeOf<E> extends { launch(...args: never[]): Promise<infer H> } ? H : {};
 type ExtensionOf<E> = OpenedHandle<E> extends { extend?(...args: never[]): infer X } ? NonNullable<X> : {};
 type Member<X, K extends string> = X extends Record<K, infer V extends object> ? V : {};

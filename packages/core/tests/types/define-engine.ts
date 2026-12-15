@@ -56,25 +56,25 @@ assertType<Equal<SupportsMultipleContexts<Engine<undefined, 'win', EngineExtensi
 type Tabs = ContextBase & WindowScreens<WindowScreen> & { newScreen(): Promise<WindowScreen> };
 declare const listed: EngineScreens;
 declare const observed: NonNullable<EngineSessionHandle['observe']>;
-const close = async () => undefined;
+const dispose = async () => undefined;
 // @ts-expect-error A runtime is required even if a tabbed context adds no custom hooks.
 defineEngine<undefined, 'win', EngineExtensionOf<Tabs>>({ name: 'win', version: '1', platform: 'win' });
 // @ts-expect-error Listing windows alone cannot implement newScreen.
-const noOpen: EngineSessionHandle<EngineExtensionOf<Tabs>> = { observe: observed, screens: listed, close };
+const noOpen: EngineSessionHandle<EngineExtensionOf<Tabs>> = { observe: observed, screens: listed, dispose };
 void noOpen;
 type WithUrl = EngineExtensionOf<ContextBase & { screen: WindowScreen & { url(): Promise<string> } }>;
 // @ts-expect-error A context declaring screen.url() needs screens.url on every handle.
-const noUrl: EngineSessionHandle<WithUrl> = { observe: observed, screens: listed, close };
-const withUrl: EngineSessionHandle<WithUrl> = { observe: observed, screens: { ...listed, url: async () => 'about:blank' }, close };
+const noUrl: EngineSessionHandle<WithUrl> = { observe: observed, screens: listed, dispose };
+const withUrl: EngineSessionHandle<WithUrl> = { observe: observed, screens: { ...listed, url: async () => 'about:blank' }, dispose };
 void [noUrl, withUrl];
 const listOnly = defineEngine({
   name: 'windows', version: '1', platform: 'win',
-  prepare: async () => ({ launch: async () => ({ observe: observed, screens: listed, close }), close }),
+  start: async () => ({ launch: async () => ({ observe: observed, screens: listed, dispose }), dispose }),
 });
 declare const tabs: Required<EngineScreens>;
 const tabbed = defineEngine({
   name: 'tabs', version: '1', platform: 'win',
-  prepare: async () => ({ launch: async () => ({ observe: observed, screens: tabs, close }), close }),
+  start: async () => ({ launch: async () => ({ observe: observed, screens: tabs, dispose }), dispose }),
 });
 declare const windows: Context<typeof listOnly>;
 declare const pages: Context<typeof tabbed>;
@@ -118,20 +118,20 @@ defineEngine<undefined, 'printer', PrintExtension>({ name: 'printer', version: '
 defineEngine<undefined, 'printer', PrintExtension>({
   name: 'printer', version: '1', platform: 'printer',
   // @ts-expect-error Handles must supply the declared extension.
-  prepare: async () => ({ launch: async () => ({ close: async () => undefined }), close: async () => undefined }),
+  start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
 });
 
 interface Lease {
   readonly endpoint: string;
 }
 
-// `prepare` present: `Resource` comes from its `resources`, `Extension` from what the opened handle's `extend` returns.
+// `provision` present: `Resource` comes from its `resources`, `Extension` from what the opened handle's `extend` returns.
 const prepared = defineEngine({
   name: 'typed',
   version: '1.0.0',
   platform: 'web',
   provision: async (): Promise<{ readonly resources: readonly Lease[] }> => ({ resources: [{ endpoint: 'ws://lease' }] }),
-  async prepare({ resource }) {
+  async start({ resource }) {
     assertType<Equal<typeof resource, Lease | undefined>>();
     return {
       launch: async () => ({
@@ -139,9 +139,9 @@ const prepared = defineEngine({
           assertType<Equal<typeof call, EngineCall>>();
         },
         extend: () => ({ context: { pageName: (): string => 'p' } }),
-        close: async () => undefined,
+        dispose: async () => undefined,
       }),
-      close: async () => undefined,
+      dispose: async () => undefined,
     };
   },
 });
@@ -149,14 +149,14 @@ void (prepared satisfies Engine<Lease, 'web', { context: { pageName: () => strin
 declare const preparedContext: Context<typeof prepared>;
 assertType<Equal<typeof preparedContext.pageName, () => string>>();
 
-// `prepare` omitted: there is no resource entry to read.
+// `provision` omitted: there is no resource entry to read.
 const bare = defineEngine({
   name: 'bare',
   version: '1.0.0',
   platform: 'ios',
-  async prepare({ resource }) {
+  async start({ resource }) {
     assertType<Equal<typeof resource, undefined>>();
-    return { launch: async () => ({ openApp: async () => undefined, close: async () => undefined }), close: async () => undefined };
+    return { launch: async () => ({ openApp: async () => undefined, dispose: async () => undefined }), dispose: async () => undefined };
   },
 });
 void (bare satisfies Engine<undefined, 'ios'>);
@@ -169,12 +169,12 @@ const browserEngine = defineEngine({
   name: 'webContext',
   version: '1.0.0',
   platform: 'web',
-  prepare: async () => ({
+  start: async () => ({
     launch: async () => ({
       extend: () => ({ context: { title: (): string => 't', other: 1 }, metadata: { browser: 'toy' } }),
-      close: async () => undefined,
+      dispose: async () => undefined,
     }),
-    close: async () => undefined,
+    dispose: async () => undefined,
   }),
 });
 
@@ -209,7 +209,7 @@ export async function launched(): Promise<void> {
   await webContext.screen.navigate('/');
   await webContext.storage.clear();
   await webContext.app.close();
-  await webContext.close();
+  await webContext.dispose();
 }
 
 defineEngine({
@@ -217,9 +217,9 @@ defineEngine({
   version: '1.0.0',
   platform: 'web',
   // @ts-expect-error: a handle's operation takes no handle, so `EngineCall` is its only parameter
-  prepare: async () => ({
-    launch: async () => ({ back: async (_handle: string, _call: EngineCall) => undefined, close: async () => undefined }),
-    close: async () => undefined,
+  start: async () => ({
+    launch: async () => ({ back: async (_handle: string, _call: EngineCall) => undefined, dispose: async () => undefined }),
+    dispose: async () => undefined,
   }),
 });
 
@@ -227,7 +227,7 @@ defineEngine({
   name: 'contract1',
   version: '1.0.0',
   platform: 'web',
-  prepare: async () => ({ launch: async () => ({ close: async () => undefined }), close: async () => undefined }),
+  start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
   // @ts-expect-error: operations are members of the handle `runtime.open()` returns, not of the engine
   back: async () => undefined,
 });

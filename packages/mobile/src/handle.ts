@@ -111,7 +111,7 @@ export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): Mobile
         },
       };
     },
-    close: (options) => held.close(options),
+    dispose: (options) => held.dispose(options),
   };
   surfaces.set(handle, held);
   return handle;

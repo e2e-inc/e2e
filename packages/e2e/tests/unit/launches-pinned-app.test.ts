@@ -14,17 +14,17 @@ function engineOf(handle: Partial<EngineSessionHandle>) {
     name: 'probe',
     version: '1.0.0',
     platform: 'kiosk',
-    prepare: async () => ({
+    start: async () => ({
       launch: async () => ({
         observe: async () => ({ revision: '1', root: { ref: { id: 'root', revision: '1' }, role: 'root' }, viewport: { width: 800, height: 600 } }),
         locate: async () => [],
         perform: async () => undefined,
         actions: { kinds: ['tap'] as const },
         artifacts: { screenshot: async () => new Blob([new Uint8Array()], { type: 'image/png' }) },
-        close: async () => undefined,
+        dispose: async () => undefined,
         ...handle,
       }),
-      close: async () => undefined,
+      dispose: async () => undefined,
     }),
   });
 }

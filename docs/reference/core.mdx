@@ -182,7 +182,7 @@ any context sharing the engine. Import the type from `@e2e-dev/core`.
 | `network` | `method`, `url`, `status?`, `error?` | A request that failed or was answered with an error status. |
 | `system` | `level`, `text` | A line from the system the app runs on, such as a crash. |
 | `navigation` | `line` | Where the app went on its own. |
-| `error` | `error` | A failure on a path no call awaited, such as a throwing route handler. The context's `close()` fails with it too, not the next call. |
+| `error` | `error` | A failure on a path no call awaited, such as a throwing route handler. The context's `dispose()` fails with it too, not the next call. |
 
 Every event arrives with the secrets redacted, the `app.basicAuth` password
 among them. An `error` arrives as a copy of the error with its message and
@@ -231,14 +231,14 @@ The first launch resolves those settings for every client. To change
 them, prepare another engine.
 
 A prepared engine stays open between launches, even after all its contexts
-close. `await browser.close()` closes any remaining contexts and releases
+close. `await browser.dispose()` closes any remaining contexts and releases
 the engine. Use `await using` for automatic cleanup, including when one of
 several parallel launches fails.
 
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | The first argument isn't an engine, or the settings include a client or unknown option. |
-| `AggregateError` | `close()` encounters cleanup failures, including any left by a failed launch. |
+| `AggregateError` | `dispose()` encounters cleanup failures, including any left by a failed launch. |
 
 <a id="secret" />
 
@@ -279,7 +279,7 @@ It adds `name` and `target` to each context.
 | `platform` | `string` |
 | `metadata` | the engine's |
 | [`storage`](#storage) | `ContextStorage` |
-| [`close`](#close) | `Promise<void>` |
+| [`dispose`](#dispose) | `Promise<void>` |
 
 - `platform` is `web`, `ios`, `android`, or a custom engine's own label.
 - On an engine with tabs or windows, `screens()`, `waitForScreen()`, and
@@ -350,15 +350,15 @@ await using next = await launch(web(), { app, storage });
 
 <a id="dispose" />
 
-#### `close`
+#### `dispose`
 
-`await context.close()` closes this context. Its running calls and later
+`await context.dispose()` closes this context. Its running calls and later
 operations fail with `CANCELLED`. A direct launch also releases its engine.
 A [prepared engine](#prepare) and its other contexts stay open.
 
-`await using` calls `close()` at the end of the block. Repeated calls return
-the same promise. If cleanup fails, `close()` rejects with an `AggregateError`.
-An explicit `close()` and disposal at the end of the block both report it.
+`await using` calls `dispose()` at the end of the block. Repeated calls return
+the same promise. If cleanup fails, `dispose()` rejects with an `AggregateError`.
+An explicit `dispose()` and disposal at the end of the block both report it.
 If a direct launch and its cleanup both fail, `launch()` reports both in
 an `AggregateError`.
 

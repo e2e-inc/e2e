@@ -153,7 +153,7 @@ async function withHandle(engine: WebEngine, app: FixtureApp, body: (handle: Pla
       await opened.close();
     }
   } finally {
-    await worker.close(cleanup());
+    await worker.dispose(cleanup());
   }
 }
 
@@ -210,7 +210,7 @@ describe('web engine lifecycle', () => {
         await second.close();
       }
     } finally {
-      await worker.close(cleanup());
+      await worker.dispose(cleanup());
     }
   });
 
@@ -221,8 +221,8 @@ describe('web engine lifecycle', () => {
     await openHome(engine, opened.handle, app);
     await opened.close();
     await opened.close();
-    await worker.close(cleanup());
-    await worker.close(cleanup());
+    await worker.dispose(cleanup());
+    await worker.dispose(cleanup());
 
     await withHandle(engine, app, async (handle) => {
       expect(await openHome(engine, handle, app)).toBe('Home');
@@ -248,7 +248,7 @@ describe('web engine lifecycle', () => {
     });
 
     afterAll(async () => {
-      await worker.close(cleanup());
+      await worker.dispose(cleanup());
     });
 
     it('observes a semantic tree and locates by display value in one round trip', async () => {
@@ -814,7 +814,7 @@ describe('web engine lifecycle', () => {
       expect((await first.handle.observe({}, operation())).location).toBe(`${app.url}/form`);
       await first.close();
     } finally {
-      await worker.close(cleanup());
+      await worker.dispose(cleanup());
     }
   });
 
@@ -846,7 +846,7 @@ describe('web engine lifecycle', () => {
       await second.close();
       await first.close();
     } finally {
-      await worker.close(cleanup());
+      await worker.dispose(cleanup());
     }
   });
 
@@ -858,8 +858,8 @@ describe('web engine lifecycle', () => {
     await expect(unused.close()).resolves.toBeUndefined();
     const open = await openHandle(worker);
     expect(await openHome(engine, open.handle, app)).toBe('Home');
-    await expect(worker.close(cleanup())).resolves.toBeUndefined();
-    await expect(worker.close(cleanup())).resolves.toBeUndefined();
+    await expect(worker.dispose(cleanup())).resolves.toBeUndefined();
+    await expect(worker.dispose(cleanup())).resolves.toBeUndefined();
     await expect(open.close()).resolves.toBeUndefined();
   });
 
@@ -869,7 +869,7 @@ describe('web engine lifecycle', () => {
     try {
       const first = await openHandle(worker);
       expect(await openHome(engine, first.handle, app)).toBe('Home');
-      await expect(first.handle.close({ signal: AbortSignal.abort() })).resolves.toBeUndefined();
+      await expect(first.handle.dispose({ signal: AbortSignal.abort() })).resolves.toBeUndefined();
       const second = await openHandle(worker);
       try {
         expect(await openHome(engine, second.handle, app)).toBe('Home');
@@ -877,7 +877,7 @@ describe('web engine lifecycle', () => {
         await second.close();
       }
     } finally {
-      await worker.close(cleanup());
+      await worker.dispose(cleanup());
     }
   });
 

@@ -38,6 +38,8 @@ it('keys web replays by effective settings and keeps saved storage independent o
   const narrow = target(web(profile));
   const key = replayIdentity(narrow);
   expect(replayIdentity(base, profile)).toEqual(key);
+  expect(replayIdentity(base, { dedicatedProcess: true })).toEqual(replayIdentity(base));
+  expect(replayIdentity(target(web({ ...profile, dedicatedProcess: true })))).toEqual(key);
   expect(replayIdentity(narrow, {})).toEqual(key);
   expect(replayIdentity(base, { viewport: { width: 1280, height: 720 } })).toEqual(replayIdentity(base));
   for (const change of [{ viewport: { width: 1280, height: 844 } }, { locale: 'de-DE' }, { timezoneId: 'UTC' }]) {

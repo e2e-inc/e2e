@@ -18,7 +18,11 @@ export class ContextRecordings {
     const parent = this.identity.target;
     const resolved = destination ? replayIdentity(destination, overrides) : parent;
     const target = resolved.targetId === parent.targetId ? resolved : {
-      ...resolved, appIdentity: canonicalDigest({ parent, destination: resolved.appIdentity }),
+      ...resolved,
+      appIdentity: canonicalDigest({
+        parent: { targetId: parent.targetId, appIdentity: parent.appIdentity },
+        destination: resolved.appIdentity,
+      }),
     };
     const cache = createAgentCacheContext({ ...this.identity, target, actor: key });
     if (cache !== undefined) this.held.push(cache);

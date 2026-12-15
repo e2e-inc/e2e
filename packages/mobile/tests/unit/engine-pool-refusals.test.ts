@@ -51,7 +51,7 @@ function pool(script: (fake: FakeClient, session: string) => void) {
     clients,
     prepare: (demand: number, onNotice: (line: string) => void = () => undefined) => bound(prepared(demand, onNotice).then((result) => (last = result))),
     closed: async (): Promise<string[]> => {
-      await last?.close?.({ signal: new AbortController().signal });
+      await last?.dispose?.({ signal: new AbortController().signal });
       return clients.flatMap(([session, fake]) => fake.methods().filter((method) => method === 'sessions.close').map(() => session)).toSorted();
     },
   };
@@ -115,7 +115,7 @@ describe('a device another agent-device session holds', () => {
     const prepared = await h.prepare({ demand: 2 });
     expect(prepared.resources).toHaveLength(1);
     h.fake.respond('sessions.close', () => ({}));
-    await expect(prepared.close!({ signal: new AbortController().signal })).rejects.toMatchObject({
+    await expect(prepared.dispose!({ signal: new AbortController().signal })).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining(`"e2e-${OWNER}-run_1-${IOS_TARGET}-1" (close refused)`),
     });
@@ -270,6 +270,6 @@ describe('a device another agent-device session holds', () => {
     expect(lines).not.toContain(message);
     expect(h.fake.lastArgs('devices.boot')).toMatchObject({ udid: 'C' });
     expect(h.sessions.at(-1)).toMatch(/^e2e-run-1-0-ctx-[0-9a-f]{8}$/);
-    await second.close({ signal: new AbortController().signal });
+    await second.dispose({ signal: new AbortController().signal });
   });
 });

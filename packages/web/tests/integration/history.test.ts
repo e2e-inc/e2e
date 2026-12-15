@@ -40,7 +40,7 @@ describe.each(browsers)('history moves in $name', ({ name, installed }) => {
   afterAll(async () => {
     // beforeAll may have failed part-way; tear down only what exists.
     try {
-      await worker?.close({ signal: AbortSignal.timeout(30_000) });
+      await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
     } finally {
       await app?.close();
     }

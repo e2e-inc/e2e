@@ -63,11 +63,17 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(surfaceOf(prepared)).toBeUndefined();
     const aliceSurface = surfaceOf(alice)!;
     const browser = aliceSurface.context().browser();
-    await alice.close();
+    await alice.dispose();
     expect(() => aliceSurface.context()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
     expect(() => surfaceOf(alice)!.page()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
     expect(surfaceOf(bob)!.context().browser()).toBe(browser);
     expect(await bob.screen.evaluate(profile)).toEqual(defaults);
+  });
+
+  it('redacts configured secrets in override validation errors', async () => {
+    const token = 'not_a_locale_12345';
+    const client = launch(web(), { app: { url }, secrets: { TOKEN: token }, overrides: { locale: token } });
+    await expect(client).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.not.stringContaining(token) });
   });
 
   it.each([true, false])('closes only the dedicated browser with its client (dedicatedProcess default %s)', async (dedicatedProcess) => {
@@ -78,9 +84,9 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     const browser = surfaceOf(privateClient)!.context().browser()!;
     const shared = surfaceOf(sharedClient)!.context().browser()!;
     expect(browser).not.toBe(shared);
-    await privateClient.close();
+    await privateClient.dispose();
     expect(browser.isConnected()).toBe(false);
-    await sharedClient.close();
+    await sharedClient.dispose();
     expect(shared.isConnected()).toBe(true);
   });
 
@@ -112,7 +118,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       await context.app.open();
       expect(await context.screen.url()).toBe('about:blank');
     } finally {
-      await context.close();
+      await context.dispose();
     }
   });
 
@@ -169,7 +175,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       await expect(context.screen.reload()).rejects.toBeInstanceOf(Error);
       expect(Date.now() - reloading).toBeLessThan(TIMEOUT_MS + 2_000);
     } finally {
-      await context.close();
+      await context.dispose();
     }
   });
 
@@ -183,7 +189,7 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       await context.screen.keyboard.press('Shift+KeyA');
       expect(await context.screen.evaluate(() => document.querySelector('input')!.value)).toBe('ł5A');
     } finally {
-      await context.close();
+      await context.dispose();
     }
   });
 });

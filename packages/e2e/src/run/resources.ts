@@ -9,9 +9,9 @@ export async function provisionResources(engines: EngineResources, target: Resol
   const { engine } = target;
   const label = ` while preparing engine ${engine.name} for target "${target.name}"`;
   const invalid = (message: string) => translateProvisioningError(new EngineError('ENGINE_FAILURE', message, { retryable: false }), label);
-  const { resources, limit: cap } = await engines.provision(target, slots, scope);
-  const demand = cap === undefined ? slots : Math.min(slots, cap);
-  if (resources === undefined) return { limit: demand, resources };
+  const { resources, limit } = await engines.provision(target, slots, scope);
+  const demand = Math.min(slots, limit ?? slots);
+  if (resources === undefined) return { workers: demand, limit, resources };
   try {
     validateJsonEntries(resources, (index) => `provision() resource ${index}`);
   } catch (cause) {
@@ -20,6 +20,6 @@ export async function provisionResources(engines: EngineResources, target: Resol
   if (resources.length > demand && demand > 0) {
     scope.notice(target.name, `engine ${engine.name} provisioned ${resources.length} resources for a demand of ${demand}. Using the first ${demand}`);
   }
-  const limit = Math.min(demand, resources.length);
-  return { limit, resources: resources.slice(0, limit) };
+  const workers = Math.min(demand, resources.length);
+  return { workers, limit, resources: resources.slice(0, workers) };
 }

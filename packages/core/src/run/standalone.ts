@@ -1,8 +1,10 @@
 /** Hosts own engine resources. A client can borrow an existing runtime or start a dedicated one. */
 import type { ResolvedConfig, ResolvedTarget } from '../config/resolve.ts';
 import { DebugTrace } from '../internal/debug.ts';
-import { classifyError, InfrastructureError, serializeError, type SerializedError } from '../internal/errors.ts';
+import { classifyError, ConfigurationError, InfrastructureError, serializeError, type SerializedError } from '../internal/errors.ts';
 import { uuidv7 } from '../internal/ids.ts';
+import { cancelledError, withAbort, withTimeout } from '../internal/time.ts';
+import { HostReservations, type HostAllocation, type ReserveHost } from './reservations.ts';
 import { EngineHost } from './engine-host.ts';
 import type { SessionEvent } from '../engine/session.ts';
 import { outputLayout } from './output.ts';
@@ -12,8 +14,10 @@ import {
   launchSession, type SessionIdentity, type SessionHost, type AutomationSession, type StandaloneSessionOptions,
 } from './automation-session.ts';
 
+const standalone = new HostReservations();
+
 export interface StandaloneHostOptions {
-  readonly reservedResources?: readonly string[] | undefined;
+  readonly reserveHost?: ReserveHost | undefined;
   readonly overrides?: object | undefined;
   readonly startupSignal?: AbortSignal | undefined;
   readonly config: ResolvedConfig;
@@ -33,7 +37,6 @@ export interface StandaloneHostOptions {
 /** A shared host accepts new sessions until it closes. */
 export interface StandaloneHost {
   readonly engine: EngineHost;
-  readonly reservedResources: readonly string[];
   /** Opens one more attempt on the host, beside any already open. */
   openSession(options: StandaloneSessionOptions): Promise<AutomationSession>;
   close(): Promise<readonly SerializedError[]>;
@@ -60,22 +63,69 @@ export async function startHost(options: StandaloneHostOptions, identify: Sessio
     errors.push(serializeError(classifyError(cause), { phase: 'cleanup', projectRoot: config.projectRoot, redact: processSecrets.redact }));
   };
   let engine: EngineHost | undefined;
-  let reservedResources = options.reservedResources ?? [];
+  const reservation = (options.reserveHost ?? standalone.reserve)(target.engine.name, target.name);
+  const pending = new Set<Promise<unknown>>();
+  const track = (work: Promise<unknown>) => {
+    pending.add(work);
+    const settled = () => pending.delete(work);
+    void work.then(settled, settled);
+  };
+  let allocation: HostAllocation | 'abandoned' | undefined;
+  const commit = (value: HostAllocation | 'abandoned') => {
+    allocation = value;
+    reservation.commit(value);
+  };
   let tearingDown: Promise<void> | undefined;
   const teardown = (): Promise<void> => {
     tearingDown ??= (async () => {
       try { await engine?.dispose(); } catch (cause) { failure(cause); }
       try {
-        await engines.close({ timeoutMs: config.cleanupTimeout, onFailure: failure });
+        await engines.close({ timeoutMs: config.cleanupTimeout, onFailure: failure, track });
       } catch (cause) { failure(cause); }
+      if (pending.size === 0) return reservation.release();
+      // Without committed IDs, refuse new requests until the late work settles.
+      if (!allocation) commit('abandoned');
+      void Promise.allSettled(pending).then(reservation.release);
     })();
     return tearingDown;
   };
   const cancelled = (): InfrastructureError => new InfrastructureError('CANCELLED', `opening a host on target "${target.name}" was cancelled`);
   try {
     if (signal.aborted) throw cancelled();
-    const { resources } = await engines.provision(target, 1, { runId, projectRoot: config.projectRoot, signal, headed: options.headed, notice, reservedResources, overrides: options.overrides });
-    reservedResources = [...reservedResources, ...engines.reservedResources(target.engine.name)];
+    const held = await withAbort(reservation.ready, signal, cancelledError);
+    if (held === 'blocked') {
+      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `engine ${target.engine.name} is still releasing a cancelled reservation`);
+    }
+    const checkCapacity = (limit: number | undefined) => {
+      if (limit !== undefined && held.occupied >= limit) {
+        throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `target "${target.name}" has no free runtime slots (limit ${limit})`);
+      }
+    };
+    checkCapacity(held.limit);
+    const provisioning = engines.provision(target, 1, {
+      runId, projectRoot: config.projectRoot, signal, headed: options.headed, notice,
+      reservedResources: held.reservedResources, overrides: options.overrides,
+    });
+    const { resources, limit } = await withAbort(provisioning, signal, cancelledError).catch(async (cause: unknown) => {
+      if (signal.aborted) {
+        const settled = provisioning.catch(() => undefined);
+        const timeout = () => new InfrastructureError('CLEANUP_TIMEOUT', `provisioning target "${target.name}" did not stop after cancellation`);
+        await withTimeout(settled, config.cleanupTimeout, timeout).catch((error: unknown) => {
+          // No IDs are known yet. Refuse further acquisitions until late leases have been released.
+          commit('abandoned');
+          failure(error);
+          void settled.then(teardown);
+        });
+      }
+      throw cause;
+    });
+    checkCapacity(limit);
+    const ids = engines.reservedResources(target.engine.name);
+    if (ids.some((id) => held.reservedResources.includes(id))) {
+      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `target "${target.name}" requested a resource that is already reserved`);
+    }
+    commit({ reservedResources: ids, limit });
+    const reservedResources = [...held.reservedResources, ...ids];
     if (signal.aborted) throw cancelled();
     await options.beforeStart?.(signal, debug);
     if (signal.aborted) throw cancelled();
@@ -83,17 +133,17 @@ export async function startHost(options: StandaloneHostOptions, identify: Sessio
     engine = new EngineHost({
       config, target, headed: options.headed, reservedResources, overrides: options.overrides,
       ...(resource === undefined ? {} : { resource }),
-      interruptSignal: signal, debug,
+      interruptSignal: signal, debug, track,
       onEvent: (event) => {
         if (event.type === 'notice') notice(target.name, event.message);
         else options.onEvent?.(event);
       },
     });
-    await engine.prepare();
+    await engine.start();
     if (signal.aborted) throw cancelled();
   } catch (cause) {
     end.abort();
-    await teardown();
+    if (allocation !== 'abandoned') await teardown();
     for (const error of errors) {
       if (options.onStartupCleanup) options.onStartupCleanup(error);
       else notice(target.name, error.message);
@@ -104,7 +154,7 @@ export async function startHost(options: StandaloneHostOptions, identify: Sessio
   }
   const host: SessionHost = { config, target, runId, engine, resultsDir: layout.results, debug, signal, services: options.services ?? {} };
   return {
-    engine, reservedResources: engines.reservedResources(target.engine.name),
+    engine,
     openSession: (client) => launchSession(host, identify, client, (error) => errors.push(error)),
     close: async () => {
       end.abort();

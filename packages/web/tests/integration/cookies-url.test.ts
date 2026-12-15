@@ -48,7 +48,7 @@ describe.each(browsers)('context.cookies(urls) in $name', ({ name, installed }) 
   afterAll(async () => {
     if (installed) {
       await opened.close();
-      await worker.close({ signal: AbortSignal.timeout(5_000) });
+      await worker.dispose({ signal: AbortSignal.timeout(5_000) });
     }
     rmSync(projectRoot, { recursive: true, force: true });
   });

@@ -29,7 +29,7 @@ const slow = defineEngine({
   name: 'slow',
   version: '1.0.0',
   platform: 'fake',
-  prepare: async () => ({ launch: async () => ({ close: async () => undefined }), close: async () => undefined }),
+  start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
   doctor: (options) =>
     new Promise((resolve) =>
       options.signal.addEventListener('abort', () =>

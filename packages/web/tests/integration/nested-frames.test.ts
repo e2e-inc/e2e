@@ -81,7 +81,7 @@ describe('nested frame locators', () => {
 
   afterAll(async () => {
     await opened?.close();
-    await worker?.close({ signal: AbortSignal.timeout(30_000) });
+    await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
   });
 
   it('resolves a two-level chain and taps inside the innermost frame', async () => {

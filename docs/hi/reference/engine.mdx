@@ -629,13 +629,13 @@ export interface EngineKeyboard {
 | हुक | कब चलता है |
 | --- | --- |
 | [`prepare(info)`](#provision) | हर टारगेट के लिए एक बार, किसी भी वर्कर से पहले |
-| [`finish(info)`](#close) | टारगेट के आखिरी वर्कर के जाने के बाद |
+| [`finish(info)`](#dispose) | टारगेट के आखिरी वर्कर के जाने के बाद |
 | [`doctor(info)`](#doctor) | `e2e doctor` में हर टारगेट के लिए एक बार, रन में कभी नहीं |
-| [`init(info)`](#prepare) | हर वर्कर के लिए एक बार, उसके पहले स्टेप से पहले |
+| [`init(info)`](#start) | हर वर्कर के लिए एक बार, उसके पहले स्टेप से पहले |
 | [`startAttempt(context)`](#launch) | हर अटेम्प्ट से पहले |
 | [`settleAttempt(context)`](#flush) | बॉडी के बाद और टियरडाउन के बाद |
-| [`endAttempt(context)`](#close) | हर अटेम्प्ट के बाद |
-| [`dispose(context)`](#close) | वर्कर बंद होते समय |
+| [`endAttempt(context)`](#dispose) | हर अटेम्प्ट के बाद |
+| [`dispose(context)`](#dispose) | वर्कर बंद होते समय |
 
 #### `prepare`
 
@@ -890,7 +890,7 @@ export interface EngineInitInfo extends EngineHostIdentity {
 #### `startAttempt`
 
 हर अटेम्प्ट से पहले चलता है, वह पर-टेस्ट आइसोलेशन सेटअप करने के लिए जिसे
-[`endAttempt`](#close) हटाता है।
+[`endAttempt`](#dispose) हटाता है।
 
 ```ts
 async startAttempt(context) {

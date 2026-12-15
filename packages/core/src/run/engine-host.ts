@@ -23,6 +23,8 @@ export interface EngineHostOptions {
   readonly resource?: unknown;
   readonly overrides?: object | undefined;
   readonly reservedResources?: readonly string[] | undefined;
+  /** A dedicated host must keep its slot while engine work outlives its deadline. */
+  readonly track?: (work: Promise<unknown>) => void;
   readonly interruptSignal: AbortSignal;
   readonly debug?: DebugTrace;
   /**
@@ -95,11 +97,11 @@ export class EngineHost {
    * session. Boot work (simulators, device leases) is bounded by the launch
    * timeout but never charged against a step budget.
    */
-  prepare(): Promise<EngineRuntime> {
+  start(): Promise<EngineRuntime> {
     if (this.runtime) return this.runtime;
     const engine = this.target.engine;
     // Startup belongs to the host and outlives a single client's deadline.
-    this.runtime = this.debug.time('engine.prepare', () =>
+    this.runtime = this.debug.time('engine.start', () =>
       this.lifecycle(
         `starting engine ${engine.name}`,
         this.config.launchTimeout,
@@ -109,8 +111,8 @@ export class EngineHost {
           // Keep the acquisition even if validation fails so teardown can release it.
           this.acquisition = this.startRuntime(signal);
           const runtime = await this.acquisition;
-          if (typeof runtime !== 'object' || runtime === null || typeof runtime.launch !== 'function' || typeof runtime.close !== 'function') {
-            throw new EngineError('ENGINE_FAILURE', `engine ${engine.name}: prepare() must return { launch, close }. Move resource allocation to provision()`, { retryable: false });
+          if (typeof runtime !== 'object' || runtime === null || typeof runtime.launch !== 'function' || typeof runtime.dispose !== 'function') {
+            throw new EngineError('ENGINE_FAILURE', `engine ${engine.name}: start() must return { launch, dispose }. Replace worker.open() with runtime.launch()`, { retryable: false });
           }
           return runtime;
         },
@@ -124,8 +126,8 @@ export class EngineHost {
 
   private async startRuntime(signal: AbortSignal): Promise<EngineRuntime> {
     const { engine } = this.target;
-    if (!engine.prepare) return { launch: async () => ({ close: async () => undefined }), close: async () => undefined };
-    return engine.prepare({
+    if (!engine.start) return { launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined };
+    return engine.start({
       app: engineApp(this.target.app),
       projectRoot: this.config.projectRoot,
       ...(this.options.overrides === undefined ? {} : { overrides: this.options.overrides }),
@@ -172,9 +174,10 @@ export class EngineHost {
   ): Promise<T> {
     try {
       return await withScopedBudget(timeoutMs, parent, () => new InfrastructureError(code, `${label} timed out`), async (signal) => {
-        if (code === 'CLEANUP_TIMEOUT') return run(signal);
-        if (signal.aborted) throw abortError(signal, cancelledError);
+        if (code === 'LAUNCH_TIMEOUT' && signal.aborted) throw abortError(signal, cancelledError);
         const work = run(signal);
+        this.options.track?.(work);
+        if (code === 'CLEANUP_TIMEOUT') return work;
         try {
           return await withAbort(work, signal, cancelledError);
         } catch (cause) {
@@ -208,11 +211,8 @@ export class EngineHost {
         const runtime = await acquisition.catch(() => undefined);
         if (typeof runtime !== 'object' || runtime === null) return;
         const timeoutMs = this.config.cleanupTimeout;
-        if (typeof runtime.close === 'function') {
-          await runtime.close({ signal, timeoutMs, ...(this.failure !== undefined || options.reuseSignal === undefined ? {} : { reuseSignal: options.reuseSignal }) });
-        } else if ('dispose' in runtime && typeof runtime.dispose === 'function') {
-          // An old prepare() may already have reserved devices before we could reject its result.
-          await runtime.dispose({ signal, timeoutMs });
+        if (typeof runtime.dispose === 'function') {
+          await runtime.dispose({ signal, timeoutMs, ...(this.failure !== undefined || options.reuseSignal === undefined ? {} : { reuseSignal: options.reuseSignal }) });
         }
       },
     );
@@ -230,7 +230,7 @@ export class EngineHost {
     signal: AbortSignal,
     onCleanupFailure: (cause: unknown) => void,
   ): Promise<TargetSession> {
-    const runtime = await this.prepare();
+    const runtime = await this.start();
     this.checkAvailable();
     const engine = this.target.engine;
     const restore = plan.session;

@@ -70,7 +70,7 @@ describe('the context fixture', () => {
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
-      prepare: startWith({ closeApp: async () => { closed = true; } }),
+      start: startWith({ closeApp: async () => { closed = true; } }),
     });
     const { fixtures } = await attemptFixtures(engine);
     await expect(fixtures.context.storage.clear()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
@@ -644,19 +644,19 @@ describe('engine members', () => {
       connected = true;
       get metadata() { return { connected: this.connected }; }
     }
-    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', prepare: startWith({ extend: () => new Extension() }) });
+    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', start: startWith({ extend: () => new Extension() }) });
     const { fixtures } = await attemptFixtures(engine);
     expect(fixtures.context.metadata).toMatchObject({ connected: true });
   });
 
   it('names openApp when a handle still declares restart', async () => {
     const legacy = { restart: async () => undefined, closeApp: async () => undefined };
-    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', prepare: startWith(legacy) });
+    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', start: startWith(legacy) });
     await expect(attemptFixtures(engine)).rejects.toThrow(/restart.*openApp/);
   });
 
   it('bounds an open even if the handle ignores its signal', async () => {
-    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', prepare: startWith({ openApp: async () => new Promise<void>(() => {}) }) });
+    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', start: startWith({ openApp: async () => new Promise<void>(() => {}) }) });
     const { fixtures } = await attemptFixtures(engine);
     await expect(fixtures.app.open({ timeout: 25 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });

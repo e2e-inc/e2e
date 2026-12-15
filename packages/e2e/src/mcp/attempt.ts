@@ -106,7 +106,7 @@ export async function openStandaloneAttempt(options: StandaloneAttemptOptions): 
         ...environment,
         launch: createLaunch(environment, {
           config, headed: options.headed, guests, recordings, engine: host.engine,
-          reservedResources: { [target.engine.name]: host.reservedResources },
+          reserveHost: options.reserveHost,
           onLaunchCleanup: (error) => errors.push(error),
           notice: (message) => options.notice?.(target.name, message),
         }),

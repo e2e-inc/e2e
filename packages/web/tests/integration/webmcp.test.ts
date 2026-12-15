@@ -213,7 +213,7 @@ describe('screen.webMcp', () => {
 
   async function shutdown(booted: Booted): Promise<void> {
     await booted.opened.close();
-    await booted.worker.close({ signal: AbortSignal.timeout(30_000) });
+    await booted.worker.dispose({ signal: AbortSignal.timeout(30_000) });
   }
 
   /** The members the engine adds to `context` and `screen`; `timeoutMs` is each step's budget. */

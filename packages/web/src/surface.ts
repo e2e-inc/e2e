@@ -27,7 +27,7 @@ import {
   type EngineActions,
   type EngineArtifacts,
   type EngineCall,
-  type EngineCloseOptions,
+  type EngineDisposeOptions,
   type EngineEvent,
   type EngineKeyboard,
   type EngineNavigateOptions,
@@ -236,7 +236,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       worker.begin(handle);
       await handle.start(options);
     } catch (cause) {
-      await handle.close({ signal: AbortSignal.timeout(OPEN_CLEANUP_MS) }).catch(() => undefined);
+      await handle.dispose({ signal: AbortSignal.timeout(OPEN_CLEANUP_MS) }).catch(() => undefined);
       throw cause;
     }
     return handle;
@@ -310,7 +310,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
    * late work reaches nothing, then releases a browser leased for it alone
    * and removes its directory, each whatever the earlier steps did.
    */
-  async close(options: EngineCloseOptions): Promise<void> {
+  async dispose(options: EngineDisposeOptions): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
     const session = this.session;

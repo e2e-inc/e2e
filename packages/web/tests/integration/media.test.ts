@@ -55,7 +55,7 @@ describe('media emulation', () => {
 
   async function shutdown(booted: Booted): Promise<void> {
     await booted.opened.close();
-    await booted.worker.close({ signal: AbortSignal.timeout(30_000) });
+    await booted.worker.dispose({ signal: AbortSignal.timeout(30_000) });
   }
 
   function fixtureOf(booted: Booted): Driver {

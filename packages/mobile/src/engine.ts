@@ -45,6 +45,8 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
   const engine = defineEngine<MobileResource, Platform, MobileExtension, MobileLaunchOptions>({
     name: 'mobile',
     version: ownVersion(),
+    // The only override selects a local device. Its identifier is machine-specific.
+    replayProfile: () => undefined,
     platform,
     validate: (app, options) => {
       runtime.pool.launchDevice(options.overrides);
@@ -80,7 +82,7 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
       if (options.demand > 0) await runtime.ensureDaemon(options.signal);
       return runtime.pool.prepareLocal(info);
     },
-    prepare: (options) => startWorker(runtime, options),
+    start: (options) => startWorker(runtime, options),
   });
   runtimes.set(engine, runtime);
   return engine;

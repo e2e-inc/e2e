@@ -90,9 +90,9 @@ test('a context a web test makes is a web context', { session: 'author', session
   void ((await reviewer.newScreen()) satisfies WebScreen);
   // @ts-expect-error only the launch fixture can open another context
   await reviewer.create({ name: 'third' });
-  await reviewer.close();
-  // @ts-expect-error close() replaced dispose()
   await reviewer.dispose();
+  // @ts-expect-error close belongs to apps and screens
+  await reviewer.close();
   // @ts-expect-error each launch needs a name
   await launch({ session: 'reviewer' });
   // @ts-expect-error sessions lists session names.

@@ -14,7 +14,7 @@ import {
   type EngineCall,
   type EngineEvent,
   type EngineLaunchOptions,
-  type EnginePrepareOptions,
+  type EngineStartOptions,
   type EngineStepFactory,
 } from '@e2e-dev/core/engine';
 import { createScreen, type ScreenContext } from '@e2e-dev/core/lib/locator/screen';
@@ -67,11 +67,11 @@ export interface StartedWorker {
 /** Starts one worker of `web(options)`, or of `engine`, for `app`. */
 export async function startWorker(
   options: WebOptions | WebEngine = {},
-  start: Partial<EnginePrepareOptions<WebResource>> = {},
+  start: Partial<EngineStartOptions<WebResource>> = {},
 ): Promise<StartedWorker> {
   const engine = 'name' in options ? options : web(options);
   const notices: string[] = [];
-  const worker = await engine.prepare!({
+  const worker = await engine.start!({
     app: appAt(undefined),
     projectRoot: process.cwd(),
     headed: false,
@@ -102,7 +102,7 @@ export async function openHandle(worker: WebWorker, options: Partial<EngineLaunc
     onEvent: (event) => (event.type === 'error' ? errors.push(event.error) : events.push(event)),
     ...options,
   });
-  return { handle, events, errors, close: () => handle.close({ signal: AbortSignal.timeout(10_000) }) };
+  return { handle, events, errors, close: () => handle.dispose({ signal: AbortSignal.timeout(10_000) }) };
 }
 
 /** One step a `testStep` factory ran. */

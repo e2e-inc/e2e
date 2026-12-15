@@ -25,7 +25,7 @@ const PROJECTS = path.join(import.meta.dirname, '..', 'tmp-projects');
 
 describe('e2e/core', { timeout: 60_000 }, () => {
   let dir = '';
-  let launched: { close(): Promise<void> }[] = [];
+  let launched: { dispose(): Promise<void> }[] = [];
 
   beforeEach(() => {
     mkdirSync(PROJECTS, { recursive: true });
@@ -34,7 +34,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
   });
 
   afterEach(async () => {
-    for (const opened of launched) await opened.close().catch(() => undefined);
+    for (const opened of launched) await opened.dispose().catch(() => undefined);
   });
 
   async function host<E extends Engine>(engine: E, options: Parameters<typeof launch>[1] = {}): Promise<Context<E>> {
@@ -53,9 +53,9 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     if (!gadget || typeof gadget !== 'object' || !('describe' in gadget) || typeof gadget.describe !== 'function') throw new Error('missing gadget.describe');
     expect(gadget.describe()).toBe('gadget on handle 0');
     // A program's context has no test's name or target, and its app has no deprecated members.
-    for (const member of ['create', 'name', 'target', 'newSession', 'saveState', 'setDefaultTimeout', 'secret', 'baseUrl', 'launch', 'dispose', 'restart']) expect(member in context, member).toBe(false);
+    for (const member of ['create', 'name', 'target', 'newSession', 'saveState', 'setDefaultTimeout', 'secret', 'baseUrl', 'launch', 'close', 'restart']) expect(member in context, member).toBe(false);
     for (const member of ['restart', 'clearState', 'back', 'screenshot', 'baseUrl']) expect(member in context.app, member).toBe(false);
-    await context.close();
+    await context.dispose();
     expect(fake.stats()).toMatchObject({ starts: 1, opens: 1, closes: 1, disposes: 1 });
   });
 
@@ -69,16 +69,16 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     ]);
     expect(fake.events.filter((event) => event === 'prepare')).toHaveLength(1);
     expect(fake.stats()).toMatchObject({ starts: 1, opens: 2 });
-    await alice.close();
-    await alice.close();
+    await alice.dispose();
+    await alice.dispose();
     await bob.app.open();
     expect(await bob.screen.getByTestId('sale-price').textContent()).toBe('39,000');
-    await bob.close();
+    await bob.dispose();
     expect(fake.stats()).toMatchObject({ closes: 2, disposes: 0 });
     const next = await launch(runtime);
     await next.app.open();
-    const closing = runtime.close();
-    expect(runtime.close()).toBe(closing);
+    const closing = runtime.dispose();
+    expect(runtime.dispose()).toBe(closing);
     await closing;
     await expect(next.screen.getByTestId('sale-price').count()).rejects.toMatchObject({ code: 'CANCELLED' });
     await expect(launch(runtime)).rejects.toMatchObject({ code: 'CANCELLED' });
@@ -99,12 +99,12 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     const received: unknown[] = [];
     const engine = defineEngine<undefined, 'fake', EngineExtension, { viewport: { width: number } }>({
       name: 'overrides', platform: 'fake', version: '1',
-      prepare: async () => ({
+      start: async () => ({
         launch: async ({ overrides }) => {
           received.push(overrides);
-          return { close: async () => undefined };
+          return { dispose: async () => undefined };
         },
-        close: async () => undefined,
+        dispose: async () => undefined,
       }),
     });
     await using runtime = prepare(engine, { cwd: dir, app: FAKE_APP });
@@ -123,9 +123,9 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     const first = await host(fake.engine);
     const second = await host(fake.engine);
     expect(fake.stats()).toMatchObject({ starts: 2, opens: 2, disposes: 0 });
-    await first.close();
+    await first.dispose();
     expect(fake.stats()).toMatchObject({ starts: 2, opens: 2, closes: 1, disposes: 1 });
-    await second.close();
+    await second.dispose();
     expect(fake.events.filter((event) => event === 'prepare' || event === 'prepare.dispose')).toEqual(['prepare', 'prepare', 'prepare.dispose', 'prepare.dispose']);
   });
 
@@ -144,9 +144,9 @@ describe('e2e/core', { timeout: 60_000 }, () => {
   it('refuses an engine\'s context member named as a core one, and opens nothing it would have shadowed', async () => {
     const fake = createFakeEngine({
       scene: shop,
-      extend: () => () => ({ context: { close: async () => undefined } }),
+      extend: () => () => ({ context: { dispose: async () => undefined } }),
     });
-    await expect(host(fake.engine, { app: FAKE_APP })).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('the engine\'s context member "close" would replace the core one') });
+    await expect(host(fake.engine, { app: FAKE_APP })).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('the engine\'s context member "dispose" would replace the core one') });
     expect(fake.stats()).toMatchObject({ opens: 1, closes: 1, disposes: 1 });
   });
 
@@ -177,7 +177,7 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     const now = Date.now();
     const spy = vi.spyOn(Date, 'now').mockReturnValue(now + 2_147_483_648);
     try {
-      await expect(context.close()).resolves.toBeUndefined();
+      await expect(context.dispose()).resolves.toBeUndefined();
     } finally {
       spy.mockRestore();
     }
@@ -226,11 +226,11 @@ test('needs db', async () => {});
     const artifactsDir = path.join(dir, 'kept');
     const context = await host(defineEngine({
       name: 'labelled', platform: secret, version: '1',
-      prepare: async () => ({ launch: async () => ({ close: async () => undefined }), close: async () => undefined }),
+      start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
     }), {
       secrets: { LABEL: secret }, artifactsDir,
     });
-    await context.close();
+    await context.dispose();
     const entries = readdirSync(artifactsDir, { recursive: true }).map(String);
     expect(entries.some((entry) => /(^|[\\/])core[\\/]host-[0-9a-f]{24}-[^\\/]+$/.test(entry))).toBe(true);
     expect(entries.filter((entry) => entry.includes(secret))).toEqual([]);
@@ -243,9 +243,9 @@ test('needs db', async () => {});
     const context = await launch(runtime);
     const sibling = await launch(runtime);
     fake.emit(1, { type: 'download', data: new Blob(['before.txt']), suggestedFilename: 'before.txt' });
-    await sibling.close();
+    await sibling.dispose();
     fake.emit(1, { type: 'download', data: new Blob(['after.txt']), suggestedFilename: 'after.txt' });
-    await context.close();
+    await context.dispose();
     const kept = readdirSync(artifactsDir, { recursive: true }).map(String).filter((entry) => /[\\/]downloads[\\/]/.test(entry));
     expect(kept.map((entry) => readFileSync(path.join(artifactsDir, entry), 'utf8'))).toEqual(['before.txt']);
   });
@@ -268,7 +268,7 @@ test('needs db', async () => {});
     fake.emit(0, { type: 'console', level: 'error', text: 'boom' });
     fake.emit(0, { type: 'download', data: new Blob(['a']), suggestedFilename: 'a.txt' });
     fake.emit(0, { type: 'error', error: new Error('a route handler threw') });
-    await expect(context.close()).rejects.toThrow(/a route handler threw/);
+    await expect(context.dispose()).rejects.toThrow(/a route handler threw/);
     expect(heard.map((event) => event.type)).toEqual(['notice', 'notice', 'console', 'error']);
     const notices = heard.flatMap((event) => (event.type === 'notice' ? [event.message] : []));
     expect(notices).toEqual(['booting with <secret:NOTICE_TOKEN>', 'leased <secret:NOTICE_TOKEN>']);
@@ -293,7 +293,7 @@ test('needs db', async () => {});
     fake.emit(0, { type: 'console', level: 'error', text: 'token launch-event-token-1' });
     fake.emit(0, { type: 'network', method: 'GET', url: 'https://app.test/?t=launch-event-token-1', status: 500 });
     fake.emit(0, { type: 'navigation', line: 'navigated to /?t=launch-event-token-1' });
-    await context.close();
+    await context.dispose();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(heard.map((event) => event.type)).toEqual(['console', 'network', 'navigation']);
     expect(JSON.stringify(heard)).not.toContain('launch-event-token-1');
@@ -317,14 +317,14 @@ test('needs db', async () => {});
     }
     // Every other key is the engine's to check: one its validate takes passes, one it refuses is a config error.
     const validated: unknown[] = [];
-    const flavored = defineEngine({ name: 'flavored', version: '1.0.0', platform: 'fake', prepare: createFakeEngine().engine.prepare!, validate: (declared) => {
+    const flavored = defineEngine({ name: 'flavored', version: '1.0.0', platform: 'fake', start: createFakeEngine().engine.start!, validate: (declared) => {
       validated.push(declared['flavor']);
       if (declared['flavor'] !== 'beta') throw new Error(`flavor must be beta, got ${String(declared['flavor'])}`);
       return {};
     } });
     const flavoredApp = (flavor: string) => ({ ...FAKE_APP, flavor });
     await expect(host(flavored, { app: flavoredApp('alpha') })).rejects.toMatchObject({ code: 'INVALID_CONFIG', message: expect.stringContaining('flavor must be beta, got alpha') });
-    await (await host(flavored, { app: flavoredApp('beta') })).close();
+    await (await host(flavored, { app: flavoredApp('beta') })).dispose();
     expect(validated).toEqual(['alpha', 'beta']);
     const context = await host(createFakeEngine({ scene: shop, artifacts: true }).engine, { app: FAKE_APP, artifactsDir: 'shots' });
     await context.screen.navigate('/');
@@ -342,7 +342,7 @@ test('needs db', async () => {});
     // Whatever an engine throws reaches the program with a code.
     expect(failure).toMatchObject({ code: expect.any(String), message: expect.stringContaining('the page printed') });
     expect(`${failure?.message} ${failure?.stack} ${String((failure?.cause as Error | undefined)?.message)}`).not.toContain('hunter2-secret');
-    await context.close();
+    await context.dispose();
     await expect(context.screen.getByRole('button', 'Add to cart').tap()).rejects.toMatchObject({ code: 'CANCELLED', message: expect.stringContaining('the context is disposed of') });
     await expect(context.screen.navigate('/')).rejects.toMatchObject({ code: 'CANCELLED' });
     // A read reaches the engine with no step around it, and says the same.
@@ -362,7 +362,7 @@ test('needs db', async () => {});
     const tap = failed(missing.tap());
     const wait = failed(missing.waitFor());
     // Disposing is how a program cancels: what it cut is the caller's to handle, never a failure of the dispose.
-    await sibling.close();
+    await sibling.dispose();
     for (const [failure, api] of [[await tap, 'locator.tap'], [await wait, 'locator.waitFor']] as const) {
       expect(failure).toMatchObject({ code: 'CANCELLED' });
       expect(failure?.message.startsWith(`the context was disposed of while ${api} "`), failure?.message).toBe(true);
@@ -372,11 +372,11 @@ test('needs db', async () => {});
     const next = await launch(runtime);
     const open = failed(next.screen.navigate('/slow'));
     const own = failed(root.screen.navigate('/slow'));
-    await root.close();
+    await root.dispose();
     slow.open();
     expect(await own).toMatchObject({ code: 'CANCELLED', message: 'the context was disposed of while screen.navigate "/slow" was running' });
     expect(await open).toBeUndefined();
-    await next.close();
+    await next.dispose();
     // A call made after the dispose has nothing to name.
     await expect(next.screen.navigate('/')).rejects.toMatchObject({ code: 'CANCELLED', message: 'the context is disposed of' });
   });
@@ -393,8 +393,8 @@ test('needs db', async () => {});
     await sibling.storage.set(storage);
     // An engine with no reset cannot clear, and says so with nothing of its own attached.
     await expect(sibling.storage.clear()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-    await sibling.close();
-    await (await host(fake.engine, { app: FAKE_APP, storage })).close();
+    await sibling.dispose();
+    await (await host(fake.engine, { app: FAKE_APP, storage })).dispose();
     expect(fake.restoredStates).toHaveLength(3);
     for (const restored of fake.restoredStates) expect(new Uint8Array(await restored.data.arrayBuffer())).toEqual(FAKE_STORAGE);
     await expect(context.storage.set('saved' as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
@@ -434,10 +434,10 @@ test('needs db', async () => {});
     expect(`${failure?.message} ${failure?.stack} ${JSON.stringify((failure as { details?: unknown }).details)}`).not.toContain(PHONE);
 
     const sibling = await launch(runtime);
-    await phone.close();
+    await phone.dispose();
     expect(await browser.screen.tree()).toContain('the phone sent <secret:PHONE>');
-    await sibling.close();
-    await runtime.close();
+    await sibling.dispose();
+    await runtime.dispose();
     expect(await browser.screen.tree()).toContain(PHONE);
   });
 
@@ -547,7 +547,7 @@ test('needs db', async () => {});
           const params = options.params?.(round);
           results.push(await session.agent.act(options.instruction, params === undefined ? undefined : { params }));
           await options.done(session);
-          await session.close();
+          await session.dispose();
           if (options.cache !== false) stored.push(readdirSync(cacheDir).filter((file) => file.endsWith('.json')).map((file) => readFileSync(path.join(cacheDir, file), 'utf8')).join('\n'));
         }
         return { results, stored };
@@ -867,7 +867,7 @@ test('needs db', async () => {});
         await session.screen.navigate('/');
         const failed = session.agent.act('check out');
         await expect(failed).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('no code arrived') });
-        await session.close();
+        await session.dispose();
         expect(entries().map((file) => readFileSync(path.join(cacheDir, file), 'utf8'))).toEqual(stored);
       });
 
@@ -961,7 +961,7 @@ test('needs db', async () => {});
           await session.screen.navigate('/');
           results.push(await session.agent.act('buy the book', { tools: { lookup_item: stepLookup } }));
           await session.screen.getByRole('status', 'Paid').waitFor();
-          await session.close();
+          await session.dispose();
         }
         expect(results[1]?.cache).toMatchObject(cache);
         expect(brain.calls).toBe(executorCalls);
@@ -1000,7 +1000,7 @@ test('needs db', async () => {});
           await session.screen.navigate('/');
           results.push(await session.agent.act('buy the book and check it', { tools: { slow_check: slowCheck, fast_check: fastCheck } }));
           await session.screen.getByRole('status', 'Paid').waitFor();
-          await session.close();
+          await session.dispose();
         }
         release();
         expect(results[1]?.cache).toMatchObject({ mode: 'agent-concluded', reason: 'gap', replayedActions: 3, totalActions: 4 });
@@ -1333,7 +1333,7 @@ test('needs db', async () => {});
         // A check after the step confirms its recording.
         await session.screen.getByRole('status', 'Paid').waitFor();
         expect(result.cache?.mode).toBe(round === 1 ? 'missed' : 'self-finalized');
-        await session.close();
+        await session.dispose();
         expect(brain.calls).toBe(1);
       }
       expect(readdirSync(cacheDir, { recursive: true }).filter((file) => String(file).endsWith('.json'))).toHaveLength(1);
@@ -1364,7 +1364,7 @@ test('needs db', async () => {});
       await agent.act('checkout with the coupon');
       await session.screen.getByRole('button', 'Pay now').waitFor();
       await expect(session.screen.getByRole('button', 'Missing').waitFor({ timeout: 100 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
-      await session.close();
+      await session.dispose();
       expect(readdirSync(cacheDir, { recursive: true }).filter((file) => String(file).endsWith('.json'))).toHaveLength(1);
     });
 
@@ -1383,7 +1383,7 @@ test('needs db', async () => {});
         const session = await launch(runtime, { name });
         await session.screen.navigate('/');
         await steps(session.agent, session);
-        await session.close();
+        await session.dispose();
       };
       const fails = (agent: Context['agent']) => expect(agent.act('find the sale')).rejects.toMatchObject({ code: 'ACTION_FAILED' });
 

@@ -268,7 +268,7 @@ describe('BidiSurface screens', () => {
     await surface.closeScreen(second.id, operation());
     expect((await surface.openScreen(operation())).id).toBe('tab-3');
     await expect(surface.observe({}, named(second.id))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-    await surface.close(cleanup);
+    await surface.dispose(cleanup);
     const next = await withTab(worker);
     expect((await next.listScreens(operation())).screens.map((screen) => screen.id)).toEqual(['tab-1']);
   });
@@ -858,7 +858,7 @@ describe('BidiSurface tabs on core\'s observations', () => {
           screens: { ...handle.screens!, list: (call) => (listed += 1, handle.screens!.list(call)) },
         };
       },
-      close: async () => undefined,
+      dispose: async () => undefined,
     }, { signal: new AbortController().signal });
     return {
       fake,

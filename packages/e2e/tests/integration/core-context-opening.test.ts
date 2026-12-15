@@ -15,7 +15,7 @@ const echoing = (): ScriptedNode[] => [{ id: 'echo', role: 'paragraph', name: ''
 
 describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
   let dir = '';
-  let launched: { close(): Promise<void> }[] = [];
+  let launched: { dispose(): Promise<void> }[] = [];
 
   beforeEach(() => {
     mkdirSync(PROJECTS, { recursive: true });
@@ -24,7 +24,7 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
   });
 
   afterEach(async () => {
-    for (const opened of launched) await opened.close().catch(() => undefined);
+    for (const opened of launched) await opened.dispose().catch(() => undefined);
   });
 
   async function host<E extends Engine>(engine: E, options: Parameters<typeof launch>[1] = {}): Promise<Context<E>> {
@@ -37,7 +37,7 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
   async function savedStorage(): Promise<Blob> {
     const saving = await launch(createFakeEngine({ scene: echoing, storage: true }).engine, { cwd: dir, app: FAKE_APP, secrets: { TOKEN } });
     const storage = await saving.storage.get();
-    await saving.close();
+    await saving.dispose();
     return storage;
   }
 
@@ -61,10 +61,10 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     const sibling = await launch(runtime, { storage });
     await sibling.screen.navigate('/');
     expect(await sibling.screen.tree()).not.toContain(TOKEN);
-    await sibling.close();
+    await sibling.dispose();
     expect(await plain.screen.tree()).toContain('signed in as <secret:TOKEN>');
-    await plain.close();
-    await runtime.close();
+    await plain.dispose();
+    await runtime.dispose();
 
     const other = await host(createFakeEngine({ scene: echoing, storage: true }).engine, { app: FAKE_APP });
     await other.storage.set(storage);
@@ -99,7 +99,7 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     await first.app.open();
     const screenshot = await first.screen.screenshot('first');
     const results = await Promise.allSettled([launch(runtime), launch(runtime)]);
-    await first.close();
+    await first.dispose();
     expect(results.map((result) => result.status).toSorted()).toEqual(['fulfilled', 'rejected']);
     for (const result of results) {
       if (result.status === 'rejected') {
@@ -112,7 +112,7 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
       await sibling.app.open();
     }
     expect(fake.stats()).toMatchObject({ closes: 3, disposes: 0 });
-    await runtime.close();
+    await runtime.dispose();
     expect(fake.stats().disposes).toBe(1);
     expect(existsSync(screenshot)).toBe(false);
   });
@@ -130,12 +130,12 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP });
     const context = await launch(runtime);
     const sibling = await launch(runtime);
-    const pending = sibling.close();
+    const pending = sibling.dispose();
     await closing.promise;
-    await context.close();
-    const ending = runtime.close();
+    await context.dispose();
+    const ending = runtime.dispose();
     expect(fake.stats().disposes).toBe(0);
-    expect(sibling.close()).toBe(pending);
+    expect(sibling.dispose()).toBe(pending);
     release.open();
     await pending;
     await ending;
@@ -150,12 +150,12 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     const screenshot = await first.screen.screenshot('first');
     {
       await using sibling = await launch(runtime);
-      await first.close();
+      await first.dispose();
       expect(existsSync(screenshot)).toBe(true);
       await sibling.app.open();
     }
     expect(existsSync(screenshot)).toBe(true);
-    await runtime.close();
+    await runtime.dispose();
     expect(existsSync(screenshot)).toBe(false);
     expect(fake.stats()).toMatchObject({ closes: 2, disposes: 1 });
   });
@@ -200,7 +200,7 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     const context = await launch(runtime);
     const opening = launch(runtime);
     await started.promise;
-    await context.close();
+    await context.dispose();
     expect(fake.stats()).toMatchObject({ closes: 1, disposes: 0 });
     release.open();
     if (fail) {
@@ -208,10 +208,10 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     } else {
       const sibling = await opening;
       await sibling.app.open();
-      await sibling.close();
+      await sibling.dispose();
     }
     expect(fake.stats().disposes).toBe(0);
-    await runtime.close();
+    await runtime.dispose();
     expect(fake.stats()).toMatchObject({ opens: 2, closes: 2, disposes: 1 });
   });
 });

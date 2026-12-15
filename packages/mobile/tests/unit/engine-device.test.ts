@@ -314,8 +314,8 @@ describe('context device members', () => {
       await openHandle(h);
       const device = contextFor(h);
       const handle = device.unstable_raw;
-      await h.handle.close(cleanup());
-      await h.worker.close(cleanup());
+      await h.handle.dispose(cleanup());
+      await h.worker.dispose(cleanup());
       expect(() => device.unstable_raw).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
       expect(() => handle.client).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
     });
@@ -949,10 +949,10 @@ describe('context device members', () => {
     expect(labelOf('context.setLocale', 'fr-FR')).toBe('fr-FR');
     // The recorder labels a step before the call validates its argument.
     expect(labelOf('context.setLocale', 42)).toBe('number');
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     // A later handle that changes nothing restores nothing.
     await h.open();
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
       ['settings.update', { platform: 'android', setting: 'locale', state: 'fr-FR' }],
       ['settings.update', { platform: 'android', setting: 'locale', state: 'zh-Hans-CN' }],
@@ -975,11 +975,11 @@ describe('context device members', () => {
     await openHandle(h);
     const before = h.fake.calls.length;
     await contextFor(h).setLocale('ja');
-    await expect(h.handle.close(cleanup())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(h.handle.dispose(cleanup())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     await h.open();
     // The retry went out before the second handle's test could run in Japanese.
     const opened = h.fake.calls.length;
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     expect(h.fake.calls.length).toBe(opened);
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
       ['settings.update', { platform: 'ios', setting: 'locale', state: 'ja' }],
@@ -1005,7 +1005,7 @@ describe('context device members', () => {
     await vi.waitFor(() => expect(land).toBeDefined());
     abandon.abort();
     await expect(change).rejects.toBeDefined();
-    const closing = h.handle.close(cleanup());
+    const closing = h.handle.dispose(cleanup());
     await sleep(10);
     // Nothing is restored while the change is still on its way.
     expect(h.fake.calls.length).toBe(before + 1);
@@ -1028,9 +1028,9 @@ describe('context device members', () => {
     await openHandle(h);
     const before = h.fake.calls.length;
     await contextFor(h).setLocale('fr-FR');
-    await expect(h.handle.close(cleanup())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(h.handle.dispose(cleanup())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     // An odd budget halves to a fraction, which AbortSignal.timeout refuses.
-    await h.worker.close({ ...cleanup(), timeoutMs: 5_001 });
+    await h.worker.dispose({ ...cleanup(), timeoutMs: 5_001 });
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
       ['settings.update', { platform: 'ios', setting: 'locale', state: 'fr-FR' }],
       ['settings.update', { platform: 'ios', setting: 'locale', state: 'en-GB' }],
@@ -1046,7 +1046,7 @@ describe('context device members', () => {
     for (const locale of ['en_US', 'de-DE-u-co-phonebk', 'sl-rozaj', '', 'not a locale', 42, undefined]) {
       await expect(contextFor(h).setLocale(locale as string)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     }
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     expect(h.fake.calls.length).toBe(before);
   });
 

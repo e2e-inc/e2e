@@ -6,7 +6,7 @@ import { storedRecordingsFor, type StoredRecordings } from '../cache/rekeyed.ts'
 import { checkPlainTools, runLimits } from '../config/agent.ts';
 import { envName } from '../config/secrets.ts';
 import { checkTargetApp, resolveApp } from '../config/app.ts';
-import { basicAuthPasswords, checkBasicAuthSecrets } from '../config/basic-auth.ts';
+import { declaredBasicAuthPasswords, checkBasicAuthSecrets } from '../config/basic-auth.ts';
 import { isCiMode, resolveAgents, resolveCacheConfig, resolveSecrets, type ResolvedConfig, type ResolvedTarget } from '../config/resolve.ts';
 import { engineProblem } from '../engine/results.ts';
 import type { SessionEvent } from '../engine/session.ts';
@@ -93,7 +93,7 @@ const RUNTIME_KEYS = ['app', 'secrets', 'agents', 'cache', 'headed', 'timeout', 
 /** A process-local owner. Nothing starts before its first launch. */
 export interface PreparedEngine<E extends LaunchEngine> extends AsyncDisposable {
   readonly [prepared]: { readonly engine: E; open(client: ContextOptions): Promise<Context> };
-  close(): Promise<void>;
+  dispose(): Promise<void>;
 }
 
 /** Share one runtime across independent clients until the owner closes. */
@@ -125,13 +125,13 @@ export function prepare<E extends LaunchEngine>(engine: E, options: PrepareOptio
     const own: ContextLifetime = { dedicated: false };
     const pending = openClient(family, { ...client, signal: clientSignal }, own);
     opening.set(pending, controller);
-    // Client cancellation waits for its slot. Owner shutdown can reject callers while close() drains the same work.
+    // Client cancellation waits for its slot. Owner shutdown can reject callers while dispose() drains the same work.
     const settled = () => opening.delete(pending);
     void pending.then(settled, settled);
     return withAbort(pending, controller.signal, cancelledError);
   };
 
-  const close = (): Promise<void> => {
+  const dispose = (): Promise<void> => {
     closing ??= Promise.resolve().then(async () => {
       // Cancelling the host before clients settle would lose async errors and verified recordings.
       if (!running) startup.abort();
@@ -146,7 +146,7 @@ export function prepare<E extends LaunchEngine>(engine: E, options: PrepareOptio
     });
     return closing;
   };
-  return Object.freeze({ [prepared]: { engine, open }, close, [Symbol.asyncDispose]: close });
+  return Object.freeze({ [prepared]: { engine, open }, dispose, [Symbol.asyncDispose]: dispose });
 }
 
 /** Open one isolated context on a fresh or explicitly shared engine. */
@@ -218,11 +218,11 @@ interface ContextLifetime {
   readonly dedicated: boolean;
   /** Set as soon as the attempt opens, before the engine builds its context members. */
   closeAttempt?: () => Promise<ClosingFailure[]>;
-  /** Shared by close(), async disposal and any reentrant close from an abort listener. */
+  /** Shared by dispose(), async disposal and any reentrant close from an abort listener. */
   closing?: Promise<void>;
 }
 
-type LaunchConfig = { target: ResolvedTarget; config: Omit<ResolvedConfig, 'output'> };
+type LaunchConfig = { target: ResolvedTarget; config: Omit<ResolvedConfig, 'output'>; withdrawSecrets: () => void };
 
 /** Validate storage before memoizing startup or provisioning anything. */
 function resolveLaunchConfig(engine: LaunchEngine, options: PrepareOptions, { storage, overrides }: ContextOptions): LaunchConfig {
@@ -232,6 +232,7 @@ function resolveLaunchConfig(engine: LaunchEngine, options: PrepareOptions, { st
     throw new TestError('INVALID_ARGUMENT', `launch timeout must be a positive integer number of milliseconds at most ${MAX_TIMER_MS}`);
   }
   const projectRoot = path.resolve(options.cwd ?? process.cwd());
+  let withdrawSecrets: (() => void) | undefined;
   try {
     const env = process.env;
     // Before the engine prepares with it: a failure there can quote a key only this environment holds.
@@ -242,10 +243,13 @@ function resolveLaunchConfig(engine: LaunchEngine, options: PrepareOptions, { st
     const { platform } = engine;
     // Keep the Secret handle intact while isolating the engine's app data from caller mutations.
     const { basicAuth, ...app } = options.app ?? {};
+    const passwords = declaredBasicAuthPasswords([{ name: platform, app: { basicAuth } }]);
+    const auth = resolveSecrets(secrets === undefined ? {} : { secrets }, env, passwords);
+    // Validation can echo a value from the app or the client overrides.
+    withdrawSecrets = shareLaunchSecrets(auth.allSecrets);
     const declaredApp = checkTargetApp(platform, engine, { ...structuredClone(app), basicAuth }, overrides);
     const target = { name: platform, platform, engine, app: resolveApp(declaredApp) };
     if (target.app.portRequest) throw new ConfigurationError('INVALID_CONFIG', 'launch requires an app URL with a fixed port');
-    const auth = resolveSecrets(secrets === undefined ? {} : { secrets }, env, basicAuthPasswords([target]));
     checkBasicAuthSecrets([target], auth.secrets, auth.credentials);
     const agents = resolveAgents(options.agents, undefined);
     for (const [name, agent] of agents.agents) {
@@ -255,7 +259,7 @@ function resolveLaunchConfig(engine: LaunchEngine, options: PrepareOptions, { st
     const { cache } = resolveCacheConfig(options.cache ?? 'off', ci, projectRoot, {}, env);
     if (storage !== undefined) restorableStorage('launch()', storage, target);
     return {
-      target,
+      target, withdrawSecrets,
       config: {
         ...auth, ...agents, limits: runLimits(agents.agents.values()), ci, cache,
         projectRoot, artifactStore: undefined, timeout: 120_000, cleanupTimeout: 30_000,
@@ -263,19 +267,20 @@ function resolveLaunchConfig(engine: LaunchEngine, options: PrepareOptions, { st
       },
     };
   } catch (cause) {
-    throw redactOpeningError(cause);
+    const error = redactOpeningError(cause);
+    withdrawSecrets?.();
+    throw error;
   }
 }
 
 /** Starts the runtime once. Each launch opens its own client. */
 async function startFamily(
   options: PrepareOptions,
-  { config: resolved, target }: LaunchConfig,
+  { config: resolved, target, withdrawSecrets }: LaunchConfig,
   owner: { signal: AbortSignal; errors: ClosingFailure[] } | { client: ContextOptions },
 ): Promise<Family> {
   const { artifactsDir, timeout, headed, onEvent: listener } = options;
   const cleanup = 'errors' in owner ? owner.errors : [];
-  const withdrawSecrets = shareLaunchSecrets(resolved.allSecrets);
   let output: HostOutput | undefined;
   try {
     output = await hostOutput(artifactsDir === undefined ? undefined : path.resolve(resolved.projectRoot, artifactsDir));
@@ -326,7 +331,7 @@ async function openClient(family: Family, options: ContextOptions, own: ContextL
 
 /** Releases a context's share only after its calls, recordings and engine handle have settled. */
 function closeContext(family: Family, own: ContextLifetime, failedToOpen = false): Promise<void> {
-  // Publish before cancellation so a synchronous abort listener calling close() joins this close.
+  // Publish before cancellation so a synchronous abort listener calling dispose() joins this close.
   own.closing ??= Promise.resolve().then(async () => {
     const errors: ClosingFailure[] = await own.closeAttempt?.().catch(classifyErrors) ?? [];
     family.open.delete(own);
@@ -360,7 +365,7 @@ async function openSession(family: Family, own: ContextLifetime, options: Contex
   const { config, target } = family;
   const { storage, signal = NEVER_ABORTS } = options;
   if (options.name && processSecrets.redact(options.name) !== options.name) throw new TestError('INVALID_ARGUMENT', 'launch() name must not contain a secret');
-  const close = (): Promise<void> => closeContext(family, own);
+  const dispose = (): Promise<void> => closeContext(family, own);
   // Preparation can take long enough for a Blob to expire. Check again here and once more as it restores.
   const restored = storage === undefined ? undefined : restoredStorage('launch()', storage, target);
   const failures = new FailureWatch();
@@ -407,7 +412,7 @@ async function openSession(family: Family, own: ContextLifetime, options: Contex
     opened.agentRuntime.engine.setDefaultTimeouts({ action: family.timeout, assertion: family.timeout, lifecycle: family.timeout });
   }
   // Redact extension failures while the session is open and its secrets are still known.
-  const context = await redactOpening(async () => createLaunchedContext(opened.client.context, () => opened.client.agent, close));
+  const context = await redactOpening(async () => createLaunchedContext(opened.client.context, () => opened.client.agent, dispose));
   // The attempt also follows the launch signal, which may have aborted while building engine members.
   if (opened.signal.aborted) {
     throw new E2EError('infrastructure', 'CANCELLED', 'the context was cancelled while it was opening');

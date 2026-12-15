@@ -5,7 +5,7 @@
 
 **Breaking:** Make `launch()` from `@e2e-dev/core` independent of the `e2e` test runner, even inside a test.
 
-The runner no longer closes contexts opened by that import or includes their steps, screenshots, or videos in the test report. Close them with `await using` or `await context.close()`.
+The runner no longer closes contexts opened by that import or includes their steps, screenshots, or videos in the test report. Close them with `await using` or `await context.dispose()`.
 
 #### Migration
 

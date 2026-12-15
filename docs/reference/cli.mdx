@@ -941,7 +941,7 @@ $ npx e2e run --debug
   scheduler               1   11.8s   11.8s   11.8s
   test.body               6   10.1s   1.7s    3.9s
   session.launch          6    1.1s   183ms   410ms
-  engine.prepare          1   612ms   612ms   612ms
+  engine.start            1   612ms   612ms   612ms
   collect                 1   420ms   420ms   420ms
   config.load             1   118ms   118ms   118ms
   realm.import            1    96ms    96ms    96ms
@@ -1253,7 +1253,7 @@ Signals escalate.
    `run interrupted before execution`. So the report lists every planned
    test, and `--last-failed` reruns the interrupted and the unstarted ones.
    The runner writes the report and exits 130. An interrupt before any test
-   starts (during collection, an engine's `prepare`, or app startup) writes
+   starts (during collection, an engine's `start`, or app startup) writes
    no report and leaves the previous one in place.
 2. A second signal forces. Workers dispose their engines at once and are
    killed when the cleanup budget is spent. The report is still written,

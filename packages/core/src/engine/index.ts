@@ -13,7 +13,7 @@
  * noun here is `platform`, the label an engine declares it drives and its
  * target inherits; no member's shape depends on it.
  *
- * `prepare` creates a runtime. Each `launch` on that runtime returns an isolated
+ * `start` creates a runtime. Each `launch` on that runtime returns an isolated
  * handle. Engines that need installation or shared reservations can implement
  * `provision` before any runtime is prepared.
  *
@@ -104,7 +104,7 @@ export { guardKeyboard, keyLabel } from '../internal/keys.ts';
 // =====================================================================
 
 /**
- * The body of one target: static facts, run setup, and an optional `prepare`. What a
+ * The body of one target: static facts, run setup, and an optional `start`. What a
  * target can do is graded from the handle `runtime.launch()` returns, so one
  * engine may launch handles that differ (a second device without a camera).
  * `Extension` describes the members its handles return from `extend`.
@@ -112,10 +112,10 @@ export { guardKeyboard, keyLabel } from '../internal/keys.ts';
 export type Engine<Resource = unknown, Platform extends string = string, Extension extends EngineExtension = EngineExtension, Options extends object = object> =
   Definition<Resource, Platform, Options, EngineRuntime<Extension, Options>>;
 
-// An engine with no prepare() can only supply the default, closable handle.
+// An engine with no start() can only supply the default, disposable handle.
 type Definition<R, P extends string, O extends object, Started extends EngineRuntime> =
   EngineDefinition<R, P, O, Started>
-  & (EngineClosable extends Awaited<ReturnType<Started['launch']>> ? {} : Required<Pick<EngineDefinition<R, P, O, Started>, 'prepare'>>);
+  & (EngineDisposable extends Awaited<ReturnType<Started['launch']>> ? {} : Required<Pick<EngineDefinition<R, P, O, Started>, 'start'>>);
 
 export interface EngineDefinition<Resource, Platform extends string, Options extends object, Started> {
   // ---- static: read at config load ----
@@ -159,7 +159,7 @@ export interface EngineDefinition<Resource, Platform extends string, Options ext
   /** Optional installation, resource reservation, or runtime limit outside the startup budget. */
   provision?(options: EngineProvisionOptions): Promise<EngineProvisionResult<Resource>>;
   /** Prepare one runtime. Its owner closes it after the last launched handle closes. */
-  prepare?(options: EnginePrepareOptions<Resource>): Promise<Started>;
+  start?(options: EngineStartOptions<Resource>): Promise<Started>;
 }
 
 /**
@@ -184,7 +184,7 @@ type WindowOperations<X> = X extends { readonly [engineSurfaceTypes]?: { context
     : {}
   : {};
 
-interface HandleOperations<Extension extends EngineExtension> extends EngineClosable {
+interface HandleOperations<Extension extends EngineExtension> extends EngineDisposable {
   /** One fresh semantic snapshot of the surface. */
   observe?(options: EngineObserveOptions, call: EngineCall): Promise<EngineSnapshot>;
   /**
@@ -328,7 +328,7 @@ export interface EngineApp {
   /**
    * The declaration `validate` accepted, with every relative path as
    * written. `validate` sees `basicAuth` with its password withheld;
-   * `provision`, `prepare`, and `doctor` never see it: `launch()` gets the
+   * `provision`, `start`, and `doctor` never see it: `launch()` gets the
    * resolved credentials.
    */
   readonly declared: EngineAppDeclaration & { readonly basicAuth?: undefined };
@@ -345,7 +345,7 @@ export interface EngineBasicAuth {
  * (`command`, `readyUrl`). Core checks `url`, `basicAuth`, `identity`, and
  * `environment`; every other field (a bundle id, a build path, a link base,
  * launch arguments, permissions) passes through unchecked, the engine's to
- * check in `validate` and read in `provision` and `prepare`.
+ * check in `validate` and read in `provision` and `start`.
  */
 export interface EngineAppDeclaration {
   /** Base URL the target opens, as declared. */
@@ -414,12 +414,12 @@ export interface EngineDoctorCheck {
 // Provisioning and runtime lifecycle
 // =====================================================================
 
-/** Handed to every `close`. */
-export interface EngineCloseOptions {
+/** Handed to every `dispose`. */
+export interface EngineDisposeOptions {
   /** Aborts on cleanup timeout or a second Ctrl+C. */
   readonly signal: AbortSignal;
   /**
-   * The cleanup budget left when the close starts, in milliseconds: when
+   * The cleanup budget left when disposal starts, in milliseconds: when
    * `signal` aborts at the latest, short of a second Ctrl+C. Core always
    * gives it; a caller with no budget of its own may leave it out.
    */
@@ -430,16 +430,16 @@ export interface EngineCloseOptions {
    * connections and keep what the replacement resumes; missing or aborted,
    * clean up for good. It aborts when the permission is revoked (the run
    * ends, a second Ctrl+C, the parent process disconnects), so watch it
-   * until the close settles. It never cancels the cleanup itself, which
+   * until disposal settles. It never cancels the cleanup itself, which
    * `signal` bounds.
    */
   readonly reuseSignal?: AbortSignal;
 }
 
 /** Teardown of a `provision` result, a runtime, or a launched handle. */
-export interface EngineClosable {
+export interface EngineDisposable {
   /** Releases what it holds. `options.signal` aborts on cleanup timeout or a second Ctrl+C. */
-  close(options: EngineCloseOptions): Promise<void>;
+  dispose(options: EngineDisposeOptions): Promise<void>;
 }
 
 /** Handed to `provision` for a scheduled target or a dedicated runtime. */
@@ -466,7 +466,7 @@ export interface EngineProvisionOptions {
 }
 
 /** Optional resources reserved before any runtime is prepared. */
-export interface EngineProvisionResult<Resource> extends Partial<EngineClosable> {
+export interface EngineProvisionResult<Resource> extends Partial<EngineDisposable> {
   /** Resource IDs reserved for this engine across the run. */
   readonly reservedResources?: readonly string[] | undefined;
   /** Omit for unreserved engines. Each entry is passed unchanged to one runtime at a time. */
@@ -475,8 +475,8 @@ export interface EngineProvisionResult<Resource> extends Partial<EngineClosable>
   readonly limit?: number;
 }
 
-/** Handed to `prepare` once per runtime. */
-export interface EnginePrepareOptions<Resource> {
+/** Handed to `start` once per runtime. */
+export interface EngineStartOptions<Resource> {
   /** Only for a dedicated runtime. Shared runtimes keep the factory defaults. */
   readonly overrides?: object | undefined;
   /** Resource IDs reserved for this engine across the run. */
@@ -497,7 +497,7 @@ export interface EnginePrepareOptions<Resource> {
 export type EngineRuntime<Extension extends EngineExtension = EngineExtension, Options extends object = object> =
   Runtime<EngineSessionHandle<Extension>, Options>;
 
-interface Runtime<Handle, Options extends object> extends EngineClosable {
+interface Runtime<Handle, Options extends object> extends EngineDisposable {
   /**
    * Launches one isolated client handle (a browser context, an app instance)
    * with cookies, storage, and app data of its own, running beside any other
@@ -533,7 +533,7 @@ export interface EngineLaunchOptions<Options extends object = object> {
   readonly signal: AbortSignal;
 }
 
-/** One line of progress, the one event `doctor`, `provision`, and `prepare` report. */
+/** One line of progress, the one event `doctor`, `provision`, and `start` report. */
 export interface EngineNoticeEvent {
   readonly type: 'notice';
   /** One line. Keep secrets out of it. */

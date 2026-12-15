@@ -68,7 +68,7 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
       if (resolved.executablePath === undefined) await ensureBrowser(resolved.browser, headed, { env: process.env, log: (message) => onEvent({ type: 'notice', message }), signal });
       return {};
     },
-    prepare: (startOptions) => BidiWorker.start(resolved, startOptions),
+    start: (startOptions) => BidiWorker.start(resolved, startOptions),
   });
 }
 

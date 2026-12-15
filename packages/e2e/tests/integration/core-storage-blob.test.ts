@@ -16,7 +16,7 @@ describe('storage Blob facts', { timeout: 60_000 }, () => {
   });
   let launched: Context[] = [];
   afterEach(async () => {
-    for (const opened of launched) await opened.close().catch(() => undefined);
+    for (const opened of launched) await opened.dispose().catch(() => undefined);
     launched = [];
   });
   async function host<E extends Engine>(engine: E, options: Parameters<typeof launch>[1] = {}): Promise<Context<E>> {

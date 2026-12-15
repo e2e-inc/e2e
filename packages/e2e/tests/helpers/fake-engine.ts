@@ -14,13 +14,13 @@ import type {
   Engine,
   EngineAppDeclaration,
   EngineCall,
-  EngineCloseOptions,
+  EngineDisposeOptions,
   EngineEvent,
   EngineExtension,
   EngineObserveOptions,
   EngineLaunchOptions,
   EngineSessionHandle,
-  EnginePrepareOptions,
+  EngineStartOptions,
   EngineStepFactory,
   EngineStorageData,
   EngineRuntime,
@@ -51,17 +51,17 @@ export interface FakeResource {
 
 /** The `start` of an engine whose handles hold nothing and declare nothing: the worker and each handle it opens dispose of nothing. */
 export async function idleStart(): Promise<EngineRuntime> {
-  return { launch: async () => ({ close: async () => undefined }), close: async () => undefined };
+  return { launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined };
 }
 
 /**
  * The `prepare` of an engine whose every handle declares `members`, and
  * closes nothing: an engine whose handles all look alike.
  */
-export function startWith(members: Omit<EngineSessionHandle, 'close'> | (() => Omit<EngineSessionHandle, 'close'>)): () => Promise<EngineRuntime> {
+export function startWith(members: Omit<EngineSessionHandle, 'dispose'> | (() => Omit<EngineSessionHandle, 'dispose'>)): () => Promise<EngineRuntime> {
   return async () => ({
-    launch: async () => ({ ...(typeof members === 'function' ? members() : members), close: async () => undefined }),
-    close: async () => undefined,
+    launch: async () => ({ ...(typeof members === 'function' ? members() : members), dispose: async () => undefined }),
+    dispose: async () => undefined,
   });
 }
 
@@ -71,7 +71,7 @@ export function startWith(members: Omit<EngineSessionHandle, 'close'> | (() => O
  * opens an attempt on it, such as one of config resolution or test selection.
  */
 export function stubEngine<Platform extends string>(platform: Platform, name = 'stub'): Engine<undefined, Platform> {
-  return defineEngine<undefined, Platform>({ name, version: '1.0.0', platform, prepare: idleStart });
+  return defineEngine<undefined, Platform>({ name, version: '1.0.0', platform, start: idleStart });
 }
 
 /** The EBML magic every WebM file starts with, followed by nothing worth decoding. */
@@ -131,9 +131,9 @@ export interface FakeEngineBehavior {
   /** Throw to fail the run's `prepare`; only with `preparedWorkers`. */
   onPrepare?(): void | Promise<void>;
   /** Throw to fail releasing what `prepare` provisioned; only with `preparedWorkers`. */
-  onPrepareDispose?(options: EngineCloseOptions): void | Promise<void>;
+  onPrepareDispose?(options: EngineDisposeOptions): void | Promise<void>;
   /** Throw to fail the worker's start. Called before any handle opens. */
-  onStart?(options: EnginePrepareOptions<FakeResource>): void | Promise<void>;
+  onStart?(options: EngineStartOptions<FakeResource>): void | Promise<void>;
   /** Throw or hang to fail opening a handle; `index` counts every handle the engine opened. */
   onOpen?(options: EngineLaunchOptions, index: number): void | Promise<void>;
   /** Throw to fail disposing a handle. */
@@ -141,7 +141,7 @@ export interface FakeEngineBehavior {
   /** Declares `flush`, called with the handle's index; report an `error` event through the handle's `onEvent` to hand the attempt a late failure. */
   onFlush?(index: number, open: EngineLaunchOptions): void | Promise<void>;
   /** Throw to fail the worker's disposal. */
-  onDispose?(options: EngineCloseOptions): void | Promise<void>;
+  onDispose?(options: EngineDisposeOptions): void | Promise<void>;
   /** Throw to fail navigation (`app.open()`); backs `navigate`. `screen` is the screen the call named, if any. */
   onNavigate?(url: string, index: number, screen: string | undefined): void | Promise<void>;
   /** Overrides locate; default resolves one stable node, or the scene. */
@@ -259,7 +259,7 @@ export interface FakeEngineHandle {
   /** Ordered event names: `prepare`, `start`, `open:0`, `flush:0`, `close:0`, `dispose`, `prepare.dispose`. */
   readonly events: string[];
   /** What each `start` received, in order. */
-  readonly starts: EnginePrepareOptions<FakeResource>[];
+  readonly starts: EngineStartOptions<FakeResource>[];
   /** What each handle's `open` received, by handle index. */
   readonly opens: EngineLaunchOptions[];
   /** Every engine call in order, with the `EngineCall` it carried. */
@@ -294,7 +294,7 @@ const FAKE_NODE: SemanticNode = {
 /** Creates a branded, instrumented fake engine. */
 export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineHandle {
   const events: string[] = [];
-  const starts: EnginePrepareOptions<FakeResource>[] = [];
+  const starts: EngineStartOptions<FakeResource>[] = [];
   const opens: EngineLaunchOptions[] = [];
   const operations: RecordedOperation[] = [];
   const calls: RecordedCall[] = [];
@@ -404,7 +404,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
   const extend = behavior.extend?.(extensionCalls);
 
   /** Every operation of the handle `index`, as the behavior declares them. */
-  const operationsOf = (index: number, open: EngineLaunchOptions): Omit<EngineSessionHandle, 'close'> => {
+  const operationsOf = (index: number, open: EngineLaunchOptions): Omit<EngineSessionHandle, 'dispose'> => {
     const handle = { index };
     const { info } = behavior;
     return {
@@ -627,7 +627,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
               };
             },
           }),
-      async close() {
+      async dispose() {
         openHandles -= 1;
         closes += 1;
         events.push(`close:${index}`);
@@ -642,7 +642,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
     try {
       await behavior.onOpen?.(options, index);
     } catch (cause) {
-      await handle.close({ signal: options.signal });
+      await handle.dispose({ signal: options.signal });
       throw cause;
     }
     if (behavior.navigateOnly) delete handle.openApp;
@@ -669,14 +669,14 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
             await behavior.onPrepare?.();
             return {
               resources: Array.from({ length: preparedWorkers }, (_, slot) => ({ slot })),
-              async close(options: EngineCloseOptions) {
+              async dispose(options: EngineDisposeOptions) {
                 events.push('prepare.dispose');
                 await behavior.onPrepareDispose?.(options);
               },
             };
           },
         }),
-    async prepare(options) {
+    async start(options) {
       events.push('start');
       starts.push(options);
       notice = (message) => options.onEvent({ type: 'notice', message });
@@ -684,7 +684,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
       return {
         // Its screens get `navigate` and `back` only when the handle navigates: typed as the tests that read them expect.
         launch: open as (options: EngineLaunchOptions) => Promise<EngineSessionHandle<FakeExtension>>,
-        async close(disposeOptions) {
+        async dispose(disposeOptions) {
           disposes += 1;
           events.push('dispose');
           await behavior.onDispose?.(disposeOptions);

@@ -56,7 +56,7 @@ export const webIntake: Intake = {
     });
     const located = await openHandle(worker).catch(async (cause: unknown) => {
       try {
-        await worker.close({ signal: AbortSignal.timeout(10_000) });
+        await worker.dispose({ signal: AbortSignal.timeout(10_000) });
       } finally {
         await browser.close();
       }
@@ -103,7 +103,7 @@ export const webIntake: Intake = {
           await located.close();
         } finally {
           try {
-            await worker.close({ signal: AbortSignal.timeout(10_000) });
+            await worker.dispose({ signal: AbortSignal.timeout(10_000) });
           } finally {
             await browser.close();
           }

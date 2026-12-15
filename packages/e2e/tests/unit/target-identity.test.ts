@@ -25,7 +25,7 @@ const ROOT = '/tmp/e2e-target-identity';
 function engine(name: string, platform: string) {
   return defineEngine({
     name, version: '1.2.3', platform,
-    prepare: async () => ({ launch: async () => ({ close: async () => undefined }), close: async () => undefined }),
+    start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
     validate: (app) => {
       const pinned = app.bundleId ?? app.appPath;
       return typeof pinned === 'string' ? { appIdentity: pinned } : {};

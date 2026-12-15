@@ -151,16 +151,14 @@ export class BrowserConnection {
     }
   }
 
-  /** Closes the connection, including a launch still in flight; idempotent and best-effort. */
+  /** Closes the connection, including a launch still in flight; idempotent. */
   async dispose(): Promise<void> {
     this.disposed = true;
     const pending = this.pending;
     this.pending = undefined;
-    try {
-      await (await pending)?.close();
-    } catch {
-      // Disposal still owns a failed or abandoned launch.
-    }
+    // Acquisition reports a failed launch. A browser we did acquire must report its own cleanup failure.
+    const browser = await pending?.catch(() => undefined);
+    await browser?.close();
   }
 }
 

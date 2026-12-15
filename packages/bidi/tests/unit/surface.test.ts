@@ -57,7 +57,7 @@ describe('BidiSurface handles', () => {
       let ending: Promise<void> | undefined;
       inner.newTab = async (generation) => {
         const tab = await original(generation);
-        ending = surface.close(cleanup);
+        ending = surface.dispose(cleanup);
         return tab;
       };
       await expect(run(surface)).rejects.toMatchObject({ code: 'INVALID_STATE' });
@@ -72,7 +72,7 @@ describe('BidiSurface handles', () => {
     fake.answers.set('browser.createUserContext', () => created.promise);
     await expect(surface.reset(operation(50))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
     fake.answers.delete('browser.createUserContext');
-    await surface.close(cleanup);
+    await surface.dispose(cleanup);
     const next = await withTab(worker);
     const shown = next.shownTab()!.context;
     created.resolve({ result: { userContext: 'late' } });
@@ -85,7 +85,7 @@ describe('BidiSurface handles', () => {
     const fake = fakeBrowser();
     const worker = await startedWorker(fake);
     const surface = await worker.openSurface(listening());
-    await surface.close(cleanup);
+    await surface.dispose(cleanup);
     const contexts = fake.calls('browser.createUserContext').length;
     await expect(surface.reset(operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
 
@@ -93,7 +93,7 @@ describe('BidiSurface handles', () => {
     const read = deferred<ArrayBuffer>();
     const data = { arrayBuffer: () => read.promise } as unknown as Blob;
     const restore = restoring.setStorage({ data }, operation());
-    await restoring.close(cleanup);
+    await restoring.dispose(cleanup);
     // A well-formed snapshot, so what refuses it is the closed handle and not its bytes.
     read.resolve(new TextEncoder().encode(JSON.stringify({ format: 'e2e-bidi-storage', version: 1, data: { cookies: [], origins: [] } })).buffer);
     await expect(restore).rejects.toMatchObject({ code: 'INVALID_STATE' });
@@ -134,8 +134,8 @@ describe('BidiSurface handles', () => {
     const second = await worker.openSurface(listening());
     await first.reset(operation());
     expect(fake.calls('script.addPreloadScript')).toHaveLength(preloadsAfterStart.length);
-    await first.close(cleanup);
-    await second.close(cleanup);
+    await first.dispose(cleanup);
+    await second.dispose(cleanup);
   });
 
   it('closes the browser if startup is cancelled while preload scripts register', async () => {
@@ -160,8 +160,8 @@ describe('BidiSurface handles', () => {
     await c1.openTabs()[0]!.mouse.move(50, 50);
     const c2 = await withTab(chromiumWorker);
     expect(chromiumFake.calls('input.performActions')).toHaveLength(1);
-    await c1.close(cleanup);
-    await c2.close(cleanup);
+    await c1.dispose(cleanup);
+    await c2.dispose(cleanup);
 
     const firefoxFake = fakeBrowser('firefox');
     const firefoxWorker = await startedWorker(firefoxFake, { browser: 'firefox' });
@@ -178,10 +178,10 @@ describe('BidiSurface handles', () => {
     // Subsequent handle without another move skips the reset again.
     const f4 = await withTab(firefoxWorker);
     expect(firefoxFake.calls('input.performActions')).toHaveLength(3);
-    await f1.close(cleanup);
-    await f2.close(cleanup);
-    await f3.close(cleanup);
-    await f4.close(cleanup);
+    await f1.dispose(cleanup);
+    await f2.dispose(cleanup);
+    await f3.dispose(cleanup);
+    await f4.dispose(cleanup);
   });
 
   it('always resets the window pointer on headed Firefox because physical cursor moves bypass Mouse', async () => {
@@ -197,14 +197,14 @@ describe('BidiSurface handles', () => {
     const h1 = await withTab(worker);
     const h2 = await withTab(worker);
     expect(fake.calls('input.performActions')).toHaveLength(2);
-    await h1.close(cleanup);
-    await h2.close(cleanup);
+    await h1.dispose(cleanup);
+    await h2.dispose(cleanup);
   });
 
   it('opens a plain handle', async () => {
     const handle = await (await startedWorker(fakeBrowser())).launch(listening());
     expect(Object.getPrototypeOf(handle)).toBe(Object.prototype);
-    await handle.close(cleanup);
+    await handle.dispose(cleanup);
   });
 
   it('adds the browser members to context flat, and names the browser in metadata', async () => {
@@ -213,7 +213,7 @@ describe('BidiSurface handles', () => {
     const { members, metadata } = contextMembers(surface, steps, (url: string) => url);
     expect(Object.keys(members).toSorted()).toEqual(['clearCookies', 'cookies', 'onDialog', 'setCookies', 'setViewport']);
     expect({ ...metadata }).toEqual({ browser: surface.identity().name, version: surface.identity().version });
-    await surface.close(cleanup);
+    await surface.dispose(cleanup);
   });
 
   it('syncs a painted frame in an isolated sandbox before screen.mouse.wheel on Firefox only, and caps stalled waits below the budget', async () => {
@@ -230,7 +230,7 @@ describe('BidiSurface handles', () => {
         (call) => call.method === 'input.performActions' && (call.params['actions'] as { type?: string }[] | undefined)?.some((action) => action.type === 'wheel'),
       ),
     ).toBe(true);
-    await chromiumSurface.close(cleanup);
+    await chromiumSurface.dispose(cleanup);
 
     const firefoxFake = fakeBrowser();
     const firefoxSurface = await started(firefoxFake, { browser: 'firefox' });
@@ -265,7 +265,7 @@ describe('BidiSurface handles', () => {
     ).toBe(true);
     stalled.resolve({ result: { type: 'success', result: { type: 'undefined' }, realm: 'r' } });
     firefoxFake.answers.delete('script.callFunction');
-    await firefoxSurface.close(cleanup);
+    await firefoxSurface.dispose(cleanup);
   });
 
   it('forgets the tabs it opened once they closed or the handle closed', async () => {
@@ -275,7 +275,7 @@ describe('BidiSurface handles', () => {
     await surface.openTab(operation());
     fake.emit('browsingContext.contextDestroyed', topLevel('tab3', 'uc1'));
     expect([...own]).toEqual(['tab2']);
-    await surface.close(cleanup);
+    await surface.dispose(cleanup);
     expect(own.size).toBe(0);
   });
 
@@ -283,11 +283,11 @@ describe('BidiSurface handles', () => {
     const fake = fakeBrowser();
     const worker = await startedWorker(fake);
     fake.answers.set('browser.removeUserContext', () => ({ error: 'unknown error' }));
-    await (await worker.launch(listening())).close(cleanup);
+    await (await worker.launch(listening())).dispose(cleanup);
     fake.answers.delete('browser.removeUserContext');
-    await (await worker.launch(listening())).close(cleanup);
+    await (await worker.launch(listening())).dispose(cleanup);
     expect(fake.calls('browser.removeUserContext').map((each) => each.params['userContext'])).toEqual(['uc1', 'uc1', 'uc2']);
-    await (await worker.launch(listening())).close(cleanup);
+    await (await worker.launch(listening())).dispose(cleanup);
     // Confirmed gone, it is not asked for again.
     expect(fake.calls('browser.removeUserContext').map((each) => each.params['userContext'])).toEqual(['uc1', 'uc1', 'uc2', 'uc3']);
   });
@@ -514,7 +514,7 @@ describe('BidiSurface handles', () => {
     expect(heardSecond.events).toContainEqual({ type: 'pageError', screenId: 'tab-2', error: { name: 'TypeError', message: 'x is undefined', stack: 'TypeError: x is undefined\n    at http://app/help:1:1' } });
 
     // Closing one leaves the other running.
-    await first.close(cleanup);
+    await first.dispose(cleanup);
     expect(fake.calls('browser.removeUserContext').map((each) => each.params['userContext'])).toEqual(['uc1']);
     expect(second.openTabs().map((tab) => tab.context)).toEqual(['tab4', 'popup']);
     logIn(fake, 'session-tab4', 1, 'log', 'still here');
@@ -1069,8 +1069,8 @@ describe('Firefox client window sizing', () => {
     releaseResize();
     const handle = await opening;
     expect(fake.calls('browser.setClientWindowState')).toHaveLength(1);
-    await handle.close(cleanup);
-    await worker.close(cleanup);
+    await handle.dispose(cleanup);
+    await worker.dispose(cleanup);
   });
 });
 

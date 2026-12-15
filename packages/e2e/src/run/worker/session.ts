@@ -19,6 +19,7 @@ import type { SessionStore } from '../sessions.ts';
 import type { HoldReads, StepHold } from '../step-hold.ts';
 import type { HeldTestTools } from './held-test-tools.ts';
 import { countsTowardFailureLimit, disappearedResult } from '../units.ts';
+import type { ReserveHost } from '@e2e-dev/core/lib/run/reservations';
 import type { MainToWorker, RunUnitMessage, WirePair, WorkerBootstrap, WorkerToMain } from './protocol.ts';
 
 /** Pairs resolved locally for one unit, plus identities that vanished. */
@@ -57,6 +58,7 @@ export interface TargetWorkerDeps {
   /** See `EngineHostOptions.resource`. */
   readonly worker?: unknown;
   readonly reservedResources?: WorkerBootstrap['reservedResources'];
+  readonly reserveHost: ReserveHost;
   /** Whether the worker has a process of its own; see `TargetExecutorOptions.isolated`. */
   readonly isolated: boolean;
   readonly resolvePairs: ResolveUnitPairs;
@@ -140,6 +142,7 @@ export class TargetWorker {
         headed: deps.headed,
         ...(deps.worker === undefined ? {} : { resource: deps.worker }),
         reservedResources: deps.reservedResources,
+        reserveHost: deps.reserveHost,
         isolated: deps.isolated,
         services: deps.services,
         interruptSignal: this.interruptController.signal,

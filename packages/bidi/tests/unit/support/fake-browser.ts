@@ -1,6 +1,6 @@
 /** A browser the surface drives over a connection nothing real is behind: each test answers the commands it cares about. */
 
-import type { EngineCall, EngineEvent, EngineLaunchOptions, EnginePrepareOptions } from '@e2e-dev/core/engine';
+import type { EngineCall, EngineEvent, EngineLaunchOptions, EngineStartOptions } from '@e2e-dev/core/engine';
 import { vi } from 'vitest';
 import { launchBrowser, type LaunchedBrowser } from '../../../src/launch/launch.ts';
 import { resolveOptions, type BidiOptions } from '../../../src/options.ts';
@@ -85,7 +85,7 @@ export function deferred<T>() {
 }
 
 export const signal = new AbortController().signal;
-const startOptions: EnginePrepareOptions<undefined> = { projectRoot: process.cwd(), app: { declared: {}, base: { origin: 'http://localhost', href: 'http://localhost/', basePath: '/' } }, headed: false, signal, onEvent: () => undefined };
+const startOptions: EngineStartOptions<undefined> = { projectRoot: process.cwd(), app: { declared: {}, base: { origin: 'http://localhost', href: 'http://localhost/', basePath: '/' } }, headed: false, signal, onEvent: () => undefined };
 export const operation = (timeoutMs = 5_000, screenId?: string): EngineCall => ({ signal, timeoutMs, origin: 'test', ...(screenId === undefined ? {} : { screenId }) });
 export const cleanup = { signal };
 

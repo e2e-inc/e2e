@@ -21,8 +21,8 @@ import {
   TestError,
   type EngineApp,
   type EngineCall,
-  type EngineClosable,
-  type EngineCloseOptions,
+  type EngineDisposable,
+  type EngineDisposeOptions,
   type EngineEvent,
   type EngineObserveOptions,
   type EngineLaunchOptions,
@@ -82,7 +82,7 @@ interface CreatedTab {
   readonly userContext: string | undefined;
 }
 
-export class BidiSurface implements EngineClosable {
+export class BidiSurface implements EngineDisposable {
   private userContext: string | undefined;
   /** Created user context whose initial `setViewport` is still in flight; tracked for teardown without exposing an unsized context to `requireUserContext()`. */
   private pendingUserContext: string | undefined;
@@ -140,7 +140,7 @@ export class BidiSurface implements EngineClosable {
   }
 
   /** Removes the handle's user context with its tabs, and asks again for every one an earlier removal left. */
-  async close(options: EngineCloseOptions): Promise<void> {
+  async dispose(options: EngineDisposeOptions): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     this.generation += 1;

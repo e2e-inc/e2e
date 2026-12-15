@@ -47,7 +47,7 @@ describe('CDP session recovery', () => {
   });
 
   afterEach(async () => {
-    await Promise.all([...activeHandles].map((handle) => handle.worker.close(cleanup())));
+    await Promise.all([...activeHandles].map((handle) => handle.worker.dispose(cleanup())));
     await Promise.all([...activeHosts].map(closeRemoteChrome));
     activeHandles.clear();
     activeHosts.clear();
@@ -73,7 +73,7 @@ describe('CDP session recovery', () => {
     try {
       ({ handle, events } = await openHandle(worker));
     } catch (cause) {
-      await worker.close(cleanup());
+      await worker.dispose(cleanup());
       throw cause;
     }
     activeHandles.add(handle);
@@ -129,7 +129,7 @@ describe('CDP session recovery', () => {
       expect(reconnected).toBe(1);
     } finally {
       const browser = handle.requireContext().browser()!;
-      await handle.worker.close(cleanup());
+      await handle.worker.dispose(cleanup());
       expect(browser.isConnected()).toBe(false);
       expect(remote.proc.exitCode).toBeNull();
       expect(remote.proc.signalCode).toBeNull();
@@ -149,13 +149,13 @@ describe('CDP session recovery', () => {
     const { worker } = handle;
     // Two at once, as two calls to `launch()` ask: `reconnectEndpoint(signal)` could not tell which browser dropped.
     await expect(openHandle(worker)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('reconnectEndpoint') });
-    await handle.close(cleanup());
+    await handle.dispose(cleanup());
     activeHandles.delete(handle);
     const again = await openHandle(worker);
     activeHandles.add(again.handle);
     await again.close();
     activeHandles.delete(again.handle);
-    await worker.close(cleanup());
+    await worker.dispose(cleanup());
   }, 60_000);
 
   it('identifies the persistent browser by its own endpoint, after reconnect too', async () => {
@@ -178,7 +178,7 @@ describe('CDP session recovery', () => {
       expect(identity()).toEqual({ name: 'chromium', version: reported.Browser.split('/')[1] });
       expect(asked).toHaveBeenCalled();
     } finally {
-      await handle.worker.close(cleanup());
+      await handle.worker.dispose(cleanup());
       await closeRemoteChrome(remote);
     }
   }, 60_000);
@@ -211,7 +211,7 @@ describe('CDP session recovery', () => {
       expect(reopened).toBeDefined();
       expect(await reopened!.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches)).toBe(true);
     } finally {
-      await handle.worker.close(cleanup());
+      await handle.worker.dispose(cleanup());
       await closeRemoteChrome(remote);
     }
   }, 60_000);
@@ -230,7 +230,7 @@ describe('CDP session recovery', () => {
     expect(await answered(handle.requirePage())).toBe(true);
     // The host's browser outlives an attempt that ended offline, and is online again without it.
     await browser.setNetwork('offline');
-    await handle.worker.close(cleanup());
+    await handle.worker.dispose(cleanup());
     const direct = await chromium.connectOverCDP(remote.endpoint);
     try {
       const page = direct.contexts()[0]?.pages().find((open) => open.url().endsWith('/login'));
@@ -259,7 +259,7 @@ describe('CDP session recovery', () => {
       await handle.navigate({ url: `${app.url}/login` }, operation());
       expect(await trail()).toEqual(['config', 'test']);
     } finally {
-      await handle.worker.close(cleanup());
+      await handle.worker.dispose(cleanup());
       await closeRemoteChrome(remote);
     }
   }, 60_000);
@@ -292,7 +292,7 @@ describe('CDP session recovery', () => {
       expect(first?.screenId).toMatch(/^tab-\d+$/);
       expect(reported().map((event) => [event.screenId, event.firstScreen])).toEqual(reported().map(() => [first?.screenId, true]));
     } finally {
-      await handle.worker.close(cleanup());
+      await handle.worker.dispose(cleanup());
       await closeRemoteChrome(remote);
     }
   }, 60_000);
@@ -328,7 +328,7 @@ describe('CDP session recovery', () => {
       expect(await handle.requirePage().evaluate(() => sessionStorage.getItem('clicks'))).toBe('1');
       expect(reconnected).toBe(1);
     } finally {
-      await handle.worker.close(cleanup());
+      await handle.worker.dispose(cleanup());
       await closeRemoteChrome(remote);
     }
   }, 60_000);
@@ -348,7 +348,7 @@ describe('CDP session recovery', () => {
       expect(provisioned).toBe(1);
       expect(replacement.proc.exitCode).toBeNull();
     } finally {
-      await handle.worker.close(cleanup());
+      await handle.worker.dispose(cleanup());
       await closeRemoteChrome(remote);
       await closeRemoteChrome(replacement);
     }
@@ -365,7 +365,7 @@ describe('CDP session recovery', () => {
       await page.context().browser()!.close();
       await expect(handle.observe({}, operation())).rejects.toThrow(/original page no longer exists/);
     } finally {
-      await handle.worker.close(cleanup());
+      await handle.worker.dispose(cleanup());
       await closeRemoteChrome(remote);
     }
   }, 60_000);
@@ -433,7 +433,7 @@ describe('CDP session recovery', () => {
       await expect(handle.observe({}, operation(50))).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
       expect(signal?.aborted).toBe(true);
     } finally {
-      await handle.worker.close(cleanup());
+      await handle.worker.dispose(cleanup());
       await closeRemoteChrome(remote);
     }
   }, 60_000);
@@ -453,16 +453,16 @@ describe('CDP session recovery', () => {
     const { worker } = handle;
     try {
       await handle.requirePage().evaluate(() => { localStorage.setItem('attempt', 'a1'); });
-      await handle.close(cleanup());
+      await handle.dispose(cleanup());
       const { handle: next } = await openHandle(worker);
       await next.navigate({ url: `${app.url}/login` }, operation());
       expect(await next.requirePage().evaluate(() => localStorage.getItem('attempt'))).toBeNull();
       expect(provisioned).toBe(2);
-      await next.close(cleanup());
+      await next.dispose(cleanup());
       reuse = true;
       await expect(openHandle(worker)).rejects.toThrow(/reused a browser/);
     } finally {
-      await worker.close(cleanup());
+      await worker.dispose(cleanup());
       await Promise.all(hosts.map(closeRemoteChrome));
     }
   }, 60_000);

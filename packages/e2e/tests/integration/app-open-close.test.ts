@@ -104,7 +104,7 @@ test('closed while recording', { video: 'on' }, async ({ app, screen, context })
       expect(await context.screen.title()).toBe('Page /');
       expect((await context.cookies()).map((cookie) => cookie.name)).toEqual(['kept']);
     } finally {
-      await context.close();
+      await context.dispose();
     }
   });
 
@@ -153,7 +153,7 @@ test('closed while recording', { video: 'on' }, async ({ app, screen, context })
       expect(await context.screen.url()).toBe(`${url}/b`);
       await context.screen.waitForURL('/b');
     } finally {
-      await context.close();
+      await context.dispose();
     }
   });
 });

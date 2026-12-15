@@ -24,7 +24,7 @@ import {
   raceAbort,
   rejectUnknownKeys,
   type EngineCall,
-  type EngineCloseOptions,
+  type EngineDisposeOptions,
   type EngineEvent,
   type EngineObserveOptions,
   type EngineScreenshotOptions,
@@ -1020,7 +1020,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * A permission revoked before the dispose settles (a forced interrupt, the
    * parent gone) closes the kept session after all.
    */
-  async dispose({ signal, timeoutMs, reuseSignal }: EngineCloseOptions): Promise<void> {
+  async dispose({ signal, timeoutMs, reuseSignal }: EngineDisposeOptions): Promise<void> {
     // The last chance to put back a locale a failed restore left set: the
     // next worker on this device would start in it. Half the budget, so the
     // session still gets time to close. A replacement worker cannot take the

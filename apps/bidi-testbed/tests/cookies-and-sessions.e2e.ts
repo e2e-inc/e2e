@@ -77,7 +77,7 @@ test.describe('cookies, saved sessions, and multi-context isolation', () => {
       await expect(screen.getByTestId('storage-dump')).toContainText('"bidi.note":"hello"');
       await expect(screen.getByTestId('storage-dump')).not.toContainText('ember');
     } finally {
-      await second.close();
+      await second.dispose();
     }
 
     const restored = await launch({ name: 'ada-restored', session: 'ada' });
@@ -86,7 +86,7 @@ test.describe('cookies, saved sessions, and multi-context isolation', () => {
       await expect(restored.screen.getByRole('status', 'Greeting')).toHaveText('Welcome, ada');
       await expect(restored.screen.getByRole('status', 'Saved theme')).toHaveText('forest');
     } finally {
-      await restored.close();
+      await restored.dispose();
     }
   });
 });

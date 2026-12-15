@@ -2,7 +2,7 @@
 import { engineApp } from '../config/app.ts';
 import type { ResolvedTarget } from '../config/resolve.ts';
 import { EngineError } from '../engine/contract.ts';
-import type { EngineClosable } from '../engine/index.ts';
+import type { EngineDisposable } from '../engine/index.ts';
 import { InfrastructureError, translateProvisioningError } from '../internal/errors.ts';
 import { Deadline, MAX_TIMER_MS } from '../internal/time.ts';
 
@@ -31,16 +31,18 @@ export interface ReleaseScope {
   readonly timeoutMs: number;
   /** Takes every failure; none skips another target's release. */
   readonly onFailure: (cause: unknown) => void;
+  /** Keep the resource reserved while a timed-out disposer is still running. */
+  readonly track?: (work: Promise<unknown>) => void;
 }
 
 /** What `Engine.provision` provisioned for one target, kept until the run ends. */
-interface Reservation extends EngineClosable {
+interface Reservation extends EngineDisposable {
   readonly target: ResolvedTarget;
 }
 
 /**
- * The provision/close pairing of a run or a standalone attempt, in one place:
- * every target whose `provision` returned a `close` gets it called, whatever
+ * The provision/dispose pairing of a run or a standalone attempt, in one place:
+ * every target whose `provision` returned a `dispose` gets it called, whatever
  * happened in between. A `provision` that throws part-way rolls back its own
  * partial leases. Both entry points hold one of these instead of re-deriving
  * the protocol.
@@ -75,15 +77,15 @@ export class EngineResources {
       });
       if (result === undefined) return {};
       const invalid = (message: string) => new EngineError('ENGINE_FAILURE', message, { retryable: false });
-      if (typeof result !== 'object' || result === null) throw invalid('provision() must return { resources?, reservedResources?, limit?, close? }');
+      if (typeof result !== 'object' || result === null) throw invalid('provision() must return { resources?, reservedResources?, limit?, dispose? }');
 
       // Register cleanup before reading the allocation. Even a malformed result can hold live leases.
-      const { close } = result;
-      if (close !== undefined) {
-        if (typeof close !== 'function') throw invalid('provision() close must be a function');
-        this.reservations.push({ target, close: close.bind(result) });
+      const { dispose } = result;
+      if (dispose !== undefined) {
+        if (typeof dispose !== 'function') throw invalid('provision() dispose must be a function');
+        this.reservations.push({ target, dispose: dispose.bind(result) });
       }
-      const unknown = Object.keys(result).find((key) => key !== 'resources' && key !== 'reservedResources' && key !== 'limit' && key !== 'close');
+      const unknown = Object.keys(result).find((key) => key !== 'resources' && key !== 'reservedResources' && key !== 'limit' && key !== 'dispose');
       if (unknown !== undefined) throw invalid(`provision() returned unknown field "${unknown}". Return reservations in resources`);
       const { resources, limit, reservedResources: reserved } = result;
       if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw invalid('provision() limit must be a non-negative integer');
@@ -114,11 +116,11 @@ export class EngineResources {
     const deadline = new Deadline(scope.timeoutMs);
     this.idsByEngine.clear();
     await Promise.all(
-      this.reservations.splice(0).map(async ({ target, close }) => {
+      this.reservations.splice(0).map(async ({ target, dispose }) => {
         const label = `releasing what engine ${target.engine.name} prepared for target "${target.name}"`;
         try {
           const timeoutMs = deadline.remaining();
-          await closeWithin(timeoutMs, label, (signal) => close({ signal, timeoutMs }));
+          await closeWithin(timeoutMs, label, (signal) => dispose({ signal, timeoutMs }), scope.track);
         } catch (cause) {
           scope.onFailure(translateProvisioningError(cause, ` while ${label}`));
         }
@@ -127,7 +129,7 @@ export class EngineResources {
   }
 }
 
-/** How long a `close` whose signal aborted at the deadline gets to settle with its own failure. */
+/** How long a `dispose` whose signal aborted at the deadline gets to settle with its own failure. */
 const CLOSE_GRACE_MS = 100;
 
 /**
@@ -137,10 +139,13 @@ const CLOSE_GRACE_MS = 100;
  * say); one that ignores it is abandoned with `CLEANUP_TIMEOUT` once
  * `CLOSE_GRACE_MS` more have passed.
  */
-async function closeWithin(timeoutMs: number, label: string, run: (signal: AbortSignal) => Promise<void>): Promise<void> {
+async function closeWithin(
+  timeoutMs: number, label: string, run: (signal: AbortSignal) => Promise<void>, track: ReleaseScope['track'],
+): Promise<void> {
   const budget = new AbortController();
   // A `then`, so a `run` that throws before its first await is a rejection like any other.
   const running = Promise.resolve().then(() => run(budget.signal));
+  track?.(running);
   running.catch(() => budget.abort());
   if (timeoutMs === Number.POSITIVE_INFINITY) return running;
   const timedOut = (): InfrastructureError => new InfrastructureError('CLEANUP_TIMEOUT', `${label} timed out`);

@@ -167,12 +167,12 @@ export interface TestRegistrar<Fixtures = TestFixtures & WorkerFixtures> {
   (title: string, fn: TestFn<Fixtures>): TestCase;
   /**
    * Registers one configured test synchronously during module evaluation.
-   * Its fixtures are typed for the targets its `platforms` option keeps.
+   * Its fixtures are typed for the targets its `platforms` and `targets` options keep.
    */
-  <const Platform extends string = string>(
+  <const Platform extends string = string, const Target extends string = string>(
     title: string,
-    options: TestOptions & { readonly platforms?: readonly Platform[] },
-    fn: TestFn<SelectedFixtures<Fixtures, Platform>>,
+    options: TestOptions & { readonly platforms?: readonly Platform[]; readonly targets?: readonly Target[] },
+    fn: TestFn<SelectedFixtures<Fixtures, Platform, Target>>,
   ): TestCase;
 }
 

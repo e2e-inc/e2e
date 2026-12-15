@@ -61,8 +61,8 @@ test('closes a context early and reserves the name', async ({ app, launch }) => 
   await app.open();
   const guest = await launch({ name: 'guest' });
   await guest.screen.navigate('/first');
-  await guest.close();
-  await guest.close();
+  await guest.dispose();
+  await guest.dispose();
   const after = await refusal(guest.screen.navigate('/after-close'));
   const duplicate = await refusal(launch({ name: 'GUEST' }));
   expect(duplicate).toContain('already used');
@@ -99,7 +99,7 @@ test('refuses invalid launches', { sessions: ['reviewer'] }, async ({ app, conte
     badSignal: await refusal(launch({ name: 'signal', signal: {} })),
     cancelled: await refusal(launch({ name: 'aborted', signal: AbortSignal.abort() })),
     unlisted: await refusal(launch({ name: 'other', session: 'stranger' })),
-    closeOwn: await refusal(context.close()),
+    closeOwn: await refusal(context.dispose()),
     fromMade: typeof open.create,
   };
 });
@@ -307,7 +307,7 @@ describe('launch() inside a test', { timeout: 120_000 }, () => {
     for (const key of ['both', 'badOverrides', 'badStorage', 'badSignal']) expect(refused[key], key).toMatch(/^INVALID_ARGUMENT:/);
     expect(refused['cancelled']).toMatch(/^CANCELLED:/);
     expect(refused['unlisted']).toMatch(/^INVALID_CONFIG: .*session: "stranger".*does not list.*add sessions: \["stranger"\] to the test's options/s);
-    expect(refused['closeOwn']).toMatch(/^INVALID_ARGUMENT: context\.close\(\) closes a context that launch\(\) made/);
+    expect(refused['closeOwn']).toMatch(/^INVALID_ARGUMENT: context\.dispose\(\) releases a context that launch\(\) made/);
   });
 
   it('fails the test with the made context\'s failure, under its name', () => {
@@ -408,6 +408,7 @@ test('approve on phone', async ({ launch }) => {
   try {
     for (const strictCache of [false, true]) {
       flags.includeVisitor = !strictCache;
+      if (strictCache) config.targets[0]!.engine = { ...site.engine, version: '2.0.0' };
       for (const parent of ['shop', 'admin']) {
         const result = await runExisting(project, { config, runOptions: { targetIds: [parent], strictCache } });
         const attempt = resultByTitle(result, 'approve on phone').attempts[0]!;
@@ -459,6 +460,55 @@ test('invalid destinations', { sessions: ['author'] }, async ({ launch }) => {
   }
 });
 
+it('reserves the target limit until a dedicated host closes and releases it after a failed start', async () => {
+  let starts = 0;
+  const desktop = createFakeEngine({ onStart: () => { if (++starts === 1) throw new Error('startup failed'); } });
+  const engine = { ...desktop.engine, provision: async () => ({ limit: 1, reservedResources: ['desktop'] }) };
+  const { outcome, project } = await runProject({
+    'tests/guests.e2e.ts': `import { test, expect } from 'e2e';
+test('guests', { targets: ['site'] }, async ({ launch }) => {
+  const open = (name, target = 'desk') => launch({ name, target });
+  await expect(open('failed')).rejects.toThrow('startup failed');
+  const first = open('first');
+  await expect(open('second')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  await expect(open('other', 'alias')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  await (await first).dispose();
+  await open('next');
+});`,
+  }, { runOptions: { targetIds: ['site'] }, config: { targets: [
+    { name: 'site', engine: createFakeEngine().engine, app: FAKE_APP },
+    { name: 'desk', engine, app: FAKE_APP },
+    { name: 'alias', engine, app: FAKE_APP },
+  ] } });
+  try {
+    const attempt = resultByTitle(outcome, 'guests').attempts[0]!;
+    expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+    expect(starts).toBe(3);
+  } finally {
+    project.cleanup();
+  }
+});
+
+it('counts a scheduled runtime against the destination limit without requiring resource IDs', async () => {
+  const engine = { ...createFakeEngine().engine, provision: async () => ({ limit: 1 }) };
+  const { outcome, project } = await runProject({
+    'tests/desks.e2e.ts': `import { test, expect } from 'e2e';
+test('site', { targets: ['site'] }, async ({ launch }) => {
+  await expect(launch({ name: 'other', target: 'desk' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+});
+test('desk', { targets: ['desk'] }, async () => {});`,
+  }, { config: { targets: [
+    { name: 'site', engine: createFakeEngine().engine, app: FAKE_APP },
+    { name: 'desk', engine, app: FAKE_APP },
+  ] } });
+  try {
+    const selected = outcome.results.filter((result) => result.selected);
+    expect(selected.map((result) => result.status), JSON.stringify(selected.map((result) => result.attempts[0]?.error))).toEqual(['passed', 'passed']);
+  } finally {
+    project.cleanup();
+  }
+});
+
 it('reports a failed release even if the test catches a startup failure on another target', async () => {
   const phone = createFakeEngine({
     preparedWorkers: 1,
@@ -504,7 +554,7 @@ test('opens two named clients in sequence', async ({ launch }) => {
   await first.screen.navigate('/');
   await first.agent.act('increment the counter');
   await expect(first.screen.getByRole('status', 'Count')).toHaveText('1');
-  await first.close();
+  await first.dispose();
   const visitor = await launch({ name: 'visitor' });
   await visitor.screen.navigate('/');
   await visitor.agent.act('increment the counter');
@@ -629,7 +679,7 @@ test('receipt', async ({ launch }) => {
   const buyer = await launch({ name: 'buyer', target: '${target}' });
   await buyer.screen.navigate('/');
   await buyer.screen.screenshot('receipt');
-  await buyer.close();
+  await buyer.dispose();
 });`,
   }, {
     config: { video: 'on', targets: ['site', 'other'].map((name) => ({ name, engine: fake.engine, app: FAKE_APP })) },
@@ -675,7 +725,7 @@ test('records a span in a made context', { video: 'off' }, async ({ app, launch 
   await guest.screen.navigate('/guest');
   await guest.screen.startRecording({ name: 'checkout' });
   await guest.screen.stopRecording();
-  await guest.close();
+  await guest.dispose();
 });
 `;
 
@@ -855,7 +905,7 @@ test('Both users see the counter', async ({ screen, launch }) => {
   await expect(reviewer.screen).toHaveScreenshot({ timeout: 1000 });
   await expect(reviewer.screen).toHaveScreenshot({ timeout: 1000 });
   await expect(reviewer.screen).toHaveScreenshot('reviewer-home.png', { timeout: 1000 });
-  await reviewer.close();
+  await reviewer.dispose();
   const visitor = await launch({ name: 'visitor' });
   await visitor.screen.navigate('/');
   await expect(visitor.screen).toHaveScreenshot({ timeout: 1000 });
@@ -907,7 +957,7 @@ it('closing another context leaves unfinished uploads with the attempt', async (
       await app.open();
       await screen.screenshot('primary');
       const other = await launch({ name: 'other' });
-      await other.close();
+      await other.dispose();
     });`;
   const { outcome, project } = await runProject({ 'tests/upload.e2e.ts': suite }, {
     config: engineConfig(fake.engine, { artifacts: { store }, timeout: 2_000, cleanupTimeout: 1_000 }),

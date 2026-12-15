@@ -395,13 +395,13 @@ export interface EngineKeyboard {
 | フック | 実行タイミング |
 | --- | --- |
 | [`prepare(info)`](#provision) | ターゲットごとに 1 回、全ワーカーの開始前 |
-| [`finish(info)`](#close) | ターゲットの最後のワーカーが終了した後 |
+| [`finish(info)`](#dispose) | ターゲットの最後のワーカーが終了した後 |
 | [`doctor(info)`](#doctor) | `e2e doctor` でターゲットごとに 1 回。通常の実行では呼ばない |
-| [`init(info)`](#prepare) | ワーカーごとに 1 回、最初のステップ前 |
+| [`init(info)`](#start) | ワーカーごとに 1 回、最初のステップ前 |
 | [`startAttempt(context)`](#launch) | 各試行の前 |
 | [`settleAttempt(context)`](#flush) | テスト本体の後と後処理の後 |
-| [`endAttempt(context)`](#close) | 各試行の後 |
-| [`dispose(context)`](#close) | ワーカー終了時 |
+| [`endAttempt(context)`](#dispose) | 各試行の後 |
+| [`dispose(context)`](#dispose) | ワーカー終了時 |
 
 #### `prepare`
 
@@ -456,7 +456,7 @@ export interface EnginePrepareInfo extends EngineHostIdentity {
 | `result.workers` | この実行におけるターゲットのワーカー上限を `1` から `info.slots` の範囲で引き下げます。 |
 | `result.env` | 実行の環境変数に加えて、このターゲットの全ワーカーを起動する際に渡す環境変数です。`prepare` が用意したものを各ワーカーの `init` へ引き渡す仕組みです。衝突時は実行側の環境変数が優先されます。 |
 | `info.hostId` | `launch()` ホストがターゲットを保持するときに設定される、他のホストとは重複しないトークンです。ホスト間でターゲット名が同じになることがあるため、デバイスセッションなどターゲット名で資源を識別するエンジンはこれを加えて区別します。`init` と `finish` にも渡されます。 |
-| `info.projectRoot` | 設定内の相対パスを解決する基準ディレクトリです（[`init`](#prepare) と同じ）。 |
+| `info.projectRoot` | 設定内の相対パスを解決する基準ディレクトリです（[`init`](#start) と同じ）。 |
 | `info.app` | ターゲットが宣言したアプリです（`init` が受け取るものと同じ）。デバイスがここでインストールやウォームアップする対象です。 |
 | `info.slots` | このターゲット用に起動するワーカースロット数（`0` から `slots - 1`）です。実行のワーカー上限、エンジンが宣言した `workers`、ターゲット向けに選択された作業単位数の最小値になります。他ターゲットに作業がありこのターゲットに何もない場合は `0` です。このスロット数分だけ準備しておけば、`init` がそのまま使えます。 |
 | `info.env` | 実行の環境変数で、全ワーカーの起動に使われます。ホストがランナープロセス自身とは異なる環境を渡すことがあるため、`process.env` ではなくこれに対して解決・起動してください。 |
@@ -524,7 +524,7 @@ export interface EngineDoctorCheck {
 
 | フィールド | 説明 |
 | --- | --- |
-| `info.projectRoot` | 設定内の相対パスを解決する基準ディレクトリです（[`init`](#prepare) と同じ）。 |
+| `info.projectRoot` | 設定内の相対パスを解決する基準ディレクトリです（[`init`](#start) と同じ）。 |
 | `info.app` | ターゲットが宣言したアプリです（`prepare` が受け取るものと同じ）。 |
 | `info.env` | 実行が開始される環境変数です。 |
 | `info.headed` | 実行で画面を表示するか（`--headed`）。 |
@@ -574,7 +574,7 @@ export interface EngineInitInfo extends EngineHostIdentity {
 
 #### `startAttempt`
 
-各試行の前に実行し、[`endAttempt`](#close) で片付けるテストごとの分離環境を準備します。
+各試行の前に実行し、[`endAttempt`](#dispose) で片付けるテストごとの分離環境を準備します。
 
 ```ts
 async startAttempt(context) {

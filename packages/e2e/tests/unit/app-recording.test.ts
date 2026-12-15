@@ -185,7 +185,7 @@ describe('screen.stopRecording with a failure the engine reported', () => {
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
-      prepare: async () => ({
+      start: async () => ({
         launch: async (options) => {
           report = options.onEvent;
           return {
@@ -197,10 +197,10 @@ describe('screen.stopRecording with a failure the engine reported', () => {
                 return [{ data: new Blob(['webm'], { type: 'video/webm' }), startedAt: '2026-12-12T10:00:00.000Z' }];
               },
             },
-            close: async () => undefined,
+            dispose: async () => undefined,
           };
         },
-        close: async () => undefined,
+        dispose: async () => undefined,
       }),
     });
     const registered: { kind: string; path: string }[] = [];

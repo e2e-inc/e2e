@@ -840,7 +840,7 @@ describe('the engine contract', () => {
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
-      prepare: async () => ({ launch: async () => ({ ...flags, close: async () => undefined }), close: async () => undefined }),
+      start: async () => ({ launch: async () => ({ ...flags, dispose: async () => undefined }), dispose: async () => undefined }),
     });
 
   it('refuses a handle whose logs or errors is not a boolean with ENGINE_FAILURE', async () => {

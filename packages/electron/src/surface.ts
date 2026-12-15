@@ -20,7 +20,7 @@ import path from 'node:path';
 import { callAborted, ConfigurationError, Deadline, EngineError, isTimeoutReason, parseKey, pollCondition, raceAbort, sleep, TestError, waitDeadline, withTimeout } from '@e2e-dev/core/engine';
 import type {
   EngineCall,
-  EngineCloseOptions,
+  EngineDisposeOptions,
   EngineEvent,
   EngineObserveOptions,
   EngineScreenList,
@@ -158,7 +158,7 @@ export class ElectronSurface {
   }
 
   /** Quits the app and removes everything the handle wrote. Idempotent. */
-  dispose(_options: EngineCloseOptions): Promise<void> {
+  dispose(_options: EngineDisposeOptions): Promise<void> {
     this.disposed ??= this.end();
     return this.disposed;
   }

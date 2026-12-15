@@ -512,7 +512,7 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
       controller.abort();
       await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
       expect(finishCapture).toBeTypeOf('function');
-      await h.handle.close(cleanup());
+      await h.handle.dispose(cleanup());
 
       let opened = false;
       let temporaryFilesRemoved = false;
@@ -556,7 +556,7 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     const pending = h.handle.perform!(about.ref, { kind: 'tap' }, operation(controller.signal));
     controller.abort();
     await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
 
     const next = h.open();
     let nextDone = false;
@@ -577,7 +577,7 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     const hung = h.handle.perform!(stuck.ref, { kind: 'tap' }, operation(abort.signal));
     abort.abort();
     await expect(hung).rejects.toMatchObject({ code: 'CANCELLED' });
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     const launch = new AbortController();
     const launching = h.open({ signal: launch.signal });
     launch.abort();

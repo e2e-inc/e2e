@@ -53,7 +53,7 @@ describe('a file app.url', () => {
       name: 'plain',
       version: '1.0.0',
       platform: 'fake',
-      prepare: idleStart,
+      start: idleStart,
       validate: (_app, { fileApp }) => {
         if (fileApp === true) throw new Error('engine "plain" opens no app from this machine\'s disk');
       },
@@ -66,7 +66,7 @@ describe('a file app.url', () => {
 
   it('tells the engine it is a file app, by the harness\'s own reading of the URL', () => {
     const seen: EngineValidateOptions[] = [];
-    const engine = defineEngine({ name: 'files', version: '1.0.0', platform: 'fake', prepare: idleStart, validate: (_app, info) => void seen.push(info) });
+    const engine = defineEngine({ name: 'files', version: '1.0.0', platform: 'fake', start: idleStart, validate: (_app, info) => void seen.push(info) });
     checkTargetApp('web', engine, { url });
     checkTargetApp('web', engine, { url: 'FILE:/tmp/e2e-file-app/site/index.html' });
     checkTargetApp('web', engine, { url: 'https://app.example.com' });

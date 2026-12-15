@@ -33,7 +33,7 @@ describe('list reporter output', () => {
         {
           appUrl: 'http://127.0.0.1:4599',
           config: {
-            targets: [{ name: 'fake', engine: defineEngine({ name: 'fake', version: '1', prepare: startWith({ observe: async () => snapshot([]) }), platform: 'custom'}) }],
+            targets: [{ name: 'fake', engine: defineEngine({ name: 'fake', version: '1', start: startWith({ observe: async () => snapshot([]) }), platform: 'custom'}) }],
             cache: 'off',
             workers: 1,
             retries: 1,

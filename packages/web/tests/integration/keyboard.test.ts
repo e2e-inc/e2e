@@ -25,7 +25,7 @@ describe('held keyboard input', () => {
   });
   afterEach(async () => { await opened.close(); });
   afterAll(async () => {
-    await worker.close({ signal: AbortSignal.timeout(5000) });
+    await worker.dispose({ signal: AbortSignal.timeout(5000) });
   });
   it('keeps a modifier held across another key and releases it for later input', async () => {
     await browser.shown.keyboard.down('Shift');

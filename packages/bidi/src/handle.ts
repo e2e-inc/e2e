@@ -70,6 +70,6 @@ export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExt
         keyboard: (_core, screenStep) => screenKeyboard(surface, screenStep),
       };
     },
-    close: (options) => surface.close(options),
+    dispose: (options) => surface.dispose(options),
   };
 }

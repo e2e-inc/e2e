@@ -90,14 +90,14 @@ const engine = (name) => defineEngine({
     const slot = overrides?.device ?? name + '-slot';
     return { reservedResources: [slot], resources: [{ slot, prior: reservedResources ?? [] }] };
   },
-  async prepare({ resource }) {
+  async start({ resource }) {
     return {
       launch: async ({ overrides }) => ({
         extend: () => ({ metadata: { ...resource, overrides } }),
         openApp: async () => {},
-        close: async () => {},
+        dispose: async () => {},
       }),
-      close: async () => {},
+      dispose: async () => {},
     };
   },
 });
@@ -114,7 +114,7 @@ test('checkout', { targets: ['site'] }, async ({ launch }) => {
   expect(buyer.metadata).toEqual({ slot: 'second', prior: ['handset-slot'], overrides: { device: 'second' } });
   expect(seller.metadata.prior).toEqual(['handset-slot', 'second']);
   await buyer.app.open();
-  await buyer.close();
+  await buyer.dispose();
   const guest = await launch({ name: 'guest', target: 'phone', overrides: { device: 'second' } });
   expect(guest.metadata.prior).toEqual(['handset-slot', 'third']);
 });
@@ -123,6 +123,68 @@ test('reserve phone', { targets: ['phone'] }, async ({ app }) => { await app.ope
     expect(exitCode, output).toBe(0);
     const checkout = reportOf(project).run.results.find((row) => row.targetId === 'site' && row.selected);
     expect(checkout?.attempts[0]?.steps).toMatchObject([{ actor: 'buyer', api: 'app.open' }]);
+  });
+
+  it('shares live device reservations and capacity between two worker processes', () => {
+    const client = (name: string, peer: string) => `import { test, expect } from 'e2e';
+import { existsSync, writeFileSync } from 'node:fs';
+test('${name}', { targets: ['site'] }, async ({ launch }) => {
+  const buyer = await launch({ name: 'buyer', target: 'phone' });
+  writeFileSync('${name}', buyer.metadata.deviceId);
+  await expect.poll(() => existsSync('${peer}')).toBe(true);
+  await expect(launch({ name: 'extra', target: 'phone' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  writeFileSync('${name}.done', '');
+  await expect.poll(() => existsSync('${peer}.done')).toBe(true);
+});`;
+    const { project, exitCode, output } = cli({
+      'e2e.config.ts': `import { defineEngine } from 'e2e/engine';
+import { stubEngine } from '../../helpers/fake-engine.ts';
+const phone = defineEngine({
+  name: 'mobile', version: '1', platform: 'ios',
+  async provision({ demand, reservedResources = [] }) {
+    if (!demand) return;
+    const id = reservedResources.includes('A') ? 'B' : 'A';
+    return { limit: 2, reservedResources: [id], resources: [id] };
+  },
+  async start({ resource }) {
+    return {
+      launch: async () => ({ extend: () => ({ metadata: { deviceId: resource } }), dispose: async () => {} }),
+      dispose: async () => {},
+    };
+  },
+});
+export default {
+  targets: [{ name: 'site', engine: stubEngine('site') }, { name: 'phone', engine: phone }],
+  workers: 2, cache: 'off',
+};`,
+      'tests/a.e2e.ts': client('first', 'second'),
+      'tests/b.e2e.ts': client('second', 'first'),
+    }, ['run']);
+    expect(exitCode, output).toBe(0);
+    expect(['first', 'second'].map((name) => readFileSync(path.join(project.dir, name), 'utf8')).toSorted()).toEqual(['A', 'B']);
+  });
+
+  it('releases the reserved slot when a worker crashes with a live guest', () => {
+    const { project, exitCode } = cli({
+      'e2e.config.ts': `import { stubEngine } from '../../helpers/fake-engine.ts';
+const desktop = { ...stubEngine('macos'), provision: async () => ({ limit: 1 }) };
+export default {
+  targets: [{ name: 'site', engine: stubEngine('site') }, { name: 'desk', engine: desktop }],
+  workers: 1, cache: 'off',
+};`,
+      'tests/a.e2e.ts': `import { test } from 'e2e';
+test('crash', { targets: ['site'] }, async ({ launch }) => {
+  await launch({ name: 'guest', target: 'desk' });
+  process.exit(7);
+});`,
+      'tests/b.e2e.ts': `import { test } from 'e2e';
+test('retry', { targets: ['site'] }, async ({ launch }) => {
+  await launch({ name: 'guest', target: 'desk' });
+});`,
+    }, ['run']);
+    expect(exitCode).toBe(3);
+    const rows = reportOf(project).run.results.filter((row) => row.selected);
+    expect(rows.map((row) => [row.status, row.attempts[0]?.error?.code])).toEqual([['failed', 'WORKER_CRASH'], ['passed', undefined]]);
   });
 
   it.each([1, 2])('explains a widened rerun failure without counting another shard’s repeats (%i repeat(s))', (repeatEach) => {

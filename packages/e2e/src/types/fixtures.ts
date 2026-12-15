@@ -191,9 +191,19 @@ type NamedTargets<Config> = Config extends { readonly targets: readonly (infer E
 type EngineByName<Entry, Name> = Entry extends { name: infer Target; engine: infer Engine } ? Name extends Target ? Engine : never : never;
 type LaunchEngine<Config, Engine, Name> = Name extends string ? EngineByName<NamedTargets<Config>, Name> : Engine;
 
+type OverrideKeys<Engine> = Engine extends unknown
+  ? [EngineOverridesOf<Engine>] extends [never] ? never : keyof EngineOverridesOf<Engine>
+  : never;
+
+// Calling a union of launch signatures intersects their options. Reject keys
+// from other engines explicitly, or an all-optional override accepts them.
+type OwnOverrides<Config, Engine, Own = EngineOverridesOf<Engine>> = Own & {
+  [K in Exclude<OverrideKeys<NamedTargets<Config>['engine']>, keyof Own>]?: never;
+};
+
 type LaunchRequest<Config, Engine, Self, Name> = Name extends string
   ? { target: Name } & TestLaunchOptions<EngineOverridesOf<LaunchEngine<Config, Engine, Name>>> & (Name extends Self ? {} : { session?: never })
-  : SupportsMultipleContexts<Engine> extends false ? never : { target?: never } & TestLaunchOptions<EngineOverridesOf<Engine>>;
+  : SupportsMultipleContexts<Engine> extends false ? never : { target?: never } & TestLaunchOptions<OwnOverrides<Config, Engine>>;
 
 /** A target name selects the engine. A union name is safe without engine-specific overrides. */
 export interface ConfigLaunch<Config, Engine, Self extends string = NamedTargets<Config>['name']> {
@@ -223,7 +233,7 @@ export type ConfigFixtures<Config, Half extends FixtureScope, Entry = NamedTarge
     ? { readonly platform: EnginePlatformOf<Engine> }
       & (Half extends 'worker' ? { readonly services: ConfigServices<Config> } : {})
       & (Half extends 'test'
-        ? Omit<ContextFixtures<EngineContextOf<Engine>>, 'launch'> & { readonly launch: ConfigLaunch<Config, Engine, Self> }
+        ? Omit<ContextFixtures<EngineContextOf<Engine> & { readonly target: Self }>, 'launch'> & { readonly launch: ConfigLaunch<Config, Engine, Self> }
         : {})
     : never;
 
@@ -270,15 +280,11 @@ type UninferredTarget<Each> = Each extends unknown
     : never
   : never;
 
-/**
- * `Fixtures` without the targets that a test's `platforms` option skips: a
- * target whose platform isn't in `Platform`. A target whose platform type is
- * `string` is kept for any `Platform`.
- */
-export type SelectedFixtures<Fixtures, Platform> = Fixtures extends unknown
-  ? Fixtures extends { readonly platform: infer Own }
-    ? [Extract<Own, Platform> | Extract<Platform, Own>] extends [never]
-      ? never
-      : Fixtures
+type FixtureTarget<Fixtures> = Fixtures extends { readonly context: { readonly target: infer Name } } ? Name : string;
+
+/** Keep each target that can match both filters, including names inferred as `string`. */
+export type SelectedFixtures<Fixtures, Platform, Target> = Fixtures extends { readonly platform: infer Own }
+  ? [Own & Platform] extends [never] ? never
+    : [FixtureTarget<Fixtures> & Target] extends [never] ? never
     : Fixtures
-  : never;
+  : Fixtures;

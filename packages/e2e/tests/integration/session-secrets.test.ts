@@ -40,7 +40,7 @@ describe('session secrecy across save and restore', () => {
         name: 'fake',
         version: '1',
         platform: 'custom',
-        prepare: async () => ({
+        start: async () => ({
           launch: async () => {
             echo = '';
             return {
@@ -65,10 +65,10 @@ describe('session secrecy across save and restore', () => {
                   echo = await storage.data.text();
                 },
               },
-              close: async () => undefined,
+              dispose: async () => undefined,
             };
           },
-          close: async () => undefined,
+          dispose: async () => undefined,
         }),
       });
       const project = createProject(files);

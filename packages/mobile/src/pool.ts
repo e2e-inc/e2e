@@ -20,7 +20,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import { ConfigurationError, EngineError, rejectUnknownOptions, TestError, type EngineCloseOptions, type EngineProvisionResult } from '@e2e-dev/core/engine';
+import { ConfigurationError, EngineError, rejectUnknownOptions, TestError, type EngineDisposeOptions, type EngineProvisionResult } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import {
   deviceKey,
@@ -258,7 +258,7 @@ class TakenDevice extends Error {
  */
 async function closeWarmed(
   sessions: WarmedSessions,
-  { signal, timeoutMs }: EngineCloseOptions,
+  { signal, timeoutMs }: EngineDisposeOptions,
   report: { readonly heldDevices: boolean; readonly rollback: boolean; readonly log: (line: string) => void },
 ): Promise<void> {
   const closes = await sessions.close(signal, timeoutMs);
@@ -433,7 +433,7 @@ export class DevicePool {
       return {
         resources,
         reservedResources: [...this.reservations(ids)],
-        close: (options) => closeWarmed(sessions, options, { ...report, rollback: false }),
+        dispose: (options) => closeWarmed(sessions, options, { ...report, rollback: false }),
       };
     } catch (cause) {
       throw await rollback(cause, (options) => closeWarmed(sessions, options, { ...report, rollback: true }), info.log);

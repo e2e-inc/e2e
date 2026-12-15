@@ -75,6 +75,7 @@ import type { AppProcesses } from './managed-process.ts';
 import { recordingNotices } from './recording-notices.ts';
 import { provisionResources } from './resources.ts';
 import { startDeclaredProcesses } from './app-processes.ts';
+import { HostReservations } from '@e2e-dev/core/lib/run/reservations';
 import { EngineResources, type ProvisionScope } from '@e2e-dev/core/lib/run/provision';
 import { changeBase, filterSelection, rankingNotice } from './test-filters.ts';
 
@@ -507,6 +508,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   let services: RunServices = NO_SERVICES;
   let sessionStore: SessionStore | undefined;
   const engines = new EngineResources();
+  const reservations = new HostReservations((engine) => engines.reservedResources(engine));
   const notice = (target: string, message: string): void => emit({ type: 'notice', target, message });
 
   // Hoisted: workers re-resolve the same project config and need these
@@ -1113,6 +1115,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             plans,
             runWorkers,
             engines,
+            reservations,
             { runId, projectRoot: config.projectRoot, signal: interrupted, headed: options.headed ?? false, notice },
             emit,
           ),
@@ -1245,8 +1248,6 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       await registerAiTraceRecorder(aiTraceRecorder, loadAiSdk);
     }
     const holdSteps = options.hold?.steps === true;
-    // A test can launch any configured target, including one on another engine.
-    const reservedResources = Object.fromEntries(config.targets.map(({ engine }) => [engine.name, engines.reservedResources(engine.name)]));
     const spawn =
       workerConfigPath === undefined
         ? (await import('./in-process.ts')).inProcessSpawner({
@@ -1261,8 +1262,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             debug,
             holdSteps,
             services,
-            reservedResources,
-            workerFor: resourceForSlot(plans),
+            reserveHost: reservations.reserve,
+            workerFor: resourceForSlot(plans, reservations),
           })
         : childProcessSpawner({
             configPath: workerConfigPath,
@@ -1282,8 +1283,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             services: services.wire,
             callService: services.call,
             env,
-            reservedResources,
-            workerFor: resourceForSlot(plans),
+            reserveHost: reservations.reserve,
+            workerFor: resourceForSlot(plans, reservations),
           });
 
     const hold = options.hold;
@@ -1424,6 +1425,7 @@ async function provisionEngines(
   plans: readonly TargetWorkPlan[],
   runWorkers: number,
   engines: EngineResources,
+  reservations: HostReservations,
   scope: ProvisionScope,
   emit: (fact: RunEventFact) => void,
 ): Promise<TargetWorkPlan[]> {
@@ -1439,8 +1441,10 @@ async function provisionEngines(
     emit({ type: 'setup', step, state: 'started' });
     const startedMs = Date.now();
     const slots = plannedSlots(plan, runWorkers);
-    const { resources, limit } = await provisionResources(engines, target, slots, scope);
-    const capped = limit < slots ? withWorkerCap(plan, limit) : plan;
+    const { resources, workers, limit } = await provisionResources(engines, target, slots, scope);
+    // A worker slot stays reserved between workers so a guest cannot displace its replacement.
+    if (workers > 0) reservations.workers.set(target.name, { count: workers, limit });
+    const capped = workers < slots ? withWorkerCap(plan, workers) : plan;
     prepared.push(resources === undefined ? capped : { ...capped, workers: resources.length, resources });
     if (!scope.signal.aborted) {
       emit({ type: 'setup', step, state: 'finished', durationMs: Date.now() - startedMs });
@@ -1454,9 +1458,12 @@ async function provisionEngines(
  * starts with: worker `n` gets entry `n`, and a replacement the entry of the
  * worker it replaces. Other targets' entries never reach it.
  */
-function resourceForSlot(plans: readonly TargetWorkPlan[]): (targetName: string, workerSlot: number) => unknown {
-  const resources = new Map(plans.map((plan) => [plan.target.name, plan.resources]));
-  return (targetName, workerSlot) => resources.get(targetName)?.[workerSlot];
+function resourceForSlot(plans: readonly TargetWorkPlan[], reservations: HostReservations) {
+  const targets = new Map(plans.map((plan) => [plan.target.name, plan]));
+  return (targetName: string, workerSlot: number) => {
+    const plan = targets.get(targetName)!;
+    return { worker: plan.resources?.[workerSlot], reservedResources: reservations.ids(plan.target.engine.name) };
+  };
 }
 
 /** The selection filters the options ask for, and the report `--last-failed` read them from. */

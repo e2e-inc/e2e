@@ -37,7 +37,7 @@ async function withContext(engine: WebEngine, app: FixtureApp, body: (context: B
     const { handle } = await openHandle(worker, basicAuth === undefined ? {} : { basicAuth });
     await body({ engine, worker, handle });
   } finally {
-    await worker.close({ signal: AbortSignal.timeout(30_000) });
+    await worker.dispose({ signal: AbortSignal.timeout(30_000) });
   }
 }
 

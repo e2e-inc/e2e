@@ -50,7 +50,7 @@ describe('masked fallback after a stalled semantic reader', () => {
       }
     } finally {
       await opened?.close();
-      await worker?.close({ signal: AbortSignal.timeout(30_000) });
+      await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
     }
   });
 
@@ -118,7 +118,7 @@ describe('masked fallback after a stalled semantic reader', () => {
       }
     } finally {
       await opened?.close();
-      await worker?.close({ signal: AbortSignal.timeout(30_000) });
+      await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
     }
   });
 });

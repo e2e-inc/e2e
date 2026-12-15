@@ -61,7 +61,7 @@ export function hyperdrive(options: { device: string }) {
       if (typeof app['bundleId'] !== 'string') throw new ConfigurationError('INVALID_CONFIG', 'app.bundleId is required');
       return { appIdentity: app['bundleId'] };
     },
-    async prepare({ app, signal }) {
+    async start({ app, signal }) {
       const device = await connectDevice(options.device, { signal });
       const bundleId = String(app.declared['bundleId']);
       return {
@@ -93,10 +93,10 @@ export function hyperdrive(options: { device: string }) {
             async back() { await session.back(); },
             async openApp(options, call) { await session.open(bundleId, options, { signal: call.signal }); },
             async closeApp(call) { await session.quit({ signal: call.signal }); },
-            async close() { await session.close(); },
+            async dispose() { await session.close(); },
           };
         },
-        async close() { await device.disconnect(); },
+        async dispose() { await device.disconnect(); },
       };
     },
   });
@@ -122,7 +122,7 @@ targets: [{ name: 'phone', engine: hyperdrive({ device: 'iPhone 16' }), app: { b
   applies the standard query rules to a semantic tree.
 - The app under test is the target's `app`, not an engine option.
   `validate` checks it at config load, and the runner prefixes its errors
-  with the target's name. `provision` and `prepare` receive it as `app`, with
+  with the target's name. `provision` and `start` receive it as `app`, with
   the fields you checked under `app.declared`.
 
 ## Capabilities
@@ -168,21 +168,21 @@ Core reports `APP_NOT_OPEN`.
 
 ## Lifecycle
 
-The optional `provision` hook reserves resources. `prepare` returns an
+The optional `provision` hook reserves resources. `start` returns an
 `EngineRuntime` that can launch isolated handles. Close each handle when its
 context closes, then close the runtime when its owner ends.
 
 | Hook | When | Use it to |
 | --- | --- | --- |
 | `provision(options)` | Once per scheduled target and for each launch on another target | Install runtimes, build a device pool, lease cloud resources. For reservations, return up to `demand` entries in `resources`. Return `limit` to cap how many runtimes run at once |
-| `prepare(options)` | Once per runtime | Boot the device or the browser process. Return `{ launch, close }` |
+| `start(options)` | Once per runtime | Boot the device or the browser process. Return `{ launch, dispose }` |
 | `runtime.launch(options)` | Once per client, including the test's own context | Create an isolated handle with its own storage, a browser context or an app instance, and the operations on it |
 | `handle.flush(call)` | Before the runner captures failure evidence and fixes the verdict | Wait for in-flight background handlers, such as a dialog callback |
-| `handle.close(options)` | When its context ends | Close what `launch` made. Make it idempotent |
-| `runtime.close(options)` | When the runtime owner closes | Close what `prepare` started. While `reuseSignal` is not aborted, keep the lease for the replacement worker |
-| `close(options)` on the `provision` result | After the last runtime using those resources closes | Release what `provision` acquired |
+| `handle.dispose(options)` | When its context ends | Close what `launch` made. Make it idempotent |
+| `runtime.dispose(options)` | When the runtime owner closes | Close what `start` started. While `reuseSignal` is not aborted, keep the lease for the replacement worker |
+| `dispose(options)` on the `provision` result | After the last runtime using those resources closes | Release what `provision` acquired |
 
-Each runtime receives its reservation as `prepare({ resource })`,
+Each runtime receives its reservation as `start({ resource })`,
 and a replacement worker gets the same one. The entries cross to worker
 processes, so keep them JSON. A `provision` that fails part-way releases what
 it leased before it throws. A `beforeAll` hook opens no handle.
@@ -192,7 +192,7 @@ throwing outside a call:
 
 | Event | Given to | Carries |
 | --- | --- | --- |
-| `{ type: 'notice', message }` | `doctor`, `provision`, `prepare`, `launch` | One line of progress for the reporter. Keep secrets out of it |
+| `{ type: 'notice', message }` | `doctor`, `provision`, `start`, `launch` | One line of progress for the reporter. Keep secrets out of it |
 | `console`, `pageError`, `network`, `system`, `navigation`, `download`, and `snapshot` when `launch` set `traced` | `launch` | What the app did on its own |
 | `{ type: 'error', error }` | `launch` | A failure no step awaited, such as a throwing route handler or an unhandled native dialog. The attempt fails with the first one |
 

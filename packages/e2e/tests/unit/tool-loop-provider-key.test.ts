@@ -20,7 +20,7 @@ runAgentStepsOnFakeTime();
 
 /** The fixtures of one attempt on a blank screen. */
 const runtime = (config: Partial<E2EConfig>) =>
-  attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', prepare: startWith({ observe: async () => snapshot([]) }) }), { config });
+  attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', start: startWith({ observe: async () => snapshot([]) }) }), { config });
 
 const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looked' }, { mutates: false });
 const conclude = { toolName: 'complete_step', input: { status: 'passed', summary: 'done' } };

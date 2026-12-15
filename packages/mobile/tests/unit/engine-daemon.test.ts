@@ -24,7 +24,7 @@ describe('agent-device daemon start', () => {
     const startDaemon = vi.fn(async () => undefined);
     const provider = { name: 'toy-cloud', acquire: vi.fn(), release: vi.fn() };
     const handle = buildEngine(mobileRuntime({ platform: 'ios', device: provider }, () => createFakeClient().client, startDaemon));
-    await expect(handle.prepare!({ ...common, signal: new AbortController().signal })).rejects.toThrow(/provider|prepare/i);
+    await expect(handle.start!({ ...common, signal: new AbortController().signal })).rejects.toThrow(/provider|prepare/i);
     expect(startDaemon).not.toHaveBeenCalled();
   });
 
@@ -36,7 +36,7 @@ describe('agent-device daemon start', () => {
     const pending =
       step === 'provision' ? handle.provision!({ ...common, runId: 'run-1', targetName: 'ios', demand: 1, signal })
       : step === 'doctor' ? handle.doctor!({ ...common, signal })
-      : handle.prepare!({ ...common, signal });
+      : handle.start!({ ...common, signal });
     await vi.waitFor(() => expect(startDaemon).toHaveBeenCalledOnce());
     controller.abort();
     await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });

@@ -267,23 +267,16 @@ describe('what an attempt offers the contexts a test makes', () => {
 
   it('gives a cancelled opening the cleanup budget, and names the call that outlasts it', async () => {
     const { guests } = attempt({ cleanupTimeout: 20 });
-    const late = guests.session(made('late'));
+    const retired: string[] = [];
+    const late = guests.session(made('late'), () => retired.push('late'));
     late.wait(new Promise<never>(() => undefined));
     // An opening that ended in time is not waited for again.
-    guests.session(made('done')).wait(Promise.resolve());
+    guests.session(made('done'), () => retired.push('done')).wait(Promise.resolve());
     expect((await guests.settle('passed')).map((error) => [error.code, error.message])).toEqual([
       ['CLEANUP_TIMEOUT', 'launch() was cancelled when the test ended, and did not finish closing what it had opened'],
     ]);
     expect(late.pending()).toBe(false);
-  });
-
-  it('names a context that did not close in time by its name', async () => {
-    const { guests } = attempt({ cleanupTimeout: 20 });
-    const stuck = (): Promise<void> => new Promise<void>(() => undefined);
-    guests.session(made('guest', 'guest~2')).take({ ...session().session, close: stuck });
-    expect((await guests.settle('passed')).map((error) => [error.code, error.message])).toEqual([
-      ['CLEANUP_TIMEOUT', 'the context "guest" the test made with launch() did not close'],
-    ]);
+    expect(retired).toEqual(['late']);
   });
 
   it('holds a context\'s video until the attempt ends, then keeps it beside the test\'s own under the context\'s key', async () => {

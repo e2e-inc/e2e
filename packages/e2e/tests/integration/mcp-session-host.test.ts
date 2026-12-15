@@ -554,7 +554,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
       expect(fake.stats()).toMatchObject({ starts: 2 });
       await shared.close('done');
     } finally {
-      await owner.close();
+      await owner.dispose();
     }
     expect(fake.stats()).toMatchObject({ starts: 2, disposes: 2 });
   });

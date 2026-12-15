@@ -699,7 +699,7 @@ describe('LocatorEngine visible queries', () => {
         name: 'twins',
         version: '1.0.0',
         platform: 'fake',
-        prepare: startWith({
+        start: startWith({
           observe: async () => snapshot([]),
           locate: async (expression) => {
             expressions.push(expression);

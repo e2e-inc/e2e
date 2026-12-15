@@ -53,7 +53,7 @@ function loggingEngine(): Engine {
     name: 'logging',
     version: '1.0.0',
     platform: 'custom',
-    prepare: async () => ({
+    start: async () => ({
       launch: async ({ onEvent }) => {
         onEvent?.({ type: 'console', level: 'debug', text: 'started' });
         onEvent?.({ type: 'system', level: 'warning', text: '[engine] handle ready' });
@@ -66,10 +66,10 @@ function loggingEngine(): Engine {
             onEvent?.({ type: 'console', level: 'warning', text: `opened ${pathname}` });
             onEvent?.({ type: 'pageError', text: `failed ${pathname}`, error: { name: 'RangeError', message: `failed ${pathname}`, stack: '' } });
           },
-          close: async () => undefined,
+          dispose: async () => undefined,
         };
       },
-      close: async () => undefined,
+      dispose: async () => undefined,
     }),
   });
 }

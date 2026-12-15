@@ -70,7 +70,7 @@ function app(field: Field, reacts: (action: LocatorAction) => boolean): FakeApp 
     name: 'fake',
     version: '1',
     platform: 'custom',
-    prepare: startWith({
+    start: startWith({
       observe: async () => {
         const nodes: SemanticNode[] = [editor, save];
         if (renderedAt !== undefined && Date.now() >= renderedAt) {

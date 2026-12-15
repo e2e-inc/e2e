@@ -865,7 +865,8 @@ describe('developer tools', { targets: ['devtools'] }, () => {});
 ```
 
 - With `platforms` too, the test runs on the targets that match both.
-- `targets` doesn't change the fixture types. Add `platforms` for that.
+- On a test, `targets` [narrows the fixture types](#engine-fixtures-across-targets)
+  to the selected targets.
 - A `test.setup` that a selected test depends on must run on that test's
   targets.
 
@@ -1314,21 +1315,23 @@ test('signs out', async ({ context }) => {
 });
 ```
 
-- The fixtures are typed as a union with one member per target, told apart
-  by `platform` and `context.platform`. Each member has the `context` and
-  `screen` of the target's engine, so check `context.platform` before you
-  call a member only some targets have.
+- The fixtures are typed as a union with one member per target. Each
+  member has the `context` and `screen` of the target's engine. Check
+  `platform` to narrow the fixtures. To narrow just the context, check
+  `context.platform` or `context.target`.
 - [`launch({ name })`](/reference/context#launch) returns a context with the
   test's engine methods. Pass a configured `target` name to infer the
   context methods and allowed `overrides` from that target instead. If the
-  name could refer to several targets, narrow it before passing
-  engine-specific overrides.
+  test can run on several engines, narrow the fixtures or pass a specific
+  target name before using engine-specific overrides.
 - If a target's platform type is `string`, for example when the engine
   factory types it as `string`, a `platform` check does not narrow
   fixtures. Check the member instead (`'clearKeychain' in context`).
-- With `platforms` on a test, its fixtures are typed for the targets that
-  run it. With `platforms: ['ios']`, `context` has the mobile context methods. On
-  a `describe`, `platforms` doesn't change the types.
+- On a test, `platforms` and `targets` narrow the fixture types to the
+  targets that match both filters. With `platforms: ['ios']`, `context` has
+  the mobile context methods. With `targets: ['shop']`, `launch` can restore
+  a saved session on `target: 'shop'`. Neither option narrows the types on
+  a `describe`.
 - With a type annotation such as `const config: E2EConfig`, `typeof config` is
   plain `E2EConfig`. Calling `test.extend<{}, {}, typeof config>()` with that
   type fails with a type error because the target types aren't inferred.
@@ -1392,10 +1395,10 @@ export interface DescribeAPI extends DescribeRegistrar {
 
 export interface TestRegistrar<Fixtures = TestFixtures & WorkerFixtures> {
   (title: string, fn: TestFn<Fixtures>): TestCase;
-  <const Platform extends string = string>(
+  <const Platform extends string = string, const Target extends string = string>(
     title: string,
-    options: TestOptions & { readonly platforms?: readonly Platform[] },
-    fn: TestFn<SelectedFixtures<Fixtures, Platform>>,
+    options: TestOptions & { readonly platforms?: readonly Platform[]; readonly targets?: readonly Target[] },
+    fn: TestFn<SelectedFixtures<Fixtures, Platform, Target>>,
   ): TestCase;
 }
 

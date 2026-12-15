@@ -56,7 +56,7 @@ export function surfaceOf(context: unknown): PlaywrightLiveSurface | undefined {
   const surface = boundSurface(context);
   if (surface) return { page: () => surface.requirePage(), context: () => surface.requireContext() };
   if (isPlainObject(context) && 'name' in context && context.name === 'web'
-    && 'platform' in context && context.platform === 'web' && 'prepare' in context && typeof context.prepare === 'function') {
+    && 'platform' in context && context.platform === 'web' && 'start' in context && typeof context.start === 'function') {
     throw new ConfigurationError('INVALID_CONFIG', 'Use surfaceOf(context) instead of surfaceOf(engine). One web() engine can serve multiple contexts.');
   }
   return undefined;
@@ -135,14 +135,14 @@ export function web(options: WebOptions = {}): WebEngine {
       validateApp(app, validateOptions, options, mode);
     },
     replayProfile: (overrides) => {
-      const { viewport, locale, timezoneId, dedicatedProcess } = contextSettings(settings, overrides);
+      const { viewport, locale, timezoneId } = contextSettings(settings, overrides);
       const defaultSize = viewport?.width === DEFAULT_VIEWPORT.width && viewport.height === DEFAULT_VIEWPORT.height;
-      if (!dedicatedProcess && defaultSize && locale === undefined && timezoneId === undefined && settings.browserName === 'chromium') return undefined;
-      return { browser: settings.browserName, viewport, locale, timezoneId, ...(dedicatedProcess && { dedicatedProcess }) };
+      if (defaultSize && locale === undefined && timezoneId === undefined && settings.browserName === 'chromium') return undefined;
+      return { browser: settings.browserName, viewport, locale, timezoneId };
     },
     provision: (prepareOptions) => prepareWeb(settings, prepareOptions),
     doctor: (doctorOptions) => doctorWeb(settings, doctorOptions),
-    prepare: (startOptions) => WebWorker.start(settings, startOptions),
+    start: (startOptions) => WebWorker.start(settings, startOptions),
   });
 }
 

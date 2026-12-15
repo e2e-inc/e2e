@@ -40,7 +40,7 @@ describe('agent observation report fields', () => {
     const engine = defineEngine({
       name: 'truncated-observation-fixture',
       version: '1',
-      prepare: startWith({ observe: async () => truncatedSnapshot() }),
+      start: startWith({ observe: async () => truncatedSnapshot() }),
       platform: 'fixture',
     });
     const model = installFakeLoopModel(() => [

@@ -211,7 +211,7 @@ describe('video', () => {
     expect(await data.text()).toBe('mp4 bytes');
     // The file stays for core to stream out until the handle closes, and goes with the handle's directory.
     expect(existsSync(requested(h))).toBe(true);
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     expect(records(h)).toHaveLength(2);
     expect(existsSync(path.dirname(requested(h)))).toBe(false);
   });
@@ -251,7 +251,7 @@ describe('video', () => {
     expect(readdirSync(path.dirname(files[0]!)).toSorted()).toEqual(files.map((file) => path.basename(file)).toSorted());
     expect(records(h)).toHaveLength(4);
     // Nothing is left recording for the attempt's end to stop.
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     expect(records(h)).toHaveLength(4);
   });
 
@@ -264,7 +264,7 @@ describe('video', () => {
     recorder(h);
     await openHandle(h);
     await h.surface.closeApp(operation().signal);
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     await h.open({ signal: operation().signal });
     await h.handle.artifacts!.startVideo!(operation());
     expect(h.fake.lastArgs('recording.record')).toEqual({
@@ -303,12 +303,12 @@ describe('video', () => {
     expect(segments).toEqual([fileSegment]);
     expect(existsSync(requested(h))).toBe(true);
     expect(existsSync(elsewhere)).toBe(false);
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     // A recording still running when the handle closes is stopped, best-effort.
     await h.open();
     await h.handle.artifacts!.startVideo!(operation());
     const before = records(h).length;
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     expect(records(h)).toHaveLength(before + 1);
     expect(h.fake.lastArgs('recording.record')).toEqual({ platform: 'ios', action: 'stop' });
   });
@@ -335,7 +335,7 @@ describe('video', () => {
     await expect(first).rejects.toMatchObject({ code: 'CANCELLED' });
 
     const second = h.handle.artifacts!.stopVideo!(operation());
-    const ending = h.handle.close(cleanup());
+    const ending = h.handle.dispose(cleanup());
     releaseStop!();
     await expect(second).resolves.toEqual([fileSegment]);
     await ending;
@@ -345,7 +345,7 @@ describe('video', () => {
     await h.open({ signal: operation().signal });
     expect(h.fake.methods().filter((method) => method === 'sessions.close')).toHaveLength(closes);
     await h.handle.artifacts!.startVideo!(operation());
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
   });
 
   it('removes the file of a stop every caller gave up on once it settles, after the handle closed', async () => {
@@ -374,7 +374,7 @@ describe('video', () => {
     await expect(stopping).rejects.toMatchObject({ code: 'CANCELLED' });
     const exhausted = new AbortController();
     exhausted.abort();
-    await h.handle.close({ signal: exhausted.signal });
+    await h.handle.dispose({ signal: exhausted.signal });
     releaseStop!();
     await vi.waitFor(() => expect(existsSync(path.dirname(requested(h)))).toBe(false));
   });
@@ -388,7 +388,7 @@ describe('video', () => {
     const delivered = requested(h);
     await h.handle.artifacts!.startVideo!(operation());
     const dangling = requested(h);
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     expect(existsSync(delivered)).toBe(false);
     expect(existsSync(dangling)).toBe(false);
   });
@@ -413,7 +413,7 @@ describe('video', () => {
     await h.handle.artifacts!.startVideo!(operation());
     // The call fails while its signal is still live: it takes no file.
     await expect(h.handle.artifacts!.stopVideo!(operation())).rejects.toThrow();
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     expect(records(h)).toHaveLength(3);
     expect(existsSync(path.dirname(requested(h)))).toBe(false);
   });
@@ -428,7 +428,7 @@ describe('video', () => {
     });
     await openHandle(h);
     await h.handle.artifacts!.startVideo!(operation());
-    await expect(h.handle.close(cleanup())).resolves.toBeUndefined();
+    await expect(h.handle.dispose(cleanup())).resolves.toBeUndefined();
     expect(existsSync(unremovable)).toBe(true);
   });
 
@@ -457,14 +457,14 @@ describe('video', () => {
     failStop!(new Error('recorder busy'));
     // Cleanup may start after the SDK rejects, before the adapter processes it.
     for (let i = 0; i < turns; i += 1) await Promise.resolve();
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     expect(stops).toBe(2);
 
     const closes = h.fake.methods().filter((method) => method === 'sessions.close').length;
     await h.open({ signal: operation().signal });
     expect(h.fake.methods().filter((method) => method === 'sessions.close')).toHaveLength(closes);
     await h.handle.artifacts!.startVideo!(operation());
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
   });
 
   it('does not send a new recording stop for a caller that was already cancelled', async () => {
@@ -508,7 +508,7 @@ describe('video', () => {
     budget.abort();
     await expect(starting).rejects.toThrow();
     releaseStart!();
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     expect(stops).toBe(1);
 
     // A stop that fails keeps the recording marked, so closing the handle stops it again.
@@ -520,7 +520,7 @@ describe('video', () => {
     failNextStop = true;
     await expect(h.handle.artifacts!.stopVideo!(operation())).rejects.toThrow();
     expect(stops).toBe(2);
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     expect(stops).toBe(3);
     expect(h.fake.lastArgs('recording.record')).toEqual({ platform: 'ios', action: 'stop' });
   });

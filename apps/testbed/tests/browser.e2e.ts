@@ -179,7 +179,7 @@ test('app.logs and app.errors start empty and stay separate for each client', { 
 
   await expect.poll(() => texts(other.app.logs)).toEqual(['other context']);
   expect(await texts(app.logs)).toEqual(['default context']);
-  await other.close();
+  await other.dispose();
 });
 
 test('the browser names its engine and reports a version before any page opens', { platforms: ['web'], tags: ['browser'] }, async ({ context }) => {

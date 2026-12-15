@@ -192,11 +192,11 @@ function describeMatcher(match: ScreenMatcher): string {
  * members are every other name on it.
  */
 export const CORE_CONTEXT_MEMBERS: ReadonlySet<string> = new Set<string>([
-  'name', 'target', 'platform', 'metadata', 'app', 'agent', 'screen', 'storage', 'close', 'screens', 'waitForScreen', 'newScreen',
+  'name', 'target', 'platform', 'metadata', 'app', 'agent', 'screen', 'storage', 'dispose', 'screens', 'waitForScreen', 'newScreen',
 ]);
 
 /** The members a context has only with an owner; an engine's member may take none of their names anywhere. */
-const OWNER_MEMBERS = ['agent', 'close'] as const satisfies readonly (keyof Context)[];
+const OWNER_MEMBERS = ['agent', 'dispose'] as const satisfies readonly (keyof Context)[];
 
 /** A context without the owner's members: what `e2e mcp` gives the code of a session attached to a held test. */
 export type OwnerlessContext = Omit<Context, (typeof OWNER_MEMBERS)[number] | typeof Symbol.asyncDispose>;
@@ -230,7 +230,7 @@ function baseMembers(parts: ContextParts): Pick<Context, 'platform' | 'metadata'
 }
 
 /** A public client owns its operations and releases its own handle on close. */
-export function createLaunchedContext(base: OwnerlessContext, agent: () => Agent, close: () => Promise<void>): Context {
+export function createLaunchedContext(base: OwnerlessContext, agent: () => Agent, dispose: () => Promise<void>): Context {
   const engine = base.storage;
   // No report stands between an engine's storage failure and the program, and its cause can carry the stored data: only a sanitized record crosses out.
   const storage: ContextStorage = {
@@ -238,7 +238,7 @@ export function createLaunchedContext(base: OwnerlessContext, agent: () => Agent
     set: (data) => redactOpening(() => engine.set(data)),
     clear: () => redactOpening(() => engine.clear()),
   };
-  return compose<Context>(base, { storage, get agent() { return agent(); }, close, [Symbol.asyncDispose]: close });
+  return compose<Context>(base, { storage, get agent() { return agent(); }, dispose, [Symbol.asyncDispose]: dispose });
 }
 
 /** Builds a context with no owner, over a session another attempt holds: `e2e mcp`'s code on a held test. */

@@ -44,7 +44,7 @@ describe('context.clock', () => {
       await body(engine, opened.handle, browser.clock, browser);
     } finally {
       await opened.close();
-      await worker.close({ signal: AbortSignal.timeout(30_000) });
+      await worker.dispose({ signal: AbortSignal.timeout(30_000) });
     }
   }
 

@@ -10,7 +10,8 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
-import { defineEngine, type Engine, type EngineCloseOptions } from '@e2e-dev/core/lib/engine/index';
+import { defineEngine, type Engine, type EngineDisposeOptions } from '@e2e-dev/core/lib/engine/index';
+import { HostReservations } from '@e2e-dev/core/lib/run/reservations';
 import { SessionStore } from '../../src/run/sessions.ts';
 import type { CollectedTest } from '../../src/collect/collect.ts';
 import { TargetWorker, type TargetWorkerHost } from '../../src/run/worker/session.ts';
@@ -76,7 +77,8 @@ describe('ChildProcessRunner', () => {
         services: NO_SERVICES.wire,
         callService: NO_SERVICES.call,
         env: { ...process.env, NODE_OPTIONS: `--import ${pathToFileURL(preload).href}` },
-        workerFor: () => undefined,
+        workerFor: () => ({}),
+        reserveHost: new HostReservations().reserve,
       });
       let exit: string | undefined;
       const runner = spawn('web', 0, {
@@ -161,7 +163,7 @@ async function bootedWorker(engine: Engine, host: Omit<TargetWorkerHost, 'emit'>
   }, async () => ({
     config, target, sessionStore: SessionStore.create('run', tmpdir()),
     runId: 'run', artifactsRoot: ARTIFACTS_ROOT, rerunDir: undefined, headed: false, workerSlot: 0,
-    isolated: true, holdSteps: false, services: {},
+    isolated: true, holdSteps: false, services: {}, reserveHost: new HostReservations().reserve,
     resolvePairs: async () => ({ pairs: [pair], missing: [], registration: { tests: [BOOT_TEST], hooks: [] } }),
   }));
   worker.start();
@@ -175,11 +177,11 @@ async function bootedWorker(engine: Engine, host: Omit<TargetWorkerHost, 'emit'>
 }
 
 /** An engine whose worker scope reports each disposal to `dispose`. */
-function disposingEngine(dispose: (options: EngineCloseOptions) => Promise<void>): Engine {
+function disposingEngine(dispose: (options: EngineDisposeOptions) => Promise<void>): Engine {
   return defineEngine({
     platform: 'ios',
     name: 'cleanup', version: '1.0.0',
-    prepare: async () => ({ launch: async () => ({ close: async () => undefined }), close: dispose }),
+    start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: dispose }),
   });
 }
 

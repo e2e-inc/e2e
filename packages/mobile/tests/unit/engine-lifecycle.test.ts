@@ -27,15 +27,15 @@ describe('lifecycle', () => {
     expect(h.fake.lastArgs('devices.boot')).toEqual({ platform: 'ios', pick: 'newest' });
     expect(h.fake.lastArgs('apps.open')).toEqual({ snapshot: false, app: 'Settings', platform: 'ios', relaunch: true });
 
-    await h.handle.close(cleanup());
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
+    await h.handle.dispose(cleanup());
     // A handle launches nothing on its own: the app is where the last test left it.
     await h.open();
     expect(h.fake.methods().filter((m) => m === 'apps.open')).toHaveLength(1);
 
-    await h.worker.close(cleanup());
+    await h.worker.dispose(cleanup());
     expect(h.fake.methods().at(-1)).toBe('sessions.close');
-    await h.worker.close(cleanup());
+    await h.worker.dispose(cleanup());
     expect(h.fake.methods().filter((m) => m === 'sessions.close')).toHaveLength(1);
 
     // Another worker of the same engine boots again: the config-held engine outlives a worker.
@@ -73,7 +73,7 @@ describe('lifecycle', () => {
     await handle.closeApp!(operation());
     expect(h.fake.lastArgs('apps.close')).toMatchObject({ app: 'Settings' });
     await expect(handle.openApp!({ app: '' }, operation())).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-    await handle.close(cleanup());
+    await handle.dispose(cleanup());
 
     // Nothing pinned: nothing to launch.
     const unpinned = harness({}, false);
@@ -103,7 +103,7 @@ describe('lifecycle', () => {
     await handle.openApp!({ app }, operation());
     await handle.reset!(operation());
     expect(h.fake.lastArgs('settings.update')).toMatchObject({ setting: 'clear-app-state', app: 'Settings' });
-    await handle.close(cleanup());
+    await handle.dispose(cleanup());
   });
 
   it('leaves the app closed after a storage clear, so app.open() launches it fresh again', async () => {
@@ -142,15 +142,15 @@ describe('lifecycle', () => {
   it('never lets a stale handle disposed again close the handle that replaced it on the worker\'s device', async () => {
     const h = harness();
     const first = await openHandle(h);
-    await first.close(cleanup());
+    await first.dispose(cleanup());
     const second = await h.open();
     const primary = surfaceOf(second)!;
-    await first.close(cleanup());
+    await first.dispose(cleanup());
     // The replacement still holds the worker's device, and the stale handle reaches it no more.
     expect(h.runtime.open.has(primary)).toBe(true);
     expect(surfaceOf(first)).toBeUndefined();
     await expect(first.observe!({}, testCall())).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'this mobile handle was disposed' });
-    await second.close(cleanup());
+    await second.dispose(cleanup());
     expect(h.runtime.open.has(primary)).toBe(false);
   });
 
@@ -197,10 +197,10 @@ describe('lifecycle', () => {
     expect(h.fake.calls.filter((call) => call.method === 'devices.boot').map((call) => call.args)).toContainEqual({ platform: 'ios', device: 'iPhone 17 Pro' });
     const closes = h.fake.methods().filter((m) => m === 'sessions.close').length;
     // Closing it ends its session, which frees the device; the first handle stays open.
-    await second.close(cleanup());
+    await second.dispose(cleanup());
     expect(h.fake.methods().filter((m) => m === 'sessions.close').length).toBe(closes + 1);
     const again = await h.worker.launch({ signal: new AbortController().signal });
-    await again.close(cleanup());
+    await again.dispose(cleanup());
 
     // One device, already driven: another context has nowhere to run.
     const single = harness({ device: 'iPhone 17' });
@@ -229,8 +229,8 @@ describe('lifecycle', () => {
     expect(devices[0]).toBeDefined();
     expect(devices[1]).toBeDefined();
     expect(devices[0]!.some((device) => devices[1]!.includes(device))).toBe(false);
-    await second.close(cleanup());
-    await third.close(cleanup());
+    await second.dispose(cleanup());
+    await third.dispose(cleanup());
   });
 
   it('refuses an open whose signal already aborted, taking neither the worker\'s device nor another one', async () => {
@@ -244,8 +244,8 @@ describe('lifecycle', () => {
     await expect(h.worker.launch({ signal: AbortSignal.abort() })).rejects.toMatchObject({ code: 'CANCELLED' });
     const second = await h.worker.launch({ signal: new AbortController().signal });
     expect(surfaceOf(second)).not.toBe(surfaceOf(first));
-    await second.close(cleanup());
-    await first.close(cleanup());
+    await second.dispose(cleanup());
+    await first.dispose(cleanup());
   });
 
   it('boots each shut-down simulator of the pool once to learn its id when two contexts open at once', async () => {
@@ -261,8 +261,8 @@ describe('lifecycle', () => {
     expect(h.sessions.slice(sessions).filter((session) => /-boot-[0-9a-f]{8}$/.test(session))).toHaveLength(2);
     const booted = h.fake.calls.slice(calls).filter((call) => call.method === 'devices.boot').map((call) => (call.args as { device?: string }).device);
     expect(booted.toSorted()).toEqual(['iPhone 17 Pro', 'iPhone 17 Pro', 'iPhone Air', 'iPhone Air']);
-    await second.close(cleanup());
-    await third.close(cleanup());
+    await second.dispose(cleanup());
+    await third.dispose(cleanup());
   });
 
   it.each([
@@ -281,7 +281,7 @@ describe('lifecycle', () => {
     });
     const opening = h.worker.launch({ signal: new AbortController().signal });
     await vi.waitFor(() => expect(finish).toBeDefined());
-    await h.worker.close({ signal: AbortSignal.timeout(5_000), timeoutMs: 5_000 });
+    await h.worker.dispose({ signal: AbortSignal.timeout(5_000), timeoutMs: 5_000 });
     finish!();
     await expect(opening).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'this mobile worker was disposed while a context opened on it' });
     expect(h.runtime.open.size).toBe(0);
@@ -293,7 +293,7 @@ describe('lifecycle', () => {
     await openHandle(h);
     const device = contextOn(h.handle);
     await device.home();
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     await h.open();
     const homes = h.fake.methods().filter((method) => method === 'command.home').length;
     await expect(device.home()).rejects.toMatchObject({ code: 'INVALID_STATE' });
@@ -317,7 +317,7 @@ describe('lifecycle', () => {
     h.fake.respond('devices.list', () => [booted('A'), booted('B')]);
     const second = await h.worker.launch({ signal: new AbortController().signal });
     expect(surfaceOf(second)!.boundDevice).toMatchObject({ session: expect.stringMatching(new RegExp(`^qa-${OWNER}-[0-9a-f_]{36}-t[0-9a-f]{8}-0-ctx-[0-9a-f]{8}$`)), deviceId: 'B' });
-    await second.close(cleanup());
+    await second.dispose(cleanup());
   });
 
   it('binds a worker to the device E2E_DEVICE names and a second context to another free one', async () => {
@@ -331,7 +331,7 @@ describe('lifecycle', () => {
     // The variable names the run's device, which the worker holds: a second context takes from the configured pool.
     const second = await h.worker.launch({ signal: new AbortController().signal });
     expect(surfaceOf(second)!.boundDevice).toMatchObject({ deviceId: 'B' });
-    await second.close(cleanup());
+    await second.dispose(cleanup());
   });
 
   it('starts a worker without prepare on the first device no other session holds, under a run id of its own', async () => {
@@ -357,26 +357,26 @@ describe('lifecycle', () => {
     const leased = harness();
     await leased.start({ resource: { binding, session: 'e2e-lease-lease-0', runId: 'run-1', targetName: 'ios' } });
     expect(leased.connections).toEqual([{ ...binding }]);
-    await leased.worker.close(cleanup(true));
+    await leased.worker.dispose(cleanup(true));
     expect(leased.fake.methods()).not.toContain('sessions.close');
 
     // A permission revoked while the dispose runs (the parent disconnected) closes the session after all.
     const revoked = harness();
     await revoked.start({ resource: { binding, session: 'e2e-lease-lease-0', runId: 'run-1', targetName: 'ios' } });
     const reuse = new AbortController();
-    const disposing = revoked.worker.close(cleanup(reuse.signal));
+    const disposing = revoked.worker.dispose(cleanup(reuse.signal));
     reuse.abort();
     await disposing;
     expect(revoked.fake.methods()).toContain('sessions.close');
 
     const replaced = harness();
     await replaced.start({ resource: { binding, session: 'e2e-lease-lease-0', runId: 'run-1', targetName: 'ios' } });
-    await replaced.worker.close(cleanup());
+    await replaced.worker.dispose(cleanup());
     expect(replaced.fake.methods()).toContain('sessions.close');
 
     const local = harness();
     await local.start();
-    await local.worker.close(cleanup(true));
+    await local.worker.dispose(cleanup(true));
     expect(local.fake.methods()).toContain('sessions.close');
   });
 
@@ -605,8 +605,8 @@ describe('lifecycle', () => {
 
     const cold = harness();
     await cold.start();
-    await expect(cold.worker.close(cleanup())).resolves.toBeUndefined();
-    await expect(cold.worker.close(cleanup())).resolves.toBeUndefined();
+    await expect(cold.worker.dispose(cleanup())).resolves.toBeUndefined();
+    await expect(cold.worker.dispose(cleanup())).resolves.toBeUndefined();
   });
 
   it('gives up on a session close that outlives the cleanup budget, a worker\'s or a second context\'s', async () => {
@@ -614,7 +614,7 @@ describe('lifecycle', () => {
     await openHandle(h);
     const second = await h.worker.launch({ signal: new AbortController().signal });
     h.fake.respond('sessions.close', () => new Promise(() => undefined));
-    await expect(second.close({ signal: AbortSignal.abort() })).resolves.toBeUndefined();
-    await expect(h.worker.close({ signal: AbortSignal.abort() })).resolves.toBeUndefined();
+    await expect(second.dispose({ signal: AbortSignal.abort() })).resolves.toBeUndefined();
+    await expect(h.worker.dispose({ signal: AbortSignal.abort() })).resolves.toBeUndefined();
   });
 });

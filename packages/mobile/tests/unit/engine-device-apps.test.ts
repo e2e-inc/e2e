@@ -315,7 +315,7 @@ describe('context apps and settings', () => {
     // These read the app the session has open: with a selection, Android would answer for the launcher after a closeApp.
     await device.foregroundApp();
     await h.handle.observe!({}, operation());
-    await h.worker.close(cleanup());
+    await h.worker.dispose(cleanup());
     const selection = { platform: 'ios', udid };
     expect(h.fake.calls.map((call) => [call.method, call.args])).toEqual([
       ['devices.boot', selection],
@@ -503,7 +503,7 @@ describe('context apps and settings', () => {
     await contextFor(h).foregroundApp();
     expect(h.fake.lastArgs('command.appState')).toEqual({});
     await h.surface.closeApp(operation().signal);
-    await h.handle.close(cleanup());
+    await h.handle.dispose(cleanup());
     await h.open({ signal: operation().signal });
     const selected = contextFor(h);
     h.fake.respond('command.clipboard', (args) =>

@@ -92,7 +92,7 @@ describe('operations on a hung page', () => {
 
   afterEach(async () => {
     await opened.close();
-    await worker.close({ signal: AbortSignal.timeout(10_000) });
+    await worker.dispose({ signal: AbortSignal.timeout(10_000) });
   });
 
   /** Boots a fresh engine and opens a context. */

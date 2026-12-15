@@ -44,7 +44,7 @@ node prices.ts
 
 `launch()` returns a context with `screen`, `agent`, `storage` and the
 engine's methods, such as `context.cookies()` on a browser. Use
-`await using` on Node.js 24 or Bun. On Node.js 22, call `close()` in a
+`await using` on Node.js 24 or Bun. On Node.js 22, call `dispose()` in a
 `finally` block.
 
 TypeScript infers the engine from `launch(web())`. For a helper that uses

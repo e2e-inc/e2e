@@ -1,6 +1,7 @@
 /** Test-target execution engine. */
 
 import path from 'node:path';
+import type { ReserveHost } from '@e2e-dev/core/lib/run/reservations';
 import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
 import { classifyError, ConfigurationError, E2EError, recordedText, serializeError, TestError, TestTimeoutError, withHint, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
@@ -112,8 +113,8 @@ type ExecutorHold = {
   readonly steps: boolean;
 };
 
-export interface TargetExecutorOptions extends Omit<EngineHostOptions, 'reservedResources'> {
-  readonly reservedResources?: Readonly<Record<string, readonly string[]>> | undefined;
+export interface TargetExecutorOptions extends EngineHostOptions {
+  readonly reserveHost: ReserveHost;
   readonly onTargetNotice?: (message: string) => void;
   readonly config: ResolvedConfig;
   readonly target: ResolvedTarget;
@@ -262,7 +263,6 @@ export class TargetExecutor implements SerialHost {
     const { options } = this;
     return new EngineHost({
       ...options,
-      reservedResources: options.reservedResources?.[this.target.engine.name],
       onEvent: (event) => options.onEvent?.(event.type === 'notice' && options.noticeLabel !== undefined
         ? { type: 'notice', message: `${options.noticeLabel}: ${event.message}` }
         : event),
@@ -897,7 +897,7 @@ export class TargetExecutor implements SerialHost {
       const { fixtures: builtIns, agentRuntime } = createFixtures({
         ...environment,
         launch: createLaunch(environment, {
-          config: this.config, headed: this.options.headed, reservedResources: this.options.reservedResources,
+          config: this.config, headed: this.options.headed, reserveHost: this.options.reserveHost,
           guests,
           onLaunchCleanup: (error) => {
             record.cleanup = 'failed';
@@ -1180,11 +1180,7 @@ export class TargetExecutor implements SerialHost {
         const environment = openSession.environment.read(redact);
         if (environment !== undefined) record.environment = environment;
       }
-      for (const cause of await guests.settle(record.status)) {
-        if (cause.code === 'CLEANUP_TIMEOUT') this.engine.retire();
-        record.cleanup = 'failed';
-        secondaryErrors.push(serializeError(cause, { phase: 'cleanup', projectRoot: this.config.projectRoot, redact }));
-      }
+      for (const cause of await guests.settle(record.status)) cleanupFailure(cause);
       // What a shared session's app logs from here waits for the next member,
       // as the trace's alone: that member's `app.logs` starts empty.
       openSession?.appLog.route(undefined, { traceOnly: true });

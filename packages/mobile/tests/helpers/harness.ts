@@ -111,23 +111,23 @@ function firstBinding(device: MobileOptions['device']): SlotBinding {
 }
 
 /** What harnesses prepared and started and have not disposed yet: `disposeHarnesses` gives each back. */
-const live = new Set<{ close(options: { readonly signal: AbortSignal }): Promise<void> }>();
+const live = new Set<{ dispose(options: { readonly signal: AbortSignal }): Promise<void> }>();
 
 /** Disposes every prepared run and worker a harness left, closing the sessions they hold. */
 export async function disposeHarnesses(): Promise<void> {
   const left = [...live];
   live.clear();
-  await Promise.all(left.map((resource) => resource.close({ signal: AbortSignal.timeout(5_000) }).catch(() => undefined)));
+  await Promise.all(left.map((resource) => resource.dispose({ signal: AbortSignal.timeout(5_000) }).catch(() => undefined)));
 }
 
 // Registered by every test file that imports a harness: a session one test left must never outlive it.
 afterEach(disposeHarnesses);
 
-/** Tracks a resource until its own `close` runs. */
-function track<T extends { close(options: { readonly signal: AbortSignal }): Promise<void> }>(resource: T): T {
+/** Tracks a resource until its own `dispose` runs. */
+function track<T extends { dispose(options: { readonly signal: AbortSignal }): Promise<void> }>(resource: T): T {
   live.add(resource);
-  const dispose = resource.close.bind(resource);
-  resource.close = (options) => {
+  const dispose = resource.dispose.bind(resource);
+  resource.dispose = (options) => {
     live.delete(resource);
     return dispose(options);
   };
@@ -189,13 +189,13 @@ export function harness(options: HarnessOptions = {}, pinned = true): Harness {
         onEvent: () => undefined,
         ...overrides,
       });
-      if (prepared.close !== undefined) track(prepared as Required<Pick<typeof prepared, 'close'>>);
+      if (prepared.dispose !== undefined) track(prepared as Required<Pick<typeof prepared, 'dispose'>>);
       return prepared;
     },
     start: async ({ resource: data, reservedResources = [], signal = new AbortController().signal, onEvent = () => undefined } = {}) => {
       const binding = firstBinding(engineOptions.device);
       const own = data === null ? undefined : (data ?? { binding, session: runtime.pool.sessionFor('run-1', 0, 'ios'), runId: 'run-1', targetName: 'ios' });
-      worker = track(await engine.prepare!({ app, reservedResources, projectRoot: PROJECT_ROOT, headed: false, signal, onEvent, ...(own === undefined ? {} : { resource: own }) }));
+      worker = track(await engine.start!({ app, reservedResources, projectRoot: PROJECT_ROOT, headed: false, signal, onEvent, ...(own === undefined ? {} : { resource: own }) }));
       return worker;
     },
     open: async (overrides = {}) => {

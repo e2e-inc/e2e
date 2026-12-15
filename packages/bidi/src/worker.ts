@@ -8,11 +8,11 @@ import {
   EngineError,
   raceAbort,
   type EngineApp,
-  type EngineCloseOptions,
+  type EngineDisposeOptions,
   rejectUnknownOptions,
   type EngineLaunchOptions,
   type EngineSessionHandle,
-  type EnginePrepareOptions,
+  type EngineStartOptions,
   type EngineRuntime,
   type ViewportSize,
 } from '@e2e-dev/core/engine';
@@ -79,7 +79,7 @@ export class BidiWorker implements EngineRuntime<BidiExtension> {
   /** User contexts asked to go that the browser has not confirmed gone: their tabs may still run, so every teardown asks again. */
   private readonly unremoved = new Set<string>();
   private disposed = false;
-  /** Aborted by `close`, so a relaunch under way stops rather than outlive the worker. */
+  /** Aborted by `dispose`, so a relaunch under way stops rather than outlive the worker. */
   private readonly closing = new AbortController();
   /**
    * The front of the browser's window, one for every handle: the tabs of
@@ -103,7 +103,7 @@ export class BidiWorker implements EngineRuntime<BidiExtension> {
   }
 
   /** Launches the worker's browser: the pinned build, installed first when `provision` did not run here, or `executablePath`. */
-  static async start(options: ResolvedBidiOptions, start: EnginePrepareOptions<undefined>): Promise<BidiWorker> {
+  static async start(options: ResolvedBidiOptions, start: EngineStartOptions<undefined>): Promise<BidiWorker> {
     const executable =
       options.executablePath !== undefined
         ? path.resolve(start.projectRoot, options.executablePath)
@@ -155,20 +155,20 @@ export class BidiWorker implements EngineRuntime<BidiExtension> {
       if (this.disposed) throw invalidState('the worker has closed');
     } catch (cause) {
       // Bumps the handle's generation, so an open still under way removes what it made.
-      await surface.close({ signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
+      await surface.dispose({ signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
       throw cause;
     }
     return surface;
   }
 
   /** Closes every handle still open, then the browser. */
-  async close(options: EngineCloseOptions): Promise<void> {
+  async dispose(options: EngineDisposeOptions): Promise<void> {
     this.disposed = true;
     this.closing.abort(invalidState('the worker has closed'));
     // A relaunch that launched anyway closes its own browser (`run`); this waits for that, within the dispose's signal.
     const relaunching = this.relaunching;
     if (relaunching !== undefined) await raceAbort(relaunching, options.signal, 'stopping a browser relaunch').catch(() => undefined);
-    await Promise.allSettled([...this.handles].map((handle) => handle.close(options)));
+    await Promise.allSettled([...this.handles].map((handle) => handle.dispose(options)));
     this.stopFollowing();
     const browser = this.browser;
     this.browser = undefined;

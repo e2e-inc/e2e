@@ -32,8 +32,8 @@ afterAll(() => rmSync(ARTIFACTS, { recursive: true, force: true }));
 const PNG = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])], { type: 'image/png' });
 
 /** An engine on platform `custom` whose worker opens handles with `members`. */
-function engineOf(members: Omit<EngineSessionHandle, 'close'>, name = 'fake'): Engine {
-  return defineEngine({ name, version: '1', platform: 'custom', prepare: startWith(members) });
+function engineOf(members: Omit<EngineSessionHandle, 'dispose'>, name = 'fake'): Engine {
+  return defineEngine({ name, version: '1', platform: 'custom', start: startWith(members) });
 }
 
 /** A real fixture graph with an in-memory engine and no runner process or model provider. */
@@ -676,7 +676,7 @@ describe('app steering hooks', () => {
       platform: 'custom',
       // A device engine pins the app its bundle id names.
       validate: (app) => (typeof app.bundleId === 'string' ? { appIdentity: app.bundleId } : {}),
-      prepare: startWith({
+      start: startWith({
         observe: async () => snapshot([]),
         ...(pinned ? { openApp: async () => { calls.push('restart'); } } : {}),
         ...(links ? { navigate: async ({ url }) => { calls.push(`navigate ${url}`); } } : {}),

@@ -16,7 +16,7 @@ import {
   EngineError,
   isE2EError,
   raceAbort,
-  type EngineCloseOptions,
+  type EngineDisposeOptions,
   type EngineProvisionOptions,
   type EngineProvisionResult,
 } from '@e2e-dev/core/engine';
@@ -388,8 +388,8 @@ export async function prepareLeases(provider: BrowserProvider, options: EnginePr
   const releaseContext = (signal: AbortSignal): BrowserReleaseContext => ({ runId, targetName, env, signal, log });
   const resource = (slot: number, lease?: BrowserLease): WebResource => obj({ runId, targetName, slot, slots, lease: lease === undefined ? undefined : declaredLease(lease) });
   if ((provider.scope ?? 'worker') === 'attempt') {
-    const sweep = async ({ signal }: EngineCloseOptions): Promise<void> => sweepLeases(provider, releaseContext(signal));
-    return { resources: Array.from({ length: slots }, (_, slot) => resource(slot)), close: sweep };
+    const sweep = async ({ signal }: EngineDisposeOptions): Promise<void> => sweepLeases(provider, releaseContext(signal));
+    return { resources: Array.from({ length: slots }, (_, slot) => resource(slot)), dispose: sweep };
   }
   notice(`leasing ${slots} browser(s) from ${provider.name}`);
   const held: BrowserLease[] = [];
@@ -414,7 +414,7 @@ export async function prepareLeases(provider: BrowserProvider, options: EnginePr
   if (failed !== undefined) {
     throw await rollback(failed.reason, (signal) => releaseAll(provider, held.splice(0), releaseContext(signal), PARTIAL_RELEASE_MS), notice);
   }
-  const dispose = async ({ signal, timeoutMs }: EngineCloseOptions): Promise<void> => {
+  const dispose = async ({ signal, timeoutMs }: EngineDisposeOptions): Promise<void> => {
     try {
       await releaseAll(provider, held.splice(0), releaseContext(signal), timeoutMs);
     } finally {
@@ -422,7 +422,7 @@ export async function prepareLeases(provider: BrowserProvider, options: EnginePr
     }
   };
   const leases = settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
-  return { resources: leases.map((lease, slot) => resource(slot, lease)), close: dispose };
+  return { resources: leases.map((lease, slot) => resource(slot, lease)), dispose };
 }
 
 /** A lease a worker attaches to, and whether the worker (not the runner's `provision`) acquired it. */
@@ -546,7 +546,7 @@ export class WorkerLeases {
    * replacement (`reuseSignal`) releases its own replacement too: the
    * replacement worker starts again from the lease `provision` handed over.
    */
-  async dispose({ signal }: EngineCloseOptions): Promise<void> {
+  async dispose({ signal }: EngineDisposeOptions): Promise<void> {
     const current = this.current;
     this.current = undefined;
     this.attached = false;

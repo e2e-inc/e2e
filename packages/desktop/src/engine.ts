@@ -74,13 +74,14 @@ export function defineDesktop(
       checkHost && hostPlatform() === undefined
         ? [{ id: 'platform', status: 'fail' as const, message: unsupportedPlatform() }]
         : await new DesktopSurface(resolved, platform, loadDriver).doctor(doctorOptions),
-    async provision() {
+    async provision({ demand }) {
       if (checkHost) requireSupportedOS();
       // A missing driver should fail preflight before any app starts.
       loadDriver();
-      return { limit: 1 };
+      // Even differently named targets drive the same desktop.
+      return { limit: 1, reservedResources: demand > 0 ? ['desktop'] : [] };
     },
-    prepare: async (startOptions) => {
+    start: async (startOptions) => {
       if (checkHost) requireSupportedOS();
       const surface = new DesktopSurface(resolved, platform, loadDriver);
       try {
@@ -101,7 +102,7 @@ export function defineDesktop(
           surface.open(openOptions);
           return openHandle(surface, resolved.physicalInput);
         },
-        close: ({ signal, timeoutMs }) => {
+        dispose: ({ signal, timeoutMs }) => {
           disposed = true;
           return surface.dispose(signal, timeoutMs);
         },
@@ -150,7 +151,7 @@ function openHandle(surface: DesktopSurface, physical: boolean): DesktopHandle {
         },
       },
     }),
-    close: (options) => held.close(options),
+    dispose: (options) => held.dispose(options),
   };
 }
 

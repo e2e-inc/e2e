@@ -51,9 +51,9 @@ export default {
     platform: 'ios',
     async provision() {
       log('prepare');
-      return { async close() { log('finish'); } };
+      return { async dispose() { log('finish'); } };
     },
-    async prepare() {
+    async start() {
       log('start');
       return {
         async launch() {
@@ -61,10 +61,10 @@ export default {
           return {
             async observe() { return { location: 'app://fake/Home', root: node, viewport: { width: 1280, height: 720 } }; },
             async locate() { return [node]; },
-            async close() { log('close'); ${close} },
+            async dispose() { log('close'); ${close} },
           };
         },
-        async close(options) { log('dispose'); ${disposal}
+        async dispose(options) { log('dispose'); ${disposal}
           log('dispose.end'); },
       };
     },

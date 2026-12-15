@@ -19,6 +19,7 @@ import { classifyError, ConfigurationError, serializeError } from '@e2e-dev/core
 import { StreamRedactor } from '@e2e-dev/core/lib/internal/redact';
 import { ConfigLoadHold, writtenChunk } from '../process-output.ts';
 import { processSecrets, registerStaticSecrets, staticSecretLedger } from '@e2e-dev/core/lib/run/secrecy';
+import type { HostAvailability, ReserveHost } from '@e2e-dev/core/lib/run/reservations';
 import { SessionStore } from '../sessions.ts';
 import { copyServiceValues, type ServiceReply } from '../services.ts';
 import type {
@@ -151,6 +152,24 @@ function captureOutput(pairInFlight: () => OutputMessage['pair']): () => void {
 const serviceCalls = new Map<string, (reply: ServiceReply) => void>();
 let serviceCallCount = 0;
 
+const waiting = new Map<number, (held: HostAvailability) => void>();
+let nextHost = 0;
+
+/** Resource descriptors and cleanup stay local. Only IDs and capacity cross the channel. */
+const reserveHost: ReserveHost = (engine, target) => {
+  const id = ++nextHost;
+  const ready = new Promise<HostAvailability>((resolve) => waiting.set(id, resolve));
+  void send({ type: 'reserve-host', id, engine, target });
+  return {
+    ready,
+    commit: (allocation) => void send({ type: 'commit-host', id, allocation }),
+    release: () => {
+      waiting.delete(id);
+      void send({ type: 'release-host', id });
+    },
+  };
+};
+
 function fatal(cause: unknown): void {
   send({ type: 'fatal', error: serializeError(classifyError(cause)) });
   exitAfterFlush(1);
@@ -240,6 +259,7 @@ async function bootstrap(
     workerSlot: message.workerSlot,
     ...(message.worker === undefined ? {} : { worker: message.worker }),
     reservedResources: message.reservedResources,
+    reserveHost,
     isolated: true,
     resolvePairs,
     debug,
@@ -330,6 +350,12 @@ function main(): void {
         () => bootstrap(message.bootstrap, debug, aiTrace),
       );
       worker.start();
+      return;
+    }
+
+    if (message.type === 'host-ready') {
+      waiting.get(message.id)?.(message.held);
+      waiting.delete(message.id);
       return;
     }
 

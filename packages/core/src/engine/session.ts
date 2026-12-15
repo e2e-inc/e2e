@@ -29,7 +29,7 @@ import { pixelsProvenMasked, registerProviderKeys } from '../run/secrecy.ts';
 import { screenPixels } from './screen-pixels.ts';
 import type {
   Engine,
-  EngineCloseOptions,
+  EngineDisposeOptions,
   EngineEvent,
   EngineLaunchOptions,
   EngineScreen,
@@ -579,7 +579,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         unkept = { failure: cause };
       }
       try {
-        await current.close({ signal: call.signal, timeoutMs: call.timeoutMs });
+        await current.dispose({ signal: call.signal, timeoutMs: call.timeoutMs });
       } catch (cause) {
         normalize(cause, 'disposing the handle');
       }
@@ -943,9 +943,9 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       } catch (cause) {
         return normalize(cause, `opening a handle on engine ${engine.name}`);
       }
-      // Without close() the handle could never be closed, so it is refused before anything holds it.
-      if (typeof opened !== 'object' || opened === null || typeof (opened as { close?: unknown }).close !== 'function') {
-        throw new EngineError('ENGINE_FAILURE', `engine ${engine.name} launched a handle without close()`, { retryable: false });
+      // Without dispose() the handle could never be closed, so it is refused before anything holds it.
+      if (typeof opened !== 'object' || opened === null || typeof (opened as { dispose?: unknown }).dispose !== 'function') {
+        throw new EngineError('ENGINE_FAILURE', `engine ${engine.name} launched a handle without dispose()`, { retryable: false });
       }
       const opening = opened as EngineSessionHandle;
       // An open that outlived the session's close: no one will dispose it but this. One that outlived
@@ -1000,8 +1000,8 @@ async function inMemory(state: EngineStorageData): Promise<EngineStorageData> {
 }
 
 async function disposeLate(handle: EngineSessionHandle): Promise<void> {
-  const options: EngineCloseOptions = { signal: AbortSignal.timeout(LATE_HANDLE_DISPOSE_MS), timeoutMs: LATE_HANDLE_DISPOSE_MS };
-  await handle.close(options).catch(() => undefined);
+  const options: EngineDisposeOptions = { signal: AbortSignal.timeout(LATE_HANDLE_DISPOSE_MS), timeoutMs: LATE_HANDLE_DISPOSE_MS };
+  await handle.dispose(options).catch(() => undefined);
 }
 
 /** How long a handle that opened after its session closed gets to dispose. */

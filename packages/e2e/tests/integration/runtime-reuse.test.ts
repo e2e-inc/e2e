@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createFakeEngine } from '../helpers/fake-engine.ts';
+import { createFakeEngine, FAKE_APP, type FakeEngineBehavior } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
 import { resultByTitle, runProject } from '../helpers/run-project.ts';
 
@@ -10,7 +10,7 @@ it('retires the shared runtime if a second context fails to close', async () => 
   const suite = `import { test, expect } from 'e2e';
     test('reuse', async ({ launch }) => {
       const bob = await launch({ name: 'bob' });
-      await expect(bob.close()).rejects.toThrow('disposal refused');
+      await expect(bob.dispose()).rejects.toThrow('disposal refused');
       await expect(launch({ name: 'carol' })).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     });`;
   const { outcome, project } = await runProject({ 'tests/reuse.e2e.ts': suite }, { config: engineConfig(fake.engine) });
@@ -39,6 +39,58 @@ it('replaces the runtime when a guest is still flushing at the cleanup deadline'
   } finally {
     project.cleanup();
   }
+});
+
+/** The next test must reuse the healthy site runtime even if the phone never responds. */
+async function crossTargetAttempt(behavior: FakeEngineBehavior, body: string, next = '') {
+  const site = createFakeEngine();
+  const phone = createFakeEngine({ preparedWorkers: 1, ...behavior });
+  const singlePhone: typeof phone.engine = {
+    ...phone.engine,
+    provision: async (options) => ({ ...await phone.engine.provision!(options), limit: 1 }),
+  };
+  const { outcome, project } = await runProject({
+    'tests/reuse.e2e.ts': `import { test, expect } from 'e2e';
+      test('first', async ({ launch }) => { ${body} });
+      test('next', { timeout: 3000 }, async ({ launch }) => { ${next} });`,
+  }, {
+    runOptions: { targetIds: ['site'] },
+    config: { cleanupTimeout: 200, targets: [
+      { name: 'site', engine: site.engine, app: FAKE_APP },
+      { name: 'phone', engine: singlePhone, app: FAKE_APP },
+    ] },
+  });
+  try {
+    expect(resultByTitle(outcome, 'next').status).toBe('passed');
+    expect(site.stats().starts).toBe(1);
+    return resultByTitle(outcome, 'first').attempts[0]!;
+  } finally {
+    project.cleanup();
+  }
+}
+
+it.each(['slow', 'stuck'])('gives each %s cross-target cleanup phase its own timeout and keeps the primary runtime', async (mode) => {
+  const cleanup = () => new Promise<void>((resolve) => {
+    if (mode === 'slow') setTimeout(resolve, 100);
+  });
+  const first = await crossTargetAttempt({ onClose: cleanup, onDispose: cleanup, onPrepareDispose: cleanup },
+    "await launch({ name: 'buyer', target: 'phone' });",
+    mode === 'stuck' ? "await expect(launch({ name: 'another', target: 'phone' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });" : '');
+  expect(first.error).toBeUndefined();
+  expect(first.cleanup).toBe(mode === 'slow' ? 'complete' : 'failed');
+  expect(first.secondaryErrors).toMatchObject(mode === 'slow' ? [] : [
+    { code: 'CLEANUP_TIMEOUT', message: expect.stringContaining('context "buyer": disposing the handle') },
+    { code: 'CLEANUP_TIMEOUT', message: expect.stringContaining('context "buyer": disposing the engine runtime') },
+    { code: 'CLEANUP_TIMEOUT', message: expect.stringContaining('context "buyer": releasing what engine fake prepared') },
+  ]);
+});
+
+it('keeps the primary runtime when provisioning a guest ignores cancellation', async () => {
+  const first = await crossTargetAttempt({ onPrepare: () => new Promise<void>(() => {}) },
+    "launch({ name: 'buyer', target: 'phone' }); await new Promise(setImmediate);",
+    "await expect(launch({ name: 'buyer', target: 'phone' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });");
+  expect(first.error?.code).toBe('STEP_NOT_AWAITED');
+  expect(first.secondaryErrors).toMatchObject([{ code: 'CLEANUP_TIMEOUT' }]);
 });
 
 it('remembers a failed startup for all independent tests on this worker', async () => {

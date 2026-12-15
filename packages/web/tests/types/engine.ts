@@ -29,5 +29,5 @@ createdWebTest('preserves web context on launch()', async ({ launch }) => {
   const second = await launch({ name: 'second' });
   await second.cookies();
   await second.newScreen();
-  await second.close();
+  await second.dispose();
 });

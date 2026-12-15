@@ -462,13 +462,13 @@ opcional. A entrada de cada hook abaixo define o contrato dele.
 | Hook | Roda |
 | --- | --- |
 | [`prepare(info)`](#provision) | Uma vez por alvo, antes de qualquer worker |
-| [`finish(info)`](#close) | Depois que o último worker do alvo se encerra |
+| [`finish(info)`](#dispose) | Depois que o último worker do alvo se encerra |
 | [`doctor(info)`](#doctor) | Uma vez por alvo em `e2e doctor`, nunca em uma execução |
-| [`init(info)`](#prepare) | Uma vez por worker, antes do primeiro passo desse worker |
+| [`init(info)`](#start) | Uma vez por worker, antes do primeiro passo desse worker |
 | [`startAttempt(context)`](#launch) | Antes de cada tentativa |
 | [`settleAttempt(context)`](#flush) | Depois do corpo e depois da desmontagem |
-| [`endAttempt(context)`](#close) | Depois de cada tentativa |
-| [`dispose(context)`](#close) | No encerramento do worker |
+| [`endAttempt(context)`](#dispose) | Depois de cada tentativa |
+| [`dispose(context)`](#dispose) | No encerramento do worker |
 
 #### `prepare`
 
@@ -527,7 +527,7 @@ export interface EnginePrepareInfo extends EngineHostIdentity {
 | `result.workers` | Reduz o limite de workers do alvo nesta execução, de `1` a `info.slots`. |
 | `result.env` | Variáveis com que todo worker deste alvo é iniciado, além do ambiente da execução: é assim que `prepare` entrega o que provisionou ao `init` de cada worker. As variáveis da própria execução prevalecem em caso de conflito. |
 | `info.hostId` | Definido quando um host de `launch()` detém o alvo: um token que nenhum outro host tem. Os hosts nomeiam os alvos da mesma forma, então uma engine que nomeia o que detém com o nome do alvo, como uma sessão de dispositivo, acrescenta este valor para manter os hosts separados. `init` e `finish` também o recebem. |
-| `info.projectRoot` | O diretório a partir do qual os caminhos relativos da configuração são resolvidos, como em [`init`](#prepare). |
+| `info.projectRoot` | O diretório a partir do qual os caminhos relativos da configuração são resolvidos, como em [`init`](#start). |
 | `info.app` | O app que o alvo declara, como `init` o recebe: o que um dispositivo instala ou aquece aqui. |
 | `info.slots` | Os slots de worker que a execução vai iniciar para este alvo, de `0` a `slots - 1`: o menor entre o limite de workers da execução, os `workers` declarados pela engine e as unidades de trabalho selecionadas para o alvo. `0` quando nada roda nele enquanto outro alvo tem trabalho. Provisione exatamente esses slots; `init` então os encontra prontos. |
 | `info.env` | O ambiente da execução: aquele com que todo worker é iniciado. Um host pode entregar à execução um ambiente diferente do ambiente do próprio processo do runner, então resolva e inicie processos com base neste, não em `process.env`. |
@@ -613,7 +613,7 @@ export interface EngineDoctorCheck {
 
 | Campo | Descrição |
 | --- | --- |
-| `info.projectRoot` | O diretório a partir do qual os caminhos relativos da configuração são resolvidos, como em [`init`](#prepare). |
+| `info.projectRoot` | O diretório a partir do qual os caminhos relativos da configuração são resolvidos, como em [`init`](#start). |
 | `info.app` | O app que o alvo declara, como `prepare` o recebe. |
 | `info.env` | O ambiente com que uma execução começaria. |
 | `info.headed` | Se a execução mostraria a superfície (`--headed`). |
@@ -668,7 +668,7 @@ export interface EngineInitInfo extends EngineHostIdentity {
 #### `startAttempt`
 
 Roda antes de cada tentativa, para montar o isolamento por teste que
-[`endAttempt`](#close) desmonta.
+[`endAttempt`](#dispose) desmonta.
 
 ```ts
 async startAttempt(context) {

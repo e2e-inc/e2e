@@ -14,9 +14,9 @@ describe('electron()', () => {
   /** A runtime over the running Node binary, disposed with the test. */
   async function startRuntime(): Promise<EngineRuntime<ElectronExtension>> {
     const root = mkdtempSync(path.join(tmpdir(), 'e2e-electron-runtime-'));
-    const runtime = await electron({ executablePath: process.execPath }).prepare!({ app: { declared: {} }, projectRoot: root, headed: false, signal, onEvent: () => undefined });
+    const runtime = await electron({ executablePath: process.execPath }).start!({ app: { declared: {} }, projectRoot: root, headed: false, signal, onEvent: () => undefined });
     onTestFinished(async () => {
-      await runtime.close({ signal });
+      await runtime.dispose({ signal });
       rmSync(root, { recursive: true, force: true });
     });
     return runtime;
@@ -48,8 +48,8 @@ describe('electron()', () => {
       'actions',
       'artifacts',
       'back',
-      'close',
       'closeApp',
+      'dispose',
       'domClasses',
       'errors',
       'extend',
@@ -120,11 +120,11 @@ describe('electron()', () => {
     const [one, two] = [dataDirectory(first), dataDirectory(second)];
     expect(one).not.toBe(two);
     expect(existsSync(one) && existsSync(two)).toBe(true);
-    await first.close({ signal });
+    await first.dispose({ signal });
     expect(existsSync(one)).toBe(false);
     expect(existsSync(two)).toBe(true);
     // The runtime closes what it opened and the test did not.
-    await runtime.close({ signal });
+    await runtime.dispose({ signal });
     expect(existsSync(two)).toBe(false);
   });
 
@@ -132,7 +132,7 @@ describe('electron()', () => {
     const runtime = await startRuntime();
     const first = await runtime.launch({ signal });
     const directory = dataDirectory(first);
-    const disposing = runtime.close({ signal });
+    const disposing = runtime.dispose({ signal });
     await expect(runtime.launch({ signal })).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await disposing;
     expect(existsSync(directory)).toBe(false);
@@ -148,7 +148,7 @@ describe('electron()', () => {
     // Before the app first launched, only an installed binary's version is known.
     expect(Object.keys(extension.metadata ?? {}).toSorted()).toEqual(['chromium', 'version']);
     expect(extension.metadata?.chromium).toBeUndefined();
-    await runtime.close({ signal });
+    await runtime.dispose({ signal });
   });
 });
 

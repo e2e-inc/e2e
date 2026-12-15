@@ -64,7 +64,7 @@ export function electron(options: ElectronOptions = {}): ElectronEngine {
       await ensureElectronBinary(projectRoot, resolved.executablePath, process.env, (message) => onEvent({ type: 'notice', message }), signal);
       return {};
     },
-    prepare: ({ app, projectRoot }) => Promise.resolve(startRuntime(resolved, electronApp(app.declared), projectRoot)),
+    start: ({ app, projectRoot }) => Promise.resolve(startRuntime(resolved, electronApp(app.declared), projectRoot)),
   });
 }
 
@@ -100,7 +100,7 @@ function startRuntime(options: ResolvedElectronOptions, app: ReturnType<typeof e
       open.add(surface);
       return electronHandle(surface);
     },
-    async close(disposeOptions) {
+    async dispose(disposeOptions) {
       disposed = true;
       const surfaces = [...open];
       open.clear();
@@ -154,7 +154,7 @@ export function electronHandle(surface: ElectronSurface): EngineSessionHandle<El
       stopVideo: () => surface.stopVideo(),
     },
     extend: (step) => electronExtension(surface, step),
-    close: (disposeOptions) => surface.dispose(disposeOptions),
+    dispose: (disposeOptions) => surface.dispose(disposeOptions),
   };
 }
 

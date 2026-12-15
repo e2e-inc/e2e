@@ -26,7 +26,7 @@ describe('screen.evaluate error boundaries', () => {
   });
 
   afterAll(async () => {
-    await worker.close({ signal: AbortSignal.timeout(5_000) });
+    await worker.dispose({ signal: AbortSignal.timeout(5_000) });
   });
 
   it.each([

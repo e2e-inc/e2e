@@ -67,7 +67,7 @@ describe('viewport intersection on the web engine', () => {
 
   afterAll(async () => {
     await opened?.close();
-    await worker?.close({ signal: AbortSignal.timeout(30_000) });
+    await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
   });
 
   it('measures the share of the box the viewport and clipping ancestors leave', async () => {

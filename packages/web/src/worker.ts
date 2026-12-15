@@ -12,13 +12,13 @@ import {
   EngineError,
   raceAbort,
   type EngineApp,
-  type EngineCloseOptions,
+  type EngineDisposeOptions,
   type EngineDoctorCheck,
   type EngineDoctorOptions,
   type EngineLaunchOptions,
   type EngineProvisionOptions,
   type EngineProvisionResult,
-  type EnginePrepareOptions,
+  type EngineStartOptions,
   type EngineRuntime,
   type ViewportSize,
 } from '@e2e-dev/core/engine';
@@ -155,7 +155,7 @@ export class WebWorker implements EngineRuntime<WebExtension, WebLaunchOptions> 
   private readonly members = new Set<PlaywrightSurface>();
   private disposed = false;
 
-  private constructor(readonly settings: WebSettings, options: EnginePrepareOptions<unknown>) {
+  private constructor(readonly settings: WebSettings, options: EngineStartOptions<unknown>) {
     this.app = options.app;
     this.projectRoot = options.projectRoot;
     this.headed = options.headed;
@@ -171,7 +171,7 @@ export class WebWorker implements EngineRuntime<WebExtension, WebLaunchOptions> 
    * read throws only after the launch settles, and the worker closes what
    * it launched before the failure is thrown, unless the start was cancelled.
    */
-  static async start(settings: WebSettings, options: EnginePrepareOptions<unknown>): Promise<WebWorker> {
+  static async start(settings: WebSettings, options: EngineStartOptions<unknown>): Promise<WebWorker> {
     const worker = new WebWorker(settings, options);
     const settled = await Promise.allSettled([
       worker.initScripts.load(options.projectRoot),
@@ -180,7 +180,7 @@ export class WebWorker implements EngineRuntime<WebExtension, WebLaunchOptions> 
     const failed = settled.find((outcome) => outcome.status === 'rejected');
     if (failed !== undefined) {
       // A cancelled start returns at once: a connect still pending never settles for the close to wait on.
-      await raceAbort(worker.close({ signal: AbortSignal.timeout(BROWSER_LAUNCH_TIMEOUT_MS) }), options.signal, 'closing the browser').catch(() => undefined);
+      await raceAbort(worker.dispose({ signal: AbortSignal.timeout(BROWSER_LAUNCH_TIMEOUT_MS) }), options.signal, 'closing the browser').catch(() => undefined);
       throw failed.reason;
     }
     return worker;
@@ -197,7 +197,7 @@ export class WebWorker implements EngineRuntime<WebExtension, WebLaunchOptions> 
     const handle = await PlaywrightSurface.open(this, options);
     // A dispose that ran while this opened did not see the handle: close it here, with its context and browser.
     if (this.disposed) {
-      await handle.close({ signal: AbortSignal.timeout(BROWSER_LAUNCH_TIMEOUT_MS) }).catch(() => undefined);
+      await handle.dispose({ signal: AbortSignal.timeout(BROWSER_LAUNCH_TIMEOUT_MS) }).catch(() => undefined);
       throw new EngineError('INVALID_STATE', 'the worker was disposed while a handle opened', { retryable: false });
     }
     this.handles.add(handle);
@@ -235,10 +235,10 @@ export class WebWorker implements EngineRuntime<WebExtension, WebLaunchOptions> 
    * whatever the earlier ones did, and the first failure reported once all
    * ran. A billed browser outlives a failed recording flush otherwise.
    */
-  async close(options: EngineCloseOptions): Promise<void> {
+  async dispose(options: EngineDisposeOptions): Promise<void> {
     this.disposed = true;
     const tasks = [
-      ...[...this.handles].map((handle) => () => handle.close({ signal: options.signal })),
+      ...[...this.handles].map((handle) => () => handle.dispose({ signal: options.signal })),
       () => raceAbort(this.connection.dispose(), options.signal, 'closing the browser'),
       async () => this.leases?.dispose(options),
     ];

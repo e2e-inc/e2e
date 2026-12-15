@@ -39,8 +39,8 @@ describe.each<BrowserProviderScope>(['worker', 'attempt'])('downloads through a 
   });
 
   afterEach(async () => {
-    await worker?.close(cleanup());
-    await prepared?.close?.(cleanup());
+    await worker?.dispose(cleanup());
+    await prepared?.dispose?.(cleanup());
     worker = undefined;
     prepared = undefined;
     if (chrome !== undefined) await closeRemoteChrome(chrome);

@@ -40,7 +40,7 @@ with what that engine adds.
 | [`screens`](#screens) | `Promise<readonly WindowScreen[]>` |
 | [`waitForScreen`](#waitforscreen) | `Promise<WindowScreen>` |
 | [`newScreen`](#newscreen) | `Promise<WebScreen>` |
-| [`close`](#close) | `Promise<void>` |
+| [`dispose`](#dispose) | `Promise<void>` |
 
 `screens`, `waitForScreen`, and `newScreen` exist only where
 [the engine has them](#what-each-engine-has).
@@ -245,16 +245,16 @@ const second = await context.newScreen('/settings');
 
 <a id="dispose" />
 
-#### `close`
+#### `dispose`
 
-Closes a context opened by [`launch`](#launch) and cancels pending calls on
-it, which fail with `CANCELLED`. Closing it twice does nothing.
+Permanently releases a context opened by [`launch`](#launch) and cancels pending calls on
+it, which fail with `CANCELLED`. Disposing it twice does nothing.
 `await using` closes it at the end of the block. To close the app and keep
 the context, call [`app.close()`](/reference/app#close).
 
 ```ts
 await using reviewer = await launch({ name: 'reviewer' });
-await reviewer.close(); // or let await using do it
+await reviewer.dispose(); // or let await using do it
 ```
 
 | Throws | When |
@@ -305,7 +305,7 @@ test('approve login', { targets: ['web'] }, async ({ screen, launch }) => {
 - Use 1 to 64 ASCII letters, digits, `_`, `.` or `-` for `name`. Names made
   entirely of dots, `default` and `video` are reserved. Names are
   case-insensitive and unique across all targets in a test attempt, even
-  after [`close()`](#close). If the engine fails before opening the session,
+  after [`dispose()`](#dispose). If the engine fails before opening the session,
   you can retry with the same name.
   Keep secrets out of names. The runner rejects a name containing a known secret.
 - On the same target, clients share the engine runtime. By default, local
@@ -565,7 +565,7 @@ A dash usually means a type error with the engine's `test` or
 - `context.storage.get()` and `context.storage.set()` throw `UNSUPPORTED_CAPABILITY` on Electron, desktop, and mobile.
 - `launch({ name, session })` fails on Electron and mobile, where setup tests cannot save sessions.
 - `launch({ name })` fails on a web target without a fresh browser context.
-- `close()` fails on the test's own context.
+- `dispose()` fails on the test's own context.
 - `logs` and `errors` on a screen throw `UNSUPPORTED_CAPABILITY` on desktop.
 
 A mobile target has one screen. Electron and the desktop engine save no
@@ -587,7 +587,7 @@ export interface Context<Platform extends string = string, Metadata = object> {
   readonly agent: Agent;
   readonly screen: Screen;
   readonly storage: ContextStorage;
-  close(): Promise<void>;
+  dispose(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }
 

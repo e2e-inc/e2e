@@ -77,8 +77,8 @@ async function launchApp(): Promise<Running> {
   const directory = appDirectory();
   const engine = electron({ executablePath: electronBinary() });
   const traced: EngineSnapshot[] = [];
-  const worker = await engine.prepare!({ app: { declared: { appPath: '.' } }, projectRoot: directory, headed: false, signal, onEvent: () => undefined });
-  disposables.push(() => worker.close({ signal }));
+  const worker = await engine.start!({ app: { declared: { appPath: '.' } }, projectRoot: directory, headed: false, signal, onEvent: () => undefined });
+  disposables.push(() => worker.dispose({ signal }));
   const handle = await worker.launch({ signal, traced: true, onEvent: (event) => void (event.type === 'snapshot' && traced.push(event.snapshot)) });
   await handle.openApp!({ restart: true }, { ...callOf(), timeoutMs: 20_000 });
   const screens = async (count: number): Promise<readonly EngineScreen[]> => {
@@ -324,7 +324,7 @@ describe('screens', () => {
     expect(video?.size).toBeGreaterThan(0);
 
     // The recording is the handle's file: gone once it is disposed, so the blob reads nothing.
-    await handle.close({ signal });
+    await handle.dispose({ signal });
     await expect(video!.arrayBuffer()).rejects.toThrow();
   });
 });

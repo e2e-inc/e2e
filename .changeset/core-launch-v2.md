@@ -2,7 +2,7 @@
 '@e2e-dev/core': minor
 ---
 
-**Breaking:** `launch()` returns an isolated context. Use `await using context = await launch(web(), { app })` for a single client. To share an engine, create a lazy owner with `prepare()` and pass it to each launch.
+**Breaking:** `launch()` returns an isolated context. Use `await using context = await launch(web(), { app })` for a single client. For explicit cleanup, call `context.dispose()`. Use `app.close()` when you plan to reopen the app. To share an engine, create a lazy owner with `prepare()` and pass it to each launch.
 
 ```ts
 import { launch, prepare } from '@e2e-dev/core';

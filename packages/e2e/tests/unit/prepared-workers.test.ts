@@ -1,30 +1,31 @@
 import { launch, prepare } from '@e2e-dev/core';
 import { describe, expect, it } from 'vitest';
-import { defineEngine, type EngineCloseOptions, type EngineProvisionOptions } from '@e2e-dev/core/lib/engine/index';
+import { defineEngine, type EngineDisposeOptions, type EngineProvisionOptions } from '@e2e-dev/core/lib/engine/index';
 import { checkTargetApp, resolveTargetApp } from '../../src/config/app.ts';
 import type { ResolvedTarget } from '../../src/config/project.ts';
 import { EngineResources } from '@e2e-dev/core/lib/run/provision';
 import { web, type BrowserProvider } from '@e2e-dev/web/engine';
 import { provisionResources } from '../../src/run/resources.ts';
+import { gate } from '../helpers/gate.ts';
 import { idleStart } from '../helpers/fake-engine.ts';
 
-/** A target whose engine's `provision` hands over `workers`, and records whether its `close` ran. */
+/** A target whose engine's `provision` hands over `workers`, and records whether its `dispose` ran. */
 function targetPreparing(workers: readonly unknown[], disposed: string[], reservedResources?: readonly string[]): ResolvedTarget {
   const engine = defineEngine({
     name: 'fake',
     version: '1.0.0',
     platform: 'fake',
-    prepare: idleStart,
-    provision: async () => ({ resources: workers, reservedResources, close: async () => void disposed.push('fake') }),
+    start: idleStart,
+    provision: async () => ({ resources: workers, reservedResources, dispose: async () => void disposed.push('fake') }),
   });
   const app = resolveTargetApp('web', checkTargetApp('web', engine, { url: 'https://app.example.com' }), '/tmp/project');
   // The hook reads the target's name, engine, and app alone.
   return { name: 'web', engine, app } as unknown as ResolvedTarget;
 }
 
-/** A target whose engine's `provision` hands over one worker, with `dispose` as its `close`. */
-function targetDisposing(dispose: (options: EngineCloseOptions) => Promise<void>): ResolvedTarget {
-  const engine = defineEngine({ name: 'leasing', version: '1.0.0', platform: 'fake', prepare: idleStart, provision: async () => ({ resources: [{}], close: dispose }) });
+/** A target whose engine's `provision` hands over one worker, with a disposal callback. */
+function targetDisposing(dispose: (options: EngineDisposeOptions) => Promise<void>): ResolvedTarget {
+  const engine = defineEngine({ name: 'leasing', version: '1.0.0', platform: 'fake', start: idleStart, provision: async () => ({ resources: [{}], dispose }) });
   const app = resolveTargetApp('web', checkTargetApp('web', engine, { url: 'https://app.example.com' }), '/tmp/project');
   return { name: 'web', engine, app } as unknown as ResolvedTarget;
 }
@@ -93,7 +94,7 @@ describe('EngineResources.provision', () => {
       },
     } };
     const engines = new EngineResources();
-    await expect(provisionResources(engines, limited, 4, scope)).resolves.toEqual({ limit: 1, resources: [{ device: 'A' }] });
+    await expect(provisionResources(engines, limited, 4, scope)).resolves.toEqual({ workers: 1, limit: 2, resources: [{ device: 'A' }] });
     expect(calls).toEqual([4]);
     await engines.close({ timeoutMs: 500, onFailure: (cause) => { throw cause; } });
   });
@@ -101,13 +102,13 @@ describe('EngineResources.provision', () => {
   it('caps a desktop without reservations', async () => {
     const target = targetPreparing([], []);
     const engine = defineEngine({ name: 'desktop', version: '1', platform: 'desktop', provision: async () => ({ limit: 1 }) });
-    await expect(provisionResources(new EngineResources(), { ...target, engine }, 5, scope)).resolves.toEqual({ limit: 1, resources: undefined });
+    await expect(provisionResources(new EngineResources(), { ...target, engine }, 5, scope)).resolves.toEqual({ workers: 1, limit: 1, resources: undefined });
   });
 
   it.each([0, -1, 1.5, NaN])('refuses limit %s and still closes what provision returned', async (limit) => {
     const target = targetPreparing([], []);
     let closed = false;
-    const engine = { ...target.engine, provision: async () => ({ limit, close: async () => { closed = true; } }) };
+    const engine = { ...target.engine, provision: async () => ({ limit, dispose: async () => { closed = true; } }) };
     const engines = new EngineResources();
     await expect(provisionResources(engines, { ...target, engine }, 4, scope)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     await engines.close({ timeoutMs: 500, onFailure: (cause) => { throw cause; } });
@@ -119,13 +120,37 @@ describe('EngineResources.provision', () => {
     await using runtime = prepare(defineEngine({
       name: 'local', version: '1', platform: 'local',
       provision: async () => ({ resources: [resource] }),
-      prepare: async (options) => {
+      start: async (options) => {
         expect(options.resource).toBe(resource);
         return idleStart();
       },
     }));
     await using context = await launch(runtime);
     expect(context.platform).toBe('local');
+  });
+
+  it('releases a cancelled standalone reservation before another launch takes its slot', async () => {
+    const entered = gate();
+    const release = gate();
+    let disposed = 0;
+    const engine = defineEngine({
+      name: 'exclusive', version: '1', platform: 'native', start: idleStart,
+      provision: async () => {
+        entered.open();
+        await release.promise;
+        return { limit: 1, dispose: async () => { disposed++; } };
+      },
+    });
+    const controller = new AbortController();
+    const opening = launch(engine, { signal: controller.signal });
+    await entered.promise;
+    controller.abort();
+    release.open();
+    await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(disposed).toBe(1);
+    await using client = await launch(engine);
+    await expect(launch(engine)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(client.platform).toBe('native');
   });
 
   it('hands JSON worker entries over as they are', async () => {
@@ -138,7 +163,7 @@ describe('EngineResources.provision', () => {
     const engines = new EngineResources();
     const notices: string[] = [];
     const workers = [{ device: 'A' }, { device: 'B' }, { device: 'C' }];
-    await expect(provisionResources(engines, targetPreparing(workers, []), 2, { ...scope, notice: (target, line) => notices.push(`${target}: ${line}`) })).resolves.toEqual({ limit: 2, resources: workers.slice(0, 2) });
+    await expect(provisionResources(engines, targetPreparing(workers, []), 2, { ...scope, notice: (target, line) => notices.push(`${target}: ${line}`) })).resolves.toEqual({ workers: 2, limit: undefined, resources: workers.slice(0, 2) });
     expect(notices).toEqual(['web: engine fake provisioned 3 resources for a demand of 2. Using the first 2']);
   });
 
@@ -172,7 +197,7 @@ describe('EngineResources.provision', () => {
   it('accepts an empty allocation for preflight and disposes it', async () => {
     const disposed: string[] = [];
     const engines = new EngineResources();
-    await expect(provisionResources(engines, targetPreparing([], disposed), 0, scope)).resolves.toMatchObject({ limit: 0 });
+    await expect(provisionResources(engines, targetPreparing([], disposed), 0, scope)).resolves.toMatchObject({ workers: 0 });
     await engines.close({ timeoutMs: 1000, onFailure: (cause) => { throw cause; } });
     expect(disposed).toEqual(['fake']);
   });

@@ -64,7 +64,7 @@ describe('init scripts', () => {
         await opened.close();
       }
     } finally {
-      await worker.close({ signal: AbortSignal.timeout(30_000) });
+      await worker.dispose({ signal: AbortSignal.timeout(30_000) });
     }
   }
 

@@ -8,13 +8,13 @@
 
 import { existsSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { EngineCloseOptions } from '@e2e-dev/core/engine';
+import type { EngineDisposeOptions } from '@e2e-dev/core/engine';
 import { web } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { closeRemoteChrome, launchRemoteChrome, type RemoteChrome } from '../helpers/cdp-host.ts';
 import { appAt, driverOf, call, openHandle, startWorker } from '../helpers/harness.ts';
 
-function cleanup(): EngineCloseOptions {
+function cleanup(): EngineDisposeOptions {
   return { signal: AbortSignal.timeout(30_000) };
 }
 
@@ -60,7 +60,7 @@ describe('web engine over CDP', () => {
       expect((await handle.observe({}, operation())).location).toBe(`${app.url}/`);
       await close();
     } finally {
-      await worker.close(cleanup());
+      await worker.dispose(cleanup());
     }
 
     // Dispose detaches the CDP session; the remote the host owns is still alive.
@@ -85,7 +85,7 @@ describe('web engine over CDP', () => {
       expect(await browser.shown.url()).toBe(`${app.url}/next`);
       await close();
     } finally {
-      await worker.close(cleanup());
+      await worker.dispose(cleanup());
     }
   }, 60_000);
 
@@ -126,7 +126,7 @@ describe('web engine over CDP', () => {
       expect(headings[0]?.name).toBe('Home');
       await second.close();
     } finally {
-      await worker.close(cleanup());
+      await worker.dispose(cleanup());
     }
   }, 90_000);
 
@@ -155,7 +155,7 @@ describe('web engine over CDP', () => {
     try {
       expect(resolved).toBe(2);
     } finally {
-      await worker.close(cleanup());
+      await worker.dispose(cleanup());
     }
     // And the remote the host owns was detached, not killed.
     expect(chrome.proc.exitCode).toBeNull();

@@ -8,7 +8,7 @@ import { EngineError, KNOWN_LOCATOR_ACTION_KINDS, POINTER_ACTION_KINDS } from '.
 import type { Engine, EngineExtension, EngineSessionHandle, EngineStepFactory, EngineStorageData } from './index.ts';
 import type { ViewportIntersection } from './surface.ts';
 
-const ENGINE_FUNCTIONS = ['validate', 'doctor', 'replayProfile', 'provision', 'prepare'] as const;
+const ENGINE_FUNCTIONS = ['validate', 'doctor', 'replayProfile', 'provision', 'start'] as const;
 
 /** Why an object is not an `Engine`, or undefined when it is one. */
 export function engineProblem(value: object): string | undefined {
@@ -16,8 +16,8 @@ export function engineProblem(value: object): string | undefined {
   const name = candidate['name'];
   if (typeof name !== 'string' || name.trim() === '') return 'engine: name must be a non-empty string';
   const prefix = `engine "${name}"`;
-  if (typeof candidate['start'] === 'function') {
-    return `${prefix}: start() is no longer supported. Move resource allocation to provision() and runtime startup to prepare()`;
+  if (typeof candidate['prepare'] === 'function') {
+    return `${prefix}: prepare() is no longer supported on engines. Move resource allocation to provision() and runtime startup to start()`;
   }
   for (const key of ['version', 'platform'] as const) {
     const field = candidate[key];

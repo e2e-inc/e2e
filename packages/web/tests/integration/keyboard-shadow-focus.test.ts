@@ -23,7 +23,7 @@ beforeEach(async () => { await page.goto('about:blank'); });
 
 afterAll(async () => {
   await opened.close();
-  await worker.close({ signal: AbortSignal.timeout(30_000) });
+  await worker.dispose({ signal: AbortSignal.timeout(30_000) });
 });
 
 async function focusShadow(shadowMode: ShadowRootMode, markup: string): Promise<void> {

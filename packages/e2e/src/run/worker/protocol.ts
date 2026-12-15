@@ -19,6 +19,7 @@ import type { McpToolResult } from '../../session-tools/tools.ts';
 import type { HeldTestOpening } from '../step-attachment-wire.ts';
 import type { StepHold } from '../step-hold.ts';
 import type { StepProgress } from '../records.ts';
+import type { HostAllocation, HostAvailability } from '@e2e-dev/core/lib/run/reservations';
 import type { ServiceReply, ServiceWire } from '../services.ts';
 
 /** One runnable pair on the wire; the worker resolves the test function. */
@@ -42,10 +43,14 @@ export interface WorkerBootstrapMessage {
 }
 
 /** Everything a child-process worker can receive. */
-export type ChildProcessInbound = WorkerBootstrapMessage | ServiceReplyMessage | MainToWorker;
+export type ChildProcessInbound = WorkerBootstrapMessage | ServiceReplyMessage | MainToWorker
+  | { readonly type: 'host-ready'; readonly id: number; readonly held: HostAvailability };
 
 /** Everything a child-process worker can send. */
-export type ChildProcessOutbound = ServiceCallMessage | WorkerToMain;
+export type ChildProcessOutbound = ServiceCallMessage | WorkerToMain
+  | { readonly type: 'reserve-host'; readonly id: number; readonly engine: string; readonly target: string }
+  | { readonly type: 'commit-host'; readonly id: number; readonly allocation: HostAllocation | 'abandoned' }
+  | { readonly type: 'release-host'; readonly id: number };
 
 export interface WorkerBootstrap {
   readonly configPath: string;
@@ -70,12 +75,12 @@ export interface WorkerBootstrap {
   readonly workerSlot: number;
   /**
    * This worker's entry of what the target's engine prepared
-   * (`EngineProvisionResult.resources`), handed to `Engine.prepare` as it is;
+   * (`EngineProvisionResult.resources`), handed to `Engine.start` as it is;
    * absent when the engine prepared none.
    */
   readonly worker?: unknown;
-  /** Run-wide IDs by engine. Only the worker's own slot gets a resource descriptor. */
-  readonly reservedResources?: Readonly<Record<string, readonly string[]>> | undefined;
+  /** IDs reserved on the worker's engine when it starts. Dedicated hosts request their own set. */
+  readonly reservedResources?: readonly string[] | undefined;
   readonly runId: string;
   readonly artifactsRoot: string;
   /** See `TargetExecutorOptions.rerunDir`. */

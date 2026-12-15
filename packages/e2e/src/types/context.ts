@@ -7,7 +7,7 @@ export interface TestContext<Platform extends string = string, Metadata = object
   /** The name of the config target the context runs on. */
   readonly target: string;
   /** Closes a launched client. The test's own context closes with the test and throws here. */
-  close(): Promise<void>;
+  dispose(): Promise<void>;
   /** Closes a launched client and does nothing on the test's own context. */
   [Symbol.asyncDispose](): Promise<void>;
 }

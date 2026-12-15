@@ -116,7 +116,7 @@ test('a mobile context drives its device through its own members', async ({ cont
   void (second satisfies MobileContextMembers);
   void (second.platform satisfies 'ios' | 'android');
   await second.app.install();
-  await second.close();
+  await second.dispose();
 });
 
 // Inferred from a config, `context` stays a test fixture: the device outlives a test, the context does not.
@@ -135,7 +135,7 @@ createdMobileTest('preserves mobile context on launch()', async ({ launch }) => 
   const second = await launch({ name: 'second' });
   await second.setLocale('pl-PL');
   await second.app.install();
-  await second.close();
+  await second.dispose();
 });
 
 // The app's lifecycle and builds are `app`'s, links and history are the screen's.

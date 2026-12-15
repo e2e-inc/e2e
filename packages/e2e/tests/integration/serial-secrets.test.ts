@@ -24,7 +24,7 @@ describe('serial session secrecy', () => {
     const engine = defineEngine({
       platform: 'custom',
       name: 'fake', version: '1',
-      prepare: async () => ({
+      start: async () => ({
         launch: async () => {
           echo = '';
           launches += 1;
@@ -39,10 +39,10 @@ describe('serial session secrecy', () => {
             locate: async () => [{ ref: { id: 'field', revision: '' }, role: 'textbox' }],
             actions: { kinds: LOCATOR_ACTION_KINDS },
             perform: async (_ref, action) => { if (action.kind === 'fill') echo = action.value; },
-            close: async () => undefined,
+            dispose: async () => undefined,
           };
         },
-        close: async () => undefined,
+        dispose: async () => undefined,
       }),
     });
     const project = createProject({ 'tests/serial.e2e.ts': suite });

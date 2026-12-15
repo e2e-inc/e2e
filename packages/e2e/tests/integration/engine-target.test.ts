@@ -62,16 +62,16 @@ export default {
     name: 'hosted-fake',
     version: '1.0.0',
     platform: 'ios',
-    async prepare(options) {
+    async start(options) {
       options.onEvent({ type: 'notice', message: 'watch live at https://example.test/sessions/abc' });
       return {
         launch: async () => ({
           async observe() { return { location: 'app://fake/Home', root: node, viewport: { width: 1280, height: 720 } }; },
           async locate() { return [node]; },
           openApp: async () => undefined,
-          close: async () => undefined,
+          dispose: async () => undefined,
         }),
-        close: async () => undefined,
+        dispose: async () => undefined,
       };
     },
   }) }],
@@ -96,16 +96,16 @@ export default {
       onEvent({ type: 'notice', message: 'prepared for ' + demand + ' workers' });
       return { resources: Array.from({ length: demand }, (_, slot) => ({ device: 'sim-' + slot })) };
     },
-    async prepare({ resource, onEvent }) {
+    async start({ resource, onEvent }) {
       onEvent({ type: 'notice', message: 'booted ' + JSON.stringify(resource) });
       return {
         launch: async () => ({
           async observe() { return { location: 'app://fake/Home', root: node, viewport: { width: 1280, height: 720 } }; },
           async locate() { return [node]; },
           openApp: async () => undefined,
-          close: async () => undefined,
+          dispose: async () => undefined,
         }),
-        close: async () => undefined,
+        dispose: async () => undefined,
       };
     },
   }) }],
@@ -161,7 +161,7 @@ function toyEngine(
               // One device per worker: core hands worker n entry n.
               resources: [{ device: 'sim-a' }, { device: 'sim-b' }],
               // Releases what prepare acquired: after the last worker, on every exit path.
-              async close() {
+              async dispose() {
                 lifecycle.push('prepare.dispose');
                 if (options.withPrepare === 'hang-dispose') {
                   // Ignores its signal on purpose: the runner must not wait on it.
@@ -171,7 +171,7 @@ function toyEngine(
             };
           },
         }),
-    async prepare(startOptions) {
+    async start(startOptions) {
       lifecycle.push('start');
       booted = startOptions.resource?.device;
       // A fact that only exists once the worker is up: which device it got.
@@ -211,12 +211,12 @@ function toyEngine(
             async openApp() {
               lifecycle.push('restart');
             },
-            async close() {
+            async dispose() {
               lifecycle.push('close');
             },
           };
         },
-        async close() {
+        async dispose() {
           lifecycle.push('dispose');
         },
       };

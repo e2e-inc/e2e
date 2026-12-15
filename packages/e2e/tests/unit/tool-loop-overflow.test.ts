@@ -12,7 +12,7 @@ import { startWith } from '../helpers/fake-engine.ts';
 
 runAgentStepsOnFakeTime();
 
-const engine = () => defineEngine({ name: 'fake', version: '1', platform: 'custom', prepare: startWith({ observe: async () => snapshot([]) }) });
+const engine = () => defineEngine({ name: 'fake', version: '1', platform: 'custom', start: startWith({ observe: async () => snapshot([]) }) });
 
 /** A screen whose text is far longer than the overflow clip, as a dense page is. */
 const bigScreen = () =>
@@ -20,7 +20,7 @@ const bigScreen = () =>
     name: 'fake',
     version: '1',
     platform: 'custom',
-    prepare: startWith({ observe: async () =>
+    start: startWith({ observe: async () =>
       snapshot(Array.from({ length: 600 }, (_, i) => ({ ref: { id: `n${String(i)}`, revision: '' }, role: 'text', name: `row ${String(i)} ${'x'.repeat(40)}` }))) }),
   });
 
@@ -30,7 +30,7 @@ const changingBigScreen = (variant: () => number) =>
     name: 'fake',
     version: '1',
     platform: 'custom',
-    prepare: startWith({ observe: async (options) =>
+    start: startWith({ observe: async (options) =>
       snapshot(
         Array.from({ length: 600 }, (_, i) => ({
           ref: { id: `n${String(i)}`, revision: '' },

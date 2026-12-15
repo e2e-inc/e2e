@@ -19,7 +19,7 @@ it.each([false, true])('keeps an explicit provider binding when ambient daemon s
     ...(remote ? { daemon: { baseUrl: 'https://leased.example', authToken: 'lease-token' } } : {}),
   };
   const engine = mobile({ platform: 'ios', device: 'leased-device' });
-  const worker = await engine.prepare!({
+  const worker = await engine.start!({
     app: { declared: { bundleId: 'com.example.app' } },
     projectRoot: '/project',
     resource: { binding: { ...binding, session: 'e2e-lease-lease-1' }, session: 'e2e-lease-lease-1', runId: 'run', targetName: 'ios' },
@@ -27,7 +27,7 @@ it.each([false, true])('keeps an explicit provider binding when ambient daemon s
     onEvent() {},
     signal: new AbortController().signal,
   });
-  await worker.close({ signal: new AbortController().signal });
+  await worker.dispose({ signal: new AbortController().signal });
   expect(created).toHaveBeenCalledWith({
     stateDir: '/leased-daemon', leaseId: 'lease-1', session: 'e2e-lease-lease-1',
     daemonBaseUrl: remote ? 'https://leased.example' : '',

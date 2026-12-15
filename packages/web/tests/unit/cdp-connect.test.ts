@@ -31,7 +31,7 @@ describe('web({ connect })', () => {
       await expect(worker.launch({ signal, overrides: { dedicatedProcess: true } })).rejects.toThrow(/requires a local browser/);
       expect(endpoint).not.toHaveBeenCalled();
     } finally {
-      await worker.close({ signal });
+      await worker.dispose({ signal });
     }
   });
 

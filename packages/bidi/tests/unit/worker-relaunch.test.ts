@@ -32,8 +32,8 @@ describe('worker relaunch', () => {
     const [handleA, handleB] = await Promise.all([a, b]);
     expect(vi.mocked(launchBrowser)).toHaveBeenCalledTimes(2);
     expect(second.calls('browser.createUserContext')).toHaveLength(2);
-    await Promise.all([handleA.close(cleanup), handleB.close(cleanup)]);
-    await worker.close(cleanup);
+    await Promise.all([handleA.dispose(cleanup), handleB.dispose(cleanup)]);
+    await worker.dispose(cleanup);
   });
 
   it('stops a relaunch under way when the worker is disposed, and closes a browser that launched anyway', async () => {
@@ -55,7 +55,7 @@ describe('worker relaunch', () => {
     const opening = worker.launch(listening()).catch((error: unknown) => error);
     await vi.waitFor(() => expect(launchSignal).toBeDefined());
     expect(launchSignal?.aborted).toBe(false);
-    await worker.close(cleanup);
+    await worker.dispose(cleanup);
     expect(launchSignal?.aborted).toBe(true);
     // The dispose waited for the relaunch, which closed the browser it got after the worker closed.
     expect(closed).toBe(true);

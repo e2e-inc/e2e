@@ -97,7 +97,7 @@ describe('tabs', () => {
 
   afterAll(async () => {
     for (const response of hanging) response.destroy();
-    await worker.close({ signal: AbortSignal.timeout(10_000) });
+    await worker.dispose({ signal: AbortSignal.timeout(10_000) });
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(projectRoot, { recursive: true, force: true });
   });

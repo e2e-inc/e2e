@@ -40,11 +40,14 @@ type HeldVideo = { readonly actor: string } & (
   | { readonly url: string; readonly mediaType: string; readonly startedAt: string }
 );
 
-/** A context's session the attempt closes, with what the test made it with: a close that fails names it. */
+interface Opening {
+  readonly onTimeout: (() => void) | undefined;
+  work?: Promise<void>;
+}
+
 interface Held {
   readonly opened: GuestSession;
-  readonly label: string;
-  /** The close the attempt asked for: asked again, it is the same wait, not a second budget. */
+  /** Quiescing and settling must collect a session's failures only once. */
   closing?: Promise<void>;
 }
 
@@ -53,7 +56,7 @@ export interface AttemptGuestOptions {
   readonly keep: Keep | undefined;
   /** Goes before a context's directory and its video's file name. A serial group's members share one artifact directory and name their contexts alike, so each passes its own. */
   readonly videoPrefix: string;
-  /** How long closing one context may take, every phase of its own cleanup included. */
+  /** How long to wait for a cancelled launch that has yet to return a session. */
   readonly cleanupTimeout: number;
 }
 
@@ -63,7 +66,7 @@ export class AttemptGuestSessions {
   /** The contexts' recorders, each filing into the attempt's record. */
   private readonly recorders: StepRecorder[] = [];
   /** Opening a context starts before the first await so teardown can cancel it. */
-  private readonly opening = new Map<AbortController, Promise<void> | undefined>();
+  private readonly opening = new Map<AbortController, Opening>();
   private readonly videos: HeldVideo[] = [];
   /** The directories the contexts file into, emptied ones removed once the attempt settles. */
   private readonly dirs: string[] = [];
@@ -126,7 +129,7 @@ export class AttemptGuestSessions {
     this.taking = false;
     this.cancelOpenings();
     // A cancelled opening closes what it had opened by itself: the attempt only waits for that, so none of it runs into the next test.
-    await Promise.all([...this.sessions.map((session) => this.close(session)), ...[...this.opening].map(([controller, work]) => this.waitOut(controller, work))]);
+    await Promise.all([...this.sessions.map((session) => this.close(session)), ...[...this.opening].map(([controller, opening]) => this.waitOut(controller, opening))]);
     this.filing = false;
     for (const recorder of this.recorders) recorder.cutOff();
     const { sink } = this.artifacts;
@@ -179,9 +182,10 @@ export class AttemptGuestSessions {
   }
 
   /** Register a context before it opens so teardown can cancel it and wait for cleanup. */
-  session(made: GuestName) {
+  session(made: GuestName, onTimeout?: () => void) {
     const opening = new AbortController();
-    if (this.taking) this.opening.set(opening, undefined);
+    const pending: Opening = { onTimeout };
+    if (this.taking) this.opening.set(opening, pending);
     else opening.abort();
     const report: SessionReport = {
       steps: (own) => {
@@ -198,7 +202,7 @@ export class AttemptGuestSessions {
       take: (opened: GuestSession) => {
         if (!this.taking || opening.signal.aborted) return false;
         this.opening.delete(opening);
-        this.sessions.push({ opened, label: `the context "${made.name}" the test made with launch()` });
+        this.sessions.push({ opened });
         return true;
       },
       failed: (error: unknown) => {
@@ -207,21 +211,21 @@ export class AttemptGuestSessions {
       },
       wait: (work: Promise<unknown>) => {
         // Only the caller should see the rejection.
-        const settled = work.then(() => undefined, () => undefined);
-        if (this.opening.has(opening)) this.opening.set(opening, settled);
-        void settled.then(() => this.opening.delete(opening));
+        pending.work = work.then(() => undefined, () => undefined);
+        void pending.work.then(() => this.opening.delete(opening));
       },
     };
   }
 
   /** Waits for an opening the attempt cancelled within the cleanup budget; one still closing past it is the attempt's cleanup failure. */
-  private async waitOut(controller: AbortController, work: Promise<void> | undefined): Promise<void> {
+  private async waitOut(controller: AbortController, { work, onTimeout }: Opening): Promise<void> {
     if (!work) return;
     try {
       await withTimeout(work, this.options.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', 'launch() was cancelled when the test ended, and did not finish closing what it had opened'));
     } catch (cause) {
       // This timeout is final even if the handle later fails while other artifacts are uploading.
       this.opening.delete(controller);
+      onTimeout?.();
       this.failures.push(classifyError(cause));
     }
   }
@@ -260,14 +264,11 @@ export class AttemptGuestSessions {
     };
   }
 
-  /** Closes a context within the cleanup budget, once; a failure is the attempt's cleanup failure, not a throw. */
+  /** The handle, runtime and provision each have their own cleanup timeout in core. */
   private close(held: Held): Promise<void> {
-    held.closing ??= withTimeout(held.opened.close(), this.options.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', `${held.label} did not close`)).catch(
-      (cause: unknown) => {
-        // A close throws what it found as one `AggregateError`: each failure keeps its own code.
-        this.failures.push(...classifyErrors(cause));
-      },
-    );
+    held.closing ??= held.opened.close().catch((cause: unknown) => {
+      this.failures.push(...classifyErrors(cause));
+    });
     return held.closing;
   }
 }

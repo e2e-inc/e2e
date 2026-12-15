@@ -76,7 +76,7 @@ createdElectronTest('preserves electron context on launch()', async ({ launch: l
   const second = await launchClient({ name: 'second' });
   await second.waitForScreen({ title: 'Updates' });
   await second.app.open({ launchArguments: ['--lang=de'] });
-  await second.close();
+  await second.dispose();
 });
 
 // A context `launch()` opens opens the app with Electron's launch options too, and only those.
@@ -88,5 +88,5 @@ export async function launchedApp(): Promise<void> {
   void (context.app.userDataDir satisfies string);
   // @ts-expect-error open takes Electron's launch options
   await context.app.open({ bogus: true });
-  await context.close();
+  await context.dispose();
 }

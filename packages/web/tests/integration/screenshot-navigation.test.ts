@@ -72,7 +72,7 @@ describe('surface.screenshot while navigating', () => {
   });
 
   afterAll(async () => {
-    await worker?.close({ signal: AbortSignal.timeout(10_000) });
+    await worker?.dispose({ signal: AbortSignal.timeout(10_000) });
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 

@@ -5,7 +5,7 @@ import {
   parseKey,
   type Engine,
   type EngineCall,
-  type EngineCloseOptions,
+  type EngineDisposeOptions,
   type EngineSessionHandle,
   type EngineSnapshot,
   type EngineRuntime,
@@ -35,14 +35,14 @@ const node = (id: string, name: string): SemanticNode => ({
 type ToyEngine = Engine<undefined, string, object>;
 
 /** What a toy handle declares beside its `dispose`. */
-type ToyHandle = Omit<EngineSessionHandle, 'close'>;
+type ToyHandle = Omit<EngineSessionHandle, 'dispose'>;
 
 /** An expression for `locate`; the toy engines ignore it. */
 const ROWS: LocatorExpression = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'row', exact: true } } };
 
 /** An engine that starts a worker whose handles declare nothing. */
 function bareEngine(extra: Partial<ToyEngine> = {}): ToyEngine {
-  return { name: 'toy', version: '1.0.0', platform: 'toy', prepare: idleStart, ...extra };
+  return { name: 'toy', version: '1.0.0', platform: 'toy', start: idleStart, ...extra };
 }
 
 /** A handle that observes two buttons, with `extra` beside it. */
@@ -52,7 +52,7 @@ function observingHandle(extra: ToyHandle = {}): ToyHandle {
 
 /** A session over a handle with `members`, its worker started for it alone. */
 function sessionOver(members: ToyHandle, engine: Partial<ToyEngine> = {}) {
-  return openEngineSession(defineEngine(bareEngine({ prepare: startWith(members), ...engine })), { targetName: 'toy-target' });
+  return openEngineSession(defineEngine(bareEngine({ start: startWith(members), ...engine })), { targetName: 'toy-target' });
 }
 
 describe('defineEngine', () => {
@@ -66,10 +66,10 @@ describe('defineEngine', () => {
     expect(isEngine(() => spec)).toBe(false);
     expect(isEngine({ name: 'toy', version: '1.0.0' })).toBe(false);
     expect(isEngine({ ...spec, version: '' })).toBe(false);
-    expect(isEngine({ ...spec, prepare: 'yes' })).toBe(false);
+    expect(isEngine({ ...spec, start: 'yes' })).toBe(false);
   });
 
-  it('opens handles that declare only close when the engine has no prepare hook', async () => {
+  it('opens handles that declare only dispose when the engine has no start hook', async () => {
     const session = await openEngineSession(defineEngine({ name: 'empty', version: '1.0.0', platform: 'none' }));
     await expect(session.observe(OP)).rejects.toThrow(/observation/);
   });
@@ -89,7 +89,7 @@ describe('defineEngine', () => {
       async navigate(): Promise<void> {
         this.observed += 100;
       }
-      async close(): Promise<void> {}
+      async dispose(): Promise<void> {}
     }
     const body = new ToyHandleBody();
     class Toy implements ToyEngine {
@@ -97,9 +97,9 @@ describe('defineEngine', () => {
       readonly version = '2.0.0';
       readonly platform = 'toy';
       started = 0;
-      async prepare(): Promise<EngineRuntime> {
+      async start(): Promise<EngineRuntime> {
         this.started += 1;
-        return { launch: async () => body, close: async () => undefined };
+        return { launch: async () => body, dispose: async () => undefined };
       }
     }
     const toy = new Toy();
@@ -447,9 +447,9 @@ describe('createHandleSession', () => {
   });
 
   it('disposes the handle exactly once on close, under the close call\'s signal', async () => {
-    const disposals: EngineCloseOptions[] = [];
-    const handle: EngineSessionHandle = { ...observingHandle(), close: async (options) => void disposals.push(options) };
-    const session = await openEngineSession(defineEngine(bareEngine({ prepare: async () => ({ launch: async () => handle, close: async () => undefined }) })));
+    const disposals: EngineDisposeOptions[] = [];
+    const handle: EngineSessionHandle = { ...observingHandle(), dispose: async (options) => void disposals.push(options) };
+    const session = await openEngineSession(defineEngine(bareEngine({ start: async () => ({ launch: async () => handle, dispose: async () => undefined }) })));
     await session.close({ ...OP, timeoutMs: 7_000 });
     await session.close({ ...OP, timeoutMs: 7_000 });
     expect(disposals).toHaveLength(1);
@@ -594,7 +594,7 @@ describe('engine targets in config', () => {
     expect(resolveEngine({ name: 'x', version: '1' })).toThrow(
       expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('engine "x": platform must be a non-empty string') }),
     );
-    expect(resolveEngine({ name: 'x', version: '1', platform: 'toy', prepare: 'nope' })).toThrow('engine "x": prepare must be a function');
+    expect(resolveEngine({ name: 'x', version: '1', platform: 'toy', start: 'nope' })).toThrow('engine "x": start must be a function');
   });
 
   it('resolves an engine target on any platform without an app url', () => {

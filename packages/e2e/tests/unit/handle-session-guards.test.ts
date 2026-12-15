@@ -19,12 +19,12 @@ const OP: EngineCall = { signal: new AbortController().signal, timeoutMs: 1_000,
 const noop = async (): Promise<void> => undefined;
 
 /** A session over a handle with `members`, opened by an engine that disposes it into `disposed`. */
-function openOver(members: Omit<EngineSessionHandle, 'close'>, disposed: string[] = []) {
+function openOver(members: Omit<EngineSessionHandle, 'dispose'>, disposed: string[] = []) {
   const engine = defineEngine({
     name: 'toy',
     version: '1.0.0',
     platform: 'toy',
-    prepare: async () => ({ launch: async () => ({ ...members, close: async () => void disposed.push('handle') }), close: noop }),
+    start: async () => ({ launch: async () => ({ ...members, dispose: async () => void disposed.push('handle') }), dispose: noop }),
   });
   return openEngineSession(engine, { targetName: 'toy' });
 }
@@ -65,8 +65,8 @@ describe('HandleSession.open refuses a half-declared handle', () => {
 
   it('disposes a handle whose members throw when read, and refuses it', async () => {
     const disposed: string[] = [];
-    const handle = Object.defineProperty({ close: async () => void disposed.push('handle') }, 'keyboard', { get: () => { throw new Error('getter exploded'); } });
-    const engine = defineEngine({ name: 'toy', version: '1.0.0', platform: 'toy', prepare: async () => ({ launch: async () => handle, close: noop }) });
+    const handle = Object.defineProperty({ dispose: async () => void disposed.push('handle') }, 'keyboard', { get: () => { throw new Error('getter exploded'); } });
+    const engine = defineEngine({ name: 'toy', version: '1.0.0', platform: 'toy', start: async () => ({ launch: async () => handle, dispose: noop }) });
     await expect(openEngineSession(engine, { targetName: 'toy' })).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: 'engine toy opened a handle that could not be read: getter exploded' });
     expect(disposed).toEqual(['handle']);
   });
@@ -88,8 +88,8 @@ describe('HandleSession.open refuses a half-declared handle', () => {
 describe('HandleSession operations', () => {
   it('calls the navigation method it checked even when a second read would lose it', async () => {
     let sent = 0;
-    const handle = { close: noop, navigate: noop };
-    const engine = defineEngine({ name: 'toy', version: '1.0.0', platform: 'toy', prepare: async () => ({ launch: async () => handle, close: noop }) });
+    const handle = { dispose: noop, navigate: noop };
+    const engine = defineEngine({ name: 'toy', version: '1.0.0', platform: 'toy', start: async () => ({ launch: async () => handle, dispose: noop }) });
     const session = await openEngineSession(engine, { targetName: 'toy' });
     let available = true;
     Object.defineProperty(handle, 'navigate', {
@@ -164,15 +164,15 @@ describe('HandleSession.close', () => {
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
-      prepare: async () => ({
+      start: async () => ({
         launch: async () => ({
           back: async () => void (counts.back += 1),
-          close: async () => {
+          dispose: async () => {
             counts.disposed += 1;
             await released;
           },
         }),
-        close: noop,
+        dispose: noop,
       }),
     });
     const session = await openEngineSession(engine, { targetName: 'toy' });
@@ -207,7 +207,7 @@ describe('HandleSession.close', () => {
   });
 
   it('refuses open() after close() without invoking worker.open(), and fails open() if closed during info()', async () => {
-    const engine = defineEngine({ name: 'toy', version: '1.0.0', platform: 'toy', prepare: async () => ({ launch: async () => ({ close: noop }), close: noop }) });
+    const engine = defineEngine({ name: 'toy', version: '1.0.0', platform: 'toy', start: async () => ({ launch: async () => ({ dispose: noop }), dispose: noop }) });
     let opens = 0;
     const closedFirst = createHandleSession({ engine, targetName: 'toy', artifactsDir: tmpdir() });
     await closedFirst.session.close(OP);
@@ -216,9 +216,9 @@ describe('HandleSession.close', () => {
         {
           launch: async () => {
             opens += 1;
-            return { close: noop };
+            return { dispose: noop };
           },
-          close: noop,
+          dispose: noop,
         },
         { signal: OP.signal },
       ),
@@ -234,9 +234,9 @@ describe('HandleSession.close', () => {
           info: () => new Promise<Readonly<Record<string, string>>>((resolve) => {
             releaseInfo = () => resolve({ browser: 'toy' });
           }),
-          close: async () => void (disposed += 1),
+          dispose: async () => void (disposed += 1),
         }),
-        close: noop,
+        dispose: noop,
       },
       { signal: OP.signal },
     );
@@ -251,18 +251,18 @@ describe('HandleSession.close', () => {
 
 describe('HandleSession pending error events', () => {
   /** A session over a handle with `members`, and what reports an `error` event on it, as a route or dialog handler would. */
-  async function failing(members: Omit<EngineSessionHandle, 'close'>) {
+  async function failing(members: Omit<EngineSessionHandle, 'dispose'>) {
     let report: ((event: EngineEvent) => void) | undefined;
     const engine = defineEngine({
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
-      prepare: async () => ({
+      start: async () => ({
         launch: async (options) => {
           report = options.onEvent;
-          return { ...members, close: noop };
+          return { ...members, dispose: noop };
         },
-        close: noop,
+        dispose: noop,
       }),
     });
     const session = await openEngineSession(engine, { targetName: 'toy' });
@@ -610,12 +610,12 @@ describe('HandleSession onEvent', () => {
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
-      prepare: async () => ({
+      start: async () => ({
         launch: async (options) => {
           for (const event of events) options.onEvent?.(event);
-          return { close: noop };
+          return { dispose: noop };
         },
-        close: noop,
+        dispose: noop,
       }),
     });
     await openEngineSession(engine, { onEvent, redact });

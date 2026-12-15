@@ -107,7 +107,7 @@ describe('console messages and uncaught errors', () => {
     handle = undefined;
     remote = undefined;
     try {
-      await opened?.worker.close({ signal: AbortSignal.timeout(30_000) });
+      await opened?.worker.dispose({ signal: AbortSignal.timeout(30_000) });
     } finally {
       if (chrome !== undefined) await closeRemoteChrome(chrome);
     }
@@ -450,7 +450,7 @@ describe.each(extraBrowsers)('console messages and uncaught errors in $name', ({
   afterAll(async () => {
     if (!installed) return;
     try {
-      await handle.worker.close({ signal: AbortSignal.timeout(30_000) });
+      await handle.worker.dispose({ signal: AbortSignal.timeout(30_000) });
     } finally {
       await app.close();
     }

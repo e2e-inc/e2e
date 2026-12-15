@@ -6,7 +6,7 @@
  */
 
 import type { DeviceBootOptions } from 'agent-device';
-import { ConfigurationError, EngineError, isE2EError, withinCleanupBudget, type EngineCloseOptions } from '@e2e-dev/core/engine';
+import { ConfigurationError, EngineError, isE2EError, withinCleanupBudget, type EngineDisposeOptions } from '@e2e-dev/core/engine';
 import { deviceLabel, deviceSelection, type DeviceSelection, type PoolPrepareInfo, type SlotBinding } from './bindings.ts';
 import { isNoSession, isRunnerFailure, deviceHolder, message, runCommand } from './errors.ts';
 import type { AgentDeviceClient, MobilePlatform } from './options.ts';
@@ -146,7 +146,7 @@ const ROLLBACK_TIMEOUT_MS = 30_000;
  * signal aborts. A timer, not `AbortSignal.timeout`, so the process stays
  * alive to report.
  */
-export async function rollback(cause: unknown, cleanup: (options: EngineCloseOptions) => Promise<void>, log: (line: string) => void): Promise<unknown> {
+export async function rollback(cause: unknown, cleanup: (options: EngineDisposeOptions) => Promise<void>, log: (line: string) => void): Promise<unknown> {
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), ROLLBACK_TIMEOUT_MS);
   try {

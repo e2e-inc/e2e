@@ -61,7 +61,7 @@ describe('a node inside a hidden frame', () => {
 
   afterAll(async () => {
     await opened?.close();
-    await worker?.close({ signal: AbortSignal.timeout(30_000) });
+    await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
   });
 
   it('reads as hidden when its frame, an ancestor of the frame, or an enclosing frame is hidden', async () => {

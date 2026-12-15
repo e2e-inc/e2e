@@ -4,7 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { EngineError, raceAbort, revocableHandle, type EngineCloseOptions, type EngineLaunchOptions, type EnginePrepareOptions, type EngineRuntime } from '@e2e-dev/core/engine';
+import { EngineError, raceAbort, revocableHandle, type EngineDisposeOptions, type EngineLaunchOptions, type EngineStartOptions, type EngineRuntime } from '@e2e-dev/core/engine';
 import { mobileApp, type MobileAppDeclaration } from './app.ts';
 import { deviceKey, reservationId, type MobileResource } from './bindings.ts';
 import type { MobileExtension } from './engine.ts';
@@ -80,7 +80,7 @@ async function startOnFreeDevice(
  * device the pool acquires under a run id of its own. A start that fails
  * gives back what it took.
  */
-export async function startWorker(runtime: MobileRuntime, options: EnginePrepareOptions<MobileResource>): Promise<EngineRuntime<MobileExtension>> {
+export async function startWorker(runtime: MobileRuntime, options: EngineStartOptions<MobileResource>): Promise<EngineRuntime<MobileExtension>> {
   const app = mobileApp(options.app.declared);
   const { signal, projectRoot, resource } = options;
   const notice = (message: string): void => options.onEvent({ type: 'notice', message });
@@ -125,11 +125,11 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
   private readonly extra = new Set<AgentDeviceSurface>();
   /** Devices an open beside the first is acquiring, by configured name and by id, until its surface is in `extra`, so two such opens never boot the same one. */
   private readonly reserving = new Set<string>();
-  /** Set by `close`: an open still in flight gives back what it took instead of returning a handle. */
+  /** Set by `dispose`: an open still in flight gives back what it took instead of returning a handle. */
   private disposed = false;
-  /** Aborted by `close`, so an open still under way stops waiting on its boot. */
+  /** Aborted by `dispose`, so an open still under way stops waiting on its boot. */
   private readonly closing = new AbortController();
-  /** The opens under way, which `close` waits for: each gives back what it took before it settles. */
+  /** The opens under way, which `dispose` waits for: each gives back what it took before it settles. */
   private readonly pending = new Set<Promise<MobileHandle>>();
 
   constructor(
@@ -280,7 +280,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
    * and waited for, within the dispose's budget, so no boot outlives the
    * worker.
    */
-  async close(options: EngineCloseOptions): Promise<void> {
+  async dispose(options: EngineDisposeOptions): Promise<void> {
     this.disposed = true;
     this.closing.abort(disposedWorker());
     const extra = [...this.extra];

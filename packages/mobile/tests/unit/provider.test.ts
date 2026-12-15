@@ -53,7 +53,7 @@ function prepare(h: Harness, slots: number, log: (line: string) => void = () => 
 
 /** Disposes what `prepare` provisioned: closes the sessions it warmed and releases its leases. */
 function release(prepared: EngineProvisionResult<MobileResource>): Promise<void> {
-  return prepared.close!({ signal: new AbortController().signal, timeoutMs: 5_000 });
+  return prepared.dispose!({ signal: new AbortController().signal, timeoutMs: 5_000 });
 }
 
 /** The device resource for slot `slot`. */
@@ -216,7 +216,7 @@ describe('device provider', () => {
     const runner = harness({ device: cloud.impl });
     const prepared = await prepare(runner, 1);
     const retired = await startedWorker({ device: cloud.impl }, prepared);
-    await retired.worker.close(cleanup(true));
+    await retired.worker.dispose(cleanup(true));
     expect(retired.fake.calls).toEqual([{ method: 'devices.boot', args: { platform: 'ios', device: 'sim-0' } }]);
 
     const replacement = await startedWorker({ device: cloud.impl }, prepared);
@@ -226,7 +226,7 @@ describe('device provider', () => {
       { leaseId: 'lease-0', device: 'sim-0', daemon: { baseUrl: 'https://0.example', authToken: 'token-0' }, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0` },
     ]);
     expect(replacement.fake.calls).toEqual([{ method: 'devices.boot', args: { platform: 'ios', device: 'sim-0' } }]);
-    await replacement.worker.close(cleanup(true));
+    await replacement.worker.dispose(cleanup(true));
     expect(replacement.fake.calls).toEqual([{ method: 'devices.boot', args: { platform: 'ios', device: 'sim-0' } }]);
 
     await release(prepared);
@@ -256,8 +256,8 @@ describe('device provider', () => {
     await worker.start({ resource: resourceAt(prepared, 0) });
     await worker.open();
     await worker.surface.setLocale('fr-FR', new AbortController().signal);
-    await expect(worker.handle.close(cleanup())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-    await expect(worker.worker.close({ ...cleanup(true), timeoutMs: 5_000 })).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(worker.handle.dispose(cleanup())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(worker.worker.dispose({ ...cleanup(true), timeoutMs: 5_000 })).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     // The replacement cannot take the restore over, so it gets no session that looks clean.
     expect(worker.fake.calls.map((call) => [call.method, (call.args as { state?: string } | undefined)?.state])).toEqual([
       ['devices.boot', undefined],
@@ -274,7 +274,7 @@ describe('device provider', () => {
     const runner = harness({ device: cloud.impl });
     const prepared = await prepare(runner, 1);
     const worker = await startedWorker({ device: cloud.impl }, prepared);
-    await worker.worker.close(cleanup(reuseSignal));
+    await worker.worker.dispose(cleanup(reuseSignal));
     expect(worker.fake.calls).toEqual([
       { method: 'devices.boot', args: { platform: 'ios', device: 'sim-0' } },
       { method: 'sessions.close', args: undefined },
@@ -617,7 +617,7 @@ describe('device provider', () => {
     const prepared = await prepare(h, 1);
     if (closePending) h.fake.respond('sessions.close', () => new Promise(() => undefined));
     const abort = new AbortController();
-    const disposing = prepared.close!({ signal: abort.signal });
+    const disposing = prepared.dispose!({ signal: abort.signal });
     abort.abort();
     const timedOut = 'device provider "toy-cloud" did not release device lease-0 before cleanup was cancelled';
     await expect(disposing).rejects.toMatchObject({

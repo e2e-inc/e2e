@@ -38,6 +38,6 @@ it('captures both of two concurrent observations, and the refs of the last stay 
     expect(await page.evaluate(() => document.body.dataset.clicked)).toBe('yes');
   } finally {
     await opened?.close();
-    await worker?.close({ signal: AbortSignal.timeout(30_000) });
+    await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
   }
 });

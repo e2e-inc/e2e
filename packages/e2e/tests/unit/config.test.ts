@@ -38,13 +38,13 @@ function resolve(raw: Partial<E2EConfig>, env: NodeJS.ProcessEnv = BASE_ENV) {
 
 /** A minimal observing engine, the way web() or mobile() would drive a target. */
 function fakeEngine() {
-  return defineEngine({ name: 'fake', version: '1.0.0', platform: 'web', prepare: startWith({ observe: async () => snapshot([]) }) });
+  return defineEngine({ name: 'fake', version: '1.0.0', platform: 'web', start: startWith({ observe: async () => snapshot([]) }) });
 }
 
 /** A device-like engine whose validate pins the app a bundle id, else a build path, names. */
 function pinningEngine() {
   return defineEngine({
-    name: 'pinning', version: '1.0.0', platform: 'ios', prepare: idleStart,
+    name: 'pinning', version: '1.0.0', platform: 'ios', start: idleStart,
     validate: (app) => {
       const pinned = app.bundleId ?? app.appPath;
       return typeof pinned === 'string' ? { appIdentity: pinned } : {};
@@ -712,7 +712,7 @@ describe('resolveConfig', () => {
       name: 'granting',
       version: '1.0.0',
       platform: 'fake',
-      prepare: idleStart,
+      start: idleStart,
       validate(app) {
         seen.push(app);
       },
@@ -728,7 +728,7 @@ describe('resolveConfig', () => {
       name: 'strict',
       version: '1.0.0',
       platform: 'fake',
-      prepare: idleStart,
+      start: idleStart,
       validate(app) {
         seen.push(app);
         if (app.url === undefined) throw new ConfigurationError('APP_URL_REQUIRED', 'needs app.url');
@@ -1158,7 +1158,7 @@ describe('resolveConfig', () => {
 
   it('digests the platform an engine declares, which a named target inherits', () => {
     const driving = (platform: string) =>
-      defineEngine({ name: 'fake', version: '1.0.0', platform, prepare: startWith({ observe: async () => snapshot([]) }) });
+      defineEngine({ name: 'fake', version: '1.0.0', platform, start: startWith({ observe: async () => snapshot([]) }) });
     const digest = (platform: string) =>
       resolve({ targets: [{ name: 'app', engine: driving(platform) }] }).configDigest;
     expect(digest('web')).toBe(digest('web'));

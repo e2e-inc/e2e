@@ -17,7 +17,7 @@ test('the test session shows a value only a context it closed resolved', async (
   const guest = await launch({ name: 'guest', target: '${target}' });
   await guest.screen.navigate('/');
   await guest.screen.getByLabel('Code').fill(secrets.get('CODE'));
-  await guest.close();
+  await guest.dispose();
   globalThis.madeContextSecretTree = await screen.tree();
   await expect(screen.getByText('never on the screen')).toBeVisible();
 });
@@ -123,7 +123,7 @@ const test = base.extend<{}, { openStandalone: (path: string) => Promise<void> }
     try {
       await use(async (target) => { await launched.screen.navigate(target); });
     } finally {
-      await launched.close();
+      await launched.dispose();
     }
   }, { scope: 'worker' }],
 });
@@ -133,7 +133,7 @@ test('allows a launch-1 context and a worker fixture launch', async ({ app, laun
   await openStandalone('/standalone-1');
   const named = await launch({ name: 'launch-1' });
   await named.app.open();
-  await named.close();
+  await named.dispose();
 });
 
 test('keeps the worker fixture launch open across tests without mirroring its steps', async ({ app, openStandalone }) => {

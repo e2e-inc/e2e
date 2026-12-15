@@ -61,7 +61,7 @@ async function setup() {
 
 afterEach(async () => {
   vi.useRealTimers();
-  await Promise.all([...workers].map((worker) => worker.close({ signal: AbortSignal.timeout(1_000) })));
+  await Promise.all([...workers].map((worker) => worker.dispose({ signal: AbortSignal.timeout(1_000) })));
   workers.clear();
   vi.restoreAllMocks();
 });

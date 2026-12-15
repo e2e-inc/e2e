@@ -45,7 +45,7 @@ describe('dispose() with a stalled cache flush', { timeout: 60_000 }, () => {
     const running = context.screen.navigate('/slow').then(() => undefined, (cause: unknown) => cause);
     await navigating.promise;
     let settled = false;
-    const disposed = (runtime ?? context).close().finally(() => {
+    const disposed = (runtime ?? context).dispose().finally(() => {
       settled = true;
     });
     const timer = new Promise((resolve) => setTimeout(() => resolve('still running'), 5_000).unref());

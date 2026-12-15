@@ -102,7 +102,7 @@ describe('screens', () => {
   });
 
   afterAll(async () => {
-    await worker.close({ signal: AbortSignal.timeout(10_000) });
+    await worker.dispose({ signal: AbortSignal.timeout(10_000) });
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(projectRoot, { recursive: true, force: true });
   });
@@ -149,7 +149,7 @@ describe('screens', () => {
       await handle.navigate({ url: `${url}/opener` }, at(FIRST_SCREEN));
       await body({ handle, traced, went, members, browser: driverOf(handle, [], TIMEOUTS) });
     } finally {
-      await handle.close({ signal: AbortSignal.timeout(10_000) });
+      await handle.dispose({ signal: AbortSignal.timeout(10_000) });
     }
   }
 

@@ -47,7 +47,7 @@ function emptyCollection(nearMisses: readonly string[] = []): Collection {
 }
 
 /** The web target's engine: it saves and restores sessions, as the setups these tests select need. */
-const WEB_ENGINE = defineEngine({ name: 'toy', version: '1.0.0', platform: 'web', prepare: startWith({ storage: { get: async () => ({ data: new Blob() }), set: async () => undefined } }) });
+const WEB_ENGINE = defineEngine({ name: 'toy', version: '1.0.0', platform: 'web', start: startWith({ storage: { get: async () => ({ data: new Blob() }), set: async () => undefined } }) });
 
 function config(raw: Partial<E2EConfig> = {}, env: NodeJS.ProcessEnv = ENV) {
   return resolveConfig({ targets: [{ name: 'web', engine: WEB_ENGINE }], ...raw }, { projectRoot: ROOT, env });

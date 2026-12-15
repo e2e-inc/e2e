@@ -54,7 +54,7 @@ describe('observation tabs', () => {
   });
 
   afterAll(async () => {
-    await worker.close({ signal: AbortSignal.timeout(10_000) });
+    await worker.dispose({ signal: AbortSignal.timeout(10_000) });
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
@@ -83,7 +83,7 @@ describe('observation tabs', () => {
           },
         }) as EngineSessionHandle;
       },
-      close: async () => undefined,
+      dispose: async () => undefined,
     };
     const { session, open } = createHandleSession({ engine, targetName: 'web', artifactsDir: tmpdir() });
     await open(watched, { signal: new AbortController().signal });

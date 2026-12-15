@@ -11,12 +11,13 @@ describe('manifest', () => {
     const h = harness();
     expect(h.engine.name).toBe('mobile');
     expect(h.engine.version).not.toBe('unknown');
+    expect(h.engine.replayProfile!({ device: 'local-udid' })).toBeUndefined();
     expect(h.engine.doctor).toBeTypeOf('function');
     expect(h.engine.provision).toBeTypeOf('function');
     await h.start();
     const handle = await h.open();
     expect(Object.keys(handle).toSorted()).toEqual([
-      'actions', 'artifacts', 'back', 'close', 'closeApp', 'extend', 'info', 'keyboard', 'locate', 'measureViewportIntersection',
+      'actions', 'artifacts', 'back', 'closeApp', 'dispose', 'extend', 'info', 'keyboard', 'locate', 'measureViewportIntersection',
       'navigate', 'observe', 'openApp', 'perform', 'performAt', 'pointerActions', 'reset',
     ]);
     expect(Object.keys(handle.keyboard!).toSorted()).toEqual(['dismiss', 'press', 'type']);

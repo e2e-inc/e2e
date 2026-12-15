@@ -25,7 +25,7 @@ test.describe('context screens', { platforms: ['web'] }, () => {
     const sibling = surfaceOf(other)!;
     expect(primary.context() === sibling.context()).toBe(false);
     expect(await sibling.page().evaluate(() => innerWidth)).toBe(viewport.width);
-    await other.close();
+    await other.dispose();
     expect(() => sibling.page()).toThrow();
     expect(await primary.page().title()).toBe('Checkout');
     expect(await screen.evaluate(() => innerWidth)).toBe(width);

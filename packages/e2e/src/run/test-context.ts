@@ -13,16 +13,16 @@ export function testAgent(client: Client) {
 }
 
 /** The test owns the primary client and tracks any others it opens. */
-export function testContext(client: Client, target: string, owner?: { name: string; close(): Promise<void> }, agent = testAgent(client)): TestContext {
+export function testContext(client: Client, target: string, owner?: { name: string; dispose(): Promise<void> }, agent = testAgent(client)): TestContext {
   return compose<TestContext>(client.context, {
     name: owner?.name ?? 'default',
     target,
     get agent() { return agent(); },
-    close: () =>
+    dispose: () =>
       owner
-        ? owner.close()
-        : Promise.reject(new TestError('INVALID_ARGUMENT', "context.close() closes a context that launch() made: the test's own context closes with the test. To close the app while keeping the context, call app.close()")),
-    [Symbol.asyncDispose]: () => (owner ? owner.close() : Promise.resolve()),
+        ? owner.dispose()
+        : Promise.reject(new TestError('INVALID_ARGUMENT', "context.dispose() releases a context that launch() made: the test's own context closes with the test. To close the app while keeping the context, call app.close()")),
+    [Symbol.asyncDispose]: () => (owner ? owner.dispose() : Promise.resolve()),
   });
 }
 

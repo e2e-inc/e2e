@@ -20,7 +20,7 @@ function runSkipped(source: string, policy = '', retries = 0, handleDispose = 'a
       export default {
         targets: [{ name: 'headless', engine: defineEngine({
           name: 'noop', version: '1', platform: 'test',
-          prepare: async () => ({ launch: async () => ({ close: ${handleDispose} }), close: async () => undefined }),
+          start: async () => ({ launch: async () => ({ dispose: ${handleDispose} }), dispose: async () => undefined }),
         }) }],
         workers: 1, retries: ${retries}, ${policy}
       };`,
