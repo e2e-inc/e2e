@@ -360,6 +360,9 @@ function runDocsChecks(): boolean {
  * and isolating merge conflicts onto dedicated branches for review PRs.
  */
 function runApply(): void {
+  if (execFileSync('git', ['status', '--porcelain=v1'], { encoding: 'utf8' }) !== '') {
+    throw new Error('apply requires a clean worktree and index; commit or stash local changes first.');
+  }
   const selectedShas = parseShaArray(process.env['SELECTED_SHAS'] ?? '[]', 'SELECTED_SHAS');
   const gitDir = git('rev-parse', '--git-dir');
   const appliedShas: string[] = [];
@@ -453,7 +456,16 @@ function runApply(): void {
       git('commit', '-m', `${subject}\n\n(cherry picked from commit ${sha})`);
     }
 
-    if (!runDocsChecks()) {
+    let checksPassed: boolean;
+    try {
+      checksPassed = runDocsChecks();
+    } catch (error) {
+      gitStatus('reset', '--hard', prevHead);
+      clearCherryPickState(gitDir);
+      throw error;
+    }
+
+    if (!checksPassed) {
       const branch = failedCheckBranchName(sha);
       git('branch', '-f', branch, 'HEAD');
       console.log(

@@ -64,6 +64,7 @@ function makeRepo(): FixtureRepo {
   runGit('config', 'core.quotePath', 'true');
   runGit('config', 'user.name', 'Test');
   runGit('config', 'user.email', 'test@example.com');
+  runGit('config', 'commit.gpgsign', 'false');
   mkdirSync(join(work, '.changeset'), { recursive: true });
   writeFileSync(join(work, '.changeset/README.md'), '# Changesets\n');
   mkdirSync(join(work, 'docs'), { recursive: true });
@@ -479,7 +480,8 @@ describe('docs-sync cli', () => {
     );
     assert.equal(repo.runGit('status', '--porcelain'), '');
 
-    // Missing pnpm binary (spawn error) throws instead of silently rolling back as a docs check failure.
+    // Missing pnpm binary (spawn error) throws and rolls back the unchecked commit.
+    const headBeforeSpawnFail = repo.runGit('rev-parse', 'HEAD');
     const noPnpmBin = mkdtempSync(join(tmpdir(), 'e2e-docs-sync-nopnpm-'));
     roots.push(noPnpmBin);
     const gitPath = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
@@ -490,5 +492,21 @@ describe('docs-sync cli', () => {
     });
     assert.notEqual(spawnFail.status, 0);
     assert.match(spawnFail.stderr, /failed to spawn pnpm run/);
+    assert.equal(repo.runGit('rev-parse', 'HEAD'), headBeforeSpawnFail);
+
+    // Dirty worktree is rejected before apply modifies anything.
+    const dirtyFile = join(repo.work, 'docs/local-untracked.mdx');
+    writeFileSync(dirtyFile, 'untracked\n');
+    try {
+      const dirtyApply = runCli(repo.work, 'apply', {
+        SELECTED_SHAS: JSON.stringify([checkFailSha]),
+        SKIP_CHECKS: '1',
+      });
+      assert.notEqual(dirtyApply.status, 0);
+      assert.match(dirtyApply.stderr, /clean worktree/);
+      assert.equal(readFileSync(dirtyFile, 'utf8'), 'untracked\n');
+    } finally {
+      rmSync(dirtyFile, { force: true });
+    }
   });
 });
