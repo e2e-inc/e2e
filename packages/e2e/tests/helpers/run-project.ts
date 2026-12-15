@@ -21,8 +21,7 @@ const { list, run } = (await import(builtRunnerModule)) as typeof import('../../
 const PACKAGE_ROOT = path.resolve(fileURLToPath(import.meta.url), '..', '..', '..');
 const TMP_ROOT = path.join(PACKAGE_ROOT, 'tests', 'tmp-projects');
 
-/** One entry of a config's `targets`. */
-export type Target = NonNullable<E2EConfig['targets']>[number];
+type Target = NonNullable<E2EConfig['targets']>[number];
 
 /**
  * One web target on the fixture app at `url`. The handle comes from the built

@@ -26,7 +26,8 @@ import { createFakeEngine, FAKE_APP, startWith, stubEngine } from '../helpers/fa
 import { snapshot } from '../helpers/snapshot.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { commitFiles, initRepo, runGit } from '../helpers/git-repo.ts';
-import { counterTarget, createProject, webTarget, type FixtureProject, type Target } from '../helpers/run-project.ts';
+import { counterTarget, createProject, webTarget, type FixtureProject } from '../helpers/run-project.ts';
+import type { Target } from '../../src/types/project.ts';
 import { web } from '@e2e-dev/web';
 import { z } from 'zod';
 
