@@ -247,6 +247,30 @@ test('example', () => {});
     }
   }, 30_000);
 
+  it('times out a fixture teardown that blocks past cleanupTimeout', async () => {
+    const file = `import { test as base } from 'e2e';
+const test = base.extend({
+  item: async ({}, use) => {
+    await use('ready');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+  },
+});
+test('teardown', ({ item }) => { if (item !== 'ready') throw new Error('missing fixture'); });
+`;
+    const { outcome, project } = await runProjectWithConfigFile(
+      { 'tests/cleanup.e2e.ts': file },
+      { configSource: workerFakeConfigSource(1, 'cleanupTimeout: 100,') },
+    );
+    try {
+      const result = resultByTitle(outcome, 'teardown');
+      expect(result.status).toBe('timed-out');
+      expect(result.attempts[0]?.error).toMatchObject({ code: 'TEST_TIMEOUT', phase: 'afterEach', message: 'fixture "item" teardown timed out' });
+      expect(outcome.exitCode).toBe(1);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
   it('times out a beforeAll hook that returns after blocking past its deadline', async () => {
     const file = `import { beforeAll, test } from 'e2e';
 
