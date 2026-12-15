@@ -9,7 +9,8 @@
 
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, aroundAll, beforeAll, describe, expect, it } from 'vitest';
+import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { nodeIdFor } from '../helpers/fake-loop-model.ts';
@@ -106,6 +107,8 @@ function entryFileState(project: FixtureProject): { bytes: string; mtimeMs: numb
 }
 
 describe('trace cache: divergence hands the step over mid-step', () => {
+  aroundAll(withAcceleratedClock);
+
   let project: FixtureProject;
   let secondRun: RunOutcome;
   const first: ExecutorRecord = { calls: 0, prefixes: [] };
@@ -184,6 +187,8 @@ test('cached step increments twice', async ({ app, agent, screen }) => {
 `;
 
 describe('trace cache: unconfirmed traces are withheld and poisoned entries evicted', () => {
+  aroundAll(withAcceleratedClock);
+
   let app: FixtureApp;
   let project: FixtureProject;
   const records: ExecutorRecord[] = [];
@@ -292,6 +297,8 @@ function stepErrorCode(outcome: RunOutcome, api: string): string | undefined {
 }
 
 describe('trace cache: a model that never answered implicates nothing', () => {
+  aroundAll(withAcceleratedClock);
+
   let project: FixtureProject;
   const record: ExecutorRecord = { calls: 0, prefixes: [] };
 
@@ -497,6 +504,8 @@ describe('trace cache: an engine-independent executor is not gated by the cache'
 });
 
 describe('trace cache: modes', () => {
+  aroundAll(withAcceleratedClock);
+
   it('--no-cache overrides the config: nothing is recorded, and an entry recorded without it is left untouched', async () => {
     const project = createProject({ 'tests/act.e2e.ts': SUITE });
     const options = (record: ExecutorRecord, noCache: boolean) => ({
@@ -581,6 +590,8 @@ test('cached step increments twice', async ({ app, agent, screen }) => {
 `;
 
 describe('trace cache: --strict-cache never writes the cache', () => {
+  aroundAll(withAcceleratedClock);
+
   const options = (record: ExecutorRecord, strictCache: boolean) => ({
     config: {
       tests: 'tests/**/*.e2e.ts',
