@@ -169,6 +169,48 @@ describe('docs-sync cli', () => {
     assert.match(alreadyReleased.output, /^has-candidates=false$/m);
   });
 
+  it('caps candidates per run and resumes remaining backlog from the evaluated checkpoint', () => {
+    const repo = makeRepo();
+    const docs1 = repo.commitFile('docs/one.mdx', '# One\n', 'docs: add one');
+    const docs2 = repo.commitFile('docs/two.mdx', '# Two\n', 'docs: add two');
+    const docs3 = repo.commitFile('docs/three.mdx', '# Three\n', 'docs: add three');
+    const mainHead = repo.runGit('rev-parse', 'HEAD');
+    repo.runGit('push', 'origin', 'main');
+    repo.runGit('fetch', 'origin');
+    repo.runGit('checkout', '-B', 'docs-live', 'origin/docs-live');
+
+    const batch1 = runCli(repo.work, 'plan', { TARGET_SHA: mainHead, MAX_CANDIDATES: '2' });
+    assert.equal(batch1.status, 0, batch1.stderr);
+    assert.match(batch1.output, /^candidate-count=2$/m);
+    assert.match(batch1.output, new RegExp(`^evaluated-sha=${docs2}$`, 'm'));
+    assert.match(batch1.output, /^has-more=true$/m);
+    assert.match(batch1.output, new RegExp(`- \`${docs1}\``));
+    assert.match(batch1.output, new RegExp(`- \`${docs2}\``));
+    assert.doesNotMatch(batch1.output, new RegExp(`- \`${docs3}\``));
+
+    const checkpointFile = join(mkdtempSync(join(tmpdir(), 'e2e-docs-sync-batch-cp-')), 'checkpoint.json');
+    roots.push(dirname(checkpointFile));
+    const cp = runCli(repo.work, 'checkpoint', {
+      EVALUATED_SHA: docs2,
+      TARGET_SHA: mainHead,
+      CHECKPOINT_OUT_FILE: checkpointFile,
+    });
+    assert.equal(cp.status, 0, cp.stderr);
+
+    const batch2 = runCli(repo.work, 'plan', {
+      TARGET_SHA: mainHead,
+      MAX_CANDIDATES: '2',
+      CHECKPOINT_FILE: checkpointFile,
+    });
+    assert.equal(batch2.status, 0, batch2.stderr);
+    assert.match(batch2.output, /^candidate-count=1$/m);
+    assert.match(batch2.output, new RegExp(`^evaluated-sha=${mainHead}$`, 'm'));
+    assert.match(batch2.output, /^has-more=false$/m);
+    assert.doesNotMatch(batch2.output, new RegExp(docs1));
+    assert.doesNotMatch(batch2.output, new RegExp(docs2));
+    assert.match(batch2.output, new RegExp(docs3));
+  });
+
   it('verifies clean fast-forward docs commits and rejects disallowed paths per commit or dirty trees', () => {
     const repo = makeRepo();
     const goodSha = repo.commitFile('docs/typo.mdx', 'fixed\n', 'docs: fix typo');

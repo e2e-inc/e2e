@@ -26,6 +26,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { dirname, join } from 'node:path';
 import {
   DOCS_BRANCH,
+  MAX_CANDIDATES_PER_RUN,
   disallowedPaths,
   formatGithubOutput,
   formatPrompt,
@@ -34,6 +35,7 @@ import {
   parseCherryPickedCommits,
   resolveBaseSha,
   selectCandidates,
+  sliceCandidateBatch,
   type CandidateCommit,
   type SyncCheckpoint,
 } from './plan.ts';
@@ -152,10 +154,16 @@ function runPlan(): void {
 
   const docsLog = git('log', '--format=%B', `${mergeBase}..${DOCS_REMOTE_REF}`);
   const alreadyPicked = parseCherryPickedCommits(docsLog);
-  const candidates = selectCandidates(candidateShas.map(describeCommit), alreadyPicked);
+  const allCandidates = selectCandidates(candidateShas.map(describeCommit), alreadyPicked);
+  const parsedMax = Number(process.env['MAX_CANDIDATES']);
+  const maxCandidates =
+    Number.isInteger(parsedMax) && parsedMax > 0 ? parsedMax : MAX_CANDIDATES_PER_RUN;
+  const batch = sliceCandidateBatch(allCandidates, targetSha, maxCandidates);
 
-  writeOutput('candidate-count', String(candidates.length));
-  if (candidates.length === 0) {
+  writeOutput('candidate-count', String(batch.candidates.length));
+  writeOutput('evaluated-sha', batch.evaluatedSha);
+  writeOutput('has-more', batch.hasMore ? 'true' : 'false');
+  if (batch.candidates.length === 0) {
     console.log('No unpicked docs commits to evaluate.');
     writeOutput('has-candidates', 'false');
     return;
@@ -170,14 +178,19 @@ function runPlan(): void {
   );
 
   const prompt = formatPrompt({
-    candidates,
+    candidates: batch.candidates,
     mergeBase,
     targetSha,
     pendingChangesets,
     unreleasedCodeCommits,
   });
 
-  console.log(`Found ${candidates.length} candidate commit(s): ${candidates.map((c) => c.sha.slice(0, 9)).join(', ')}`);
+  const moreNote = batch.hasMore
+    ? ` (${allCandidates.length - batch.candidates.length} more deferred after ${batch.evaluatedSha.slice(0, 9)})`
+    : '';
+  console.log(
+    `Found ${batch.candidates.length} candidate commit(s)${moreNote}: ${batch.candidates.map((c) => c.sha.slice(0, 9)).join(', ')}`,
+  );
   writeOutput('has-candidates', 'true');
   writeOutput('prompt', prompt);
 }
@@ -233,7 +246,7 @@ function runCheckpoint(): void {
   if (!outFile) {
     throw new Error('CHECKPOINT_OUT_FILE must be set for checkpoint');
   }
-  const targetRef = process.env['TARGET_SHA'] || 'origin/main';
+  const targetRef = process.env['EVALUATED_SHA']?.trim() || process.env['TARGET_SHA'] || 'origin/main';
   const targetSha = git('rev-parse', '--verify', `${targetRef}^{commit}`);
   const docsHead = git('rev-parse', '--verify', 'HEAD^{commit}');
   const mergeBase = git('merge-base', docsHead, targetSha);

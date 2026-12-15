@@ -8,6 +8,19 @@
 /** The production documentation branch deployed to e2e.com. */
 export const DOCS_BRANCH = 'docs-live';
 
+/** Maximum candidate commits evaluated in a single agent run so rescans make bounded progress. */
+export const MAX_CANDIDATES_PER_RUN = 15;
+
+/** A bounded batch of candidate commits and the cursor commit reached after evaluating it. */
+export interface CandidateBatch {
+  /** Candidate commits to evaluate in this run, in chronological order. */
+  candidates: CandidateCommit[];
+  /** Commit SHA to checkpoint after evaluating `candidates` (`targetSha` when no backlog remains). */
+  evaluatedSha: string;
+  /** Whether additional unpicked candidate commits remain after `evaluatedSha`. */
+  hasMore: boolean;
+}
+
 /** A commit on `main` that touches documentation or the examples registry. */
 export interface CandidateCommit {
   /** Full 40-character commit SHA on `main`. */
@@ -113,6 +126,33 @@ export function selectCandidates(
   alreadyPicked: ReadonlySet<string>,
 ): CandidateCommit[] {
   return commits.filter((commit) => !alreadyPicked.has(commit.sha));
+}
+
+/**
+ * Slices candidate commits to at most `maxCandidates` in chronological order.
+ * When truncated, `evaluatedSha` points at the last commit in the batch so the
+ * checkpoint advances incrementally instead of skipping or retrying the whole backlog.
+ */
+export function sliceCandidateBatch(
+  candidates: readonly CandidateCommit[],
+  targetSha: string,
+  maxCandidates = MAX_CANDIDATES_PER_RUN,
+): CandidateBatch {
+  const limit = Math.max(1, Math.floor(maxCandidates));
+  if (candidates.length <= limit) {
+    return {
+      candidates: [...candidates],
+      evaluatedSha: targetSha,
+      hasMore: false,
+    };
+  }
+  const batch = candidates.slice(0, limit);
+  const last = batch[batch.length - 1]!;
+  return {
+    candidates: batch,
+    evaluatedSha: last.sha,
+    hasMore: true,
+  };
 }
 
 /**

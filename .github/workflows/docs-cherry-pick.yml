@@ -153,11 +153,13 @@ jobs:
           git push origin HEAD:refs/heads/docs-live
           echo "pushed=true" >> "$GITHUB_OUTPUT"
 
-      # Record the docs-live baseline together with the evaluated main commit so
-      # a later run rescans from the new merge-base if a release moved docs-live.
+      # Record the docs-live baseline together with the last evaluated main
+      # commit so a later run resumes cleanly on capped backlogs or rescans
+      # from the new merge-base if a release moved docs-live.
       - name: Write evaluation checkpoint
         if: ${{ github.event_name == 'workflow_run' }}
         env:
+          EVALUATED_SHA: ${{ steps.plan.outputs.evaluated-sha }}
           TARGET_SHA: ${{ github.sha }}
           CHECKPOINT_OUT_FILE: ${{ runner.temp }}/docs-sync-checkpoint-out/checkpoint.json
         run: node "$RUNNER_TEMP/docs-sync/cli.ts" checkpoint

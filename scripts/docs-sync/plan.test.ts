@@ -9,6 +9,7 @@ import {
   parseCherryPickedCommits,
   resolveBaseSha,
   selectCandidates,
+  sliceCandidateBatch,
   type CandidateCommit,
 } from './plan.ts';
 
@@ -150,4 +151,25 @@ test('resolveBaseSha advances only when the docs-live baseline matches', () => {
     resolveBaseSha({ mergeBase: SHA_A, docsHead: SHA_B, checkpoint, canAdvanceTo: () => false }),
     SHA_A,
   );
+});
+
+test('sliceCandidateBatch caps oversized backlogs and checkpoints at the last evaluated commit', () => {
+  const commits: CandidateCommit[] = [
+    { sha: SHA_A, subject: 'first', docFiles: ['docs/a.mdx'], otherFiles: [] },
+    { sha: SHA_B, subject: 'second', docFiles: ['docs/b.mdx'], otherFiles: [] },
+    { sha: SHA_C, subject: 'third', docFiles: ['docs/c.mdx'], otherFiles: [] },
+  ];
+
+  const capped = sliceCandidateBatch(commits, SHA_C, 2);
+  assert.deepEqual(
+    capped.candidates.map((c) => c.sha),
+    [SHA_A, SHA_B],
+  );
+  assert.equal(capped.evaluatedSha, SHA_B);
+  assert.equal(capped.hasMore, true);
+
+  const complete = sliceCandidateBatch(commits, SHA_C, 3);
+  assert.equal(complete.candidates.length, 3);
+  assert.equal(complete.evaluatedSha, SHA_C);
+  assert.equal(complete.hasMore, false);
 });
