@@ -164,6 +164,7 @@ function runPlan(): void {
     }
     if (isAncestor(resolved, DOCS_REMOTE_REF)) {
       console.log(`Commit ${resolved} is already in ${DOCS_REMOTE_REF} history; nothing to cherry-pick.`);
+      writeOutput('docs-head', docsHead);
       writeOutput('has-candidates', 'false');
       writeOutput('candidate-count', '0');
       writeOutput('candidate-shas', '[]');
@@ -214,6 +215,7 @@ function runPlan(): void {
     writeFileSync(candidatesFile, `${JSON.stringify(batchShas, null, 2)}\n`);
   }
 
+  writeOutput('docs-head', docsHead);
   writeOutput('candidate-count', String(batch.candidates.length));
   writeOutput('candidate-shas', JSON.stringify(batchShas));
   writeOutput('evaluated-sha', batch.evaluatedSha);
@@ -299,6 +301,33 @@ function keepOnlyAllowedPaths(prevHead: string, allowed: ReadonlySet<string>): v
   }
 }
 
+/**
+ * Stages every allowed path cleanly, handling deletions (absent from disk) and
+ * modify/delete conflicts (`UD` = deleted by the cherry-picked commit on `main`)
+ * without failing on already-deleted paths or silently dropping deletions.
+ */
+function stageAllowedPaths(allowedList: readonly string[]): void {
+  const raw = execFileSync('git', ['status', '--porcelain=v1', '-z'], { encoding: 'utf8' });
+  const records = raw.split('\0').filter((entry) => entry.length > 0);
+  const deletedByTheirs = new Set<string>();
+  for (let i = 0; i < records.length; i++) {
+    const entry = records[i]!;
+    const status = entry.slice(0, 2);
+    const file = entry.slice(3);
+    if (status === 'UD') deletedByTheirs.add(file);
+    if (/[RC]/.test(status)) i++;
+  }
+
+  for (const file of allowedList) {
+    if (deletedByTheirs.has(file) || !existsSync(file)) {
+      git('rm', '-f', '--ignore-unmatch', '--', file);
+      rmSync(file, { recursive: true, force: true });
+    } else {
+      git('add', '--', file);
+    }
+  }
+}
+
 /** Removes any leftover cherry-pick sequencer state in `.git`. */
 function clearCherryPickState(gitDir: string): void {
   for (const name of ['CHERRY_PICK_HEAD', 'MERGE_MSG', 'MERGE_MODE']) {
@@ -366,25 +395,24 @@ function runApply(): void {
         continue;
       }
 
-      // Real conflict: stage allowed files (with conflict markers) first so the
-      // index has no unmerged entries, then move onto a dedicated branch for a
-      // draft review PR and restore docs-live cleanly to prevHead.
+      // Real conflict: stage allowed files (preserving conflict markers and
+      // modify/delete deletions) so the index has no unmerged entries, then move
+      // onto a dedicated branch for a draft review PR and restore docs-live.
       const branch = conflictBranchName(sha);
       keepOnlyAllowedPaths(prevHead, allowedSet);
-      gitStatus('add', '--', ...allowedList);
+      stageAllowedPaths(allowedList);
       clearCherryPickState(gitDir);
       const hasChanges = gitStatus('diff', '--cached', '--quiet').status !== 0;
-      if (hasChanges) {
-        git('checkout', '-B', branch, prevHead);
-        git(
-          'commit',
-          '--no-verify',
-          '-m',
-          `docs(sync): conflict cherry-picking ${sha.slice(0, 12)}\n\n${subject}\n\nResolve conflict markers from commit ${sha} on main.`,
-        );
-        conflictedShas.push(sha);
-        console.log(`Conflict cherry-picking ${sha.slice(0, 9)}: saved branch ${branch} for review PR.`);
-      }
+      git('checkout', '-B', branch, prevHead);
+      git(
+        'commit',
+        '--no-verify',
+        ...(hasChanges ? [] : ['--allow-empty']),
+        '-m',
+        `docs(sync): conflict cherry-picking ${sha.slice(0, 12)}\n\n${subject}\n\nResolve conflict markers from commit ${sha} on main.`,
+      );
+      conflictedShas.push(sha);
+      console.log(`Conflict cherry-picking ${sha.slice(0, 9)}: saved branch ${branch} for review PR.`);
       git('checkout', '-B', DOCS_BRANCH, prevHead);
       git('reset', '--hard', prevHead);
       clearCherryPickState(gitDir);
@@ -393,15 +421,14 @@ function runApply(): void {
 
     if (!pureDocs) {
       keepOnlyAllowedPaths(prevHead, allowedSet);
+      stageAllowedPaths(allowedList);
       const hasStaged = gitStatus('diff', '--cached', '--quiet').status !== 0;
-      const hasUnstaged = gitStatus('diff', '--quiet').status !== 0;
-      if (!hasStaged && !hasUnstaged) {
+      if (!hasStaged) {
         git('reset', '--hard', prevHead);
         clearCherryPickState(gitDir);
         console.log(`Skipping ${sha.slice(0, 9)}: allowed docs paths produced no diff.`);
         continue;
       }
-      gitStatus('add', '--', ...allowedList);
       clearCherryPickState(gitDir);
       git('commit', '-m', `${subject}\n\n(cherry picked from commit ${sha})`);
     }

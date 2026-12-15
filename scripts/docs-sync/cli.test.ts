@@ -278,6 +278,82 @@ describe('docs-sync cli', () => {
     assert.match(ok.output, /^commit-count=1$/m);
   });
 
+  it('handles deletions alongside conflicts, modify/delete conflicts, and inherited cherry-pick trailers', () => {
+    const repo = makeRepo();
+    const pageToDelete = repo.commitFile('docs/old.mdx', '# Old v1\n', 'docs: add old page');
+    const modifyDeleteTarget = repo.commitFile('docs/stale.mdx', '# Stale v1\n', 'docs: add stale page');
+    // Seed docs-live with both pages so we can exercise deletions and modify/delete conflicts.
+    repo.runGit('push', 'origin', 'main');
+    repo.runGit('push', '--force', 'origin', 'HEAD:refs/heads/docs-live');
+    repo.runGit('fetch', 'origin');
+
+    // Diverge docs-live on docs/stale.mdx so deleting it on main triggers a modify/delete conflict.
+    repo.runGit('checkout', '-B', 'docs-live', 'origin/docs-live');
+    repo.commitFile('docs/stale.mdx', '# Stale edited on docs-live\n', 'docs: tweak stale on docs-live');
+    repo.runGit('push', 'origin', 'docs-live');
+    repo.runGit('checkout', 'main');
+
+    // Unreleased edit on docs/index.mdx to cause a conflict on the mixed delete+conflict commit.
+    repo.commitFile('docs/index.mdx', '# Main unreleased\n', 'feat: unreleased index edit');
+
+    // 1. Mixed commit that deletes docs/old.mdx, conflicts on docs/index.mdx, and touches skills/.
+    rmSync(join(repo.work, 'docs/old.mdx'));
+    repo.runGit('rm', 'docs/old.mdx');
+    const deleteAndConflictSha = repo.commitFiles(
+      {
+        'docs/index.mdx': '# Main edit v2\n',
+        'skills/e2e/SKILL.md': 'skill change\n',
+      },
+      'docs: remove old page and update index',
+    );
+
+    // 2. Pure deletion of docs/stale.mdx on main -> modify/delete conflict on docs-live.
+    repo.runGit('rm', 'docs/stale.mdx');
+    repo.runGit('commit', '-m', 'docs: delete stale page');
+    const modifyDeleteSha = repo.runGit('rev-parse', 'HEAD');
+
+    // 3. Pure docs commit that already carries an inherited cherry-pick trailer.
+    const inheritedTrailerSha = repo.commitFile(
+      'docs/inherited.mdx',
+      '# Inherited\n',
+      `docs: backport note\n\n(cherry picked from commit ${pageToDelete})`,
+    );
+
+    repo.runGit('push', 'origin', 'main');
+    repo.runGit('fetch', 'origin');
+    repo.runGit('checkout', '-B', 'docs-live', 'origin/docs-live');
+
+    const selected = [deleteAndConflictSha, modifyDeleteSha, inheritedTrailerSha];
+    const applied = runCli(repo.work, 'apply', {
+      SELECTED_SHAS: JSON.stringify(selected),
+      SKIP_CHECKS: '1',
+    });
+    assert.equal(applied.status, 0, applied.stderr);
+    assert.match(applied.output, /^applied-count=1$/m);
+    assert.ok(applied.output.includes(`applied-shas=${JSON.stringify([inheritedTrailerSha])}\n`));
+    assert.ok(
+      applied.output.includes(`conflicted-shas=${JSON.stringify([deleteAndConflictSha, modifyDeleteSha])}\n`),
+    );
+
+    // Modify/delete conflict branch preserves the requested deletion of docs/stale.mdx.
+    const mdBranch = conflictBranchName(modifyDeleteSha);
+    assert.match(
+      repo.runGit('diff-tree', '--no-commit-id', '--name-status', '-r', mdBranch),
+      /^D\tdocs\/stale\.mdx$/m,
+    );
+    // Mixed delete+conflict branch exists and leaves docs/old.mdx deleted without skills/.
+    const dcBranch = conflictBranchName(deleteAndConflictSha);
+    const dcFiles = repo.runGit('diff-tree', '--no-commit-id', '--name-only', '-r', dcBranch);
+    assert.match(dcFiles, /docs\/old\.mdx/);
+    assert.doesNotMatch(dcFiles, /skills\//);
+
+    // Verification accepts the inherited-trailer commit because its final trailer matches EXPECTED_SHAS.
+    const verified = runCli(repo.work, 'verify', { EXPECTED_SHAS: JSON.stringify(selected) });
+    assert.equal(verified.status, 0, verified.stderr);
+    assert.match(verified.output, /^commit-count=1$/m);
+    assert.ok(modifyDeleteTarget.length === 40);
+  });
+
   it('rejects arbitrary unreviewed edits, missing provenance, disallowed paths, and dirty trees', () => {
     const repo = makeRepo();
     const goodSha = repo.commitFile('docs/typo.mdx', 'fixed\n', 'docs: fix typo');

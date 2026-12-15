@@ -126,13 +126,17 @@ export function parseCherryPickedCommits(logOutput: string): Set<string> {
 }
 
 /**
- * Extracts the single source SHA from a cherry-picked commit message, or returns
- * `undefined` if no trailer is present or multiple distinct SHAs appear.
+ * Extracts the direct source SHA from a cherry-picked commit message (the last
+ * `(cherry picked from commit <sha>)` trailer appended by `git cherry-pick -x`),
+ * or returns `undefined` if no trailer is present. Using the last trailer allows
+ * commits on `main` that themselves inherited an earlier cherry-pick trailer.
  */
 export function extractSingleCherryPickSource(commitMessage: string): string | undefined {
-  const shas = parseCherryPickedCommits(commitMessage);
-  if (shas.size !== 1) return undefined;
-  return [...shas][0];
+  let last: string | undefined;
+  for (const match of commitMessage.matchAll(CHERRY_PICK_TRAILER)) {
+    if (match[1]) last = match[1];
+  }
+  return last;
 }
 
 /**
@@ -213,20 +217,30 @@ export function parseDecisions(raw: string): CommitDecision[] {
 
 /**
  * Returns approved candidate SHAs in the planned chronological order.
- * Rejects any `pick` whose SHA was not in the planned `candidateShas` list.
+ * Requires exactly one explicit `pick` or `skip` decision for every planned
+ * candidate SHA (rejecting missing, duplicate, or unknown SHAs) so a partial
+ * classifier response can never silently skip commits past the checkpoint.
  */
 export function selectApprovedShas(
   candidateShas: readonly string[],
   decisions: readonly CommitDecision[],
 ): string[] {
   const allowed = new Set(candidateShas);
+  const seen = new Set<string>();
   const picked = new Set<string>();
   for (const decision of decisions) {
-    if (decision.action !== 'pick') continue;
     if (!allowed.has(decision.sha)) {
-      throw new Error(`decision selected ${decision.sha}, which is not in the planned candidate batch`);
+      throw new Error(`decision referenced ${decision.sha}, which is not in the planned candidate batch`);
     }
-    picked.add(decision.sha);
+    if (seen.has(decision.sha)) {
+      throw new Error(`duplicate decision for candidate ${decision.sha}`);
+    }
+    seen.add(decision.sha);
+    if (decision.action === 'pick') picked.add(decision.sha);
+  }
+  const missing = candidateShas.filter((sha) => !seen.has(sha));
+  if (missing.length > 0) {
+    throw new Error(`missing decision(s) for planned candidate(s): ${missing.join(', ')}`);
   }
   return candidateShas.filter((sha) => picked.has(sha));
 }
