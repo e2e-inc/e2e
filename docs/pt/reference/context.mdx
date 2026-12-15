@@ -42,7 +42,7 @@ o que essa engine adiciona.
 | [`waitForScreen`](#waitforscreen) | `Promise<WindowScreen>` |
 | [`newScreen`](#newscreen) | `Promise<WebScreen>` |
 | [`create`](#create) | `Promise<this>` |
-| [`close`](#close) | `Promise<void>` |
+| [`close`](#dispose) | `Promise<void>` |
 
 `screens`, `waitForScreen` e `newScreen` existem só onde
 [a engine os tem](#what-each-engine-has).
@@ -302,7 +302,7 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
   próprias.
 - Um nome usado de novo depois que o contexto dele fechou mantém os arquivos
   separados, em `<name>~2`, depois `<name>~3`.
-- Fecha com o teste, ou antes com [`close`](#close).
+- Fecha com o teste, ou antes com [`close`](#dispose).
 
 | Lança | Quando |
 | --- | --- |

@@ -103,7 +103,7 @@ instância de classe é um corpo tão válido quanto um objeto literal.
 
 | Parâmetro | Tipos |
 | --- | --- |
-| `WorkerData` | Uma entrada do que [`prepare`](#prepare) entrega a cada worker, que [`start`](#start) recebe. |
+| `WorkerData` | Uma entrada do que [`prepare`](#provision) entrega a cada worker, que [`start`](#start) recebe. |
 | `Platform` | O tipo literal de `platform`, como `'ios'`. Ele distingue os alvos quando [as fixtures de uma configuração são tipadas](/reference/test#engine-fixtures-across-targets), e é o tipo de `context.platform`. |
 | `Extension` | O que o [`extend`](#extensions) dos handles retorna, um `EngineExtension<Context, Metadata, Aliases, ScreenMembers, Windowed, AppType, MultiContext>`. Com ele, `launch` do [`@e2e-dev/core`](/core), [`createTest`](/reference/test#createtest) e `test.extend` tipam `context` sem um argumento escrito à mão. É só um tipo; nada o verifica em tempo de execução. |
 
@@ -149,7 +149,7 @@ const empty = defineEngine({ name: 'empty', version: '1.0.0', platform: 'none' }
 | `platform` | `string` |
 | [`validate`](#validate) | método |
 | [`doctor`](#doctor) | método |
-| [`prepare`](#prepare) | método |
+| [`prepare`](#provision) | método |
 | [`start`](#start) | método |
 
 ```ts
@@ -174,7 +174,7 @@ Os membros sem seção própria:
 
 ### EngineSessionHandle
 
-Um handle isolado que [`worker.open()`](#open) retorna, e toda operação sobre
+Um handle isolado que [`worker.open()`](#launch) retorna, e toda operação sobre
 ele. Só `dispose` é obrigatório; os membros que o handle implementa decidem o
 que o alvo consegue fazer enquanto ele está aberto, as
 [capabilities](#capabilities) dele. Dois handles da mesma engine podem ser
@@ -458,10 +458,10 @@ await prepared?.dispose?.({ signal });
 
 | Hook | Roda | Orçamento |
 | --- | --- | --- |
-| [`prepare(options)`](#prepare) | Uma vez por alvo, antes de qualquer worker | nenhum |
+| [`prepare(options)`](#provision) | Uma vez por alvo, antes de qualquer worker | nenhum |
 | [`doctor(options)`](#doctor) | Uma vez por alvo em `e2e doctor`, nunca em uma execução | 30 segundos |
 | [`start(options)`](#start) | Uma vez por worker ou host, antes do primeiro handle dele | `launchTimeout` |
-| [`worker.open(options)`](#open) | Antes de cada tentativa, e para cada `context.create()` | `launchTimeout` |
+| [`worker.open(options)`](#launch) | Antes de cada tentativa, e para cada `context.create()` | `launchTimeout` |
 | [`handle.flush(call)`](#flush) | Depois do corpo, e de novo depois da desmontagem | `cleanupTimeout` |
 | [`handle.dispose(options)`](#dispose) | Depois de cada tentativa ou contexto criado | `cleanupTimeout` |
 | [`worker.dispose(options)`](#dispose) | No encerramento do worker ou do host | `cleanupTimeout` |
@@ -592,7 +592,7 @@ export interface EngineDoctorCheck {
 | Campo | Descrição |
 | --- | --- |
 | `app` | O app que o alvo declara, como `prepare` o recebe. |
-| `projectRoot` | O diretório a partir do qual os caminhos relativos da configuração são resolvidos, como em [`prepare`](#prepare). |
+| `projectRoot` | O diretório a partir do qual os caminhos relativos da configuração são resolvidos, como em [`prepare`](#provision). |
 | `headed` | Se a execução mostraria a superfície (`--headed`). |
 | `onEvent` | Informa uma linha de progresso como `{ type: 'notice', message }`; `e2e doctor` a imprime no stderr. |
 | `id` | O que foi verificado, em kebab case: `browser`, `toolchain`. |
@@ -651,7 +651,7 @@ export interface EngineWorker<Extension extends AnyEngineExtension = AnyEngineEx
 | Campo | Descrição |
 | --- | --- |
 | `app` | O app que o alvo declara; veja [`EngineApp`](#engineapp). |
-| `projectRoot` | O diretório a partir do qual os caminhos relativos da configuração são resolvidos, como em [`prepare`](#prepare). |
+| `projectRoot` | O diretório a partir do qual os caminhos relativos da configuração são resolvidos, como em [`prepare`](#provision). |
 | `worker` | A entrada deste worker na lista que `prepare` retorna em `workers`. Um worker substituto recebe a mesma. Ausente quando `prepare` não retornou nenhuma. |
 | `headed` | Se a execução pediu uma superfície visível (`--headed`). |
 | `signal` | Aborta em uma interrupção e quando `start` passa do tempo limite de inicialização; `start` precisa parar logo. |
@@ -1261,7 +1261,7 @@ declaração a [`validate`](#validate) no carregamento da configuração.
 | `url` | `validate`, e `app.declared.url`. As engines de navegador abrem a URL em `openApp`. |
 | a origem de `url`, na porta da execução | `app.origin` em `prepare`, `start` e `doctor` |
 | o site de `url` | `app.site` em `prepare`, `start` e `doctor` |
-| `basicAuth` | `validate`, e resolvido em [`open`](#open) |
+| `basicAuth` | `validate`, e resolvido em [`open`](#launch) |
 | `bundleId`, `appPath`, `linkBase`, `launchArguments`, `permissions` | `validate`, e `app.declared`, como o alvo os declarou |
 | `command`, `readyUrl` | Nunca. O runner inicia o app. |
 
