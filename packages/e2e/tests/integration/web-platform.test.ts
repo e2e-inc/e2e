@@ -233,7 +233,10 @@ test('reads under an absent frame answer with no match', async ({ screen }) => {
 
 test('a nested absent frame counts as zero matches at once', async ({ screen }) => {
   await screen.navigate('/frame-nested');
-  expect(await screen.frameLocator('#outer').frameLocator('#absent').getByRole('button').count()).toBe(0);
+  const outer = screen.frameLocator('#outer');
+  expect(outer).toBeDefined();
+  expect(expect(outer)).not.toHaveProperty('toHaveScreenshot');
+  expect(await outer.frameLocator('#absent').getByRole('button').count()).toBe(0);
 });
 
 test('absence matchers and waits under an absent frame pass at once', async ({ screen }) => {

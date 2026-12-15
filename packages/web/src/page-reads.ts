@@ -1,4 +1,4 @@
-/** Web screen URL reads and `screen.waitForURL` polling on the screen's own tab. */
+/** Web screen URL and title reads and `screen.waitForURL` polling on the screen's own tab. */
 
 import {
   pollCondition,
@@ -14,6 +14,8 @@ import { urlPattern } from '@e2e-dev/dom';
 import type { WebScreen } from './fixtures.ts';
 import { patternLabel } from './route-pattern.ts';
 import type { PlaywrightSurface } from './surface.ts';
+import { invalidState, navigationStaleOr } from './support.ts';
+import { NO_PAGE_OPEN } from './tab-target.ts';
 
 type Options = { timeout?: number } | undefined;
 
@@ -49,9 +51,13 @@ async function poll(call: EngineCall, name: string, label: string, read: (call: 
   });
 }
 
-/** Read the named tab's URL. */
-export function readUrl(surface: PlaywrightSurface, call: EngineCall): Promise<string> {
-  return surface.guard(call, 'url', (operation) => surface.onTab(operation, async ({ page }) => page.url()));
+/** A closed app takes precedence over a closed tab until the app reopens. */
+export function readTab(surface: PlaywrightSurface, call: EngineCall, field: 'title' | 'url'): Promise<string> {
+  return surface.guard(call, field, (operation) => {
+    const session = surface.requireSession();
+    if (!session.openTabs().some((tab) => session.isOpen(tab))) throw invalidState(NO_PAGE_OPEN);
+    return surface.onTab(operation, async ({ page }) => field === 'title' ? page.title() : page.url());
+  }, field === 'title' ? navigationStaleOr : undefined);
 }
 
 /** Wait for the URL of the named tab to match. */
@@ -64,7 +70,7 @@ export function waitForUrlStep(surface: PlaywrightSurface, step: EngineStepFacto
       // A string is a URL glob (`url-glob.ts`), printed resolved against the base URL when the wait fails.
       const { matches, label } = urlPattern(toTextPattern(url), () => resolveUrl(''));
       await poll(call, name, `URL ${label}`, async (read) => {
-        const current = await readUrl(surface, read);
+        const current = await readTab(surface, read, 'url');
         return { matches: matches(current), observed: `URL ${current}` };
       });
     },

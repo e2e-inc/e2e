@@ -69,7 +69,8 @@ test('signs in', async ({ app, screen }) => {
 - **Windows.** `screen` stays on the first window. Use `context.screens()`
   to list windows or `context.waitForScreen()` to wait for one. Each screen
   has its own `keyboard`, `mouse`, `locator()`, and `evaluate()`.
-  `expect(screen)` checks that window's URL, title, or an element's class.
+  `expect(screen)` checks the window's URL or title. Use `expect(locator)`
+  to check an element's class.
 - **App and context.** Use `app.evaluate()` for the main process and
   `app.menu` for the macOS menu bar. Handle dialogs and downloads with
   `context.onDialog()` and `context.waitForDownload()`.

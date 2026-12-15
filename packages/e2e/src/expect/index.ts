@@ -22,13 +22,11 @@ function dispatch(actual: unknown, message?: string): AsyncExpectation | ScreenE
   const internals = locatorInternals(actual);
   if (internals !== undefined) return createAsyncExpectation(internals, message);
   const screen = screenInternals(actual);
-  if (screen !== undefined) {
-    if (!screen.scoped) {
-      const { windows } = screen.context.engine.session;
-      if (windows.hasUrl) return createBrowserScreenExpectation(screen.context, message);
-      if (windows.addressable) return createWindowScreenExpectation(screen.context, message);
-    }
-    return createScreenExpectation(screen.context, screen.scoped, message);
+  if (screen !== undefined && !screen.scoped) {
+    const { windows } = screen.context.engine.session;
+    if (windows.hasUrl) return createBrowserScreenExpectation(screen.context, message);
+    if (windows.addressable) return createWindowScreenExpectation(screen.context, message);
+    return createScreenExpectation(screen.context, message);
   }
   return createValueExpectation(actual, message);
 }

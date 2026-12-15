@@ -7,9 +7,9 @@
 import type { Page } from 'playwright-core';
 import { Deadline, withTimeout, type EngineCall, type EngineScreen, type EngineScreens } from '@e2e-dev/core/engine';
 import { NO_PAGE_OPEN } from './tab-target.ts';
-import { readUrl } from './page-reads.ts';
+import { readTab } from './page-reads.ts';
 import type { AttemptSession, AttemptTab } from './attempt-session.ts';
-import { invalidState, isNavigationRace, isPwTimeout, navigationStaleOr } from './support.ts';
+import { invalidState, isNavigationRace, isPwTimeout } from './support.ts';
 import type { PlaywrightSurface } from './surface.ts';
 
 /** How long a tab gets to say its document's title, as a window of `@e2e-dev/electron` does. */
@@ -47,12 +47,8 @@ async function describe(session: AttemptSession, tab: AttemptTab, operation: Eng
 /** The `screens` group of `surface`'s handle: a call that names a tab reads or acts on it in the background. */
 export function screensOf(surface: PlaywrightSurface): Required<EngineScreens> {
   return {
-    url: (call) => readUrl(surface, call),
-    title: (call) => surface.guard(call, 'title', (operation) => {
-      const session = surface.requireSession();
-      if (!session.openTabs().some((tab) => session.isOpen(tab))) throw invalidState(NO_PAGE_OPEN);
-      return surface.onTab(operation, ({ page }) => page.title());
-    }, navigationStaleOr),
+    url: (call) => readTab(surface, call, 'url'),
+    title: (call) => readTab(surface, call, 'title'),
     list: (call) => surface.guard(call, 'screens', async (current) => {
       const session = surface.requireSession();
       const tabs = session.openTabs().filter((tab) => session.isOpen(tab));

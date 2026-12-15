@@ -376,7 +376,8 @@ the test file by default, on every engine that captures pixels. The
 Waits for the screen, or the one match of a locator, to look like its stored
 screenshot: `name`, or one named after the test. On a context from
 [`context.create()`](/reference/context), the default name has the test's
-title and the context's name.
+title and the context's name. To check content inside a frame, pass a locator
+from that frame to `expect()`. A frame itself has no screenshot matcher.
 
 ```ts
 await expect(screen).toHaveScreenshot('home.png');
@@ -402,7 +403,7 @@ Both forms take the [Screenshot options](#screenshot-options). `fullPage` and
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | Before the screen is read: a name with a path separator, an option the matcher does not take (Playwright's `animations`, `caret`, `scale`), `fullPage` or `clip` on a locator, a value out of range, or `expect` on a screen scoped to a frame. Compare a locator inside the frame instead. After the first read: a `clip` with nothing of the viewport inside it |
+| `INVALID_ARGUMENT` | Before the screen is read: a name with a path separator, an option the matcher does not take (Playwright's `animations`, `caret`, `scale`), `fullPage` or `clip` on a locator, or a value out of range. After the first read: a `clip` with nothing of the viewport inside it |
 | `UNSUPPORTED_CAPABILITY` | `fullPage` on an engine that can't capture beyond the viewport, such as mobile and desktop |
 | `ASSERTION_FAILED` | A missing, different, or same-run stored screenshot, as in the table above |
 | `POLICY_DENIED` | The engine can't prove every secure field on screen is masked |

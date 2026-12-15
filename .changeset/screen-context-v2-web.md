@@ -22,7 +22,7 @@ For browser assertions, let `expect(screen)` infer its return type. The web engi
 - `screen.navigate(url, { timeout })` and the initial `app.open()` wait for `DOMContentLoaded`. Use locator assertions for readiness. On web, use `screen.navigate(url, { waitUntil: 'load' })` to keep the default wait of the removed `browser.goto()`. Web also supports `'networkidle'`.
 - Open the app before calling `context.newScreen(url?)`. Call `navigate()` and `back()` on the tab you want. The `screen` fixture stays on the first tab.
 - On web, pass the context to `surfaceOf(context)` to access its Playwright page and browser context. Enable `web({ webMcp: true })` and use `screen.webMcp` on the tab that owns the tools.
-- `FrameScreen` now extends `ScreenQueries`. Use the parent screen for navigation and input.
+- `FrameScreen` now extends `ScreenQueries`. Use the parent screen for navigation and input. For a screenshot inside a frame, pass a locator to `expect()`. Pass only a selector to `frame.locator()`.
 - Use `path` in place of the removed `absolutePath` on web downloads from `waitForDownload()` and `waitForDownloads()`.
 - On web, `launch(engine, { profile })` and `context.create({ profile })` accept `WebLaunchOptions` to override `viewport`, `locale`, and `timezoneId` for one context. Use `prepare(web())` to share a browser across launches.
 

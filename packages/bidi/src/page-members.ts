@@ -21,6 +21,7 @@ import {
   type EngineStepFactory,
   type JsonValue,
   type LocatorExpression,
+  type ScreenQueries,
   type ScreenScope,
 } from '@e2e-dev/core/engine';
 import type { Budget } from './budget.ts';
@@ -41,6 +42,14 @@ export function urlResolver(app: EngineApp): (url: string) => string {
 function requireSelector(method: string, selector: unknown): string {
   if (typeof selector !== 'string' || selector.length === 0) throw new TestError('INVALID_LOCATOR', `${method}() requires a nonempty selector`);
   return selector;
+}
+
+/** Reject unsupported options so a scoped query cannot silently match outside its container. */
+function selectorLocator(scope: ScreenQueries, method: string) {
+  return (selector: string, options?: unknown) => {
+    if (options !== undefined) throw new TestError('INVALID_LOCATOR', `${method}() takes no options on BiDi`);
+    return customLocator(scope, { kind: 'custom', type: 'selector', value: requireSelector(method, selector) });
+  };
 }
 
 /** The page members of one screen, on that screen's tab whichever one is shown: its page calls, history, mouse, and selector queries. */
@@ -72,7 +81,7 @@ export function screenMembers(surface: BidiSurface, screen: ScreenScope, step: E
       down: mouse<[]>('down', (tab, budget) => budget.send(() => tab.mouse.down())),
       up: mouse<[]>('up', (tab, budget) => budget.send(() => tab.mouse.up())),
     },
-    locator: (selector) => customLocator(screen, { kind: 'custom', type: 'selector', value: requireSelector('screen.locator', selector) }),
+    locator: selectorLocator(screen, 'screen.locator'),
     frameLocator: (selector) => frameScreen(screen, [requireSelector('screen.frameLocator', selector)]),
   };
 }
@@ -151,7 +160,7 @@ function frameScreen(screen: ScreenScope, frames: readonly string[]): FrameScree
     return wrapped;
   });
   return Object.assign(scoped, {
-    locator: (selector: string) => customLocator(scoped, { kind: 'custom', type: 'selector', value: requireSelector('locator', selector) }),
+    locator: selectorLocator(scoped, 'locator'),
     frameLocator: (selector: string) => frameScreen(screen, [...frames, requireSelector('frameLocator', selector)]),
   });
 }

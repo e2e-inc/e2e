@@ -45,7 +45,7 @@ export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExt
       focus: ({ id }, call) => surface.focusScreen(id, call),
       close: ({ id }, call) => surface.closeScreen(id, call),
       open: (call) => surface.openScreen(call),
-      url: async (call) => surface.currentUrl(surface.tabFor(call), call),
+      url: (call) => surface.currentUrl(call),
       title: (call) => surface.currentTitle(call),
     },
     storage: {

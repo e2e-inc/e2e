@@ -876,8 +876,9 @@ export class BidiSurface implements EngineClosable {
   }
 
   /** The URL the tab shows, within the call's budget. */
-  async currentUrl(tab: Tab, call: EngineCall): Promise<string> {
-    return await withBudget(call, 'url', () => this.urlOf(tab));
+  async currentUrl(call: EngineCall): Promise<string> {
+    if (!this.tabs.anyOpen) throw invalidState(NO_TAB_OPEN);
+    return await withBudget(call, 'url', () => this.urlOf(this.tabFor(call)));
   }
 
   /**

@@ -485,11 +485,11 @@ for each test.
 
 | Rule | Why |
 | --- | --- |
-| Shared settings | Reuse the same `app`, model and cache settings for each test on the prepared engine. |
+| Shared settings | Set `app`, agents and cache once in `prepare()`. Each test can pass its own `name`, `profile`, `storage` and `signal` to `launch()`. |
 | Signals | `launch` installs no signal handlers, so your runner's `SIGINT` and `SIGTERM` handling and fixture teardown stay in charge. |
-| Cancellation and timeouts | Pass your runner's `AbortSignal` (such as Vitest's `signal`) to `launch()`. In Playwright Test, omit `signal` so fixture teardown still has its own budget to capture failure screenshots. The `timeout` option sets the per-operation default. |
+| Cancellation and timeouts | Pass your runner's `AbortSignal` (such as Vitest's `signal`) to `launch()`. In Playwright Test, omit `signal` so fixture teardown still has its own budget to capture failure screenshots. Set `timeout` in `prepare()` for the per-operation default. |
 | Confirm cached steps | Give each test a stable context name. Follow `agent.act()` with a check like `locator.waitFor()` so `close()` saves the recording. |
-| Keep artifacts | Pass `artifactsDir` to `launch()` to keep screenshots and recordings after `close()`, or attach them during test teardown while the context is still open. |
+| Keep artifacts | Pass `artifactsDir` to `prepare()` to keep screenshots and recordings after `close()`, or attach them during test teardown while the context is still open. |
 
 ## Next
 

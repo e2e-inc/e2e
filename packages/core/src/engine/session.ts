@@ -397,7 +397,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
   };
 
   const onHandle = (current: EngineSessionHandle) => current;
-  const listScreensRaw = guard('screens', (h) => h.screens, (screens) => screens.list);
+  const listScreensRaw = guard('screens', (h) => h.screens, (screens) => screens.list, { bound: true });
   const focusScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.focus);
   const closeScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.close);
   const openScreenRaw = guard('opening a screen', (h) => h.screens, (screens) => screens.open);

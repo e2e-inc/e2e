@@ -74,7 +74,7 @@ export function waitForUrlStep(surface: BidiSurface, step: EngineStepFactory, re
       rejectUnknownOptions('screen.waitForURL', options, ['timeout']);
       const { matches, label } = urlPattern(toTextPattern(url), () => resolveUrl(''));
       await pollBrowser(call, 'screen.waitForURL', `URL ${label}`, async (remaining) => {
-        const current = await surface.currentUrl(surface.tabFor(call), within(call, remaining));
+        const current = await surface.currentUrl(within(call, remaining));
         return { matches: matches(current), observed: `URL ${current}` };
       });
     },

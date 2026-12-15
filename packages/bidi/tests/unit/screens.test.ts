@@ -91,14 +91,24 @@ describe('browser step records', () => {
     return launch(bidi({ executablePath: process.execPath }), { app: { url: 'http://localhost/' } });
   }
 
-  it('distinguishes a closed app from a closed popup when reading a title', async () => {
+  it('rejects empty selectors and unsupported locator options', async () => {
+    await using context = await launchBrowserFixture();
+    expect(() => context.screen.locator('')).toThrow('screen.locator() requires a nonempty selector');
+    expect(() => context.screen.frameLocator('')).toThrow('screen.frameLocator() requires a nonempty selector');
+    const frame = context.screen.frameLocator('iframe');
+    expect(() => Reflect.apply(frame.locator, frame, ['td', { within: frame.locator('tr') }])).toThrow('takes no options');
+  });
+
+  it('distinguishes a closed app from a closed popup when reading the title or URL', async () => {
     await using context = await launchBrowserFixture();
     await context.app.open();
     const retained = await context.newScreen();
     await context.app.close();
     await expect(retained.title()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
+    await expect(retained.url()).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
     await context.app.open();
     await expect(retained.title()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    await expect(retained.url()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 
   it('retries the configured URL after the first navigation fails and respects an explicit blank page', async () => {
@@ -799,12 +809,6 @@ describe('the screen members', () => {
     await expect(behind.evaluate(1 as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: 'screen.evaluate takes a function or a string expression' });
     fake.answers.set('script.callFunction', () => ({ result: { type: 'exception', realm: 'r', exceptionDetails: { text: 'boom' } } }));
     await expect(behind.evaluate('1')).rejects.toMatchObject({ code: 'EVALUATE_FAILED', message: 'screen.evaluate: boom' });
-  });
-
-  it('refuse an empty selector before they mint a locator', async () => {
-    const { behind } = await screens();
-    expect(() => behind.locator('')).toThrow('screen.locator() requires a nonempty selector');
-    expect(() => behind.frameLocator('')).toThrow('screen.frameLocator() requires a nonempty selector');
   });
 
   it('fail reads on the closed first tab until a navigation revives it', async () => {

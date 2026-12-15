@@ -39,24 +39,17 @@ interface Run {
   readonly capture: () => Promise<Capture>;
 }
 
-/** The `expect(screen, message?)` surface; a scoped screen (a frame) refuses, since its box is not known. */
+/** The `expect(screen, message?)` surface. */
 export function createScreenExpectation(
   context: ScreenContext,
-  scoped: boolean,
   message: string | undefined,
   negated = false,
 ): ScreenExpectation {
   return {
     get not() {
-      return createScreenExpectation(context, scoped, message, !negated);
+      return createScreenExpectation(context, message, !negated);
     },
     toHaveScreenshot: (nameOrOptions?: string | ScreenshotAssertionOptions, options?: ScreenshotAssertionOptions) => {
-      if (scoped) {
-        return Promise.reject(new TestError(
-          'INVALID_ARGUMENT',
-          'toHaveScreenshot compares the whole screen or one locator; call it on screen, or on a locator inside the frame',
-        ));
-      }
       return expectScreenshot(context, undefined, negated, message, nameOrOptions, options);
     },
   };
