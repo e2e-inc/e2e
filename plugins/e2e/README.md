@@ -5,11 +5,15 @@ for web and mobile apps. A test mixes agent goals (`agent.act`) with exact
 locator steps and assertions, and runs in a browser or on an iOS simulator,
 Android emulator, or phone.
 
-## Skill
+## Skills
 
 - **e2e**: set up e2e in a project, migrate an existing suite, write and fix
   tests, run them, debug a failed run, drive the running app over the e2e MCP
   server, and explore an app toward a goal.
+- **create-verification-skill**: generate a project-local `verify-<app>`
+  skill and feature map on top of e2e. Invoke it with
+  `/e2e:create-verification-skill` in Claude Code or
+  `$e2e:create-verification-skill` in Codex. It loads only when invoked.
 
 ## Install
 

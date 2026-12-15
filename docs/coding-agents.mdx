@@ -45,7 +45,7 @@ that line yourself, or print the skill with `npx e2e guide`. The skill holds
 the non-obvious rules and points into the full docs that ship offline in
 `node_modules/e2e/docs/`.
 
-Claude Code, Codex, and Cursor can also install the e2e skill and MCP server as a
+Claude Code, Codex, and Cursor can also install the two e2e skills and MCP server as a
 [plugin](/reference/cli#plugins-and-skill-registries), and pnpm can
 [link the skill](/reference/cli#skills-linked-by-pnpm) instead of keeping a
 copy.
@@ -206,6 +206,26 @@ last turns, and the screen at failure.
   and reads the output with [unbox-ai](/debugging#agent-steps), never the
   raw `ai-trace.json`: it repeats prompts across turns and can grow to
   several megabytes.
+
+## Generate a verification skill for your app
+
+The `e2e` skill teaches the framework, not your app. The
+`create-verification-skill` skill writes a project-local
+`.agents/skills/verify-<app>/` skill for your app and proves it once before
+finishing. Install it with the plugin or with
+`npx skills add e2e-inc/e2e --skill create-verification-skill`, then ask the
+agent for `/create-verification-skill`. Installed with the plugin, it is
+`/e2e:create-verification-skill` in Claude Code and
+`$e2e:create-verification-skill` in Codex. It sets
+`disable-model-invocation: true`, so it loads only when invoked.
+
+The generated skill holds the launch and doctor commands from your config,
+the two ways to drive the app (a live `e2e mcp` session and a test), the
+evidence a proof keeps, and a feature map with one `e2e explore` charter for
+each feature, so a [bug bash](/explore#bug-bashes) fans out from the map. It
+is based on
+[create-verification-skill](https://github.com/cursor/plugins/tree/main/pstack/skills/create-verification-skill)
+from poteto's pstack, with e2e in place of a hand-rolled harness.
 
 ## Migrate an existing suite
 

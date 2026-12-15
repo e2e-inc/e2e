@@ -607,8 +607,8 @@ Guide for e2e 0.24.0, but package.json declares e2e 0.23.0 and no installed copy
 
 ##### Plugins and skill registries
 
-The e2e plugin installs the `e2e` skill and MCP server across projects, not the
-npm package. The e2e
+The e2e plugin installs the `e2e` and `create-verification-skill` skills and
+MCP server across projects, not the npm package. The e2e
 repository is a plugin marketplace for Claude Code and Codex, and for Grok
 Build, which reads the Claude Code files. Cursor loads the plugin from its
 local plugins folder.
@@ -638,6 +638,9 @@ cp -R "$repo/plugins/e2e" ~/.cursor/plugins/local/
 - On Cursor Teams and Enterprise, local plugins need the admin setting
   **Allow Local Plugin Imports**, or an admin imports `e2e-inc/e2e` as a
   team marketplace.
+- Invoke `create-verification-skill` under the plugin's name:
+  `/e2e:create-verification-skill` in Claude Code,
+  `$e2e:create-verification-skill` in Codex, and `/create-verification-skill` in Cursor.
 - The plugin also adds the [MCP server](/reference/mcp#setup).
 
 The plugin's version follows e2e releases. To update it, run these and
@@ -654,12 +657,13 @@ codex plugin marketplace upgrade e2e
 ```
 </CodeGroup>
 
-The skill is also published on [ClawHub](https://clawhub.ai/) under
+The skills are also published on [ClawHub](https://clawhub.ai/) under
 `@e2e`, for OpenClaw. Hermes Agent reads the repository as a tap:
 
 <CodeGroup>
 ```bash OpenClaw
 openclaw skills install @e2e/e2e
+openclaw skills install @e2e/create-verification-skill
 ```
 
 ```bash Hermes

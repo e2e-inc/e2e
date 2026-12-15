@@ -2,7 +2,7 @@
 'e2e': minor
 ---
 
-**Breaking:** Slim the public skills surface down to a single `e2e` `SKILL.md` that points into the bundled `node_modules/e2e/docs/`. Remove the `skills/e2e/references/*.md` topic files (`e2e guide <topic>` and `e2e://guide/{topic}` on this release) along with the `create-verification-skill`, `migrate-to-e2e`, and `desktop-computer-use` skills; `e2e init` and `e2e upgrade` remove retired reference files from existing project copies.
+**Breaking:** Slim the public skills surface down to two single-file skills: `e2e` (rules, canonical example, and a pointer table into `node_modules/e2e/docs/`) and `create-verification-skill` (`disable-model-invocation: true`). Remove the `skills/e2e/references/*.md` topic files (`e2e guide <topic>` and `e2e://guide/{topic}` on this release), `create-verification-skill/references/`, `migrate-to-e2e`, and `desktop-computer-use`; `e2e init` and `e2e upgrade` remove retired reference files from existing project copies.
 
 #### Migration
 
