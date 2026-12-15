@@ -11,7 +11,7 @@ import { web } from '@e2e-dev/web/engine';
 const app = { url: 'https://shop.example.com' };
 await using runtime = prepare(web(), { app });
 await using alice = await launch(runtime, { name: 'alice' });
-await using bob = await launch(runtime, { name: 'bob', options: { locale: 'pl-PL' } });
+await using bob = await launch(runtime, { name: 'bob', profile: { locale: 'pl-PL' } });
 ```
 
 The first launch starts the runtime. Each client closes independently. Closing the runtime closes any remaining clients.

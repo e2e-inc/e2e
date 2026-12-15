@@ -16,7 +16,7 @@ import { describeExpression } from '@e2e-dev/core/lib/locator/expression';
 import type { ScreenContext } from '@e2e-dev/core/lib/locator/screen';
 import { writeNumberedArtifact } from '@e2e-dev/core/lib/run/artifacts';
 import type { ScreenshotContext } from '@e2e-dev/core/lib/run/screenshots';
-import type { ScreenExpectation, ScreenScreenshotOptions } from '../types/expect.ts';
+import type { ScreenExpectation, ScreenshotAssertionOptions } from '../types/expect.ts';
 import { parseScreenshotCall, type ScreenshotCall } from './screenshot-call.ts';
 import { screenshotCapturer, type Capture, type CapturedImage } from './screenshot-capture.ts';
 import { labelAmbiguous, withMessage } from './heading.ts';
@@ -50,7 +50,7 @@ export function createScreenExpectation(
     get not() {
       return createScreenExpectation(context, scoped, message, !negated);
     },
-    toHaveScreenshot: (nameOrOptions?: string | ScreenScreenshotOptions, options?: ScreenScreenshotOptions) => {
+    toHaveScreenshot: (nameOrOptions?: string | ScreenshotAssertionOptions, options?: ScreenshotAssertionOptions) => {
       if (scoped) {
         return Promise.reject(new TestError(
           'INVALID_ARGUMENT',
@@ -72,8 +72,8 @@ export async function expectScreenshot(
   subject: LocatorExpression | undefined,
   negated: boolean,
   message: string | undefined,
-  nameOrOptions: string | ScreenScreenshotOptions | undefined,
-  maybeOptions: ScreenScreenshotOptions | undefined,
+  nameOrOptions: string | ScreenshotAssertionOptions | undefined,
+  maybeOptions: ScreenshotAssertionOptions | undefined,
 ): Promise<void> {
   const api = `expect.${negated ? 'not.' : ''}toHaveScreenshot`;
   const heading = withMessage(message, `${api} failed`);

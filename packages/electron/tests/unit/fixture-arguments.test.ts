@@ -9,7 +9,7 @@ import { testSteps } from './helpers/steps.ts';
 function members() {
   const surface = { pressKey: vi.fn((_key: string) => Promise.resolve()), pressNativeKey: vi.fn((_key: string) => Promise.resolve()), clickMenu: vi.fn(() => Promise.resolve()) };
   const extension = electronExtension(surface as unknown as ElectronSurface, testSteps(5_000));
-  const keyboard = extension.keyboard!({} as Keyboard, { first: true }, testSteps(5_000)) as ElectronKeyboard;
+  const keyboard = extension.keyboard!({} as Keyboard, testSteps(5_000)) as ElectronKeyboard;
   return { surface, app: extension.app as ElectronApp, keyboard };
 }
 

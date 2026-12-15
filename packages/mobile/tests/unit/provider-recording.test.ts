@@ -107,7 +107,7 @@ describe('device provider recording', () => {
     expect(await data.text()).toBe('mp4 bytes');
     // The provider's file stays for core to stream out until the handle closes, and goes with it.
     expect(existsSync(path.join(dir, 'replay.mp4'))).toBe(true);
-    await worker.handle.dispose(cleanup());
+    await worker.handle.close(cleanup());
     expect(existsSync(dir)).toBe(false);
     // agent-device recorded nothing, and nothing is left for the handle's close to stop.
     expect(records(worker)).toEqual([]);
@@ -119,7 +119,7 @@ describe('device provider recording', () => {
     const worker = await leasedWorker(cloud.impl);
     await worker.handle.artifacts!.startVideo!(testCall());
     await worker.handle.artifacts!.stopVideo!(testCall());
-    await worker.handle.dispose(cleanup());
+    await worker.handle.close(cleanup());
     await worker.open();
     await worker.handle.artifacts!.startVideo!(testCall());
     await worker.handle.artifacts!.stopVideo!(testCall());
@@ -132,7 +132,7 @@ describe('device provider recording', () => {
   it('passes the handle id to the provider as its recording attemptId', async () => {
     const cloud = recordingProvider();
     const worker = await leasedWorker(cloud.impl);
-    await worker.handle.dispose(cleanup());
+    await worker.handle.close(cleanup());
     await worker.open({ id: 'attempt-1' });
     await worker.handle.artifacts!.startVideo!(testCall());
     await worker.handle.artifacts!.stopVideo!(testCall());
@@ -185,7 +185,7 @@ describe('device provider recording', () => {
       code: 'ENGINE_FAILURE',
       message: 'device provider "toy-cloud" could not start recording: recording quota exceeded for lease lease-0',
     });
-    await worker.handle.dispose(cleanup());
+    await worker.handle.close(cleanup());
     expect(cloud.stopped).toEqual([]);
     expect(records(worker)).toEqual([]);
   });
@@ -199,7 +199,7 @@ describe('device provider recording', () => {
     budget.abort();
     await expect(starting).rejects.toMatchObject({ code: 'CANCELLED' });
     arrive!();
-    await worker.handle.dispose(cleanup());
+    await worker.handle.close(cleanup());
     expect(cloud.stopped).toHaveLength(1);
   });
 
@@ -216,7 +216,7 @@ describe('device provider recording', () => {
     const cloud = recordingProvider();
     const worker = await leasedWorker(cloud.impl);
     await worker.handle.artifacts!.startVideo!(testCall());
-    await worker.worker.dispose(cleanup(true));
+    await worker.worker.close(cleanup(true));
     expect(stopDirs(cloud.stopped)).toEqual([expect.stringMatching(VIDEO_DIR)]);
     expect(worker.fake.calls).toEqual([{ method: 'devices.boot', args: { platform: 'ios', device: 'sim-0' } }]);
   });
@@ -237,11 +237,11 @@ describe('device provider recording', () => {
       message: 'device provider "toy-cloud" recording lease lease-0 could not finish: replay not ready',
     });
     expect(cloud.stopped).toHaveLength(1);
-    await worker.handle.dispose(cleanup());
+    await worker.handle.close(cleanup());
     expect(cloud.stopped).toHaveLength(2);
     // Stopped for good: the next handle opens with nothing recording.
     await worker.open();
-    await worker.handle.dispose(cleanup());
+    await worker.handle.close(cleanup());
     expect(cloud.stopped).toHaveLength(2);
   });
 
@@ -260,7 +260,7 @@ describe('device provider recording', () => {
     const worker = await leasedWorker(cloud.impl);
     await worker.handle.artifacts!.startVideo!(testCall());
     await expect(worker.handle.artifacts!.stopVideo!(testCall())).rejects.toThrow('stop unavailable');
-    await worker.handle.dispose(cleanup());
+    await worker.handle.close(cleanup());
     const opening = worker.open();
     try {
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -288,7 +288,7 @@ describe('device provider recording', () => {
     const worker = await leasedWorker(cloud.impl);
     await worker.handle.artifacts!.startVideo!(testCall());
     await expect(worker.handle.artifacts!.stopVideo!(testCall())).rejects.toThrow('stop unavailable');
-    await worker.handle.dispose(cleanup());
+    await worker.handle.close(cleanup());
     await expect(worker.open()).rejects.toThrow('stop unavailable');
     await expect(worker.handle.artifacts!.startVideo!(testCall())).rejects.toThrow('this mobile handle was disposed');
     expect(cloud.recorded).toHaveLength(1);
@@ -313,7 +313,7 @@ describe('device provider recording', () => {
     const worker = await leasedWorker(cloud.impl);
     await worker.handle.artifacts!.startVideo!(testCall());
     await expect(worker.handle.artifacts!.stopVideo!(testCall())).rejects.toThrow('stop unavailable');
-    await worker.handle.dispose(cleanup());
+    await worker.handle.close(cleanup());
     const budget = new AbortController();
     const opening = worker.open({ signal: budget.signal });
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -350,8 +350,8 @@ describe('device provider recording', () => {
     await worker.open();
     await worker.handle.artifacts!.startVideo!(testCall());
     await expect(worker.handle.artifacts!.stopVideo!(testCall())).rejects.toThrow('native recorder busy');
-    await worker.handle.dispose(cleanup());
-    await worker.worker.dispose(cleanup(true));
+    await worker.handle.close(cleanup());
+    await worker.worker.close(cleanup(true));
     expect(worker.fake.calls.at(-1)).toEqual({ method: 'sessions.close', args: undefined });
 
     const replacement = harness({ device: plainProvider });
@@ -371,7 +371,7 @@ describe('device provider recording', () => {
       return {};
     });
     await worker.handle.artifacts!.startVideo!(testCall());
-    await worker.handle.dispose(cleanup());
+    await worker.handle.close(cleanup());
     await worker.open();
     await worker.handle.artifacts!.startVideo!(testCall());
     expect(worker.fake.methods()).toEqual(['devices.boot', 'recording.record', 'recording.record', 'sessions.close', 'recording.record']);
@@ -385,7 +385,7 @@ describe('device provider recording', () => {
     });
     worker.fake.respond('sessions.close', () => { throw new Error('reset failed'); });
     await worker.handle.artifacts!.startVideo!(testCall());
-    await worker.handle.dispose(cleanup());
+    await worker.handle.close(cleanup());
     await expect(worker.open()).rejects.toThrow('reset failed');
     await expect(worker.handle.artifacts!.startVideo!(testCall())).rejects.toThrow('this mobile handle was disposed');
     expect(worker.fake.methods()).toEqual(['devices.boot', 'recording.record', 'recording.record', 'sessions.close']);
@@ -406,8 +406,8 @@ describe('device provider recording', () => {
     await stopping.promise;
     budget.abort();
     await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
-    await worker.handle.dispose({ signal: budget.signal });
-    await worker.worker.dispose(cleanup(true));
+    await worker.handle.close({ signal: budget.signal });
+    await worker.worker.close(cleanup(true));
     try {
       expect(worker.fake.calls.at(-1)).toEqual({ method: 'sessions.close', args: undefined });
     } finally {
@@ -430,8 +430,8 @@ describe('device provider recording', () => {
     });
     await worker.handle.artifacts!.startVideo!(testCall());
     await expect(worker.handle.artifacts!.stopVideo!(testCall())).rejects.toThrow();
-    await worker.handle.dispose(cleanup());
-    await worker.worker.dispose(cleanup(true));
+    await worker.handle.close(cleanup());
+    await worker.worker.close(cleanup(true));
     expect(worker.fake.methods()).toEqual(['devices.boot', 'recording.record', 'recording.record']);
   });
 
@@ -441,13 +441,13 @@ describe('device provider recording', () => {
     const worker = await leasedWorker(cloud.impl);
     await worker.handle.artifacts!.startVideo!(testCall());
     await expect(worker.handle.artifacts!.stopVideo!(testCall())).rejects.toThrow('finished without naming a file');
-    await worker.handle.dispose(cleanup());
+    await worker.handle.close(cleanup());
     await worker.open();
     await worker.handle.artifacts!.startVideo!(testCall());
     expect(await worker.handle.artifacts!.stopVideo!(testCall())).toEqual([
       { url: 'https://toy.example/replay.mp4', mediaType: 'video/mp4', startedAt: '2026-09-28T10:00:00.000Z' },
     ]);
-    await worker.worker.dispose(cleanup(true));
+    await worker.worker.close(cleanup(true));
     expect(cloud.stopped).toHaveLength(2);
     expect(worker.fake.methods()).toEqual(['devices.boot']);
   });
@@ -464,8 +464,8 @@ describe('device provider recording', () => {
     const worker = await leasedWorker(cloud.impl);
     await worker.handle.artifacts!.startVideo!(testCall());
     await expect(worker.handle.artifacts!.stopVideo!(testCall())).rejects.toThrow('stop unavailable');
-    await worker.handle.dispose(cleanup());
-    await worker.worker.dispose(cleanup(true));
+    await worker.handle.close(cleanup());
+    await worker.worker.close(cleanup(true));
     expect(cloud.stopped).toHaveLength(3);
     expect(new Set(stopDirs(cloud.stopped)).size).toBe(1);
     expect(worker.fake.methods()).toEqual(['devices.boot']);
@@ -482,11 +482,11 @@ describe('device provider recording', () => {
     await stopping.promise;
     budget.abort();
     await expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
-    await worker.handle.dispose({ signal: budget.signal });
+    await worker.handle.close({ signal: budget.signal });
     const closed = deferred<void>();
     worker.fake.respond('sessions.close', () => closed.promise);
     const reuse = new AbortController();
-    const disposing = worker.worker.dispose(cleanup(reuse.signal));
+    const disposing = worker.worker.close(cleanup(reuse.signal));
     try {
       expect(worker.fake.methods()).not.toContain('sessions.close');
       reuse.abort();

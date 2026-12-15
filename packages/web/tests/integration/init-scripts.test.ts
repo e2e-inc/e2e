@@ -64,7 +64,7 @@ describe('init scripts', () => {
         await opened.close();
       }
     } finally {
-      await worker.dispose({ signal: AbortSignal.timeout(30_000) });
+      await worker.close({ signal: AbortSignal.timeout(30_000) });
     }
   }
 
@@ -133,7 +133,7 @@ describe('init scripts', () => {
 
   it('fails the run, and a worker, with INVALID_CONFIG when a configured file cannot be read', async () => {
     const engine = web({ initScripts: [{ path: 'nope.js' }] });
-    await expect(engine.prepare!({ runId: 'init-scripts', targetName: 'web', projectRoot, app: appAt(undefined), demand: 1,
+    await expect(engine.provision!({ runId: 'init-scripts', targetName: 'web', projectRoot, app: appAt(undefined), demand: 1,
       signal: new AbortController().signal, headed: false, onEvent: () => undefined })).rejects.toMatchObject({
       code: 'INVALID_CONFIG',
       message: expect.stringMatching(/nope\.js \(ENOENT\)/),

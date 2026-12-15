@@ -47,6 +47,8 @@ test('the app is on app, its windows on screens, dialogs and downloads on contex
   void context.keyboard;
   void (context.platform satisfies 'electron');
   void (context.metadata.version satisfies string | undefined);
+  await expect(screen.locator('body')).toHaveClass('home');
+  // @ts-expect-error toHaveClass moved to expect(locator)
   await expect(screen).toHaveClass(screen.locator('body'), 'home');
   // @ts-expect-error window assertions belong to a screen
   await expect(context).toHaveTitle('Home');

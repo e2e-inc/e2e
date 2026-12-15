@@ -24,7 +24,7 @@ const LAUNCH_ERROR = 'browserType.launch: Cannot launch Firefox with relative ho
 async function initFailure(options: WebOptions, signal: AbortSignal = new AbortController().signal, headed = false): Promise<EngineError> {
   const failure: unknown = await startWorker(options, { signal, headed }).then(
     async ({ worker }) => {
-      await worker.dispose({ signal: AbortSignal.timeout(1_000) });
+      await worker.close({ signal: AbortSignal.timeout(1_000) });
       return undefined;
     },
     (cause: unknown) => cause,

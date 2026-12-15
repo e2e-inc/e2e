@@ -1,7 +1,12 @@
 /** Contexts shared by programs and the test runner. */
-import type { Engine } from '../engine/index.ts';
+import type { Engine, EngineLaunchOptions } from '../engine/index.ts';
 import type { ActionOptions, Agent, App, Screen, ScreenMatcher, WindowScreen } from '../types.ts';
 import type { engineSurfaceTypes } from '../internal/brands.ts';
+
+/** Per-context overrides supported by the engine. */
+export type EngineProfileOf<E> = RuntimeOf<E> extends { launch(options: EngineLaunchOptions<infer Profile>): unknown }
+  ? keyof Profile extends never ? never : Profile
+  : never;
 
 /** One isolated client of the app, with its own screen, agent, and lifecycle. */
 export interface ContextBase<Platform extends string = string, Metadata = object> extends AsyncDisposable {
@@ -44,9 +49,9 @@ export interface ContextStorage {
 }
 
 /** Inputs that vary between clients of a prepared engine. */
-export interface ContextOptions<Options extends object = object> {
+export interface ContextOptions<Profile extends object = object> {
   /** Engine-specific settings for this client. */
-  readonly options?: Options | undefined;
+  readonly profile?: Profile | undefined;
   /** Distinguishes replay recordings for different clients. */
   readonly name?: string | undefined;
   /** Storage `context.storage.get()` read on a context of the same engine and app, restored into the new context. */
@@ -55,7 +60,8 @@ export interface ContextOptions<Options extends object = object> {
   readonly signal?: AbortSignal | undefined;
 }
 
-type OpenedHandle<E> = E extends { start?(...args: never[]): Promise<{ open(...args: never[]): Promise<infer H> }> } ? H : {};
+type RuntimeOf<E> = E extends { prepare?(...args: never[]): Promise<infer R> } ? R : {};
+type OpenedHandle<E> = RuntimeOf<E> extends { launch(...args: never[]): Promise<infer H> } ? H : {};
 type ExtensionOf<E> = OpenedHandle<E> extends { extend?(...args: never[]): infer X } ? NonNullable<X> : {};
 type Member<X, K extends string> = X extends Record<K, infer V extends object> ? V : {};
 type FromHooks<X> = Member<X, 'context'> & {
@@ -95,7 +101,7 @@ export type Context<E extends LaunchEngine = LaunchEngine> = EngineContextOf<E>;
 
 /** Screen operations shared by launched and test contexts on windowed engines. */
 export interface WindowScreens<S extends WindowScreen> {
-  /** The open screens: `screen` first while it is open, then the others in the order they opened; with `match`, only the ones it picks. */
+  /** The open screens: the primary window first while it is open, then the others in the order they opened; with `match`, only the ones it picks. */
   screens(match?: ScreenMatcher): Promise<readonly S[]>;
   /**
    * Runs `trigger` and resolves with the screen it opened: a popup, a new

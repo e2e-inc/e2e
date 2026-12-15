@@ -145,6 +145,22 @@ describe('run_code recorder', () => {
     expect(seen).toEqual([]);
   });
 
+  it('keeps WebMCP calls that return data and treats tool discovery as a read', async () => {
+    const recorder = recording();
+    const screen = recorder.wrap({
+      webMcp: {
+        tools: async () => ['pay'],
+        callTool: async (name: string) => ({ name, ok: true }),
+      },
+    }, 'screen', true);
+    await screen.webMcp.tools();
+    await screen.webMcp.callTool('pay');
+    expect(sources(recorder.outcomes)).toEqual([
+      'read: await screen.webMcp.tools();',
+      "await screen.webMcp.callTool('pay');",
+    ]);
+  });
+
   it('keeps a locator screenshot as an action, though it answers with a path', async () => {
     const recorder = recording();
     const screen = recorder.wrap(fakeScreen(), 'screen', true);

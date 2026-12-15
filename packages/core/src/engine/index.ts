@@ -13,9 +13,9 @@
  * noun here is `platform`, the label an engine declares it drives and its
  * target inherits; no member's shape depends on it.
  *
- * `start` creates a runtime. Each `open` on that runtime returns an isolated
+ * `prepare` creates a runtime. Each `launch` on that runtime returns an isolated
  * handle. Engines that need installation or shared reservations can implement
- * `prepare` before any runtime starts.
+ * `provision` before any runtime is prepared.
  *
  * Core checks each handle as it opens: a malformed one fails loudly instead
  * of silently demoting itself to a lower tier.
@@ -95,7 +95,7 @@ export {
   isTimeoutReason,
   parseKey,
 } from './contract.ts';
-export type { AppPermissionState, JsonValue, Locator, LogLevel, LogLocation, Screen, ScreenScope, Secret, WebResponse } from '../types.ts';
+export type { AppPermissionState, JsonValue, Locator, LogLevel, LogLocation, Screen, ScreenQueries, ScreenScope, Secret, WebResponse } from '../types.ts';
 export { isSecret } from '../secrets.ts';
 export { guardKeyboard, keyLabel } from '../internal/keys.ts';
 
@@ -104,18 +104,18 @@ export { guardKeyboard, keyLabel } from '../internal/keys.ts';
 // =====================================================================
 
 /**
- * The body of one target: static facts, run setup, and an optional `start`. What a
- * target can do is graded from the handle `runtime.open()` returns, so one
- * engine may open handles that differ (a second device without a camera).
+ * The body of one target: static facts, run setup, and an optional `prepare`. What a
+ * target can do is graded from the handle `runtime.launch()` returns, so one
+ * engine may launch handles that differ (a second device without a camera).
  * `Extension` describes the members its handles return from `extend`.
  */
 export type Engine<Resource = unknown, Platform extends string = string, Extension extends EngineExtension = EngineExtension, Options extends object = object> =
   Definition<Resource, Platform, Options, EngineRuntime<Extension, Options>>;
 
-// An engine with no start() can only supply the default, disposable handle.
+// An engine with no prepare() can only supply the default, closable handle.
 type Definition<R, P extends string, O extends object, Started extends EngineRuntime> =
   EngineDefinition<R, P, O, Started>
-  & (EngineDisposable extends Awaited<ReturnType<Started['open']>> ? {} : Required<Pick<EngineDefinition<R, P, O, Started>, 'start'>>);
+  & (EngineClosable extends Awaited<ReturnType<Started['launch']>> ? {} : Required<Pick<EngineDefinition<R, P, O, Started>, 'prepare'>>);
 
 interface EngineDefinition<Resource, Platform extends string, Options extends object, Started> {
   // ---- static: read at config load ----
@@ -141,7 +141,7 @@ interface EngineDefinition<Resource, Platform extends string, Options extends ob
    * `url`, `basicAuth`, `identity`, and `environment` and passes every other
    * field through as written (`linkBase` among them), so this is the only
    * check they get. `basicAuth.password` arrives as a placeholder: the password itself
-   * reaches `open`. May return a stable, non-secret `appIdentity` (a bundle
+   * reaches `launch`. May return a stable, non-secret `appIdentity` (a bundle
    * id, a resolved build path) that binds saved sessions when the app has no
    * `url`, and names the pinned app `app.open()` launches.
    */
@@ -155,17 +155,15 @@ interface EngineDefinition<Resource, Platform extends string, Options extends ob
   doctor?(options: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]>;
 
   /** Effective non-secret settings that distinguish replays, including factory defaults. Omit for the default profile. */
-  replayProfile?(options?: Options): object | undefined;
-  /** Advisory upper bound on concurrent runtimes. The engine enforces exclusivity on acquisition. */
-  capacity?(): Promise<number>;
-  /** Optional installation or resource reservation outside the startup budget. */
-  prepare?(options: EnginePrepareOptions): Promise<EnginePrepareResult<Resource>>;
-  /** Start one runtime. Its owner disposes it after the last open handle closes. */
-  start?(options: EngineStartOptions<Resource>): Promise<Started>;
+  replayProfile?(profile?: Options): object | undefined;
+  /** Optional installation, resource reservation, or runtime limit outside the startup budget. */
+  provision?(options: EngineProvisionOptions): Promise<EngineProvisionResult<Resource>>;
+  /** Prepare one runtime. Its owner closes it after the last launched handle closes. */
+  prepare?(options: EnginePrepareOptions<Resource>): Promise<Started>;
 }
 
 /**
- * One isolated handle `runtime.open()` returns, and every operation on it.
+ * One isolated handle `runtime.launch()` returns, and every operation on it.
  * What it declares is what the target can do while it is open: a member it
  * leaves out fails with `UNSUPPORTED_CAPABILITY` when a test reaches for it.
  * Every operation takes its `EngineCall` last.
@@ -186,7 +184,7 @@ type WindowOperations<X> = X extends { readonly [engineSurfaceTypes]?: { context
     : {}
   : {};
 
-interface HandleOperations<Extension extends EngineExtension> extends EngineDisposable {
+interface HandleOperations<Extension extends EngineExtension> extends EngineClosable {
   /** One fresh semantic snapshot of the surface. */
   observe?(options: EngineObserveOptions, call: EngineCall): Promise<EngineSnapshot>;
   /**
@@ -327,7 +325,7 @@ export interface EngineApp {
   /**
    * The declaration `validate` accepted, with every relative path as
    * written. `validate` sees `basicAuth` with its password withheld;
-   * `prepare`, `start`, and `doctor` never see it: `open()` gets the
+   * `provision`, `prepare`, and `doctor` never see it: `launch()` gets the
    * resolved credentials.
    */
   readonly declared: EngineAppDeclaration & { readonly basicAuth?: undefined };
@@ -344,7 +342,7 @@ export interface EngineBasicAuth {
  * (`command`, `readyUrl`). Core checks `url`, `basicAuth`, `identity`, and
  * `environment`; every other field (a bundle id, a build path, a link base,
  * launch arguments, permissions) passes through unchecked, the engine's to
- * check in `validate` and read in `prepare` and `start`.
+ * check in `validate` and read in `provision` and `prepare`.
  */
 export interface EngineAppDeclaration {
   /** Base URL the target opens, as declared. */
@@ -411,12 +409,12 @@ export interface EngineDoctorCheck {
 // Provisioning and runtime lifecycle
 // =====================================================================
 
-/** Handed to every `dispose`. */
-export interface EngineDisposeOptions {
+/** Handed to every `close`. */
+export interface EngineCloseOptions {
   /** Aborts on cleanup timeout or a second Ctrl+C. */
   readonly signal: AbortSignal;
   /**
-   * The cleanup budget left when the dispose starts, in milliseconds: when
+   * The cleanup budget left when the close starts, in milliseconds: when
    * `signal` aborts at the latest, short of a second Ctrl+C. Core always
    * gives it; a caller with no budget of its own may leave it out.
    */
@@ -427,23 +425,23 @@ export interface EngineDisposeOptions {
    * connections and keep what the replacement resumes; missing or aborted,
    * clean up for good. It aborts when the permission is revoked (the run
    * ends, a second Ctrl+C, the parent process disconnects), so watch it
-   * until the dispose settles. It never cancels the cleanup itself, which
+   * until the close settles. It never cancels the cleanup itself, which
    * `signal` bounds.
    */
   readonly reuseSignal?: AbortSignal;
 }
 
-/** Teardown of a `prepare` result, a runtime, or an open handle. */
-export interface EngineDisposable {
+/** Teardown of a `provision` result, a runtime, or a launched handle. */
+export interface EngineClosable {
   /** Releases what it holds. `options.signal` aborts on cleanup timeout or a second Ctrl+C. */
-  dispose(options: EngineDisposeOptions): Promise<void>;
+  close(options: EngineCloseOptions): Promise<void>;
 }
 
-/** Handed to `prepare`, once per run and target in the orchestrator process. */
-export interface EnginePrepareOptions {
+/** Handed to `provision`, once per run and target in the orchestrator process. */
+export interface EngineProvisionOptions {
   /** Opaque run id, for a cloud provider's build names and sweep ledgers. */
   readonly runId: string;
-  /** The target being prepared, for a cloud provider's tags and logs. */
+  /** The target being provisioned, for a cloud provider's tags and logs. */
   readonly targetName: string;
   readonly app: EngineApp;
   /** Directory relative paths in options and `app` resolve against. */
@@ -458,48 +456,50 @@ export interface EnginePrepareOptions {
   readonly onEvent: (event: EngineNoticeEvent) => void;
 }
 
-/* Optional resources reserved before any runtime starts. */
-export interface EnginePrepareResult<Resource> extends Partial<EngineDisposable> {
+/** Optional resources reserved before any runtime is prepared. */
+export interface EngineProvisionResult<Resource> extends Partial<EngineClosable> {
   /** Omit for unreserved engines. Each entry is passed unchanged to one runtime at a time. */
   readonly resources?: readonly Resource[];
+  /** Most runtimes this target can run at once, a non-negative integer. The engine still enforces exclusivity on acquisition. */
+  readonly limit?: number;
 }
 
-/** Handed to `start` once per runtime. */
-export interface EngineStartOptions<Resource> {
+/** Handed to `prepare` once per runtime. */
+export interface EnginePrepareOptions<Resource> {
   readonly app: EngineApp;
   readonly projectRoot: string;
-  /** A reservation from `prepare`, if this engine needs one. */
+  /** A reservation from `provision`, if this engine needs one. */
   readonly resource?: Resource;
   /** The run asked for a visible surface (`--headed`). */
   readonly headed: boolean;
-  /** Aborts on interrupt and when the start exceeds the launch timeout. */
+  /** Aborts on interrupt and when preparing exceeds the launch timeout. */
   readonly signal: AbortSignal;
   /** One `notice`: a line of progress, streamed to the reporter. Keep secrets out of it. */
   readonly onEvent: (event: EngineNoticeEvent) => void;
 }
 
-/** Resources shared by the clients of one started engine. */
+/** Resources shared by the clients of one prepared engine. */
 export type EngineRuntime<Extension extends EngineExtension = EngineExtension, Options extends object = object> =
   Runtime<EngineSessionHandle<Extension>, Options>;
 
-interface Runtime<Handle, Options extends object> extends EngineDisposable {
+interface Runtime<Handle, Options extends object> extends EngineClosable {
   /**
-   * Opens one isolated client handle (a browser context, an app instance)
+   * Launches one isolated client handle (a browser context, an app instance)
    * with cookies, storage, and app data of its own, running beside any other
-   * this runtime has open. Throw `UNSUPPORTED_CAPABILITY` when there is no
+   * this runtime has launched. Throw `UNSUPPORTED_CAPABILITY` when there is no
    * room for another.
    */
-  open(options: EngineOpenOptions<Options>): Promise<Handle>;
+  launch(options: EngineLaunchOptions<Options>): Promise<Handle>;
 }
 
 // =====================================================================
 // Handle lifecycle & events
 // =====================================================================
 
-/** Handed to `EngineRuntime.open`. */
-export interface EngineOpenOptions<Options extends object = object> {
+/** Handed to `EngineRuntime.launch`. */
+export interface EngineLaunchOptions<Options extends object = object> {
   /** Settings for this client alone, as supplied to launch(). */
-  readonly options?: Options;
+  readonly profile?: Options;
   /** Opaque client identifier for external leases and recordings. */
   readonly id?: string;
   /**
@@ -514,18 +514,18 @@ export interface EngineOpenOptions<Options extends object = object> {
   readonly onTiming?: (phase: string, durationMs: number) => void;
   /** Unprompted events on this handle: what the app did, where it went, what failed. */
   readonly onEvent?: (event: EngineEvent) => void;
-  /** Aborts with the client, and when `open` exceeds the launch timeout. */
+  /** Aborts with the client, and when `launch` exceeds the launch timeout. */
   readonly signal: AbortSignal;
 }
 
-/** One line of progress, the one event `doctor`, `prepare`, and `start` report. */
+/** One line of progress, the one event `doctor`, `provision`, and `prepare` report. */
 export interface EngineNoticeEvent {
   readonly type: 'notice';
   /** One line. Keep secrets out of it. */
   readonly message: string;
 }
 
-/** One thing the app or the engine did on its own, reported through `EngineOpenOptions.onEvent`. */
+/** One thing the app or the engine did on its own, reported through `EngineLaunchOptions.onEvent`. */
 export type EngineEvent =
   | EngineNoticeEvent
   | ({
@@ -582,7 +582,7 @@ export type EngineEvent =
        * The downloaded file. Core writes it into the attempt's folder, a text
        * file redacted first. A file on disk can be handed over with
        * `openAsBlob` from `node:fs` without reading it into memory; keep such
-       * a file until the handle is disposed.
+       * a file until the handle is closed.
        */
       readonly data: Blob;
       /** The name the app suggested; core keeps only its extension, and only a known one. */
@@ -593,7 +593,7 @@ export type EngineEvent =
       /**
        * A screen for the trace: what a `locate` matched against, or one read
        * right after an action. Never an observation: its refs are not valid
-       * for `perform`. Only emitted when `traced` was set on `open`.
+       * for `perform`. Only emitted when `traced` was set on `launch`.
        */
       readonly snapshot: EngineSnapshot;
     }
@@ -761,14 +761,14 @@ export interface EngineScreen {
   readonly title: string;
   /** Where it is, as `EngineSnapshot.location` would say. */
   readonly location?: string;
-  /** A call that names no `screenId` goes to it. */
-  readonly focused: boolean;
-  /** `FIRST_SCREEN` names it. */
-  readonly first: boolean;
 }
 
-/** The first screen follows app restarts. Only a specific tab or window has a fixed id. */
-export type EngineScreenRef = { readonly first: true } | { readonly first: false; readonly id: string };
+/** Window roles belong to the listing. Closing the primary can leave other windows open. */
+export interface EngineScreenList {
+  readonly screens: readonly EngineScreen[];
+  readonly primaryId?: string | undefined;
+  readonly activeId?: string | undefined;
+}
 
 /** Names one screen. */
 export interface EngineScreenTarget {
@@ -783,7 +783,7 @@ export interface EngineScreenTarget {
  */
 export interface EngineScreens {
   /** The open screens, in the order they opened. */
-  list(call: EngineCall): Promise<readonly EngineScreen[]>;
+  list(call: EngineCall): Promise<EngineScreenList>;
   /** Makes a screen the focused one and brings it to the front. */
   focus(options: EngineScreenTarget, call: EngineCall): Promise<void>;
   /** Closes a screen; the engine focuses another when it was focused. */
@@ -866,7 +866,7 @@ export interface VideoFile {
    * extension. A file on disk can be handed over with
    * `openAsBlob(file, { type: 'video/webm' })` from `node:fs`, which the
    * harness streams to the attempt's folder without reading it into memory;
-   * keep such a file until the handle is disposed.
+   * keep such a file until the handle is closed.
    */
   readonly data: Blob;
   /** When the segment started recording, as an ISO timestamp. */
@@ -887,10 +887,9 @@ export interface VideoLink {
 // Engine extensions (in-process JS engines)
 // =====================================================================
 
-type ScreenHook<Members = Record<string, unknown>> = (screen: Screen, info: EngineScreenRef, step: EngineStepFactory) => Members;
+type ScreenHook<Members = Record<string, unknown>> = (screen: Screen, step: EngineStepFactory) => Members;
 type KeyboardHook<K extends Keyboard = Keyboard> = (
   core: Keyboard & { dismiss?(options?: ActionOptions): Promise<void> },
-  info: EngineScreenRef,
   step: EngineStepFactory,
 ) => K;
 
@@ -910,8 +909,7 @@ export interface EngineExtension {
   readonly metadata?: object;
   /**
    * Members copied onto each screen of the handle, built once per screen.
-   * `step` there is bound to that screen's `screenId`. The context's own
-   * screen gets `{ first: true }`. Resolve it at call time. Members cannot
+   * `step` there is bound to that screen's `screenId`. Members cannot
    * shadow core ones (`INVALID_CONFIG`). Use the handle's `navigate` and `back`
    * operations for navigation and the `keyboard` hook for custom keys.
    */

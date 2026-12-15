@@ -365,7 +365,7 @@ describe('observation', () => {
     }, 5_000)));
     await expect(h.handle.perform!(about.ref, { kind: 'tap' }, { ...operation(), timeoutMs: 2_000 })).rejects.toMatchObject({ code: 'ACTION_MAY_HAVE_COMMITTED' });
     expect(settled).toBe(false);
-    await h.handle.dispose(cleanup());
+    await h.handle.close(cleanup());
     await h.open();
     expect(settled).toBe(true);
   });

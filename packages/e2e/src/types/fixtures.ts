@@ -8,7 +8,7 @@ import type { Engine as CoreEngine } from '@e2e-dev/core/lib/engine/index';
 import type { targetAnnotation } from './project.ts';
 import type { TestContext } from './context.ts';
 import type { Agent, APIRequest, App, Screen } from '@e2e-dev/core/lib/types';
-import type { ContextBase, EngineContextOf, EnginePlatformOf, SupportsMultipleContexts } from '@e2e-dev/core';
+import type { ContextBase, EngineContextOf, EnginePlatformOf, EngineProfileOf, SupportsMultipleContexts } from '@e2e-dev/core';
 import type { ServiceValues } from './services.ts';
 
 /**
@@ -173,10 +173,10 @@ export type OmitEach<Worker, Names extends PropertyKey> = Worker extends unknown
 export type PickEach<Worker, Names extends PropertyKey> = Worker extends unknown ? Pick<Worker, Extract<Names | 'platform', keyof Worker>> : never;
 
 /** Project an automation context onto the three runner fixtures. */
-export type ContextFixtures<C extends ContextBase, Multiple extends boolean = true> = {
+export type ContextFixtures<C extends ContextBase, Multiple extends boolean = true, Profile extends object = never> = {
   readonly app: C['app'];
   readonly screen: C['screen'];
-  readonly context: C & (Multiple extends false ? Omit<TestContext, 'create'> : TestContext);
+  readonly context: C & (Multiple extends false ? Omit<TestContext, 'create'> : TestContext<string, object, Profile>);
 };
 
 /**
@@ -197,7 +197,7 @@ export type ConfigFixtures<Config, Half extends FixtureScope, Engine = ConfigEng
     ? { readonly platform: EnginePlatformOf<Engine> }
       & (Half extends 'worker' ? { readonly services: ConfigServices<Config> } : {})
       & (Half extends 'test'
-        ? ContextFixtures<EngineContextOf<Engine>, SupportsMultipleContexts<Engine>>
+        ? ContextFixtures<EngineContextOf<Engine>, SupportsMultipleContexts<Engine>, EngineProfileOf<Engine>>
         : {})
     : never;
 

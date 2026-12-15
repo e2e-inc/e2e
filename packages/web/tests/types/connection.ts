@@ -2,14 +2,19 @@
 import { launch, prepare } from '@e2e-dev/core';
 import { secrets } from 'e2e';
 import { web } from '../../src/engine.ts';
-import type { BrowserLease, BrowserProvider, CdpTarget, WebConnectOptions, WebInitScript, WebOptions } from '../../src/index.ts';
+import type { WebFixtures, BrowserLease, BrowserProvider, CdpTarget, WebConnectOptions, WebInitScript, WebOptions } from '../../src/index.ts';
 
-void launch(web(), { options: { viewport: null, locale: 'de-DE', timezoneId: 'Europe/Berlin' } });
-void launch(prepare(web()), { name: 'bob', options: { viewport: { width: 390, height: 844 } } });
+declare const webContext: WebFixtures['context'];
+void webContext.create({ profile: { locale: 'pl-PL' } });
+// @ts-expect-error a sibling shares the browser
+void webContext.create({ profile: { browser: 'firefox' } });
+
+void launch(web(), { profile: { viewport: null, locale: 'de-DE', timezoneId: 'Europe/Berlin' } });
+void launch(prepare(web()), { name: 'bob', profile: { viewport: { width: 390, height: 844 } } });
 // @ts-expect-error the shared browser is fixed by web()
-void launch(prepare(web()), { options: { browser: 'webkit' } });
+void launch(prepare(web()), { profile: { browser: 'webkit' } });
 // @ts-expect-error per-context viewport must include both dimensions
-void launch(web(), { options: { viewport: { width: 390 } } });
+void launch(web(), { profile: { viewport: { width: 390 } } });
 
 ({ cdpEndpoint: () => 'ws://localhost:9222', reconnectEndpoint: async (signal) => {
   signal.throwIfAborted();

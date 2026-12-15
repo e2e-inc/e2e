@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { defineEngine, type EnginePrepareOptions, type LocatorExpression } from '@e2e-dev/core/lib/engine/index';
+import { defineEngine, type EngineProvisionOptions, type LocatorExpression } from '@e2e-dev/core/lib/engine/index';
 import type { StepExecutor } from '@e2e-dev/core/lib/agent/executor';
 import type { SemanticNode } from '@e2e-dev/core/lib/engine/surface';
 import { assertValidReport } from '../helpers/report-schema.ts';
@@ -62,16 +62,16 @@ export default {
     name: 'hosted-fake',
     version: '1.0.0',
     platform: 'ios',
-    async start(options) {
+    async prepare(options) {
       options.onEvent({ type: 'notice', message: 'watch live at https://example.test/sessions/abc' });
       return {
-        open: async () => ({
+        launch: async () => ({
           async observe() { return { location: 'app://fake/Home', root: node, viewport: { width: 1280, height: 720 } }; },
           async locate() { return [node]; },
           openApp: async () => undefined,
-          dispose: async () => undefined,
+          close: async () => undefined,
         }),
-        dispose: async () => undefined,
+        close: async () => undefined,
       };
     },
   }) }],
@@ -92,20 +92,20 @@ export default {
     name: 'pool-fake',
     version: '1.0.0',
     platform: 'ios',
-    async prepare({ demand, onEvent }) {
+    async provision({ demand, onEvent }) {
       onEvent({ type: 'notice', message: 'prepared for ' + demand + ' workers' });
       return { resources: Array.from({ length: demand }, (_, slot) => ({ device: 'sim-' + slot })) };
     },
-    async start({ resource, onEvent }) {
+    async prepare({ resource, onEvent }) {
       onEvent({ type: 'notice', message: 'booted ' + JSON.stringify(resource) });
       return {
-        open: async () => ({
+        launch: async () => ({
           async observe() { return { location: 'app://fake/Home', root: node, viewport: { width: 1280, height: 720 } }; },
           async locate() { return [node]; },
           openApp: async () => undefined,
-          dispose: async () => undefined,
+          close: async () => undefined,
         }),
-        dispose: async () => undefined,
+        close: async () => undefined,
       };
     },
   }) }],
@@ -150,7 +150,7 @@ function toyEngine(
     ...(options.withPrepare === undefined
       ? {}
       : {
-          async prepare(prepareOptions: EnginePrepareOptions) {
+          async provision(prepareOptions: EngineProvisionOptions) {
             lifecycle.push('prepare');
             prepareOptions.onEvent({ type: 'notice', message: `provisioning toy devices for ${prepareOptions.targetName}` });
             if (options.withPrepare === 'fail') throw new Error('toolchain missing');
@@ -161,7 +161,7 @@ function toyEngine(
               // One device per worker: core hands worker n entry n.
               resources: [{ device: 'sim-a' }, { device: 'sim-b' }],
               // Releases what prepare acquired: after the last worker, on every exit path.
-              async dispose() {
+              async close() {
                 lifecycle.push('prepare.dispose');
                 if (options.withPrepare === 'hang-dispose') {
                   // Ignores its signal on purpose: the runner must not wait on it.
@@ -171,13 +171,13 @@ function toyEngine(
             };
           },
         }),
-    async start(startOptions) {
+    async prepare(startOptions) {
       lifecycle.push('start');
       booted = startOptions.resource?.device;
       // A fact that only exists once the worker is up: which device it got.
       startOptions.onEvent({ type: 'notice', message: `booted ${startOptions.resource?.device ?? 'no device'}` });
       return {
-        async open() {
+        async launch() {
           lifecycle.push('open');
           return {
             async observe() {
@@ -211,12 +211,12 @@ function toyEngine(
             async openApp() {
               lifecycle.push('restart');
             },
-            async dispose() {
+            async close() {
               lifecycle.push('close');
             },
           };
         },
-        async dispose() {
+        async close() {
           lifecycle.push('dispose');
         },
       };
@@ -318,7 +318,7 @@ describe('engine targets', () => {
     }
   });
 
-  it('prepares an engine once in the runner as a setup step before the plan, narrating through notice events', async () => {
+  it('provisions an engine once in the runner as a setup step before the plan, narrating through notice events', async () => {
     const toy = toyEngine({ withLocate: true, withPrepare: 'ok' });
     const project = createProject({ 'tests/screen.e2e.ts': DETERMINISTIC_SUITE });
     const notices: { target: string; message: string }[] = [];
@@ -363,7 +363,7 @@ describe('engine targets', () => {
       expect(notices).toEqual([
         { target: 'toy-sim', message: 'provisioning toy devices for toy-sim' },
         // The toy hands over two entries whatever demand asks, and the run says it uses one.
-        { target: 'toy-sim', message: 'engine toy-device prepared 2 resources for a demand of 1. Using the first 1' },
+        { target: 'toy-sim', message: 'engine toy-device provisioned 2 resources for a demand of 1. Using the first 1' },
         { target: 'toy-sim', message: 'worker 0: booted sim-a' },
       ]);
       expect(sequence.indexOf('notice:worker 0: booted sim-a')).toBeGreaterThan(sequence.indexOf('collected'));
@@ -495,7 +495,7 @@ describe('engine targets', () => {
     }
   });
 
-  it('abandons a prepare dispose that outlives the cleanup budget as a cleanup error instead of hanging the run', async () => {
+  it('abandons a reservation close that outlives the cleanup budget as a cleanup error instead of hanging the run', async () => {
     const toy = toyEngine({ withLocate: true, withPrepare: 'hang-dispose' });
     const project = createProject({ 'tests/screen.e2e.ts': DETERMINISTIC_SUITE });
     const errors: { code: string; phase: string | undefined }[] = [];

@@ -20,7 +20,7 @@ export interface OpenEngineSessionOptions {
   readonly onEvent?: (event: SessionEvent) => void;
   /** Redacts what the session names files with and tells `onEvent`; default none. */
   readonly redact?: (text: string) => string;
-  /** The app handed to `engine.start()`; default empty. */
+  /** The app handed to `engine.prepare()`; default empty. */
   readonly app?: EngineApp;
   /** Aborts the start and the open; default never. */
   readonly signal?: AbortSignal;
@@ -29,9 +29,9 @@ export interface OpenEngineSessionOptions {
 /** Starts `engine`'s worker and opens one session's handle on it. */
 export async function openEngineSession(engine: Engine, options: OpenEngineSessionOptions = {}): Promise<TargetSession> {
   const signal = options.signal ?? new AbortController().signal;
-  const worker = engine.start === undefined
-    ? { open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }
-    : await engine.start({ app: options.app ?? { declared: {} }, projectRoot: process.cwd(), headed: false, signal, onEvent: () => undefined });
+  const worker = engine.prepare === undefined
+    ? { launch: async () => ({ close: async () => undefined }), close: async () => undefined }
+    : await engine.prepare({ app: options.app ?? { declared: {} }, projectRoot: process.cwd(), headed: false, signal, onEvent: () => undefined });
   const { session, open } = createHandleSession({
     engine,
     targetName: options.targetName ?? 'fake',

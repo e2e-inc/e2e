@@ -79,7 +79,7 @@ async function start(options: WebOptions): Promise<Harness> {
     valueOf: async (expression) => (await one(expression)).value,
     close: async () => {
       await opened.close();
-      await worker.dispose({ signal: AbortSignal.timeout(30_000) });
+      await worker.close({ signal: AbortSignal.timeout(30_000) });
       await page.close();
     },
   };

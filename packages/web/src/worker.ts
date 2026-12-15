@@ -13,13 +13,13 @@ import {
   EngineError,
   raceAbort,
   type EngineApp,
-  type EngineDisposeOptions,
+  type EngineCloseOptions,
   type EngineDoctorCheck,
   type EngineDoctorOptions,
-  type EngineOpenOptions,
+  type EngineLaunchOptions,
+  type EngineProvisionOptions,
+  type EngineProvisionResult,
   type EnginePrepareOptions,
-  type EnginePrepareResult,
-  type EngineStartOptions,
   type EngineRuntime,
   type ViewportSize,
 } from '@e2e-dev/core/engine';
@@ -37,14 +37,6 @@ import { PlaywrightSurface } from './surface.ts';
 import { cancelled, DEFAULT_VIEWPORT, message, translatePwError } from './support.ts';
 import type { WebExtension } from './fixtures.ts';
 import { webmcpLaunch } from './webmcp.ts';
-
-/** The handles open in this process, per `web()` call's settings, oldest first: what `surfaceOf(engine)` reads. */
-const liveHandles = new WeakMap<WebSettings, Set<PlaywrightSurface>>();
-
-/** The handles of `settings` open in this process, oldest first. */
-export function openHandles(settings: WebSettings): readonly PlaywrightSurface[] {
-  return [...(liveHandles.get(settings) ?? [])];
-}
 
 /** Browser launch budget when the harness's own is not otherwise expressed. */
 const BROWSER_LAUNCH_TIMEOUT_MS = 60_000;
@@ -83,7 +75,7 @@ export function webSettings(options: WebOptions, provider: BrowserProvider | und
     provider,
     connect: options.connect,
     chromiumSandbox: options.chromiumSandbox ?? defaultChromiumSandbox(),
-    launch: options.webmcp === true ? webmcpLaunch(browserName) : {},
+    launch: options.webMcp === true ? webmcpLaunch(browserName) : {},
     viewport: options.viewport === undefined ? DEFAULT_VIEWPORT : options.viewport,
     deviceScaleFactor: options.deviceScaleFactor,
     screencast: options.screencast ?? {},
@@ -106,7 +98,7 @@ export function webSettings(options: WebOptions, provider: BrowserProvider | und
  * never by a launch budget. Init scripts are read first so a missing file
  * fails the run before any worker starts.
  */
-export async function prepareWeb(settings: WebSettings, options: EnginePrepareOptions): Promise<EnginePrepareResult<WebResource>> {
+export async function prepareWeb(settings: WebSettings, options: EngineProvisionOptions): Promise<EngineProvisionResult<WebResource>> {
   await new ConfiguredInitScripts(settings.initScripts).load(options.projectRoot);
   if (settings.provider !== undefined) return prepareLeases(settings.provider, options);
   if (settings.connect === undefined) {
@@ -116,7 +108,7 @@ export async function prepareWeb(settings: WebSettings, options: EnginePrepareOp
 }
 
 /**
- * The checks of `e2e doctor`: the init scripts `prepare` reads, and the
+ * The checks of `e2e doctor`: the init scripts `provision` reads, and the
  * browser, which only a local launch needs on this machine.
  */
 export async function doctorWeb(settings: WebSettings, options: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]> {
@@ -159,7 +151,7 @@ export class WebWorker implements EngineRuntime<WebExtension, WebLaunchOptions> 
   private readonly members = new Set<PlaywrightSurface>();
   private disposed = false;
 
-  private constructor(readonly settings: WebSettings, options: EngineStartOptions<unknown>) {
+  private constructor(readonly settings: WebSettings, options: EnginePrepareOptions<unknown>) {
     this.app = options.app;
     this.projectRoot = options.projectRoot;
     this.headed = options.headed;
@@ -175,7 +167,7 @@ export class WebWorker implements EngineRuntime<WebExtension, WebLaunchOptions> 
    * read throws only after the launch settles, and the worker closes what
    * it launched before the failure is thrown, unless the start was cancelled.
    */
-  static async start(settings: WebSettings, options: EngineStartOptions<unknown>): Promise<WebWorker> {
+  static async start(settings: WebSettings, options: EnginePrepareOptions<unknown>): Promise<WebWorker> {
     const worker = new WebWorker(settings, options);
     const settled = await Promise.allSettled([
       worker.initScripts.load(options.projectRoot),
@@ -184,7 +176,7 @@ export class WebWorker implements EngineRuntime<WebExtension, WebLaunchOptions> 
     const failed = settled.find((outcome) => outcome.status === 'rejected');
     if (failed !== undefined) {
       // A cancelled start returns at once: a connect still pending never settles for the close to wait on.
-      await raceAbort(worker.dispose({ signal: AbortSignal.timeout(BROWSER_LAUNCH_TIMEOUT_MS) }), options.signal, 'closing the browser').catch(() => undefined);
+      await raceAbort(worker.close({ signal: AbortSignal.timeout(BROWSER_LAUNCH_TIMEOUT_MS) }), options.signal, 'closing the browser').catch(() => undefined);
       throw failed.reason;
     }
     return worker;
@@ -196,18 +188,15 @@ export class WebWorker implements EngineRuntime<WebExtension, WebLaunchOptions> 
   }
 
   /** Opens one isolated handle: a browser context of its own on the shared browser, or a persistent context of its own. */
-  async open(options: EngineOpenOptions<WebLaunchOptions>): Promise<PlaywrightSurface> {
+  async launch(options: EngineLaunchOptions<WebLaunchOptions>): Promise<PlaywrightSurface> {
     if (this.disposed) throw new EngineError('INVALID_STATE', 'the worker was disposed', { retryable: false });
     const handle = await PlaywrightSurface.open(this, options);
     // A dispose that ran while this opened did not see the handle: close it here, with its context and browser.
     if (this.disposed) {
-      await handle.dispose({ signal: AbortSignal.timeout(BROWSER_LAUNCH_TIMEOUT_MS) }).catch(() => undefined);
+      await handle.close({ signal: AbortSignal.timeout(BROWSER_LAUNCH_TIMEOUT_MS) }).catch(() => undefined);
       throw new EngineError('INVALID_STATE', 'the worker was disposed while a handle opened', { retryable: false });
     }
     this.handles.add(handle);
-    let live = liveHandles.get(this.settings);
-    if (live === undefined) liveHandles.set(this.settings, (live = new Set()));
-    live.add(handle);
     return handle;
   }
 
@@ -228,7 +217,6 @@ export class WebWorker implements EngineRuntime<WebExtension, WebLaunchOptions> 
   forget(handle: PlaywrightSurface): void {
     this.members.delete(handle);
     this.handles.delete(handle);
-    liveHandles.get(this.settings)?.delete(handle);
   }
 
   /** Whether a handle of this worker that began before `handle`, opening or open, is still there beside it. */
@@ -243,10 +231,10 @@ export class WebWorker implements EngineRuntime<WebExtension, WebLaunchOptions> 
    * whatever the earlier ones did, and the first failure reported once all
    * ran. A billed browser outlives a failed recording flush otherwise.
    */
-  async dispose(options: EngineDisposeOptions): Promise<void> {
+  async close(options: EngineCloseOptions): Promise<void> {
     this.disposed = true;
     const tasks = [
-      ...[...this.handles].map((handle) => () => handle.dispose({ signal: options.signal })),
+      ...[...this.handles].map((handle) => () => handle.close({ signal: options.signal })),
       () => raceAbort(this.connection.dispose(), options.signal, 'closing the browser'),
       async () => this.leases?.dispose(options),
     ];

@@ -42,7 +42,7 @@ describe('app permissions', () => {
 
   async function shutdown(booted: Booted): Promise<void> {
     await booted.opened.close();
-    await booted.worker.dispose({ signal: AbortSignal.timeout(30_000) });
+    await booted.worker.close({ signal: AbortSignal.timeout(30_000) });
   }
 
   /** Opens the app and copies `text` through the async clipboard, reading it back: the text, or the error the page got. */

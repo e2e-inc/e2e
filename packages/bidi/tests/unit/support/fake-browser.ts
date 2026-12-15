@@ -1,6 +1,6 @@
 /** A browser the surface drives over a connection nothing real is behind: each test answers the commands it cares about. */
 
-import type { EngineCall, EngineEvent, EngineOpenOptions, EngineStartOptions } from '@e2e-dev/core/engine';
+import type { EngineCall, EngineEvent, EngineLaunchOptions, EnginePrepareOptions } from '@e2e-dev/core/engine';
 import { vi } from 'vitest';
 import { launchBrowser, type LaunchedBrowser } from '../../../src/launch/launch.ts';
 import { resolveOptions, type BidiOptions } from '../../../src/options.ts';
@@ -85,7 +85,7 @@ export function deferred<T>() {
 }
 
 export const signal = new AbortController().signal;
-const startOptions: EngineStartOptions<undefined> = { projectRoot: process.cwd(), app: { declared: {}, base: { origin: 'http://localhost', href: 'http://localhost/', basePath: '/' } }, headed: false, signal, onEvent: () => undefined };
+const startOptions: EnginePrepareOptions<undefined> = { projectRoot: process.cwd(), app: { declared: {}, base: { origin: 'http://localhost', href: 'http://localhost/', basePath: '/' } }, headed: false, signal, onEvent: () => undefined };
 export const operation = (timeoutMs = 5_000, screenId?: string): EngineCall => ({ signal, timeoutMs, origin: 'test', ...(screenId === undefined ? {} : { screenId }) });
 export const cleanup = { signal };
 
@@ -96,7 +96,7 @@ export interface Heard {
 }
 
 /** Open options that keep what the handle reports in `heard`. */
-export function listening(heard: Heard = { events: [], errors: [] }, extra: Partial<EngineOpenOptions> = {}): EngineOpenOptions & { readonly heard: Heard } {
+export function listening(heard: Heard = { events: [], errors: [] }, extra: Partial<EngineLaunchOptions> = {}): EngineLaunchOptions & { readonly heard: Heard } {
   return { signal, onEvent: (event) => (event.type === 'error' ? heard.errors.push(event.error) : heard.events.push(event)), ...extra, heard };
 }
 
@@ -107,13 +107,13 @@ export async function startedWorker(fake: ReturnType<typeof fakeBrowser>, option
 }
 
 /** A handle open on a worker started on the fake, with what it reports kept in `heard`. */
-export async function started(fake: ReturnType<typeof fakeBrowser>, options: BidiOptions = {}, open: EngineOpenOptions = listening()): Promise<BidiSurface> {
+export async function started(fake: ReturnType<typeof fakeBrowser>, options: BidiOptions = {}, open: EngineLaunchOptions = listening()): Promise<BidiSurface> {
   const worker = await startedWorker(fake, options);
   return await withTab(worker, open);
 }
 
 /** A surface with one tab ready for input. */
-export async function withTab(worker: BidiWorker, open: EngineOpenOptions = listening()): Promise<BidiSurface> {
+export async function withTab(worker: BidiWorker, open: EngineLaunchOptions = listening()): Promise<BidiSurface> {
   const surface = await worker.openSurface(open);
   await surface.openTab(operation());
   return surface;

@@ -8,7 +8,7 @@ describe('prepared engine ownership', () => {
     let acquired = false;
     const runtime = prepare(defineEngine({
       name: 'local', platform: 'local', version: '1',
-      prepare: async () => { acquired = true; return {}; },
+      provision: async () => { acquired = true; return {}; },
     }));
     const opening = expect(launch(runtime)).rejects.toMatchObject({ code: 'CANCELLED' });
     await runtime.close();
@@ -20,7 +20,7 @@ describe('prepared engine ownership', () => {
     let prepared = false;
     const engine = defineEngine({
       name: 'local', platform: 'local', version: '1',
-      prepare: async () => { prepared = true; return {}; },
+      provision: async () => { prepared = true; return {}; },
     });
     await expect(launch(engine, { timeout: 2 ** 31 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(prepared).toBe(false);
@@ -35,12 +35,12 @@ describe('prepared engine ownership', () => {
     const args = ['original'];
     const engine = defineEngine({
       name: 'local', platform: 'local', version: '1',
-      start: async ({ app }) => ({
-        open: async () => {
+      prepare: async ({ app }) => ({
+        launch: async () => {
           expect(app.declared['launchArguments']).toEqual(['original']);
-          return { dispose: async () => undefined };
+          return { close: async () => undefined };
         },
-        dispose: async () => undefined,
+        close: async () => undefined,
       }),
     });
     await using runtime = prepare(engine, { app: { launchArguments: args }, agents: { optional: undefined } });
@@ -55,13 +55,13 @@ describe('prepared engine ownership', () => {
     let opens = 0;
     await using runtime = prepare(defineEngine({
       name: 'local', platform: 'local', version: '1',
-      start: async () => ({
-        open: async () => {
+      prepare: async () => ({
+        launch: async () => {
           opens++;
           if (opens === 1) await resume.promise;
-          return { dispose: async () => disposed.open() };
+          return { close: async () => disposed.open() };
         },
-        dispose: async () => undefined,
+        close: async () => undefined,
       }),
     }), { timeout: 100 });
     try {
@@ -77,12 +77,12 @@ describe('prepared engine ownership', () => {
   it('reports disposal failure for a rejected handle and refuses further launches', async () => {
     const runtime = prepare(defineEngine({
       name: 'local', platform: 'local', version: '1',
-      start: async () => ({
-        open: async () => ({
+      prepare: async () => ({
+        launch: async () => ({
           measureViewportIntersection: async () => ({ intersects: true }),
-          dispose: async () => { throw new Error('rejected handle leaked'); },
+          close: async () => { throw new Error('rejected handle leaked'); },
         }),
-        dispose: async () => undefined,
+        close: async () => undefined,
       }),
     }));
     await expect(launch(runtime)).rejects.toThrow(/locate/u);
@@ -101,15 +101,15 @@ describe('prepared engine ownership', () => {
     };
     const runtime = prepare(defineEngine({
       name: 'local', platform: 'local', version: '1',
-      prepare: async () => ({ dispose: async () => { closed.push('reservation'); } }),
-      start: async () => {
+      provision: async () => ({ close: async () => { closed.push('reservation'); } }),
+      prepare: async () => {
         if (stage === 'start') await block();
         return {
-          open: async () => {
+          launch: async () => {
             await block();
-            return { dispose: async () => { closed.push('handle'); disposed.open(); } };
+            return { close: async () => { closed.push('handle'); disposed.open(); } };
           },
-          dispose: async () => {
+          close: async () => {
             closed.push('runtime');
             if (stage === 'start') disposed.open();
           },

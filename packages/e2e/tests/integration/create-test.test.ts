@@ -54,7 +54,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const STUB_START = 'async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined })';
+const STUB_PREPARE = 'async () => ({ launch: async () => ({ close: async () => undefined }), close: async () => undefined })';
 
 describe('createTest', () => {
   it('returns a test API tied to the config with chaining helpers', () => {
@@ -62,7 +62,7 @@ describe('createTest', () => {
       name: 'local',
       version: '1.0.0',
       platform: 'test',
-      start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
+      prepare: async () => ({ launch: async () => ({ close: async () => undefined }), close: async () => undefined }),
     });
     const config = defineConfig({ targets: [{ name: 'local', engine }] });
     const created = createTest(config);
@@ -89,7 +89,7 @@ appendFileSync(${JSON.stringify(countFile)}, \`\${process.pid}\\n\`);
 export default defineConfig({
   targets: [{
     name: 'local',
-    engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: ${STUB_START} }),
+    engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', prepare: ${STUB_PREPARE} }),
   }],
 });
 `,
@@ -139,7 +139,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'local',
-    engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: ${STUB_START} }),
+    engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', prepare: ${STUB_PREPARE} }),
   }],
 });
 `,
@@ -235,7 +235,7 @@ defineSharedTest('file c');
     linkWorkspacePackages(dir, 'e2e', 'core');
     write({
       'e2e.config.mjs': `import { defineEngine } from 'e2e/engine';
-export default { targets: [{ engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: ${STUB_START} }) }] };
+export default { targets: [{ engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', prepare: ${STUB_PREPARE} }) }] };
 `,
       'tests/example.e2e.ts': `import { createTest } from 'e2e';
 import config from '../e2e.config.mjs';
@@ -274,7 +274,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'local',
-    engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: ${STUB_START} }),
+    engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', prepare: ${STUB_PREPARE} }),
   }],
 });
 `,
@@ -313,7 +313,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'local',
-    engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: ${STUB_START} }),
+    engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', prepare: ${STUB_PREPARE} }),
   }],
 });
 `,
@@ -345,7 +345,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'default',
-    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', start: ${STUB_START} }),
+    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', prepare: ${STUB_PREPARE} }),
   }],
 });
 `,
@@ -355,7 +355,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'other',
-    engine: defineEngine({ name: 'other', version: '1.0.0', platform: 'other-test', start: ${STUB_START} }),
+    engine: defineEngine({ name: 'other', version: '1.0.0', platform: 'other-test', prepare: ${STUB_PREPARE} }),
   }],
 });
 `,
@@ -393,7 +393,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'default',
-    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', start: ${STUB_START} }),
+    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', prepare: ${STUB_PREPARE} }),
   }],
 });
 `,
@@ -403,7 +403,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'other',
-    engine: defineEngine({ name: 'other', version: '1.0.0', platform: 'other-test', start: ${STUB_START} }),
+    engine: defineEngine({ name: 'other', version: '1.0.0', platform: 'other-test', prepare: ${STUB_PREPARE} }),
   }],
 });
 `,
@@ -444,7 +444,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: ${JSON.stringify(name)},
-    engine: defineEngine({ name: ${JSON.stringify(name)}, version: '1.0.0', platform: 'test', start: ${STUB_START} }),
+    engine: defineEngine({ name: ${JSON.stringify(name)}, version: '1.0.0', platform: 'test', prepare: ${STUB_PREPARE} }),
   }],
 });
 `;
@@ -488,7 +488,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: ${JSON.stringify(name)},
-    engine: defineEngine({ name: ${JSON.stringify(name)}, version: '1.0.0', platform: 'test', start: ${STUB_START} }),
+    engine: defineEngine({ name: ${JSON.stringify(name)}, version: '1.0.0', platform: 'test', prepare: ${STUB_PREPARE} }),
   }],
 });
 `;
@@ -613,7 +613,7 @@ export default defineConfig({
       name: ${JSON.stringify(name)},
       version: '1.0.0',
       platform: 'test',
-      start: ${STUB_START},
+      prepare: ${STUB_PREPARE},
     }),
   }],
 });

@@ -1,4 +1,4 @@
-/** Local, discovered and leased devices all pass from `prepare` to `start` as a `MobileResource`. */
+/** Local, discovered and leased devices all pass from `provision` to `prepare` as a `MobileResource`. */
 
 import type { createAgentDeviceClient } from 'agent-device';
 import { obj } from './objects.ts';
@@ -46,7 +46,7 @@ export interface SlotBinding {
    * sessions across worker replacement and to find the lease for `record`.
    */
   readonly leaseId?: string | undefined;
-  /** The agent-device session the slot warmed under, once `prepare` named it; the worker resumes that session. */
+  /** The agent-device session the slot warmed under, once `provision` named it; the worker resumes that session. */
   readonly session?: string | undefined;
 }
 
@@ -64,7 +64,7 @@ export interface MobileResource {
   readonly reservedDevices?: readonly string[] | undefined;
 }
 
-/** What a target's `prepare` binds devices with, in the vocabulary a provider's request speaks. */
+/** What a target's `provision` binds devices with, in the vocabulary a provider's request speaks. */
 export interface PoolPrepareInfo {
   readonly runId: string;
   readonly targetName: string;

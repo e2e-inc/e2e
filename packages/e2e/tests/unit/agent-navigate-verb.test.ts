@@ -36,7 +36,7 @@ async function runNavigate(options: RunNavigateOptions) {
     version: '1',
     platform: options.pinned ? 'ios' : 'web',
     ...(options.pinned ? { validate: (app) => (typeof app['bundleId'] === 'string' ? { appIdentity: app['bundleId'] } : undefined) } : {}),
-    start: startWith({
+    prepare: startWith({
       observe: async () => snapshot([]),
       navigate: async ({ url }) => { navigated.push(options.resolve === undefined ? url : options.resolve(url)); },
       ...(options.pinned ? { openApp: async () => undefined } : {}),

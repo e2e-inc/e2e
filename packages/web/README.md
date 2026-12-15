@@ -52,8 +52,8 @@ app options are `INVALID_CONFIG`. Browser options:
 such as `de-DE` and `Europe/Berlin`), `colorScheme` and `reducedMotion` (the
 `prefers-color-scheme` and `prefers-reduced-motion` every page reports, from
 first paint; `context.emulateMedia` changes them in a test), `initScripts` (scripts every document
-runs before the page's own), `webmcp` (`true` launches Chromium or Firefox with
-WebMCP on, for `context.webmcp`), and
+runs before the page's own), `webMcp` (`true` launches Chromium or Firefox with
+WebMCP on, for `screen.webMcp`), and
 `connect` — attach to a remote browser over CDP instead of launching a local
 one.
 
@@ -118,7 +118,8 @@ engine: web({
 
 The engine adds browser members to `context`, flat: routes, cookies, dialogs,
 downloads, the page clock (`context.clock`), plus
-`expect(screen).toHaveURL()` and `toHaveTitle()` and `toHaveClass()`.
+`expect(screen).toHaveURL()`, `expect(screen).toHaveTitle()`, and
+`expect(locator).toHaveClass()`.
 Navigation (`navigate`, `reload`, `back`, `forward`), the keyboard and mouse,
 CSS and XPath selectors, and frames are on the screen: `screen.keyboard`,
 `screen.mouse`, `screen.locator()`, and `screen.frameLocator()`. Import `test` from this package to have it typed; it is

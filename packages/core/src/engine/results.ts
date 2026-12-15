@@ -7,7 +7,7 @@ import { EngineError, KNOWN_LOCATOR_ACTION_KINDS, POINTER_ACTION_KINDS } from '.
 import type { Engine, EngineExtension, EngineSessionHandle, EngineStepFactory, EngineStorageData } from './index.ts';
 import type { ViewportIntersection } from './surface.ts';
 
-const ENGINE_FUNCTIONS = ['validate', 'doctor', 'replayProfile', 'capacity', 'prepare', 'start'] as const;
+const ENGINE_FUNCTIONS = ['validate', 'doctor', 'replayProfile', 'provision', 'prepare'] as const;
 
 /** Why an object is not an `Engine`, or undefined when it is one. */
 export function engineProblem(value: object): string | undefined {
@@ -96,8 +96,8 @@ export function withScreenSteps(extension: EngineExtension, wrap: (step: EngineS
     get app() {
       return extension.app;
     },
-    screen: screen === undefined ? undefined : (shown, info, step) => screen.call(extension, shown, info, wrap(step)),
-    keyboard: keyboard === undefined ? undefined : (core, info, step) => keyboard.call(extension, core, info, wrap(step)),
+    screen: screen === undefined ? undefined : (shown, step) => screen.call(extension, shown, wrap(step)),
+    keyboard: keyboard === undefined ? undefined : (core, step) => keyboard.call(extension, core, wrap(step)),
   };
   return forwarded as EngineExtension;
 }

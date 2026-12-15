@@ -95,7 +95,7 @@ describe('readThroughNavigation', () => {
   });
 
   afterAll(async () => {
-    await worker?.dispose({ signal: AbortSignal.timeout(10_000) });
+    await worker?.close({ signal: AbortSignal.timeout(10_000) });
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });

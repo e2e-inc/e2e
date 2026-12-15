@@ -70,7 +70,7 @@ export interface WorkerBootstrap {
   readonly workerSlot: number;
   /**
    * This worker's entry of what the target's engine prepared
-   * (`EnginePrepareResult.resources`), handed to `Engine.start` as it is;
+   * (`EngineProvisionResult.resources`), handed to `Engine.start` as it is;
    * absent when the engine prepared none.
    */
   readonly worker?: unknown;

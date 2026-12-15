@@ -1,22 +1,22 @@
 import { EngineError } from './contract.ts';
-import type { EngineDisposeOptions } from './index.ts';
+import type { EngineCloseOptions } from './index.ts';
 
 /**
- * A value a handle drives until the handle is disposed: `value` throws
- * `INVALID_STATE` from the first dispose on, so a stale handle never
+ * A value a handle drives until the handle is closed: `value` throws
+ * `INVALID_STATE` from the first close on, so a stale handle never
  * reaches a surface the worker hands to the next one.
  */
 export interface RevocableHandle<T> {
-  /** The value, until the handle is disposed. */
+  /** The value, until the handle is closed. */
   readonly value: T;
   /** The value while the handle is open, else undefined: for a step label, which must not throw. */
   readonly current: T | undefined;
-  /** Revokes the value and runs `close` once; every later call shares that first disposal. */
-  dispose(options: EngineDisposeOptions): Promise<void>;
+  /** Revokes the value and runs `release` once; every later call shares that first close. */
+  close(options: EngineCloseOptions): Promise<void>;
 }
 
-/** Wraps `value` so a handle stops reaching it once disposed; `close` releases it once and must not await `handle.dispose()`. */
-export function revocableHandle<T>(value: T, close: (options: EngineDisposeOptions) => Promise<void>, what = 'handle'): RevocableHandle<T> {
+/** Wraps `value` so a handle stops reaching it once closed; `release` releases it once and must not await `handle.close()`. */
+export function revocableHandle<T>(value: T, release: (options: EngineCloseOptions) => Promise<void>, what = 'handle'): RevocableHandle<T> {
   let held: T | undefined = value;
   let disposal: Promise<void> | undefined;
   return {
@@ -27,10 +27,10 @@ export function revocableHandle<T>(value: T, close: (options: EngineDisposeOptio
     get current(): T | undefined {
       return held;
     },
-    dispose(options) {
+    close(options) {
       if (disposal === undefined) {
         held = undefined;
-        // Published before calling `close` so a reentrant dispose or synchronous throw still shares this one disposal.
+        // Published before calling `release` so a reentrant close or synchronous throw still shares this one disposal.
         let resolve!: (value: void | PromiseLike<void>) => void;
         let reject!: (cause: unknown) => void;
         disposal = new Promise<void>((res, rej) => {
@@ -38,8 +38,8 @@ export function revocableHandle<T>(value: T, close: (options: EngineDisposeOptio
           reject = rej;
         });
         try {
-          // Resolve directly so returning `handle.dispose(options)` triggers Promise self-resolution rejection instead of deadlocking.
-          resolve(close(options));
+          // Resolve directly so returning `handle.close(options)` triggers Promise self-resolution rejection instead of deadlocking.
+          resolve(release(options));
         } catch (cause) {
           reject(cause);
         }

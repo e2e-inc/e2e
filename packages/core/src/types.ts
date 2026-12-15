@@ -541,20 +541,11 @@ export interface SwipePathOptions {
 }
 
 /**
- * The queries and input of a screen, without what drives the whole screen
- * (`ScreenLifecycleMember`): what a frame scope (`scopeScreen`) is, and what
- * an engine's `extend` builds its members over.
+ * The lazy queries a screen, a locator, and a scope inside a screen
+ * (`scopeScreen`, a frame) share. Nothing here acts on the whole screen, so
+ * a locator or a frame built on it has no member that could.
  */
-export type ScreenScope = Omit<Screen, ScreenLifecycleMember>;
-
-/** The members of a screen that drive the whole screen, which a locator and a frame scope leave out. */
-export type ScreenLifecycleMember = 'screenshot' | 'startRecording' | 'stopRecording' | 'navigate' | 'back';
-
-export interface Screen {
-  /** Opens a URL or path on this screen, or a deep link on mobile. Rejects with UNSUPPORTED_CAPABILITY on engines without navigation. */
-  navigate(url: string, options?: ActionOptions): Promise<void>;
-  /** Goes back once, using the action timeout. Rejects with UNSUPPORTED_CAPABILITY where unavailable. */
-  back(options?: ActionOptions): Promise<void>;
+export interface ScreenQueries {
   /** Creates a lazy role query. An alias such as `img` is rewritten to its role. */
   getByRole(role: Role | RoleAlias, options?: RoleOptions): Locator;
   /** Creates a lazy role query narrowed to an accessible name: `getByRole('button', 'Sign in')`. */
@@ -569,6 +560,22 @@ export interface Screen {
   getByDisplayValue(value: TextMatch, options?: TextMatchOptions): Locator;
   /** Creates a lazy test-id query: a string matches the whole id, case-sensitive; a RegExp tests it. An engine may also match an id without its platform's namespacing. */
   getByTestId(id: TextMatch, options?: { visible?: boolean }): Locator;
+}
+
+/**
+ * The queries and input of a screen, without what drives the whole screen
+ * (`ScreenLifecycleMember`): what an engine's `extend` builds its members over.
+ */
+export type ScreenScope = Omit<Screen, ScreenLifecycleMember>;
+
+/** The members of a screen that drive the whole screen, which `ScreenScope` leaves out. */
+export type ScreenLifecycleMember = 'screenshot' | 'startRecording' | 'stopRecording' | 'navigate' | 'back';
+
+export interface Screen extends ScreenQueries {
+  /** Opens a URL or path on this screen, or a deep link on mobile. Rejects with UNSUPPORTED_CAPABILITY on engines without navigation. */
+  navigate(url: string, options?: ActionOptions): Promise<void>;
+  /** Goes back once, using the action timeout. Rejects with UNSUPPORTED_CAPABILITY where unavailable. */
+  back(options?: ActionOptions): Promise<void>;
   /** Taps a viewport point, in pixels or percentages, with no node behind it. */
   tapAt(point: ScreenPoint, options?: ActionOptions): Promise<void>;
   /** Double-taps a viewport point, in pixels or percentages, with no node behind it. */
@@ -576,22 +583,17 @@ export interface Screen {
   /** Performs a viewport-level swipe: in a direction, or along a path from one point to another. */
   swipe(options: SwipeOptions | SwipePathOptions): Promise<void>;
   /**
-   * Scrolls until a locator resolves visibly or times out: the viewport on
-   * `screen`, the node itself on a locator. `momentum` is the stride of each
-   * step, `slow` unless told otherwise.
+   * Scrolls the viewport until a locator resolves visibly or times out.
+   * `momentum` is the stride of each step, `slow` unless told otherwise.
    */
   scrollUntilVisible(
     target: Locator,
     options?: { direction?: ScrollDirection; momentum?: Momentum; timeout?: number },
   ): Promise<void>;
   /**
-   * Scrolls a container to an edge, as far as it goes: on `screen` the
-   * screen's main scrolling content, else the content under its center; on
-   * a locator the node, or its nearest ancestor that scrolls along that axis
-   * (on a device, whatever scrolls under a drag inside the node's box, so
-   * locate the list, not a row). Resolves at
-   * once when it is there already or nothing scrolls. `timeout` bounds the
-   * whole scroll.
+   * Scrolls the screen's main scrolling content to an edge, as far as it
+   * goes, else the content under its center. Resolves at once when it is
+   * there already or nothing scrolls. `timeout` bounds the whole scroll.
    */
   scrollTo(edge: ScrollEdge, options?: ActionOptions): Promise<void>;
   /**
@@ -618,8 +620,8 @@ export interface Screen {
    * Captures a redacted evidence screenshot and returns its absolute path:
    * the viewport, the whole page with `fullPage`, or the part `clip` keeps.
    */
-  screenshot(label?: string, options?: AppScreenshotOptions): Promise<string>;
-  screenshot(options: AppScreenshotOptions): Promise<string>;
+  screenshot(label?: string, options?: ScreenScreenshotOptions): Promise<string>;
+  screenshot(options: ScreenScreenshotOptions): Promise<string>;
   /**
    * Records the active tab or window until `stopRecording`. All screens in a
    * context share one recorder. Set `{ video: 'off' }` on the test to use it.
@@ -728,7 +730,7 @@ export interface ScreenMatcher {
   url?: string | RegExp;
 }
 
-export interface Locator extends Omit<Screen, 'tree' | 'debug' | 'pause' | 'keyboard' | ScreenLifecycleMember> {
+export interface Locator extends ScreenQueries {
   /** Taps exactly one matching actionable node, `count` times in a row; with `position`, taps that point of its box once it is in view, with no other actionability check. */
   tap(options?: TapOptions): Promise<void>;
   /** Alias of tap. */
@@ -773,6 +775,22 @@ export interface Locator extends Omit<Screen, 'tree' | 'debug' | 'pause' | 'keyb
   scrollIntoView(options?: ActionOptions): Promise<void>;
   /** Performs a swipe scoped to exactly one node. */
   swipe(options: SwipeOptions & ActionOptions): Promise<void>;
+  /**
+   * Swipes this node until `target` resolves visibly or times out, so a
+   * scroll container pages without the pointer hovering it first.
+   * `momentum` is the stride of each step, `slow` unless told otherwise.
+   */
+  scrollUntilVisible(
+    target: Locator,
+    options?: { direction?: ScrollDirection; momentum?: Momentum; timeout?: number },
+  ): Promise<void>;
+  /**
+   * Scrolls this node to an edge, as far as it goes, or its nearest ancestor
+   * that scrolls along that axis (on a device, whatever scrolls under a drag
+   * inside the node's box, so locate the list, not a row). Resolves at once
+   * when it is there already or nothing scrolls. `timeout` bounds the whole scroll.
+   */
+  scrollTo(edge: ScrollEdge, options?: ActionOptions): Promise<void>;
   /** Reads normalized text once a match exists, without retrying for a particular value. */
   textContent(): Promise<string | null>;
   /** Reads the current input value; throws `ACTION_FAILED` on a node with no value, such as a heading. */
@@ -874,7 +892,7 @@ export interface ScreenshotClip {
 }
 
 /** The part of the screen `screen.screenshot` and `expect(screen).toHaveScreenshot` take. */
-export interface AppScreenshotOptions {
+export interface ScreenScreenshotOptions {
   /**
    * The whole scrollable page rather than the viewport. Needs an engine that
    * can capture beyond the viewport, as the web, BiDi, and Electron engines

@@ -12,7 +12,7 @@ import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeAll, afterAll, describe, expect, it } from 'vitest';
-import type { EngineEvent, EnginePrepareResult } from '@e2e-dev/core/engine';
+import type { EngineEvent, EngineProvisionResult } from '@e2e-dev/core/engine';
 import { web, surfaceOf, type BrowserProvider, type BrowserProviderScope } from '../../src/index.ts';
 import type { WebResource } from '../../src/provider.ts';
 import type { PlaywrightSurface } from '../../src/surface.ts';
@@ -27,7 +27,7 @@ describe.each<BrowserProviderScope>(['worker', 'attempt'])('downloads through a 
   let app: FixtureApp;
   let remoteDisk: string | undefined;
   let chrome: RemoteChrome | undefined;
-  let prepared: EnginePrepareResult<WebResource> | undefined;
+  let prepared: EngineProvisionResult<WebResource> | undefined;
   let worker: WebWorker | undefined;
 
   beforeAll(async () => {
@@ -39,8 +39,8 @@ describe.each<BrowserProviderScope>(['worker', 'attempt'])('downloads through a 
   });
 
   afterEach(async () => {
-    await worker?.dispose(cleanup());
-    await prepared?.dispose?.(cleanup());
+    await worker?.close(cleanup());
+    await prepared?.close?.(cleanup());
     worker = undefined;
     prepared = undefined;
     if (chrome !== undefined) await closeRemoteChrome(chrome);
@@ -51,7 +51,7 @@ describe.each<BrowserProviderScope>(['worker', 'attempt'])('downloads through a 
   async function open(provider: BrowserProvider, url: string): Promise<{ handle: PlaywrightSurface; events: EngineEvent[] }> {
     const engine = web({ browser: provider });
     const appUnderTest = appAt(app.url);
-    prepared = await engine.prepare!({
+    prepared = await engine.provision!({
       runId: 'run-downloads', targetName: 'web', app: appUnderTest, projectRoot: process.cwd(),
       headed: false, demand: 1, signal: new AbortController().signal, onEvent: () => undefined,
     });

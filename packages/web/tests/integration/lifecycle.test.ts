@@ -153,7 +153,7 @@ async function withHandle(engine: WebEngine, app: FixtureApp, body: (handle: Pla
       await opened.close();
     }
   } finally {
-    await worker.dispose(cleanup());
+    await worker.close(cleanup());
   }
 }
 
@@ -210,7 +210,7 @@ describe('web engine lifecycle', () => {
         await second.close();
       }
     } finally {
-      await worker.dispose(cleanup());
+      await worker.close(cleanup());
     }
   });
 
@@ -221,8 +221,8 @@ describe('web engine lifecycle', () => {
     await openHome(engine, opened.handle, app);
     await opened.close();
     await opened.close();
-    await worker.dispose(cleanup());
-    await worker.dispose(cleanup());
+    await worker.close(cleanup());
+    await worker.close(cleanup());
 
     await withHandle(engine, app, async (handle) => {
       expect(await openHome(engine, handle, app)).toBe('Home');
@@ -248,7 +248,7 @@ describe('web engine lifecycle', () => {
     });
 
     afterAll(async () => {
-      await worker.dispose(cleanup());
+      await worker.close(cleanup());
     });
 
     it('observes a semantic tree and locates by display value in one round trip', async () => {
@@ -669,7 +669,7 @@ describe('web engine lifecycle', () => {
     it('reports a located ref stale once a second element matches it, and acts on neither', async () => {
       await inHandle(async (handle) => {
         await handle.navigate({ url: `${app.url}/` }, operation());
-        const page = surfaceOf(engine)!.page();
+        const page = surfaceOf(handle)!.page();
         await page.setContent('<script>window.taps = 0</script><button onclick="taps++">Go</button>');
         const [go] = await handle.locate(byRole('button'), operation());
         await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<button onclick="taps++">Go</button>'));
@@ -685,7 +685,7 @@ describe('web engine lifecycle', () => {
     it('reports a drag whose drop target turns ambiguous after the press as possibly committed', async () => {
       await inHandle(async (handle) => {
         await handle.navigate({ url: `${app.url}/` }, operation());
-        const page = surfaceOf(engine)!.page();
+        const page = surfaceOf(handle)!.page();
         await page.setContent(`
           <script>window.downs = 0</script>
           <button onmousedown="downs++; document.body.insertAdjacentHTML('beforeend', '<div role=region>Drop</div>')">Card</button>
@@ -717,7 +717,7 @@ describe('web engine lifecycle', () => {
         expect(second.location).toBe(`${app.url}/`);
 
         // The viewport swipe arrives as a swipe on the root, addressed from an earlier observation.
-        const page = surfaceOf(engine)!.page();
+        const page = surfaceOf(handle)!.page();
         await page.setContent('<div style="height: 5000px">tall</div>');
         await handle.perform(first.root.ref, { kind: 'swipe', direction: 'down' }, operation());
         await page.waitForFunction(() => window.scrollY > 0);
@@ -730,7 +730,7 @@ describe('web engine lifecycle', () => {
     it('refuses to swipe a node with no box even when its child is under aim', async () => {
       await inHandle(async (handle) => {
         await handle.navigate({ url: `${app.url}/` }, operation());
-        const page = surfaceOf(engine)!.page();
+        const page = surfaceOf(handle)!.page();
         await page.setContent(`
           <body style="margin: 0"><ul aria-label="Feed" style="display: contents"><li style="display: block; height: 400px">Item</li></ul></body>`);
         const [feed] = await handle.locate(byRole('list'), operation());
@@ -775,7 +775,7 @@ describe('web engine lifecycle', () => {
       const frame = `<body style="margin:0"><input type="password" value="hunter2" style="${field};top:20px"><input value="plain" style="${field};top:100px"></body>`;
       await inHandle(async (handle) => {
         await handle.navigate({ url: `${app.url}/` }, operation());
-        const page = surfaceOf(engine)!.page();
+        const page = surfaceOf(handle)!.page();
         await page.setContent(
           `<body style="margin:0"><iframe srcdoc='${frame}' style="position:absolute;left:0;top:0;width:400px;height:200px;border:0"></iframe></body>`,
         );
@@ -814,7 +814,7 @@ describe('web engine lifecycle', () => {
       expect((await first.handle.observe({}, operation())).location).toBe(`${app.url}/form`);
       await first.close();
     } finally {
-      await worker.dispose(cleanup());
+      await worker.close(cleanup());
     }
   });
 
@@ -846,7 +846,7 @@ describe('web engine lifecycle', () => {
       await second.close();
       await first.close();
     } finally {
-      await worker.dispose(cleanup());
+      await worker.close(cleanup());
     }
   });
 
@@ -858,8 +858,8 @@ describe('web engine lifecycle', () => {
     await expect(unused.close()).resolves.toBeUndefined();
     const open = await openHandle(worker);
     expect(await openHome(engine, open.handle, app)).toBe('Home');
-    await expect(worker.dispose(cleanup())).resolves.toBeUndefined();
-    await expect(worker.dispose(cleanup())).resolves.toBeUndefined();
+    await expect(worker.close(cleanup())).resolves.toBeUndefined();
+    await expect(worker.close(cleanup())).resolves.toBeUndefined();
     await expect(open.close()).resolves.toBeUndefined();
   });
 
@@ -869,7 +869,7 @@ describe('web engine lifecycle', () => {
     try {
       const first = await openHandle(worker);
       expect(await openHome(engine, first.handle, app)).toBe('Home');
-      await expect(first.handle.dispose({ signal: AbortSignal.abort() })).resolves.toBeUndefined();
+      await expect(first.handle.close({ signal: AbortSignal.abort() })).resolves.toBeUndefined();
       const second = await openHandle(worker);
       try {
         expect(await openHome(engine, second.handle, app)).toBe('Home');
@@ -877,7 +877,7 @@ describe('web engine lifecycle', () => {
         await second.close();
       }
     } finally {
-      await worker.dispose(cleanup());
+      await worker.close(cleanup());
     }
   });
 
@@ -953,7 +953,7 @@ describe('web engine lifecycle', () => {
     const engine = web();
     await withHandle(engine, app, async (handle) => {
       await handle.navigate({ url: `${app.url}/state?set=kept` }, operation());
-      const page = surfaceOf(engine)!.page();
+      const page = surfaceOf(handle)!.page();
       await page.evaluate(() => {
         document.cookie = 'user=alice';
         sessionStorage.setItem('draft', 'unsaved');
@@ -973,7 +973,7 @@ describe('web engine lifecycle', () => {
           name: 'ConfigurationError', code: 'SESSION_INVALID', message: expect.not.stringContaining('private-value'),
         });
         await expect(restore).rejects.not.toHaveProperty('cause');
-        expect(surfaceOf(engine)!.page()).toBe(page);
+        expect(surfaceOf(handle)!.page()).toBe(page);
         expect(await page.evaluate(() => [document.cookie, localStorage.getItem('token'), sessionStorage.getItem('draft')]))
           .toEqual(['user=alice', 'kept', 'unsaved']);
         expect(await (await handle.storage!.get(operation())).data.text()).toBe(await saved.data.text());
@@ -988,7 +988,7 @@ describe('web engine lifecycle', () => {
     const engine = web();
     await withHandle(engine, app, async (handle) => {
       await handle.navigate({ url: `${app.url}/state?set=kept` }, operation());
-      const page = surfaceOf(engine)!.page();
+      const page = surfaceOf(handle)!.page();
       const browser = page.context().browser()!;
       const open = browser.newContext.bind(browser);
       const limited = vi.spyOn(browser, 'newContext').mockImplementation(async (options) => {
@@ -998,7 +998,7 @@ describe('web engine lifecycle', () => {
       try {
         const saved = await handle.storage!.get(operation());
         await expect(handle.storage!.set(saved, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-        expect(surfaceOf(engine)!.page()).toBe(page);
+        expect(surfaceOf(handle)!.page()).toBe(page);
         expect(await page.evaluate(() => localStorage.getItem('token'))).toBe('kept');
         await handle.reset(operation());
         expect(page.isClosed()).toBe(true);
@@ -1012,7 +1012,7 @@ describe('web engine lifecycle', () => {
     const engine = web({ viewport: { width: 400, height: 300 }, deviceScaleFactor: 2 });
     await withHandle(engine, app, async (handle) => {
       await handle.navigate({ url: `${app.url}/form` }, operation());
-      expect(await surfaceOf(engine)!.page().evaluate(() => devicePixelRatio)).toBe(2);
+      expect(await surfaceOf(handle)!.page().evaluate(() => devicePixelRatio)).toBe(2);
 
       expect(decodePng(await blobBytes(handle.artifacts.screenshot({}, operation())))).toMatchObject({ width: 800, height: 600 });
 
@@ -1026,7 +1026,7 @@ describe('web engine lifecycle', () => {
   it('keeps deviceScaleFactor on the contexts that replace the first: a state reset and a session restore', async () => {
     const engine = web({ viewport: { width: 400, height: 300 }, deviceScaleFactor: 2 });
     await withHandle(engine, app, async (handle) => {
-      const ratio = (): Promise<number> => surfaceOf(engine)!.page().evaluate(() => devicePixelRatio);
+      const ratio = (): Promise<number> => surfaceOf(handle)!.page().evaluate(() => devicePixelRatio);
       await handle.navigate({ url: `${app.url}/form` }, operation());
       const state = await handle.storage!.get(operation());
 
@@ -1044,7 +1044,7 @@ describe('web engine lifecycle', () => {
     const engine = web({ viewport: null });
     await withHandle(engine, app, async (handle) => {
       await handle.navigate({ url: `${app.url}/form` }, operation());
-      const page = surfaceOf(engine)!.page();
+      const page = surfaceOf(handle)!.page();
       expect(page.viewportSize()).toBeNull();
       const measured = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
       expect(measured.width).toBeGreaterThan(0);
@@ -1067,7 +1067,7 @@ describe('web engine lifecycle', () => {
     });
     await withHandle(engine, app, async (handle) => {
       await handle.navigate({ url: `${app.url}/` }, operation());
-      await surfaceOf(engine)!.page().setContent(
+      await surfaceOf(handle)!.page().setContent(
         '<button data-qa="go">Go</button><button data-testid="stop">Stop</button>',
       );
       const observed = [...walk((await handle.observe({}, operation())).root)];
@@ -1092,7 +1092,7 @@ describe('web engine lifecycle', () => {
     try {
       await withHandle(engine, app, async (handle) => {
         await handle.navigate({ url: `${app.url}/form` }, operation());
-        const context = surfaceOf(engine)!.context();
+        const context = surfaceOf(handle)!.context();
         paint.watchContext(context);
         const browser = context.browser()!;
         const newContext = browser.newContext.bind(browser);
@@ -1103,30 +1103,30 @@ describe('web engine lifecycle', () => {
         });
         restores.push(() => contextSpy.mockRestore());
         await handle.artifacts.startVideo!(operation());
-        const page = surfaceOf(engine)!.page();
+        const page = surfaceOf(handle)!.page();
         const viewport = page.viewportSize()!;
         // Observations, actions, and captures run as they would without a recording.
         const observed = nodesOf(await handle.observe({ pixels: true }, operation()));
         const textbox = observed.find((node) => node.role === 'textbox' && node.name === 'First');
         await handle.perform(textbox!.ref, { kind: 'fill', value: 'recorded', sensitive: false }, operation());
         await handle.artifacts.screenshot({}, operation());
-        await paint.settle(surfaceOf(engine)!.page());
+        await paint.settle(surfaceOf(handle)!.page());
         // A restart opens a new page and the recording continues in a second segment.
         await handle.openApp({ restart: true }, operation());
-        expect(surfaceOf(engine)!.page()).not.toBe(page);
-        expect(surfaceOf(engine)!.page().url()).toBe(`${app.url}/`);
+        expect(surfaceOf(handle)!.page()).not.toBe(page);
+        expect(surfaceOf(handle)!.page().url()).toBe(`${app.url}/`);
         await handle.navigate({ url: `${app.url}/form` }, operation());
-        await paint.settle(surfaceOf(engine)!.page());
+        await paint.settle(surfaceOf(handle)!.page());
         // A state reset recreates the context; the recording continues in a third.
         await handle.reset(operation());
-        expect(surfaceOf(engine)!.context().pages()).toHaveLength(0);
+        expect(surfaceOf(handle)!.context().pages()).toHaveLength(0);
         await handle.navigate({ url: `${app.url}/` }, operation());
-        await paint.settle(surfaceOf(engine)!.page());
+        await paint.settle(surfaceOf(handle)!.page());
         const segments = videoFiles(await handle.artifacts.stopVideo!(operation()));
         // Each segment's file stays in the handle's directory until it is disposed, for the blob to read.
         expect(['video.webm', 'video-part2.webm', 'video-part3.webm'].map((name) => existsSync(path.join(handle.dir, name)))).toEqual([true, true, true]);
         expect(segments).toHaveLength(3);
-        const viewer = surfaceOf(engine)!.page();
+        const viewer = surfaceOf(handle)!.page();
         for (const [index, segment] of segments.entries()) {
           const label = `segment ${String(index + 1)}`;
           expect(segment.data.type).toBe('video/webm');
@@ -1157,8 +1157,8 @@ describe('web engine lifecycle', () => {
       await withHandle(engine, app, async (handle) => {
         // A host that records on demand, after the page is open.
         await handle.navigate({ url: `${app.url}/` }, operation());
-        paint.watchContext(surfaceOf(engine)!.context());
-        const viewer = surfaceOf(engine)!.page();
+        paint.watchContext(surfaceOf(handle)!.context());
+        const viewer = surfaceOf(handle)!.page();
         const viewport = viewer.viewportSize()!;
         const segments: VideoFile[] = [];
         for (const url of [`${app.url}/form`, `${app.url}/`]) {
@@ -1186,7 +1186,7 @@ describe('web engine lifecycle', () => {
     const engine = web();
     await withHandle(engine, app, async (handle) => {
       await handle.navigate({ url: `${app.url}/` }, operation());
-      const page = surfaceOf(engine)!.page();
+      const page = surfaceOf(handle)!.page();
       const spy = vi.spyOn(page.screencast, 'start').mockRejectedValueOnce(new Error('screencast unavailable'));
       try {
         await expect(handle.artifacts.startVideo!(operation())).rejects.toThrow('screencast unavailable');
@@ -1194,7 +1194,7 @@ describe('web engine lifecycle', () => {
         spy.mockRestore();
       }
       await handle.navigate({ url: `${app.url}/form` }, operation());
-      expect(surfaceOf(engine)!.page().url()).toBe(`${app.url}/form`);
+      expect(surfaceOf(handle)!.page().url()).toBe(`${app.url}/form`);
     });
   });
 
@@ -1202,7 +1202,7 @@ describe('web engine lifecycle', () => {
     const engine = web();
     await withHandle(engine, app, async (handle) => {
       await handle.artifacts.startVideo!(operation());
-      expect(surfaceOf(engine)!.context().pages()).toHaveLength(0);
+      expect(surfaceOf(handle)!.context().pages()).toHaveLength(0);
       await handle.navigate({ url: `${app.url}/` }, operation());
       const segments = videoFiles(await handle.artifacts.stopVideo!(operation()));
       const file = path.join(handle.dir, 'video.webm');

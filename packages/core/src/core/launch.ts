@@ -1,7 +1,6 @@
 /** Standalone automation. A direct launch owns its engine, a prepared one borrows it. */
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { snapshotJsonOptions } from '../internal/json-value.ts';
 import { createAgentCacheContext, settleStagedTraces } from '../cache/context.ts';
 import { storedRecordingsFor, type StoredRecordings } from '../cache/rekeyed.ts';
 import { checkPlainTools, runLimits } from '../config/agent.ts';
@@ -16,7 +15,7 @@ import { classifyErrors, ConfigurationError, E2EError, isE2EError, TestError } f
 import { rejectUnknownOptions } from '../internal/options.ts';
 import { MAX_TIMER_MS, NEVER_ABORTS, cancelledError, waitAtMost, withAbort } from '../internal/time.ts';
 import { createLaunchedContext } from '../run/context.ts';
-import { checkContextName, checkSignal, checkStorage } from '../run/context-options.ts';
+import { checkContextName, checkProfile, checkSignal, checkStorage } from '../run/context-options.ts';
 import { cleanupFailure, hostOutput, throwClosingErrors, type ClosingFailure, type HostOutput } from '../run/host-lifecycle.ts';
 import { redactOpening, redactOpeningError } from '../run/redact-opening.ts';
 import { registerProviderKeys, shareLaunchSecrets } from '../run/secrecy.ts';
@@ -26,8 +25,7 @@ import { startHost, type StandaloneHost } from '../run/standalone.ts';
 import { ModelAdapters } from '../run/model-adapters.ts';
 import type { AppConfig, CacheConfig, CacheMode, SecretsConfig } from '../types.ts';
 import type { AgentsConfig } from '../types/agent-config.ts';
-import type { EngineOpenOptions } from '../engine/index.ts';
-import type { Context, ContextOptions, LaunchEngine } from '../types/context.ts';
+import type { Context, ContextOptions, EngineProfileOf, LaunchEngine } from '../types/context.ts';
 import { FailureWatch } from './internals.ts';
 
 /** Settings shared by every client of a runtime. */
@@ -86,14 +84,10 @@ export interface PrepareOptions {
   readonly onEvent?: ((event: SessionEvent) => void) | undefined;
 }
 
-export type LaunchOptions<Options extends object = object> = PrepareOptions & ContextOptions<Options>;
+export type LaunchOptions<Profile extends object = object> = PrepareOptions & ContextOptions<Profile>;
 
-const CLIENT_KEYS = ['name', 'options', 'storage', 'signal'];
+const CLIENT_KEYS = ['name', 'profile', 'storage', 'signal'];
 const RUNTIME_KEYS = ['app', 'secrets', 'agents', 'cache', 'headed', 'timeout', 'artifactsDir', 'cwd', 'onEvent'];
-
-type OptionsOf<E> = E extends { start?(...args: never[]): Promise<{ open(options: EngineOpenOptions<infer Options>): unknown }> }
-  ? keyof Options extends never ? never : Options
-  : never;
 
 const prepared = Symbol('prepared');
 
@@ -104,9 +98,9 @@ export interface PreparedEngine<E extends LaunchEngine> extends AsyncDisposable 
 }
 
 /** Share one runtime across independent clients until the owner closes. */
-export function prepare<E extends LaunchEngine>(engine: E, settings: PrepareOptions = {}): PreparedEngine<E> {
+export function prepare<E extends LaunchEngine>(engine: E, options: PrepareOptions = {}): PreparedEngine<E> {
   checkEngine(engine, 'prepare');
-  rejectUnknownOptions('prepare', settings, RUNTIME_KEYS);
+  rejectUnknownOptions('prepare', options, RUNTIME_KEYS);
   const startup = new AbortController();
   const startupCleanup: ClosingFailure[] = [];
   const opening = new Map<Promise<Context>, AbortController>();
@@ -118,8 +112,8 @@ export function prepare<E extends LaunchEngine>(engine: E, settings: PrepareOpti
     if (closing !== undefined) throw cancelledError();
     const { signal } = client;
     if (started === undefined) {
-      const resolved = resolveLaunchConfig(engine, settings, client.storage);
-      started = startFamily(settings, startup.signal, resolved, startupCleanup).then((family) => {
+      const resolved = resolveLaunchConfig(engine, options, client.storage);
+      started = startFamily(options, startup.signal, resolved, startupCleanup).then((family) => {
         running = family;
         return family;
       });
@@ -163,8 +157,8 @@ export function prepare<E extends LaunchEngine>(engine: E, settings: PrepareOpti
 }
 
 /** Open one isolated context on a fresh or explicitly shared engine. */
-export function launch<E extends LaunchEngine>(engine: PreparedEngine<E>, options?: ContextOptions<OptionsOf<NoInfer<E>>>): Promise<Context<E>>;
-export function launch<E extends LaunchEngine>(engine: E, options?: LaunchOptions<OptionsOf<NoInfer<E>>>): Promise<Context<E>>;
+export function launch<E extends LaunchEngine>(engine: PreparedEngine<E>, options?: ContextOptions<EngineProfileOf<NoInfer<E>>>): Promise<Context<E>>;
+export function launch<E extends LaunchEngine>(engine: E, options?: LaunchOptions<EngineProfileOf<NoInfer<E>>>): Promise<Context<E>>;
 export async function launch(engine: LaunchEngine | PreparedEngine<LaunchEngine>, options: LaunchOptions = {}): Promise<Context> {
   if (typeof engine === 'object' && engine !== null && prepared in engine) {
     rejectUnknownOptions('launch', options, CLIENT_KEYS);
@@ -191,10 +185,6 @@ function checkEngine(engine: unknown, api: 'launch' | 'prepare'): void {
 
 function checkClient(options: ContextOptions): ContextOptions {
   if (options.name !== undefined) checkContextName(options.name, 'launch()');
-  const profile = options.options;
-  if (profile !== undefined && (typeof profile !== 'object' || profile === null || Array.isArray(profile))) {
-    throw new TestError('INVALID_ARGUMENT', 'launch options must be an object');
-  }
   checkSignal('launch', options.signal);
   // Before anything is prepared: an aborted launch downloads no browser and leases no device.
   if (options.signal?.aborted === true) throw new E2EError('infrastructure', 'CANCELLED', 'launch was cancelled before it started');
@@ -202,7 +192,7 @@ function checkClient(options: ContextOptions): ContextOptions {
     name: options.name,
     signal: options.signal,
     storage: checkStorage('launch', options.storage),
-    options: profile === undefined ? undefined : snapshotJsonOptions(profile, 'launch options'),
+    profile: checkProfile('launch', options.profile),
   };
 }
 
@@ -379,13 +369,13 @@ async function openSession(family: Family, own: ContextLifetime, options: Contex
     projectRoot: config.projectRoot,
     projectId: '@e2e-dev/core',
     testId: `core:${options.name ?? 'default'}`,
-    target: replayIdentity(target, options.options),
+    target: replayIdentity(target, options.profile),
     recordings: family.recordings,
   });
   // An engine's open or storage restore can fail with a cause holding a cookie or a proxy password; none of it leaves core.
   const opened = await redactOpening(() => family.host.openSession({
     signal,
-    options: options.options,
+    profile: options.profile,
     onAcquired: () => { own.acquired = true; },
     onProgress: failures.onProgress,
     cancelsOnClose: {

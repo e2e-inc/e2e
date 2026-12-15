@@ -97,7 +97,7 @@ describe('tabs', () => {
 
   afterAll(async () => {
     for (const response of hanging) response.destroy();
-    await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+    await worker.close({ signal: AbortSignal.timeout(10_000) });
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(projectRoot, { recursive: true, force: true });
   });
@@ -124,13 +124,13 @@ describe('tabs', () => {
 
   /** How many tabs are open, and the place in opening order of the one shown. */
   async function tabsOf(handle: PlaywrightSurface): Promise<{ count: number; focused: number }> {
-    const screens = await handle.screens.list(shown());
-    return { count: screens.length, focused: screens.findIndex((screen) => screen.focused) };
+    const { screens, activeId } = await handle.screens.list(shown());
+    return { count: screens.length, focused: screens.findIndex((screen) => screen.id === activeId) };
   }
 
   /** The id of the tab at `index` in opening order. */
   async function idAt(handle: PlaywrightSurface, index: number): Promise<string> {
-    const screen = (await handle.screens.list(shown()))[index];
+    const screen = (await handle.screens.list(shown())).screens[index];
     if (screen === undefined) throw new Error(`no tab ${String(index)} is open`);
     return screen.id;
   }
@@ -196,7 +196,7 @@ describe('tabs', () => {
       await focus(handle, 1);
       await tap(handle, 'Hand off');
       // The opener closes itself, and the tab it opened joins once its page loads.
-      await expect.poll(async () => (await handle.screens.list(shown())).map(({ location }) => location), { timeout: 10_000 }).toEqual([`${url}/opener`, `${url}/slow`]);
+      await expect.poll(async () => (await handle.screens.list(shown())).screens.map(({ location }) => location), { timeout: 10_000 }).toEqual([`${url}/opener`, `${url}/slow`]);
       await focus(handle, 1);
       expect(await browser.shown.url()).toBe(`${url}/slow`);
       // It has no opener left, so its close hands the screen to the tab shown before it.

@@ -1,16 +1,16 @@
 /**
- * `prepare` for a target whose devices a `DeviceProvider` leases: one hosted
+ * `provision` for a target whose devices a `DeviceProvider` leases: one hosted
  * device per worker slot, all at once (hosted sessions start in parallel and
  * are billed from the moment they do), each warmed through the daemon its
- * lease names under the session its worker resumes. What `prepare` returns
- * closes those sessions and releases the leases at once; a `prepare` that
+ * lease names under the session its worker resumes. What `provision` returns
+ * closes those sessions and releases the leases at once; a `provision` that
  * fails part-way does the same within 30 seconds before it rethrows. The
  * leases are held by the run, never by the engine: one engine shared by two
  * hosts prepares twice, and each run releases only its own.
  */
 
 import path from 'node:path';
-import { callAborted, ConfigurationError, EngineError, isE2EError, raceAbort, type EngineDisposeOptions, type EnginePrepareResult } from '@e2e-dev/core/engine';
+import { callAborted, ConfigurationError, EngineError, isE2EError, raceAbort, type EngineCloseOptions, type EngineProvisionResult } from '@e2e-dev/core/engine';
 import { isSlotBinding, type MobileResource, type PoolPrepareInfo, type SlotBinding } from './bindings.ts';
 import { message } from './errors.ts';
 import { installedPackage } from './lease/package.ts';
@@ -23,7 +23,7 @@ import type { MobileRuntime } from './worker.ts';
 const REJECTED_LEASE = 'returned a lease without an id and a daemon baseUrl or JSON client configuration (no `session` or daemon keys)';
 
 /** Leases, warms, and hands each worker its slot's lease. */
-export async function prepareLeased(runtime: MobileRuntime, provider: DeviceProvider, info: PoolPrepareInfo): Promise<EnginePrepareResult<MobileResource>> {
+export async function prepareLeased(runtime: MobileRuntime, provider: DeviceProvider, info: PoolPrepareInfo): Promise<EngineProvisionResult<MobileResource>> {
   if (info.slots <= 0) return {};
   const { platform } = runtime.options;
   const { runId, targetName, env, slots } = info;
@@ -54,14 +54,14 @@ export async function prepareLeased(runtime: MobileRuntime, provider: DeviceProv
       return lease as DeviceLease;
     }),
   );
-  const release = ({ signal, timeoutMs }: EngineDisposeOptions): Promise<void> => releaseAll(provider, held.splice(0), { runId, targetName, env, signal, timeoutMs, log });
+  const release = ({ signal, timeoutMs }: EngineCloseOptions): Promise<void> => releaseAll(provider, held.splice(0), { runId, targetName, env, signal, timeoutMs, log });
   const failed = settled.find((result) => result.status === 'rejected');
   if (failed !== undefined) throw await rollback(acquireFailure(provider, failed.reason), release, info.log);
   const leases = settled.flatMap((result) => (result.status === 'fulfilled' ? [result.value] : []));
 
   const sessions = new WarmedSessions(info.log);
   /** Closes the warmed sessions and releases the leases at once, so a hung close does not delay a release. */
-  const closeAndRelease = async (options: EngineDisposeOptions): Promise<{ closes: readonly SessionClose[]; failure?: { cause: unknown } }> => {
+  const closeAndRelease = async (options: EngineCloseOptions): Promise<{ closes: readonly SessionClose[]; failure?: { cause: unknown } }> => {
     let failure: { cause: unknown } | undefined;
     const released = release(options).catch((cause: unknown) => {
       failure = { cause };
@@ -70,7 +70,7 @@ export async function prepareLeased(runtime: MobileRuntime, provider: DeviceProv
     return failure === undefined ? { closes } : { closes, failure };
   };
   // A close refused once the provider released its daemon is expected, so only a failed release fails the dispose.
-  const dispose = async (options: EngineDisposeOptions): Promise<void> => {
+  const dispose = async (options: EngineCloseOptions): Promise<void> => {
     const { closes, failure } = await closeAndRelease(options);
     if (failure === undefined) {
       for (const { session, reason } of closes) if (reason === null) info.log(`agent-device close timed out for session "${session}"`);
@@ -80,7 +80,7 @@ export async function prepareLeased(runtime: MobileRuntime, provider: DeviceProv
     throw unclosed === undefined ? failure.cause : withDetail(failure.cause, unclosed);
   };
   // A refused close is only worth naming when the release failed too; a close still running at the deadline always is.
-  const undo = async (options: EngineDisposeOptions): Promise<void> => {
+  const undo = async (options: EngineCloseOptions): Promise<void> => {
     const { closes, failure } = await closeAndRelease(options);
     const reported = failure === undefined ? closes.filter(({ reason }) => reason === null) : closes;
     const problems = [unclosedSessions(reported), failure === undefined ? undefined : message(failure.cause)].filter((problem) => problem !== undefined);
@@ -113,7 +113,7 @@ export async function prepareLeased(runtime: MobileRuntime, provider: DeviceProv
     if (failure !== undefined) throw failure.cause;
     if (info.signal.aborted) throw isE2EError(info.signal.reason) ? info.signal.reason : callAborted(info.signal, 'device warm-up');
     const resources = bindings.map(({ binding, session }) => ({ binding: obj({ ...binding, session }), session, runId, targetName }));
-    return { resources, dispose };
+    return { resources, close: dispose };
   } catch (cause) {
     throw await rollback(cause, undo, info.log);
   }

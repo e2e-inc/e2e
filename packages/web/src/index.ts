@@ -7,10 +7,11 @@
  */
 
 import type { ContextFixtures } from 'e2e';
+import type { WebLaunchOptions } from './options.ts';
 import type { WebContext } from './fixtures.ts';
 import { runnerTest } from './runner-test.ts';
 
-export type WebFixtures = ContextFixtures<WebContext>;
+export type WebFixtures = ContextFixtures<WebContext, true, WebLaunchOptions>;
 
 export * from './engine-entry.ts';
 /** The engine factory as the default export: what `e2e mcp` calls when `open_session` names this package as its `engine`. */

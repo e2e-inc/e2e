@@ -51,7 +51,7 @@ const CHANGES = Object.freeze({ base: 'a'.repeat(40), root: ROOT, files: Object.
 const SECRET = 'sk-live-0123456789';
 const PASSWORD = 'correct-horse-battery';
 /** An engine that saves and restores state, so a test may use a session. */
-const ENGINE = defineEngine({ name: 'toy', version: '1.0.0', platform: 'web', start: startWith({ storage: { get: async () => ({ data: new Blob() }), set: async () => undefined } }) });
+const ENGINE = defineEngine({ name: 'toy', version: '1.0.0', platform: 'web', prepare: startWith({ storage: { get: async () => ({ data: new Blob() }), set: async () => undefined } }) });
 
 /** One collected file of `body`'s tests. */
 async function collection(body: () => void, file = 'tests/a.e2e.ts'): Promise<Collection> {

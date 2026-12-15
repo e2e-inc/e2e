@@ -29,6 +29,7 @@ import { pageScriptFailure, traverseHistory } from './support.ts';
 import { pressCharacter, requireCharacterPress } from './press-character.ts';
 import type { PlaywrightSurface } from './surface.ts';
 import type { TabTarget } from './tab-target.ts';
+import { createWebMcp } from './webmcp.ts';
 
 /** The event a navigation waits for. */
 export type NavigationEvent = 'load' | 'domcontentloaded' | 'networkidle';
@@ -204,11 +205,11 @@ function tabMouse(surface: PlaywrightSurface, step: EngineStepFactory): WebMouse
  */
 export function screenHooks(surface: PlaywrightSurface, resolveUrl: (url: string) => string) {
   return {
-    screen: (screen: ScreenScope, _info, step): Omit<WebScreenMembers, 'url' | 'keyboard'> => ({
+    screen: (screen: ScreenScope, step): Omit<WebScreenMembers, 'url' | 'keyboard'> => ({
       ...screenMembers(surface, screen, step),
       waitForURL: waitForUrlStep(surface, step, resolveUrl),
     }),
-    keyboard: (_core, _info, step) => tabKeyboard(surface, step),
+    keyboard: (_core, step) => tabKeyboard(surface, step),
   } satisfies Pick<WebExtension, 'screen' | 'keyboard'>;
 }
 
@@ -219,6 +220,7 @@ export function screenMembers(surface: PlaywrightSurface, screen: ScreenScope, s
     reload: historyStep(surface, step, 'screen.reload', (page, call) => page.reload({ waitUntil: 'load', timeout: call.timeoutMs })),
     forward: historyStep(surface, step, 'screen.forward', (page, call) => traverseHistory(page, 'forward', surface.browserName, call)),
     mouse: tabMouse(surface, step),
+    webMcp: createWebMcp(surface, step),
     locator(selector: string, options?: { within?: Locator }) {
       const valid = requireSelector('screen.locator', selector);
       rejectUnknownOptions('screen.locator', options, ['within'], 'INVALID_LOCATOR');

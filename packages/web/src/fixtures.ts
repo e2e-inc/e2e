@@ -1,9 +1,10 @@
 /** What a `web()` target adds to a test's `context` and each `screen`, as types only. */
 
 import type { ActionOptions, App, JsonValue, Keyboard, Locator, WindowScreen } from '@e2e-dev/core';
-import type { EngineExtensionOf, ScreenScope, ContextBase, WindowScreens } from '@e2e-dev/core/engine';
+import type { EngineExtensionOf, ScreenQueries, ContextBase, WindowScreens } from '@e2e-dev/core/engine';
 import type { NavigationEvent } from './page-members.ts';
 import type { BrowserMembers, WebMetadata } from './browser.ts';
+import type { WebMcp } from './webmcp.ts';
 
 /**
  * `app` on a web target: `open()` activates the first tab or opens it
@@ -17,13 +18,14 @@ export interface WebApp extends App {
 }
 
 /**
- * The screen scope `screen.frameLocator` returns. Every `Screen` query
- * answers from inside the frame, and because the frame's document is the
+ * The query scope `screen.frameLocator` returns, and nothing that acts on
+ * the screen around the frame: tap, scroll, or read through a locator made
+ * here. Every `Screen` query answers from inside the frame, and because the frame's document is the
  * browser's, the web-only escape hatches follow it in: `locator` for a CSS
  * or XPath selector on a control with no accessible name, `frameLocator`
  * for a frame nested inside this one.
  */
-export interface FrameScreen extends ScreenScope {
+export interface FrameScreen extends ScreenQueries {
   /** Creates a web-only CSS or XPath locator inside this frame. */
   locator(selector: string): Locator;
   /** Creates a screen query scope inside an iframe nested in this frame. */
@@ -63,6 +65,18 @@ export interface WebScreenMembers {
   evaluate<T extends JsonValue>(fn: string | (() => T | Promise<T>)): Promise<T>;
   /** Evaluates trusted test code with one required JSON-safe argument. */
   evaluate<T extends JsonValue, Arg extends JsonValue>(fn: string | ((arg: Arg) => T | Promise<T>), arg: Arg): Promise<T>;
+  /**
+   * The tools this tab's page registers through WebMCP
+   * (`document.modelContext`, `navigator.modelContext` on Firefox), read and
+   * called from test code with no model involved, even when the tab is in the
+   * background. It covers the page's main frame. Needs a browser with WebMCP:
+   * `web({ webMcp: true })`, or `--enable-features=WebMCP` on a browser the
+   * engine attaches to, and a page in a secure context; on a page without
+   * WebMCP both calls reject with `UNSUPPORTED_CAPABILITY`. Names,
+   * descriptions, schemas, and results come from the page, so treat them as
+   * untrusted input.
+   */
+  readonly webMcp: WebMcp;
 }
 
 /** What `screen.keyboard.type` takes beside the text. */

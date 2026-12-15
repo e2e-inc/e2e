@@ -21,12 +21,13 @@ import {
   TestError,
   type EngineApp,
   type EngineCall,
-  type EngineDisposable,
-  type EngineDisposeOptions,
+  type EngineClosable,
+  type EngineCloseOptions,
   type EngineEvent,
   type EngineObserveOptions,
-  type EngineOpenOptions,
+  type EngineLaunchOptions,
   type EngineScreen,
+  type EngineScreenList,
   type EngineScreenshotOptions,
   type EngineSnapshot,
   type EngineStorageData,
@@ -81,7 +82,7 @@ interface CreatedTab {
   readonly userContext: string | undefined;
 }
 
-export class BidiSurface implements EngineDisposable {
+export class BidiSurface implements EngineClosable {
   private userContext: string | undefined;
   /** Created user context whose initial `setViewport` is still in flight; tracked for teardown without exposing an unsized context to `requireUserContext()`. */
   private pendingUserContext: string | undefined;
@@ -120,7 +121,7 @@ export class BidiSurface implements EngineDisposable {
 
   constructor(
     private readonly worker: BidiWorker,
-    private readonly listeners: Pick<EngineOpenOptions, 'onEvent' | 'traced'>,
+    private readonly listeners: Pick<EngineLaunchOptions, 'onEvent' | 'traced'>,
   ) {
     this.viewport = worker.options.viewport;
     this.dialogs = new DialogRouter((error) => this.emit({ type: 'error', error }));
@@ -139,7 +140,7 @@ export class BidiSurface implements EngineDisposable {
   }
 
   /** Removes the handle's user context with its tabs, and asks again for every one an earlier removal left. */
-  async dispose(options: EngineDisposeOptions): Promise<void> {
+  async close(options: EngineCloseOptions): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     this.generation += 1;
@@ -803,11 +804,16 @@ export class BidiSurface implements EngineDisposable {
   }
 
   /** `screens.list`: the open tabs as screens, in the order they opened. A tab that closes while it is read is left out. */
-  async listScreens(call: EngineCall): Promise<readonly EngineScreen[]> {
+  async listScreens(call: EngineCall): Promise<EngineScreenList> {
     return await withBudget(call, 'screens', async () => {
-      const read = await Promise.all(this.tabs.open.map((tab) => this.describe(tab, call)));
+      const tabs = [...this.tabs.open];
+      const read = await Promise.all(tabs.map((tab) => this.describe(tab, call)));
       if (call.screenId !== undefined && !read.some(Boolean)) throw invalidState(NO_TAB_OPEN);
-      return read.filter((screen) => screen !== undefined);
+      return {
+        screens: read.filter((screen) => screen !== undefined),
+        primaryId: read[tabs.findIndex((tab) => this.tabs.isFirst(tab))]?.id,
+        activeId: read[tabs.findIndex((tab) => this.tabs.shown === tab)]?.id,
+      };
     });
   }
 
@@ -819,7 +825,7 @@ export class BidiSurface implements EngineDisposable {
       const said = this.readTitle(tab).catch((cause: unknown) => (isGone(cause) ? '' : Promise.reject(cause)));
       const [location, title] = await Promise.all([this.urlOf(tab), answerOr(said, Math.min(TITLE_MS, call.timeoutMs), '')]);
       if (tab.closed) return undefined;
-      return { id, title, location, focused: this.tabs.shown === tab, first: this.tabs.isFirst(tab) };
+      return { id, title, location };
     } catch (cause) {
       if (tab.closed || closedTab(cause)) return undefined;
       throw cause;
@@ -841,7 +847,7 @@ export class BidiSurface implements EngineDisposable {
     return await withBudget(call, 'new screen', async (budget) => {
       if (this.tabs.shown === undefined) throw invalidState(NO_TAB_OPEN);
       const tab = await this.newTab(this.generation, true, budget);
-      return { id: this.tabs.idOf(tab), title: '', location: 'about:blank', focused: this.tabs.shown === tab, first: this.tabs.isFirst(tab) };
+      return { id: this.tabs.idOf(tab), title: '', location: 'about:blank' };
     });
   }
 

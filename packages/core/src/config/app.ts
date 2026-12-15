@@ -115,7 +115,7 @@ const WITHHELD_PASSWORD = '<withheld>';
  * The declaration as `validate` sees it: `basicAuth.password` is a
  * placeholder, so an engine's config error can never echo the credential.
  * An engine checks there whether the app sends Basic credentials at all; the
- * password itself reaches `open`.
+ * password itself reaches `launch`.
  */
 function withheldPassword(declared: EngineAppDeclaration): EngineAppDeclaration {
   const { basicAuth } = declared;

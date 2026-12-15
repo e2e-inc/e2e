@@ -1,63 +1,95 @@
 /**
- * `surfaceOf` hands agent-side code the live page and context behind a
- * `web()` handle, and nothing for any other engine. Without an open
- * context there is nothing live, so both accessors refuse with INVALID_STATE.
+ * `surfaceOf` hands code the live Playwright page and context explicitly bound
+ * to a `web()` context or opened handle, and nothing for an engine factory,
+ * a foreign context, or any other value. Closing one client never switches
+ * accessors to another open client.
  */
 
 import { describe, expect, it } from 'vitest';
 import { EngineError, defineEngine } from '@e2e-dev/core/engine';
 import { web, surfaceOf } from '../../src/index.ts';
-import { openHandle, startWorker } from '../helpers/harness.ts';
+import { openHandle, startWorker, testStep } from '../helpers/harness.ts';
+
+/** Copies all own descriptors onto a new object, as core's `addMembers` + `compose` do for launched and test contexts. */
+function composeLikeCore(members: object, extra: object = {}): object {
+  const built = {};
+  Object.defineProperties(built, Object.getOwnPropertyDescriptors(members));
+  Object.defineProperties(built, Object.getOwnPropertyDescriptors(extra));
+  return built;
+}
 
 describe('surfaceOf', () => {
-  it('returns a live surface for a playwright handle and undefined for a foreign one', () => {
-    const handle = web();
-    expect(surfaceOf(handle)).toBeDefined();
+  it('returns undefined for web() engine factories, foreign engines, and unbound objects', () => {
+    const engine = web();
+    expect(surfaceOf(engine)).toBeUndefined();
     const other = defineEngine({
       name: 'other',
       version: '1',
       platform: 'other',
-      start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
+      prepare: async () => ({ launch: async () => ({ close: async () => undefined }), close: async () => undefined }),
     });
     expect(surfaceOf(other)).toBeUndefined();
     expect(surfaceOf({})).toBeUndefined();
+    expect(surfaceOf(null)).toBeUndefined();
+    expect(surfaceOf(undefined)).toBeUndefined();
   });
 
-  it('reads the context the engine has open, through the engine or the opened handle', async () => {
+  it('binds explicitly to each handle and composed context, and never switches clients after close', async () => {
     const engine = web();
     const { worker } = await startWorker(engine);
     try {
-      const opened = await openHandle(worker);
-      const page = await opened.handle.ensurePage();
-      expect(surfaceOf(engine)?.page()).toBe(page);
-      expect(surfaceOf(opened.handle)?.context()).toBe(page.context());
-      // A context the test creates beside its own leaves the engine reading the test's.
-      const beside = await openHandle(worker);
-      const besidePage = await beside.handle.ensurePage();
-      expect(besidePage.context()).not.toBe(page.context());
-      expect(surfaceOf(engine)?.page()).toBe(page);
-      expect(surfaceOf(beside.handle)?.page()).toBe(besidePage);
-      await beside.close();
-      await opened.close();
-      expect(() => surfaceOf(engine)?.page()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
-    } finally {
-      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
-    }
-  });
+      const first = await openHandle(worker);
+      const firstMembers = first.handle.extend(testStep()).context;
+      const launchedFirst = Object.freeze(composeLikeCore(firstMembers, { platform: 'web' }));
+      const testFirst = composeLikeCore(launchedFirst, { name: 'default', target: 'web' });
 
-  it('refuses the page and the context before a context is open', () => {
-    const live = surfaceOf(web());
-    expect(live).toBeDefined();
-    for (const read of [() => live?.context(), () => live?.page()]) {
-      try {
-        read();
-        throw new Error('expected INVALID_STATE');
-      } catch (error) {
-        expect(error).toBeInstanceOf(EngineError);
-        expect((error as EngineError).code).toBe('INVALID_STATE');
-        // The handle of a second web() is the usual cause inside a test, so the message says to read it while a test runs on the target.
-        expect((error as EngineError).message).toContain('while a test runs on the target');
+      // The engine factory itself is never bound, even while contexts are open on it.
+      expect(surfaceOf(engine)).toBeUndefined();
+      // Shallow spreads and prototype wrappers do not forge a binding.
+      expect(surfaceOf({ ...firstMembers })).toBeUndefined();
+      expect(surfaceOf(Object.create(launchedFirst))).toBeUndefined();
+      expect(Object.keys(firstMembers)).not.toContain('surface');
+
+      // Before a page is open, context() works and page() throws INVALID_STATE.
+      const firstLive = surfaceOf(launchedFirst);
+      expect(firstLive).toBeDefined();
+      expect(firstLive!.context()).toBeDefined();
+      expect(() => firstLive!.page()).toThrow(EngineError);
+      expect(() => firstLive!.page()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+
+      const firstPage = await first.handle.ensurePage();
+      expect(firstLive!.page()).toBe(firstPage);
+      expect(surfaceOf(testFirst)?.page()).toBe(firstPage);
+      expect(surfaceOf(first.handle)?.context()).toBe(firstPage.context());
+
+      const second = await openHandle(worker);
+      const secondPage = await second.handle.ensurePage();
+      const launchedSecond = Object.freeze(composeLikeCore(second.handle.extend(testStep()).context, { platform: 'web' }));
+      expect(secondPage.context()).not.toBe(firstPage.context());
+      expect(surfaceOf(launchedSecond)?.page()).toBe(secondPage);
+      expect(surfaceOf(second.handle)?.page()).toBe(secondPage);
+
+      // Closing the first client invalidates its surface without switching to the still-open second client.
+      await first.close();
+      for (const read of [
+        () => firstLive!.page(),
+        () => firstLive!.context(),
+        () => surfaceOf(launchedFirst)!.page(),
+        () => surfaceOf(testFirst)!.context(),
+        () => surfaceOf(first.handle)!.page(),
+        () => surfaceOf(first.handle)!.context(),
+      ]) {
+        expect(read).toThrow(EngineError);
+        expect(read).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
       }
+      expect(surfaceOf(launchedSecond)?.page()).toBe(secondPage);
+      expect(surfaceOf(second.handle)?.context()).toBe(secondPage.context());
+
+      await second.close();
+      expect(() => surfaceOf(launchedSecond)!.page()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+      expect(() => surfaceOf(second.handle)!.context()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    } finally {
+      await worker.close({ signal: AbortSignal.timeout(10_000) });
     }
   });
 });

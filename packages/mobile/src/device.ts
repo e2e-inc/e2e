@@ -1,7 +1,7 @@
 /** Device management methods on a mobile context. */
 
 import type { AgentDeviceClient as DeviceSessionClient } from 'agent-device';
-import { TestError, type EngineCall, type EngineStepFactory, type RevocableHandle, type ViewportSize } from '@e2e-dev/core/engine';
+import { TestError, type EngineCall, type EngineStepFactory, type RevocableHandle } from '@e2e-dev/core/engine';
 import { pressRemote, requireRemoteKey, type RemoteKey } from './remote.ts';
 import { pressButton, requireHardwareButton, type HardwareButton } from './buttons.ts';
 import type { DevicePermission, MobilePlatform, PermissionState } from './options.ts';
@@ -106,8 +106,6 @@ export interface MobileContextMembers {
   setLocale(locale: string): Promise<void>;
   /** Rotates the device. */
   setOrientation(orientation: DeviceOrientation): Promise<void>;
-  /** Reads the screen size in the coordinate space of screen taps. */
-  viewport(): Promise<ViewportSize>;
   /**
    * Puts a foldable simulator or emulator in a hinge pose. On the iPhone Duo
    * it resolves once agent-device reads the angle back from CoreDevice at
@@ -331,7 +329,6 @@ export function contextMembers(held: RevocableHandle<AgentDeviceSurface>, step: 
     setOrientation: resource('setOrientation', async (call, orientation: DeviceOrientation) => {
       await held.value.screenCommand('context.setOrientation', (client) => client.command.orientation({ ...held.value.selection(), orientation }), call.signal);
     }, (orientation) => orientation),
-    viewport: resource('viewport', (call) => held.value.viewport(call, held.value.inputBudget('context.viewport', call))),
     fold: resource('fold', async (call, pose: FoldPose) => {
       await held.value.fold(pose, call.signal);
     }, (pose) => pose),

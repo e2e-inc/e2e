@@ -19,14 +19,14 @@ import { createRequire } from 'node:module';
 import type { WebExtension } from './fixtures.ts';
 import { contextSettings, isPlainObject, persistentMode, validateContextOptions, validatePixelSize, type WebLaunchOptions, type WebOptions } from './options.ts';
 import { asBrowserProvider, type BrowserProvider, type WebResource } from './provider.ts';
-import { PlaywrightSurface } from './surface.ts';
+import { PLAYWRIGHT_SURFACE, PlaywrightSurface } from './surface.ts';
 import { validateInitScripts } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaProblem } from './media.ts';
 import { FIELD_VALUE_CONTROL, headerProblem, originProblem } from './protected-app.ts';
 import { validatePermissions } from './permissions.ts';
 import { BROWSER_NAMES, isBrowserName } from './browser-connection.ts';
-import { DEFAULT_VIEWPORT, invalidState } from './support.ts';
-import { doctorWeb, openHandles, prepareWeb, WebWorker, webSettings, type WebSettings } from './worker.ts';
+import { DEFAULT_VIEWPORT } from './support.ts';
+import { doctorWeb, prepareWeb, WebWorker, webSettings } from './worker.ts';
 
 /** App fields only a device target reads. */
 const NATIVE_APP_KEYS = ['bundleId', 'appPath', 'launchArguments', 'linkBase'] as const;
@@ -34,16 +34,13 @@ const NATIVE_APP_KEYS = ['bundleId', 'appPath', 'launchArguments', 'linkBase'] a
 /** Every app field a web() target reads: core's own, and the permissions its contexts are granted. */
 const WEB_APP_KEYS = ['url', 'basicAuth', 'identity', 'environment', 'permissions'] as const;
 
-/** The settings behind each handle `web()` made, so `surfaceOf(engine)` finds the contexts it opened. */
-const settingsOf = new WeakMap<object, WebSettings>();
-
 /**
- * The live browser objects behind a `web()` context, for agent-side code
- * that replaces the toolset wholesale and drives the page with its own
- * Playwright tooling. Both accessors read the context when they are called:
- * the page exists from the first `screen.navigate()` or `app.open()`. Either
- * throws `INVALID_STATE` when the context has closed. The harness remains the
- * notary for what it witnesses; a caller here acts out of band.
+ * The live browser objects behind a `web()` context, for code that drives
+ * the page with its own Playwright tooling. Both accessors read the context
+ * when they are called: the page exists from the first `screen.navigate()` or
+ * `app.open()`. Either throws `INVALID_STATE` when the context has closed.
+ * The harness remains the notary for what it witnesses; a caller here acts
+ * out of band.
  */
 export interface PlaywrightLiveSurface {
   readonly page: () => Page;
@@ -51,20 +48,23 @@ export interface PlaywrightLiveSurface {
 }
 
 /**
- * The live surface of `web()`'s engine handle, the first context it has
- * open in this process (the test's own), or of one opened handle; undefined
- * for any other engine or value.
+ * The live Playwright surface explicitly bound to a `web()` context (from
+ * `launch()`, a test's `context`, or `context.create()`), or to one opened
+ * web handle; `undefined` for an engine factory (`web()`), a foreign context,
+ * or any other value.
  */
-export function surfaceOf(engine: unknown): PlaywrightLiveSurface | undefined {
-  if (engine instanceof PlaywrightSurface) return { page: () => engine.requirePage(), context: () => engine.requireContext() };
-  const settings = typeof engine === 'object' && engine !== null ? settingsOf.get(engine) : undefined;
-  if (settings === undefined) return undefined;
-  const current = (): PlaywrightSurface => {
-    const [first] = openHandles(settings);
-    if (first === undefined) throw invalidState('no context of this web() engine is open in this process: read it while a test runs on the target');
-    return first;
-  };
-  return { page: () => current().requirePage(), context: () => current().requireContext() };
+export function surfaceOf(context: unknown): PlaywrightLiveSurface | undefined {
+  const surface = boundSurface(context);
+  if (surface === undefined) return undefined;
+  return { page: () => surface.requirePage(), context: () => surface.requireContext() };
+}
+
+/** Resolves the `PlaywrightSurface` explicitly bound to `value`, never looking up another open handle. */
+function boundSurface(value: unknown): PlaywrightSurface | undefined {
+  if (value instanceof PlaywrightSurface) return value;
+  if (typeof value !== 'object' || value === null || !Object.hasOwn(value, PLAYWRIGHT_SURFACE)) return undefined;
+  const surface = (value as { readonly [PLAYWRIGHT_SURFACE]?: unknown })[PLAYWRIGHT_SURFACE];
+  return surface instanceof PlaywrightSurface ? surface : undefined;
 }
 
 /**
@@ -118,12 +118,12 @@ export function web(options: WebOptions = {}): WebEngine {
   if (options.initScripts !== undefined) validateInitScripts(options.initScripts);
   if (options.deviceScaleFactor !== undefined) validateDeviceScaleFactor(options);
   if (options.screencast !== undefined) validateScreencast(options.screencast);
-  if (options.webmcp !== undefined) validateWebmcp(options, provider);
+  if (options.webMcp !== undefined) validateWebMcp(options, provider);
   const settings = webSettings(options, provider);
   // A per-attempt lease rides the same persistent context as `reconnectEndpoint`, with the same limits.
   const mode = persistentMode(settings);
   validateContextOptions(options, mode);
-  const handle = defineEngine<WebResource, 'web', WebExtension, WebLaunchOptions>({
+  return defineEngine<WebResource, 'web', WebExtension, WebLaunchOptions>({
     name: 'web',
     version: ownVersion(),
     platform: 'web',
@@ -134,12 +134,10 @@ export function web(options: WebOptions = {}): WebEngine {
       if (defaultSize && locale === undefined && timezoneId === undefined && settings.browserName === 'chromium') return undefined;
       return { browser: settings.browserName, viewport, locale, timezoneId };
     },
-    prepare: (prepareOptions) => prepareWeb(settings, prepareOptions),
+    provision: (prepareOptions) => prepareWeb(settings, prepareOptions),
     doctor: (doctorOptions) => doctorWeb(settings, doctorOptions),
-    start: (startOptions) => WebWorker.start(settings, startOptions),
+    prepare: (startOptions) => WebWorker.start(settings, startOptions),
   });
-  settingsOf.set(handle, settings);
-  return handle;
 }
 
 /** Every option `web()` takes, kept equal to `WebOptions` by the compiler. */
@@ -159,7 +157,7 @@ const WEB_OPTION_KEYS: readonly string[] = Object.keys({
   colorScheme: true,
   reducedMotion: true,
   initScripts: true,
-  webmcp: true,
+  webMcp: true,
 } satisfies Record<keyof WebOptions, true>);
 
 /** True for a plain object; the shape both options take. Config runs as JavaScript, so the types alone are no guard. */
@@ -253,23 +251,23 @@ function validateUserAgent(userAgent: unknown, headers: Readonly<Record<string, 
 }
 
 /**
- * `webmcp` changes how the browser is launched, so it needs a browser the
+ * `webMcp` changes how the browser is launched, so it needs a browser the
  * engine launches, and one that has WebMCP: WebKit does not.
  */
-function validateWebmcp(options: WebOptions, provider: BrowserProvider | undefined): void {
-  if (typeof options.webmcp !== 'boolean') {
-    throw new ConfigurationError('INVALID_CONFIG', `web({ webmcp }) must be true or false, got ${JSON.stringify(options.webmcp)}`);
+function validateWebMcp(options: WebOptions, provider: BrowserProvider | undefined): void {
+  if (typeof options.webMcp !== 'boolean') {
+    throw new ConfigurationError('INVALID_CONFIG', `web({ webMcp }) must be true or false, got ${JSON.stringify(options.webMcp)}`);
   }
-  if (!options.webmcp) return;
+  if (!options.webMcp) return;
   const elsewhere = provider !== undefined ? `browser provider "${provider.name}"` : options.connect !== undefined ? 'connect' : undefined;
   if (elsewhere !== undefined) {
     throw new ConfigurationError(
       'INVALID_CONFIG',
-      `web({ webmcp }) is a launch setting, and with ${elsewhere} the engine does not launch the browser; start that browser with --enable-features=WebMCP and remove webmcp`,
+      `web({ webMcp }) is a launch setting, and with ${elsewhere} the engine does not launch the browser; start that browser with --enable-features=WebMCP and remove webMcp`,
     );
   }
   if (options.browser === 'webkit') {
-    throw new ConfigurationError('INVALID_CONFIG', 'web({ webmcp }) requires the chromium or firefox browser; WebKit does not implement WebMCP');
+    throw new ConfigurationError('INVALID_CONFIG', 'web({ webMcp }) requires the chromium or firefox browser; WebKit does not implement WebMCP');
   }
 }
 

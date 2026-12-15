@@ -1,7 +1,7 @@
 /** Mobile app, screen, and context types. */
 
 import type { ActionOptions, App, AppOpenOptions, Keyboard, LaunchArguments, Locator, Screen } from '@e2e-dev/core';
-import type { ContextBase } from '@e2e-dev/core/engine';
+import type { ContextBase, ViewportSize } from '@e2e-dev/core/engine';
 import type { MobileContextMembers, MobileMetadata } from './device.ts';
 import type { InstallAppOptions, InstalledApp } from './surface.ts';
 import type { LaunchPermissions, MobilePlatform } from './options.ts';
@@ -72,6 +72,8 @@ export interface MobileNavigateOptions extends ActionOptions {
 
 /** What a mobile target adds to `screen`: agent-device selectors, links into any app, and `keyboard.isShown`. */
 export interface MobileScreenMembers {
+  /** Reads the screen size in the coordinate space of screen taps. */
+  viewport(): Promise<ViewportSize>;
   /**
    * Opens a link into the app: a path joined to `app.linkBase`, an http(s)
    * link, or a deep link of any scheme but `file:`, `data:`,

@@ -41,7 +41,7 @@ async function titleOf(page: Page, operation: EngineCall): Promise<string> {
 async function describe(session: AttemptSession, tab: AttemptTab, operation: EngineCall): Promise<EngineScreen> {
   const id = session.idOf(tab);
   const title = await titleOf(tab.page, operation);
-  return { id, title, location: tab.page.url(), focused: session.shownTab() === tab, first: session.isFirst(tab) };
+  return { id, title, location: tab.page.url() };
 }
 
 /** The `screens` group of `surface`'s handle: a call that names a tab reads or acts on it in the background. */
@@ -55,7 +55,8 @@ export function screensOf(surface: PlaywrightSurface): Required<EngineScreens> {
     }, navigationStaleOr),
     list: (call) => surface.guard(call, 'screens', async (current) => {
       const session = surface.requireSession();
-      const listed = await Promise.all(session.openTabs().filter((tab) => session.isOpen(tab)).map(async (tab) => {
+      const tabs = session.openTabs().filter((tab) => session.isOpen(tab));
+      const listed = await Promise.all(tabs.map(async (tab) => {
         try {
           return await describe(session, tab, current);
         } catch (cause) {
@@ -65,7 +66,11 @@ export function screensOf(surface: PlaywrightSurface): Required<EngineScreens> {
         }
       }));
       if (call.screenId !== undefined && !listed.some(Boolean)) throw invalidState(NO_PAGE_OPEN);
-      return listed.filter((screen) => screen !== undefined);
+      return {
+        screens: listed.filter((screen) => screen !== undefined),
+        primaryId: listed[tabs.findIndex((tab) => session.isFirst(tab))]?.id,
+        activeId: listed[tabs.findIndex((tab) => session.shownTab() === tab)]?.id,
+      };
     }),
     focus: ({ id }, call) => surface.guard(call, 'screen', () => {
       const session = surface.requireSession();
@@ -78,7 +83,7 @@ export function screensOf(surface: PlaywrightSurface): Required<EngineScreens> {
     open: (call) => surface.guard(call, 'screen', async (current) => {
       const session = surface.requireSession();
       const tab = await session.openTab(current.signal);
-      return { id: session.idOf(tab), title: '', location: 'about:blank', focused: false, first: false };
+      return { id: session.idOf(tab), title: '', location: 'about:blank' };
     }),
   };
 }

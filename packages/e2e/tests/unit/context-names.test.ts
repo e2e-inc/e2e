@@ -2,6 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { ContextNames } from '../../src/run/made-contexts.ts';
 
 describe('ContextNames', () => {
+  it.each(['CON', 'con.log', 'NUL', 'Aux', 'com1', 'LPT9.x', 'bob.', 'bob..'])('keeps the actor and escapes the path for %s', (name) => {
+    const names = new ContextNames();
+    const first = names.take(name);
+    expect(first.name).toBe(name);
+    expect(first.key).not.toBe(name);
+    expect(first.key).not.toMatch(/\.$/);
+    first.release();
+    expect(names.take(name).key).toBe(`${first.key}~2`);
+  });
+
   it('gives a failed opening\'s count back, so the next context of the name takes its key', () => {
     const names = new ContextNames();
     names.take('buyer').release();

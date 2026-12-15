@@ -1,3 +1,4 @@
+import { snapshotJsonOptions } from '../internal/json-value.ts';
 import { TestError } from '../internal/errors.ts';
 
 const CONTEXT_NAME_PATTERN = /^(?!\.+$)[A-Za-z0-9_.-]{1,64}$/;
@@ -18,4 +19,13 @@ export function checkSignal(api: string, signal: unknown): asserts signal is Abo
 export function checkStorage(api: string, storage: unknown): Blob | undefined {
   if (storage === undefined || storage instanceof Blob) return storage;
   throw new TestError('INVALID_ARGUMENT', `${api} storage must be the Blob context.storage.get() returned`);
+}
+
+/** Copy the caller's profile before startup or a saved session can delay the launch. */
+export function checkProfile(api: string, value: unknown): object | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TestError('INVALID_ARGUMENT', `${api} profile must be an object`);
+  }
+  return snapshotJsonOptions(value, `${api} profile`);
 }

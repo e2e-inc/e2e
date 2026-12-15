@@ -25,15 +25,14 @@ describe('context apps and settings', () => {
     const h = harness();
     await openHandle(h);
     const extension = h.handle.extend!(stepFactory(), UNREAD_SCREEN);
-    for (const moved of ['locator', 'keyboard', 'dismissKeyboard', 'isKeyboardShown', 'back', 'openLink', 'openApp', 'closeApp', 'installApp', 'uninstallApp', 'isAppInstalled']) expect(extension.context).not.toHaveProperty(moved);
+    for (const moved of ['viewport', 'locator', 'keyboard', 'dismissKeyboard', 'isKeyboardShown', 'back', 'openLink', 'openApp', 'closeApp', 'installApp', 'uninstallApp', 'isAppInstalled']) expect(extension.context).not.toHaveProperty(moved);
     expect(Object.keys(extension.app ?? {})).toEqual(['install', 'uninstall', 'isInstalled']);
-    const info = { first: true } as const;
-    const screen = extension.screen!(UNREAD_SCREEN, info, stepFactory()) as { locator(selector: string): unknown };
-    expect(Object.keys(screen)).toEqual(['locator']);
+    const screen = extension.screen!(UNREAD_SCREEN, stepFactory()) as { locator(selector: string): unknown };
+    expect(Object.keys(screen)).toEqual(['viewport', 'locator']);
     expect(() => screen.locator('id=ABOUT')).toThrow(expect.objectContaining({ code: 'INVALID_LOCATOR' }));
     // The keyboard keeps core's keys and adds isShown beside them.
     const core = { type: async () => undefined, press: async () => undefined, dismiss: async () => undefined };
-    const keyboard = extension.keyboard!(core, info, stepFactory());
+    const keyboard = extension.keyboard!(core, stepFactory());
     expect(Object.keys(keyboard)).toEqual(['type', 'press', 'dismiss', 'isShown']);
     expect(keyboard.type).toBe(core.type);
     expect(keyboard).toHaveProperty('dismiss', core.dismiss);
@@ -316,7 +315,7 @@ describe('context apps and settings', () => {
     // These read the app the session has open: with a selection, Android would answer for the launcher after a closeApp.
     await device.foregroundApp();
     await h.handle.observe!({}, operation());
-    await h.worker.dispose(cleanup());
+    await h.worker.close(cleanup());
     const selection = { platform: 'ios', udid };
     expect(h.fake.calls.map((call) => [call.method, call.args])).toEqual([
       ['devices.boot', selection],
@@ -504,7 +503,7 @@ describe('context apps and settings', () => {
     await contextFor(h).foregroundApp();
     expect(h.fake.lastArgs('command.appState')).toEqual({});
     await h.surface.closeApp(operation().signal);
-    await h.handle.dispose(cleanup());
+    await h.handle.close(cleanup());
     await h.open({ signal: operation().signal });
     const selected = contextFor(h);
     h.fake.respond('command.clipboard', (args) =>

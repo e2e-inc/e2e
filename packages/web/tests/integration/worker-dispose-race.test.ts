@@ -22,7 +22,7 @@ it('fails an open that a dispose overtook instead of returning a handle on a clo
     () => 'opened',
     (error: unknown) => error,
   );
-  await worker.dispose({ signal: AbortSignal.timeout(30_000) });
+  await worker.close({ signal: AbortSignal.timeout(30_000) });
   expect(await opening).toMatchObject({ name: 'EngineError' });
   // Nothing opens on it afterwards either.
   await expect(openHandle(worker)).rejects.toMatchObject({ code: 'INVALID_STATE' });

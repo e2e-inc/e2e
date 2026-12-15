@@ -12,7 +12,7 @@ afterEach(() => {
 });
 
 describe('context device members', () => {
-  const { steps, labelOf, contextFor } = recordedExtensions();
+  const { steps, labelOf, contextFor, screenFor } = recordedExtensions();
 
   it('adds the device members to context flat, names the device in metadata', async () => {
     const h = harness();
@@ -153,11 +153,11 @@ describe('context device members', () => {
       const h = harness({ platform });
       h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 402, height: 874 } }));
       await openHandle(h);
-      const device = contextFor(h);
+      const screen = screenFor(h);
       const before = h.fake.calls.length;
 
-      expect(await device.viewport()).toEqual({ width: 402, height: 874 });
-      expect(steps.get('context.viewport')).toEqual({ name: 'context.viewport' });
+      expect(await screen.viewport()).toEqual({ width: 402, height: 874 });
+      expect(steps.get('screen.viewport')).toEqual({ name: 'screen.viewport' });
       expect(h.fake.methods().slice(before)).toEqual(['capture.snapshot']);
     });
 
@@ -165,17 +165,17 @@ describe('context device members', () => {
       const h = harness();
       h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 390, height: 844 } }));
       await openHandle(h);
-      const device = contextFor(h);
-      const portrait = await device.viewport();
+      const screen = screenFor(h);
+      const portrait = await screen.viewport();
       expect(portrait).toEqual({ width: 390, height: 844 });
       Object.assign(portrait, { width: 1, height: 1 });
       const screenshotsBeforeRotation = h.fake.methods().filter((method) => method === 'capture.screenshot').length;
-      await device.setOrientation('landscape-left');
+      await contextFor(h).setOrientation('landscape-left');
       h.fake.respond('capture.snapshot', () => ({ nodes: [] }));
-      expect(await device.viewport()).toEqual({ width: 390, height: 844 });
+      expect(await screen.viewport()).toEqual({ width: 390, height: 844 });
 
       h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, viewport: { width: 844, height: 390 } }));
-      expect(await device.viewport()).toEqual({ width: 844, height: 390 });
+      expect(await screen.viewport()).toEqual({ width: 844, height: 390 });
       expect(h.fake.methods().filter((method) => method === 'capture.screenshot')).toHaveLength(screenshotsBeforeRotation);
     });
 
@@ -187,11 +187,11 @@ describe('context device members', () => {
       h.fake.respond('capture.snapshot', () => ({ nodes: [] }));
       h.fake.respond('capture.screenshot', () => screenshot);
       await openHandle(h);
-      const device = contextFor(h);
-      await device.setOrientation('landscape-left');
+      const screen = screenFor(h);
+      await contextFor(h).setOrientation('landscape-left');
 
-      expect(await device.viewport()).toEqual({ width: 390, height: 844 });
-      expect(await device.viewport()).toEqual({ width: 390, height: 844 });
+      expect(await screen.viewport()).toEqual({ width: 390, height: 844 });
+      expect(await screen.viewport()).toEqual({ width: 390, height: 844 });
       expect(h.fake.methods().filter((method) => method === 'capture.screenshot')).toHaveLength(1);
     });
 
@@ -201,7 +201,7 @@ describe('context device members', () => {
       h.fake.respond('capture.screenshot', () => ({ width: 1170, height: 2532 }));
       await openHandle(h);
 
-      await expect(contextFor(h).viewport()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('viewport is unknown') });
+      await expect(screenFor(h).viewport()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('viewport is unknown') });
     });
 
     it('shares one action budget between snapshot and screenshot, reading the current budget per call', async () => {
@@ -217,14 +217,14 @@ describe('context device members', () => {
         return { logicalWidth: 390, logicalHeight: 844 };
       });
       let timeoutMs = 100;
-      const device = contextFor(h, () => testCall(undefined, timeoutMs));
-      const timedOut = expect(device.viewport()).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT', message: expect.stringContaining('context.viewport') });
+      const screen = screenFor(h, () => testCall(undefined, timeoutMs));
+      const timedOut = expect(screen.viewport()).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT', message: expect.stringContaining('screen.viewport') });
       await vi.advanceTimersByTimeAsync(100);
       await timedOut;
       await vi.advanceTimersByTimeAsync(20);
 
       timeoutMs = 200;
-      const next = device.viewport();
+      const next = screen.viewport();
       await vi.advanceTimersByTimeAsync(120);
       expect(await next).toEqual({ width: 390, height: 844 });
     });
@@ -242,19 +242,19 @@ describe('context device members', () => {
         await pendingCapture;
         return SETTINGS_SNAPSHOT;
       });
-      const device = contextFor(h, () => testCall(controller.signal, 5_000));
-      const cancelled = expect(device.viewport()).rejects.toMatchObject({ code: 'CANCELLED' });
+      const screen = screenFor(h, () => testCall(controller.signal, 5_000));
+      const cancelled = expect(screen.viewport()).rejects.toMatchObject({ code: 'CANCELLED' });
       await started;
       controller.abort();
       await cancelled;
       release();
       const before = h.fake.calls.length;
-      await expect(device.viewport()).rejects.toMatchObject({ code: 'CANCELLED' });
+      await expect(screen.viewport()).rejects.toMatchObject({ code: 'CANCELLED' });
       expect(h.fake.calls).toHaveLength(before);
 
       controller = new AbortController();
       h.fake.respond('capture.snapshot', () => SETTINGS_SNAPSHOT);
-      expect(await device.viewport()).toEqual({ width: 390, height: 844 });
+      expect(await screen.viewport()).toEqual({ width: 390, height: 844 });
     });
 
     it('does not start a new transition wait for controls that appear after the read', async () => {
@@ -264,7 +264,7 @@ describe('context device members', () => {
       await observed(h, 'Back');
       await sleep(150);
       const startedAt = Date.now();
-      await contextFor(h).viewport();
+      await screenFor(h).viewport();
       h.fake.respond('capture.snapshot', () => ({
         ...SETTINGS_SNAPSHOT,
         nodes: [...SETTINGS_NODES, { ref: '@e11', index: 10, parentIndex: 0, depth: 1, type: 'button', label: 'Submit', rect: { x: 0, y: 600, width: 390, height: 44 } }],
@@ -314,8 +314,8 @@ describe('context device members', () => {
       await openHandle(h);
       const device = contextFor(h);
       const handle = device.unstable_raw;
-      await h.handle.dispose(cleanup());
-      await h.worker.dispose(cleanup());
+      await h.handle.close(cleanup());
+      await h.worker.close(cleanup());
       expect(() => device.unstable_raw).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
       expect(() => handle.client).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
     });
@@ -949,10 +949,10 @@ describe('context device members', () => {
     expect(labelOf('context.setLocale', 'fr-FR')).toBe('fr-FR');
     // The recorder labels a step before the call validates its argument.
     expect(labelOf('context.setLocale', 42)).toBe('number');
-    await h.handle.dispose(cleanup());
+    await h.handle.close(cleanup());
     // A later handle that changes nothing restores nothing.
     await h.open();
-    await h.handle.dispose(cleanup());
+    await h.handle.close(cleanup());
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
       ['settings.update', { platform: 'android', setting: 'locale', state: 'fr-FR' }],
       ['settings.update', { platform: 'android', setting: 'locale', state: 'zh-Hans-CN' }],
@@ -975,11 +975,11 @@ describe('context device members', () => {
     await openHandle(h);
     const before = h.fake.calls.length;
     await contextFor(h).setLocale('ja');
-    await expect(h.handle.dispose(cleanup())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(h.handle.close(cleanup())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     await h.open();
     // The retry went out before the second handle's test could run in Japanese.
     const opened = h.fake.calls.length;
-    await h.handle.dispose(cleanup());
+    await h.handle.close(cleanup());
     expect(h.fake.calls.length).toBe(opened);
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
       ['settings.update', { platform: 'ios', setting: 'locale', state: 'ja' }],
@@ -1005,7 +1005,7 @@ describe('context device members', () => {
     await vi.waitFor(() => expect(land).toBeDefined());
     abandon.abort();
     await expect(change).rejects.toBeDefined();
-    const closing = h.handle.dispose(cleanup());
+    const closing = h.handle.close(cleanup());
     await sleep(10);
     // Nothing is restored while the change is still on its way.
     expect(h.fake.calls.length).toBe(before + 1);
@@ -1028,9 +1028,9 @@ describe('context device members', () => {
     await openHandle(h);
     const before = h.fake.calls.length;
     await contextFor(h).setLocale('fr-FR');
-    await expect(h.handle.dispose(cleanup())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    await expect(h.handle.close(cleanup())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     // An odd budget halves to a fraction, which AbortSignal.timeout refuses.
-    await h.worker.dispose({ ...cleanup(), timeoutMs: 5_001 });
+    await h.worker.close({ ...cleanup(), timeoutMs: 5_001 });
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
       ['settings.update', { platform: 'ios', setting: 'locale', state: 'fr-FR' }],
       ['settings.update', { platform: 'ios', setting: 'locale', state: 'en-GB' }],
@@ -1046,7 +1046,7 @@ describe('context device members', () => {
     for (const locale of ['en_US', 'de-DE-u-co-phonebk', 'sl-rozaj', '', 'not a locale', 42, undefined]) {
       await expect(contextFor(h).setLocale(locale as string)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     }
-    await h.handle.dispose(cleanup());
+    await h.handle.close(cleanup());
     expect(h.fake.calls.length).toBe(before);
   });
 

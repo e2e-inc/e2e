@@ -12,7 +12,6 @@ import {
   type EngineCall,
   type EngineExtension,
   type EngineExtensionOf,
-  type EngineScreenRef,
   type EngineStepFactory,
   type EngineScreens,
   type EngineSessionHandle,
@@ -66,19 +65,19 @@ void noOpen;
 type WithUrl = EngineExtensionOf<ContextBase & { screen: WindowScreen & { url(): Promise<string> } }>;
 // @ts-expect-error A context declaring screen.url() needs screens.url on every handle.
 const noUrl: EngineSessionHandle<WithUrl> = { observe: observed, screens: listed, dispose };
-const withUrl: EngineSessionHandle<WithUrl> = { observe: observed, screens: { ...listed, url: async () => 'about:blank' }, dispose };
+const withUrl: EngineSessionHandle<WithUrl> = { observe: observed, screens: { ...listed, url: async () => 'about:blank' }, close: dispose };
 type CustomUrl = EngineExtensionOf<ContextBase & { screen: WindowScreen & { readonly url: string } }>;
 // @ts-expect-error A custom URL property still needs a screen extension.
 const missingUrlProperty: CustomUrl = {};
 void [noUrl, withUrl, missingUrlProperty];
 const listOnly = defineEngine({
   name: 'windows', version: '1', platform: 'win',
-  start: async () => ({ open: async () => ({ observe: observed, screens: listed, dispose }), dispose }),
+  prepare: async () => ({ launch: async () => ({ observe: observed, screens: listed, close: dispose }), close: dispose }),
 });
 declare const tabs: Required<EngineScreens>;
 const tabbed = defineEngine({
   name: 'tabs', version: '1', platform: 'win',
-  start: async () => ({ open: async () => ({ observe: observed, screens: tabs, dispose }), dispose }),
+  prepare: async () => ({ launch: async () => ({ observe: observed, screens: tabs, close: dispose }), close: dispose }),
 });
 declare const windows: Context<typeof listOnly>;
 declare const pages: Context<typeof tabbed>;
@@ -98,14 +97,12 @@ interface CustomWindowScreen extends WindowScreen {
 }
 type CustomWindowExtension = EngineExtensionOf<ContextBase & WindowScreens<CustomWindowScreen> & { readonly screen: CustomWindowScreen }>;
 const customWindowHooks: CustomWindowExtension = {
-  screen: (screen, info, step) => {
+  screen: (screen, step) => {
     assertType<Equal<typeof screen, ContextBase['screen']>>();
-    assertType<Equal<typeof info, EngineScreenRef>>();
     assertType<Equal<typeof step, EngineStepFactory>>();
     return { print: async () => undefined };
   },
-  keyboard: (core, info, step) => {
-    assertType<Equal<typeof info, EngineScreenRef>>();
+  keyboard: (core, step) => {
     assertType<Equal<typeof step, EngineStepFactory>>();
     return { ...core, eject: async () => undefined };
   },
@@ -124,7 +121,7 @@ defineEngine<undefined, 'printer', PrintExtension>({ name: 'printer', version: '
 defineEngine<undefined, 'printer', PrintExtension>({
   name: 'printer', version: '1', platform: 'printer',
   // @ts-expect-error Handles must supply the declared extension.
-  start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
+  prepare: async () => ({ launch: async () => ({ close: async () => undefined }), close: async () => undefined }),
 });
 
 interface Lease {
@@ -136,18 +133,18 @@ const prepared = defineEngine({
   name: 'typed',
   version: '1.0.0',
   platform: 'web',
-  prepare: async (): Promise<{ readonly resources: readonly Lease[] }> => ({ resources: [{ endpoint: 'ws://lease' }] }),
-  async start({ resource }) {
+  provision: async (): Promise<{ readonly resources: readonly Lease[] }> => ({ resources: [{ endpoint: 'ws://lease' }] }),
+  async prepare({ resource }) {
     assertType<Equal<typeof resource, Lease | undefined>>();
     return {
-      open: async () => ({
+      launch: async () => ({
         async back(call: EngineCall) {
           assertType<Equal<typeof call, EngineCall>>();
         },
         extend: () => ({ context: { pageName: (): string => 'p' } }),
-        dispose: async () => undefined,
+        close: async () => undefined,
       }),
-      dispose: async () => undefined,
+      close: async () => undefined,
     };
   },
 });
@@ -160,9 +157,9 @@ const bare = defineEngine({
   name: 'bare',
   version: '1.0.0',
   platform: 'ios',
-  async start({ resource }) {
+  async prepare({ resource }) {
     assertType<Equal<typeof resource, undefined>>();
-    return { open: async () => ({ openApp: async () => undefined, dispose: async () => undefined }), dispose: async () => undefined };
+    return { launch: async () => ({ openApp: async () => undefined, close: async () => undefined }), close: async () => undefined };
   },
 });
 void (bare satisfies Engine<undefined, 'ios'>);
@@ -175,12 +172,12 @@ const browserEngine = defineEngine({
   name: 'webContext',
   version: '1.0.0',
   platform: 'web',
-  start: async () => ({
-    open: async () => ({
+  prepare: async () => ({
+    launch: async () => ({
       extend: () => ({ context: { title: (): string => 't', other: 1 }, metadata: { browser: 'toy' } }),
-      dispose: async () => undefined,
+      close: async () => undefined,
     }),
-    dispose: async () => undefined,
+    close: async () => undefined,
   }),
 });
 
@@ -223,9 +220,9 @@ defineEngine({
   version: '1.0.0',
   platform: 'web',
   // @ts-expect-error: a handle's operation takes no handle, so `EngineCall` is its only parameter
-  start: async () => ({
-    open: async () => ({ back: async (_handle: string, _call: EngineCall) => undefined, dispose: async () => undefined }),
-    dispose: async () => undefined,
+  prepare: async () => ({
+    launch: async () => ({ back: async (_handle: string, _call: EngineCall) => undefined, close: async () => undefined }),
+    close: async () => undefined,
   }),
 });
 
@@ -233,7 +230,7 @@ defineEngine({
   name: 'contract1',
   version: '1.0.0',
   platform: 'web',
-  start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
+  prepare: async () => ({ launch: async () => ({ close: async () => undefined }), close: async () => undefined }),
   // @ts-expect-error: operations are members of the handle `runtime.open()` returns, not of the engine
   back: async () => undefined,
 });

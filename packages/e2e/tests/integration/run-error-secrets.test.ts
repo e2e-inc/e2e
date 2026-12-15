@@ -18,13 +18,13 @@ const node = { ref: { id: 'n1', revision: '' }, role: 'button', name: 'Go', stat
 export default {
   targets: [{ name: 'fake', engine: defineEngine({ platform: 'custom',
     name: 'fake', version: '1.0.0',
-    start: async () => ({
-      open: async () => ({
+    prepare: async () => ({
+      launch: async () => ({
         async observe() { return { location: 'app://fake/Home', root: node, viewport: { width: 100, height: 100 } }; },
         async locate() { return [node]; },
-        dispose: async () => undefined,
+        close: async () => undefined,
       }),
-      dispose: async () => undefined,
+      close: async () => undefined,
     }),
   }) }],
   workers: 1,

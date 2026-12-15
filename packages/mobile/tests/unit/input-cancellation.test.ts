@@ -13,7 +13,7 @@ import { contextOn, PROJECT_ROOT, stepFactory } from '../helpers/harness.ts';
 /** A worker on the one scripted device, its handle open, and a way to end both. */
 async function opened(options: MobileOptions, client: AgentDeviceClient, bundleId: string): Promise<{ handle: MobileHandle; dispose(): Promise<void> }> {
   const engine = buildEngine(mobileRuntime(options, () => client));
-  const worker = await engine.start!({
+  const worker = await engine.prepare!({
     app: { declared: { bundleId } },
     projectRoot: PROJECT_ROOT,
     resource: { binding: {}, session: 'input-cancel', runId: 'run', targetName: options.platform },
@@ -21,8 +21,8 @@ async function opened(options: MobileOptions, client: AgentDeviceClient, bundleI
     signal: new AbortController().signal,
     onEvent: () => undefined,
   });
-  const handle = await worker.open({ signal: new AbortController().signal });
-  return { handle, dispose: () => worker.dispose({ signal: AbortSignal.timeout(1_000) }) };
+  const handle = await worker.launch({ signal: new AbortController().signal });
+  return { handle, dispose: () => worker.close({ signal: AbortSignal.timeout(1_000) }) };
 }
 
 it.each(['caller abort', 'input deadline', 'keyboard dismiss abort'] as const)('cancels a pending press at the SDK boundary after %s', async (reason) => {

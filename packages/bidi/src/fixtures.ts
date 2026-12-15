@@ -7,7 +7,7 @@
  */
 
 import type { ActionOptions, App, Keyboard, WindowScreen } from '@e2e-dev/core';
-import type { EngineExtensionOf, ScreenScope, ContextBase, WindowScreens, JsonValue, Locator } from '@e2e-dev/core/engine';
+import type { EngineExtensionOf, ScreenQueries, ContextBase, WindowScreens, JsonValue, Locator } from '@e2e-dev/core/engine';
 import type { DialogHandler } from './dialogs.ts';
 import type { BrowserName } from './install/index.ts';
 
@@ -155,11 +155,12 @@ export interface CookieFilter {
 }
 
 /**
- * The screen scope `screen.frameLocator` returns. Every `Screen` query
- * answers from inside the frame, and `locator` and `frameLocator` follow it
+ * The query scope `screen.frameLocator` returns, and nothing that acts on
+ * the screen around the frame: tap, scroll, or read through a locator made
+ * here. Every `Screen` query answers from inside the frame, and `locator` and `frameLocator` follow it
  * in.
  */
-export interface FrameScreen extends ScreenScope {
+export interface FrameScreen extends ScreenQueries {
   /** Creates a CSS or XPath locator inside this frame. */
   locator(selector: string): Locator;
   /** Creates a screen query scope inside an iframe nested in this frame. */

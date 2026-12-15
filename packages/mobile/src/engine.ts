@@ -52,7 +52,7 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
         log: (message) => options.onEvent({ type: 'notice', message }),
       });
     },
-    prepare: async (options) => {
+    provision: async (options) => {
       const info = {
         runId: options.runId,
         targetName: options.targetName,
@@ -70,7 +70,7 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
       if (options.demand > 0) await runtime.ensureDaemon(options.signal);
       return runtime.pool.prepareLocal(info);
     },
-    start: (options) => startWorker(runtime, options),
+    prepare: (options) => startWorker(runtime, options),
   });
   runtimes.set(engine, runtime);
   return engine;

@@ -12,7 +12,7 @@ export type { AppConfig, Secrets, SecretsConfig } from '../types.ts';
 export { ConfigurationError, isE2EError, type ErrorCategory, type ErrorDetails } from '../internal/errors.ts';
 export type { Engine } from '../engine/index.ts';
 export type { Context, ContextStorage, ContextOptions, WindowContext } from '../types/context.ts';
-export type { ContextBase, EngineContextOf, EnginePlatformOf, SupportsMultipleContexts, WindowScreens } from '../types/context.ts';
+export type { ContextBase, EngineContextOf, EnginePlatformOf, EngineProfileOf, SupportsMultipleContexts, WindowScreens } from '../types/context.ts';
 export type { SessionEvent } from '../engine/session.ts';
 export type {
   ActionOptions,
@@ -21,7 +21,7 @@ export type {
   App,
   AppError,
   AppOpenOptions,
-  AppScreenshotOptions,
+  ScreenScreenshotOptions,
   CacheConfig,
   CacheMode,
   AppPermissionState,
@@ -51,6 +51,7 @@ export type {
   ScrollDirection,
   ScrollEdge,
   Screen,
+  ScreenQueries,
   ScreenCoordinate,
   ScreenMatcher,
   ScreenPoint,

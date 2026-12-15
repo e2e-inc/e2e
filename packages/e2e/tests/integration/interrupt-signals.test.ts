@@ -3,7 +3,7 @@
  * whole process group, runner and workers alike. The engine is a file-logging
  * fake declared in the fixture config, so the test can see, from outside,
  * whether the engine was disposed, whether the runner released what its
- * `prepare` acquired, and whether the worker outlived the runner.
+ * `provision` acquired, and whether the worker outlived the runner.
  */
 
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -49,22 +49,22 @@ export default {
     name: 'signal-fake',
     version: '1.0.0',
     platform: 'ios',
-    async prepare() {
+    async provision() {
       log('prepare');
-      return { async dispose() { log('finish'); } };
+      return { async close() { log('finish'); } };
     },
-    async start() {
+    async prepare() {
       log('start');
       return {
-        async open() {
+        async launch() {
           log('open');
           return {
             async observe() { return { location: 'app://fake/Home', root: node, viewport: { width: 1280, height: 720 } }; },
             async locate() { return [node]; },
-            async dispose() { log('close'); ${close} },
+            async close() { log('close'); ${close} },
           };
         },
-        async dispose(options) { log('dispose'); ${disposal}
+        async close(options) { log('dispose'); ${disposal}
           log('dispose.end'); },
       };
     },

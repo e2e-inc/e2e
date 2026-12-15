@@ -104,7 +104,7 @@ async function setup(stalled?: ReadStage) {
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(async () => {
-  await Promise.all([...workers].map((worker) => worker.dispose({ signal: new AbortController().signal })));
+  await Promise.all([...workers].map((worker) => worker.close({ signal: new AbortController().signal })));
   workers.clear();
   vi.useRealTimers();
   vi.restoreAllMocks();

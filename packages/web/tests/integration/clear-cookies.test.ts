@@ -60,7 +60,7 @@ describe('context.clearCookies', () => {
   });
 
   afterAll(async () => {
-    await worker.dispose({ signal: AbortSignal.timeout(5_000) });
+    await worker.close({ signal: AbortSignal.timeout(5_000) });
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(projectRoot, { recursive: true, force: true });
   });

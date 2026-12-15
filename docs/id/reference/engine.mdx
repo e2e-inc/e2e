@@ -181,12 +181,12 @@ Isi dari satu target. Setiap anggota selain `name`, `version`, `spiVersion`, dan
 | [`screens`](#screens) | `EngineScreens` |
 | [`fixtures`](#extensions) | pabrik |
 | [`members`](#context-and-screen-members) | pabrik |
-| [`sibling`](#open) | metode |
+| [`sibling`](#launch) | metode |
 | [`isolation`](#lifecycle) | `'attempt' \| 'worker'` |
 | [`state`](#storage) | `EngineStateCapability` |
 | [`artifacts`](#artifacts) | `EngineArtifacts` |
 | [`validateApp`](#app) | metode |
-| [`secrets`](#open) | `Secret[]` |
+| [`secrets`](#launch) | `Secret[]` |
 | [`session`](#navigation) | `EngineSession` |
 | [`prepare`, `finish`, `doctor`, `init`, `startAttempt`, `settleAttempt`, `endAttempt`, `dispose`](#lifecycle) | hook |
 
@@ -467,14 +467,14 @@ bersifat opsional. Entri tiap hook di bawah menyatakan kontraknya.
 
 | Hook | Berjalan |
 | --- | --- |
-| [`prepare(info)`](#prepare) | Sekali per target, sebelum worker mana pun |
-| [`finish(info)`](#dispose) | Setelah worker terakhir target selesai |
+| [`prepare(info)`](#provision) | Sekali per target, sebelum worker mana pun |
+| [`finish(info)`](#close) | Setelah worker terakhir target selesai |
 | [`doctor(info)`](#doctor) | Sekali per target di `e2e doctor`, tidak pernah dalam eksekusi |
-| [`init(info)`](#start) | Sekali per worker, sebelum langkah pertamanya |
-| [`startAttempt(context)`](#open) | Sebelum setiap percobaan |
+| [`init(info)`](#prepare) | Sekali per worker, sebelum langkah pertamanya |
+| [`startAttempt(context)`](#launch) | Sebelum setiap percobaan |
 | [`settleAttempt(context)`](#flush) | Setelah isi tes dan setelah teardown |
-| [`endAttempt(context)`](#dispose) | Setelah setiap percobaan |
-| [`dispose(context)`](#dispose) | Saat worker berhenti |
+| [`endAttempt(context)`](#close) | Setelah setiap percobaan |
+| [`dispose(context)`](#close) | Saat worker berhenti |
 
 #### `prepare`
 
@@ -533,7 +533,7 @@ export interface EnginePrepareInfo extends EngineHostIdentity {
 | `result.workers` | Menurunkan batas worker target untuk eksekusi ini, dari `1` sampai `info.slots`. |
 | `result.env` | Variabel yang dipakai untuk memulai setiap worker target ini, di atas environment eksekusi: cara `prepare` menyerahkan apa yang disediakannya ke `init` setiap worker. Variabel milik eksekusi menang jika bentrok. |
 | `info.hostId` | Diatur ketika host `launch()` memegang target: token yang tidak dimiliki host lain. Host menamai target mereka dengan cara yang sama, sehingga engine yang menamai apa yang dipegangnya mengikuti target, seperti sesi perangkat, menambahkan ini untuk memisahkan host. `init` dan `finish` juga menerimanya. |
-| `info.projectRoot` | Direktori tempat jalur relatif di konfigurasi diselesaikan, seperti di [`init`](#start). |
+| `info.projectRoot` | Direktori tempat jalur relatif di konfigurasi diselesaikan, seperti di [`init`](#prepare). |
 | `info.app` | Aplikasi yang dideklarasikan target, seperti yang diterima `init`: apa yang dipasang atau dipanaskan perangkat di sini. |
 | `info.slots` | Slot worker yang akan dimulai eksekusi untuk target ini, `0` sampai `slots - 1`: yang terkecil di antara batas worker eksekusi, `workers` yang dideklarasikan engine, dan unit kerja yang dipilih untuk target. `0` ketika tidak ada yang berjalan di target sementara target lain punya pekerjaan. Sediakan tepat untuk slot ini; `init` kemudian menemukannya siap. |
 | `info.env` | Environment eksekusi: apa yang dipakai untuk memulai setiap worker. Host boleh memberi eksekusi environment selain milik proses runner sendiri, jadi selesaikan dan jalankan terhadap ini, bukan `process.env`. |
@@ -618,7 +618,7 @@ export interface EngineDoctorCheck {
 
 | Field | Deskripsi |
 | --- | --- |
-| `info.projectRoot` | Direktori tempat jalur relatif di konfigurasi diselesaikan, seperti di [`init`](#start). |
+| `info.projectRoot` | Direktori tempat jalur relatif di konfigurasi diselesaikan, seperti di [`init`](#prepare). |
 | `info.app` | Aplikasi yang dideklarasikan target, seperti yang diterima `prepare`. |
 | `info.env` | Environment yang dipakai eksekusi untuk memulai. |
 | `info.headed` | Apakah eksekusi akan menampilkan permukaan (`--headed`). |
@@ -673,7 +673,7 @@ export interface EngineInitInfo extends EngineHostIdentity {
 #### `startAttempt`
 
 Berjalan sebelum setiap percobaan, untuk menyiapkan isolasi per tes yang
-dibongkar oleh [`endAttempt`](#dispose).
+dibongkar oleh [`endAttempt`](#close).
 
 ```ts
 async startAttempt(context) {

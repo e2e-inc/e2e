@@ -1,6 +1,6 @@
 import { tmpdir } from 'node:os';
 import { describe, expect, it } from 'vitest';
-import { defineEngine, type EngineOpenOptions, type EngineSessionHandle } from '@e2e-dev/core/lib/engine/index';
+import { defineEngine, type EngineLaunchOptions, type EngineSessionHandle } from '@e2e-dev/core/lib/engine/index';
 import { createHandleSession } from '@e2e-dev/core/lib/engine/session';
 
 const call = { signal: new AbortController().signal, timeoutMs: 1_000, origin: 'test' } as const;
@@ -14,17 +14,17 @@ async function heldOpen() {
     name: 'held',
     version: '1.0.0',
     platform: 'fake',
-    async start() {
+    async prepare() {
       return {
-        async open(_options: EngineOpenOptions): Promise<EngineSessionHandle> {
+        async launch(_options: EngineLaunchOptions): Promise<EngineSessionHandle> {
           await released;
-          return { dispose: async ({ timeoutMs }) => void budgets.push(timeoutMs) };
+          return { close: async ({ timeoutMs }) => void budgets.push(timeoutMs) };
         },
-        async dispose() {},
+        async close() {},
       };
     },
   });
-  const worker = await engine.start!({ app: { declared: {} }, projectRoot: process.cwd(), headed: false, signal: call.signal, onEvent: () => undefined });
+  const worker = await engine.prepare!({ app: { declared: {} }, projectRoot: process.cwd(), headed: false, signal: call.signal, onEvent: () => undefined });
   const { session, open } = createHandleSession({ engine, targetName: 'web', artifactsDir: tmpdir() });
   return { session, open: (signal: AbortSignal) => open(worker, { signal }), budgets, release };
 }

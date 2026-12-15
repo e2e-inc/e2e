@@ -61,7 +61,7 @@ async function withBrowser(options: WebOptions, body: (browser: Driver, running:
       await opened.close();
     }
   } finally {
-    await worker.dispose({ signal: AbortSignal.timeout(30_000) });
+    await worker.close({ signal: AbortSignal.timeout(30_000) });
   }
 }
 

@@ -71,7 +71,7 @@ describe('the context fixture', () => {
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
-      start: startWith({ closeApp: async () => { closed = true; } }),
+      prepare: startWith({ closeApp: async () => { closed = true; } }),
     });
     const { fixtures } = await attemptFixtures(engine);
     await expect(fixtures.context.storage.clear()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
@@ -111,31 +111,40 @@ describe('the context fixture', () => {
 });
 
 describe('context.screens', () => {
-  it('lists the screens in engine order, the first being the screen fixture, one object per screen', async () => {
+  it('lists the screens in engine order, one object per physical screen', async () => {
     const { fixtures, context, windows } = await windowed();
-    expect(await context.screens()).toEqual([fixtures.screen]);
-    expect((await context.screens())[0]).toBe(fixtures.screen);
+    const [original] = await context.screens();
+    expect(original).not.toBe(fixtures.screen);
     windows.add('Receipt');
     windows.add('Help');
     const listed = await context.screens();
     expect(await Promise.all(listed.map((screen) => screen.title()))).toEqual(['Main', 'Receipt', 'Help']);
-    expect(listed[0]).toBe(fixtures.screen);
+    expect(listed[0]).toBe(original);
     const again = await context.screens();
     expect(again).toHaveLength(3);
     again.forEach((screen, index) => expect(screen).toBe(listed[index]));
     expect(listed[1]).not.toBe(listed[2]);
   });
 
-  it('puts the screen fixture first whatever order the engine lists in', async () => {
+  it('keeps physical locators separate from locators that follow restarts', async () => {
+    const { context } = await windowed();
+    const [physical] = await context.screens();
+    const button = physical!.getByRole('button');
+    expect(await failure(() => button.or(context.screen.getByText('Total')))).toMatchObject({
+      code: 'INVALID_LOCATOR',
+    });
+  });
+
+  it('puts the primary screen first whatever order the engine lists in', async () => {
     const { fixtures, context, windows } = await windowed();
     windows.add('Receipt');
     windows.add('Help');
     // An engine that lists by window serial, where the first screen is not the lowest.
     windows.relist((open) => open.toReversed());
     const listed = await context.screens();
-    expect(listed[0]).toBe(fixtures.screen);
+    expect(listed[0]).not.toBe(fixtures.screen);
     expect(await Promise.all(listed.map((screen) => screen.title()))).toEqual(['Main', 'Help', 'Receipt']);
-    expect((await context.screens({ title: /Main|Help/ }))[0]).toBe(fixtures.screen);
+    expect((await context.screens({ title: /Main|Help/ }))[0]).toBe(listed[0]);
   });
 
   it('refuses a screen the engine lists under the id that names the first screen', async () => {
@@ -161,7 +170,7 @@ describe('context.screens', () => {
     expect(matched[1]).toBe(second);
     // A global pattern keeps its place between tests: it must still match two screens in a row.
     expect(await context.screens({ title: /^Receipt/g })).toHaveLength(2);
-    expect((await context.screens({ title: 'Main' }))[0]).toBe(fixtures.screen);
+    expect((await context.screens({ title: 'Main' }))[0]).not.toBe(fixtures.screen);
     expect(await context.screens({ title: 'receipt' })).toEqual([]);
     expect(await context.screens({ title: runInNewContext('/^Receipt$/') as RegExp })).toEqual([receipt]);
     expect(await failure(() => context.screens({ name: 'Receipt' } as never))).toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('name') });
@@ -265,6 +274,7 @@ describe('the screen a call reads', () => {
   it('is, for the screen fixture, the next screen to open once every screen has closed', async () => {
     const { fixtures, context, windows } = await windowed();
     const first = fixtures.screen as WindowScreen;
+    const [original] = await context.screens();
     windows.add('Popup');
     await first.close();
     // While another screen is open, the first one stays closed: no other takes its place.
@@ -274,7 +284,8 @@ describe('the screen a call reads', () => {
     expect(await context.screens()).toEqual([]);
 
     windows.add('Again');
-    expect(await context.screens()).toEqual([first]);
+    expect(await original!.isClosed()).toBe(true);
+    expect((await context.screens())[0]).not.toBe(original);
     expect(await first.title()).toBe('Again');
     expect(await first.getByRole('button').textContent()).toBe('Again');
   });
@@ -543,7 +554,7 @@ const members = (calls: string[]) => (_handle: FakeHandle, step: EngineStepFacto
       return 'pong';
     }),
   },
-  screen: (_screen, _info, screenStep) => ({
+  screen: (_screen, screenStep) => ({
     whoami: screenStep({ name: 'screen.whoami' }, async (call) => {
       calls.push(`whoami:${call.screenId}`);
       return call.screenId;
@@ -560,30 +571,24 @@ describe('engine members', () => {
     const own = context as WithMembers;
     expect(await own.ping()).toBe('pong');
     const [first, popup] = await own.screens();
-    expect(await first!.whoami()).toBe(FIRST_SCREEN);
+    expect(await first!.whoami()).toBe('screen-1');
     expect(await popup!.whoami()).toBe(id);
-    expect(fake.extensionCalls).toEqual(['ping', `whoami:${FIRST_SCREEN}`, `whoami:${id}`]);
+    expect(fake.extensionCalls).toEqual(['ping', 'whoami:screen-1', `whoami:${id}`]);
     expect(apis(steps)).toEqual(['context.ping:passed', 'screen.whoami:passed', 'screen.whoami:passed']);
     // The core members are still there beside them.
     expect(await popup!.title()).toBe('Popup');
   });
 
   it('keeps a live first screen across replacements and gives a popup its own id', async () => {
-    const refs: object[] = [];
-    const { context, windows } = await windowed({
-      extend: () => () => ({ screen: (_screen, ref) => {
-        refs.push(ref);
-        return {};
-      } }),
-    });
-    const popup = windows.add('Popup');
+    const { context, windows } = await windowed();
+    windows.add('Popup');
     const before = await context.screens();
     windows.relist((open) => open.map((entry) => entry.first ? { ...entry, id: 'replacement', title: 'Reopened' } : entry));
     const after = await context.screens();
-    expect(after[0]).toBe(before[0]);
+    expect(after[0]).not.toBe(before[0]);
     expect(after[1]).toBe(before[1]);
     expect(await context.screen.title()).toBe('Reopened');
-    expect(refs).toEqual([{ first: true }, { first: false, id: popup }]);
+    expect(await before[0]!.isClosed()).toBe(true);
   });
 
   it('gives the screen fixture its window and engine members without the context being read', async () => {
@@ -609,10 +614,10 @@ describe('engine members', () => {
 
   it('gives each screen the keyboard the engine builds from core\'s, over that screen\'s id', async () => {
     const extend = (calls: string[]) => (_handle: FakeHandle, _step: EngineStepFactory): EngineExtension => ({
-      keyboard: (core, info, screenStep) => ({
+      keyboard: (core, screenStep) => ({
         ...core,
         down: screenStep({ name: 'screen.keyboard.down' }, async (call, key: string) => {
-          calls.push(`down:${key}:${call.screenId}:${info.first}`);
+          calls.push(`down:${key}:${call.screenId}`);
         }),
       }),
     });
@@ -624,7 +629,7 @@ describe('engine members', () => {
     // Core's keys are still there, and still core's steps.
     await popup!.keyboard.press('Enter');
     expect(first!.keyboard).toBe(first!.keyboard);
-    expect(fake.extensionCalls).toEqual([`down:Shift:${FIRST_SCREEN}:true`, `down:Alt:${id}:false`]);
+    expect(fake.extensionCalls).toEqual(['down:Shift:screen-1', `down:Alt:${id}`]);
     expect(apis(steps)).toEqual(['screen.keyboard.down:passed', 'screen.keyboard.down:passed', 'keyboard.press:passed']);
   });
 
@@ -640,19 +645,19 @@ describe('engine members', () => {
       connected = true;
       get metadata() { return { connected: this.connected }; }
     }
-    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', start: startWith({ extend: () => new Extension() }) });
+    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', prepare: startWith({ extend: () => new Extension() }) });
     const { fixtures } = await attemptFixtures(engine);
     expect(fixtures.context.metadata).toMatchObject({ connected: true });
   });
 
   it('names openApp when a handle still declares restart', async () => {
     const legacy = { restart: async () => undefined, closeApp: async () => undefined };
-    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', start: startWith(legacy) });
+    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', prepare: startWith(legacy) });
     await expect(attemptFixtures(engine)).rejects.toThrow(/restart.*openApp/);
   });
 
   it('bounds an open even if the handle ignores its signal', async () => {
-    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', start: startWith({ openApp: async () => new Promise<void>(() => {}) }) });
+    const engine = defineEngine({ name: 'reader', platform: 'reader', version: '1.0.0', prepare: startWith({ openApp: async () => new Promise<void>(() => {}) }) });
     const { fixtures } = await attemptFixtures(engine);
     await expect(fixtures.app.open({ timeout: 25 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
@@ -660,10 +665,10 @@ describe('engine members', () => {
   it('keeps custom messages on browser matchers and their negations', async () => {
     const engine = defineEngine({
       name: 'reader', platform: 'reader', version: '1.0.0',
-      start: startWith({
+      prepare: startWith({
         observe: async () => snapshot([]),
         screens: {
-          list: async () => [],
+          list: async () => ({ screens: [] }),
           focus: async () => undefined,
           close: async () => undefined,
           url: async () => 'https://app.test/home',

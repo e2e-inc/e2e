@@ -175,8 +175,10 @@ the whole test.
 
 #### `screens`
 
-Returns the open screens: `screen` first, then the others in the order they
-opened. It does not wait for a screen to open. A listing the engine could
+Returns physical windows, starting with the primary window if it is open,
+then the others in opening order. From `e2e` 0.27.0, a listed window keeps
+its identity after a restart. The old window stays closed while
+`context.screen` follows the replacement. It does not wait for a screen to open. A listing the engine could
 not make is retried until the call times out, as it is for `waitForScreen`,
 `screen.title`, and `screen.isClosed`.
 
@@ -259,6 +261,7 @@ test('two users', { sessions: ['reviewer'] }, async ({ context }) => {
 | --- | --- | --- |
 | `name` | `string` | `context-1`, `context-2`, ... |
 | `session` | `string` | - |
+| `profile` | [Per-context overrides](/reference/web#per-context-options) supported by the engine, from `e2e` 0.27.0 | Engine defaults |
 | `storage` | `Blob` | - |
 | `signal` | `AbortSignal` | - |
 
@@ -484,6 +487,9 @@ await screen.keyboard.up('Shift');
 - A locator belongs to the screen that made it. Passing it to a method of
   another screen is `INVALID_LOCATOR`. The same applies when combining
   locators from different screens with `filter({ has })` or `or()`.
+  Build both locators from the same screen object. Even when `context.screen`
+  and the first listed screen point to the same tab, only `context.screen`
+  follows the app across restarts.
 
 Use a screen for each tab. The web engine removed these APIs in 0.18.0.
 

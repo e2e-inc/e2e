@@ -19,7 +19,7 @@ runAgentStepsOnFakeTime();
 
 /** The fixtures of one attempt on a blank screen. */
 const runtime = (config: Partial<E2EConfig>) =>
-  attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', start: startWith({ observe: async () => snapshot([]) }) }), { config });
+  attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', prepare: startWith({ observe: async () => snapshot([]) }) }), { config });
 
 /** What Anthropic answers, and the gateway forwards, when a model does not take a forced tool choice. */
 const REJECTION = Object.assign(new Error('tool_choice: type "tool" and "any" are not supported for this model.'), {

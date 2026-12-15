@@ -24,7 +24,7 @@ it('captures both of two concurrent observations, and the refs of the last stay 
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: 'about:blank' }, operation);
-    const page = surfaceOf(engine)!.page();
+    const page = surfaceOf(handle)!.page();
     await page.setContent('<button onclick="document.body.dataset.clicked = \'yes\'">Press</button>');
     const [first, second] = await Promise.all([
       handle.observe({ pixels: true }, operation),
@@ -38,6 +38,6 @@ it('captures both of two concurrent observations, and the refs of the last stay 
     expect(await page.evaluate(() => document.body.dataset.clicked)).toBe('yes');
   } finally {
     await opened?.close();
-    await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
+    await worker?.close({ signal: AbortSignal.timeout(30_000) });
   }
 });

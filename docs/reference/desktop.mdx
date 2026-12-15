@@ -432,6 +432,7 @@ the window a trigger opens or to find one by title.
 const main = await context.waitForScreen({ title: 'My App' });
 await main.activate();
 expect(await main.isActive()).toBe(true);
+await expect(main).toHaveTitle('My App');
 ```
 
 | Method | Returns |

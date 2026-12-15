@@ -142,8 +142,8 @@ describe('browser step records', () => {
     await matchers.toHaveTitle('title of tab2');
     await matchers.not.toHaveTitle('Other');
     const button = context.screen.getByRole('button');
-    await matchers.toHaveClass(button, 'card');
-    await matchers.not.toHaveClass(button, 'hidden');
+    await expectFixture(button).toHaveClass('card');
+    await expectFixture(button).not.toHaveClass('hidden');
     const steps = runs.mock.contexts[0];
     assert.instanceOf(steps, StepRecorder);
     expect(steps.all().filter((step) => step.kind === 'assertion').map((step) => step.api)).toEqual([
@@ -177,12 +177,13 @@ describe('browser step records', () => {
     expect(fake.calls('browsingContext.captureScreenshot')).toHaveLength(0);
   });
 
-  it('rejects a class assertion with a locator from another tab', async () => {
+  it('rejects opening a tab before the app is open and keeps toHaveClass on locators', async () => {
     await using context = await launchBrowserFixture();
     await expect(context.newScreen('/other')).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
     await context.app.open();
     const other = await context.newScreen();
-    await expect(expectFixture(other).toHaveClass(context.screen.locator('button'), 'card')).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+    expect('toHaveClass' in expectFixture(other)).toBe(false);
+    await expectFixture(context.screen.locator('button')).toHaveClass('card');
   });
 
   it('records the viewport only when the resize succeeds', async () => {
@@ -214,13 +215,13 @@ describe('BidiSurface screens', () => {
     const fake = fakeBrowser();
     withPages(fake);
     const surface = await started(fake);
-    expect(await surface.listScreens(operation())).toEqual([{ id: 'tab-1', title: 'title of tab2', location: 'http://app/tab2', focused: true, first: true }]);
+    expect((await surface.listScreens(operation())).screens).toEqual([{ id: 'tab-1', title: 'title of tab2', location: 'http://app/tab2' }]);
     popup(fake, 'popup');
     await surface.openTab(operation());
-    expect(await surface.listScreens(operation())).toEqual([
-      { id: 'tab-1', title: 'title of tab2', location: 'http://app/tab2', focused: false, first: true },
-      { id: 'tab-2', title: 'title of popup', location: 'http://app/popup', focused: false, first: false },
-      { id: 'tab-3', title: 'title of tab3', location: 'http://app/tab3', focused: true, first: false },
+    expect((await surface.listScreens(operation())).screens).toEqual([
+      { id: 'tab-1', title: 'title of tab2', location: 'http://app/tab2' },
+      { id: 'tab-2', title: 'title of popup', location: 'http://app/popup' },
+      { id: 'tab-3', title: 'title of tab3', location: 'http://app/tab3' },
     ]);
   });
 
@@ -232,19 +233,19 @@ describe('BidiSurface screens', () => {
       destroy(fake, other);
       return { error: 'no such frame' };
     });
-    expect((await surface.listScreens(operation())).map((screen) => screen.id)).toEqual(['tab-1']);
+    expect((await surface.listScreens(operation())).screens.map((screen) => screen.id)).toEqual(['tab-1']);
   });
 
   it('lists a tab too busy to say its title with an empty one, holding no other tab back', async () => {
     const { fake, surface, first, other } = await withTwoTabs();
     const titles = fake.answers.get('script.evaluate')!;
     fake.answers.set('script.evaluate', (params) => (contextOf(params) === other ? deferred<Answer>().promise : titles(params)));
-    expect((await surface.listScreens(operation(3_000))).map((screen) => screen.title)).toEqual([`title of ${first}`, '']);
+    expect((await surface.listScreens(operation(3_000))).screens.map((screen) => screen.title)).toEqual([`title of ${first}`, '']);
   });
 
   it('opens a blank tab behind the others that is neither shown nor first', async () => {
     const { fake, surface, second, first, other } = await withTwoTabs();
-    expect(second).toEqual({ id: 'tab-2', title: '', location: 'about:blank', focused: false, first: false });
+    expect(second).toEqual({ id: 'tab-2', title: '', location: 'about:blank' });
     expect(fake.calls('browsingContext.create').at(-1)?.params).toMatchObject({ background: true });
     expect(surface.shownTab()!.context).toBe(first);
     expect((await surface.observe({}, named(FIRST_SCREEN))).location).toBe(`http://app/${first}`);
@@ -261,9 +262,9 @@ describe('BidiSurface screens', () => {
     await surface.closeScreen(second.id, operation());
     expect((await surface.openScreen(operation())).id).toBe('tab-3');
     await expect(surface.observe({}, named(second.id))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-    await surface.dispose(cleanup);
+    await surface.close(cleanup);
     const next = await withTab(worker);
-    expect((await next.listScreens(operation())).map((screen) => screen.id)).toEqual(['tab-1']);
+    expect((await next.listScreens(operation())).screens.map((screen) => screen.id)).toEqual(['tab-1']);
   });
 
   it('keeps reading the first tab after another one is shown', async () => {
@@ -274,7 +275,7 @@ describe('BidiSurface screens', () => {
     const snapshot = await surface.observe({}, named(FIRST_SCREEN));
     expect(snapshot.location).toBe(`http://app/${first}`);
     expect((await surface.locate(BUTTON, named(FIRST_SCREEN))).map((node) => node.ref.id)).toEqual([`${first}-button`]);
-    expect((await surface.listScreens(operation())).map((screen) => [screen.focused, screen.first])).toEqual([[false, true], [true, false]]);
+    expect(await surface.listScreens(operation())).toMatchObject({ primaryId: 'tab-1', activeId: 'tab-2' });
   });
 
   it('reads and acts on a named tab behind the others without showing it', async () => {
@@ -358,18 +359,18 @@ describe('BidiSurface screens', () => {
     // The shown tab closed, so the one left is shown; it does not become the first.
     expect(surface.shownTab()!.context).toBe(other);
     await expect(surface.observe({}, named(FIRST_SCREEN))).rejects.toMatchObject({ code: 'ACTION_FAILED', message: 'the first screen, the one `screen` stays on, has closed; context.screens() lists the open ones' });
-    expect(await surface.listScreens(operation())).toMatchObject([{ id: second.id, focused: true, first: false }]);
+    expect(await surface.listScreens(operation())).toMatchObject({ screens: [{ id: second.id }], activeId: second.id, primaryId: undefined });
     await surface.closeScreen(second.id, operation());
-    expect(await surface.listScreens(operation())).toEqual([]);
+    expect((await surface.listScreens(operation())).screens).toEqual([]);
     // With no tab open the first one is not lost, so a call that names it says what one that names none does.
     const none = { code: 'INVALID_STATE', message: expect.stringMatching(/no app page is open/) };
     await expect(surface.observe({}, named(FIRST_SCREEN))).rejects.toMatchObject(none);
     await expect(surface.pressKey('Enter', named(FIRST_SCREEN))).rejects.toMatchObject(none);
     await expect(surface.pressKey('Enter', operation())).rejects.toMatchObject(none);
     await expect(surface.openScreen(operation())).rejects.toMatchObject(none);
-    expect(await surface.listScreens(operation())).toEqual([]);
+    expect((await surface.listScreens(operation())).screens).toEqual([]);
     await surface.navigate('http://app/next', 'complete', named(FIRST_SCREEN), 'navigation');
-    expect(await surface.listScreens(operation())).toMatchObject([{ id: 'tab-3', first: true, focused: true }]);
+    expect(await surface.listScreens(operation())).toMatchObject({ screens: [{ id: 'tab-3' }], primaryId: 'tab-3', activeId: 'tab-3' });
     expect(surface.shownTab()!.context).toBe(surface.openTabs()[0]!.context);
     expect((await surface.observe({}, named(FIRST_SCREEN))).location).toBe(`http://app/${surface.openTabs()[0]!.context}`);
   });
@@ -384,10 +385,10 @@ describe('BidiSurface screens', () => {
       if (order === 'opened, then closed') popup(fake, 'popup');
       destroy(fake, first);
       if (order === 'closed, then opened') popup(fake, 'popup');
-      expect(await surface.listScreens(operation()), order).toMatchObject([{ id: 'tab-2', first: false }]);
+      expect(await surface.listScreens(operation()), order).toMatchObject({ screens: [{ id: 'tab-2' }], primaryId: undefined });
       await expect(surface.observe({}, named(FIRST_SCREEN)), order).rejects.toMatchObject(closed);
       await surface.navigate('http://app/next', 'complete', named(FIRST_SCREEN), 'navigation');
-      expect(await surface.listScreens(operation()), order).toMatchObject([{ id: 'tab-2', first: false }, { id: 'tab-3', first: true }]);
+      expect(await surface.listScreens(operation()), order).toMatchObject({ screens: [{ id: 'tab-2' }, { id: 'tab-3' }], primaryId: 'tab-3' });
       expect(fake.calls('browsingContext.navigate'), order).toMatchObject([{ params: { context: 'tab3' } }]);
     }
   });
@@ -414,7 +415,7 @@ describe('BidiSurface screens', () => {
       await surface.navigate('http://app/next', 'complete', operation(5_000, screen), 'navigation');
       const [opened] = surface.openTabs();
       expect(fake.calls('browsingContext.navigate').map((each) => each.params)).toEqual([{ context: opened!.context, url: 'http://app/next', wait: 'complete' }]);
-      expect(await surface.listScreens(operation())).toMatchObject([{ id: 'tab-2', focused: true, first: true }]);
+      expect(await surface.listScreens(operation())).toMatchObject({ screens: [{ id: 'tab-2' }], primaryId: 'tab-2', activeId: 'tab-2' });
       expect((await surface.observe({}, named(FIRST_SCREEN))).location).toBe(`http://app/${opened!.context}`);
     }
   });
@@ -443,8 +444,10 @@ describe('BidiSurface screens', () => {
     const { surface, second } = await withTwoTabs();
     await surface.focusScreen(second.id, operation());
     await surface.openApp({ restart: true }, named(second.id));
-    const [only] = await surface.listScreens(operation());
-    expect(only).toMatchObject({ id: 'tab-3', focused: true, first: true });
+    const { screens: [only], primaryId, activeId } = await surface.listScreens(operation());
+    expect(primaryId).toBe(only!.id);
+    expect(activeId).toBe(primaryId);
+    expect(only).toMatchObject({ id: 'tab-3' });
     expect((await surface.observe({}, named(FIRST_SCREEN))).location).toBe(`http://app/${surface.shownTab()!.context}`);
   });
 
@@ -480,7 +483,7 @@ describe('BidiSurface screens', () => {
     await vi.waitFor(() => expect(fake.calls('browsingContext.create')).toHaveLength(2));
     await surface.closeScreen(FIRST_SCREEN, operation());
     created.resolve({ result: { context: 'blank' } });
-    expect(await opening).toMatchObject({ first: false });
+    expect((await surface.listScreens(operation())).primaryId).not.toBe((await opening).id);
     await expect(surface.observe({}, named(FIRST_SCREEN))).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 });
@@ -737,7 +740,7 @@ describe('BidiSurface tabs that could not be set up', () => {
     await expect(surface.openTab(operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     expect(surface.openTabs().map((tab) => tab.context)).toEqual([first.context]);
     expect(fake.calls('browsingContext.close').map((each) => each.params['context'])).toEqual(['tab3']);
-    expect((await surface.listScreens(operation())).map((screen) => screen.id)).toEqual(['tab-1']);
+    expect((await surface.listScreens(operation())).screens.map((screen) => screen.id)).toEqual(['tab-1']);
     expect(surface.shownTab()!.context).toBe(first.context);
   });
 
@@ -754,7 +757,10 @@ describe('BidiSurface tabs that could not be set up', () => {
     await expect(surface.observe({}, named(FIRST_SCREEN))).rejects.toMatchObject({ code: 'INVALID_STATE' });
     fake.answers.delete('input.performActions');
     await surface.navigate('http://app/next', 'complete', named(FIRST_SCREEN), 'navigation');
-    expect(await surface.listScreens(operation())).toMatchObject([{ focused: true, first: true }]);
+    const { screens, primaryId, activeId } = await surface.listScreens(operation());
+    expect(screens).toHaveLength(1);
+    expect(primaryId).toBe(screens[0]!.id);
+    expect(activeId).toBe(primaryId);
   });
 });
 
@@ -837,7 +843,7 @@ describe('BidiSurface tabs on core\'s observations', () => {
     let hook: (() => Promise<void>) | undefined;
     const { session, open } = createHandleSession({ engine: bidi(), targetName: 'bidi', artifactsDir: tmpdir() });
     await open({
-      open: async (options) => {
+      launch: async (options) => {
         surface = await withTab(worker, options);
         const handle = sessionHandle(surface);
         return {
@@ -852,7 +858,7 @@ describe('BidiSurface tabs on core\'s observations', () => {
           screens: { ...handle.screens!, list: (call) => (listed += 1, handle.screens!.list(call)) },
         };
       },
-      dispose: async () => undefined,
+      close: async () => undefined,
     }, { signal: new AbortController().signal });
     return {
       fake,

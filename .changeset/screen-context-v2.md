@@ -48,3 +48,9 @@ After `launch()`, open the app with `context.app.open()` or navigate on its scre
 - await context.app.open('/login');
 + await context.screen.navigate('/login');
 ```
+
+Use `screen.tapAt(point)` for absolute coordinates. For a tap inside a container, use `locator.tap({ position: point })`. Locators no longer have `tapAt` or `doubleTapAt`. Use the parent screen for viewport operations outside a frame.
+
+`context.screens()` returns a stable object for each physical window. After an app restart the old window stays closed and `context.screen` follows the new one. Compare two listed windows by identity and use `context.screen` for calls that should follow restarts. Build combined locators from the same screen object.
+
+Use `ScreenScreenshotOptions` for `screen.screenshot()` and `ScreenshotAssertionOptions` for `expect(screen).toHaveScreenshot()`.

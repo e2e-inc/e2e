@@ -97,10 +97,11 @@ export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): Mobile
           uninstall: step({ name: 'app.uninstall', label: appId }, (call, app?: string) => held.value.uninstallApp(app, call.signal)),
           isInstalled: step({ name: 'app.isInstalled', label: appId }, (call, app?: string) => held.value.isAppInstalled(app, call.signal)),
         },
-        screen: (own) => ({
+        screen: (own, screenStep) => ({
+          viewport: screenStep({ name: 'screen.viewport' }, (call) => held.value.viewport(call, held.value.inputBudget('screen.viewport', call))),
           locator: (selector: string) => customLocator(own, { kind: 'custom', type: 'selector', value: selector }),
         }),
-        keyboard: (core, _info, screenStep) => {
+        keyboard: (core, screenStep) => {
           if (core.dismiss === undefined) throw new Error('Mobile handles require keyboard.dismiss');
           return {
             ...core,
@@ -110,7 +111,7 @@ export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): Mobile
         },
       };
     },
-    dispose: (options) => held.dispose(options),
+    close: (options) => held.close(options),
   };
   surfaces.set(handle, held);
   return handle;

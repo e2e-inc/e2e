@@ -57,7 +57,7 @@ test('deterministic queries and reads', async ({ app, screen }) => {
 test('class assertions report the observed class on failure', async ({ app, screen }) => {
   await app.open();
   try {
-    await expect(screen).toHaveClass(screen.locator('#class-card'), 'card inactive', { timeout: 300 });
+    await expect(screen.locator('#class-card')).toHaveClass('card inactive', { timeout: 300 });
     throw new Error('toHaveClass unexpectedly passed');
   } catch (error) {
     if (!(error instanceof Error) || !error.message.includes('class "card active"')) throw error;
@@ -408,7 +408,7 @@ import { expect } from 'e2e';
 
 test('class assertions poll for a node that arrives late', async ({ context, screen }) => {
   await screen.navigate('/classes');
-  await expect(screen).toHaveClass(screen.locator('#late-card'), 'card late', { timeout: 1800 });
+  await expect(screen.locator('#late-card')).toHaveClass('card late', { timeout: 1800 });
 });
 
 test('reads wait for a node that arrives late', async ({ screen }) => {
@@ -424,22 +424,22 @@ test('a read of a node that never arrives fails with LOCATOR_NOT_FOUND', async (
 
 test('class assertions on an ambiguous locator fail at once', async ({ screen }) => {
   await screen.navigate('/classes');
-  await expect(screen).toHaveClass(screen.locator('.dup'), 'dup', { timeout: 1800 });
+  await expect(screen.locator('.dup')).toHaveClass('dup', { timeout: 1800 });
 });
 
 test('an empty class attribute is an empty class list', async ({ screen }) => {
   await screen.navigate('/classes');
-  await expect(screen).toHaveClass(screen.locator('#blank-card'), '');
+  await expect(screen.locator('#blank-card')).toHaveClass('');
 });
 
 test('class assertions on a node that never arrives fail as assertions', async ({ screen }) => {
   await screen.navigate('/classes');
-  await expect(screen).toHaveClass(screen.locator('#never-card'), 'card', { timeout: 300 });
+  await expect(screen.locator('#never-card')).toHaveClass('card', { timeout: 300 });
 });
 
 test('a missing class attribute is not an empty class list', async ({ screen }) => {
   await screen.navigate('/classes');
-  await expect(screen).toHaveClass(screen.getByTestId('items'), '', { timeout: 300 });
+  await expect(screen.getByTestId('items')).toHaveClass('', { timeout: 300 });
 });
 
 test('toHaveURL ignoreCase folds the comparison', async ({ screen }) => {

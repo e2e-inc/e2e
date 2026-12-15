@@ -74,7 +74,7 @@ describe('names with CSS generated content', () => {
 
   afterAll(async () => {
     await opened?.close();
-    await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
+    await worker?.close({ signal: AbortSignal.timeout(30_000) });
     await app.close();
   });
 

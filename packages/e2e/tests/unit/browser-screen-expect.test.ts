@@ -1,4 +1,4 @@
-/** Runner-owned browser assertions (`toHaveURL`, `toHaveTitle`, `toHaveClass`) over `EngineSessionHandle.screens`. */
+/** Runner-owned screen (`toHaveTitle`, `toHaveURL`) and locator (`toHaveClass`) assertions over `EngineSessionHandle.screens` and `@e2e-dev/dom/testing`. */
 
 import { describe, expect, it } from 'vitest';
 import {
@@ -28,7 +28,9 @@ type BrowserScreen = WindowScreen & { url(): Promise<string> };
 
 interface FakeScreenOptions {
   readonly url?: (call: EngineCall) => Promise<string>;
+  readonly omitUrl?: boolean;
   readonly title?: (call: EngineCall) => Promise<string>;
+  readonly omitTitle?: boolean;
   readonly base?: string;
   readonly navigate?: boolean;
   readonly locate?: (expression: LocatorExpression, call: EngineCall) => Promise<readonly SemanticNode[]>;
@@ -44,15 +46,15 @@ async function screenFixture(options: FakeScreenOptions = {}) {
   const calls: { readonly kind: 'url' | 'title' | 'locate'; readonly call: EngineCall }[] = [];
   let emit: (event: EngineEvent) => void = () => undefined;
   const baseScreens: readonly EngineScreen[] = options.screens ?? [
-    { id: 'tab-1', title: 'First', location: `${DEFAULT_BASE}home`, focused: true, first: true },
-    { id: 'tab-2', title: 'Second', location: `${DEFAULT_BASE}other`, focused: false, first: false },
+    { id: 'tab-1', title: 'First', location: `${DEFAULT_BASE}home` },
+    { id: 'tab-2', title: 'Second', location: `${DEFAULT_BASE}other` },
   ];
   const engine = defineEngine({
     name: 'fake-page',
     version: '1.0.0',
     platform: 'web',
-    start: async () => ({
-      open: async ({ onEvent }) => {
+    prepare: async () => ({
+      launch: async ({ onEvent }) => {
         emit = onEvent ?? (() => undefined);
         options.onEvent?.(emit);
         const handle: EngineSessionHandle = {
@@ -62,17 +64,21 @@ async function screenFixture(options: FakeScreenOptions = {}) {
             return options.locate ? await options.locate(expression, call) : [];
           },
           screens: {
-            list: async () => baseScreens,
+            list: async () => ({ screens: baseScreens, primaryId: 'tab-1', activeId: 'tab-1' }),
             focus: async () => undefined,
             close: async () => undefined,
-            url: async (call) => {
-              calls.push({ kind: 'url', call });
-              return options.url ? await options.url(call) : `${DEFAULT_BASE}home`;
-            },
-            title: async (call) => {
-              calls.push({ kind: 'title', call });
-              return options.title ? await options.title(call) : 'Home';
-            },
+            ...(!options.omitUrl && {
+              url: async (call: EngineCall) => {
+                calls.push({ kind: 'url', call });
+                return options.url ? await options.url(call) : `${DEFAULT_BASE}home`;
+              },
+            }),
+            ...(!options.omitTitle && {
+              title: async (call: EngineCall) => {
+                calls.push({ kind: 'title', call });
+                return options.title ? await options.title(call) : 'Home';
+              },
+            }),
           },
           ...(options.navigate && { navigate: async () => undefined }),
           extend: () => ({
@@ -80,11 +86,11 @@ async function screenFixture(options: FakeScreenOptions = {}) {
               frame: () => scopeScreen(screen, (expression) => ({ kind: 'custom', type: 'frame', value: 'iframe', source: expression })),
             }),
           }),
-          dispose: async () => undefined,
+          close: async () => undefined,
         };
         return handle;
       },
-      dispose: async () => undefined,
+      close: async () => undefined,
     }),
   });
   const result = await attemptFixtures(engine, {
@@ -242,63 +248,129 @@ describe('browser screen assertions (toHaveURL, toHaveTitle, toHaveClass)', () =
     expect(calls.find((entry) => entry.kind === 'title')?.call.timeoutMs).toBeLessThanOrEqual(120);
 
     const startedClass = Date.now();
-    await expect(check(screen).not.toHaveClass(screen.getByRole('button'), 'active', { timeout: 120 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    await expect(check(screen.getByRole('button')).not.toHaveClass('active', { timeout: 120 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     expect(Date.now() - startedClass).toBeLessThan(1_000);
     expect(calls.find((entry) => entry.kind === 'locate')?.call.timeoutMs).toBeLessThanOrEqual(120);
   });
 
-  it('enforces missing-node semantics under negation, empty vs absent class, ambiguity, secure fields, and screen ownership for toHaveClass', async () => {
+  it('enforces missing-node semantics under negation, empty vs absent class, ambiguity, secure fields, and option validation for expect(locator).toHaveClass', async () => {
     let nodes: readonly SemanticNode[] = [];
-    const { screen, fixtures, steps } = await screenFixture({
+    const { screen, steps } = await screenFixture({
       locate: async () => nodes,
     });
     const badge = screen.getByTestId('badge');
 
     // Missing node keeps polling under negation and fails as ASSERTION_FAILED observing no node.
-    await expect(check(screen).not.toHaveClass(badge, 'active', { timeout: 80 })).rejects.toMatchObject({
+    await expect(check(badge).not.toHaveClass('active', { timeout: 80 })).rejects.toMatchObject({
       code: 'ASSERTION_FAILED',
       message: expect.stringContaining('observed: no node'),
     });
 
     // Absent class attribute is distinct from an empty class attribute.
     nodes = [node('n1', {})];
-    await expect(check(screen).toHaveClass(badge, '', { timeout: 80 })).rejects.toMatchObject({
+    await expect(check(badge).toHaveClass('', { timeout: 80 })).rejects.toMatchObject({
       code: 'ASSERTION_FAILED',
       message: expect.stringContaining('observed: no class attribute'),
     });
-    await check(screen).not.toHaveClass(badge, '');
+    await check(badge).not.toHaveClass('');
 
     // Empty class attribute matches '' and whitespace is normalized.
     nodes = [node('n1', { class: '' })];
-    await check(screen).toHaveClass(badge, '');
+    await check(badge).toHaveClass('');
 
     nodes = [node('n1', { class: '  card   active  ' })];
-    await check(screen).toHaveClass(badge, 'card active');
-    await check(screen).toHaveClass(badge, /active/);
-    await check(screen).not.toHaveClass(badge, /idle/);
+    await check(badge).toHaveClass('card active');
+    await check(badge).toHaveClass(/active/);
+    await check(badge).not.toHaveClass(/idle/);
+    await check(badge).not.toHaveClass('card');
+
+    // Unknown options are rejected before reading.
+    expect(() => check(badge).toHaveClass('card', { ignoreCase: true } as unknown as { timeout?: number })).toThrow(
+      expect.objectContaining({
+        code: 'INVALID_ARGUMENT',
+        message: expect.stringContaining('expect.toHaveClass options has no key "ignoreCase"'),
+      }),
+    );
 
     // Ambiguous locator fails immediately with custom message.
     nodes = [node('n1', { class: 'dup' }), node('n2', { class: 'dup' })];
-    await expect(check(screen, 'row').toHaveClass(badge, 'dup', { timeout: 1_000 })).rejects.toMatchObject({
+    await expect(check(badge, 'row').toHaveClass('dup', { timeout: 1_000 })).rejects.toMatchObject({
       code: 'LOCATOR_AMBIGUOUS',
       message: expect.stringMatching(/^row: /),
     });
 
-    // Secure field is denied.
+    // Secure field is denied, negated or not.
     nodes = [node('n1', { class: 'secret' }, true)];
-    await expect(check(screen).toHaveClass(badge, 'secret')).rejects.toMatchObject({
+    await expect(check(badge).toHaveClass('secret')).rejects.toMatchObject({
       code: 'POLICY_DENIED',
     });
-
-    // Locator from another screen is rejected with INVALID_LOCATOR.
-    const [, second] = await (fixtures.context as unknown as { screens(): Promise<readonly BrowserScreen[]> }).screens();
-    await expect(check(second!).toHaveClass(badge, 'card')).rejects.toMatchObject({
-      code: 'INVALID_LOCATOR',
-      message: expect.stringContaining('expect(screen).toHaveClass'),
+    await expect(check(badge).not.toHaveClass('secret')).rejects.toMatchObject({
+      code: 'POLICY_DENIED',
     });
 
     // No nested locator steps were recorded: only the assertion steps themselves.
     expect(steps.all().every((step) => step.kind === 'assertion' && step.api.startsWith('expect.'))).toBe(true);
+  });
+
+  it('supports toHaveTitle on windowed screens without URL (desktop) and keeps toHaveURL off them', async () => {
+    const windowOnly = await screenFixture({
+      omitUrl: true,
+      omitTitle: true,
+      screens: [{ id: 'tab-1', title: 'Notes' }],
+    });
+    const expectation = check(windowOnly.screen as WindowScreen);
+    expect('toHaveTitle' in expectation).toBe(true);
+    expect('toHaveURL' in expectation).toBe(false);
+    expect('toHaveClass' in expectation).toBe(false);
+
+    await expectation.toHaveTitle('Notes');
+    await expectation.not.toHaveTitle('Settings', { timeout: 60 });
+    await expect(expectation.toHaveTitle('Settings', { timeout: 60 })).rejects.toMatchObject({
+      code: 'ASSERTION_FAILED',
+      message: 'expect.toHaveTitle failed\nexpected: title "Settings"\nobserved: title "Notes"',
+    });
+  });
+
+  it('does not infer toHaveClass from URL: locator.toHaveClass works without screens.url and in scoped frames', async () => {
+    const plainEngine = defineEngine({
+      name: 'plain-dom',
+      version: '1.0.0',
+      platform: 'custom',
+      prepare: async () => ({
+        launch: async () => ({
+          observe: async () => snapshot([]),
+          locate: async () => [node('n1', { class: '  pill   ready  ' })],
+          close: async () => undefined,
+        }),
+        close: async () => undefined,
+      }),
+    });
+    const plain = await attemptFixtures(plainEngine);
+    expect('toHaveURL' in check(plain.fixtures.screen)).toBe(false);
+    expect('toHaveTitle' in check(plain.fixtures.screen)).toBe(false);
+    await check(plain.fixtures.screen.getByTestId('pill')).toHaveClass('pill ready');
+
+    const { screen } = await screenFixture({
+      locate: async () => [node('n1', { class: 'inside-frame' })],
+    });
+    const frame = screen.frame();
+    expect('toHaveURL' in check(frame)).toBe(false);
+    expect('toHaveTitle' in check(frame)).toBe(false);
+    expect('toHaveClass' in check(frame)).toBe(false);
+    await check(frame.getByTestId('badge')).toHaveClass('inside-frame');
+  });
+
+  it('fails a matching class read when the engine reports an error during the read', async () => {
+    const fixture = await screenFixture({
+      locate: async () => {
+        fixture.emit({ type: 'error', error: new TestError('ACTION_FAILED', 'unhandled dialog') });
+        return [node('n1', { class: 'active' })];
+      },
+    });
+    await expect(check(fixture.screen.getByTestId('badge')).toHaveClass('active')).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: 'unhandled dialog',
+    });
   });
 
   it('aborts waiting browser assertions immediately when a background engine error event arrives', async () => {
@@ -346,8 +418,9 @@ describe('browser screen assertions (toHaveURL, toHaveTitle, toHaveClass)', () =
     }
   });
 
-  it('omits browser matchers on scoped frames and engines without URL reads', async () => {
+  it('omits browser matchers on scoped frames, keeps toHaveClass off screen, and validates screens shape', async () => {
     const { screen } = await screenFixture();
+    expect('toHaveClass' in check(screen)).toBe(false);
     const frame = screen.frame();
     expect('toHaveURL' in check(frame)).toBe(false);
     expect('toHaveTitle' in check(frame)).toBe(false);
@@ -357,17 +430,18 @@ describe('browser screen assertions (toHaveURL, toHaveTitle, toHaveClass)', () =
       name: 'plain',
       version: '1.0.0',
       platform: 'mobile',
-      start: async () => ({
-        open: async () => ({ observe: async () => snapshot([]), dispose: async () => undefined }),
-        dispose: async () => undefined,
+      prepare: async () => ({
+        launch: async () => ({ observe: async () => snapshot([]), close: async () => undefined }),
+        close: async () => undefined,
       }),
     });
     const plain = await attemptFixtures(plainEngine);
     expect('toHaveURL' in check(plain.fixtures.screen)).toBe(false);
+    expect('toHaveTitle' in check(plain.fixtures.screen)).toBe(false);
 
-    const screens = { list: async () => [], focus: async () => undefined, close: async () => undefined };
+    const screens = { list: async () => ({ screens: [] }), focus: async () => undefined, close: async () => undefined };
     for (const key of ['url', 'title']) {
-      expect(handleShapeProblem({ screens: { ...screens, [key]: 'bad' }, dispose: async () => undefined })).toContain(`screens.${key}`);
+      expect(handleShapeProblem({ screens: { ...screens, [key]: 'bad' }, close: async () => undefined })).toContain(`screens.${key}`);
     }
   });
 });

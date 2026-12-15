@@ -67,11 +67,11 @@ import { web } from '@e2e-dev/web/engine';
 const app = { url: 'https://shop.example.com' };
 await using browser = prepare(web(), { app });
 await using alice = await launch(browser, { name: 'alice' });
-await using bob = await launch(browser, { name: 'bob', options: { locale: 'de-DE' } });
+await using bob = await launch(browser, { name: 'bob', profile: { locale: 'de-DE' } });
 ```
 
 Pass shared settings to `prepare()`. Each `launch()` accepts `name`, `storage`,
-`signal` and `options`. Closing a context leaves the browser available.
+`signal` and `profile`. Closing a context leaves the browser available.
 Closing the prepared engine closes all remaining contexts.
 
 ## Drive an app on a device
@@ -138,13 +138,13 @@ Everything under `@e2e-dev/core/lib/*` is internal to `e2e` and the engines,
 and may change in any release.
 
 A direct `launch(engine, options)` takes all of these options. For a shared
-engine, pass `name`, `storage`, `signal` and `options` to each launch and the
-rest to `prepare(engine, settings)`.
+engine, pass `name`, `storage`, `signal` and `profile` to each launch and the
+rest to `prepare(engine, options)`.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `name` | unnamed | Separates replay recordings by flow |
-| `options` | engine defaults | Overrides for one context. The web engine accepts `viewport`, `locale` and `timezoneId` |
+| `profile` | engine defaults | Overrides for one context. The web engine accepts `viewport`, `locale` and `timezoneId` |
 | `app` | - | `url` for `web()`; `bundleId` or `appPath` for `mobile()`, and `linkBase` for `screen.navigate(path)` |
 | `secrets` | - | Values by name, read with `secrets.get(name)` and redacted from errors and the agent |
 | `storage` | - | A `Blob` from `context.storage.get()`, restored into the new context. The same `Blob` object carries its secrets, engine and app, and expiry in-process; bytes reloaded from disk carry none |

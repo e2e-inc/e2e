@@ -1,12 +1,12 @@
 /**
- * Warming a worker slot's device in `prepare`, the same for a local device
+ * Warming a worker slot's device in `provision`, the same for a local device
  * and a leased one: boot it and start the iOS automation runner under the
  * session its worker resumes, close every session warmed this way when the
- * run is done with it, and undo it all when `prepare` fails part-way.
+ * run is done with it, and undo it all when `provision` fails part-way.
  */
 
 import type { DeviceBootOptions } from 'agent-device';
-import { ConfigurationError, EngineError, isE2EError, withinCleanupBudget, type EngineDisposeOptions } from '@e2e-dev/core/engine';
+import { ConfigurationError, EngineError, isE2EError, withinCleanupBudget, type EngineCloseOptions } from '@e2e-dev/core/engine';
 import { deviceLabel, deviceSelection, type DeviceSelection, type PoolPrepareInfo, type SlotBinding } from './bindings.ts';
 import { isNoSession, isRunnerFailure, deviceHolder, message, runCommand } from './errors.ts';
 import type { AgentDeviceClient, MobilePlatform } from './options.ts';
@@ -58,7 +58,7 @@ async function closeSession(client: AgentDeviceClient): Promise<string | undefin
 }
 
 /**
- * The sessions one run's `prepare` warmed, by name, and one close outcome per
+ * The sessions one run's `provision` warmed, by name, and one close outcome per
  * warm-up, an abandoned slot whose name was reused included. A refused close
  * is logged as it settles.
  */
@@ -136,17 +136,17 @@ function waitForCloses(closes: Promise<unknown>, signal: AbortSignal, timeoutMs:
   return withinCleanupBudget(closes, { signal, timeoutMs: timeoutMs - reserveMs });
 }
 
-/** How long a `prepare` that failed part-way gives its cleanup: no dispose follows to give it a budget. */
+/** How long a `provision` that failed part-way gives its cleanup: no dispose follows to give it a budget. */
 const ROLLBACK_TIMEOUT_MS = 30_000;
 
 /**
- * Runs `cleanup` after a `prepare` failed part-way with `cause`, within 30
+ * Runs `cleanup` after a `provision` failed part-way with `cause`, within 30
  * seconds, and resolves to the error to throw: `cause` itself when the
  * cleanup went through, else `withDetail` of it. `cleanup` settles once its
  * signal aborts. A timer, not `AbortSignal.timeout`, so the process stays
  * alive to report.
  */
-export async function rollback(cause: unknown, cleanup: (options: EngineDisposeOptions) => Promise<void>, log: (line: string) => void): Promise<unknown> {
+export async function rollback(cause: unknown, cleanup: (options: EngineCloseOptions) => Promise<void>, log: (line: string) => void): Promise<unknown> {
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), ROLLBACK_TIMEOUT_MS);
   try {

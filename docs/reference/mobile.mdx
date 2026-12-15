@@ -597,6 +597,7 @@ Available from `@e2e-dev/mobile` 0.14.0. Earlier releases put selectors and keyb
 | [`navigate`](#navigate) | `Promise<void>` |
 | [`back`](#back) | `Promise<void>` |
 | [`locator`](#locator) | `Locator` |
+| [`viewport`](#viewport) | `Promise<ViewportSize>` |
 | [`keyboard`](#keyboard) | `MobileKeyboard` |
 | [`keyboard.dismiss`](#keyboard-dismiss) | `Promise<void>` |
 | [`keyboard.isShown`](#keyboard-isshown) | `Promise<boolean>` |
@@ -782,6 +783,23 @@ await expect.poll(() => screen.keyboard.isShown()).toBe(false);
 | `ENGINE_FAILURE` | The capture cannot answer yet, as while the keyboard slides in or out or the tree is still incomplete. Read it again; `expect.poll` does. |
 | `UNSUPPORTED_CAPABILITY` | The tree shows no keyboard or key drawn on screen (the suggestion strip alone is not one), and agent-device did not prove the keyboard absent: for example an Android capture without the input method's window, a WebDriver provider with no keyboard probe, or no keyboard reading at all. The message names the reason. |
 
+#### `viewport`
+
+```ts
+viewport(): Promise<ViewportSize>;
+```
+
+From `@e2e-dev/mobile` 0.14.0, call `screen.viewport()` instead of `device.viewport()`. It returns `{ width, height }` in the coordinate space of screen taps, read fresh on each call. `ViewportSize` is exported from `@e2e-dev/mobile`.
+
+```ts
+const { width, height } = await screen.viewport();
+await screen.tapAt({ x: width / 2, y: height / 2 });
+```
+
+| Throws | When |
+| --- | --- |
+| `ENGINE_FAILURE` | The device's screen size cannot be determined. |
+
 ### Device
 
 Use `context` to read or change device state. `context.metadata` gives you
@@ -815,7 +833,6 @@ test('offline banner', { platforms: ['android'] }, async ({ app, screen, context
 | [`enrollBiometrics`](#enrollbiometrics) | `Promise<void>` |
 | [`clearKeychain`](#clearkeychain) | `Promise<void>` |
 | [`foregroundApp`](#foregroundapp) | `Promise<ForegroundApp>` |
-| [`viewport`](#viewport) | `Promise<ViewportSize>` |
 | [`home`](#home) | `Promise<void>` |
 | [`pressRemote`](#pressremote) | `Promise<void>` |
 | [`pressButton`](#pressbutton) | `Promise<void>` |
@@ -1104,23 +1121,6 @@ opened even after `home()`. Android reads the device's foreground activity.
 | Throws | When |
 | --- | --- |
 | `APP_NOT_OPEN` | `app.close()` ended the session. |
-
-#### `viewport`
-
-```ts
-viewport(): Promise<ViewportSize>;
-```
-
-Returns `{ width, height }` in the coordinate space of screen taps, read fresh on each call. `ViewportSize` is exported from `@e2e-dev/mobile`.
-
-```ts
-const { width, height } = await context.viewport();
-await screen.tapAt({ x: width / 2, y: height / 2 });
-```
-
-| Throws | When |
-| --- | --- |
-| `ENGINE_FAILURE` | The device's screen size cannot be determined. |
 
 #### `home`
 

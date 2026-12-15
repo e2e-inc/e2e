@@ -12,7 +12,7 @@ import { stepTimeout } from '../internal/time.ts';
 import { containsSensitiveUrl, hasResidualSensitiveUrl, navigationLabel, printableUrl, redactUrlsInText } from '../internal/urls.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import type { ResolvedTarget } from '../config/resolve.ts';
-import type { ActionOptions, App, AppScreenshotOptions, RecordedVideo, RecordingOptions } from '../types.ts';
+import type { ActionOptions, App, ScreenScreenshotOptions, RecordedVideo, RecordingOptions } from '../types.ts';
 import { captureAppScreenshot, describeAppScreenshot, parseAppScreenshotCall } from './app-screenshot.ts';
 import type { ClientEnvironment } from './client.ts';
 import { sessionRecordings } from './recordings.ts';
@@ -28,7 +28,7 @@ export interface AppLifecycle extends App {
   /** Closes the app when it runs and clears persisted storage; the app stays closed. */
   clear(): Promise<void>;
   back(options?: ActionOptions): Promise<void>;
-  screenshot(labelOrOptions?: string | AppScreenshotOptions, options?: AppScreenshotOptions): Promise<string>;
+  screenshot(labelOrOptions?: string | ScreenScreenshotOptions, options?: ScreenScreenshotOptions): Promise<string>;
   startRecording(options?: RecordingOptions): Promise<void>;
   stopRecording(): Promise<readonly [RecordedVideo, ...RecordedVideo[]]>;
   /** Reads the persisted storage as one opaque blob. */

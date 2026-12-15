@@ -60,14 +60,14 @@ describe('viewport intersection on the web engine', () => {
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: 'about:blank' }, operation);
-    page = surfaceOf(engine)!.page();
+    page = surfaceOf(handle)!.page();
     await page.setContent(DOCUMENT);
     await page.frameLocator('#frame').locator('#framed').waitFor({ state: 'attached' });
   });
 
   afterAll(async () => {
     await opened?.close();
-    await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
+    await worker?.close({ signal: AbortSignal.timeout(30_000) });
   });
 
   it('measures the share of the box the viewport and clipping ancestors leave', async () => {

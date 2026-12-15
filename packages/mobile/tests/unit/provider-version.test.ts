@@ -33,7 +33,7 @@ it('reports the resolved agent-device version when it differs from the declared 
     },
   });
   const prepared = await h.prepare();
-  await prepared.dispose?.({ signal: new AbortController().signal });
+  await prepared.close?.({ signal: new AbortController().signal });
 
   expect(requestedVersion).toBe(resolved);
   expect(mocks.installedPackage).toHaveBeenCalledExactlyOnceWith(import.meta.resolve('agent-device'));

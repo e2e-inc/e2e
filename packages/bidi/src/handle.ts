@@ -62,13 +62,13 @@ export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExt
         context: members,
         metadata,
         app: { get baseUrl() { return resolveUrl('').replace(/\/$/, ''); } },
-        screen: (screen, _info, screenStep): Omit<BidiScreenMembers, 'url' | 'keyboard'> => ({
+        screen: (screen, screenStep): Omit<BidiScreenMembers, 'url' | 'keyboard'> => ({
           ...screenMembers(surface, screen, screenStep),
           waitForURL: waitForUrlStep(surface, screenStep, resolveUrl),
         }),
-        keyboard: (_core, _info, screenStep) => screenKeyboard(surface, screenStep),
+        keyboard: (_core, screenStep) => screenKeyboard(surface, screenStep),
       };
     },
-    dispose: (options) => surface.dispose(options),
+    close: (options) => surface.close(options),
   };
 }

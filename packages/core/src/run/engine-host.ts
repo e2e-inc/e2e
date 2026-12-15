@@ -37,7 +37,7 @@ export interface SessionPlan {
   readonly onAcquired?: (() => void) | undefined;
   readonly onEvent?: EngineHostOptions['onEvent'];
   readonly holdSecrets?: SessionClose['holdSecrets'];
-  readonly options?: object | undefined;
+  readonly profile?: object | undefined;
   /** Opaque identity passed through to the engine. */
   readonly attemptId: string;
   /** Resolve saved state after opening the handle and checking its storage support. */
@@ -69,7 +69,7 @@ export class EngineHost {
   readonly debug: DebugTrace;
   /** The runtime is started once, including when startup fails. */
   private runtime: Promise<EngineRuntime> | undefined;
-  private retired = false;
+  private failure?: 'startup' | 'isolation';
   private closing: Promise<void> | undefined;
 
   constructor(private readonly options: EngineHostOptions) {
@@ -92,19 +92,20 @@ export class EngineHost {
    * session. Boot work (simulators, device leases) is bounded by the launch
    * timeout but never charged against a step budget.
    */
-  start(): Promise<EngineRuntime> {
+  prepare(): Promise<EngineRuntime> {
+    if (this.runtime) return this.runtime;
     const engine = this.target.engine;
     // Startup belongs to the host and outlives a single client's deadline.
-    this.runtime ??= this.debug.time('engine.start', () =>
+    this.runtime = this.debug.time('engine.prepare', () =>
       this.lifecycle(
         `starting engine ${engine.name}`,
         this.config.launchTimeout,
         'LAUNCH_TIMEOUT',
         this.interruptSignal,
         async (signal) => {
-          const runtime = engine.start === undefined
-            ? { open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }
-            : await engine.start({
+          const runtime = engine.prepare === undefined
+            ? { launch: async () => ({ close: async () => undefined }), close: async () => undefined }
+            : await engine.prepare({
                 app: engineApp(this.target.app),
                 projectRoot: this.config.projectRoot,
                 ...(this.options.resource === undefined ? {} : { resource: this.options.resource }),
@@ -112,12 +113,12 @@ export class EngineHost {
                 signal,
                 onEvent: (event) => this.options.onEvent?.(event),
               });
-          if (typeof runtime !== 'object' || runtime === null || typeof runtime.open !== 'function' || typeof runtime.dispose !== 'function') {
-            throw new EngineError('ENGINE_FAILURE', `engine ${engine.name}: start() must return { open, dispose }`, { retryable: false });
+          if (typeof runtime !== 'object' || runtime === null || typeof runtime.launch !== 'function' || typeof runtime.close !== 'function') {
+            throw new EngineError('ENGINE_FAILURE', `engine ${engine.name}: prepare() must return { launch, close }`, { retryable: false });
           }
           // A start that outlived its budget or an interrupt: the lifecycle already failed, and no one else disposes it.
           if (signal.aborted) {
-            await runtime.dispose({ signal: AbortSignal.timeout(this.config.cleanupTimeout), timeoutMs: this.config.cleanupTimeout }).catch(() => undefined);
+            await runtime.close({ signal: AbortSignal.timeout(this.config.cleanupTimeout), timeoutMs: this.config.cleanupTimeout }).catch(() => undefined);
             throw abortError(signal, cancelledError);
           }
           return runtime;
@@ -125,14 +126,19 @@ export class EngineHost {
       ),
     );
     this.runtime.catch(() => {
-      this.retired = true;
+      this.failure = 'startup';
     });
     return this.runtime;
   }
 
   /** A failed start or an uncertain disposal prevents further opens, including retries. */
   get reusable(): boolean {
-    return !this.retired;
+    return this.failure === undefined;
+  }
+
+  /** A failed startup stays memoized. Only a previously live runtime can be replaced. */
+  get needsReplacement(): boolean {
+    return this.failure === 'isolation';
   }
 
   /**
@@ -183,7 +189,7 @@ export class EngineHost {
       this.config.cleanupTimeout,
       'CLEANUP_TIMEOUT',
       NEVER_ABORTS,
-      (signal) => runtime.dispose({ signal, timeoutMs: this.config.cleanupTimeout, ...(this.retired || options.reuseSignal === undefined ? {} : { reuseSignal: options.reuseSignal }) }),
+      (signal) => runtime.close({ signal, timeoutMs: this.config.cleanupTimeout, ...(!this.reusable || options.reuseSignal === undefined ? {} : { reuseSignal: options.reuseSignal }) }),
     );
   }
 
@@ -199,8 +205,8 @@ export class EngineHost {
     signal: AbortSignal,
     onCleanupFailure: (cause: unknown) => void,
   ): Promise<TargetSession> {
-    const runtime = await this.start();
-    if (this.retired) throw new InfrastructureError('ENGINE_FAILURE', 'a context failed to close cleanly. Close the remaining contexts and start a new runtime to ensure isolation');
+    const runtime = await this.prepare();
+    if (this.needsReplacement) throw new InfrastructureError('ENGINE_FAILURE', 'a context failed to close cleanly. Close the remaining contexts and start a new runtime to ensure isolation');
     const engine = this.target.engine;
     const restore = plan.session;
     const { video } = plan;
@@ -228,7 +234,7 @@ export class EngineHost {
           try {
             await open(runtime, {
               id: plan.attemptId, onAcquired: plan.onAcquired, signal: launchSignal,
-              ...(plan.options === undefined ? {} : { options: plan.options }),
+              ...(plan.profile === undefined ? {} : { profile: plan.profile }),
               ...(basicAuth === undefined ? {} : { basicAuth }),
             });
           } finally {
@@ -260,7 +266,7 @@ export class EngineHost {
       }
     } catch (cause) {
       // A timed-out open can still claim a slot after its session has closed.
-      if (opening) this.retired = true;
+      if (opening) this.failure = 'isolation';
       await this.endAttempt(session, plan.holdSecrets).catch(onCleanupFailure);
       throw cause;
     }
@@ -312,7 +318,7 @@ export class EngineHost {
       NEVER_ABORTS,
       (signal) => session.close(this.op(this.config.cleanupTimeout, signal)),
     ).catch((cause: unknown) => {
-      this.retired = true;
+      this.failure = 'isolation';
       throw cause;
     }).finally(() => {
       const release = (): void => releaseSessionLedger(session);

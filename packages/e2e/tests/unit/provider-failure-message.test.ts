@@ -31,7 +31,7 @@ async function thrownBy(model: ReturnType<typeof rejectingModel>): Promise<unkno
 
 /** The fixtures of one attempt on a blank screen. */
 const runtime = (config: Partial<E2EConfig>) =>
-  attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', start: startWith({ observe: async () => snapshot([]) }) }), { config, budgetMs: 600_000 });
+  attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', prepare: startWith({ observe: async () => snapshot([]) }) }), { config, budgetMs: 600_000 });
 
 describe('providerFailureMessage', () => {
   afterEach(() => {

@@ -276,7 +276,7 @@ describe('scrollTo through the engine', () => {
 
   afterAll(async () => {
     await opened?.close();
-    await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
+    await worker?.close({ signal: AbortSignal.timeout(30_000) });
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   });

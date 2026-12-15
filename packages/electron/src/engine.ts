@@ -60,11 +60,11 @@ export function electron(options: ElectronOptions = {}): ElectronEngine {
       if (problem !== undefined) checks.push({ id: 'electron-app', status: 'fail', message: problem });
       return Promise.resolve(checks);
     },
-    async prepare({ projectRoot, signal, onEvent }) {
+    async provision({ projectRoot, signal, onEvent }) {
       await ensureElectronBinary(projectRoot, resolved.executablePath, process.env, (message) => onEvent({ type: 'notice', message }), signal);
       return {};
     },
-    start: ({ app, projectRoot }) => Promise.resolve(startRuntime(resolved, electronApp(app.declared), projectRoot)),
+    prepare: ({ app, projectRoot }) => Promise.resolve(startRuntime(resolved, electronApp(app.declared), projectRoot)),
   });
 }
 
@@ -83,7 +83,7 @@ function startRuntime(options: ResolvedElectronOptions, app: ReturnType<typeof e
   // Block new opens before teardown starts waiting for the apps to quit.
   let disposed = false;
   return {
-    async open({ options: profile, traced, onEvent, signal }) {
+    async launch({ profile, traced, onEvent, signal }) {
       rejectUnknownOptions('electron launch', profile, []);
       if (disposed) throw new EngineError('INVALID_STATE', 'cannot open a context on a disposed Electron runtime', { retryable: false });
       if (signal.aborted) throw new EngineError('CANCELLED', 'opening the Electron handle was cancelled', { retryable: false });
@@ -100,7 +100,7 @@ function startRuntime(options: ResolvedElectronOptions, app: ReturnType<typeof e
       open.add(surface);
       return electronHandle(surface);
     },
-    async dispose(disposeOptions) {
+    async close(disposeOptions) {
       disposed = true;
       const surfaces = [...open];
       open.clear();
@@ -153,7 +153,7 @@ export function electronHandle(surface: ElectronSurface): EngineSessionHandle<El
       stopVideo: () => surface.stopVideo(),
     },
     extend: (step) => electronExtension(surface, step),
-    dispose: (disposeOptions) => surface.dispose(disposeOptions),
+    close: (disposeOptions) => surface.dispose(disposeOptions),
   };
 }
 

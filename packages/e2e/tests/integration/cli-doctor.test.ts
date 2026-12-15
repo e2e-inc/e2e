@@ -40,12 +40,12 @@ const checked = defineEngine({
   name: 'checked',
   version: '1.0.0',
   platform: 'fake',
-  start: async () => ({
-    open: async () => ({
+  prepare: async () => ({
+    launch: async () => ({
       observe: async () => ({ root: { ref: { id: 'root', revision: '' }, role: 'root' }, viewport: { width: 1, height: 1 } }),
-      dispose: async () => undefined,
+      close: async () => undefined,
     }),
-    dispose: async () => undefined,
+    close: async () => undefined,
   }),
   async doctor(info) {
     if (process.env.TOOLCHAIN === 'throw') throw new Error('toolchain probe crashed');

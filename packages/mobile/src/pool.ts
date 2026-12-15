@@ -3,7 +3,7 @@
  * worker, each under an agent-device session named after the run and the
  * worker slot (`e2e-<runId>-<slot>`). A named `device` is a pool of one and a
  * list a pool of many; with no `device` the pool is every booted device of
- * the platform no other session holds, discovered in `prepare`; `E2E_DEVICE`
+ * the platform no other session holds, discovered in `provision`; `E2E_DEVICE`
  * (`e2e run --device`) narrows the pool to one device. A `DeviceProvider`
  * leases hosted devices instead (`leased.ts`); the pool then only names the
  * sessions and finds the provider's recorder.
@@ -20,7 +20,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import { ConfigurationError, EngineError, type EngineDisposeOptions, type EnginePrepareResult } from '@e2e-dev/core/engine';
+import { ConfigurationError, EngineError, type EngineCloseOptions, type EngineProvisionResult } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import {
   deviceKey,
@@ -134,7 +134,7 @@ export function isLocal(binding: SlotBinding): boolean {
 
 /** Where a local pool's devices come from: a configured list, or the booted devices. */
 interface LocalSource {
-  /** Devices the source holds at most, when known before `prepare`. */
+  /** Devices the source holds at most, when known before `provision`. */
   readonly size?: number | undefined;
   /** One binding per worker slot the run will use, `info.slots` at most and never none. */
   bind(info: PoolPrepareInfo): Promise<readonly SlotBinding[]>;
@@ -154,7 +154,7 @@ interface AcquireOptions {
 /**
  * The devices named in the config, bound in order, as many as the run has
  * slots, each a name or the id `bindConfiguredDevices` resolves it to. A
- * failed listing fails `prepare`, as discovery does. A device another session
+ * failed listing fails `provision`, as discovery does. A device another session
  * holds is replaced by a later entry the run did not bind.
  */
 class ConfiguredDevices implements LocalSource {
@@ -229,7 +229,7 @@ class BootedDevices implements LocalSource {
 /**
  * A device another live agent-device session claimed between the inventory
  * and the warm-up: another run's, a nested `launch()`'s, or a sibling
- * handle's. `prepare` moves that slot to the next free device, or drops it
+ * handle's. `provision` moves that slot to the next free device, or drops it
  * when none is free and other slots remain.
  */
 class TakenDevice extends Error {
@@ -248,15 +248,15 @@ class TakenDevice extends Error {
 }
 
 /**
- * Closes every session a local `prepare` warmed. Under the default prefix a
+ * Closes every session a local `provision` warmed. Under the default prefix a
  * session left open holds its device from the next run, so one that did not
  * close fails the dispose and names the recovery. Under a custom prefix the
  * user owns the sessions and a close that timed out is logged, unless this
- * is the rollback of a failed `prepare`, which reports all it could not undo.
+ * is the rollback of a failed `provision`, which reports all it could not undo.
  */
 async function closeWarmed(
   sessions: WarmedSessions,
-  { signal, timeoutMs }: EngineDisposeOptions,
+  { signal, timeoutMs }: EngineCloseOptions,
   report: { readonly heldDevices: boolean; readonly rollback: boolean; readonly log: (line: string) => void },
 ): Promise<void> {
   const closes = await sessions.close(signal, timeoutMs);
@@ -400,13 +400,13 @@ export class DevicePool {
   /**
    * Binds a local device to every worker the run will use, at most
    * `info.slots`, and warms each, once per run and outside every launch
-   * budget, so a worker's `start` finds a booted device. A device another
+   * budget, so `prepare` finds a booted device. A device another
    * live session holds is swapped for the next free one, or its slot dropped
-   * while others remain. A target nothing runs on binds nothing. A `prepare`
+   * while others remain. A target nothing runs on binds nothing. A `provision`
    * that fails part-way closes what it warmed, within 30 seconds, before it
    * rethrows.
    */
-  async prepareLocal(info: PoolPrepareInfo): Promise<EnginePrepareResult<MobileResource>> {
+  async prepareLocal(info: PoolPrepareInfo): Promise<EngineProvisionResult<MobileResource>> {
     const source = this.runSource();
     if (source === undefined) throw new EngineError('ENGINE_FAILURE', 'a device provider\'s target prepares through its leases, not the local pool', { retryable: false });
     const slots = Math.min(info.slots, source.size ?? info.slots);
@@ -415,7 +415,7 @@ export class DevicePool {
     const report = { heldDevices: this.options.session === undefined, log: info.log };
     try {
       const resources = await this.placeAll(sessions, source, { ...info, slots });
-      return { resources, dispose: (options) => closeWarmed(sessions, options, { ...report, rollback: false }) };
+      return { resources, close: (options) => closeWarmed(sessions, options, { ...report, rollback: false }) };
     } catch (cause) {
       throw await rollback(cause, (options) => closeWarmed(sessions, options, { ...report, rollback: true }), info.log);
     }
@@ -540,7 +540,7 @@ export class DevicePool {
    * Another free local device to drive under `session`: the first the pool
    * may drive that is not in `skip` (the devices the worker drives already,
    * and those that refused it) and no other session holds. `undefined` for a
-   * leased pool, or when none is free. A worker started without `prepare`
+   * leased pool, or when none is free. A worker started without `provision`
    * acquires its own device (`primary`), and only it follows `E2E_DEVICE`:
    * the device it names is the run's, which the worker drives already, so a
    * handle opened beside it takes from the configured pool. `reserve`

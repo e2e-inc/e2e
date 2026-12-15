@@ -461,8 +461,9 @@ export class LocatorEngine {
   async readAllNow(
     expression: LocatorExpression,
     reads: ReadWindow = new ReadWindow(this.deadline(this.options.actionTimeout)),
+    signal?: AbortSignal,
   ): Promise<readonly SemanticNode[]> {
-    return this.resolveOnce(expression, reads, 'empty');
+    return this.resolveOnce(expression, reads, 'empty', false, signal);
   }
 
   /**
@@ -492,6 +493,7 @@ export class LocatorEngine {
   async readViewport(
     expression: LocatorExpression,
     reads: ReadWindow,
+    signal: AbortSignal = this.signal,
   ): Promise<{ node: SemanticNode | null; count: number; stale: boolean; intersection?: ViewportIntersection }> {
     if (!this.session.measuresViewport) {
       throw new ConfigurationError(
@@ -499,11 +501,11 @@ export class LocatorEngine {
         'toBeInViewport is not available on this target: its engine does not implement measureViewportIntersection',
       );
     }
-    const { node, count } = await this.readOne(expression, reads, 'empty');
+    const { node, count } = await this.readOne(expression, reads, 'empty', signal);
     if (node === null) return { node, count, stale: false };
     try {
       const intersection = await reads.read((timeoutMs) =>
-        this.session.viewportIntersection(node.ref, this.readOperation(timeoutMs)),
+        this.session.viewportIntersection(node.ref, { ...this.readOperation(timeoutMs), signal }),
       );
       return { node, count, stale: false, intersection };
     } catch (cause) {

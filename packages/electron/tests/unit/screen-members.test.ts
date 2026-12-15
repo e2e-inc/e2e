@@ -79,7 +79,7 @@ describe('window titles', () => {
     for (const title of ['Sign In', 'Settings']) {
       addPage(surface, 'https://app.example/', () => new Promise((resolve) => setTimeout(resolve, 10, title)));
     }
-    expect((await surface.screens(call(1))).map((window) => window.title)).toEqual(['Sign In', 'Settings']);
+    expect((await surface.screens(call(1))).screens.map((window) => window.title)).toEqual(['Sign In', 'Settings']);
   });
 
   it('lists a window that left the app\'s directory with no title', async () => {
@@ -87,8 +87,8 @@ describe('window titles', () => {
     addPage(surface, 'https://app.example/', async () => 'Checkout');
     // No app directory is known here, so every local file is outside it.
     addPage(surface, 'file:///Users/someone/notes.html', async () => 'Private notes');
-    const listed = await surface.screens(call());
-    expect(listed.map(({ title, location, focused }) => [title, location, focused])).toEqual([
+    const { screens: listed, activeId } = await surface.screens(call());
+    expect(listed.map(({ title, location, id }) => [title, location, id === activeId])).toEqual([
       ['Checkout', 'https://app.example/', true],
       ['', 'file:///Users/someone/notes.html', false],
     ]);

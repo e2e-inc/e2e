@@ -24,11 +24,11 @@ import {
   raceAbort,
   rejectUnknownKeys,
   type EngineCall,
-  type EngineDisposeOptions,
+  type EngineCloseOptions,
   type EngineEvent,
   type EngineObserveOptions,
   type EngineScreenshotOptions,
-  type EngineOpenOptions,
+  type EngineLaunchOptions,
   type EngineSnapshot,
   type LocatorAction,
   type LocatorExpression,
@@ -290,7 +290,7 @@ interface OpenHandle {
   /** The handle keeps a trace: a locate's capture is reported as a `snapshot` event. */
   readonly traced: boolean;
   readonly onEvent: ((event: EngineEvent) => void) | undefined;
-  readonly onTiming: EngineOpenOptions['onTiming'];
+  readonly onTiming: EngineLaunchOptions['onTiming'];
   /** Where this handle's recordings are written, made on the first one; it goes when the handle closes. */
   videoDir: string | undefined;
   /** Every recording started on the handle, whose stops the close waits for before it removes the directory. */
@@ -511,7 +511,7 @@ export function surfaceSettings(options: MobileOptions): SurfaceSettings {
 export interface SurfaceStart {
   readonly app: MobileAppDeclaration;
   readonly projectRoot: string;
-  /** The device and session, from `prepare` or from the pool's `acquire`. */
+  /** The device and session, from `provision` or from the pool's `acquire`. */
   readonly resource: MobileResource;
   readonly signal: AbortSignal;
 }
@@ -531,11 +531,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private appIdentity: string | undefined;
   /** True from a launch until a snapshot succeeds: an app iOS reports not running in between is still starting, not gone. */
   private launching = false;
-  /** The app the build `appPath` installed, once `start` has, itself or through a lease. */
+  /** The app the build `appPath` installed, once `prepare` has, itself or through a lease. */
   private installedApp: string | undefined;
   /** The target's app, as `start` received it. */
   private app: MobileAppDeclaration = {};
-  /** Where relative build paths resolve; the run's project root once `start` has told us. */
+  /** Where relative build paths resolve; the run's project root once `prepare` has told us. */
   private projectRoot = process.cwd();
   /** The session and device this surface drives, for the error messages whose recovery is per device; set in `start`. */
   private where: string | undefined;
@@ -543,7 +543,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private bound: BoundDevice | undefined;
   /** The session `start` was handed and the device keys it drives: the binding's, then the id its boot reported. */
   private driving: { readonly session: string; readonly devices: string[] } | undefined;
-  /** How this surface's device records through its provider: set in `start` when the pool's provider records and the device rides one of its leases. */
+  /** How this surface's device records through its provider: set in `prepare` when the pool's provider records and the device rides one of its leases. */
   private leaseRecorder: LeaseRecorder | undefined;
   /**
    * The device locale to put back when the attempt ends, from the first
@@ -723,7 +723,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
 
   /**
    * Binds the surface to its device and session and boots the device: the
-   * worker's own, which `prepare` warmed, or another the pool acquired.
+   * worker's own, which `provision` warmed, or another the pool acquired.
    * Nothing is installed here: a device provider that installed the build
    * from `appPath` says so on the binding, and otherwise the suite installs
    * it where it wants to, with `app.install()`.
@@ -768,7 +768,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * on at once. A recording a closed handle could not stop is reset first,
    * so the device never records into this one.
    */
-  async open(options: EngineOpenOptions): Promise<void> {
+  async open(options: EngineLaunchOptions): Promise<void> {
     if (this.handle !== undefined) throw invalidState('a handle is already open on this agent-device session');
     await this.settleInflight(options.signal);
     // A restore the last handle's close could not make is made before this
@@ -1020,7 +1020,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * A permission revoked before the dispose settles (a forced interrupt, the
    * parent gone) closes the kept session after all.
    */
-  async dispose({ signal, timeoutMs, reuseSignal }: EngineDisposeOptions): Promise<void> {
+  async dispose({ signal, timeoutMs, reuseSignal }: EngineCloseOptions): Promise<void> {
     // The last chance to put back a locale a failed restore left set: the
     // next worker on this device would start in it. Half the budget, so the
     // session still gets time to close. A replacement worker cannot take the

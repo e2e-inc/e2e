@@ -136,7 +136,7 @@ await using browser = prepare(web(), { app });
 await using alice = await launch(browser, { name: 'alice' });
 await using bob = await launch(browser, {
   name: 'bob',
-  options: { viewport: { width: 390, height: 844 } },
+  profile: { viewport: { width: 390, height: 844 } },
 });
 await alice.screen.navigate('/products/A-1001');
 await bob.screen.navigate('/products/A-1001');
@@ -144,7 +144,7 @@ await bob.screen.navigate('/products/A-1001');
 
 Closing Alice's context leaves Bob's open. Call `await browser.close()` or
 use `await using` to close the browser and any remaining contexts. Only
-`name`, `storage`, `signal` and `options` can differ between [launches on a prepared engine](/reference/core#prepare).
+`name`, `storage`, `signal` and `profile` can differ between [launches on a prepared engine](/reference/core#prepare).
 
 <a id="several-hosts-on-devices" />
 
@@ -379,7 +379,7 @@ test runner starts services for tool factories.
 Set `cache` on `launch` to record passing `agent.act` steps and replay them
 on future runs without a model call. Pass a stable `name` to `launch()` for
 each flow. Unnamed contexts share the default name. The cache also uses
-the app, engine-specific `options`, agent name, instruction, params and
+the app, engine-specific `profile`, agent name, instruction, params and
 occurrence within the context.
 
 Recordings are saved when the context is disposed of, as long as a check

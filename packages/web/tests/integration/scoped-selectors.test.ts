@@ -70,7 +70,7 @@ describe('a selector scoped inside a locator', () => {
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: 'about:blank' }, operation);
-    page = surfaceOf(engine)!.page();
+    page = surfaceOf(handle)!.page();
     await page.setContent(PAGE);
     await page.frameLocator('#frame').locator('li').waitFor();
     await page.frameLocator('#hidden').locator('li').waitFor({ state: 'attached' });
@@ -78,7 +78,7 @@ describe('a selector scoped inside a locator', () => {
 
   afterAll(async () => {
     await opened?.close();
-    await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
+    await worker?.close({ signal: AbortSignal.timeout(30_000) });
   });
 
   it.each([

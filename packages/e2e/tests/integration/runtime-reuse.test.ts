@@ -36,6 +36,21 @@ it.each(['restore', 'close', 'clean recovery'])('only reuses the runtime after a
   }
 });
 
+it('remembers a failed startup for all independent tests on this worker', async () => {
+  const fake = createFakeEngine({ onStart: () => { throw new Error('startup refused'); } });
+  const suite = `import { test } from 'e2e';
+    for (const name of ['one', 'two', 'three']) test(name, async () => {});`;
+  const { outcome, project } = await runProject({ 'tests/boot.e2e.ts': suite }, { config: engineConfig(fake.engine) });
+  try {
+    for (const name of ['one', 'two', 'three']) {
+      expect(resultByTitle(outcome, name).attempts[0]?.error?.message).toContain('startup refused');
+    }
+    expect(fake.stats()).toMatchObject({ starts: 1, opens: 0 });
+  } finally {
+    project.cleanup();
+  }
+});
+
 it('replaces a retired runtime before the next independent test', async () => {
   const fake = createFakeEngine({
     storage: true,

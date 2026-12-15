@@ -11,8 +11,8 @@ export class ContextRecordings {
   constructor(private readonly identity: AttemptCacheIdentity) {}
 
   /** The primary context has no key. A reopened name gets a new key. */
-  cache(key?: string): AgentCacheContext | undefined {
-    const cache = createAgentCacheContext({ ...this.identity, actor: key });
+  cache(key?: string, target = this.identity.target): AgentCacheContext | undefined {
+    const cache = createAgentCacheContext({ ...this.identity, target, actor: key });
     if (cache !== undefined) this.held.push(cache);
     return cache;
   }

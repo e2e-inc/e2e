@@ -10,9 +10,9 @@ import type {
   EngineCall,
   EngineNoticeEvent,
   EngineEvent,
-  EngineOpenOptions,
-  EnginePrepareOptions,
-  EnginePrepareResult,
+  EngineLaunchOptions,
+  EngineProvisionOptions,
+  EngineProvisionResult,
   EngineStepFactory,
   EngineStepOptions,
   EngineRuntime,
@@ -86,11 +86,11 @@ export interface Harness {
   /** The surface the open handle drives, else the one the worker started with. */
   readonly surface: AgentDeviceSurface;
   /** Runs the engine's `prepare` with the target's app. */
-  prepare(options?: Partial<EnginePrepareOptions>): Promise<EnginePrepareResult<MobileResource>>;
+  prepare(options?: Partial<EngineProvisionOptions>): Promise<EngineProvisionResult<MobileResource>>;
   /** Runs the engine's `start` for one worker. */
   start(options?: StartOptions): Promise<EngineRuntime<MobileExtension>>;
   /** Opens a handle on the worker `start` returned, recording its events. */
-  open(options?: Partial<EngineOpenOptions>): Promise<MobileHandle>;
+  open(options?: Partial<EngineLaunchOptions>): Promise<MobileHandle>;
 }
 
 /** The engine's options and its target's app, in one literal: what a test varies. */
@@ -110,23 +110,23 @@ function firstBinding(device: MobileOptions['device']): SlotBinding {
 }
 
 /** What harnesses prepared and started and have not disposed yet: `disposeHarnesses` gives each back. */
-const live = new Set<{ dispose(options: { readonly signal: AbortSignal }): Promise<void> }>();
+const live = new Set<{ close(options: { readonly signal: AbortSignal }): Promise<void> }>();
 
 /** Disposes every prepared run and worker a harness left, closing the sessions they hold. */
 export async function disposeHarnesses(): Promise<void> {
   const left = [...live];
   live.clear();
-  await Promise.all(left.map((resource) => resource.dispose({ signal: AbortSignal.timeout(5_000) }).catch(() => undefined)));
+  await Promise.all(left.map((resource) => resource.close({ signal: AbortSignal.timeout(5_000) }).catch(() => undefined)));
 }
 
 // Registered by every test file that imports a harness: a session one test left must never outlive it.
 afterEach(disposeHarnesses);
 
-/** Tracks a resource until its own `dispose` runs. */
-function track<T extends { dispose(options: { readonly signal: AbortSignal }): Promise<void> }>(resource: T): T {
+/** Tracks a resource until its own `close` runs. */
+function track<T extends { close(options: { readonly signal: AbortSignal }): Promise<void> }>(resource: T): T {
   live.add(resource);
-  const dispose = resource.dispose.bind(resource);
-  resource.dispose = (options) => {
+  const dispose = resource.close.bind(resource);
+  resource.close = (options) => {
     live.delete(resource);
     return dispose(options);
   };
@@ -177,7 +177,7 @@ export function harness(options: HarnessOptions = {}, pinned = true): Harness {
       return worker.primary;
     },
     prepare: async (overrides = {}) => {
-      const prepared = await engine.prepare!({
+      const prepared = await engine.provision!({
         runId: 'run-1',
         targetName: 'ios',
         app,
@@ -188,17 +188,17 @@ export function harness(options: HarnessOptions = {}, pinned = true): Harness {
         onEvent: () => undefined,
         ...overrides,
       });
-      if (prepared.dispose !== undefined) track(prepared as Required<Pick<typeof prepared, 'dispose'>>);
+      if (prepared.close !== undefined) track(prepared as Required<Pick<typeof prepared, 'close'>>);
       return prepared;
     },
     start: async ({ resource: data, signal = new AbortController().signal, onEvent = () => undefined } = {}) => {
       const binding = firstBinding(engineOptions.device);
       const own = data === null ? undefined : (data ?? { binding, session: runtime.pool.sessionFor('run-1', 0, 'ios'), runId: 'run-1', targetName: 'ios' });
-      worker = track(await engine.start!({ app, projectRoot: PROJECT_ROOT, headed: false, signal, onEvent, ...(own === undefined ? {} : { resource: own }) }));
+      worker = track(await engine.prepare!({ app, projectRoot: PROJECT_ROOT, headed: false, signal, onEvent, ...(own === undefined ? {} : { resource: own }) }));
       return worker;
     },
     open: async (overrides = {}) => {
-      handle = await h.worker.open({ signal: new AbortController().signal, onEvent: (event) => events.push(event), ...overrides });
+      handle = await h.worker.launch({ signal: new AbortController().signal, onEvent: (event) => events.push(event), ...overrides });
       return handle;
     },
   };
@@ -223,7 +223,7 @@ export function keyboardOn(handle: MobileHandle): MobileKeyboard {
     press: (key: string) => handle.keyboard!.press!({ key }, testCall()),
     dismiss: () => handle.keyboard!.dismiss!(testCall()),
   };
-  return handle.extend!(step, UNREAD_SCREEN).keyboard!(core, { first: true }, step) as MobileKeyboard;
+  return handle.extend!(step, UNREAD_SCREEN).keyboard!(core, step) as MobileKeyboard;
 }
 
 /** The screen `extend` gets in a test that builds no locator: never read, so no core screen is needed. */
@@ -237,6 +237,7 @@ export interface RecordedExtensions {
   labelOf(name: string, ...args: unknown[]): string | undefined;
   /** `context` on the harness's open handle, each step run under `callFor()`. */
   contextFor(h: Pick<Harness, 'handle'>, callFor?: () => EngineCall): MobileContextMembers;
+  screenFor(h: Pick<Harness, 'handle'>, callFor?: () => EngineCall): ReturnType<MobileExtension['screen']>;
   appFor(h: Pick<Harness, 'handle'>): MobileExtension['app'];
 }
 
@@ -251,6 +252,10 @@ export function recordedExtensions(): RecordedExtensions {
     steps,
     labelOf: (name, ...args) => (steps.get(name)?.label as ((...values: unknown[]) => string) | undefined)?.(...args),
     contextFor: (h, callFor) => contextOn(h.handle, recorder(callFor)),
+    screenFor: (h, callFor) => {
+      const step = recorder(callFor);
+      return h.handle.extend!(step, UNREAD_SCREEN).screen(UNREAD_SCREEN, step) as ReturnType<MobileExtension['screen']>;
+    },
     appFor: (h) => h.handle.extend!(recorder(), UNREAD_SCREEN).app,
   };
 }

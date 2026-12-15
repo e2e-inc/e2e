@@ -745,15 +745,15 @@ window becomes active during the wait.
 ```ts
 await expect(screen).toHaveURL(/\/settings$/);
 await expect(screen).toHaveTitle('Settings');
-await expect(screen).toHaveClass(screen.getByRole('row', 'Draft'), /selected/);
+await expect(screen.getByRole('row', 'Draft')).toHaveClass(/selected/);
 await expect(screen).not.toHaveTitle('Sign in');
 ```
 
 | Matcher | Asserts |
 | --- | --- |
-| `toHaveURL(expected, { ignoreCase, timeout }?)` | The window's URL, by the rules of [`waitForURL`](#waitforurl). `ignoreCase` compares without regard to case |
-| `toHaveTitle(expected, { timeout }?)` | The window's title: the document's, or the OS window's when the document has none |
-| `toHaveClass(target, expected, { timeout }?)` | The `class` attribute of the one node `target` matches |
+| `expect(screen).toHaveURL(expected, { ignoreCase, timeout }?)` | The window's URL, by the rules of [`waitForURL`](#waitforurl). `ignoreCase` compares without regard to case |
+| `expect(screen).toHaveTitle(expected, { timeout }?)` | The window's title: the document's, or the OS window's when the document has none |
+| `expect(locator).toHaveClass(expected, { timeout }?)` | The `class` attribute of the one node the locator matches |
 | `not` | The same matchers, negated |
 
 - Each matcher is a recorded `expect.<matcher>` step that polls until the
@@ -761,12 +761,12 @@ await expect(screen).not.toHaveTitle('Sign in');
 - For `toHaveClass`, a string is the whole class list with its white space
   collapsed, and a `RegExp` is tested against that list. An element with no
   `class` attribute matches no string, `''` included.
-- A `target` that matches nothing yet is one more poll.
+- A locator that matches nothing yet is one more poll.
 
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | `expected` is neither a string nor a `RegExp`, a URL string that is not absolute, or an option the matcher does not take. |
-| `LOCATOR_AMBIGUOUS` | `target` matches several nodes. |
+| `LOCATOR_AMBIGUOUS` | The `toHaveClass` locator matches several nodes. |
 | `APP_NOT_OPEN` | The app is not running or quit under the wait, the step follows a dialog no handler answered, or `toHaveTitle` or `toHaveClass` reads a window whose renderer crashed. |
 | `ACTION_FAILED` | A read of the window did not answer in time. |
 | `ASSERTION_FAILED` | The condition did not hold in time. The error has the last value read. |

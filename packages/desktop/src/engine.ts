@@ -54,7 +54,7 @@ export interface DesktopEngine<Platform extends string = string> extends Engine<
  * but preparation rejects an unsupported host before the first test.
  */
 export function desktop(options: DesktopOptions = {}): DesktopEngine<DesktopPlatform> {
-  // Off macOS and Windows the label is never used: the run stops in `prepare`.
+  // Off macOS and Windows the label is never used: the run stops in `provision`.
   return defineDesktop(resolveOptions(options), hostPlatform() ?? 'macos', loadNativeDriver, true);
 }
 
@@ -74,16 +74,13 @@ export function defineDesktop(
       checkHost && hostPlatform() === undefined
         ? [{ id: 'platform', status: 'fail' as const, message: unsupportedPlatform() }]
         : await new DesktopSurface(resolved, platform, loadDriver).doctor(doctorOptions),
-    async capacity() {
-      return 1;
-    },
-    async prepare() {
+    async provision() {
       if (checkHost) requireSupportedOS();
       // A missing driver should fail preflight before any app starts.
       loadDriver();
-      return {};
+      return { limit: 1 };
     },
-    start: async (startOptions) => {
+    prepare: async (startOptions) => {
       if (checkHost) requireSupportedOS();
       const surface = new DesktopSurface(resolved, platform, loadDriver);
       try {
@@ -96,15 +93,15 @@ export function defineDesktop(
       // Block new opens before teardown starts waiting for the app to quit.
       let disposed = false;
       return {
-        open: async (openOptions) => {
-          rejectUnknownOptions('desktop launch', openOptions.options, []);
+        launch: async (openOptions) => {
+          rejectUnknownOptions('desktop launch', openOptions.profile, []);
           if (disposed) throw new EngineError('INVALID_STATE', 'cannot open a context on a disposed desktop runtime', { retryable: false });
           // Before the surface is taken: a cancelled open leaves it free for the next context.
           if (openOptions.signal.aborted) throw new EngineError('CANCELLED', 'opening the desktop handle was cancelled', { retryable: false });
           surface.open(openOptions);
           return openHandle(surface, resolved.physicalInput);
         },
-        dispose: ({ signal, timeoutMs }) => {
+        close: ({ signal, timeoutMs }) => {
           disposed = true;
           return surface.dispose(signal, timeoutMs);
         },
@@ -153,7 +150,7 @@ function openHandle(surface: DesktopSurface, physical: boolean): DesktopHandle {
         },
       },
     }),
-    dispose: (options) => held.dispose(options),
+    close: (options) => held.close(options),
   };
 }
 

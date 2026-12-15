@@ -1,6 +1,6 @@
 /** Compile-time assertions for the handle `desktop()` returns. */
 import { launch, type WindowScreen } from '@e2e-dev/core';
-import { createTest, defineConfig, test as e2eTest, type E2EConfig } from 'e2e';
+import { createTest, defineConfig, expect, test as e2eTest, type E2EConfig } from 'e2e';
 import { desktop, test, type DesktopFixtures } from '../../src/index.ts';
 
 void (desktop().platform satisfies 'macos' | 'windows' | undefined);
@@ -29,6 +29,10 @@ void fixtures.context.create({ name: 'second' });
 void fixtures.desktop;
 test('a desktop context has no create()', async ({ context, screen }) => {
   await screen.keyboard.press('Enter');
+  await expect(screen).toHaveTitle('Notes');
+  await expect(screen).not.toHaveTitle('Settings');
+  // @ts-expect-error desktop windows have no URL
+  await expect(screen).toHaveURL('/');
   // @ts-expect-error the keyboard is `screen.keyboard`
   void context.keyboard;
   // @ts-expect-error the context a test gets is the engine's.

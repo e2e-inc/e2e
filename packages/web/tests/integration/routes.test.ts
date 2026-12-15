@@ -133,7 +133,7 @@ describe('browser route and waitForResponse decisions', () => {
   });
 
   afterAll(async () => {
-    await worker.dispose({ signal: AbortSignal.timeout(5_000) });
+    await worker.close({ signal: AbortSignal.timeout(5_000) });
     await Promise.all(servers.map((each) => new Promise<void>((resolve) => each.close(() => resolve()))));
     rmSync(projectRoot, { recursive: true, force: true });
   });

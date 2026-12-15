@@ -689,7 +689,7 @@ export class ListReporter {
   }
 
   /**
-   * The tests are settled once collection and every target's `prepare` are
+   * The tests are settled once collection and every target's `provision` are
    * done, so its arrival is when the run starts executing and the clock
    * starts: a browser downloaded moments earlier is not on it.
    */
@@ -705,7 +705,7 @@ export class ListReporter {
   }
 
   /**
-   * The setup stretch before any test: collection, each target's `prepare`,
+   * The setup stretch before any test: collection, each target's `provision`,
    * then the services and app commands. Without this the window showed only
    * zero counters while a database booted or a browser downloaded. The step
    * in flight ticks in the live window; a finished process prints once with

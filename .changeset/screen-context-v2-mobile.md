@@ -23,3 +23,5 @@ Replace `app.open(path)` with `screen.navigate(path)`, `app.restart()` with `app
 - Replace the `device` fixture and `Device` type with `context` and `MobileContext` for device settings. Install and manage apps with `app.install()`, `app.uninstall()` and `app.isInstalled()`.
 - Use `screen.back()`, `screen.locator()` and `screen.keyboard` for input. Replace `device.dismissKeyboard()` with `screen.keyboard.dismiss()` and `device.isKeyboardShown()` with `screen.keyboard.isShown()`.
 - `context.storage.clear()` leaves the app closed; call `app.open()` to relaunch it.
+
+Use `screen.viewport()` for the dimensions of the screen where you tap. It replaces `device.viewport()`.

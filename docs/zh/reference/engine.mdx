@@ -144,12 +144,12 @@ export interface EngineHandle<
 | [`screens`](#screens) | `EngineScreens` |
 | [`fixtures`](#extensions) | 工厂 |
 | [`members`](#context-and-screen-members) | 工厂 |
-| [`sibling`](#open) | 方法 |
+| [`sibling`](#launch) | 方法 |
 | [`isolation`](#lifecycle) | `'attempt' \| 'worker'` |
 | [`state`](#storage) | `EngineStateCapability` |
 | [`artifacts`](#artifacts) | `EngineArtifacts` |
 | [`validateApp`](#app) | 方法 |
-| [`secrets`](#open) | `Secret[]` |
+| [`secrets`](#launch) | `Secret[]` |
 | [`session`](#navigation) | `EngineSession` |
 | [`prepare`、`finish`、`doctor`、`init`、`startAttempt`、`settleAttempt`、`endAttempt`、`dispose`](#lifecycle) | 钩子 |
 
@@ -394,14 +394,14 @@ export interface EngineKeyboard {
 
 | 钩子 | 运行时机 |
 | --- | --- |
-| [`prepare(info)`](#prepare) | 每个测试目标一次，在任何工作进程启动前 |
-| [`finish(info)`](#dispose) | 测试目标的最后一个工作进程退出后 |
+| [`prepare(info)`](#provision) | 每个测试目标一次，在任何工作进程启动前 |
+| [`finish(info)`](#close) | 测试目标的最后一个工作进程退出后 |
 | [`doctor(info)`](#doctor) | `e2e doctor` 中每个测试目标一次，测试运行期间不调用 |
-| [`init(info)`](#start) | 每个工作进程一次，在其第一个步骤之前 |
-| [`startAttempt(context)`](#open) | 每次尝试之前 |
+| [`init(info)`](#prepare) | 每个工作进程一次，在其第一个步骤之前 |
+| [`startAttempt(context)`](#launch) | 每次尝试之前 |
 | [`settleAttempt(context)`](#flush) | 测试体结束后，以及拆除阶段结束后 |
-| [`endAttempt(context)`](#dispose) | 每次尝试之后 |
-| [`dispose(context)`](#dispose) | 工作进程关闭时 |
+| [`endAttempt(context)`](#close) | 每次尝试之后 |
+| [`dispose(context)`](#close) | 工作进程关闭时 |
 
 #### `prepare`
 
@@ -456,7 +456,7 @@ export interface EnginePrepareInfo extends EngineHostIdentity {
 | `result.workers` | 为本次运行降低测试目标的工作进程上限，范围从 `1` 到 `info.slots`。 |
 | `result.env` | 在运行环境之上，为该测试目标启动的每个工作进程附加的环境变量：`prepare` 通过它把准备好的资源传递给每个工作进程的 `init`。发生冲突时，以运行自身的变量为准。 |
 | `info.hostId` | 当 `launch()` 宿主持有测试目标时设置：一个其他宿主没有的令牌。不同宿主的测试目标名称可能相同，因此按测试目标命名其所持资源（例如设备会话）的引擎应附加该值以区分不同宿主。`init` 和 `finish` 也会收到它。 |
-| `info.projectRoot` | 配置中相对路径的解析基准目录，与 [`init`](#start) 中的一致。 |
+| `info.projectRoot` | 配置中相对路径的解析基准目录，与 [`init`](#prepare) 中的一致。 |
 | `info.app` | 测试目标声明的应用，与 `init` 收到的一致：设备可在此安装或预热它。 |
 | `info.slots` | 运行将为该测试目标启动的工作进程槽位，从 `0` 到 `slots - 1`：取运行的工作进程上限、引擎声明的 `workers` 以及为该测试目标选中的工作单元数三者中的最小值。当其他测试目标有任务而当前测试目标没有任务时为 `0`。请正好为这些槽位准备资源，`init` 随后即可直接使用。 |
 | `info.env` | 运行的环境变量：每个工作进程启动时使用的环境。宿主传给运行的环境可能与运行器进程自身的不同，因此解析路径和启动子进程时应基于该值，而不是 `process.env`。 |
@@ -524,7 +524,7 @@ export interface EngineDoctorCheck {
 
 | 字段 | 说明 |
 | --- | --- |
-| `info.projectRoot` | 配置中相对路径的解析基准目录，与 [`init`](#start) 中的一致。 |
+| `info.projectRoot` | 配置中相对路径的解析基准目录，与 [`init`](#prepare) 中的一致。 |
 | `info.app` | 测试目标声明的应用，与 `prepare` 收到的一致。 |
 | `info.env` | 测试运行将使用的环境变量。 |
 | `info.headed` | 测试运行是否会显示界面（`--headed`）。 |
@@ -574,7 +574,7 @@ export interface EngineInitInfo extends EngineHostIdentity {
 
 #### `startAttempt`
 
-在每次尝试之前运行，为每个测试建立隔离环境，再由 [`endAttempt`](#dispose) 拆除。
+在每次尝试之前运行，为每个测试建立隔离环境，再由 [`endAttempt`](#close) 拆除。
 
 ```ts
 async startAttempt(context) {

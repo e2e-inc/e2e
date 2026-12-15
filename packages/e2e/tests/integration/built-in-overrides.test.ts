@@ -222,7 +222,7 @@ extending('extends screen through context', ({ screen, context }) => log('body:'
         }
         expect(log.lines()).toEqual([
           'setup:screen',
-          'same:true:true',
+          'same:true:false',
           // Naming context sets the override of screen up, as naming screen does.
           'setup:screen',
           'context:object',

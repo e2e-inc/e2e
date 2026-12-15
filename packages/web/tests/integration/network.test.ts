@@ -38,7 +38,7 @@ describe.each(browsers)('context.setNetwork in $name', ({ name, installed }) => 
 
   afterAll(async () => {
     if (!installed) return;
-    await worker.dispose({ signal: AbortSignal.timeout(30_000) });
+    await worker.close({ signal: AbortSignal.timeout(30_000) });
     await app.close();
   });
 

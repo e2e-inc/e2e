@@ -23,8 +23,8 @@ import {
   type EngineEvent,
   type EngineObserveOptions,
   type EngineNoticeEvent,
-  type EngineOpenOptions,
-  type EngineScreen,
+  type EngineLaunchOptions,
+  type EngineScreenList,
   type EngineScreenshotOptions,
   type EngineSnapshot,
   type LocatorAction,
@@ -265,7 +265,7 @@ export class DesktopSurface {
    * Opens the one handle this runtime serves. A second while one is open is
    * `UNSUPPORTED_CAPABILITY`: both would drive the one app on the one screen.
    */
-  open(options: Pick<EngineOpenOptions, 'traced' | 'onEvent'>): void {
+  open(options: Pick<EngineLaunchOptions, 'traced' | 'onEvent'>): void {
     if (this.handle !== undefined) {
       throw unsupported('the desktop runtime supports one context at a time on this screen. Close the open one first');
     }
@@ -517,17 +517,18 @@ export class DesktopSurface {
   }
 
   /** `screens.list`: the windows a test can name, the first one first and the rest in the order they were first listed. A listing that failed, or a locked screen's, is never none: it would pass for every window having closed. */
-  async screens(operation: Pick<EngineCall, 'signal' | 'timeoutMs' | 'screenId'>): Promise<readonly EngineScreen[]> {
+  async screens(operation: Pick<EngineCall, 'signal' | 'timeoutMs' | 'screenId'>): Promise<EngineScreenList> {
     if (operation.screenId !== undefined) this.requireApp();
     const windows = await this.ownWindows(operation, operation.screenId === undefined ? 'whileRunning' : 'appMustRun');
     const listed = this.openWindows.inOrder(windows);
     const { pid } = this.appProcess;
     if (listed.length === 0 && pid !== undefined && (await this.appProcess.running(pid))) this.unlessLocked();
     const active = this.activeWindow(windows)?.id;
-    return listed.map((window) => {
+    const screens = listed.map((window) => {
       const location = this.locationOf(window.title);
-      return { id: window.id, title: window.title ?? '', ...(location === undefined ? {} : { location }), focused: window.id === active, first: window.id === this.openWindows.firstId };
+      return { id: window.id, title: window.title ?? '', ...(location === undefined ? {} : { location }) };
     });
+    return { screens, primaryId: this.openWindows.firstId, activeId: active };
   }
 
   /** `screens.activate`: `activateWindow` on the window a screen id names. */

@@ -8,7 +8,7 @@
 
 import { AppError } from 'agent-device';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { EnginePrepareResult } from '@e2e-dev/core/engine';
+import type { EngineProvisionResult } from '@e2e-dev/core/engine';
 import type { MobileResource } from '../../src/bindings.ts';
 import { buildEngine, mobileRuntime } from '../../src/engine.ts';
 import { createFakeClient, type FakeClient } from '../helpers/fake-client.ts';
@@ -27,7 +27,7 @@ const opened = (session = 's') => ({ session, appName: 'Settings', appBundleId: 
 const ids = (...devices: readonly string[]): string => JSON.stringify(devices);
 
 /** A prepare's outcome as a value: the devices bound, or `rejected: <message>`. */
-const bound = (prepared: Promise<EnginePrepareResult<MobileResource>>): Promise<string> =>
+const bound = (prepared: Promise<EngineProvisionResult<MobileResource>>): Promise<string> =>
   prepared.then(
     (result) => ids(...(result.resources ?? []).map(({ binding }) => binding.deviceId ?? binding.device ?? '')),
     (error: unknown) => `rejected: ${(error as Error).message}`,
@@ -45,13 +45,13 @@ function pool(script: (fake: FakeClient, session: string) => void) {
     }),
   );
   const prepared = (demand: number, onNotice: (line: string) => void) =>
-    engine.prepare!({ runId: 'run-1', targetName: 'ios', app: { declared: { bundleId: 'Settings' } }, projectRoot: PROJECT_ROOT, headed: false, demand, signal: new AbortController().signal, onEvent: (event) => onNotice(event.message) });
-  let last: EnginePrepareResult<MobileResource> | undefined;
+    engine.provision!({ runId: 'run-1', targetName: 'ios', app: { declared: { bundleId: 'Settings' } }, projectRoot: PROJECT_ROOT, headed: false, demand, signal: new AbortController().signal, onEvent: (event) => onNotice(event.message) });
+  let last: EngineProvisionResult<MobileResource> | undefined;
   return {
     clients,
     prepare: (demand: number, onNotice: (line: string) => void = () => undefined) => bound(prepared(demand, onNotice).then((result) => (last = result))),
     closed: async (): Promise<string[]> => {
-      await last?.dispose?.({ signal: new AbortController().signal });
+      await last?.close?.({ signal: new AbortController().signal });
       return clients.flatMap(([session, fake]) => fake.methods().filter((method) => method === 'sessions.close').map(() => session)).toSorted();
     },
   };
@@ -115,7 +115,7 @@ describe('a device another agent-device session holds', () => {
     const prepared = await h.prepare({ demand: 2 });
     expect(prepared.resources).toHaveLength(1);
     h.fake.respond('sessions.close', () => ({}));
-    await expect(prepared.dispose!({ signal: new AbortController().signal })).rejects.toMatchObject({
+    await expect(prepared.close!({ signal: new AbortController().signal })).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       message: expect.stringContaining(`"e2e-${OWNER}-run_1-${IOS_TARGET}-1" (close refused)`),
     });
@@ -268,6 +268,6 @@ describe('a device another agent-device session holds', () => {
     expect(lines).toContain('B is held by agent-device session "e2e-other"; trying the next free device');
     expect(h.fake.lastArgs('devices.boot')).toMatchObject({ udid: 'C' });
     expect(h.sessions.at(-1)).toMatch(/^e2e-run-1-0-ctx-[0-9a-f]{8}$/);
-    await second.dispose({ signal: new AbortController().signal });
+    await second.close({ signal: new AbortController().signal });
   });
 });

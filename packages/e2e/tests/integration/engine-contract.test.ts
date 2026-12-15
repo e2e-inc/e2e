@@ -17,7 +17,7 @@ import { assertValidReport } from '../helpers/report-schema.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { contentsUnder, resultByTitle, runProject } from '../helpers/run-project.ts';
 import type { E2EConfig } from '../../src/index.ts';
-import { TestError, type EngineOpenOptions } from '@e2e-dev/core/lib/engine/index';
+import { TestError, type EngineLaunchOptions } from '@e2e-dev/core/lib/engine/index';
 import { secrets } from '@e2e-dev/core/lib/secrets';
 
 const APP_URL = FAKE_APP_URL;
@@ -635,7 +635,7 @@ test.describe('wizard', { serial: true, retries: 1 }, () => {
   it(
     'fails the attempt with an error event the handle reported while the body ran, on an engine without flush',
     async () => {
-      const opens: EngineOpenOptions[] = [];
+      const opens: EngineLaunchOptions[] = [];
       const fake = createFakeEngine({
         onOpen(options) {
           opens.push(options);

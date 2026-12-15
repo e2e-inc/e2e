@@ -73,7 +73,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await worker.dispose({ signal: AbortSignal.timeout(1_000) });
+  await worker.close({ signal: AbortSignal.timeout(1_000) });
 });
 
 it('keeps the close in turn through video finalization even when the caller times out', async () => {

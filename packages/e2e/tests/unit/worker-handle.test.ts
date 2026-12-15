@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 import { resolveConfig } from '../../src/config/resolve-run.ts';
-import { defineEngine, type Engine, type EngineDisposeOptions } from '@e2e-dev/core/lib/engine/index';
+import { defineEngine, type Engine, type EngineCloseOptions } from '@e2e-dev/core/lib/engine/index';
 import { SessionStore } from '../../src/run/sessions.ts';
 import type { CollectedTest } from '../../src/collect/collect.ts';
 import { TargetWorker, type TargetWorkerHost } from '../../src/run/worker/session.ts';
@@ -175,11 +175,11 @@ async function bootedWorker(engine: Engine, host: Omit<TargetWorkerHost, 'emit'>
 }
 
 /** An engine whose worker scope reports each disposal to `dispose`. */
-function disposingEngine(dispose: (options: EngineDisposeOptions) => Promise<void>): Engine {
+function disposingEngine(dispose: (options: EngineCloseOptions) => Promise<void>): Engine {
   return defineEngine({
     platform: 'ios',
     name: 'cleanup', version: '1.0.0',
-    start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose }),
+    prepare: async () => ({ launch: async () => ({ close: async () => undefined }), close: dispose }),
   });
 }
 

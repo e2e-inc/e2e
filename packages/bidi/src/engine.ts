@@ -25,7 +25,7 @@ import {
 import type { BidiExtension } from './fixtures.ts';
 import { describeBrowser, ensureBrowser } from './install/index.ts';
 import { isExecutableFile } from './launch/executable.ts';
-import { resolveOptions, type BidiOptions, type ResolvedBidiOptions } from './options.ts';
+import { DEFAULT_VIEWPORT, resolveOptions, type BidiOptions, type ResolvedBidiOptions } from './options.ts';
 import { BidiWorker } from './worker.ts';
 
 /**
@@ -57,14 +57,18 @@ export function bidi(options: BidiOptions = {}): BidiEngine {
     version: ownVersion(),
     platform: 'web',
     validate: (app, validateOptions) => validate(app, validateOptions),
-    replayProfile: () => ({ browser: resolved.browser, viewport: resolved.viewport }),
+    replayProfile() {
+      const { browser, viewport } = resolved;
+      if (browser === 'chromium' && viewport.width === DEFAULT_VIEWPORT.width && viewport.height === DEFAULT_VIEWPORT.height) return undefined;
+      return { browser, viewport };
+    },
     doctor: (doctorOptions) => doctor(resolved, doctorOptions),
-    async prepare({ headed, signal, onEvent }) {
+    async provision({ headed, signal, onEvent }) {
       // The pinned build the run takes (Chromium's headless shell unless it is headed), unless `executablePath` names one.
       if (resolved.executablePath === undefined) await ensureBrowser(resolved.browser, headed, { env: process.env, log: (message) => onEvent({ type: 'notice', message }), signal });
       return {};
     },
-    start: (startOptions) => BidiWorker.start(resolved, startOptions),
+    prepare: (startOptions) => BidiWorker.start(resolved, startOptions),
   });
 }
 

@@ -14,9 +14,9 @@ describe('electron()', () => {
   /** A runtime over the running Node binary, disposed with the test. */
   async function startRuntime(): Promise<EngineRuntime<ElectronExtension>> {
     const root = mkdtempSync(path.join(tmpdir(), 'e2e-electron-runtime-'));
-    const runtime = await electron({ executablePath: process.execPath }).start!({ app: { declared: {} }, projectRoot: root, headed: false, signal, onEvent: () => undefined });
+    const runtime = await electron({ executablePath: process.execPath }).prepare!({ app: { declared: {} }, projectRoot: root, headed: false, signal, onEvent: () => undefined });
     onTestFinished(async () => {
-      await runtime.dispose({ signal });
+      await runtime.close({ signal });
       rmSync(root, { recursive: true, force: true });
     });
     return runtime;
@@ -29,8 +29,7 @@ describe('electron()', () => {
 
   it('checks the executable without reserving resources or limiting concurrency', async () => {
     const engine = electron({ executablePath: process.execPath });
-    expect(engine.capacity).toBeUndefined();
-    await expect(engine.prepare?.({
+    await expect(engine.provision?.({
       runId: 'run', targetName: 'electron', app: { declared: {} },
       projectRoot: process.cwd(), headed: false, demand: 4, signal, onEvent: () => undefined,
     })).resolves.toEqual({});
@@ -38,19 +37,19 @@ describe('electron()', () => {
 
   it('rejects unsupported launch options before opening a handle', async () => {
     const runtime = await startRuntime();
-    await expect(runtime.open({ signal, options: { locale: 'fr' } })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(runtime.launch({ signal, profile: { locale: 'fr' } })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 
   it('opens a plain handle with the operations of a Chromium window driven over the DevTools protocol', async () => {
-    const handle = await (await startRuntime()).open({ signal });
+    const handle = await (await startRuntime()).launch({ signal });
     expect(Object.getPrototypeOf(handle)).toBe(Object.prototype);
     // No `navigate`: the app loads its own pages, so openApp launches the process. No `resize` or `storage` either.
     expect(Object.keys(handle).toSorted()).toEqual([
       'actions',
       'artifacts',
       'back',
+      'close',
       'closeApp',
-      'dispose',
       'errors',
       'extend',
       'flush',
@@ -115,32 +114,32 @@ describe('electron()', () => {
 
   it('opens handles that each launch an app of their own, on a user-data directory of their own', async () => {
     const runtime = await startRuntime();
-    const first = await runtime.open({ signal });
-    const second = await runtime.open({ signal });
+    const first = await runtime.launch({ signal });
+    const second = await runtime.launch({ signal });
     const [one, two] = [dataDirectory(first), dataDirectory(second)];
     expect(one).not.toBe(two);
     expect(existsSync(one) && existsSync(two)).toBe(true);
-    await first.dispose({ signal });
+    await first.close({ signal });
     expect(existsSync(one)).toBe(false);
     expect(existsSync(two)).toBe(true);
     // The runtime closes what it opened and the test did not.
-    await runtime.dispose({ signal });
+    await runtime.close({ signal });
     expect(existsSync(two)).toBe(false);
   });
 
   it('refuses an open once its dispose began, so no app outlives the runtime', async () => {
     const runtime = await startRuntime();
-    const first = await runtime.open({ signal });
+    const first = await runtime.launch({ signal });
     const directory = dataDirectory(first);
-    const disposing = runtime.dispose({ signal });
-    await expect(runtime.open({ signal })).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    const disposing = runtime.close({ signal });
+    await expect(runtime.launch({ signal })).rejects.toMatchObject({ code: 'INVALID_STATE' });
     await disposing;
     expect(existsSync(directory)).toBe(false);
   });
 
   it('adds the app members to app, dialogs and downloads to context, its versions to metadata without fixture aliases', async () => {
     const runtime = await startRuntime();
-    const handle = await runtime.open({ signal });
+    const handle = await runtime.launch({ signal });
     const extension = handle.extend!(testSteps(1_000), {} as Screen);
     expect(Object.keys(extension.app ?? {}).toSorted()).toEqual(['evaluate', 'menu', 'userDataDir']);
     expect(Object.keys(extension.context ?? {}).toSorted()).toEqual(['onDialog', 'waitForDownload']);
@@ -148,7 +147,7 @@ describe('electron()', () => {
     // Before the app first launched, only an installed binary's version is known.
     expect(Object.keys(extension.metadata ?? {}).toSorted()).toEqual(['chromium', 'version']);
     expect(extension.metadata?.chromium).toBeUndefined();
-    await runtime.dispose({ signal });
+    await runtime.close({ signal });
   });
 });
 

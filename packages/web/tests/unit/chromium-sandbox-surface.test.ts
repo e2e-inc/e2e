@@ -27,7 +27,7 @@ async function launchedSandbox(options: WebOptions): Promise<unknown> {
 }
 
 afterEach(async () => {
-  for (const worker of workers) await worker.dispose({ signal: AbortSignal.timeout(1_000) });
+  for (const worker of workers) await worker.close({ signal: AbortSignal.timeout(1_000) });
   workers = [];
 });
 

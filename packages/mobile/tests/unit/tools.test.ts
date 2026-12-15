@@ -15,7 +15,7 @@ const foreign = defineEngine({
   name: 'other',
   version: '1',
   platform: 'other',
-  start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }),
+  prepare: async () => ({ launch: async () => ({ close: async () => undefined }), close: async () => undefined }),
 });
 
 describe('agent tool pack', () => {
@@ -59,7 +59,7 @@ describe('agent tool pack', () => {
     // The alert carries the worker's device, as it can run with no app open.
     expect(androidFake.lastArgs('command.alert')).toEqual({ platform: 'android', serial: 'emulator-5554', action: 'dismiss' });
     expect(iosFake.methods()).toEqual(['devices.boot']);
-    await androidH.handle.dispose(cleanup());
+    await androidH.handle.close(cleanup());
 
     await iosH.open();
     expect(await run('open_app', { app: 'Reminders' })).toBe('Opened Reminders.');
@@ -146,11 +146,11 @@ describe('agent tool pack', () => {
     expect(() => unstable_deviceSession(ios, android)).toThrowError(
       expect.objectContaining({ code: 'INVALID_STATE', message: expect.stringContaining('several mobile devices are open') }),
     );
-    await iosH.handle.dispose(cleanup());
-    await androidH.handle.dispose(cleanup());
+    await iosH.handle.close(cleanup());
+    await androidH.handle.close(cleanup());
     expect(() => unstable_deviceSession(ios, android)).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
-    await iosH.worker.dispose(cleanup());
-    await androidH.worker.dispose(cleanup());
+    await iosH.worker.close(cleanup());
+    await androidH.worker.close(cleanup());
     expect(() => session.client).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
   });
 

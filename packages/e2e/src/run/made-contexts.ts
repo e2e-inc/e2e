@@ -5,7 +5,7 @@ import { testContext } from './test-context.ts';
 import type { AgentCacheContext } from '@e2e-dev/core/lib/cache/context';
 import { ConfigurationError, E2EError, TestError, withHint, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
-import { checkContextName, checkSignal, checkStorage } from '@e2e-dev/core/lib/run/context-options';
+import { checkContextName, checkProfile, checkSignal, checkStorage } from '@e2e-dev/core/lib/run/context-options';
 import { restoredStorage } from '@e2e-dev/core/lib/run/storage-blob';
 import type { EngineHost, RestoredState } from '@e2e-dev/core/lib/run/engine-host';
 import type { ClientEnvironment } from '@e2e-dev/core/lib/run/client';
@@ -53,7 +53,7 @@ export interface ContextHosting {
    * The replay cache of the agent steps of the context whose key is `key`;
    * undefined when the attempt's steps neither replay nor record.
    */
-  cache(key: string): AgentCacheContext | undefined;
+  cache(key: string, profile?: object): AgentCacheContext | undefined;
   readonly engine: EngineHost;
   /** Progress of a context's engine outside operations, such as a provider's session notice. */
   notice?(message: string): void;
@@ -97,6 +97,9 @@ export class ContextNames {
     this.open.add(lower);
     const count = (this.made.get(lower) ?? 0) + 1;
     this.made.set(lower, count);
+    // A tilde cannot occur in user input. Escape Windows device names and trailing dots on every OS.
+    const stem = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(name) ? `~${name}` : name;
+    const key = stem.endsWith('.') ? `${stem}~` : stem;
     let held = true;
     let counted = true;
     const release = (): void => {
@@ -106,7 +109,7 @@ export class ContextNames {
     };
     return {
       name,
-      key: count === 1 ? name : `${name}~${count}`,
+      key: count === 1 ? key : `${key}~${count}`,
       release,
       giveBack: () => {
         release();
@@ -154,12 +157,13 @@ export class MadeContexts {
     if (typeof options !== 'object' || options === null) {
       throw new TestError('INVALID_ARGUMENT', 'context.create() takes an options object');
     }
-    rejectUnknownOptions('context.create', options, ['name', 'session', 'storage', 'signal']);
+    rejectUnknownOptions('context.create', options, ['name', 'session', 'storage', 'signal', 'profile']);
     const name: unknown = Reflect.get(options, 'name');
     const session: unknown = Reflect.get(options, 'session');
     if (name !== undefined) checkTestContextName(name);
     const { storage, signal } = contextState(options);
-    if (session === undefined) return { name, storage, signal };
+    const profile = checkProfile('context.create', Reflect.get(options, 'profile'));
+    if (session === undefined) return { name, storage, signal, profile };
     if (storage !== undefined) throw new TestError('INVALID_ARGUMENT', 'context.create() takes either storage or session, never both');
     if (typeof session !== 'string' || session === '') throw new TestError('INVALID_ARGUMENT', 'context.create() session must be the name of a session a setup test saves');
     if (!this.hosting.sessions.includes(session)) {
@@ -171,12 +175,12 @@ export class MadeContexts {
         ),
       );
     }
-    return { name, session, signal };
+    return { name, session, signal, profile };
   }
 
   private async open(made: NamedContext, guest: Guest, options: TestContextOptions): Promise<TestContext> {
     const { environment, hosting } = this;
-    const { name } = made;
+    const { name, key } = made;
     const { target } = environment;
     const { session, storage, signal } = options;
     const state = storage !== undefined ? restoredStorage('context.create()', storage, target) : session === undefined ? undefined : await hosting.restore(session);
@@ -198,13 +202,6 @@ export class MadeContexts {
         if (event.type === 'notice') notice?.(`context "${name}": ${event.message}`);
       },
     };
-    return this.openSession(made, host, state, guest, release);
-  }
-
-  /** Open an isolated session on the engine the runner already owns. */
-  private async openSession(made: NamedContext, host: SessionHost, state: RestoredState | undefined, guest: Guest, release: () => void): Promise<TestContext> {
-    const { environment, hosting } = this;
-    const { name, key } = made;
     let single: AutomationSession | undefined;
     let closing: Promise<void> | undefined;
     const close = (): Promise<void> => {
@@ -223,6 +220,7 @@ export class MadeContexts {
         agent: environment.agent,
         // One record for the attempt: a check that passed here confirms what the test's other contexts did before it, as one of the test's own does.
         report: guest.report,
+        profile: options.profile,
         ...(hosting.guests.recordsVideo ? { video: 'best-effort' as const } : {}),
         cancelsOnClose: {
           closed: () => new E2EError('infrastructure', 'CANCELLED', `context "${name}" is closed`),
@@ -230,7 +228,7 @@ export class MadeContexts {
         },
         ...(state === undefined ? {} : { state }),
         environment: (own) => {
-          const cache = hosting.cache(key);
+          const cache = hosting.cache(key, options.profile);
           return {
             // Keep the test's baselines, but name unnamed screenshots per context and attach failures to this session.
             screenshots: environment.screenshots && { ...environment.screenshots, context: key, artifacts: own.artifacts },

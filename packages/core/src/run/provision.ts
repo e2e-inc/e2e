@@ -2,11 +2,11 @@
 import { engineApp } from '../config/app.ts';
 import type { ResolvedTarget } from '../config/resolve.ts';
 import { EngineError } from '../engine/contract.ts';
-import type { EngineDisposeOptions } from '../engine/index.ts';
+import type { EngineClosable } from '../engine/index.ts';
 import { InfrastructureError, translateProvisioningError } from '../internal/errors.ts';
 import { Deadline, MAX_TIMER_MS } from '../internal/time.ts';
 
-export interface PrepareScope {
+export interface ProvisionScope {
   readonly runId: string;
   /** The config's directory, where an engine resolves a relative option (a build path). */
   readonly projectRoot: string;
@@ -17,37 +17,41 @@ export interface PrepareScope {
   readonly notice: (targetName: string, line: string) => void;
 }
 
-export interface PreparedDisposeScope {
+/** What one target's `provision` reserved, and the most runtimes it allows. */
+export interface ProvisionedResources {
+  readonly resources?: readonly unknown[];
+  readonly limit?: number;
+}
+
+export interface ReleaseScope {
   /** The cleanup budget every prepared target shares. */
   readonly timeoutMs: number;
   /** Takes every failure; none skips another target's release. */
   readonly onFailure: (cause: unknown) => void;
 }
 
-/** What `Engine.prepare` provisioned for one target, kept until the run ends. */
-interface PreparedTarget {
+/** What `Engine.provision` provisioned for one target, kept until the run ends. */
+interface Reservation extends EngineClosable {
   readonly target: ResolvedTarget;
-  dispose(options: EngineDisposeOptions): Promise<void>;
 }
 
 /**
- * The prepare/dispose pairing of a run or a standalone attempt, in one place:
- * every target whose `prepare` returned a `dispose` gets it called, whatever
- * happened in between. A `prepare` that throws part-way rolls back its own
+ * The provision/close pairing of a run or a standalone attempt, in one place:
+ * every target whose `provision` returned a `close` gets it called, whatever
+ * happened in between. A `provision` that throws part-way rolls back its own
  * partial leases. Both entry points hold one of these instead of re-deriving
  * the protocol.
  */
-export class PreparedEngines {
-  private readonly prepared: PreparedTarget[] = [];
+export class EngineResources {
+  private readonly reservations: Reservation[] = [];
 
   /** Reserve resources, retaining cleanup even when a returned resource is invalid. */
-  async prepare(target: ResolvedTarget, demand: number, scope: PrepareScope): Promise<readonly unknown[] | undefined> {
+  async provision(target: ResolvedTarget, demand: number, scope: ProvisionScope): Promise<ProvisionedResources> {
     const engine = target.engine;
-    if (engine.prepare === undefined) return undefined;
+    if (engine.provision === undefined) return {};
     const label = ` while preparing engine ${engine.name} for target "${target.name}"`;
-    let result: unknown;
     try {
-      result = await engine.prepare({
+      const result = await engine.provision({
         runId: scope.runId,
         targetName: target.name,
         app: engineApp(target.app),
@@ -57,14 +61,27 @@ export class PreparedEngines {
         signal: scope.signal,
         onEvent: (event) => scope.notice(target.name, event.message),
       });
+      if (result === undefined) return {};
+      const invalid = (message: string) => new EngineError('ENGINE_FAILURE', message, { retryable: false });
+      if (typeof result !== 'object' || result === null) throw invalid('provision() must return { resources?, limit?, close? }');
+
+      // Register cleanup before reading the allocation. Even a malformed result can hold live leases.
+      const { close } = result;
+      if (close !== undefined) {
+        if (typeof close !== 'function') throw invalid('provision() close must be a function');
+        this.reservations.push({ target, close: close.bind(result) });
+      }
+      const unknown = Object.keys(result).find((key) => key !== 'resources' && key !== 'limit' && key !== 'close');
+      if (unknown !== undefined) throw invalid(`provision() returned unknown field "${unknown}". Return reservations in resources`);
+      const { resources, limit } = result;
+      if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw invalid('provision() limit must be a non-negative integer');
+      if (limit === 0 && demand > 0) throw invalid('no capacity available for this target. Release a resource or select a different target');
+      if (resources !== undefined && !Array.isArray(resources)) throw invalid('provision() resources must be an array');
+      if (resources?.length === 0 && demand > 0) throw invalid('provision() returned no resources to prepare a runtime with');
+      return { ...(resources === undefined ? {} : { resources }), ...(limit === undefined ? {} : { limit }) };
     } catch (cause) {
       throw translateProvisioningError(cause, label);
     }
-    const { dispose, resources, problem } = parsePrepareResult(result, demand);
-    // Registered before any problem is thrown: what the hook provisioned is in `prepared`, which the run disposes.
-    if (dispose !== undefined) this.prepared.push({ target, dispose });
-    if (problem !== undefined) throw translateProvisioningError(new EngineError('ENGINE_FAILURE', problem, { retryable: false }), label);
-    return resources;
   }
 
   /**
@@ -74,14 +91,14 @@ export class PreparedEngines {
    * signal aborts at the deadline, and one that ignores it is abandoned with
    * `CLEANUP_TIMEOUT` shortly after.
    */
-  async dispose(scope: PreparedDisposeScope): Promise<void> {
+  async close(scope: ReleaseScope): Promise<void> {
     const deadline = new Deadline(scope.timeoutMs);
     await Promise.all(
-      this.prepared.splice(0).map(async ({ target, dispose }) => {
+      this.reservations.splice(0).map(async ({ target, close }) => {
         const label = `releasing what engine ${target.engine.name} prepared for target "${target.name}"`;
         try {
           const timeoutMs = deadline.remaining();
-          await disposeWithin(timeoutMs, label, (signal) => dispose({ signal, timeoutMs }));
+          await closeWithin(timeoutMs, label, (signal) => close({ signal, timeoutMs }));
         } catch (cause) {
           scope.onFailure(translateProvisioningError(cause, ` while ${label}`));
         }
@@ -90,17 +107,17 @@ export class PreparedEngines {
   }
 }
 
-/** How long a `dispose` whose signal aborted at the deadline gets to settle with its own failure. */
-const DISPOSE_GRACE_MS = 100;
+/** How long a `close` whose signal aborted at the deadline gets to settle with its own failure. */
+const CLOSE_GRACE_MS = 100;
 
 /**
  * Runs `run` with a signal that aborts after `timeoutMs`, or as soon as
  * `run` rejects so work it started beside the failure stops. A `run` that
  * settles on the abort reports its own failure (the leases still pending,
  * say); one that ignores it is abandoned with `CLEANUP_TIMEOUT` once
- * `DISPOSE_GRACE_MS` more have passed.
+ * `CLOSE_GRACE_MS` more have passed.
  */
-async function disposeWithin(timeoutMs: number, label: string, run: (signal: AbortSignal) => Promise<void>): Promise<void> {
+async function closeWithin(timeoutMs: number, label: string, run: (signal: AbortSignal) => Promise<void>): Promise<void> {
   const budget = new AbortController();
   // A `then`, so a `run` that throws before its first await is a rejection like any other.
   const running = Promise.resolve().then(() => run(budget.signal));
@@ -112,7 +129,7 @@ async function disposeWithin(timeoutMs: number, label: string, run: (signal: Abo
     timer = setTimeout(() => {
       // The reason a cooperative `run` rethrows (`signal.throwIfAborted()`), so it reports the timeout too.
       budget.abort(timedOut());
-      timer = setTimeout(() => reject(timedOut()), DISPOSE_GRACE_MS);
+      timer = setTimeout(() => reject(timedOut()), CLOSE_GRACE_MS);
     }, Math.min(timeoutMs, MAX_TIMER_MS));
   });
   try {
@@ -122,30 +139,4 @@ async function disposeWithin(timeoutMs: number, label: string, run: (signal: Abo
     // Abandoned when the grace ran out: its late failure is nobody's to report.
     running.catch(() => undefined);
   }
-}
-
-/** What one `prepare` returned, read field by field: its `dispose` bound to it, its resources, or what is wrong with them. */
-interface ParsedPrepareResult {
-  readonly dispose?: PreparedTarget['dispose'];
-  readonly resources?: readonly unknown[];
-  readonly problem?: string;
-}
-
-/**
- * Reads `{ resources?, dispose? }` off what an engine's `prepare` returned.
- * A `dispose` is kept whatever else is wrong, so what the hook provisioned
- * is still released.
- */
-function parsePrepareResult(result: unknown, demand: number): ParsedPrepareResult {
-  if (result === undefined) return {};
-  const shape = 'prepare() must return { resources?, dispose? }, resources an array';
-  if (typeof result !== 'object' || result === null) return { problem: shape };
-  const { resources, dispose: hook } = result as { readonly resources?: unknown; readonly dispose?: unknown };
-  const kept = typeof hook === 'function' ? { dispose: (options: EngineDisposeOptions) => (hook as PreparedTarget['dispose']).call(result, options) } : {};
-  if ((hook !== undefined && typeof hook !== 'function') || (resources !== undefined && !Array.isArray(resources))) return { ...kept, problem: shape };
-  const unknown = Object.keys(result).find((key) => key !== 'resources' && key !== 'dispose');
-  if (unknown !== undefined) return { ...kept, problem: `prepare() returned unknown field "${unknown}". Return reservations in resources` };
-  if (resources === undefined) return kept;
-  if (resources.length === 0 && demand > 0) return { ...kept, problem: 'prepare() returned no resources to start a runtime with' };
-  return { ...kept, resources };
 }

@@ -1,13 +1,10 @@
 /**
- * One worker's scope on a mobile target (`start`): the device `prepare`
- * handed it, driven by one surface that stays warm across the worker's
- * handles, so `open()` costs no more than a launch-free handle switch. A
- * second handle open at once (`context.create()`) takes another free device
- * from the pool under a session of its own, and closes it when it closes.
+ * A mobile runtime keeps one device warm across launches. A concurrent
+ * launch takes another device from the pool and releases it on close.
  */
 
 import { randomUUID } from 'node:crypto';
-import { EngineError, rejectUnknownOptions, raceAbort, revocableHandle, type EngineDisposeOptions, type EngineOpenOptions, type EngineStartOptions, type EngineRuntime } from '@e2e-dev/core/engine';
+import { EngineError, rejectUnknownOptions, raceAbort, revocableHandle, type EngineCloseOptions, type EngineLaunchOptions, type EnginePrepareOptions, type EngineRuntime } from '@e2e-dev/core/engine';
 import { mobileApp, type MobileAppDeclaration } from './app.ts';
 import { deviceKey, type MobileResource } from './bindings.ts';
 import type { MobileExtension } from './engine.ts';
@@ -78,11 +75,11 @@ async function startOnFreeDevice(
 }
 
 /**
- * Starts one worker: its own device from `prepare`, or, without one, a free
+ * Starts one worker: its own device from `provision`, or, without one, a free
  * device the pool acquires under a run id of its own. A start that fails
  * gives back what it took.
  */
-export async function startWorker(runtime: MobileRuntime, options: EngineStartOptions<MobileResource>): Promise<EngineRuntime<MobileExtension>> {
+export async function startWorker(runtime: MobileRuntime, options: EnginePrepareOptions<MobileResource>): Promise<EngineRuntime<MobileExtension>> {
   const app = mobileApp(options.app.declared);
   const { signal, projectRoot, resource } = options;
   const notice = (message: string): void => options.onEvent({ type: 'notice', message });
@@ -100,9 +97,9 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
 }
 
 /**
- * A worker without `prepare`'s data: the first free device the pool may
+ * A worker without `provision`'s data: the first free device the pool may
  * drive, under the first slot's session of a run id of its own. A provider
- * leases only in `prepare`, so a leased pool without one has nothing to drive.
+ * leases only in `provision`, so a leased pool without one has nothing to drive.
  */
 async function startUnprepared(runtime: MobileRuntime, app: MobileAppDeclaration, projectRoot: string, signal: AbortSignal, notice: (line: string) => void): Promise<MobileWorkerScope> {
   const runId = randomUUID();
@@ -125,11 +122,11 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
   private readonly extra = new Set<AgentDeviceSurface>();
   /** Devices an open beside the first is acquiring, by configured name and by id, until its surface is in `extra`, so two such opens never boot the same one. */
   private readonly reserving = new Set<string>();
-  /** Set by `dispose`: an open still in flight gives back what it took instead of returning a handle. */
+  /** Set by `close`: an open still in flight gives back what it took instead of returning a handle. */
   private disposed = false;
-  /** Aborted by `dispose`, so an open still under way stops waiting on its boot. */
+  /** Aborted by `close`, so an open still under way stops waiting on its boot. */
   private readonly closing = new AbortController();
-  /** The opens under way, which `dispose` waits for: each gives back what it took before it settles. */
+  /** The opens under way, which `close` waits for: each gives back what it took before it settles. */
   private readonly pending = new Set<Promise<MobileHandle>>();
 
   constructor(
@@ -142,8 +139,8 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
     private readonly notice: (line: string) => void,
   ) {}
 
-  async open(options: EngineOpenOptions): Promise<MobileHandle> {
-    rejectUnknownOptions('mobile launch', options.options, []);
+  async launch(options: EngineLaunchOptions): Promise<MobileHandle> {
+    rejectUnknownOptions('mobile launch', options.profile, []);
     if (this.disposed) throw disposedWorker();
     // Before the primary is taken or another device acquired: a cancelled open leaves both free.
     if (options.signal.aborted) throw new EngineError('CANCELLED', 'opening the mobile handle was cancelled', { retryable: false });
@@ -161,7 +158,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
   }
 
   /** The handle on the worker's own device. */
-  private async openPrimary(options: EngineOpenOptions): Promise<MobileHandle> {
+  private async openPrimary(options: EngineLaunchOptions): Promise<MobileHandle> {
     this.primaryTaken = true;
     try {
       await this.primary.open(options);
@@ -193,7 +190,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
    * named after the worker's (`DevicePool.contextSessionFor`). `UNSUPPORTED_CAPABILITY`
    * when there is none: a leased pool, or every device held.
    */
-  private async openAnother(options: EngineOpenOptions): Promise<MobileHandle> {
+  private async openAnother(options: EngineLaunchOptions): Promise<MobileHandle> {
     const start = {
       app: this.app,
       projectRoot: this.projectRoot,
@@ -269,7 +266,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
    * and waited for, within the dispose's budget, so no boot outlives the
    * worker.
    */
-  async dispose(options: EngineDisposeOptions): Promise<void> {
+  async close(options: EngineCloseOptions): Promise<void> {
     this.disposed = true;
     this.closing.abort(disposedWorker());
     const extra = [...this.extra];

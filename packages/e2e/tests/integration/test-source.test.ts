@@ -29,7 +29,7 @@ export default {
         name: 'fake',
         version: '1',
         platform: 'custom',
-        start: async () => ({ open: async () => ({ observe: async () => snapshot([]), dispose: async () => undefined }), dispose: async () => undefined }),
+        prepare: async () => ({ launch: async () => ({ observe: async () => snapshot([]), close: async () => undefined }), close: async () => undefined }),
       }),
     },
   ],

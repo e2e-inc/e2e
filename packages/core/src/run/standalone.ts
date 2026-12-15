@@ -6,7 +6,7 @@ import { uuidv7 } from '../internal/ids.ts';
 import { EngineHost } from './engine-host.ts';
 import type { SessionEvent } from '../engine/session.ts';
 import { outputLayout } from './output.ts';
-import { PreparedEngines } from './provision.ts';
+import { EngineResources } from './provision.ts';
 import { processSecrets } from './secrecy.ts';
 import {
   launchSession, type SessionIdentity, type SessionHost, type AutomationSession, type StandaloneSessionOptions,
@@ -44,7 +44,7 @@ export async function startHost(options: StandaloneHostOptions, identify: Sessio
     options.notice?.(processSecrets.redact(targetName), processSecrets.redact(message), level);
   };
   const runId = uuidv7();
-  const engines = new PreparedEngines();
+  const engines = new EngineResources();
   const layout = outputLayout(config.output);
   const errors: SerializedError[] = [];
   const failure = (cause: unknown): void => {
@@ -56,7 +56,7 @@ export async function startHost(options: StandaloneHostOptions, identify: Sessio
     tearingDown ??= (async () => {
       try { await engine?.dispose(); } catch (cause) { failure(cause); }
       try {
-        await engines.dispose({ timeoutMs: config.cleanupTimeout, onFailure: failure });
+        await engines.close({ timeoutMs: config.cleanupTimeout, onFailure: failure });
       } catch (cause) { failure(cause); }
     })();
     return tearingDown;
@@ -64,7 +64,7 @@ export async function startHost(options: StandaloneHostOptions, identify: Sessio
   const cancelled = (): InfrastructureError => new InfrastructureError('CANCELLED', `opening a host on target "${target.name}" was cancelled`);
   try {
     if (signal.aborted) throw cancelled();
-    const resources = await engines.prepare(target, 1, { runId, projectRoot: config.projectRoot, signal, headed: options.headed, notice });
+    const { resources } = await engines.provision(target, 1, { runId, projectRoot: config.projectRoot, signal, headed: options.headed, notice });
     if (signal.aborted) throw cancelled();
     await options.beforeStart?.(signal, debug);
     if (signal.aborted) throw cancelled();
@@ -78,7 +78,7 @@ export async function startHost(options: StandaloneHostOptions, identify: Sessio
         else options.onEvent?.(event);
       },
     });
-    await engine.start();
+    await engine.prepare();
     if (signal.aborted) throw cancelled();
   } catch (cause) {
     end.abort();

@@ -41,7 +41,7 @@ export type {
   WebMetadata,
   WebRoute,
 } from './browser.ts';
-export type { WebMcpTool } from './webmcp.ts';
+export type { WebMcp, WebMcpTool } from './webmcp.ts';
 
 export type { FrameScreen, WebApp, WebContext, WebContextMembers, WebExtension, WebKeyboard, WebMouse, WebScreen, WebScreenMembers, WebTypeOptions } from './fixtures.ts';
 export type { NavigationEvent } from './page-members.ts';

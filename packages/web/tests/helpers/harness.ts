@@ -13,8 +13,8 @@ import {
   type EngineApp,
   type EngineCall,
   type EngineEvent,
-  type EngineOpenOptions,
-  type EngineStartOptions,
+  type EngineLaunchOptions,
+  type EnginePrepareOptions,
   type EngineStepFactory,
 } from '@e2e-dev/core/engine';
 import { createScreen, type ScreenContext } from '@e2e-dev/core/lib/locator/screen';
@@ -67,11 +67,11 @@ export interface StartedWorker {
 /** Starts one worker of `web(options)`, or of `engine`, for `app`. */
 export async function startWorker(
   options: WebOptions | WebEngine = {},
-  start: Partial<EngineStartOptions<WebResource>> = {},
+  start: Partial<EnginePrepareOptions<WebResource>> = {},
 ): Promise<StartedWorker> {
   const engine = 'name' in options ? options : web(options);
   const notices: string[] = [];
-  const worker = await engine.start!({
+  const worker = await engine.prepare!({
     app: appAt(undefined),
     projectRoot: process.cwd(),
     headed: false,
@@ -94,15 +94,15 @@ export interface OpenedHandle {
 }
 
 /** Opens one handle on `worker`, recording what it reports. */
-export async function openHandle(worker: WebWorker, options: Partial<EngineOpenOptions> = {}): Promise<OpenedHandle> {
+export async function openHandle(worker: WebWorker, options: Partial<EngineLaunchOptions> = {}): Promise<OpenedHandle> {
   const events: EngineEvent[] = [];
   const errors: unknown[] = [];
-  const handle = await worker.open({
+  const handle = await worker.launch({
     signal: new AbortController().signal,
     onEvent: (event) => (event.type === 'error' ? errors.push(event.error) : events.push(event)),
     ...options,
   });
-  return { handle, events, errors, close: () => handle.dispose({ signal: AbortSignal.timeout(10_000) }) };
+  return { handle, events, errors, close: () => handle.close({ signal: AbortSignal.timeout(10_000) }) };
 }
 
 /** One step a `testStep` factory ran. */
@@ -163,11 +163,11 @@ export function testStep(steps: RecordedStep[] = [], timeouts: StepTimeouts = {}
  * screen id.
  */
 export async function focusOpened(handle: PlaywrightSurface, trigger: () => Promise<void>): Promise<string> {
-  const before = new Set((await handle.screens.list(call())).map(({ id }) => id));
+  const before = new Set((await handle.screens.list(call())).screens.map(({ id }) => id));
   await trigger();
   const deadline = Date.now() + 10_000;
   for (;;) {
-    const opened = (await handle.screens.list(call())).find(({ id }) => !before.has(id));
+    const opened = (await handle.screens.list(call())).screens.find(({ id }) => !before.has(id));
     if (opened !== undefined) {
       await handle.screens.focus({ id: opened.id }, call());
       return opened.id;
@@ -182,10 +182,9 @@ export function drive(handle: PlaywrightSurface, step: EngineStepFactory, resolv
   const { members, metadata } = createBrowser(handle, step, resolveUrl);
   const hooks = screenHooks(handle, resolveUrl);
   const core = createScreen({ engine: {} } as ScreenContext);
-  const info = { first: true } as const;
-  const extension = hooks.screen(core, info, step);
+  const extension = hooks.screen(core, step);
   const shown = Object.assign(extension, {
-    keyboard: guardKeyboard(hooks.keyboard({} as typeof core.keyboard, info, step)),
+    keyboard: guardKeyboard(hooks.keyboard({} as typeof core.keyboard, step)),
     navigate: step<[url: string, options?: { timeout?: number }], void>({
       name: 'screen.navigate',
       label: (url) => navigationLabel(url, handle.worker.app.base?.href),

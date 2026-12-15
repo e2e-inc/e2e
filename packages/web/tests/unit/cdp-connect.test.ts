@@ -26,11 +26,11 @@ describe('web({ connect })', () => {
     const signal = AbortSignal.timeout(5_000);
     try {
       for (const options of [{ locale: 'de-DE' }, { timezoneId: 'Europe/Berlin' }]) {
-        await expect(worker.open({ signal, options })).rejects.toThrow(/persistent context/);
+        await expect(worker.launch({ signal, profile: options })).rejects.toThrow(/persistent context/);
       }
       expect(endpoint).not.toHaveBeenCalled();
     } finally {
-      await worker.dispose({ signal });
+      await worker.close({ signal });
     }
   });
 

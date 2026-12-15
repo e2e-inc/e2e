@@ -1,6 +1,6 @@
 /** Compile-time assertions for `context` and `screen` on a web target: each screen is a tab with its own page calls. */
 import { expect, type Locator } from 'e2e';
-import { test, type WebContext, type WebScreen } from '../../src/index.ts';
+import { surfaceOf, test, type PlaywrightLiveSurface, type WebContext, type WebScreen } from '../../src/index.ts';
 
 test('a web test reads its tabs as screens', async ({ app, context, screen }) => {
   void (screen satisfies WebScreen);
@@ -37,6 +37,9 @@ test('a web test reads its tabs as screens', async ({ app, context, screen }) =>
   void context.restart();
   await expect(screen).toHaveURL('/done');
   await expect(screen).not.toHaveTitle('Gone');
+  await expect(screen.locator('.card')).toHaveClass('card');
+  // @ts-expect-error toHaveClass moved to expect(locator)
+  await expect(screen).toHaveClass(screen.locator('.card'), 'card');
   // @ts-expect-error URL assertions require a specific screen
   await expect(context).toHaveURL('/done');
   // @ts-expect-error reads are on the screen
@@ -61,6 +64,8 @@ test('a web test reads its tabs as screens', async ({ app, context, screen }) =>
 
   const popup = await context.waitForScreen(() => screen.getByRole('link', 'Help').tap());
   void (popup satisfies WebScreen);
+  void (surfaceOf(context) satisfies PlaywrightLiveSurface | undefined);
+  void (await popup.webMcp.tools());
   void ((await context.waitForScreen({ title: 'Receipt', url: /\/receipt/ })) satisfies WebScreen);
   void (popup.isActive() satisfies Promise<boolean>);
   await popup.reload();
@@ -77,6 +82,7 @@ test('a web test reads its tabs as screens', async ({ app, context, screen }) =>
 test('a context a web test makes is a web context', { session: 'author', sessions: ['reviewer'] }, async ({ context }) => {
   const reviewer = await context.create({ name: 'reviewer', session: 'reviewer' });
   void (reviewer satisfies WebContext);
+  void (surfaceOf(reviewer) satisfies PlaywrightLiveSurface | undefined);
   void (reviewer.screen satisfies WebScreen);
   void ((await reviewer.newScreen()) satisfies WebScreen);
   void ((await reviewer.create({ name: 'third' })) satisfies WebContext);

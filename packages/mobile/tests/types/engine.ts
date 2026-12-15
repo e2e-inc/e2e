@@ -31,9 +31,11 @@ void (mobile({ platform: 'ios' }).platform satisfies 'android' | undefined);
 declare const mobileContext: MobileContext;
 declare const entryContext: EntryContext;
 declare const fixtures: MobileFixtures;
-void (mobileContext.viewport() satisfies Promise<ViewportSize>);
-void (entryContext.viewport() satisfies Promise<ViewportSize>);
-void (fixtures.context.viewport() satisfies Promise<ViewportSize>);
+// @ts-expect-error viewport belongs to the screen
+mobileContext.viewport();
+void (mobileContext.screen.viewport() satisfies Promise<ViewportSize>);
+void (entryContext.screen.viewport() satisfies Promise<ViewportSize>);
+void (fixtures.context.screen.viewport() satisfies Promise<ViewportSize>);
 void (fixtures.context.metadata.deviceId satisfies string);
 void (fixtures.context.platform satisfies 'ios' | 'android');
 void (fixtures.context satisfies TestContext);
@@ -45,7 +47,7 @@ void (phone satisfies Context);
 const sibling = await launch(devices, { storage: await phone.storage.get() });
 void (sibling.platform satisfies 'ios');
 void (sibling.screen.keyboard.dismiss() satisfies Promise<void>);
-void (sibling.viewport() satisfies Promise<ViewportSize>);
+void (sibling.screen.viewport() satisfies Promise<ViewportSize>);
 // @ts-expect-error the mobile engine has one screen
 void sibling.screens();
 // @ts-expect-error launched contexts have no test name
@@ -54,14 +56,14 @@ void sibling.name;
 void (fixtures.device.viewport() satisfies Promise<ViewportSize>);
 
 type Exact<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
-void (true satisfies Exact<ReturnType<MobileContext['viewport']>, Promise<ViewportSize>>);
+void (true satisfies Exact<ReturnType<MobileContext['screen']['viewport']>, Promise<ViewportSize>>);
 void (true satisfies Exact<ViewportSize, CoreViewportSize>);
 void (true satisfies Exact<EntryViewportSize, ViewportSize>);
-declare const viewport: Awaited<ReturnType<MobileContext['viewport']>>;
+declare const viewport: Awaited<ReturnType<MobileContext['screen']['viewport']>>;
 void (viewport.width satisfies number);
 void (viewport.height satisfies number);
 // @ts-expect-error viewport is a read with no options or dimensions to set.
-mobileContext.viewport({ width: 390, height: 844 });
+mobileContext.screen.viewport({ width: 390, height: 844 });
 // @ts-expect-error viewport dimensions are readonly.
 viewport.width = 400;
 // @ts-expect-error viewport dimensions are readonly.

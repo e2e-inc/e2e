@@ -46,9 +46,9 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     const options = { locale: 'pl-PL', timezoneId: 'Europe/Warsaw', viewport: { width: 390, height: 844 } };
     const engine = web(defaults);
     await using prepared = prepare(engine, { app: { url } });
-    await using alice = await launch(prepared, { name: 'alice', options });
-    await expect(launch(prepared, { options: { locale: '!!' } })).rejects.toMatchObject({
-      code: 'INVALID_ARGUMENT', message: expect.stringContaining('web launch options'),
+    await using alice = await launch(prepared, { name: 'alice', profile: options });
+    await expect(launch(prepared, { profile: { locale: '!!' } })).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: expect.stringContaining('web launch profile'),
     });
     await using bob = await launch(prepared, { name: 'bob' });
     await Promise.all([alice.app.open(), bob.app.open()]);
@@ -58,10 +58,28 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
     expect(await alice.screen.evaluate(profile)).toEqual(options);
-    const browser = surfaceOf(engine)!.context().browser();
+    expect(surfaceOf(engine)).toBeUndefined();
+    expect(surfaceOf(prepared)).toBeUndefined();
+    const aliceSurface = surfaceOf(alice)!;
+    const browser = aliceSurface.context().browser();
     await alice.close();
-    expect(surfaceOf(engine)!.context().browser()).toBe(browser);
+    expect(() => aliceSurface.context()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(() => surfaceOf(alice)!.page()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
+    expect(surfaceOf(bob)!.context().browser()).toBe(browser);
     expect(await bob.screen.evaluate(profile)).toEqual(defaults);
+  });
+
+  it('keeps a physical screen closed when the default follows a restart', async () => {
+    await using context = await open();
+    await context.app.open();
+    const [original] = await context.screens();
+    expect(original).not.toBe(context.screen);
+    await context.app.open({ restart: true });
+    const [replacement] = await context.screens();
+    expect(await original!.isClosed()).toBe(true);
+    expect(replacement).not.toBe(original);
+    expect(await context.screen.isClosed()).toBe(false);
+    expect(await context.screen.url()).toBe(await replacement!.url());
   });
 
   it('distinguishes a closed app from a closed popup when reading a title', async () => {

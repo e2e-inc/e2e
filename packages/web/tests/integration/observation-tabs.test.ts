@@ -54,7 +54,7 @@ describe('observation tabs', () => {
   });
 
   afterAll(async () => {
-    await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+    await worker.close({ signal: AbortSignal.timeout(10_000) });
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
@@ -64,8 +64,8 @@ describe('observation tabs', () => {
     let hook: (() => Promise<void>) | undefined;
     let opened: PlaywrightSurface | undefined;
     const watched: EngineRuntime = {
-      open: async (options) => {
-        const handle = await worker.open(options);
+      launch: async (options) => {
+        const handle = await worker.launch(options);
         opened = handle;
         const screens = handle.screens;
         return new Proxy(handle, {
@@ -83,7 +83,7 @@ describe('observation tabs', () => {
           },
         }) as EngineSessionHandle;
       },
-      dispose: async () => undefined,
+      close: async () => undefined,
     };
     const { session, open } = createHandleSession({ engine, targetName: 'web', artifactsDir: tmpdir() });
     await open(watched, { signal: new AbortController().signal });

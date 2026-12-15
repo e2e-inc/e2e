@@ -5,9 +5,9 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { revocableHandle, type EngineDisposeOptions, type RevocableHandle } from '@e2e-dev/core/lib/engine/index';
+import { revocableHandle, type EngineCloseOptions, type RevocableHandle } from '@e2e-dev/core/lib/engine/index';
 
-const DISPOSE: EngineDisposeOptions = { signal: new AbortController().signal, timeoutMs: 1_000 };
+const DISPOSE: EngineCloseOptions = { signal: new AbortController().signal, timeoutMs: 1_000 };
 
 describe('revocableHandle', () => {
   it('hands out the value until the first dispose, then refuses it', async () => {
@@ -15,7 +15,7 @@ describe('revocableHandle', () => {
     const handle = revocableHandle(surface, async () => undefined, 'tab');
     expect(handle.value).toBe(surface);
     expect(handle.current).toBe(surface);
-    await handle.dispose(DISPOSE);
+    await handle.close(DISPOSE);
     expect(() => handle.value).toThrowError(expect.objectContaining({ code: 'INVALID_STATE', message: 'this tab was disposed', retryable: false }));
     expect(handle.current).toBeUndefined();
   });
@@ -29,9 +29,9 @@ describe('revocableHandle', () => {
         release = resolve;
       });
     });
-    const first = handle.dispose(DISPOSE);
+    const first = handle.close(DISPOSE);
     expect(() => handle.value).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
-    const second = handle.dispose(DISPOSE);
+    const second = handle.close(DISPOSE);
     expect(second).toBe(first);
     release();
     await Promise.all([first, second]);
@@ -45,10 +45,10 @@ describe('revocableHandle', () => {
       closes += 1;
       throw failure;
     });
-    await expect(handle.dispose(DISPOSE)).rejects.toBe(failure);
+    await expect(handle.close(DISPOSE)).rejects.toBe(failure);
     expect(() => handle.value).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
     expect(handle.current).toBeUndefined();
-    await expect(handle.dispose(DISPOSE)).rejects.toBe(failure);
+    await expect(handle.close(DISPOSE)).rejects.toBe(failure);
     expect(closes).toBe(1);
   });
 
@@ -57,12 +57,12 @@ describe('revocableHandle', () => {
     let reentrant: Promise<void> | undefined;
     let rejectClose!: (cause: unknown) => void;
     const handle = revocableHandle({}, () => {
-      reentrant = handle.dispose(DISPOSE);
+      reentrant = handle.close(DISPOSE);
       return new Promise<void>((_resolve, reject) => {
         rejectClose = reject;
       });
     });
-    const first = handle.dispose(DISPOSE);
+    const first = handle.close(DISPOSE);
     expect(reentrant).toBe(first);
     rejectClose(failure);
     await expect(first).rejects.toBe(failure);
@@ -70,7 +70,7 @@ describe('revocableHandle', () => {
   });
 
   it('rejects with TypeError instead of deadlocking when close returns handle.dispose()', async () => {
-    const handle: RevocableHandle<object> = revocableHandle({}, (): Promise<void> => handle.dispose(DISPOSE));
-    await expect(handle.dispose(DISPOSE)).rejects.toThrow(TypeError);
+    const handle: RevocableHandle<object> = revocableHandle({}, (): Promise<void> => handle.close(DISPOSE));
+    await expect(handle.close(DISPOSE)).rejects.toThrow(TypeError);
   });
 });

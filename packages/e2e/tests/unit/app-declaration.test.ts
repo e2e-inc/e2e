@@ -10,7 +10,7 @@ function recordingEngine(seen: EngineAppDeclaration[]) {
     name: 'recording',
     version: '1.0.0',
     platform: 'fake',
-    start: startWith({ navigate: async () => undefined }),
+    prepare: startWith({ navigate: async () => undefined }),
     validate: (app) => void seen.push(app),
   });
 }
@@ -106,7 +106,7 @@ describe('app.basicAuth in validate', () => {
       name: 'echoing',
       version: '1.0.0',
       platform: 'fake',
-      start: idleStart,
+      prepare: idleStart,
       validate: (app) => {
         throw new Error(`cannot drive ${JSON.stringify(app)}`);
       },

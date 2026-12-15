@@ -2,11 +2,11 @@
 
 import { Any, Anything, ArrayContaining, ObjectContaining, StringContaining, StringMatching } from '@vitest/expect';
 import type { Locator, Screen, WindowScreen } from '@e2e-dev/core/lib/types';
-import type { AsymmetricMatcher, AsyncExpectation, Class, Expect, BrowserScreenExpectation, PassExpectation, ScreenExpectation, SoftValueExpectation, ValueExpectation } from '../types/expect.ts';
+import type { AsymmetricMatcher, AsyncExpectation, Class, Expect, BrowserScreenExpectation, PassExpectation, ScreenExpectation, SoftValueExpectation, ValueExpectation, WindowScreenExpectation } from '../types/expect.ts';
 import { locatorInternals, screenInternals } from '@e2e-dev/core/lib/locator/screen';
 import { createAsyncExpectation } from './async.ts';
 import { CloseTo } from './close-to.ts';
-import { createBrowserScreenExpectation } from './browser-screen.ts';
+import { createBrowserScreenExpectation, createWindowScreenExpectation } from './browser-screen.ts';
 import { createPollExpectation } from './poll.ts';
 import { createScreenExpectation } from './screenshot.ts';
 import { soften } from './soft.ts';
@@ -14,6 +14,7 @@ import { createValueExpectation } from './values.ts';
 
 function dispatch(actual: Locator, message?: string): AsyncExpectation;
 function dispatch(actual: WindowScreen & { url(): Promise<string> }, message?: string): BrowserScreenExpectation;
+function dispatch(actual: WindowScreen, message?: string): WindowScreenExpectation;
 function dispatch(actual: Screen, message?: string): ScreenExpectation;
 function dispatch<F extends () => unknown>(actual: F, message?: string): PassExpectation<F>;
 function dispatch<T>(actual: T, message?: string): ValueExpectation<T>;
@@ -22,8 +23,10 @@ function dispatch(actual: unknown, message?: string): AsyncExpectation | ScreenE
   if (internals !== undefined) return createAsyncExpectation(internals, message);
   const screen = screenInternals(actual);
   if (screen !== undefined) {
-    if (!screen.scoped && screen.context.engine.session.windows.hasUrl) {
-      return createBrowserScreenExpectation(screen.context, message);
+    if (!screen.scoped) {
+      const { windows } = screen.context.engine.session;
+      if (windows.hasUrl) return createBrowserScreenExpectation(screen.context, message);
+      if (windows.addressable) return createWindowScreenExpectation(screen.context, message);
     }
     return createScreenExpectation(screen.context, screen.scoped, message);
   }
@@ -32,6 +35,7 @@ function dispatch(actual: unknown, message?: string): AsyncExpectation | ScreenE
 
 function soft(actual: Locator, message?: string): AsyncExpectation;
 function soft(actual: WindowScreen & { url(): Promise<string> }, message?: string): BrowserScreenExpectation;
+function soft(actual: WindowScreen, message?: string): WindowScreenExpectation;
 function soft(actual: Screen, message?: string): ScreenExpectation;
 function soft<F extends () => unknown>(actual: F, message?: string): PassExpectation<F, SoftValueExpectation<F>, undefined>;
 function soft<T>(actual: T, message?: string): SoftValueExpectation<T>;

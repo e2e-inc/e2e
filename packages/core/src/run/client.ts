@@ -317,15 +317,15 @@ export function engineScreenExtender(extension: () => EngineExtension | undefine
     if (typeof value !== kind || value === null) throw new ConfigurationError('INVALID_CONFIG', `engine ${engineName}: extend().${hook} must return ${what}`);
     return value;
   };
-  return (own, info) => {
+  return (own) => {
     const declared = extension();
     if (declared === undefined) return {};
     const step = stepOf(own.engine);
     const { keyboard, screen } = declared;
     return {
-      keyboard: keyboard === undefined ? undefined : (core) => checked(keyboard(core, info, step), 'keyboard', 'object', 'an object of keys'),
+      keyboard: keyboard === undefined ? undefined : (core) => checked(keyboard(core, step), 'keyboard', 'object', 'an object of keys'),
       // A plain object, as `addMembers` copies own properties only.
-      members: screen === undefined ? undefined : (built) => checked(screen(built, info, step), 'screen', 'object', 'an object of members'),
+      members: screen === undefined ? undefined : (built) => checked(screen(built, step), 'screen', 'object', 'an object of members'),
     };
   };
 }

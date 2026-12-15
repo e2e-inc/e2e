@@ -21,10 +21,10 @@ describe('worker relaunch', () => {
     second.answers.set('session.subscribe', () => subscribed.promise);
     vi.mocked(launchBrowser).mockResolvedValue(second.browser);
 
-    const a = worker.open(listening());
+    const a = worker.launch(listening());
     await vi.waitFor(() => expect(second.calls('session.subscribe').length).toBeGreaterThan(0));
     // The relaunched browser runs, but its events are not followed yet: a second open must wait too.
-    const b = worker.open(listening());
+    const b = worker.launch(listening());
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(second.calls('browser.createUserContext')).toHaveLength(0);
 
@@ -32,8 +32,8 @@ describe('worker relaunch', () => {
     const [handleA, handleB] = await Promise.all([a, b]);
     expect(vi.mocked(launchBrowser)).toHaveBeenCalledTimes(2);
     expect(second.calls('browser.createUserContext')).toHaveLength(2);
-    await Promise.all([handleA.dispose(cleanup), handleB.dispose(cleanup)]);
-    await worker.dispose(cleanup);
+    await Promise.all([handleA.close(cleanup), handleB.close(cleanup)]);
+    await worker.close(cleanup);
   });
 
   it('stops a relaunch under way when the worker is disposed, and closes a browser that launched anyway', async () => {
@@ -52,10 +52,10 @@ describe('worker relaunch', () => {
       return new Promise((resolve) => signal.addEventListener('abort', () => setTimeout(() => resolve(second.browser), 10), { once: true }));
     });
 
-    const opening = worker.open(listening()).catch((error: unknown) => error);
+    const opening = worker.launch(listening()).catch((error: unknown) => error);
     await vi.waitFor(() => expect(launchSignal).toBeDefined());
     expect(launchSignal?.aborted).toBe(false);
-    await worker.dispose(cleanup);
+    await worker.close(cleanup);
     expect(launchSignal?.aborted).toBe(true);
     // The dispose waited for the relaunch, which closed the browser it got after the worker closed.
     expect(closed).toBe(true);

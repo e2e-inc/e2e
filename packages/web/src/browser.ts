@@ -57,7 +57,6 @@ import {
 import { urlPattern } from '@e2e-dev/dom';
 import type { BrowserName } from './browser-connection.ts';
 import type { PlaywrightSurface } from './surface.ts';
-import { createWebMcp, type WebMcp } from './webmcp.ts';
 
 /**
  * One of `json`, `body`, or `path`, or none for an empty body. `path` names a
@@ -354,17 +353,6 @@ export interface BrowserMembers {
     trigger: () => Promise<void>,
     options: { count: number; timeout?: number },
   ): Promise<readonly DownloadedFile[]>;
-  /**
-   * The tools the active tab's page registers through WebMCP
-   * (`document.modelContext`, `navigator.modelContext` on Firefox), read and
-   * called from test code with no model involved. It covers the page's main
-   * frame. Needs a browser with WebMCP: `web({ webmcp: true })`, or
-   * `--enable-features=WebMCP` on a browser the engine attaches to, and a
-   * page in a secure context; on a page without WebMCP both calls reject with
-   * `UNSUPPORTED_CAPABILITY`. Names, descriptions, schemas, and results come
-   * from the page, so treat them as untrusted input.
-   */
-  readonly webmcp: WebMcp;
   /**
    * Controls time in the attempt's pages, as Playwright's `page.clock` does:
    * `Date`, timers, and `requestAnimationFrame` in every tab and frame, the
@@ -893,7 +881,6 @@ export function createBrowser(surface: PlaywrightSurface, step: EngineStepFactor
         return collectDownloads(surface, call, trigger, count, 'context.waitForDownloads');
       },
     ),
-    webmcp: createWebMcp(surface, step),
     // Steps, so an argument a check refuses rejects like a failed call.
     clock: {
       install: clockStep('install', (value) => clockInstallLabel(value), (options?: { time?: number | string | Date }) => {

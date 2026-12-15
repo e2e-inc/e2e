@@ -26,12 +26,12 @@ import {
   type EngineActions,
   type EngineArtifacts,
   type EngineCall,
-  type EngineDisposeOptions,
+  type EngineCloseOptions,
   type EngineEvent,
   type EngineKeyboard,
   type EngineNavigateOptions,
   type EngineObserveOptions,
-  type EngineOpenOptions,
+  type EngineLaunchOptions,
   type EnginePointerActions,
   type EnginePressOptions,
   type EngineScreens,
@@ -132,6 +132,9 @@ const WEB_ACTIONS: EngineActions = { kinds: [...LOCATOR_ACTION_KINDS, 'blur', 's
 /** A page takes every pointer action of the contract at a bare point too. */
 const WEB_POINTER_ACTIONS: EnginePointerActions = { kinds: POINTER_ACTION_KINDS };
 
+/** Internal symbol binding a constructed `WebContext` or test context directly to its `PlaywrightSurface`. */
+export const PLAYWRIGHT_SURFACE = Symbol('e2e.web.surface');
+
 /**
  * The handle `WebWorker.open` returns: every operation of the contract is a
  * member, and the members `extend` adds read the same live state.
@@ -198,7 +201,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   readonly emit: (event: EngineEvent) => void;
 
   /** `dir` is the handle's own directory for its video segments and downloads, removed when it closes. */
-  private constructor(readonly worker: WebWorker, options: EngineOpenOptions<WebLaunchOptions>, readonly dir: string) {
+  private constructor(readonly worker: WebWorker, options: EngineLaunchOptions<WebLaunchOptions>, readonly dir: string) {
     const { settings } = worker;
     this.browserName = settings.browserName;
     this.testIdAttribute = settings.testIdAttribute;
@@ -221,23 +224,23 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   }
 
   /** Opens one handle on `worker`; a handle that fails to open closes what it opened before the failure is thrown. */
-  static async open(worker: WebWorker, options: EngineOpenOptions<WebLaunchOptions>): Promise<PlaywrightSurface> {
+  static async open(worker: WebWorker, options: EngineLaunchOptions<WebLaunchOptions>): Promise<PlaywrightSurface> {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'e2e-web-'));
     const handle = new PlaywrightSurface(worker, options, dir);
     try {
       worker.begin(handle);
       await handle.start(options);
     } catch (cause) {
-      await handle.dispose({ signal: AbortSignal.timeout(OPEN_CLEANUP_MS) }).catch(() => undefined);
+      await handle.close({ signal: AbortSignal.timeout(OPEN_CLEANUP_MS) }).catch(() => undefined);
       throw cause;
     }
     return handle;
   }
 
-  private async start(options: EngineOpenOptions<WebLaunchOptions>): Promise<void> {
+  private async start(options: EngineLaunchOptions<WebLaunchOptions>): Promise<void> {
     const { worker } = this;
     const { app } = worker;
-    const settings = contextSettings(worker.settings, options.options);
+    const settings = contextSettings(worker.settings, options.profile);
     const credentials = options.basicAuth === undefined ? undefined : httpCredentials(options.basicAuth, worker.credentialScope, this.browserName);
     const persistent = await worker.persistentBinding(this.attemptId, options.signal);
     this.lease = persistent?.lease;
@@ -301,7 +304,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
    * late work reaches nothing, then releases a browser leased for it alone
    * and removes its directory, each whatever the earlier steps did.
    */
-  async dispose(options: EngineDisposeOptions): Promise<void> {
+  async close(options: EngineCloseOptions): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
     const session = this.session;
@@ -340,6 +343,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   extend(step: EngineStepFactory): WebExtension {
     const resolveUrl = urlResolver(this.worker.app);
     const { members, metadata } = createBrowser(this, step, resolveUrl);
+    Object.defineProperty(members, PLAYWRIGHT_SURFACE, { value: this });
     return {
       context: members,
       metadata,

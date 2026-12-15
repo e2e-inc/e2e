@@ -66,7 +66,7 @@ export async function screenOver(options: ScreenOverOptions): Promise<{ screen: 
     name: 'fake',
     version: '1',
     platform: 'fake',
-    start: startWith({
+    prepare: startWith({
       observe: async () => options.observe(),
       locate: async (expression, call) => options.locate(expression, call),
       ...(perform === undefined

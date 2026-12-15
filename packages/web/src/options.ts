@@ -58,7 +58,7 @@ export interface WebScreencastOptions {
 export interface WebOptions {
   /**
    * Browser to launch, `chromium` by default. A `BrowserProvider` leases
-   * hosted browsers instead: one per worker slot at `prepare`, or one per
+   * hosted browsers instead: one per worker slot at `provision`, or one per
    * attempt, each attached to over CDP and released when its scope ends. A
    * provider implies chromium and excludes `connect`.
    */
@@ -178,13 +178,13 @@ export interface WebOptions {
   /**
    * Launches the browser with WebMCP, the experimental browser API a page
    * registers tools through (`document.modelContext`, `navigator.modelContext`
-   * on Firefox), so `context.webmcp` can list and call them. Off by default:
+   * on Firefox), so `screen.webMcp` can list and call them. Off by default:
    * with it the page sees an API most browsers do not have yet. Chromium and
    * Firefox, and only for a browser the engine launches; one reached through
    * `connect` or a provider has to be started with `--enable-features=WebMCP`
    * itself.
    */
-  readonly webmcp?: boolean;
+  readonly webMcp?: boolean;
 }
 
 /** Per-context overrides accepted by launch(). */
@@ -222,7 +222,7 @@ const CREATION_OPTION_KEYS = ['headers', 'userAgent', 'locale', 'timezoneId', 'd
 /** Validate the final context settings before provisioning a remote browser. */
 export function validateContextOptions(options: WebOptions | WebSettings, mode: string | undefined, launch = false): void {
   const invalid = (key: string, message: string) => launch
-    ? new TestError('INVALID_ARGUMENT', `web launch options.${key} ${message}`)
+    ? new TestError('INVALID_ARGUMENT', `web launch profile.${key} ${message}`)
     : new ConfigurationError('INVALID_CONFIG', `web({ ${key} }) ${message}`);
   const { locale, timezoneId, viewport, headers } = options;
   if (locale !== undefined) {
@@ -247,7 +247,7 @@ export function validateContextOptions(options: WebOptions | WebSettings, mode: 
   const creationOptions = CREATION_OPTION_KEYS.filter((key) => options[key] !== undefined);
   if (mode !== undefined && creationOptions.length > 0) {
     const message = `${mode} uses a persistent context; ${creationOptions.join(', ')} ${creationOptions.length === 1 ? 'requires' : 'require'} a newly created context`;
-    if (launch) throw new TestError('INVALID_ARGUMENT', `web launch options: ${message}`);
+    if (launch) throw new TestError('INVALID_ARGUMENT', `web launch profile: ${message}`);
     throw new ConfigurationError('INVALID_CONFIG', message);
   }
 }

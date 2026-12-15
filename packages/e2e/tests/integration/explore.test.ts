@@ -536,7 +536,7 @@ describe('e2e explore', () => {
 
   it('never observes the previous screen when the engine cannot open the configured URL', async () => {
     const observe = vi.fn(async () => snapshot([]));
-    const engine = defineEngine({ name: 'observer', platform: 'custom', version: '1', start: startWith({ observe }) });
+    const engine = defineEngine({ name: 'observer', platform: 'custom', version: '1', prepare: startWith({ observe }) });
     const model = installExploreModel({ plan: () => ({ decision: 'finish', summary: 'Done.' }), loop: () => [] });
     const outcome = await explore({
       cwd: project.dir,
@@ -1119,7 +1119,7 @@ try {
 const token = '${TOKEN}';
 console.log(\`config console.log: \${token}\`);
 export default {
-  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', platform: 'test', start: async () => ({ open: async () => ({ dispose: async () => {} }), dispose: async () => {} }) }) }],
+  targets: [{ name: 'headless', engine: defineEngine({ name: 'noop', version: '1', platform: 'test', prepare: async () => ({ launch: async () => ({ close: async () => {} }), close: async () => {} }) }) }],
   secrets: { apiToken: token },
   reporters: ['${reporter}'],
 };

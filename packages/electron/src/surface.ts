@@ -20,10 +20,10 @@ import path from 'node:path';
 import { callAborted, ConfigurationError, Deadline, EngineError, isTimeoutReason, parseKey, pollCondition, raceAbort, sleep, TestError, waitDeadline, withTimeout } from '@e2e-dev/core/engine';
 import type {
   EngineCall,
-  EngineDisposeOptions,
+  EngineCloseOptions,
   EngineEvent,
   EngineObserveOptions,
-  EngineScreen,
+  EngineScreenList,
   EngineScreenshotOptions,
   EngineSnapshot,
   LocatorAction,
@@ -158,7 +158,7 @@ export class ElectronSurface {
   }
 
   /** Quits the app and removes everything the handle wrote. Idempotent. */
-  dispose(_options: EngineDisposeOptions): Promise<void> {
+  dispose(_options: EngineCloseOptions): Promise<void> {
     this.disposed ??= this.end();
     return this.disposed;
   }
@@ -526,7 +526,7 @@ export class ElectronSurface {
   // --- windows as screens ---
 
   /** `screens.list`: the open windows in the order they opened, each with the id that names it in an operation. */
-  async screens(operation: EngineCall): Promise<readonly EngineScreen[]> {
+  async screens(operation: EngineCall): Promise<EngineScreenList> {
     // No title of a window that left the app's directory: nothing of it is read, and a listed title reaches errors and reports.
     const screens = await this.windowList.screens(async (window) => (this.leftApp(window) === undefined ? this.windowTitle(window, operation) : ''));
     if (operation.screenId !== undefined && !this.app.running) throw this.app.notRunning();

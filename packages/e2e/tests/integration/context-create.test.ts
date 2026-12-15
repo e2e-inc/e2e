@@ -358,6 +358,33 @@ describe('context.create() inside a test', { timeout: 120_000 }, () => {
   });
 });
 
+it('uses the resolved sibling profile for replay', async () => {
+  const project = createProject({ 'tests/profile.e2e.ts': `import { test, expect } from 'e2e';
+    test('profile', async ({ context }) => {
+      const guest = await context.create({ name: 'reviewer', profile: { language: 'local' } });
+      await guest.screen.navigate('/');
+      await guest.agent.act('increment the counter');
+      await expect(guest.screen.getByRole('status', 'Count')).toHaveText('1');
+    });` });
+  const fake = createFakeEngine({ scene });
+  const calls = { count: 0 };
+  try {
+    for (const [locale, count] of [['en-US', 1], ['pl-PL', 2], ['pl-PL', 2]] as const) {
+      const engine = {
+        ...fake.engine,
+        replayProfile: (profile?: object) => profile && { ...profile, locale },
+      };
+      const config = engineConfig(engine, { agents: { default: { executor: incrementExecutor(calls) } }, cache: 'read-write' });
+      const outcome = await runExisting(project, { config });
+      const attempt = resultByTitle(outcome, 'profile').attempts[0]!;
+      expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+      expect(calls.count).toBe(count);
+    }
+  } finally {
+    project.cleanup();
+  }
+});
+
 const OWN_CHECKS = `import { test, expect } from 'e2e';
 
 test('only the made context checks what its agent did', async ({ context }) => {

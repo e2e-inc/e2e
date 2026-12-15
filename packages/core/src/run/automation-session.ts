@@ -18,7 +18,7 @@ import { ModelAdapters } from './model-adapters.ts';
 
 export interface StandaloneSessionOptions {
   readonly onAcquired?: SessionPlan['onAcquired'];
-  readonly options?: object | undefined;
+  readonly profile?: object | undefined;
   readonly signal: AbortSignal;
   /** Session deadline from launch, positive and finite; omit for an unlimited session. */
   readonly timeoutMs?: number | undefined;
@@ -155,7 +155,7 @@ export async function launchSession(
   };
   try {
     session = await engine.launchSession(
-      { attemptId, onAcquired: options.onAcquired, options: options.options, session: options.state, traced: false, video, onEvent: host.onEvent, holdSecrets: host.holdSecrets }, artifacts.dir, attemptSignal,
+      { attemptId, onAcquired: options.onAcquired, profile: options.profile, session: options.state, traced: false, video, onEvent: host.onEvent, holdSecrets: host.holdSecrets }, artifacts.dir, attemptSignal,
       (cause) => recordFailure(cause, 'cleanup'),
     );
   } catch (cause) { return failed(cause); }

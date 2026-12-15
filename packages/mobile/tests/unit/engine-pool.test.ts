@@ -137,7 +137,7 @@ describe('prepare', () => {
     const lines: string[] = [];
     const prepared = await h.prepare({ onEvent: (event) => lines.push(event.message) });
     expect(lines[2]).toMatch(/runner not prepared.*runner still building/);
-    await prepared.dispose!({ signal: new AbortController().signal });
+    await prepared.close!({ signal: new AbortController().signal });
 
     h.fake.respond('command.prepare', () => {
       throw new AppError('RUNNER_BUSY', 'the runner is still finishing a command');
@@ -189,7 +189,7 @@ describe('prepare', () => {
     const first = await h.prepare();
     expect(driven(first.resources)).toEqual(['A']);
     expect(boots(h)).toEqual([{ platform: 'ios', udid: 'A' }]);
-    await first.dispose!({ signal: new AbortController().signal });
+    await first.close!({ signal: new AbortController().signal });
     // The same engine prepared again, for another target, discovers afresh.
     h.fake.respond('devices.list', () => [booted('C')]);
     const second = await h.prepare({ targetName: 'ios.a' });
@@ -380,7 +380,7 @@ describe('prepare', () => {
       throw new AppError('COMMAND_FAILED', 'daemon refused');
     });
     const held = prepared.resources!.map(({ session }) => `"${session}" (daemon refused)`).join(', ');
-    await expect(prepared.dispose!({ signal: new AbortController().signal })).rejects.toMatchObject({
+    await expect(prepared.close!({ signal: new AbortController().signal })).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
       retryable: false,
       message: expect.stringContaining(held),
@@ -396,14 +396,14 @@ describe('prepare', () => {
     gone.fake.respond('sessions.close', () => {
       throw new AppError('SESSION_NOT_FOUND', 'no such session');
     });
-    await gonePrepared.dispose!({ signal: new AbortController().signal });
+    await gonePrepared.close!({ signal: new AbortController().signal });
     expect(goneLines.some((line) => line.includes('did not close'))).toBe(false);
 
     const custom = harness({ device: 'A', session: 'mine' });
     const lines: string[] = [];
     const prepared = await custom.prepare({ onEvent: (event) => lines.push(event.message) });
     custom.fake.respond('sessions.close', () => { throw new AppError('COMMAND_FAILED', 'daemon refused'); });
-    await prepared.dispose!({ signal: new AbortController().signal });
+    await prepared.close!({ signal: new AbortController().signal });
     expect(lines).toContain('a warmed session did not close: daemon refused');
   });
 
@@ -416,7 +416,7 @@ describe('prepare', () => {
     h.fake.respond('sessions.close', vi.fn()
       .mockRejectedValueOnce(new AppError('COMMAND_FAILED', 'daemon refused'))
       .mockImplementationOnce(() => new Promise(() => undefined)));
-    await prepared.dispose!({ signal: new AbortController().signal, timeoutMs: 50 });
+    await prepared.close!({ signal: new AbortController().signal, timeoutMs: 50 });
     expect(lines.slice(beforeDispose)).toEqual([
       'a warmed session did not close: daemon refused',
       `agent-device close timed out for session "${prepared.resources![1]!.session}"`,
@@ -487,12 +487,12 @@ describe('prepare', () => {
     h.fake.respond('sessions.close', () => new Promise(() => undefined));
     const budget = new AbortController();
     const disposing = timeoutMs === undefined
-      ? prepared.dispose!({ signal: budget.signal })
+      ? prepared.close!({ signal: budget.signal })
       : withScopedBudget(
           timeoutMs,
           budget.signal,
           () => new Error('outer cleanup timeout'),
-          (signal) => prepared.dispose!({ signal, timeoutMs }),
+          (signal) => prepared.close!({ signal, timeoutMs }),
         );
     if (timeoutMs === undefined) budget.abort();
     await expect(disposing).rejects.toMatchObject({

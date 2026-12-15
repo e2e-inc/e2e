@@ -73,7 +73,7 @@ async function boot(app: FixtureApp): Promise<Booted> {
 
 async function shutdown(booted: Booted | undefined): Promise<void> {
   await booted?.opened.close();
-  await booted?.worker.dispose({ signal: AbortSignal.timeout(30_000) });
+  await booted?.worker.close({ signal: AbortSignal.timeout(30_000) });
 }
 
 describe('locators inside closed shadow roots', () => {

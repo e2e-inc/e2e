@@ -294,7 +294,7 @@ export class TargetExecutor implements SerialHost {
   /** Load a named setup session only once the handle is ready to restore it. */
   async launchSession(plan: { attemptId: string; recordings: AttemptRecordings; session: string | undefined }, artifactsDir: string, signal: AbortSignal, record: Pick<AttemptRecord, 'cleanup' | 'secondaryErrors'>): Promise<TargetSession> {
     // Additional contexts use the current host directly. Only an independent attempt can replace it.
-    if (!this.engine.reusable) {
+    if (this.engine.needsReplacement) {
       await this.engine.dispose();
       this.engine = this.createEngineHost();
     }
@@ -897,7 +897,7 @@ export class TargetExecutor implements SerialHost {
           },
           sessions: consumedSessions(pair.options),
           restore: (name) => this.options.sessionStore.load(name, this.sessionIdentity),
-          cache: (key) => contextRecordings?.cache(key),
+          cache: (key, profile) => contextRecordings?.cache(key, profile && replayIdentity(this.target, profile)),
           engine: this.engine,
           ...(notice === undefined ? {} : { notice }),
         }) },

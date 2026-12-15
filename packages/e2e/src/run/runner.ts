@@ -73,9 +73,9 @@ import { detectCi, redactCi, type CiInfo } from '../internal/ci.ts';
 import { machineInfo, runnerInfo } from '../report/run-context.ts';
 import type { AppProcesses } from './managed-process.ts';
 import { recordingNotices } from './recording-notices.ts';
-import { prepareResources } from './resources.ts';
+import { provisionResources } from './resources.ts';
 import { startDeclaredProcesses } from './app-processes.ts';
-import { PreparedEngines, type PrepareScope } from '@e2e-dev/core/lib/run/provision';
+import { EngineResources, type ProvisionScope } from '@e2e-dev/core/lib/run/provision';
 import { changeBase, filterSelection, rankingNotice } from './test-filters.ts';
 
 /** Options for holding a run at steps and pauses. */
@@ -506,8 +506,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
   /** The config's services, once started. */
   let services: RunServices = NO_SERVICES;
   let sessionStore: SessionStore | undefined;
-  /** The engines' prepare/finish pairing: every prepared target is finished at teardown. */
-  const engines = new PreparedEngines();
+  const engines = new EngineResources();
   const notice = (target: string, message: string): void => emit({ type: 'notice', target, message });
 
   // Hoisted: workers re-resolve the same project config and need these
@@ -1037,7 +1036,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 
     // The filters decide before any engine prepares or app starts, so a run
     // they leave empty boots nothing. An interrupt records nothing: the run
-    // ends interrupted, like one cut short in `prepare`.
+    // ends interrupted, like one cut short in `provision`.
     let relevance: ReadonlyMap<string, number> = new Map();
     const since = changeBase(options);
     if (since !== undefined) {
@@ -1080,7 +1079,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     const workerConfigPath = options.rawConfig === undefined && options.tests === undefined ? config.configPath : undefined;
     const inProcess = workerConfigPath === undefined;
     const runWorkers = inProcess ? 1 : config.workers;
-    // The work units, built once: the same plans tell each engine's `prepare`
+    // The work units, built once: the same plans tell each engine's `provision`
     // how many worker slots to provision and the scheduler what to dispatch.
     let plans = buildWorkPlans(selection, collection, config.projectRoot, runWorkers, options.tests?.file);
     // A run with nothing to run (the filters left nothing, or
@@ -1109,8 +1108,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     // of a worker's stderr fighting the live status block.
     if (hasWork) {
       try {
-        plans = await debug.time('engine.prepare', () =>
-          prepareEngines(
+        plans = await debug.time('engine.provision', () =>
+          provisionEngines(
             plans,
             runWorkers,
             engines,
@@ -1118,7 +1117,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             emit,
           ),
         );
-        // A target `prepare` gave fewer workers had its files cut again; the order is theirs to take anew.
+        // A target `provision` gave fewer workers had its files cut again; the order is theirs to take anew.
         plans = orderWorkPlans(plans, order);
       } catch (cause) {
         if (!interrupted.aborted) recordFailure(cause, 'launch');
@@ -1387,13 +1386,13 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       recordFailure(cause);
     }
     for (const result of pendingNonRun) recordResult(result);
-    // Engines finish first: every worker is gone, and what `prepare` leased
+    // Engines finish first: every worker is gone, and what `provision` leased
     // (a cloud device billed by the minute) should not wait on the app's
     // shutdown. Services go down after the apps that depended on them; a
     // service that fails to stop is a cleanup error of the run, not a
     // crash.
     for (const teardown of [
-      () => engines.dispose({ timeoutMs: config.cleanupTimeout, onFailure: (cause) => recordFailure(cause, 'cleanup') }),
+      () => engines.close({ timeoutMs: config.cleanupTimeout, onFailure: (cause) => recordFailure(cause, 'cleanup') }),
       () => sessionStore?.cleanup(),
       () => processes?.stop((cause) => recordFailure(cause, 'cleanup')),
       () => services.stop((cause) => recordFailure(cause, 'cleanup')),
@@ -1411,24 +1410,24 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 }
 
 /**
- * Runs each target's `prepare` hook in turn, before `collected` is emitted and the
+ * Runs each target's `provision` hook in turn, before `collected` is emitted and the
  * run's clock starts, each as one `setup` step with the hook's progress lines
  * streaming as `notice` events under it. Sequential on purpose: two engines
  * provisioning the same toolchain would race, and the notices of one download
  * read better than two interleaved.
  */
-async function prepareEngines(
+async function provisionEngines(
   plans: readonly TargetWorkPlan[],
   runWorkers: number,
-  engines: PreparedEngines,
-  scope: PrepareScope,
+  engines: EngineResources,
+  scope: ProvisionScope,
   emit: (fact: RunEventFact) => void,
 ): Promise<TargetWorkPlan[]> {
   const prepared: TargetWorkPlan[] = [];
   for (const plan of plans) {
     const { target } = plan;
     const engine = target.engine;
-    if ((engine.prepare === undefined && engine.capacity === undefined) || scope.signal.aborted) {
+    if (engine.provision === undefined || scope.signal.aborted) {
       prepared.push(plan);
       continue;
     }
@@ -1436,9 +1435,9 @@ async function prepareEngines(
     emit({ type: 'setup', step, state: 'started' });
     const startedMs = Date.now();
     const slots = plannedSlots(plan, runWorkers);
-    const { resources, limit } = await prepareResources(engines, target, slots, scope);
+    const { resources, limit } = await provisionResources(engines, target, slots, scope);
     const capped = limit < slots ? withWorkerCap(plan, limit) : plan;
-    prepared.push(resources === undefined ? capped : { ...capped, workers: resources.length, prepared: resources });
+    prepared.push(resources === undefined ? capped : { ...capped, workers: resources.length, resources });
     if (!scope.signal.aborted) {
       emit({ type: 'setup', step, state: 'finished', durationMs: Date.now() - startedMs });
     }
@@ -1452,8 +1451,8 @@ async function prepareEngines(
  * worker it replaces. Other targets' entries never reach it.
  */
 function resourceForSlot(plans: readonly TargetWorkPlan[]): (targetName: string, workerSlot: number) => unknown {
-  const prepared = new Map(plans.map((plan) => [plan.target.name, plan.prepared]));
-  return (targetName, workerSlot) => prepared.get(targetName)?.[workerSlot];
+  const resources = new Map(plans.map((plan) => [plan.target.name, plan.resources]));
+  return (targetName, workerSlot) => resources.get(targetName)?.[workerSlot];
 }
 
 /** The selection filters the options ask for, and the report `--last-failed` read them from. */

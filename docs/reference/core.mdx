@@ -65,7 +65,7 @@ await using context = await launch(web(), {
 | Option | Type | Default |
 | --- | --- | --- |
 | `name` | `string` | unnamed |
-| `options` | engine-specific object | engine defaults |
+| `profile` | engine-specific object | engine defaults |
 | [`app`](#app) | `AppConfig` | - |
 | `secrets` | `SecretsConfig` | - |
 | `storage` | `Blob` | - |
@@ -82,12 +82,12 @@ A stable `name` separates replay recordings by flow. Use 1 to 64 ASCII
 letters, digits, underscores, dots or hyphens. Use at least one character other than a dot.
 Omitting the name uses the replay key `default`.
 
-The engine defines which settings you can override in `options` for one
+The engine defines which settings you can override in `profile` for one
 context. Pass a plain JSON object. Core omits properties set to `undefined`
-and rejects `undefined` entries in arrays. With `@e2e-dev/web` 0.18.0, `options`
+and rejects `undefined` entries in arrays. With `@e2e-dev/web` 0.18.0, `profile`
 accepts `viewport`, `locale` and `timezoneId`. They override the matching
 `web()` settings for this launch. Replay uses the effective browser, viewport,
-locale and timezone. Setting the same viewport on `web()` or in `options`
+locale and timezone. Setting the same viewport on `web()` or in `profile`
 uses the same recordings. You can restore saved storage at a different viewport.
 Persistent browser contexts reject `locale` and `timezoneId`.
 
@@ -119,8 +119,8 @@ own `SIGINT` handler and close each context with `await using` or in `finally`.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | An invalid engine or name, unknown option, non-JSON `options`, invalid `storage` or `signal`, or `app` with `command`, `readyUrl` or `environment`. A prepared launch also rejects settings that belong to `prepare()`. |
-| `POLICY_DENIED` | `options` contains a `Secret`. |
+| `INVALID_ARGUMENT` | An invalid engine or name, unknown option, non-JSON `profile`, invalid `storage` or `signal`, or `app` with `command`, `readyUrl` or `environment`. A prepared launch also rejects settings that belong to `prepare()`. |
+| `POLICY_DENIED` | `profile` contains a `Secret`. |
 | `CANCELLED` | The signal aborted or the prepared engine is closed. |
 | `UNSUPPORTED_CAPABILITY` | The engine can't open another context alongside the open ones. |
 | `ENGINE_FAILURE` | Cleanup failed on a shared engine. Close it and prepare another. |
@@ -205,7 +205,7 @@ instead, and had no app events or `error`.
 
 Available from `@e2e-dev/core` 0.27.0.
 
-`prepare(engine, settings?)` synchronously returns a `PreparedEngine`. The first
+`prepare(engine, options?)` synchronously returns a `PreparedEngine`. The first
 `launch()` starts the engine. If startup fails, close the prepared engine and
 call `prepare()` again. With local `web()`, the contexts share
 a browser process and have separate cookies and local storage.
@@ -217,11 +217,11 @@ import { web } from '@e2e-dev/web/engine';
 const app = { url: 'https://shop.example.com' };
 await using browser = prepare(web(), { app });
 await using alice = await launch(browser, { name: 'alice' });
-await using bob = await launch(browser, { name: 'bob', options: { locale: 'de-DE' } });
+await using bob = await launch(browser, { name: 'bob', profile: { locale: 'de-DE' } });
 ```
 
 `launch(browser, client)` accepts only `name`, `storage`, `signal` and
-`options` (`ContextOptions`). Pass all other [launch options](#launch),
+`profile` (`ContextOptions`). Pass all other [launch options](#launch),
 including `app`, `agents` and `headed`, once to `prepare()` (`PrepareOptions`).
 The first launch resolves those settings for every client. To change
 them, prepare another engine.

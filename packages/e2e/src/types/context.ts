@@ -4,7 +4,7 @@ import type { ContextBase, ContextOptions, WindowScreen, WindowScreens } from '@
  * The runner's context fixture. Each test has its own context and can
  * create siblings on the same target, optionally from saved sessions.
  */
-export interface TestContext<Platform extends string = string, Metadata = object> extends ContextBase<Platform, Metadata> {
+export interface TestContext<Platform extends string = string, Metadata = object, Profile extends object = never> extends ContextBase<Platform, Metadata> {
   /** `default` for the test's own context. */
   readonly name: string;
   /** The name of the config target the context runs on. */
@@ -17,7 +17,7 @@ export interface TestContext<Platform extends string = string, Metadata = object
    * earlier through its `close()`. Rejects with `UNSUPPORTED_CAPABILITY` on
    * an engine that cannot host a second one, and outside a test.
    */
-  create(options?: TestContextOptions): Promise<this>;
+  create(options?: TestContextOptions<Profile>): Promise<this>;
   /** Closes a context `create()` made, and cancels the calls still running on it. Idempotent. The test's own context closes with the test, and throws here. */
   close(): Promise<void>;
   /** `close()` on a context `create()` made; nothing on the test's own context, which closes with the test. */
@@ -25,7 +25,7 @@ export interface TestContext<Platform extends string = string, Metadata = object
 }
 
 /** What `context.create()` takes. */
-export interface TestContextOptions extends Omit<ContextOptions, 'options'> {
+export interface TestContextOptions<Profile extends object = object> extends ContextOptions<Profile> {
   /**
    * A session a setup test saved, which the context starts from. The test
    * lists it in its `sessions` option, so that setup runs first. Use either

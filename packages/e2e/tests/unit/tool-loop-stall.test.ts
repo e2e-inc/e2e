@@ -90,7 +90,7 @@ const peek = defineTool({ inputSchema: z.object({}), execute: async () => 'looke
 
 /** The fixtures of one attempt on a blank screen. */
 const runtime = (config: Partial<E2EConfig>) =>
-  attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', start: startWith({ observe: async () => snapshot([]) }) }), { config });
+  attemptFixtures(defineEngine({ name: 'fake', version: '1', platform: 'custom', prepare: startWith({ observe: async () => snapshot([]) }) }), { config });
 
 describe('tool loop stall', () => {
   it('sends a stalled turn again and notes it on the turn before', async () => {

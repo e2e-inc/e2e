@@ -20,12 +20,12 @@ interface PrinterContext extends ContextBase<'printer'> {
 type PrinterRuntime = EngineRuntime<EngineExtensionOf<PrinterContext>>;
 ```
 
-Return the runtime from `start()`. Implement `print` in the handle's `extend()` hook. The `screen` and `keyboard` hooks receive an `EngineScreenRef`. Resolve `{ first: true }` on each call because a restart can replace the first screen. Only `{ first: false, id }` carries a fixed ID.
+Return the runtime from `prepare()`. Implement `print` in the handle's `extend()` hook. The `screen` and `keyboard` hooks receive a bound step factory. Read `call.screenId` in each step. Return `{ screens, primaryId, activeId }` from `screens.list()`.
 
 Implement `navigate` and `back` on the session handle. Extensions cannot replace core screen methods. If your context declares metadata fields, supply the `metadata` object even when every field is optional.
 
-Use `capacity()` for a concurrency limit. An engine reserving devices or browsers receives `demand` in `prepare` and returns `resources`. Each runtime receives one `resource` in `start`. The runner checks reservations for JSON safety before dispatch. Use the opaque `id` from `open` to name external recordings.
+When you need a concurrency limit, return `{ limit }` from `provision()`. Engines reserving devices or browsers receive `demand` and return `resources`. Each runtime receives one JSON-safe `resource` in `prepare`. Use the opaque `id` from `launch` to name external recordings.
 
-For a context that declares `newScreen()`, implement `screens.open` on every handle. Implement `screens.url` to provide `screen.url()` and browser matchers. Implement `screens.title` for a direct title read, or core uses the title from `screens.list`.
+For a context that declares `newScreen()`, implement `screens.open` on every handle. Implement `screens.url` to provide `screen.url()`. Implement `screens.title` for a direct title read, or core uses the title from `screens.list`.
 
 Replace `expectable` and `assertScreenLocator` with ordinary context or screen reads and `expect.poll()` in tests. The runner handles polling, negation and assertion messages. The internal DOM package drops `describeExpectedUrl`.

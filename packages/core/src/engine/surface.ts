@@ -23,7 +23,7 @@ import type {
   ViewportPoint,
   ViewportSize,
 } from './contract.ts';
-import type { EngineExtension, EngineObserveOptions, EngineScreen, EngineScreenshotOptions, EngineSnapshot, EngineStepFactory, EngineStorageData } from './index.ts';
+import type { EngineExtension, EngineObserveOptions, EngineScreen, EngineScreenList, EngineScreenshotOptions, EngineSnapshot, EngineStepFactory, EngineStorageData } from './index.ts';
 import type { LogLevel, LogLocation, ScreenScope } from '../types.ts';
 
 export type * from './contract.ts';
@@ -220,8 +220,8 @@ export interface SessionWindows {
   readonly addressable: boolean;
   /** Whether the engine opens a blank screen on request (`EngineScreens.open`). */
   readonly opens: boolean;
-  /** The open screens, the first one (`EngineScreen.first`) at the front, the rest in the engine's order. */
-  list(operation: SessionCall): Promise<readonly EngineScreen[]>;
+  /** The open screens, the first one (`primaryId`) at the front, the rest in the engine's order. */
+  list(operation: SessionCall): Promise<EngineScreenList>;
   focus(id: string, operation: EngineCall): Promise<void>;
   close(id: string, operation: EngineCall): Promise<void>;
   open(operation: EngineCall): Promise<EngineScreen>;
@@ -249,7 +249,7 @@ export interface SessionArtifacts {
 }
 
 /**
- * Where the engine's app log goes. The engine reports from `open` on,
+ * Where the engine's app log goes. The engine reports from `launch` on,
  * before any step records; what arrives before a sink is set waits, up
  * to a bound, and a serial group's members each point it at their own steps.
  */

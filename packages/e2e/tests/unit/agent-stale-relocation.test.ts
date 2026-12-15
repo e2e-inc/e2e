@@ -19,7 +19,7 @@ function staleOnce(retryable: boolean) {
     name: 'fake',
     version: '1',
     platform: 'custom',
-    start: startWith({
+    prepare: startWith({
       observe: async () => {
         counts.observe += 1;
         return snapshot([{ ref: { id: `save-${counts.observe}`, revision: '' }, role: 'button', name: 'Save' }]);
