@@ -6,6 +6,7 @@
  * methods core calls.
  */
 
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -72,9 +73,8 @@ function nodesOf(snapshot: EngineSnapshot): SemanticNode[] {
 describe('screens', () => {
   /** The answers to the requests for `/held`, each sent when it is called. */
   const held: (() => void)[] = [];
-  /** The answers to the requests for `/cue` and `/stall` a page `stallOnCue` readies, each sent when it is called. */
-  const cues: (() => void)[] = [];
-  const stalls: (() => void)[] = [];
+  /** The answers to the requests for `/cue/<id>` and `/stall/<id>` a page `stallOnCue` readies, by path, each sent when it is called. */
+  const stalls = new Map<string, () => void>();
   let server: Server;
   let url: string;
   let projectRoot: string;
@@ -87,12 +87,8 @@ describe('screens', () => {
         response.end('a,b\n');
         return;
       }
-      if (request.url === '/cue') {
-        cues.push(() => response.end());
-        return;
-      }
-      if (request.url === '/stall') {
-        stalls.push(() => response.end());
+      if (request.url !== undefined && (request.url.startsWith('/cue/') || request.url.startsWith('/stall/'))) {
+        stalls.set(request.url, () => response.end());
         return;
       }
       if (request.url === '/held') {
@@ -173,19 +169,21 @@ describe('screens', () => {
    * opener too.
    */
   async function stallOnCue(screen: Members): Promise<{ block(): Promise<void>; release(): void }> {
-    await screen.evaluate(`void fetch('/cue').then(() => {
+    // Paths of its own keep a request that comes late, after a test failed, from answering another test's wait.
+    const id = randomUUID();
+    await screen.evaluate(`void fetch('/cue/${id}').then(() => {
       const request = new XMLHttpRequest();
-      request.open('GET', '/stall', false);
+      request.open('GET', '/stall/${id}', false);
       request.send();
     })`);
     return {
       async block() {
-        await expect.poll(() => cues.length, { timeout: 10_000 }).toBe(1);
-        cues.pop()?.();
-        await expect.poll(() => stalls.length, { timeout: 10_000 }).toBe(1);
+        await expect.poll(() => stalls.has(`/cue/${id}`), { timeout: 10_000 }).toBe(true);
+        stalls.get(`/cue/${id}`)?.();
+        await expect.poll(() => stalls.has(`/stall/${id}`), { timeout: 10_000 }).toBe(true);
       },
       release() {
-        stalls.pop()?.();
+        stalls.get(`/stall/${id}`)?.();
       },
     };
   }
