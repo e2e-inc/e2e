@@ -676,8 +676,14 @@ describe('engine members', () => {
     });
   });
 
+  it('refuses even a negated class check without DOM class support', async () => {
+    const { context } = await windowed();
+    await expect(check(context.screen.getByText('Next')).not.toHaveClass('active')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  });
+
   it('does not expose a secure field through its class assertion', async () => {
     const { context } = await windowed({
+      domClasses: true,
       locate: () => [{ ref: { id: 'pin', revision: 'r1' }, role: 'textbox', states: { secure: true }, attributes: { class: 'valid' } }],
     });
     await expect(check(context.screen.getByLabel('PIN')).toHaveClass('valid')).rejects.toMatchObject({ code: 'POLICY_DENIED' });
@@ -685,6 +691,7 @@ describe('engine members', () => {
 
   it('fails a matching class assertion if a dialog interrupted the read', async () => {
     const { context, fake } = await windowed({
+      domClasses: true,
       locate: () => {
         fake.emit(0, { type: 'error', error: new TestError('ACTION_FAILED', 'unhandled dialog') });
         return [{ ref: { id: 'badge', revision: 'r1' }, role: 'generic', attributes: { class: 'active' } }];

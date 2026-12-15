@@ -1,5 +1,5 @@
 /**
- * The session handle `worker.open()` hands core: a plain object of the
+ * The session handle `runtime.launch()` hands core: a plain object of the
  * contract's members over one `BidiSurface`, so the surface's own methods
  * and state stay the engine's.
  */
@@ -13,6 +13,7 @@ import type { BidiSurface } from './surface.ts';
 export function sessionHandle(surface: BidiSurface): EngineSessionHandle<BidiExtension> {
   const resolveUrl = urlResolver(surface.app);
   return {
+    domClasses: true,
     observe: (options, call) => surface.observe(options, call),
     locate: (expression, call) => surface.locate(expression, call),
     perform: (ref, action, call) => surface.perform(ref, action, call),

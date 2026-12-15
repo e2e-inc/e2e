@@ -89,10 +89,8 @@ export interface HandleSessionOptions {
  */
 export type SessionEvent = Extract<EngineEvent, { readonly type: 'notice' | 'network' | 'system' | 'navigation' | 'error' }> | LogEvent;
 
-/** What `HandleSession.open` hands `EngineRuntime.open` besides the session's own callbacks. */
+/** What `HandleSession.open` hands `EngineRuntime.launch` besides the session's own callbacks. */
 export interface HandleSessionOpenOptions {
-  /** After ownership transfers, before any async inspection or restore. */
-  readonly onAcquired?: (() => void) | undefined;
   readonly profile?: object;
   /** See `EngineLaunchOptions.id`. */
   readonly id?: string;
@@ -700,6 +698,9 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     get tapModifiers() {
       return handle?.actions?.modifiers === true;
     },
+    get domClasses() {
+      return handle?.domClasses === true;
+    },
     get reportsLogs() {
       return handle?.logs === true;
     },
@@ -954,7 +955,6 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         throw new EngineError('INVALID_STATE', `the session on target "${targetName}" closed while its handle was opening`, { retryable: false });
       }
       handle = opening;
-      openOptions.onAcquired?.();
       let problem: string | undefined;
       try {
         problem = handleShapeProblem(opening);

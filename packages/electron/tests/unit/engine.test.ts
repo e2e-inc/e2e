@@ -50,6 +50,7 @@ describe('electron()', () => {
       'back',
       'close',
       'closeApp',
+      'domClasses',
       'errors',
       'extend',
       'flush',

@@ -5,7 +5,7 @@ import { FIRST_SCREEN } from '../engine/contract.ts';
 import type { EngineScreen } from '../engine/surface.ts';
 import { asEngineError, ConfigurationError, TestError, translateEngineError } from '../internal/errors.ts';
 import { guardKeyboard } from '../internal/keys.ts';
-import { rejectUnknownOptions } from '../internal/options.ts';
+import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
 import { testPattern } from '../internal/regexp.ts';
 import { POLL_INTERVAL_MS, sleep } from '../internal/time.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
@@ -61,6 +61,7 @@ export type OwnScreen =
  * (`EngineExtension`), and what a prototype holds stays behind.
  */
 export function addMembers<T extends object>(core: T, members: object, what: string, reserved: readonly PropertyKey[] = []): T {
+  if (!isPlainObject(members)) throw new ConfigurationError('INVALID_CONFIG', `the engine's ${what} members must be a plain object`);
   for (const name of Reflect.ownKeys(members)) {
     const descriptor = Object.getOwnPropertyDescriptor(members, name);
     if (descriptor === undefined) continue;

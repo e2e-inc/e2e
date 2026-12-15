@@ -891,18 +891,20 @@ export class TargetExecutor implements SerialHost {
         screenshots: testScreenshots(this.config, pair, this.writtenScreenshots, artifacts.sink),
         services: this.services,
       };
+      const engine = this.engine;
       const { fixtures: builtIns, agentRuntime } = createFixtures({
         ...environment,
         contextOwner: { kind: 'test', contexts: new MadeContexts(environment, {
           guests,
           onLaunchCleanup: (error) => {
+            engine.retire();
             record.cleanup = 'failed';
             secondaryErrors.push(error);
           },
           sessions: consumedSessions(pair.options),
           restore: (name) => this.options.sessionStore.load(name, this.sessionIdentity),
           cache: (key, profile) => contextRecordings?.cache(key, profile && replayIdentity(this.target, profile)),
-          engine: this.engine,
+          engine,
           ...(notice === undefined ? {} : { notice }),
         }) },
       });
@@ -1179,6 +1181,7 @@ export class TargetExecutor implements SerialHost {
         if (environment !== undefined) record.environment = environment;
       }
       for (const cause of await guests.settle(record.status)) {
+        this.engine.retire();
         record.cleanup = 'failed';
         secondaryErrors.push(serializeError(cause, { phase: 'cleanup', projectRoot: this.config.projectRoot, redact }));
       }

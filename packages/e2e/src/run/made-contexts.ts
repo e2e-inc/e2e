@@ -11,7 +11,7 @@ import type { EngineHost, RestoredState } from '@e2e-dev/core/lib/run/engine-hos
 import type { ClientEnvironment } from '@e2e-dev/core/lib/run/client';
 import type { AttemptGuestSessions, GuestName } from './guests.ts';
 import { throwClosingErrors } from '@e2e-dev/core/lib/run/host-lifecycle';
-import { launchSession, type AutomationSession, type SessionHost } from '@e2e-dev/core/lib/run/automation-session';
+import { launchSession, type SessionHost } from '@e2e-dev/core/lib/run/automation-session';
 import { outputLayout } from '@e2e-dev/core/lib/run/output';
 
 /**
@@ -196,50 +196,45 @@ export class MadeContexts {
         if (event.type === 'notice') notice?.(`context "${name}": ${event.message}`);
       },
     };
-    let single: AutomationSession | undefined;
-    let closing: Promise<void> | undefined;
-    const close = (): Promise<void> => {
-      closing ??= (async () => {
-        try {
-          if (single) throwClosingErrors(await single.close(), `closing context "${name}"`, `context "${name}": `);
-        } finally {
-          made.release();
-        }
-      })();
-      return closing;
+    const opened = await launchSession(host, () => ({ testId: environment.attempt.testId, segments: ['context', key] }), {
+      signal: host.signal,
+      agent: environment.agent,
+      // One record for the attempt: a check that passed here confirms what the test's other contexts did before it, as one of the test's own does.
+      report: guest.report,
+      profile: options.profile,
+      ...(hosting.guests.recordsVideo ? { video: 'best-effort' as const } : {}),
+      cancelsOnClose: {
+        closed: () => new E2EError('infrastructure', 'CANCELLED', `context "${name}" is closed`),
+        cut: (call) => new E2EError('infrastructure', 'CANCELLED', `context "${name}" closed while ${call} was running`),
+      },
+      ...(state === undefined ? {} : { state }),
+      environment: (own) => {
+        const cache = hosting.cache(key, options.profile);
+        return {
+          // Keep the test's baselines, but name unnamed screenshots per context and attach failures to this session.
+          screenshots: environment.screenshots && { ...environment.screenshots, context: key, artifacts: own.artifacts },
+          attempt: { ...own.attempt, titlePath: environment.attempt.titlePath, index: environment.attempt.index },
+          agentContext: environment.agentContext,
+          models: environment.models,
+          ...(cache === undefined ? {} : { cache }),
+        };
+      },
+    }, hosting.onLaunchCleanup);
+    const close = async (): Promise<void> => {
+      try {
+        throwClosingErrors(await opened.close(), `closing context "${name}"`, `context "${name}": `);
+      } finally {
+        made.release();
+      }
     };
     try {
-      single = await launchSession(host, () => ({ testId: environment.attempt.testId, segments: ['context', key] }), {
-        signal: host.signal,
-        agent: environment.agent,
-        // One record for the attempt: a check that passed here confirms what the test's other contexts did before it, as one of the test's own does.
-        report: guest.report,
-        profile: options.profile,
-        ...(hosting.guests.recordsVideo ? { video: 'best-effort' as const } : {}),
-        cancelsOnClose: {
-          closed: () => new E2EError('infrastructure', 'CANCELLED', `context "${name}" is closed`),
-          cut: (call) => new E2EError('infrastructure', 'CANCELLED', `context "${name}" closed while ${call} was running`),
-        },
-        ...(state === undefined ? {} : { state }),
-        environment: (own) => {
-          const cache = hosting.cache(key, options.profile);
-          return {
-            // Keep the test's baselines, but name unnamed screenshots per context and attach failures to this session.
-            screenshots: environment.screenshots && { ...environment.screenshots, context: key, artifacts: own.artifacts },
-            attempt: { ...own.attempt, titlePath: environment.attempt.titlePath, index: environment.attempt.index },
-            agentContext: environment.agentContext,
-            models: environment.models,
-            ...(cache === undefined ? {} : { cache }),
-          };
-        },
-      }, hosting.onLaunchCleanup);
-      const opened = single;
+      const context = testContext(opened.client, environment.target.name, { kind: 'made', contexts: this, name, close });
       if (!guest.take({ busy: () => opened.steps.busy, abandonRunning: () => opened.steps.abandonRunning(), close })) {
         throw new E2EError('infrastructure', 'CANCELLED', `the test that made context "${name}" ended before it was open`);
       }
-      return testContext(opened.client, environment.target.name, { kind: 'made', contexts: this, name, close });
+      return context;
     } catch (cause) {
-      await close().catch(() => undefined);
+      for (const error of await opened.close()) hosting.onLaunchCleanup(error);
       throw cause;
     }
   }

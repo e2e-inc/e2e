@@ -25,6 +25,22 @@ it('retires the shared runtime if a second context fails to close', async () => 
   }
 });
 
+it('replaces the runtime when a guest is still flushing at the cleanup deadline', async () => {
+  const fake = createFakeEngine({ onFlush: (index) => index === 1 ? new Promise<void>(() => {}) : undefined });
+  const { outcome, project } = await runProject({
+    'tests/reuse.e2e.ts': `import { test } from 'e2e';
+      test('first', async ({ context }) => { await context.create({ name: 'guest' }); });
+      test('next', async () => {});`,
+  }, { config: engineConfig(fake.engine, { cleanupTimeout: 200 }) });
+  try {
+    expect(resultByTitle(outcome, 'first').attempts[0]?.secondaryErrors).toContainEqual(expect.objectContaining({ code: 'CLEANUP_TIMEOUT' }));
+    expect(resultByTitle(outcome, 'next').status).toBe('passed');
+    expect(fake.stats().starts).toBe(2);
+  } finally {
+    project.cleanup();
+  }
+});
+
 it('remembers a failed startup for all independent tests on this worker', async () => {
   const fake = createFakeEngine({ onStart: () => { throw new Error('startup refused'); } });
   const suite = `import { test } from 'e2e';

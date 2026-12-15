@@ -334,6 +334,7 @@ export interface TargetSession {
   readonly reportsLogs: boolean;
   /** Whether the handle declared `errors`, so `app.errors` and `screen.errors` read what it reports. */
   readonly reportsErrors: boolean;
+  readonly domClasses: boolean;
   /** Whether the engine implements `measureViewportIntersection`, so `toBeInViewport` can refuse before it waits for a match. */
   readonly measuresViewport: boolean;
   /** Captures one atomic agent observation; the harness redacts it downstream. */

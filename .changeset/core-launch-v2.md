@@ -53,7 +53,8 @@ Configure named agents and replay on `launch()`. Each context records verified s
 | `createAgent()`, `CreateAgentOptions` | `context.agent`, `AgentConfig` |
 | `act({ cacheKey })` | `launch(engine, { name })` |
 | `LaunchApp` | `AppConfig` |
-| `Expectable`, `WebResponse` | Import from `@e2e-dev/core/engine` or `e2e`. |
+| `Expectable` | Removed. Use `expect.poll()` with an engine read. |
+| `WebResponse` | Import from `@e2e-dev/core/engine` or `e2e`. |
 | `CoreAgent`, `UncheckedAgent`, `CachingAgent`, `CachingActOptions` | `Agent`, `ActOptions` |
 | `session.setDefaultTimeout()` | `launch({ timeout })` |
 | `launch({ env })`, `launch({ handleSignals })` | `process.env`, and your own `SIGINT` handler that aborts `launch({ signal })` |

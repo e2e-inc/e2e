@@ -34,7 +34,6 @@ export interface EngineHostOptions {
 type VideoPolicy = 'required' | 'best-effort';
 
 export interface SessionPlan {
-  readonly onAcquired?: (() => void) | undefined;
   readonly onEvent?: EngineHostOptions['onEvent'];
   readonly holdSecrets?: SessionClose['holdSecrets'];
   readonly profile?: object | undefined;
@@ -69,6 +68,8 @@ export class EngineHost {
   readonly debug: DebugTrace;
   /** The runtime is started once, including when startup fails. */
   private runtime: Promise<EngineRuntime> | undefined;
+  /** Keep the actual acquisition available to close even if the launch deadline wins. */
+  private acquisition?: Promise<EngineRuntime>;
   private failure?: 'startup' | 'isolation';
   private closing: Promise<void> | undefined;
 
@@ -102,26 +103,9 @@ export class EngineHost {
         this.config.launchTimeout,
         'LAUNCH_TIMEOUT',
         this.interruptSignal,
-        async (signal) => {
-          const runtime = engine.prepare === undefined
-            ? { launch: async () => ({ close: async () => undefined }), close: async () => undefined }
-            : await engine.prepare({
-                app: engineApp(this.target.app),
-                projectRoot: this.config.projectRoot,
-                ...(this.options.resource === undefined ? {} : { resource: this.options.resource }),
-                headed: this.options.headed,
-                signal,
-                onEvent: (event) => this.options.onEvent?.(event),
-              });
-          if (typeof runtime !== 'object' || runtime === null || typeof runtime.launch !== 'function' || typeof runtime.close !== 'function') {
-            throw new EngineError('ENGINE_FAILURE', `engine ${engine.name}: prepare() must return { launch, close }`, { retryable: false });
-          }
-          // A start that outlived its budget or an interrupt: the lifecycle already failed, and no one else disposes it.
-          if (signal.aborted) {
-            await runtime.close({ signal: AbortSignal.timeout(this.config.cleanupTimeout), timeoutMs: this.config.cleanupTimeout }).catch(() => undefined);
-            throw abortError(signal, cancelledError);
-          }
-          return runtime;
+        (signal) => {
+          this.acquisition = this.startRuntime(signal);
+          return this.acquisition;
         },
       ),
     );
@@ -131,6 +115,23 @@ export class EngineHost {
     return this.runtime;
   }
 
+  private async startRuntime(signal: AbortSignal): Promise<EngineRuntime> {
+    const { engine } = this.target;
+    if (!engine.prepare) return { launch: async () => ({ close: async () => undefined }), close: async () => undefined };
+    const runtime = await engine.prepare({
+      app: engineApp(this.target.app),
+      projectRoot: this.config.projectRoot,
+      ...(this.options.resource === undefined ? {} : { resource: this.options.resource }),
+      headed: this.options.headed,
+      signal,
+      onEvent: (event) => this.options.onEvent?.(event),
+    });
+    if (typeof runtime !== 'object' || runtime === null || typeof runtime.launch !== 'function' || typeof runtime.close !== 'function') {
+      throw new EngineError('ENGINE_FAILURE', `engine ${engine.name}: prepare() must return { launch, close }`, { retryable: false });
+    }
+    return runtime;
+  }
+
   get startupFailed(): boolean {
     return this.failure === 'startup';
   }
@@ -138,6 +139,15 @@ export class EngineHost {
   /** A failed startup stays memoized. Only a previously live runtime can be replaced. */
   get needsReplacement(): boolean {
     return this.failure === 'isolation';
+  }
+
+  /** An incomplete teardown makes every subsequent launch on this runtime unsafe. */
+  retire(): void {
+    this.failure ??= 'isolation';
+  }
+
+  private checkAvailable(): void {
+    if (this.needsReplacement) throw new InfrastructureError('ENGINE_FAILURE', 'cannot open another context on this runtime after an unfinished launch or failed cleanup');
   }
 
   /**
@@ -181,14 +191,18 @@ export class EngineHost {
   private async disposeRuntime(options: { readonly reuseSignal?: AbortSignal }): Promise<void> {
     const started = this.runtime;
     if (started === undefined) return;
-    const runtime = await started.catch(() => undefined);
-    if (runtime === undefined) return;
+    await started.catch(() => undefined);
+    const acquisition = this.acquisition;
+    if (!acquisition) return;
     await this.lifecycle(
       'disposing the engine runtime',
       this.config.cleanupTimeout,
       'CLEANUP_TIMEOUT',
       NEVER_ABORTS,
-      (signal) => runtime.close({ signal, timeoutMs: this.config.cleanupTimeout, ...(this.failure !== undefined || options.reuseSignal === undefined ? {} : { reuseSignal: options.reuseSignal }) }),
+      async (signal) => {
+        const runtime = await acquisition.catch(() => undefined);
+        if (runtime) await runtime.close({ signal, timeoutMs: this.config.cleanupTimeout, ...(this.failure !== undefined || options.reuseSignal === undefined ? {} : { reuseSignal: options.reuseSignal }) });
+      },
     );
   }
 
@@ -205,7 +219,7 @@ export class EngineHost {
     onCleanupFailure: (cause: unknown) => void,
   ): Promise<TargetSession> {
     const runtime = await this.prepare();
-    if (this.needsReplacement) throw new InfrastructureError('ENGINE_FAILURE', 'cannot open another context on this runtime after an unfinished launch or failed cleanup');
+    this.checkAvailable();
     const engine = this.target.engine;
     const restore = plan.session;
     const { video } = plan;
@@ -229,10 +243,11 @@ export class EngineHost {
         : await launch('resolving app.basicAuth', (launchSignal) => withAbort(this.resolveBasicAuth(session), launchSignal, cancelledError));
       await this.debug.time('session.launch', () =>
         launch(`opening a handle on engine ${engine.name}`, async (launchSignal) => {
+          this.checkAvailable();
           opening = true;
           try {
             await open(runtime, {
-              id: plan.attemptId, onAcquired: plan.onAcquired, signal: launchSignal,
+              id: plan.attemptId, signal: launchSignal,
               ...(plan.profile === undefined ? {} : { profile: plan.profile }),
               ...(basicAuth === undefined ? {} : { basicAuth }),
             });
@@ -265,7 +280,7 @@ export class EngineHost {
       }
     } catch (cause) {
       // A timed-out open can still claim a slot after its session has closed.
-      if (opening) this.failure = 'isolation';
+      if (opening) this.retire();
       await this.endAttempt(session, plan.holdSecrets).catch(onCleanupFailure);
       throw cause;
     }
@@ -317,7 +332,7 @@ export class EngineHost {
       NEVER_ABORTS,
       (signal) => session.close(this.op(this.config.cleanupTimeout, signal)),
     ).catch((cause: unknown) => {
-      this.failure = 'isolation';
+      this.retire();
       throw cause;
     }).finally(() => {
       const release = (): void => releaseSessionLedger(session);

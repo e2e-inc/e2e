@@ -118,6 +118,7 @@ const ACTIONS = { kinds: [...LOCATOR_ACTION_KINDS, 'blur', 'multiTap', 'setInput
  */
 export function electronHandle(surface: ElectronSurface): EngineSessionHandle<ElectronExtension> {
   return {
+    domClasses: true,
     observe: (observeOptions, call) => surface.observe(observeOptions, call),
     locate: (expression, call) => surface.locate(expression, call),
     perform: (ref, action, call) => surface.perform(ref, action, call),

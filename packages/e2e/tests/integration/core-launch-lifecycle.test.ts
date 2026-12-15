@@ -82,6 +82,16 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
       : ['prepare', 'start', 'open:0', 'close:0', 'dispose', 'prepare.dispose']);
   });
 
+  it('reports a failed close when the runtime arrives after the launch timeout', async () => {
+    const fake = createFakeEngine({
+      onStart: ({ signal }) => new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true })),
+      onDispose: () => { throw new Error('late close failed'); },
+    });
+    const runtime = prepare(fake.engine, { cwd: dir, timeout: 200 });
+    await expect(launch(runtime)).rejects.toMatchObject({ code: 'LAUNCH_TIMEOUT' });
+    await expect(runtime.close()).rejects.toMatchObject({ errors: [{ message: expect.stringContaining('late close failed') }] });
+  });
+
   it('reports failed startup cleanup to the runtime owner or the direct caller', async () => {
     const fake = createFakeEngine({
       preparedWorkers: 1,
@@ -97,15 +107,18 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
     });
   });
 
-  it('releases an acquired handle before reporting cancellation during restore', async () => {
-    const restoring = gate();
+  it.each(['launch', 'restore'])('releases the slot before reporting cancellation during %s', async (stage) => {
+    const blocked = gate();
     const resume = gate();
     const closing = gate();
     const release = gate();
     const events: string[] = [];
     const fake = createFakeEngine({
       storage: true, maxHandles: 1,
-      onRestore: async () => { restoring.open(); await resume.promise; },
+      onOpen: (_, index) => {
+        if (index === 1 && stage === 'launch') { blocked.open(); return resume.promise; }
+      },
+      onRestore: () => { blocked.open(); return resume.promise; },
       onClose: async (index) => {
         if (index !== 1) return;
         closing.open();
@@ -120,7 +133,7 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
     const controller = new AbortController();
     const opening = launch(runtime, { storage, signal: controller.signal });
     const rejected = expect(opening.finally(() => events.push('rejected'))).rejects.toMatchObject({ code: 'CANCELLED' });
-    await restoring.promise;
+    await blocked.promise;
     controller.abort();
     resume.open();
     await closing.promise;

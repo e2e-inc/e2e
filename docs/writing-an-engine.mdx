@@ -30,9 +30,9 @@ retry queries or reject multiple matches.
 
 ## The shape of an engine
 
-Return an engine from `defineEngine`. It preserves the engine's inferred types
-and checks at compile time that `provision()`'s worker data survives JSON. The
-engine itself holds only static facts and the lifecycle; every operation is a
+Return an engine from `defineEngine` to preserve its inferred types. The runner
+checks that resources from `provision()` are JSON-safe before sending them to workers.
+The engine holds only static facts and the lifecycle. Every operation is a
 member of the handle `runtime.launch()` returns, and what that handle declares is
 what the target can do while it is open. Contract v2 is available from `e2e`
 0.27.0.

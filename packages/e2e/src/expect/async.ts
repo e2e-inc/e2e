@@ -186,6 +186,9 @@ class AsyncExpectationImpl implements AsyncExpectation {
     const { engine } = this.internals.context;
     const api = this.api(spec.name);
     await this.internals.context.steps.run('assertion', api, this.label, async () => {
+      if (spec.name === 'toHaveClass' && !engine.session.domClasses) {
+        throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `${api} requires a target that exposes DOM classes`);
+      }
       const deadline = engine.deadline(timeout ?? engine.assertionTimeout);
       let lastSample: Sample = { count: 0, node: null, nodes: [] };
       const samples = new SampleHistory('expect', (text) => engine.redact(text));

@@ -108,7 +108,8 @@ Persistent browser contexts reject `locale` and `timezoneId`.
 - `headed`: shows the browser window, or brings a desktop app to the front
   when it opens. A device ignores it.
 - Pass an `AbortSignal` as `signal` to cancel opening and operations on this
-  context. Other contexts stay open. Close the context even after aborting.
+  context. Cancelling a launch waits for the engine to release the slot within
+  the cleanup timeout. Other contexts stay open. Close any context you already received.
 - `artifactsDir` holds screenshots, downloads and recordings. Closing the engine
   removes its temporary directory. A directory you specify is kept.
 - `cwd` sets the base for upload paths, `artifactsDir` and the cache directory.

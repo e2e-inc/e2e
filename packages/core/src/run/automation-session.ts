@@ -17,7 +17,6 @@ import { StepRecorder, type StepRecorderOptions } from './steps.ts';
 import { ModelAdapters } from './model-adapters.ts';
 
 export interface StandaloneSessionOptions {
-  readonly onAcquired?: SessionPlan['onAcquired'];
   readonly profile?: object | undefined;
   readonly signal: AbortSignal;
   /** Session deadline from launch, positive and finite; omit for an unlimited session. */
@@ -155,7 +154,7 @@ export async function launchSession(
   };
   try {
     session = await engine.launchSession(
-      { attemptId, onAcquired: options.onAcquired, profile: options.profile, session: options.state, traced: false, video, onEvent: host.onEvent, holdSecrets: host.holdSecrets }, artifacts.dir, attemptSignal,
+      { attemptId, profile: options.profile, session: options.state, traced: false, video, onEvent: host.onEvent, holdSecrets: host.holdSecrets }, artifacts.dir, attemptSignal,
       (cause) => recordFailure(cause, 'cleanup'),
     );
   } catch (cause) { return failed(cause); }

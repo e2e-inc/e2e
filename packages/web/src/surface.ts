@@ -142,6 +142,7 @@ export const PLAYWRIGHT_SURFACE = Symbol('e2e.web.surface');
 export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   readonly actions = WEB_ACTIONS;
   readonly pointerActions = WEB_POINTER_ACTIONS;
+  readonly domClasses = true;
   /** `app-log.ts` reports each console message and uncaught error with the tab it came from. */
   readonly logs = true;
   readonly errors = true;

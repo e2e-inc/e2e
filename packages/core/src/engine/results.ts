@@ -3,6 +3,7 @@
  * fails where the engine produced it, not as a missing member later.
  */
 
+import { isPlainObject } from '../internal/options.ts';
 import { EngineError, KNOWN_LOCATOR_ACTION_KINDS, POINTER_ACTION_KINDS } from './contract.ts';
 import type { Engine, EngineExtension, EngineSessionHandle, EngineStepFactory, EngineStorageData } from './index.ts';
 import type { ViewportIntersection } from './surface.ts';
@@ -102,12 +103,6 @@ export function withScreenSteps(extension: EngineExtension, wrap: (step: EngineS
   return forwarded as EngineExtension;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null) return false;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
 /**
  * An engine's `measureViewportIntersection` answer, held to the contract: a
  * matcher must never pass on a ratio outside 0 to 1, a missing verdict, or a
@@ -145,7 +140,7 @@ export function handleShapeProblem(handle: EngineSessionHandle): string | undefi
     const group: unknown = handle[name];
     if (group !== undefined && (typeof group !== 'object' || group === null)) return `declares ${name} as ${group === null ? 'null' : typeof group}, not an object`;
   }
-  for (const name of ['logs', 'errors'] as const) {
+  for (const name of ['logs', 'errors', 'domClasses'] as const) {
     const flag: unknown = handle[name];
     if (flag !== undefined && typeof flag !== 'boolean') return `declares ${name} as ${flag === null ? 'null' : typeof flag}, not a boolean`;
   }

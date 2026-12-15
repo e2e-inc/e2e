@@ -256,7 +256,7 @@ disposeOptions.timeoutMs satisfies number | undefined;
 ({
   // @ts-expect-error a handle's operation takes no handle: the call is its only parameter
   back: async (handle: EngineSessionHandle, call: EngineCall) => void [handle, call.timeoutMs],
-  dispose: async () => {},
+  close: async () => {},
 }) satisfies EngineSessionHandle;
 
 ({ pixels: false, pixelFallback: true }) satisfies EngineObserveOptions;

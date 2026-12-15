@@ -1,4 +1,5 @@
 /** Standalone automation. A direct launch owns its engine, a prepared one borrows it. */
+import { preparedBrand as prepared } from '../internal/brands.ts';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { createAgentCacheContext, settleStagedTraces } from '../cache/context.ts';
@@ -89,8 +90,6 @@ export type LaunchOptions<Profile extends object = object> = PrepareOptions & Co
 const CLIENT_KEYS = ['name', 'profile', 'storage', 'signal'];
 const RUNTIME_KEYS = ['app', 'secrets', 'agents', 'cache', 'headed', 'timeout', 'artifactsDir', 'cwd', 'onEvent'];
 
-const prepared = Symbol('prepared');
-
 /** A process-local owner. Nothing starts before its first launch. */
 export interface PreparedEngine<E extends LaunchEngine> extends AsyncDisposable {
   readonly [prepared]: { readonly engine: E; open(client: ContextOptions): Promise<Context> };
@@ -126,16 +125,10 @@ export function prepare<E extends LaunchEngine>(engine: E, options: PrepareOptio
     const own: ContextLifetime = { dedicated: false };
     const pending = openClient(family, { ...client, signal: clientSignal }, own);
     opening.set(pending, controller);
-    // Until acquisition the caller can leave immediately. The owner still waits for cleanup of a late handle.
+    // Client cancellation waits for its slot. Owner shutdown can reject callers while close() drains the same work.
     const settled = () => opening.delete(pending);
     void pending.then(settled, settled);
-    try {
-      return await withAbort(pending, clientSignal, cancelledError);
-    } catch (cause) {
-      // Once a handle exists, cancellation must finish closing it before returning its slot.
-      if (own.acquired && clientSignal.aborted) return pending;
-      throw cause;
-    }
+    return withAbort(pending, controller.signal, cancelledError);
   };
 
   const close = (): Promise<void> => {
@@ -223,7 +216,6 @@ interface Family {
 
 interface ContextLifetime {
   readonly dedicated: boolean;
-  acquired?: boolean;
   /** Set as soon as the attempt opens, before the engine builds its context members. */
   closeAttempt?: () => Promise<ClosingFailure[]>;
   /** Shared by close(), async disposal and any reentrant close from an abort listener. */
@@ -376,7 +368,6 @@ async function openSession(family: Family, own: ContextLifetime, options: Contex
   const opened = await redactOpening(() => family.host.openSession({
     signal,
     profile: options.profile,
-    onAcquired: () => { own.acquired = true; },
     onProgress: failures.onProgress,
     cancelsOnClose: {
       closed: contextDisposed,

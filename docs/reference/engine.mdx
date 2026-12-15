@@ -208,6 +208,7 @@ export interface EngineSessionHandle<Extension extends EngineExtension = EngineE
   readonly screens?: EngineScreens;
   readonly storage?: EngineStorage;
   readonly artifacts?: EngineArtifacts;
+  readonly domClasses?: boolean;
   readonly logs?: boolean;
   readonly errors?: boolean;
   extend?(step: EngineStepFactory, screen: ScreenScope): Extension;
@@ -286,8 +287,9 @@ which member. Two gaps are found as the handle opens:
 | `navigate`, `back`, `resize`, `openApp`, `closeApp`, `reset` | - | `screen.navigate()`, `screen.back()`, `app.open()`, `app.close()`, `context.storage.clear()`, and the agent's `navigate`, `back`, and `resize_viewport` verbs. See [Navigation](#navigation). |
 | `flush` | - | Waiting for background handlers before the verdict. See [`flush`](#flush). |
 | `info` | - | Facts about the handle on the trace page. |
-| `logs: true` | - | [`app.logs`](/reference/app#logs) and [`screen.logs`](/reference/context#screen-logs-and-screen-errors), read from the handle's `console` [events](#events). |
-| `errors: true` | - | [`app.errors`](/reference/app#errors) and [`screen.errors`](/reference/context#screen-logs-and-screen-errors), read from the handle's `pageError` [events](#events). |
+| `domClasses: true` | - | `expect(locator).toHaveClass()` reads the DOM `class` attribute. |
+| `logs: true` | - | [`app.logs`](/reference/app#logs) and [`screen.logs`](/reference/context#screen-logs-and-screen-errors), read from the handle's `console` [events](#events). Available from `e2e` 0.27.0. |
+| `errors: true` | - | [`app.errors`](/reference/app#errors) and [`screen.errors`](/reference/context#screen-logs-and-screen-errors), read from the handle's `pageError` [events](#events). Available from `e2e` 0.27.0. |
 | `extend` | - | Members on `context` and each screen, and agent tools. See [Extensions](#extensions). |
 
 #### Viewport intersection
@@ -2170,6 +2172,7 @@ returns before the next start.
 The handle's `extend(step, screen)` adds platform operations to the
 automation context, its app and each screen. The runner exposes these
 same objects as `context`, `app` and `screen` in a test.
+Return plain objects for the context, app and screen extensions. Core copies their own properties.
 The engine can also report `context.metadata` and offer tools to the agent.
 
 ```ts title="src/index.ts"

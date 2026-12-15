@@ -186,6 +186,7 @@ export interface FakeEngineBehavior {
   fullPage?: boolean;
   /** Declares `logs`, so `app.logs` and `screen.logs` read the `console` events the test emits. */
   logs?: boolean;
+  domClasses?: boolean;
   /** Declares `errors`, so `app.errors` and `screen.errors` read the `pageError` events the test emits. */
   errors?: boolean;
   /** Declares `back`, `restart`, and `reset` beside `navigate`; with a scene, the last two close the app. */
@@ -509,6 +510,7 @@ export function createFakeEngine(behavior: FakeEngineBehavior = {}): FakeEngineH
         sceneOf(handle, call)?.perform(ref.id, action);
         await behavior.perform?.(ref, action, call, index);
       },
+      domClasses: behavior.domClasses === true,
       ...(behavior.logs === undefined ? {} : { logs: behavior.logs }),
       ...(behavior.errors === undefined ? {} : { errors: behavior.errors }),
       ...(behavior.pointerActions === undefined

@@ -117,7 +117,7 @@ type Definition<R, P extends string, O extends object, Started extends EngineRun
   EngineDefinition<R, P, O, Started>
   & (EngineClosable extends Awaited<ReturnType<Started['launch']>> ? {} : Required<Pick<EngineDefinition<R, P, O, Started>, 'prepare'>>);
 
-interface EngineDefinition<Resource, Platform extends string, Options extends object, Started> {
+export interface EngineDefinition<Resource, Platform extends string, Options extends object, Started> {
   // ---- static: read at config load ----
 
   /** Engine name, for diagnostics. */
@@ -266,6 +266,9 @@ interface HandleOperations<Extension extends EngineExtension> extends EngineClos
   readonly screens?: EngineScreens;
   /** Reads and replaces persisted app or browser storage. */
   readonly storage?: EngineStorage;
+  /** Located nodes expose the DOM class attribute, including the distinction between absent and empty. */
+  readonly domClasses?: boolean;
+
   /** Screenshots and videos. */
   readonly artifacts?: EngineArtifacts;
 

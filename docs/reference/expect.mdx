@@ -314,6 +314,7 @@ await expect(screen.locator('.card')).toHaveClass('card active');
 await expect(screen.locator('.card')).toHaveClass(/active/);
 ```
 
+- Targets without DOM class support reject both positive and negated checks immediately with `UNSUPPORTED_CAPABILITY`.
 - It polls for the node: a locator that matches nothing yet keeps polling,
   negated or not, until the assertion timeout runs out.
 - An ambiguous locator fails at once with `LOCATOR_AMBIGUOUS`.
