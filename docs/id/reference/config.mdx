@@ -115,9 +115,9 @@ Deklarasi lengkap tersedia di [`E2EConfig`](#e2econfig).
   `exactOptionalPropertyTypes`, `undefined` merupakan error tipe, sehingga
   `store: process.env.CACHE_URL && createStore(...)` gagal dikompilasi. Saat
   dijalankan, `undefined` dianggap tidak diatur.
-- Tipe field `app` pada target juga menerima `undefined`, sehingga dapat
-  membaca `process.env` secara langsung. Tambahkan kunci lain yang bergantung
-  pada environment hanya jika nilainya tersedia:
+- Tipe field di dalam `app` pada target juga menerima `undefined`, sehingga
+  dapat membaca `process.env` secara langsung. Tambahkan kunci lain yang
+  bergantung pada environment hanya jika nilainya tersedia:
 
 ```ts
 export default {
@@ -311,8 +311,8 @@ retries: 2, // default: 1 in CI, else 0
 
 #### `failOnSkippedFailure`
 
-Menggagalkan run dengan exit code 1 jika tes melewati percobaan ulang setelah
-percobaan sebelumnya gagal.
+Menggagalkan run dengan exit code 1 jika sebuah tes menandai dirinya `skipped`
+pada percobaan ulang setelah percobaan sebelumnya gagal.
 
 ```ts
 failOnSkippedFailure: true, // default: false
@@ -489,7 +489,7 @@ ignoreSnapshots: process.platform !== 'linux', // default: false
 - `--ignore-snapshots` mengaktifkannya untuk satu run. Tidak ada flag untuk
   menonaktifkannya.
 - Cache pemutaran ulang menghitungnya sebagai lulus: rekaman `agent.act`
-  setelahnya disimpan sebagai sudah diperiksa.
+  yang mendahuluinya disimpan sebagai sudah diperiksa.
 - [`--since-last-run`](/reference/cli#since-last-run) memisahkan catatan
   run yang mengaktifkannya, sehingga run berikutnya tanpa opsi ini akan
   menjalankan tes tersebut kembali.
@@ -918,7 +918,7 @@ command: {
 
 | Error | Kondisi |
 | --- | --- |
-| `INVALID_CONFIG` | `inheritEnv` berisi `'*'` saja. |
+| `INVALID_CONFIG` | Entri `'*'` tanpa awalan di dalam `inheritEnv`. |
 | `INVALID_CONFIG` | Entri `args` atau nilai `env` bukan string, atau menyertakan angka maupun handle `secrets.get()`. |
 | `INVALID_CONFIG` | Fungsi `env` melempar error tanpa kode error sendiri atau mengembalikan nilai selain objek berisi string dan nilai `undefined`. |
 | `INVALID_CONFIG` | `reuseExisting` digunakan pada app dengan `url` berport 0: proses yang sudah berjalan tidak dapat melayani port yang ditetapkan run. |
@@ -1036,7 +1036,7 @@ mengganti direktori ini untuk satu run.
 | `report-with-reruns.json` | Ditulis oleh percobaan ulang `--last-failed`: run pertama dan semua percobaan ulang berikutnya digabungkan menjadi satu laporan dengan ID run yang sama seperti `report.json`. Run tanpa `--last-failed` menghapus file ini |
 | `results/` | Satu direktori per tes: halaman [trace](/debugging#traces) `trace.md` jika disimpan oleh mode [`trace`](#trace), beserta screenshot, video, unduhan, dan log; setiap percobaan memiliki `attempt-<n>/`. Dihapus saat tes run dimulai. Percobaan ulang `--last-failed` mempertahankan file yang dirujuk oleh run sebelumnya dan menulis percobaannya sendiri di `rerun-<n>/` tiap tes |
 | `sessions/` | Sesi `test.setup` terenkripsi milik run, dihapus saat run berakhir |
-| `since-last-run.json` | Ditulis oleh run [`--since-last-run`](/reference/cli#since-last-run), meskipun semua tes dikeluarkan: memuat setiap tes yang lulus atau melewati dirinya sendiri beserta working tree yang digunakan. Run tanpa opsi ini mengeluarkan tes yang gagal, tidak tercapai, atau gagal saat pembersihan |
+| `since-last-run.json` | Ditulis oleh run [`--since-last-run`](/reference/cli#since-last-run), meskipun semua tes dikeluarkan: memuat setiap tes yang lulus atau melewati dirinya sendiri beserta working tree yang digunakan. Run tanpa opsi ini mengeluarkan dari file ini tes yang gagal, tidak tercapai, atau gagal saat pembersihan |
 | `videos/<session>/` | Rekaman sesi [`e2e mcp`](/reference/mcp#recording) |
 
 - Run yang berhenti sebelum tes dimulai tidak menulis apa pun di sini:
@@ -1917,9 +1917,10 @@ cache: { strict: true }, // default: false
 - Dengan `mode: 'off'`, hasilnya `INVALID_CONFIG`. `--no-cache` tetap
   mengesampingkan konfigurasi yang mengaktifkannya.
 - `agent.assert`, `agent.waitFor`, dan `agent.extract` tetap memanggil model.
-- Strict hanya berlaku pada alur yang menggunakan cache. `e2e explore`,
-  sesi `e2e mcp` (kecuali [`open_session {test}`](/reference/mcp#running-a-test)),
-  sehingga `agent.act` tetap berjalan langsung di sana.
+- Strict berlaku di tempat yang menggunakan cache. `e2e explore` dan sesi
+  `e2e mcp` (kecuali [`open_session {test}`](/reference/mcp#running-a-test))
+  tidak menggunakan cache, sehingga `agent.act` tetap berjalan langsung di
+  sana.
 - [Executor](/executors) dengan `cache: 'off'` membuat langkah `act` gagal
   dengan `REPLAY_MISSING`.
 
