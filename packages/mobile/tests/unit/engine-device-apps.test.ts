@@ -918,6 +918,22 @@ describe('context apps and settings', () => {
     }
   });
 
+  it('keeps other INVALID_ARGS refusals on isLocked() as ENGINE_FAILURE with their hint, such as a session selector conflict', async () => {
+    const h = harness();
+    await openHandle(h);
+    h.fake.respond('command.lockScreen', () => {
+      throw new AppError('INVALID_ARGS', 'Session "e2e-ios-0" is already bound to iPhone 16e, but this request selected device=iPhone 17 Pro.', {
+        session: 'e2e-ios-0',
+        conflicts: ['device=iPhone 17 Pro'],
+        hint: 'To use the selected device, open it with a different --session name.',
+      });
+    });
+    await expect(contextFor(h).isLocked()).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringMatching(/already bound to iPhone 16e.*Hint: To use the selected device, open it with a different --session name\./),
+    });
+  });
+
   it('reports unreadable or unexpected lock-screen status responses as ENGINE_FAILURE', async () => {
     const h = harness({ platform: 'android', bundleId: 'com.example.app' });
     await openHandle(h);
