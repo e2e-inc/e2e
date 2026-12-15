@@ -133,15 +133,16 @@ mobile({ platform: 'ios', device: ['iPhone 17', 'iPhone 17 Pro'] });
   `n` drives the `n`th, so `workers` at or above the pool size runs the
   target's files across every device at once.
 - Without `device`, the pool is every booted device of the platform at
-  [`prepare`](#boot-and-prepare) that no other agent-device session holds, as
+  [provisioning](#boot-and-prepare) that no other agent-device session holds, as
   many as the run has slots. A paired iPhone or iPad that is reachable (USB or
-  network) counts as booted. With every booted one held, `prepare` fails.
+  network) counts as booted. With every booted one held, provisioning fails.
 - With none booted, agent-device boots a shut-down one: on iOS an iPhone over
   an iPad over an Apple TV, on Android a phone or tablet over a TV, then the
   newest OS, then name order. A stopped Android emulator reports no OS
   version, so the name decides.
 - A `DeviceProvider` leases hosted devices instead, one per worker slot at
-  `prepare`, and holds each lease until the run ends. If `prepare` fails
+  provisioning, and holds each lease until the run ends. A launch on another
+  target leases its own device until disposal. If provisioning fails
   part-way, it closes the sessions it warmed and releases every lease
   within 30 seconds. The error names each lease it could not release and
   each session whose close did not finish; a session whose close was
@@ -159,8 +160,7 @@ mobile({ platform: 'ios', device: ['iPhone 17', 'iPhone 17 Pro'] });
 - [Hosted devices](/mobile#hosted-devices) has the `DeviceProvider` contract
   and an example provider.
 
-From `@e2e-dev/mobile` 0.14.0 and `e2e` 0.27.0, the
-[`launch` fixture](/reference/context#launch) can select another local
+The [`launch` fixture](/reference/context#launch) can select another local
 device by name, simulator UDID or Android serial. The override takes
 precedence over `--device` for this client only.
 
@@ -172,7 +172,8 @@ await buyer.app.open();
 Without an override, a second client on the same target uses another free
 device from the configured pool or the booted devices. It keeps that
 device's app data. Devices reserved for other workers stay unavailable
-across targets, even during worker restarts. A same-target launch with no
+across targets, even during worker restarts. Each launch checks which
+devices dedicated clients still hold. A same-target launch with no
 free device or on a leased pool fails with `UNSUPPORTED_CAPABILITY`.
 
 #### `session`
@@ -197,15 +198,13 @@ mobile({ platform: 'ios', session: 'checkout' }); // default: e2e
   killed and leaves an open session behind, the next run on the same
   machine closes sessions of exactly that shape whose owner pid is gone. A
   session another machine named on a shared daemon is left alone.
-- From `@e2e-dev/mobile` 0.14.0, with the default `session` prefix, both
-  `e2e run` cleanup and `host.dispose()` fail with `ENGINE_FAILURE` if the local
+- With the default `session` prefix, both
+  `e2e run` cleanup and standalone disposal fail with `ENGINE_FAILURE` if the local
   daemon refuses to close a prepared session or the close times out. The error
   names each session whose close the daemon did not confirm.
   Run `npx agent-device close --session <name>` to release its device.
   With a custom prefix or a leased device, successful cleanup logs the name
   of each session whose close timed out.
-  In 0.13.1, if a warmed session with the default prefix stayed open,
-  `host.dispose()` failed and `e2e run` ignored the open session.
 
 #### `snapshot`
 
@@ -399,16 +398,19 @@ export default {
 
 #### Boot and prepare
 
-Devices boot in `prepare`, once per run and before the run's clock starts,
-so a cold boot on CI is never charged against `launchTimeout`.
+For each scheduled target, the runner's `prepare` step calls the engine's
+[`provision()` hook](/reference/engine#provision) to boot devices before
+the run's clock starts. A cold boot on CI does not count against
+`launchTimeout`. A launch on another target provisions its device during
+the test, within the test deadline.
 
-- On iOS, `prepare` starts the automation runner on every device.
-- `prepare` doesn't open the app; the test's `app.open()` launches it. Before
-  it, a screen read fails with `APP_NOT_OPEN`.
+- On iOS, `provision()` starts the automation runner on every device.
+- Call `app.open()` in the test to launch the app. A screen read before
+  that fails with `APP_NOT_OPEN`.
 - On a reused device, automatic video can show the previous foreground app
   until the app opens.
 - A device that cannot boot, or a runner that is busy, wedged, or past its
-  watchdog, ends the run in `prepare`.
+  watchdog, ends the run during initial provisioning.
 - A runner that does not start for another reason is logged and left to the
   first attempt.
 
@@ -447,8 +449,6 @@ timeout; the next attempt waits for them to finish.
 
 Use `app.open()` and `app.close()` to launch and quit the pinned app.
 Manage builds with `app.install()`, `app.uninstall()`, and `app.isInstalled()`.
-
-Available from `@e2e-dev/mobile` 0.14.0. Earlier releases use the `device` fixture for build management and closing apps.
 
 | Member | Returns |
 | --- | --- |
@@ -604,8 +604,6 @@ expect(await app.isInstalled('com.example.companion')).toBe(true);
 ### Screen
 
 Use `screen` for links, navigation, agent-device selectors, and the soft keyboard.
-
-Available from `@e2e-dev/mobile` 0.14.0. Earlier releases put selectors and keyboard controls on the `device` fixture.
 
 | Member | Returns |
 | --- | --- |
@@ -804,7 +802,7 @@ await expect.poll(() => screen.keyboard.isShown()).toBe(false);
 viewport(): Promise<ViewportSize>;
 ```
 
-From `@e2e-dev/mobile` 0.14.0, call `screen.viewport()` instead of `device.viewport()`. It returns `{ width, height }` in the coordinate space of screen taps, read fresh on each call. `ViewportSize` is exported from `@e2e-dev/mobile`.
+`screen.viewport()` returns `{ width, height }` in the coordinate space of screen taps, read fresh on each call. `ViewportSize` is exported from `@e2e-dev/mobile`.
 
 ```ts
 const { width, height } = await screen.viewport();
@@ -820,8 +818,6 @@ await screen.tapAt({ x: width / 2, y: height / 2 });
 Use `context` to read or change device state. `context.metadata` gives you
 the simulator UDID or Android serial (`deviceId`), name (`deviceName`), and
 agent-device session (`session`). Read the platform from `context.platform`.
-
-Available from `@e2e-dev/mobile` 0.14.0. Earlier releases put device methods on the `device` fixture.
 
 ```ts
 test('offline banner', { platforms: ['android'] }, async ({ app, screen, context }) => {

@@ -42,9 +42,6 @@ console.log(await context.screen.getByTestId('sale-price').textContent());
 
 #### `launch`
 
-Available from `@e2e-dev/core` 0.27.0. Earlier releases returned a `Host`
-whose `newSession()` opened a session.
-
 `launch(engine, options)` returns one context. A direct launch owns its
 engine. Pass a [prepared engine](#prepare) to reuse it across launches.
 The first launch of `web()` downloads a browser if needed.
@@ -87,12 +84,12 @@ TypeScript infers the allowed fields from the engine. Use
 `EngineOverridesOf<E>` from `@e2e-dev/core` to type a helper. Core omits
 properties set to `undefined` and rejects `undefined` entries in arrays.
 
-- [`@e2e-dev/web`](/reference/web#per-context-options) 0.18.0 accepts `viewport`, `locale`,
+- [`@e2e-dev/web`](/reference/web#per-context-options) accepts `viewport`, `locale`,
   `timezoneId` and, for local browsers, `dedicatedProcess`. Replay uses the
   effective settings. For example, setting the same viewport on `web()` or in
   `overrides` uses the same recordings. You can restore saved storage at a
   different viewport. Persistent browser contexts reject `locale` and `timezoneId`.
-- [`@e2e-dev/mobile`](/reference/mobile#device-option) 0.14.0 accepts `device` for a local device.
+- [`@e2e-dev/mobile`](/reference/mobile#device-option) accepts `device` for a local device.
 - `secrets`: values by name, 6 characters or more each, or functions that
   return one, as `config.secrets` takes them. Read one with
   [`secrets.get(name)`](#secrets). A value given here wins over an
@@ -199,15 +196,10 @@ await using context = await launch(web(), {
 });
 ```
 
-From `@e2e-dev/core` 0.27.0. Earlier releases took `onNotice(message)`
-instead, and had no app events or `error`.
-
 <a id="newsession" />
 <a id="create" />
 
 #### `prepare`
-
-Available from `@e2e-dev/core` 0.27.0.
 
 `prepare(engine, options?)` synchronously returns a `PreparedEngine`. The first
 `launch()` starts the engine. If startup fails, close the prepared engine and
@@ -260,8 +252,6 @@ await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
 
 ### Context
 
-Available from `@e2e-dev/core` 0.27.0.
-
 `launch()` returns a `Context<Engine>`. TypeScript infers
 the engine, so `launch(web())` gives you `context.cookies()` and
 `launch(mobile(...))` gives you `context.setLocale()`. Import `Context`
@@ -310,7 +300,7 @@ await cart.screen.getByText('View cart').waitFor();
 
 <a id="createagent" />
 
-From `@e2e-dev/core` 0.27.0, move `createAgent` options into `launch(engine, { agents })`
+Move `createAgent` options into `launch(engine, { agents })`
 and set `cache` on `launch`. Replace `act`'s `cacheKey` with a context `name`.
 
 <a id="sessionstate" />

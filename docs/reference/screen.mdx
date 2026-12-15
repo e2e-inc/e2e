@@ -451,7 +451,7 @@ await screen.navigate('https://example.com/login', { timeout: 60_000 }); // defa
 On [web](/reference/web#navigate), it
 waits for `DOMContentLoaded`, as does the initial navigation in `app.open()`.
 Images may still be loading. Use a locator to wait for the control you need.
-With `@e2e-dev/web` 0.18.0, pass [`waitUntil`](/reference/web#navigate) alongside `timeout` to wait for `load` or `networkidle`.
+On web, pass [`waitUntil`](/reference/web#navigate) alongside `timeout` to wait for `load` or `networkidle`.
 
 On a browser it opens the first tab if it was closed or never opened. It opens
 the app as [`app.open()`](/reference/app#open) does. On a device, a path

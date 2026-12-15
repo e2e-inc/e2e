@@ -175,7 +175,7 @@ the whole test.
 #### `screens`
 
 Returns physical windows, starting with the primary window if it is open,
-then the others in opening order. From `e2e` 0.27.0, a listed window keeps
+then the others in opening order. A listed window keeps
 its identity after a restart. The old window stays closed while
 `context.screen` follows the replacement. It does not wait for a screen to open. A listing the engine could
 not make is retried until the call times out, as it is for `waitForScreen`,
@@ -264,8 +264,6 @@ await reviewer.dispose(); // or let await using do it
 <a id="create" />
 
 ### `launch`
-
-Available from `e2e` 0.27.0.
 
 Request the `launch` fixture to add another user to a test. The test's
 `context` is the first user. To open a tab with the same cookies, use
@@ -522,7 +520,7 @@ await screen.keyboard.up('Shift');
   and the first listed screen point to the same tab, only `context.screen`
   follows the app across restarts.
 
-Use a screen for each tab. The web engine removed these APIs in 0.18.0.
+Use a screen for each tab.
 
 | Removed | Use |
 | --- | --- |

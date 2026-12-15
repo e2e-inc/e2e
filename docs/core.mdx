@@ -83,9 +83,6 @@ for (const sku of ['A-1001', 'B-2040']) {
 Run it with `node prices.ts`. Node.js runs a `.ts` file without a build
 step.
 
-From `@e2e-dev/core` 0.27.0, `launch` returns a context. Earlier releases
-returned a host whose `newSession()` opened one.
-
 On Node.js 24 or Bun, `await using` closes the context at the end of the
 block. On Node.js 22, call `dispose()` in a `finally` block.
 
@@ -120,11 +117,9 @@ await context.app.open();
 
 ### Share a browser
 
-Available from `@e2e-dev/core` 0.27.0.
-
 To drive two users in the same browser, pass the shared app to `prepare(web(), { app })` once.
 The first `launch()` starts Chromium. The second opens a separate browser
-context with its own storage. With `@e2e-dev/web` 0.18.0, you can also set
+context with its own storage. You can also set
 a different viewport for each user.
 
 ```ts

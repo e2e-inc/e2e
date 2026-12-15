@@ -476,7 +476,7 @@ export const test = base.extend<MobileFixtures>(); // types only
 
 - With no argument, `extend` refines only the types: it returns the same
   runtime `test`. The runner derives `app`, `screen` and `context` from
-  the engine's context type. From `e2e` 0.27.0, engines can also specialize
+  the engine's context type. Engines can also specialize
   the [`launch`](/reference/context#launch) overloads. Other refinements must
   stay compatible with the original fixture. Import fixture types from the
   engine package's main entry. Its `/engine` entry exports the automation types.
@@ -1073,7 +1073,7 @@ and Electron adds `app.evaluate()`.
 `screen.navigate()`, before its first screen read or action. See the
 [app migration table](/reference/app#migration) for calls removed in 0.27.0.
 
-From `e2e` 0.27.0, use `app`, `context`, and `screen` on all engines,
+Use `app`, `context`, and `screen` on all engines,
 including mobile. Engines no longer provide `browser`, `device`, `electron`
 or `desktop` fixtures. You can define those names with `test.extend()`.
 
@@ -1537,7 +1537,7 @@ export type SuiteFixtures = WorkerFixtures;
 | `agent` | Agent steps. Acquiring the built-in agent without a configured model is `MODEL_UNAVAILABLE`. |
 | `app` | The app under test: `open()` and `close()`. See [`app`](/reference/app). |
 | `screen` | Semantic queries and the actions on their matches, on the first screen of the test's context for the whole test. |
-| [`launch`](/reference/context#launch) | Open another named client, optionally on a different configured target. Available from `e2e` 0.27.0. |
+| [`launch`](/reference/context#launch) | Open another named client, optionally on a different configured target. |
 | `context` | The test's own [context](/reference/context): its `screen`, `agent`, and storage, and on an engine with tabs or windows, its other screens. |
 | `platform` | The target's platform label: `web`, `ios`, `android`, or an engine's own string. |
 | `request` | HTTP calls, each one a step. A path resolves against the app URL. |
@@ -1591,9 +1591,8 @@ export type PickEach<Worker, Names extends PropertyKey> = Worker extends unknown
 
 ### Function types
 
-From `e2e` 0.27.0, `SetupFn` preserves the test's fixture types, including
-the engine's `launch` signatures. Earlier versions intersected them with
-all of `SetupFixtures`.
+`SetupFn` preserves the test's fixture types, including
+the engine's `launch` signatures.
 
 ```ts
 export type TestFn<Fixtures = TestFixtures> = (fixtures: Fixtures) => void | Promise<void>;

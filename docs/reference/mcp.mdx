@@ -281,7 +281,7 @@ call {tool: "run_code", args: {code: "const rows = screen.getByRole('listitem');
 
 | Input | Does |
 | --- | --- |
-| `code` | The body of an async function. `screen`, `app`, `expect`, `credentials`, `secrets`, `services`, `console`, and `context` with the engine's members flat on it (`context.cookies()`, `context.setLocale()`) are in scope, in a session attached to a held test too. From `e2e` 0.27.0, access platform operations through `context`, `screen` and `app`. |
+| `code` | The body of an async function. `screen`, `app`, `expect`, `credentials`, `secrets`, `services`, `console`, and `context` with the engine's members flat on it (`context.cookies()`, `context.setLocale()`) are in scope, in a session attached to a held test too. |
 | `timeout` | Optional. How long each action, matcher, `screen.navigate()`, and `screen.back()` waits by default, in ms, 1 through 120000. |
 
 ```txt
@@ -798,7 +798,7 @@ On screen, closest to what the locator asked for:
   `expect`, `timeout`, `actionTimeout`, and `expect.timeout` as in a run.
   The session does not open the app URL or launch the pinned app first; the
   test opens the app itself.
-- **Multiple users.** From `e2e` 0.27.0, the test can
+- **Multiple users.** The test can
   [launch additional users](/reference/context#launch). MCP stays on the
   default user's screen. `close_session` closes all remaining clients.
   Run tests that need saved sessions with `e2e run`.

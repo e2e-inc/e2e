@@ -34,8 +34,7 @@ Return an engine from `defineEngine` to preserve its inferred types. The runner
 checks that resources from `provision()` are JSON-safe before sending them to workers.
 The engine holds only static facts and the lifecycle. Every operation is a
 member of the handle `runtime.launch()` returns, and what that handle declares is
-what the target can do while it is open. Contract v2 is available from `e2e`
-0.27.0.
+what the target can do while it is open.
 
 <Note>
 Import types and helpers from `@e2e-dev/core/engine` only; there is no internal
