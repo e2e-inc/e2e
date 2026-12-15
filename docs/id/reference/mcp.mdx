@@ -337,11 +337,16 @@ Test lines: 2, 1 failed.
   gunakan `return` untuk mengembalikan nilainya.
 - Baris yang berhasil, kecuali pembacaan, ditambahkan ke draf
   [`test_lines`](#test_lines) sesuai urutan eksekusi. Pembacaan adalah
-  pemanggilan pada `screen` atau locator yang menghasilkan nilai. Pemanggilan
-  pada `app` atau anggota engine pada `context` masuk ke draf apa pun nilai
-  baliknya. Jika pemanggilan menghasilkan objek seperti tab baru, draf
-  menambahkan baris `const` yang menamainya. Baris yang memberikan fungsi untuk
-  dipanggil server, seperti handler route, dicantumkan beserta teks fungsi dan
+  pemanggilan pada `screen` atau locator yang menghasilkan nilai, atau
+  `snapshot()` pada `app.logs`, `app.errors`, `logs` atau `errors` milik
+  layar, atau stream dari `watch()`. Setiap pemanggilan lain pada `app` atau
+  anggota engine pada `context` masuk ke draf apa pun nilai baliknya.
+  Pemanggilan yang tidak mengembalikan promise, seperti
+  `app.logs.subscribe()`, tidak menghasilkan baris, jadi tambahkan sendiri ke
+  tes. Langganan yang dibuat kode berakhir saat pemanggilan kembali. Jika
+  pemanggilan menghasilkan objek seperti tab baru, draf menambahkan baris
+  `const` yang menamainya. Baris yang memberikan fungsi untuk dipanggil
+  server, seperti handler route, dicantumkan beserta teks fungsi dan
   komentar: deklarasikan variabel yang digunakannya di dalam tes.
   `expect(value)` yang berhasil tidak menghasilkan baris.
 - Setiap aksi atau matcher pada `screen`, `screen.navigate()`, dan
@@ -787,7 +792,10 @@ Server MCP mencatat hasil yang sama jika masih terhubung.
 
 [`run_code`](#run_code) menggunakan anggota engine pada context tes yang
 ditahan, seperti kode di sesi biasa. Jadi, `activate()` pada jendela desktop
-mengubah jendela yang dibaca tes setelah dilanjutkan.
+mengubah jendela yang dibaca tes setelah dilanjutkan. `run_code` juga berbagi
+`app.logs` dan `app.errors` milik tes yang ditahan, sehingga kode Anda melihat
+entri yang dicatat sebelum jeda, dan tes melihat entri yang dicatat selama
+pemanggilan Anda setelah dilanjutkan. Tersedia mulai `e2e` 0.27.0.
 
 Laporan dan trace mencatat langkah tes itu sendiri. Log app dan pembaruan
 layar dari pemanggilan yang dilampirkan dapat muncul di trace jika diterima
