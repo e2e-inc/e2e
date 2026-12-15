@@ -1,16 +1,22 @@
 name: docs cherry-pick
 
 # Evaluates new commits on `main` that touch docs/ or the examples registry and
-# cherry-picks changes unrelated to unreleased package changes onto the
-# `docs-live` branch using `anthropics/claude-code-action`, then validates and
-# redeploys e2e.com. Commits tied to unreleased package changes are left on
-# `main` and ship when `release.yml` force-pushes `docs-live` to `main` on the
-# next release.
+# cherry-picks changes unrelated to unreleased package changes onto `docs-live`,
+# then validates and redeploys e2e.com. Commits tied to unreleased package
+# changes stay on `main` and ship when `release.yml` force-pushes `docs-live`
+# to `main` on the next release.
+#
+# Security boundary:
+# - `evaluate` runs `anthropics/claude-code-action` read-only with
+#   `contents: read` only, never executes `pnpm` or edits files, and emits only
+#   a validated list of candidate commit SHAs from `origin/main`.
+# - `apply` runs with `contents: write` in a separate job with no agent and
+#   deterministically cherry-picks only those reviewed `origin/main` SHAs,
+#   routing merge conflicts to draft PRs targeting `docs-live`.
 #
 # Triggered via `workflow_run` after `main-docs-pushed.yml` (claude-code-action
-# does not support `push` events directly), or manually via `workflow_dispatch`.
-# Needs either `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, plus
-# `VERCEL_DEPLOY_HOOK` to redeploy the site.
+# does not support `push` events directly), or via `workflow_dispatch` (manual
+# or dispatched by `release.yml` / backlog continuation).
 on:
   workflow_run:
     workflows: [main-docs-pushed]
@@ -22,7 +28,7 @@ on:
         required: false
         type: string
       dry-run:
-        description: 'Evaluate and cherry-pick locally without pushing to docs-live or redeploying'
+        description: 'Evaluate and apply locally without pushing to docs-live, opening conflict PRs, or redeploying'
         required: false
         type: boolean
         default: false
@@ -35,7 +41,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  cherry-pick:
+  evaluate:
     if: >-
       ${{
         github.event_name == 'workflow_dispatch'
@@ -48,25 +54,26 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:
-      contents: write
+      contents: read
       actions: read
     outputs:
-      pushed: ${{ steps.push.outputs.pushed }}
+      selected-shas: ${{ steps.select.outputs.selected-shas || '[]' }}
+      has-selected: ${{ steps.select.outputs.has-selected || 'false' }}
+      evaluated-sha: ${{ steps.plan.outputs.evaluated-sha }}
+      has-more: ${{ steps.plan.outputs.has-more || 'false' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
-
-      - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
+          persist-credentials: false
 
       - uses: ./.github/actions/node
         with:
           node-version: 26
-          cache: pnpm
 
       # Keep the sync helper outside the workspace so it comes from `main` even
-      # when `docs-live` predates it and never dirties `git status` during the run.
+      # when `docs-live` predates it and never dirties `git status`.
       - name: Stage sync scripts
         run: |
           rm -rf "$RUNNER_TEMP/docs-sync"
@@ -87,18 +94,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           rm -rf "$RUNNER_TEMP/docs-sync-checkpoint"
-          run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow docs-cherry-pick.yml --branch main --status success \
-            --limit 50 --json databaseId,event \
-            --jq '[.[] | select(.event == "workflow_run")][0].databaseId // empty')"
-          if [ -n "$run_id" ]; then
-            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name docs-sync-checkpoint --dir "$RUNNER_TEMP/docs-sync-checkpoint" 2>/dev/null || true
-          fi
+          for run_id in $(gh run list --repo "$GITHUB_REPOSITORY" --workflow docs-cherry-pick.yml --branch main --status success \
+            --limit 15 --json databaseId --jq '.[].databaseId'); do
+            if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name docs-sync-checkpoint --dir "$RUNNER_TEMP/docs-sync-checkpoint" 2>/dev/null; then
+              break
+            fi
+          done
 
-      - name: Plan cherry-pick candidates
+      - name: Plan bounded cherry-pick batch
         id: plan
         env:
           TARGET_SHA: ${{ github.sha }}
           CHECKPOINT_FILE: ${{ runner.temp }}/docs-sync-checkpoint/checkpoint.json
+          CANDIDATES_FILE: ${{ runner.temp }}/docs-sync-candidates.json
           COMMIT_SHA: ${{ inputs.commit }}
         run: node "$RUNNER_TEMP/docs-sync/cli.ts" plan
 
@@ -113,59 +121,128 @@ jobs:
             exit 1
           fi
 
-      - name: Install dependencies on docs-live
-        if: ${{ steps.plan.outputs.has-candidates == 'true' }}
-        run: pnpm install --frozen-lockfile
-
-      - name: Cherry-pick release-independent docs changes
+      - name: Classify candidate commits (read-only)
+        id: claude
         if: ${{ steps.plan.outputs.has-candidates == 'true' }}
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          allowed_bots: 'github-merge-queue[bot]'
+          allowed_bots: 'github-merge-queue[bot],github-actions[bot]'
           prompt: ${{ steps.plan.outputs.prompt }}
           claude_args: >-
             --permission-mode default
             --max-turns 30
-            --allowedTools "Read,Edit,Write,Glob,Grep,Bash(git status:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git cherry-pick:*),Bash(git checkout:*),Bash(git restore:*),Bash(git reset:*),Bash(git add:*),Bash(git commit:*),Bash(git rm:*),Bash(git rev-parse:*),Bash(git rev-list:*),Bash(pnpm docs:check),Bash(pnpm run docs:check),Bash(pnpm check:examples),Bash(pnpm run check:examples)"
-            --disallowedTools "WebFetch,WebSearch,Bash(git push:*)"
+            --json-schema '{"type":"object","properties":{"decisions":{"type":"array","items":{"type":"object","properties":{"sha":{"type":"string"},"action":{"type":"string","enum":["pick","skip"]},"reason":{"type":"string"}},"required":["sha","action","reason"]}}},"required":["decisions"]}'
+            --allowedTools "Read,Glob,Grep,Bash(git status:*),Bash(git log:*),Bash(git show:*),Bash(git diff:*),Bash(git ls-tree:*),Bash(git rev-parse:*),Bash(git rev-list:*)"
+            --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch"
 
-      - name: Verify cherry-picked commits
-        id: verify
+      - name: Validate selected commit SHAs
+        id: select
         if: ${{ steps.plan.outputs.has-candidates == 'true' }}
-        run: node "$RUNNER_TEMP/docs-sync/cli.ts" verify
+        env:
+          CANDIDATES_FILE: ${{ runner.temp }}/docs-sync-candidates.json
+          DECISIONS_JSON: ${{ steps.claude.outputs.structured_output }}
+        run: node "$RUNNER_TEMP/docs-sync/cli.ts" select
 
-      - name: Check docs on docs-live branch
-        if: ${{ steps.verify.outputs.has-commits == 'true' }}
+  apply:
+    needs: evaluate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    outputs:
+      pushed: ${{ steps.push.outputs.pushed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
+
+      - uses: ./.github/actions/node
+        with:
+          node-version: 26
+          cache: pnpm
+
+      - name: Stage sync scripts
         run: |
-          pnpm run docs:check
-          pnpm run check:examples
+          rm -rf "$RUNNER_TEMP/docs-sync"
+          cp -R scripts/docs-sync "$RUNNER_TEMP/docs-sync"
+          printf '{"type":"module"}\n' > "$RUNNER_TEMP/docs-sync/package.json"
+
+      - name: Check out docs-live branch
+        run: |
+          git fetch origin refs/heads/docs-live:refs/remotes/origin/docs-live
+          git checkout -B docs-live origin/docs-live
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+      - name: Install dependencies on docs-live
+        if: ${{ needs.evaluate.outputs.has-selected == 'true' }}
+        run: pnpm install --frozen-lockfile
+
+      - name: Deterministically apply selected commits
+        id: apply
+        if: ${{ needs.evaluate.outputs.has-selected == 'true' }}
+        env:
+          SELECTED_SHAS: ${{ needs.evaluate.outputs.selected-shas }}
+        run: node "$RUNNER_TEMP/docs-sync/cli.ts" apply
+
+      - name: Verify commit provenance and paths
+        id: verify
+        if: ${{ needs.evaluate.outputs.has-selected == 'true' }}
+        env:
+          EXPECTED_SHAS: ${{ needs.evaluate.outputs.selected-shas }}
+        run: node "$RUNNER_TEMP/docs-sync/cli.ts" verify
 
       - name: Push docs-live branch
         id: push
         if: ${{ steps.verify.outputs.has-commits == 'true' && inputs.dry-run != true }}
-        env:
-          # claude-code-action clears checkout auth and installs a GH_TOKEN helper when allowed_bots is set.
-          GH_TOKEN: ${{ github.token }}
         run: |
           git push origin HEAD:refs/heads/docs-live
           echo "pushed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Open draft PRs for conflicted cherry-picks
+        if: ${{ steps.apply.outputs.conflicted-shas != '' && steps.apply.outputs.conflicted-shas != '[]' && inputs.dry-run != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CONFLICTED_SHAS: ${{ steps.apply.outputs.conflicted-shas }}
+        run: |
+          for sha in $(jq -r '.[]' <<< "$CONFLICTED_SHAS"); do
+            short="${sha:0:12}"
+            branch="docs-sync/conflict-$short"
+            git push --force origin "refs/heads/$branch:refs/heads/$branch"
+            existing="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --base docs-live --state open --json number --jq 'length')"
+            if [ "$existing" = 0 ]; then
+              body_file="$RUNNER_TEMP/conflict-pr-$short.md"
+              {
+                printf 'Automatic cherry-pick of %s onto docs-live hit a merge conflict.\n\n' "$sha"
+                printf 'Resolve the conflict markers without pulling in unreleased changes, run pnpm run docs:check, and mark this PR ready to merge into docs-live.\n'
+              } > "$body_file"
+              gh pr create --draft --repo "$GITHUB_REPOSITORY" --base docs-live --head "$branch" \
+                --title "docs(sync): resolve cherry-pick conflict for $short" \
+                --body-file "$body_file"
+            fi
+          done
 
       # Record the docs-live baseline together with the last evaluated main
       # commit so a later run resumes cleanly on capped backlogs or rescans
       # from the new merge-base if a release moved docs-live.
       - name: Write evaluation checkpoint
-        if: ${{ github.event_name == 'workflow_run' }}
+        if: ${{ inputs.commit == '' && inputs.dry-run != true }}
         env:
-          EVALUATED_SHA: ${{ steps.plan.outputs.evaluated-sha }}
+          EVALUATED_SHA: ${{ needs.evaluate.outputs.evaluated-sha }}
           TARGET_SHA: ${{ github.sha }}
           CHECKPOINT_OUT_FILE: ${{ runner.temp }}/docs-sync-checkpoint-out/checkpoint.json
         run: node "$RUNNER_TEMP/docs-sync/cli.ts" checkpoint
 
       - name: Upload evaluation checkpoint
-        if: ${{ github.event_name == 'workflow_run' }}
+        if: ${{ inputs.commit == '' && inputs.dry-run != true }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docs-sync-checkpoint
@@ -173,9 +250,15 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      - name: Dispatch next batch when backlog remains
+        if: ${{ needs.evaluate.outputs.has-more == 'true' && inputs.commit == '' && inputs.dry-run != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run docs-cherry-pick.yml --repo "$GITHUB_REPOSITORY" --ref main
+
   site:
-    needs: cherry-pick
-    if: ${{ needs.cherry-pick.outputs.pushed == 'true' }}
+    needs: apply
+    if: ${{ needs.apply.outputs.pushed == 'true' }}
     permissions: {}
     uses: ./.github/workflows/site.yml
     secrets:
