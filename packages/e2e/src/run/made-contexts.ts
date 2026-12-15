@@ -193,6 +193,9 @@ export class MadeContexts {
         if (event.type === 'notice') notice?.(`context "${name}": ${event.message}`);
       },
     };
+    const onCleanup = (error: SerializedError) => {
+      if (guest.pending()) hosting.onLaunchCleanup(error);
+    };
     const opened = await launchSession(host, () => ({ testId: environment.attempt.testId, segments: ['context', key] }), {
       signal: host.signal,
       agent: environment.agent,
@@ -216,7 +219,7 @@ export class MadeContexts {
           ...(cache === undefined ? {} : { cache }),
         };
       },
-    }, hosting.onLaunchCleanup);
+    }, onCleanup);
     const finish = async () => {
       const errors = await opened.close();
       made.release();
@@ -234,7 +237,7 @@ export class MadeContexts {
       }
       return context;
     } catch (cause) {
-      for (const error of await finish()) hosting.onLaunchCleanup(error);
+      for (const error of await finish()) onCleanup(error);
       throw cause;
     }
   }

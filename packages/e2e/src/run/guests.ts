@@ -62,9 +62,7 @@ export class AttemptGuestSessions {
   /** The contexts' recorders, each filing into the attempt's record. */
   private readonly recorders: StepRecorder[] = [];
   /** Opening a context starts before the first await so teardown can cancel it. */
-  private readonly opening = new Set<AbortController>();
-  /** A cancelled opening may still be closing its session. */
-  private readonly unsettled = new Set<Promise<void>>();
+  private readonly opening = new Map<AbortController, Promise<void> | undefined>();
   private readonly videos: HeldVideo[] = [];
   /** The directories the contexts file into, emptied ones removed once the attempt settles. */
   private readonly dirs: string[] = [];
@@ -121,7 +119,7 @@ export class AttemptGuestSessions {
     this.taking = false;
     this.cancelOpenings();
     // A cancelled opening closes what it had opened by itself: the attempt only waits for that, so none of it runs into the next test.
-    await Promise.all([...this.sessions.map((session) => this.close(session)), ...[...this.unsettled].map((opening) => this.waitOut(opening))]);
+    await Promise.all([...this.sessions.map((session) => this.close(session)), ...[...this.opening].map(([controller, work]) => this.waitOut(controller, work))]);
     this.filing = false;
     for (const recorder of this.recorders) recorder.cutOff();
     const { sink } = this.artifacts;
@@ -171,13 +169,13 @@ export class AttemptGuestSessions {
   }
 
   private cancelOpenings(): void {
-    for (const opening of this.opening) opening.abort();
+    for (const opening of this.opening.keys()) opening.abort();
   }
 
   /** Register a context before it opens so teardown can cancel it and wait for cleanup. */
   session(made: GuestName) {
     const opening = new AbortController();
-    if (this.taking) this.opening.add(opening);
+    if (this.taking) this.opening.set(opening, undefined);
     else opening.abort();
     const report: SessionReport = {
       steps: (own) => {
@@ -190,9 +188,10 @@ export class AttemptGuestSessions {
     return {
       signal: opening.signal,
       report,
+      pending: () => this.opening.has(opening),
       take: (opened: GuestSession) => {
-        this.opening.delete(opening);
         if (!this.taking || opening.signal.aborted) return false;
+        this.opening.delete(opening);
         this.sessions.push({ opened, label: `the context "${made.name}" the test made with context.create()` });
         return true;
       },
@@ -203,19 +202,22 @@ export class AttemptGuestSessions {
       wait: (work: Promise<unknown>) => {
         // Only the caller should see the rejection.
         const settled = work.then(() => undefined, () => undefined);
-        this.unsettled.add(settled);
-        void settled.then(() => this.unsettled.delete(settled));
+        if (this.opening.has(opening)) this.opening.set(opening, settled);
+        void settled.then(() => this.opening.delete(opening));
       },
     };
   }
 
   /** Waits for an opening the attempt cancelled within the cleanup budget; one still closing past it is the attempt's cleanup failure. */
-  private waitOut(opening: Promise<void>): Promise<void> {
-    return withTimeout(opening, this.options.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', 'context.create() was cancelled when the test ended, and did not finish closing what it had opened')).catch(
-      (cause: unknown) => {
-        this.failures.push(classifyError(cause));
-      },
-    );
+  private async waitOut(controller: AbortController, work: Promise<void> | undefined): Promise<void> {
+    if (!work) return;
+    try {
+      await withTimeout(work, this.options.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', 'context.create() was cancelled when the test ended, and did not finish closing what it had opened'));
+    } catch (cause) {
+      // This timeout is final even if the handle later fails while other artifacts are uploading.
+      this.opening.delete(controller);
+      this.failures.push(classifyError(cause));
+    }
   }
 
   /**

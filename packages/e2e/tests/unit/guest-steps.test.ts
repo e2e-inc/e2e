@@ -260,12 +260,14 @@ describe('what an attempt offers the contexts a test makes', () => {
 
   it('gives a cancelled opening the cleanup budget, and names the call that outlasts it', async () => {
     const { guests } = attempt({ cleanupTimeout: 20 });
-    guests.session(made('late')).wait(new Promise<never>(() => undefined));
+    const late = guests.session(made('late'));
+    late.wait(new Promise<never>(() => undefined));
     // An opening that ended in time is not waited for again.
     guests.session(made('done')).wait(Promise.resolve());
     expect((await guests.settle('passed')).map((error) => [error.code, error.message])).toEqual([
       ['CLEANUP_TIMEOUT', 'context.create() was cancelled when the test ended, and did not finish closing what it had opened'],
     ]);
+    expect(late.pending()).toBe(false);
   });
 
   it('names a context that did not close in time by its name', async () => {
