@@ -783,6 +783,31 @@ test('retries a failed opening with the same name', async ({ launch }) => {
 `;
 
 describe('a retry after launch() failed', { timeout: 60_000 }, () => {
+  it('reserves the name when the engine started recording before client setup failed', async () => {
+    const fake = createFakeEngine({ video: true });
+    const engine = {
+      ...fake.engine,
+      replayProfile(overrides?: object) {
+        if (overrides) throw new Error('profile rejected');
+        return undefined;
+      },
+    };
+    const { outcome, project } = await runProject({
+      'tests/one.e2e.ts': `import { test, expect } from 'e2e';
+test('failed setup', async ({ launch }) => {
+  await expect(launch({ name: 'alice', overrides: { locale: 'invalid' } })).rejects.toThrow('profile rejected');
+  await expect(launch({ name: 'alice' })).rejects.toThrow('already used the name');
+});`,
+    }, { config: engineConfig(engine, { video: 'on', cache: 'read-write' }) });
+    try {
+      const attempt = resultByTitle(outcome, 'failed setup').attempts[0]!;
+      expect(attempt.status, JSON.stringify(attempt.error)).toBe('passed');
+      expect(attempt.artifacts.filter(({ actor, kind }) => actor === 'alice' && kind === 'video')).toHaveLength(1);
+    } finally {
+      project.cleanup();
+    }
+  });
+
   it('saves recordings and video only for the client that opened', async () => {
     const fake = createFakeEngine({
       video: true, scene,

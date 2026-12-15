@@ -102,6 +102,8 @@ export interface SessionHost extends Pick<SessionPlan, 'onEvent' | 'holdSecrets'
   readonly services: Readonly<Record<string, unknown>>;
   readonly resultsDir: string;
   readonly debug: DebugTrace;
+  /** An opened session can leave a video even if client setup fails. */
+  onSessionOpen?(): void;
   /** Aborts when the host closes or its caller cancels it. */
   readonly signal: AbortSignal;
 }
@@ -159,6 +161,7 @@ export async function launchSession(
       (cause) => recordFailure(cause, 'cleanup'),
     );
   } catch (cause) { return failed(cause); }
+  host.onSessionOpen?.();
   const opened = session;
   const closeOpened = () => engine.closeSession(opened, {
     video: video && { policy: video, keep: true },

@@ -77,11 +77,13 @@ export function createLaunch(environment: ClientEnvironment, hosting: Hosting): 
     const stem = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(name) ? `~${name}` : name;
     const made = { name, key: stem.endsWith('.') ? `${stem}~` : stem };
     const guest = hosting.guests.session(made, options.destination ? undefined : () => hosting.engine.retire());
-    const opening = openClient(environment, hosting, made, guest, options, () => names.delete(lower));
+    let sessionOpened = false;
+    const opening = openClient(environment, hosting, made, guest, options, () => { sessionOpened = true; });
     guest.wait(opening);
     try {
       return await opening;
     } catch (cause) {
+      if (!sessionOpened) names.delete(lower);
       guest.failed(cause);
       throw cause;
     }
@@ -92,7 +94,7 @@ export function createLaunch(environment: ClientEnvironment, hosting: Hosting): 
 async function openClient(
   environment: ClientEnvironment, hosting: Hosting, { name, key }: GuestName,
   guest: ReturnType<AttemptGuestSessions['session']>, options: ReturnType<typeof checkOptions>,
-  releaseName: () => void,
+  onSessionOpen: () => void,
 ): Promise<TestContext> {
   const { session, storage, overrides, destination } = options;
   const target = destination ?? environment.target;
@@ -138,7 +140,7 @@ async function openClient(
     const engine = dedicated?.engine ?? hosting.engine;
     opened = await launchSession({
       config, target, engine, debug: engine.debug, runId, resultsDir: outputLayout(config.output).results,
-      signal: interrupt, services: environment.services ?? {}, holdSecrets: hosting.guests.holdSecrets,
+      signal: interrupt, services: environment.services ?? {}, holdSecrets: hosting.guests.holdSecrets, onSessionOpen,
       onEvent: (event) => { if (event.type === 'notice') notice(event.message); },
     }, identify, {
       signal, parentBudget: environment.budget, agent: environment.agent, report: guest.report, overrides,
@@ -168,8 +170,6 @@ async function openClient(
     return context;
   } catch (cause) {
     for (const error of await finish()) onCleanup(error);
-    // Once a session opened, even a failed extension can have produced a video.
-    if (!opened) releaseName();
     throw cause;
   } finally {
     phase.removeEventListener('abort', cancel);

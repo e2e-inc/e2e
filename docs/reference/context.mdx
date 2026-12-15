@@ -305,8 +305,9 @@ test('approve login', { targets: ['web'] }, async ({ screen, launch }) => {
 - Use 1 to 64 ASCII letters, digits, `_`, `.` or `-` for `name`. Names made
   entirely of dots, `default` and `video` are reserved. Names are
   case-insensitive and unique across all targets in a test attempt, even
-  after [`dispose()`](#dispose). If the engine fails before opening the session,
-  you can retry with the same name.
+  after [`dispose()`](#dispose). You can retry with the same name only if
+  the engine failed before opening the session. An open session can leave
+  a recording even if client setup fails.
   Keep secrets out of names. The runner rejects a name containing a known secret.
 - On the same target, clients share the engine runtime. By default, local
   web clients share a browser with separate cookies and storage. A provider
