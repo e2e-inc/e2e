@@ -584,10 +584,11 @@ Yarn 1) ou `bunx e2e mcp`. Manualmente:
   </Tab>
 </Tabs>
 
-- **O plugin.** O [plugin do e2e](/coding-agents#install-the-skill) inclui o
-  servidor como `npx -y e2e@<version> mcp`, que roda a release do e2e que vem
-  com o plugin mesmo quando o projeto tem outra versão instalada. Sem o plugin,
-  registre o servidor no projeto. Com o plugin e o registro no projeto, o agente
+- **O plugin.** O [plugin do e2e](/coding-agents#install-the-skill) fixa a
+  versão da CLI que roda o servidor, independentemente da versão do plugin e
+  das dependências do seu projeto. O Claude Code roda a CLI em cache. O Codex
+  e o Cursor rodam `npx -y e2e@<version> mcp`. Sem o plugin, registre o
+  servidor no projeto. Com o plugin e o registro no projeto, o agente
   vê cada ferramenta duas vezes, então remova um dos dois.
 - **`Connection closed`.** Quando o cliente mostra essa mensagem e o comando
   falha em um terminal com `EBADDEVENGINES`, o `devEngines` do projeto fixa

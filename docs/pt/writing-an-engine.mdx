@@ -31,11 +31,12 @@ Não repita consultas nem rejeite várias correspondências.
 
 ## A estrutura de uma engine
 
-Retorne uma engine de `defineEngine`. Essa função valida a engine quando a
-configuração carrega. A engine em si guarda apenas fatos estáticos e o ciclo
-de vida; toda operação é um membro do handle que `worker.open()` retorna, e o
-que esse handle declara é o que o alvo consegue fazer enquanto o handle está
-aberto.
+Retorne uma engine de `defineEngine`. Essa função preserva os tipos inferidos da
+engine e verifica em tempo de compilação que os dados de worker do `prepare()`
+sobrevivem à conversão para JSON. A engine em si guarda apenas fatos estáticos e
+o ciclo de vida; toda operação é um membro do handle que `worker.open()`
+retorna, e o que esse handle declara é o que o alvo consegue fazer enquanto o
+handle está aberto.
 
 <Note>
 Importe tipos e funções auxiliares apenas de `@e2e-dev/core/engine`; não existe

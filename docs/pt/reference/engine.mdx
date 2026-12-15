@@ -24,10 +24,10 @@ Este esboço supõe um adaptador `connect` para a plataforma, cujas sessões tê
 um método `dispose`:
 
 ```ts title="src/index.ts"
-import { defineEngine, resolveExpression, type EngineHandle } from 'e2e/engine';
+import { defineEngine, resolveExpression, type Engine } from 'e2e/engine';
 import { connect } from './client.ts';
 
-export interface KioskEngine extends EngineHandle<undefined, 'kiosk'> {}
+export interface KioskEngine extends Engine<undefined, 'kiosk'> {}
 
 export function kiosk(options: { host: string }): KioskEngine {
   return defineEngine({
@@ -78,28 +78,23 @@ export default {
 
 ### defineEngine
 
-Valida uma engine, congela essa engine e retorna um handle marcado (branded).
-O que um alvo consegue fazer ainda não é conhecido: o runner lê isso de cada
-[handle de sessão](#enginesessionhandle) quando o handle abre.
+Retorna a engine sem alterações, com os tipos `WorkerData`, `Platform` e
+`Extension` inferidos, e verifica em tempo de compilação que os dados de worker
+do [`prepare`](#provision) sobrevivem à conversão para JSON. O que um alvo
+consegue fazer é lido de cada [handle de sessão](#enginesessionhandle) quando
+o handle abre.
 
 ```ts
-import { defineEngine, type EngineHandle } from 'e2e/engine';
+import { defineEngine, type Engine } from 'e2e/engine';
 
 export function defineEngine<
   WorkerData = undefined,
   Platform extends string = string,
   Extension extends AnyEngineExtension = EngineExtension<{}, {}, {}>,
->(engine: Engine<WorkerData, Platform, Extension>): EngineHandle<WorkerData, Platform, Extension>;
-
-export interface EngineHandle<
-  WorkerData = unknown,
-  Platform extends string = string,
-  Extension extends AnyEngineExtension = EngineExtension<{}, {}, {}>,
-> extends Engine<WorkerData, Platform, Extension> {}
+>(engine: Engine<WorkerData, Platform, Extension>): Engine<WorkerData, Platform, Extension>;
 ```
 
-Toda função da engine fica vinculada ao objeto de onde veio, então uma
-instância de classe é um corpo tão válido quanto um objeto literal.
+Tanto objetos literais quanto instâncias de classe funcionam diretamente.
 
 | Parâmetro | Tipos |
 | --- | --- |
@@ -112,24 +107,11 @@ explicitamente para nomear os seus próprios tipos, como a engine web faz:
 `defineEngine<WebWorkerData, 'web', WebExtension>(...)`.
 
 Retorne da factory uma interface própria, como `KioskEngine` faz acima. Assim,
-uma configuração que infere o próprio tipo nomeia o seu pacote. Um
-`EngineHandle` sozinho pode falhar com TS2883 em um projeto pnpm que define
-`declaration: true`. Para manter a plataforma literal na sua interface, dê a
-ela um parâmetro `Platform` com padrão `string`, como `MobileEngine`, e
-coloque o literal no tipo de retorno da factory.
-
-`defineEngine` lança `INVALID_CONFIG` quando a engine quebra uma destas
-regras:
-
-| Membro | Rejeitado quando |
-| --- | --- |
-| a engine | Não é um objeto. |
-| `name` | Ausente ou vazio. |
-| `version` | Ausente ou vazio. |
-| `platform` | Ausente ou vazio. |
-| `validate`, `doctor`, `prepare`, `start` | Não é uma função. |
-| uma operação, como `observe` ou `extend` | Declarada em um objeto literal. As operações são membros do handle que `worker.open()` retorna. |
-| qualquer outra chave de nível superior | Em um objeto literal, incluindo `app`: declare o app no alvo e verifique-o em `validate`. Uma ferramenta fica no agente ou em `extend().agentTools`. Os campos próprios de uma instância de classe não são verificados. |
+uma configuração que infere o próprio tipo nomeia o seu pacote. Uma `Engine`
+sozinha pode falhar com TS2883 em um projeto pnpm que define
+`declaration: true`. Para manter a plataforma literal na sua interface, dê a ela
+um parâmetro `Platform` com padrão `string`, como `MobileEngine`, e coloque o
+literal no tipo de retorno da factory.
 
 ### Engine
 
@@ -153,7 +135,7 @@ const empty = defineEngine({ name: 'empty', version: '1.0.0', platform: 'none' }
 | [`start`](#start) | método |
 
 ```ts
-export interface Engine<WorkerData = undefined, Platform extends string = string, Extension extends AnyEngineExtension = EngineExtension<{}, {}, {}>> {
+export interface Engine<WorkerData = unknown, Platform extends string = string, Extension extends AnyEngineExtension = EngineExtension<{}, {}, {}>> {
   readonly name: string;
   readonly version: string;
   readonly platform: Platform;

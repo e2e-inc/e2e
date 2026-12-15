@@ -405,9 +405,10 @@ permissions:
 ##### Plugins e registries de skills
 
 O plugin do e2e instala as skills `e2e` e `create-verification-skill` para
-todos os projetos, não o pacote npm. O repositório do e2e é um marketplace de plugins para Claude Code e
-Codex, e para o Grok Build, que lê os arquivos do Claude Code. O Cursor
-carrega o plugin da própria pasta de plugins locais.
+todos os projetos. O Claude Code instala a CLI do e2e, em uma versão fixada,
+no cache de plugins dele. As dependências do seu projeto não mudam. O Claude
+Code, o Codex e o Grok Build usam o repositório do e2e como marketplace. O
+Cursor carrega o plugin da própria pasta de plugins locais.
 
 <CodeGroup>
 ```bash Claude
@@ -440,9 +441,9 @@ cp -R "$repo/plugins/e2e" ~/.cursor/plugins/local/
   Cursor.
 - O plugin também adiciona o [servidor MCP](/reference/mcp#setup).
 
-A versão do plugin acompanha as releases do e2e. Para atualizá-lo, rode
-estes comandos e inicie uma nova sessão. No Cursor, rode de novo os comandos
-de instalação.
+O plugin e a CLI têm versões separadas. Para atualizar o plugin, rode estes
+comandos e inicie uma nova sessão. No Cursor, rode de novo os comandos de
+instalação.
 
 <CodeGroup>
 ```bash Claude
