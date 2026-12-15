@@ -42,9 +42,6 @@ console.log(await context.screen.getByTestId('sale-price').textContent());
 
 #### `launch`
 
-Disponível a partir do `@e2e-dev/core` 0.27.0. As releases anteriores
-retornavam um `Host` cujo `newSession()` abria uma sessão.
-
 Prepara uma engine, inicia um worker nela e retorna o primeiro contexto.
 A primeira inicialização de `web()` baixa um navegador.
 
@@ -184,14 +181,9 @@ await using context = await launch(web(), {
 });
 ```
 
-A partir do `@e2e-dev/core` 0.27.0. As releases anteriores aceitavam
-`onNotice(message)` em vez disso, e não tinham eventos do app nem `error`.
-
 <a id="secret" />
 
 #### `secrets`
-
-Disponível a partir do `@e2e-dev/core` 0.27.0.
 
 `secrets.get(name)` retorna a referência de um segredo passado para `launch`,
 para `fill`, `app.basicAuth` ou os parâmetros de um agente. Um passo que
@@ -204,8 +196,6 @@ await context.screen.getByLabel('Password').fill(secrets.get('SHOP_PASSWORD'));
 ```
 
 ### Contexto
-
-Disponível a partir do `@e2e-dev/core` 0.27.0.
 
 `launch()` e `create()` retornam um `Context<Engine>`. O TypeScript infere a
 engine, então `launch(web())` oferece `context.cookies()` e
@@ -260,9 +250,8 @@ await cart.screen.getByText('View cart').waitFor();
 
 <a id="createagent" />
 
-A partir do `@e2e-dev/core` 0.27.0, mova as opções de `createAgent` para
-`launch({ agents })` e defina `cache` em `launch`. Troque, em `act`, o
-`cacheKey` por um `name` de contexto.
+Mova as opções de `createAgent` para `launch({ agents })` e defina `cache` em
+`launch`. Troque, em `act`, o `cacheKey` por um `name` de contexto.
 
 <a id="sessionstate" />
 <a id="savestate" />
@@ -283,17 +272,16 @@ storage em um navegador.
 `set` substitui todo o armazenamento pelo que `get()` retornou, e `clear` o
 esvazia. Abra o app de novo com `app.open()` depois de qualquer um dos dois. O
 blob contém credenciais em texto puro: mantenha-o fora de logs e do controle de
-versão. Restaurado no mesmo processo, o mesmo objeto `Blob` que `get()`
-retornou tem ocultados os valores dos segredos do contexto que o leu, e é
-recusado com `SESSION_MISMATCH` por um contexto de outra engine, outra versão
-de engine ou outro app, e com `SESSION_EXPIRED` quando o armazenamento que ele
-contém expira. Uma cópia (`blob.slice()`, `new Blob([blob])`) ou bytes lidos do
-disco não trazem nada disso, então configure os segredos no contexto que
-restaura. Um blob que não contém nenhum armazenamento escrito pela engine é
-recusado com `SESSION_INVALID`. Em `web()`, esse erro mantém intactas as abas
-abertas e o armazenamento delas. Disponível a partir do `@e2e-dev/web` 0.18.0.
-Uma engine sem armazenamento para ler, como `mobile()`, lança
-`UNSUPPORTED_CAPABILITY` em `get` e `set`.
+versão. Restaurado no mesmo processo, o mesmo objeto `Blob` que `get()` retornou
+tem ocultados os valores dos segredos do contexto que o leu, e é recusado com
+`SESSION_MISMATCH` por um contexto de outra engine, outra versão de engine ou
+outro app, e com `SESSION_EXPIRED` quando o armazenamento que ele contém expira.
+Uma cópia (`blob.slice()`, `new Blob([blob])`) ou bytes lidos do disco não
+trazem nada disso, então configure os segredos no contexto que restaura. Um blob
+que não contém nenhum armazenamento escrito pela engine é recusado com
+`SESSION_INVALID`. Em `web()`, esse erro mantém intactas as abas abertas e o
+armazenamento delas. Uma engine sem armazenamento para ler, como `mobile()`,
+lança `UNSUPPORTED_CAPABILITY` em `get` e `set`.
 
 ```ts
 const storage = await context.storage.get();

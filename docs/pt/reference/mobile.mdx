@@ -149,8 +149,7 @@ mobile({ platform: 'ios', device: ['iPhone 17', 'iPhone 17 Pro'] });
   libera todas as reservas em até 30 segundos. O erro nomeia cada reserva que
   não conseguiu liberar e cada sessão cujo fechamento não terminou; uma sessão
   cujo fechamento foi recusado só é nomeada quando `DeviceProvider.release()`
-  também falhou. (Disponível a partir do `@e2e-dev/mobile` 0.14.0; as releases
-  anteriores só registravam esses nomes no log.)
+  também falhou.
 - `context.closeApp()` encerra a sessão do agent-device, então outra sessão pode
   ficar com o dispositivo.
 - Dois workers nunca controlam o mesmo dispositivo, desde que cada entrada de
@@ -189,15 +188,15 @@ mobile({ platform: 'ios', session: 'checkout' }); // default: e2e
   execução na mesma máquina fecha as sessões exatamente nesse formato cujo pid
   dono não existe mais. Uma sessão que outra máquina nomeou em um daemon
   compartilhado fica intocada.
-- A partir do `@e2e-dev/mobile` 0.14.0, com o prefixo padrão de `session`, a
-  limpeza de `e2e run` e `host.close()` falham com `ENGINE_FAILURE` se o daemon
-  local recusar fechar uma sessão preparada ou se o fechamento estourar o tempo
-  limite. O erro nomeia cada sessão cujo fechamento o daemon não confirmou.
-  Rode `npx agent-device close --session <name>` para liberar o dispositivo
-  dela. Com um prefixo personalizado ou um dispositivo reservado, uma limpeza
-  bem-sucedida registra no log o nome de cada sessão cujo fechamento estourou o
-  tempo limite. Na 0.13.1, se uma sessão aquecida com o prefixo padrão ficasse
-  aberta, `host.close()` falhava e `e2e run` ignorava a sessão aberta.
+- Com o prefixo padrão de `session`, a limpeza de `e2e run` e `host.close()`
+  falham com `ENGINE_FAILURE` se o daemon local recusar fechar uma sessão
+  preparada ou se o fechamento estourar o tempo limite. O erro nomeia cada
+  sessão cujo fechamento o daemon não confirmou. Rode
+  `npx agent-device close --session <name>` para liberar o dispositivo dela. Com
+  um prefixo personalizado ou um dispositivo reservado, uma limpeza bem-sucedida
+  registra no log o nome de cada sessão cujo fechamento estourou o tempo limite.
+  Na 0.13.1, se uma sessão aquecida com o prefixo padrão ficasse aberta,
+  `host.close()` falhava e `e2e run` ignorava a sessão aberta.
 
 #### `snapshot`
 
@@ -252,8 +251,7 @@ aparecer ou de se mover. Aumente o valor para transições mais lentas.
   restante. Em uma mesma chamada de `screen.scrollUntilVisible()`, o primeiro
   gesto usa esse orçamento e os gestos seguintes o limitam a 500 ms. A
   verificação do alvo conta para a espera. Os toques seguintes continuam
-  usando `transition`. Disponível a partir do `@e2e-dev/mobile` 0.14.0 e do
-  `e2e` 0.27.0. As versões anteriores usavam o orçamento inteiro em cada gesto.
+  usando `transition`.
 
 Se o controle mudar durante a espera, a ação volta a encontrá-lo dentro do
 próprio tempo limite antes de agir.
@@ -287,8 +285,7 @@ indicador enquanto a gravação é encerrada. Ela roda em toda tentativa gravada
 dessa forma, inclusive uma cujo vídeo
 [`retain-on-failure`](/reference/config#video) depois descarta, e conta para o
 `cleanupTimeout` da tentativa. A gravação própria de um provedor de
-dispositivos ignora essa opção. O padrão `false` vale a partir do
-`@e2e-dev/mobile` 0.14.0: versões anteriores usam `true` como padrão.
+dispositivos ignora essa opção.
 
 #### O app em teste
 
@@ -323,7 +320,7 @@ export default {
 | --- | --- |
 | `INVALID_CONFIG` | Ao carregar a configuração: nenhum `app.bundleId` e nenhum `app.appPath`; um `app.url` (ainda não suportado); um link em `bundleId` (um teste abre um link com `context.openLink`); um nome de permissão desconhecido; um argumento de inicialização da Apple como `AppleLocale`, ou um item de lista que `am start` não consegue transportar, em um objeto em um alvo Android. |
 | `UNSUPPORTED_CAPABILITY` | `app.open()`, `app.restart()` ou `app.clearState()` antes de instalar um build em um alvo sem `app.bundleId`. Em um iPhone físico, `app.clearState()` e as inicializações que definem permissões falham antes de verificar se o app está instalado. |
-| `TEST_SETUP_FAILED` | `app.open()`, `app.restart()` ou `app.clearState()` quando o dispositivo informa que o app fixado não está instalado. Isso inclui um bundle id com pontos que não está instalado, em uma nova inicialização sem permissões em um iPhone físico, e em um simulador iOS ao limpar o estado ou definir permissões. Disponível a partir do `@e2e-dev/mobile` 0.14.0. As releases anteriores informam `ENGINE_FAILURE`. |
+| `TEST_SETUP_FAILED` | `app.open()`, `app.restart()` ou `app.clearState()` quando o dispositivo informa que o app fixado não está instalado. Isso inclui um bundle id com pontos que não está instalado, em uma nova inicialização sem permissões em um iPhone físico, e em um simulador iOS ao limpar o estado ou definir permissões. |
 | `ENGINE_FAILURE` | Em um simulador iOS, `app.open()` e `app.restart()` iniciam um bundle id com pontos sem verificar a instalação quando não há permissões a definir. A inicialização falha se o app não estiver instalado. |
 
 #### Argumentos de inicialização e permissões
@@ -409,10 +406,9 @@ contagem de tempo da execução começar, então um boot a frio na CI nunca cont
 para o `launchTimeout`.
 
 - No iOS, `prepare` inicia o runner de automação em cada dispositivo.
-- A partir do `@e2e-dev/mobile` 0.14.0, `prepare` não abre o app e o primeiro
-  `app.open()` o inicia; as releases anteriores abrem o app fixado uma vez por
-  dispositivo. Antes desse primeiro `app.open()`, uma leitura da tela falha
-  com `APP_NOT_OPEN` no iOS e lê o que estiver na tela no Android.
+- `prepare` não abre o app e o primeiro `app.open()` o inicia. Antes desse
+  primeiro `app.open()`, uma leitura da tela falha com `APP_NOT_OPEN` no iOS e
+  lê o que estiver na tela no Android.
 - Em um dispositivo reutilizado, o vídeo automático pode mostrar o app
   anterior em primeiro plano até `app.open()` rodar.
 - Um dispositivo que não consegue fazer o boot, ou um runner ocupado, travado
@@ -456,12 +452,10 @@ próxima tentativa espera que eles terminem.
 
 O `context` de um alvo de dispositivo concentra o gerenciamento determinístico
 do dispositivo. Um teste chama esses métodos diretamente para preparar ou
-verificar o estado do dispositivo. Disponível a partir do `@e2e-dev/mobile`
-0.14.0: as releases anteriores têm esses métodos na fixture `device`, que
-continua funcionando, obsoleta, com os mesmos membros. `context.metadata`
-identifica o dispositivo: `{ deviceId, deviceName, session }`, um UDID de
-simulador ou serial Android, o nome dele e a sessão do agent-device dele. A
-plataforma é `context.platform`.
+verificar o estado do dispositivo (a fixture `device`, obsoleta, mantém os
+mesmos membros). `context.metadata` identifica o dispositivo:
+`{ deviceId, deviceName, session }`, um UDID de simulador ou serial Android, o
+nome dele e a sessão do agent-device dele. A plataforma é `context.platform`.
 
 ```ts
 test('offline banner', { platforms: ['android'] }, async ({ app, screen, context }) => {
@@ -680,8 +674,6 @@ await context.setAppearance('dark');
 ```
 
 #### `setLocale`
-
-Disponível a partir do `@e2e-dev/mobile` 0.14.0.
 
 ```ts
 setLocale(locale: string): Promise<void>;
@@ -1383,8 +1375,8 @@ engine declara dão ao agente:
   e `dismiss_keyboard`.
 - As ferramentas de pixels `screenshot`, `tap_at`, `hover_at` (só sobre um
   controle listado), `drag_at` (só entre dois controles listados diferentes),
-  `swipe_at` (entre dois pontos sem nó, gravado e reproduzido, disponível a
-  partir do `e2e` 0.27.0), `type_at` e `press_at`. Ações de ponto podem tocar controles ausentes da
+  `swipe_at` (entre dois pontos sem nó, gravado e reproduzido), `type_at` e
+  `press_at`. Ações de ponto podem tocar controles ausentes da
   árvore de acessibilidade.
 - `type_secret`, que preenche apenas um segredo que o passo declara.
 

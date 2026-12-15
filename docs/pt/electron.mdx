@@ -138,9 +138,6 @@ de uma [fixture](/fixtures).
 
 ## Trabalhe com várias janelas
 
-Disponível a partir do `e2e` 0.27.0 com o `@e2e-dev/electron` 0.2.0: as
-releases anteriores leem a janela ativa por `screen`.
-
 Cada janela é uma tela do [`context`](/reference/context) do teste.
 `screen` é a primeira janela durante todo o teste.
 `context.waitForScreen()` roda o passo que abre outra janela e a retorna como
@@ -259,7 +256,6 @@ await context.mouse.move(0, 0);
 
 No macOS, `context.menu` lê e clica na barra de menus do app com os menus
 fechados, então nada abre na tela e o app pode ficar em segundo plano.
-Disponível a partir do `@e2e-dev/electron` 0.2.0.
 
 ```ts
 await context.menu.click(['File', 'Save']);

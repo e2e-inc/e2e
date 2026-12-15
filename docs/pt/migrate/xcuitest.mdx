@@ -10,7 +10,7 @@ export const migrationPrompt = `Migre a suíte XCUITest deste projeto para o e2e
 1. Leia o guia de migração acima. Ele mapeia a configuração de testes do Xcode, o \`XCUIApplication\`, as consultas de elementos, os gestos e as chamadas de \`XCTAssert\` para o e2e, e lista o que o e2e ainda não tem. O guia mobile cobre simuladores, iPhones físicos e builds do app.
 2. Os testes do e2e rodam no Node, em TypeScript. Se o projeto não tiver \`package.json\`, crie o projeto de testes em uma pasta \`e2e/\` ao lado do \`.xcodeproj\` ou do \`.xcworkspace\`.
 3. Se o projeto de testes não tiver uma configuração do e2e (\`e2e.config.ts\`, \`.mts\`, \`.js\` ou \`.mjs\`), rode \`npx e2e init --yes --engine mobile\` (ou o equivalente em pnpm ou bun) nele. Ele escreve uma configuração mobile com um alvo iOS e um teste de exemplo contra o app Settings, e ainda não instala nada. Reescreva \`tests/example.e2e.ts\` para o seu app ou apague esse arquivo.
-4. Leia a skill do e2e (\`npx e2e guide\` a exibe, \`npx e2e guide <topic>\` exibe um tópico) e siga-a em todos os passos abaixo.
+4. Leia a skill do e2e (\`.agents/skills/e2e/SKILL.md\`, \`.claude/skills/e2e/SKILL.md\` ou \`node_modules/e2e/skills/e2e/SKILL.md\`; se nenhum deles existir ainda, rode \`npx skills add e2e-inc/e2e\` ou instale as dependências primeiro) e siga-a em todos os passos abaixo.
 5. Se você rodou o init, me pergunte qual modelo usar nos passos do agente: uma assinatura do ChatGPT, GitHub Copilot, OpenCode Console ou SuperGrok, uma chave de API ou um modelo local. Configure o modelo com o pacote do provedor dele. Se o modelo exigir login, me passe o comando \`npx e2e login\` e espere até eu confirmar.
 6. Porte o scheme e o test plan do Xcode para o \`e2e.config.ts\`: \`mobile({ platform: 'ios', device })\` e \`app: { bundleId, appPath, launchArguments, permissions }\`, a partir do \`PRODUCT_BUNDLE_IDENTIFIER\` e da configuração de testes. Mova senhas e tokens para \`credentials\` ou \`secrets\`.
 7. Instale as dependências, depois rode \`npx e2e doctor\` (e2e 0.23.0 ou mais recente) e corrija o que ele apontar.
@@ -32,7 +32,7 @@ enquanto você move uma classe de teste por vez.
 
 </SetupPrompt>
 
-Para uma migração que se estende por várias sessões, a [skill `migrate-to-e2e`](/migrate#let-an-agent-migrate-the-suite) registra o que foi movido em um arquivo de progresso e mantém o target do XCUITest rodando até você aposentar cada teste.
+Para uma migração que se estende por várias sessões, instale a [skill `e2e`](/migrate#let-an-agent-migrate-the-suite) para que o seu agente continue portando uma fatia por vez enquanto a suíte antiga continua verde.
 
 ## Porte a configuração
 

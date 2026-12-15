@@ -120,7 +120,7 @@ await context.openApp('com.example.app', { relaunch: true, permissions: { camera
 `context.setLocale` define o idioma e a região do dispositivo em um simulador
 iOS ou em um dispositivo Android, e o e2e restaura os anteriores quando o
 teste termina. Chame esse método antes de `app.open()`, já que um app iOS lê a
-localidade quando é iniciado. Disponível a partir do `@e2e-dev/mobile` 0.14.0.
+localidade quando é iniciado.
 
 ```ts
 test('opens Settings in French', async ({ app, screen, context }) => {
@@ -749,28 +749,24 @@ conecta a um daemon local (em `client.stateDir`, ou no diretório de estado
 padrão do agent-device quando `stateDir` é omitido). O worker nunca inicia o
 daemon de um provedor: adicione `agent-device` na versão da engine como
 dependência e chame `ensureDaemon(stateDir ? { stateDir } : undefined)` antes
-de `acquire` retornar, como `agentDeviceLeases()` faz. Disponível a partir do
-`@e2e-dev/mobile` 0.14.0.
+de `acquire` retornar, como `agentDeviceLeases()` faz.
 
 **`daemon.baseUrl`** precisa ser https, ou http em um endereço de loopback. Um
 worker recusa http simples para outro host, então o token do daemon nunca
 atravessa a rede sem criptografia. Acesse um daemon remoto por https, por um
 túnel SSH ou pelo Tailscale Serve, ou defina
 `AGENT_DEVICE_ALLOW_INSECURE_TRANSPORT=1` para permitir http simples.
-Disponível a partir do `@e2e-dev/mobile` 0.14.0.
 
 **`record`** é opcional. Quando uma tentativa grava vídeo, o worker o chama em
-vez da gravação de tela do agent-device. O worker pode ser outro processo,
-então `record` recebe somente os campos da reserva, não o estado que
-`acquire` guardou. Ele retorna um `ProviderRecording` cujo `stop` ou escreve
-um arquivo no diretório que recebe e retorna `{ file }`, mantido como
-`video/<file>`, ou retorna
-`{ url, mediaType }` para uma gravação que o serviço mantém, para a qual o
-relatório aponta um link. Um `record` que falha faz falhar a inicialização da
+vez da gravação de tela do agent-device. O worker pode ser outro processo, então
+`record` recebe somente os campos da reserva, não o estado que `acquire`
+guardou. Ele retorna um `ProviderRecording` cujo `stop` ou escreve um arquivo no
+diretório que recebe e retorna `{ file }`, mantido como `video/<file>`, ou
+retorna `{ url, mediaType }` para uma gravação que o serviço mantém, para a qual
+o relatório aponta um link. Um `record` que falha faz falhar a inicialização da
 tentativa. Um `stop` que falha é tentado mais uma vez quando a tentativa
 termina. Importe `ProviderRecording` e `ProviderRecordContext` de
-`@e2e-dev/mobile`. Disponível a partir do `@e2e-dev/mobile` 0.14.0; versões
-anteriores os exportavam de `e2e/engine`.
+`@e2e-dev/mobile`.
 </Accordion>
 
 <Accordion title="Exemplo: um provedor para uma API de sessões">
@@ -948,8 +944,7 @@ use uma fixture de escopo de teste com [`auto: true`](/fixtures#run-a-fixture-fo
 para instalá-lo antes de `app.open()`. Chame `context.installApp(path)` só uma
 vez por dispositivo e guarde cada `context.metadata.deviceId` depois de uma
 instalação bem-sucedida. Omita o caminho se o alvo definir [`app.appPath`](#point-at-your-app).
-Disponível a partir do `@e2e-dev/mobile` 0.14.0. Versões anteriores informam
-`ENGINE_FAILURE`, assim como [algumas inicializações no iOS](/reference/mobile#the-app-under-test).
+([Algumas inicializações no iOS](/reference/mobile#the-app-under-test) ainda informam `ENGINE_FAILURE`.)
 
 **`context.installApp()` não consegue detectar o pacote Android.** Se o
 agent-device não conseguir ler o manifest do APK, defina `app.bundleId`

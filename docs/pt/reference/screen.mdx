@@ -797,8 +797,6 @@ Next: e2e run --step next to resume the test, or e2e run --step stop to end the 
 | [`screen.keyboard.press`](#screen-keyboard-press) | `Promise<void>` |
 | [`screen.keyboard.dismiss`](#screen-keyboard-dismiss) | `Promise<void>` |
 
-Disponível a partir do `e2e` 0.27.0.
-
 `screen.keyboard` envia teclas para esta tela, para o que estiver com o foco
 nela. `type` e `press` funcionam em toda engine com teclado, e cada chamada é
 um passo registrado. Prefira [`locator.fill`](#fill) e
@@ -1106,7 +1104,7 @@ partir de zero).
 | Lança | Quando |
 | --- | --- |
 | `INVALID_ARGUMENT` | Mais de uma opção por chamada: um array, ou um objeto com mais de uma dessas chaves. Também um `index` negativo ou fracionário. Lançado antes de a engine agir. |
-| `ACTION_FAILED` | Na web, o select ainda não tem uma opção correspondente quando o tempo limite acaba. O erro nomeia o rótulo, o valor ou o índice que falta. Disponível a partir do `@e2e-dev/web` 0.18.0. Versões anteriores diziam que o select não ficou acionável. |
+| `ACTION_FAILED` | Na web, o select ainda não tem uma opção correspondente quando o tempo limite acaba. O erro nomeia o rótulo, o valor ou o índice que falta. |
 
 #### `focus`
 

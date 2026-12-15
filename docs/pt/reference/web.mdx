@@ -328,9 +328,6 @@ web({ headers: { 'x-preview-token': process.env.PREVIEW_TOKEN ?? '' } });
 
 #### `basicAuth`
 
-Disponível a partir do `@e2e-dev/web` 0.18.0, no `app` do alvo. Versões
-anteriores aceitam `web({ basicAuth })`, que agora é `INVALID_CONFIG`.
-
 Autenticação HTTP básica, declarada como o
 [`app.basicAuth`](/reference/config#basicauth) do alvo. O navegador responde a
 um desafio `401` da origem do app com essas credenciais. Um desafio de
@@ -492,9 +489,6 @@ export type WebInitScript = string | { readonly path: string } | (() => unknown)
 
 ### Membros da tela
 
-Disponível a partir do `@e2e-dev/web` 0.18.0. Versões anteriores têm
-`locator` e `frameLocator` na fixture `browser`, agindo na aba ativa.
-
 Um alvo web adiciona `locator` e `frameLocator` a `screen` e à tela de cada
 aba. Cada um constrói um localizador nessa tela sem tocar na página: o passo
 é a ação ou a asserção sobre o localizador. A tela de uma aba também tem
@@ -521,8 +515,7 @@ const conditions = screen.locator(
   `screen` entram. Veja [Shadow DOM](#shadow-dom).
 
 Passe `within` para rodar o seletor dentro de outro localizador, como faz o
-`within.locator(selector)` do Playwright. Disponível a partir do `e2e` 0.27.0
-e do `@e2e-dev/web` 0.18.0:
+`within.locator(selector)` do Playwright:
 
 ```ts
 const row = screen.getByRole('row', { name: /Ada Lovelace/ });
@@ -609,10 +602,8 @@ Os erros são os mesmos na página e dentro de um frame:
 O `context` de um alvo web é o navegador inteiro, mostrando uma aba ativa. Os
 membros dele concentram o trabalho exclusivo do navegador: rotas, diálogos,
 downloads, cookies e código que roda na página. Para navegação, interações e
-verificações, use `screen`, `app` e `expect`. Disponível a partir do
-`@e2e-dev/web` 0.18.0: versões anteriores têm esses membros na fixture
-`browser`, que continua funcionando, obsoleta, com os mesmos membros e com
-`name` e `version`.
+verificações, use `screen`, `app` e `expect`. A fixture obsoleta `browser`
+tem os mesmos membros, mais `name` e `version`.
 
 - O que lê ou age sobre uma página age na aba ativa: `goto`, `reload`,
   `back`, `forward`, `url`, `title`, `waitForURL`, `evaluate`, `keyboard`,
@@ -744,8 +735,7 @@ await context.back({ timeout: 10_000 });
 ```
 
 Quando a aba não tem página naquela direção, `back`, `forward`, `app.back()`
-e o `back` do agente falham e ficam na URL atual. Disponível a partir do
-`@e2e-dev/web` 0.18.0. Versões anteriores resolvem sem sair do lugar.
+e o `back` do agente falham e ficam na URL atual.
 
 No Chromium e no WebKit, uma aba nova mantém `about:blank` no histórico, então
 `back` a partir da primeira página carregada vai para lá em vez de falhar. O
@@ -1256,9 +1246,6 @@ export type DialogHandler = 'accept' | 'dismiss' | ((dialog: Dialog) => void | P
 
 #### Abas
 
-Disponível a partir do `@e2e-dev/web` 0.18.0 com o `e2e` 0.27.0: nas releases
-anteriores, `screen` segue a aba ativa.
-
 Cada aba é uma tela do [`context`](/reference/context) do teste. `screen` é a
 primeira aba durante o teste inteiro, e
 [`context.waitForScreen()`](/reference/context#waitforscreen) retorna uma aba
@@ -1288,12 +1275,12 @@ ativa ou, quando essa aba de origem também já fechou, a aba aberta que ficou
 ativa mais recentemente.
 
 `tabs()`, `waitForPopup()`, `newTab()` e `BrowserTab` existem só na fixture
-obsoleta `browser`, não em `context`, e estão obsoletos a partir do
-`@e2e-dev/web` 0.18.0: use [`context.screens()`](/reference/context#screens),
+obsoleta `browser`, não em `context`: use
+[`context.screens()`](/reference/context#screens),
 [`context.waitForScreen()`](/reference/context#waitforscreen) e
 [`context.newScreen()`](/reference/context#newscreen), e `activate()` em uma
-tela para torná-la a aba ativa. Serão removidos não antes de
-7 de junho de 2027. Eles mudam a aba ativa:
+tela para torná-la a aba ativa. Serão removidos não antes de 7 de junho de 2027.
+Eles mudam a aba ativa:
 
 ```ts
 const popup = await browser.waitForPopup(() =>
@@ -1788,9 +1775,7 @@ serviço encerrá-los.
 - Todos os slots de worker reservam seus navegadores em paralelo na
   inicialização; se algum slot falhar, a execução é abortada antes de os
   testes começarem e libera o resto. Essa liberação tem 30 segundos, e o erro
-  nomeia cada reserva que não conseguiu liberar. (Disponível a partir do
-  `@e2e-dev/web` 0.18.0; versões anteriores deixavam as falhas de liberação
-  fora do erro.)
+  nomeia cada reserva que não conseguiu liberar.
 - As reservas são liberadas depois que o último worker sai (dentro de
   `cleanupTimeout`), mesmo em falhas ou com Ctrl-C.
 - Se o navegador de um worker cair no meio da execução, o worker reserva um
@@ -1861,8 +1846,7 @@ export type ProviderRecordingResult =
   | { readonly url: string; readonly mediaType: string };
 ```
 
-Importe esses tipos de `@e2e-dev/web`. Disponível a partir do
-`@e2e-dev/web` 0.18.0; versões anteriores os exportavam de `e2e/engine`.
+Importe esses tipos de `@e2e-dev/web`.
 
 <Accordion title="Exemplo de método record">
 
