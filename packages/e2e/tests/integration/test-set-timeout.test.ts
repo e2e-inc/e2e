@@ -208,6 +208,45 @@ test('setup', { timeout: 100 }, ({ item }) => { mark('body'); test.setTimeout(10
     }
   }, 30_000);
 
+  it.each([
+    { kind: 'beforeAll', fixture: 'later' },
+    { kind: 'afterAll', fixture: 'first' },
+  ])('stops worker fixture setup before an overdue $kind hook runs', async ({ kind, fixture }) => {
+    const file = `import { test as base } from 'e2e';
+import { appendFileSync } from 'node:fs';
+
+const mark = (where) => appendFileSync('events.txt', where + ' ');
+const test = base.extend({
+  first: [async ({}, use) => {
+    mark('setup');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+    await use('value');
+    mark('released');
+  }, { scope: 'worker' }],
+  later: [async ({ first }, use) => {
+    mark('later');
+    await use(first);
+  }, { scope: 'worker' }],
+});
+test.${kind}(({ ${fixture} }) => mark('hook'));
+test('example', () => {});
+`;
+    const { outcome, project } = await runProjectWithConfigFile(
+      { 'tests/suite.e2e.ts': file },
+      { configSource: workerFakeConfigSource(1, 'timeout: 100, cleanupTimeout: 100,') },
+    );
+    try {
+      expect(outcome.report.run.errors).toContainEqual(expect.objectContaining({
+        code: 'HOOK_FAILED',
+        phase: kind,
+        message: `${kind} failed: ${kind} hook timed out`,
+      }));
+      expect(readFileSync(path.join(project.dir, 'events.txt'), 'utf8')).toBe('setup released ');
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
   it('times out a beforeAll hook that returns after blocking past its deadline', async () => {
     const file = `import { beforeAll, test } from 'e2e';
 

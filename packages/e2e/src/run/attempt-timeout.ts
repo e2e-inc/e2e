@@ -53,7 +53,8 @@ export class AttemptTimeout {
 
   /** Keep the timeout on the fixture or hook that spent the budget, before advancing. */
   checkSetup(): void {
-    if (this.expireIfDue()) this.budget.signal.throwIfAborted();
+    this.expireIfDue();
+    this.budget.signal.throwIfAborted();
   }
 
   /**
