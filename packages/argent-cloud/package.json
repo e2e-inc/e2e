@@ -50,6 +50,11 @@
     "agent-device": "0.21.45 || 0.22.0",
     "e2e": ">=0.15.0 <1"
   },
+  "peerDependenciesMeta": {
+    "agent-device": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@e2e-dev/mobile": "workspace:*",
     "@types/node": "26.6.12",
