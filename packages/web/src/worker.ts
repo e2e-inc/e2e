@@ -93,7 +93,7 @@ export function webSettings(options: WebOptions, provider: BrowserProvider | und
     userAgent: options.userAgent,
     locale: options.locale,
     timezoneId: options.timezoneId,
-    media: obj({ colorScheme: options.colorScheme, reducedMotion: options.reducedMotion }),
+    media: obj({ colorScheme: options.colorScheme, reducedMotion: options.reducedMotion, forcedColors: options.forcedColors }),
     initScripts: options.initScripts ?? [],
   };
 }

@@ -1,9 +1,10 @@
 /**
  * The CSS media features the engine emulates: one set of values from
- * `web({ colorScheme, reducedMotion })` for every attempt, and the same names
+ * `web({ colorScheme, reducedMotion, forcedColors })` for every attempt, and the same names
  * on `context.emulateMedia()` for the rest of one.
  */
 
+import type { BrowserName } from './browser-connection.ts';
 import { describe } from './support.ts';
 
 /** User preferences a page reads through `@media` rules and `matchMedia`, as Playwright's `emulateMedia` sets them. */
@@ -12,12 +13,15 @@ export interface WebMedia {
   readonly colorScheme?: 'light' | 'dark' | 'no-preference';
   /** `prefers-reduced-motion`: `'reduce'` or `'no-preference'`. */
   readonly reducedMotion?: 'reduce' | 'no-preference';
+  /** `forced-colors`: `'active'`, as in Windows high-contrast mode, which replaces the page's colors with a few system ones, or `'none'`. */
+  readonly forcedColors?: 'active' | 'none';
 }
 
 /** Every emulated feature and the values it takes, kept equal to `WebMedia` by the compiler. */
 const MEDIA_VALUES = {
   colorScheme: ['light', 'dark', 'no-preference'],
   reducedMotion: ['reduce', 'no-preference'],
+  forcedColors: ['active', 'none'],
 } as const satisfies { readonly [Key in keyof WebMedia]-?: readonly NonNullable<WebMedia[Key]>[] };
 
 /** The feature names `WebMedia` takes, for unknown-key checks. */
@@ -43,4 +47,15 @@ export function mediaLabel(media: unknown): string {
     const value: unknown = Reflect.get(media, key);
     return typeof value === 'string' && mediaProblem(String, key, value) === undefined ? [`${key}: ${value}`] : [];
   }).join(', ');
+}
+
+/**
+ * The media features a new context takes. Firefox leaves `forcedColors` out:
+ * set on its context, a later `page.emulateMedia({ forcedColors: 'none' })`
+ * does not turn it off, so the session sets it on each page instead.
+ */
+export function contextMedia(browser: BrowserName, media: WebMedia): WebMedia {
+  if (browser !== 'firefox' || media.forcedColors === undefined) return media;
+  const { forcedColors: _perPage, ...rest } = media;
+  return rest;
 }

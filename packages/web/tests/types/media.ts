@@ -4,6 +4,8 @@ import { web, type Browser } from '../../src/index.ts';
 declare const browser: Browser;
 void browser.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
 void browser.emulateMedia({ reducedMotion: 'no-preference' });
+void browser.emulateMedia({ forcedColors: 'active' });
+web({ forcedColors: 'none' });
 void browser.emulateMedia({});
 web({ colorScheme: 'no-preference', reducedMotion: 'reduce' });
 
@@ -11,7 +13,9 @@ web({ colorScheme: 'no-preference', reducedMotion: 'reduce' });
 void browser.emulateMedia({ colorScheme: 'sepia' });
 // @ts-expect-error reduced motion is reduce or no-preference, not a boolean.
 web({ reducedMotion: true });
+// @ts-expect-error forced colors is active or none, not a boolean.
+web({ forcedColors: true });
 // @ts-expect-error only the emulated features are taken.
-void browser.emulateMedia({ forcedColors: 'active' });
+void browser.emulateMedia({ contrast: 'more' });
 // @ts-expect-error the features go in one object.
 void browser.emulateMedia();

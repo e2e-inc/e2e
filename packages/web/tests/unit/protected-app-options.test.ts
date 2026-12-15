@@ -121,10 +121,10 @@ describe('web({ locale, timezoneId })', () => {
   });
 });
 
-describe('web({ colorScheme, reducedMotion })', () => {
+describe('web({ colorScheme, reducedMotion, forcedColors })', () => {
   it('accepts the emulated values on a persistent context', () => {
     const connect = { cdpEndpoint: () => 'ws://127.0.0.1:9222', reconnectEndpoint: () => 'ws://127.0.0.1:9222' };
-    expect(() => web({ connect, colorScheme: 'dark', reducedMotion: 'reduce' })).not.toThrow();
+    expect(() => web({ connect, colorScheme: 'dark', reducedMotion: 'reduce', forcedColors: 'active' })).not.toThrow();
   });
 
   it('rejects any other value as INVALID_CONFIG, listing the ones it takes', () => {
@@ -140,6 +140,9 @@ describe('web({ colorScheme, reducedMotion })', () => {
     circular['self'] = circular;
     expect(() => web({ colorScheme: circular } as unknown as WebOptions)).toThrow(
       refused('web({ colorScheme }) must be "light", "dark", or "no-preference", got an object'),
+    );
+    expect(() => web({ forcedColors: 'Active' } as unknown as WebOptions)).toThrow(
+      refused('web({ forcedColors }) must be "active" or "none", got "Active"'),
     );
   });
 });

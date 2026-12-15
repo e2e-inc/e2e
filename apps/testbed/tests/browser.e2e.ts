@@ -230,6 +230,14 @@ test('offline fails the page\'s requests and navigations until the test goes bac
   await expect(screen.getByLabel('Ping')).toHaveText('answered');
 });
 
+test('forced colors reach the page as Windows high-contrast mode does', { platforms: ['web'], tags: ['browser'] }, async ({ screen, context }) => {
+  await context.emulateMedia({ forcedColors: 'active' });
+  await screen.navigate('/browser');
+  expect(await screen.evaluate(() => matchMedia('(forced-colors: active)').matches)).toBe(true);
+  await context.emulateMedia({ forcedColors: 'none' });
+  expect(await screen.evaluate(() => matchMedia('(forced-colors: active)').matches)).toBe(false);
+});
+
 test('emulated media reaches the page\'s own @media rules, from the first paint on', { platforms: ['web'], tags: ['browser'] }, async ({ app, screen, context }) => {
   await context.emulateMedia({ colorScheme: 'dark' });
   await screen.navigate('/browser');
