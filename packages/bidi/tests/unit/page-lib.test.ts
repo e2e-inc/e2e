@@ -619,6 +619,7 @@ describe('htmlDrag', () => {
       getBoundingClientRect: () => (scrolledOffscreen ? { left: 0, top: -400, width: 100, height: 40 } : { left: 0, top: 0, width: 100, height: 40 }),
       dispatchEvent: () => true,
     };
+    const dragStartCoords: { x: number; y: number }[] = [];
     const innerChild = {
       localName: 'div',
       draggable: true,
@@ -626,8 +627,11 @@ describe('htmlDrag', () => {
       parentElement: wrapper,
       getRootNode: () => null,
       getAttribute: (name: string) => (name === 'draggable' ? 'true' : null),
-      dispatchEvent: (event: { type: string }) => {
+      dispatchEvent: (event: { type: string; clientX?: number; clientY?: number }) => {
         fired.push(`inner:${event.type}`);
+        if (event.type === 'dragstart' && event.clientX !== undefined && event.clientY !== undefined) {
+          dragStartCoords.push({ x: event.clientX, y: event.clientY });
+        }
         return true;
       },
     };
@@ -648,7 +652,12 @@ describe('htmlDrag', () => {
     }
     class FakeDragEvent {
       defaultPrevented = false;
-      constructor(readonly type: string) {}
+      readonly clientX: number;
+      readonly clientY: number;
+      constructor(readonly type: string, init?: { clientX?: number; clientY?: number }) {
+        this.clientX = init?.clientX ?? 0;
+        this.clientY = init?.clientY ?? 0;
+      }
       preventDefault(): void {
         this.defaultPrevented = true;
       }
@@ -689,6 +698,37 @@ describe('htmlDrag', () => {
     };
     expect(freshLib.htmlDrag(50, 20, 200, 300, token)).toBe('dropped');
     expect(fired).toEqual(['inner:dragstart', 'inner:drag', 'inner:dragend']);
+    // Offscreen scrolling must keep the captured viewport press point for dragstart instead of emitting clientY: -380.
+    expect(dragStartCoords).toEqual([{ x: 50, y: 20 }]);
+
+    // Even if an offscreen drop zone scrolls to the exact same viewport coordinates (50, 20) where a default-draggable
+    // link started, fallback distance measures against the offscreen element box and still returns 'none'.
+    let linkOffscreen = false;
+    const linkStartCoords: { x: number; y: number }[] = [];
+    const link = {
+      localName: 'a',
+      draggable: true,
+      isConnected: true,
+      parentElement: null,
+      getRootNode: () => null,
+      hasAttribute: (name: string) => name === 'href',
+      getAttribute: () => null,
+      getBoundingClientRect: () => (linkOffscreen ? { left: 0, top: -400, width: 100, height: 40 } : { left: 0, top: 0, width: 100, height: 40 }),
+      dispatchEvent: (event: { type: string; clientX?: number; clientY?: number }) => {
+        if (event.type === 'dragstart' && event.clientX !== undefined && event.clientY !== undefined) {
+          linkStartCoords.push({ x: event.clientX, y: event.clientY });
+        }
+        return true;
+      },
+    };
+    const nonHtmlZone = { dispatchEvent: () => true };
+    registry.set('n2', { deref: () => link });
+    page.document = { elementFromPoint: () => nonHtmlZone };
+    const linkToken = lib.prepareHtmlDrag(50, 20, 'n2');
+    expect(linkToken).not.toBe('none');
+    linkOffscreen = true;
+    expect(freshLib.htmlDrag(50, 20, 50, 20, linkToken)).toBe('none');
+    expect(linkStartCoords).toEqual([{ x: 50, y: 20 }]);
   });
 });
 

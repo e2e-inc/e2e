@@ -210,7 +210,7 @@ export function createPageLibrary(deps: PageLibraryDeps) {
     // Re-measure `located` (not the walked-up draggable ancestor) clipped to the visible viewport so offscreen target
     // scrolling refreshes the press point without moving it outside the viewport or shifting a handle to its outer card.
     if (sourceId !== undefined && located !== null) {
-      const pt = elementPoint(located);
+      const pt = clippedCenter(located);
       if (pt !== null) {
         startX = pt.x;
         startY = pt.y;
@@ -339,6 +339,8 @@ export function createPageLibrary(deps: PageLibraryDeps) {
       let source: Element;
       let startX: number;
       let startY: number;
+      let originX: number;
+      let originY: number;
       const store = getPreparedDrags();
       if (sourceId !== undefined && store.map.has(sourceId)) {
         const entry = store.map.get(sourceId)!;
@@ -347,13 +349,22 @@ export function createPageLibrary(deps: PageLibraryDeps) {
         if (liveSource === undefined || !liveSource.isConnected) throw new Error('Node is detached: it is no longer in the document');
         source = liveSource;
         const liveLocated = entry.located?.deref();
-        const refreshed = liveLocated !== undefined && liveLocated.isConnected ? elementPoint(liveLocated) : null;
+        const connected = liveLocated !== undefined && liveLocated.isConnected ? liveLocated : null;
+        // Keep the captured viewport press point for `dragstart` when offscreen target scrolling moves the source out
+        // of view, and measure fallback distance separately against the element's current bounding box.
+        const refreshed = connected === null ? null : clippedCenter(connected);
         startX = refreshed?.x ?? entry.startX;
         startY = refreshed?.y ?? entry.startY;
+        const distanceOrigin = connected === null ? null : elementPoint(connected);
+        originX = distanceOrigin?.x ?? startX;
+        originY = distanceOrigin?.y ?? startY;
       } else {
         const resolved = resolveHtmlDragSource(fromX, fromY, sourceId);
         if (resolved === null) return 'none';
         ({ source, startX, startY } = resolved);
+        const distanceOrigin = sourceId !== undefined && resolved.located !== null ? elementPoint(resolved.located) : null;
+        originX = distanceOrigin?.x ?? startX;
+        originY = distanceOrigin?.y ?? startY;
       }
       const data = new DataTransfer();
       const fire = (target: Element, type: string, x: number, y: number): boolean =>
@@ -379,7 +390,7 @@ export function createPageLibrary(deps: PageLibraryDeps) {
         source.getAttribute?.('draggable')?.toLowerCase() !== 'true';
       const sourceLink = enclosingLink(source);
       const landsInSameLink = sourceLink !== null && target !== null && enclosingLink(target) === sourceLink;
-      if (result === 'refused' && isDefaultDraggable && !landsInSameLink && Math.hypot(toX - startX, toY - startY) >= MIN_POINTER_DRAG_DISTANCE) {
+      if (result === 'refused' && isDefaultDraggable && !landsInSameLink && Math.hypot(toX - originX, toY - originY) >= MIN_POINTER_DRAG_DISTANCE) {
         return 'none';
       }
       return result;
