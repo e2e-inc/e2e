@@ -40,6 +40,7 @@ import {
   conflictBranchName,
   disallowedPaths,
   extractSingleCherryPickSource,
+  failedCheckBranchName,
   formatGithubOutput,
   formatPrompt,
   parseCheckpoint,
@@ -340,6 +341,14 @@ function runDocsChecks(): boolean {
   if (process.env['SKIP_CHECKS'] === '1') return true;
   for (const script of ['docs:check', 'check:examples']) {
     const result = spawnSync('pnpm', ['run', script], { stdio: 'inherit' });
+    if (result.error) {
+      throw new Error(`failed to spawn pnpm run ${script}: ${result.error.message}`, {
+        cause: result.error,
+      });
+    }
+    if (result.status === null) {
+      throw new Error(`pnpm run ${script} terminated by signal ${result.signal ?? 'unknown'}`);
+    }
     if (result.status !== 0) return false;
   }
   return true;
@@ -387,12 +396,23 @@ function runApply(): void {
     if (pick.status !== 0) {
       const unmerged = gitNullRecords('ls-files', '-u', '-z');
       if (unmerged.length === 0) {
-        // Empty cherry-pick (changes already present on docs-live).
+        const cherryPickHead = existsSync(join(gitDir, 'CHERRY_PICK_HEAD'));
+        const stagedEmpty = gitStatus('diff', '--cached', '--quiet').status === 0;
+        if (cherryPickHead && stagedEmpty) {
+          // Genuine empty cherry-pick (changes already present on docs-live).
+          gitStatus('cherry-pick', '--abort');
+          git('reset', '--hard', prevHead);
+          clearCherryPickState(gitDir);
+          console.log(`Skipping ${sha.slice(0, 9)}: empty cherry-pick.`);
+          continue;
+        }
         gitStatus('cherry-pick', '--abort');
-        git('reset', '--hard', prevHead);
+        gitStatus('reset', '--hard', prevHead);
         clearCherryPickState(gitDir);
-        console.log(`Skipping ${sha.slice(0, 9)}: empty cherry-pick.`);
-        continue;
+        const detail = (pick.stderr || pick.stdout).trim();
+        throw new Error(
+          `git cherry-pick failed for ${sha} (exit ${String(pick.status)})${detail ? `: ${detail}` : ''}`,
+        );
       }
 
       // Real conflict: stage allowed files (preserving conflict markers and
@@ -409,7 +429,7 @@ function runApply(): void {
         '--no-verify',
         ...(hasChanges ? [] : ['--allow-empty']),
         '-m',
-        `docs(sync): conflict cherry-picking ${sha.slice(0, 12)}\n\n${subject}\n\nResolve conflict markers from commit ${sha} on main.`,
+        `docs(sync): conflict cherry-picking ${sha.slice(0, 12)}\n\n${subject}\n\nResolve conflict markers from commit ${sha} on main.\n\n(cherry picked from commit ${sha})`,
       );
       conflictedShas.push(sha);
       console.log(`Conflict cherry-picking ${sha.slice(0, 9)}: saved branch ${branch} for review PR.`);
@@ -434,7 +454,11 @@ function runApply(): void {
     }
 
     if (!runDocsChecks()) {
-      console.log(`Rolling back ${sha.slice(0, 9)}: docs checks failed on ${DOCS_BRANCH}.`);
+      const branch = failedCheckBranchName(sha);
+      git('branch', '-f', branch, 'HEAD');
+      console.log(
+        `Rolling back ${sha.slice(0, 9)}: docs checks failed on ${DOCS_BRANCH} (saved branch ${branch} for review PR).`,
+      );
       git('reset', '--hard', prevHead);
       clearCherryPickState(gitDir);
       failedCheckShas.push(sha);

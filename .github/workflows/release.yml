@@ -245,13 +245,18 @@ jobs:
     if: ${{ needs.release.outputs.published == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      pushed: ${{ steps.push.outputs.pushed }}
     permissions:
       contents: write
       actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Force-push docs-live branch to released main
-        run: git push --force origin HEAD:refs/heads/docs-live
+        id: push
+        run: |
+          git push --force origin HEAD:refs/heads/docs-live
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
       - name: Reconcile newer main commits
         env:
           GH_TOKEN: ${{ github.token }}
@@ -262,9 +267,11 @@ jobs:
           fi
 
   # Redeploys e2e.com after `sync-docs` updates the `docs-live` branch (a push
-  # with GITHUB_TOKEN does not trigger site.yml's `on: push`).
+  # with GITHUB_TOKEN does not trigger site.yml's `on: push`). Runs whenever the
+  # force-push succeeded even if the later reconciliation step fails.
   site:
     needs: sync-docs
+    if: ${{ !cancelled() && needs.sync-docs.outputs.pushed == 'true' }}
     permissions: {}
     uses: ./.github/workflows/site.yml
     secrets:

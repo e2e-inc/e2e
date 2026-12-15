@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { conflictBranchName } from './plan.ts';
+import { conflictBranchName, failedCheckBranchName } from './plan.ts';
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli.ts');
 const roots: string[] = [];
@@ -261,9 +261,13 @@ describe('docs-sync cli', () => {
     assert.ok(applied.output.includes(`applied-shas=${JSON.stringify([mixedSha])}\n`));
     assert.ok(applied.output.includes(`conflicted-shas=${JSON.stringify([conflictSha])}\n`));
 
-    // Conflict branch exists for draft PR creation while docs-live stayed clean and applied mixedSha.
+    // Conflict branch exists with provenance trailer so merging it prevents re-opening a duplicate PR.
     const branch = conflictBranchName(conflictSha);
     assert.equal(repo.runGit('rev-parse', '--verify', `refs/heads/${branch}`).length, 40);
+    assert.match(
+      repo.runGit('show', '-s', '--format=%B', branch),
+      new RegExp(`\\(cherry picked from commit ${conflictSha}\\)`),
+    );
     assert.equal(repo.runGit('branch', '--show-current'), 'docs-live');
     assert.equal(readFileSync(join(repo.work, 'docs/日本語.mdx'), 'utf8'), '# 日本語\n');
     assert.equal(
@@ -276,6 +280,16 @@ describe('docs-sync cli', () => {
     assert.equal(ok.status, 0, ok.stderr);
     assert.match(ok.output, /^has-commits=true$/m);
     assert.match(ok.output, /^commit-count=1$/m);
+
+    // After a maintainer resolves and merges the conflict branch into docs-live,
+    // `plan` skips conflictSha instead of opening another duplicate conflict PR.
+    const conflictMsg = repo.runGit('show', '-s', '--format=%B', branch);
+    repo.commitFile('docs/index.mdx', '# Resolved docs-live\n', conflictMsg);
+    repo.runGit('push', 'origin', 'docs-live');
+    repo.runGit('fetch', 'origin');
+    const replan = runCli(repo.work, 'plan');
+    assert.equal(replan.status, 0, replan.stderr);
+    assert.doesNotMatch(replan.output, new RegExp(conflictSha));
   });
 
   it('handles deletions alongside conflicts, modify/delete conflicts, and inherited cherry-pick trailers', () => {
@@ -409,5 +423,72 @@ describe('docs-sync cli', () => {
     assert.notEqual(revertedDisallowed.status, 0);
     assert.match(revertedDisallowed.stderr, /disallowed paths/);
     assert.match(revertedDisallowed.stderr, /packages\/core\/index\.ts/);
+  });
+
+  it('distinguishes genuine empty cherry-picks from git errors and surfaces failed docs checks', () => {
+    const repo = makeRepo();
+    const alreadyThereSha = repo.commitFile('docs/already.mdx', '# Same\n', 'docs: add already');
+    const checkFailSha = repo.commitFile('docs/broken.mdx', '# Broken\n', 'docs: add broken');
+    repo.runGit('push', 'origin', 'main');
+    repo.runGit('fetch', 'origin');
+    repo.runGit('checkout', '-B', 'docs-live', 'origin/docs-live');
+
+    // Apply the same file content directly on docs-live so cherry-picking alreadyThereSha is empty.
+    repo.commitFile('docs/already.mdx', '# Same\n', 'docs: already present on docs-live');
+    const emptyPick = runCli(repo.work, 'apply', {
+      SELECTED_SHAS: JSON.stringify([alreadyThereSha]),
+      SKIP_CHECKS: '1',
+    });
+    assert.equal(emptyPick.status, 0, emptyPick.stderr);
+    assert.match(emptyPick.output, /^applied-count=0$/m);
+    assert.match(emptyPick.stdout, /empty cherry-pick/);
+
+    // A non-conflict cherry-pick failure (index.lock held) throws instead of being treated as empty.
+    const lockFile = join(repo.work, '.git', 'index.lock');
+    writeFileSync(lockFile, 'locked\n');
+    try {
+      const locked = runCli(repo.work, 'apply', {
+        SELECTED_SHAS: JSON.stringify([checkFailSha]),
+        SKIP_CHECKS: '1',
+      });
+      assert.notEqual(locked.status, 0);
+      assert.match(locked.stderr, /git cherry-pick failed/);
+      assert.match(locked.stderr, /index\.lock/);
+    } finally {
+      rmSync(lockFile, { force: true });
+    }
+
+    // Failing pnpm check saves a failed-check branch with provenance and rolls back docs-live.
+    const fakeBin = mkdtempSync(join(tmpdir(), 'e2e-docs-sync-bin-'));
+    roots.push(fakeBin);
+    const fakePnpm = join(fakeBin, 'pnpm');
+    writeFileSync(fakePnpm, '#!/bin/sh\nexit 1\n');
+    chmodSync(fakePnpm, 0o755);
+    const failedCheck = runCli(repo.work, 'apply', {
+      SELECTED_SHAS: JSON.stringify([checkFailSha]),
+      PATH: `${fakeBin}${delimiter}${process.env['PATH'] ?? ''}`,
+    });
+    assert.equal(failedCheck.status, 0, failedCheck.stderr);
+    assert.match(failedCheck.output, /^applied-count=0$/m);
+    assert.ok(failedCheck.output.includes(`failed-check-shas=${JSON.stringify([checkFailSha])}\n`));
+    const failBranch = failedCheckBranchName(checkFailSha);
+    assert.equal(repo.runGit('rev-parse', '--verify', `refs/heads/${failBranch}`).length, 40);
+    assert.match(
+      repo.runGit('show', '-s', '--format=%B', failBranch),
+      new RegExp(`\\(cherry picked from commit ${checkFailSha}\\)`),
+    );
+    assert.equal(repo.runGit('status', '--porcelain'), '');
+
+    // Missing pnpm binary (spawn error) throws instead of silently rolling back as a docs check failure.
+    const noPnpmBin = mkdtempSync(join(tmpdir(), 'e2e-docs-sync-nopnpm-'));
+    roots.push(noPnpmBin);
+    const gitPath = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    symlinkSync(gitPath, join(noPnpmBin, 'git'));
+    const spawnFail = runCli(repo.work, 'apply', {
+      SELECTED_SHAS: JSON.stringify([checkFailSha]),
+      PATH: noPnpmBin,
+    });
+    assert.notEqual(spawnFail.status, 0);
+    assert.match(spawnFail.stderr, /failed to spawn pnpm run/);
   });
 });

@@ -5,6 +5,7 @@ import {
   conflictBranchName,
   disallowedPaths,
   extractSingleCherryPickSource,
+  failedCheckBranchName,
   formatGithubOutput,
   formatPrompt,
   isAllowedDocsPath,
@@ -195,8 +196,9 @@ test('parseDecisions and selectApprovedShas enforce schema and candidate members
   );
 });
 
-test('conflictBranchName formats a stable per-commit branch name', () => {
+test('conflictBranchName and failedCheckBranchName format stable per-commit branch names', () => {
   assert.equal(conflictBranchName(SHA_A), 'docs-sync/conflict-aaaaaaaaaaaa');
+  assert.equal(failedCheckBranchName(SHA_A), 'docs-sync/check-failed-aaaaaaaaaaaa');
 });
 
 test('parseCheckpoint accepts valid 40-char SHAs and rejects malformed payloads', () => {

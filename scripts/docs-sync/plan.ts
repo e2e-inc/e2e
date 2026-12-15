@@ -250,6 +250,11 @@ export function conflictBranchName(sha: string): string {
   return `docs-sync/conflict-${sha.slice(0, 12)}`;
 }
 
+/** Branch name used for draft PRs when a cherry-picked commit fails docs checks on `docs-live`. */
+export function failedCheckBranchName(sha: string): string {
+  return `docs-sync/check-failed-${sha.slice(0, 12)}`;
+}
+
 /**
  * Whether a repository-relative path is allowed to change in a cherry-pick onto
  * the `docs-live` branch.
