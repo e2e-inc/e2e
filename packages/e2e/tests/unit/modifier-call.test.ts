@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { setImmediate } from 'node:timers/promises';
+import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
 import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
@@ -91,6 +92,19 @@ describe('readRunningCondition', () => {
     expect(error).toBeInstanceOf(TestError);
     expect(error).toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(() => read(Promise.resolve(false))).toThrow('test.skip() got a Promise as its condition; await it before the call');
+  });
+
+  it('reports a rejected Promise as INVALID_ARGUMENT without leaking its rejection', async () => {
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const condition = Promise.reject(new Error('condition failed'));
+      expect(thrown(() => read(condition))).toMatchObject({ code: 'INVALID_ARGUMENT' });
+      await setImmediate();
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
   });
 
   it('refuses a function condition, which is always truthy, as INVALID_ARGUMENT', () => {

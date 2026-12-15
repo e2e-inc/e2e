@@ -3,6 +3,7 @@
  * `test.skipIf(condition)`, and their siblings.
  */
 
+import { types } from 'node:util';
 import { TestError } from './errors.ts';
 import { isPromiseLike } from './promise-like.ts';
 
@@ -13,6 +14,8 @@ import { isPromiseLike } from './promise-like.ts';
  */
 export function readCondition(api: string, condition: unknown, refuse: (message: string) => Error): boolean {
   if (isPromiseLike(condition)) {
+    // Observe the rejection without starting work on a lazy thenable.
+    if (types.isPromise(condition)) condition.catch(() => undefined);
     throw refuse(`${api} got a Promise as its condition; await it before the call`);
   }
   return Boolean(condition);
