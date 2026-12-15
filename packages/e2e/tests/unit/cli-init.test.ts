@@ -1716,7 +1716,7 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     expect(output()).toContain('reinstall e2e');
   });
 
-  it('offers the skill to an initialized project and points at e2e guide when declined', async () => {
+  it('offers the skill to an initialized project and points at how to install or read it when declined', async () => {
     writeFileSync(path.join(dir, 'e2e.config.ts'), '// custom config\n');
     answers = { engines: ['web'], skills: [], mcp: [] };
     vi.mocked(clack.confirm).mockResolvedValueOnce(true).mockResolvedValueOnce(false);
@@ -1726,7 +1726,7 @@ export const { describe, beforeEach, afterEach, beforeAll, afterAll } = test;
     expect(existsSync(path.join(dir, '.agents'))).toBe(false);
     expect(existsSync(path.join(dir, '.claude'))).toBe(false);
     expect(existsSync(path.join(dir, '.mcp.json'))).toBe(false);
-    expect(output()).toContain('npm exec -- e2e guide');
+    expect(output()).toContain('node_modules/e2e/skills/e2e/SKILL.md');
     expect(output()).toContain('e2e init --yes --skills none --mcp .codex/config.toml,.mcp.json,.cursor/mcp.json');
   });
 

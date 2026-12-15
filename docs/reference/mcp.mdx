@@ -97,7 +97,7 @@ no build, so a local device target needs `app.bundleId`. Returns the session
 id, the catalog, and one line that names the first screen: its revision, path,
 and node count. [`observe`](#observe) lists the nodes, and action results
 report changes against that screen. The catalog in the reply gives the single
-actions by name and arguments only; [`tools`](#tools-2) describes each. The summary tells the agent to read the e2e guide (`e2e://guide`) before it
+actions by name and arguments only; [`tools`](#tools-2) describes each. The summary tells the agent to read the e2e skill (`e2e://guide` or `.agents/skills/e2e/SKILL.md`) before it
 writes or edits a test.
 
 The summary names the app's URL, with the port a free-port `url` was
@@ -886,7 +886,7 @@ and passes its id to every `tools`, `call`, and `close_session`.
 
 | URI | Content |
 | --- | --- |
-| `e2e://guide` | The agent skill, the text `e2e guide` prints. |
+| `e2e://guide` | The bundled `e2e` agent skill (`SKILL.md`). |
 
 ## Exit codes
 

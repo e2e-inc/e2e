@@ -1,14 +1,14 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { readGuide, readSkillFiles, SHIPPED_SKILL_FILES, skillTopics } from '../../src/cli/skill.ts';
+import { readSkillFiles, readSkillOverview, SHIPPED_SKILL_FILES } from '../../src/cli/skill.ts';
 
 describe('the bundled agent skill', () => {
   it('starts with a SKILL.md whose frontmatter names the skill after its directory', () => {
     const [skill, ...rest] = readSkillFiles();
     expect(skill?.relative).toBe('SKILL.md');
     expect(skill?.content).toMatch(/^---\nname: e2e\ndescription: .+\n(?:[ a-z].*\n)*---\n/);
-    expect(rest.map((file) => file.relative)).toEqual(skillTopics().map((topic) => `references/${topic}.md`));
+    expect(rest).toEqual([]);
     const description = /^description: (.+)$/m.exec(skill?.content ?? '')?.[1] ?? '';
     expect(description.length).toBeLessThanOrEqual(1024);
     expect(description).not.toContain(': ');
@@ -36,18 +36,10 @@ describe('the bundled agent skill', () => {
   it('ships only SKILL.md and points to the bundled docs under node_modules/e2e/docs/', () => {
     const files = readSkillFiles();
     expect(files.map((file) => file.relative)).toEqual(['SKILL.md']);
-    expect(skillTopics()).toEqual([]);
-    const overview = readGuide(undefined) ?? '';
-    expect(overview).toContain('node_modules/e2e/docs/');
-  });
-
-  it('prints the overview without its frontmatter and rejects unknown topics', () => {
-    const overview = readGuide(undefined) ?? '';
+    const overview = readSkillOverview() ?? '';
     expect(overview.startsWith('# e2e')).toBe(true);
     expect(overview).not.toContain('\n---\n');
-    expect(overview).toContain('npx e2e guide');
-    expect(readGuide('nope')).toBeUndefined();
-    expect(readGuide('../SKILL')).toBeUndefined();
+    expect(overview).toContain('node_modules/e2e/docs/');
   });
 
   it('runs the installed CLI as npx e2e, without --no-install or the scoped package name', () => {

@@ -68,7 +68,6 @@ $ npx e2e --version
 | [`e2e login`](#e2e-login) | Signs in to a model subscription |
 | [`e2e logout`](#e2e-logout) | Forgets a stored login |
 | [`e2e models`](#e2e-models) | Lists a stored login's models |
-| [`e2e guide`](#e2e-guide) | Prints the agent skill |
 | [`e2e mcp`](#e2e-mcp) | Serves live sessions over MCP |
 | [`e2e run`](#e2e-run) | Runs the tests |
 | [`e2e explore`](#e2e-explore) | Explores the app toward a goal |
@@ -155,7 +154,7 @@ For a new project, the wizard asks for:
 - **The model,** for Vercel AI Gateway and OpenRouter: a searchable list of
   the models that take tool calls and images. Other model providers get
   their default model; Claude Code and Codex pick their own.
-- **Where to install the agent skill** (see [e2e guide](#e2e-guide)).
+- **Where to install the agent skill** (see [Coding agents](/coding-agents)).
   `.agents/skills/` serves Codex, Cursor, Copilot, Gemini CLI, OpenCode, and
   Zed; `.claude/skills/` serves Claude Code. Both are preselected.
 - **Where to register the [MCP server](/reference/mcp).** `.mcp.json` for
@@ -560,48 +559,6 @@ Only a call finds out whether a Copilot account can use a listed model.
 | 2 | An unknown provider. |
 
 See [Pick a model](/subscriptions#pick-a-model).
-
-#### `e2e guide`
-
-Prints the skill that `init` installs; `npx skills add e2e-inc/e2e`
-installs the same skill. See [Coding agents](/coding-agents).
-
-<CodeGroup>
-```bash npm
-npx e2e guide
-```
-
-```bash pnpm
-pnpm exec e2e guide
-```
-
-```bash bun
-bunx e2e guide
-```
-</CodeGroup>
-
-| Option | Description |
-| --- | --- |
-| `[topic]` | Optional topic for older installed `e2e` releases that shipped `references/<topic>.md` files. From `e2e` 0.27.0, the skill is a single `SKILL.md` that points into `node_modules/e2e/docs/`, and passing a topic exits 2. |
-
-The guide goes to stdout and one line naming its version to stderr. That
-version follows the project:
-
-| The project | `guide` prints |
-| --- | --- |
-| has another e2e version installed than the CLI that runs | the installed version's guide and topics |
-| has a version installed from before the guide shipped | the CLI's guide, and says the installed version ships none |
-| declares a version or range that leaves the CLI out, with nothing installed | the CLI's guide, and the commands that print the project's |
-| has a version installed that its `package.json` range leaves out | the CLI's guide when the range includes the CLI, otherwise the installed one, and tells you to reinstall |
-
-A range is read as npm reads it. A dist-tag, a workspace link, or an alias
-names no version, so the line adds nothing. With a range, install first: the
-lockfile picks the release, and `npx "e2e@^0.23.0" guide` prints the newest
-one in the range.
-
-```text
-Guide for e2e 0.24.0, but package.json declares e2e 0.23.0 and no installed copy was found. For the matching guide, run `npm install` and then `npm exec -- e2e guide`, or run `npx e2e@0.23.0 guide`.
-```
 
 <a id="plugins-and-skill-registries" />
 

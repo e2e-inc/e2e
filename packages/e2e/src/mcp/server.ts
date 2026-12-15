@@ -8,10 +8,10 @@
  */
 
 import type { Readable, Writable } from 'node:stream';
-import { McpServer, ResourceTemplate } from '@modelcontextprotocol/server';
+import { McpServer } from '@modelcontextprotocol/server';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
-import { readGuide, skillTopics } from '../cli/skill.ts';
-import { ConfigurationError, errorMessage } from '@e2e-dev/core/lib/internal/errors';
+import { readSkillOverview } from '../cli/skill.ts';
+import { errorMessage } from '@e2e-dev/core/lib/internal/errors';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import { loadEngineConfig, loadProjectConfig, locateProjectConfig } from './config.ts';
 import { userEnginesDir } from './default-engine.ts';
@@ -144,28 +144,6 @@ function registerGuide(server: McpServer): void {
     'guide',
     'e2e://guide',
     { title: 'e2e guide', description: 'Rules for writing, running, and debugging e2e tests, plus where to read the bundled docs', mimeType: 'text/markdown' },
-    async (uri) => ({ contents: [{ uri: uri.href, mimeType: 'text/markdown', text: readGuide(undefined) ?? 'The skill is not part of this installation.' }] }),
-  );
-  const topics = skillTopics();
-  server.registerResource(
-    'guide-topic',
-    new ResourceTemplate('e2e://guide/{topic}', {
-      list: async () => ({
-        resources: topics.map((topic) => ({ uri: `e2e://guide/${topic}`, name: topic, mimeType: 'text/markdown' })),
-      }),
-    }),
-    { title: 'e2e guide topic', description: topics.length === 0 ? 'Single-file guide; read e2e://guide and node_modules/e2e/docs/' : `One topic of the guide: ${topics.join(', ')}`, mimeType: 'text/markdown' },
-    async (uri, variables) => {
-      const topic = String(variables['topic']);
-      const text = readGuide(topic);
-      if (text === undefined) {
-        const detail =
-          topics.length === 0
-            ? `unknown topic "${topic}"; the guide is a single overview (e2e://guide), and full docs ship in node_modules/e2e/docs/`
-            : `unknown topic "${topic}"; topics: ${topics.join(', ')}`;
-        throw new ConfigurationError('UNKNOWN_TOPIC', detail);
-      }
-      return { contents: [{ uri: uri.href, mimeType: 'text/markdown', text }] };
-    },
+    async (uri) => ({ contents: [{ uri: uri.href, mimeType: 'text/markdown', text: readSkillOverview() ?? 'The skill is not part of this installation.' }] }),
   );
 }

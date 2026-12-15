@@ -15,7 +15,7 @@ metadata:
 
 Generate a project-local proof recipe at `.agents/skills/verify-<app>/` built on e2e, written for the next agent reading it cold mid-task.
 
-Read the sibling `e2e` skill first (`.agents/skills/e2e/SKILL.md` or `npx e2e guide`) and link to it instead of restating e2e rules. Full version-matched e2e docs live in `node_modules/e2e/docs/`.
+Read the sibling `e2e` skill first (`.agents/skills/e2e/SKILL.md` or `node_modules/e2e/skills/e2e/SKILL.md`) and link to it instead of restating e2e rules. Full version-matched e2e docs live in `node_modules/e2e/docs/`.
 
 ## 1. Inspect the repo first
 

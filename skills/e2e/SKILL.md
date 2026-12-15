@@ -20,7 +20,7 @@ e2e runs UI and API tests that combine agent steps (`agent.act`, `agent.assert`,
 
 ## Verify against bundled docs
 
-Never guess e2e APIs, config keys, or CLI flags from memory. Full, version-matched documentation ships inside `node_modules/e2e/docs/` (types in `node_modules/e2e/dist/`, CLI help via `npx e2e --help`, skill overview via `npx e2e guide`, online at https://e2e.com/docs when e2e is not installed yet). Read only the smallest relevant page before writing code:
+Never guess e2e APIs, config keys, or CLI flags from memory. Full, version-matched documentation ships inside `node_modules/e2e/docs/` (types in `node_modules/e2e/dist/`, CLI help via `npx e2e --help`, online at https://e2e.com/docs when e2e is not installed yet). Read only the smallest relevant page before writing code:
 
 | Task | Read in `node_modules/e2e/docs/` |
 | --- | --- |
