@@ -388,6 +388,75 @@ permissions:
   `upgrade` warn about it: delete the copy, then run `pnpm install --force`
   to rename the link to `e2e`. Both commands preserve pnpm's links.
 
+<a id="plugins-and-skill-registries" />
+
+##### Plugins and skill registries
+
+The e2e plugin installs the `e2e` and `create-verification-skill` skills and
+MCP server across projects, not the npm package. The e2e
+repository is a plugin marketplace for Claude Code and Codex, and for Grok
+Build, which reads the Claude Code files. Cursor loads the plugin from its
+local plugins folder.
+
+<CodeGroup>
+```bash Claude
+claude plugin marketplace add e2e-inc/e2e
+claude plugin install e2e@e2e
+```
+
+```bash Codex
+codex plugin marketplace add e2e-inc/e2e
+codex plugin add e2e@e2e
+```
+
+```bash Cursor
+repo=$(mktemp -d)
+git clone --depth 1 https://github.com/e2e-inc/e2e "$repo"
+mkdir -p ~/.cursor/plugins/local
+rm -rf ~/.cursor/plugins/local/e2e
+cp -R "$repo/plugins/e2e" ~/.cursor/plugins/local/
+```
+</CodeGroup>
+
+- Start a new session after installing. In Cursor, run **Developer: Reload
+  Window**.
+- On Cursor Teams and Enterprise, local plugins need the admin setting
+  **Allow Local Plugin Imports**, or an admin imports `e2e-inc/e2e` as a
+  team marketplace.
+- Invoke `create-verification-skill` under the plugin's name:
+  `/e2e:create-verification-skill` in Claude Code,
+  `$e2e:create-verification-skill` in Codex, and `/create-verification-skill` in Cursor.
+- The plugin also adds the [MCP server](/reference/mcp#setup).
+
+The plugin's version follows e2e releases. To update it, run these and
+start a new session. In Cursor, run the install commands again.
+
+<CodeGroup>
+```bash Claude
+claude plugin marketplace update e2e
+claude plugin update e2e@e2e
+```
+
+```bash Codex
+codex plugin marketplace upgrade e2e
+```
+</CodeGroup>
+
+The skills are also published on [ClawHub](https://clawhub.ai/) under
+`@e2e`, for OpenClaw. Hermes Agent reads the repository as a tap:
+
+<CodeGroup>
+```bash OpenClaw
+openclaw skills install @e2e/e2e
+openclaw skills install @e2e/create-verification-skill
+```
+
+```bash Hermes
+hermes skills tap add e2e-inc/e2e
+hermes skills install e2e-inc/e2e/e2e
+```
+</CodeGroup>
+
 ##### Re-running init
 
 - An existing config and existing test files stay byte-for-byte unchanged.
@@ -559,75 +628,6 @@ Only a call finds out whether a Copilot account can use a listed model.
 | 2 | An unknown provider. |
 
 See [Pick a model](/subscriptions#pick-a-model).
-
-<a id="plugins-and-skill-registries" />
-
-##### Plugins and skill registries
-
-The e2e plugin installs the `e2e` and `create-verification-skill` skills and
-MCP server across projects, not the npm package. The e2e
-repository is a plugin marketplace for Claude Code and Codex, and for Grok
-Build, which reads the Claude Code files. Cursor loads the plugin from its
-local plugins folder.
-
-<CodeGroup>
-```bash Claude
-claude plugin marketplace add e2e-inc/e2e
-claude plugin install e2e@e2e
-```
-
-```bash Codex
-codex plugin marketplace add e2e-inc/e2e
-codex plugin add e2e@e2e
-```
-
-```bash Cursor
-repo=$(mktemp -d)
-git clone --depth 1 https://github.com/e2e-inc/e2e "$repo"
-mkdir -p ~/.cursor/plugins/local
-rm -rf ~/.cursor/plugins/local/e2e
-cp -R "$repo/plugins/e2e" ~/.cursor/plugins/local/
-```
-</CodeGroup>
-
-- Start a new session after installing. In Cursor, run **Developer: Reload
-  Window**.
-- On Cursor Teams and Enterprise, local plugins need the admin setting
-  **Allow Local Plugin Imports**, or an admin imports `e2e-inc/e2e` as a
-  team marketplace.
-- Invoke `create-verification-skill` under the plugin's name:
-  `/e2e:create-verification-skill` in Claude Code,
-  `$e2e:create-verification-skill` in Codex, and `/create-verification-skill` in Cursor.
-- The plugin also adds the [MCP server](/reference/mcp#setup).
-
-The plugin's version follows e2e releases. To update it, run these and
-start a new session. In Cursor, run the install commands again.
-
-<CodeGroup>
-```bash Claude
-claude plugin marketplace update e2e
-claude plugin update e2e@e2e
-```
-
-```bash Codex
-codex plugin marketplace upgrade e2e
-```
-</CodeGroup>
-
-The skills are also published on [ClawHub](https://clawhub.ai/) under
-`@e2e`, for OpenClaw. Hermes Agent reads the repository as a tap:
-
-<CodeGroup>
-```bash OpenClaw
-openclaw skills install @e2e/e2e
-openclaw skills install @e2e/create-verification-skill
-```
-
-```bash Hermes
-hermes skills tap add e2e-inc/e2e
-hermes skills install e2e-inc/e2e/e2e
-```
-</CodeGroup>
 
 #### `e2e mcp`
 

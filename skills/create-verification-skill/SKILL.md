@@ -15,7 +15,7 @@ metadata:
 
 Generate a project-local proof recipe at `.agents/skills/verify-<app>/` built on e2e, written for the next agent reading it cold mid-task.
 
-Read the sibling `e2e` skill first (`.agents/skills/e2e/SKILL.md`, `.claude/skills/e2e/SKILL.md`, or `node_modules/e2e/skills/e2e/SKILL.md`) and link to it instead of restating e2e rules. Full version-matched e2e docs live in `node_modules/e2e/docs/`.
+Read the sibling `e2e` skill first (`../e2e/SKILL.md` beside this skill, `.agents/skills/e2e/SKILL.md`, `.claude/skills/e2e/SKILL.md`, or `node_modules/e2e/skills/e2e/SKILL.md` once step 1 installs e2e) and link to it instead of restating e2e rules. Full version-matched e2e docs live in `node_modules/e2e/docs/`.
 
 ## 1. Inspect the repo first
 
@@ -61,7 +61,7 @@ Run its own steps from the project shell and fix anything that fails (cleaning u
 
 1. Run **Doctor** (`npx e2e list` and the smoke test) - both exit `0`.
 2. Run one mapped feature test (write it first if missing).
-3. If a model is configured, run one charter with `npx e2e explore '<charter>' --max-steps 3 --output .e2e/bugbash/<slug>` (plus `--session` if needed) and verify `run.explore` in `report.json` executed the charter rather than aborting. Without a model, note exploration as unproven.
+3. If a model is configured, run one charter with `npx e2e explore '<charter>' --target <target> --agent <agent> --max-steps 3 --output .e2e/bugbash/<slug>` (plus `--session` if needed, using the charter's `target` and `agent` fields) and verify `run.explore` in `report.json` executed the charter rather than aborting. Without a model, note exploration as unproven.
 4. Run **Cleanup** and confirm proof artifacts remain intact.
 
 ## 5. Hand over
