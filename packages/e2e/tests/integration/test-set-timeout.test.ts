@@ -274,6 +274,31 @@ test('requires setup', () => {});
     }
   }, 30_000);
 
+  it.each([
+    { phase: 'body', api: 'skip' },
+    { phase: 'body', api: 'fixme' },
+    { phase: 'beforeEach', api: 'skip' },
+    { phase: 'beforeEach', api: 'fixme' },
+  ])('times out a late test.$api in the $phase phase', async ({ phase, api }) => {
+    const skip = `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250); test.${api}('too late');`;
+    const file = `import { test } from 'e2e';
+${phase === 'beforeEach' ? `test.beforeEach(() => { ${skip} });` : ''}
+test('late skip', { timeout: 100 }, () => { ${phase === 'body' ? skip : ''} });
+`;
+    const { outcome, project } = await runProjectWithConfigFile(
+      { 'tests/skip.e2e.ts': file },
+      { configSource: workerFakeConfigSource(1) },
+    );
+    try {
+      const result = resultByTitle(outcome, 'late skip');
+      expect(result.status).toBe('timed-out');
+      expect(result.attempts[0]?.error).toMatchObject({ code: 'TEST_TIMEOUT', phase });
+      expect(outcome.exitCode).toBe(1);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
   it('times out a body that returns after blocking past its deadline', async () => {
     const file = `import { test } from 'e2e';
 

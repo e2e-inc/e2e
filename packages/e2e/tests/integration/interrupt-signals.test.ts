@@ -298,6 +298,19 @@ describe('interrupt signals against the CLI', () => {
     60_000,
   );
 
+  it('runs afterAll within its cleanup budget after an interrupt', async () => {
+    const file = `${SLEEPING_TEST}
+test.afterAll(() => log('afterAll.end'));
+`;
+    await withRunningCli(sleepingProject(file), async (run) => {
+      run.signalGroup('SIGINT');
+      expect(await run.exit, run.output()).toBe(130);
+      expect(run.events()).toContain('afterAll.end');
+      const report = JSON.parse(readFileSync(path.join(run.projectDir, '.e2e', 'report.json'), 'utf8')) as Report1Document;
+      expect(report.run.errors).toEqual([]);
+    });
+  }, 60_000);
+
   it(
     'one Ctrl-C still runs afterEach when timeout plus cleanupTimeout is longer than a timer can wait',
     () =>

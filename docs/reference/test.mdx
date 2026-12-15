@@ -734,6 +734,9 @@ killed. It receives the same fixtures as
 A test, hook or fixture teardown that blocks the event loop past its
 deadline times out when it returns. If fixture setup or a `beforeEach`
 hook runs out of time, the remaining setup and the test body do not run.
+Calling `test.skip()` or `test.fixme()` after the deadline also times out.
+A thrown error still reports the original failure.
+
 While the event loop is blocked, the worker cannot run its timeout handler.
 
 - When the worker has not responded `cleanupTimeout` (at least 5 s) after the

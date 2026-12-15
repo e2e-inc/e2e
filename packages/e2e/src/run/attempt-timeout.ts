@@ -2,6 +2,7 @@ import { Deadline } from '@e2e-dev/core/lib/internal/time';
 import type { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { leftRunning } from '@e2e-dev/core/lib/run/operation-scope';
 import type { StepRecorder } from '@e2e-dev/core/lib/run/steps';
+import { isRuntimeSkip } from '../internal/skip.ts';
 
 /**
  * How long before its time, by `Date.now()`, a timer may fire: it counts
@@ -53,8 +54,8 @@ export class AttemptTimeout {
 
   /** Keep the timeout on the fixture or hook that spent the budget, before advancing. */
   checkSetup(): void {
-    this.expireIfDue();
-    this.budget.signal.throwIfAborted();
+    // An interrupted run still starts afterAll with its own cleanup deadline.
+    if (this.ended || this.expireIfDue()) this.budget.signal.throwIfAborted();
   }
 
   /**
@@ -159,6 +160,8 @@ export class AttemptTimeout {
           resolve(value);
         },
         (cause: unknown) => {
+          // A runtime skip is a verdict. Keep ordinary failures as the cause.
+          if (isRuntimeSkip(cause) && this.expireIfDue()) return;
           workSettled = true;
           reject(cause);
         },
