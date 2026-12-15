@@ -175,14 +175,12 @@ describe('launch', () => {
     await expect.poll(() => windows.open().length).toBe(2);
   });
 
-  it('gives a slow first page most of the launch budget', async () => {
-    // Count startup toward the delay so a slow Windows launch does not push the response past the deadline.
-    const respondAt = Date.now() + 2500;
+  it('waits for a first page its server is slow to send', async () => {
     const { windows, launch } = appWith(`app.whenReady().then(() => {
-      const server = require('node:http').createServer((_request, response) => setTimeout(() => response.end('<title>Slow</title><h1>Slow</h1>'), Math.max(0, ${respondAt} - Date.now())));
+      const server = require('node:http').createServer((_request, response) => setTimeout(() => response.end('<title>Slow</title><h1>Slow</h1>'), 800));
       server.listen(0, '127.0.0.1', () => new BrowserWindow({ show: false }).loadURL('http://127.0.0.1:' + server.address().port + '/'));
     });`);
-    await launch(4000);
+    await launch();
     const { page } = windows.require();
     const { result } = await page.session.send('Runtime.evaluate', { expression: 'location.href', returnByValue: true });
     expect(result.value).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/$/);
@@ -241,8 +239,11 @@ describe('launch', () => {
 
   it('says a window that loaded nothing is why no window opened, and leaves no process', async () => {
     const { directory, launch } = appWith(`app.whenReady().then(() => new BrowserWindow({ show: false }));`);
-    const failure = await launch(2000).then(() => undefined, (error: unknown) => error);
-    expect(String(failure)).toMatch(/opened no window that loaded a page within \d+ms: 1 window has loaded nothing yet/);
+    const failure = await launch(4000).then(() => undefined, (error: unknown) => error);
+    // Check the first page's budget without racing a real renderer against the deadline.
+    const budget = /opened no window that loaded a page within (\d+)ms: 1 window has loaded nothing yet/.exec(String(failure));
+    expect(budget, String(failure)).not.toBeNull();
+    expect(Number(budget![1])).toBeGreaterThanOrEqual(2500);
     expect(await gone(directory)).toBe(true);
   });
 
