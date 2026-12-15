@@ -2,8 +2,8 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SerializedError } from '../../src/internal/errors.ts';
-import { closeHost, openWithOutput, type ClosingFailure, type HostOutput } from '../../src/run/host-lifecycle.ts';
+import { exitCodeForCategory, type SerializedError } from '../../src/internal/errors.ts';
+import { closeHost, openWithOutput, throwClosingErrors, type ClosingFailure, type HostOutput } from '../../src/run/host-lifecycle.ts';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -45,6 +45,27 @@ describe('closeHost', () => {
     expect(errors).toHaveLength(2);
     expect(errors[0]).toEqual(engine);
     expect(errors[1]?.message).toContain('EPERM');
+    await rm(output.dir, { recursive: true, force: true });
+  });
+
+  it('reports the directory it could not remove as an infrastructure failure, not a test failure', async () => {
+    const output = await opened();
+    const cause = refused(output.dir);
+    vi.mocked(rm).mockRejectedValueOnce(cause);
+
+    const errors = await closeWith(output);
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ category: 'infrastructure', code: 'ENGINE_FAILURE' });
+    expect(errors[0]?.message).toBe(`the temporary artifacts directory could not be removed: ${cause.message}`);
+    expect(exitCodeForCategory(errors[0]!.category)).toBe(3);
+
+    let thrown: unknown;
+    try { throwClosingErrors(errors, 'disposing of the context'); } catch (error) { thrown = error; }
+    expect(thrown).toBeInstanceOf(AggregateError);
+    const [item] = (thrown as AggregateError).errors as unknown[];
+    expect(item).toMatchObject({ category: 'infrastructure', code: 'ENGINE_FAILURE' });
+    expect((thrown as AggregateError).message).toContain('EPERM');
     await rm(output.dir, { recursive: true, force: true });
   });
 

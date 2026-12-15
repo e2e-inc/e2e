@@ -7,7 +7,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { classifyError, E2EError, serializeError, type SerializedError } from '../internal/errors.ts';
+import { classifyError, E2EError, errorMessage, InfrastructureError, serializeError, type SerializedError } from '../internal/errors.ts';
 import type { SessionVideo } from './records.ts';
 import { processSecrets } from './secrecy.ts';
 import type { StandaloneHost } from './standalone.ts';
@@ -19,7 +19,7 @@ export type ClosingFailure = Pick<SerializedError, 'category' | 'code' | 'messag
 /** A host's output directory, and what removes it when the host made it. */
 export interface HostOutput {
   readonly dir: string;
-  /** Removes the directory when it is a temporary one, and rejects when it could not. */
+  /** Removes the directory when it is a temporary one, and rejects with an infrastructure error when it could not. */
   remove(): Promise<void>;
 }
 
@@ -35,8 +35,16 @@ export async function openWithOutput<Opened>(given: string | undefined, prefix: 
   const dir = given ?? await mkdtemp(path.join(os.tmpdir(), prefix));
   const output: HostOutput = {
     dir,
-    // Retries ride out a file another process still holds for a moment, as Windows reports with EBUSY or EPERM.
-    remove: () => (given === undefined ? rm(dir, { recursive: true, force: true, maxRetries: 3 }) : Promise.resolve()),
+    remove: async () => {
+      if (given !== undefined) return;
+      try {
+        // Retries ride out a file another process still holds for a moment, as Windows reports with EBUSY or EPERM.
+        await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+      } catch (cause) {
+        // Classified here: left as the file system's own error, it would count as a test failure.
+        throw new InfrastructureError('ENGINE_FAILURE', `the temporary artifacts directory could not be removed: ${errorMessage(cause)}`, { cause });
+      }
+    },
   };
   try {
     return { opened: await open(output), output };
