@@ -1,4 +1,4 @@
-import { ConfigurationError, EngineError, TestError } from '@e2e-dev/core/engine';
+import { ConfigurationError, EngineError, InfrastructureError, TestError } from '@e2e-dev/core/engine';
 import { describe, expect, it } from 'vitest';
 import { closedWindow, translate } from '../../src/errors.ts';
 
@@ -12,12 +12,16 @@ describe('translate', () => {
     const invalid = new TestError('INVALID_ARGUMENT', 'no file');
     expect(translate(denied, 'screenshot', true)).toBe(denied);
     expect(translate(invalid, 'setInputFiles', true)).toBe(invalid);
+    // The machine's failure, a download of ffmpeg, keeps its code.
+    const download = new InfrastructureError('ELECTRON_INSTALL_FAILED', 'downloading ffmpeg failed: HTTP 500');
+    expect(translate(download, 'video start', false)).toBe(download);
   });
 
   it('maps a protocol failure by what went away', () => {
     expect(code(new Error('Accessibility.getFullAXTree: session detached'), false)).toBe('INVALID_STATE');
     expect(code(new Error('DOM.resolveNode: No node with given id found'), false)).toBe('NODE_STALE');
     expect(code(new Error('Node is detached: it is no longer in the document'), false)).toBe('NODE_STALE');
+    expect(code(new Error('Runtime.callFunctionOn: Could not find object with given id'), false)).toBe('NODE_STALE');
     expect(code(new Error('something else'), false)).toBe('ENGINE_FAILURE');
   });
 
@@ -25,6 +29,7 @@ describe('translate', () => {
     for (const cause of [
       new Error('Target closed'),
       new Error('No node with given id found'),
+      new Error('Runtime.callFunctionOn: Could not find object with given id'),
       new Error('something else'),
       new EngineError('OPERATION_TIMEOUT', 'timed out', { retryable: false }),
       new EngineError('CANCELLED', 'cancelled', { retryable: false }),

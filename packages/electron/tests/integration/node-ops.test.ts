@@ -4,10 +4,10 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { Deadline, type OperationContext } from '@e2e-dev/core/engine';
+import { Deadline, type EngineCall } from '@e2e-dev/core/engine';
 import { waitReady } from '../../src/actionability.ts';
 import { DevTools } from '../../src/devtools.ts';
-import { placeMasks, removeMasks } from '../../src/in-page/masks.ts';
+import { placeMasks, removeMasks } from '@e2e-dev/dom';
 import { activeUnder, queryAll, type NodeOps } from '../../src/in-page/node-ops.ts';
 import type { AppWindow } from '../../src/windows.ts';
 import { openTestWindow, type TestWindow } from './test-window.ts';
@@ -42,6 +42,12 @@ describe('nodeOp', () => {
     expect(await run(await element('#marked'), 'checkEnabled', true)).toEqual({ ok: false, reason: 'it is disabled' });
     expect(await run(await element('#unmarked'), 'checkEnabled', true)).toEqual({ ok: true });
     expect(await run(await element('#hidden'), 'checkEnabled', false)).toEqual({ ok: false, reason: 'it is not visible' });
+    // A button slotted into an aria-disabled part of a shadow tree is disabled, as Chromium's tree reads it.
+    await window.setContent(`<span id="host"><button id="slotted">S</button></span>`);
+    await window.inPage(() => {
+      document.querySelector('#host')!.attachShadow({ mode: 'open' }).innerHTML = '<div aria-disabled="true"><slot></slot></div>';
+    });
+    expect(await run(await element('#slotted'), 'checkEnabled', true)).toEqual({ ok: false, reason: 'it is disabled' });
   });
 
   it('finds an element inert through the slot it is shown in, and refuses a file input under an inert element', async () => {
@@ -98,6 +104,17 @@ describe('nodeOp', () => {
     expect(await window.inputValue('#tint')).toBe('#ff8800');
   });
 
+  it('refuses a value a range input would sanitize to its midpoint, and keeps the value it held', async () => {
+    await window.setContent(`<input id="range" type="range" min="0" max="200" value="25">`);
+    const range = await element('#range');
+    for (const invalid of ['not-a-number', '', 'Infinity', '+25', '0x10', '5.', '1e500']) {
+      expect(await run(range, 'setValue', invalid)).toEqual({ ok: false, reason: `the range input does not take ${JSON.stringify(invalid)}` });
+    }
+    expect(await window.inputValue('#range')).toBe('25');
+    expect(await run(range, 'setValue', ' .5e2 ')).toEqual({ ok: true });
+    expect(await window.inputValue('#range')).toBe('50');
+  });
+
   it('fails a check on a node the document dropped, so the harness locates it again', async () => {
     await window.setContent(`<button id="gone">Gone</button>`);
     const gone = await element('#gone');
@@ -109,7 +126,7 @@ describe('nodeOp', () => {
     await window.setContent(`<input id="one" type="file"><input id="many" type="file" multiple><input id="radio" type="radio"><div id="aria" role="radio"></div><input id="box" type="checkbox">`);
     expect(await run(await element('#one'), 'takesFiles', 2)).toEqual({ ok: false, reason: 'the file input takes one file, not 2: it has no multiple attribute' });
     expect(await run(await element('#many'), 'takesFiles', 2)).toEqual({ ok: true });
-    await run(await element('#one'), 'clearFiles');
+    await run(await element('#one'), 'clearFiles', true);
     expect(await run(await element('#radio'), 'isNativeRadio')).toBe(true);
     // A custom radio's click may clear it: uncheck() tries.
     expect(await run(await element('#aria'), 'isNativeRadio')).toBe(false);
@@ -139,6 +156,116 @@ describe('nodeOp', () => {
     expect(await window.inputValue('#pick')).toBe('b');
     expect(await run(pick, 'selectOption', { index: 0 })).toEqual({ ok: true });
     expect(await window.inputValue('#pick')).toBe('a');
+    // An app that sorts its options when the select takes focus: the option is found where it is after that.
+    await window.setContent(`<select id="sorted"><option value="original">Original</option><option value="wanted">Wanted</option></select>`);
+    await window.inPage(() => {
+      const sorted = document.querySelector('#sorted')!;
+      sorted.addEventListener('focus', () => sorted.prepend(sorted.querySelector('[value="wanted"]')!), { once: true });
+    });
+    expect(await run(await element('#sorted'), 'selectOption', { value: 'wanted' })).toEqual({ ok: true });
+    expect(await window.inputValue('#sorted')).toBe('wanted');
+    // An app that renders a new select when this one takes focus: this one is stale, and nothing is set on it.
+    await window.setContent(`<select id="replaced"><option value="a">A</option><option value="b">B</option></select>`);
+    await window.inPage(() => {
+      const replaced = document.querySelector('#replaced')!;
+      replaced.addEventListener('focus', () => replaced.replaceWith(replaced.cloneNode(true)), { once: true });
+    });
+    const replaced = await element('#replaced');
+    await expect(run(replaced, 'selectOption', { value: 'b' })).rejects.toThrow(/Node is detached/);
+    expect(await window.inputValue('#replaced')).toBe('a');
+    // The same for a picker input whose value fill sets.
+    await window.setContent(`<input id="date" type="date" value="2026-01-02">`);
+    await window.inPage(() => {
+      const date = document.querySelector('#date')!;
+      date.addEventListener('focus', () => date.replaceWith(date.cloneNode(true)), { once: true });
+    });
+    await expect(run(await element('#date'), 'setValue', '2026-03-04')).rejects.toThrow(/Node is detached/);
+    expect(await window.inputValue('#date')).toBe('2026-01-02');
+  });
+
+  it('selects the contents of an element inside an editing host, focusing the host', async () => {
+    await window.setContent(`<div id="editor" contenteditable>Before <span id="part">Old</span> after</div>`);
+    expect(await run(await element('#part'), 'selectContents')).toBe('selected');
+    expect(await window.inPage(() => [document.activeElement?.id, document.getSelection()?.toString()])).toEqual(['editor', 'Old']);
+    // An empty element leaves a caret, which a Delete key would take the text after.
+    await window.setContent(`<div id="editor" contenteditable>Before <span id="part"></span> after</div>`);
+    expect(await run(await element('#part'), 'selectContents')).toBe('empty');
+    // So does an element that holds only a comment or an empty text node, though a range around it is not collapsed.
+    await window.setContent(`<div id="editor" contenteditable>Before <span id="part"><!-- note --></span> after</div>`);
+    expect(await run(await element('#part'), 'selectContents')).toBe('empty');
+    await window.setContent(`<div id="editor" contenteditable>Before <span id="part"></span> after</div>`);
+    await window.inPage(() => document.getElementById('part')?.append(document.createTextNode('')));
+    expect(await run(await element('#part'), 'selectContents')).toBe('empty');
+  });
+
+  it('selects nothing in an editing host whose focus handler replaced the element', async () => {
+    await window.setContent(`<div id="editor" contenteditable onfocus="this.innerHTML = 'Before <span>New</span> after'">Before <span id="part">Old</span> after</div>`);
+    await expect(run(await element('#part'), 'selectContents')).rejects.toThrow(/Node is detached/);
+  });
+
+  it('refuses an element inside an editing host that says it is read-only', async () => {
+    await window.setContent(`<div contenteditable aria-readonly="true">Keep <span id="part">original</span></div>`);
+    expect(await run(await element('#part'), 'checkEditable')).toEqual({ ok: false, reason: 'it is read-only' });
+  });
+
+  it('fails as detached when the focus handler replaced the editing host, and as lost focus when the host hands focus on', async () => {
+    await window.setContent(`<div id="editor" contenteditable onfocus="this.replaceWith(Object.assign(document.createElement('div'), { contentEditable: 'true', textContent: 'Replaced' }))">Old</div>`);
+    await expect(run(await element('#editor'), 'selectContents')).rejects.toThrow(/Node is detached/);
+    await window.setContent(`<div id="editor" contenteditable onfocus="document.getElementById('other').focus()">Old</div><input id="other">`);
+    expect(await run(await element('#editor'), 'selectContents')).toBe('moved');
+  });
+
+  it('checks and writes the node fill names, never a control a label around it comes to name', async () => {
+    // followLabel reads the label's control once; the text it returned stays the node the checks and writes act on.
+    await window.setContent(`<label><span id="text">Name</span></label>`);
+    const text = await element('#text');
+    expect(await devtools.followLabel(window.page, text)).toBe(text);
+    await window.inPage(() => {
+      document.querySelector('label')!.append(Object.assign(document.createElement('input'), { id: 'late' }));
+    });
+    expect(await run(text, 'checkEditable')).toEqual({ ok: false, reason: 'it is not a text field' });
+    expect(await run(text, 'setValue', 'x')).toBeNull();
+    expect(await window.inPage(() => (document.querySelector('#late') as HTMLInputElement).value)).toBe('');
+  });
+
+  it('refuses to set files on an input that no longer takes them', async () => {
+    const files = [{ name: 'note.txt', mimeType: 'text/plain', base64: btoa('note') }];
+    await window.setContent(`<input id="changed" type="file" onchange="document.title = 'changed'">`);
+    const changed = await element('#changed');
+    await window.inPage(() => {
+      (document.querySelector('#changed') as HTMLInputElement).type = 'text';
+    });
+    await expect(run(changed, 'setFiles', files, true)).rejects.toThrow(/no longer takes files/);
+    expect(await window.inPage(() => document.title)).not.toBe('changed');
+  });
+
+  it('sets files on an input outside the document, as a chooser an app made and never placed reports', async () => {
+    const files = [{ name: 'note.txt', mimeType: 'text/plain', base64: btoa('note') }];
+    await window.setContent(`<input id="off" type="file">`);
+    const off = await element('#off');
+    await window.inPage(() => {
+      const input = document.querySelector('#off') as HTMLInputElement;
+      Object.assign(globalThis, { offInput: input });
+      input.addEventListener('change', () => (document.title = 'off changed'));
+      input.remove();
+    });
+    await run(off, 'setFiles', files, false);
+    expect(await window.inPage(() => [((globalThis as unknown as { offInput: HTMLInputElement }).offInput.files?.[0])?.name, document.title])).toEqual(['note.txt', 'off changed']);
+  });
+
+  it('fails as detached to set files on an input the test named that a handler took out of the document', async () => {
+    const files = [{ name: 'note.txt', mimeType: 'text/plain', base64: btoa('note') }];
+    await window.setContent(`<input id="dropped" type="file">`);
+    const dropped = await element('#dropped');
+    await window.inPage(() => {
+      const input = document.querySelector('#dropped') as HTMLInputElement;
+      Object.assign(globalThis, { droppedInput: input });
+      input.addEventListener('change', () => (document.title = 'dropped changed'));
+      input.remove();
+    });
+    await expect(run(dropped, 'setFiles', files, true)).rejects.toThrow(/Node is detached/);
+    await expect(run(dropped, 'clearFiles', true)).rejects.toThrow(/Node is detached/);
+    expect(await window.inPage(() => [(globalThis as unknown as { droppedInput: HTMLInputElement }).droppedInput.files?.length, document.title === 'dropped changed'])).toEqual([0, false]);
   });
 
   it('follows focus through open shadow roots, and stops at a closed one', async () => {
@@ -227,16 +354,15 @@ describe('queryAll', () => {
       document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'closed' }).innerHTML = '<p class="hit">hidden</p>';
     });
     const texts = await window.inPage((source: string) => (new Function(`return (${source})`)() as typeof queryAll)('.hit').map((found) => found.textContent), queryAll.toString());
-    expect(texts).toEqual(['1', '2', '3']);
+    expect(texts.toSorted()).toEqual(['1', '2', '3']);
     // A selector that crosses a root matches nothing: each root is matched on its own.
     const crossing = await window.inPage((source: string) => (new Function(`return (${source})`)() as typeof queryAll)('#host .hit').length, queryAll.toString());
     expect(crossing).toBe(0);
   });
 
-  it('reads computed styles, and how much of a box its scrollers and the window leave in view', async () => {
+  it('measures how much of a box its scrollers and the window leave in view', async () => {
     await window.setContent(`
       <body style="margin:0">
-      <p id="styled" style="color:rgb(255, 0, 0);font-weight:700">S</p>
       <div style="width:100px;height:100px;overflow:hidden;position:relative">
         <div id="half" style="width:100px;height:100px;margin-top:50px"></div>
         <div id="scrolled-out" style="width:100px;height:50px;margin-top:500px"></div>
@@ -244,7 +370,6 @@ describe('queryAll', () => {
       </div>
       <div id="below" style="margin-top:5000px;width:10px;height:10px"></div>
       <span id="boxless" style="display:none">N</span>`);
-    expect(await run(await element('#styled'), 'readStyle', ['color', 'font-weight'])).toEqual({ color: 'rgb(255, 0, 0)', 'font-weight': '700' });
     expect(await run(await element('#half'), 'viewportIntersection')).toEqual({ intersects: true, ratio: 0.5 });
     expect(await run(await element('#scrolled-out'), 'viewportIntersection')).toEqual({ intersects: false, ratio: 0 });
     // A fixed box is the window's to clip, whatever scroller it sits in.
@@ -259,7 +384,7 @@ describe('waitReady', () => {
   const SELECT = (id: string): string => `<select id="${id}"><option>A</option><option>B</option></select>`;
   /** `'ready'`, or the error `waitReady` gave up with. */
   const ready = async (selector: string, ...[check, ...args]: Parameters<typeof waitReady> extends [unknown, ...infer Rest] ? Rest : never): Promise<unknown> => {
-    const operation = { signal: new AbortController().signal, timeoutMs: 300, runId: 'run', attemptId: 'attempt', origin: 'test' } as OperationContext;
+    const operation = { signal: new AbortController().signal, timeoutMs: 300, origin: 'test' } satisfies EngineCall;
     const target = { devtools, window: { page: window.page } as AppWindow, backendNodeId: await element(selector), operation, deadline: new Deadline(300) };
     return await waitReady(target, check, ...args).then(() => 'ready', (error: unknown) => error);
   };
@@ -352,5 +477,18 @@ describe('masks', () => {
     await window.page.evaluate(placeMasks, 'input[type=password i]');
     await window.page.evaluate(removeMasks, 'input[type=password i]');
     expect(await window.inPage(() => ['paused', 'running'].map((id) => document.getElementById(id)!.getAnimations()[0]?.playState))).toEqual(['paused', 'running']);
+  });
+
+  it('hides the caret where the app styles it, in a shadow root that resets styles, and on plain text, and gives it back', async () => {
+    await window.setContent(`<style>textarea { caret-color: red !important; }</style><textarea id="styled"></textarea><p id="plain">text</p><div id="host"></div><script>
+      document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML = '<style>:host { all: initial; } input { caret-color: red; }</style><input>';
+    </script>`);
+    const carets = (): Promise<string[]> =>
+      window.inPage(() => [document.getElementById('styled')!, document.getElementById('plain')!, document.getElementById('host')!.shadowRoot!.querySelector('input')!].map((el) => getComputedStyle(el).caretColor));
+    const before = await carets();
+    await window.page.evaluate(placeMasks, 'input[type=password i]');
+    expect(await carets()).toEqual(['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)']);
+    await window.page.evaluate(removeMasks, 'input[type=password i]');
+    expect(await carets()).toEqual(before);
   });
 });

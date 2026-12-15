@@ -23,11 +23,14 @@ export class SoftFailures {
   /**
    * Ends collection and returns the one error for everything kept, or nothing
    * when every soft matcher passed. The error unwinds through the first
-   * failure's stack, so the report points at the first `expect.soft` line.
+   * failure's frames, so the report points at the first `expect.soft` line;
+   * its message, every line of it, is not carried over. Each message passes
+   * `redact` before its lines are indented under its number: a value that
+   * spans lines no longer matches once they are.
    * Hands out each failure once: a second close, after a body that timed out
    * or was interrupted, returns nothing.
    */
-  close(): TestError | undefined {
+  close(redact: (text: string) => string): TestError | undefined {
     this.open = false;
     const failures = this.failures.splice(0);
     const [first] = failures;
@@ -35,13 +38,11 @@ export class SoftFailures {
     const count = failures.length;
     const lines = [
       `${count} soft assertion${count === 1 ? '' : 's'} failed`,
-      ...failures.map((failure, i) => `${i + 1}. ${failure.message.split('\n').join('\n   ')}`),
+      ...failures.map((failure, i) => `${i + 1}. ${redact(failure.message).split('\n').join('\n   ')}`),
     ];
     const error = new TestError('ASSERTION_FAILED', lines.join('\n'));
-    const stack = (first.cause instanceof Error ? first.cause.stack : undefined) ?? first.stack;
-    if (stack !== undefined) {
-      error.stack = `${error.name}: ${error.message}\n${stack.split('\n').slice(1).join('\n')}`;
-    }
+    const origin = first.cause instanceof Error && first.cause.stack !== undefined ? first.cause : first;
+    if (origin.stack !== undefined) error.stack = [`${error.name}: ${error.message}`, ...framesOf(origin, redact)].join('\n');
     return error;
   }
 }
@@ -57,18 +58,21 @@ function keepOrThrow(error: unknown, soft: SoftFailures | undefined): void {
   if (classified.code !== 'ASSERTION_FAILED' || soft?.keep(classified) !== true) throw error;
 }
 
+/** The properties of an expectation that lead to another one. */
+const CHAINS: ReadonlySet<string | symbol> = new Set(['not', 'resolves', 'rejects']);
+
 /**
  * Every matcher of `expectation` with its `ASSERTION_FAILED` swallowed into
- * the running attempt's soft failures. `.not` softens the same way. Methods
- * run against the real expectation, so nothing about how it is built matters
- * here: the value matchers, the locator matchers, and an engine fixture's
+ * the running attempt's soft failures. `.not`, `.resolves`, and `.rejects`
+ * soften the same way. Methods run against the real expectation, so nothing
+ * about how it is built matters here: the value matchers, the locator matchers, and an engine fixture's
  * attached matchers all go through the one wrapper.
  */
 export function soften<E extends object>(expectation: E): E {
   return new Proxy(expectation, {
     get(target, key) {
       const value: unknown = Reflect.get(target, key, target);
-      if (key === 'not' && typeof value === 'object' && value !== null) return soften(value);
+      if (CHAINS.has(key) && typeof value === 'object' && value !== null) return soften(value);
       if (typeof value !== 'function') return value;
       return (...args: unknown[]): unknown => {
         // An asynchronous matcher belongs to the attempt that called it, not a later session.
@@ -85,4 +89,20 @@ export function soften<E extends object>(expectation: E): E {
       };
     },
   });
+}
+
+/**
+ * The frame lines of `error`'s stack, without the message it starts with:
+ * the header is cut off whole when the stack starts with it, as V8 and Bun
+ * write it, so no line of the message passes for a frame. A stack that
+ * starts some other way is redacted before its frame lines are picked, so a
+ * line of a value that spans lines is never kept apart from the rest.
+ */
+function framesOf(error: Error, redact: (text: string) => string): string[] {
+  const stack = error.stack ?? '';
+  const header = error.message === '' ? error.name : `${error.name}: ${error.message}`;
+  // A stack of the header alone (`Error.stackTraceLimit = 0`) has no frames, whatever its message holds.
+  if (stack === header) return [];
+  if (stack.startsWith(`${header}\n`)) return stack.slice(header.length + 1).split('\n');
+  return redact(stack).split('\n').filter((line) => /^\s+at\s/.test(line));
 }

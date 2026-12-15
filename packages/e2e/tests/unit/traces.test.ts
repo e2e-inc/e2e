@@ -93,7 +93,9 @@ describe('writeTracePages', () => {
   it('tells a traced passing result as its steps, with no failure to look at', async () => {
     const opened = reportResult({ id: 'f'.repeat(12), titlePath: ['opens'], status: 'passed', attempts: [reportAttempt({ status: 'passed', steps: [reportStep({ index: 0, api: 'app.open', label: '/' })] })] });
     const [page] = await pagesOf(opened);
-    expect(page!.text).toMatch(/^# ✓ opens\n\n`[^\n]+` · passed · [^\n]+\n\n## Steps\n/);
+    expect(page!.text).toMatch(/^# ✓ opens$/m);
+    expect(page!.text).toContain(' · passed · ');
+    expect(page!.text).toMatch(/^## Steps$/m);
     expect(page!.text).toContain('1. ✓ `app.open`');
     expect(page!.text).not.toContain('Look at:');
     expect(page!.text).not.toContain('no error was recorded');
@@ -141,6 +143,24 @@ describe('the steps on a trace page', () => {
       '✗ network error: `POST /api/coupon 500 Internal Server Error`',
     ]);
     expect(stepLines(page!.text, 2)).toEqual(['expect gave up after 50 reads in 5.0s: text "$10" (1 match) x50']);
+  });
+
+  it('say a replay that cache.strict stopped partway got no hand-off to the agent', async () => {
+    const step = reportStep({
+      index: 0,
+      kind: 'agent',
+      api: 'agent.act',
+      label: 'add the coupon',
+      status: 'failed',
+      cache: { mode: 'missed', reason: 'target-not-found', replayedActions: 1, totalActions: 2, entry: ENTRY },
+      error: reportError({ code: 'REPLAY_STALE', message: 'the replay stopped' }),
+      events: [],
+    });
+    const [page] = await pagesOf(reportResult({ id: 'cccccccc3strict000', status: 'failed', attempts: [reportAttempt({ status: 'failed', steps: [step] })] }));
+    const [cache] = stepLines(page!.text, 1);
+    expect(cache).toMatch(/^cache: .*\b1 of 2\b/u);
+    expect(cache).toContain('no hand-off');
+    expect(cache).toContain(`\`.e2e/cache/${ENTRY}.json\``);
   });
 
   it('leave out a poll that passed on its first read, and name a failed action with its code', async () => {

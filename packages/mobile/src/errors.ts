@@ -14,6 +14,7 @@
  * | a covered or keyboard-occluded target, `dispatched: no`      | NOT_ACTIONABLE, with the hint |
  * | a target with no screen origin to aim at, `dispatched: no`   | NOT_ACTIONABLE, with the hint |
  * | screen.swipe({ from, to }) off agent-device's viewport       | NOT_ACTIONABLE, with the hint |
+ * | APP_NOT_INSTALLED on an open, clear-state, or app-targeted permission | TEST_SETUP_FAILED, naming the app |
  * | the iOS runner busy, wedged, or past its watchdog           | ENGINE_FAILURE, naming the   |
  * | a snapshot the iOS runner acquired but could not present    |   runner and the recovery    |
  * | anything else, agent-device's own timeouts included         | ENGINE_FAILURE with the text |
@@ -198,20 +199,6 @@ const PRESENTATION = {
   firstMove: 'Rerun.',
 };
 
-/**
- * The `details.androidSnapshotHelperFailureReason` values agent-device gives
- * up on a capture with when the foreground holds too little to read: the
- * helper returned nothing, only a system window, or an app window with almost
- * no content. A cold-starting app on a slow emulator does this until it
- * renders. Mirrors agent-device's `isUnreadableCaptureContentError`, which
- * its root entry does not export (0.21.25).
- */
-const UNREADABLE_CAPTURE_REASONS: ReadonlySet<string> = new Set([
-  'empty-helper-output',
-  'system-window-only',
-  'content-poor-app-window',
-]);
-
 const RUNNER_RECOVERY =
   'If the next run meets it again, stop the daemon (`npx agent-device daemon stop`) and reboot the simulator (`xcrun simctl shutdown <udid>`, then `boot`).';
 
@@ -279,7 +266,7 @@ export function translateError(cause: unknown, operation: string, where?: string
 /**
  * True for a translated failure of the iOS automation runner itself: busy,
  * wedged, or past its watchdog. The runner, not the app, is what needs
- * attention, so a caller that tolerates an app that did not open (warm-up)
+ * attention, so a caller that tolerates a runner that did not start (warm-up)
  * must not tolerate this.
  */
 export function isRunnerFailure(error: unknown): boolean {
@@ -301,10 +288,11 @@ export function isSnapshotPresentationFailure(error: unknown): boolean {
  * caller that polls may read it as nothing there yet.
  */
 export function isUnreadableCapture(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  const reason = details(error.cause).androidSnapshotHelperFailureReason;
-  return typeof reason === 'string' && UNREADABLE_CAPTURE_REASONS.has(reason);
+  return error instanceof Error && UNREADABLE_CAPTURE_REASONS.has(details(error.cause).androidSnapshotHelperFailureReason);
 }
+
+/** The `androidSnapshotHelperFailureReason` values agent-device reports for a capture with too little content to read. */
+const UNREADABLE_CAPTURE_REASONS: ReadonlySet<unknown> = new Set(['empty-helper-output', 'system-window-only', 'content-poor-app-window']);
 
 /**
  * True for a translated read the iOS runner refused because XCTest sees the
@@ -358,9 +346,28 @@ export function isShortLivedClaim(error: unknown): boolean {
   return typeof session === 'string' && session.startsWith(TRANSIENT_HOLDER);
 }
 
-/** True for a translated `open` agent-device refused because no installed app matches the name. */
-export function isAppNotInstalled(error: unknown): boolean {
-  return error instanceof Error && isAgentDeviceError(error.cause) && normalizeAgentDeviceError(error.cause).code === 'APP_NOT_INSTALLED';
+/** Whether agent-device refused a command (an `open`, or the `settings.update` of a permission or clear-state wrap) because no installed app matches: `APP_NOT_INSTALLED`. */
+function notInstalledCause(cause: unknown): boolean {
+  return isAgentDeviceError(cause) && normalizeAgentDeviceError(cause).code === 'APP_NOT_INSTALLED';
+}
+
+/** True for a translated failure agent-device refused as `APP_NOT_INSTALLED`, or the `TEST_SETUP_FAILED` that `appNotInstalled` builds from one (it keeps that error as `cause`). */
+export function isAppNotInstalled(error: unknown): error is Error {
+  return error instanceof Error && notInstalledCause(error.cause);
+}
+
+/**
+ * Reports a missing app as a setup failure with e2e install instructions.
+ * Keeps the original cause and passes other failures through unchanged.
+ */
+export function appNotInstalled(error: unknown, app: string, where: string | undefined, operation = 'open'): unknown {
+  if (!isAppNotInstalled(error)) return error;
+  const location = where === undefined ? '' : ` (${where})`;
+  return new ConfigurationError(
+    'TEST_SETUP_FAILED',
+    `${operation} ${app} failed: ${app} is not installed on the device${location}. Check the bundle id or package name. Install the build with app.install(path), or set the target's app.appPath and call app.install().`,
+    { cause: error.cause },
+  );
 }
 
 /**
@@ -394,14 +401,22 @@ function rectIn(value: unknown): { readonly x: number; readonly y: number; reado
 /**
  * A `screen.swipe({ from, to })` agent-device refused for a path outside its
  * viewport: `NOT_ACTIONABLE`, since nothing was sent and the device is fine.
- * The hint names `duration` only when the keyboard is what refused it: an
+ * The keyboard hint shows only when the keyboard is what refused it. A test
+ * is told to pass `duration`; the agent, whose swipe takes none, is told to
+ * dismiss the keyboard or end the swipe above it. The keyboard refused it for an
  * untimed swipe whose refused point lies inside the screen (`screen`, read
  * fresh, with agent-device's 1-point inset) but below the viewport's cut
  * bottom edge, the only point a timed pan would take. Any other refusal keeps
  * agent-device's own hint (an edge point, screenshot pixels), and an error
  * with another reason is returned unchanged.
  */
-export async function refusedSwipePath(cause: unknown, operation: string, timed: boolean, screen: () => Promise<ViewportSize>): Promise<unknown> {
+export async function refusedSwipePath(
+  cause: unknown,
+  operation: string,
+  swipe: { readonly timed: boolean; readonly origin: 'test' | 'agent' },
+  screen: () => Promise<ViewportSize>,
+): Promise<unknown> {
+  const { timed, origin } = swipe;
   const { reason, viewport, sample } = details(cause);
   if (reason !== OUT_OF_BOUNDS_REASON) return cause;
   const checked = rectIn(viewport);
@@ -414,7 +429,7 @@ export async function refusedSwipePath(cause: unknown, operation: string, timed:
   const keyboardCut = size !== undefined && checked !== undefined && typeof y === 'number' &&
     checked.width === size.width && checked.height < size.height && y <= size.height - 1;
   const text = keyboardCut
-    ? `${message(cause)} Hint: Nothing was sent. The open soft keyboard cuts the ${size.height}-point screen to that viewport for a swipe with no duration; pass duration to send the path as given, across the keyboard.`
+    ? `${message(cause)} Hint: Nothing was sent. The open soft keyboard cuts the ${size.height}-point screen to that viewport for a swipe with no duration; ${origin === 'agent' ? 'dismiss the keyboard first, or end the swipe above it' : 'pass duration to send the path as given, across the keyboard'}.`
     : withHint(cause, message(cause));
   return new EngineError('NOT_ACTIONABLE', `${operation} failed: ${text}`, { retryable: false, cause });
 }

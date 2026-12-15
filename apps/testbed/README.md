@@ -14,7 +14,7 @@ here.
   entries: `basics` (home, todos, forms, login/session, dashboard, wizard),
   `interaction` (network, dialogs, board, pointer pad, iframes), `canvas`
   (four pixels-only surfaces), `downloads` (a file and a long page), and
-  `controls` (control states, scrolling, the browser fixture's page, the
+  `controls` (control states, scrolling, the browser page, the
   speed counter, about). `app/pages/index.mjs` merges them and
   `app/layout.mjs` renders the nav from that registry.
 - `app/playwright/`: Playwright's test assets (v1.64.1, Apache-2.0, with its
@@ -108,9 +108,38 @@ Worker scope also runs the todos suite, including session persistence.
 These checks use a real Cloudflare account and run by hand.
 
 History navigation currently fails on Browser Run while waiting for `load`
-after `browser.back()`. To check the supported flows separately, add
+after `context.back()`. To check the supported flows separately, add
 `--grep-invert 'navigation verbs'`; keep the unfiltered result when reporting
 compatibility.
+
+## Resend live checks
+
+`e2e.resend.config.ts` runs `app/resend-signup.mjs`, a sign-up page that sends
+a welcome email through the real Resend API, and tests the flow with the
+Resend SDK. Run this suite by hand. Each run sends up to three real
+emails.
+
+The delivered and bounced tests only need `RESEND_API_KEY`. Create a
+full-access key in [Resend API Keys](https://resend.com/api-keys) so the suite
+can both send and read emails. Build the workspace packages first, then run:
+
+```bash
+RESEND_API_KEY=... pnpm --filter @e2e-dev/testbed test:resend
+```
+
+To include the receiving test, set both variables below:
+
+- `RESEND_RECEIVING_DOMAIN` sets your team's `<id>.resend.app` domain from the
+  Receiving address section of
+  [Resend Receiving](https://resend.com/emails/receiving), where Resend manages
+  DNS for you.
+- `RESEND_FROM` sets a sender like `Acme <welcome@resend.e2e.wtf>` on a domain
+  you added and verified in [Resend Domains](https://resend.com/domains) using
+  the DNS records Resend provides.
+
+```bash
+RESEND_API_KEY=... RESEND_RECEIVING_DOMAIN=<id>.resend.app RESEND_FROM='Acme <welcome@resend.e2e.wtf>' pnpm --filter @e2e-dev/testbed test:resend
+```
 
 ## Run on Moli
 
@@ -182,7 +211,7 @@ want to keep or compare.
   catches.
 - `instanceof` across a frame boundary is always false: an element inside an
   iframe belongs to that frame's realm, so `field instanceof HTMLInputElement`
-  in a `browser.evaluate` silently takes the else branch.
+  in a `context.evaluate` silently takes the else branch.
 - Agentic assertions must be answerable from one observation. A screenshot
   cannot show recurrence, so assert state, not history.
 - String text matching is **exact by default**, inverting the Playwright and

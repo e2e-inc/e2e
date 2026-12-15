@@ -82,9 +82,9 @@ A `GET` or `HEAD` request takes no body.
 
 ### `WebResponse`
 
-An HTTP response whose body `request` has already read. The web engine's
-`route.fetch()` returns the same type.
-[`browser.waitForResponse`](/reference/web#waitforresponse) returns a
+The HTTP response returned by `request`. The web engine's `route.fetch()`
+returns the same type.
+[`context.waitForResponse`](/reference/web#waitforresponse) returns a
 `PageResponse`, which extends `WebResponse` with `request`.
 
 | Member | Type |
@@ -99,11 +99,16 @@ An HTTP response whose body `request` has already read. The web engine's
 - `url` is the URL after redirects when `redirect` is `'follow'`, or the
   requested URL when `redirect` is `'manual'`.
 - `headers` has lower-cased names. Several `set-cookie` values are joined
-  with `\n`. `browser.waitForResponse` leaves cookie headers out.
-- `body()`, `text()`, and `json()` wait for the body, and reject with
-  `ACTION_FAILED` when it could not be read.
-- `text()` decodes the body as UTF-8. `json()` parses it, `unknown` unless
-  you name a type. Nothing checks that type: use
+  with `\n`. `context.waitForResponse` leaves cookie headers out.
+- If the body can't be read, the `request` call itself rejects with
+  `ACTION_FAILED`. If `route.fetch()` or `context.waitForResponse()`
+  returns a response whose body can't be read, its `body()`, `text()`, and
+  `json()` methods reject with `ACTION_FAILED`. `context.waitForResponse()`
+  can return before the body finishes, so these methods may still have to
+  wait for it.
+- `text()` decodes the body as UTF-8. `json()` rejects with `SyntaxError`
+  if the body isn't valid JSON. The parsed value is typed as `unknown`
+  unless you name a type. Nothing checks that type: use
   [`toMatchSchema`](/reference/expect#matching-a-schema) to check it.
 - Check a 2xx status with [`toBeOK`](/reference/expect#tobeok), or an exact
   one with the value matchers: `expect(response.status).toBe(201)`.
@@ -111,7 +116,7 @@ An HTTP response whose body `request` has already read. The web engine's
 ## URLs
 
 A path resolves against the target's `app.url` the way
-[`app.open`](/reference/app#open) resolves one. An absolute `http` or `https`
+[`screen.navigate`](/reference/screen) resolves one. An absolute `http` or `https`
 URL goes where it names, on any target.
 
 - A leading `/` starts at the origin. With `app.url` set to
@@ -121,7 +126,7 @@ URL goes where it names, on any target.
 - The call runs in the runner's process, on the runner's network. An app the
   runner cannot reach, such as one inside a virtual machine the runner only
   drives a browser in, is out of reach for `request` too.
-- The web engine's `headers` and `basicAuth` options apply to the browser
+- The web engine's `headers` and the app's `basicAuth` apply to the browser
   only. Pass the same values in a call's `headers`.
 
 | Throws | When |
@@ -147,7 +152,7 @@ test that runs out of time fails with its usual timeout error.
 
 | Throws | When |
 | --- | --- |
-| `ACTION_FAILED` | The call ran past its `timeout`, the server redirected with `redirect: 'error'`, or the network failed: the server refused the connection, or the host does not resolve. |
+| `ACTION_FAILED` | The call ran past its `timeout`, the server redirected with `redirect: 'error'`, or the network failed, including when the server refused the connection, the host did not resolve, or the response body could not be read. |
 
 e2e does not retry a call. To retry a read, wrap it in
 [`expect.poll`](/reference/expect#polling-a-value).

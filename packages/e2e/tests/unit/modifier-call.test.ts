@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
 import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
 import { readRunningCondition } from '@e2e-dev/core/lib/internal/condition';
@@ -28,9 +29,10 @@ const inBody = (body: () => void): void => {
   publishAttempt(
     {
       attemptId: 'a',
-      owner: 'suite',
       testKind: 'test',
       assertionTimeout: 1000,
+      toPass: DEFAULT_PASS_OPTIONS,
+      recordSecondaryError: () => undefined,
       budget: new AttemptBudget(end.signal, new Deadline(1000)),
       soft: new SoftFailures(),
     },
