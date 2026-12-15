@@ -185,7 +185,7 @@ export interface StepRecord extends StepResult {
   label: string;
   /**
    * The context the step ran on, when it is not the test's own: one the test
-   * made beside it with `context.create()`, by its name. Absent for a step
+   * made beside it with `launch()`, by its name. Absent for a step
    * of the test's own session.
    */
   actor?: string;
@@ -607,7 +607,7 @@ export class StepRecorder {
 
   /**
    * A recorder for another context of the same attempt, one a test made with
-   * `context.create()`. Its steps are filed in this record under `actor`, at
+   * `launch()`. Its steps are filed in this record under `actor`, at
    * the index their start takes among every context's, and told to this
    * recorder's reporters. What it runs, abandons, and hands an agent as the
    * steps before its own stays the context's. Its prose is redacted by

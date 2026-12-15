@@ -133,7 +133,7 @@ export class BidiWorker implements EngineRuntime<BidiExtension> {
 
   /** Opens one handle over a fresh surface (`openSurface`). */
   async launch(options: EngineLaunchOptions): Promise<EngineSessionHandle<BidiExtension>> {
-    rejectUnknownOptions('bidi launch', options.profile, []);
+    rejectUnknownOptions('bidi launch', options.overrides, []);
     return sessionHandle(await this.openSurface(options));
   }
 

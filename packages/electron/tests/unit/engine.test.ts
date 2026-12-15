@@ -37,7 +37,7 @@ describe('electron()', () => {
 
   it('rejects unsupported launch options before opening a handle', async () => {
     const runtime = await startRuntime();
-    await expect(runtime.launch({ signal, profile: { locale: 'fr' } })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(runtime.launch({ signal, overrides: { locale: 'fr' } })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   });
 
   it('opens a plain handle with the operations of a Chromium window driven over the DevTools protocol', async () => {

@@ -16,10 +16,10 @@ test.describe('context screens', { platforms: ['web'] }, () => {
     await screen.navigate(CHECKOUT);
   });
 
-  test('keeps a sibling profile local to that context', async ({ screen, context }) => {
+  test('applies a viewport override only to the named client', async ({ screen, context, launch }) => {
     const width = await screen.evaluate(() => innerWidth);
     const viewport = { width: width === 390 ? 420 : 390, height: 844 };
-    await using other = await context.create({ profile: { viewport } });
+    await using other = await launch({ name: 'narrow', overrides: { viewport } });
     await other.screen.navigate(CHECKOUT);
     const primary = surfaceOf(context)!;
     const sibling = surfaceOf(other)!;

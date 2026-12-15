@@ -16,17 +16,17 @@ import { classifyErrors, ConfigurationError, E2EError, isE2EError, TestError } f
 import { rejectUnknownOptions } from '../internal/options.ts';
 import { MAX_TIMER_MS, NEVER_ABORTS, cancelledError, waitAtMost, withAbort } from '../internal/time.ts';
 import { createLaunchedContext } from '../run/context.ts';
-import { checkContextName, checkProfile, checkSignal, checkStorage } from '../run/context-options.ts';
+import { checkContextName, checkOverrides, checkSignal, checkStorage } from '../run/context-options.ts';
 import { cleanupFailure, hostOutput, throwClosingErrors, type ClosingFailure, type HostOutput } from '../run/host-lifecycle.ts';
 import { redactOpening, redactOpeningError } from '../run/redact-opening.ts';
-import { registerProviderKeys, shareLaunchSecrets } from '../run/secrecy.ts';
+import { processSecrets, registerProviderKeys, shareLaunchSecrets } from '../run/secrecy.ts';
 import { replayIdentity } from '../run/sessions.ts';
 import { restoredStorage, restorableStorage } from '../run/storage-blob.ts';
 import { startHost, type StandaloneHost } from '../run/standalone.ts';
 import { ModelAdapters } from '../run/model-adapters.ts';
 import type { AppConfig, CacheConfig, CacheMode, SecretsConfig } from '../types.ts';
 import type { AgentsConfig } from '../types/agent-config.ts';
-import type { Context, ContextOptions, EngineProfileOf, LaunchEngine } from '../types/context.ts';
+import type { Context, ContextOptions, EngineOverridesOf, LaunchEngine } from '../types/context.ts';
 import { FailureWatch } from './internals.ts';
 
 /** Settings shared by every client of a runtime. */
@@ -85,9 +85,9 @@ export interface PrepareOptions {
   readonly onEvent?: ((event: SessionEvent) => void) | undefined;
 }
 
-export type LaunchOptions<Profile extends object = object> = PrepareOptions & ContextOptions<Profile>;
+export type LaunchOptions<Overrides extends object = object> = PrepareOptions & ContextOptions<Overrides>;
 
-const CLIENT_KEYS = ['name', 'profile', 'storage', 'signal'];
+const CLIENT_KEYS = ['name', 'overrides', 'storage', 'signal'];
 const RUNTIME_KEYS = ['app', 'secrets', 'agents', 'cache', 'headed', 'timeout', 'artifactsDir', 'cwd', 'onEvent'];
 
 /** A process-local owner. Nothing starts before its first launch. */
@@ -111,8 +111,8 @@ export function prepare<E extends LaunchEngine>(engine: E, options: PrepareOptio
     if (closing !== undefined) throw cancelledError();
     const { signal } = client;
     if (started === undefined) {
-      const resolved = resolveLaunchConfig(engine, options, client.storage);
-      started = startFamily(options, startup.signal, resolved, startupCleanup).then((family) => {
+      const resolved = resolveLaunchConfig(engine, options, client);
+      started = startFamily(options, resolved, { signal: startup.signal, errors: startupCleanup }).then((family) => {
         running = family;
         return family;
       });
@@ -150,8 +150,8 @@ export function prepare<E extends LaunchEngine>(engine: E, options: PrepareOptio
 }
 
 /** Open one isolated context on a fresh or explicitly shared engine. */
-export function launch<E extends LaunchEngine>(engine: PreparedEngine<E>, options?: ContextOptions<EngineProfileOf<NoInfer<E>>>): Promise<Context<E>>;
-export function launch<E extends LaunchEngine>(engine: E, options?: LaunchOptions<EngineProfileOf<NoInfer<E>>>): Promise<Context<E>>;
+export function launch<E extends LaunchEngine>(engine: PreparedEngine<E>, options?: ContextOptions<EngineOverridesOf<NoInfer<E>>>): Promise<Context<E>>;
+export function launch<E extends LaunchEngine>(engine: E, options?: LaunchOptions<EngineOverridesOf<NoInfer<E>>>): Promise<Context<E>>;
 export async function launch(engine: LaunchEngine | PreparedEngine<LaunchEngine>, options: LaunchOptions = {}): Promise<Context> {
   if (typeof engine === 'object' && engine !== null && prepared in engine) {
     rejectUnknownOptions('launch', options, CLIENT_KEYS);
@@ -160,8 +160,8 @@ export async function launch(engine: LaunchEngine | PreparedEngine<LaunchEngine>
   checkEngine(engine, 'launch');
   rejectUnknownOptions('launch', options, [...CLIENT_KEYS, ...RUNTIME_KEYS]);
   const client = checkClient(options);
-  const resolved = resolveLaunchConfig(engine, options, client.storage);
-  const family = await startFamily(options, client.signal ?? NEVER_ABORTS, resolved);
+  const resolved = resolveLaunchConfig(engine, options, client);
+  const family = await startFamily(options, resolved, { client });
   return openClient(family, client, { dedicated: true });
 }
 
@@ -185,7 +185,7 @@ function checkClient(options: ContextOptions): ContextOptions {
     name: options.name,
     signal: options.signal,
     storage: checkStorage('launch', options.storage),
-    profile: checkProfile('launch', options.profile),
+    overrides: checkOverrides('launch', options.overrides),
   };
 }
 
@@ -225,7 +225,7 @@ interface ContextLifetime {
 type LaunchConfig = { target: ResolvedTarget; config: Omit<ResolvedConfig, 'output'> };
 
 /** Validate storage before memoizing startup or provisioning anything. */
-function resolveLaunchConfig(engine: LaunchEngine, options: PrepareOptions, storage: Blob | undefined): LaunchConfig {
+function resolveLaunchConfig(engine: LaunchEngine, options: PrepareOptions, { storage, overrides }: ContextOptions): LaunchConfig {
   if (options.app !== undefined) checkLaunchApp(options.app);
   const { timeout } = options;
   if (timeout !== undefined && (!Number.isInteger(timeout) || timeout <= 0 || timeout > MAX_TIMER_MS)) {
@@ -242,7 +242,7 @@ function resolveLaunchConfig(engine: LaunchEngine, options: PrepareOptions, stor
     const { platform } = engine;
     // Keep the Secret handle intact while isolating the engine's app data from caller mutations.
     const { basicAuth, ...app } = options.app ?? {};
-    const declaredApp = checkTargetApp(platform, engine, { ...structuredClone(app), basicAuth });
+    const declaredApp = checkTargetApp(platform, engine, { ...structuredClone(app), basicAuth }, overrides);
     const target = { name: platform, platform, engine, app: resolveApp(declaredApp) };
     if (target.app.portRequest) throw new ConfigurationError('INVALID_CONFIG', 'launch requires an app URL with a fixed port');
     const auth = resolveSecrets(secrets === undefined ? {} : { secrets }, env, basicAuthPasswords([target]));
@@ -268,9 +268,13 @@ function resolveLaunchConfig(engine: LaunchEngine, options: PrepareOptions, stor
 }
 
 /** Starts the runtime once. Each launch opens its own client. */
-async function startFamily(options: PrepareOptions, signal: AbortSignal, { config: resolved, target }: LaunchConfig, ownerErrors?: ClosingFailure[]): Promise<Family> {
+async function startFamily(
+  options: PrepareOptions,
+  { config: resolved, target }: LaunchConfig,
+  owner: { signal: AbortSignal; errors: ClosingFailure[] } | { client: ContextOptions },
+): Promise<Family> {
   const { artifactsDir, timeout, headed, onEvent: listener } = options;
-  const cleanup = ownerErrors ?? [];
+  const cleanup = 'errors' in owner ? owner.errors : [];
   const withdrawSecrets = shareLaunchSecrets(resolved.allSecrets);
   let output: HostOutput | undefined;
   try {
@@ -280,7 +284,10 @@ async function startFamily(options: PrepareOptions, signal: AbortSignal, { confi
     const onEvent = listener === undefined ? undefined : (event: SessionEvent) => tell(listener, event);
     const hostId = randomBytes(12).toString('hex');
     const host = await redactOpening(() => startHost({
-      config, target, headed: headed ?? false, signal, onEvent,
+      config, target, headed: headed ?? false, onEvent,
+      ...('client' in owner
+        ? { signal: NEVER_ABORTS, startupSignal: owner.client.signal, overrides: owner.client.overrides }
+        : { signal: owner.signal }),
       onStartupCleanup: (error) => cleanup.push(error),
       ...(onEvent === undefined ? {} : { notice: (_target: string, message: string) => onEvent({ type: 'notice', message }) }),
     }, (id) => ({ testId: `core:${id}`, segments: ['core', `host-${hostId}-${id}`] })));
@@ -288,7 +295,7 @@ async function startFamily(options: PrepareOptions, signal: AbortSignal, { confi
   } catch (cause) {
     await output?.remove();
     withdrawSecrets();
-    if (!ownerErrors && cleanup.length > 0) {
+    if ('client' in owner && cleanup.length > 0) {
       const errors = cleanup.map(({ category, code, message }) => new E2EError(category, code, message));
       throw launchFailure(cause, errors);
     }
@@ -352,6 +359,7 @@ function contextDisposed(): E2EError {
 async function openSession(family: Family, own: ContextLifetime, options: ContextOptions): Promise<Context> {
   const { config, target } = family;
   const { storage, signal = NEVER_ABORTS } = options;
+  if (options.name && processSecrets.redact(options.name) !== options.name) throw new TestError('INVALID_ARGUMENT', 'launch() name must not contain a secret');
   const close = (): Promise<void> => closeContext(family, own);
   // Preparation can take long enough for a Blob to expire. Check again here and once more as it restores.
   const restored = storage === undefined ? undefined : restoredStorage('launch()', storage, target);
@@ -361,13 +369,13 @@ async function openSession(family: Family, own: ContextLifetime, options: Contex
     projectRoot: config.projectRoot,
     projectId: '@e2e-dev/core',
     testId: `core:${options.name ?? 'default'}`,
-    target: replayIdentity(target, options.profile),
+    target: replayIdentity(target, options.overrides),
     recordings: family.recordings,
   });
   // An engine's open or storage restore can fail with a cause holding a cookie or a proxy password; none of it leaves core.
   const opened = await redactOpening(() => family.host.openSession({
     signal,
-    profile: options.profile,
+    overrides: options.overrides,
     onProgress: failures.onProgress,
     cancelsOnClose: {
       closed: contextDisposed,

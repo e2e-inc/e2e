@@ -1,6 +1,6 @@
 import { launch, prepare } from '@e2e-dev/core';
 import { describe, expect, it } from 'vitest';
-import { defineEngine, type EngineCloseOptions } from '@e2e-dev/core/lib/engine/index';
+import { defineEngine, type EngineCloseOptions, type EngineProvisionOptions } from '@e2e-dev/core/lib/engine/index';
 import { checkTargetApp, resolveTargetApp } from '../../src/config/app.ts';
 import type { ResolvedTarget } from '../../src/config/project.ts';
 import { EngineResources } from '@e2e-dev/core/lib/run/provision';
@@ -9,13 +9,13 @@ import { provisionResources } from '../../src/run/resources.ts';
 import { idleStart } from '../helpers/fake-engine.ts';
 
 /** A target whose engine's `provision` hands over `workers`, and records whether its `close` ran. */
-function targetPreparing(workers: readonly unknown[], disposed: string[]): ResolvedTarget {
+function targetPreparing(workers: readonly unknown[], disposed: string[], reservedResources?: readonly string[]): ResolvedTarget {
   const engine = defineEngine({
     name: 'fake',
     version: '1.0.0',
     platform: 'fake',
     prepare: idleStart,
-    provision: async () => ({ resources: workers, close: async () => void disposed.push('fake') }),
+    provision: async () => ({ resources: workers, reservedResources, close: async () => void disposed.push('fake') }),
   });
   const app = resolveTargetApp('web', checkTargetApp('web', engine, { url: 'https://app.example.com' }), '/tmp/project');
   // The hook reads the target's name, engine, and app alone.
@@ -29,16 +29,58 @@ function targetDisposing(dispose: (options: EngineCloseOptions) => Promise<void>
   return { name: 'web', engine, app } as unknown as ResolvedTarget;
 }
 
-/** Worker entries with a hole at index 1, which `forEach` never visits and JSON writes as `null`. */
-function sparse(): unknown[] {
-  const workers: unknown[] = [{ device: 'A' }];
-  workers.length = 2;
-  return workers;
+/** A hole at index 1, which `forEach` never visits and JSON writes as `null`. */
+function sparse(first: unknown): unknown[] {
+  const entries = [first];
+  entries.length = 2;
+  return entries;
 }
 
 const scope = { runId: 'run', projectRoot: '/tmp/project', signal: new AbortController().signal, headed: false, notice: () => undefined };
 
 describe('EngineResources.provision', () => {
+  it('passes prior IDs for the same engine alongside caller reservations and overrides', async () => {
+    const engines = new EngineResources();
+    const target = targetPreparing([], []);
+    const calls: EngineProvisionOptions[] = [];
+    const ids = ['first'];
+    const engine = {
+      ...target.engine,
+      provision: async (options: EngineProvisionOptions) => {
+        calls.push(options);
+        return { reservedResources: ids };
+      },
+    };
+    await provisionResources(engines, { ...target, engine }, 1, scope);
+    ids[0] = 'other';
+    await provisionResources(engines, { ...target, engine: { ...engine, name: 'other' } }, 1, scope);
+    ids[0] = 'second';
+    const overrides = { device: 'chosen' };
+    await provisionResources(engines, { ...target, name: 'second', engine }, 1, { ...scope, reservedResources: ['parent'], overrides });
+    expect(calls.map((call) => call.reservedResources)).toEqual([undefined, undefined, ['parent', 'first']]);
+    expect(calls[2]?.overrides).toBe(overrides);
+    expect(engines.reservedResources('fake')).toEqual(['first', 'second']);
+    expect(engines.reservedResources('other')).toEqual(['other']);
+    await engines.close({ timeoutMs: 500, onFailure: (cause) => { throw cause; } });
+    expect(engines.reservedResources('fake')).toEqual([]);
+  });
+
+  it.each([
+    ['a non-array', 'device'],
+    ['an empty ID', ['']],
+    ['a non-string ID', ['device', 3]],
+    ['a hole', sparse('device')],
+  ] as const)('rejects %s in reservedResources and still closes the allocation', async (_label, value) => {
+    const engines = new EngineResources();
+    const disposed: string[] = [];
+    await expect(engines.provision(targetPreparing([{}], disposed, value as readonly string[]), 1, scope)).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE', retryable: false, message: expect.stringContaining('reservedResources'),
+    });
+    expect(engines.reservedResources('fake')).toEqual([]);
+    await engines.close({ timeoutMs: 500, onFailure: (cause) => { throw cause; } });
+    expect(disposed).toEqual(['fake']);
+  });
+
   it('applies the limit provision returns and respects a smaller allocation', async () => {
     const target = targetPreparing([{ device: 'A' }], []);
     const { engine } = target;
@@ -141,7 +183,7 @@ describe('EngineResources.provision', () => {
     ['a class instance', [{ url: new URL('https://grid.example.com') }], 'provision() resource 0 must be JSON-safe'],
     ['a non-finite number', [{ port: 1 }, { port: Number.NaN }], 'provision() resource 1 contains a non-finite number'],
     ['undefined in a list', [[undefined]], 'provision() resource 0 must be JSON-safe, found undefined'],
-    ['a hole', sparse(), 'provision() resource 1 is missing'],
+    ['a hole', sparse({ device: 'A' }), 'provision() resource 1 is missing'],
     ['a BigInt', [{ port: 4723n }], 'provision() resource 0 must be JSON-safe, found bigint'],
     // Past the slots the run asked for, an entry is still checked: the array is validated as a whole.
     ['a bad entry past the slots', [{ device: 'A' }, { port: Number.NaN }], 'provision() resource 1 contains a non-finite number', 1],

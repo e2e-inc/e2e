@@ -87,7 +87,8 @@ test('signed in', { session: 'member' }, async ({ screen }) => {
 });
 `;
 
-const SLOPPY = `import { test } from 'e2e';
+const SLOPPY = `import { writeFileSync } from 'node:fs';
+import { test } from 'e2e';
 
 async function seed(): Promise<void> {
   throw new Error('seed endpoint returned 500');
@@ -113,9 +114,11 @@ test('leaves a promise for after the close', async ({ screen }) => {
   }, 1_500);
 });
 
-test('outlives its timeout', { timeout: 1_000 }, async ({ screen }) => {
+test('outlives its timeout', { timeout: 1_000 }, async ({ screen, launch }) => {
   await screen.navigate('/');
   await new Promise((resolve) => setTimeout(resolve, 2_000));
+  const result = await launch({ name: 'late' }).then(() => 'opened', (error) => error.code);
+  writeFileSync(new URL('../late-launch.txt', import.meta.url), result);
   await screen.navigate('/about');
 });
 test('lowers its timeout', { timeout: 30_000 }, async ({ screen }) => {
@@ -245,6 +248,39 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
       project = createProject({
         'e2e.config.ts': CONFIG,
         'tests/counter.e2e.ts': COUNTER,
+        'tests/clients.e2e.ts': `import { expect, test } from 'e2e';
+test('two users', async ({ screen, launch }) => {
+  await screen.navigate('/');
+  const bob = await launch({ name: 'bob' });
+  await bob.screen.navigate('/');
+  await bob.screen.getByRole('button', { name: 'Increment' }).tap();
+  await expect(bob.screen.getByRole('status', { name: 'Counter' })).toHaveText('1');
+});
+`,
+        'tests/client-error.e2e.ts': `import { writeFileSync } from 'node:fs';
+import { test } from 'e2e';
+
+let bob;
+test.afterEach(async () => {
+  await bob.screen.navigate('/about');
+  writeFileSync(new URL('../bob-closed.txt', import.meta.url), 'ran');
+});
+
+test('named handler fails', async ({ launch }) => {
+  bob = await launch({ name: 'bob' });
+  await bob.screen.navigate('/');
+  const called = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  await bob.route('**/late', async () => {
+    called.resolve();
+    await finish.promise;
+    throw new Error('bob route failed');
+  });
+  await bob.screen.evaluate(() => { void fetch('/late').catch(() => {}); });
+  await called.promise;
+  finish.resolve();
+});
+`,
         'tests/label.ts': `export const missing = 'Incremnt';\n`,
         'tests/others.e2e.ts': OTHERS,
         'tests/auth.setup.e2e.ts': SETUP,
@@ -273,6 +309,23 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
     afterAll(async () => {
       await client?.close().catch(() => undefined);
       project?.cleanup();
+    });
+
+    it('runs named clients in the test and keeps the default screen for MCP', async () => {
+      const opened = await invoke('open_session', { test: 'tests/clients.e2e.ts' });
+      expect(opened.text).toMatch(/^Test "two users" .* passed after .*4 steps ran/);
+      expect(await observe()).toContain('status "Counter" text="0"');
+      expect((await invoke('close_session')).isError).toBe(false);
+    });
+
+    it('reports a named client handler failure before handing off and keeps the client for teardown', async () => {
+      const marker = path.join(project.dir, 'bob-closed.txt');
+      const opened = await invoke('open_session', { test: 'tests/client-error.e2e.ts' });
+      expect(opened.text).toMatch(/^Test "named handler fails" .* failed/);
+      expect(opened.text).toContain('bob route failed');
+      expect(existsSync(marker)).toBe(false);
+      expect((await invoke('close_session')).isError).toBe(false);
+      expect(readFileSync(marker, 'utf8')).toBe('ran');
     });
 
     it('leaves a passing test on its final screen and runs its afterEach at close_session', async () => {
@@ -399,6 +452,7 @@ describe('open_session {test}', { timeout: 120_000 }, () => {
       const observed = await observe();
       expect(observed).toContain('heading "Home"');
       expect(observed).not.toContain('document "About page"');
+      expect(readFileSync(path.join(project.dir, 'late-launch.txt'), 'utf8')).toBe('CANCELLED');
       await invoke('close_session');
     });
 

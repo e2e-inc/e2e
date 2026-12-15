@@ -158,7 +158,7 @@ setTimeout(() => { throw new TypeError('thrown'); });
   });
 });
 
-test('app.logs and app.errors hold nothing before app.open(), and a context.create() context keeps its own', { platforms: ['web'], tags: ['browser'] }, async ({ app, screen, context }) => {
+test('app.logs and app.errors start empty and stay separate for each client', { platforms: ['web'], tags: ['browser'] }, async ({ app, screen, launch }) => {
   expect(await app.logs.snapshot()).toEqual([]);
   expect(await app.errors.snapshot()).toEqual([]);
 
@@ -169,7 +169,7 @@ test('app.logs and app.errors hold nothing before app.open(), and a context.crea
   });
   await expect.poll(() => texts(app.logs)).toEqual(['default context']);
 
-  const other = await context.create({ name: 'other' });
+  const other = await launch({ name: 'other' });
   expect(await other.app.logs.snapshot()).toEqual([]);
   await other.screen.navigate('/browser');
   await other.screen.evaluate(() => {

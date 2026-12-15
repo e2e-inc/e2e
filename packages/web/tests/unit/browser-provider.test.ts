@@ -9,6 +9,7 @@ import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import type { Browser, Page } from 'playwright-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { launch, prepare } from '@e2e-dev/core';
 import { ConfigurationError, type EngineCloseOptions, type EngineProvisionOptions, type EngineProvisionResult } from '@e2e-dev/core/engine';
 import type { ProviderRecordContext, ProviderRecording } from '../../src/provider-recording.ts';
 import { connectCdp } from '../../src/browser-connection.ts';
@@ -185,6 +186,16 @@ describe('web({ browser: provider })', () => {
 
   it('rejects a provider together with connect: two browser sources', () => {
     expect(() => web({ browser: provider().impl, connect: { cdpEndpoint: () => 'ws://x' } })).toThrow(/two browser sources/);
+  });
+
+  it('requires a local browser for a dedicated process', async () => {
+    const cloud = provider();
+    await expect(web({ browser: cloud.impl }).provision!({ ...prepareOptions(1), overrides: { dedicatedProcess: true } })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await using shared = prepare(web({ browser: cloud.impl }), { app: { url: 'https://app.example' } });
+    await expect(launch(shared, { overrides: { dedicatedProcess: true } })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    expect(cloud.acquired).toHaveLength(0);
+    expect(() => web({ browser: provider().impl, dedicatedProcess: true })).toThrow(/requires a local browser/);
+    expect(() => web({ connect: { cdpEndpoint: () => 'ws://x' }, dedicatedProcess: true })).toThrow(/requires a local browser/);
   });
 
   it('rejects creation-time headers, credentials, user agent, locale, and time zone with an attempt-scoped provider, as persistent connect does', () => {
@@ -581,12 +592,12 @@ describe('attempt scope', () => {
     const cloud = provider({ scope: 'attempt' });
     const lines: string[] = [];
     const worker = await started(await prepared(cloud.impl, 2), 1, (line) => lines.push(line));
-    const first = await opened(worker);
+    const { handle: first, events } = await openHandle(worker);
     expect(cloud.acquired.map((request) => [request.slot, request.slots, request.env['BROWSER_TOKEN']])).toEqual([[1, 2, 't']]);
     const firstId = cloud.acquired[0]!.attemptId;
     expect(firstId).toEqual(expect.any(String));
-    // Its progress reaches the reporter through the worker, as a lease from prepare does through the runner.
-    expect(lines).toEqual(['toy-cloud: starting']);
+    expect(events).toContainEqual({ type: 'notice', message: 'toy-cloud: starting' });
+    expect(lines).toEqual([]);
     expect(vi.mocked(connectCdp).mock.calls.map(([target]) => target.endpoint)).toEqual(['wss://0.example']);
     await first.close(cleanup());
     expect(cloud.released.map((lease) => lease.id)).toEqual(['lease-0']);

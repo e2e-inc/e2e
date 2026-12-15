@@ -24,12 +24,17 @@ import { startWorker, type MobileRuntime } from './worker.ts';
 /** What a mobile handle's `extend` returns, as the `mobile()` engine's type carries it. */
 export type MobileExtension = EngineExtensionOf<MobileContext>;
 
+/** Select one local device by name, simulator UDID or Android serial for this launch. */
+export interface MobileLaunchOptions {
+  readonly device: string;
+}
+
 /**
  * The handle `mobile()` returns. Declared here so a config's inferred type
  * names this package: a project sees `@e2e-dev/core` only through its
  * dependencies, and TypeScript cannot write that path in a declaration.
  */
-export interface MobileEngine<Platform extends string = string> extends Engine<MobileResource, Platform, MobileExtension> {}
+export interface MobileEngine<Platform extends string = string> extends Engine<MobileResource, Platform, MobileExtension, MobileLaunchOptions> {}
 
 /** The runtime behind each engine this package created, for `@e2e-dev/mobile/tools`. */
 const runtimes = new WeakMap<Engine, MobileRuntime>();
@@ -37,11 +42,14 @@ const runtimes = new WeakMap<Engine, MobileRuntime>();
 /** Assembles the engine for one runtime. Exported for tests that script the client. */
 export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRuntime<Platform>): MobileEngine<Platform> {
   const { platform } = runtime.options;
-  const engine = defineEngine<MobileResource, Platform, MobileExtension>({
+  const engine = defineEngine<MobileResource, Platform, MobileExtension, MobileLaunchOptions>({
     name: 'mobile',
     version: ownVersion(),
     platform,
-    validate: (app, options) => validateApp(app, options.fileApp === true, platform),
+    validate: (app, options) => {
+      runtime.pool.launchDevice(options.overrides);
+      return validateApp(app, options.fileApp === true, platform);
+    },
     // Under the `session` option or a session of its own: the checks bind no worker's device.
     doctor: async (options) => {
       if (runtime.pool.drivesLocalDevices) await runtime.ensureDaemon(options.signal);
@@ -59,6 +67,8 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
         app: mobileApp(options.app.declared),
         projectRoot: options.projectRoot,
         slots: options.demand,
+        device: runtime.pool.launchDevice(options.overrides),
+        reservedDevices: runtime.pool.reservations(options.reservedResources),
         env: process.env,
         signal: options.signal,
         log: (message: string) => options.onEvent({ type: 'notice', message }),

@@ -1,5 +1,5 @@
 /**
- * The contexts a test made beside its own with `context.create()`, as one
+ * The contexts a test made beside its own with `launch()`, as one
  * attempt keeps them: each files its steps and artifacts in the attempt's
  * own record, under the context's name, and what the test made and left
  * open is closed with it.
@@ -23,11 +23,12 @@ const CONTEXT_DIR = 'contexts';
 
 export interface GuestName {
   readonly name: string;
-  /** Reopening a closed context with the same name must keep its files separate. */
+  /** Filesystem-safe spelling of the actor name. */
   readonly key: string;
 }
 
 interface GuestSession {
+  settle?(): Promise<void>;
   busy(): boolean;
   abandonRunning(): Error | undefined;
   close(): Promise<void>;
@@ -74,6 +75,12 @@ export class AttemptGuestSessions {
 
   constructor(private readonly steps: StepRecorder, private readonly artifacts: AttemptArtifacts, private readonly options: AttemptGuestOptions) {}
 
+  /** Collect errors from callbacks before teardown can change the app. */
+  async settlePhase(primary: Promise<void>): Promise<E2EError[]> {
+    const results = await Promise.allSettled([primary, ...this.sessions.map(({ opened }) => opened.settle?.())]);
+    return results.flatMap((result) => result.status === 'rejected' ? [classifyError(result.reason)] : []);
+  }
+
   get recordsVideo(): boolean {
     return this.options.keep !== undefined;
   }
@@ -91,7 +98,7 @@ export class AttemptGuestSessions {
     });
     // An opening still in flight was not awaited either; `quiesce` cancels it, and its rejection is expected.
     for (let i = 0; i < this.opening.size; i++) {
-      errors.push(new TestError('STEP_NOT_AWAITED', withHint('the test body returned before context.create() finished', 'put `await` in front of it')));
+      errors.push(new TestError('STEP_NOT_AWAITED', withHint('the test body returned before launch() finished', 'put `await` in front of it')));
     }
     await this.quiesce();
     return errors;
@@ -135,7 +142,6 @@ export class AttemptGuestSessions {
         await rm(video.file, { force: true });
         continue;
       }
-      // By key, not by actor: a context made again under a closed one's name has its own video, not a later part of that one's.
       const part = (parts.get(video.key) ?? 0) + 1;
       parts.set(video.key, part);
       // `~` is in no context's name, so a part's file is no other context's: one named `guest-part2` keeps `guest-part2.webm`.
@@ -192,7 +198,7 @@ export class AttemptGuestSessions {
       take: (opened: GuestSession) => {
         if (!this.taking || opening.signal.aborted) return false;
         this.opening.delete(opening);
-        this.sessions.push({ opened, label: `the context "${made.name}" the test made with context.create()` });
+        this.sessions.push({ opened, label: `the context "${made.name}" the test made with launch()` });
         return true;
       },
       failed: (error: unknown) => {
@@ -212,7 +218,7 @@ export class AttemptGuestSessions {
   private async waitOut(controller: AbortController, work: Promise<void> | undefined): Promise<void> {
     if (!work) return;
     try {
-      await withTimeout(work, this.options.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', 'context.create() was cancelled when the test ended, and did not finish closing what it had opened'));
+      await withTimeout(work, this.options.cleanupTimeout, () => new InfrastructureError('CLEANUP_TIMEOUT', 'launch() was cancelled when the test ended, and did not finish closing what it had opened'));
     } catch (cause) {
       // This timeout is final even if the handle later fails while other artifacts are uploading.
       this.opening.delete(controller);

@@ -1,10 +1,10 @@
 /**
- * One open handle of the web engine: a browser context of its own, on the
- * worker's shared browser or a persistent remote context, its tabs, and the
+ * One open handle of the web engine: its browser context, tabs, and the
  * page every engine operation and extension member delegates to. Action
  * dispatch lives in `actions.ts` and tree capture in `observation.ts`.
  * `AttemptSession` owns the handle's live binding, recovery, references, and
- * recordings; `WebWorker` owns the browser and the provider's leases.
+ * recordings. The handle owns a dedicated browser or an attempt lease.
+ * `WebWorker` owns the shared browser and worker leases.
  */
 
 import { randomUUID } from 'node:crypto';
@@ -19,6 +19,7 @@ import {
   FIRST_SCREEN,
   OperationQueue,
   matchesText,
+  raceAbort,
   rejectUnknownOptions,
   LOCATOR_ACTION_KINDS,
   POINTER_ACTION_KINDS,
@@ -53,7 +54,7 @@ import {
 import type { AppOpenOptions } from '@e2e-dev/core';
 import { unreachableReason } from '@e2e-dev/dom';
 import { classifyActionError, classifyInputError, dispatchLocatorAction, dispatchPointerAction } from './actions.ts';
-import { isBrowserName, type BrowserName } from './browser-connection.ts';
+import { BrowserConnection, isBrowserName, type BrowserName } from './browser-connection.ts';
 import { grantedPermissions, grantPermissions } from './permissions.ts';
 import { pressCharacter, pressCharacterOn, requireCharacterPress } from './press-character.ts';
 import { AttemptSession, type AttemptTab, type StorageState } from './attempt-session.ts';
@@ -174,6 +175,8 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   private session: AttemptSession | undefined;
   /** The browser a provider leased for this handle alone, released when it closes. */
   private lease: BrowserLease | undefined;
+  private dedicated: BrowserConnection | undefined;
+  private readonly leaseLog: ((line: string) => void) | undefined;
   private disposed = false;
   /**
    * What every document of the handle runs before the page's own scripts,
@@ -218,6 +221,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
         // A listener that throws must not fail the page event that fed it.
       }
     };
+    this.leaseLog = onEvent === undefined ? undefined : (line) => this.emit({ type: 'notice', message: line });
     if (!isPersistent(settings)) this.storage = storageOf(this);
     this.trace = options.traced === true
       ? new TraceFeed((snapshot) => this.emit({ type: 'snapshot', snapshot }), (screen) => this.openTarget(screen), { testIdAttribute: this.testIdAttribute, site: worker.app.site, base64Transfer: prefersBase64Transfer(this.browserName) })
@@ -241,9 +245,10 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   private async start(options: EngineLaunchOptions<WebLaunchOptions>): Promise<void> {
     const { worker } = this;
     const { app } = worker;
-    const settings = contextSettings(worker.settings, options.profile);
+    const settings = contextSettings(worker.settings, options.overrides);
+    if (settings.dedicatedProcess) this.dedicated = new BrowserConnection();
     const credentials = options.basicAuth === undefined ? undefined : httpCredentials(options.basicAuth, worker.credentialScope, this.browserName);
-    const persistent = await worker.persistentBinding(this.attemptId, options.signal);
+    const persistent = await worker.persistentBinding(this.attemptId, options.signal, this.leaseLog);
     this.lease = persistent?.lease;
     // `validate` admitted only grants.
     const permissions = app.declared['permissions'];
@@ -254,7 +259,7 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       viewport: settings.viewport,
       screencast: settings.screencast,
       media: settings.media,
-      acquire: (signal) => worker.acquireBrowser(signal),
+      acquire: (signal) => worker.acquireBrowser(signal, this.dedicated),
       contextOptions: {
         viewport: settings.viewport,
         ...(settings.deviceScaleFactor === undefined ? {} : { deviceScaleFactor: settings.deviceScaleFactor }),
@@ -316,7 +321,8 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       if (session !== undefined) await session.close(options.signal);
     } finally {
       try {
-        if (lease !== undefined) await this.worker.leases?.releaseLease(lease, options.signal);
+        if (this.dedicated) await raceAbort(this.dedicated.dispose(), options.signal, 'closing the dedicated browser');
+        if (lease !== undefined) await this.worker.leases?.releaseLease(lease, options.signal, this.leaseLog);
       } finally {
         this.worker.forget(this);
         await rm(this.dir, { recursive: true, force: true }).catch(() => undefined);

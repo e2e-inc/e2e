@@ -75,7 +75,6 @@ export async function attemptFixtures(
     agentContext: options.agentContext,
     saveSession: undefined,
     models: new ModelAdapters(() => {}),
-    contextOwner: { kind: 'none' },
     ...(options.cache === undefined ? {} : { cache: options.cache }),
   });
   return { ...client, steps, config, session };

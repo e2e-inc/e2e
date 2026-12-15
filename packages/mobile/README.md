@@ -128,8 +128,11 @@ The runner records each call as a `context.<method>` step. Read the device
 ID, name and session through `context.metadata`. Use `app` for installation
 and lifecycle, and `screen` for navigation, selectors and the keyboard.
 
-`context.create()` opens another context on another free device of the
-target's pool, and fails with `UNSUPPORTED_CAPABILITY` when none is free.
+The `launch` fixture opens another context on a free device in the target's
+pool. To choose a specific local device, use
+`launch({ name: 'second', overrides: { device: 'iPhone 17 Pro' } })`.
+The launch fails with `UNSUPPORTED_CAPABILITY` if the device is already in
+use, reserved for another worker, or the target uses a cloud provider.
 
 ```ts
 import { test } from '@e2e-dev/mobile';

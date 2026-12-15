@@ -46,9 +46,9 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     const options = { locale: 'pl-PL', timezoneId: 'Europe/Warsaw', viewport: { width: 390, height: 844 } };
     const engine = web(defaults);
     await using prepared = prepare(engine, { app: { url } });
-    await using alice = await launch(prepared, { name: 'alice', profile: options });
-    await expect(launch(prepared, { profile: { locale: '!!' } })).rejects.toMatchObject({
-      code: 'INVALID_ARGUMENT', message: expect.stringContaining('web launch profile'),
+    await using alice = await launch(prepared, { name: 'alice', overrides: options });
+    await expect(launch(prepared, { overrides: { locale: '!!' } })).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: expect.stringContaining('web launch overrides'),
     });
     await using bob = await launch(prepared, { name: 'bob' });
     await Promise.all([alice.app.open(), bob.app.open()]);
@@ -68,6 +68,20 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(() => surfaceOf(alice)!.page()).toThrow(expect.objectContaining({ code: 'INVALID_STATE' }));
     expect(surfaceOf(bob)!.context().browser()).toBe(browser);
     expect(await bob.screen.evaluate(profile)).toEqual(defaults);
+  });
+
+  it.each([true, false])('closes only the dedicated browser with its client (dedicatedProcess default %s)', async (dedicatedProcess) => {
+    await using prepared = prepare(web({ dedicatedProcess }), { app: { url } });
+    await using first = await launch(prepared);
+    await using second = await launch(prepared, { overrides: { dedicatedProcess: !dedicatedProcess } });
+    const [privateClient, sharedClient] = dedicatedProcess ? [first, second] : [second, first];
+    const browser = surfaceOf(privateClient)!.context().browser()!;
+    const shared = surfaceOf(sharedClient)!.context().browser()!;
+    expect(browser).not.toBe(shared);
+    await privateClient.close();
+    expect(browser.isConnected()).toBe(false);
+    await sharedClient.close();
+    expect(shared.isConnected()).toBe(true);
   });
 
   it('distinguishes a closed app from a closed popup when reading the title or URL', async () => {

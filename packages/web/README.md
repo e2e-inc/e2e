@@ -57,6 +57,12 @@ WebMCP on, for `screen.webMcp`), and
 `connect` — attach to a remote browser over CDP instead of launching a local
 one.
 
+Local contexts share one browser process by default. Set
+`web({ dedicatedProcess: true })` to give each context its own process, or
+pass `launch({ name: 'alice', overrides: { dedicatedProcess: true } })`
+to the test's `launch` fixture for one context. Closing that context closes
+its browser. The option requires a local browser.
+
 ### Attaching to a remote browser (`connect`)
 
 Set `connect.cdpEndpoint` to attach over the Chrome DevTools Protocol rather

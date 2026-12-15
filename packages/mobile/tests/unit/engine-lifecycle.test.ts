@@ -430,17 +430,20 @@ describe('lifecycle', () => {
     }
   });
 
-  it('never steals a device reserved for another worker slot during context.create()', async () => {
+  it('keeps devices reserved for other slots and targets unavailable during worker replacement', async () => {
     const booted = (id: string) => ({ platform: 'ios', id, name: id, booted: true });
     const h = harness({ device: undefined });
     h.fake.respond('devices.list', () => [booted('A'), booted('B')]);
-    const { resources } = await h.prepare({ demand: 2 });
+    const { resources, reservedResources } = await h.prepare({ demand: 2 });
     const worker0 = harness({ device: undefined });
-    worker0.fake.respond('devices.list', () => [booted('A'), booted('B')]);
-    await worker0.start({ resource: resources![0]! });
+    worker0.fake.respond('devices.list', () => [booted('A'), booted('B'), booted('C')]);
+    await worker0.start({ resource: resources![0]!, reservedResources: [...reservedResources!, 'C'] });
     await worker0.open();
-    // Even if slot 1's device B appears unclaimed while slot 1 recycles, slot 0's context.create() skips it.
-    await expect(worker0.worker.launch({ signal: new AbortController().signal })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(worker0.open()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(worker0.open({ overrides: { device: 'C' } })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    worker0.fake.respond('devices.list', () => [booted('D'), booted('E')]);
+    await worker0.open({ overrides: { device: 'E' } });
+    expect(worker0.surface.selection()).toEqual({ platform: 'ios', udid: 'E' });
   });
 
   it('installs nothing on its own; app.install() with no path installs the engine build and pins what it installed', async () => {

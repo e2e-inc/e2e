@@ -6,13 +6,13 @@ import type { TestTargetPair } from '../collect/select.ts';
 import type { ResolvedConfig } from '../config/project.ts';
 import { lazily } from '@e2e-dev/core/lib/run/screen-lifecycle';
 import type { SetupSession, TestFixtures } from '../types/fixtures.ts';
-import { testAgent, testContext, type ContextOwner } from './test-context.ts';
+import { testAgent, testContext } from './test-context.ts';
 import { createRequest } from './request.ts';
 
 export type AttemptFixtures = TestFixtures & { readonly session: SetupSession };
 
 type TestEnvironment = ClientEnvironment & {
-  readonly contextOwner: ContextOwner;
+  readonly launch?: TestFixtures['launch'];
   readonly saveSession?: ((name: string) => Promise<void>) | undefined;
 };
 
@@ -37,12 +37,13 @@ export function testScreenshots(config: ResolvedConfig, pair: TestTargetPair, wr
 export function createFixtures(environment: TestEnvironment) {
   const client = createClient(environment);
   const agent = testAgent(client);
-  const context = lazily(() => testContext(client, environment.target.name, environment.contextOwner, agent));
+  const context = lazily(() => testContext(client, environment.target.name, undefined, agent));
   const request = lazily(() => createRequest({ environment, actionTimeout: client.actionTimeout }));
   const fixtures: AttemptFixtures = {
     get agent() { return agent(); },
     get app() { return client.app; },
     get screen() { return client.screen; },
+    launch: environment.launch ?? (async () => { throw new ConfigurationError('UNSUPPORTED_CAPABILITY', 'launch() needs a running test'); }),
     get context() { return context(); },
     get request() { return request(); },
     platform: environment.target.platform,

@@ -32,8 +32,8 @@ describe('prepare', () => {
     const lines: string[] = [];
     const { resources } = await h.prepare({ demand: 2, onEvent: (event) => lines.push(event.message) });
     expect(resources).toEqual([
-      { binding: { deviceId: 'U-17', session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0` }, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0`, runId: 'run-1', targetName: 'ios', reservedDevices: ['U-17', 'U-17P'] },
-      { binding: { deviceId: 'U-17P', session: `e2e-${OWNER}-run_1-${IOS_TARGET}-1` }, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-1`, runId: 'run-1', targetName: 'ios', reservedDevices: ['U-17', 'U-17P'] },
+      { binding: { deviceId: 'U-17', session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0` }, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-0`, runId: 'run-1', targetName: 'ios' },
+      { binding: { deviceId: 'U-17P', session: `e2e-${OWNER}-run_1-${IOS_TARGET}-1` }, session: `e2e-${OWNER}-run_1-${IOS_TARGET}-1`, runId: 'run-1', targetName: 'ios' },
     ]);
     // The inventory is read under a session of its own, to bind the pool and to match each name to its id.
     expect(h.sessions).toEqual(['e2e-inventory', 'e2e-inventory', `e2e-${OWNER}-run_1-${IOS_TARGET}-0`, 'e2e-inventory', `e2e-${OWNER}-run_1-${IOS_TARGET}-1`]);
@@ -92,6 +92,20 @@ describe('prepare', () => {
       // Each prepare drives the same device, which the one before holds until its run ends.
       await disposeHarnesses();
     }
+  });
+
+  it('warms only the requested device for a dedicated launch and excludes it from later targets', async () => {
+    vi.stubEnv('E2E_DEVICE', 'iPhone 17');
+    const h = harness();
+    h.fake.respond('devices.list', () => [booted('U-17', 'iPhone 17'), booted('U-17P', 'iPhone 17 Pro')]);
+    const overrides = { device: 'iPhone 17 Pro' };
+    const { resources, reservedResources } = await h.prepare({ overrides });
+    expect(reservedResources).toEqual(['U-17P']);
+    await h.start({ resource: resources![0]! });
+    await h.open({ overrides });
+    expect(h.surface.selection()).toEqual({ platform: 'ios', udid: 'U-17P' });
+    await expect(h.prepare({ targetName: 'other', overrides, reservedResources: reservedResources! })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(boots(h)).toHaveLength(2);
   });
 
   it('binds the one device E2E_DEVICE names over a configured pool or the booted devices', async () => {

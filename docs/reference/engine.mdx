@@ -100,7 +100,7 @@ Both object literals and class instances work directly.
 | `Resource` | An optional reservation that [`provision`](#provision) hands to [`prepare`](#prepare). |
 | `Platform` | The literal type of `platform`, such as `'ios'`. It tells targets apart when [a config's fixtures are typed](/reference/test#engine-fixtures-across-targets), and it is the type of `context.platform`. |
 | `Extension` | What [`extend`](#extensions) returns. TypeScript infers the members from the hooks. To declare the full context explicitly, pass `EngineExtensionOf<MyContext>`. |
-| `Options` | The settings a caller can override for one context through [`launch`](/reference/core#launch). The engine validates and applies them in `launch`. |
+| `Options` | The `overrides` accepted by the [test fixture](/reference/context#launch) and [standalone launch](/reference/core#launch). Validate and apply them in `runtime.launch`. |
 
 `defineEngine` infers them from the engine. Pass them explicitly to name
 your own types, as the web engine does:
@@ -131,6 +131,7 @@ const empty = defineEngine({ name: 'empty', version: '1.0.0', platform: 'none' }
 | `platform` | `string` |
 | [`validate`](#validate) | method |
 | [`doctor`](#doctor) | method |
+| `replayProfile` | method |
 | [`provision`](#provision) | method |
 | [`prepare`](#prepare) | method |
 
@@ -141,7 +142,7 @@ export interface Engine<Resource = unknown, Platform extends string = string, Ex
   readonly platform: Platform;
   validate?(app: EngineAppDeclaration, options: EngineValidateOptions): EngineValidateResult | void;
   doctor?(options: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]>;
-  replayProfile?(options?: Options): object | undefined;
+  replayProfile?(overrides?: Options): object | undefined;
   provision?(options: EngineProvisionOptions): Promise<EngineProvisionResult<Resource>>;
   prepare?(options: EnginePrepareOptions<Resource>): Promise<EngineRuntime<Extension, Options>>;
 }
@@ -155,11 +156,11 @@ The members with no section of their own:
 | `version` | Recorded in reports and sessions. A saved session never restores across engine versions; a cached trace replays across them and re-finds its nodes. |
 | `platform` | The platform label: `web`, `ios`, `android`, or one of the engine's own. Tests filter on it through `platforms`, read it as `context.platform`, and tool packs are scoped by it; the harness attaches no meaning to any value. A target inherits it. |
 
-Use `replayProfile(options)` to identify settings that change what the agent
+Use `replayProfile(overrides)` to identify settings that change what the agent
 sees. Return a plain object containing only non-secret values after applying
 the engine defaults and the caller's overrides. Return `undefined` for the
-default profile. If you omit the hook, core uses the launch overrides.
-The profile only affects agent replay. It doesn't restrict storage transfer.
+default settings. If you omit the hook, core uses the launch overrides.
+This hook only affects agent replay. It doesn't restrict storage transfer.
 
 ### EngineSessionHandle
 
@@ -459,23 +460,24 @@ await provisioned?.close?.({ signal });
 
 | Hook | Runs | Budget |
 | --- | --- | --- |
-| [`provision(options)`](#provision) | Once per target, before any worker | none |
+| [`provision(options)`](#provision) | Once per scheduled target and for each launch on another target | No timeout before workers start. During a test, the test deadline applies. |
 | [`doctor(options)`](#doctor) | Once per target in `e2e doctor`, never in a run | 30 seconds |
-| [`prepare(options)`](#prepare) | Once per worker or host, before its first handle | `launchTimeout` |
-| [`runtime.launch(options)`](#launch) | Before each attempt, and for each `context.create()` | `launchTimeout` |
+| [`prepare(options)`](#prepare) | Once per runtime, before its first handle | `launchTimeout` |
+| [`runtime.launch(options)`](#launch) | Once per client, including the test's own context | `launchTimeout` |
 | [`handle.flush(call)`](#flush) | After the body, and again after teardown | `cleanupTimeout` |
-| [`handle.close(options)`](#close) | After each attempt or created context | `cleanupTimeout` |
-| [`runtime.close(options)`](#close) | Worker or host shutdown | `cleanupTimeout` |
-| [`provisioned.close(options)`](#close) | After the target's last worker is gone | `cleanupTimeout` |
+| [`handle.close(options)`](#close) | When the context closes | `cleanupTimeout` |
+| [`runtime.close(options)`](#close) | When the runtime owner closes | `cleanupTimeout` |
+| [`provisioned.close(options)`](#close) | After the last runtime using those resources closes | `cleanupTimeout` |
 
-Both budgets come from the [config](/reference/config).
+The [config](/reference/config) sets the timeouts.
 
 #### `provision`
 
-The optional engine hook `provision` runs once per target after collection and
-before workers, app commands, and the run's clock start. A host that runs in
-one process (`launch`, `e2e mcp`) calls it too, with
-`demand: 1`.
+The runner calls the optional `provision` hook once per scheduled target
+after collection and before workers, app commands and the run clock start.
+A [test launch](/reference/context#launch) on another target provisions its
+own runtime with `demand: 1`. Standalone automation and MCP sessions also
+use `demand: 1`.
 
 ```ts
 async provision({ demand, signal, onEvent }) {
@@ -500,17 +502,19 @@ async provision({ demand, signal, onEvent }) {
 - A run with nothing to run (the test filters left nothing, or
   `--pass-with-no-tests` on an empty selection) prepares no target.
 
-A failure ends the run before any test:
+For scheduled targets, a provisioning failure ends the run before any test.
 
 | Thrown | Becomes |
 | --- | --- |
 | A runner error class, such as a `ConfigurationError` for an option the engine cannot honour | The same code. |
 | An `EngineError` with code `CANCELLED` | A cancellation. |
 | Any other `EngineError`, or a plain `Error` | Infrastructure `ENGINE_FAILURE`. |
-| A result that is not `{ resources?, limit?, close? }`, a `limit` of zero or an empty `resources` list when `demand` is positive | Infrastructure `ENGINE_FAILURE`. |
+| An invalid result, a `limit` of zero or an empty `resources` list when `demand` is positive | Infrastructure `ENGINE_FAILURE`. |
 
 ```ts
 export interface EngineProvisionOptions {
+  readonly reservedResources?: readonly string[] | undefined;
+  readonly overrides?: object | undefined;
   readonly runId: string;
   readonly targetName: string;
   readonly app: EngineApp;
@@ -527,13 +531,17 @@ export interface EngineNoticeEvent {
 }
 
 export interface EngineProvisionResult<Resource> extends Partial<EngineClosable> {
+  readonly reservedResources?: readonly string[] | undefined;
   readonly resources?: readonly Resource[];
   readonly limit?: number;
 }
 ```
 
-Return only `resources`, `limit`, and `close`. Unknown fields fail preparation
-so a misspelled reservation list cannot silently remove the concurrency limit.
+Return only `resources`, `reservedResources`, `limit` and `close`. Unknown
+fields fail preparation. To reserve devices across targets, return their
+IDs in `reservedResources`. Later calls to `provision` and `prepare` for the
+same engine name receive those IDs. A worker keeps its reservation across
+restarts. Skip reserved IDs when picking another device.
 
 `limit` is a non-negative integer that caps how many runtimes the target runs
 at once. For example, `return { limit: 1 }` limits a desktop to one runtime.
@@ -548,9 +556,12 @@ limit. Only acquisition can enforce exclusivity.
 | `projectRoot` | The directory relative paths in the config resolve against: the config file's directory, or the run's `cwd` for a programmatic config. Resolve an engine option naming a file, such as a build to install, here and never against `process.cwd()`, which an in-process run does not change. |
 | `headed` | Whether the run asked for a visible surface (`--headed`). |
 | `demand` | Maximum number of runtimes requested, limited by available work and runner concurrency. Zero means preflight only. |
-| `signal` | Aborts on interrupt only. |
+| `reservedResources` | IDs already reserved for this engine across the run. |
+| `overrides` | Settings for a dedicated launch, such as a requested local device. |
+| `signal` | Aborts on interrupt or cancellation of a dedicated launch. |
 | `onEvent` | Reports one line of progress as `{ type: 'notice', message }`. The runner streams it as a `notice` run event to the reporter and every host sink. |
 | `result.resources` | One `Resource` per runtime, at most `demand`. |
+| `result.reservedResources` | IDs reserved by this call, each a non-empty string. |
 | `result.limit` | The most runtimes the target can run at once. Omitted for no limit. |
 | `result.close` | Releases what `provision` provisioned. See [`close`](#close). |
 
@@ -608,10 +619,11 @@ export interface EngineDoctorCheck {
 #### `prepare`
 
 Starts an `EngineRuntime`, such as a browser process or a connection to a
-device. The runner starts one per worker process. A standalone `launch()`
-or MCP session starts its own. Launches on a prepared engine share a runtime.
-Boot devices here, before the first handle
-opens. Available from `e2e` 0.27.0.
+device. The runner starts one per worker. Additional clients on the
+test's target share that runtime. Each launch on a different target starts
+its own. A standalone `launch()` or MCP session also starts its own.
+Launches on a prepared engine share a runtime. Boot devices here, before
+the first handle opens. Available from `e2e` 0.27.0.
 
 ```ts
 async prepare({ resource, signal, onEvent }) {
@@ -625,7 +637,7 @@ async prepare({ resource, signal, onEvent }) {
 ```
 
 - It runs within the launch timeout and is never charged to a step budget.
-  Its signal aborts on interrupt, not on one test's deadline.
+  The shared worker runtime's startup signal aborts on interrupt or launch timeout.
 - A failure is memoized for the worker: every attempt on it fails with the
   same cause, and none is retried.
 - `prepare` never learns a URL to open; URLs arrive through
@@ -641,6 +653,8 @@ async prepare({ resource, signal, onEvent }) {
 
 ```ts
 export interface EnginePrepareOptions<Resource> {
+  readonly overrides?: object | undefined;
+  readonly reservedResources?: readonly string[] | undefined;
   readonly app: EngineApp;
   readonly projectRoot: string;
   readonly resource?: Resource;
@@ -658,6 +672,8 @@ export interface EngineRuntime<Extension extends EngineExtension = EngineExtensi
 | --- | --- |
 | `app` | The app the target declares; see [`EngineApp`](#engineapp). |
 | `projectRoot` | The directory relative paths in the config resolve against, as in [`provision`](#provision). |
+| `overrides` | Settings for a dedicated runtime. Shared runtimes use the engine defaults. |
+| `reservedResources` | IDs already reserved for this engine. Skip them when acquiring resources beyond this runtime's assignment. |
 | `resource` | One reservation from `provision`. A replacement runtime gets the same reservation. Omitted for engines without reservations. |
 | `headed` | Whether the run asked for a visible surface (`--headed`). |
 | `signal` | Aborts on interrupt and when `prepare` exceeds the launch timeout; `prepare` must stop promptly. |
@@ -668,8 +684,9 @@ export interface EngineRuntime<Extension extends EngineExtension = EngineExtensi
 `runtime.launch(options)` opens one isolated client handle, such as a browser
 context or an app instance, with cookies, storage, and app data of its own,
 and returns the [`EngineSessionHandle`](#enginesessionhandle) that operates
-it. Core opens one per attempt and one per `context.create()`, and several
-may be open on one worker at once. Core closes each when its context ends.
+it. Each call to the [`launch` fixture](/reference/context#launch) opens
+another handle. Several may be open on one runtime at once. Core closes
+each when its context ends.
 
 ```ts
 launch: async ({ basicAuth, onEvent, signal }) => {
@@ -688,12 +705,11 @@ launch: async ({ basicAuth, onEvent, signal }) => {
   [handle rules](#enginesessionhandle) is `ENGINE_FAILURE`.
 - On failure or timeout, `signal` aborts and core closes nothing: a handle
   `launch` never returned is the engine's to release.
-- Throw `UNSUPPORTED_CAPABILITY` when there is no room for another handle,
-  so `context.create()` fails with it.
+- Throw `UNSUPPORTED_CAPABILITY` when there is no room for another handle.
 
 ```ts
 export interface EngineLaunchOptions<Options extends object = object> {
-  readonly profile?: Options;
+  readonly overrides?: Options;
   readonly id?: string;
   readonly basicAuth?: { readonly username: string; readonly password: string };
   readonly traced?: boolean;
@@ -705,7 +721,7 @@ export interface EngineLaunchOptions<Options extends object = object> {
 
 | Field | Description |
 | --- | --- |
-| `profile` | From `@e2e-dev/core` 0.27.0. The [per-context settings](/reference/web#per-context-options) a caller passed to `launch(engine, { profile })`. Apply them to this handle only. |
+| `overrides` | From `@e2e-dev/core` 0.27.0. The [per-client settings](/reference/web#per-context-options) passed to the `launch` fixture or `launch(engine, { overrides })`. Apply them to this handle only. |
 | `id` | Opaque client ID for leases and recordings. When the runner opens a test’s own handle, this matches the attempt ID in the report. |
 | `basicAuth` | Resolved HTTP Basic credentials for `app.origin`, when the target's app declares [`basicAuth`](/reference/config#the-app-under-test). The harness has already registered the password and the base64 forms of `username:password` for redaction, so a page echoing its request headers is redacted too. A page that shows the password outside a secure field is not masked in screenshots. |
 | `traced` | The handle keeps a trace: the engine may emit `snapshot` events. |
@@ -842,7 +858,7 @@ redacts and clips them, and keeps 8.
 #### `close`
 
 Every stage ends with `close(options)`: the handle `launch` returned, the
-worker `prepare` returned, and the result `provision` returned. Each must be
+runtime `prepare` returned, and the result `provision` returned. Each must be
 idempotent and safe after a partial start.
 
 ```ts
@@ -859,9 +875,9 @@ export interface EngineCloseOptions {
 
 | Closes | When | A failure |
 | --- | --- | --- |
-| a handle | Its attempt or created context ends, and after a launch that failed once the handle was open. | Marks cleanup failed; the test keeps its status. |
-| a runtime | The worker or host shuts down after `prepare` resolved. If `prepare` throws, it must clean up anything it acquired. | A run error. |
-| the `provision` result | The target's last worker is gone, on every exit path, whenever `provision` returned a `close`. An interrupt never cancels it. | A cleanup-phase run error. |
+| a handle | Its context closes or launch fails after opening the handle. | Marks cleanup failed. The test keeps its status. |
+| a runtime | The runtime owner closes after `prepare` resolved. If `prepare` throws, it must clean up anything it acquired. | A run error. |
+| the `provision` result | After the last runtime closes, if `provision` returned a `close` method. An interrupt never cancels it. | A cleanup-phase run error. |
 
 - Each runs within `cleanupTimeout`; the `provision` results of every target
   share one. `signal` aborts when the budget is spent or on a second Ctrl+C.
@@ -1318,6 +1334,8 @@ validate(app, { fileApp }) {
   it. The password reaches [`launch`](#lifecycle).
 - `@e2e-dev/web` requires `url`; `@e2e-dev/mobile` requires `bundleId` or
   `appPath` and refuses `url`.
+- Standalone launch passes the first client's `options.overrides` here
+  before startup. Validate them without changing shared runtime defaults.
 - `options.fileApp` is set when the app's `url` names a file on the
   runner's disk. Core allows one by default and checks every file navigation
   against that disk, so refuse it here on a surface that cannot read that
@@ -1352,6 +1370,7 @@ export interface EngineBasicAuth {
 }
 
 export interface EngineValidateOptions {
+  readonly overrides?: object | undefined;
   readonly fileApp?: boolean;
 }
 
@@ -2244,7 +2263,7 @@ export interface EngineExtension {
 | Throws | When |
 | --- | --- |
 | `ENGINE_FAILURE` | `extend` returned a non-object or a plain object with an unknown hook, such as `aliases`. Class instances can keep extra state. The `app`, `context`, `metadata` and `agentTools` hooks must be plain objects. The `screen` and `keyboard` hooks must be functions. |
-| `INVALID_CONFIG` | A member has the name of a core one, such as `platform`, `metadata`, `app`, `storage`, `screens`, `create`, or `close` on `context`, or `open` and `close` on `app`; `screen` or `keyboard` returns anything but an object; or an agent tool fails the checks a project tool gets. |
+| `INVALID_CONFIG` | A member has the name of a core one, such as `platform`, `metadata`, `app`, `storage`, `screens`, or `close` on `context`, or `open` and `close` on `app`; `screen` or `keyboard` returns anything but an object; or an agent tool fails the checks a project tool gets. |
 
 Use `EngineExtensionOf<C, MultiContext>` to describe the context once.
 Available from `e2e` 0.27.0.
@@ -2272,8 +2291,9 @@ handle must implement `screens.open`. Likewise, a window with `url()` requires
 `screens.url`.
 
 `MultiContext` defaults to `true`. For a single-client runtime, use
-`EngineExtensionOf<KioskContext, false>` so the runner omits
-`context.create()` from the [test's fixture types](/reference/test#engine-fixtures-across-targets).
+`EngineExtensionOf<KioskContext, false>` so the
+[test's fixture types](/reference/test#engine-fixtures-across-targets)
+require an explicit `target` for `launch()`.
 
 #### Steps
 

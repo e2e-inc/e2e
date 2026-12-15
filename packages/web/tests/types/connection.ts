@@ -4,17 +4,17 @@ import { secrets } from 'e2e';
 import { web } from '../../src/engine.ts';
 import type { WebFixtures, BrowserLease, BrowserProvider, CdpTarget, WebConnectOptions, WebInitScript, WebOptions } from '../../src/index.ts';
 
-declare const webContext: WebFixtures['context'];
-void webContext.create({ profile: { locale: 'pl-PL' } });
-// @ts-expect-error a sibling shares the browser
-void webContext.create({ profile: { browser: 'firefox' } });
+declare const launchClient: WebFixtures['launch'];
+void launchClient({ name: 'bob', overrides: { locale: 'pl-PL', dedicatedProcess: true } });
+// @ts-expect-error a sibling cannot change the browser type
+void launchClient({ name: 'bob', overrides: { browser: 'firefox' } });
 
-void launch(web(), { profile: { viewport: null, locale: 'de-DE', timezoneId: 'Europe/Berlin' } });
-void launch(prepare(web()), { name: 'bob', profile: { viewport: { width: 390, height: 844 } } });
+void launch(web(), { overrides: { viewport: null, locale: 'de-DE', timezoneId: 'Europe/Berlin' } });
+void launch(prepare(web()), { name: 'bob', overrides: { viewport: { width: 390, height: 844 } } });
 // @ts-expect-error the shared browser is fixed by web()
-void launch(prepare(web()), { profile: { browser: 'webkit' } });
+void launch(prepare(web()), { overrides: { browser: 'webkit' } });
 // @ts-expect-error per-context viewport must include both dimensions
-void launch(web(), { profile: { viewport: { width: 390 } } });
+void launch(web(), { overrides: { viewport: { width: 390 } } });
 
 ({ cdpEndpoint: () => 'ws://localhost:9222', reconnectEndpoint: async (signal) => {
   signal.throwIfAborted();

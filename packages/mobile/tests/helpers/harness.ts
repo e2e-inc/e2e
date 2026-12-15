@@ -62,6 +62,7 @@ export function cleanup(reuse?: boolean | AbortSignal): { readonly signal: Abort
 }
 
 export interface StartOptions {
+  readonly reservedResources?: readonly string[];
   /** The prepared resource. By default, bind the first device named in `device`. */
   readonly resource?: MobileResource | null;
   readonly signal?: AbortSignal;
@@ -191,10 +192,10 @@ export function harness(options: HarnessOptions = {}, pinned = true): Harness {
       if (prepared.close !== undefined) track(prepared as Required<Pick<typeof prepared, 'close'>>);
       return prepared;
     },
-    start: async ({ resource: data, signal = new AbortController().signal, onEvent = () => undefined } = {}) => {
+    start: async ({ resource: data, reservedResources = [], signal = new AbortController().signal, onEvent = () => undefined } = {}) => {
       const binding = firstBinding(engineOptions.device);
       const own = data === null ? undefined : (data ?? { binding, session: runtime.pool.sessionFor('run-1', 0, 'ios'), runId: 'run-1', targetName: 'ios' });
-      worker = track(await engine.prepare!({ app, projectRoot: PROJECT_ROOT, headed: false, signal, onEvent, ...(own === undefined ? {} : { resource: own }) }));
+      worker = track(await engine.prepare!({ app, reservedResources, projectRoot: PROJECT_ROOT, headed: false, signal, onEvent, ...(own === undefined ? {} : { resource: own }) }));
       return worker;
     },
     open: async (overrides = {}) => {

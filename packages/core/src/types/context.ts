@@ -4,8 +4,8 @@ import type { ActionOptions, Agent, App, Screen, ScreenMatcher, WindowScreen } f
 import type { engineSurfaceTypes } from '../internal/brands.ts';
 
 /** Per-context overrides supported by the engine. */
-export type EngineProfileOf<E> = RuntimeOf<E> extends { launch(options: EngineLaunchOptions<infer Profile>): unknown }
-  ? keyof Profile extends never ? never : Profile
+export type EngineOverridesOf<E> = RuntimeOf<E> extends { launch(options: EngineLaunchOptions<infer Overrides>): unknown }
+  ? keyof Overrides extends never ? never : Overrides
   : never;
 
 /** One isolated client of the app, with its own screen, agent, and lifecycle. */
@@ -49,9 +49,9 @@ export interface ContextStorage {
 }
 
 /** Inputs that vary between clients of a prepared engine. */
-export interface ContextOptions<Profile extends object = object> {
+export interface ContextOptions<Overrides extends object = object> {
   /** Engine-specific settings for this client. */
-  readonly profile?: Profile | undefined;
+  readonly overrides?: Overrides | undefined;
   /** Distinguishes replay recordings for different clients. */
   readonly name?: string | undefined;
   /** Storage `context.storage.get()` read on a context of the same engine and app, restored into the new context. */

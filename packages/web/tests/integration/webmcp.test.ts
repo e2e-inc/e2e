@@ -244,7 +244,7 @@ describe('screen.webMcp', () => {
     });
 
     it.skipIf(!installed)('lists the tools the page registered, as the page describes them', async () => {
-      const tools = await browser.shown.webMcp.tools();
+      const tools = await browser.shown.webMcp.listTools();
       // The browsers list them in different orders.
       expect(tools.map((tool) => tool.name).toSorted()).toEqual(['add', 'echo', 'refuse', 'rename']);
       expect(tools.find((tool) => tool.name === 'add')).toMatchObject({
@@ -275,7 +275,7 @@ describe('screen.webMcp', () => {
 
     it.skipIf(!installed)('sees a tool the page registers after load', async () => {
       await browser.shown.evaluate('window.registerLate()');
-      expect((await browser.shown.webMcp.tools()).map((tool) => tool.name)).toContain('late');
+      expect((await browser.shown.webMcp.listTools()).map((tool) => tool.name)).toContain('late');
       expect(await browser.shown.webMcp.callTool('late')).toEqual({ content: [{ type: 'text', text: 'late' }] });
     });
 
@@ -364,7 +364,7 @@ describe('screen.webMcp', () => {
       await open(engine, `${origin}/`);
     });
 
-    it.skipIf(!installed)('routes tools() and callTool() to the addressed tab even when it is in the background, without focusing it', async () => {
+    it.skipIf(!installed)('routes listTools() and callTool() to the addressed tab even when it is in the background, without focusing it', async () => {
       const { screens } = engine.opened.handle;
       const tab = await screens.open!(operation());
       const firstScreen = fixtureOf(engine, 30_000, FIRST_SCREEN).shown;
@@ -374,7 +374,7 @@ describe('screen.webMcp', () => {
       await secondScreen.navigate(`${origin}/second`);
       const before = await screens.list(operation());
       expect(before.activeId).toBe(before.primaryId);
-      expect((await secondScreen.webMcp.tools()).map((tool) => tool.name)).toEqual(['multiply']);
+      expect((await secondScreen.webMcp.listTools()).map((tool) => tool.name)).toEqual(['multiply']);
       expect(await secondScreen.webMcp.callTool('multiply', { a: 6, b: 7 })).toEqual({ content: [{ type: 'text', text: '42' }] });
       // Calling on the background tab never activates it.
       const afterBackground = await screens.list(operation());
@@ -383,20 +383,20 @@ describe('screen.webMcp', () => {
 
       // Focus the second tab; calls on the first screen now hit the background first tab.
       await screens.focus({ id: tab.id }, operation());
-      expect((await firstScreen.webMcp.tools()).map((tool) => tool.name)).toContain('add');
+      expect((await firstScreen.webMcp.listTools()).map((tool) => tool.name)).toContain('add');
       expect(await firstScreen.webMcp.callTool('add', { a: 2, b: 40 })).toEqual({ content: [{ type: 'text', text: '42' }] });
       expect((await screens.list(operation())).activeId).toBe(tab.id);
 
       // A page with no tools lists none on its own tab while the background first tab keeps its tools.
       await secondScreen.navigate(`${origin}/plain`);
-      expect(await secondScreen.webMcp.tools()).toEqual([]);
+      expect(await secondScreen.webMcp.listTools()).toEqual([]);
       await expect(secondScreen.webMcp.callTool('add', { a: 1, b: 1 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-      expect((await firstScreen.webMcp.tools()).length).toBeGreaterThan(0);
+      expect((await firstScreen.webMcp.listTools()).length).toBeGreaterThan(0);
 
       // Closing the second tab rejects calls on it rather than falling back to the active tab.
       await screens.close({ id: tab.id }, operation());
-      await expect(secondScreen.webMcp.tools()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
-      expect((await firstScreen.webMcp.tools()).length).toBeGreaterThan(0);
+      await expect(secondScreen.webMcp.listTools()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+      expect((await firstScreen.webMcp.listTools()).length).toBeGreaterThan(0);
     });
 
     it.skipIf(!installed)('says the page is not a secure context when it is served over plain http', async () => {
@@ -406,7 +406,7 @@ describe('screen.webMcp', () => {
         code: 'UNSUPPORTED_CAPABILITY',
         message: expect.stringMatching(/this page has no WebMCP because it is not a secure context; serve it on https: or localhost/),
       };
-      await expect(browser.shown.webMcp.tools()).rejects.toMatchObject(expected);
+      await expect(browser.shown.webMcp.listTools()).rejects.toMatchObject(expected);
       await expect(browser.shown.webMcp.callTool('add', { a: 2, b: 40 })).rejects.toMatchObject(expected);
       await browser.unrouteAll();
     });
@@ -424,7 +424,7 @@ describe('screen.webMcp', () => {
     it.skipIf(!installed)('lists the tools after a tool that answered and then reloaded the page', async () => {
       await open(engine, `${origin}/reloading`);
       expect(await browser.shown.webMcp.callTool('restart')).toEqual({ content: [{ type: 'text', text: 'reloading' }] });
-      expect((await browser.shown.webMcp.tools()).map((tool) => tool.name).toSorted()).toEqual(['ping', 'restart']);
+      expect((await browser.shown.webMcp.listTools()).map((tool) => tool.name).toSorted()).toEqual(['ping', 'restart']);
     });
 
     it.skipIf(!installed)('calls a tool after a tool that answered and then reloaded the page', async () => {
@@ -477,7 +477,7 @@ describe('screen.webMcp', () => {
           code: 'UNSUPPORTED_CAPABILITY',
           message: expect.stringMatching(/this browser runs without WebMCP; set web\(\{ webMcp: true \}\).*--enable-features=WebMCP/),
         };
-        await expect(browser.shown.webMcp.tools()).rejects.toMatchObject(expected);
+        await expect(browser.shown.webMcp.listTools()).rejects.toMatchObject(expected);
         await expect(browser.shown.webMcp.callTool('add', { a: 2, b: 40 })).rejects.toMatchObject(expected);
       } finally {
         await shutdown(engine);
@@ -487,7 +487,7 @@ describe('screen.webMcp', () => {
     it('lists and calls tools when that browser was started with it', async () => {
       const { engine, browser } = await attach(['--enable-features=WebMCP']);
       try {
-        expect((await browser.shown.webMcp.tools()).map((tool) => tool.name)).toContain('add');
+        expect((await browser.shown.webMcp.listTools()).map((tool) => tool.name)).toContain('add');
         expect(await browser.shown.webMcp.callTool('add', { a: 2, b: 40 })).toEqual({ content: [{ type: 'text', text: '42' }] });
       } finally {
         await shutdown(engine);
@@ -504,8 +504,8 @@ describe('screen.webMcp', () => {
         code: 'UNSUPPORTED_CAPABILITY',
         message: expect.stringMatching(/this browser runs without WebMCP; set web\(\{ webMcp: true \}\).*--enable-features=WebMCP/),
       };
-      await expect(browser.shown.webMcp.tools()).rejects.toMatchObject({ ...expected, message: expect.stringMatching(/^screen\.webMcp\.tools: /) });
-      await expect(browser.shown.webMcp.tools()).rejects.toMatchObject(expected);
+      await expect(browser.shown.webMcp.listTools()).rejects.toMatchObject({ ...expected, message: expect.stringMatching(/^screen\.webMcp\.listTools: /) });
+      await expect(browser.shown.webMcp.listTools()).rejects.toMatchObject(expected);
       await expect(browser.shown.webMcp.callTool('add', { a: 2, b: 40 })).rejects.toMatchObject(expected);
     } finally {
       await shutdown(engine);

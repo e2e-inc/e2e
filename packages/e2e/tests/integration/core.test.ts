@@ -95,13 +95,13 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     expect(fake.stats()).toMatchObject({ starts: 1, opens: 1 });
   });
 
-  it('snapshots each profile before startup and passes it to runtime.launch', async () => {
-    const profiles: unknown[] = [];
+  it('snapshots overrides before startup and passes them to runtime.launch', async () => {
+    const received: unknown[] = [];
     const engine = defineEngine<undefined, 'fake', EngineExtension, { viewport: { width: number } }>({
-      name: 'profiles', platform: 'fake', version: '1',
+      name: 'overrides', platform: 'fake', version: '1',
       prepare: async () => ({
-        launch: async ({ profile }) => {
-          profiles.push(profile);
+        launch: async ({ overrides }) => {
+          received.push(overrides);
           return { close: async () => undefined };
         },
         close: async () => undefined,
@@ -109,13 +109,13 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     });
     await using runtime = prepare(engine, { cwd: dir, app: FAKE_APP });
     const options = { viewport: { width: 390, height: undefined }, locale: undefined };
-    const opening = launch(runtime, { profile: options });
+    const opening = launch(runtime, { overrides: options });
     options.viewport.width = 1200;
     await opening;
-    await launch(runtime, { profile: options });
+    await launch(runtime, { overrides: options });
     const secret = { ...options, password: secrets.get('PASSWORD') };
-    await expect(launch(runtime, { profile: secret })).rejects.toMatchObject({ code: 'POLICY_DENIED' });
-    expect(profiles).toStrictEqual([{ viewport: { width: 390 } }, { viewport: { width: 1200 } }]);
+    await expect(launch(runtime, { overrides: secret })).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    expect(received).toStrictEqual([{ viewport: { width: 390 } }, { viewport: { width: 1200 } }]);
   });
 
   it('starts independent runtimes for two ordinary launches of the same engine', async () => {

@@ -10,7 +10,8 @@
  */
 
 import { isModelUnreachable } from '@e2e-dev/core/lib/agent/error';
-import { settleStagedTraces, type AgentCacheContext } from '@e2e-dev/core/lib/cache/context';
+import type { AttemptGuestSessions } from './guests.ts';
+import type { ContextRecordings } from './context-recordings.ts';
 import { inLoadOf } from '../collect/collect-file.ts';
 import { collect, type CollectedFile } from '../collect/collect.ts';
 import type { TestIdentity } from './records.ts';
@@ -36,7 +37,7 @@ import type { AttemptFixtures } from './fixtures.ts';
 import { findRegistered, runHook, type Realm } from './realm.ts';
 import type { FailureEvidence, RunError } from './records.ts';
 import { sessionLedger } from '@e2e-dev/core/lib/run/secrecy';
-import type { StepRecord, StepRecorder } from '@e2e-dev/core/lib/run/steps';
+import { isOwnStep, type StepRecord, type StepRecorder } from '@e2e-dev/core/lib/run/steps';
 
 /** A queue: each piece of work starts once every piece queued before it has settled. */
 function oneAtATime(): <T>(work: () => Promise<T>) => Promise<T> {
@@ -139,7 +140,8 @@ interface StandaloneTestEnvironment {
   readonly budget: AttemptBudget;
   readonly fixtures: AttemptFixtures;
   readonly artifacts: ArtifactSink;
-  readonly cache: AgentCacheContext | undefined;
+  readonly guests: AttemptGuestSessions;
+  readonly recordings: ContextRecordings | undefined;
   /** The attempt's cancellation: the body's budget and every teardown hook's follow it. */
   readonly signal: AbortSignal;
   readonly redact: (text: string) => string;
@@ -327,11 +329,12 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
           if (bodyOver) return [];
           const pollsNotAwaited = polls.close();
           const stepsNotAwaited = steps.abandonRunning();
+          const guestsAbandoned = env.guests.abandonRunning();
           if (stepsNotAwaited !== undefined) {
             bodyAbort.abort();
             await withTimeout(steps.settleAbandoned(), config.cleanupTimeout, () => new Error('abandoned steps did not settle')).catch(() => undefined);
           }
-          return [stepsNotAwaited, pollsNotAwaited].filter((error) => error !== undefined);
+          return [stepsNotAwaited, ...(await guestsAbandoned), pollsNotAwaited].filter((error) => error !== undefined);
         };
         const mainWork = async (): Promise<void> => {
           try {
@@ -377,16 +380,13 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
         // fails on its aborted budget; it gets the cleanup budget to get there
         // while the turn is still its own.
         await withTimeout(work, config.cleanupTimeout, () => new Error('the test body did not stop')).catch(() => undefined);
+        await env.guests.quiesce();
         // A rejection the body left unawaited lands once the microtasks drain.
         await new Promise<void>((resolve) => setImmediate(resolve));
         const lateSoft = soft.close(env.redact);
         if (lateSoft !== undefined) fail(lateSoft, 'body');
         // A callback the engine ran for the body (a route handler) fails on a path no step awaits.
-        try {
-          await env.settle();
-        } catch (cause) {
-          fail(cause, 'body');
-        }
+        for (const cause of await env.guests.settlePhase(env.settle())) fail(cause, 'body');
       } finally {
         steps.phase = undefined;
         steps.owner = sessionOwner;
@@ -404,8 +404,7 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
       evidence = await captureFailureEvidence({
         session: env.session,
         error: failure,
-        // An e2e mcp test attempt takes in no session beside its own.
-        ownStep: true,
+        ownStep: isOwnStep(steps.all().findLast((step) => step.status !== 'passed') ?? {}),
         ledger: sessionLedger(env.session, config.allSecrets),
         config,
         appOrigin: env.target.app.base?.origin,
@@ -415,9 +414,8 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
         interrupt: env.signal,
       }).catch(() => undefined);
     }
-    if (env.cache !== undefined) {
-      await settleStagedTraces(
-        env.cache,
+    if (env.recordings !== undefined) {
+      await env.recordings.settle(
         status === 'interrupted'
           ? undefined
           : {
@@ -496,7 +494,7 @@ export function createStandaloneTestRun(env: StandaloneTestEnvironment, test: St
             errors.push(serialize(cause, 'afterEach'));
           }
         }
-        await env.settle().catch((cause: unknown) => errors.push(serialize(cause, 'afterEach')));
+        for (const cause of await env.guests.settlePhase(env.settle())) errors.push(serialize(cause, 'afterEach'));
         publication.abort();
         await realms.leave(started.realm).catch((cause: unknown) => errors.push(serialize(cause, 'afterAll')));
       } finally {

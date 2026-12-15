@@ -1,5 +1,5 @@
 /** Compile-time assertions for the handle `mobile()` returns: named by this package, accepted wherever an engine handle is. */
-import { launch, prepare, type Context } from '@e2e-dev/core';
+import { launch as launchCore, prepare, type Context } from '@e2e-dev/core';
 import type { Engine, EngineSessionHandle, ViewportSize as CoreViewportSize } from '@e2e-dev/core/engine';
 import { createTest, defineConfig, test as baseTest, type Context as TestContext } from 'e2e';
 import type { Locator } from '@e2e-dev/core';
@@ -9,6 +9,7 @@ import type {
   MobileExtension,
   MobileEngine as EntryMobileEngine,
   MobileHandle,
+  MobileLaunchOptions,
   MobileResource,
   RemoteKey,
   ViewportSize as EntryViewportSize,
@@ -18,7 +19,7 @@ void (mobile({ platform: 'ios' }) satisfies MobileEngine);
 void (mobile({ platform: 'ios' }) satisfies Engine<MobileResource, string, MobileExtension>);
 // Accepted wherever any engine is, as `launch()` and a target's `engine` take one.
 void (mobile({ platform: 'ios' }) satisfies Engine<MobileResource>);
-declare const handle: Engine<MobileResource, string, MobileExtension>;
+declare const handle: Engine<MobileResource, string, MobileExtension, MobileLaunchOptions>;
 void (handle satisfies MobileEngine);
 void (handle satisfies EntryMobileEngine);
 // What a worker opens is a session handle whose `extend` adds the device's members to `context`, flat.
@@ -41,10 +42,10 @@ void (fixtures.context.platform satisfies 'ios' | 'android');
 void (fixtures.context satisfies TestContext);
 void (fixtures.context.storage.clear() satisfies Promise<void>);
 await using devices = prepare(mobile({ platform: 'ios' }));
-const phone = await launch(devices);
+const phone = await launchCore(devices);
 void (phone satisfies Context<MobileEngine<'ios'>>);
 void (phone satisfies Context);
-const sibling = await launch(devices, { storage: await phone.storage.get() });
+const sibling = await launchCore(devices, { storage: await phone.storage.get(), overrides: { device: 'iPhone 17 Pro' } });
 void (sibling.platform satisfies 'ios');
 void (sibling.screen.keyboard.dismiss() satisfies Promise<void>);
 void (sibling.screen.viewport() satisfies Promise<ViewportSize>);
@@ -97,8 +98,8 @@ void mobileContext.lock(5);
 
 void (fixtures.context.screen satisfies MobileFixtures['screen']);
 // A second context drives another free device of the target's pool.
-void (fixtures.context.create({ name: 'second' }) satisfies Promise<MobileFixtures['context']>);
-test('a mobile context drives its device through its own members', async ({ context, screen }) => {
+void (fixtures.launch({ name: 'second' }) satisfies Promise<MobileFixtures['context']>);
+test('a mobile context drives its device through its own members', async ({ context, screen, launch }) => {
   void (context satisfies MobileContextMembers);
   void (screen satisfies MobileFixtures['screen']);
   void (screen.locator('id=ABOUT') satisfies Locator);
@@ -111,7 +112,7 @@ test('a mobile context drives its device through its own members', async ({ cont
   // @ts-expect-error screen.locator() replaces it
   void context.locator('id=ABOUT');
   await context.setLocale('pl-PL');
-  const second = await context.create({ name: 'second' });
+  const second = await launch({ name: 'second', overrides: { device: 'iPhone 17 Pro' } });
   void (second satisfies MobileContextMembers);
   void (second.platform satisfies 'ios' | 'android');
   await second.app.install();
@@ -128,10 +129,10 @@ configTest.beforeAll(async ({ device: workerDevice }) => { await workerDevice.lo
 // @ts-expect-error context is a test fixture: a suite hook does not get it
 configTest.beforeAll(async ({ context }) => { void context.name; });
 
-// createTest preserves the mobile context type on context.create().
+// createTest preserves the mobile context type on launch().
 const createdMobileTest = createTest(defineConfig({ targets: [{ engine: mobile({ platform: 'ios' }) }] }));
-createdMobileTest('preserves mobile context on create()', async ({ context }) => {
-  const second = await context.create({ name: 'second' });
+createdMobileTest('preserves mobile context on launch()', async ({ launch }) => {
+  const second = await launch({ name: 'second' });
   await second.setLocale('pl-PL');
   await second.app.install();
   await second.close();

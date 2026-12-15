@@ -10,6 +10,7 @@ const scopes = {
   app: 'test',
   screen: 'test',
   context: 'test',
+  launch: 'test',
   platform: 'worker',
   request: 'test',
   services: 'worker',

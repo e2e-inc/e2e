@@ -81,7 +81,7 @@ export function nonEmptyString(value: unknown, label: string): string | undefine
 }
 
 /** Check automation settings before handing platform-specific fields to the engine. */
-export function checkTargetApp(targetName: string, engine: Engine, rest: Record<string, unknown>): TargetAppDeclaration {
+export function checkTargetApp(targetName: string, engine: Engine, rest: Record<string, unknown>, overrides?: object): TargetAppDeclaration {
   const where = `target "${targetName}" app`;
   const environment = rest['environment'];
   if (environment !== undefined && !isEnvironment(environment)) {
@@ -98,7 +98,7 @@ export function checkTargetApp(targetName: string, engine: Engine, rest: Record<
     basicAuth,
     identity,
     environment,
-    appIdentity: validateApp(targetName, engine, withheldPassword(engineDeclaration), fileApp),
+    appIdentity: validateApp(targetName, engine, withheldPassword(engineDeclaration), fileApp, overrides),
     declared: engineDeclaration,
   };
 }
@@ -127,10 +127,10 @@ function withheldPassword(declared: EngineAppDeclaration): EngineAppDeclaration 
  * `appIdentity` it gave. A throw is rethrown as a config error prefixed with
  * the target's name, keeping a runner error's code.
  */
-function validateApp(targetName: string, engine: Engine, declared: EngineAppDeclaration, fileApp: boolean): string | undefined {
+function validateApp(targetName: string, engine: Engine, declared: EngineAppDeclaration, fileApp: boolean, overrides?: object): string | undefined {
   let result: unknown;
   try {
-    result = engine.validate?.(declared, fileApp ? { fileApp: true } : {});
+    result = engine.validate?.(declared, obj({ fileApp: fileApp || undefined, overrides }));
   } catch (cause) {
     throw new ConfigurationError(isE2EError(cause) ? cause.code : 'INVALID_CONFIG', `target "${targetName}": ${errorMessage(cause)}`, { cause });
   }

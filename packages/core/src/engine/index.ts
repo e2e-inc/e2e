@@ -155,7 +155,7 @@ export interface EngineDefinition<Resource, Platform extends string, Options ext
   doctor?(options: EngineDoctorOptions): Promise<readonly EngineDoctorCheck[]>;
 
   /** Effective non-secret settings that distinguish replays, including factory defaults. Omit for the default profile. */
-  replayProfile?(profile?: Options): object | undefined;
+  replayProfile?(overrides?: Options): object | undefined;
   /** Optional installation, resource reservation, or runtime limit outside the startup budget. */
   provision?(options: EngineProvisionOptions): Promise<EngineProvisionResult<Resource>>;
   /** Prepare one runtime. Its owner closes it after the last launched handle closes. */
@@ -361,6 +361,8 @@ export interface EngineAppDeclaration {
 
 /** Handed to `validate` beside the declaration. */
 export interface EngineValidateOptions {
+  /** Check the first standalone client's input before a shared runtime acquires resources. */
+  readonly overrides?: object | undefined;
   /**
    * The `url` names a file on the runner's disk. Refuse it if this surface
    * cannot read local files. The harness checks only `EngineSnapshot.location`,
@@ -440,8 +442,12 @@ export interface EngineClosable {
   close(options: EngineCloseOptions): Promise<void>;
 }
 
-/** Handed to `provision`, once per run and target in the orchestrator process. */
+/** Handed to `provision` for a scheduled target or a dedicated runtime. */
 export interface EngineProvisionOptions {
+  /** Resource IDs reserved for this engine across the run. */
+  readonly reservedResources?: readonly string[] | undefined;
+  /** Client overrides when provisioning for a dedicated launch. */
+  readonly overrides?: object | undefined;
   /** Opaque run id, for a cloud provider's build names and sweep ledgers. */
   readonly runId: string;
   /** The target being provisioned, for a cloud provider's tags and logs. */
@@ -453,7 +459,7 @@ export interface EngineProvisionOptions {
   readonly headed: boolean;
   /** Maximum number of runtimes requested. Zero means preflight only. */
   readonly demand: number;
-  /** Aborts on interrupt only: provisioning has no budget. */
+  /** Aborts on interruption or cancellation of a dedicated client. */
   readonly signal: AbortSignal;
   /** One `notice`: a line of progress, streamed to the reporter. */
   readonly onEvent: (event: EngineNoticeEvent) => void;
@@ -461,6 +467,8 @@ export interface EngineProvisionOptions {
 
 /** Optional resources reserved before any runtime is prepared. */
 export interface EngineProvisionResult<Resource> extends Partial<EngineClosable> {
+  /** Resource IDs reserved for this engine across the run. */
+  readonly reservedResources?: readonly string[] | undefined;
   /** Omit for unreserved engines. Each entry is passed unchanged to one runtime at a time. */
   readonly resources?: readonly Resource[];
   /** Most runtimes this target can run at once, a non-negative integer. The engine still enforces exclusivity on acquisition. */
@@ -469,6 +477,10 @@ export interface EngineProvisionResult<Resource> extends Partial<EngineClosable>
 
 /** Handed to `prepare` once per runtime. */
 export interface EnginePrepareOptions<Resource> {
+  /** Only for a dedicated runtime. Shared runtimes keep the factory defaults. */
+  readonly overrides?: object | undefined;
+  /** Resource IDs reserved for this engine across the run. */
+  readonly reservedResources?: readonly string[] | undefined;
   readonly app: EngineApp;
   readonly projectRoot: string;
   /** A reservation from `provision`, if this engine needs one. */
@@ -502,7 +514,7 @@ interface Runtime<Handle, Options extends object> extends EngineClosable {
 /** Handed to `EngineRuntime.launch`. */
 export interface EngineLaunchOptions<Options extends object = object> {
   /** Settings for this client alone, as supplied to launch(). */
-  readonly profile?: Options;
+  readonly overrides?: Options;
   /** Opaque client identifier for external leases and recordings. */
   readonly id?: string;
   /**

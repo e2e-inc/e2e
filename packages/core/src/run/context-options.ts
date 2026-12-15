@@ -22,11 +22,11 @@ export function checkStorage(api: string, storage: unknown): Blob | undefined {
   throw new TestError('INVALID_ARGUMENT', `${api} storage must be the Blob context.storage.get() returned`);
 }
 
-/** Copy the caller's profile before startup or a saved session can delay the launch. */
-export function checkProfile(api: string, value: unknown): object | undefined {
+/** Copy the caller's overrides before startup or a saved session can delay the launch. */
+export function checkOverrides(api: string, value: unknown): object | undefined {
   if (value === undefined) return undefined;
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new TestError('INVALID_ARGUMENT', `${api} profile must be an object`);
+    throw new TestError('INVALID_ARGUMENT', `${api} overrides must be an object`);
   }
-  return snapshotJsonOptions(value, `${api} profile`);
+  return snapshotJsonOptions(value, `${api} overrides`);
 }

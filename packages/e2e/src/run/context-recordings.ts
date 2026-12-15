@@ -1,5 +1,8 @@
 /** One replay cache per context. All use the same report's step indexes for verification. */
 
+import { canonicalDigest } from '@e2e-dev/core/lib/internal/ids';
+import { replayIdentity } from '@e2e-dev/core/lib/run/sessions';
+import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
 import { createAgentCacheContext, settleStagedTraces, type AgentCacheContext, type AttemptSettlement, type CacheWrite } from '@e2e-dev/core/lib/cache/context';
 
 /** What keys the attempt's recordings: `createAgentCacheContext`'s options, but for the context's name. */
@@ -10,8 +13,13 @@ export class ContextRecordings {
 
   constructor(private readonly identity: AttemptCacheIdentity) {}
 
-  /** The primary context has no key. A reopened name gets a new key. */
-  cache(key?: string, target = this.identity.target): AgentCacheContext | undefined {
+  /** A cross-target client keeps the destination visible, with the parent in its cache key. */
+  cache(key?: string, destination?: ResolvedTarget, overrides?: object): AgentCacheContext | undefined {
+    const parent = this.identity.target;
+    const resolved = destination ? replayIdentity(destination, overrides) : parent;
+    const target = resolved.targetId === parent.targetId ? resolved : {
+      ...resolved, appIdentity: canonicalDigest({ parent, destination: resolved.appIdentity }),
+    };
     const cache = createAgentCacheContext({ ...this.identity, target, actor: key });
     if (cache !== undefined) this.held.push(cache);
     return cache;

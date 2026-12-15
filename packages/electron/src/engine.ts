@@ -83,8 +83,8 @@ function startRuntime(options: ResolvedElectronOptions, app: ReturnType<typeof e
   // Block new opens before teardown starts waiting for the apps to quit.
   let disposed = false;
   return {
-    async launch({ profile, traced, onEvent, signal }) {
-      rejectUnknownOptions('electron launch', profile, []);
+    async launch({ overrides, traced, onEvent, signal }) {
+      rejectUnknownOptions('electron launch', overrides, []);
       if (disposed) throw new EngineError('INVALID_STATE', 'cannot open a context on a disposed Electron runtime', { retryable: false });
       if (signal.aborted) throw new EngineError('CANCELLED', 'opening the Electron handle was cancelled', { retryable: false });
       const surface = new ElectronSurface(options, {

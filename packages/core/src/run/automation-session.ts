@@ -17,7 +17,8 @@ import { StepRecorder, type StepRecorderOptions } from './steps.ts';
 import { ModelAdapters } from './model-adapters.ts';
 
 export interface StandaloneSessionOptions {
-  readonly profile?: object | undefined;
+  readonly overrides?: object | undefined;
+  readonly parentBudget?: AttemptBudget;
   readonly signal: AbortSignal;
   /** Session deadline from launch, positive and finite; omit for an unlimited session. */
   readonly timeoutMs?: number | undefined;
@@ -25,7 +26,7 @@ export interface StandaloneSessionOptions {
   readonly onProgress?: StepRecorderOptions['onProgress'];
   /**
    * The record of the attempt this session is one context of, in place of a
-   * record of its own: a context `context.create()` makes files its steps
+   * record of its own: a context `launch()` makes files its steps
    * and artifacts in its test's. That recorder controls progress and redaction.
    */
   readonly report?: SessionReport | undefined;
@@ -48,7 +49,7 @@ export interface StandaloneSessionOptions {
   readonly video?: SessionPlan['video'] | undefined;
   /**
    * What the session's fixtures are built from over the attempt's own inputs,
-   * given those: a context `context.create()` makes is given its test's
+   * given those: a context `launch()` makes is given its test's
    * agent, cache, and screenshots here, so its one fixture graph has them.
    */
   readonly environment?: ((own: SessionEnvironment) => Partial<ClientEnvironment>) | undefined;
@@ -154,7 +155,7 @@ export async function launchSession(
   };
   try {
     session = await engine.launchSession(
-      { attemptId, profile: options.profile, session: options.state, traced: false, video, onEvent: host.onEvent, holdSecrets: host.holdSecrets }, artifacts.dir, attemptSignal,
+      { attemptId, overrides: options.overrides, session: options.state, traced: false, video, onEvent: host.onEvent, holdSecrets: host.holdSecrets }, artifacts.dir, attemptSignal,
       (cause) => recordFailure(cause, 'cleanup'),
     );
   } catch (cause) { return failed(cause); }
@@ -172,7 +173,7 @@ export async function launchSession(
   // A bounded session's deadline starts after the engine opens the handle.
   const timeoutMs = options.timeoutMs ?? Number.POSITIVE_INFINITY;
   const deadline = new Deadline(timeoutMs);
-  const budget = new AttemptBudget(attemptSignal, deadline);
+  const budget = new AttemptBudget(attemptSignal, deadline, options.parentBudget);
   const attempt: ExecutorAttempt = { testId: identity.testId, attemptId, titlePath: [], index: 0, signal: end.signal, memory: new Map<string, unknown>() };
   const environment = {
     config, target, session: opened, steps, runId, attemptId, attempt, artifacts: artifacts.sink,

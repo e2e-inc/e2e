@@ -192,7 +192,7 @@ function describeMatcher(match: ScreenMatcher): string {
  * members are every other name on it.
  */
 export const CORE_CONTEXT_MEMBERS: ReadonlySet<string> = new Set<string>([
-  'name', 'target', 'platform', 'metadata', 'app', 'agent', 'screen', 'storage', 'create', 'close', 'screens', 'waitForScreen', 'newScreen',
+  'name', 'target', 'platform', 'metadata', 'app', 'agent', 'screen', 'storage', 'close', 'screens', 'waitForScreen', 'newScreen',
 ]);
 
 /** The members a context has only with an owner; an engine's member may take none of their names anywhere. */

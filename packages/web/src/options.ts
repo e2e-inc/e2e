@@ -56,6 +56,8 @@ export interface WebScreencastOptions {
 
 /** Options of the browser engine. */
 export interface WebOptions {
+  /** Give each context its own local browser process. By default contexts share the worker's browser. */
+  readonly dedicatedProcess?: boolean;
   /**
    * Browser to launch, `chromium` by default. A `BrowserProvider` leases
    * hosted browsers instead: one per worker slot at `provision`, or one per
@@ -188,7 +190,7 @@ export interface WebOptions {
 }
 
 /** Per-context overrides accepted by launch(). */
-export type WebLaunchOptions = Pick<WebOptions, 'viewport' | 'locale' | 'timezoneId'>;
+export type WebLaunchOptions = Pick<WebOptions, 'dedicatedProcess' | 'viewport' | 'locale' | 'timezoneId'>;
 
 type PersistentSettings = {
   readonly connect?: WebConnectOptions | undefined;
@@ -220,11 +222,15 @@ export function persistentContextLimit(settings: PersistentSettings): Configurat
 const CREATION_OPTION_KEYS = ['headers', 'userAgent', 'locale', 'timezoneId', 'deviceScaleFactor'] as const satisfies readonly (keyof WebOptions)[];
 
 /** Validate the final context settings before provisioning a remote browser. */
-export function validateContextOptions(options: WebOptions | WebSettings, mode: string | undefined, launch = false): void {
+export function validateContextOptions(options: WebSettings, launch = false): void {
   const invalid = (key: string, message: string) => launch
-    ? new TestError('INVALID_ARGUMENT', `web launch profile.${key} ${message}`)
+    ? new TestError('INVALID_ARGUMENT', `web launch overrides.${key} ${message}`)
     : new ConfigurationError('INVALID_CONFIG', `web({ ${key} }) ${message}`);
-  const { locale, timezoneId, viewport, headers } = options;
+  const { dedicatedProcess, locale, timezoneId, viewport, headers } = options;
+  if (typeof dedicatedProcess !== 'boolean') throw invalid('dedicatedProcess', 'must be a boolean');
+  if (dedicatedProcess && (options.connect !== undefined || options.provider !== undefined)) {
+    throw invalid('dedicatedProcess', 'requires a local browser');
+  }
   if (locale !== undefined) {
     if (typeof locale !== 'string' || !isLanguageTag(locale)) {
       throw invalid('locale', `must be a BCP 47 language tag such as "de-DE", got ${JSON.stringify(locale)}`);
@@ -244,21 +250,22 @@ export function validateContextOptions(options: WebOptions | WebSettings, mode: 
     if (launch) throw invalid('viewport', 'cannot be null when web({ deviceScaleFactor }) is set');
     throw invalid('deviceScaleFactor', 'needs a viewport size; viewport: null leaves the window at its own scale');
   }
+  const mode = persistentMode(options);
   const creationOptions = CREATION_OPTION_KEYS.filter((key) => options[key] !== undefined);
   if (mode !== undefined && creationOptions.length > 0) {
     const message = `${mode} uses a persistent context; ${creationOptions.join(', ')} ${creationOptions.length === 1 ? 'requires' : 'require'} a newly created context`;
-    if (launch) throw new TestError('INVALID_ARGUMENT', `web launch profile: ${message}`);
+    if (launch) throw new TestError('INVALID_ARGUMENT', `web launch overrides: ${message}`);
     throw new ConfigurationError('INVALID_CONFIG', message);
   }
 }
 
-/** Apply only the settings that can change between clients sharing a browser. */
-export function contextSettings(settings: WebSettings, options?: WebLaunchOptions): WebSettings {
-  if (options === undefined) return settings;
-  rejectUnknownOptions('web launch', options, ['viewport', 'locale', 'timezoneId']);
-  const profile = { ...settings, ...obj(options) };
-  validateContextOptions(profile, persistentMode(settings), true);
-  return profile;
+/** Resolve a launch against the engine defaults. */
+export function contextSettings(settings: WebSettings, overrides?: WebLaunchOptions): WebSettings {
+  if (overrides === undefined) return settings;
+  rejectUnknownOptions('web launch overrides', overrides, ['dedicatedProcess', 'viewport', 'locale', 'timezoneId']);
+  const resolved = { ...settings, ...obj(overrides) };
+  validateContextOptions(resolved, true);
+  return resolved;
 }
 
 /**

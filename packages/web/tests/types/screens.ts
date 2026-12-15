@@ -68,7 +68,7 @@ test('a web test reads its tabs as screens', async ({ app, context, screen }) =>
   const popup = await context.waitForScreen(() => screen.getByRole('link', 'Help').tap());
   void (popup satisfies WebScreen);
   void (surfaceOf(context) satisfies PlaywrightLiveSurface | undefined);
-  void (await popup.webMcp.tools());
+  void (await popup.webMcp.listTools());
   void ((await context.waitForScreen({ title: 'Receipt', url: /\/receipt/ })) satisfies WebScreen);
   void (popup.isActive() satisfies Promise<boolean>);
   await popup.reload();
@@ -82,17 +82,19 @@ test('a web test reads its tabs as screens', async ({ app, context, screen }) =>
   await blank.activate();
 });
 
-test('a context a web test makes is a web context', { session: 'author', sessions: ['reviewer'] }, async ({ context }) => {
-  const reviewer = await context.create({ name: 'reviewer', session: 'reviewer' });
+test('a context a web test makes is a web context', { session: 'author', sessions: ['reviewer'] }, async ({ launch }) => {
+  const reviewer = await launch({ name: 'reviewer', session: 'reviewer' });
   void (reviewer satisfies WebContext);
   void (surfaceOf(reviewer) satisfies PlaywrightLiveSurface | undefined);
   void (reviewer.screen satisfies WebScreen);
   void ((await reviewer.newScreen()) satisfies WebScreen);
-  void ((await reviewer.create({ name: 'third' })) satisfies WebContext);
+  // @ts-expect-error only the launch fixture can open another context
+  await reviewer.create({ name: 'third' });
   await reviewer.close();
   // @ts-expect-error close() replaced dispose()
   await reviewer.dispose();
-  void ((await context.create({ session: 'reviewer' })) satisfies WebContext);
+  // @ts-expect-error each launch needs a name
+  await launch({ session: 'reviewer' });
   // @ts-expect-error sessions lists session names.
   test('lists sessions', { sessions: 'reviewer' }, async () => undefined);
 });

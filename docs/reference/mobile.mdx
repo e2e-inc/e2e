@@ -159,6 +159,22 @@ mobile({ platform: 'ios', device: ['iPhone 17', 'iPhone 17 Pro'] });
 - [Hosted devices](/mobile#hosted-devices) has the `DeviceProvider` contract
   and an example provider.
 
+From `@e2e-dev/mobile` 0.14.0 and `e2e` 0.27.0, the
+[`launch` fixture](/reference/context#launch) can select another local
+device by name, simulator UDID or Android serial. The override takes
+precedence over `--device` for this client only.
+
+```ts
+const buyer = await launch({ name: 'buyer', overrides: { device: 'iPhone 17 Pro' } });
+await buyer.app.open();
+```
+
+Without an override, a second client on the same target uses another free
+device from the configured pool or the booted devices. It keeps that
+device's app data. Devices reserved for other workers stay unavailable
+across targets, even during worker restarts. A same-target launch with no
+free device or on a leased pool fails with `UNSUPPORTED_CAPABILITY`.
+
 #### `session`
 
 ```ts
@@ -174,10 +190,9 @@ mobile({ platform: 'ios', session: 'checkout' }); // default: e2e
   (`e2e-h<host>-p<pid>-<run id>-t<target>-<n>` by default), where `<host>`
   is a short hash of the machine's hostname and `<target>` a short hash of
   the target's name, so two mobile targets in one run never share a
-  session. A [`context.create()`](/reference/context#create)
-  context beside it runs under the worker's session with `-ctx-<id>`
-  added, owned by the worker's own pid.
-- Every run and every `launch()` host has a run id of its own, so
+  session. An additional client on the same target uses the worker's
+  session name with `-ctx-<id>` added, owned by the worker's own pid.
+- Every run and every standalone `launch()` host has a run id of its own, so
   they never share a session even when `session` is set. If a process is
   killed and leaves an open session behind, the next run on the same
   machine closes sessions of exactly that shape whose owner pid is gone. A
@@ -1682,7 +1697,7 @@ export interface DeviceSelection {
 
 ### Exported types
 
-`MobileEngine`, `MobileOptions`, `MobilePlatform`, `DevicePermission`, `LaunchPermissions`,
+`MobileEngine`, `MobileOptions`, `MobileLaunchOptions`, `MobilePlatform`, `DevicePermission`, `LaunchPermissions`,
 `PermissionState`, `DeviceClientConfig`, `DeviceConnection`, `DeviceDaemon`,
 `DeviceProvider`, `DeviceLease`, `DeviceReleaseContext`, `DeviceRequest`,
 `ProviderRecordContext`, `ProviderRecording`, `ProviderRecordingResult`, `ProviderRecordingStopContext`,

@@ -43,6 +43,7 @@ export interface InProcessRunnerOptions {
   readonly holdSteps: boolean;
   /** Started services from the runner. Each worker receives a copy of their values, the same as a worker process. */
   readonly services: Pick<RunServices, 'wire' | 'call'>;
+  readonly reservedResources?: TargetWorkerDeps['reservedResources'];
   /** The entry of what the target's engine prepared that the worker in `workerSlot` starts with; see `WorkerBootstrap.worker`. */
   readonly workerFor: (targetName: string, workerSlot: number) => unknown;
 }
@@ -186,6 +187,8 @@ class InProcessRunner implements UnitRunner {
       headed: this.options.headed,
       workerSlot: this.workerSlot,
       ...(worker === undefined ? {} : { worker }),
+      // A replacement gets a fresh copy, just as it would over IPC.
+      reservedResources: structuredClone(this.options.reservedResources),
       isolated: false,
       debug: this.options.debug,
       holdSteps: this.options.holdSteps,

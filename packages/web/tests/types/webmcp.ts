@@ -21,14 +21,14 @@ assertTrue<Equal<WebMcpTool, {
     readonly consequential?: boolean;
   };
 }>>();
-assertTrue<Equal<Parameters<WebMcp['tools']>, []>>();
-assertTrue<Equal<ReturnType<WebMcp['tools']>, Promise<readonly WebMcpTool[]>>>();
+assertTrue<Equal<Parameters<WebMcp['listTools']>, []>>();
+assertTrue<Equal<ReturnType<WebMcp['listTools']>, Promise<readonly WebMcpTool[]>>>();
 assertTrue<Equal<Parameters<WebMcp['callTool']>, [name: string, input?: { readonly [key: string]: JsonValue } | null | undefined]>>();
 assertTrue<Equal<ReturnType<WebMcp['callTool']>, Promise<JsonValue>>>();
 
 declare const context: WebContext;
 declare const screen: WebScreen;
-declare const tools: Awaited<ReturnType<WebMcp['tools']>>;
+declare const tools: Awaited<ReturnType<WebMcp['listTools']>>;
 declare const tool: WebMcpTool;
 
 screen.webMcp.callTool('add', { a: 2, b: 40 });

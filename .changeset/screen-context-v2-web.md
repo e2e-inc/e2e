@@ -22,9 +22,9 @@ For browser assertions, let `expect(screen)` infer its return type. The web engi
 - `screen.navigate(url, { timeout })` and the initial `app.open()` wait for `DOMContentLoaded`. Use locator assertions for readiness. On web, use `screen.navigate(url, { waitUntil: 'load' })` to keep the default wait of the removed `browser.goto()`. Web also supports `'networkidle'`.
 - Open the app before calling `context.newScreen(url?)`. Call `navigate()` and `back()` on the tab you want. The `screen` fixture stays on the first tab.
 - Replace `surfaceOf(engine)` with `surfaceOf(context)` to access that client's Playwright page and browser context. Passing a `web()` engine now throws `INVALID_CONFIG`. Custom executors no longer have direct page access through the engine. Use `ctx.actions` inside an executor.
-- Enable `web({ webMcp: true })` and use `screen.webMcp` on the tab that owns the tools.
+- Enable `web({ webMcp: true })` and use `screen.webMcp.listTools()` and `screen.webMcp.callTool()` on the tab that owns the tools.
 - `FrameScreen` now extends `ScreenQueries`. Use the parent screen for navigation and input. For a screenshot inside a frame, pass a locator to `expect()`. Pass only a selector to `frame.locator()`.
 - Use `path` in place of the removed `absolutePath` on web downloads from `waitForDownload()` and `waitForDownloads()`.
-- On web, `launch(engine, { profile })` and `context.create({ profile })` accept `WebLaunchOptions` to override `viewport`, `locale`, and `timezoneId` for one context. Use `prepare(web())` to share a browser across launches.
+- On web, pass `overrides` to `launch(engine, { overrides })` or the test fixture `launch({ name, overrides })`. `WebLaunchOptions` accepts `viewport`, `locale`, `timezoneId` and local `dedicatedProcess`. Use `prepare(web())` to share a browser across launches.
 
 `screen.title()` reads only the selected tab. If the renderer does not answer before the action timeout, the read fails with `ACTION_FAILED`.

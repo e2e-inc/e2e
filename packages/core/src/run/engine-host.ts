@@ -21,6 +21,8 @@ export interface EngineHostOptions {
   readonly headed: boolean;
   /** Optional engine-owned resource to start the runtime with. */
   readonly resource?: unknown;
+  readonly overrides?: object | undefined;
+  readonly reservedResources?: readonly string[] | undefined;
   readonly interruptSignal: AbortSignal;
   readonly debug?: DebugTrace;
   /**
@@ -36,7 +38,7 @@ type VideoPolicy = 'required' | 'best-effort';
 export interface SessionPlan {
   readonly onEvent?: EngineHostOptions['onEvent'];
   readonly holdSecrets?: SessionClose['holdSecrets'];
-  readonly profile?: object | undefined;
+  readonly overrides?: object | undefined;
   /** Opaque identity passed through to the engine. */
   readonly attemptId: string;
   /** Resolve saved state after opening the handle and checking its storage support. */
@@ -126,6 +128,8 @@ export class EngineHost {
     return engine.prepare({
       app: engineApp(this.target.app),
       projectRoot: this.config.projectRoot,
+      ...(this.options.overrides === undefined ? {} : { overrides: this.options.overrides }),
+      ...(this.options.reservedResources?.length ? { reservedResources: this.options.reservedResources } : {}),
       ...(this.options.resource === undefined ? {} : { resource: this.options.resource }),
       headed: this.options.headed,
       signal,
@@ -256,7 +260,7 @@ export class EngineHost {
           try {
             await open(runtime, {
               id: plan.attemptId, signal: launchSignal,
-              ...(plan.profile === undefined ? {} : { profile: plan.profile }),
+              ...(plan.overrides === undefined ? {} : { overrides: plan.overrides }),
               ...(basicAuth === undefined ? {} : { basicAuth }),
             });
           } finally {

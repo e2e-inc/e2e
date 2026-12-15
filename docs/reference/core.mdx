@@ -51,7 +51,7 @@ The first launch of `web()` downloads a browser if needed.
 
 Even inside an `e2e` test, you close each launched context yourself. For
 automatic cleanup and reporting of steps, screenshots and videos, use
-[`context.create()`](/reference/context#create) on the test fixture.
+the test's [`launch` fixture](/reference/context#launch).
 
 ```ts
 await using context = await launch(web(), {
@@ -65,7 +65,7 @@ await using context = await launch(web(), {
 | Option | Type | Default |
 | --- | --- | --- |
 | `name` | `string` | unnamed |
-| `profile` | engine-specific object | engine defaults |
+| `overrides` | engine-specific object | engine defaults |
 | [`app`](#app) | `AppConfig` | - |
 | `secrets` | `SecretsConfig` | - |
 | `storage` | `Blob` | - |
@@ -82,15 +82,17 @@ A stable `name` separates replay recordings by flow. Use 1 to 64 ASCII
 letters, digits, underscores, dots or hyphens. Use at least one character other than a dot.
 Omitting the name uses the replay key `default`.
 
-The engine defines which settings you can override in `profile` for one
-context. Pass a plain JSON object. Core omits properties set to `undefined`
-and rejects `undefined` entries in arrays. With `@e2e-dev/web` 0.18.0, `profile`
-accepts `viewport`, `locale` and `timezoneId`. They override the matching
-`web()` settings for this launch. Replay uses the effective browser, viewport,
-locale and timezone. Setting the same viewport on `web()` or in `profile`
-uses the same recordings. You can restore saved storage at a different viewport.
-Persistent browser contexts reject `locale` and `timezoneId`.
+Pass a plain JSON object in `overrides` to change settings for one client.
+TypeScript infers the allowed fields from the engine. Use
+`EngineOverridesOf<E>` from `@e2e-dev/core` to type a helper. Core omits
+properties set to `undefined` and rejects `undefined` entries in arrays.
 
+- [`@e2e-dev/web`](/reference/web#per-context-options) 0.18.0 accepts `viewport`, `locale`,
+  `timezoneId` and, for local browsers, `dedicatedProcess`. Replay uses the
+  effective settings. For example, setting the same viewport on `web()` or in
+  `overrides` uses the same recordings. You can restore saved storage at a
+  different viewport. Persistent browser contexts reject `locale` and `timezoneId`.
+- [`@e2e-dev/mobile`](/reference/mobile#device-option) 0.14.0 accepts `device` for a local device.
 - `secrets`: values by name, 6 characters or more each, or functions that
   return one, as `config.secrets` takes them. Read one with
   [`secrets.get(name)`](#secrets). A value given here wins over an
@@ -121,15 +123,15 @@ own `SIGINT` handler and close each context with `await using` or in `finally`.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | An invalid engine or name, unknown option, non-JSON `profile`, invalid `storage` or `signal`, or `app` with `command`, `readyUrl` or `environment`. A prepared launch also rejects settings that belong to `prepare()`. |
-| `POLICY_DENIED` | `profile` contains a `Secret`. |
+| `INVALID_ARGUMENT` | An invalid engine or name, unknown option, invalid or non-JSON `overrides`, invalid `storage` or `signal`, or `app` with `command`, `readyUrl` or `environment`. A prepared launch also rejects settings that belong to `prepare()`. |
+| `POLICY_DENIED` | `overrides` contains a `Secret`. |
 | `CANCELLED` | The signal aborted or the prepared engine is closed. |
 | `UNSUPPORTED_CAPABILITY` | The engine can't open another context alongside the open ones. |
 | `ENGINE_FAILURE` | Cleanup failed or a launch was still opening a context when it timed out. Close the prepared engine and prepare another. |
 | `SESSION_MISMATCH` | `storage` is a `Blob` this process read on another engine, engine version, or app. |
 | `SESSION_EXPIRED` | `storage` is a `Blob` this process read whose storage has expired. |
 | `SESSION_INVALID` | `storage` holds no storage the engine wrote. |
-| `INVALID_CONFIG` | The engine rejects an override or the app, such as `web()` without `app.url`, `mobile()` or `desktop()` without `app.bundleId` or `app.appPath`, `desktop()` with `app.url`, `app.permissions`, or an `app.appPath` that isn't a macOS `.app` or Windows `.exe`, or an `app` key the engine doesn't take. |
+| `INVALID_CONFIG` | The engine rejects the app, such as `web()` without `app.url`, `mobile()` or `desktop()` without `app.bundleId` or `app.appPath`, `desktop()` with `app.url`, `app.permissions`, or an `app.appPath` that isn't a macOS `.app` or Windows `.exe`, or an `app` key the engine doesn't take. |
 
 <a id="app" />
 
@@ -209,8 +211,8 @@ Available from `@e2e-dev/core` 0.27.0.
 
 `prepare(engine, options?)` synchronously returns a `PreparedEngine`. The first
 `launch()` starts the engine. If startup fails, close the prepared engine and
-call `prepare()` again. With local `web()`, the contexts share
-a browser process and have separate cookies and local storage.
+call `prepare()` again. By default, local `web()` contexts share a
+browser process and have separate cookies and local storage.
 
 ```ts
 import { launch, prepare } from '@e2e-dev/core';
@@ -219,11 +221,11 @@ import { web } from '@e2e-dev/web/engine';
 const app = { url: 'https://shop.example.com' };
 await using browser = prepare(web(), { app });
 await using alice = await launch(browser, { name: 'alice' });
-await using bob = await launch(browser, { name: 'bob', profile: { locale: 'de-DE' } });
+await using bob = await launch(browser, { name: 'bob', overrides: { locale: 'de-DE' } });
 ```
 
 `launch(browser, client)` accepts only `name`, `storage`, `signal` and
-`profile` (`ContextOptions`). Pass all other [launch options](#launch),
+`overrides` (`ContextOptions`). Pass all other [launch options](#launch),
 including `app`, `agents` and `headed`, once to `prepare()` (`PrepareOptions`).
 The first launch resolves those settings for every client. To change
 them, prepare another engine.
@@ -267,8 +269,7 @@ from `@e2e-dev/core` for a helper that works with every engine, or use
 `Context<WebEngine>` for one that needs browser methods.
 
 The [test fixture](/reference/context#types) uses `Context` from `e2e`.
-It adds `name`, `target` and, on supported engines, [`create()`](/reference/context#create)
-for another user in the same test.
+It adds `name` and `target` to each context.
 
 | Member | Returns |
 | --- | --- |

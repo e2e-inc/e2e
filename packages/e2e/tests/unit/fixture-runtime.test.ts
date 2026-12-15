@@ -50,7 +50,7 @@ async function runtime(engine: Engine, overrides: Partial<E2EConfig> = {}, app?:
     attempt: { testId: 'test', attemptId: 'attempt', titlePath: [], index: 0, signal, memory: new Map() },
     artifacts: { dir: ARTIFACTS, register: registerArtifact, link: () => 'artifact' }, priorSteps: () => steps.completed(),
     agentContext: undefined, saveSession: undefined,
-    models: new ModelAdapters(() => {}), contextOwner: { kind: 'none' },
+    models: new ModelAdapters(() => {}),
   });
   return { fixtures, steps, config, registerArtifact };
 }

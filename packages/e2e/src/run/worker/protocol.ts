@@ -70,10 +70,12 @@ export interface WorkerBootstrap {
   readonly workerSlot: number;
   /**
    * This worker's entry of what the target's engine prepared
-   * (`EngineProvisionResult.resources`), handed to `Engine.start` as it is;
+   * (`EngineProvisionResult.resources`), handed to `Engine.prepare` as it is;
    * absent when the engine prepared none.
    */
   readonly worker?: unknown;
+  /** Run-wide IDs by engine. Only the worker's own slot gets a resource descriptor. */
+  readonly reservedResources?: Readonly<Record<string, readonly string[]>> | undefined;
   readonly runId: string;
   readonly artifactsRoot: string;
   /** See `TargetExecutorOptions.rerunDir`. */

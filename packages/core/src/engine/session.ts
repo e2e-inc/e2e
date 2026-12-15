@@ -91,7 +91,7 @@ export type SessionEvent = Extract<EngineEvent, { readonly type: 'notice' | 'net
 
 /** What `HandleSession.open` hands `EngineRuntime.launch` besides the session's own callbacks. */
 export interface HandleSessionOpenOptions {
-  readonly profile?: object;
+  readonly overrides?: object;
   /** See `EngineLaunchOptions.id`. */
   readonly id?: string;
   readonly basicAuth?: { readonly username: string; readonly password: string };
@@ -932,7 +932,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       let opened: unknown;
       try {
         opened = await runtime.launch({
-          ...(openOptions.profile === undefined ? {} : { profile: openOptions.profile }),
+          ...(openOptions.overrides === undefined ? {} : { overrides: openOptions.overrides }),
           ...(openOptions.id === undefined ? {} : { id: openOptions.id }),
           ...(openOptions.basicAuth === undefined ? {} : { basicAuth: openOptions.basicAuth }),
           ...(traced ? { traced: true } : {}),

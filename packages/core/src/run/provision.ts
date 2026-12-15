@@ -13,6 +13,9 @@ export interface ProvisionScope {
   readonly signal: AbortSignal;
   /** Whether the run asked for a visible surface, so a hook provisions for the browser it will launch. */
   readonly headed: boolean;
+  /** IDs the caller already holds on this engine when starting a guest runtime. */
+  readonly reservedResources?: readonly string[] | undefined;
+  readonly overrides?: object | undefined;
   /** Where a hook's progress lines go, under the target they concern. */
   readonly notice: (targetName: string, line: string) => void;
 }
@@ -44,6 +47,12 @@ interface Reservation extends EngineClosable {
  */
 export class EngineResources {
   private readonly reservations: Reservation[] = [];
+  private readonly idsByEngine = new Map<string, readonly string[]>();
+
+  /** IDs provisioned here across all targets that use this engine. */
+  reservedResources(engineName: string): readonly string[] {
+    return this.idsByEngine.get(engineName) ?? [];
+  }
 
   /** Reserve resources, retaining cleanup even when a returned resource is invalid. */
   async provision(target: ResolvedTarget, demand: number, scope: ProvisionScope): Promise<ProvisionedResources> {
@@ -51,19 +60,22 @@ export class EngineResources {
     if (engine.provision === undefined) return {};
     const label = ` while preparing engine ${engine.name} for target "${target.name}"`;
     try {
+      const reservedResources = [...(scope.reservedResources ?? []), ...this.reservedResources(engine.name)];
       const result = await engine.provision({
         runId: scope.runId,
         targetName: target.name,
         app: engineApp(target.app),
         projectRoot: scope.projectRoot,
         headed: scope.headed,
+        ...(reservedResources.length === 0 ? {} : { reservedResources }),
+        ...(scope.overrides === undefined ? {} : { overrides: scope.overrides }),
         demand,
         signal: scope.signal,
         onEvent: (event) => scope.notice(target.name, event.message),
       });
       if (result === undefined) return {};
       const invalid = (message: string) => new EngineError('ENGINE_FAILURE', message, { retryable: false });
-      if (typeof result !== 'object' || result === null) throw invalid('provision() must return { resources?, limit?, close? }');
+      if (typeof result !== 'object' || result === null) throw invalid('provision() must return { resources?, reservedResources?, limit?, close? }');
 
       // Register cleanup before reading the allocation. Even a malformed result can hold live leases.
       const { close } = result;
@@ -71,13 +83,20 @@ export class EngineResources {
         if (typeof close !== 'function') throw invalid('provision() close must be a function');
         this.reservations.push({ target, close: close.bind(result) });
       }
-      const unknown = Object.keys(result).find((key) => key !== 'resources' && key !== 'limit' && key !== 'close');
+      const unknown = Object.keys(result).find((key) => key !== 'resources' && key !== 'reservedResources' && key !== 'limit' && key !== 'close');
       if (unknown !== undefined) throw invalid(`provision() returned unknown field "${unknown}". Return reservations in resources`);
-      const { resources, limit } = result;
+      const { resources, limit, reservedResources: reserved } = result;
       if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw invalid('provision() limit must be a non-negative integer');
       if (limit === 0 && demand > 0) throw invalid('no capacity available for this target. Release a resource or select a different target');
       if (resources !== undefined && !Array.isArray(resources)) throw invalid('provision() resources must be an array');
       if (resources?.length === 0 && demand > 0) throw invalid('provision() returned no resources to prepare a runtime with');
+      if (reserved !== undefined) {
+        const ids = Array.isArray(reserved) ? [...reserved] : undefined;
+        if (ids === undefined || ids.some((id) => typeof id !== 'string' || id.length === 0)) {
+          throw invalid('provision() reservedResources must be an array of non-empty strings');
+        }
+        this.idsByEngine.set(engine.name, [...this.reservedResources(engine.name), ...ids]);
+      }
       return { ...(resources === undefined ? {} : { resources }), ...(limit === undefined ? {} : { limit }) };
     } catch (cause) {
       throw translateProvisioningError(cause, label);
@@ -93,6 +112,7 @@ export class EngineResources {
    */
   async close(scope: ReleaseScope): Promise<void> {
     const deadline = new Deadline(scope.timeoutMs);
+    this.idsByEngine.clear();
     await Promise.all(
       this.reservations.splice(0).map(async ({ target, close }) => {
         const label = `releasing what engine ${target.engine.name} prepared for target "${target.name}"`;

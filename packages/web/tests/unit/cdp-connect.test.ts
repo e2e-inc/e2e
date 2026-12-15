@@ -26,8 +26,9 @@ describe('web({ connect })', () => {
     const signal = AbortSignal.timeout(5_000);
     try {
       for (const options of [{ locale: 'de-DE' }, { timezoneId: 'Europe/Berlin' }]) {
-        await expect(worker.launch({ signal, profile: options })).rejects.toThrow(/persistent context/);
+        await expect(worker.launch({ signal, overrides: options })).rejects.toThrow(/persistent context/);
       }
+      await expect(worker.launch({ signal, overrides: { dedicatedProcess: true } })).rejects.toThrow(/requires a local browser/);
       expect(endpoint).not.toHaveBeenCalled();
     } finally {
       await worker.close({ signal });

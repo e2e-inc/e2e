@@ -265,7 +265,9 @@ describe('a device another agent-device session holds', () => {
     await h.start({ resource: { binding: { deviceId: 'A' }, session: 'e2e-run-1-0', runId: 'run-1', targetName: 'ios' }, onEvent: (event) => lines.push(event.message) });
     await h.open();
     const second = await h.open();
-    expect(lines).toContain('B is held by agent-device session "e2e-other"; trying the next free device');
+    const message = 'B is held by agent-device session "e2e-other"; trying the next free device';
+    expect(h.events).toContainEqual({ type: 'notice', message });
+    expect(lines).not.toContain(message);
     expect(h.fake.lastArgs('devices.boot')).toMatchObject({ udid: 'C' });
     expect(h.sessions.at(-1)).toMatch(/^e2e-run-1-0-ctx-[0-9a-f]{8}$/);
     await second.close({ signal: new AbortController().signal });

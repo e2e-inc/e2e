@@ -65,7 +65,6 @@ export function hyperdrive(options: { device: string }) {
       const device = await connectDevice(options.device, { signal });
       const bundleId = String(app.declared['bundleId']);
       return {
-        // One isolated app instance per test, and one more per context.create().
         async launch({ signal, onEvent }) {
           const session = await device.createSession({ signal });
           session.onLog((text) => onEvent?.({ type: 'console', level: 'info', text }));
@@ -169,19 +168,19 @@ Core reports `APP_NOT_OPEN`.
 
 ## Lifecycle
 
-The optional `provision` hook runs once per target. `prepare` returns an
+The optional `provision` hook reserves resources. `prepare` returns an
 `EngineRuntime` that can launch isolated handles. Close each handle when its
 context closes, then close the runtime when its owner ends.
 
 | Hook | When | Use it to |
 | --- | --- | --- |
-| `provision(options)` | Once per target, in the runner process, on a run with tests to run | Install runtimes, build a device pool, lease cloud resources. For reservations, return up to `demand` entries in `resources`. Return `limit` to cap how many runtimes run at once |
-| `prepare(options)` | Once per worker process, standalone runtime, or MCP session | Boot the device or the browser process. Return `{ launch, close }` |
-| `runtime.launch(options)` | Once per attempt, and again for each `context.create()` | Create an isolated handle with its own storage, a browser context or an app instance, and the operations on it |
+| `provision(options)` | Once per scheduled target and for each launch on another target | Install runtimes, build a device pool, lease cloud resources. For reservations, return up to `demand` entries in `resources`. Return `limit` to cap how many runtimes run at once |
+| `prepare(options)` | Once per runtime | Boot the device or the browser process. Return `{ launch, close }` |
+| `runtime.launch(options)` | Once per client, including the test's own context | Create an isolated handle with its own storage, a browser context or an app instance, and the operations on it |
 | `handle.flush(call)` | Before the runner captures failure evidence and fixes the verdict | Wait for in-flight background handlers, such as a dialog callback |
 | `handle.close(options)` | When its context ends | Close what `launch` made. Make it idempotent |
-| `runtime.close(options)` | When the worker, or the context `launch()` returned, ends | Close what `prepare` started. While `reuseSignal` is not aborted, keep the lease for the replacement worker |
-| `close(options)` on the `provision` result | After the last worker ends, on every exit path | Release what `provision` acquired |
+| `runtime.close(options)` | When the runtime owner closes | Close what `prepare` started. While `reuseSignal` is not aborted, keep the lease for the replacement worker |
+| `close(options)` on the `provision` result | After the last runtime using those resources closes | Release what `provision` acquired |
 
 Each runtime receives its reservation as `prepare({ resource })`,
 and a replacement worker gets the same one. The entries cross to worker
@@ -280,7 +279,7 @@ binds it to the engine, its version, the platform, and the app, and deletes
 it after the run. Don't persist, cache, or log it, or put it in errors.
 `storage.set` must replace the app's whole persisted state, not merge into
 it. The same bytes back [`context.storage.get()`](/reference/context) and
-`set()`, and `launch({ storage })` in [@e2e-dev/core](/core).
+`set()`, and `launch(engine, { storage })` in [@e2e-dev/core](/core).
 
 ## Errors
 
@@ -372,10 +371,12 @@ if the main window closed and a popup remains. A step from `screen` or
 `keyboard` already receives the right `call.screenId`. Resolve `FIRST_SCREEN`
 on each call because restarting the app can replace it.
 
-`context.create()` calls `runtime.launch()` again on the same runtime.
-Keep each handle isolated from the others. Throw
-`UNSUPPORTED_CAPABILITY` from `launch` when there is no room for another. See
-[Screens in `e2e/engine`](/reference/engine#screens).
+The [`launch` fixture](/reference/context#launch) calls `runtime.launch()`
+again on the same target. A different target gets its own runtime. Apply
+`overrides` only to the new handle. Throw `UNSUPPORTED_CAPABILITY` if the
+runtime has no room for another client. For device pools, return
+`reservedResources` from [`provision`](/reference/engine#provision) so other
+targets can skip devices assigned to workers.
 
 ## Ship a tool pack
 

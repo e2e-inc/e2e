@@ -8,10 +8,10 @@ it('retires the shared runtime if a second context fails to close', async () => 
     onClose: (index) => { if (index === 1) throw new Error('disposal refused'); },
   });
   const suite = `import { test, expect } from 'e2e';
-    test('reuse', async ({ context }) => {
-      const bob = await context.create({ name: 'bob' });
+    test('reuse', async ({ launch }) => {
+      const bob = await launch({ name: 'bob' });
       await expect(bob.close()).rejects.toThrow('disposal refused');
-      await expect(context.create({ name: 'carol' })).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+      await expect(launch({ name: 'carol' })).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     });`;
   const { outcome, project } = await runProject({ 'tests/reuse.e2e.ts': suite }, { config: engineConfig(fake.engine) });
   try {
@@ -29,7 +29,7 @@ it('replaces the runtime when a guest is still flushing at the cleanup deadline'
   const fake = createFakeEngine({ onFlush: (index) => index === 1 ? new Promise<void>(() => {}) : undefined });
   const { outcome, project } = await runProject({
     'tests/reuse.e2e.ts': `import { test } from 'e2e';
-      test('first', async ({ context }) => { await context.create({ name: 'guest' }); });
+      test('first', async ({ launch }) => { await launch({ name: 'guest' }); });
       test('next', async () => {});`,
   }, { config: engineConfig(fake.engine, { cleanupTimeout: 200 }) });
   try {

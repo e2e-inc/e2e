@@ -225,7 +225,7 @@ describe('what an attempt offers the contexts a test makes', () => {
     const { guests } = attempt();
     const opening = guests.session(made('guest'));
     const errors = await guests.abandonRunning();
-    expect(errors.map((error) => [error.code, error.message])).toEqual([['STEP_NOT_AWAITED', expect.stringContaining('context.create()')]]);
+    expect(errors.map((error) => [error.code, error.message])).toEqual([['STEP_NOT_AWAITED', expect.stringContaining('launch()')]]);
     expect(opening.signal.aborted).toBe(true);
     const cancelled = new Error('opening the e2e session was cancelled');
     opening.failed(cancelled);
@@ -272,7 +272,7 @@ describe('what an attempt offers the contexts a test makes', () => {
     // An opening that ended in time is not waited for again.
     guests.session(made('done')).wait(Promise.resolve());
     expect((await guests.settle('passed')).map((error) => [error.code, error.message])).toEqual([
-      ['CLEANUP_TIMEOUT', 'context.create() was cancelled when the test ended, and did not finish closing what it had opened'],
+      ['CLEANUP_TIMEOUT', 'launch() was cancelled when the test ended, and did not finish closing what it had opened'],
     ]);
     expect(late.pending()).toBe(false);
   });
@@ -282,7 +282,7 @@ describe('what an attempt offers the contexts a test makes', () => {
     const stuck = (): Promise<void> => new Promise<void>(() => undefined);
     guests.session(made('guest', 'guest~2')).take({ ...session().session, close: stuck });
     expect((await guests.settle('passed')).map((error) => [error.code, error.message])).toEqual([
-      ['CLEANUP_TIMEOUT', 'the context "guest" the test made with context.create() did not close'],
+      ['CLEANUP_TIMEOUT', 'the context "guest" the test made with launch() did not close'],
     ]);
   });
 

@@ -76,7 +76,7 @@ export interface AttemptArtifacts {
   settle(): Promise<void>;
   /**
    * The same record, as another context of the attempt files into it: one a
-   * test made with `context.create()`. Its files go under `segments` of this
+   * test made with `launch()`. Its files go under `segments` of this
    * directory, a place of its own, and each is registered, measured, and
    * stored once, here, under `actor` and the context's own running step.
    */

@@ -1245,6 +1245,8 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       await registerAiTraceRecorder(aiTraceRecorder, loadAiSdk);
     }
     const holdSteps = options.hold?.steps === true;
+    // A test can launch any configured target, including one on another engine.
+    const reservedResources = Object.fromEntries(config.targets.map(({ engine }) => [engine.name, engines.reservedResources(engine.name)]));
     const spawn =
       workerConfigPath === undefined
         ? (await import('./in-process.ts')).inProcessSpawner({
@@ -1259,6 +1261,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             debug,
             holdSteps,
             services,
+            reservedResources,
             workerFor: resourceForSlot(plans),
           })
         : childProcessSpawner({
@@ -1279,6 +1282,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             services: services.wire,
             callService: services.call,
             env,
+            reservedResources,
             workerFor: resourceForSlot(plans),
           });
 

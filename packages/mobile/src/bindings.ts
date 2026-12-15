@@ -60,8 +60,6 @@ export interface MobileResource {
   readonly runId: string;
   /** The target, for a device provider's recording of the lease. */
   readonly targetName: string;
-  /** Local device ids bound to this run's slots, so sibling contexts never take a recycling slot's device. */
-  readonly reservedDevices?: readonly string[] | undefined;
 }
 
 /** What a target's `provision` binds devices with, in the vocabulary a provider's request speaks. */
@@ -72,6 +70,8 @@ export interface PoolPrepareInfo {
   readonly projectRoot: string;
   /** Devices the run wants at most: the run's workers for the target, capped by a configured pool's size. */
   readonly slots: number;
+  readonly device?: string | undefined;
+  readonly reservedDevices?: ReadonlySet<string> | undefined;
   /** The run's environment: where a provider reads its token from. */
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly signal: AbortSignal;
@@ -92,6 +92,11 @@ export function deviceLabel(binding: Pick<SlotBinding, 'device' | 'deviceId'> | 
 const UDID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 /** An Android emulator's adb serial. */
 const EMULATOR_SERIAL = /^emulator-\d+$/;
+
+/** Simulator UDIDs compare case-insensitively. Android serials keep their original case. */
+export function reservationId(platform: MobilePlatform, id: string): string {
+  return platform === 'ios' && UDID.test(id) ? id.toUpperCase() : id;
+}
 
 /** The fields agent-device commands select a device by: the platform, then one of a name, a simulator UDID, or an Android serial. */
 export interface DeviceSelection {

@@ -20,13 +20,14 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
-import { ConfigurationError, EngineError, type EngineCloseOptions, type EngineProvisionResult } from '@e2e-dev/core/engine';
+import { ConfigurationError, EngineError, rejectUnknownOptions, TestError, type EngineCloseOptions, type EngineProvisionResult } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import {
   deviceKey,
   deviceLabel,
   deviceSelection,
   readsAsDeviceId,
+  reservationId,
   type MobileResource,
   type PoolPrepareInfo,
   type SlotBinding,
@@ -148,6 +149,7 @@ type SessionNamer = (runId: string, slot: number, targetName: string) => string;
 /** How `DevicePool.acquire` picks: for the worker's own device (`primary`), and through `reserve` beside other acquires. */
 interface AcquireOptions {
   readonly primary?: boolean;
+  readonly device?: string | undefined;
   readonly reserve?: (device: string) => boolean;
 }
 
@@ -302,6 +304,22 @@ export class DevicePool {
     return this.local !== undefined;
   }
 
+  /** Local device ids reserved across all targets, even while workers restart. */
+  reservations(ids: readonly string[] = []): ReadonlySet<string> {
+    return new Set(ids.map((id) => reservationId(this.options.platform, id)));
+  }
+
+  /** Validate the same selector before a dedicated launch provisions or a shared runtime acquires a device. */
+  launchDevice(overrides: object | undefined): string | undefined {
+    if (overrides === undefined) return undefined;
+    rejectUnknownOptions('mobile launch', overrides, ['device']);
+    if (!('device' in overrides) || typeof overrides.device !== 'string' || overrides.device.trim() === '') {
+      throw new TestError('INVALID_ARGUMENT', 'mobile launch needs a non-empty device name or id');
+    }
+    if (!this.drivesLocalDevices) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', 'cannot select a local device on a leased target');
+    return overrides.device;
+  }
+
   /** The source a local `device` option names: a configured pool, or the booted devices. */
   private localSource(device: string | readonly string[] | undefined): LocalSource {
     const { platform } = this.options;
@@ -317,14 +335,10 @@ export class DevicePool {
   }
 
   /**
-   * The local source this run binds from: the one device `E2E_DEVICE` names
-   * when it is set, else the configured one; `undefined` when a provider
-   * leases the devices, since a lease has no device to name. Read when the
-   * run starts, so a `launch()` in a test reads the variable its own run was
-   * given.
+   * An explicit launch selects one local device, even when `E2E_DEVICE`
+   * pins the test to a different one.
    */
-  private runSource(): LocalSource | undefined {
-    const named = process.env[DEVICE_VARIABLE];
+  private runSource(named = process.env[DEVICE_VARIABLE]): LocalSource | undefined {
     if (named === undefined || named.trim() === '' || this.local === undefined) return this.local;
     return new ConfiguredDevices([named], this.options.platform, this.inventory);
   }
@@ -407,7 +421,7 @@ export class DevicePool {
    * rethrows.
    */
   async prepareLocal(info: PoolPrepareInfo): Promise<EngineProvisionResult<MobileResource>> {
-    const source = this.runSource();
+    const source = this.runSource(info.device);
     if (source === undefined) throw new EngineError('ENGINE_FAILURE', 'a device provider\'s target prepares through its leases, not the local pool', { retryable: false });
     const slots = Math.min(info.slots, source.size ?? info.slots);
     if (slots <= 0) return {};
@@ -415,7 +429,12 @@ export class DevicePool {
     const report = { heldDevices: this.options.session === undefined, log: info.log };
     try {
       const resources = await this.placeAll(sessions, source, { ...info, slots });
-      return { resources, close: (options) => closeWarmed(sessions, options, { ...report, rollback: false }) };
+      const ids = resources.map(({ binding }) => deviceKey(binding)).filter((id): id is string => id !== undefined);
+      return {
+        resources,
+        reservedResources: [...this.reservations(ids)],
+        close: (options) => closeWarmed(sessions, options, { ...report, rollback: false }),
+      };
     } catch (cause) {
       throw await rollback(cause, (options) => closeWarmed(sessions, options, { ...report, rollback: true }), info.log);
     }
@@ -437,6 +456,7 @@ export class DevicePool {
         slot++;
       } catch (cause) {
         if (!(cause instanceof TakenDevice)) throw cause;
+        if (info.device !== undefined) throw new ConfigurationError('UNSUPPORTED_CAPABILITY', cause.refusal.message, { cause: cause.refusal });
         taken.add(cause.deviceId);
         if (configured !== undefined) taken.add(configured);
         info.log(`${cause.deviceId} is held by ${cause.holder}; trying the next free device`);
@@ -456,6 +476,7 @@ export class DevicePool {
           bindings.splice(slot, 1);
           info.log(`no other device is free for slot ${slot}; the run goes on with ${bindings.length} worker(s)`);
         } else {
+          if (cause.refusal instanceof ConfigurationError) throw cause.refusal;
           throw new EngineError(
             'ENGINE_FAILURE',
             `${cause.refusal.message.replace(/\.$/, '')}; no other ${this.options.platform} device in the pool is free for worker slot ${slot}: boot another one, or name a free device`,
@@ -464,9 +485,7 @@ export class DevicePool {
         }
       }
     }
-    const reservedDevices = resources.map((resource) => deviceKey(resource.binding)).filter((id): id is string => id !== undefined);
-    if (reservedDevices.length === 0) return resources;
-    return resources.map((resource) => ({ ...resource, reservedDevices }));
+    return resources;
   }
 
   /**
@@ -480,8 +499,14 @@ export class DevicePool {
       binding = await this.identify(binding, info.signal, info.log);
       bindings[slot] = binding;
     }
+    const key = deviceKey(binding);
+    if (key !== undefined && info.reservedDevices?.has(reservationId(this.options.platform, key))) {
+      const refusal = new ConfigurationError('UNSUPPORTED_CAPABILITY', `device ${key} is reserved for a worker in this run`);
+      throw new TakenDevice(key, 'a worker in this run', refusal, false);
+    }
     const session = this.sessionFor(info.runId, slot, info.targetName);
-    const resource: MobileResource = { binding: obj({ ...binding, session }), session, runId: info.runId, targetName: info.targetName };
+    // Keep the requested name beside the resolved id so launch can reuse the warmed device.
+    const resource: MobileResource = { binding: obj({ ...binding, device: info.device ?? binding.device, session }), session, runId: info.runId, targetName: info.targetName };
     try {
       await this.warm(sessions, slot, bindings.length, binding, session, info);
     } catch (cause) {
@@ -549,11 +574,12 @@ export class DevicePool {
    * holds: two at once never boot the same device. What it reserved is the
    * caller's to release.
    */
-  async acquire(session: string, skip: ReadonlySet<string>, signal: AbortSignal, log: (line: string) => void, { primary = false, reserve }: AcquireOptions = {}): Promise<SlotBinding | undefined> {
-    const source = primary ? this.runSource() : this.local;
+  async acquire(session: string, skip: ReadonlySet<string>, signal: AbortSignal, log: (line: string) => void, { primary = false, device, reserve }: AcquireOptions = {}): Promise<SlotBinding | undefined> {
+    if (device !== undefined && skip.has(reservationId(this.options.platform, device))) return undefined;
+    const source = primary || device !== undefined ? this.runSource(device) : this.local;
     if (source === undefined) return undefined;
     const held = await this.heldDevices(signal, new Set([session]));
-    const reserved = (device: string | undefined): boolean => device === undefined || reserve === undefined || reserve(device);
+    const reserved = (id: string | undefined): boolean => id === undefined || reserve === undefined || reserve(id);
     for (const candidate of await source.candidates(signal, skip)) {
       if (isHeld(candidate, held)) continue;
       const named = deviceKey(candidate);
@@ -561,7 +587,8 @@ export class DevicePool {
       const binding = candidate.deviceId === undefined ? await this.identify(candidate, signal, log) : candidate;
       // A name resolves to its id only here, and may be a device the worker drives already or another session holds.
       const id = deviceKey(binding);
-      if (skip.has(id ?? '') || isHeld(binding, held)) continue;
+      if (id !== undefined && (skip.has(id) || skip.has(reservationId(this.options.platform, id)))) continue;
+      if (isHeld(binding, held)) continue;
       if (id !== named && !reserved(id)) continue;
       return obj({ ...binding, session });
     }

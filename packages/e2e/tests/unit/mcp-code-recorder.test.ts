@@ -149,14 +149,14 @@ describe('run_code recorder', () => {
     const recorder = recording();
     const screen = recorder.wrap({
       webMcp: {
-        tools: async () => ['pay'],
+        listTools: async () => ['pay'],
         callTool: async (name: string) => ({ name, ok: true }),
       },
     }, 'screen', true);
-    await screen.webMcp.tools();
+    await screen.webMcp.listTools();
     await screen.webMcp.callTool('pay');
     expect(sources(recorder.outcomes)).toEqual([
-      'read: await screen.webMcp.tools();',
+      'read: await screen.webMcp.listTools();',
       "await screen.webMcp.callTool('pay');",
     ]);
   });

@@ -94,7 +94,7 @@ export function defineDesktop(
       let disposed = false;
       return {
         launch: async (openOptions) => {
-          rejectUnknownOptions('desktop launch', openOptions.profile, []);
+          rejectUnknownOptions('desktop launch', openOptions.overrides, []);
           if (disposed) throw new EngineError('INVALID_STATE', 'cannot open a context on a disposed desktop runtime', { retryable: false });
           // Before the surface is taken: a cancelled open leaves it free for the next context.
           if (openOptions.signal.aborted) throw new EngineError('CANCELLED', 'opening the desktop handle was cancelled', { retryable: false });

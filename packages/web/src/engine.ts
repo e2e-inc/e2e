@@ -48,9 +48,8 @@ export interface PlaywrightLiveSurface {
 }
 
 /**
- * The live Playwright surface explicitly bound to a `web()` context (from
- * `launch()`, a test's `context`, or `context.create()`), or to one opened
- * web handle. Passing the engine itself is an error. Other unbound values
+ * The live Playwright surface bound to a `web()` context or an open web
+ * handle. Passing the engine itself is an error. Other unbound values
  * return `undefined`.
  */
 export function surfaceOf(context: unknown): PlaywrightLiveSurface | undefined {
@@ -78,7 +77,7 @@ function boundSurface(value: unknown): PlaywrightSurface | undefined {
  */
 export interface WebEngine extends Engine<WebResource, 'web', WebExtension, WebLaunchOptions> {}
 
-/** Creates one Playwright engine: one browser per worker, one browser context per open handle. */
+/** Creates a Playwright engine with a fresh browser context per launch. */
 export function web(options: WebOptions = {}): WebEngine {
   if ('allowedOrigins' in options) {
     throw new ConfigurationError(
@@ -126,17 +125,20 @@ export function web(options: WebOptions = {}): WebEngine {
   const settings = webSettings(options, provider);
   // A per-attempt lease rides the same persistent context as `reconnectEndpoint`, with the same limits.
   const mode = persistentMode(settings);
-  validateContextOptions(options, mode);
+  validateContextOptions(settings);
   return defineEngine<WebResource, 'web', WebExtension, WebLaunchOptions>({
     name: 'web',
     version: ownVersion(),
     platform: 'web',
-    validate: (app, validateOptions) => validateApp(app, validateOptions, options, mode),
+    validate: (app, validateOptions) => {
+      contextSettings(settings, validateOptions.overrides);
+      validateApp(app, validateOptions, options, mode);
+    },
     replayProfile: (overrides) => {
-      const { viewport, locale, timezoneId } = contextSettings(settings, overrides);
+      const { viewport, locale, timezoneId, dedicatedProcess } = contextSettings(settings, overrides);
       const defaultSize = viewport?.width === DEFAULT_VIEWPORT.width && viewport.height === DEFAULT_VIEWPORT.height;
-      if (defaultSize && locale === undefined && timezoneId === undefined && settings.browserName === 'chromium') return undefined;
-      return { browser: settings.browserName, viewport, locale, timezoneId };
+      if (!dedicatedProcess && defaultSize && locale === undefined && timezoneId === undefined && settings.browserName === 'chromium') return undefined;
+      return { browser: settings.browserName, viewport, locale, timezoneId, ...(dedicatedProcess && { dedicatedProcess }) };
     },
     provision: (prepareOptions) => prepareWeb(settings, prepareOptions),
     doctor: (doctorOptions) => doctorWeb(settings, doctorOptions),
@@ -147,6 +149,7 @@ export function web(options: WebOptions = {}): WebEngine {
 /** Every option `web()` takes, kept equal to `WebOptions` by the compiler. */
 const WEB_OPTION_KEYS: readonly string[] = Object.keys({
   browser: true,
+  dedicatedProcess: true,
   chromiumSandbox: true,
   viewport: true,
   deviceScaleFactor: true,

@@ -1,7 +1,7 @@
 /**
  * What an engine adds to `context` (`EngineExtension`): its members called
  * on context itself, its metadata and platform, its expectations through
- * `expect(context)`, the same on a `context.create()` child, and user
+ * `expect(context)`, the same on a named client, and user
  * fixtures named after a platform.
  */
 
@@ -22,7 +22,7 @@ const custom = test.extend({
   browser: async ({}, use) => { await use('also mine'); },
 });
 
-custom('calls the engine on context', async ({ app, context, device, browser }) => {
+custom('calls the engine on context', async ({ app, context, device, browser, launch }) => {
   await app.open();
   check('platform', context.platform, 'bell');
   check('metadata', context.metadata.handle, 0);
@@ -31,7 +31,7 @@ custom('calls the engine on context', async ({ app, context, device, browser }) 
   check('device', device, 'mine');
   check('browser', browser, 'also mine');
   expect(await context.rings()).toBe(1);
-  const child = await context.create({ name: 'child' });
+  const child = await launch({ name: 'child' });
   check('child platform', child.platform, 'bell');
   check('child metadata', child.metadata.handle, 1);
   await child.ring('child');

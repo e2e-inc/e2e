@@ -51,6 +51,7 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 | --- | --- | --- |
 | [`browser`](#browser) | `BrowserName \| BrowserProvider` | `'chromium'` |
 | [`chromiumSandbox`](#chromiumsandbox) | `boolean` | `true`, `false` on Linux |
+| [`dedicatedProcess`](#dedicatedprocess) | `boolean` | `false` |
 | [`viewport`](#viewport) | `ViewportSize \| null` | 1280 by 720 |
 | [`deviceScaleFactor`](#devicescalefactor) | `number` | `1` |
 | [`screencast`](#screencast) | `WebScreencastOptions` | the viewport's size |
@@ -82,12 +83,12 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 
 Available from `@e2e-dev/web` 0.18.0 and `@e2e-dev/core` 0.27.0.
 
-Pass `profile` to [`launch`](/reference/core#launch) or [`context.create`](/reference/context#create) to override `viewport`,
-`locale`, or `timezoneId` for one context. Omitted settings come from
-`web()`. The profile applies to this launch only. It doesn't load or save a
-browser user data directory. To restore a signed-in session, pass
-[`storage`](/reference/core#storage). Alice and Bob share a browser process
-and keep separate settings.
+Pass `overrides` to the [`launch` fixture](/reference/context#launch) or
+[standalone `launch`](/reference/core#launch) to set `viewport`, `locale`,
+`timezoneId` or [`dedicatedProcess`](#dedicatedprocess) for one client.
+Omitted settings come from `web()`. To restore a signed-in session, pass
+[`storage`](/reference/core#storage). In this example, Alice and Bob share a
+browser process and keep separate settings.
 
 ```ts
 import { launch, prepare } from '@e2e-dev/core';
@@ -98,7 +99,7 @@ await using browser = prepare(web({ locale: 'en-US' }), { app });
 await using alice = await launch(browser, { name: 'alice' });
 await using bob = await launch(browser, {
   name: 'bob',
-  profile: { locale: 'pl-PL', timezoneId: 'Europe/Warsaw', viewport: { width: 390, height: 844 } },
+  overrides: { locale: 'pl-PL', timezoneId: 'Europe/Warsaw', viewport: { width: 390, height: 844 } },
 });
 ```
 
@@ -155,6 +156,24 @@ web({ chromiumSandbox: true }); // default: true on macOS and Windows, false on 
 | --- | --- |
 | `INVALID_CONFIG` | Any value that is not a boolean, at config load. |
 | `ENGINE_FAILURE` | The sandbox is on and cannot start on this host. |
+
+#### `dedicatedProcess`
+
+Available from `@e2e-dev/web` 0.18.0.
+
+Set `web({ dedicatedProcess: true })` to give each client a separate local
+browser process. By default, clients on the same runtime share a browser
+and keep separate cookies and storage. To request a separate process for
+one client, use the [`launch` fixture](/reference/context#launch).
+
+```ts
+const buyer = await launch({ name: 'buyer', overrides: { dedicatedProcess: true } });
+```
+
+| Throws | When |
+| --- | --- |
+| `INVALID_CONFIG` | `web()` gets a non-boolean value or enables `dedicatedProcess` with `connect` or a browser provider. |
+| `INVALID_ARGUMENT` | A launch override breaks the same rules. |
 
 #### `viewport`
 
@@ -312,7 +331,7 @@ A persistent context does not support `headers`, `basicAuth`, `userAgent`,
 `locale`, `timezoneId`, `deviceScaleFactor` (see [Options](#options)),
 `context.storage`, or session state capture and restore.
 `context.storage.clear()` fails with `UNSUPPORTED_CAPABILITY`. With
-`reconnectEndpoint`, [`context.create()`](/reference/context#create) does
+`reconnectEndpoint`, [`launch({ name })`](/reference/context#launch) does
 too; a provider with `scope: 'attempt'` leases a fresh browser for each
 context instead. `app.open({ restart: true })` remains available.
 </Note>
@@ -553,7 +572,7 @@ neither. `expect(screen)` takes the
 | [`navigate`](#navigate) | `Promise<void>` |
 | [`keyboard`](#keyboard) | `{ type, press, down, up, insertText }` |
 | [`mouse`](#mouse) | `{ move, wheel, down, up }` |
-| [`webMcp`](#webmcp) | `{ tools, callTool }` |
+| [`webMcp`](#webmcp) | `{ listTools, callTool }` |
 
 #### `locator`
 
@@ -839,7 +858,7 @@ export default {
 ```
 
 ```ts
-const tools = await screen.webMcp.tools();
+const tools = await screen.webMcp.listTools();
 expect(tools.map((tool) => tool.name)).toContain('add');
 
 const result = await screen.webMcp.callTool('add', { a: 2, b: 40 });
@@ -855,7 +874,7 @@ expect(result).toEqual({ content: [{ type: 'text', text: '42' }] });
   `document.modelContext` and both calls fail with `UNSUPPORTED_CAPABILITY`.
   A browser reached through `connect` or a provider that was started
   without WebMCP fails the same way.
-- `tools()` returns the tools registered now, each with its `name`,
+- `listTools()` returns the tools registered now, each with its `name`,
   `description`, `inputSchema`, and `annotations` when the page gave them. A
   page that registers none gives an empty list. The order is the browser's
   own and differs between Chromium and Firefox.
@@ -875,12 +894,12 @@ expect(result).toEqual({ content: [{ type: 'text', text: '42' }] });
   out fails the same way.
 - A listing cut off because the page loaded another document on its own,
   such as after a tool that answered and then reloaded the page, is read
-  again once the new document has loaded. That covers `tools()` and the
+  again once the new document has loaded. That covers `listTools()` and the
   listing `callTool` runs before it calls a tool. A listing that ends before
   the new document arrives gives the old document's tools, and one that
   starts after it arrives gives the tools it has registered so far, loaded or
   not. To wait for the ones you need, poll:
-  `await expect.poll(async () => (await screen.webMcp.tools()).map((tool) => tool.name)).toContain('add_to_cart')`.
+  `await expect.poll(async () => (await screen.webMcp.listTools()).map((tool) => tool.name)).toContain('add_to_cart')`.
 - Both cover the main frame of this tab without activating it, not the frames
   inside it.
 - Names, descriptions, schemas, and results come from the page, so treat
@@ -1984,9 +2003,8 @@ fresh viewport screenshot.
 
 ## surfaceOf
 
-Returns the live Playwright surface explicitly bound to a `web()` context
-(from `launch()`, a test's `context`, or `context.create()`), for code that
-needs direct Playwright access.
+Returns the live Playwright surface bound to a `web()` context, whether
+it's the test's own `context` or one opened with `launch()`.
 
 ```ts
 import { surfaceOf } from '@e2e-dev/web';
@@ -2032,9 +2050,10 @@ with `context` and `screen` as
 ### `WebOptions`
 
 ```ts
-export type WebLaunchOptions = Pick<WebOptions, 'viewport' | 'locale' | 'timezoneId'>;
+export type WebLaunchOptions = Pick<WebOptions, 'dedicatedProcess' | 'viewport' | 'locale' | 'timezoneId'>;
 
 export interface WebOptions {
+  readonly dedicatedProcess?: boolean;
   readonly browser?: BrowserName | BrowserProvider;
   readonly chromiumSandbox?: boolean;
   readonly viewport?: ViewportSize | null;

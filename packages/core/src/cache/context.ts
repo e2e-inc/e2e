@@ -262,7 +262,7 @@ export function createAgentCacheContext(options: {
   readonly recordings?: StoredRecordings | undefined;
   /**
    * The name of the context whose agent steps these are, for one
-   * `context.create()` made beside the test's own (`StepRecord.actor`). It
+   * `launch()` made beside the test's own (`StepRecord.actor`). It
    * joins each key and each entry's step, so two contexts given the same
    * instruction record and replay apart, each counting its own occurrences.
    */

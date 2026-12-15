@@ -45,7 +45,7 @@ export interface WebMcp {
    * page loading another document on its own is read again once that
    * document has loaded.
    */
-  tools(): Promise<readonly WebMcpTool[]>;
+  listTools(): Promise<readonly WebMcpTool[]>;
   /**
    * Calls one tool with `input`, a JSON object (an empty one when left out or
    * `null`), and resolves with what its `execute` resolved to, usually an object with a
@@ -259,8 +259,8 @@ function resultOf(text: string): JsonValue {
 /** Creates `screen.webMcp` for the tab named by `step`, without activating it. */
 export function createWebMcp(surface: PlaywrightSurface, step: EngineStepFactory): WebMcp {
   return {
-    tools: step({ name: 'screen.webMcp.tools' }, async (operationCall) => {
-      const label = 'screen.webMcp.tools';
+    listTools: step({ name: 'screen.webMcp.listTools' }, async (operationCall) => {
+      const label = 'screen.webMcp.listTools';
       const answer = await surface.guard(operationCall, label, (operation) =>
         surface.onTab(operation, ({ page }) => list(page, operation, label)),
       );

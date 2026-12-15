@@ -11,7 +11,7 @@ import { web } from '@e2e-dev/web/engine';
 const app = { url: 'https://shop.example.com' };
 await using runtime = prepare(web(), { app });
 await using alice = await launch(runtime, { name: 'alice' });
-await using bob = await launch(runtime, { name: 'bob', profile: { locale: 'pl-PL' } });
+await using bob = await launch(runtime, { name: 'bob', overrides: { locale: 'pl-PL' } });
 ```
 
 The first launch starts the runtime. Each client closes independently. Closing the runtime closes any remaining clients.
@@ -56,6 +56,6 @@ Configure named agents and replay on `launch()`. Each context records verified s
 | `Expectable` | Removed. Use `expect.poll()` with an engine read. |
 | `WebResponse` | Import from `@e2e-dev/core/engine` or `e2e`. |
 | `CoreAgent`, `UncheckedAgent`, `CachingAgent`, `CachingActOptions` | `Agent`, `ActOptions` |
-| `session.setDefaultTimeout()` | `launch({ timeout })` |
-| `launch({ env })`, `launch({ handleSignals })` | `process.env`, and your own `SIGINT` handler that aborts `launch({ signal })` |
+| `session.setDefaultTimeout()` | `launch(engine, { timeout })` |
+| `launch({ env })`, `launch({ handleSignals })` | `process.env`, and your own `SIGINT` handler that aborts `launch(engine, { signal })` |
 | deprecated aliases on a session, such as `session.browser` | the engine's members on `context` |

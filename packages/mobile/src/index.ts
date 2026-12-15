@@ -8,10 +8,11 @@
  */
 
 import type { ContextFixtures } from 'e2e';
+import type { MobileLaunchOptions } from './engine.ts';
 import type { MobileContext } from './fixtures.ts';
 import { runnerTest } from './runner-test.ts';
 
-export type MobileFixtures = ContextFixtures<MobileContext>;
+export type MobileFixtures = ContextFixtures<MobileContext, true, MobileLaunchOptions>;
 
 export * from './engine-entry.ts';
 /** The engine factory as the default export: what `e2e mcp` calls when `open_session` names this package as its `engine`. */

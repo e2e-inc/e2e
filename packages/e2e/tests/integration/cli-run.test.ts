@@ -81,6 +81,50 @@ const openTimer = 'setInterval(() => {}, 60_000);\n';
 const test = (title: string, body = '') => `import { test } from 'e2e';\ntest('${title}', async ({ app }) => {\n  await app.open();\n  ${body}\n});\n`;
 
 describe('the run command through the CLI', () => {
+  it('passes the destination reservations and overrides to a launch in a worker process', () => {
+    const { project, exitCode, output } = cli({
+      'e2e.config.ts': `import { defineEngine } from 'e2e/engine';
+const engine = (name) => defineEngine({
+  name, version: '1.0.0', platform: name,
+  async provision({ reservedResources, overrides }) {
+    const slot = overrides?.device ?? name + '-slot';
+    return { reservedResources: [slot], resources: [{ slot, prior: reservedResources ?? [] }] };
+  },
+  async prepare({ resource }) {
+    return {
+      launch: async ({ overrides }) => ({
+        extend: () => ({ metadata: { ...resource, overrides } }),
+        openApp: async () => {},
+        close: async () => {},
+      }),
+      close: async () => {},
+    };
+  },
+});
+export default {
+  targets: [{ name: 'site', engine: engine('browser') }, { name: 'phone', engine: engine('handset') }],
+  workers: 1, cache: 'off',
+};`,
+      'tests/clients.e2e.ts': `import { test, expect } from 'e2e';
+test('checkout', { targets: ['site'] }, async ({ launch }) => {
+  const [buyer, seller] = await Promise.all([
+    launch({ name: 'buyer', target: 'phone', overrides: { device: 'second' } }),
+    launch({ name: 'seller', target: 'phone', overrides: { device: 'third' } }),
+  ]);
+  expect(buyer.metadata).toEqual({ slot: 'second', prior: ['handset-slot'], overrides: { device: 'second' } });
+  expect(seller.metadata.prior).toEqual(['handset-slot', 'second']);
+  await buyer.app.open();
+  await buyer.close();
+  const guest = await launch({ name: 'guest', target: 'phone', overrides: { device: 'second' } });
+  expect(guest.metadata.prior).toEqual(['handset-slot', 'third']);
+});
+test('reserve phone', { targets: ['phone'] }, async ({ app }) => { await app.open(); });`,
+    }, ['run']);
+    expect(exitCode, output).toBe(0);
+    const checkout = reportOf(project).run.results.find((row) => row.targetId === 'site' && row.selected);
+    expect(checkout?.attempts[0]?.steps).toMatchObject([{ actor: 'buyer', api: 'app.open' }]);
+  });
+
   it.each([1, 2])('explains a widened rerun failure without counting another shard’s repeats (%i repeat(s))', (repeatEach) => {
     const token = 'synthetic-report-token-2151';
     const shared = (name: string, body: string) =>
@@ -544,7 +588,7 @@ export const test = base.extend<{ workspace: string }>({
       /^tests\/a\.e2e\.ts:4: afterEach hook takes the rest property "\.\.\.rest"/,
     );
     expect(collectionError({ 'tests/a.e2e.ts': `${header}test('one', () => {});\n\ntest.afterAll(({ workspce }) => void workspce);\n` })).toMatch(
-      /^tests\/a\.e2e\.ts:5: afterAll hook names "workspce": target "fake" has no "workspce" fixture; available: agent, app, context, platform, request, screen, services, session, workspace; did you mean "workspace"\?$/,
+      /^tests\/a\.e2e\.ts:5: afterAll hook names "workspce": target "fake" has no "workspce" fixture; available: agent, app, context, launch, platform, request, screen, services, session, workspace; did you mean "workspace"\?$/,
     );
     expect(collectionError({ 'tests/a.e2e.ts': `${header}test.beforeAll(({ platform }) => void platform);\n\ntest.beforeAll(({ app }) => void app);\ntest('one', () => {});\n` })).toMatch(
       /^tests\/a\.e2e\.ts:5: beforeAll hook names "app", a test fixture on target "fake"/,

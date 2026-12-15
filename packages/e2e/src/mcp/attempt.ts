@@ -4,7 +4,9 @@
  * (`open_session {test}`).
  */
 
-import { createAgentCacheContext } from '@e2e-dev/core/lib/cache/context';
+import { ContextRecordings } from '../run/context-recordings.ts';
+import { AttemptGuestSessions } from '../run/guests.ts';
+import { createLaunch } from '../run/test-launch.ts';
 import { storedRecordingsFor } from '@e2e-dev/core/lib/cache/rekeyed';
 import { classifyError, serializeError, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
@@ -51,12 +53,17 @@ export async function openStandaloneAttempt(options: StandaloneAttemptOptions): 
   let processes: AppProcesses | undefined;
   let host: StandaloneHost | undefined;
   let attempt: AutomationSession | undefined;
+  let guests: AttemptGuestSessions | undefined;
+  const errors: SerializedError[] = [];
   const finish = async (): Promise<SerializedError[]> => {
-    const errors: SerializedError[] = [];
     const failure = (cause: unknown) => errors.push(serializeError(classifyError(cause), { phase: 'cleanup', projectRoot: config.projectRoot, redact: processSecrets.redact }));
+    try {
+      if (guests) for (const cause of await guests.settle('passed')) failure(cause);
+    } catch (cause) { failure(cause); }
     try { if (attempt) errors.push(...await attempt.close()); } catch (cause) { failure(cause); }
     try { if (host) errors.push(...await host.close()); } catch (cause) { failure(cause); }
     try { await processes?.stop(failure); } catch (cause) { failure(cause); }
+    guests?.[Symbol.dispose]();
     releaseRegistry();
     return errors;
   };
@@ -81,23 +88,33 @@ export async function openStandaloneAttempt(options: StandaloneAttemptOptions): 
       // session wrote is compared against in the next, as the next run would.
       // Its agent steps read the test's title, as they do in a run.
       const testBudget = new AttemptBudget(attempt.signal, new Deadline(test.pair.options.timeout));
-      const cache = config.cache.mode === 'off' ? undefined : createAgentCacheContext({
+      const recordings = config.cache.mode === 'off' ? undefined : new ContextRecordings({
         cache: config.cache, projectRoot: config.projectRoot, projectId: config.projectId, testId: test.pair.test.id,
         target: replayIdentity(target), recordings: storedRecordingsFor(config.cache),
       });
-      const { fixtures } = createFixtures({
+      const cache = recordings?.cache();
+      guests = new AttemptGuestSessions(attempt.steps, attempt.artifacts, { keep: undefined, videoPrefix: '', cleanupTimeout: config.cleanupTimeout });
+      const environment = {
         ...attempt.environment,
-        contextOwner: { kind: 'none' },
         attempt: { ...attempt.environment.attempt, titlePath: test.pair.test.titlePath },
         budget: testBudget,
         agentContext: test.pair.options.agentContext,
         ...(cache === undefined ? {} : { cache }),
         screenshots: testScreenshots(config, test.pair, new WrittenScreenshots(attempt.artifactsDir), attempt.artifacts.sink),
+      };
+      const { fixtures } = createFixtures({
+        ...environment,
+        launch: createLaunch(environment, {
+          config, headed: options.headed, guests, recordings, engine: host.engine,
+          reservedResources: { [target.engine.name]: host.reservedResources },
+          onLaunchCleanup: (error) => errors.push(error),
+          notice: (message) => options.notice?.(target.name, message),
+        }),
       });
       testRun = createStandaloneTestRun({
         config, target, settle: attempt.settle, services: attempt.client.services, runId: attempt.runId, attemptId: attempt.attemptId,
         session: attempt.session, steps: attempt.steps, budget: testBudget, fixtures,
-        artifacts: attempt.artifacts.sink, cache, signal: attempt.signal, redact: attempt.redact,
+        artifacts: attempt.artifacts.sink, guests, recordings, signal: attempt.signal, redact: attempt.redact,
       }, test);
     }
     let closing: Promise<readonly SerializedError[]> | undefined;
