@@ -1018,6 +1018,7 @@ export class TargetExecutor implements SerialHost {
       const mainWork = async (): Promise<void> => {
         try {
           await fixtures.run((next, owner) => {
+            timeout.checkSetup();
             enter(next);
             steps.owner = owner;
           }, attemptAbort.signal);

@@ -31,6 +31,17 @@ describe('work that completes before the timer gets a turn', () => {
   beforeEach(() => void vi.useFakeTimers());
   afterEach(() => void vi.useRealTimers());
 
+  it('cannot revive an expired running clock before its timer fires', async () => {
+    const moved = vi.fn();
+    const timeout = new AttemptTimeout(new AttemptBudget(new AbortController().signal, new Deadline(100)), 100, undefined, moved);
+    const race = timeout.race(Promise.resolve(), () => new TestTimeoutError('timed out'));
+    vi.setSystemTime(Date.now() + 100);
+    expect(timeout.set(200)).toBe(false);
+    expect(timeout.timeoutMs).toBe(100);
+    expect(moved).not.toHaveBeenCalled();
+    await expect(race).rejects.toMatchObject({ code: 'TEST_TIMEOUT' });
+  });
+
   it('checks the running deadline at fulfillment, including a moved or stopped deadline', async () => {
     const finish = (elapsed: number, prepare?: (timeout: AttemptTimeout) => void) => {
       const timeout = new AttemptTimeout(new AttemptBudget(new AbortController().signal, new Deadline(100)), 100, undefined);

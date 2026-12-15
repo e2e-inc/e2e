@@ -8,6 +8,8 @@
  * as fixme after the timeout it started with.
  */
 
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createFakeEngine } from '../helpers/fake-engine.ts';
 import { engineConfig } from '../helpers/fixture-config.ts';
@@ -174,6 +176,37 @@ test('runs with the worker fixture', async ({ kept }) => {});
     },
     120_000,
   );
+
+  it.each(['hook', 'fixture'])('stops after a blocking %s before the next hook or body can extend the deadline', async (kind) => {
+    const file = `import { test as base } from 'e2e';
+import { appendFileSync } from 'node:fs';
+
+const mark = (where) => appendFileSync('events.txt', where + ' ');
+const block = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
+const test = base.extend({
+  item: async ({}, use) => {
+    if ('${kind}' === 'fixture') block();
+    await use('provided');
+    mark('released');
+  },
+});
+test.beforeEach(() => { if ('${kind}' === 'hook') block(); });
+test.beforeEach(() => mark('later'));
+test.afterEach(() => mark('cleanup'));
+test('setup', { timeout: 100 }, ({ item }) => { mark('body'); test.setTimeout(10_000); });
+`;
+    const { outcome, project } = await runProjectWithConfigFile(
+      { 'tests/setup.e2e.ts': file },
+      { configSource: workerFakeConfigSource(1) },
+    );
+    try {
+      const attempt = resultByTitle(outcome, 'setup').attempts[0]!;
+      expect(attempt.error).toMatchObject({ code: 'TEST_TIMEOUT', phase: 'beforeEach' });
+      expect(readFileSync(path.join(project.dir, 'events.txt'), 'utf8')).toBe('cleanup released ');
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
 
   it('times out a beforeAll hook that returns after blocking past its deadline', async () => {
     const file = `import { beforeAll, test } from 'e2e';

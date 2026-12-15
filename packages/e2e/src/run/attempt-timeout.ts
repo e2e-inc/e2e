@@ -44,16 +44,28 @@ export class AttemptTimeout {
     return this.current;
   }
 
+  /** A blocking setup step can consume the budget before the timer gets a turn. */
+  private expireIfDue(): boolean {
+    if (this.timer === undefined || this.stoppedMs !== undefined || !this.budget.clock.expired()) return false;
+    this.timer.check();
+    return true;
+  }
+
+  /** Keep the timeout on the fixture or hook that spent the budget, before advancing. */
+  checkSetup(): void {
+    if (this.expireIfDue()) this.budget.signal.throwIfAborted();
+  }
+
   /**
    * Gives the attempt a timeout of `timeoutMs`, counted from its start like
    * the one it replaces: the deadline moves by the difference, and one moved
    * into the past times the race out at once. While the clock is stopped,
-   * what it hands back moves instead. False, changing nothing, once the
-   * race settled: code its work left running cannot move the timeout (or
+   * what it hands back moves instead. False once the deadline elapsed or
+   * the race settled: code its work left running cannot move the timeout (or
    * the watchdog) any more.
    */
   set(timeoutMs: number): boolean {
-    if (this.ended) return false;
+    if (this.ended || this.expireIfDue()) return false;
     const deltaMs = timeoutMs - this.current;
     this.current = timeoutMs;
     if (this.stoppedMs !== undefined) {
@@ -141,7 +153,7 @@ export class AttemptTimeout {
       work.then(
         (value) => {
           // Blocking work can finish past its deadline before the timer gets a turn.
-          if (this.stoppedMs === undefined && this.budget.clock.expired()) return timeOut();
+          if (this.expireIfDue()) return;
           workSettled = true;
           resolve(value);
         },

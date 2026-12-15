@@ -333,7 +333,8 @@ test('imports a large file', async ({ screen }) => {
 
 - The new timeout counts from the start of the attempt, like the
   [`timeout`](#timeout) option, and replaces it for this attempt. A retry
-  starts from the option again.
+  starts from the option again. Call `test.setTimeout()` before the current
+  deadline. Extending it after the deadline cannot revive the test.
 - A timeout shorter than the time already spent times the test out at once.
 - In a `beforeAll` hook, it replaces that hook's timeout, the config
   `timeout`, counted from the hook's start. The tests keep their own.
@@ -731,8 +732,9 @@ killed. It receives the same fixtures as
 #### Blocked event loop
 
 A test, hook or fixture teardown that blocks the event loop past its
-deadline times out when it returns. While the event loop is blocked, the
-worker cannot run its timeout handler.
+deadline times out when it returns. If fixture setup or a `beforeEach`
+hook runs out of time, the remaining setup and the test body do not run.
+While the event loop is blocked, the worker cannot run its timeout handler.
 
 - When the worker has not responded `cleanupTimeout` (at least 5 s) after the
   test timeout, the runner kills it.
