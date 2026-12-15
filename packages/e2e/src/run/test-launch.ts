@@ -120,9 +120,8 @@ async function openClient(
     if (errors.some((error) => error.phase === 'cleanup' || error.code === 'CLEANUP_TIMEOUT')) hosting.engine.retire();
     return errors;
   };
-  let explicit = false;
+  let explicit: Promise<void> | undefined;
   const close = async (byTest: boolean) => {
-    explicit ||= byTest;
     const errors = await (closing ??= finish());
     // The test already observed body failures when it explicitly closed the client.
     const remaining = !byTest && explicit ? errors.filter((error) => error.phase !== 'body') : errors;
@@ -161,7 +160,7 @@ async function openClient(
       },
     }, onCleanup);
     const client = opened;
-    const context = testContext(client.client, target.name, { name, dispose: () => close(true) });
+    const context = testContext(client.client, target.name, { name, dispose: () => explicit ??= close(true) });
     if (signal.aborted || !guest.take({
       busy: () => client.steps.busy, abandonRunning: () => client.steps.abandonRunning(),
       settle: async () => { if (!closing && !interrupt.aborted) await client.settle(); },

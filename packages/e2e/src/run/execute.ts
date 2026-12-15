@@ -11,7 +11,7 @@ import type { ExecutorAttempt } from '@e2e-dev/core/lib/agent/executor';
 import { isModelUnreachable } from '@e2e-dev/core/lib/agent/error';
 import { withAiTraceScope } from '@e2e-dev/core/lib/internal/ai-trace';
 import { resultId, timestamp, uuidv7 } from '@e2e-dev/core/lib/internal/ids';
-import { abortError, cancelledError, Deadline, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
+import { abortError, cancelledError, Deadline, waitAtMost, withAbort, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import { storedRecordingsFor, type StoredRecordings } from '@e2e-dev/core/lib/cache/rekeyed';
 import { inLoadOf } from '../collect/collect-file.ts';
 import type { ModuleRegistration, RegisteredTest } from '../collect/registry.ts';
@@ -222,6 +222,7 @@ export class TargetExecutor implements SerialHost {
   readonly workerFixtures: WorkerFixturePool;
   /** What suite hooks and worker fixture teardowns run on. */
   private readonly suiteHooks: SuiteHooks;
+  private activeGuests: AttemptGuestSessions | undefined;
 
   /** Fails the attempt in flight from outside it, while one is; see `strayRejection`. */
   private strayFailure: ((cause: unknown) => void) | undefined;
@@ -267,10 +268,12 @@ export class TargetExecutor implements SerialHost {
     });
   }
 
-  /** Tears the worker fixtures down, then disposes the runtime. */
+  /** A forced shutdown can reach here while the attempt still owns guest runtimes. */
   async dispose(options: { readonly reuseSignal?: AbortSignal } = {}): Promise<void> {
-    await this.suiteHooks.tearDownWorkerFixtures();
-    await this.disposeEngine(options);
+    await Promise.all([
+      this.activeGuests && waitAtMost(this.activeGuests.closeAll(), this.config.cleanupTimeout),
+      this.suiteHooks.tearDownWorkerFixtures().then(() => this.disposeEngine(options)),
+    ]);
   }
 
   private async disposeEngine(options: { readonly reuseSignal?: AbortSignal } = {}): Promise<void> {
@@ -693,6 +696,7 @@ export class TargetExecutor implements SerialHost {
 
     /** The contexts the test makes beside its own with `launch()`. */
     using guests = new AttemptGuestSessions(steps, artifacts, { keep: video?.keep, videoPrefix: shared === undefined ? '' : `${attemptId}-`, cleanupTimeout: this.config.cleanupTimeout });
+    this.activeGuests = guests;
 
     const record: AttemptRecord = {
       id: attemptId,
@@ -1179,6 +1183,7 @@ export class TargetExecutor implements SerialHost {
         if (environment !== undefined) record.environment = environment;
       }
       for (const cause of await guests.settle(record.status)) cleanupFailure(cause);
+      this.activeGuests = undefined;
       // What a shared session's app logs from here waits for the next member,
       // as the trace's alone: that member's `app.logs` starts empty.
       openSession?.appLog.route(undefined, { traceOnly: true });

@@ -134,7 +134,7 @@ test('${name}', { targets: ['site'] }, async ({ launch }) => {
   const buyer = await launch({ name: 'buyer', target: 'phone' });
   writeFileSync('${name}', buyer.metadata.deviceId);
   await expect.poll(() => existsSync('${peer}')).toBe(true);
-  await expect(launch({ name: 'extra', target: 'phone' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  await expect(launch({ name: 'extra', target: 'phone' })).rejects.toMatchObject({ category: 'infrastructure', retryable: true });
   writeFileSync('${name}.done', '');
   await expect.poll(() => existsSync('${peer}.done')).toBe(true);
 });`;

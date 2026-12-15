@@ -1,4 +1,4 @@
-import { ConfigurationError } from '../internal/errors.ts';
+import { E2EError } from '../internal/errors.ts';
 import { cancelledError, withAbort } from '../internal/time.ts';
 
 export interface HostAllocation {
@@ -6,7 +6,7 @@ export interface HostAllocation {
   readonly limit?: number | undefined;
 }
 
-export type HostAvailability = (HostAllocation & { readonly occupied: number }) | 'blocked';
+export type HostAvailability = (HostAllocation & { readonly workers: number; readonly occupied: number }) | 'blocked';
 
 export interface HostReservation {
   readonly ready: Promise<HostAvailability>;
@@ -16,11 +16,16 @@ export interface HostReservation {
 
 export type ReserveHost = (engine: string, target: string) => HostReservation;
 
+/** Slot contention can clear between attempts without a configuration change. */
+export function resourceBusy(message: string): E2EError {
+  return new E2EError('infrastructure', 'ENGINE_FAILURE', message, { retryable: true });
+}
+
 /** Wait for earlier allocations to commit before picking a resource. */
 export async function availability(reservation: HostReservation, engine: string, signal: AbortSignal) {
   const held = await withAbort(reservation.ready, signal, cancelledError);
   if (held === 'blocked') {
-    throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `engine ${engine} is still releasing a cancelled reservation`);
+    throw resourceBusy(`engine ${engine} is still releasing a cancelled reservation`);
   }
   return held;
 }
@@ -49,7 +54,8 @@ export class HostReservations {
         if (this.blocked.has(engine)) return 'blocked';
         const workers = this.workers.get(target);
         const reservedResources = [...this.workerIds(engine)];
-        let occupied = workers?.count ?? 0;
+        const workerCount = workers?.count ?? 0;
+        let occupied = workerCount;
         let limit = workers?.limit;
         for (const host of this.hosts.values()) {
           if (host.engine !== engine) continue;
@@ -58,7 +64,7 @@ export class HostReservations {
           occupied++;
           if (host.limit !== undefined) limit = Math.min(limit ?? host.limit, host.limit);
         }
-        return { occupied, limit, reservedResources };
+        return { workers: workerCount, occupied, limit, reservedResources };
       }),
       commit: (allocation) => {
         if (allocation === 'abandoned') this.blocked.set(engine, reservation);

@@ -61,8 +61,10 @@ test('closes a context early and reserves the name', async ({ app, launch }) => 
   await app.open();
   const guest = await launch({ name: 'guest' });
   await guest.screen.navigate('/first');
-  await guest.dispose();
-  await guest.dispose();
+  const disposing = guest.dispose();
+  expect(guest.dispose()).toBe(disposing);
+  await disposing;
+  expect(guest.dispose()).toBe(disposing);
   const after = await refusal(guest.screen.navigate('/after-close'));
   const duplicate = await refusal(launch({ name: 'GUEST' }));
   expect(duplicate).toContain('already used');
@@ -470,7 +472,7 @@ test('guests', { targets: ['site'] }, async ({ launch }) => {
   const open = (name, target = 'desk') => launch({ name, target });
   await expect(open('failed')).rejects.toThrow('startup failed');
   const first = open('first');
-  await expect(open('second')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+  await expect(open('second')).rejects.toMatchObject({ category: 'infrastructure', code: 'ENGINE_FAILURE', retryable: true });
   await expect(open('other', 'alias')).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   await (await first).dispose();
   await open('next');

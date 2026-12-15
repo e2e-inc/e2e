@@ -454,6 +454,36 @@ setInterval(() => {
   );
 
   it(
+    'a worker whose runner is killed closes a cross-target guest before exiting',
+    () => withRunningCli({
+      files: {
+        'guest.ts': config(),
+        'e2e.config.ts': `import guest from './guest.ts';
+import { stubEngine } from '../../helpers/fake-engine.ts';
+export default { ...guest, targets: [{ name: 'main', engine: stubEngine('site') }, ...guest.targets] };`,
+        'tests/sleep.e2e.ts': `import { appendFileSync } from 'node:fs';
+import { test } from 'e2e';
+${LOG_HELPER}
+test.afterEach(() => new Promise(() => {}));
+test('holds a guest', { targets: ['main'] }, async ({ launch }) => {
+  await launch({ name: 'buyer', target: 'fake' });
+  log('test.start');
+  await new Promise(() => {});
+});`,
+      },
+      until: 'test.start',
+    }, async (run) => {
+      const pid = run.workerPid;
+      run.child.kill('SIGKILL');
+      await run.exit;
+      await waitFor(() => !alive(pid), CLEANUP_TIMEOUT_MS + 5_000, 'the orphaned worker to exit');
+      const events = run.events();
+      expect(events.slice(events.indexOf('test.start') + 1)).toEqual(['close', 'dispose', 'dispose.final', 'dispose.end', 'finish']);
+    }),
+    60_000,
+  );
+
+  it(
     'a parent disconnect revokes reuse during pending disposal without invoking it twice',
     () => withRunningCli({
       files: {

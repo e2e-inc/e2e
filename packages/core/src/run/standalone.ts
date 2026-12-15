@@ -4,7 +4,7 @@ import { DebugTrace } from '../internal/debug.ts';
 import { classifyError, ConfigurationError, InfrastructureError, serializeError, type SerializedError } from '../internal/errors.ts';
 import { uuidv7 } from '../internal/ids.ts';
 import { cancelledError, withAbort, withTimeout } from '../internal/time.ts';
-import { availability, HostReservations, type HostAllocation, type ReserveHost } from './reservations.ts';
+import { availability, HostReservations, resourceBusy, type HostAllocation, type ReserveHost } from './reservations.ts';
 import { EngineHost } from './engine-host.ts';
 import type { SessionEvent } from '../engine/session.ts';
 import { outputLayout } from './output.ts';
@@ -96,7 +96,9 @@ export async function startHost(options: StandaloneHostOptions, identify: Sessio
     const held = await availability(reservation, target.engine.name, signal);
     const checkCapacity = (limit: number | undefined) => {
       if (limit !== undefined && held.occupied >= limit) {
-        throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `target "${target.name}" has no free runtime slots (limit ${limit})`);
+        const message = `target "${target.name}" has no free runtime slots (limit ${limit})`;
+        if (held.workers < limit) throw resourceBusy(message);
+        throw new ConfigurationError('UNSUPPORTED_CAPABILITY', message);
       }
     };
     checkCapacity(held.limit);
@@ -118,11 +120,7 @@ export async function startHost(options: StandaloneHostOptions, identify: Sessio
       throw cause;
     });
     checkCapacity(limit);
-    const ids = engines.reservedResources(target.engine.name);
-    if (ids.some((id) => held.reservedResources.includes(id))) {
-      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `target "${target.name}" requested a resource that is already reserved`);
-    }
-    commit({ reservedResources: ids, limit });
+    commit({ reservedResources: engines.reservedResources(target.engine.name), limit });
     if (signal.aborted) throw cancelled();
     await options.beforeStart?.(signal, debug);
     if (signal.aborted) throw cancelled();

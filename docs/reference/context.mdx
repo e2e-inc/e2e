@@ -248,7 +248,7 @@ const second = await context.newScreen('/settings');
 #### `dispose`
 
 Permanently releases a context opened by [`launch`](#launch) and cancels pending calls on
-it, which fail with `CANCELLED`. Disposing it twice does nothing.
+it, which fail with `CANCELLED`. Repeated calls return the same promise.
 `await using` closes it at the end of the block. To close the app and keep
 the context, call [`app.close()`](/reference/app#close).
 
@@ -328,7 +328,9 @@ test('approve login', { targets: ['web'] }, async ({ screen, launch }) => {
 
 Each client has its own `app`, `screen`, `agent`, `storage` and engine members.
 Open the app or navigate before interacting. In `e2e run`, the test closes
-all its clients, even on timeout. In [MCP](/reference/mcp#running-a-test),
+all its clients, even on timeout. If the runner disconnects, the worker
+waits up to `cleanupTimeout` for client cleanup before exiting.
+In [MCP](/reference/mcp#running-a-test),
 `open_session {test}` runs the test with `launch` and `close_session` closes
 any remaining clients. Interactive `run_code` has no `launch` fixture.
 The standalone [`launch` import](/reference/core#launch) has its own lifetime
@@ -348,7 +350,8 @@ recordings in place.
 | `INVALID_ARGUMENT` | A missing, invalid or reused name, an unknown option, invalid `signal`, `storage`, `session` or `overrides`, or both `session` and `storage`. |
 | `UNKNOWN_TARGET` | No configured target has that name. |
 | `INVALID_CONFIG` | The test didn't list that session. |
-| `UNSUPPORTED_CAPABILITY` | The engine can't open another client, or a different target declares `app.command` or is asked to restore a saved session. |
+| `UNSUPPORTED_CAPABILITY` | The engine can't open another client, the resource is already reserved, or a different target declares `app.command` or is asked to restore a saved session. |
+| `ENGINE_FAILURE` | Another client temporarily holds the last runtime slot or a cancelled reservation is still being released. The test can retry if configured. |
 | `POLICY_DENIED` | `overrides` contains a `Secret`. |
 | `CANCELLED` | The signal aborted or the test phase ended during launch. |
 | `SESSION_MISMATCH`, `SESSION_EXPIRED`, `SESSION_INVALID` | The [storage Blob](/reference/core#storage) belongs to a different app or engine, has expired or holds invalid data. |

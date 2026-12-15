@@ -82,6 +82,18 @@ describe('EngineResources.provision', () => {
     expect(disposed).toEqual(['fake']);
   });
 
+  it('rejects overlapping scheduled targets and releases both allocations', async () => {
+    const engines = new EngineResources();
+    const disposed: string[] = [];
+    const target = targetPreparing([{}], disposed, ['desktop']);
+    await provisionResources(engines, target, 1, scope);
+    await expect(provisionResources(engines, { ...target, name: 'other' }, 1, scope)).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining('already reserved'),
+    });
+    await engines.close({ timeoutMs: 500, onFailure: (cause) => { throw cause; } });
+    expect(disposed).toHaveLength(2);
+  });
+
   it('applies the limit provision returns and respects a smaller allocation', async () => {
     const target = targetPreparing([{ device: 'A' }], []);
     const { engine } = target;
@@ -113,6 +125,11 @@ describe('EngineResources.provision', () => {
     await expect(provisionResources(engines, { ...target, engine }, 4, scope)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     await engines.close({ timeoutMs: 500, onFailure: (cause) => { throw cause; } });
     expect(closed).toBe(true);
+  });
+
+  it('refuses a dedicated launch on a target with zero capacity', async () => {
+    const engine = defineEngine({ name: 'none', version: '1', platform: 'native', provision: async () => ({ limit: 0 }) });
+    await expect(launch(engine)).rejects.toMatchObject({ category: 'configuration', code: 'UNSUPPORTED_CAPABILITY' });
   });
 
   it('passes a live reservation to a standalone engine without serialization', async () => {
@@ -149,7 +166,7 @@ describe('EngineResources.provision', () => {
     await expect(opening).rejects.toMatchObject({ code: 'CANCELLED' });
     expect(disposed).toBe(1);
     await using client = await launch(engine);
-    await expect(launch(engine)).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await expect(launch(engine)).rejects.toMatchObject({ category: 'infrastructure', retryable: true });
     expect(client.platform).toBe('native');
   });
 

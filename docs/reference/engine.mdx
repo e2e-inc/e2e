@@ -512,7 +512,8 @@ For scheduled targets, a provisioning failure ends the run before any test.
 | A runner error class, such as a `ConfigurationError` for an option the engine cannot honour | The same code. |
 | An `EngineError` with code `CANCELLED` | A cancellation. |
 | Any other `EngineError`, or a plain `Error` | Infrastructure `ENGINE_FAILURE`. |
-| An invalid result, a `limit` of zero or an empty `resources` list when `demand` is positive | Infrastructure `ENGINE_FAILURE`. |
+| An invalid result, or no capacity for scheduled work (`limit: 0` or empty `resources`) | Infrastructure `ENGINE_FAILURE`. |
+| An ID already reserved for the same engine, or a dedicated launch with `limit: 0` | Configuration `UNSUPPORTED_CAPABILITY`. |
 
 ```ts
 export interface EngineProvisionOptions {
@@ -550,11 +551,12 @@ get the current IDs to skip.
 
 `limit` is a non-negative integer that caps how many runtimes the target runs
 at once. For example, `return { limit: 1 }` limits a desktop to one runtime.
-Zero fails the run when work is pending. Omit it when the engine has no known
-limit. The runner counts reserved worker slots for the run and dedicated
-runtimes until their cleanup finishes. A dedicated launch that exceeds the
-limit or claims a reserved ID fails with `UNSUPPORTED_CAPABILITY`. The
-engine must still enforce exclusivity between independent runs.
+Omit it when the engine has no known limit. Scheduled workers hold their
+slots for the run. If they fill the limit, a dedicated launch fails with
+`UNSUPPORTED_CAPABILITY`. If another dedicated runtime holds the last slot
+or a cancelled reservation is still being released, the launch fails with
+a retryable `ENGINE_FAILURE`. The engine must still enforce exclusivity
+between independent runs.
 
 | Field | Description |
 | --- | --- |

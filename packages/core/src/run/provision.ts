@@ -3,7 +3,7 @@ import { engineApp } from '../config/app.ts';
 import type { ResolvedTarget } from '../config/resolve.ts';
 import { EngineError } from '../engine/contract.ts';
 import type { EngineDisposable } from '../engine/index.ts';
-import { InfrastructureError, translateProvisioningError } from '../internal/errors.ts';
+import { ConfigurationError, InfrastructureError, translateProvisioningError } from '../internal/errors.ts';
 import { Deadline, MAX_TIMER_MS } from '../internal/time.ts';
 
 export interface ProvisionScope {
@@ -89,15 +89,18 @@ export class EngineResources {
       if (unknown !== undefined) throw invalid(`provision() returned unknown field "${unknown}". Return reservations in resources`);
       const { resources, limit, reservedResources: reserved } = result;
       if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw invalid('provision() limit must be a non-negative integer');
-      if (limit === 0 && demand > 0) throw invalid('no capacity available for this target. Release a resource or select a different target');
       if (resources !== undefined && !Array.isArray(resources)) throw invalid('provision() resources must be an array');
-      if (resources?.length === 0 && demand > 0) throw invalid('provision() returned no resources to prepare a runtime with');
+      if (resources?.length === 0 && demand > 0 && limit !== 0) throw invalid('provision() returned no resources to prepare a runtime with');
       if (reserved !== undefined) {
         const ids = Array.isArray(reserved) ? [...reserved] : undefined;
         if (ids === undefined || ids.some((id) => typeof id !== 'string' || id.length === 0)) {
           throw invalid('provision() reservedResources must be an array of non-empty strings');
         }
-        this.idsByEngine.set(engine.name, [...this.reservedResources(engine.name), ...ids]);
+        const prior = this.reservedResources(engine.name);
+        if (ids.some((id) => prior.includes(id) || scope.reservedResources?.includes(id))) {
+          throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `target "${target.name}" requested a resource that is already reserved by engine ${engine.name}`);
+        }
+        this.idsByEngine.set(engine.name, [...prior, ...ids]);
       }
       return { ...(resources === undefined ? {} : { resources }), ...(limit === undefined ? {} : { limit }) };
     } catch (cause) {

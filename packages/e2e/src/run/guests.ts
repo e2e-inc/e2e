@@ -71,8 +71,8 @@ export class AttemptGuestSessions {
   /** The directories the contexts file into, emptied ones removed once the attempt settles. */
   private readonly dirs: string[] = [];
   private readonly failures: E2EError[] = [];
-  /** Whether the attempt still takes contexts; false from the start of `settle`. */
-  private taking = true;
+  /** Forced shutdown can close the contexts before the attempt reaches `settle`. */
+  private closing: Promise<void> | undefined;
   /** Whether a context may still file an artifact: until the ones `settle` closes have. */
   private filing = true;
 
@@ -119,6 +119,20 @@ export class AttemptGuestSessions {
     await Promise.all(this.sessions.filter(({ opened }) => opened.busy()).map((session) => this.close(session)));
   }
 
+  /** Stop accepting launches and wait for both open and opening contexts to close. */
+  closeAll(): Promise<void> {
+    return this.closing ??= this.drain();
+  }
+
+  /** A cancelled launch must close its own resources before it rejects. */
+  private async drain(): Promise<void> {
+    this.cancelOpenings();
+    await Promise.all([
+      ...this.sessions.map((session) => this.close(session)),
+      ...Array.from(this.opening, ([controller, opening]) => this.waitOut(controller, opening)),
+    ]);
+  }
+
   /**
    * Ends the attempt's part in the contexts the test made: closes them, then
    * keeps or drops the videos they handed over by how the attempt ended.
@@ -126,10 +140,7 @@ export class AttemptGuestSessions {
    * the artifacts settle.
    */
   async settle(status: AttemptRecord['status']): Promise<readonly E2EError[]> {
-    this.taking = false;
-    this.cancelOpenings();
-    // A cancelled opening closes what it had opened by itself: the attempt only waits for that, so none of it runs into the next test.
-    await Promise.all([...this.sessions.map((session) => this.close(session)), ...[...this.opening].map(([controller, opening]) => this.waitOut(controller, opening))]);
+    await this.closeAll();
     this.filing = false;
     for (const recorder of this.recorders) recorder.cutOff();
     const { sink } = this.artifacts;
@@ -185,8 +196,8 @@ export class AttemptGuestSessions {
   session(made: GuestName, onTimeout?: () => void) {
     const opening = new AbortController();
     const pending: Opening = { onTimeout };
-    if (this.taking) this.opening.set(opening, pending);
-    else opening.abort();
+    if (this.closing) opening.abort();
+    else this.opening.set(opening, pending);
     const report: SessionReport = {
       steps: (own) => {
         const recorder = this.steps.forContext(made.name, own);
@@ -200,7 +211,7 @@ export class AttemptGuestSessions {
       report,
       pending: () => this.opening.has(opening),
       take: (opened: GuestSession) => {
-        if (!this.taking || opening.signal.aborted) return false;
+        if (this.closing || opening.signal.aborted) return false;
         this.opening.delete(opening);
         this.sessions.push({ opened });
         return true;

@@ -75,7 +75,7 @@ it.each(['slow', 'stuck'])('gives each %s cross-target cleanup phase its own tim
   });
   const first = await crossTargetAttempt({ onClose: cleanup, onDispose: cleanup, onPrepareDispose: cleanup },
     "await launch({ name: 'buyer', target: 'phone' });",
-    mode === 'stuck' ? "await expect(launch({ name: 'another', target: 'phone' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });" : '');
+    mode === 'stuck' ? "await expect(launch({ name: 'another', target: 'phone' })).rejects.toMatchObject({ code: 'ENGINE_FAILURE', retryable: true });" : '');
   expect(first.error).toBeUndefined();
   expect(first.cleanup).toBe(mode === 'slow' ? 'complete' : 'failed');
   expect(first.secondaryErrors).toMatchObject(mode === 'slow' ? [] : [
@@ -88,7 +88,7 @@ it.each(['slow', 'stuck'])('gives each %s cross-target cleanup phase its own tim
 it('keeps the primary runtime when provisioning a guest ignores cancellation', async () => {
   const first = await crossTargetAttempt({ onPrepare: () => new Promise<void>(() => {}) },
     "launch({ name: 'buyer', target: 'phone' }); await new Promise(setImmediate);",
-    "await expect(launch({ name: 'buyer', target: 'phone' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });");
+    "await expect(launch({ name: 'buyer', target: 'phone' })).rejects.toMatchObject({ code: 'ENGINE_FAILURE', retryable: true });");
   expect(first.error?.code).toBe('STEP_NOT_AWAITED');
   expect(first.secondaryErrors).toMatchObject([{ code: 'CLEANUP_TIMEOUT' }]);
 });
