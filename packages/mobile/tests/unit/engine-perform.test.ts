@@ -599,11 +599,13 @@ describe('perform', () => {
     }
   });
 
-  it('fails a read the deadline cuts off after the tap as an unchanged toggle', async () => {
+  it('reports an unchanged toggle when the deadline cuts off a later read', async () => {
     const h = harness({ transition: 0 });
     let pressed = false;
+    let reads = 0;
     h.fake.respond('capture.snapshot', () => {
       if (!pressed) return SETTINGS_SNAPSHOT;
+      if (++reads === 1) return SETTINGS_SNAPSHOT;
       return new Promise((resolve) => setTimeout(() => resolve(SETTINGS_SNAPSHOT), 500));
     });
     h.fake.respond('interactions.press', () => {
@@ -966,6 +968,34 @@ describe('perform', () => {
       cause: expect.objectContaining({ code: 'ENGINE_FAILURE', message: expect.stringContaining('the device stopped answering') }),
     });
     expect(run.reads()).toBe(1);
+  });
+
+  it('reports a possibly committed check when the session disappears on the first read after the tap', async () => {
+    const missing = new AppError('SESSION_NOT_FOUND', 'no such session');
+    const run = await checkWithReads(() => {
+      throw missing;
+    });
+    await expect(run.result).rejects.toMatchObject({
+      code: 'ACTION_MAY_HAVE_COMMITTED',
+      retryable: false,
+      cause: expect.objectContaining({ code: 'INVALID_STATE', cause: missing }),
+    });
+    expect(run.reads()).toBe(1);
+  });
+
+  it('reports a possibly committed check when the deadline cuts off the first read after the tap', async () => {
+    const run = await checkWithReads(() => new Promise((resolve) => setTimeout(() => resolve(SETTINGS_SNAPSHOT), 500)));
+    await expect(run.result).rejects.toMatchObject({
+      code: 'ACTION_MAY_HAVE_COMMITTED',
+      cause: expect.objectContaining({ code: 'ACTION_MAY_HAVE_COMMITTED' }),
+    });
+  });
+
+  it('preserves cancellation of the first read after the tap', async () => {
+    const run = await checkWithReads(() => {
+      throw new DOMException('snapshot cancelled', 'AbortError');
+    });
+    await expect(run.result).rejects.toMatchObject({ code: 'CANCELLED' });
   });
 
   it('keeps a capture failure as it is once a read after the tap showed the toggle unchanged', async () => {

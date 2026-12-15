@@ -2155,16 +2155,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         truncated = isTruncated(raw);
         found = findTapped(entry, index, pressed?.index ?? []);
       } catch (cause) {
-        if (operation.signal.aborted) throw cause;
-        // A read the deadline cut off is a toggle that did not change in time.
-        if (cause instanceof EngineError && (cause.code === 'ACTION_MAY_HAVE_COMMITTED' || cause.code === 'OPERATION_TIMEOUT')) {
-          throw unchanged(' before the device answered the last read', cause);
-        }
+        if (operation.signal.aborted || (cause instanceof EngineError && cause.code === 'CANCELLED')) throw cause;
         if (!isUnreadableCapture(cause)) {
-          // A device fault says nothing about the toggle either. Any other
-          // code keeps its own diagnosis.
-          const blind = !seenUnchanged && cause instanceof EngineError && cause.code === 'ENGINE_FAILURE';
-          throw blind ? unconfirmed(cause) : cause;
+          if (!seenUnchanged) throw unconfirmed(cause);
+          if (cause instanceof EngineError && (cause.code === 'ACTION_MAY_HAVE_COMMITTED' || cause.code === 'OPERATION_TIMEOUT')) {
+            throw unchanged(' before the device answered the last read', cause);
+          }
+          throw cause;
         }
         // A capture the app is still drawing says nothing about the toggle.
         unreadable = cause;
