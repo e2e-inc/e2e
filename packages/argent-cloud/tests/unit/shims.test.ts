@@ -324,6 +324,7 @@ test.concurrent('lays the release runner out where agent-device looks for its bu
 
 // An argent-cloud recorder: it reports "Recording started" after FAKE_START_MS, ignoring SIGINT until
 // then as argent-cloud does under a shell; on SIGINT it writes the movie to its last argument and exits.
+// Under FAKE_HELD, it reports only once the test creates the calls file's `.released` sibling.
 const FAKE_RECORDER = `#!/usr/bin/env node
 const fs = require('node:fs');
 const out = process.argv[process.argv.length - 1];
@@ -334,14 +335,19 @@ process.on('SIGTERM', () => { record('SIGTERM'); process.exit(143); });
 setTimeout(() => {
   process.removeAllListeners('SIGINT');
   process.on('SIGINT', () => { record('SIGINT'); setTimeout(() => { fs.writeFileSync(out, 'movie'); process.exit(0); }, 300); });
-  // Handling SIGINT now, FAKE_ANNOUNCE_MS before it says so.
+  // Handling SIGINT now, before it says so.
   fs.writeFileSync(process.env.FAKE_CALLS + '.armed', '');
-  setTimeout(() => console.log('Recording started'), Number(process.env.FAKE_ANNOUNCE_MS || 0));
+  const announce = setInterval(() => {
+    if (!process.env.FAKE_HELD || fs.existsSync(process.env.FAKE_CALLS + '.released')) {
+      clearInterval(announce);
+      console.log('Recording started');
+    }
+  }, 10);
 }, Number(process.env.FAKE_START_MS));
 setInterval(() => {}, 1000);
 `;
 
-async function startRecording(root: string, onTestFinished: TestContext['onTestFinished'], startMs: number, announceMs = 0) {
+async function startRecording(root: string, onTestFinished: TestContext['onTestFinished'], startMs: number, held = false) {
   const recorder = path.join(root, 'argent-cloud');
   await writeFile(recorder, FAKE_RECORDER);
   await chmod(recorder, 0o755);
@@ -350,7 +356,7 @@ async function startRecording(root: string, onTestFinished: TestContext['onTestF
   const shim = spawn(path.join(shims, 'xcrun'), ['simctl', 'io', 'U1', 'recordVideo', '--codec=h264', '--force', movie], {
     stdio: 'ignore',
     detached: true,
-    env: { PATH: process.env.PATH, ARGENT_CLOUD_BIN: recorder, ARGENT_LEASE_DIR: root, FAKE_CALLS: path.join(root, 'calls'), FAKE_START_MS: String(startMs), FAKE_ANNOUNCE_MS: String(announceMs) },
+    env: { PATH: process.env.PATH, ARGENT_CLOUD_BIN: recorder, ARGENT_LEASE_DIR: root, FAKE_CALLS: path.join(root, 'calls'), FAKE_START_MS: String(startMs), ...(held ? { FAKE_HELD: '1' } : {}) },
   });
   const exited = new Promise<number | null>((resolve) => shim.once('exit', resolve));
   onTestFinished(() => stopGroup(shim.pid!));
@@ -378,9 +384,10 @@ test.concurrent('stops a recording that was stopped before argent-cloud reported
 });
 
 test.concurrent('sends one SIGINT to a recording stopped after argent-cloud began handling it but before it reported that', async ({ root, onTestFinished }) => {
-  const { shim, exited, movie, calls } = await startRecording(root, onTestFinished, 200, 150);
+  const { shim, exited, movie, calls } = await startRecording(root, onTestFinished, 200, true);
   await until('argent-cloud to handle SIGINT', () => existsSync(path.join(path.dirname(movie), 'calls.armed')));
   shim.kill('SIGINT');
+  await writeFile(path.join(root, 'calls.released'), '');
   expect(await exited).toBe(0);
   expect(readFileSync(movie, 'utf8')).toBe('movie');
   // A second SIGINT may force-quit argent-cloud before it writes the movie.
