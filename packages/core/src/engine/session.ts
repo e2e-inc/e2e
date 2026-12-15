@@ -25,13 +25,13 @@ import {
 import { baseMediaType, writeBlob } from '../internal/blob.ts';
 import { requireKey } from '../internal/keys.ts';
 import { pollDelay, sleep, withAbort } from '../internal/time.ts';
-import { pixelsProvenMasked } from '../run/secrecy.ts';
+import { pixelsProvenMasked, registerProviderKeys } from '../run/secrecy.ts';
 import { screenPixels } from './screen-pixels.ts';
 import type {
+  Engine,
   EngineDisposeOptions,
   EngineEvent,
   EngineOpenOptions,
-  EngineHandle,
   EngineScreen,
   EngineScreenshotOptions,
   EngineSessionHandle,
@@ -43,8 +43,8 @@ import type {
 } from './index.ts';
 import { FIRST_SCREEN, type EngineCall, type LocatorAction } from './contract.ts';
 import { MAX_UNSETTLED, PendingErrors } from './pending-errors.ts';
-import { checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreen } from './results.ts';
-import { appLogEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, redactHeardEvent, tell } from './session-routes.ts';
+import { checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreenSteps } from './results.ts';
+import { acceptLogEvent, appLogEntry, logEventEntry, createAppLogRoute, createDownloadRoute, createEnvironmentFacts, redactHeardEvent, tell, type LogEvent } from './session-routes.ts';
 import { engineCall, raceAbort } from './timing.ts';
 import {
   EngineError,
@@ -62,7 +62,7 @@ import {
 } from './surface.ts';
 
 export interface HandleSessionOptions {
-  readonly engine: EngineHandle;
+  readonly engine: Engine;
   readonly targetName: string;
   /** Absolute directory of the attempt's artifacts: screenshots and videos are written under it. */
   readonly artifactsDir: string;
@@ -81,11 +81,12 @@ export interface HandleSessionOptions {
   readonly redact?: ((text: string) => string) | undefined;
 }
 
-/** What the engine or the app did on its own, as a program's `onEvent` hears it: an engine event other than a download or a snapshot. */
-export type SessionEvent = Extract<
-  EngineEvent,
-  { readonly type: 'notice' | 'console' | 'pageError' | 'network' | 'system' | 'navigation' | 'error' }
->;
+/**
+ * What the engine or the app did on its own, as a program's `onEvent` hears
+ * it: an engine event other than a download or a snapshot, a `console` or
+ * `pageError` one as the app log takes it.
+ */
+export type SessionEvent = Extract<EngineEvent, { readonly type: 'notice' | 'network' | 'system' | 'navigation' | 'error' }> | LogEvent;
 
 /** What `HandleSession.open` hands `EngineWorker.open` besides the session's own callbacks. */
 export interface HandleSessionOpenOptions {
@@ -340,7 +341,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       what: string,
       receiver: (current: EngineSessionHandle) => Owner | undefined,
       member: (owner: Owner) => ((...args: [...A, EngineCall]) => Promise<R>) | undefined,
-      { steps = true, read }: { steps?: boolean; read?: (result: R) => Promise<R> } = {},
+      { steps = true, read, bound = false }: { steps?: boolean; bound?: boolean; read?: (result: R) => Promise<R> } = {},
     ) =>
     async (operation: SessionCall, ...args: A): Promise<R> => {
       const owner = receiver(requireHandle());
@@ -351,7 +352,8 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       if (step) pending.throwFirst();
       const { call, done } = engineCall(operation);
       try {
-        const result = await Reflect.apply(invoke, owner, [...args, call]);
+        const run = () => Reflect.apply(invoke, owner, [...args, call]);
+        const result = await (bound ? raceAbort(run, call.signal, what) : run());
         return read === undefined ? result : await read(result);
       } catch (cause) {
         if (step) pending.throwOver(cause, operation.signal);
@@ -465,9 +467,13 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     await turn;
   };
 
-  const restart = guard('app restart', onHandle, (h) => h.restart);
   const app: SessionApp = {
-    open: (url, operation) => navigateRaw(operation, { url }),
+    get hasOpen() {
+      return handle?.openApp !== undefined;
+    },
+    open: guard('opening the app', onHandle, (h) => h.openApp, { bound: true }),
+    close: guard('closing the app', onHandle, (h) => h.closeApp),
+    navigate: (url, operation, extra) => navigateRaw(operation, extra === undefined ? { url } : { url, options: extra }),
     back: guard('back navigation', onHandle, (h) => h.back),
     resize: (size, operation) => resizeRaw(operation, size),
     async switchTab(index, operation) {
@@ -476,10 +482,6 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       await focusScreenRaw(leftSince(operation, startedMs), { id });
     },
     closeTab,
-    // Present only while the open handle declares it.
-    get restart() {
-      return handle?.restart === undefined ? undefined : restart;
-    },
     reset: guard('app state reset', onHandle, (h) => h.reset),
   };
 
@@ -601,10 +603,23 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     });
   };
 
+  /** `event` with every secret the session knows by now replaced. */
+  const redacted = <T extends SessionEvent>(event: T): T => {
+    if (options.redact === undefined) {
+      return event;
+    }
+
+    // A host may set a provider key after the session opened, and the app may print it before any step reads the environment.
+    registerProviderKeys(process.env);
+    return redactHeardEvent(event, options.redact);
+  };
+  /** Tells the program one event it may hear as it is. */
+  const tellRedacted = (event: SessionEvent): void => {
+    if (options.onEvent !== undefined) tell(options.onEvent, event);
+  };
   /** Tells the program one event, redacted, so no secret the app printed reaches a listener. */
   const hear = (event: SessionEvent): void => {
-    if (options.onEvent === undefined) return;
-    tell(options.onEvent, options.redact === undefined ? event : redactHeardEvent(event, options.redact));
+    if (options.onEvent !== undefined) tellRedacted(redacted(event));
   };
   /** Routes one event the engine reported, and tells the program what it hears of it; a malformed one is dropped. */
   const route = (event: EngineEvent): void => {
@@ -619,18 +634,32 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         hear({ type: 'error', error: event.error });
         return;
       case 'console':
-      case 'pageError':
-      case 'network':
-      case 'system': {
-        const entry = appLogEntry(event);
-        if (entry !== undefined) appLog.push(entry);
-        hear(event);
+      case 'pageError': {
+        const accepted = acceptLogEvent(event);
+        if (accepted === undefined) return;
+        // Redacted before it can wait for a step recorder: a session beside this one takes its secrets back when it closes,
+        // so a secret that session shared is known now, and may no longer be once a recorder takes the entry.
+        const safe = redacted(accepted);
+        appLog.push(logEventEntry(safe));
+        tellRedacted(safe);
         return;
       }
-      case 'navigation':
-        appLog.navigated(event.line);
-        hear(event);
+      case 'network':
+      case 'system': {
+        const safe = redacted(event);
+        // Built from the redacted URL, as the label drops the query and would leave the rest of a secret that runs into it,
+        // and redacted again whole.
+        const entry = appLogEntry(safe);
+        if (entry !== undefined) appLog.push(options.redact === undefined ? entry : { ...entry, text: options.redact(entry.text) });
+        tellRedacted(safe);
         return;
+      }
+      case 'navigation': {
+        const safe = redacted(event);
+        appLog.navigated(safe.line);
+        tellRedacted(safe);
+        return;
+      }
       case 'download':
         if (!(event.data instanceof Blob)) return;
         downloads.push({ data: event.data, ...(typeof event.suggestedFilename === 'string' ? { suggestedFilename: event.suggestedFilename } : {}) });
@@ -664,6 +693,12 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     },
     get tapModifiers() {
       return handle?.actions?.modifiers === true;
+    },
+    get reportsLogs() {
+      return handle?.logs === true;
+    },
+    get reportsErrors() {
+      return handle?.errors === true;
     },
     get measuresViewport() {
       return handle?.measureViewportIntersection !== undefined;
@@ -856,9 +891,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       const current = requireHandle();
       if (current.extend === undefined) return undefined;
       const extension = checkExtension(current.extend(pendingFirst(step), screen), engine.name);
-      const members = extension.screen;
-      if (members === undefined) return extension;
-      return withScreen(extension, (shown, info, screenStep) => members.call(extension, shown, info, pendingFirst(screenStep)));
+      return withScreenSteps(extension, pendingFirst);
     },
     // Only this handle ends here, exactly once; the worker belongs to the
     // worker's owner. A close while one runs waits for that one.

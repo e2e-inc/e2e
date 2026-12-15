@@ -24,7 +24,7 @@ import type {
   ViewportSize,
 } from './contract.ts';
 import type { EngineExtension, EngineObserveOptions, EngineScreen, EngineScreenshotOptions, EngineSnapshot, EngineStepFactory, EngineStorageData } from './index.ts';
-import type { Screen } from '../types.ts';
+import type { LogLevel, LogLocation, ScreenScope } from '../types.ts';
 
 export type * from './contract.ts';
 export { EngineError } from './contract.ts';
@@ -48,13 +48,27 @@ export function diagnosticCall(operation: EngineCall): SessionCall {
 /** Where an app log entry came from. */
 export type AppLogSource = 'console' | 'error' | 'network' | 'system';
 
-/** One line of what the app did during an attempt, as the trace keeps it. */
+/**
+ * One line of what the app did during an attempt, as the trace keeps it,
+ * and, for a `console` or `error` one, as `app.logs` and `app.errors` read it.
+ */
 export interface AppLogEntry {
   /** Where it came from: the app's `console`, an `error` nothing caught, the `network`, or the `system` the app runs on. */
   readonly source: AppLogSource;
-  readonly level: 'error' | 'warning' | 'info';
+  /** `debug` reaches `app.logs` only: the trace page leaves it out. */
+  readonly level: LogLevel;
   /** One line, such as `GET /api/todos 500` or `TypeError: x is undefined`; the trace clips it. */
   readonly text: string;
+  /** See `EngineLogOrigin.screenId`. */
+  readonly screenId?: string;
+  /** See `EngineLogOrigin.firstScreen`. */
+  readonly firstScreen?: boolean;
+  /** Where in the app's code a `console` entry came from. */
+  readonly location?: LogLocation;
+  /** The parts of an `error` entry, which `app.errors` returns. */
+  readonly error?: { readonly name: string; readonly message: string; readonly stack: string };
+  /** See `EngineLogOrigin.traceOnly`. */
+  readonly traceOnly?: boolean;
 }
 
 /** A video segment as the session hands it on: a file under the attempt's artifact directory, by relative path, or a link. */
@@ -177,7 +191,7 @@ interface ObservationMetadata {
 
 export interface SessionApp {
   /** Opens the app at one resolved URL, or one checked link into it (`EngineSessionHandle.navigate`). */
-  open(url: string, operation: EngineCall): Promise<void>;
+  navigate(url: string, operation: EngineCall, options?: unknown): Promise<void>;
   /** Navigates back once. */
   back(operation: EngineCall): Promise<void>;
   /** Sets the viewport size in CSS pixels. */
@@ -186,13 +200,13 @@ export interface SessionApp {
   switchTab(index: number, operation: EngineCall): Promise<void>;
   /** Closes the open screen at a zero-based index, in the order the screens opened. */
   closeTab(index: number, operation: EngineCall): Promise<void>;
-  /**
-   * Recreates the app context without clearing persisted state; shows nothing
-   * until `open`. Present only while the open handle declares `restart`: what
-   * `app.open()` launches a pinned app with.
-   */
-  readonly restart?: ((operation: EngineCall) => Promise<void>) | undefined;
-  /** Clears persisted client state and recreates the context; shows nothing until `open`. */
+  /** Whether the handle can launch or foreground an app. */
+  readonly hasOpen: boolean;
+  /** Launches or foregrounds the app. */
+  open(operation: EngineCall, options: unknown): Promise<void>;
+  /** Closes the app and keeps the handle and storage. */
+  close(operation: EngineCall): Promise<void>;
+  /** Clears storage and leaves the app closed. */
   reset(operation: EngineCall): Promise<void>;
 }
 
@@ -241,8 +255,13 @@ export interface AppLogRoute {
   push(entry: AppLogEntry): void;
   /** Takes one line saying where the app went (a `navigation` event); a blank one is dropped. */
   navigated(line: string): void;
-  /** Sends everything from now on, and everything still waiting, to `sink`; undefined holds it again. */
-  route(sink: ((event: AppEvent, at: string) => void) | undefined): void;
+  /**
+   * Sends everything from now on, and everything still waiting, to `sink`;
+   * undefined holds it again. With `traceOnly`, each log entry held from
+   * now on is the trace's alone, as what a serial group's session logs
+   * between members is.
+   */
+  route(sink: ((event: AppEvent, at: string) => void) | undefined, options?: { readonly traceOnly?: boolean }): void;
 }
 
 /** One file the app downloaded, as the engine reported it. */
@@ -308,6 +327,10 @@ export interface TargetSession {
   readonly pointerActions: ReadonlySet<PointerActionKind>;
   /** Whether the engine declared `actions.modifiers`, so the tap actions may carry `modifiers`. */
   readonly tapModifiers: boolean;
+  /** Whether the handle declared `logs`, so `app.logs` and `screen.logs` read what it reports. */
+  readonly reportsLogs: boolean;
+  /** Whether the handle declared `errors`, so `app.errors` and `screen.errors` read what it reports. */
+  readonly reportsErrors: boolean;
   /** Whether the engine implements `measureViewportIntersection`, so `toBeInViewport` can refuse before it waits for a match. */
   readonly measuresViewport: boolean;
   /** Captures one atomic agent observation; the harness redacts it downstream. */
@@ -356,7 +379,7 @@ export interface TargetSession {
   readonly restoreState?: ((state: EngineStorageData, operation: SessionCall) => Promise<void>) | undefined;
   /**
    * Throws the first failure the engine reported as an `error` event that no
-   * step threw yet, as a step does before it starts: `app.stopRecording()`
+   * step threw yet, as a step does before it starts: `screen.stopRecording()`
    * does once its recording is saved.
    */
   throwPending(): void;
@@ -374,5 +397,5 @@ export interface TargetSession {
    * `screen` the focused screen of the caller's. Undefined when the engine
    * adds nothing.
    */
-  extend(step: EngineStepFactory, screen: Screen): EngineExtension | undefined;
+  extend(step: EngineStepFactory, screen: ScreenScope): EngineExtension | undefined;
 }
