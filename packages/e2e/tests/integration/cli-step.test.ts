@@ -301,6 +301,11 @@ test('acts', async ({ screen, agent }) => {
   });
 
   it('keeps the end of a run that ended with no command waiting for the next command', async () => {
+    // The summary prints before the reporters finish, and the run ends after the last onSummary.
+    const config = workerFakeConfigSource(1, `
+  reporters: ['list', { name: 'record end', onSummary() {
+    console.log('The reporters have finished.');
+  } }],`);
     const { dir } = project(`${WAIT_FOR_RELEASE}
 import { test } from 'e2e';
 
@@ -309,11 +314,11 @@ test('waits after the last page', async ({ screen }) => {
   await screen.navigate('/two');
   await waitForRelease();
 });
-`);
+`, config);
     expect(e2e(dir, ['run', '--step']).exitCode).toBe(0);
     // Runs the last step, then dies while the test finishes.
     await nextKilledAfterTwo(dir);
-    await logShows(dir, '1 passed (1)');
+    await logShows(dir, 'The reporters have finished.');
 
     const end = e2e(dir, ['run', '--step', 'next']);
     expect(end.exitCode).toBe(0);

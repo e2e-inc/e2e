@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, afterEach, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, expect, it } from 'vitest';
 import { resultSegment } from '../../src/run/result-paths.ts';
 import type { Report1Document } from '../../src/report/build.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
@@ -71,24 +71,18 @@ function gitlab(job: string): NodeJS.ProcessEnv {
   return { GITHUB_ACTIONS: '', GITLAB_CI: 'true', CI_PIPELINE_ID: '991', CI_JOB_NAME: job, CI_PIPELINE_URL: '', CI_MERGE_REQUEST_IID: '' };
 }
 
-let seed: FixtureProject | undefined;
+const seed = project(true);
 
-afterAll(() => seed?.cleanup());
+/** Passing shard reports and artifacts, each shard run as a GitLab CI job; a shard that fails fails every test. */
+beforeAll(() => {
+  expect(shard(seed, 1, gitlab('e2e 1/2')).status).toBe(0);
+  expect(shard(seed, 2, gitlab('e2e 2/2')).status).toBe(0);
+});
 
-/** Gives each merge-only case its own writable copies of passing shard reports and artifacts, each shard run as a GitLab CI job. */
+afterAll(() => seed.cleanup());
+
+/** Gives each merge-only case its own writable copies of the shard reports and artifacts. */
 function projectWithShards(): FixtureProject {
-  if (seed === undefined) {
-    const built = project(true);
-    try {
-      expect(shard(built, 1, gitlab('e2e 1/2')).status).toBe(0);
-      expect(shard(built, 2, gitlab('e2e 2/2')).status).toBe(0);
-    } catch (error) {
-      built.cleanup();
-      throw error;
-    }
-
-    seed = built;
-  }
   const fixture = project();
   for (const name of ['shard-1', 'shard-2']) {
     cpSync(path.join(seed.dir, name), path.join(fixture.dir, name), { recursive: true });

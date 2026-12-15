@@ -414,7 +414,7 @@ test('taps with its own timeout', async ({ app, screen }) => {
 });
 `,
       },
-      ['run', '--action-timeout', '200', '--assertion-timeout', '200'],
+      ['run', '--action-timeout', '300', '--assertion-timeout', '200'],
     );
     expect(exitCode).toBe(1);
     const results = reportOf(project).run.results;
@@ -428,7 +428,7 @@ test('taps with its own timeout', async ({ app, screen }) => {
     // The worker is a child process that resolves the config again: the flags reach it, or these wait 30 s.
     const tap = failed('taps a button that is not there');
     expect(tap.error?.code).toBe('LOCATOR_NOT_FOUND');
-    expect(tap.error?.details?.waitedMs).toBeGreaterThanOrEqual(200);
+    expect(tap.error?.details?.waitedMs).toBeGreaterThanOrEqual(300);
     expect(tap.step.durationMs).toBeLessThan(5_000);
     const assertion = failed('expects a heading that is not there');
     expect(assertion.error?.code).toBe('ASSERTION_FAILED');
@@ -486,6 +486,7 @@ test('fails once', async ({ app }) => {
     assertValidReport(report);
     expect(report.run.exitCode).toBe(0);
     expect(report.run.results.filter((result) => result.selected)).toHaveLength(titles.length);
+    expect(reportOf(project).run.exitCode).toBe(0);
     expect(rerun(project, ['run', 'tests/fail.e2e.ts']).exitCode).toBe(1);
     const listed = rerun(project, ['list']);
     expect(listed.exitCode, listed.output).toBe(0);
