@@ -1990,9 +1990,10 @@ way TypeScript resolves it:
   nearest config is used.
 - e2e reads its `paths`, `baseUrl`, `jsx`, `jsxFactory`,
   `jsxFragmentFactory`, `jsxImportSource`, `experimentalDecorators`,
-  `emitDecoratorMetadata`, `useDefineForClassFields` (and `target`, which
-  sets its default), and `verbatimModuleSyntax`, once per process and again
-  for each session `e2e mcp` opens.
+  `emitDecoratorMetadata`, `strictNullChecks` (and `strict`, which sets its
+  default for `emitDecoratorMetadata`), `useDefineForClassFields` (and
+  `target`, which sets its default), and `verbatimModuleSyntax`, once per
+  process and again for each session `e2e mcp` opens.
 - A `tsconfig.json` e2e cannot read, such as one that `extends` a package that
   is not installed, is skipped with a warning.
 - TypeScript inside an installed package compiles without the project's
