@@ -18,18 +18,18 @@ const TESTS = `import { afterAll, afterEach, beforeAll, beforeEach, describe, te
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test('raises the timeout', { timeout: 100 }, async () => {
+test('raises the timeout', { timeout: 300 }, async () => {
   test.setTimeout(10_000);
-  await sleep(300);
+  await sleep(900);
 });
 
 test('lowers the timeout', { timeout: 30_000 }, async () => {
-  test.setTimeout(100);
+  test.setTimeout(300);
   await sleep(10_000);
 });
 
 test('below the time spent times out at once', { timeout: 30_000 }, async () => {
-  await sleep(200);
+  await sleep(400);
   test.setTimeout(100);
   await sleep(10_000);
 });
@@ -39,8 +39,8 @@ describe('raised from beforeEach', () => {
     test.setTimeout(10_000);
   });
 
-  test('outlasts its own timeout', { timeout: 100 }, async () => {
-    await sleep(300);
+  test('outlasts its own timeout', { timeout: 300 }, async () => {
+    await sleep(900);
   });
 });
 
@@ -63,7 +63,7 @@ describe('from afterEach', () => {
 describe('raised from beforeAll', () => {
   beforeAll(async () => {
     test.setTimeout(10_000);
-    await sleep(350);
+    await sleep(900);
   });
 
   test('runs after a beforeAll that outlasted the config timeout', async () => {});
@@ -72,8 +72,8 @@ describe('raised from beforeAll', () => {
 describe('lowered from beforeAll', () => {
   beforeAll(async () => {
     test.setTimeout(100);
-    // Inside the config's 250 ms, so only the lowered 100 ms times it out.
-    await sleep(175);
+    // Inside the config's 500 ms, so only the lowered 100 ms times it out.
+    await sleep(300);
   });
 
   test('never runs', async () => {});
@@ -92,8 +92,8 @@ describe('test.setTimeout', () => {
   it(
     'replaces the running attempt\'s timeout from a body or beforeEach hook, a beforeAll hook\'s own, and refuses afterEach, afterAll and bad values',
     async () => {
-      // Every hook and test without its own timeout gets the config's 250 ms.
-      const { outcome, project } = await runProject({ 'tests/timeouts.e2e.ts': TESTS }, { config: { timeout: 250 } });
+      // Every hook and test without its own timeout gets the config's 500 ms.
+      const { outcome, project } = await runProject({ 'tests/timeouts.e2e.ts': TESTS }, { config: { timeout: 500 } });
       try {
         assertValidReport(outcome.report);
         const result = (title: string) => outcome.report.run.results.find((candidate) => candidate.titlePath.at(-1) === title)!;
@@ -104,7 +104,7 @@ describe('test.setTimeout', () => {
 
         const lowered = result('lowers the timeout');
         expect(lowered.status).toBe('timed-out');
-        expect(error('lowers the timeout')).toMatchObject({ code: 'TEST_TIMEOUT', message: expect.stringContaining('test timed out after 100 ms in phase body') });
+        expect(error('lowers the timeout')).toMatchObject({ code: 'TEST_TIMEOUT', message: expect.stringContaining('test timed out after 300 ms in phase body') });
         // Cut at the new timeout, well before the 10 s the body waits.
         expect(lowered.attempts[0]!.durationMs).toBeLessThan(5_000);
 
@@ -206,9 +206,9 @@ test('runs with the worker fixture', async ({ kept }) => {});
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-test('fixme past the first timeout', { timeout: 100 }, async () => {
+test('fixme past the first timeout', { timeout: 300 }, async () => {
   test.setTimeout(10_000);
-  await sleep(300);
+  await sleep(900);
   test.fixme('not ready');
 });
 `;
@@ -219,8 +219,8 @@ test('fixme past the first timeout', { timeout: 100 }, async () => {
         const skip = { cause: 'fixme', reason: 'fixme: not ready' };
         expect(result).toMatchObject({ status: 'skipped', skip });
         expect(result.attempts[0]).toMatchObject({ status: 'skipped', skip });
-        // The skip came after the 100 ms the test started with.
-        expect(result.attempts[0]!.durationMs).toBeGreaterThanOrEqual(300);
+        // The skip came after the 300 ms the test started with.
+        expect(result.attempts[0]!.durationMs).toBeGreaterThanOrEqual(900);
         expect(outcome.exitCode).toBe(0);
       } finally {
         project.cleanup();

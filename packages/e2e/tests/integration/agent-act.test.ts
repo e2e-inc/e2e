@@ -498,7 +498,7 @@ describe('agent.act engine operations are bounded by actionTimeout', () => {
         return { status: 'failed' as const, summary: 'the hanging page unexpectedly loaded' };
       },
     };
-    const { outcome, project } = await withAcceleratedClock(() => runProject(
+    const { outcome, project } = await runProject(
       { 'tests/hang.e2e.ts': HANGING_PAGE_SUITE },
       {
         appUrl: app.url,
@@ -508,7 +508,7 @@ describe('agent.act engine operations are bounded by actionTimeout', () => {
           actionTimeout: 1_000,
         },
       },
-    ));
+    );
     try {
       const result = resultByTitle(outcome, 'a page that never settles costs one action timeout');
       expect(result.status).toBe('failed');
@@ -519,6 +519,7 @@ describe('agent.act engine operations are bounded by actionTimeout', () => {
       expect(step.error?.code).not.toBe('STEP_TIMEOUT');
       expect(step.durationMs).toBeLessThan(15_000);
       expect(step.explanation).toContain('navigation gave up');
+      expect(app.hangRequests()).toBeGreaterThan(0);
     } finally {
       project.cleanup();
       await app.close();

@@ -906,7 +906,7 @@ export default { targets: [{ name: 'scaled', engine: web({ deviceScaleFactor: 2 
     expect(result.attempts[0]!.error?.code).toBe('ASSERTION_FAILED');
     expect(result.attempts[0]!.error?.message).toContain('observed: no node');
     const step = result.attempts[0]!.steps.find((candidate) => candidate.api === 'expect.toHaveClass');
-    expect(step?.durationMs).toBeLessThan(3000);
+    expect(step?.durationMs).toBeLessThan(1_500);
   });
 
   it('matches an empty class string against no class attribute only when one is present', () => {

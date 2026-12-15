@@ -56,8 +56,8 @@ export default {
 } satisfies E2EConfig;
 `;
 
-const TIMEOUT_MS = 400;
-const HOLD_MS = 600;
+const TIMEOUT_MS = 800;
+const HOLD_MS = 1_200;
 
 const HELD_SUITE = `import { test, expect } from 'e2e';
 
@@ -661,10 +661,10 @@ describe('holding steps and the run limits', () => {
 
   it('kills a worker that blocks its event loop after a hold on the budget it had left, not counting the hold', async () => {
     // The watchdog pings once the timeout is spent and kills a worker that
-    // has not answered after at least 5 s. The held time must be added
-    // to the wall time before the watchdog can kill the worker.
-    const hold = 1_100;
-    const timeout = 700;
+    // has not answered after at least 5 s. Counting from the release, that
+    // is no sooner than hold + timeout + 5 s; counting the hold, 1.5 s sooner.
+    const hold = 1_500;
+    const timeout = 2_500;
     const { beforeStep } = holder(hold);
     const { outcome, project } = await runProjectWithConfigFile(
       { 'tests/block.e2e.ts': `import { test } from 'e2e';\ntest('blocks after a hold', async ({ screen }) => { await screen.navigate('/slow'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000); });\n` },

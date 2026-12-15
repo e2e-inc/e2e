@@ -16,14 +16,25 @@ export async function withAcceleratedClock<T>(run: () => Promise<T>): Promise<T>
       await vi.advanceTimersByTimeAsync(200);
     }
   };
-  const clock = advance().catch((cause: unknown) => {
-    vi.useRealTimers();
-    return { cause };
+  const clock = advance().then(
+    () => undefined,
+    (cause: unknown) => {
+      vi.useRealTimers();
+      return { cause };
+    },
+  );
+
+  // A timer callback that throws stops the clock, and the fake timers still
+  // pending never fire: `run` could then wait forever, so the failure ends it.
+  const stopped = clock.then(async (failure): Promise<never> => {
+    if (failure !== undefined) throw failure.cause;
+    return new Promise<never>(() => {});
   });
+
   let result: T;
-  let failure: { cause: unknown } | void;
+  let failure: { cause: unknown } | undefined;
   try {
-    result = await run();
+    result = await Promise.race([run(), stopped]);
   } finally {
     running = false;
     failure = await clock;
