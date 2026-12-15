@@ -1,5 +1,4 @@
 /** Standalone automation. A direct launch owns its engine, a prepared one borrows it. */
-import { preparedBrand as prepared } from '../internal/brands.ts';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { createAgentCacheContext, settleStagedTraces } from '../cache/context.ts';
@@ -12,6 +11,7 @@ import { isCiMode, resolveAgents, resolveCacheConfig, resolveSecrets, type Resol
 import { engineProblem } from '../engine/results.ts';
 import type { SessionEvent } from '../engine/session.ts';
 import { tell } from '../engine/session-routes.ts';
+import { preparedBrand as prepared } from '../internal/brands.ts';
 import { classifyErrors, ConfigurationError, E2EError, isE2EError, TestError } from '../internal/errors.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
 import { MAX_TIMER_MS, NEVER_ABORTS, cancelledError, waitAtMost, withAbort } from '../internal/time.ts';

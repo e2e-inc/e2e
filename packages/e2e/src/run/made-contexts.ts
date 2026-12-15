@@ -220,7 +220,8 @@ export class MadeContexts {
     const finish = async () => {
       const errors = await opened.close();
       made.release();
-      if (errors.length) hosting.engine.retire();
+      // A pending app error can surface at close even when the handle released cleanly.
+      if (errors.some((error) => error.phase === 'cleanup' || error.code === 'CLEANUP_TIMEOUT')) hosting.engine.retire();
       return errors;
     };
     const close = async (): Promise<void> => {

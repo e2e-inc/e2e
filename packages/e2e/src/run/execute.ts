@@ -897,7 +897,7 @@ export class TargetExecutor implements SerialHost {
         contextOwner: { kind: 'test', contexts: new MadeContexts(environment, {
           guests,
           onLaunchCleanup: (error) => {
-            engine.retire();
+            if (error.phase === 'cleanup') engine.retire();
             record.cleanup = 'failed';
             secondaryErrors.push(error);
           },
@@ -1181,7 +1181,7 @@ export class TargetExecutor implements SerialHost {
         if (environment !== undefined) record.environment = environment;
       }
       for (const cause of await guests.settle(record.status)) {
-        this.engine.retire();
+        if (cause.code === 'CLEANUP_TIMEOUT') this.engine.retire();
         record.cleanup = 'failed';
         secondaryErrors.push(serializeError(cause, { phase: 'cleanup', projectRoot: this.config.projectRoot, redact }));
       }
