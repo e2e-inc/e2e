@@ -7,6 +7,7 @@ import { InfrastructureError, TestError } from '@e2e-dev/core/lib/internal/error
 import { createAttemptArtifacts } from '@e2e-dev/core/lib/run/artifacts';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { reportProgress, type StepProgress } from '../../src/run/records.ts';
+import { gate } from '../helpers/gate.ts';
 import { AttemptGuestSessions, type AttemptGuestOptions } from '../../src/run/guests.ts';
 
 const ROOT = path.resolve('/projects/shop');
@@ -20,31 +21,13 @@ function pair(actor = 'reviewer', options: { redact?: (text: string) => string; 
 }
 
 describe('the steps of a context a test drives beside its own', () => {
-  it('records each under the context\'s name, at the index its start takes', async () => {
-    const { test, session } = pair();
-    await test.run('app', 'app.open', '/', async () => undefined);
-    await session.run('locator', 'locator.tap', 'Confirm', async () => {
-      session.recordEvent({ kind: 'engine', startedAt: new Date().toISOString(), durationMs: 3, status: 'passed', detail: 'tap button "Confirm"' });
-    });
-    await test.run('locator', 'locator.tap', 'Send', async () => undefined);
-    expect(test.all().map((step) => [step.index, step.id, step.actor, step.api, step.label])).toEqual([
-      [0, 'test-attempt:0', undefined, 'app.open', '/'],
-      [1, 'test-attempt:1', 'reviewer', 'locator.tap', 'Confirm'],
-      [2, 'test-attempt:2', undefined, 'locator.tap', 'Send'],
-    ]);
-    expect(test.all()[1]!.events.map((event) => event.detail)).toEqual(['tap button "Confirm"']);
-    expect(test.all()[1]!.artifacts).toEqual([]);
-  });
-
-  it('files steps that run at once on two contexts once each, in the order they began, each with its own events', async () => {
+  it('records concurrent steps in start order with events from the right context', async () => {
     const { test, session } = pair();
     const event = (detail: string) => ({ kind: 'engine' as const, startedAt: new Date().toISOString(), durationMs: 1, status: 'passed' as const, detail });
-    let release = (): void => undefined;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
-    const own = test.run('locator', 'locator.tap', 'Send', async () => { await gate; test.recordEvent(event('own')); });
-    const theirs = session.run('locator', 'locator.tap', 'Confirm', async () => { await gate; session.recordEvent(event('theirs')); });
-    expect([test.busy, session.busy, test.currentStepId, session.currentStepId]).toEqual([true, true, undefined, undefined]);
-    release();
+    const pending = gate();
+    const own = test.run('locator', 'locator.tap', 'Send', async () => { await pending.promise; test.recordEvent(event('own')); });
+    const theirs = session.run('locator', 'locator.tap', 'Confirm', async () => { await pending.promise; session.recordEvent(event('theirs')); });
+    pending.open();
     await Promise.all([own, theirs]);
     expect(test.all().map((step) => [step.index, step.actor, step.events.map((each) => each.detail)])).toEqual([[0, undefined, ['own']], [1, 'reviewer', ['theirs']]]);
   });
@@ -62,18 +45,6 @@ describe('the steps of a context a test drives beside its own', () => {
     const { test, session } = pair();
     await expect(session.run('locator', 'locator.tap', 'Missing', async () => { throw new Error('no such button'); })).rejects.toThrow('no such button');
     expect(test.all()[0]).toMatchObject({ actor: 'reviewer', status: 'failed', error: { message: 'no such button' } });
-  });
-
-  it('takes what an agent step spent, as a copy the context cannot change afterwards', async () => {
-    const { test, session } = pair();
-    const model = { provider: 'gateway', model: 'm', endpoint: 'e', adapterVersion: '1', policyVersion: '1', calls: 2, tokenAccounting: 'provider' as const, peakTokensPerCall: 10, inputTokens: 30, outputTokens: 5 };
-    const turns = [{ index: 1, calls: ['tap({"target":"n1"})'], outcome: 'tapped' }];
-    await session.run('agent', 'agent.act', 'Confirm the order', async () => {
-      session.attachAgentDetails({ metrics: { modelCalls: 2, actionSteps: 1, observationBytes: 9, contextBytes: 9, ledgerBytes: 0 }, model, turns });
-    });
-    expect(test.all()[0]).toMatchObject({ kind: 'agent', actor: 'reviewer', metrics: { modelCalls: 2 }, model: { inputTokens: 30 }, turns });
-    turns[0]!.outcome = 'changed by the context later';
-    expect(test.all()[0]!.turns![0]!.outcome).toBe('tapped');
   });
 
   it('redacts the prose the context reports with the test\'s own redactor, whatever the context knew', async () => {

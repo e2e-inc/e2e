@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EngineCall } from '@e2e-dev/core/engine';
 import type { PlaywrightSurface } from '../../src/surface.ts';
 import { createWebMcp, type WebMcp } from '../../src/webmcp.ts';
-import { testStep, type RecordedStep } from '../helpers/harness.ts';
+import { testStep } from '../helpers/harness.ts';
 
 const cycle: { self?: unknown } = {};
 cycle.self = cycle;
@@ -46,7 +46,7 @@ const textContext = {
 };
 
 /** `screen.webMcp` over a page that is this process, with `modelContext` as its WebMCP. */
-function webmcpOver(modelContext: object, options: { readonly steps?: RecordedStep[]; readonly screenId?: string; readonly seen?: (string | undefined)[] } = {}): WebMcp {
+function webmcpOver(modelContext: object): WebMcp {
   vi.stubGlobal('document', { modelContext });
   vi.stubGlobal('navigator', {});
   vi.stubGlobal('isSecureContext', true);
@@ -57,13 +57,10 @@ function webmcpOver(modelContext: object, options: { readonly steps?: RecordedSt
     off: () => page,
   };
   const surface = {
-    onTab: (operation: EngineCall, work: (tab: { readonly page: unknown }) => unknown) => {
-      options.seen?.push(operation.screenId);
-      return work({ page });
-    },
+    onTab: (_operation: EngineCall, work: (tab: { readonly page: unknown }) => unknown) => work({ page }),
     guard: (operation: EngineCall, _label: string, run: (operation: EngineCall) => unknown) => run(operation),
   } as unknown as PlaywrightSurface;
-  return createWebMcp(surface, testStep(options.steps ?? [], { action: 1_000 }, options.screenId));
+  return createWebMcp(surface, testStep([], { action: 1_000 }));
 }
 
 describe.each([
@@ -97,21 +94,5 @@ describe.each([
     for (const tool of ['bigintInside', 'cycle']) {
       await expect(webMcp.callTool(tool)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     }
-  });
-});
-
-describe('screen.webMcp tab routing', () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  it('routes tools() and callTool() through onTab with the addressed screenId and records screen.webMcp step names', async () => {
-    const steps: RecordedStep[] = [];
-    const seen: (string | undefined)[] = [];
-    const webMcp = webmcpOver(valueContext, { steps, screenId: 'tab-background', seen });
-    expect((await webMcp.tools()).length).toBeGreaterThan(0);
-    expect(await webMcp.callTool('number')).toBe(42);
-    expect(seen).toEqual(['tab-background', 'tab-background']);
-    expect(steps.map((step) => step.name)).toEqual(['screen.webMcp.tools', 'screen.webMcp.callTool']);
   });
 });

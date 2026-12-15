@@ -39,8 +39,6 @@
     "packages/web/tests/types/keyboard.ts",
     "packages/web/tests/types/media.ts",
     "packages/web/tests/types/screens.ts",
-    "packages/web/tests/types/frame-screen.ts",
-    "packages/bidi/tests/types/frame-screen.ts",
     "packages/web/tests/types/network.ts",
     "packages/web/tests/types/browser-info.ts",
     "packages/web/tests/types/clock.ts",

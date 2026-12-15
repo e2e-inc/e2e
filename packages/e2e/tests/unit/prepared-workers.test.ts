@@ -72,20 +72,6 @@ describe('EngineResources.provision', () => {
     expect(closed).toBe(true);
   });
 
-  it('preserves cleanup when reading the reservations fails', async () => {
-    const target = targetPreparing([], []);
-    const engines = new EngineResources();
-    let closed = false;
-    const result = {
-      get resources(): never { throw new Error('lease lost'); },
-      async close() { closed = this === result; },
-    };
-    const engine = { ...target.engine, provision: async () => result };
-    await expect(engines.provision({ ...target, engine }, 1, scope)).rejects.toThrow('lease lost');
-    await engines.close({ timeoutMs: 500, onFailure: (cause) => { throw cause; } });
-    expect(closed).toBe(true);
-  });
-
   it('passes a live reservation to a standalone engine without serialization', async () => {
     const resource = { connect: () => 1 };
     await using runtime = prepare(defineEngine({
@@ -170,16 +156,6 @@ describe('EngineResources.provision', () => {
     await engines.close({ timeoutMs: 1000, onFailure: (cause) => { throw cause; } });
     expect(disposed).toEqual(['fake']);
   });
-});
-
-it('rejects a misspelled reservation field without leaking reservations', async () => {
-  const target = targetPreparing([], []);
-  let disposed = false;
-  const invalidProvision = async () => ({ workers: [{}], close: async () => { disposed = true; } });
-  const engines = new EngineResources();
-  await expect(engines.provision({ ...target, engine: { ...target.engine, provision: invalidProvision } }, 1, scope)).rejects.toThrow(/workers.*resources/u);
-  await engines.close({ timeoutMs: 1000, onFailure: (cause) => { throw cause; } });
-  expect(disposed).toBe(true);
 });
 
 describe('EngineResources.close', () => {

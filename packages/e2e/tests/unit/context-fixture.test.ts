@@ -9,7 +9,6 @@ import type { ScreenshotContext } from '@e2e-dev/core/lib/run/screenshots';
 import { expect as check } from '../../src/expect/index.ts';
 import { parseScreenshotCall } from '../../src/expect/screenshot-call.ts';
 import { ATTEMPT_TARGET, attemptFixtures } from '../helpers/attempt-fixtures.ts';
-import { snapshot } from '../helpers/snapshot.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
 import { openEngineSession } from '../helpers/engine-session.ts';
 import { createFakeEngine, startWith, type FakeEngineBehavior, type FakeEngineHandle, type FakeHandle } from '../helpers/fake-engine.ts';
@@ -662,30 +661,36 @@ describe('engine members', () => {
     await expect(fixtures.app.open({ timeout: 25 })).rejects.toMatchObject({ code: 'ACTION_FAILED' });
   });
 
-  it('keeps custom messages on browser matchers and their negations', async () => {
-    const engine = defineEngine({
-      name: 'reader', platform: 'reader', version: '1.0.0',
-      prepare: startWith({
-        observe: async () => snapshot([]),
-        screens: {
-          list: async () => ({ screens: [] }),
-          focus: async () => undefined,
-          close: async () => undefined,
-          url: async () => 'https://app.test/home',
-          title: async () => 'Home',
-        },
-      }),
-    });
-    const { fixtures } = await attemptFixtures(engine);
-    const assertion = check(fixtures.screen as unknown as WindowScreen & { url(): Promise<string> }, 'checkout');
+  it('checks window titles without requiring a URL and keeps custom messages', async () => {
+    const { context } = await windowed();
+    const assertion = check(context.screen, 'checkout');
+    expect(assertion).not.toHaveProperty('toHaveURL');
+    await assertion.toHaveTitle('Main');
     await expect(assertion.toHaveTitle('Settings', { timeout: 25 })).rejects.toMatchObject({
       code: 'ASSERTION_FAILED',
       message: expect.stringMatching(/^checkout: expect\.toHaveTitle failed/),
     });
-    await expect(assertion.not.toHaveTitle('Home', { timeout: 25 })).rejects.toMatchObject({
+    await expect(assertion.not.toHaveTitle('Main', { timeout: 25 })).rejects.toMatchObject({
       code: 'ASSERTION_FAILED',
       message: expect.stringMatching(/^checkout: expect\.not\.toHaveTitle failed/),
     });
+  });
+
+  it('does not expose a secure field through its class assertion', async () => {
+    const { context } = await windowed({
+      locate: () => [{ ref: { id: 'pin', revision: 'r1' }, role: 'textbox', states: { secure: true }, attributes: { class: 'valid' } }],
+    });
+    await expect(check(context.screen.getByLabel('PIN')).toHaveClass('valid')).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+  });
+
+  it('fails a matching class assertion if a dialog interrupted the read', async () => {
+    const { context, fake } = await windowed({
+      locate: () => {
+        fake.emit(0, { type: 'error', error: new TestError('ACTION_FAILED', 'unhandled dialog') });
+        return [{ ref: { id: 'badge', revision: 'r1' }, role: 'generic', attributes: { class: 'active' } }];
+      },
+    });
+    await expect(check(context.screen.getByTestId('badge')).toHaveClass('active')).rejects.toThrow('unhandled dialog');
   });
 
   it('refuses unknown extension hooks', async () => {

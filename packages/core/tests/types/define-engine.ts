@@ -56,28 +56,25 @@ assertType<Equal<SupportsMultipleContexts<Engine<undefined, 'win', EngineExtensi
 type Tabs = ContextBase & WindowScreens<WindowScreen> & { newScreen(): Promise<WindowScreen> };
 declare const listed: EngineScreens;
 declare const observed: NonNullable<EngineSessionHandle['observe']>;
-const dispose = async () => undefined;
+const close = async () => undefined;
 // @ts-expect-error A runtime is required even if a tabbed context adds no custom hooks.
 defineEngine<undefined, 'win', EngineExtensionOf<Tabs>>({ name: 'win', version: '1', platform: 'win' });
 // @ts-expect-error Listing windows alone cannot implement newScreen.
-const noOpen: EngineSessionHandle<EngineExtensionOf<Tabs>> = { observe: observed, screens: listed, dispose };
+const noOpen: EngineSessionHandle<EngineExtensionOf<Tabs>> = { observe: observed, screens: listed, close };
 void noOpen;
 type WithUrl = EngineExtensionOf<ContextBase & { screen: WindowScreen & { url(): Promise<string> } }>;
 // @ts-expect-error A context declaring screen.url() needs screens.url on every handle.
-const noUrl: EngineSessionHandle<WithUrl> = { observe: observed, screens: listed, dispose };
-const withUrl: EngineSessionHandle<WithUrl> = { observe: observed, screens: { ...listed, url: async () => 'about:blank' }, close: dispose };
-type CustomUrl = EngineExtensionOf<ContextBase & { screen: WindowScreen & { readonly url: string } }>;
-// @ts-expect-error A custom URL property still needs a screen extension.
-const missingUrlProperty: CustomUrl = {};
-void [noUrl, withUrl, missingUrlProperty];
+const noUrl: EngineSessionHandle<WithUrl> = { observe: observed, screens: listed, close };
+const withUrl: EngineSessionHandle<WithUrl> = { observe: observed, screens: { ...listed, url: async () => 'about:blank' }, close };
+void [noUrl, withUrl];
 const listOnly = defineEngine({
   name: 'windows', version: '1', platform: 'win',
-  prepare: async () => ({ launch: async () => ({ observe: observed, screens: listed, close: dispose }), close: dispose }),
+  prepare: async () => ({ launch: async () => ({ observe: observed, screens: listed, close }), close }),
 });
 declare const tabs: Required<EngineScreens>;
 const tabbed = defineEngine({
   name: 'tabs', version: '1', platform: 'win',
-  prepare: async () => ({ launch: async () => ({ observe: observed, screens: tabs, close: dispose }), close: dispose }),
+  prepare: async () => ({ launch: async () => ({ observe: observed, screens: tabs, close }), close }),
 });
 declare const windows: Context<typeof listOnly>;
 declare const pages: Context<typeof tabbed>;

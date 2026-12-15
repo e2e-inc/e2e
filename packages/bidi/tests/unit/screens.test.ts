@@ -177,13 +177,9 @@ describe('browser step records', () => {
     expect(fake.calls('browsingContext.captureScreenshot')).toHaveLength(0);
   });
 
-  it('rejects opening a tab before the app is open and keeps toHaveClass on locators', async () => {
+  it('rejects opening a tab before the app is open', async () => {
     await using context = await launchBrowserFixture();
     await expect(context.newScreen('/other')).rejects.toMatchObject({ code: 'APP_NOT_OPEN' });
-    await context.app.open();
-    const other = await context.newScreen();
-    expect('toHaveClass' in expectFixture(other)).toBe(false);
-    await expectFixture(context.screen.locator('button')).toHaveClass('card');
   });
 
   it('records the viewport only when the resize succeeds', async () => {

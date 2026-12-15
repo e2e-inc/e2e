@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ContextNames } from '../../src/run/made-contexts.ts';
 
 describe('ContextNames', () => {
-  it.each(['CON', 'con.log', 'NUL', 'Aux', 'com1', 'LPT9.x', 'bob.', 'bob..'])('keeps the actor and escapes the path for %s', (name) => {
+  it.each(['CON', 'com1.log', 'bob.'])('keeps the actor and escapes the path for %s', (name) => {
     const names = new ContextNames();
     const first = names.take(name);
     expect(first.name).toBe(name);

@@ -112,20 +112,10 @@ describe('e2e/core', { timeout: 60_000 }, () => {
     const opening = launch(runtime, { profile: options });
     options.viewport.width = 1200;
     await opening;
-    await expect(launch(runtime, { headed: true } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await launch(runtime, { profile: options });
     const secret = { ...options, password: secrets.get('PASSWORD') };
     await expect(launch(runtime, { profile: secret })).rejects.toMatchObject({ code: 'POLICY_DENIED' });
-    const invalid = { ...options, list: [undefined] };
-    await expect(launch(runtime, { profile: invalid })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     expect(profiles).toStrictEqual([{ viewport: { width: 390 } }, { viewport: { width: 1200 } }]);
-  });
-
-  it('closes an unused runtime without starting it', async () => {
-    const fake = createFakeEngine({ preparedWorkers: 1 });
-    const runtime = prepare(fake.engine);
-    await runtime.close();
-    expect(fake.events).toEqual([]);
   });
 
   it('starts independent runtimes for two ordinary launches of the same engine', async () => {

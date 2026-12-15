@@ -46,6 +46,42 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
     expect(fake.stats()).toMatchObject({ opens: 1 });
   });
 
+  it('blocks reuse while a timed-out launch still holds its slot', async () => {
+    const resume = gate();
+    const fake = createFakeEngine({ onOpen: () => resume.promise });
+    const runtime = prepare(fake.engine, { cwd: dir, timeout: 100 });
+    try {
+      await expect(launch(runtime)).rejects.toMatchObject({ code: 'LAUNCH_TIMEOUT' });
+      await expect(launch(runtime)).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+      expect(fake.stats().opens).toBe(1);
+    } finally {
+      resume.open();
+      await runtime.close();
+    }
+    expect(fake.stats().closes).toBe(1);
+  });
+
+  it.each(['prepare', 'launch'])('waits for an interrupted %s before releasing its reservation', async (stage) => {
+    const blocked = gate();
+    const resume = gate();
+    const block = () => { blocked.open(); return resume.promise; };
+    const fake = createFakeEngine({
+      preparedWorkers: 1,
+      ...(stage === 'prepare' ? { onStart: block } : { onOpen: block }),
+    });
+    const runtime = prepare(fake.engine, { cwd: dir });
+    const opening = expect(launch(runtime)).rejects.toMatchObject({ code: 'CANCELLED' });
+    await blocked.promise;
+    const closing = runtime.close();
+    await opening;
+    expect(fake.stats().disposes).toBe(0);
+    resume.open();
+    await closing;
+    expect(fake.events).toEqual(stage === 'prepare'
+      ? ['prepare', 'start', 'dispose', 'prepare.dispose']
+      : ['prepare', 'start', 'open:0', 'close:0', 'dispose', 'prepare.dispose']);
+  });
+
   it('reports failed startup cleanup to the runtime owner or the direct caller', async () => {
     const fake = createFakeEngine({
       preparedWorkers: 1,

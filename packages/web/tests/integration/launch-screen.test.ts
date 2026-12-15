@@ -69,19 +69,6 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     expect(await bob.screen.evaluate(profile)).toEqual(defaults);
   });
 
-  it('keeps a physical screen closed when the default follows a restart', async () => {
-    await using context = await open();
-    await context.app.open();
-    const [original] = await context.screens();
-    expect(original).not.toBe(context.screen);
-    await context.app.open({ restart: true });
-    const [replacement] = await context.screens();
-    expect(await original!.isClosed()).toBe(true);
-    expect(replacement).not.toBe(original);
-    expect(await context.screen.isClosed()).toBe(false);
-    expect(await context.screen.url()).toBe(await replacement!.url());
-  });
-
   it('distinguishes a closed app from a closed popup when reading a title', async () => {
     await using context = await open();
     await context.app.open();
@@ -127,8 +114,11 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await using context = await open();
     const { screen } = context;
     await screen.navigate('/before');
+    const [original] = await context.screens();
     expect(await screen.url()).toBe(`${url}/before`);
     await context.app.open({ restart: true });
+    expect(await original!.isClosed()).toBe(true);
+    expect(await screen.isClosed()).toBe(false);
     expect(await screen.url()).toBe(`${url}/`);
     expect(await screen.evaluate(() => location.pathname)).toBe('/');
   });

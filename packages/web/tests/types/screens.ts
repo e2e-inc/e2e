@@ -37,7 +37,10 @@ test('a web test reads its tabs as screens', async ({ app, context, screen }) =>
   void context.restart();
   await expect(screen).toHaveURL('/done');
   await expect(screen).not.toHaveTitle('Gone');
-  await expect(screen.locator('.card')).toHaveClass('card');
+  const frame = screen.frameLocator('iframe');
+  await expect(frame.locator('.card')).toHaveClass('card');
+  // @ts-expect-error tree reads the entire screen
+  void frame.tree();
   // @ts-expect-error toHaveClass moved to expect(locator)
   await expect(screen).toHaveClass(screen.locator('.card'), 'card');
   // @ts-expect-error URL assertions require a specific screen
