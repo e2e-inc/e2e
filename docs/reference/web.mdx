@@ -1992,8 +1992,7 @@ live!.page();                      // the active Page of this context
 live!.context();                   // its BrowserContext
 ```
 
-- It returns `undefined` for `web()` engine factories, foreign contexts, or
-  any unbound value.
+- It returns `undefined` for contexts from other engines and unbound values.
 - Each surface stays bound to its own client. Closing that context never
   switches `live.page()` or `live.context()` to another open client.
 - Direct Playwright calls are not recorded as steps, redacted, or masked.
@@ -2002,6 +2001,7 @@ live!.context();                   // its BrowserContext
 
 | Throws | When |
 | --- | --- |
+| `INVALID_CONFIG` | You passed a `web()` engine. Pass the context instead. An engine can serve several clients at once. |
 | `INVALID_STATE` | An accessor called after the context has closed, or `page()` before a page is open. |
 
 ## Types

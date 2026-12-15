@@ -16,6 +16,9 @@ export function engineProblem(value: object): string | undefined {
   const name = candidate['name'];
   if (typeof name !== 'string' || name.trim() === '') return 'engine: name must be a non-empty string';
   const prefix = `engine "${name}"`;
+  if (typeof candidate['start'] === 'function') {
+    return `${prefix}: start() is no longer supported. Move resource allocation to provision() and runtime startup to prepare()`;
+  }
   for (const key of ['version', 'platform'] as const) {
     const field = candidate[key];
     if (typeof field !== 'string' || field.trim() === '') return `${prefix}: ${key} must be a non-empty string`;

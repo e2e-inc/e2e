@@ -103,9 +103,14 @@ export class EngineHost {
         this.config.launchTimeout,
         'LAUNCH_TIMEOUT',
         this.interruptSignal,
-        (signal) => {
+        async (signal) => {
+          // Keep the acquisition even if validation fails so teardown can release it.
           this.acquisition = this.startRuntime(signal);
-          return this.acquisition;
+          const runtime = await this.acquisition;
+          if (typeof runtime !== 'object' || runtime === null || typeof runtime.launch !== 'function' || typeof runtime.close !== 'function') {
+            throw new EngineError('ENGINE_FAILURE', `engine ${engine.name}: prepare() must return { launch, close }. Move resource allocation to provision()`, { retryable: false });
+          }
+          return runtime;
         },
       ),
     );
@@ -118,7 +123,7 @@ export class EngineHost {
   private async startRuntime(signal: AbortSignal): Promise<EngineRuntime> {
     const { engine } = this.target;
     if (!engine.prepare) return { launch: async () => ({ close: async () => undefined }), close: async () => undefined };
-    const runtime = await engine.prepare({
+    return engine.prepare({
       app: engineApp(this.target.app),
       projectRoot: this.config.projectRoot,
       ...(this.options.resource === undefined ? {} : { resource: this.options.resource }),
@@ -126,10 +131,6 @@ export class EngineHost {
       signal,
       onEvent: (event) => this.options.onEvent?.(event),
     });
-    if (typeof runtime !== 'object' || runtime === null || typeof runtime.launch !== 'function' || typeof runtime.close !== 'function') {
-      throw new EngineError('ENGINE_FAILURE', `engine ${engine.name}: prepare() must return { launch, close }`, { retryable: false });
-    }
-    return runtime;
   }
 
   get startupFailed(): boolean {
@@ -201,7 +202,14 @@ export class EngineHost {
       NEVER_ABORTS,
       async (signal) => {
         const runtime = await acquisition.catch(() => undefined);
-        if (runtime) await runtime.close({ signal, timeoutMs: this.config.cleanupTimeout, ...(this.failure !== undefined || options.reuseSignal === undefined ? {} : { reuseSignal: options.reuseSignal }) });
+        if (typeof runtime !== 'object' || runtime === null) return;
+        const timeoutMs = this.config.cleanupTimeout;
+        if (typeof runtime.close === 'function') {
+          await runtime.close({ signal, timeoutMs, ...(this.failure !== undefined || options.reuseSignal === undefined ? {} : { reuseSignal: options.reuseSignal }) });
+        } else if ('dispose' in runtime && typeof runtime.dispose === 'function') {
+          // An old prepare() may already have reserved devices before we could reject its result.
+          await runtime.dispose({ signal, timeoutMs });
+        }
       },
     );
   }

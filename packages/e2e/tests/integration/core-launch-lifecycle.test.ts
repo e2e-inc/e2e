@@ -82,6 +82,16 @@ describe('@e2e-dev/core launch lifecycle', { timeout: 60_000 }, () => {
       : ['prepare', 'start', 'open:0', 'close:0', 'dispose', 'prepare.dispose']);
   });
 
+  it('rejects legacy startup hooks and releases reservations made by an old prepare()', async () => {
+    const engine = { name: 'legacy', version: '1', platform: 'custom' };
+    const dispose = vi.fn();
+    const reserve = vi.fn(async () => ({ workers: [{}], dispose }));
+    await expect(launch({ ...engine, start() {}, prepare: reserve } as never)).rejects.toThrow('start() is no longer supported');
+    expect(reserve).not.toHaveBeenCalled();
+    await expect(launch({ ...engine, prepare: reserve } as never, { cwd: dir })).rejects.toThrow('Move resource allocation to provision()');
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
   it('reports a failed close when the runtime arrives after the launch timeout', async () => {
     const fake = createFakeEngine({
       onStart: ({ signal }) => new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true })),

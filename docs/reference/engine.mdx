@@ -391,7 +391,7 @@ reaches the engine.
 | `screen.screenshot({ clip })` | `artifacts`, with `observe` |
 | `screen.screenshot({ fullPage })`, `toHaveScreenshot({ fullPage })` | `artifacts` that can capture the whole page; an engine that cannot throws `UNSUPPORTED_CAPABILITY` |
 | every [`video` mode](/reference/config#recording) but `off`, from the config, a target, a test, or `--video` | `artifacts` |
-| `screen.navigate(url)`, `screen.back()` | the `navigate` and `back` hooks, or specialized [`screen` members](#context-and-screen-members) |
+| `screen.navigate(url)`, `screen.back()` | the handle's [`navigate` and `back` hooks](#navigation) |
 | `app.open(options)` | `openApp(options, call)` |
 | `app.close()` | `closeApp` |
 | `app.logs`, `screen.logs` | `logs: true` |
@@ -1407,7 +1407,8 @@ export interface NormalizedBaseUrl {
 Steering hooks behind `app.open()`, `app.close()`,
 `context.storage.clear()`, and the agent's `navigate`, `back`, and
 `resize_viewport` verbs. `screen.navigate()` and `screen.back()` use
-these hooks unless the engine [specializes them](#context-and-screen-members).
+the handle's `navigate` and `back` hooks. Defining either method in a screen
+extension throws `INVALID_CONFIG`.
 
 | Hook | Behind |
 | --- | --- |

@@ -58,7 +58,8 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
       timezoneId: Intl.DateTimeFormat().resolvedOptions().timeZone,
     });
     expect(await alice.screen.evaluate(profile)).toEqual(options);
-    expect(surfaceOf(engine)).toBeUndefined();
+    expect(() => surfaceOf(engine)).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message: expect.stringContaining('surfaceOf(context)') }));
+    expect(surfaceOf({ ...engine, name: 'bidi' })).toBeUndefined();
     expect(surfaceOf(prepared)).toBeUndefined();
     const aliceSurface = surfaceOf(alice)!;
     const browser = aliceSurface.context().browser();

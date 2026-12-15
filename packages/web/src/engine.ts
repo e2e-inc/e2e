@@ -50,13 +50,17 @@ export interface PlaywrightLiveSurface {
 /**
  * The live Playwright surface explicitly bound to a `web()` context (from
  * `launch()`, a test's `context`, or `context.create()`), or to one opened
- * web handle; `undefined` for an engine factory (`web()`), a foreign context,
- * or any other value.
+ * web handle. Passing the engine itself is an error. Other unbound values
+ * return `undefined`.
  */
 export function surfaceOf(context: unknown): PlaywrightLiveSurface | undefined {
   const surface = boundSurface(context);
-  if (surface === undefined) return undefined;
-  return { page: () => surface.requirePage(), context: () => surface.requireContext() };
+  if (surface) return { page: () => surface.requirePage(), context: () => surface.requireContext() };
+  if (isPlainObject(context) && 'name' in context && context.name === 'web'
+    && 'platform' in context && context.platform === 'web' && 'prepare' in context && typeof context.prepare === 'function') {
+    throw new ConfigurationError('INVALID_CONFIG', 'Use surfaceOf(context) instead of surfaceOf(engine). One web() engine can serve multiple contexts.');
+  }
+  return undefined;
 }
 
 /** Resolves the `PlaywrightSurface` explicitly bound to `value`, never looking up another open handle. */

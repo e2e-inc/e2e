@@ -62,6 +62,7 @@ export interface ContextHosting {
 
 /** A name a test's context took for as long as it is open, with the key its files are named after. */
 export interface NamedContext extends GuestName {
+  readonly replayKey: string;
   /** Frees the name once the context closed: the next context of that name opens under a key of its own. */
   release(): void;
   /** Frees the name and its key, for a context that never opened: the next of its name takes that key, so a retry keeps its recordings' keys from run to run. */
@@ -100,6 +101,7 @@ export class ContextNames {
     // A tilde cannot occur in user input. Escape Windows device names and trailing dots on every OS.
     const stem = /^(?:con|prn|aux|nul|com\d|lpt\d)(?:\.|$)/i.test(name) ? `~${name}` : name;
     const key = stem.endsWith('.') ? `${stem}~` : stem;
+    const suffix = count === 1 ? '' : `~${count}`;
     let held = true;
     const release = (): void => {
       if (!held) return;
@@ -108,7 +110,8 @@ export class ContextNames {
     };
     return {
       name,
-      key: count === 1 ? key : `${key}~${count}`,
+      key: key + suffix,
+      replayKey: name + suffix,
       release,
       giveBack: () => {
         // Once released, the recording key belongs to the session that used it.
@@ -209,7 +212,7 @@ export class MadeContexts {
       },
       ...(state === undefined ? {} : { state }),
       environment: (own) => {
-        const cache = hosting.cache(key, options.profile);
+        const cache = hosting.cache(made.replayKey, options.profile);
         return {
           // Keep the test's baselines, but name unnamed screenshots per context and attach failures to this session.
           screenshots: environment.screenshots && { ...environment.screenshots, context: key, artifacts: own.artifacts },

@@ -401,12 +401,12 @@ test('nothing checks what the made context\\'s agent did', async ({ context }) =
 });
 
 test('makes a context again under a closed one\\'s name', async ({ context }) => {
-  const first = await context.create({ name: 'Guest' });
+  const first = await context.create({ name: 'CON' });
   await first.screen.navigate('/');
   await first.agent.act('increment the counter');
   await expect(first.screen.getByRole('status', 'Count')).toHaveText('1');
   await first.close();
-  const again = await context.create({ name: 'guest' });
+  const again = await context.create({ name: 'con' });
   await again.screen.navigate('/');
   await again.agent.act('increment the counter');
   await expect(again.screen.getByRole('status', 'Count')).toHaveText('1');
@@ -438,13 +438,13 @@ describe('a made context\'s own checks, and a name taken again', { timeout: 60_0
     expect(actsOf('nothing checks what the made context\'s agent did')).toEqual([['reviewer', 'unconfirmed']]);
   });
 
-  it('keys the second context of a name apart from the first, whatever the case: its recordings and its video', () => {
+  it('keeps replay names when escaping Windows video paths, including a reopened name', () => {
     const title = 'makes a context again under a closed one\'s name';
-    expect(actsOf(title)).toEqual([['Guest', 'saved'], ['guest', 'saved']]);
+    expect(actsOf(title)).toEqual([['CON', 'saved'], ['con', 'saved']]);
     const recorded = readEntries(project).map(({ entry }) => entry.payload.recordedFor);
-    expect(recorded.map((step) => [step?.actor, step?.callIndex]).toSorted()).toEqual([['Guest', 0], ['guest~2', 0], ['reviewer', 0]].toSorted());
+    expect(recorded.map((step) => [step?.actor, step?.callIndex]).toSorted()).toEqual([['CON', 0], ['con~2', 0], ['reviewer', 0]].toSorted());
     const videos = resultByTitle(outcome, title).attempts[0]!.artifacts.filter((artifact) => artifact.kind === 'video' && artifact.actor !== undefined);
-    expect(videos.map((video) => [video.actor, path.basename(video.path!)])).toEqual([['Guest', 'Guest.webm'], ['guest', 'guest~2.webm']]);
+    expect(videos.map((video) => [video.actor, path.basename(video.path!)])).toEqual([['CON', '~CON.webm'], ['con', '~con~2.webm']]);
   });
 });
 
