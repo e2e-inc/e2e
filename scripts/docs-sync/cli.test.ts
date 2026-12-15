@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { conflictBranchName } from './plan.ts';
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), 'cli.ts');
 const roots: string[] = [];
@@ -17,6 +18,7 @@ interface FixtureRepo {
   work: string;
   releaseSha: string;
   runGit: (...args: string[]) => string;
+  commitFiles: (files: Record<string, string>, message: string) => string;
   commitFile: (relPath: string, content: string, message: string) => string;
 }
 
@@ -44,17 +46,24 @@ function makeRepo(): FixtureRepo {
       },
     }).trim();
 
-  const commitFile = (relPath: string, content: string, message: string): string => {
-    const abs = join(work, relPath);
-    mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, content);
-    runGit('add', relPath);
+  const commitFiles = (files: Record<string, string>, message: string): string => {
+    for (const [relPath, content] of Object.entries(files)) {
+      const abs = join(work, relPath);
+      mkdirSync(dirname(abs), { recursive: true });
+      writeFileSync(abs, content);
+      runGit('add', relPath);
+    }
     runGit('commit', '-m', message);
     return runGit('rev-parse', 'HEAD');
   };
 
+  const commitFile = (relPath: string, content: string, message: string): string =>
+    commitFiles({ [relPath]: content }, message);
+
   runGit('remote', 'add', 'origin', remote);
   runGit('config', 'core.quotePath', 'true');
+  runGit('config', 'user.name', 'Test');
+  runGit('config', 'user.email', 'test@example.com');
   mkdirSync(join(work, '.changeset'), { recursive: true });
   writeFileSync(join(work, '.changeset/README.md'), '# Changesets\n');
   mkdirSync(join(work, 'docs'), { recursive: true });
@@ -69,13 +78,13 @@ function makeRepo(): FixtureRepo {
   runGit('push', 'origin', 'HEAD:refs/heads/docs-live');
   runGit('fetch', 'origin');
 
-  return { work, releaseSha, runGit, commitFile };
+  return { work, releaseSha, runGit, commitFiles, commitFile };
 }
 
 /** Runs `cli.ts <command>` inside `cwd` and returns status, logs, and parsed GITHUB_OUTPUT. */
 function runCli(
   cwd: string,
-  command: 'plan' | 'verify' | 'checkpoint',
+  command: 'plan' | 'select' | 'apply' | 'verify' | 'checkpoint',
   env: Record<string, string> = {},
 ): { status: number | null; stdout: string; stderr: string; output: string } {
   const outputFile = join(mkdtempSync(join(tmpdir(), 'e2e-docs-sync-out-')), 'github_output');
@@ -211,10 +220,67 @@ describe('docs-sync cli', () => {
     assert.match(batch2.output, new RegExp(docs3));
   });
 
-  it('verifies clean fast-forward docs commits and rejects disallowed paths per commit or dirty trees', () => {
+  it('deterministically applies selected commits, strips non-docs paths, and routes conflicts to a branch', () => {
+    const repo = makeRepo();
+    // Unreleased commit modifies docs/index.mdx line 1.
+    repo.commitFile('docs/index.mdx', '# Unreleased API\n', 'feat: unreleased docs change');
+    // Later commit modifies the same line -> conflicts when cherry-picked onto docs-live.
+    const conflictSha = repo.commitFile('docs/index.mdx', '# Unreleased API v2\n', 'docs: edit conflicted heading');
+    // Mixed commit touches both an allowed non-ASCII docs file and a disallowed skill file.
+    const mixedSha = repo.commitFiles(
+      {
+        'docs/日本語.mdx': '# 日本語\n',
+        'skills/e2e/SKILL.md': 'skill change\n',
+      },
+      'docs: add Japanese guide alongside skill update',
+    );
+    repo.runGit('push', 'origin', 'main');
+    repo.runGit('fetch', 'origin');
+    repo.runGit('checkout', '-B', 'docs-live', 'origin/docs-live');
+
+    // `select` validates structured decisions against planned candidates.
+    const sel = runCli(repo.work, 'select', {
+      CANDIDATE_SHAS: JSON.stringify([conflictSha, mixedSha]),
+      DECISIONS_JSON: JSON.stringify({
+        decisions: [
+          { sha: conflictSha, action: 'pick', reason: 'wording fix' },
+          { sha: mixedSha, action: 'pick', reason: 'new guide for released API' },
+        ],
+      }),
+    });
+    assert.equal(sel.status, 0, sel.stderr);
+    assert.match(sel.output, /^has-selected=true$/m);
+
+    // `apply` routes conflictSha to its conflict branch and applies only the allowed file from mixedSha.
+    const applied = runCli(repo.work, 'apply', {
+      SELECTED_SHAS: JSON.stringify([conflictSha, mixedSha]),
+      SKIP_CHECKS: '1',
+    });
+    assert.equal(applied.status, 0, applied.stderr);
+    assert.match(applied.output, /^applied-count=1$/m);
+    assert.ok(applied.output.includes(`applied-shas=${JSON.stringify([mixedSha])}\n`));
+    assert.ok(applied.output.includes(`conflicted-shas=${JSON.stringify([conflictSha])}\n`));
+
+    // Conflict branch exists for draft PR creation while docs-live stayed clean and applied mixedSha.
+    const branch = conflictBranchName(conflictSha);
+    assert.equal(repo.runGit('rev-parse', '--verify', `refs/heads/${branch}`).length, 40);
+    assert.equal(repo.runGit('branch', '--show-current'), 'docs-live');
+    assert.equal(readFileSync(join(repo.work, 'docs/日本語.mdx'), 'utf8'), '# 日本語\n');
+    assert.equal(
+      repo.runGit('status', '--porcelain'),
+      '',
+    );
+
+    // `verify` passes with provenance matching EXPECTED_SHAS.
+    const ok = runCli(repo.work, 'verify', { EXPECTED_SHAS: JSON.stringify([conflictSha, mixedSha]) });
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.match(ok.output, /^has-commits=true$/m);
+    assert.match(ok.output, /^commit-count=1$/m);
+  });
+
+  it('rejects arbitrary unreviewed edits, missing provenance, disallowed paths, and dirty trees', () => {
     const repo = makeRepo();
     const goodSha = repo.commitFile('docs/typo.mdx', 'fixed\n', 'docs: fix typo');
-    const unicodeSha = repo.commitFile('docs/日本語.mdx', '# 日本語\n', 'docs: add non-ascii page');
     const badSha = repo.commitFile('packages/core/index.ts', 'export const v = 99;\n', 'feat: bad');
     repo.runGit('push', 'origin', 'main');
     repo.runGit('fetch', 'origin');
@@ -225,13 +291,29 @@ describe('docs-sync cli', () => {
     assert.equal(empty.status, 0, empty.stderr);
     assert.match(empty.output, /^has-commits=false$/m);
 
-    // Allowed docs commits (including non-ASCII paths with default core.quotePath=true) -> pass.
+    // Arbitrary hand-edited commit on an allowed docs path without provenance -> rejected.
+    repo.commitFile('docs/arbitrary.mdx', 'injected by model\n', 'docs: arbitrary edit');
+    const noProvenance = runCli(repo.work, 'verify');
+    assert.notEqual(noProvenance.status, 0);
+    assert.match(noProvenance.stderr, /provenance trailer/);
+    repo.runGit('reset', '--hard', 'origin/docs-live');
+
+    // Fake trailer citing goodSha while touching an unrelated allowed docs file -> rejected.
+    repo.commitFile(
+      'docs/unrelated.mdx',
+      'injected\n',
+      `docs: forged trailer\n\n(cherry picked from commit ${goodSha})`,
+    );
+    const forgedFile = runCli(repo.work, 'verify', { EXPECTED_SHAS: JSON.stringify([goodSha]) });
+    assert.notEqual(forgedFile.status, 0);
+    assert.match(forgedFile.stderr, /paths not changed in source commit/);
+    repo.runGit('reset', '--hard', 'origin/docs-live');
+
+    // Valid cherry-pick of goodSha fails when goodSha is not in EXPECTED_SHAS.
     repo.runGit('cherry-pick', '-x', goodSha);
-    repo.runGit('cherry-pick', '-x', unicodeSha);
-    const ok = runCli(repo.work, 'verify');
-    assert.equal(ok.status, 0, ok.stderr);
-    assert.match(ok.output, /^has-commits=true$/m);
-    assert.match(ok.output, /^commit-count=2$/m);
+    const unexpected = runCli(repo.work, 'verify', { EXPECTED_SHAS: '[]' });
+    assert.notEqual(unexpected.status, 0);
+    assert.match(unexpected.stderr, /not in EXPECTED_SHAS/);
 
     // Dirty working tree -> fails.
     writeFileSync(join(repo.work, 'docs/untracked.mdx'), 'dirty\n');
@@ -240,10 +322,13 @@ describe('docs-sync cli', () => {
     assert.match(dirty.stderr, /working tree is not clean/);
     rmSync(join(repo.work, 'docs/untracked.mdx'));
 
-    // Touching a disallowed path in one commit and reverting it in a later commit
-    // still fails verification even though the net diff is docs-only.
+    // Touching a disallowed path in one commit and reverting it in a later commit still fails.
     repo.runGit('cherry-pick', '-x', badSha);
-    repo.commitFile('packages/core/index.ts', 'export const v = 1;\n', 'revert: restore package file');
+    repo.commitFile(
+      'packages/core/index.ts',
+      'export const v = 1;\n',
+      `revert: restore package file\n\n(cherry picked from commit ${badSha})`,
+    );
     const revertedDisallowed = runCli(repo.work, 'verify');
     assert.notEqual(revertedDisallowed.status, 0);
     assert.match(revertedDisallowed.stderr, /disallowed paths/);

@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  allowedPathsForCommit,
+  conflictBranchName,
   disallowedPaths,
+  extractSingleCherryPickSource,
   formatGithubOutput,
   formatPrompt,
   isAllowedDocsPath,
   parseCheckpoint,
   parseCherryPickedCommits,
+  parseDecisions,
   resolveBaseSha,
+  selectApprovedShas,
   selectCandidates,
   sliceCandidateBatch,
   type CandidateCommit,
@@ -30,6 +35,12 @@ test('parseCherryPickedCommits extracts all 40-char cherry-pick trailers', () =>
   ].join('\n');
 
   assert.deepEqual(parseCherryPickedCommits(log), new Set([SHA_A, SHA_B]));
+  assert.equal(extractSingleCherryPickSource(`docs: fix\n\n(cherry picked from commit ${SHA_A})`), SHA_A);
+  assert.equal(extractSingleCherryPickSource('docs: hand-edited without trailer'), undefined);
+  assert.equal(
+    extractSingleCherryPickSource(`(cherry picked from commit ${SHA_A})\n(cherry picked from commit ${SHA_B})`),
+    undefined,
+  );
 });
 
 test('selectCandidates skips already-picked commits while keeping order', () => {
@@ -72,6 +83,26 @@ test('isAllowedDocsPath permits docs, examples registry, icons, and the examples
   }
 });
 
+test('allowedPathsForCommit keeps check-docs-examples.ts only when docs/examples/ also changed', () => {
+  assert.deepEqual(
+    allowedPathsForCommit(['docs/quickstart.mdx', 'scripts/check-docs-examples.ts']),
+    ['docs/quickstart.mdx'],
+  );
+  assert.deepEqual(
+    allowedPathsForCommit([
+      'docs/migrate/espresso.mdx',
+      'docs/examples/espresso/e2e.config.ts',
+      'scripts/check-docs-examples.ts',
+      'skills/migrate-to-e2e/SKILL.md',
+    ]),
+    [
+      'docs/migrate/espresso.mdx',
+      'docs/examples/espresso/e2e.config.ts',
+      'scripts/check-docs-examples.ts',
+    ],
+  );
+});
+
 test('disallowedPaths returns only forbidden paths', () => {
   assert.deepEqual(
     disallowedPaths([
@@ -91,7 +122,7 @@ test('formatGithubOutput wraps multiline values with the nonce delimiter', () =>
   );
 });
 
-test('formatPrompt includes candidates, unreleased context, and safety rules', () => {
+test('formatPrompt describes read-only classification with candidates and unreleased context', () => {
   const prompt = formatPrompt({
     candidates: [
       {
@@ -117,8 +148,38 @@ test('formatPrompt includes candidates, unreleased context, and safety rules', (
   assert.match(prompt, new RegExp(SHA_B));
   assert.match(prompt, /\.changeset\/unify-app-context\.md/);
   assert.match(prompt, /unify app, context, and screen/);
-  assert.match(prompt, /Never run `git push`/);
-  assert.match(prompt, /pnpm run docs:check/);
+  assert.match(prompt, /Do NOT edit any files/);
+  assert.match(prompt, /read-only classifier/);
+});
+
+test('parseDecisions and selectApprovedShas enforce schema and candidate membership', () => {
+  const raw = JSON.stringify({
+    decisions: [
+      { sha: SHA_C, action: 'pick', reason: 'typo fix' },
+      { sha: SHA_B, action: 'skip', reason: 'documents unreleased API' },
+      { sha: SHA_A, action: 'pick', reason: 'broken link fix' },
+    ],
+  });
+  const decisions = parseDecisions(raw);
+  // Preserves planned chronological order [SHA_A, SHA_B, SHA_C].
+  assert.deepEqual(selectApprovedShas([SHA_A, SHA_B, SHA_C], decisions), [SHA_A, SHA_C]);
+
+  // Rejects an unrequested SHA picked by the model.
+  assert.throws(
+    () => selectApprovedShas([SHA_A], [{ sha: SHA_B, action: 'pick', reason: 'injected' }]),
+    /not in the planned candidate batch/,
+  );
+
+  // Rejects malformed JSON or invalid actions.
+  assert.throws(() => parseDecisions('not-json'), /not valid JSON/);
+  assert.throws(
+    () => parseDecisions(JSON.stringify({ decisions: [{ sha: SHA_A, action: 'merge', reason: 'bad' }] })),
+    /must be "pick" or "skip"/,
+  );
+});
+
+test('conflictBranchName formats a stable per-commit branch name', () => {
+  assert.equal(conflictBranchName(SHA_A), 'docs-sync/conflict-aaaaaaaaaaaa');
 });
 
 test('parseCheckpoint accepts valid 40-char SHAs and rejects malformed payloads', () => {
@@ -136,17 +197,14 @@ test('resolveBaseSha advances only when the docs-live baseline matches', () => {
     resolveBaseSha({ mergeBase: SHA_A, docsHead: SHA_B, checkpoint, canAdvanceTo: () => true }),
     SHA_C,
   );
-  // Release moved mergeBase: rescan from the new mergeBase.
   assert.equal(
     resolveBaseSha({ mergeBase: SHA_B, docsHead: SHA_B, checkpoint, canAdvanceTo: () => true }),
     SHA_B,
   );
-  // docs-live tip moved: rescan from mergeBase.
   assert.equal(
     resolveBaseSha({ mergeBase: SHA_A, docsHead: SHA_C, checkpoint, canAdvanceTo: () => true }),
     SHA_A,
   );
-  // Target not an ancestor / missing: fall back to mergeBase.
   assert.equal(
     resolveBaseSha({ mergeBase: SHA_A, docsHead: SHA_B, checkpoint, canAdvanceTo: () => false }),
     SHA_A,
