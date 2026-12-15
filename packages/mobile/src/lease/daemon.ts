@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createAgentDeviceClient, stopDaemon, type DaemonStopReport, type ensureDaemon, type LeaseAllocateOptions, type LeaseScopedOptions } from 'agent-device';
 import type { AgentDeviceHost } from '../local-host.ts';
 import { field } from './package.ts';
@@ -5,6 +7,36 @@ import { leaseSession } from './session.ts';
 
 /** The daemon `ensureDaemon` started for one lease. */
 export type LeaseDaemon = Awaited<ReturnType<typeof ensureDaemon>>;
+
+/** Only a missing registration rules out a daemon. An unreadable one must survive cleanup. */
+async function readRegistration(file: string): Promise<string | undefined> {
+  try {
+    return await readFile(file, 'utf8');
+  } catch (error) {
+    if (field(error, 'code') === 'ENOENT') return undefined;
+    throw error;
+  }
+}
+
+/** Stop a detached daemon that registered in a lease's private directory before ensureDaemon failed its readiness probe. */
+export async function stopAfterFailedStart(stateDir: string, host: AgentDeviceHost, signal: AbortSignal): Promise<void> {
+  const file = join(stateDir, 'daemon.json');
+  try {
+    const contents = await readRegistration(file);
+    if (contents === undefined) return;
+    const record: unknown = JSON.parse(contents);
+    const pid = field(record, 'pid');
+    const processStartTime = field(record, 'processStartTime');
+    if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0 || typeof processStartTime !== 'string' || !processStartTime.trim()) {
+      throw new Error('Missing daemon identity');
+    }
+    const report = await stopDaemon({ stateDir, daemon: { pid, processStartTime }, started: true }, { clean: true, host, signal });
+    // A replacement daemon also yields "not-running". Never remove its registration.
+    if (!report.stopped && await readRegistration(file) !== undefined) throw new Error('A daemon is still registered');
+  } catch (cause) {
+    throw new Error(`Could not confirm daemon exit. Retained state at ${stateDir}`, { cause });
+  }
+}
 
 /** What a lease's daemon granted. */
 interface LeaseGrant {

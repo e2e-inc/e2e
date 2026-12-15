@@ -73,8 +73,9 @@ export async function attach(daemon: Awaited<ReturnType<typeof ensureDaemon>>, h
   const { runId, slot, platform, app, appPath } = request;
   const { stateDir } = daemon;
   const session = leaseSession(stateDir);
+  signal.throwIfAborted();
   const lease = await createAgentDeviceClient({ stateDir, session }, { host }).leases.allocate({
-    tenant: 'e2e', runId, clientId: `worker-${slot}`, leaseBackend: `${platform}-instance`, leaseProvider: 'limrun', retainOnClose: true,
+    tenant: 'e2e', runId, clientId: `worker-${slot}`, leaseBackend: `${platform}-instance`, leaseProvider: 'limrun', retainOnClose: true, signal,
   });
   if (!lease.retainOnClose) throw new Error('agent-device did not retain the Limrun lease across session close');
   const scope = {

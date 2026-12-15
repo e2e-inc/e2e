@@ -1,3 +1,5 @@
+import { existsSync, rmSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { limrun } from '../../src/provider.ts';
 import type { DeviceRequest } from '@e2e-dev/mobile';
@@ -8,6 +10,7 @@ const mocks = vi.hoisted(() => {
     plugin: vi.fn(), home: vi.fn(async (_home: string) => {}),
     heartbeat: vi.fn(), stopHeartbeat: vi.fn(async () => {}), ios: endpoints(), android: endpoints(), options: vi.fn(), start: vi.fn(), stop: vi.fn(async (_daemon: unknown, _options: { signal: AbortSignal }) => {}), version: vi.fn(), androidTools: vi.fn(async () => {}),
     ensure: vi.fn(async ({ stateDir }: { stateDir: string }) => ({ stateDir, daemon: { pid: 1 }, started: true })),
+    stopAfterFailedStart: vi.fn(),
     NotFoundError: class NotFoundError extends Error {},
   };
 });
@@ -22,6 +25,7 @@ vi.mock('@e2e-dev/mobile/lease', () => ({
   agentDevicePlugin: () => ({ assertVersion: mocks.plugin, prepareHome: mocks.home }),
   localHost: (env: NodeJS.ProcessEnv) => ({ env, cwd: '/project' }),
   startHeartbeat: mocks.heartbeat,
+  stopAfterFailedStart: mocks.stopAfterFailedStart,
 }));
 vi.mock('../../src/daemon.ts', () => ({ assertAndroidTools: mocks.androidTools, assertDriverVersion: mocks.version, attach: mocks.start }));
 type Host = { env: NodeJS.ProcessEnv };
@@ -89,7 +93,7 @@ it('isolates concurrent slots and targets, uses run credentials, and never mutat
     expect(calls[0]!.env.AGENT_DEVICE_DAEMON_POLICY).toBe('/policy.json');
     // The daemon starts with the same host its lease is allocated and renewed through.
     expect(mocks.ensure.mock.calls.map(([options]) => options).toSorted((a, b) => a.stateDir.localeCompare(b.stateDir)))
-      .toEqual(calls.map(({ stateDir, env }) => ({ stateDir, host: { env, cwd: '/project' } })).toSorted((a, b) => a.stateDir.localeCompare(b.stateDir)));
+      .toEqual(calls.map(({ stateDir, env: hostEnv }) => ({ stateDir, host: { env: hostEnv, cwd: '/project' } })).toSorted((a, b) => a.stateDir.localeCompare(b.stateDir)));
     expect(mocks.heartbeat).toHaveBeenCalledWith(calls[0]!.stateDir, scope, { env: calls[0]!.env, cwd: '/project' }, expect.any(Function));
     expect(process.env).toEqual(before);
   } finally {
@@ -122,12 +126,27 @@ it('cleans a device when allocation or install fails, using a fresh cleanup sign
   expect(mocks.ios.delete.mock.calls[0]![1].signal.aborted).toBe(false);
 });
 
-it('deletes the device without stopping anything when the daemon did not start', async () => {
+it('checks for a registered daemon before removing its directory when startup fails', async () => {
   mocks.ensure.mockRejectedValueOnce(new Error('daemon did not start'));
   await expect(limrun().acquire(request())).rejects.toThrow('daemon did not start');
+  const { stateDir } = mocks.ensure.mock.calls[0]![0];
+  expect(mocks.stopAfterFailedStart).toHaveBeenCalledWith(stateDir, expect.objectContaining({ cwd: '/project' }), expect.any(AbortSignal));
+  expect(existsSync(dirname(stateDir))).toBe(false);
   expect(mocks.start).not.toHaveBeenCalled();
   expect(mocks.stop).not.toHaveBeenCalled();
   expect(mocks.ios.delete).toHaveBeenCalledWith('ios-test', { signal: expect.any(AbortSignal) });
+});
+
+it('keeps the state directory but still deletes the instance if startup cleanup fails', async () => {
+  mocks.ensure.mockRejectedValueOnce(new Error('connect denied'));
+  mocks.stopAfterFailedStart.mockRejectedValueOnce(new Error('could not stop daemon'));
+  try {
+    await expect(limrun().acquire(request())).rejects.toThrow('could not stop daemon');
+    expect(existsSync(dirname(mocks.ensure.mock.calls[0]![0].stateDir))).toBe(true);
+    expect(mocks.ios.delete).toHaveBeenCalledWith('ios-test', { signal: expect.any(AbortSignal) });
+  } finally {
+    rmSync(dirname(mocks.ensure.mock.calls[0]![0].stateDir), { recursive: true, force: true });
+  }
 });
 
 it('tolerates a read-model 404 while waiting for readiness', async () => {

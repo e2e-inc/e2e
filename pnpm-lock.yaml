@@ -562,8 +562,8 @@ importers:
   packages/argent-cloud:
     dependencies:
       agent-device:
-        specifier: 0.22.0
-        version: 0.22.0(ai@7.1.4(zod@4.6.7))
+        specifier: 0.22.4
+        version: 0.22.4(ai@7.1.4(zod@4.6.7))
       argent-cloud:
         specifier: 1.5.2
         version: 1.5.2

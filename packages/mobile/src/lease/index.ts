@@ -14,10 +14,11 @@ import { deviceSelection, type DeviceClientConfig } from '../bindings.ts';
 import type { DeviceLease, DeviceReleaseContext, DeviceRequest } from '../provider.ts';
 import { localHost, type AgentDeviceHost } from '../local-host.ts';
 import { installedIdentity } from '../support.ts';
-import { allocateLease, ProviderReleaseWarningError, releaseLease, stopLeaseDaemon, type LeaseDaemon } from './daemon.ts';
+import { allocateLease, ProviderReleaseWarningError, releaseLease, stopAfterFailedStart, stopLeaseDaemon, type LeaseDaemon } from './daemon.ts';
 import { LEASE_TTL_MS, startHeartbeat } from './heartbeat.ts';
 
 export { localHost, type AgentDeviceHost } from '../local-host.ts';
+export { stopAfterFailedStart } from './daemon.ts';
 export { startHeartbeat } from './heartbeat.ts';
 export { agentDevicePlugin, type AgentDevicePlugin } from './plugin.ts';
 export { leaseSession } from './session.ts';
@@ -93,7 +94,7 @@ interface Held {
   readonly stateDir: string;
   /** The service's credentials and the lease's own agent-device home, without remote-daemon settings. */
   readonly host: AgentDeviceHost;
-  /** Set once the lease's daemon started; without it nothing was granted and nothing runs to stop. */
+  /** Set only after the daemon passes its readiness probe. */
   daemon?: LeaseDaemon;
   lifecycle: LeaseLifecycle;
   stopHeartbeat?: () => Promise<void>;
@@ -228,7 +229,7 @@ async function endLeaseDaemon(
   timeoutMs: number | undefined,
 ): Promise<void> {
   const { daemon, lifecycle } = resource;
-  if (daemon === undefined) return;
+  if (daemon === undefined) return stopAfterFailedStart(resource.stateDir, resource.host, signal);
   let releaseError: unknown;
   const rpcBudgetMs = releaseRpcBudgetMs(timeoutMs);
   if (lifecycle.stage === 'held' && rpcBudgetMs > 0) {

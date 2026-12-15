@@ -69,22 +69,27 @@ const leases = () => agentDeviceLeases({ provider: 'cloud', label: 'Cloud' });
 
 describe('agentDeviceLeases() installAppPath', () => {
   it("installs app.appPath through the lease's own daemon and reports the installed app", async () => {
-    const lease = await leases().acquire(request(), allocation);
-    const { stateDir } = mocks.ensure.mock.calls[0]![0];
-    expect(mocks.client).toHaveBeenCalledWith({
-      stateDir,
-      tenant: 'cloud',
-      runId: 'run-1',
-      leaseId: 'lease-1',
-      leaseBackend: 'android-instance',
-      leaseProvider: 'cloud',
-      platform: 'android',
-      target: 'mobile',
-      session: 'e2e-install-lease-1',
-    }, { host: { env: expect.not.objectContaining({ AGENT_DEVICE_DAEMON_BASE_URL: expect.anything() }), cwd: process.cwd() } });
-    expect(mocks.install).toHaveBeenCalledWith(expect.objectContaining({ appPath: APP_PATH, platform: 'android', app: 'com.example.app' }));
-    expect(mocks.close).toHaveBeenCalledOnce();
-    expect(lease.installedApp).toBe('com.example.local');
+    vi.stubEnv('AGENT_DEVICE_DAEMON_BASE_URL', 'https://ambient.example');
+    try {
+      const lease = await leases().acquire(request(), allocation);
+      const { stateDir } = mocks.ensure.mock.calls[0]![0];
+      expect(mocks.client).toHaveBeenCalledWith({
+        stateDir,
+        tenant: 'cloud',
+        runId: 'run-1',
+        leaseId: 'lease-1',
+        leaseBackend: 'android-instance',
+        leaseProvider: 'cloud',
+        platform: 'android',
+        target: 'mobile',
+        session: 'e2e-install-lease-1',
+      }, { host: { env: expect.not.objectContaining({ AGENT_DEVICE_DAEMON_BASE_URL: expect.anything() }), cwd: process.cwd() } });
+      expect(mocks.install).toHaveBeenCalledWith(expect.objectContaining({ appPath: APP_PATH, platform: 'android', app: 'com.example.app' }));
+      expect(mocks.close).toHaveBeenCalledOnce();
+      expect(lease.installedApp).toBe('com.example.local');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it.each([

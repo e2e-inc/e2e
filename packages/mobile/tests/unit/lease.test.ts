@@ -6,7 +6,7 @@
  */
 
 import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { AppError, type DaemonStopReport, type LeaseScopedOptions } from 'agent-device';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,6 +17,7 @@ import type { AgentDeviceHost } from '../../src/local-host.ts';
 
 const mocks = vi.hoisted(() => ({
   ensure: vi.fn(async ({ stateDir }: { stateDir: string; host: AgentDeviceHost }) => ({ stateDir, daemon: { pid: 1 }, started: true })),
+  stopDaemon: vi.fn(),
   start: vi.fn(),
   releaseLease: vi.fn(async (_stateDir: string, _host: AgentDeviceHost, _scope: LeaseScopedOptions, _signal: AbortSignal) => true),
   stop: vi.fn(async (_daemon: LeaseDaemon, _host: AgentDeviceHost, _leaseId: string | undefined, _label: string, _signal: AbortSignal, _options?: { sessionEnded?: boolean }) => {}),
@@ -24,7 +25,7 @@ const mocks = vi.hoisted(() => ({
   stopHeartbeat: vi.fn(async () => {}),
   rm: vi.fn(),
 }));
-vi.mock('agent-device', async (original) => ({ ...(await original<typeof import('agent-device')>()), ensureDaemon: mocks.ensure }));
+vi.mock('agent-device', async (original) => ({ ...(await original<typeof import('agent-device')>()), ensureDaemon: mocks.ensure, stopDaemon: mocks.stopDaemon }));
 vi.mock('../../src/lease/daemon.ts', async (original) => ({ ...(await original<typeof import('../../src/lease/daemon.ts')>()), allocateLease: mocks.start, releaseLease: mocks.releaseLease, stopLeaseDaemon: mocks.stop }));
 vi.mock('../../src/lease/heartbeat.ts', () => ({ LEASE_TTL_MS: 60_000, startHeartbeat: mocks.heartbeat }));
 vi.mock('node:fs/promises', async (original) => {
@@ -243,7 +244,24 @@ describe('agentDeviceLeases()', () => {
     await expect(leases().acquire(request(), allocation)).rejects.toThrow('daemon did not start');
     expect(mocks.start).not.toHaveBeenCalled();
     expect(mocks.stop).not.toHaveBeenCalled();
+    expect(mocks.stopDaemon).not.toHaveBeenCalled();
     expect(existsSync(driver().stateDir.replace(/state$/, ''))).toBe(false);
+  });
+
+  it.each(['stop failed', 'registration replaced'])('retains and reports daemon state after a failed start when %s', async (outcome) => {
+    const daemon = { pid: 123, processStartTime: 'start' };
+    mocks.ensure.mockImplementationOnce(async ({ stateDir }) => {
+      await mkdir(stateDir);
+      await writeFile(join(stateDir, 'daemon.json'), JSON.stringify({ ...daemon, token: 'private' }));
+      throw new Error('connect denied');
+    });
+    if (outcome === 'stop failed') mocks.stopDaemon.mockRejectedValueOnce(new Error('stop failed'));
+    else mocks.stopDaemon.mockResolvedValueOnce({ stopped: false, mode: 'not-running' });
+    const failure = await leases().acquire(request(), allocation).catch((error: unknown) => error);
+    const { stateDir } = driver();
+    expect(failure).toMatchObject({ message: expect.stringContaining(`connect denied; cleanup also failed: Could not confirm daemon exit. Retained state at ${stateDir}`) });
+    expect(mocks.stopDaemon).toHaveBeenCalledWith({ stateDir, daemon, started: true }, { host: driverHost(), clean: true, signal: expect.any(AbortSignal) });
+    expect(existsSync(join(stateDir, 'daemon.json'))).toBe(true);
   });
 
   it('stops the heartbeat and the daemon and removes its directory once, however often it is asked', async () => {

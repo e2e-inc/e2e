@@ -5,11 +5,11 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { createAgentDeviceClient, isAgentDeviceError, type DaemonStopReport } from 'agent-device';
+import { createAgentDeviceClient, ensureDaemon, isAgentDeviceError, stopDaemon, type DaemonStopReport } from 'agent-device';
 import { afterAll, expect, it, vi } from 'vitest';
 import { localHost } from '../../src/local-host.ts';
 import { assertSessionsEnded, ProviderReleaseWarningError, releaseLease, stopLeaseDaemon } from '../../src/lease/daemon.ts';
-import { agentDeviceLeases, agentDevicePlugin } from '../../src/lease/index.ts';
+import { agentDeviceLeases, agentDevicePlugin, stopAfterFailedStart } from '../../src/lease/index.ts';
 
 vi.mock('agent-device', async (original) => {
   const actual = await original<typeof import('agent-device')>();
@@ -21,6 +21,17 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const host = localHost({ PATH: process.env['PATH'], HOME: dir });
 /** A daemon that ensureDaemon once returned and that has since exited, leaving its state directory empty. */
 const gone = { stateDir: path.join(dir, 'state'), daemon: { pid: 2 ** 22 + 1, processStartTime: 'gone' }, started: true };
+
+it('stops a registered daemon using only the state directory when startup returned no handle', async () => {
+  const stateDir = path.join(dir, 'partial-start');
+  const connection = await ensureDaemon({ stateDir, host });
+  try {
+    await stopAfterFailedStart(stateDir, host, AbortSignal.timeout(30_000));
+    expect(await waitForDaemonExit(connection.daemon.pid)).toBe(true);
+  } finally {
+    await stopDaemon(connection, { host, clean: true });
+  }
+}, 40_000);
 
 it('stops a daemon that is no longer running without error before a lease was granted', async () => {
   await expect(stopLeaseDaemon(gone, host, undefined, 'BrowserStack', AbortSignal.timeout(30_000))).resolves.toBeUndefined();

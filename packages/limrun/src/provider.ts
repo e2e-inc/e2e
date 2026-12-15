@@ -7,7 +7,7 @@ import type { AndroidInstance } from '@limrun/api/resources/android-instances';
 import type { IosInstance } from '@limrun/api/resources/ios-instances';
 import { ensureDaemon, stopDaemon } from 'agent-device';
 import type { DeviceProvider, DeviceRequest } from '@e2e-dev/mobile';
-import { agentDevicePlugin, localHost, startHeartbeat, type AgentDeviceHost } from '@e2e-dev/mobile/lease';
+import { agentDevicePlugin, localHost, startHeartbeat, stopAfterFailedStart, type AgentDeviceHost } from '@e2e-dev/mobile/lease';
 import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
 import { assertAndroidTools, assertDriverVersion, attach } from './daemon.ts';
 
@@ -32,8 +32,7 @@ type Held = {
   stateDir: string;
   api: LimrunApi;
   platform: 'ios' | 'android';
-  /** Set once the daemon started, with the instance's credentials and its own agent-device home; without it there is none to stop. */
-  daemon?: { readonly connection: Awaited<ReturnType<typeof ensureDaemon>>; readonly host: AgentDeviceHost };
+  daemon?: { connection?: Awaited<ReturnType<typeof ensureDaemon>>; readonly host: AgentDeviceHost };
   stopHeartbeat?: () => Promise<void>;
 };
 
@@ -106,12 +105,18 @@ export function limrun(options: LimrunOptions = {}): DeviceProvider {
   if (options.android) rejectUnknownKeys('limrun().android', options.android, ['model', 'osVersion']);
   const held = new Map<string, Held>();
 
+  /** Keep the private state directory until the daemon has stopped, even if startup failed. */
+  async function removeDaemon(resource: Held, signal: AbortSignal): Promise<void> {
+    const { daemon } = resource;
+    if (daemon?.connection) await stopDaemon(daemon.connection, { clean: true, host: daemon.host, signal });
+    else if (daemon) await stopAfterFailedStart(resource.stateDir, daemon.host, signal);
+    await rm(resource.dir, { recursive: true, force: true });
+  }
+
   async function release(id: string, resource: Held, signal: AbortSignal): Promise<void> {
     await resource.stopHeartbeat?.();
-    const { daemon } = resource;
     const results = await Promise.allSettled([
-      (daemon === undefined ? Promise.resolve() : stopDaemon(daemon.connection, { clean: true, host: daemon.host, signal }))
-        .then(() => rm(resource.dir, { recursive: true, force: true })),
+      removeDaemon(resource, signal),
       deleteInstance(resource.api, resource.platform, id, signal),
     ]);
     const errors = results.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
@@ -151,7 +156,8 @@ export function limrun(options: LimrunOptions = {}): DeviceProvider {
         const host = localHost(daemonEnv(request.env, instance, request.platform, home));
         signal.throwIfAborted();
         // `host` applies only to a daemon this call starts, so the fresh state directory gets one with the instance's credentials and home.
-        resource.daemon = { connection: await ensureDaemon({ stateDir, host }), host };
+        resource.daemon = { host };
+        resource.daemon.connection = await ensureDaemon({ stateDir, host });
         const { binding, scope } = await attach(resource.daemon.connection, host, { runId: request.runId, slot: request.slot, platform: request.platform, app: request.app, appPath: request.appPath }, signal);
         resource.stopHeartbeat = await startHeartbeat(stateDir, scope, host, request.log);
         return { id, ...binding };
@@ -161,7 +167,7 @@ export function limrun(options: LimrunOptions = {}): DeviceProvider {
           if (resource) await release(id, resource, signal);
           else await deleteInstance(sdk, request.platform, id, signal);
         } catch (cleanup) {
-          throw new AggregateError([cause, cleanup], `Limrun acquisition failed; cleanup also failed for ${id}`, { cause: cleanup });
+          throw new AggregateError([cause, cleanup], `Limrun acquisition failed; cleanup also failed for ${id}: ${cleanup instanceof Error ? cleanup.message : String(cleanup)}`, { cause: cleanup });
         }
         throw cause;
       }
