@@ -915,7 +915,7 @@ export class TargetExecutor implements SerialHost {
       if (hold !== undefined) {
         const tools = new HeldTestTools({
           output: this.config.output,
-          runtime: agentRuntime,
+          runtime: { ...agentRuntime, artifacts: artifacts.sink },
           runId: this.runId,
           target: this.target,
           headed: this.options.headed,
