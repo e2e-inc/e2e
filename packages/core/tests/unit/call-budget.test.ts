@@ -13,6 +13,21 @@ describe('CallBudget.signal', () => {
     expect(budget.signal.reason).toMatchObject({ code: 'OPERATION_TIMEOUT' });
   });
 
+  it('aborts when check() finds the deadline already expired, before it throws', async () => {
+    const call = { signal: new AbortController().signal, timeoutMs: 1, origin: 'test' as const };
+    const budget = new CallBudget(call, 'tap');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    let aborted: boolean | undefined;
+    try {
+      budget.check();
+    } catch (cause) {
+      aborted = budget.signal.aborted;
+      expect(cause).toMatchObject({ code: 'OPERATION_TIMEOUT' });
+    }
+    expect(aborted).toBe(true);
+    expect(budget.signal.reason).toMatchObject({ code: 'OPERATION_TIMEOUT' });
+  });
+
   it('aborts with the call signal', () => {
     const controller = new AbortController();
     const budget = new CallBudget({ signal: controller.signal, timeoutMs: 5_000, origin: 'test' }, 'tap');

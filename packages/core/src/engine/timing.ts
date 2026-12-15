@@ -153,7 +153,8 @@ export class CallBudget {
   /** Throws once the call ended: its caller stopped waiting, and nothing more may reach the app. */
   check(): void {
     if (this.call.signal.aborted) throw this.aborted();
-    if (this.ended || this.deadline.expired()) throw this.timedOut();
+    if (this.ended) throw this.timedOut();
+    if (this.deadline.expired()) throw this.end();
   }
 
   /**
