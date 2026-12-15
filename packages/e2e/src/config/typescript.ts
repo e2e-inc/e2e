@@ -266,38 +266,50 @@ function applyEdits(code: string, edits: readonly TextEdit[]): string {
   return out;
 }
 
+/** 0-based line index of UTF-16 offset `offset` in `code`. */
+function lineIndexAt(code: string, offset: number): number {
+  let line = 0;
+  for (let index = code.indexOf('\n'); index !== -1 && index < offset; index = code.indexOf('\n', index + 1)) {
+    line += 1;
+  }
+  return line;
+}
+
 /** Whether `statement` is a directive prologue string literal such as `'use strict';`. */
 function isDirective(statement: OxcParser.Program['body'][number]): boolean {
   return statement.type === 'ExpressionStatement' && typeof statement.directive === 'string';
 }
 
 /**
- * Rewrites only the top-level helper imports oxc emitted for ES modules to
+ * Rewrites only the top-level helper imports oxc synthesized for ES modules to
  * point at e2e's own copy of `@oxc-project/runtime`, leaving string literals,
  * comments, and any `@oxc-project/runtime` imports the project wrote intact.
- * Oxc appends its synthetic default imports at the end of the leading import
- * block, so taking the last default import per specifier in that block targets
- * oxc's own import even if the file also imports the same helper.
+ * Oxc can emit prologue declarations (such as `var _jsxFileName` under
+ * `react-jsxdev`) before its helper imports, and every synthesized helper line
+ * has an empty source-map line while project-authored imports carry a mapping.
  */
-function withOwnEsmHelpers(file: string, code: string, helpers: Readonly<Record<string, string>>): string {
+function withOwnEsmHelpers(file: string, code: string, mappings: string, helpers: Readonly<Record<string, string>>): string {
   const needed = new Set(Object.values(helpers));
   if (needed.size === 0) return code;
   const { program } = oxcParser().parseSync(file, code, { lang: 'js', sourceType: 'module' });
-  const targets = new Map<string, { start: number; end: number }>();
+  const mappedLines = mappings.split(';');
+  const edits: TextEdit[] = [];
   for (const statement of program.body) {
-    if (isDirective(statement)) continue;
-    if (statement.type !== 'ImportDeclaration') break;
+    if (needed.size === 0) break;
     if (
+      statement.type === 'ImportDeclaration' &&
       needed.has(statement.source.value) &&
       statement.specifiers.length === 1 &&
-      statement.specifiers[0]?.type === 'ImportDefaultSpecifier'
+      statement.specifiers[0]?.type === 'ImportDefaultSpecifier' &&
+      (mappedLines[lineIndexAt(code, statement.start)] ?? '') === ''
     ) {
-      targets.set(statement.source.value, { start: statement.source.start, end: statement.source.end });
+      needed.delete(statement.source.value);
+      edits.push({
+        start: statement.source.start,
+        end: statement.source.end,
+        text: JSON.stringify(pathToFileURL(resolveHelperFile(statement.source.value)).href),
+      });
     }
-  }
-  const edits: TextEdit[] = [];
-  for (const [specifier, span] of targets) {
-    edits.push({ start: span.start, end: span.end, text: JSON.stringify(pathToFileURL(resolveHelperFile(specifier)).href) });
   }
   return applyEdits(code, edits);
 }
@@ -305,9 +317,10 @@ function withOwnEsmHelpers(file: string, code: string, helpers: Readonly<Record<
 /**
  * Compiled CommonJS as Node.js can run it, read from a single parse of oxc's
  * output:
- * - Rewrites only the leading `var _h = require("@oxc-project/runtime/...")`
- *   helper declarations oxc prepended after the directive prologue, leaving
- *   string literals, comments, and user requires intact.
+ * - Rewrites only the synthesized `var _h = require("@oxc-project/runtime/...")`
+ *   helper declarations oxc emitted (identified by their empty source-map line,
+ *   even when other generated declarations such as `var _computedKey = Symbol()`
+ *   precede them), leaving string literals, comments, and user requires intact.
  * - Oxc keeps a file whose only imports were type-only a module by printing
  *   `export {};`, even for CommonJS, where that statement is a syntax error
  *   and TypeScript emits nothing (still present in oxc 0.162.0,
@@ -327,15 +340,15 @@ function runnableCommonJs(
 ): { code: string; mappings: string } {
   const { program } = oxcParser().parseSync(file, code, { lang: 'js', sourceType: 'commonjs' });
   const needed = new Set(Object.values(helpers));
+  const mappedLines = mappings.split(';');
   const edits: TextEdit[] = [];
   let lastDirectiveEnd: number | undefined;
-  let scanningHelpers = needed.size > 0;
   for (const statement of program.body) {
     if (isDirective(statement)) {
       lastDirectiveEnd = statement.end;
       continue;
     }
-    if (scanningHelpers) {
+    if (needed.size > 0) {
       const declarator =
         statement.type === 'VariableDeclaration' && statement.kind === 'var' && statement.declarations.length === 1
           ? statement.declarations[0]
@@ -348,13 +361,16 @@ function runnableCommonJs(
         init.arguments.length === 1
           ? init.arguments[0]
           : undefined;
-      if (arg?.type === 'Literal' && typeof arg.value === 'string' && needed.has(arg.value)) {
+      if (
+        arg?.type === 'Literal' &&
+        typeof arg.value === 'string' &&
+        needed.has(arg.value) &&
+        (mappedLines[lineIndexAt(code, statement.start)] ?? '') === ''
+      ) {
         needed.delete(arg.value);
         edits.push({ start: arg.start, end: arg.end, text: JSON.stringify(resolveHelperFile(arg.value)) });
-        if (needed.size === 0) scanningHelpers = false;
         continue;
       }
-      scanningHelpers = false;
     }
     if (statement.type === 'ExportNamedDeclaration' && statement.declaration === null && statement.source === null && statement.specifiers.length === 0) {
       edits.push({ start: statement.start, end: statement.end, text: ' '.repeat(statement.end - statement.start) });
@@ -368,7 +384,6 @@ function runnableCommonJs(
   const line = program.hashbang === null ? 0 : 1;
   const lines = runnable.split('\n');
   lines.splice(line, 0, HOOKED_REQUIRE);
-  const mappedLines = mappings.split(';');
   mappedLines.splice(line, 0, '');
   return { code: lines.join('\n'), mappings: mappedLines.join(';') };
 }
@@ -454,7 +469,7 @@ export function compileTypeScript(file: string, source: string, kind: CompiledEx
   if (kind.format === 'commonjs') {
     ({ code, mappings } = runnableCommonJs(file, code, mappings, result.helpersUsed));
   } else {
-    code = withOwnEsmHelpers(file, code, result.helpersUsed);
+    code = withOwnEsmHelpers(file, code, mappings, result.helpersUsed);
   }
   // Absolute, so a frame names the file without the loader's query, whatever characters its name holds.
   const own = { version: 3 as const, mappings, names: result.map?.names ?? [], sources: [pathToFileURL(file).href] };

@@ -146,6 +146,32 @@ describe('compileTypeScript', () => {
     const compiled = compileTypeScript(path.join(dir, 'user-helper.ts'), userImport, KINDS['.ts']!, { experimentalDecorators: true });
     expect(compiled).toContain('import myDecorate from "@oxc-project/runtime/helpers/decorate";');
     expect(compiled).toMatch(/import _decorate from "file:\/\/.+decorate\.js";/);
+
+    // Under react-jsxdev, oxc emits `var _jsxFileName` before its helper import.
+    const jsxDev = [
+      'import myDecorate from "@oxc-project/runtime/helpers/decorate";',
+      'const track = (target: Function) => target;',
+      '@track class A {}',
+      'export const result = [<div />, myDecorate, A];',
+    ].join('\n');
+    const compiledJsxDev = compileTypeScript(path.join(dir, 'jsxdev-helper.tsx'), jsxDev, KINDS['.tsx']!, {
+      jsx: 'react-jsxdev',
+      experimentalDecorators: true,
+    });
+    expect(compiledJsxDev).toContain('import myDecorate from "@oxc-project/runtime/helpers/decorate";');
+    expect(compiledJsxDev).toMatch(/import _decorate from "file:\/\/.+decorate\.js";/);
+
+    // Computed-key class fields in CJS emit `var _computedKey = Symbol()` before helper requires.
+    const cjsComputedKey = [
+      'const holder = { key() { return "x"; }, make() { return class A { [this.key()]: string; }; } };',
+      'holder.make();',
+      'const track = (target: Function) => target;',
+      '@track class B {}',
+      'export = B.name;',
+    ].join('\n');
+    expect(run('computed-key.cts', cjsComputedKey, { experimentalDecorators: true, useDefineForClassFields: false })).toEqual({
+      value: 'B',
+    });
   });
 
   it('assigns rather than defines class fields for a target before ES2022', () => {
