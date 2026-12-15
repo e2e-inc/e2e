@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import {
@@ -651,22 +652,22 @@ test.describe('wizard', { serial: true }, () => {
       const file = `import { test } from 'e2e';
 
 test('blocks the event loop at once', { timeout: 1000 }, () => {
-  while (true) {}
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
 });
 
 test('blocks the event loop after a step', { timeout: 1000 }, async ({ app }) => {
   await app.open();
-  while (true) {}
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
 });
 
 test('runs after the blocked tests', async ({ app }) => {
   await app.open();
 });
 `;
-      const { outcome, project } = await runProjectWithConfigFile(
+      const { outcome, project } = await withAcceleratedClock(() => runProjectWithConfigFile(
         { 'tests/busy.e2e.ts': file },
         { appUrl: app.url, configSource: workerConfigSource(1, '\n  cleanupTimeout: 1000,') },
-      );
+      ));
       for (const title of ['blocks the event loop at once', 'blocks the event loop after a step']) {
         const blocked = resultByTitle(outcome, title);
         expect(blocked.status).toBe('timed-out');
@@ -695,15 +696,15 @@ test('fails, then blocks on retry', { retries: 1, timeout: 1000 }, () => {
     writeFileSync(${JSON.stringify(marker)}, '');
     throw new Error('first attempt fails');
   }
-  while (true) {}
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
 });
 
 test('runs after the blocked retry', async () => {});
 `;
-      const { outcome, project } = await runProjectWithConfigFile(
+      const { outcome, project } = await withAcceleratedClock(() => runProjectWithConfigFile(
         { 'tests/retry-hang.e2e.ts': file },
         { appUrl: app.url, configSource: workerConfigSource(1, '\n  cleanupTimeout: 1000,') },
-      );
+      ));
       const result = resultByTitle(outcome, 'fails, then blocks on retry');
       expect(result.status).toBe('timed-out');
       expect(result.attempts.map((attempt) => [attempt.index, attempt.status, attempt.error?.code])).toEqual([
@@ -762,17 +763,17 @@ test('times out and tears down slowly', { timeout: 1000 }, async ({ app }) => {
 test.describe('group', { serial: true }, () => {
   test('first member', async () => {});
   test('second member blocks', { timeout: 1000 }, () => {
-    while (true) {}
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
   });
   test('third member', async () => {});
 });
 
 test('outside the group', async () => {});
 `;
-      const { outcome, project } = await runProjectWithConfigFile(
+      const { outcome, project } = await withAcceleratedClock(() => runProjectWithConfigFile(
         { 'tests/serial-busy.e2e.ts': file },
         { appUrl: app.url, configSource: workerConfigSource(1, '\n  cleanupTimeout: 1000,') },
-      );
+      ));
       const group = outcome.report.run.serialGroups[0]!;
       expect(group.status).toBe('timed-out');
       expect(
@@ -1029,7 +1030,7 @@ import { test } from 'e2e';
 test('is running when it surfaces', async ({ app }) => {
   await app.open();
   writeFileSync(new URL('./running', import.meta.url), '');
-  await new Promise((resolve) => setTimeout(resolve, 2_000));
+  await new Promise(() => {});
 });
 `;
       const { outcome, project } = await runProjectWithConfigFile(
@@ -1130,7 +1131,7 @@ test('throws off the stack', async ({ app }) => {
   setTimeout(() => {
     throw new Error('boom-uncaught');
   });
-  await new Promise((resolve) => setTimeout(resolve, 300));
+  await new Promise(() => {});
 });
 
 test('never starts', async ({ app }) => {
@@ -1164,7 +1165,7 @@ test('never starts', async ({ app }) => {
 
 test.beforeAll(async () => {
   void Promise.reject(new Error('early'));
-  await new Promise((resolve) => setTimeout(resolve, 500));
+  await new Promise(() => {});
 });
 
 test('is on its way when it surfaces', async ({ app }) => {
@@ -1232,7 +1233,7 @@ test('${title}', async () => {
           .toSorted((a, b) => Date.parse(a.attempts[0]!.startedAt) - Date.parse(b.attempts[0]!.startedAt))
           .map((result) => result.titlePath.at(-1));
       const { outcome: first, project } = await runProjectWithConfigFile(
-        { 'tests/alpha.e2e.ts': sleeping('alpha', 0), 'tests/beta.e2e.ts': gated('beta', 'gamma', 900), 'tests/gamma.e2e.ts': gated('gamma', 'beta', 700) },
+        { 'tests/alpha.e2e.ts': sleeping('alpha', 0), 'tests/beta.e2e.ts': gated('beta', 'gamma', 150), 'tests/gamma.e2e.ts': gated('gamma', 'beta', 150) },
         { configSource: workerFakeConfigSource(1) },
       );
       // No history to learn from yet.
