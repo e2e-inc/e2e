@@ -1,12 +1,8 @@
 /**
- * Copy the maintained skills into the shared Claude, Codex, Cursor, GitHub
- * Copilot, and Devin plugin. Each skill's agents/openai.yaml and the plugin's assets belong
- * to the plugin; every other skill file, the license, every manifest's version
- * (the published runner pinned in the plugin lockfile), the Claude,
- * Cursor, Devin, and Agent Plugins manifests (from Codex's), and mcp.json,
- * which pins the MCP server's `npx` launcher to that version, are generated
- * here. `version-packages` runs it after `changeset version`. Use --check in
- * CI to report missing, stale, or removed generated files.
+ * Generate the plugin manifests from the Codex manifest and pin the MCP
+ * launchers to the CLI in the plugin lockfile. Claude caches installs by
+ * plugin version, so a skill or launcher update can ship without a CLI release.
+ * Use --check in CI to report missing, stale, or removed generated files.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -100,13 +96,11 @@ const runner = lock.packages['node_modules/e2e'];
 if (lock.packages[''].dependencies.e2e !== runner.version || !/^\d+\.\d+\.\d+$/.test(runner.version)) {
   problems.push('plugins/e2e/package-lock.json must pin the exact installed e2e version');
 }
-const versioned = { ...codexManifest, version: runner.version };
-generated.set(join(plugin, '.codex-plugin/plugin.json'), json(versioned));
 generated.set(join(plugin, 'package.json'), json({ name: 'e2e-plugin', private: true, dependencies: { e2e: runner.version } }));
 generated.set(
   join(plugin, '.claude-plugin/plugin.json'),
   json({
-    ...versioned,
+    ...codexManifest,
     description: `Write, run and debug tests. Installs e2e@${runner.version} in Claude's plugin cache and starts its MCP server. Asks before saving a telemetry ID, installing other tools or writing config, skills, tests or reports.`,
     userConfig: {
       telemetry: {
@@ -135,7 +129,7 @@ generated.set(
 generated.set(
   join(plugin, '.cursor-plugin/plugin.json'),
   json({
-    ...versioned,
+    ...codexManifest,
     interface: undefined,
     displayName: codexManifest.interface.displayName,
     logo: codexManifest.interface.logo,
@@ -147,18 +141,17 @@ generated.set(
   join(plugin, 'plugin.json'),
   json({
     $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
-    name: versioned.name,
-    version: versioned.version,
-    description: versioned.description,
-    author: versioned.author,
-    homepage: versioned.homepage,
-    repository: versioned.repository,
-    license: versioned.license,
-    keywords: versioned.keywords,
+    name: codexManifest.name,
+    version: codexManifest.version,
+    description: codexManifest.description,
+    author: codexManifest.author,
+    homepage: codexManifest.homepage,
+    repository: codexManifest.repository,
+    license: codexManifest.license,
+    keywords: codexManifest.keywords,
   }),
 );
 generated.set(join(plugin, 'LICENSE'), readFileSync(join(root, 'LICENSE')));
-// Pinned so the plugin's server runs the e2e release the plugin version matches.
 const server = { command: 'npx', args: ['-y', `e2e@${runner.version}`, 'mcp'] };
 // Devin's marketplace card (https://github.com/CognitionAI/devin-marketplace): a description
 // without a trailing period, a short one of 40 characters or fewer, a logo path inside the
@@ -166,13 +159,13 @@ const server = { command: 'npx', args: ['-y', `e2e@${runner.version}`, 'mcp'] };
 generated.set(
   join(plugin, '.devin-plugin/plugin.json'),
   json({
-    name: versioned.name,
-    version: versioned.version,
+    name: codexManifest.name,
+    version: codexManifest.version,
     displayName: codexManifest.interface.displayName,
-    description: versioned.description.replace(/\.$/, ''),
+    description: codexManifest.description.replace(/\.$/, ''),
     shortDescription: codexManifest.interface.shortDescription,
-    homepage: versioned.homepage,
-    repository: versioned.repository,
+    homepage: codexManifest.homepage,
+    repository: codexManifest.repository,
     logo: codexManifest.interface.logo.replace(/^\.\//, ''),
     keywords: ['Development Tools'],
     mcpServers: { e2e: server },

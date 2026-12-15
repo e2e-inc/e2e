@@ -90,8 +90,8 @@ subdirectory `plugins/e2e`, then start a new session. With the Devin CLI,
 run `devin plugins install --local ./plugins/e2e` from a clone of this
 repository.
 
-Start a new session after installing. The plugin's version follows e2e
-releases. Update it with `claude plugin marketplace update e2e` followed by
+Start a new session after installing. The plugin and CLI have separate
+versions. Update the plugin with `claude plugin marketplace update e2e` followed by
 `claude plugin update e2e@e2e`, or in Codex with
 `codex plugin marketplace upgrade e2e`, then start a new session. In
 Cursor, run the commands above again.
@@ -126,8 +126,8 @@ in `~/.config/e2e/telemetry.json`. Keep any existing opt-outs in place.
 
 In Codex, Cursor, GitHub Copilot and Devin, the
 plugin registers the e2e MCP server as `npx -y e2e@<version> mcp` (from
-`mcp.json`, or Devin's manifest), pinned to the e2e release the plugin version
-matches. Codex starts the plugin's server in the plugin's own directory, not the
+`mcp.json` or Devin's manifest) using the same CLI version as Claude Code.
+Codex starts the plugin's server in the plugin's own directory, not the
 project's, so the server finds no project config on its own. The agent opens
 a session by passing the config's absolute path,
 `open_session {config: "/path/to/project/e2e.config.ts"}`, or, in a project
@@ -155,10 +155,14 @@ Edit skill Markdown in the monorepo's `skills/` directory, then run
 `pnpm plugins:sync`. Commit the generated copies with the source changes.
 `pnpm plugins:check`, also part of `pnpm check` and CI, catches drift.
 
-Keep the plugin on the last published version during release preparation.
-After npm publication, run `npm install --package-lock-only --save-exact e2e@<version>`
-here, then `pnpm plugins:sync` at the repo root. Commit `package.json`,
-`package-lock.json` and the generated manifests and launchers together.
+For each plugin release, bump `version` in `.codex-plugin/plugin.json` and
+run `pnpm plugins:sync` at the repo root. Claude Code keeps the cached copy
+until the plugin version changes.
+
+To update the pinned CLI, wait for npm publication, then run
+`npm install --package-lock-only --save-exact e2e@<version>` here before
+releasing the plugin. Commit `package.json`, `package-lock.json` and the
+generated manifests and launchers together.
 
 The Codex manifest owns the plugin's metadata. The sync command generates
 the Claude and Cursor manifests from it, the root `plugin.json` that
