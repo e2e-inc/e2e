@@ -516,6 +516,8 @@ describe('--since-last-run', () => {
     const first = cli(project, ['run', '--since-last-run', '--reporter', 'list']);
     expect(first.output).toContain('REPORT_WRITE_FAILED');
     expect(first.exitCode).not.toBe(0);
+    // The runs below read another config, so they would not use what this run recorded.
+    expect(readRecord(project).settled).toEqual({});
     rmSync(reportPath, { recursive: true });
     const repaired = await run(project);
     expect(executed(repaired.report)).toEqual(['alpha', 'beta', 'gamma']);

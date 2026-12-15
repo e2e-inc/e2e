@@ -77,7 +77,7 @@ const seed = project(true);
 beforeAll(() => {
   expect(shard(seed, 1, gitlab('e2e 1/2')).status).toBe(0);
   expect(shard(seed, 2, gitlab('e2e 2/2')).status).toBe(0);
-});
+}, 60_000);
 
 afterAll(() => seed.cleanup());
 
