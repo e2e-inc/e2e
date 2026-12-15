@@ -20,7 +20,7 @@ export class AttemptTimeout {
   private current: number;
   /** What was left when the clock stopped; undefined while it runs. */
   private stoppedMs: number | undefined;
-  private timer: { stop(): void; check(): void } | undefined;
+  private timer: { stop(): void; check(): void; timeOut(): void } | undefined;
   /** Set once the race settled: passed, failed, or timed out with its work still running. */
   private ended = false;
 
@@ -47,7 +47,7 @@ export class AttemptTimeout {
   /** A blocking setup step can consume the budget before the timer gets a turn. */
   private expireIfDue(): boolean {
     if (this.timer === undefined || this.stoppedMs !== undefined || !this.budget.clock.expired()) return false;
-    this.timer.check();
+    this.timer.timeOut();
     return true;
   }
 
@@ -146,7 +146,7 @@ export class AttemptTimeout {
       timeOut();
       return true;
     };
-    const timer = { stop, check };
+    const timer = { stop, check, timeOut };
     const untimed = this.steps?.timedBy({ timeOutIfDue });
     const settled = new Promise<T>((resolve, reject) => {
       fail = reject;
