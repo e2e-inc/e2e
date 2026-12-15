@@ -15,7 +15,7 @@ metadata:
 
 Generate a project-local proof recipe at `.agents/skills/verify-<app>/` built on e2e, written for the next agent reading it cold mid-task.
 
-Read the sibling `e2e` skill first (`.agents/skills/e2e/SKILL.md` or `node_modules/e2e/skills/e2e/SKILL.md`) and link to it instead of restating e2e rules. Full version-matched e2e docs live in `node_modules/e2e/docs/`.
+Read the sibling `e2e` skill first (`.agents/skills/e2e/SKILL.md`, `.claude/skills/e2e/SKILL.md`, or `node_modules/e2e/skills/e2e/SKILL.md`) and link to it instead of restating e2e rules. Full version-matched e2e docs live in `node_modules/e2e/docs/`.
 
 ## 1. Inspect the repo first
 
@@ -32,7 +32,7 @@ If the checkout does not build or start as-is, fix or report that before generat
 
 Include YAML frontmatter (`name: verify-<app>` and a `description` naming the app, surface, and trigger). If `.claude/skills/` exists, add a relative symlink `.claude/skills/verify-<app>` -> `../../.agents/skills/verify-<app>`. Fill every section with concrete repo facts (zero placeholders):
 
-- **Read first:** pointer to `.agents/skills/e2e/SKILL.md`, `e2e.config.*`, and the `tests` glob.
+- **Read first:** pointer to the existing `e2e` skill path found during inspection (`.agents/skills/e2e/SKILL.md`, `.claude/skills/e2e/SKILL.md`, or `node_modules/e2e/skills/e2e/SKILL.md`), `e2e.config.*`, and the `tests` glob.
 - **Launch:** exact start/readiness path (`app.command` via `npx e2e run` / `open_session`, or manual dev command + readiness check), required ports/env/seeds.
 - **Doctor:** read-only health check: `npx e2e list` (validates config) + a model-free smoke test (`tests/smoke.e2e.ts`, create one if missing; for signed-in apps, consume a saved session so auth restore is checked too).
 - **Drive:** when to use live `e2e mcp` (`open_session`, `observe`, `run_code`, `locate`) vs scripted tests under `tests/`, naming credentials, sessions, and stable locator patterns.
