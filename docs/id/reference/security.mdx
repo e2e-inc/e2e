@@ -170,9 +170,11 @@ Observasi tidak menyertakan frame anak dari situs lain maupun frame `data:`.
 Engine browser membandingkan nama host tanpa daftar public suffix, sehingga
 domain hosting bersama seperti `vercel.app` dianggap satu situs. Pada target
 dengan `app.url` file (yang tidak memiliki site), hanya frame yang ditampilkan
-browser sebagai kosong atau `srcdoc` yang dibaca. Pemeriksaan juga memastikan
-URL frame tetap sesuai setelah dibaca, sehingga frame yang berpindah ke file
-lain tetap dikecualikan.
+browser sebagai kosong atau `srcdoc` yang dibaca, termasuk frame kosong yang
+ditulis halaman ke dalamnya (Firefox menampilkan frame itu pada URL halaman,
+sehingga di sana frame itu tidak disertakan). Pemeriksaan berlaku untuk dokumen
+yang dibaca engine dan untuk URL frame setelah pembacaan, sehingga frame yang
+berpindah ke file lain selama pembacaan tidak disertakan.
 
 ### Pengisian secret
 
@@ -297,6 +299,11 @@ bawaan maupun `acp()`. Setiap kunci ditampilkan sebagai `<secret:NAME>`.
 | Login yang ditemukan `codex()` di `auth.json` dalam `CODEX_HOME` agent, atau `.codex` di direktori home-nya | `codex.api-key`, `codex.id-token`, `codex.access-token`, `codex.refresh-token` |
 | Kunci API pada `DEFAULT_AUTH_REQUEST` eksplisit yang dikirim `codex()` ke adapter-nya | `codex.api-key` |
 | Kunci yang Anda daftarkan dengan [`registerProviderKey`](/executors#provider-keys) | Nama yang Anda berikan |
+
+Redaksi `WINDSURF_API_KEY` dan `GEMINI_API_KEY` tersedia mulai `e2e` 0.27.0.
+Mulai `@e2e-dev/acp` 0.1.6, mengonfigurasi `acp()` mendaftarkan kedua kunci itu
+pada instalasi `e2e` yang lebih lama dalam rentang peer yang didukung
+(`>=0.26.0 <1`).
 
 | Aturan | Rincian |
 | --- | --- |

@@ -983,6 +983,20 @@ hasil yang gagal memuat:
 | `appLog` | Log app. `step` pada setiap baris adalah `index` langkahnya, dan tidak ada sebelum langkah pertama. |
 | `artifacts` | File yang diambil |
 
+Pada `web()`, `appLog` mencatat exception yang tidak tertangkap, request yang
+gagal, dan respons HTTP 5xx sebagai error. Respons HTTP 4xx muncul sebagai
+peringatan. Log melewati respons 404 untuk `/favicon.ico` dan request yang
+dilaporkan browser sebagai dibatalkan (`net::ERR_ABORTED`,
+`NS_BINDING_ABORTED`, atau error yang memuat `cancelled`).
+
+Untuk keluaran console, `web()` menangkap pemanggilan `log`, `info`, `warn`,
+`error`, dan `assert` yang gagal. Method lain seperti `debug` dan setiap pesan
+console yang diawali `Failed to load resource:` dilewati.
+
+Pada `electron()`, string yang lebih dari 100 karakter di dalam objek atau array
+yang dicatat ditulis sebagai `…`, bukan 50 karakter pertama dan 49 karakter
+terakhirnya. Tersedia mulai `@e2e-dev/electron` 0.2.0.
+
 Tes dalam grup serial tidak memiliki `attempts` sendiri. Hasilnya ada di
 `run.serialGroups`, dengan satu anggota untuk setiap tes pada setiap
 percobaan. Percobaan ulang yang dihentikan oleh run atau tidak pernah mencapai
@@ -1000,7 +1014,9 @@ jq '.run.serialGroups[] | (.attempts | map(select(.cutRetry != true)) | last).me
 
 ### Beban sistem
 
-Tersedia mulai `e2e` 0.27.0. Saat tes berjalan, e2e mengambil sampel beban
+Tersedia mulai `e2e` 0.27.0.
+
+Saat tes berjalan, e2e mengambil sampel beban
 mesin. `run.systemLoad` menyimpan hasilnya dan tidak ada jika tidak ada sampel.
 Jika beban cukup tinggi untuk berisiko menyebabkan timeout dan tes flaky,
 `warning` menjelaskan risikonya; ringkasan terminal serta laporan Markdown

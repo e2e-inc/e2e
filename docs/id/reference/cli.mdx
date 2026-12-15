@@ -855,9 +855,6 @@ Nilainya opsional dan menyerap argumen berikutnya:
 `--trace tests/a.e2e.ts` membaca nama file sebagai mode lalu gagal. Tulis
 `--trace=<mode>` atau letakkan file tes sebelum flag.
 
-Flag `--artifacts <dir>` yang sudah dihapus akan gagal dan menyebutkan
-penggunaan `--output` sebagai gantinya.
-
 <a id="since-last-run" />
 
 `--since-last-run` melewati setiap tes yang sudah lulus terhadap working tree
@@ -985,6 +982,12 @@ dikonfigurasi dijalankan terakhir.
 untuk runner dan semua worker. Tabel langkah agent mencantumkan semua langkah
 agent berdasarkan urutan eksekusi: rincian waktu per fase, pemanggilan model,
 token, dan biaya jika dilaporkan oleh penyedia.
+
+Di mobile, bandingkan `mobile.wait.transition` dan `mobile.wait.stability`
+dengan `mobile.launch`, `mobile.snapshot`, `mobile.swipe`, dan input lain
+(`mobile.input`). Jumlah swipe mengukur perintah swipe yang dikirim.
+`mobile.relocate` mencakup snapshot yang dipakai untuk menemukan kontrol lagi,
+sehingga menambahkan baris-baris ini akan menghitung sebagian waktu dua kali.
 
 ```console
 $ npx e2e run --debug

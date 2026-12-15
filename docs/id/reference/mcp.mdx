@@ -67,6 +67,10 @@ Target yang dibuka sesi jika `open_session` tidak menyebutkannya.
 Menampilkan browser atau simulator jika didukung engine, untuk setiap sesi
 yang tidak mengatur `headed` di `open_session`.
 
+`--headless` sudah deprecated: opsi ini tidak melakukan apa pun karena sesi
+secara default headless, dan mencetak peringatan. Opsi ini dihapus paling cepat
+pada 1 April 2027.
+
 #### `--max-sessions`
 
 Jumlah sesi yang boleh terbuka bersamaan, dari 1 hingga 16. Pada
@@ -376,7 +380,9 @@ beserta namanya dan baris tempat error dilempar.
 #### `test_lines`
 
 Mengembalikan baris tes dari aksi sesi dan pernyataan [`run_code`](#run_code)
-yang berhasil, sesuai urutan. Tidak menerima argumen.
+yang berhasil, sesuai urutan. Tidak menerima argumen. Variabel lokal sebuah
+callback tidak menyembunyikan fixture yang dipakai di luarnya dalam isi tes
+draf.
 
 Setelah `open_session {test}`, baris-baris tersebut melanjutkan tes dari
 tempat tes berhenti. Setelah `open_session {attach}`, baris tersebut
@@ -624,6 +630,11 @@ open_session {engine: "@e2e-dev/web", app: {url: "http://localhost:3000"}}
 open_session {engine: {package: "@e2e-dev/mobile", options: {platform: "ios"}}, app: {bundleId: "com.example.app"}}
 open_session {engine: "@e2e-dev/desktop", app: {bundleId: "com.apple.calculator"}}
 ```
+
+Mulai `e2e` 0.27.0, instruksi server memberi tahu agent bahwa ia dapat membuka
+aplikasi desktop dengan cara ini, sehingga permintaan seperti "buka kalkulator"
+langsung sampai ke `e2e mcp` (lihat
+[Gunakan aplikasi desktop](/coding-agents#use-a-desktop-app)).
 
 Untuk memberikan opsi atau menyebut ekspor tertentu, tulis `engine` sebagai
 objek:

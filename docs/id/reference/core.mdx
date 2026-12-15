@@ -197,6 +197,11 @@ Tersedia mulai `@e2e-dev/core` 0.27.0.
 untuk `fill`, `app.basicAuth`, atau parameter agent. Pemanggilan langkah
 dengan nama yang tidak diberikan ke `launch` melempar `SECRET_UNAVAILABLE`.
 
+Setiap context menyamarkan nilai yang dikembalikan provider secret pada launch
+itu. Setiap nilai berbeda tetap berada di set bersama sampai context terakhir
+ditutup, sehingga launch yang berjalan lama dapat mengumpulkan nilai saat
+provider merotasinya.
+
 ```ts
 import { secrets } from '@e2e-dev/core';
 
@@ -278,13 +283,15 @@ pada browser.
 | `set(storage)` | `Promise<void>` |
 | `clear()` | `Promise<void>` |
 
-`set` mengganti seluruh penyimpanan dengan data dari `get()`, sedangkan
-`clear` mengosongkannya. Buka kembali app dengan `app.open()` setelahnya.
+`set` menutup app jika sedang berjalan dan mengganti seluruh penyimpanan dengan
+data dari `get()`, sedangkan `clear` menutupnya dan mengosongkan penyimpanan.
+App tetap tertutup: buka kembali dengan `app.open()`.
 Blob berisi kredensial dalam teks biasa: jangan masukkan ke log atau kontrol
 versi. Saat dipulihkan dalam proses yang sama, objek `Blob` yang sama dari
-`get()` membuat nilai secret yang diketahui context pembaca disamarkan.
-Context dengan engine, versi engine, atau app lain akan mendapat
-`SESSION_MISMATCH`; data kedaluwarsa menghasilkan `SESSION_EXPIRED`. Salinan
+`get()` membuat nilai secret milik context pembaca disamarkan, dan ditolak
+dengan `SESSION_MISMATCH` oleh context dengan engine, versi engine, atau app
+lain, serta dengan `SESSION_EXPIRED` setelah penyimpanan yang dimuatnya
+kedaluwarsa. Salinan
 (`blob.slice()`, `new Blob([blob])`) atau byte yang dimuat dari disk tidak
 membawa informasi ini, sehingga atur secret pada context pemulih. Blob tanpa
 data dari engine menghasilkan `SESSION_INVALID`. Pada `web()`, error itu
@@ -304,6 +311,12 @@ await using next = await launch(web(), { app, storage });
 Membuka context lain pada worker yang sama dengan penyimpanan terpisah:
 pengguna kedua. Beberapa context dapat terbuka sekaligus jika engine
 mendukungnya.
+
+Saat membuka context secara paralel, gunakan `Promise.allSettled` dan tutup
+`value` dari setiap hasil yang berhasil, meskipun pemanggilan lain gagal.
+Dengan `Promise.all`, satu penolakan dapat membuat Anda kehilangan handle ke
+context yang sudah terbuka. Context itu menjaga worker dan file sementara tetap
+hidup.
 
 ```ts
 await using second = await context.create({ storage, signal: AbortSignal.timeout(60_000) });
