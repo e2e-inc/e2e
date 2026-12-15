@@ -72,7 +72,6 @@ $ npx e2e --version
 | [`e2e login`](#e2e-login) | Login ke langganan model |
 | [`e2e logout`](#e2e-logout) | Menghapus login yang tersimpan |
 | [`e2e models`](#e2e-models) | Menampilkan model dari login yang tersimpan |
-| [`e2e guide`](#e2e-guide) | Menampilkan skill agent |
 | [`e2e mcp`](#e2e-mcp) | Menyediakan sesi aktif melalui MCP |
 | [`e2e run`](#e2e-run) | Menjalankan tes |
 | [`e2e explore`](#e2e-explore) | Menjelajahi aplikasi untuk mencapai tujuan |
@@ -115,7 +114,8 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 | `-y`, `--yes` | Melewati prompt. Jawaban yang tidak diberikan sebagai flag menggunakan nilai default: engine Web, Vercel AI Gateway, konfigurasi skill dan MCP di kedua lokasi, tanpa pipeline CI, dan tanpa instalasi. |
 | `--example [name]` | Memulai dari aplikasi contoh: `with-vite`, `with-next`, `with-astro`, `with-angular`, `with-expo`, `with-swiftui`, `with-compose`, `with-kotlin-multiplatform`, `with-flutter`, `with-maui`, atau `with-electron`. Awalan `with-` bersifat opsional. Jika nama tidak diberikan, daftar pilihan akan ditampilkan. Lihat [Memulai dari aplikasi contoh](#starting-from-an-example). |
 | `--engine <ids>` | Engine untuk konfigurasi baru: `web`, `mobile`, `electron`, atau `desktop`. Pisahkan dengan koma atau ulangi flag; `web,mobile` membuat target untuk masing-masing engine. Default: ditanyakan. |
-| `--gateway <id>` | Gateway model untuk langkah agent dalam konfigurasi baru: `vercel`, `openrouter`, `openai-compatible`, `chatgpt`, `copilot`, `opencode-console`, `grok`, atau `none`. Default: ditanyakan. |
+| `--gateway <id>` | Gateway model untuk langkah agent dalam konfigurasi baru: `vercel`, `openrouter`, `openai-compatible`, `claude-code`, `codex`, `chatgpt`, `copilot`, `opencode-console`, `grok`, atau `none`. `claude-code` dan `codex` menulis [coding agent](/subscriptions#use-your-coding-agent) sebagai `executor`, dan tersedia mulai `e2e` 0.27.0. Default: ditanyakan. |
+| `--model <id>` | Id model untuk gateway, seperti `anthropic/claude-sonnet-5`. Diabaikan untuk `claude-code` dan `codex`. Default: dipilih dari daftar yang dapat dicari berisi model yang dilayani `vercel` atau `openrouter`; jika tidak, model bawaan gateway, juga dengan `--yes`. Tersedia mulai `e2e` 0.27.0. |
 | `--endpoint <url>` | URL dasar untuk `--gateway openai-compatible` dan otomatis mengaktifkan gateway tersebut. Gunakan HTTPS atau HTTP pada host loopback. Default: ditanyakan; `http://127.0.0.1:11434/v1` jika memakai `--yes`. |
 | `--skills <dirs>` | Lokasi untuk memasang skill agent: `.agents/skills`, `.claude/skills`, atau `none`. `.agents/skills` juga menambahkan baris skill ke `AGENTS.md`, sedangkan `.claude/skills` menambahkannya ke `CLAUDE.md`; `none` membiarkan kedua file tetap seperti semula. Pisahkan dengan koma atau ulangi flag. Default: ditanyakan. |
 | `--mcp <files>` | Lokasi untuk mendaftarkan server MCP: `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml`, atau `none`. Pisahkan dengan koma atau ulangi flag. Default: ditanyakan. |
@@ -123,8 +123,9 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 | `--install`, `--no-install` | Apakah dependensi akan dipasang. Default: ditanyakan; `--no-install` jika memakai `--yes`. |
 
 - Flag menjawab pertanyaan terkait dan melewati prompt tersebut.
-- `--engine`, `--gateway`, dan `--endpoint` hanya berlaku untuk konfigurasi
-  baru. Jika digunakan bersama `--example`, penggunaannya dianggap keliru.
+- `--engine`, `--gateway`, `--endpoint`, dan `--model` hanya berlaku untuk
+  konfigurasi baru. Jika digunakan bersama `--example`, penggunaannya dianggap
+  keliru.
 
 | Kode keluar | Kondisi |
 | --- | --- |
@@ -141,21 +142,26 @@ bunx e2e init --yes --gateway openrouter --skills .agents/skills --mcp .mcp.json
 
 Untuk proyek baru, wizard akan menanyakan hal-hal berikut:
 
-- **Engine.** Pilih setidaknya satu. **Web** (Playwright, pilihan
-  default) menambahkan `@e2e-dev/web`. **Mobile (iOS/Android)** menambahkan
+- **Engine.** Pilih setidaknya satu. **Web** (bawaan) menambahkan
+  `@e2e-dev/web`. **Mobile** menambahkan
   `@e2e-dev/mobile`, memilih iOS secara default di macOS dan Android di sistem
   lain, lalu membuka Settings. **Electron** menambahkan `@e2e-dev/electron`
   dan target dengan `app.appPath` yang menunjuk ke direktori proyek.
-  **Desktop (macOS)** menambahkan `@e2e-dev/desktop` dan membuka Calculator;
+  **Desktop** menambahkan `@e2e-dev/desktop` dan membuka Calculator;
   di luar macOS, `init` memberi tahu bahwa target tersebut tidak dapat
   dijalankan.
-- **Penyedia model atau langganan untuk langkah agent:** Vercel AI Gateway,
-  OpenRouter, endpoint yang kompatibel dengan OpenAI atau endpoint lokal,
-  ChatGPT, GitHub Copilot, OpenCode Console, SuperGrok, atau **Skip for now**
-  (untuk tes yang hanya menggunakan locator). Wizard tidak meminta kunci API.
-  Pengguna langganan dapat login nanti dengan [`e2e login`](#e2e-login).
-  Lihat [Model](/models) dan [Langganan](/subscriptions).
-- **Lokasi pemasangan skill agent** (lihat [e2e guide](#e2e-guide)).
+- **Siapa yang menjalankan langkah agent:** Vercel AI Gateway, OpenRouter,
+  endpoint yang kompatibel dengan OpenAI atau endpoint lokal, Claude Code,
+  Codex, ChatGPT, GitHub Copilot, OpenCode Console, SuperGrok, atau
+  **Skip for now** (untuk tes yang hanya menggunakan locator). Wizard tidak
+  meminta kunci API. Pengguna langganan dapat login nanti dengan
+  [`e2e login`](#e2e-login), pengguna Claude Code dan Codex dengan `claude`
+  atau `codex login`. Lihat [Model](/models) dan
+  [Langganan](/subscriptions).
+- **Modelnya,** untuk Vercel AI Gateway dan OpenRouter: daftar yang dapat dicari
+  berisi model yang menerima tool call dan gambar. Penyedia model lain memakai
+  model bawaannya; Claude Code dan Codex memilih sendiri.
+- **Lokasi pemasangan skill agent** (lihat [Coding agent](/coding-agents)).
   `.agents/skills/` digunakan oleh Codex, Cursor, Copilot, Gemini CLI, OpenCode,
   dan Zed; `.claude/skills/` digunakan oleh Claude Code. Keduanya sudah dipilih.
 - **Lokasi pendaftaran [server MCP](/reference/mcp).** `.mcp.json` untuk
@@ -169,6 +175,13 @@ Untuk proyek baru, wizard akan menanyakan hal-hal berikut:
 
 Pada aplikasi Next.js atau Vite, target web akan menjalankan aplikasi.
 Lihat [Aplikasi Next.js](#nextjs-apps) dan [Aplikasi Vite](#vite-apps).
+
+Kedua pertanyaan model membaca jaringan: daftar penyedia dari
+`raw.githubusercontent.com`, sehingga penyedia yang ditambahkan setelah rilis
+Anda tetap ditawarkan, dan daftar model dari `ai-gateway.vercel.sh` atau
+`openrouter.ai`. Saat offline atau di balik firewall, wizard menawarkan
+penyedia yang disertakannya dan menulis model bawaan. `--gateway` melewati
+bacaan pertama, `--model` yang kedua, dan `--yes` keduanya.
 
 Setelah Anda mengonfirmasi perubahan file, wizard akan menanyakan apakah
 dependensi yang dipilih perlu dipasang. Penginstal mengikuti field
@@ -186,7 +199,7 @@ pilihan terakhir. Proses instalasi dapat mengubah lockfile, termasuk di CI.
 | `tests/e2e-fixtures.ts` | Hanya dibuat bersama konfigurasi baru. Memanggil [`createTest(config)`](/reference/test#createtest) pada `../e2e.config.js` lalu mengekspor `test`, `describe`, `beforeEach`, `afterEach`, `beforeAll`, dan `afterAll` dengan tipe dari target dan service konfigurasi. Tersedia mulai `e2e` 0.27.0. |
 | `tests/example.e2e.ts` | Hanya dibuat bersama konfigurasi baru. Mengimpor `test` dari `./e2e-fixtures.js` dan `expect` dari `e2e`. Berisi tes pembuka aplikasi yang berhasil pada halaman apa pun, serta tes agent yang dikomentari. Untuk pengaturan perangkat, isinya berupa pemeriksaan Settings; untuk desktop, pemeriksaan Calculator. Jika beberapa engine dipilih, satu file dibuat untuk tiap engine, misalnya `tests/web.e2e.ts` dan `tests/electron.e2e.ts`. Setiap tes menetapkan `platforms` ke platform targetnya sendiri agar target lain melewatinya. |
 | `.gitignore` | Menambahkan `node_modules/`, `.e2e/results/`, `.e2e/cache/`, `.e2e/sessions/`, `.e2e/report.json`, `.e2e/ai-trace.json`, `.e2e/timings.json`, `.e2e/junit.xml`, `.e2e/summary.md`, `.e2e/ctrf.json`, `.e2e/logs/`, dan `.e2e/videos/`. Cache hanya disertakan dalam commit jika dipilih; lihat [menyertakan cache pemutaran ulang dalam commit](/cache#commit-the-replay-cache). |
-| `.agents/skills/e2e/`, `.claude/skills/e2e/` | `SKILL.md` dan satu file `references/<topic>.md` untuk tiap topik `e2e guide`. Jika keduanya dipilih, direktori Claude Code menjadi symlink relatif (`../../.agents/skills/e2e`) ke salinan tersebut. |
+| `.agents/skills/e2e/`, `.claude/skills/e2e/` | `SKILL.md`, yang menunjuk ke dokumentasi bawaan di `node_modules/e2e/docs/`. Jika keduanya dipilih, direktori Claude Code menjadi symlink relatif (`../../.agents/skills/e2e`) ke salinan tersebut. |
 | `AGENTS.md`, `CLAUDE.md` | Menambahkan baris `End-to-end tests use e2e; read .agents/skills/e2e/SKILL.md before writing or running one.` ke `AGENTS.md` jika skill dipasang di `.agents/skills/`, dan baris yang sama dengan `.claude/skills/e2e/SKILL.md` ke `CLAUDE.md` jika dipasang di `.claude/skills/`. File dibuat jika belum ada; isi file yang sudah ada selain baris tersebut tidak diubah. Keduanya tidak disentuh jika menggunakan `--skills none`. |
 | `.mcp.json`, `.cursor/mcp.json`, `.codex/config.toml` | Mendaftarkan `e2e mcp` menggunakan pengelola paket proyek (`npx e2e mcp`, `pnpm exec e2e mcp`, `yarn exec e2e mcp`, `bunx e2e mcp`) tanpa mengubah server lain. |
 | `.github/workflows/e2e.yml`, `.gitlab-ci.yml` | Dibuat jika menggunakan `--ci`: satu job untuk tiap platform tempat target dijalankan. Juga dapat dibuat di root repositori untuk proyek di dalam subfolder. Lihat [Pipeline CI](#ci-pipeline). |
@@ -397,6 +410,77 @@ permissions:
   lalu jalankan `pnpm install --force` agar nama tautan berubah menjadi
   `e2e`. Kedua perintah tersebut mempertahankan tautan pnpm.
 
+<a id="plugins-and-skill-registries" />
+
+##### Plugin dan registri skill
+
+Plugin e2e memasang skill `e2e` dan `create-verification-skill` di berbagai
+proyek. Claude Code memasang CLI e2e yang dipatok di cache plugin-nya.
+Dependensi proyek Anda tidak berubah. Claude Code, Codex, dan Grok Build memakai
+repositori e2e sebagai marketplace. Cursor memuat plugin dari folder plugin
+lokalnya.
+
+<CodeGroup>
+```bash Claude
+claude plugin marketplace add e2e-inc/e2e
+claude plugin install e2e@e2e
+```
+
+```bash Codex
+codex plugin marketplace add e2e-inc/e2e
+codex plugin add e2e@e2e
+```
+
+```bash Cursor
+repo=$(mktemp -d)
+git clone --depth 1 https://github.com/e2e-inc/e2e "$repo"
+mkdir -p ~/.cursor/plugins/local
+rm -rf ~/.cursor/plugins/local/e2e
+cp -R "$repo/plugins/e2e" ~/.cursor/plugins/local/
+```
+</CodeGroup>
+
+- Mulai sesi baru setelah memasang. Di Cursor, jalankan **Developer: Reload
+  Window**.
+- Di Cursor Teams dan Enterprise, plugin lokal memerlukan pengaturan admin
+  **Allow Local Plugin Imports**, atau admin mengimpor `e2e-inc/e2e` sebagai
+  marketplace tim.
+- Panggil `create-verification-skill` dengan nama plugin:
+  `/e2e:create-verification-skill` di Claude Code,
+  `$e2e:create-verification-skill` di Codex, dan `/create-verification-skill`
+  di Cursor.
+- Plugin juga menambahkan [server MCP](/reference/mcp#setup).
+
+Plugin dan CLI memiliki versi terpisah. Untuk memperbarui plugin, jalankan
+perintah berikut lalu mulai sesi baru. Di Cursor, jalankan ulang perintah
+instalasi.
+
+<CodeGroup>
+```bash Claude
+claude plugin marketplace update e2e
+claude plugin update e2e@e2e
+```
+
+```bash Codex
+codex plugin marketplace upgrade e2e
+```
+</CodeGroup>
+
+Skill juga diterbitkan di [ClawHub](https://clawhub.ai/) dengan nama `@e2e`,
+untuk OpenClaw. Hermes Agent membaca repositori sebagai tap:
+
+<CodeGroup>
+```bash OpenClaw
+openclaw skills install @e2e/e2e
+openclaw skills install @e2e/create-verification-skill
+```
+
+```bash Hermes
+hermes skills tap add e2e-inc/e2e
+hermes skills install e2e-inc/e2e/e2e
+```
+</CodeGroup>
+
 ##### Menjalankan ulang init
 
 - Konfigurasi dan file tes yang sudah ada tetap sama persis byte demi byte.
@@ -579,122 +663,6 @@ dapat menggunakan model yang tercantum.
 | 2 | Penyedia tidak dikenal. |
 
 Lihat [Memilih model](/subscriptions#pick-a-model).
-
-#### `e2e guide`
-
-Menampilkan skill yang dipasang oleh `init`; perintah `npx skills add
-e2e-inc/e2e` memasang skill yang sama. Lihat [Coding agent](/coding-agents).
-
-<CodeGroup>
-```bash npm
-npx e2e guide            # the overview
-npx e2e guide setup      # one topic
-```
-
-```bash pnpm
-pnpm exec e2e guide            # the overview
-pnpm exec e2e guide setup      # one topic
-```
-
-```bash bun
-bunx e2e guide            # the overview
-bunx e2e guide setup      # one topic
-```
-</CodeGroup>
-
-| Opsi | Deskripsi |
-| --- | --- |
-| `[topic]` | Salah satu dari `setup`, `writing-tests`, `agent`, `running`, `explore`, `debugging`, `mcp`, atau `bug-bash`. Default: ikhtisar. Topik yang tidak dikenal membuat perintah keluar dengan kode 2 dan menyebutkan topik yang valid. |
-
-Panduan ditulis ke stdout dan satu baris yang menyebut versinya ditulis ke
-stderr. Versi yang digunakan bergantung pada proyek:
-
-| Kondisi proyek | Isi yang ditampilkan `guide` |
-| --- | --- |
-| memiliki versi e2e terpasang yang berbeda dari CLI yang dijalankan | Panduan dan topik dari versi yang terpasang |
-| memiliki versi yang dipasang sebelum panduan tersedia | Panduan dari CLI, dengan keterangan bahwa versi terpasang tidak menyertakan panduan |
-| menyatakan versi atau rentang yang tidak mencakup CLI, tanpa versi terpasang | Panduan dari CLI dan perintah untuk menampilkan panduan milik proyek |
-| memiliki versi terpasang yang tidak termasuk dalam rentang `package.json` | Panduan dari CLI jika rentangnya mencakup versi CLI; jika tidak, panduan dari versi terpasang, disertai petunjuk untuk memasang ulang |
-
-Rentang dibaca dengan cara yang sama seperti npm. Dist-tag, tautan workspace,
-atau alias tidak menyebutkan versi, sehingga baris tersebut tidak menambahkan
-informasi. Jika menggunakan rentang, pasang dependensi terlebih dahulu:
-lockfile akan menentukan rilis yang dipilih, dan `npx "e2e@^0.23.0" guide`
-menampilkan versi terbaru dalam rentang itu.
-
-```text
-Guide for e2e 0.24.0, but package.json declares e2e 0.23.0 and no installed copy was found. For the matching guide, run `npm install` and then `npm exec -- e2e guide`, or run `npx e2e@0.23.0 guide`.
-```
-
-<a id="plugins-and-skill-registries" />
-
-##### Plugin dan registri skill
-
-Plugin e2e memasang skill `e2e`, `create-verification-skill`,
-`migrate-to-e2e`, dan `desktop-computer-use` di berbagai proyek, bukan paket npm. Repositori e2e
-merupakan marketplace plugin untuk Claude Code dan Codex, serta Grok Build
-yang membaca file Claude Code. Cursor memuat plugin dari folder plugin lokal.
-
-<CodeGroup>
-```bash Claude
-claude plugin marketplace add e2e-inc/e2e
-claude plugin install e2e@e2e
-```
-
-```bash Codex
-codex plugin marketplace add e2e-inc/e2e
-codex plugin add e2e@e2e
-```
-
-```bash Cursor
-repo=$(mktemp -d)
-git clone --depth 1 https://github.com/e2e-inc/e2e "$repo"
-mkdir -p ~/.cursor/plugins/local
-rm -rf ~/.cursor/plugins/local/e2e
-cp -R "$repo/plugins/e2e" ~/.cursor/plugins/local/
-```
-</CodeGroup>
-
-- Mulai sesi baru setelah pemasangan. Di Cursor, jalankan **Developer: Reload
-  Window**.
-- Di Cursor Teams dan Enterprise, plugin lokal memerlukan pengaturan admin
-  **Allow Local Plugin Imports**, atau admin dapat mengimpor `e2e-inc/e2e`
-  sebagai marketplace tim.
-- Jalankan dua skill lainnya menggunakan nama plugin: `/e2e:<skill>` di
-  Claude Code, `$e2e:<skill>` di Codex, dan `/<skill>` di Cursor.
-- Plugin juga menambahkan [server MCP](/reference/mcp#setup).
-
-Versi plugin mengikuti rilis e2e. Untuk memperbaruinya, jalankan perintah
-berikut lalu mulai sesi baru. Di Cursor, jalankan kembali perintah
-pemasangannya.
-
-<CodeGroup>
-```bash Claude
-claude plugin marketplace update e2e
-claude plugin update e2e@e2e
-```
-
-```bash Codex
-codex plugin marketplace upgrade e2e
-```
-</CodeGroup>
-
-Ketiga skill juga diterbitkan di [ClawHub](https://clawhub.ai/) dengan nama
-`@e2e` untuk OpenClaw. Hermes Agent membaca repositori sebagai tap:
-
-<CodeGroup>
-```bash OpenClaw
-openclaw skills install @e2e/e2e
-openclaw skills install @e2e/create-verification-skill
-openclaw skills install @e2e/migrate-to-e2e
-openclaw skills install @e2e/desktop-computer-use
-```
-
-```bash Hermes
-hermes skills tap add e2e-inc/e2e
-hermes skills install e2e-inc/e2e/e2e
-```
-</CodeGroup>
 
 #### `e2e mcp`
 
@@ -1235,7 +1203,7 @@ dijalankan:
 ```text
  ❯ |web| tests/checkout.e2e.ts 0/1
    └── pays with a card (k3f9)
-       ✓ app.open "/checkout" 412ms
+       ✓ screen.navigate "/checkout" 412ms
        ⏸ step 2  locator.fill "getByLabel("Email")"  tests/checkout.e2e.ts:9
 
  Test Files  0 passed (1)
@@ -1312,7 +1280,7 @@ bunx e2e run --step next
 </CodeGroup>
 
 ```text
-✓ app.open "/checkout" 124ms
+✓ screen.navigate "/checkout" 124ms
 Paused (k3f9) before step 2 of pays with a card [web]:
   locator.fill "getByLabel("Email")" (tests/checkout.e2e.ts:9)
 Screen:
@@ -1517,7 +1485,7 @@ bunx e2e list --since-last-run
 | Option | Description |
 | --- | --- |
 | `[files...]` | Sama seperti pada [`run`](#positional-arguments). |
-| `--config`, `--target`, `--tag`, `--tag-mode`, `--exclude-tag`, `--grep`, `--grep-invert`, `--changed-since`, `--since-last-run`, `--last-failed`, `--shard`, `--pass-with-no-tests` | Sama seperti pada [`run`](#flags). `--last-failed` membaca `report.json` di bawah [`output`](/reference/config#output) konfigurasi. [Filter tes](/filters) yang dikonfigurasi berjalan seperti pada `run`, dan baris output-nya dikirim ke stderr. |
+| `--config`, `--target`, `--tag`, `--tag-mode`, `--exclude-tag`, `--grep`, `--grep-invert`, `--changed-since`, `--since-last-run`, `--last-failed`, `--shard`, `--pass-with-no-tests` | Sama seperti pada [`run`](#flags). `--last-failed` membaca `report.json` di bawah [`output`](/reference/config#output) konfigurasi. Dengan `--changed-since`, [filter tes](/filters) berjalan seperti pada `run`, dan baris output-nya dikirim ke stderr. [`--since-last-run`](#since-last-run) tidak memanggil filter yang dikonfigurasi. |
 | `--reporter <id>` | `list` atau `json`. Default: `list`. |
 
 | Reporter | Output |

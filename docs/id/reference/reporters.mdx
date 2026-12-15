@@ -242,8 +242,8 @@ reporters: ['list', 'ctrf'],
   penyimpanan artefak, lalu path dari root proyek (`$CI_PROJECT_DIR` jika
   diatur). File di luar root dan semua unduhan tidak disertakan. Tes dalam
   grup serial hanya mencantumkan filenya sendiri beserta file milik grup yang
-  tidak dimiliki satu tes tertentu, misalnya videonya. Video sesi kedua yang
-  dibuka tes dengan `launch()` dihitung sebagai milik grup. File dari
+  tidak dimiliki satu tes tertentu, misalnya videonya. Video context yang
+  dibuat tes dengan `context.create()` dihitung sebagai milik grup. File dari
   percobaan ulang yang dihentikan, atau dari percobaan grup yang tidak
   menjalankan tes, hanya ada di `report.json`.
 - Setiap teks yang disalin dari laporan kembali melewati penyamaran secret
@@ -577,7 +577,8 @@ sendiri. Reporter `json` tidak menyertakannya.
   memiliki `run.shard`. `run.merge`-nya memuat `shardDurationMs`, jumlah
   durasi shard sumber, dan `shards` dalam urutan indeks menaik. Setiap entri
   berisi `index`, `id`, `status`, `exitCode`, dan `configDigest` shard sumber,
-  serta `ci`, `changes`, dan `filters` jika shard tersebut memilikinya.
+  serta `ci`, `changes`, `filters`, dan [`systemLoad`](#system-load) jika shard
+  tersebut memilikinya.
   `run.ci` milik laporan gabungan adalah run CI dari job yang menjalankan
   `e2e merge-reports`, dan tidak ada jika job itu berjalan di luar CI.
 - Percobaan mencantumkan indeks sumber `shard`-nya. Hasil tes mencantumkan
@@ -726,7 +727,8 @@ type RunEventFact =
   interval yang selesai saat semua worker berjalan ditahan. `heldSince`
   adalah waktu mulai interval saat ini dalam milidetik Unix, atau `null`
   jika tidak ada interval terbuka.
-- `durationMs` pada `run-finished` sama dengan `run.durationMs` dalam laporan.
+- `durationMs` dan [`systemLoad`](#system-load) pada `run-finished` sama dengan
+  `run.durationMs` dan `run.systemLoad` dalam laporan.
 - `test-finished` membawa catatan hasil lengkap, termasuk artefak dari setiap
   percobaan.
 - `explore` hanya muncul dalam run `e2e explore`, dengan jenis event

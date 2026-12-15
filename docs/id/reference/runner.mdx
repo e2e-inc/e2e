@@ -68,11 +68,13 @@ process.exitCode = result.exitCode;
 | `cwd` | `'apps/web'` | `string` | direktori kerja saat ini |
 | `config` | `'e2e.ci.config.ts'` | `string \| E2EConfig` | discovered `e2e.config.ts` |
 | `files` | `['tests/signup.e2e.ts:12']` | `readonly string[]` | suite yang dikonfigurasi |
-| `changedSince` | `'origin/main'` | `string` | - |
-| `sinceLastRun` | `true` | `boolean` | - |
+| `targets`, `tags`, `grep`, dan [opsi `list`](#list) lainnya | `{ grep: [/checkout/] }` | seperti pada `list` | - |
 | `interruptSignal` | `controller.signal` | `AbortSignal` | - |
 | `onEvent` | `(event) => {}` | `RunEventSink` | - |
 
+- `run` memilih tes dengan setiap [opsi `list`](#list), dengan nama dan makna
+  yang sama. Opsi selain `files`, `changedSince`, dan `sinceLastRun` tersedia
+  mulai `e2e` 0.27.0.
 - `files` menerima path, glob, nama tanpa path, atau `file:line`.
 - `changedSince` berfungsi seperti [`--changed-since`](/filters).
 - `sinceLastRun` berfungsi seperti [`--since-last-run`](/reference/cli#since-last-run).

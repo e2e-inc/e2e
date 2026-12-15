@@ -50,7 +50,10 @@ mesin yang tidak dapat digunakan untuk login oleh siapa pun.
 - Model `e2e/oauth/*` dan `e2e models` membacanya sebagai pengganti
   `$XDG_CONFIG_HOME/e2e/oauth.json`.
 - `e2e login` dan `e2e logout` menolak untuk mengubahnya.
-- Token yang diperbarui tidak ditulis kembali.
+- Token yang diperbarui tidak ditulis kembali. Mulai `e2e` 0.27.0, setiap model
+  dalam satu proses berbagi token itu; rilis sebelumnya memperbarui token per
+  model, sehingga model kedua dapat mengirim token yang sudah dirotasi oleh
+  model pertama.
 
 #### `OPENCODE_API_KEY`
 
@@ -196,6 +199,11 @@ berakhir:
 | `HOME`, `USERPROFILE` | `HOME=/home/ada` | value | Lokasi login eas-cli yang digunakan `expoSimulators()` jika `EXPO_TOKEN` tidak disetel: `USERPROFILE` di Windows, `HOME` di sistem lain, atau direktori home pengguna OS jika keduanya tidak disetel |
 | `LIMRUN_API_KEY` | `LIMRUN_API_KEY=<key>` | value | Kunci API yang digunakan `limrun()` dari `@e2e-dev/limrun` untuk menyewa perangkat. Jika tidak disetel, lease gagal dengan `INVALID_CONFIG`. Lihat [Limrun](/integrations/limrun) |
 | `LIMRUN_BASE_URL` | `LIMRUN_BASE_URL=<url>` | value | Host API Limrun. Nilai bawaan `https://api.limrun.com` |
+| `ARGENT_CLOUD_API_KEY` | `ARGENT_CLOUD_API_KEY=<key>` | value | Kunci API yang digunakan `argent()` dari `@e2e-dev/argent-cloud` untuk menyewa mesin. Jika tidak disetel, lease gagal dengan `INVALID_CONFIG`. Lihat [Argent Cloud](/integrations/argent) |
+| `ARGENT_CLOUD_URL` | `ARGENT_CLOUD_URL=<url>` | value | Router Argent Cloud tempat `argent()` menyewa mesin. Nilai bawaan `https://cloud.argent.swmansion.com:3000`, yang tertanam di `argent-cloud` |
+| `XDG_CACHE_HOME` | `XDG_CACHE_HOME=~/.cache` | value | Di Linux, tempat `argent()` menyimpan runner iOS agent-device dan log lease yang gagal, `$XDG_CACHE_HOME/e2e-argent`; nilai bawaan `~/.cache/e2e-argent`. Di macOS, `~/Library/Caches/e2e-argent`. Lihat [Argent Cloud](/integrations/argent#run-in-ci) |
+| `DEVELOPER_DIR` | `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` | value | Xcode yang dilaporkan `argent()` ke agent-device. Jika disetel ke direktori tanpa Xcode, lease gagal dengan `INVALID_CONFIG`. Jika tidak disetel dan mesin tidak memiliki Xcode, `argent()` memakai pengganti |
+| `ARGENT_CLOUD_BIN` | `ARGENT_CLOUD_BIN=/opt/bin/argent-cloud` | value | Executable `argent-cloud` yang dijalankan `argent()` bila opsi `argentCloud` tidak disetel. Nilai bawaan: executable dari paket `argent-cloud` yang menjadi dependensi `@e2e-dev/argent-cloud`; `PATH` tidak dicari. Path relatif diselesaikan terhadap root proyek. Path yang bukan executable, atau tidak adanya klien untuk platform mesin, menggagalkan lease dengan `INVALID_CONFIG` |
 | `BROWSERSTACK_USERNAME`, `BROWSERSTACK_ACCESS_KEY` | `BROWSERSTACK_USERNAME=acme_AbC123` | value | Nama pengguna dan kunci akses BrowserStack yang digunakan `browserstack()` dari `@e2e-dev/browserstack` untuk menyewa perangkat. Jika salah satunya tidak disetel, lease perangkat gagal. Lihat [BrowserStack](/integrations/browserstack) |
 | `BROWSERSTACK_API_ENDPOINT` | `BROWSERSTACK_API_ENDPOINT=<url>` | value | URL dasar API App Automate untuk mengunggah build `https` dan mencari rekaman sesi yang digunakan `browserstack()`. Nilai bawaan `https://api-cloud.browserstack.com/app-automate`. Nilai yang bukan URL http(s), atau memuat nama pengguna atau kata sandi, menghasilkan `INVALID_CONFIG` |
 | `LT_USERNAME`, `LT_ACCESS_KEY` | `LT_USERNAME=acme` | value | Nama pengguna dan kunci akses TestMu AI yang digunakan `testmu()` dari `@e2e-dev/testmu` untuk menyewa perangkat. Jika salah satunya tidak disetel, lease perangkat gagal. `testmuBrowsers()` dari `@e2e-dev/testmu/web` hanya menyertakannya di URL CDP setiap sesi browser; jika salah satunya tidak disetel, lease browser gagal. Lihat [TestMu AI](/integrations/testmu) |
@@ -206,8 +214,6 @@ berakhir:
 | `E2B_DOMAIN` | `E2B_DOMAIN=e2b.example.com` | value | Domain E2B tempat provider membuat sandbox. Nilai bawaan `e2b.app`. Setel ini untuk klaster E2B khusus |
 | `E2B_API_URL` | `E2B_API_URL=<url>` | value | URL API E2B yang dipanggil provider. Nilai bawaan `https://api.<E2B_DOMAIN>` |
 | `E2B_SANDBOX_URL` | `E2B_SANDBOX_URL=<url>` | value | URL tujuan provider untuk mengirim perintah dan unggahan ke sandbox. Secara bawaan, SDK E2B membangunnya dari `E2B_DOMAIN`. Jika shell yang menjalankan e2e menyetelnya, lingkungan run harus menyetel nilai yang sama; jika tidak, lease gagal dengan `INVALID_CONFIG` |
-| `E2E_WEB_BROWSERS_<TARGET>_<digest>` | - | value | Disetel oleh `@e2e-dev/web` untuk worker-nya. Jangan disetel secara manual |
-| `E2E_AGENT_DEVICE_POOL_<TARGET>_<digest>` | - | value | Disetel oleh `@e2e-dev/mobile` untuk worker-nya. Jangan disetel secara manual |
 
 #### `EXPO_TOKEN`
 
@@ -224,5 +230,7 @@ Perintah `command` aplikasi menerima `PATH`, `HOME`, `TMPDIR`, `TMP`, `TEMP`,
 `SystemRoot`, dan `COMSPEC`, beserta variabel yang cocok dengan
 `command.inheritEnv` dan semua variabel yang disetel oleh `command.env`.
 
-Modul konfigurasi hasil scaffold membaca `APP_URL`, bukan runner. Jika server
-pengembangan juga memerlukannya, teruskan melalui `command.env`.
+Scaffold web generik membaca `APP_URL`, bukan runner. Bila `e2e init` dapat
+menjalankan aplikasi Next.js atau Vite yang terdeteksi, `init` menulis `app.url`
+literal sebagai gantinya. Jika server pengembangan memerlukan `APP_URL`,
+teruskan melalui `command.env`.

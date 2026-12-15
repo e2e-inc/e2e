@@ -99,8 +99,8 @@ menyebutkan layar pertama: revisi, path, dan jumlah node. [`observe`](#observe)
 mencantumkan node, sedangkan hasil aksi melaporkan perubahan pada layar itu.
 Katalog dalam respons hanya mencantumkan nama aksi dan argumennya;
 [`tools`](#tools-2) menjelaskan setiap aksi. Ringkasan memberi tahu agent
-untuk membaca panduan `writing-tests` (`e2e://guide/writing-tests`) sebelum
-menulis atau mengedit tes.
+untuk membaca skill e2e (`e2e://guide` atau `.agents/skills/e2e/SKILL.md`)
+sebelum menulis atau mengedit tes.
 
 Ringkasan mencantumkan URL app, termasuk port yang ditetapkan untuk `url`
 berport bebas, serta perintah app: executable, URL kesiapan, nama `env` dan
@@ -236,7 +236,7 @@ atau alasan mengapa tidak ada, serta perubahan pada layar.
 | --- | --- |
 | ID node | Dari observasi terbaru. ID yang hanya tercantum pada observasi sebelumnya akan dicari lagi di observasi terbaru jika tepat satu node di sana memiliki nama yang sama; jika tidak, aksi gagal dengan `LOCATOR_NOT_FOUND`. |
 | Nilai, tombol, status `checked`, arah, target drop, `files` relatif terhadap proyek atau berawalan `sample:`, URL, `width` dan `height`, atau nama secret | Sesuai kebutuhan jenis aksi. |
-| `modifiers` (opsional) | Untuk `tap`, `double_tap`, dan `right_click` jika engine mendeklarasikan `tapModifiers`: daftar `Shift`, `Control`, `Alt`, `Meta`, `ControlOrMeta` yang ditahan saat klik. |
+| `modifiers` (opsional) | Untuk `tap`, `double_tap`, dan `right_click` jika `actions` engine mendeklarasikan `modifiers`: daftar `Shift`, `Control`, `Alt`, `Meta`, `ControlOrMeta` yang ditahan saat klik. |
 
 - Jenis aksi yang tidak dideklarasikan engine tidak tercantum di katalog.
 - `upload` menolak path di luar proyek, file tersembunyi, atau file di dalam
@@ -290,8 +290,8 @@ call {tool: "run_code", args: {code: "const rows = screen.getByRole('listitem');
 
 | Input | Fungsi |
 | --- | --- |
-| `code` | Isi fungsi async. `screen`, `app`, `expect`, `credentials`, `secrets`, `services`, `console`, dan `context` dengan anggota engine tersedia langsung, termasuk pada sesi yang dilampirkan ke tes tertahan. Tersedia mulai `e2e` 0.27.0; sebelumnya fixture engine seperti `browser`, `device`, `desktop`, atau `electron` tersedia. Nama lama masih didukung dan deprecated; baris tes yang dicatat memakai `context.<method>()`. |
-| `timeout` | Opsional. Waktu tunggu default tiap aksi atau matcher pada `screen`, dalam milidetik, dari 1 hingga 120000. |
+| `code` | Isi fungsi async. `screen`, `app`, `expect`, `credentials`, `secrets`, `services`, `console`, dan `context` dengan anggota engine tersedia langsung (`context.cookies()`, `context.setLocale()`), termasuk pada sesi yang dilampirkan ke tes tertahan. Mulai `e2e` 0.27.0, hanya web dan mobile yang mempertahankan nama `browser` dan `device` yang sudah deprecated. |
+| `timeout` | Opsional. Berapa lama setiap aksi, matcher, `screen.navigate()`, dan `screen.back()` menunggu secara default, dalam ms, dari 1 hingga 120000. |
 
 ```txt
 Returned: [12.5,18,24]
@@ -311,7 +311,7 @@ Test lines: 2, 1 failed.
 
 - Kode berjalan dalam proses Node server dengan objek yang tersedia di badan
   tes. Pemanggilan menunggu, mencocokkan, dan gagal seperti dalam tes.
-  Fungsi yang diteruskan, seperti handler `browser.route`, dipanggil seperti
+  Fungsi yang diteruskan, seperti handler `context.route`, dipanggil seperti
   handler di tes.
 - Gunakan `return` untuk mengembalikan nilai JSON. Baris `console.log` juga
   dikembalikan.
@@ -334,18 +334,22 @@ Test lines: 2, 1 failed.
 - Baris yang berhasil, kecuali pembacaan, ditambahkan ke draf
   [`test_lines`](#test_lines) sesuai urutan eksekusi. Pembacaan adalah
   pemanggilan pada `screen` atau locator yang menghasilkan nilai. Pemanggilan
-  pada `app` atau fixture engine masuk ke draf apa pun nilai baliknya. Jika
-  pemanggilan menghasilkan objek seperti tab baru, draf menambahkan baris
-  `const` yang menamainya. Baris yang memberikan fungsi untuk dipanggil
-  server, seperti handler route, dicantumkan beserta teks fungsi dan komentar:
-  deklarasikan variabel yang digunakannya di dalam tes. `expect(value)` yang
-  berhasil tidak menghasilkan baris.
-- Setiap aksi atau matcher pada `screen` menunggu selama `timeout` secara
-  default. Nilai `timeout` di opsi barisnya sendiri akan menggantikannya.
-  Tanpa `timeout`, setiap aksi menunggu 5000 ms atau menggunakan nilai yang
-  lebih singkat dari [`actionTimeout`](/reference/config#actiontimeout) atau
-  [`expect.timeout`](/reference/config#expect-timeout) konfigurasi. `app`
-  dan fixture engine menunggu seperti dalam tes.
+  pada `app` atau anggota engine pada `context` masuk ke draf apa pun nilai
+  baliknya. Jika pemanggilan menghasilkan objek seperti tab baru, draf
+  menambahkan baris `const` yang menamainya. Baris yang memberikan fungsi untuk
+  dipanggil server, seperti handler route, dicantumkan beserta teks fungsi dan
+  komentar: deklarasikan variabel yang digunakannya di dalam tes.
+  `expect(value)` yang berhasil tidak menghasilkan baris.
+- Setiap aksi atau matcher pada `screen`, `screen.navigate()`, dan
+  `screen.back()` menunggu selama `timeout` secara default. Nilai `timeout` di
+  opsi barisnya sendiri akan menggantikannya. Tanpa `timeout`, masing-masing
+  menunggu 5000 ms, atau nilai yang lebih singkat dari
+  [`actionTimeout`](/reference/config#actiontimeout),
+  [`expect.timeout`](/reference/config#expect-timeout), atau (untuk navigasi)
+  [`timeout`](/reference/config#timeout) konfigurasi. Anggota engine dengan
+  anggaran `action`, `assertion`, atau `navigation` mengikuti aturan yang sama.
+  Anggota dengan anggaran `lifecycle` atau `test` mempertahankan batas waktu
+  tesnya, begitu juga `app.open()`, `app.close()`, dan `context.storage`.
 - `await import()` menerima modul bawaan Node atau path absolut file. Path
   relatif dicari dari lokasi instalasi e2e, bukan dari proyek.
 - Seluruh pemanggilan dapat berjalan hingga 5 menit, termasuk baris yang
@@ -404,7 +408,7 @@ Test line: await screen.getByRole("button", "Sign in").tap();
 
 | Aksi | Baris |
 | --- | --- |
-| Membuka sesi, tanpa [`test`](#running-a-test) | `app.open()` |
+| Membuka sesi, tanpa [`test`](#running-a-test) | `screen.navigate(path)` untuk path eksplisit atau URL web yang dikonfigurasi. App `file:` memakai path relatif terhadap file yang dikonfigurasi. App yang dipatok dimulai dengan `app.open()`. |
 | `tap`, `double_tap`, `long_press`, `right_click`, `hover` | `tap()`, `doubleTap()`, `longPress()`, `secondaryTap()`, `hover()`, beserta `modifiers` jika ada |
 | `type` pada node | `fill(value)`; username kredensial sebagai `credentials.user(name).username` |
 | `type_secret` | `fill(credentials.user(name).password)` atau `fill(secrets.get(name))`, tidak pernah nilainya langsung |
@@ -412,7 +416,7 @@ Test line: await screen.getByRole("button", "Sign in").tap();
 | `select`, `check` | `selectOption(label)`, `check()` atau `uncheck()` |
 | `drag`, `upload` | `dragTo(locator)`, `setInputFiles(files)` |
 | `scroll_to` pada node | `scrollIntoView()` |
-| `navigate`, `back` | `app.open(url)` dengan URL pada origin app sebagai path; `app.back()` |
+| `navigate`, `back` | `screen.navigate(url)`, dengan URL pada origin app sebagai path. Draf menyertakan `screen.back()` bila engine mendukungnya di tes. |
 | `tap_at` jika engine menerima titik bebas | `screen.tapAt({ x, y })` dalam piksel CSS viewport, disertai komentar bahwa titik hanya berlaku selama tata letak tidak berubah |
 | `tap_at`, `hover_at`, `type_at`, `press_at`, `select_at` pada kontrol terdaftar di bawah titik | Baris kontrol tersebut, seperti untuk `tap`, `hover`, `type`, `press`, dan `select` berdasarkan ID |
 | `drag_at` di antara dua kontrol terdaftar | `dragTo(locator)` |
@@ -420,9 +424,9 @@ Test line: await screen.getByRole("button", "Sign in").tap();
 
 Baris tidak tersedia untuk: `type` atau `press` tanpa target, `press` dengan
 `times` lebih dari 1, `scroll`, `scroll_to` teks, `dismiss_keyboard`,
-`resize_viewport` (atur ukuran melalui fixture bawaan engine, misalnya
-`browser.setViewport` di web), `switch_tab` dan `close_tab`
-(`browser.tabs()[tab - 1].activate()` dan `.close()` di web), `type` atau
+`resize_viewport` (atur ukuran melalui anggota engine, misalnya
+`context.setViewport` di web), `switch_tab` dan `close_tab`
+(`activate()` dan `close()` pada screen dari `context.screens()`), `type` atau
 `type_at` pada node yang diisi melalui keyboard, `hover_at` dan `drag_at`
 pada titik bebas (tidak ada pemanggilan `screen` untuk mengulanginya),
 `type_at` dan `press_at` pada titik yang tidak memiliki kontrol terdaftar,
@@ -613,9 +617,7 @@ ulang.
 Di direktori tanpa file konfigurasi, `open_session` memerlukan `engine`.
 Sesi memiliki satu target pada engine tersebut. Semua pengaturan lain
 menggunakan nilai default, sehingga sesi tidak memiliki kredensial, secret,
-atau tool proyek. Mulai `e2e` 0.27.0, instruksi server juga memberi tahu agent
-bahwa ia dapat membuka app desktop dengan cara ini, sehingga permintaan
-seperti “buka kalkulator” diteruskan ke `e2e mcp` tanpa perlu skill khusus.
+atau tool proyek.
 
 ```txt
 open_session {engine: "@e2e-dev/web", app: {url: "http://localhost:3000"}}
@@ -657,9 +659,14 @@ objek:
   `mobile({ platform: 'ios', device: limrun({ region: 'eu' }) })`. Provider
   membaca kunci API dari environment server.
 - **Pencarian paket.** Server mencari setiap paket di proyek, lalu di sebelah
-  instalasi `e2e` yang berjalan, kemudian di `~/.e2e/engines`. Jika tidak
-  ditemukan di semua lokasi tersebut, pesan error mencantumkan perintah untuk
-  memasangnya bagi semua proyek: `npm install --prefix ~/.e2e/engines @e2e-dev/web`.
+  instalasi `e2e` yang berjalan, kemudian di `~/.e2e/engines`. Jika paket
+  tidak ditemukan, pesan error memberi perintah untuk memasangnya bagi semua
+  proyek. Mulai `e2e` 0.27.0, perintah itu mematok `e2e` dan `@e2e-dev/core`
+  pada versi server, seperti pada
+  `npm install --prefix ~/.e2e/engines @e2e-dev/web e2e@<version> @e2e-dev/core@<version>`.
+  Rilis sebelumnya membiarkan npm memilih dependensi itu. Mulai rilis yang
+  sama, impor yang gagal dari `~/.e2e/engines` memberi perintah yang sama untuk
+  menyegarkan instalasi. Mulai ulang server setelah menjalankannya.
 - **`app`** menerima semua kunci yang diterima [`app`](/reference/config#the-app-under-test)
   suatu target, seperti [`launchArguments`](/reference/config#launcharguments),
   [`permissions`](/reference/config#permissions), dan
@@ -907,8 +914,7 @@ masing membuka sesi dan memberikan ID-nya ke setiap `tools`, `call`, dan
 
 | URI | Isi |
 | --- | --- |
-| `e2e://guide` | Ikhtisar skill agent, yaitu teks yang dicetak oleh `e2e guide`. |
-| `e2e://guide/{topic}` | Satu topik: `setup`, `writing-tests`, `agent`, `running`, `explore`, `debugging`, `mcp`, `bug-bash`. |
+| `e2e://guide` | Skill agent `e2e` bawaan (`SKILL.md`). |
 
 ## Kode keluar
 

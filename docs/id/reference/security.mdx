@@ -97,7 +97,7 @@ Pemanggilan berikut gagal dengan `POLICY_DENIED`.
 | Tool proyek yang mengubah data meminta observasi | Lakukan observasi dalam pemanggilan terpisah. |
 | `vision: 'only'` saat piksel ditahan | Tidak ada sumber lain yang dapat digunakan. |
 | Skema input sebuah tool, atau skema `agent.extract`, yang terlalu dalam untuk disamarkan deskripsinya | Nilai secret di dalamnya tidak dapat dibuktikan tersamarkan, sehingga tidak ada yang dikirim. |
-| `browser.setCookies` dengan URL cookie yang bukan `http:` atau `https:` | Hanya origin web yang menyimpan cookie. |
+| `context.setCookies` dengan URL cookie yang bukan `http:` atau `https:` | Hanya origin web yang menyimpan cookie. |
 | `toHaveScreenshot()` saat engine tidak dapat memastikan semua kolom aman disamarkan | Screenshot tidak disimpan. |
 | Agent, executor, atau `upload` MCP mengunggah file di luar root proyek, file tersembunyi, atau file di direktori tersembunyi | Hanya file proyek dan file contoh yang disertakan e2e (`sample:photo.png` dan lainnya) yang dapat meninggalkan komputer melalui formulir. |
 | `path` pada `screenshot` MCP berada di luar root proyek, tersembunyi, atau di bawah direktori tersembunyi | Sesi hanya menulis file proyek dan tidak pernah menimpa `.git` atau `.e2e`. |
@@ -106,10 +106,11 @@ Pemanggilan berikut gagal dengan `POLICY_DENIED`.
 
 | Titik masuk | Menerima | Menolak |
 | --- | --- | --- |
-| `app.open`, `context.goto`, kata kerja agent `navigate` pada target browser | `http:`, `https:`, dan `about:blank` persis; agent menolak URL berkredensial. Engine menegakkannya | Semua skema lain |
+| `screen.navigate`, kata kerja agent `navigate` pada target browser | `http:`, `https:`, dan `about:blank` persis; untuk agent, tanpa kredensial di URL. Engine menegakkannya | Semua skema lain |
 | Fixture [`request`](/reference/request) | `http:` dan `https:`, tanpa kredensial di URL | Semua skema lain, termasuk `about:blank` |
-| `app.open(path)` pada target perangkat dengan `app.linkBase` | Tautan hasil penggabungan atau tautan absolut: skema khusus aplikasi, `http:`, atau `https:` | `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:` |
-| `context.openLink` | URL absolut apa pun: skema khusus aplikasi, `http:`, atau `https:` | `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:` |
+| Kata kerja agent `navigate` pada target perangkat dengan `app.linkBase` | Tautan hasil penggabungan, atau tautan absolut pada `http:`, `https:`, atau skema link base itu sendiri, tanpa kredensial di dalamnya | Semua skema lain (`tel:`, `sms:`, skema aplikasi lain) |
+| Kata kerja agent `navigate` pada target perangkat tanpa `app.linkBase` | `http:` dan `https:`, tanpa kredensial di URL | Semua skema lain dan path relatif |
+| `screen.navigate` pada target perangkat | Path yang digabung ke `app.linkBase`, atau URL absolut apa pun: skema khusus aplikasi, atau `http:` dan `https:` | `file:`, `data:`, `javascript:`, `view-source:`, `blob:`, `filesystem:`, `intent:`, `content:` |
 | `device.openApp`, tool `open_app` | ID aplikasi | Tautan |
 | Browser yang dibuka `e2e login` | `http:` dan `https:` | Semua skema lain; tautan dicetak agar Anda membukanya sendiri |
 
@@ -118,7 +119,7 @@ Pemanggilan berikut gagal dengan `POLICY_DENIED`.
 - Pada target file, tautan atau skrip di halaman tetap dapat membawa browser ke
   file apa pun yang dapat dibacanya. Observasi model, layar trace, atau teks
   layar bukti kegagalan tidak diambil di sana. Pembacaan langsung oleh tes
-  (`textContent()`, `screen.tree()`, `app.screenshot()`) tetap berfungsi karena
+  (`textContent()`, `screen.tree()`, `screen.screenshot()`) tetap berfungsi karena
   kode tes tepercaya.
 - Screenshot aplikasi file tidak dikirim ke model atau disimpan secara
   terpisah. `agent.assert` dan kegagalan tidak menyimpannya; `vision: 'only'`
@@ -182,7 +183,8 @@ mendeklarasikannya.
 ```ts title="tests/stripe.e2e.ts"
 import { secrets, test } from 'e2e';
 
-test('connect Stripe', async ({ screen, agent }) => {
+test('connect Stripe', async ({ app, screen, agent }) => {
+  await app.open();
   await screen.getByLabel('Secret key').fill(secrets.get('stripe-key'));
   await agent.act('Connect Stripe with the given key', {
     params: { apiKey: secrets.get('stripe-key') },
@@ -254,8 +256,8 @@ Runner mengganti setiap nilai secret terdaftar dengan `<secret:name>` pada:
 - input model, termasuk hasil tool proyek, kolom teks terstruktur, pesan error
   tool maupun engine, serta deskripsi sebuah tool beserta teks `description`,
   `title`, dan `$comment` pada skema input-nya (pada daftar tool
-  [executor ACP](/subscriptions#use-your-coding-agent), hanya deskripsi tool
-  itu sendiri), dan ketiga teks yang sama pada skema `agent.extract`, baik
+  [executor ACP](/subscriptions#use-your-coding-agent) sebelum
+  `@e2e-dev/acp` 0.1.6, hanya deskripsi tool itu sendiri), dan ketiga teks yang sama pada skema `agent.extract`, baik
   yang dibaca model maupun `answer` milik executor khusus;
 - laporan dan halaman trace, termasuk alasan tes dilewati dan hasil tool AI
   trace;
@@ -265,7 +267,7 @@ Runner mengganti setiap nilai secret terdaftar dengan `<secret:name>` pada:
 
 Runner juga menyamarkan nilai yang diteruskan sebagai string biasa, bukan
 handle `secrets.get()`, dalam judul tes dan `describe`, label langkah (URL
-`app.open`, teks locator), pemanggilan `fill`, instruksi `agent.act` atau
+`screen.navigate`, teks locator), pemanggilan `fill`, instruksi `agent.act` atau
 `agent.assert`, string dalam param `agent.act`, `agentContext`, `system` milik
 agent bawaan, serta tujuan `e2e explore`.
 
@@ -290,7 +292,7 @@ bawaan maupun `acp()`. Setiap kunci ditampilkan sebagai `<secret:NAME>`.
 
 | Sumber | Nama pada penanda |
 | --- | --- |
-| Variabel kunci setiap [provider model](/models), seperti `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AI_GATEWAY_API_KEY`, dan `OPENROUTER_API_KEY`, beserta `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `LLM_API_KEY`, `OPENCODE_API_KEY`, dan `VERCEL_OIDC_TOKEN`, pada lingkungan run atau agent `acp()` | Nama variabel |
+| Variabel kunci setiap [provider model](/models), seperti `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `AI_GATEWAY_API_KEY`, dan `OPENROUTER_API_KEY`, beserta `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY`, `GEMINI_API_KEY`, `LLM_API_KEY`, `OPENCODE_API_KEY`, `VERCEL_OIDC_TOKEN`, dan `WINDSURF_API_KEY`, pada lingkungan run atau agent `acp()` | Nama variabel |
 | [Login langganan](/subscriptions) yang dikirim run | `<provider>.access-token`, `<provider>.refresh-token` |
 | Login yang ditemukan `codex()` di `auth.json` dalam `CODEX_HOME` agent, atau `.codex` di direktori home-nya | `codex.api-key`, `codex.id-token`, `codex.access-token`, `codex.refresh-token` |
 | Kunci API pada `DEFAULT_AUTH_REQUEST` eksplisit yang dikirim `codex()` ke adapter-nya | `codex.api-key` |
@@ -453,7 +455,7 @@ Entri cache memutar ulang tindakan tanpa model dan tidak ditandatangani.
 | Validasi | Setiap entri divalidasi sebelum digunakan. Entri yang tidak valid dianggap cache miss. |
 | Nama file | Hash dari kunci yang diharapkan. File yang lebih besar dari 1 MiB ditolak. |
 | Kunci | Konteks agent hanya disimpan sebagai hash teksnya yang sudah disamarkan. |
-| Isi | Tindakan dan ringkasan tersamar. Replay hanya menjalankan tindakan dan pemanggilan tool baca-saja. Nilai non-secret yang diketik disimpan apa adanya, termasuk nilai yang diketik agent dari keluaran tool baca-saja. Pemanggilan tool proyek baca-saja menyimpan nama tool, input, dan hash SHA-256 tanpa salt dari keluarannya, bukan keluarannya. Hash tanpa salt memungkinkan keluaran pendek seperti kode enam digit ditebak dengan mencoba semua nilai. Langkah yang memutar ulang tool tersebut tidak menyimpan ringkasan agent dan memakai ringkasan umum. Jika input sebelum tool berjalan atau keluarannya saat selesai memuat secret yang diketahui, rekaman terputus dan hanya mempertahankan tindakan sebelumnya. |
+| Isi | Tindakan dan ringkasan tersamar. Replay hanya menjalankan tindakan dan pemanggilan tool baca-saja. Nilai non-secret yang diketik disimpan apa adanya, termasuk nilai yang diketik agent dari keluaran tool baca-saja. Pemanggilan [tool proyek](/tools#cached-runs) baca-saja menyimpan nama tool, input, dan hash SHA-256 tanpa salt dari keluarannya, bukan keluarannya. Hash tanpa salt memungkinkan keluaran pendek seperti kode enam digit ditebak dengan mencoba semua nilai. Langkah yang memutar ulang tool tersebut tidak menyimpan ringkasan agent dan memakai ringkasan umum. Jika input sebelum tool berjalan atau keluarannya saat selesai memuat secret yang diketahui, rekaman terputus dan hanya mempertahankan tindakan sebelumnya. |
 | Tool proyek | Replay hanya menjalankan tool baca-saja yang masih didefinisikan oleh langkah, tanpa `needsApproval` atau `toModelOutput`. Input divalidasi terhadap skema sebelum dipanggil. Jika input atau output berisi secret terkonfigurasi, e2e tidak menyimpannya dan menyerahkan langkah kepada agent. Lihat [Cached runs](/tools#cached-runs). Tersedia mulai `e2e` 0.27.0. |
 | Input tool | Sebelum `execute`, e2e memvalidasi input tersimpan terhadap `inputSchema`, lalu meneruskannya tanpa perubahan. Pengedit cache dapat memilih input apa pun yang diterima skema; saat hand-off, keluaran tool diteruskan ke agent. Tinjau perubahan entri cache committed seperti kode tes. |
 | Pengisian secret | Nama secret disimpan dan pengisian harus diizinkan ulang saat diputar ulang. |
@@ -478,7 +480,7 @@ konfigurasikan.
 | `results/.../*.webm`, `*.mp4` | Video, diaktifkan melalui `video` atau `--video`. | incomplete |
 | `results/.../downloads/*` | File yang disajikan aplikasi. Lihat [Unduhan](#downloads). | complete or incomplete |
 | `results/.../screen-at-failure.txt` | Tree tersamar pada saat kegagalan. | complete |
-| `ai-trace.json` | Semua pemanggilan model kecuali milik filter tes; diaktifkan dengan `--ai-trace`. Prompt yang disimpan sama dengan prompt tersamar yang dilihat model. Byte gambar inline diganti dengan ukuran file. | as the prompt |
+| `ai-trace.json` | Semua pemanggilan model kecuali milik filter tes; diaktifkan dengan `--ai-trace`. Prompt yang disimpan sama dengan prompt tersamar yang dilihat model. Byte gambar inline, serta nilai biner seperti `Buffer` atau `Uint8Array` pada output pemanggilan atau hasil tool, diganti dengan ukurannya. | as the prompt |
 | `sessions/<runId>/` | Sesi terenkripsi yang dihapus saat pembersihan. | encrypted |
 | `videos/<session>/*.webm`, `*.mp4` | Video yang direkam sesi `e2e mcp` dengan `start_recording`, disimpan sampai Anda menghapusnya. Tidak pernah diteruskan ke `artifacts.store`. | none |
 | `cache.dir` (default `.e2e/cache/`) | Entri cache pemutaran ulang. | Secret yang diketahui saat direkam |
@@ -493,7 +495,7 @@ penyamaran unduhan, beserta label `redaction` yang dicatat laporan.
 | --- | --- |
 | `eu.i.posthog.com` | Satu permintaan telemetri untuk setiap pemanggilan CLI atau `run()` maupun `explore()` dari `e2e/runner` yang menghasilkan laporan, serta maksimal satu permintaan per sesi yang dilayani `e2e mcp`, kecuali Anda memilih keluar ([Telemetri](/telemetry)). Satu permintaan untuk setiap laporan `e2e feedback` yang dikirim, kecuali dengan `--dry-run` atau `E2E_TELEMETRY_DEBUG`, untuk laporan bug tanpa `--repro`, atau jika `E2E_TELEMETRY_DISABLED` maupun `DO_NOT_TRACK` disetel. |
 | Provider model Anda | Langkah agent yang memanggil model. Tes deterministik dan langkah yang seluruhnya diputar ulang tidak memanggil model. |
-| Endpoint login dan daftar model provider langganan | `e2e login` dan `e2e models` ([Langganan](/subscriptions)). |
+| Endpoint login dan daftar model provider langganan | `e2e login` dan `e2e models` ([Langganan](/subscriptions)). Mulai `e2e` 0.27.0, permintaan token yang dijawab dengan pengalihan gagal alih-alih mengikutinya, dan `opencodeConsole()` mengirim login hanya lewat `https:` ke `opencode.ai` dan host di bawahnya. |
 | `readyUrl` aplikasi | Probe kesiapan untuk aplikasi yang dijalankan runner. |
 | Unduhan browser Playwright | Sekali, jika browser belum tersedia. |
 | Endpoint DevTools di `web({ connect })` | Setiap run pada target tersebut. |
@@ -501,6 +503,7 @@ penyamaran unduhan, beserta label `redaction` yang dicatat laporan.
 | Provider `model` yang Anda berikan | Hanya dari [`decisionFilter()`](/filters): diff perubahan commit (file yang hanya berubah di working tree dikirim sebatas namanya), file tes, dan file penyiapan yang menyimpan sesinya. Data disamarkan seperti [unduhan teks](#downloads), kecuali nilai yang dikembalikan provider secret. |
 | `registry.npmjs.org` | Maksimal satu permintaan sehari dari perintah CLI yang dijalankan di terminal untuk memeriksa rilis e2e terbaru. Dilewati di CI, saat stderr dialihkan, untuk `e2e mcp` dan `e2e upgrade`, atau jika `E2E_UPDATE_CHECK_DISABLED`, `NO_UPDATE_NOTIFIER`, `E2E_TELEMETRY_DISABLED`, atau `DO_NOT_TRACK` disetel. Ada satu permintaan per laporan `e2e feedback`, kecuali dengan `--allow-outdated`, `E2E_TELEMETRY_DISABLED`, atau `DO_NOT_TRACK`. Setiap kali `e2e upgrade` dijalankan, ada satu permintaan per paket `e2e` atau `@e2e-dev/*` yang memiliki versi registry di proyek; permintaan memakai `npm_config_registry` jika disetel oleh pengelola paket, lalu paket diinstal dari registry milik pengelola paket tersebut. |
 | `api.limrun.com` (atau `LIMRUN_BASE_URL`) dan perangkatnya | Hanya dari [`limrun()`](/integrations/limrun). Login menggunakan `LIMRUN_API_KEY`. |
+| Router Argent Cloud (atau `ARGENT_CLOUD_URL`) dan mesinnya, melalui `argent-cloud` | Hanya dari [`argent()`](/integrations/argent). `argent-cloud`, dari paket npm dengan nama itu, masuk dengan `ARGENT_CLOUD_API_KEY` dan menamai pemanggil `e2e-argent/<version>` melalui `ARGENT_CLOUD_CLIENT`. Saat pertama dipakai, `argent()` mengunduh runner iOS agent-device dari `github.com` dan memeriksanya terhadap sha256 yang dipatok `@e2e-dev/argent-cloud` untuk versi agent-device itu. Log lease yang gagal tetap berada di direktori `logs` pada cache-nya, hanya dapat dibaca oleh Anda: log itu memuat perintah yang dijalankan lease beserta argumennya, dan state agent-device. `ARGENT_CLOUD_API_KEY` sampai ke `argent-cloud` melalui environment-nya, bukan argumennya, dan shim menghapusnya dari yang dicatat. |
 | API Kernel dan browser ter-host-nya | Hanya dari [`kernel()`](/integrations/kernel). |
 | `api.notte.cc` (atau `NOTTE_API_URL`) dan browser ter-host-nya | Hanya dari [`notte()`](/integrations/notte). Login menggunakan `NOTTE_API_KEY`. Tautan console sesi menuju log; URL viewer yang memuat token tidak pernah ditautkan. |
 | Hub CDP TestMu AI dan browser ter-host-nya | Hanya dari [`testmuBrowsers()`](/integrations/testmu#run-web-targets-in-browsers). Nama pengguna dan kunci akses hanya dikirim dalam URL CDP, tidak pernah di baris log. |
@@ -540,8 +543,8 @@ melakukannya.
 | --- | --- |
 | Siapa yang dapat melampirkan | Worker macOS dengan target `attach: true`, dalam sesi `e2e mcp` atau run tes. Pada Windows worker gagal dimulai dengan `INVALID_CONFIG`. Tes yang dilampirkan membaca dan mengubah data salinan app, jadi jangan jalankan di CI. |
 | Salinan yang dipilih | Hanya app yang Anda jalankan. Salinan yang diluncurkan run atau sesi e2e lain membawa token peluncuran dan engine tidak akan melampirkannya, karena run tersebut akan menutupnya saat selesai. |
-| Keluar | Engine tidak menutup app yang dilampirkan. Penutupan sesi membiarkannya tetap terbuka, `context.closeApp()` menghasilkan `UNSUPPORTED_CAPABILITY`, dan tidak ada catatan peluncuran untuk dibersihkan oleh run berikutnya. |
+| Keluar | Engine tidak pernah menutup salinan yang dilampirkan. Penutupan sesi membiarkannya tetap terbuka, `app.close()` menghasilkan `UNSUPPORTED_CAPABILITY`, dan tidak ada catatan peluncuran untuk dibersihkan oleh run berikutnya. |
 | Environment | Salinan mempertahankan environment saat Anda menjalankannya. Environment run tidak diteruskan, jadi [aturan environment](/reference/desktop#environment) tidak berlaku. |
-| Argumen peluncuran | App yang sudah berjalan tidak dapat menerima `launchArguments` target. Karena itu `app.open()` menghasilkan `INVALID_STATE`, alih-alih mengendalikan salinan dengan konfigurasi berbeda. |
+| Argumen peluncuran | Salinan yang sedang berjalan tidak dapat diberi `launchArguments` target, sehingga peluncurannya gagal dengan `INVALID_STATE`, alih-alih mengendalikan salinan dengan konfigurasi berbeda. |
 | Input model | Sama seperti app yang diluncurkan: tree tersamar dan screenshot dengan field aman disamarkan atau tidak disertakan. Konten lain yang terlihat app, seperti pesan dan dokumen Anda, dikirim ke provider model. |
 | Pengisian secret | Diizinkan seperti pada sesi lain. Lihat [pengisian secret](#secret-fills). |

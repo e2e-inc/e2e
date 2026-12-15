@@ -14,7 +14,7 @@ import { launch } from '@e2e-dev/core';
 import { web } from '@e2e-dev/web/engine';
 
 await using context = await launch(web(), { app: { url: 'https://shop.example.com' } });
-await context.app.open('/products/A-1001');
+await context.screen.navigate('/products/A-1001');
 console.log(await context.screen.getByTestId('sale-price').textContent());
 ```
 
@@ -96,40 +96,43 @@ await using context = await launch(web(), {
   [Putar ulang langkah yang direkam](/core#replay-recorded-steps).
 - `headed`: menampilkan jendela browser atau membawa aplikasi desktop ke depan
   saat dibuka. Perangkat mengabaikannya.
-- `signal`: membatalkan proses launch beserta setiap context dan operasinya.
+- `signal`: membatalkan proses pembukaan dan operasi pada setiap context. Anda
+  tetap perlu menutup setiap context yang terbuka.
 - `artifactsDir`: lokasi screenshot, unduhan, dan rekaman, dihitung dari
-  `cwd`. Direktori bawaan dihapus saat context pertama ditutup.
+  `cwd`. Direktori bawaan dihapus saat context terakhir ditutup.
+  Direktori yang Anda tentukan dipertahankan.
 - `cwd`: direktori dasar untuk path unggahan, `artifactsDir`, dan cache.
 - `onEvent`: melaporkan kejadian di luar operasi pada semua context dari
   launch ini. Lihat [`onEvent`](#onevent).
 
-`launch` tidak memasang penangan sinyal. Tutup context dalam penangan
-`SIGINT` milik program Anda.
+`launch` tidak memasang penangan sinyal. Untuk Ctrl-C, batalkan signal di
+penangan `SIGINT` milik program Anda dan tutup setiap context dengan
+`await using` atau di dalam `finally`.
 
 | Melempar | Kondisi |
 | --- | --- |
 | `INVALID_ARGUMENT` | Argumen pertama bukan engine, opsi tidak dikenal, `storage` bukan `Blob`, `signal` bukan `AbortSignal`, atau `app` berisi `command`, `readyUrl`, atau `environment`. |
 | `SESSION_MISMATCH` | `storage` adalah `Blob` yang dibaca proses ini dengan engine, versi engine, atau app lain. |
-| `SESSION_EXPIRED` | Masa berlaku penyimpanan di dalam `Blob` sudah berakhir. |
+| `SESSION_EXPIRED` | `storage` adalah `Blob` yang dibaca proses ini dan masa berlaku penyimpanannya sudah berakhir. |
 | `SESSION_INVALID` | `storage` tidak berisi data yang ditulis engine. |
-| `INVALID_CONFIG` | Engine menolak app: `web()` tanpa `app.url`, `mobile()` atau `desktop()` tanpa `app.bundleId` atau `app.appPath`, `desktop()` dengan `app.url`, `app.permissions`, atau `app.appPath` yang bukan bundel `.app`, atau kunci `app` yang tidak didukung engine. |
+| `INVALID_CONFIG` | Engine menolak app: `web()` tanpa `app.url`, `mobile()` atau `desktop()` tanpa `app.bundleId` atau `app.appPath`, `desktop()` dengan `app.url`, `app.permissions`, atau `app.appPath` yang bukan bundel `.app` macOS atau `.exe` Windows, atau kunci `app` yang tidak didukung engine. |
 
 <a id="app" />
 
 ##### `app`
 
-Yang dibuka oleh `app.open()` di browser, atau yang diluncurkan di perangkat
+Yang dibuka oleh `screen.navigate()` di browser, atau yang diluncurkan di perangkat
 atau Mac.
 
 | Kolom | Untuk | Arti |
 | --- | --- | --- |
-| `url` | `web()` | URL app. `app.open(path)` menguraikan path relatif terhadap URL ini. |
+| `url` | `web()` | URL app. `screen.navigate(path)` menguraikan path relatif terhadap URL ini. |
 | `basicAuth` | `web()` | Kredensial HTTP Basic untuk origin `url`. Lihat [konfigurasi](/reference/config#basicauth). |
 | `bundleId` | `mobile()`, `desktop()` | App terpasang yang akan diluncurkan. |
-| `appPath` | `mobile()`, `desktop()` | Build app yang dijalankan program, berupa `.app` atau `.apk` (`desktop()` hanya menerima `.app`). Lihat [konfigurasi](/reference/config#apppath). |
-| `linkBase` | `mobile()` | Dasar yang digabung dengan path oleh `app.open(path)` untuk membuka tautan. Lihat [konfigurasi](/reference/config#linkbase). |
+| `appPath` | `mobile()`, `desktop()`, `electron()` | Build mobile, `.app` macOS atau `.exe` Windows di desktop, atau direktori atau file entri app Electron. Lihat [konfigurasi](/reference/config#apppath). |
+| `linkBase` | `mobile()` | Dasar yang digabung dengan path oleh `screen.navigate(path)` untuk membuka tautan. Lihat [konfigurasi](/reference/config#linkbase). |
 | `identity` | semua | Nama app untuk rekaman. Bawaan: origin dan path dasar untuk `url` HTTP(S), URL file untuk `url` `file:`, atau `bundleId` lalu `appPath` jika tidak ada `url`. Lihat [konfigurasi](/reference/config#identity). |
-| `launchArguments` | `mobile()`, `desktop()` | Argumen untuk meluncurkan app, berupa daftar atau objek. Lihat [konfigurasi](/reference/config#launcharguments). |
+| `launchArguments` | `mobile()`, `desktop()`, `electron()` | Argumen untuk meluncurkan app. Electron menerima daftar string. Lihat [konfigurasi](/reference/config#launcharguments). |
 | `permissions` | `web()`, `mobile()` | Izin yang diberikan atau ditolak, atau `'all'` untuk memberikan semua izin yang didukung engine. Lihat [konfigurasi](/reference/config#permissions). |
 
 <a id="timeout" />
@@ -142,8 +145,8 @@ Batas waktu bawaan untuk satu operasi, dalam milidetik. Tanpa opsi ini:
 | Operasi | Bawaan |
 | --- | --- |
 | Aksi, penantian, atau pembacaan | 30000 |
-| `app.open()`, `app.restart()`, `context.storage.*` | 120000 |
-| Peluncuran app | 60000 |
+| `app.open()`, `screen.navigate()`, `context.storage.*` | 120000 |
+| Start engine di `launch()` | 60000 |
 | Langkah agent | 120000, atau nilai `timeout` milik pemanggilan |
 
 `timeout` mengatur tiga baris pertama. Peluncuran app tidak memakai jatah
@@ -164,7 +167,7 @@ Kejadian di luar operasi pada setiap context dari launch ini, dikirim sebagai
 | `network` | `method`, `url`, `status?`, `error?` | Permintaan yang gagal atau dijawab dengan status error. |
 | `system` | `level`, `text` | Baris dari sistem tempat app berjalan, misalnya crash. |
 | `navigation` | `line` | Navigasi yang dilakukan app sendiri. |
-| `error` | `error` | Kegagalan pada jalur yang tidak ditunggu pemanggilan, seperti handler route yang melempar error. `context.close()` juga gagal, bukan pemanggilan berikutnya. |
+| `error` | `error` | Kegagalan pada jalur yang tidak ditunggu pemanggilan, seperti handler route yang melempar error. `close()` context juga gagal dengannya, bukan pemanggilan berikutnya. |
 
 Secret disamarkan di setiap event, termasuk kata sandi `app.basicAuth`. Event
 `error` berisi salinan error dengan pesan dan stack yang disamarkan serta
@@ -211,9 +214,8 @@ sedangkan `launch(mobile(...))` menyediakan `context.setLocale()`. Impor
 gunakan `Context<WebEngine>` untuk helper yang memerlukan metode browser.
 
 [Fixture tes](/reference/context#types) menggunakan `Context` dari `e2e`.
-Fixture itu memiliki `name` dan `target`, dan `create()`-nya memerlukan nama
-serta menerima sesi tersimpan secara opsional. Hanya context hasil `launch`
-yang menyediakan `storage`.
+Fixture itu memiliki `name` dan `target`, dan `create()`-nya juga menerima sesi
+tersimpan.
 
 | Anggota | Nilai kembalian |
 | --- | --- |
@@ -249,7 +251,7 @@ await using root = await launch(web(), {
   cache: 'read-write',
 });
 await using cart = await root.create({ name: 'add-to-cart' });
-await cart.app.open('/products/A-1001');
+await cart.screen.navigate('/products/A-1001');
 await cart.agent.act('Add the item to the cart', { agent: 'shopper' });
 await cart.screen.getByText('View cart').waitFor();
 ```
@@ -316,28 +318,39 @@ await using second = await context.create({ storage, signal: AbortSignal.timeout
 `ContextOptions.name` memisahkan rekaman berdasarkan alur. Gunakan 1–64
 huruf ASCII, angka, garis bawah, titik, atau tanda hubung. Nama yang hanya
 berisi titik serta nama `default` dan `video` dicadangkan tanpa membedakan
-huruf besar-kecil. Context root dan context tanpa nama berbagi cakupan replay
-bawaan.
+huruf besar-kecil. Context yang dikembalikan `launch()` dan context tanpa nama
+berbagi cakupan replay bawaan.
 
 | Melempar | Kondisi |
 | --- | --- |
 | `INVALID_ARGUMENT` | Opsi tidak dikenal, `name` bukan nilai yang diterima `context.create()`, `storage` bukan `Blob`, atau `signal` bukan `AbortSignal`. |
 | `SESSION_MISMATCH` | `storage` adalah `Blob` yang dibaca proses ini dengan engine, versi engine, atau app lain. |
-| `SESSION_EXPIRED` | Masa berlaku penyimpanan dalam `Blob` sudah berakhir. |
+| `SESSION_EXPIRED` | `storage` adalah `Blob` yang dibaca proses ini dan masa berlaku penyimpanannya sudah berakhir. |
 | `SESSION_INVALID` | `storage` tidak berisi data yang ditulis engine. |
-| `CANCELLED` | Context ini atau context dari `launch` sudah ditutup, atau `signal` dibatalkan. |
-| `UNSUPPORTED_CAPABILITY` | Engine tidak dapat membuka context tambahan. |
+| `CANCELLED` | Context tempat Anda memanggil `create()` sudah ditutup atau `signal` dibatalkan. |
+| `UNSUPPORTED_CAPABILITY` | Engine tidak dapat membuka context lain di samping yang sudah terbuka. |
+| `WORKER_PROTOCOL` | Sebuah context gagal dibersihkan dan worker tidak dapat membuka context lagi. Tutup context yang tersisa lalu panggil `launch()` lagi. |
+
+Jika pembukaan dan pembersihan sama-sama gagal, `create()` melaporkan error
+pembukaan dan `close()` terakhir melaporkan kegagalan pembersihan. Jika tidak
+ada context lain yang tersisa, `create()` melaporkan keduanya dalam
+`AggregateError`.
 
 <a id="dispose" />
 
 #### `close`
 
-Mengakhiri context dan membatalkan pemanggilan yang masih berjalan: semuanya
-gagal dengan `CANCELLED`, begitu pula operasi berikutnya. Pada context hasil
-`launch`, metode ini menutup semua context dari `create()` lalu engine.
-Pemanggilan kedua tidak melakukan apa pun. Context dapat di-dispose;
-`await using` memanggil `close()`. Jika pembersihan gagal, metode ini melempar
-`AggregateError` yang berisi semua kegagalan.
+Menutup hanya context ini. Pemanggilan yang sedang berjalan dan operasi
+berikutnya gagal dengan `CANCELLED`. Context lain tetap terbuka dan masih dapat
+memanggil `create()`, bahkan setelah Anda menutup context yang dikembalikan
+`launch()`. `create()` yang sedang berlangsung juga dapat selesai.
+
+Context terakhir yang ditutup melepaskan worker dan menghapus direktori
+artefak sementara. `await using` memanggil `close()` di akhir blok. Pemanggilan
+berulang mengembalikan promise yang sama. Jika pembersihan gagal, `close()`
+ditolak dengan `AggregateError`. `close()` eksplisit dan dispose di akhir blok
+`await using` sama-sama melaporkan kegagalan itu. Penutupan terakhir juga
+melaporkan kegagalan pembersihan worker.
 
 #### `cache`
 
