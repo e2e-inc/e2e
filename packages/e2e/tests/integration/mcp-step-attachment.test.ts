@@ -189,7 +189,8 @@ async function mcp(dir: string) {
   clientClosers.push(async () => {
     await client.close();
     stdin.end();
-    await served;
+    // A stalled run cannot acknowledge detach. Let stopRuns reach the child in that case.
+    await Promise.race([served, sleep(2_000, undefined, { ref: false })]);
   });
   await client.connect(new StdioServerTransport(stdout, stdin));
   return { client, log };

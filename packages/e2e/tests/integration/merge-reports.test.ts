@@ -71,15 +71,16 @@ function gitlab(job: string): NodeJS.ProcessEnv {
   return { GITHUB_ACTIONS: '', GITLAB_CI: 'true', CI_PIPELINE_ID: '991', CI_JOB_NAME: job, CI_PIPELINE_URL: '', CI_MERGE_REQUEST_IID: '' };
 }
 
-const seed = project(true);
+let seed: FixtureProject;
 
 /** Passing shard reports and artifacts, each shard run as a GitLab CI job; a shard that fails fails every test. */
 beforeAll(() => {
+  seed = project(true);
   expect(shard(seed, 1, gitlab('e2e 1/2')).status).toBe(0);
   expect(shard(seed, 2, gitlab('e2e 2/2')).status).toBe(0);
 }, 60_000);
 
-afterAll(() => seed.cleanup());
+afterAll(() => seed?.cleanup());
 
 /** Gives each merge-only case its own writable copies of the shard reports and artifacts. */
 function projectWithShards(): FixtureProject {
