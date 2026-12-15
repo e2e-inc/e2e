@@ -47,8 +47,8 @@ test.beforeEach(async ({ app, screen }) => {
   await expect(screen.getByRole('status', 'Fixture')).toHaveText('ready');
 });
 
-test('control: the browser confirms ownership, checked state and prototypes', async ({ context }) => {
-  const facts = await context.evaluate(() => Object.fromEntries(
+test('control: the browser confirms ownership, checked state and prototypes', async ({ screen }) => {
+  const facts = await screen.evaluate(() => Object.fromEntries(
     ['native-checked', 'adopted-checked', 'adopted-unchecked', 'imported-checked', 'adopted-radio'].map(id => {
       const el = document.getElementById(id) as HTMLInputElement;
       return [id, { checked: el.checked, ownerIsMain: el.ownerDocument === document, mainPrototype: el instanceof HTMLInputElement }];
