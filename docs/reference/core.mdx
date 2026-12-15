@@ -123,7 +123,7 @@ own `SIGINT` handler and close each context with `await using` or in `finally`.
 | `POLICY_DENIED` | `profile` contains a `Secret`. |
 | `CANCELLED` | The signal aborted or the prepared engine is closed. |
 | `UNSUPPORTED_CAPABILITY` | The engine can't open another context alongside the open ones. |
-| `ENGINE_FAILURE` | Cleanup failed on a shared engine. Close it and prepare another. |
+| `ENGINE_FAILURE` | Cleanup failed or a launch was still opening a context when it timed out. Close the prepared engine and prepare another. |
 | `SESSION_MISMATCH` | `storage` is a `Blob` this process read on another engine, engine version, or app. |
 | `SESSION_EXPIRED` | `storage` is a `Blob` this process read whose storage has expired. |
 | `SESSION_INVALID` | `storage` holds no storage the engine wrote. |

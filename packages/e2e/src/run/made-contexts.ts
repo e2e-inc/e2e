@@ -185,19 +185,13 @@ export class MadeContexts {
     const { session, storage, signal } = options;
     const state = storage !== undefined ? restoredStorage('context.create()', storage, target) : session === undefined ? undefined : await hosting.restore(session);
     const notice = hosting.notice?.bind(hosting);
-    let released = false;
-    const held: (() => void)[] = [];
-    const release = (): void => {
-      released = true;
-      for (const each of held.splice(0)) each();
-    };
     const host: SessionHost = {
       config: environment.config, target, engine: hosting.engine, debug: hosting.engine.debug,
       // Unused: the context files its artifacts in the attempt's record, in a directory the attempt gives it.
       runId: environment.runId, resultsDir: outputLayout(environment.config.output).results,
       signal: signal === undefined ? guest.signal : AbortSignal.any([guest.signal, signal]),
       services: environment.services ?? {},
-      holdSecrets: (each) => (released ? each() : void held.push(each)),
+      holdSecrets: hosting.guests.holdSecrets,
       onEvent: (event) => {
         if (event.type === 'notice') notice?.(`context "${name}": ${event.message}`);
       },
@@ -240,14 +234,12 @@ export class MadeContexts {
         },
       }, hosting.onLaunchCleanup);
       const opened = single;
-      if (!guest.take({ busy: () => opened.steps.busy, abandonRunning: () => opened.steps.abandonRunning(), close, release })) {
+      if (!guest.take({ busy: () => opened.steps.busy, abandonRunning: () => opened.steps.abandonRunning(), close })) {
         throw new E2EError('infrastructure', 'CANCELLED', `the test that made context "${name}" ended before it was open`);
       }
       return testContext(opened.client, environment.target.name, { kind: 'made', contexts: this, name, close });
     } catch (cause) {
       await close().catch(() => undefined);
-      // No test took the context, so nothing reads a screen beside it any more.
-      release();
       throw cause;
     }
   }

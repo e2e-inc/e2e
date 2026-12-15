@@ -31,8 +31,6 @@ interface GuestSession {
   busy(): boolean;
   abandonRunning(): Error | undefined;
   close(): Promise<void>;
-  /** Secrets remain shared until the entire test ends, even after an early close. */
-  release(): void;
 }
 
 /** A video a context recorded, held until the attempt's outcome says whether it is kept: a file in the context's directory, or a hosted link. */
@@ -158,13 +156,18 @@ export class AttemptGuestSessions {
     return this.failures;
   }
 
-  /**
-   * Stops sharing the secrets of the contexts the test made. Call it last,
-   * once the artifacts have settled: a download still being rewritten is
-   * redacted with them.
-   */
-  release(): void {
-    for (const { opened } of this.sessions) opened.release();
+  private releases: (() => void)[] | undefined = [];
+
+  /** Downloads from any context can contain another context's secrets until the attempt's artifacts settle. */
+  readonly holdSecrets = (release: () => void): void => {
+    if (this.releases) this.releases.push(release);
+    else release();
+  };
+
+  [Symbol.dispose](): void {
+    const releases = this.releases;
+    this.releases = undefined;
+    for (const release of releases ?? []) release();
   }
 
   private cancelOpenings(): void {

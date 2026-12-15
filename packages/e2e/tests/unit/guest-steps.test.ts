@@ -174,14 +174,13 @@ describe('what an attempt offers the contexts a test makes', () => {
   }
   /** A context's session, and what the attempt did to it. */
   function session(busy = false) {
-    const seen = { closed: 0, abandoned: 0, released: 0 };
+    const seen = { closed: 0, abandoned: 0 };
     return {
       seen,
       session: {
         busy: () => busy && seen.closed === 0,
         abandonRunning: () => { seen.abandoned += 1; return undefined; },
         close: async () => { seen.closed += 1; },
-        release: () => { seen.released += 1; },
       },
     };
   }
@@ -200,7 +199,7 @@ describe('what an attempt offers the contexts a test makes', () => {
     return { steps, artifacts, write };
   }
 
-  it('closes the contexts the test made, once each, and releases their secrets only at the attempt\'s own end', async () => {
+  it('closes each context once', async () => {
     const { guests } = attempt();
     const idle = session();
     const running = session(true);
@@ -212,10 +211,7 @@ describe('what an attempt offers the contexts a test makes', () => {
     expect([idle.seen.closed, running.seen.closed]).toEqual([0, 1]);
 
     expect(await guests.settle('passed')).toEqual([]);
-    expect([idle.seen.closed, running.seen.closed, idle.seen.released, running.seen.released]).toEqual([1, 1, 0, 0]);
-    // The contexts' secrets stay shared until the attempt's artifacts have settled.
-    guests.release();
-    expect([idle.seen.released, running.seen.released]).toEqual([1, 1]);
+    expect([idle.seen.closed, running.seen.closed]).toEqual([1, 1]);
   });
 
   it('fails the test for an opening the body left in flight, and expects the rejection of the opening it cancels', async () => {

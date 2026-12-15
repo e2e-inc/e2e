@@ -270,6 +270,10 @@ export class TargetExecutor implements SerialHost {
   /** Tears the worker fixtures down, then disposes the runtime. */
   async dispose(options: { readonly reuseSignal?: AbortSignal } = {}): Promise<void> {
     await this.suiteHooks.tearDownWorkerFixtures();
+    await this.disposeEngine(options);
+  }
+
+  private async disposeEngine(options: { readonly reuseSignal?: AbortSignal } = {}): Promise<void> {
     try {
       await this.engine.dispose(options);
     } catch (cause) {
@@ -295,7 +299,7 @@ export class TargetExecutor implements SerialHost {
   async launchSession(plan: { attemptId: string; recordings: AttemptRecordings; session: string | undefined }, artifactsDir: string, signal: AbortSignal, record: Pick<AttemptRecord, 'cleanup' | 'secondaryErrors'>): Promise<TargetSession> {
     // Additional contexts use the current host directly. Only an independent attempt can replace it.
     if (this.engine.needsReplacement) {
-      await this.engine.dispose();
+      await this.disposeEngine();
       this.engine = this.createEngineHost();
     }
     const { session } = plan;
@@ -487,7 +491,7 @@ export class TargetExecutor implements SerialHost {
         }
         return attempt;
       },
-      () => this.engine.reusable,
+      () => !this.engine.startupFailed,
     );
 
     this.emit(unitResult(pair, finalStatus, attempts, hookFailure));
@@ -551,7 +555,7 @@ export class TargetExecutor implements SerialHost {
         }
         return attempt;
       },
-      () => this.engine.reusable,
+      () => !this.engine.startupFailed,
     );
 
     this.emit(unitResult(pair, finalStatus, attempts, hookFailure));
@@ -688,7 +692,7 @@ export class TargetExecutor implements SerialHost {
     });
 
     /** The contexts the test makes beside its own with `context.create()`. */
-    const guests = new AttemptGuestSessions(steps, artifacts, { keep: video?.keep, videoPrefix: shared === undefined ? '' : `${attemptId}-`, cleanupTimeout: this.config.cleanupTimeout });
+    using guests = new AttemptGuestSessions(steps, artifacts, { keep: video?.keep, videoPrefix: shared === undefined ? '' : `${attemptId}-`, cleanupTimeout: this.config.cleanupTimeout });
 
     const record: AttemptRecord = {
       id: attemptId,
@@ -1168,7 +1172,7 @@ export class TargetExecutor implements SerialHost {
         await this.engine.stopRunningRecording(openSession, artifacts.sink, cleanupFailure);
       }
       if (openSession !== null && shared === undefined) {
-        await this.engine.closeSession(openSession, { video: videoDisposition(video, record.status) }, artifacts.sink, cleanupFailure);
+        await this.engine.closeSession(openSession, { video: videoDisposition(video, record.status), holdSecrets: guests.holdSecrets }, artifacts.sink, cleanupFailure);
       }
       if (openSession !== null) {
         const environment = openSession.environment.read(redact);
@@ -1188,7 +1192,6 @@ export class TargetExecutor implements SerialHost {
 
     // Size and digest land asynchronously; the record is read right after.
     await artifacts.settle();
-    guests.release();
     record.durationMs = Date.now() - startedMs;
     record.steps = [...steps.all()];
     const appLog = steps.appLog();

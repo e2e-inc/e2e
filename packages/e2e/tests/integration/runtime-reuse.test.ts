@@ -40,10 +40,30 @@ it('remembers a failed startup for all independent tests on this worker', async 
   }
 });
 
-it('replaces a retired runtime before the next independent test', async () => {
+it('retries a timed-out launch on a fresh runtime', async () => {
+  const fake = createFakeEngine({
+    onOpen: ({ signal }, index) => {
+      if (index === 0) return new Promise<void>((resolve) => signal.addEventListener('abort', () => setTimeout(resolve, 5)));
+    },
+  });
+  const { outcome, project } = await runProject({
+    'tests/retry.e2e.ts': "import { test } from 'e2e'; test('launch', async () => {});",
+  }, { config: engineConfig(fake.engine, { retries: 1, launchTimeout: 200 }) });
+  try {
+    const result = resultByTitle(outcome, 'launch');
+    expect(result.attempts[0]?.error?.code).toBe('LAUNCH_TIMEOUT');
+    expect(result.status).toBe('flaky');
+    expect(fake.stats().starts).toBe(2);
+  } finally {
+    project.cleanup();
+  }
+});
+
+it('reports a failed runtime close once and replaces it before the next test', async () => {
   const fake = createFakeEngine({
     storage: true,
     onClose: (index) => { if (index === 0) throw new Error('first disposal failed'); },
+    onDispose: () => { if (fake.stats().disposes === 1) throw new Error('runtime close failed'); },
   });
   const suite = `import { test } from 'e2e';
     test('first', async ({ context }) => { await context.storage.get(); });
@@ -52,6 +72,7 @@ it('replaces a retired runtime before the next independent test', async () => {
   try {
     expect(resultByTitle(outcome, 'first').attempts[0]?.cleanup).toBe('failed');
     expect(resultByTitle(outcome, 'next').status).toBe('passed');
+    expect(outcome.report.run.errors).toMatchObject([{ phase: 'cleanup', message: expect.stringContaining('runtime close failed') }]);
     expect(fake.stats()).toMatchObject({ starts: 2, opens: 2, disposes: 2 });
   } finally {
     project.cleanup();

@@ -131,9 +131,8 @@ export class EngineHost {
     return this.runtime;
   }
 
-  /** A failed start or an uncertain disposal prevents further opens, including retries. */
-  get reusable(): boolean {
-    return this.failure === undefined;
+  get startupFailed(): boolean {
+    return this.failure === 'startup';
   }
 
   /** A failed startup stays memoized. Only a previously live runtime can be replaced. */
@@ -189,7 +188,7 @@ export class EngineHost {
       this.config.cleanupTimeout,
       'CLEANUP_TIMEOUT',
       NEVER_ABORTS,
-      (signal) => runtime.close({ signal, timeoutMs: this.config.cleanupTimeout, ...(!this.reusable || options.reuseSignal === undefined ? {} : { reuseSignal: options.reuseSignal }) }),
+      (signal) => runtime.close({ signal, timeoutMs: this.config.cleanupTimeout, ...(this.failure !== undefined || options.reuseSignal === undefined ? {} : { reuseSignal: options.reuseSignal }) }),
     );
   }
 
@@ -206,7 +205,7 @@ export class EngineHost {
     onCleanupFailure: (cause: unknown) => void,
   ): Promise<TargetSession> {
     const runtime = await this.prepare();
-    if (this.needsReplacement) throw new InfrastructureError('ENGINE_FAILURE', 'a context failed to close cleanly. Close the remaining contexts and start a new runtime to ensure isolation');
+    if (this.needsReplacement) throw new InfrastructureError('ENGINE_FAILURE', 'cannot open another context on this runtime after an unfinished launch or failed cleanup');
     const engine = this.target.engine;
     const restore = plan.session;
     const { video } = plan;

@@ -320,7 +320,7 @@ try {
 | `ACTION_FAILED` | The action did not finish. It may still have reached the app, so do not repeat a payment. |
 | `APP_UNREACHABLE` | Nothing answered at the app's URL. |
 | `CANCELLED` | A `signal` aborted the operation, or the context is disposed of. |
-| `ENGINE_FAILURE` | A prepared engine can't open another context after cleanup failed. Close it and prepare a new one. |
+| `ENGINE_FAILURE` | A launch timed out while still opening a context, or cleanup failed. Close the prepared engine and prepare another. |
 
 [Errors](/reference/errors) lists every code.
 

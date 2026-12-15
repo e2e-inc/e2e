@@ -137,11 +137,14 @@ test('keeps the worker fixture launch open across tests without mirroring its st
   });
 });
 
-it('redacts a primary secret from a second context download during teardown', async () => {
+it('redacts a primary secret from every queued download during teardown', async () => {
   const fake = createFakeEngine({
     scene: () => [{ id: 'code', role: 'textbox', name: 'Code', value: '' }],
     onClose(index) {
-      if (index === 0) fake.emit(1, { type: 'download', data: new Blob([CODE_VALUE], { type: 'text/plain' }), suggestedFilename: 'report.txt' });
+      if (index !== 0) return;
+      for (const suggestedFilename of ['invoice.txt', 'receipt.txt']) {
+        fake.emit(1, { type: 'download', data: new Blob([CODE_VALUE], { type: 'text/plain' }), suggestedFilename });
+      }
     },
   });
   const suite = `import { test, secrets } from 'e2e';
@@ -152,14 +155,17 @@ it('redacts a primary secret from a second context download during teardown', as
       await guest.screen.navigate('/');
     });`;
   const { outcome, project } = await runProject({ 'tests/download.e2e.ts': suite }, {
-    config: engineConfig(fake.engine, { secrets: { CODE: () => CODE_VALUE } }),
+    config: engineConfig(fake.engine, { secrets: { CODE: () => CODE_VALUE, API_KEY: 'unrelated-static-key' } }),
   });
   try {
     const attempt = resultByTitle(outcome, 'download').attempts[0]!;
     expect(attempt.status).toBe('passed');
-    const download = attempt.artifacts.find(({ kind }) => kind === 'download')!;
-    expect(download.actor).toBe('guest');
-    expect(readFileSync(path.join(project.dir, '.e2e', 'results', download.path!), 'utf8')).toBe('<secret:CODE>');
+    const downloads = attempt.artifacts.filter(({ kind }) => kind === 'download');
+    expect(downloads).toHaveLength(2);
+    for (const download of downloads) {
+      expect(download.actor).toBe('guest');
+      expect(readFileSync(path.join(project.dir, '.e2e', 'results', download.path!), 'utf8')).toBe('<secret:CODE>');
+    }
   } finally {
     project.cleanup();
   }
