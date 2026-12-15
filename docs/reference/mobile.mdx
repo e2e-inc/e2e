@@ -302,8 +302,10 @@ next as each character lands, such as a verification code: under
   name and text, even if the keyboard moved it. A field named by the value it
   held (Android names a field by its text) loses that name to the clear, so
   it is found by role and test id only: the one node with its test id both
-  before and after the clear, else the node exactly where it was, never
-  another field that still shows the same text.
+  before and after the clear, never another field that still shows the same
+  text. Without such a test id it is the node exactly where it was, and only
+  if that node is now empty and no lookalike field that was already empty
+  has left the screen, since a row that closes up puts the next box there.
 - Once the clear has landed, a field not found again or no longer taking
   the fill, a refused press or typing, or a step out of time is
   `ACTION_MAY_HAVE_COMMITTED`, which the runner never repeats. A device
@@ -311,7 +313,7 @@ next as each character lands, such as a verification code: under
   `UNSUPPORTED_CAPABILITY`, each saying the field was cleared. A cancelled
   step can leave the field empty or half typed.
 - The agent's [`settle`](#settle) wait follows the clear, not the typing:
-  agent-device's `type` has no settle, as with `context.keyboard.type`.
+  agent-device's `type` has no settle, as with `screen.keyboard.type`.
 - On a hosted device the provider's backend types the text, and may not
   pause between characters.
 
