@@ -109,7 +109,7 @@ function transformOptions(options: CompilerOptions): TransformOptions {
           decorator: {
             legacy: true,
             emitDecoratorMetadata: options.emitDecoratorMetadata === true,
-            strictNullChecks: options.strictNullChecks ?? options.strict ?? false,
+            strictNullChecks: options.strictNullChecks ?? options.strict ?? true,
           },
         }
       : {}),
@@ -130,12 +130,11 @@ function position(text: string): string {
 }
 
 /**
- * Matches a `@` token that could begin a decorator (identifier, parenthesized
- * expression, or unicode escape) while skipping quoted package imports and
- * email-like `word@word` literals.
+ * A decorator can start with an identifier, an escape, a parenthesis or a
+ * comment. Skip quoted package imports and email-like `word@word` literals.
  */
 const CANDIDATE_DECORATOR =
-  /(?:^|[\s(,;{}[\]=?:!&|+\-/*%^~<>]|\.\.\.|\b(?:export|default|extends|return|yield|await|static|async|readonly|public|private|protected|abstract|override|declare|new|case|throw|else|do|in|of|typeof|void|delete|instanceof))@[\p{ID_Start}$_(\\]/u;
+  /(?:^|[\s(,;{}[\]=?:!&|+\-/*%^~<>]|\.\.\.|\b(?:export|default|extends|return|yield|await|static|async|readonly|public|private|protected|abstract|override|declare|new|case|throw|else|do|in|of|typeof|void|delete|instanceof))@\s*[\p{ID_Start}$_(/\\]/u;
 
 let syntaxVisitor: InstanceType<typeof OxcParser.Visitor> | undefined;
 let activeProblems: { start: number; message: string }[] = [];
@@ -193,7 +192,7 @@ function rejectUnsupportedSyntax(file: string, source: string, kind: CompiledExt
       problems.push({ start: declaration.start, message: 'a .cts file is CommonJS, and e2e does not turn an export declaration into module.exports: write `export = ...`' });
     }
     // `export {} from './x'` has no export entries, so oxc-parser omits it from `staticExports`.
-    if (parsed.module.hasModuleSyntax && /\bexport\s*\{/.test(source)) {
+    if (parsed.module.hasModuleSyntax) {
       for (const statement of parsed.program.body) {
         if (
           statement.type === 'ExportNamedDeclaration' &&

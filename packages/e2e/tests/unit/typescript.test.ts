@@ -111,7 +111,8 @@ describe('compileTypeScript', () => {
       'class A { @Meta() name!: string | null; }',
       'export const result = [A.name, types[0] === String, types[0] === Object];',
     ].join('\n');
-    expect(run('meta-loose.ts', source, { experimentalDecorators: true, emitDecoratorMetadata: true })).toEqual({ value: ['A', true, false] });
+    expect(run('meta-default.ts', source, { experimentalDecorators: true, emitDecoratorMetadata: true })).toEqual({ value: ['A', false, true] });
+    expect(run('meta-loose.ts', source, { experimentalDecorators: true, emitDecoratorMetadata: true, strict: false })).toEqual({ value: ['A', true, false] });
     expect(run('meta-strict.ts', source, { experimentalDecorators: true, emitDecoratorMetadata: true, strict: true })).toEqual({ value: ['A', false, true] });
     expect(run('meta-override.ts', source, { experimentalDecorators: true, emitDecoratorMetadata: true, strict: true, strictNullChecks: false })).toEqual({
       value: ['A', true, false],
@@ -219,11 +220,14 @@ describe('compileTypeScript', () => {
     ['an auto-accessor', 'a.ts', {}, 'export class A {\n  accessor w = 5;\n}\n', '2:3: `accessor` class fields (auto-accessors) are not supported'],
     ['a standard decorator', 'b.ts', {}, 'const d = (t: unknown) => t;\n@d export class B {}\n', '2:1: decorators need `"experimentalDecorators": true` in tsconfig.json'],
     ['a parenthesized standard decorator', 'b2.ts', {}, 'const d = () => (t: unknown) => t;\n@(d()) export class B {}\n', '2:1: decorators need `"experimentalDecorators": true` in tsconfig.json'],
+    ['a spaced standard decorator', 'spaced.ts', {}, 'const d = () => (t: unknown) => t;\n@ (d()) export class B {}\n', '2:1: decorators need `"experimentalDecorators": true` in tsconfig.json'],
+    ['a standard decorator after a comment following @', 'commented.ts', {}, 'const d = () => (t: unknown) => t;\n@ /* note */ d() export class B {}\n', '2:1: decorators need `"experimentalDecorators": true` in tsconfig.json'],
     ['a standard decorator in an array literal', 'b3.ts', {}, 'const d = (t: unknown) => t;\nexport const classes = [@d class {}];\n', '2:25: decorators need `"experimentalDecorators": true` in tsconfig.json'],
     ['a standard decorator after spread', 'b4.ts', {}, 'const d = (t: unknown) => t;\nexport const spread = { ...@d class {} };\n', '2:28: decorators need `"experimentalDecorators": true` in tsconfig.json'],
     ['an import declaration in .cts', 'c.cts', {}, "import type { T } from './t';\nimport { u } from './u';\nexport = u;\n", '2:1: a .cts file is CommonJS'],
     ['an export declaration in .cts', 'd.cts', {}, 'export const v = 1;\n', '1:1: a .cts file is CommonJS'],
     ['an empty re-export declaration in .cts', 'e.cts', {}, "export {} from './u';\n", '1:1: a .cts file is CommonJS'],
+    ['an empty re-export with a comment in .cts', 'comment.cts', {}, "export /* keep */ {} from './u';\n", '1:1: a .cts file is CommonJS'],
   ])('refuses %s with its line and the fix', (_case, name, options, source, message) => {
     const file = path.join(dir, name);
     expect(() => compileTypeScript(file, source, KINDS[path.extname(name)]!, options)).toThrow(`${file}:${message}`);
