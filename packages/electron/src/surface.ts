@@ -93,6 +93,8 @@ export interface SurfaceSetup {
   /** The handle keeps a trace: the screens a locate matched against and an action left go to `onEvent`. */
   readonly traced?: boolean;
   readonly onEvent?: (event: EngineEvent) => void;
+  /** Whether the app's windows stay hidden: `electron({ hidden })`, unless the run is `--headed`. */
+  readonly hidden?: boolean;
   /** The installed Electron's version, for `info` before the app first launched. */
   readonly installed?: string;
   /** Told once the handle is disposed, so the worker lets go of it. */
@@ -250,7 +252,7 @@ export class ElectronSurface {
   private async launch(operation: EngineCall, budget: Budget, extra: LaunchExtra): Promise<void> {
     this.checkOpen();
     const { executable, projectRoot, app, env } = this.setup;
-    await this.app.launch({ executable, projectRoot, app, env, userDataDir: this.userDataDir, events: this.events, extra }, operation, budget);
+    await this.app.launch({ executable, projectRoot, app, env, userDataDir: this.userDataDir, events: this.events, extra, hidden: this.setup.hidden === true }, operation, budget);
     await this.recorder?.snap();
   }
 
@@ -477,6 +479,9 @@ export class ElectronSurface {
     const window = this.requireWindow(operation);
     // Refused before it waits its turn; the modifiers held when the turn comes are added then.
     nativeCombo(key);
+    // Before the driver: a press it could never make needs no driver or Accessibility permission. Off macOS, the
+    // driver's refusal stays the answer.
+    if (this.setup.hidden === true && process.platform === 'darwin') throw notActionable('a native key goes to a window on screen, and the window is not on screen: electron({ hidden }) keeps the app\'s windows off screen, and --headed turns hiding off');
     const driver = nativeDriver('a native key press');
     await this.act(operation, 'keyboard.press', window, async (budget) => {
       const combo = nativeCombo(key, window.page.keyboard.modifiers());
@@ -562,7 +567,8 @@ export class ElectronSurface {
     await withBudget(operation, 'activate window', async (budget) => {
       // Commit the active window only if the step still has time after raising it.
       budget.check();
-      await window.page.bringToFront().catch(() => undefined);
+      // A hidden window is not raised: input reaches it over its own session, and every window acts focused.
+      if (this.setup.hidden !== true) await window.page.bringToFront().catch(() => undefined);
       budget.check();
       this.windowList.activate(window);
     });

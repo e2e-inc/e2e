@@ -47,7 +47,7 @@ test.describe('app.open', () => {
     await expect(screen.getByRole('heading', 'Hello from e2e')).toBeVisible();
     // After the target's own arguments, and over the engine's `env`, which is still there.
     expect(await launched()).toEqual({ args: ['--greeting=Hello from e2e', '--per-test'], mode: 'per-test' });
-    expect(await app.evaluate(() => process.env['E2E_ELECTRON_HIDDEN'])).toBeDefined();
+    expect(await app.evaluate(() => process.env['TESTBED_ENGINE_ENV'])).toBe('1');
     await app.close();
     await app.open();
     expect(await launched()).toEqual({ args: ['--greeting=Hello from e2e'], mode: undefined });

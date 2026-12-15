@@ -41,6 +41,13 @@ export interface ElectronOptions {
    * own steps never wait: `expect` polls their outcome. Default 100.
    */
   readonly settle?: number | false | undefined;
+  /**
+   * Keeps the app's windows hidden and hides the app from the macOS Dock, so
+   * runs never bring it to the front. Passing `--headed` turns hiding off.
+   * Needs the main process inspector and Electron 30 or newer. CI tests
+   * Electron 45, and 30.5.1 and 44.12.2 were checked by hand. Default false.
+   */
+  readonly hidden?: boolean | undefined;
 }
 
 const OPTION_KEYS = Object.keys({
@@ -49,6 +56,7 @@ const OPTION_KEYS = Object.keys({
   cwd: true,
   testIdAttribute: true,
   settle: true,
+  hidden: true,
 } satisfies Record<keyof ElectronOptions, true>);
 
 /** The options with defaults applied, checked once at config load. */
@@ -58,6 +66,7 @@ export interface ResolvedElectronOptions {
   readonly cwd?: string;
   readonly testIdAttribute: string;
   readonly settleMs: number;
+  readonly hidden: boolean;
 }
 
 /**
@@ -113,7 +122,7 @@ export function resolveOptions(options: ElectronOptions | undefined): ResolvedEl
   const bag: ElectronOptions = options === undefined ? {} : options;
   if (typeof bag !== 'object' || bag === null || Array.isArray(bag)) throw new ConfigurationError('INVALID_CONFIG', 'electron() options must be an object');
   rejectUnknownKeys('electron() options', bag, OPTION_KEYS);
-  const { executablePath, env, cwd, testIdAttribute, settle } = bag;
+  const { executablePath, env, cwd, testIdAttribute, settle, hidden } = bag;
   if (executablePath !== undefined && (typeof executablePath !== 'string' || executablePath === '')) {
     throw new ConfigurationError('INVALID_CONFIG', 'electron({ executablePath }) must be a path to an executable');
   }
@@ -125,12 +134,14 @@ export function resolveOptions(options: ElectronOptions | undefined): ResolvedEl
   if (settle !== undefined && settle !== false && (!Number.isInteger(settle) || settle < 0)) {
     throw new ConfigurationError('INVALID_CONFIG', 'electron({ settle }) must be a whole number of milliseconds, or false');
   }
+  if (hidden !== undefined && typeof hidden !== 'boolean') throw new ConfigurationError('INVALID_CONFIG', 'electron({ hidden }) must be true or false');
   return {
     ...(executablePath === undefined ? {} : { executablePath }),
     env: env ?? {},
     ...(cwd === undefined ? {} : { cwd }),
     testIdAttribute: testIdAttribute ?? 'data-testid',
     settleMs: settle === false ? 0 : (settle ?? DEFAULT_SETTLE_MS),
+    hidden: hidden ?? false,
   };
 }
 

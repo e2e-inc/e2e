@@ -7,8 +7,19 @@
 import type { Readable, Writable } from 'node:stream';
 import type { ProtocolMapping } from 'devtools-protocol/types/protocol-mapping.js';
 
-type Commands = ProtocolMapping.Commands;
-type Events = ProtocolMapping.Events;
+type Commands = ProtocolMapping.Commands & NodeCommands;
+type Events = ProtocolMapping.Events & NodeEvents;
+
+/** The Node inspector's `NodeWorker` commands, which `devtools-protocol` leaves out. */
+type NodeCommands = {
+  'NodeWorker.enable': { paramsType: [{ waitForDebuggerOnStart: boolean }]; returnType: Record<string, never> };
+  'NodeWorker.sendMessageToWorker': { paramsType: [{ sessionId: string; message: string }]; returnType: Record<string, never> };
+};
+
+/** The Node inspector's `NodeWorker` events, which `devtools-protocol` leaves out. */
+type NodeEvents = {
+  'NodeWorker.attachedToWorker': [{ sessionId: string; waitingForDebugger: boolean }];
+};
 
 /** A protocol command's failure: the method that failed and the protocol's own error code. */
 export class ProtocolError extends Error {
@@ -142,6 +153,7 @@ export class Connection {
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
   private readonly sessions = new Map<string, Session>();
+  private readonly closeHandlers: (() => void)[] = [];
   private closed = false;
 
   constructor(private readonly transport: Transport) {
@@ -177,6 +189,12 @@ export class Connection {
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject, method, sessionId });
     });
+  }
+
+  /** Runs `handler` once the connection closes, at once when it is closed already. */
+  onClose(handler: () => void): void {
+    if (this.closed) handler();
+    else this.closeHandlers.push(handler);
   }
 
   /** Closes the transport; every pending command fails. */
@@ -219,6 +237,7 @@ export class Connection {
     this.pending.clear();
     for (const session of this.sessions.values()) session.markDetached();
     this.sessions.clear();
+    for (const handler of this.closeHandlers.splice(0)) handler();
   }
 }
 

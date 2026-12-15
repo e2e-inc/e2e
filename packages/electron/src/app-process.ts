@@ -20,7 +20,7 @@ import { closedWindow, invalidState, unsupported } from './errors.ts';
 import { appDirectory } from './file-bound.ts';
 import { ElectronProcess, type ProcessExit } from './launcher.ts';
 import { EvaluateError } from './evaluate.ts';
-import { MainProcess } from './main-process.ts';
+import { MainProcess, type HideHooks } from './main-process.ts';
 import { REFUSED_ENV, type ElectronAppDeclaration, type ResolvedElectronOptions } from './options.ts';
 import { PageTarget } from './page.ts';
 import type { Windows } from './windows.ts';
@@ -54,6 +54,8 @@ export interface LaunchSetup {
   readonly events: AppEvents;
   /** What `app.open(options)` added for this handle, over the target's arguments and the engine's `env`. */
   readonly extra?: LaunchExtra;
+  /** Whether the app's windows stay hidden: `electron({ hidden })`, unless the run is `--headed`. */
+  readonly hidden?: boolean;
 }
 
 /** The arguments and variables one handle's launches add to the target's own. */
@@ -112,6 +114,8 @@ interface RunningApp {
   readonly main: Promise<MainProcess | undefined>;
   /** Decides `main` as undefined: the app will open no inspector. */
   readonly withoutMain: () => void;
+  /** For `electron({ hidden })`: resolves once the windows are kept hidden and the app's code runs, rejects when they cannot be. */
+  readonly hiding?: Promise<void>;
   readonly pages: Map<string, PageTarget>;
   /** Only the launch waiting for its first parsed document listens. */
   wakeLaunch?: () => void;
@@ -222,7 +226,7 @@ export class AppProcess {
     let app: RunningApp;
     let opened = false;
     try {
-      app = this.start(setup);
+      app = this.start(setup, deadline);
     } catch (cause) {
       // The operating system refused the binary outright, before any process existed.
       throw new EngineError('ENGINE_FAILURE', `could not launch ${setup.executable}: ${cause instanceof Error ? cause.message : String(cause)}`, { retryable: false, cause });
@@ -233,10 +237,19 @@ export class AppProcess {
       throw new Error('the app quit');
     });
     quitEarly.catch(() => undefined);
+    const quit = new AbortController();
+    void app.process.exited.then(() => quit.abort());
     try {
+      // The app's code, and so its first window, waits until its windows are kept hidden.
+      const { hiding } = app;
+      if (hiding !== undefined) {
+        await raceAbort(() => hiding, operation.signal, 'hiding the app\'s windows');
+      }
       // Any window counts, not the first one opened: a splash screen may close, or never finish loading, before the app's real window is there.
       const open = (): PageTarget[] => this.windows.open().map((window) => window.page);
-      const window = (): Promise<PageTarget> => raceAbort(() => Promise.race([loaded(app, open, deadline, operation.signal), quitEarly]), operation.signal, 'waiting for the first window to load');
+      // A wait that lost to the app's quit stops polling, rather than keep the runner's process alive until the deadline.
+      const polling = AbortSignal.any([operation.signal, quit.signal]);
+      const window = (): Promise<PageTarget> => raceAbort(() => Promise.race([loaded(app, open, deadline, polling), quitEarly]), operation.signal, 'waiting for the first window to load');
       let first = await window();
       opened = true;
       // Still inside the launch: an app that quits here, or a caller that stopped waiting, fails it. A window that loaded
@@ -252,16 +265,21 @@ export class AppProcess {
       // The window that loaded is the one read, not one still on its way.
       this.windows.startOn(this.windows.show(open().indexOf(first)));
     } catch (cause) {
+      // Killed, with no graceful quit and only a moment's wait for its exit: an app that failed to launch has nothing to
+      // save, and the time is the report's. The next quit waits for the rest.
+      const end = (): Promise<void> => this.quit({ timeoutMs: 0 }, 0, FAILURE_ANSWER_MS);
+      // The engine's own failure says why already: nothing is asked of the app.
+      if (cause instanceof EngineError) {
+        await end();
+        throw cause;
+      }
       // Read before the engine's own quit, which ends the process too.
       const exited = app.process.ended;
       const main = exited === undefined ? await answerWithin(app.main, FAILURE_ANSWER_MS) : undefined;
       // Electron can stall before its ready event on a loaded machine; say so rather than blame the app's window.
       const ready = main === undefined ? undefined : await answerWithin(main.evaluate(({ app: electronApp }) => electronApp.isReady(), undefined), FAILURE_ANSWER_MS);
       const stuck = [...app.pages.values()].filter((page) => !this.windows.has(page)).length;
-      // Killed, with no graceful quit and only a moment's wait for its exit: an app that failed to launch has nothing to
-      // save, and the time is the report's. The next quit waits for the rest.
-      await this.quit({ timeoutMs: 0 }, 0, FAILURE_ANSWER_MS);
-      if (cause instanceof EngineError) throw cause;
+      await end();
       throw launchError(setup, app.process, { exited, ready, stuck, timeout, opened }, cause);
     }
   }
@@ -294,10 +312,11 @@ export class AppProcess {
   }
 
   /** Starts the binary. Nothing is awaited: a binary that cannot start shows as a process that ended. */
-  private start(setup: LaunchSetup): RunningApp {
+  private start(setup: LaunchSetup, deadline: Deadline): RunningApp {
     const { appPath, launchArguments } = setup.app;
     const args = [`--user-data-dir=${setup.userDataDir}`, ...(appPath === undefined ? [] : [path.resolve(setup.projectRoot, appPath)]), ...(launchArguments ?? []), ...(setup.extra?.args ?? [])];
-    const process = new ElectronProcess({ executable: setup.executable, args, cwd: path.resolve(setup.projectRoot, setup.extra?.cwd ?? this.options.cwd ?? '.'), env: launchEnv(setup.env, [this.options.env, setup.extra?.env ?? {}]) });
+    const hidden = setup.hidden === true;
+    const process = new ElectronProcess({ executable: setup.executable, args, cwd: path.resolve(setup.projectRoot, setup.extra?.cwd ?? this.options.cwd ?? '.'), env: launchEnv(setup.env, [this.options.env, setup.extra?.env ?? {}]), breakOnStart: hidden });
     let withoutMain: () => void = () => undefined;
     const none = new Promise<undefined>((resolve) => {
       withoutMain = () => resolve(undefined);
@@ -306,12 +325,79 @@ export class AppProcess {
     const log = (type: string, text: string): void => {
       if (this.app === undefined || this.app.process === process) setup.events.log({ type: 'console', level: levelOf(type), text: `[main] ${text}` });
     };
-    const connected = process.inspector.then((address) => MainProcess.connect(address, INSPECTOR_CONNECT_MS, log)).catch(() => undefined);
-    const main = Promise.race([connected, none]);
-    // Node keeps a finished process alive for its inspector's client: let go, or the app never exits.
-    process.onWaitingForInspector(() => void connected.then((client) => client?.close()));
-    void process.exited.then(() => connected.then((client) => client?.close()));
-    return { process, main, withoutMain, pages: new Map(), held: new HeldInput() };
+    // Node keeps a finished process alive for its inspector's client: let go, or the app never exits. That includes a
+    // launch still connecting, which waits for an app that has ended before its code ran, as a syntax error ends it.
+    const letGo = new AbortController();
+    process.onWaitingForInspector(() => letGo.abort());
+    void process.exited.then(() => letGo.abort());
+    let hide: HideHooks | undefined;
+    let hiding: Promise<void> | undefined;
+    let settle: (cause?: Error) => void = () => undefined;
+    if (hidden) {
+      let hookRan = false;
+      hiding = new Promise<void>((resolve, reject) => {
+        const timeoutMs = deadline.remaining();
+        let settled = false;
+        const timedOut = async (): Promise<EngineError> => {
+          // The browser answers only once the main process is past where it prints its inspector's address: an app that
+          // opened no inspector, and no window in time or only a BaseWindow. One that answers nothing is still starting.
+          const answered = !process.inspectorSeen && (await answerWithin(process.browser.root.send('Browser.getVersion'), ANSWER_MS)) !== undefined;
+          // The main script never stopped for the engine, as one that fails to load before its first line does. Read
+          // after the browser was asked, since the address can come while it is.
+          if (process.inspectorSeen) return new EngineError('INVALID_STATE', `the engine could not hide the app's windows within ${timeoutMs}ms: the app's main script may have failed to load${stderrQuote(process)}`, { retryable: false });
+          if (answered) return unsupported(NO_INSPECTOR_HIDDEN);
+          return new EngineError('INVALID_STATE', `the app did not start within ${timeoutMs}ms: its main process printed no inspector address${stderrQuote(process)}`, { retryable: false });
+        };
+        // The launch's one bound on its hidden phase: the app's code, and so its first window, waits for it.
+        const timer = setTimeout(() => {
+          void timedOut().then((error) => {
+            if (settled) return;
+            process.killNow();
+            settle(error);
+          });
+        }, timeoutMs);
+        settle = (cause) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (cause === undefined) resolve();
+          else reject(cause);
+        };
+        // An app that quit on its own is reported as such, with how it ended and what it wrote.
+        void process.exited.then(() => settle(new Error('the app quit')));
+        hide = {
+          ran: () => {
+            hookRan = true;
+          },
+          failed: (cause, ended) => {
+            // A connection that closed first is an app that is ending: its exit says why, unless it does not come.
+            if (!ended) {
+              settle(notHidden(cause));
+              process.killNow();
+              return;
+            }
+            void answerWithin(process.exited, ANSWER_MS).then((exit) => {
+              if (exit !== undefined) return;
+              settle(notHidden(cause));
+              process.killNow();
+            });
+          },
+        };
+        // A window that appears before the engine ran its code shows: the app did not wait for the inspector.
+        process.browser.root.on('Target.targetCreated', ({ targetInfo }) => {
+          if (targetInfo.type !== 'page' || hookRan) return;
+          settle(process.inspectorSeen ? notHidden(new Error('the app ran its code before the engine could hide its windows')) : unsupported(NO_INSPECTOR_HIDDEN));
+        });
+      });
+      hiding.catch(() => undefined);
+    }
+    const connecting = process.inspector.then((address) => MainProcess.connect(address, { connectMs: INSPECTOR_CONNECT_MS, onConsole: log, signal: letGo.signal, ...(hide === undefined ? {} : { hide }) }));
+    const main = Promise.race([connecting.catch(() => undefined), none]);
+    connecting.then(
+      () => settle(),
+      () => undefined,
+    );
+    return { process, main, withoutMain, ...(hiding === undefined ? {} : { hiding }), pages: new Map(), held: new HeldInput() };
   }
 
   /**
@@ -568,6 +654,15 @@ export class AppProcess {
  */
 function quotedLine(line: string): string {
   return line.length <= QUOTED_LINE_CHARS ? line : `(a line of ${line.length} characters)`;
+}
+
+const NO_INSPECTOR_HIDDEN =
+  'electron({ hidden }) needs the app\'s main process to open an inspector, and it opened none, so nothing kept its windows hidden: a packaged app built with the EnableNodeCliInspectArguments fuse off ignores --inspect-brk. Remove hidden from this app\'s electron() options';
+
+/** Why a hidden launch failed: the engine could not run its code in the app before the app's own. */
+function notHidden(cause: unknown): EngineError {
+  const why = (cause instanceof Error ? cause.message : String(cause)).split('\n')[0];
+  return new EngineError('ENGINE_FAILURE', `electron({ hidden }) could not keep this app's windows hidden (${why}). Remove hidden from this app's electron() options`, { retryable: false, cause });
 }
 
 const NO_INSPECTOR =
