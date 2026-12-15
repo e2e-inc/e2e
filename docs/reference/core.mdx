@@ -173,8 +173,8 @@ any context sharing the engine. Import the type from `@e2e-dev/core`.
 | `type` | Fields | Meaning |
 | --- | --- | --- |
 | `notice` | `message` | Progress, such as a browser download or a device lease. Secrets are redacted. |
-| `console` | `level`, `text` | A line of the app's console. |
-| `pageError` | `text` | An error nothing in the app caught. |
+| `console` | `level`, `text`, `location?`, `traceOnly?` | A line of the app's console. |
+| `pageError` | `text`, `error?`, `traceOnly?` | An uncaught error, including its name, message and stack when available. |
 | `network` | `method`, `url`, `status?`, `error?` | A request that failed or was answered with an error status. |
 | `system` | `level`, `text` | A line from the system the app runs on, such as a crash. |
 | `navigation` | `line` | Where the app went on its own. |

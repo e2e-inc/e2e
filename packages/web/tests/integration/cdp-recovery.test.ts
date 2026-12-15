@@ -274,14 +274,14 @@ describe('CDP session recovery', () => {
     try {
       const fixture = fixtureOf(handle);
       await handle.navigate({ url: `${app.url}/page-errors` }, operation());
-      await fixture.evaluate(() => {
+      await fixture.shown.evaluate(() => {
         console.log('before');
         return null;
       });
       await expect.poll(texts).toEqual(['before', 'rejected', 'thrown']);
 
       await handle.requireContext().browser()!.close();
-      await fixture.evaluate(() => {
+      await fixture.shown.evaluate(() => {
         console.log('after');
         return null;
       });
@@ -292,7 +292,7 @@ describe('CDP session recovery', () => {
       expect(first?.screenId).toMatch(/^tab-\d+$/);
       expect(reported().map((event) => [event.screenId, event.firstScreen])).toEqual(reported().map(() => [first?.screenId, true]));
     } finally {
-      await handle.worker.dispose(cleanup());
+      await handle.worker.close(cleanup());
       await closeRemoteChrome(remote);
     }
   }, 60_000);

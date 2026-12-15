@@ -666,11 +666,12 @@ it. Core opens one per attempt and one per `context.create()`, and several
 may be open on one worker at once. Core closes each when its context ends.
 
 ```ts
-open: async ({ basicAuth, onEvent, signal }) => {
+launch: async ({ basicAuth, onEvent, signal }) => {
   const session = await client.openSession({ basicAuth, signal });
   session.on('console', (line) => onEvent?.({ type: 'console', level: line.level, text: line.text }));
   session.on('handlerError', (error) => onEvent?.({ type: 'error', error }));
   return {
+    logs: true,
     observe: (options, call) => session.snapshot(call.signal),
     close: ({ signal }) => session.close({ signal }),
   };
@@ -768,15 +769,16 @@ export interface LogLocation {
   warnings plus 100 `info` lines, so verbose output never crowds out an
   error. `app.logs` and `app.errors` keep their own separate limits. See
   [`app.logs`](/reference/app#logs).
-- A program that opened the context with `launch({ onEvent })` hears every
-  event except `download` and `snapshot`.
+- A standalone program receives every event except `download` and `snapshot`
+  through [`onEvent`](/reference/core#onevent). Set it on `launch(engine, { onEvent })`
+  or, for a shared engine, `prepare(engine, { onEvent })`.
 
 Fields of `console` and `pageError` events:
 
 | Field | Description |
 | --- | --- |
 | `level` | `'debug'` entries go to `app.logs` and `screen.logs` only. The trace page skips them. |
-| `text` | The full message line. The trace clips long lines, while `app.logs` keeps up to 65,536 characters. A `pageError` that sets `error` can omit `text`, and e2e builds it from `name: message` plus the top stack frame for the trace and `launch({ onEvent })`. |
+| `text` | The full message line. The trace clips long lines, while `app.logs` keeps up to 65,536 characters. A `pageError` that sets `error` can omit `text`, and e2e builds it from `name: message` plus the top stack frame for the trace and `onEvent`. |
 | `location` | Source location for a `console` line, with `url` and optional 1-based `line` and `column` numbers. |
 | `error` | Structured `{ name, message, stack }` returned by `app.errors`. When omitted, `message` falls back to `text`, and `name` and `stack` default to `''`. |
 | `screenId` | The `EngineScreen.id` of the screen that produced the event, used to populate `screen.logs` and `screen.errors`. When omitted, the entry appears only in `app.logs` and `app.errors`. |
@@ -785,7 +787,7 @@ Fields of `console` and `pageError` events:
 
 e2e drops any `console` or `pageError` event that has a malformed field, sets
 `firstScreen` without `screenId`, or uses `'first'` as its `screenId`. It
-passes only these fields to `launch({ onEvent })`.
+passes only these fields to `onEvent`.
 
 #### `flush`
 
@@ -2056,7 +2058,7 @@ moment `get` returns. It encrypts them at rest with a per-run key, binds them
 to the engine, its version, the platform, and the app identity, and deletes
 them when the run ends. It never logs, reports, or digests them, or sends
 them to a model. `context.storage.get()` hands the bytes to the test or
-program as they are, and `context.storage.set()` and `launch({ storage })`
+program as they are, and `context.storage.set()` and `launch(engine, { storage })`
 give them back to `set`.
 
 | Field | Description |
@@ -2297,7 +2299,7 @@ export interface EngineStepOptions<Args extends unknown[]> {
 | `kind` | `'resource'` or `'assertion'` | `'resource'` |
 | `label` | `(...args) => string` | none |
 | `viewport` | A function of the arguments that returns the viewport to record after success, or `undefined` | none |
-| `timeout` | `'action'`, `'assertion'`, `'lifecycle'` (`launch({ timeout })` or the config timeout, capped by the test), `'navigation'` (defaults to lifecycle), `'test'`, milliseconds, `false`, or a function of the arguments returning one, such as `(url, options) => options?.timeout ?? 'navigation'` | `'action'` |
+| `timeout` | `'action'`, `'assertion'`, `'lifecycle'` (`launch(engine, { timeout })` or the config timeout, capped by the test), `'navigation'` (defaults to lifecycle), `'test'`, milliseconds, `false`, or a function of the arguments returning one, such as `(url, options) => options?.timeout ?? 'navigation'` | `'action'` |
 | `verifies` | `boolean` | `true` for assertions |
 
 - When the caller invokes the step, core reads `viewport` and copies only

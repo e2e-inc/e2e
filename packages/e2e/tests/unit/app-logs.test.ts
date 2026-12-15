@@ -833,13 +833,13 @@ describe('the session seam', () => {
 });
 
 describe('the engine contract', () => {
-  /** An engine whose one handle declares `flags` beside `dispose`. */
+  /** An engine whose one handle declares `flags` beside `close`. */
   const toy = (flags: Record<string, unknown>) =>
     defineEngine({
       name: 'toy',
       version: '1.0.0',
       platform: 'toy',
-      start: async () => ({ open: async () => ({ ...flags, dispose: async () => undefined }), dispose: async () => undefined }),
+      prepare: async () => ({ launch: async () => ({ ...flags, close: async () => undefined }), close: async () => undefined }),
     });
 
   it('refuses a handle whose logs or errors is not a boolean with ENGINE_FAILURE', async () => {
