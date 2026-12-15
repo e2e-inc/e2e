@@ -142,12 +142,19 @@ describe('the steps of a context a test drives beside its own', () => {
 
   it('tells a step the attempt ended under as cancelled with what it did so far, and files nothing the context does afterwards', async () => {
     const { test, session, told } = pair();
+    const { logs } = session.appLogs.streams({ owner: 'app', steps: session, session: { reportsLogs: true, reportsErrors: true } });
+    const seen: string[] = [];
+    logs.subscribe((entry) => seen.push(entry.text));
+    await new Promise((resolve) => setImmediate(resolve));
+    session.appLogs.push({ source: 'console', level: 'info', text: 'before' }, new Date().toISOString());
     let finish = (): void => undefined;
     const running = session.run('locator', 'locator.waitFor', 'Slow', () => {
       session.recordEvent({ kind: 'engine', startedAt: new Date().toISOString(), durationMs: 1, status: 'passed', detail: 'looked once' });
       return new Promise<void>((resolve) => { finish = resolve; });
     });
     session.cutOff();
+    session.appLogs.push({ source: 'console', level: 'info', text: 'late' }, new Date().toISOString());
+    expect(seen).toEqual(['before']);
     expect(test.all()[0]).toMatchObject({ actor: 'reviewer', status: 'cancelled' });
     expect(test.all()[0]!.events.map((event) => event.detail)).toEqual(['looked once']);
     expect(told.at(-1)).toMatchObject({ phase: 'end', status: 'cancelled' });

@@ -635,6 +635,7 @@ export class StepRecorder {
    */
   cutOff(): void {
     this.cut = true;
+    this.appLogs.close();
     for (const step of this.active.values()) {
       if (step.abandoned) continue;
       step.abandoned = true;
