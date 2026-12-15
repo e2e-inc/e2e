@@ -58,6 +58,7 @@ test('isAllowedDocsPath permits docs, examples registry, icons, and the examples
   }
 
   for (const path of [
+    'docs/package.json',
     'packages/core/src/index.ts',
     '.changeset/new-feature.md',
     '.github/workflows/site.yml',

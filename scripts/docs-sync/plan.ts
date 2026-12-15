@@ -123,6 +123,7 @@ export function selectCandidates(
  * `docs/examples/` must be registered there for `pnpm run docs:check` to pass.
  */
 export function isAllowedDocsPath(path: string): boolean {
+  if (path === 'docs/package.json') return false;
   return (
     path.startsWith('docs/') ||
     path === 'examples/examples.json' ||
