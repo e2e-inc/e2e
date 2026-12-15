@@ -19,38 +19,39 @@ import fs from 'node:fs';
 import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import picocolors from 'picocolors';
-import { z } from 'zod';
+import type { z } from 'zod';
 import { classifyError, codedMessage, ConfigurationError, errorMessage, exitCodeForCategory } from '@e2e-dev/core/lib/internal/errors';
 import { bounded } from '../report/format.ts';
-import { printsAtEnd, stepOutcome } from '../report/list-model.ts';
-import { stepLine, stepPromptText } from '../report/list-steps.ts';
 import type { RunEventSink } from '../run/events.ts';
 import { writeTerminal } from '../run/process-output.ts';
-import { run, type RunOptions, type RunOutcome } from '../run/runner.ts';
+import type { RunOptions, RunOutcome } from '../run/runner.ts';
 import type { OutputStream, RunnerOutput } from '../run/process-output.ts';
 import type { BeforeStep, HeldStep, StepHoldContext, StepPrompt } from '../run/step-hold.ts';
-import {
-  ATTACH_PROTOCOL,
-  AttachHello,
-  type AttachReply,
-  AttachRequest,
-  type HeldTestAttachment,
-  NO_HELD_TEST,
-} from '../run/step-attachment-wire.ts';
-import { parseLine, readSocketLines, stepAddress, type StepAddress } from '../run/step-socket.ts';
+import type { AttachReply, HeldTestAttachment } from '../run/step-attachment-wire.ts';
+import { parseLine, readSocketLines, stepAddress, type StepAction, type StepAddress } from '../run/step-socket.ts';
 import type { Keyboard } from './keyboard.ts';
 import type { SignalLadder } from './signals.ts';
-import { STEP_ACTIONS, StepGate, type StepAction } from './step.ts';
-import { StepKeyboard } from './step-viewer.ts';
+import type { StepKeyboard } from './step-viewer.ts';
+
+type Wire = typeof import('./step-control-wire.ts');
 
 /**
- * What a command sends, and what the background run answers: the text the
- * command prints and the exit code it ends with. The starting command names
- * its run's log, so it never drives a run another command started.
+ * The messages' schemas, which load zod. `loadWire` sets them before a
+ * socket is served or asked, so a run that never opens one never loads zod.
  */
-const StepRequest = z.object({ action: z.enum(STEP_ACTIONS), log: z.string().optional() });
-const StepReply = z.object({ text: z.string(), exitCode: z.number() });
+let StepRequest: Wire['StepRequest'];
+let StepReply: Wire['StepReply'];
+let AttachHello: Wire['AttachHello'];
+let AttachRequest: Wire['AttachRequest'];
+let ATTACH_PROTOCOL: Wire['ATTACH_PROTOCOL'];
+let NO_HELD_TEST: Wire['NO_HELD_TEST'];
 type StepReply = z.infer<typeof StepReply>;
+type AttachRequest = z.infer<typeof AttachRequest>;
+
+/** Loads the messages' schemas. */
+async function loadWire(): Promise<void> {
+  ({ StepRequest, StepReply, AttachHello, AttachRequest, ATTACH_PROTOCOL, NO_HELD_TEST } = await import('./step-control-wire.ts'));
+}
 
 /** A held step that hasn't been shown to a command yet. */
 type UnseenPrompt = {
@@ -86,7 +87,8 @@ const ALREADY_GOING_AT_PAUSE = 'another run in this directory is already control
  * Sends one request and reads the answer. `absent` when nothing listens;
  * `closed` when the run hung up without answering.
  */
-function ask(socket: string, request: z.infer<typeof StepRequest>): Promise<StepReply | 'absent' | 'closed'> {
+async function ask(socket: string, request: z.infer<typeof StepRequest>): Promise<StepReply | 'absent' | 'closed'> {
+  await loadWire();
   return new Promise((resolve) => {
     let received = '';
     let connected = false;
@@ -556,6 +558,13 @@ function commandServer(options: CommandServerOptions) {
  * before any command got an answer keeps its log for the starting command.
  */
 export async function serveSteps(options: RunOptions, version: string, signals: SignalLadder, address: StepAddress): Promise<RunOutcome> {
+  const [{ run }, { StepGate }, { printsAtEnd, stepOutcome }, { stepLine, stepPromptText }] = await Promise.all([
+    import('../run/runner.ts'),
+    import('./step.ts'),
+    import('../report/list-model.ts'),
+    import('../report/list-steps.ts'),
+    loadWire(),
+  ]);
   /** The held step no command has printed yet. */
   let unseen: UnseenPrompt | undefined;
   let stopping = false;
@@ -750,6 +759,12 @@ export async function servePauses(
   keys?: Pick<Keyboard<unknown>, 'pause' | 'resume'>,
   { holdSteps: steps = false, interrupt = stop }: PauseKeyboardOptions = {},
 ): Promise<RunOutcome> {
+  const [{ run }, { StepGate }, { StepKeyboard }, { stepPromptText }] = await Promise.all([
+    import('../run/runner.ts'),
+    import('./step.ts'),
+    import('./step-viewer.ts'),
+    import('../report/list-steps.ts'),
+  ]);
   /** The first pause on the prompt currently shown. */
   let shown: HeldStep | undefined;
   /** Waiting commands and the note that precedes each answer. */
@@ -900,7 +915,7 @@ export async function servePauses(
   const onPause: BeforeStep = async (step, context) => {
     attach = context.attach;
     // In a terminal, keys resume the test even if another run owns the socket.
-    claimed ??= Promise.resolve()
+    claimed ??= loadWire()
       .then(() => claim(server, stepAddress(options.cwd ?? process.cwd()), ALREADY_GOING_AT_PAUSE))
       .catch((cause: unknown) => {
         if (stdin === undefined) {
