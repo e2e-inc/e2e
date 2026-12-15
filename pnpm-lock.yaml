@@ -572,8 +572,8 @@ importers:
         specifier: 26.6.12
         version: 26.6.12
       agent-device:
-        specifier: 0.22.0
-        version: 0.22.0(ai@7.1.4(zod@4.6.7))
+        specifier: 0.22.2
+        version: 0.22.2(ai@7.1.4(zod@4.6.7))
       e2e:
         specifier: workspace:*
         version: link:../e2e
@@ -776,8 +776,8 @@ importers:
   packages/e2b:
     dependencies:
       agent-device:
-        specifier: 0.22.0
-        version: 0.22.0(ai@7.0.164(zod@4.6.7))
+        specifier: 0.22.2
+        version: 0.22.2(ai@7.0.164(zod@4.6.7))
     devDependencies:
       '@e2e-dev/mobile':
         specifier: workspace:*
@@ -1062,8 +1062,8 @@ importers:
         specifier: 0.22.0
         version: 0.22.0(supports-color@8.1.1)
       agent-device:
-        specifier: 0.22.0
-        version: 0.22.0(ai@7.0.134(zod@4.6.7))
+        specifier: 0.22.2
+        version: 0.22.2(ai@7.0.134(zod@4.6.7))
     devDependencies:
       '@e2e-dev/mobile':
         specifier: workspace:*
@@ -1090,8 +1090,8 @@ importers:
         specifier: 0.3.1
         version: 0.3.1
       agent-device:
-        specifier: 0.22.0
-        version: 0.22.0(ai@7.1.4(zod@4.6.7))
+        specifier: 0.22.2
+        version: 0.22.2(ai@7.1.4(zod@4.6.7))
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -4369,8 +4369,8 @@ packages:
     engines: {node: '>=18.18'}
     hasBin: true
 
-  agent-device@0.22.0:
-    resolution: {integrity: sha512-NFcWfsypSHlH1uZ7AejwtC5RLzmYTHyvPoqNezdgr5ONB/tie5ZeFni8Di5ZXkKSMf0EegM8BnjkcUercghngg==}
+  agent-device@0.22.2:
+    resolution: {integrity: sha512-0PY0MeHTWgtDyoFtHMmUpyKWLVg5lcIF0OFgpOeAzfa9Dl+uqqfYWqtgAAD5s1JdpfO8i2Ll66+T0giPclJYJw==}
     engines: {node: '>=22.12'}
     hasBin: true
     peerDependencies:
@@ -9807,15 +9807,15 @@ snapshots:
 
   agent-cli-detector@0.1.8: {}
 
-  agent-device@0.22.0(ai@7.0.134(zod@4.6.7)):
+  agent-device@0.22.2(ai@7.0.134(zod@4.6.7)):
     optionalDependencies:
       ai: 7.0.134(zod@4.6.7)
 
-  agent-device@0.22.0(ai@7.0.164(zod@4.6.7)):
+  agent-device@0.22.2(ai@7.0.164(zod@4.6.7)):
     optionalDependencies:
       ai: 7.0.164(zod@4.6.7)
 
-  agent-device@0.22.0(ai@7.1.4(zod@4.6.7)):
+  agent-device@0.22.2(ai@7.1.4(zod@4.6.7)):
     optionalDependencies:
       ai: 7.1.4(zod@4.6.7)
 
