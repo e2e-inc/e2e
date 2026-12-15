@@ -302,6 +302,9 @@ test('needs db', async () => {});
 
   it('refuses what is not an engine, an option or app key it does not take, and a relative artifactsDir resolves from cwd', async () => {
     const web = () => createFakeEngine().engine;
+    await expect(launch(web(), { name: 'flow/private-token', secrets: { TOKEN: 'private-token' } })).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: expect.not.stringContaining('private-token'),
+    });
     await expect(launch(web as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('got a function') });
     await expect(launch(undefined as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('launch(web())') });
     await expect(launch({ name: 'toy', version: '1.0.0' } as never)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('engine "toy": platform must be a non-empty string') });

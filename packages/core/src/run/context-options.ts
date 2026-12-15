@@ -6,7 +6,8 @@ const CONTEXT_NAME_PATTERN = /^(?!\.+$)[A-Za-z0-9_.-]{1,64}$/;
 /** Names identify contexts in recordings and artifact paths. */
 export function checkContextName(name: unknown, api: string): asserts name is string {
   if (typeof name !== 'string' || !CONTEXT_NAME_PATTERN.test(name)) {
-    throw new TestError('INVALID_ARGUMENT', `${api} needs a name of 1 through 64 ASCII letters, numbers, "_", "-", or ".", got ${JSON.stringify(name)}`);
+    // Validation runs before launch secrets are registered, so never echo the input.
+    throw new TestError('INVALID_ARGUMENT', `${api} needs a name of 1 through 64 ASCII letters, digits, "_", "-", or "." with at least one character other than "."`);
   }
 }
 
