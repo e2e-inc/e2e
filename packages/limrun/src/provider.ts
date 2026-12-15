@@ -5,11 +5,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import type Limrun from '@limrun/api';
 import type { AndroidInstance } from '@limrun/api/resources/android-instances';
 import type { IosInstance } from '@limrun/api/resources/ios-instances';
+import { ensureDaemon, stopDaemon } from 'agent-device';
 import type { DeviceProvider, DeviceRequest } from '@e2e-dev/mobile';
-import { agentDevicePlugin } from '@e2e-dev/mobile/lease';
-import { ConfigurationError, rejectUnknownKeys } from 'e2e/engine';
-import { startHeartbeat } from './heartbeat.ts';
-import { assertAndroidTools, assertDriverVersion, startDriver, stopDriver } from './daemon.ts';
+import { agentDevicePlugin, localHost, startHeartbeat, stopAfterFailedStart, type AgentDeviceHost } from '@e2e-dev/mobile/lease';
+import { ConfigurationError, raceAbort, rejectUnknownKeys } from 'e2e/engine';
+import { assertAndroidTools, assertDriverVersion, attach } from './daemon.ts';
 
 export interface LimrunOptions {
   /** Region preference, such as `eu` or `us-east1`. Limrun may overflow to another region. */
@@ -27,7 +27,14 @@ const plugin = agentDevicePlugin(import.meta.resolve('@agent-device/limrun'));
 
 /** The SDK client with the error class its not-found checks compare against, which only the loaded SDK has. */
 type LimrunApi = { readonly client: Limrun; readonly NotFoundError: typeof Limrun.NotFoundError };
-type Held = { dir: string; stateDir: string; env: NodeJS.ProcessEnv; api: LimrunApi; platform: 'ios' | 'android'; stopHeartbeat?: () => Promise<void> };
+type Held = {
+  dir: string;
+  stateDir: string;
+  api: LimrunApi;
+  platform: 'ios' | 'android';
+  daemon?: { readonly startup: ReturnType<typeof ensureDaemon>; readonly host: AgentDeviceHost };
+  stopHeartbeat?: () => Promise<void>;
+};
 
 /** A client for the run's API key. The SDK loads here, with the first device a worker leases, not with the config. */
 async function api(env: DeviceRequest['env']): Promise<LimrunApi> {
@@ -69,7 +76,7 @@ async function deleteInstance({ client, NotFoundError }: LimrunApi, platform: 'i
   }
 }
 
-function driverEnv(env: DeviceRequest['env'], instance: Instance, platform: 'ios' | 'android', home: string): NodeJS.ProcessEnv {
+function daemonEnv(env: DeviceRequest['env'], instance: Instance, platform: 'ios' | 'android', home: string): NodeJS.ProcessEnv {
   const result = { ...env };
   // A user's attached instance and daemon settings must not select a different device.
   for (const key of Object.keys(result)) {
@@ -98,10 +105,33 @@ export function limrun(options: LimrunOptions = {}): DeviceProvider {
   if (options.android) rejectUnknownKeys('limrun().android', options.android, ['model', 'osVersion']);
   const held = new Map<string, Held>();
 
+  /** Keep the private state directory until the daemon has stopped, even if startup failed. */
+  async function removeDaemon(resource: Held, signal?: AbortSignal): Promise<void> {
+    const { daemon } = resource;
+    if (daemon) {
+      const connection = await daemon.startup.catch(() => undefined);
+      const cleanup = signal ?? AbortSignal.timeout(30_000);
+      if (connection) await stopDaemon(connection, { clean: true, host: daemon.host, signal: cleanup });
+      else await stopAfterFailedStart(resource.stateDir, daemon.host, cleanup);
+    }
+    await rm(resource.dir, { recursive: true, force: true });
+  }
+
+  /** Startup cannot be cancelled. Keep the directory until it settles without delaying instance deletion. */
+  function removeAfterStartup(resource: Held, log: DeviceRequest['log']): void {
+    void removeDaemon(resource).catch(() => {
+      try {
+        log(`Could not clean up the Limrun daemon. Check the retained state at ${resource.stateDir}`);
+      } catch {
+        // The run's log may already be closed.
+      }
+    });
+  }
+
   async function release(id: string, resource: Held, signal: AbortSignal): Promise<void> {
     await resource.stopHeartbeat?.();
     const results = await Promise.allSettled([
-      stopDriver(resource.stateDir, resource.env, signal).then(() => rm(resource.dir, { recursive: true, force: true })),
+      removeDaemon(resource, signal),
       deleteInstance(resource.api, resource.platform, id, signal),
     ]);
     const errors = results.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
@@ -128,27 +158,38 @@ export function limrun(options: LimrunOptions = {}): DeviceProvider {
         : await client.androidInstances.create({ metadata, spec: { ...spec, ...(options.android?.model === undefined ? {} : { model: options.android.model }), clues: [{ kind: 'OSVersion', osVersion: options.android?.osVersion ?? '15' }] } });
       const id = created.metadata.id;
       let resource: Held | undefined;
+      let starting = false;
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(300_000)]);
       try {
         const dir = await mkdtemp(path.join(tmpdir(), 'e2e-limrun-'));
         const stateDir = path.join(dir, 'state');
         const home = path.join(dir, 'home');
-        resource = { dir, stateDir, env: { ...request.env }, api: sdk, platform: request.platform };
-        held.set(id, resource);
+        resource = { dir, stateDir, api: sdk, platform: request.platform };
         request.log(`created ${id}`);
-        const signal = AbortSignal.any([request.signal, AbortSignal.timeout(300_000)]);
         const instance = await ready(sdk, request.platform, created, signal);
         await plugin.prepareHome(home);
-        resource.env = driverEnv(request.env, instance, request.platform, home);
-        const binding = await startDriver({ stateDir, runId: request.runId, slot: request.slot, platform: request.platform, app: request.app, appPath: request.appPath }, resource.env, signal);
-        resource.stopHeartbeat = await startHeartbeat(binding, request.log);
+        const host = localHost(daemonEnv(request.env, instance, request.platform, home));
+        signal.throwIfAborted();
+        // `host` applies only to a daemon this call starts, so the fresh state directory gets one with the instance's credentials and home.
+        resource.daemon = { host, startup: ensureDaemon({ stateDir, host }) };
+        starting = true;
+        const connection = await raceAbort(resource.daemon.startup, signal, 'starting the Limrun daemon');
+        starting = false;
+        const { binding, scope } = await attach(connection, host, { runId: request.runId, slot: request.slot, platform: request.platform, app: request.app, appPath: request.appPath }, signal);
+        resource.stopHeartbeat = await startHeartbeat(stateDir, scope, host, request.log);
+        held.set(id, resource);
         return { id, ...binding };
       } catch (cause) {
-        const signal = AbortSignal.timeout(30_000);
+        const cleanupSignal = AbortSignal.timeout(30_000);
         try {
-          if (resource) await release(id, resource, signal);
-          else await deleteInstance(sdk, request.platform, id, signal);
+          if (!resource || (starting && signal.aborted)) {
+            if (resource) removeAfterStartup(resource, request.log);
+            await deleteInstance(sdk, request.platform, id, cleanupSignal);
+          } else {
+            await release(id, resource, cleanupSignal);
+          }
         } catch (cleanup) {
-          throw new AggregateError([cause, cleanup], `Limrun acquisition failed; cleanup also failed for ${id}`, { cause: cleanup });
+          throw new AggregateError([cause, cleanup], `Limrun acquisition failed; cleanup also failed for ${id}: ${cleanup instanceof Error ? cleanup.message : String(cleanup)}`, { cause: cleanup });
         }
         throw cause;
       }
