@@ -72,8 +72,9 @@ function nodesOf(snapshot: EngineSnapshot): SemanticNode[] {
 describe('screens', () => {
   /** The answers to the requests for `/held`, each sent when it is called. */
   const held: (() => void)[] = [];
-  /** What `/stall` answers a page `stallOnCue` holds, and how many synchronous requests it sent. */
-  const stalling = { phase: 'idle' as 'idle' | 'block' | 'go', blocked: 0 };
+  /** The answers to the requests for `/cue` and `/stall` a page `stallOnCue` readies, each sent when it is called. */
+  const cues: (() => void)[] = [];
+  const stalls: (() => void)[] = [];
   let server: Server;
   let url: string;
   let projectRoot: string;
@@ -86,14 +87,12 @@ describe('screens', () => {
         response.end('a,b\n');
         return;
       }
-      if (request.url === '/stall') {
-        response.end(stalling.phase);
+      if (request.url === '/cue') {
+        cues.push(() => response.end());
         return;
       }
-      // Only the synchronous requests count, so a count above zero means the page's thread is stuck.
-      if (request.url === '/stall-sync') {
-        stalling.blocked += 1;
-        response.end(stalling.phase);
+      if (request.url === '/stall') {
+        stalls.push(() => response.end());
         return;
       }
       if (request.url === '/held') {
@@ -167,30 +166,26 @@ describe('screens', () => {
 
   /**
    * Readies the page of `screen` to stop answering on cue: `block` resolves
-   * once its script is stuck on synchronous requests, and `release` lets it
-   * go. A cue in place of a timer keeps a slow machine from blocking the
-   * page before the calls meant to run first, or letting it go too soon.
-   * Its tab shares one thread with its opener, so that blocks the opener too.
+   * once its script waits on a synchronous request the server holds, and
+   * `release` answers it. A cue in place of a timer keeps a slow machine from
+   * blocking the page before the calls meant to run first, or letting it go
+   * too soon. Its tab shares one thread with its opener, so that blocks the
+   * opener too.
    */
   async function stallOnCue(screen: Members): Promise<{ block(): Promise<void>; release(): void }> {
-    stalling.phase = 'idle';
-    stalling.blocked = 0;
-    await screen.evaluate(`void (async () => {
-      while ((await (await fetch('/stall')).text()) === 'idle') await new Promise((resolve) => setTimeout(resolve, 10));
-      for (;;) {
-        const request = new XMLHttpRequest();
-        request.open('GET', '/stall-sync', false);
-        request.send();
-        if (request.responseText === 'go') break;
-      }
-    })()`);
+    await screen.evaluate(`void fetch('/cue').then(() => {
+      const request = new XMLHttpRequest();
+      request.open('GET', '/stall', false);
+      request.send();
+    })`);
     return {
       async block() {
-        stalling.phase = 'block';
-        await expect.poll(() => stalling.blocked, { timeout: 10_000 }).toBeGreaterThan(0);
+        await expect.poll(() => cues.length, { timeout: 10_000 }).toBe(1);
+        cues.pop()?.();
+        await expect.poll(() => stalls.length, { timeout: 10_000 }).toBe(1);
       },
       release() {
-        stalling.phase = 'go';
+        stalls.pop()?.();
       },
     };
   }
@@ -548,8 +543,8 @@ describe('screens', () => {
       // The popup's page stops answering until the key has failed, which holds the setup a new viewport asks of it.
       const stall = await stallOnCue(members(popup.id));
       await browser.setViewport({ width: 640, height: 480 });
-      await stall.block();
       try {
+        await stall.block();
         await expect(handle.keyboard.press({ key: 'a' }, { ...at(popup.id), timeoutMs: 300 })).rejects.toThrow(/timed out/);
       } finally {
         stall.release();
@@ -566,8 +561,8 @@ describe('screens', () => {
       const popup = await openPopup(handle);
       const stall = await stallOnCue(members(popup.id));
       await browser.setViewport({ width: 640, height: 480 });
-      await stall.block();
       try {
+        await stall.block();
         await expect(handle.navigate({ url: `${url}/other` }, { ...at(popup.id), timeoutMs: 300 })).rejects.toThrow(/timed out/);
       } finally {
         stall.release();

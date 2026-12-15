@@ -74,8 +74,9 @@ describe('argentCloud', () => {
       await expect.poll(() => existsSync(ready), { timeout: 5_000 }).toBe(true);
     } finally {
       controller.abort(new Error('released'));
-      await expect(call).rejects.toThrow('released');
+      await Promise.allSettled([call]);
     }
+    await expect(call).rejects.toThrow('released');
     expect(existsSync(done)).toBe(true);
   });
 
@@ -93,8 +94,7 @@ describe('argentCloud', () => {
   it('names a timeout, and settles only once argent-cloud has exited', async () => {
     const { bin, ready, done } = await slowClient();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const controller = new AbortController();
-    const call = argentCloud({ bin, env: { PATH: process.env['PATH'] } }, ['login'], controller.signal, 300);
+    const call = argentCloud({ bin, env: { PATH: process.env['PATH'] } }, ['login'], undefined, 300);
     let settled = false;
     void call.then(() => { settled = true; }, () => { settled = true; });
     try {
@@ -112,14 +112,16 @@ describe('argentCloud', () => {
 
         await sleep(10);
       }
-
-      vi.advanceTimersByTime(300);
-      await expect(call).rejects.toThrow(/argent-cloud login failed: timed out after 0.3 s/);
-      expect(existsSync(done)).toBe(true);
     } finally {
-      controller.abort();
+      vi.advanceTimersByTime(300);
+      // The stop scheduled its SIGKILL on the fake clock, which nothing else advances: a client
+      // still running after 5 s of real time gets it here, so one that ignores SIGTERM cannot hang the test.
+      await Promise.race([Promise.allSettled([call]), sleep(5_000)]);
+      vi.advanceTimersByTime(5_000);
       vi.useRealTimers();
       await Promise.allSettled([call]);
     }
+    await expect(call).rejects.toThrow(/argent-cloud login failed: timed out after 0.3 s/);
+    expect(existsSync(done)).toBe(true);
   });
 });
