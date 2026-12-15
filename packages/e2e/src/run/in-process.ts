@@ -45,7 +45,7 @@ export interface InProcessRunnerOptions {
   readonly services: Pick<RunServices, 'wire' | 'call'>;
   readonly reserveHost: TargetWorkerDeps['reserveHost'];
   /** The entry of what the target's engine prepared that the worker in `workerSlot` starts with; see `WorkerBootstrap.worker`. */
-  readonly workerFor: (targetName: string, workerSlot: number) => Pick<WorkerBootstrap, 'worker' | 'reservedResources'>;
+  readonly workerFor: (targetName: string, workerSlot: number) => WorkerBootstrap['worker'];
 }
 
 class InProcessRunner implements UnitRunner {
@@ -185,7 +185,7 @@ class InProcessRunner implements UnitRunner {
       rerunDir: this.options.rerunDir,
       headed: this.options.headed,
       workerSlot: this.workerSlot,
-      ...this.options.workerFor(this.targetName, this.workerSlot),
+      worker: this.options.workerFor(this.targetName, this.workerSlot),
       reserveHost: this.options.reserveHost,
       isolated: false,
       debug: this.options.debug,

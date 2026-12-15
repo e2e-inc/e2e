@@ -4,7 +4,7 @@ import { DebugTrace } from '../internal/debug.ts';
 import { classifyError, ConfigurationError, InfrastructureError, serializeError, type SerializedError } from '../internal/errors.ts';
 import { uuidv7 } from '../internal/ids.ts';
 import { cancelledError, withAbort, withTimeout } from '../internal/time.ts';
-import { HostReservations, type HostAllocation, type ReserveHost } from './reservations.ts';
+import { availability, HostReservations, type HostAllocation, type ReserveHost } from './reservations.ts';
 import { EngineHost } from './engine-host.ts';
 import type { SessionEvent } from '../engine/session.ts';
 import { outputLayout } from './output.ts';
@@ -63,7 +63,8 @@ export async function startHost(options: StandaloneHostOptions, identify: Sessio
     errors.push(serializeError(classifyError(cause), { phase: 'cleanup', projectRoot: config.projectRoot, redact: processSecrets.redact }));
   };
   let engine: EngineHost | undefined;
-  const reservation = (options.reserveHost ?? standalone.reserve)(target.engine.name, target.name);
+  const reserveHost = options.reserveHost ?? standalone.reserve;
+  const reservation = reserveHost(target.engine.name, target.name);
   const pending = new Set<Promise<unknown>>();
   const track = (work: Promise<unknown>) => {
     pending.add(work);
@@ -92,10 +93,7 @@ export async function startHost(options: StandaloneHostOptions, identify: Sessio
   const cancelled = (): InfrastructureError => new InfrastructureError('CANCELLED', `opening a host on target "${target.name}" was cancelled`);
   try {
     if (signal.aborted) throw cancelled();
-    const held = await withAbort(reservation.ready, signal, cancelledError);
-    if (held === 'blocked') {
-      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `engine ${target.engine.name} is still releasing a cancelled reservation`);
-    }
+    const held = await availability(reservation, target.engine.name, signal);
     const checkCapacity = (limit: number | undefined) => {
       if (limit !== undefined && held.occupied >= limit) {
         throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `target "${target.name}" has no free runtime slots (limit ${limit})`);
@@ -125,13 +123,12 @@ export async function startHost(options: StandaloneHostOptions, identify: Sessio
       throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `target "${target.name}" requested a resource that is already reserved`);
     }
     commit({ reservedResources: ids, limit });
-    const reservedResources = [...held.reservedResources, ...ids];
     if (signal.aborted) throw cancelled();
     await options.beforeStart?.(signal, debug);
     if (signal.aborted) throw cancelled();
     const resource = resources?.[0];
     engine = new EngineHost({
-      config, target, headed: options.headed, reservedResources, overrides: options.overrides,
+      config, target, headed: options.headed, reserveHost, overrides: options.overrides,
       ...(resource === undefined ? {} : { resource }),
       interruptSignal: signal, debug, track,
       onEvent: (event) => {

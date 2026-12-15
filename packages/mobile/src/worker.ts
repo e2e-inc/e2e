@@ -29,6 +29,8 @@ export interface MobileRuntime<Platform extends MobilePlatform = MobilePlatform>
 /** How long giving back what a start or an open took may take once it failed or its worker went. */
 const CLEANUP_MS = 10_000;
 
+type ReadReservations = EngineStartOptions<MobileResource>['getReservedResources'];
+
 /** What a surface on a device the pool acquires starts with: the session it runs under, and the run it belongs to. */
 interface FreeDeviceStart {
   readonly app: MobileAppDeclaration;
@@ -39,6 +41,7 @@ interface FreeDeviceStart {
   /** Whether this is the worker's own device, which follows `E2E_DEVICE`; see `DevicePool.acquire`. */
   readonly primary: boolean;
   readonly device?: string | undefined;
+  readonly getReservedResources: ReadReservations;
 }
 
 /**
@@ -56,8 +59,11 @@ async function startOnFreeDevice(
   notice: (line: string) => void,
   reserve?: (device: string) => boolean,
 ): Promise<AgentDeviceSurface | undefined> {
-  const skip = new Set(driven);
+  if (!runtime.pool.drivesLocalDevices) return undefined;
+  const excluded = new Set(driven);
   for (;;) {
+    const reserved = runtime.pool.reservations(await start.getReservedResources?.(signal));
+    const skip = new Set([...excluded, ...reserved]);
     const binding = await runtime.pool.acquire(start.session, skip, signal, notice, { primary: start.primary, device: start.device, ...(reserve === undefined ? {} : { reserve }) });
     if (binding === undefined) return undefined;
     const surface = new AgentDeviceSurface(runtime.options, runtime.createClient, runtime.pool, runtime.settings);
@@ -70,7 +76,7 @@ async function startOnFreeDevice(
       const refused = deviceKey(binding);
       if (holder === undefined || refused === undefined || skip.has(refused)) throw cause;
       notice(`${refused} is held by agent-device session "${holder}"; trying the next free device`);
-      skip.add(refused);
+      excluded.add(refused);
     }
   }
 }
@@ -82,13 +88,11 @@ async function startOnFreeDevice(
  */
 export async function startWorker(runtime: MobileRuntime, options: EngineStartOptions<MobileResource>): Promise<EngineRuntime<MobileExtension>> {
   const app = mobileApp(options.app.declared);
-  const { signal, projectRoot, resource } = options;
+  const { signal, projectRoot, resource, getReservedResources } = options;
   const notice = (message: string): void => options.onEvent({ type: 'notice', message });
   // A provider's lease brings its own daemon.
   if (resource === undefined ? runtime.pool.drivesLocalDevices : isLocal(resource.binding)) await runtime.ensureDaemon(signal);
-  // Another target may have reserved its devices after this slot was assigned.
-  const reservedDevices = runtime.pool.reservations(options.reservedResources);
-  if (resource === undefined) return startUnprepared(runtime, app, projectRoot, signal, notice, reservedDevices);
+  if (resource === undefined) return startUnprepared(runtime, app, projectRoot, signal, notice, getReservedResources);
   const primary = new AgentDeviceSurface(runtime.options, runtime.createClient, runtime.pool, runtime.settings);
   try {
     await primary.start({ app, projectRoot, resource, signal });
@@ -96,7 +100,7 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
     await primary.dispose({ signal: AbortSignal.timeout(CLEANUP_MS) }).catch(() => undefined);
     throw cause;
   }
-  return new MobileWorkerScope(runtime, primary, resource, app, projectRoot, notice, reservedDevices);
+  return new MobileWorkerScope(runtime, primary, resource, app, projectRoot, notice, getReservedResources);
 }
 
 /**
@@ -104,10 +108,10 @@ export async function startWorker(runtime: MobileRuntime, options: EngineStartOp
  * drive, under the first slot's session of a run id of its own. A provider
  * leases only in `provision`, so a leased pool without one has nothing to drive.
  */
-async function startUnprepared(runtime: MobileRuntime, app: MobileAppDeclaration, projectRoot: string, signal: AbortSignal, notice: (line: string) => void, reservedDevices: ReadonlySet<string>): Promise<MobileWorkerScope> {
+async function startUnprepared(runtime: MobileRuntime, app: MobileAppDeclaration, projectRoot: string, signal: AbortSignal, notice: (line: string) => void, getReservedResources: ReadReservations): Promise<MobileWorkerScope> {
   const runId = randomUUID();
   const own = { session: runtime.pool.sessionFor(runId, 0, 'unprepared'), runId, targetName: 'unprepared' };
-  const primary = await startOnFreeDevice(runtime, { ...own, app, projectRoot, primary: true }, reservedDevices, signal, notice);
+  const primary = await startOnFreeDevice(runtime, { ...own, app, projectRoot, primary: true, getReservedResources }, new Set(), signal, notice);
   if (primary === undefined) {
     throw new EngineError(
       'ENGINE_FAILURE',
@@ -115,7 +119,7 @@ async function startUnprepared(runtime: MobileRuntime, app: MobileAppDeclaration
       { retryable: false },
     );
   }
-  return new MobileWorkerScope(runtime, primary, { ...own, binding: {} }, app, projectRoot, notice, reservedDevices);
+  return new MobileWorkerScope(runtime, primary, { ...own, binding: {} }, app, projectRoot, notice, getReservedResources);
 }
 
 export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
@@ -140,7 +144,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
     private readonly app: MobileAppDeclaration,
     private readonly projectRoot: string,
     private readonly notice: (line: string) => void,
-    private readonly reservedDevices: ReadonlySet<string>,
+    private readonly getReservedResources: ReadReservations,
   ) {}
 
   async launch(options: EngineLaunchOptions): Promise<MobileHandle> {
@@ -210,6 +214,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
       runId: this.own.runId,
       targetName: this.own.targetName,
       primary: false,
+      getReservedResources: this.getReservedResources,
       device,
     };
     const claimed: string[] = [];
@@ -266,8 +271,7 @@ export class MobileWorkerScope implements EngineRuntime<MobileExtension> {
    * never hands a second context a device the first one is on.
    */
   private driven(): Set<string> {
-    const devices = new Set(this.reservedDevices);
-    for (const id of this.reserving) devices.add(id);
+    const devices = new Set(this.reserving);
     for (const surface of [this.primary, ...this.extra]) {
       for (const device of surface.drives?.devices ?? []) devices.add(reservationId(this.runtime.options.platform, device));
     }

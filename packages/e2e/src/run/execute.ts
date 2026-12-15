@@ -1,7 +1,6 @@
 /** Test-target execution engine. */
 
 import path from 'node:path';
-import type { ReserveHost } from '@e2e-dev/core/lib/run/reservations';
 import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
 import { classifyError, ConfigurationError, E2EError, recordedText, serializeError, TestError, TestTimeoutError, withHint, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
@@ -114,7 +113,6 @@ type ExecutorHold = {
 };
 
 export interface TargetExecutorOptions extends EngineHostOptions {
-  readonly reserveHost: ReserveHost;
   readonly onTargetNotice?: (message: string) => void;
   readonly config: ResolvedConfig;
   readonly target: ResolvedTarget;

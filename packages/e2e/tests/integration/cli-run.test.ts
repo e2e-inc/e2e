@@ -90,10 +90,10 @@ const engine = (name) => defineEngine({
     const slot = overrides?.device ?? name + '-slot';
     return { reservedResources: [slot], resources: [{ slot, prior: reservedResources ?? [] }] };
   },
-  async start({ resource }) {
+  async start({ resource, getReservedResources }) {
     return {
       launch: async ({ overrides }) => ({
-        extend: () => ({ metadata: { ...resource, overrides } }),
+        extend: () => ({ metadata: { ...resource, overrides }, context: { getReservedResources } }),
         openApp: async () => {},
         dispose: async () => {},
       }),
@@ -114,7 +114,9 @@ test('checkout', { targets: ['site'] }, async ({ launch }) => {
   expect(buyer.metadata).toEqual({ slot: 'second', prior: ['handset-slot'], overrides: { device: 'second' } });
   expect(seller.metadata.prior).toEqual(['handset-slot', 'second']);
   await buyer.app.open();
+  expect(await seller.getReservedResources(new AbortController().signal)).toEqual(['handset-slot', 'second', 'third']);
   await buyer.dispose();
+  expect(await seller.getReservedResources(new AbortController().signal)).toEqual(['handset-slot', 'third']);
   const guest = await launch({ name: 'guest', target: 'phone', overrides: { device: 'second' } });
   expect(guest.metadata.prior).toEqual(['handset-slot', 'third']);
 });

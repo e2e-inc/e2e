@@ -479,8 +479,8 @@ export interface EngineProvisionResult<Resource> extends Partial<EngineDisposabl
 export interface EngineStartOptions<Resource> {
   /** Only for a dedicated runtime. Shared runtimes keep the factory defaults. */
   readonly overrides?: object | undefined;
-  /** Resource IDs reserved for this engine across the run. */
-  readonly reservedResources?: readonly string[] | undefined;
+  /** Read current reservations before acquiring an extra resource. Dedicated clients can come and go. */
+  readonly getReservedResources?: (signal: AbortSignal) => Promise<readonly string[]>;
   readonly app: EngineApp;
   readonly projectRoot: string;
   /** A reservation from `provision`, if this engine needs one. */

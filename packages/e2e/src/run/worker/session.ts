@@ -20,7 +20,7 @@ import type { HoldReads, StepHold } from '../step-hold.ts';
 import type { HeldTestTools } from './held-test-tools.ts';
 import { countsTowardFailureLimit, disappearedResult } from '../units.ts';
 import type { ReserveHost } from '@e2e-dev/core/lib/run/reservations';
-import type { MainToWorker, RunUnitMessage, WirePair, WorkerBootstrap, WorkerToMain } from './protocol.ts';
+import type { MainToWorker, RunUnitMessage, WirePair, WorkerToMain } from './protocol.ts';
 
 /** Pairs resolved locally for one unit, plus identities that vanished. */
 export interface ResolvedUnitPairs {
@@ -57,7 +57,6 @@ export interface TargetWorkerDeps {
   readonly workerSlot: number;
   /** See `EngineHostOptions.resource`. */
   readonly worker?: unknown;
-  readonly reservedResources?: WorkerBootstrap['reservedResources'];
   readonly reserveHost: ReserveHost;
   /** Whether the worker has a process of its own; see `TargetExecutorOptions.isolated`. */
   readonly isolated: boolean;
@@ -141,7 +140,6 @@ export class TargetWorker {
         sessionStore: deps.sessionStore,
         headed: deps.headed,
         ...(deps.worker === undefined ? {} : { resource: deps.worker }),
-        reservedResources: deps.reservedResources,
         reserveHost: deps.reserveHost,
         isolated: deps.isolated,
         services: deps.services,

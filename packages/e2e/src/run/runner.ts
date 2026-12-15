@@ -1263,7 +1263,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             holdSteps,
             services,
             reserveHost: reservations.reserve,
-            workerFor: resourceForSlot(plans, reservations),
+            workerFor: resourceForSlot(plans),
           })
         : childProcessSpawner({
             configPath: workerConfigPath,
@@ -1284,7 +1284,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
             callService: services.call,
             env,
             reserveHost: reservations.reserve,
-            workerFor: resourceForSlot(plans, reservations),
+            workerFor: resourceForSlot(plans),
           });
 
     const hold = options.hold;
@@ -1458,12 +1458,9 @@ async function provisionEngines(
  * starts with: worker `n` gets entry `n`, and a replacement the entry of the
  * worker it replaces. Other targets' entries never reach it.
  */
-function resourceForSlot(plans: readonly TargetWorkPlan[], reservations: HostReservations) {
+function resourceForSlot(plans: readonly TargetWorkPlan[]) {
   const targets = new Map(plans.map((plan) => [plan.target.name, plan]));
-  return (targetName: string, workerSlot: number) => {
-    const plan = targets.get(targetName)!;
-    return { worker: plan.resources?.[workerSlot], reservedResources: reservations.ids(plan.target.engine.name) };
-  };
+  return (targetName: string, workerSlot: number) => targets.get(targetName)!.resources?.[workerSlot];
 }
 
 /** The selection filters the options ask for, and the report `--last-failed` read them from. */

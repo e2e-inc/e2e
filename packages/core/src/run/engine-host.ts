@@ -12,6 +12,7 @@ import type { ArtifactSink } from './client.ts';
 import { adoptSecrets, registerDerivedSecrets, releaseSessionLedger, resolveSecretValue, sessionLedger, type SavedSecrets } from './secrecy.ts';
 import { EngineError } from '../engine/contract.ts';
 import { hostedVideoUrl } from '../internal/urls.ts';
+import { availability, type ReserveHost } from './reservations.ts';
 import { sessionRecordings } from './recordings.ts';
 
 /** Settings shared by all clients of one engine runtime. */
@@ -22,7 +23,7 @@ export interface EngineHostOptions {
   /** Optional engine-owned resource to start the runtime with. */
   readonly resource?: unknown;
   readonly overrides?: object | undefined;
-  readonly reservedResources?: readonly string[] | undefined;
+  readonly reserveHost: ReserveHost;
   /** A dedicated host must keep its slot while engine work outlives its deadline. */
   readonly track?: (work: Promise<unknown>) => void;
   readonly interruptSignal: AbortSignal;
@@ -131,7 +132,14 @@ export class EngineHost {
       app: engineApp(this.target.app),
       projectRoot: this.config.projectRoot,
       ...(this.options.overrides === undefined ? {} : { overrides: this.options.overrides }),
-      ...(this.options.reservedResources?.length ? { reservedResources: this.options.reservedResources } : {}),
+      getReservedResources: async (launchSignal) => {
+        const reservation = this.options.reserveHost(engine.name, this.target.name);
+        try {
+          return (await availability(reservation, engine.name, launchSignal)).reservedResources;
+        } finally {
+          reservation.release();
+        }
+      },
       ...(this.options.resource === undefined ? {} : { resource: this.options.resource }),
       headed: this.options.headed,
       signal,

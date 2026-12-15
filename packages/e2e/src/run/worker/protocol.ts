@@ -79,8 +79,6 @@ export interface WorkerBootstrap {
    * absent when the engine prepared none.
    */
   readonly worker?: unknown;
-  /** IDs reserved on the worker's engine when it starts. Dedicated hosts request their own set. */
-  readonly reservedResources?: readonly string[] | undefined;
   readonly runId: string;
   readonly artifactsRoot: string;
   /** See `TargetExecutorOptions.rerunDir`. */

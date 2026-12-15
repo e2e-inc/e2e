@@ -213,7 +213,10 @@ describe('lifecycle', () => {
     // A provider's lease is the only device a worker may drive.
     const lease = { leaseId: 'lease-0', daemon: { baseUrl: 'https://0.example' }, device: 'sim-0' };
     const leased = harness({ device: { name: 'toy-cloud', acquire: async () => ({ id: 'lease-0' }), release: async () => undefined } });
-    await leased.start({ resource: { binding: { ...lease, session: 'e2e-lease-lease-0' }, session: 'e2e-lease-lease-0', runId: 'run-1', targetName: 'ios' } });
+    await leased.start({
+      resource: { binding: { ...lease, session: 'e2e-lease-lease-0' }, session: 'e2e-lease-lease-0', runId: 'run-1', targetName: 'ios' },
+      getReservedResources: async () => { throw new Error('leased devices never query local reservations'); },
+    });
     await leased.open();
     await expect(leased.worker.launch({ signal: new AbortController().signal })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
@@ -430,20 +433,24 @@ describe('lifecycle', () => {
     }
   });
 
-  it('keeps devices reserved for other slots and targets unavailable during worker replacement', async () => {
+  it('keeps worker slots reserved and rechecks dedicated clients before each device acquisition', async () => {
     const booted = (id: string) => ({ platform: 'ios', id, name: id, booted: true });
     const h = harness({ device: undefined });
     h.fake.respond('devices.list', () => [booted('A'), booted('B')]);
     const { resources, reservedResources } = await h.prepare({ demand: 2 });
     const worker0 = harness({ device: undefined });
     worker0.fake.respond('devices.list', () => [booted('A'), booted('B'), booted('C')]);
-    await worker0.start({ resource: resources![0]!, reservedResources: [...reservedResources!, 'C'] });
+    const held = [...reservedResources!, 'C'];
+    await worker0.start({ resource: resources![0]!, getReservedResources: async () => [...held] });
     await worker0.open();
     await expect(worker0.open()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
     await expect(worker0.open({ overrides: { device: 'C' } })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-    worker0.fake.respond('devices.list', () => [booted('D'), booted('E')]);
-    await worker0.open({ overrides: { device: 'E' } });
-    expect(worker0.surface.selection()).toEqual({ platform: 'ios', udid: 'E' });
+    held.pop();
+    held.push('D');
+    worker0.fake.respond('devices.list', () => [booted('D'), booted('E'), booted('C')]);
+    await expect(worker0.open({ overrides: { device: 'D' } })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    await worker0.open({ overrides: { device: 'C' } });
+    expect(worker0.surface.selection()).toEqual({ platform: 'ios', udid: 'C' });
   });
 
   it('installs nothing on its own; app.install() with no path installs the engine build and pins what it installed', async () => {

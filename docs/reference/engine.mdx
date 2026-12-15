@@ -542,9 +542,11 @@ export interface EngineProvisionResult<Resource> extends Partial<EngineDisposabl
 
 Return only `resources`, `reservedResources`, `limit` and `dispose`. Unknown
 fields fail preparation. To reserve devices across targets, return their
-IDs in `reservedResources`. Later calls to `provision` and `start` for the
-same engine name receive those IDs. A worker keeps its reservation across
-restarts. Skip reserved IDs when picking another device.
+IDs in `reservedResources`. Later calls to `provision` for the same engine
+name receive those IDs. A worker keeps its reservation across restarts.
+Dedicated clients release theirs on disposal. Before picking another
+device, call `getReservedResources(signal)` from [`start`](#start) to
+get the current IDs to skip.
 
 `limit` is a non-negative integer that caps how many runtimes the target runs
 at once. For example, `return { limit: 1 }` limits a desktop to one runtime.
@@ -660,7 +662,7 @@ async start({ resource, signal, onEvent }) {
 ```ts
 export interface EngineStartOptions<Resource> {
   readonly overrides?: object | undefined;
-  readonly reservedResources?: readonly string[] | undefined;
+  readonly getReservedResources?: (signal: AbortSignal) => Promise<readonly string[]>;
   readonly app: EngineApp;
   readonly projectRoot: string;
   readonly resource?: Resource;
@@ -679,7 +681,7 @@ export interface EngineRuntime<Extension extends EngineExtension = EngineExtensi
 | `app` | The app the target declares; see [`EngineApp`](#engineapp). |
 | `projectRoot` | The directory relative paths in the config resolve against, as in [`provision`](#provision). |
 | `overrides` | Settings for a dedicated runtime. Shared runtimes use the engine defaults. |
-| `reservedResources` | IDs already reserved for this engine. Skip them when acquiring resources beyond this runtime's assignment. |
+| `getReservedResources` | Returns IDs currently reserved for this engine. Call it with the launch signal each time you need an extra resource. |
 | `resource` | One reservation from `provision`. A replacement runtime gets the same reservation. Omitted for engines without reservations. |
 | `headed` | Whether the run asked for a visible surface (`--headed`). |
 | `signal` | Aborts on interrupt and when `start` exceeds the launch timeout; `start` must stop promptly. |

@@ -46,11 +46,11 @@ function workerExecArgv(env: NodeJS.ProcessEnv, loader: string[]): string[] {
 }
 
 /** Run-wide settings every child-process worker boots with. */
-export type ChildProcessSpawnOptions = Omit<WorkerBootstrap, 'targetName' | 'workerSlot' | 'worker' | 'reservedResources'> & {
+export type ChildProcessSpawnOptions = Omit<WorkerBootstrap, 'targetName' | 'workerSlot' | 'worker'> & {
   /** The environment every worker process is spawned with. */
   readonly env: NodeJS.ProcessEnv;
   /** The entry of what the target's engine prepared that the worker in `workerSlot` starts with; see `WorkerBootstrap.worker`. */
-  readonly workerFor: (targetName: string, workerSlot: number) => Pick<WorkerBootstrap, 'worker' | 'reservedResources'>;
+  readonly workerFor: (targetName: string, workerSlot: number) => WorkerBootstrap['worker'];
   readonly reserveHost: ReserveHost;
   /** Handles a worker's call to a service function. */
   readonly callService: ServiceCaller;
@@ -61,7 +61,7 @@ export function childProcessSpawner(options: ChildProcessSpawnOptions): SpawnUni
   const { env, workerFor, callService, reserveHost, ...bootstrap } = options;
   return (targetName, workerSlot, events) => {
     return new ChildProcessRunner(
-      { ...bootstrap, targetName, workerSlot, ...workerFor(targetName, workerSlot) },
+      { ...bootstrap, targetName, workerSlot, worker: workerFor(targetName, workerSlot) },
       { projectRoot: bootstrap.projectRoot, env, callService, reserveHost },
       events,
     );

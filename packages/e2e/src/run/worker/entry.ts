@@ -258,7 +258,6 @@ async function bootstrap(
     headed: message.headed,
     workerSlot: message.workerSlot,
     ...(message.worker === undefined ? {} : { worker: message.worker }),
-    reservedResources: message.reservedResources,
     reserveHost,
     isolated: true,
     resolvePairs,

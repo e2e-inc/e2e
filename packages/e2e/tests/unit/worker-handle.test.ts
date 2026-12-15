@@ -77,7 +77,7 @@ describe('ChildProcessRunner', () => {
         services: NO_SERVICES.wire,
         callService: NO_SERVICES.call,
         env: { ...process.env, NODE_OPTIONS: `--import ${pathToFileURL(preload).href}` },
-        workerFor: () => ({}),
+        workerFor: () => undefined,
         reserveHost: new HostReservations().reserve,
       });
       let exit: string | undefined;

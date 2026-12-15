@@ -1,3 +1,6 @@
+import { ConfigurationError } from '../internal/errors.ts';
+import { cancelledError, withAbort } from '../internal/time.ts';
+
 export interface HostAllocation {
   readonly reservedResources: readonly string[];
   readonly limit?: number | undefined;
@@ -13,6 +16,15 @@ export interface HostReservation {
 
 export type ReserveHost = (engine: string, target: string) => HostReservation;
 
+/** Wait for earlier allocations to commit before picking a resource. */
+export async function availability(reservation: HostReservation, engine: string, signal: AbortSignal) {
+  const held = await withAbort(reservation.ready, signal, cancelledError);
+  if (held === 'blocked') {
+    throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `engine ${engine} is still releasing a cancelled reservation`);
+  }
+  return held;
+}
+
 /** One run's worker slots and dedicated hosts. Only provisioning is serialized, per engine. */
 export class HostReservations {
   private readonly blocked = new Map<string, HostReservation>();
@@ -21,15 +33,6 @@ export class HostReservations {
   readonly workers = new Map<string, { count: number; limit: number | undefined }>();
 
   constructor(private readonly workerIds: (engine: string) => readonly string[] = () => []) {}
-
-  /** IDs to avoid when provisioning a guest or starting a worker, including a replacement. */
-  ids(engine: string): string[] {
-    const ids = [...this.workerIds(engine)];
-    for (const host of this.hosts.values()) {
-      if (host.engine === engine) ids.push(...host.reservedResources);
-    }
-    return ids;
-  }
 
   /** A failed or cancelled startup releases its turn even if it never commits. */
   readonly reserve: ReserveHost = (engine, target) => {
@@ -45,14 +48,17 @@ export class HostReservations {
       ready: previous.then(() => {
         if (this.blocked.has(engine)) return 'blocked';
         const workers = this.workers.get(target);
+        const reservedResources = [...this.workerIds(engine)];
         let occupied = workers?.count ?? 0;
         let limit = workers?.limit;
         for (const host of this.hosts.values()) {
-          if (host.engine !== engine || host.target !== target) continue;
+          if (host.engine !== engine) continue;
+          reservedResources.push(...host.reservedResources);
+          if (host.target !== target) continue;
           occupied++;
           if (host.limit !== undefined) limit = Math.min(limit ?? host.limit, host.limit);
         }
-        return { occupied, limit, reservedResources: this.ids(engine) };
+        return { occupied, limit, reservedResources };
       }),
       commit: (allocation) => {
         if (allocation === 'abandoned') this.blocked.set(engine, reservation);
