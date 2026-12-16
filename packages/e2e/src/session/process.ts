@@ -34,7 +34,7 @@ export function createProjectSessionHost(options: ProjectSessionHostOptions): Se
     locateConfig: (configPath) => locateProjectConfig({ cwd, configPath: configPath ?? options.configPath, gateway }),
     loadConfig: (configPath, graph) => loadProjectConfig(configPath, env, graph),
     loadEngineConfig: (session) =>
-      loadEngineConfig({ cwd, configPath: options.configPath, env, enginesDir: userEnginesDir(), gateway }, session),
+      loadEngineConfig({ cwd, env, enginesDir: userEnginesDir(), gateway }, session),
     trackWork: output === undefined ? undefined : (work) => output.trackWork(work),
     env,
     headed: options.headed,
