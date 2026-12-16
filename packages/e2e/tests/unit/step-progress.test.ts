@@ -139,6 +139,27 @@ describe('StepRecorder step source', () => {
     expect(steps.sourceOf(thrown)).toEqual(assertion?.source);
   });
 
+  it('keeps the innermost assertion line across nested test.step > toPass > test.step rethrows', async () => {
+    const projectRoot = path.join(process.cwd(), 'tests');
+    const steps = new StepRecorder('attempt', { projectRoot });
+    const inner = new TestError('ASSERTION_FAILED', 'wrong text');
+    inner.stack = `TestError: wrong text\n${TIMER_FRAME}`;
+    await steps
+      .group('outer', async () => {
+        await steps.run('assertion', 'expect.toPass', 'retry', async () => {
+          await steps.group('inner', async () => {
+            await steps.run('assertion', 'expect.toHaveText', 'status', async () => { throw inner; });
+          });
+        });
+      })
+      .catch(() => undefined);
+    const [, toPass, , assertion] = steps.all();
+    expect(assertion?.error?.source).toEqual(assertion?.source);
+    expect(assertion?.source?.line).not.toBe(toPass?.source?.line);
+    expect(toPass?.error?.source).toEqual(assertion?.source);
+    expect(steps.sourceOf(inner)).toEqual(assertion?.source);
+  });
+
   it('leaves a step that was cut without a line: the timeout that cut it failed, not the step', async () => {
     const projectRoot = path.join(process.cwd(), 'tests');
     const steps = new StepRecorder('attempt', { projectRoot });

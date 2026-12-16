@@ -804,7 +804,16 @@ export class StepRecorder {
       if (options.passesThrough?.(thrown) !== true) {
         const error = classifyError(thrown);
         record.status = failedStatus(error, thrown);
-        if (!step.rethrown.has(thrown)) this.recordError(step, error, thrown, thrown);
+        if (!step.rethrown.has(thrown)) {
+          this.recordError(step, error, thrown, thrown);
+        } else if (record.status !== 'cancelled') {
+          const inner = step.failedInside?.get(thrown);
+          if (inner !== undefined) {
+            for (const around of [step.group, this.currentStep()]) {
+              if (around !== undefined) (around.failedInside ??= new FailedSources()).set(thrown, inner);
+            }
+          }
+        }
       }
       step.group?.rethrown.add(thrown);
       throw thrown;
