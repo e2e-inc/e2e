@@ -788,6 +788,32 @@ test('marks', async ({ screen }) => {
       await sessions.closeAll('done');
     });
 
+    it("refuses e2e/runner from run_code while another session's suite hook has its turn, and admits it once idle", async () => {
+      const sessions = inProcessHost(project);
+      // Opened first, so the hook holds its turn only while the code runs.
+      const other = /^Session (\S+) open/.exec(await sessions.open({}))?.[1];
+      expect(other).toBeDefined();
+      const { held, release } = gate();
+      const holding = sessions.open({ test: 'tests/held-hook.e2e.ts' });
+      await held;
+      const runner = new URL('../../dist/runner.js', import.meta.url).href;
+      const missing = path.join(project.dir, 'no-such-project');
+      // A run that is admitted gets as far as the missing project, and reports that instead.
+      const code = `const { run } = await import(${JSON.stringify(runner)}); return await run({ cwd: ${JSON.stringify(missing)} }).then((outcome) => 'ran ' + outcome.status, (error) => error.code);`;
+      // No attempt is published during a beforeAll, so only the hook says the process is busy.
+      const refused = await sessions.call(other!, 'run_code', { code }, { signal: new AbortController().signal });
+      release();
+      expect(await holding).toMatch(/^Test "runs after its hook" \(tests\/held-hook\.e2e\.ts:\d+\) passed/);
+      const refusedText = textOf(refused);
+      expect(refused.isError, refusedText).not.toBe(true);
+      expect(refusedText).toContain('Returned: "RUNNER_BUSY"');
+      const admitted = await sessions.call(other!, 'run_code', { code }, { signal: new AbortController().signal });
+      const admittedText = textOf(admitted);
+      expect(admitted.isError, admittedText).not.toBe(true);
+      expect(admittedText).toContain('Returned: "ran ');
+      await sessions.closeAll('done');
+    });
+
     it('collect and run their tests one at a time, and both pass', async () => {
       const sessions = inProcessHost(project);
       const opened = await Promise.all([sessions.open({ test: 'tests/slow-load.e2e.ts' }), sessions.open({ test: 'tests/quick-load.e2e.ts' })]);

@@ -46,6 +46,15 @@ export function runningSuiteHook(): RunningSuiteHook | undefined {
 }
 
 /**
+ * The suite hook the process is running, even to code `outsideAttempt`
+ * runs: what process-wide state, such as a suite run's registries, must
+ * wait for whoever calls.
+ */
+export function processSuiteHook(): RunningSuiteHook | undefined {
+  return suiteHookSlot.get(globalThis);
+}
+
+/**
  * Names `hook` as the running suite hook while `run` runs; one runs at a
  * time per process. `run` sees it even where the suite was started by code
  * `outsideAttempt` runs.
