@@ -50,6 +50,8 @@ interface LocateRead extends WindowRead {
   readonly mixed: ReadonlySet<string>;
   /** Labels the reader found for each labelled node, for label queries to match. */
   readonly labels: ReadonlyMap<string, readonly string[]>;
+  /** Strict ARIA role/name/level overrides for editing hosts and content-named observation roles (`listitem`, `status`, `alert`). */
+  readonly ariaReads: ReadonlyMap<string, { readonly role: string | null; readonly name: string | null; readonly level: number | null }>;
   /** The observation of the same document, read in the same call, when the read asked for one. */
   readonly screen?: WindowRead;
 }
@@ -148,9 +150,12 @@ async function readAll(devtools: DevTools, window: AppWindow, context: ReadConte
   const read = built(window, generation, answer, answer, false);
   const idOf = (id: string): string => nodeId(window, generation, id);
   const labels = new Map<string, readonly string[]>();
+  const ariaReads = new Map<string, { readonly role: string | null; readonly name: string | null; readonly level: number | null }>();
   for (const [index, id] of answer.ids.entries()) {
     const found = answer.nodes[index]?.labels;
     if (found !== null && found !== undefined) labels.set(idOf(id), found);
+    const aria = answer.nodes[index]?.ariaRead;
+    if (aria !== undefined) ariaReads.set(idOf(id), aria);
   }
 
   return {
@@ -159,6 +164,7 @@ async function readAll(devtools: DevTools, window: AppWindow, context: ReadConte
     ariaHidden: new Set(answer.ids.filter((_, index) => answer.nodes[index]?.ariaHidden === true).map(idOf)),
     mixed: new Set(answer.ids.filter((_, index) => answer.nodes[index]?.mixed === true).map(idOf)),
     labels,
+    ariaReads,
     ...(answer.screen === undefined ? {} : { screen: built(window, generation, answer, answer.screen, true) }),
   };
 }
@@ -240,7 +246,47 @@ export async function locateIn(
   withScreen = false,
 ): Promise<{ readonly nodes: readonly SemanticNode[]; readonly screen: WindowRead | undefined }> {
   const read = await readAll(devtools, window, context, expression, withScreen);
-  const nodes = resolveExpression(expression, [read.root], {
+  const byId = new Map<string, SemanticNode>();
+  const indexTree = (node: SemanticNode): void => {
+    byId.set(node.ref.id, node);
+    for (const child of node.children ?? []) indexTree(child);
+  };
+  const hasRoleQuery = (part: LocatorExpression): boolean => {
+    switch (part.kind) {
+      case 'query':
+        return part.query.kind === 'role' || (part.scope !== undefined && hasRoleQuery(part.scope));
+      case 'filter':
+        return hasRoleQuery(part.source) || (part.has !== undefined && hasRoleQuery(part.has)) || (part.hasNot !== undefined && hasRoleQuery(part.hasNot));
+      case 'index':
+        return hasRoleQuery(part.source);
+      case 'union':
+        return hasRoleQuery(part.left) || hasRoleQuery(part.right);
+      case 'custom':
+        return (part.source !== undefined && hasRoleQuery(part.source)) || (part.scope !== undefined && hasRoleQuery(part.scope));
+    }
+  };
+  const applyAria = read.ariaReads.size > 0 && hasRoleQuery(expression);
+  let resolveRoot = read.root;
+  if (applyAria) {
+    indexTree(read.root);
+    const adjust = (node: SemanticNode): SemanticNode => {
+      const aria = read.ariaReads.get(node.ref.id);
+      const children = node.children?.map(adjust);
+      if (aria !== undefined) {
+        const { role: _oldRole, name: _oldName, level: _oldLevel, ...rest } = node;
+        return {
+          ...rest,
+          ...(aria.role === null ? {} : { role: aria.role }),
+          ...(aria.name === null ? {} : { name: aria.name }),
+          ...(aria.level === null ? {} : { level: aria.level }),
+          ...(children === undefined ? {} : { children }),
+        };
+      }
+      return children === undefined ? node : { ...node, children };
+    };
+    resolveRoot = adjust(read.root);
+  }
+  const rawNodes = resolveExpression(expression, [resolveRoot], {
     // The tree carries every element's text, so a text query reads it alone, as web() does.
     textQuery: 'text',
     offTree: (node) => read.ariaHidden.has(node.ref.id),
@@ -255,6 +301,7 @@ export async function locateIn(
       return matched === undefined ? [] : candidates.filter((candidate) => matched.has(candidate.ref.id));
     },
   });
+  const nodes = applyAria ? rawNodes.map((node) => byId.get(node.ref.id) ?? node) : rawNodes;
   // A read cut at its node cap can leave a match out, so neither no match nor the last of several is what the window holds: the locator reads again until its deadline.
   if (read.truncated) throw stale(`the window was read only in part (more than ${MAX_LOCATE_NODES} elements), so its matches may not be all of them`);
   return { nodes, screen: read.screen };
