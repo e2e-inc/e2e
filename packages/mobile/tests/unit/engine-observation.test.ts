@@ -818,7 +818,7 @@ describe('Android coordinates', () => {
 
     await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({
       code: 'ENGINE_FAILURE',
-      message: expect.stringMatching(/side navigation bar is narrower in dp than the screenshot; `mobile\(\{ coordinates: 'px' \}\)` masks it/),
+      message: expect.stringMatching(/If the app window sits beside a side navigation bar, mobile\(\{ platform: 'android', coordinates: 'px' \}\) masks it$/),
     });
     const snapshot = await h.handle.observe!({ pixels: true }, operation());
     expect(snapshot.pixels).toBeUndefined();

@@ -2636,7 +2636,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       });
     }
     if (masked === 'size-mismatch') {
-      const remedy = this.inDp() ? '. A window beside a side navigation bar is narrower in dp than the screenshot; `mobile({ coordinates: \'px\' })` masks it' : '';
+      const remedy = this.inDp() ? '. If the app window sits beside a side navigation bar, mobile({ platform: \'android\', coordinates: \'px\' }) masks it' : '';
       throw new EngineError('ENGINE_FAILURE', `the screenshot's size doesn't match the screen, so the secure fields on it can't be placed to mask them; screenshot withheld${remedy}`, {
         retryable: false,
       });
