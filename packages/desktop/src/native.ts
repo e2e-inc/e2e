@@ -38,6 +38,12 @@ export declare function focusWindow(pid: number, windowIdText: string, inputId?:
 export declare function forgetProcess(pid: number): void
 
 /**
+ * Holds a copy the user runs, which the session attached to: on macOS, reads switch its web pages on (`renderer::hold`),
+ * though an earlier session let the copy go, until `let_go`. It talks to no app.
+ */
+export declare function hold(pid: number): void
+
+/**
  * Whether the app shows in the Dock; `null` when no app runs as `pid`. An app that does not, such as a menu bar app,
  * may run with no window at all.
  */
@@ -56,6 +62,12 @@ export interface LaunchOptions {
   path?: string
   bundleId?: string
   arguments: Array<string>
+  /**
+   * On macOS, starts the app with `-ApplePersistenceIgnoreState YES` first, so no window it saved at its last quit
+   * comes back; left out for a Chromium app (an Electron app or a Chromium browser), which reads its arguments its own
+   * way. Windows has no such switch.
+   */
+  freshState: boolean
   /** The whole environment the app is started with, beside launchd's own. */
   environment: Record<string, string>
   /** Marks the process the launch starts, as `E2E_DESKTOP_LAUNCH`. */
@@ -67,6 +79,14 @@ export interface LaunchOptions {
   /** Names the launch, so `cancelInput` can stop it before it starts the app. */
   inputId?: number
 }
+
+/**
+ * Lets go of a copy the user runs, which the session attached to and leaves running: on macOS, the switch the engine
+ * wrote on to read the copy's web pages is written back off (`renderer::let_go`), then the process's refs are dropped.
+ * False when the switch was still on after `timeout_ms`: the app did not apply the write. It talks to the app, so it
+ * runs on a blocking thread.
+ */
+export declare function letGo(pid: number, timeoutMs: number): Promise<boolean>
 
 /** The windows of a process. */
 export declare function listWindows(pid: number): Promise<Envelope<readonly RawWindow[]>>
@@ -199,8 +219,12 @@ export interface ScreenshotOptions {
   timeoutMs: number
 }
 
-/** One window's accessibility tree. */
-export declare function snapshot(options: SnapshotOptions): Promise<Envelope<RawSnapshot>>
+/**
+ * One window's accessibility tree, as the JSON text of a `RawSnapshot`, which the loader parses. Each level of the tree
+ * nests a node and its `children`, and NAPI converts a value at most 128 containers deep: a page read down to
+ * `MAX_TREE_DEPTH` would fail to cross as a value.
+ */
+export declare function snapshot(options: SnapshotOptions): Promise<Envelope<string>>
 
 export interface SnapshotOptions {
   pid: number

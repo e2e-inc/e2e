@@ -91,7 +91,8 @@ test('signs in', async ({ app, screen }) => {
 - An observation is one snapshot of the app's window. Roles map
   onto the ARIA names other engines use (`textbox`, `checkbox`, `combobox`,
   `button`); the developer id (`AXIdentifier` on macOS, `AutomationId` on
-  Windows) is the node's test id, so `getByTestId` finds it.
+  Windows) is the node's test id, so `getByTestId` finds it. In a web page on
+  macOS, the element's HTML `id` is the test id when it has no `AXIdentifier`.
 - Actions go through the accessibility API, and keys and typing into the
   app's own event queue (its window's message queue on Windows), so they
   leave your pointer, focus, and typing alone. On Windows, some actions can
@@ -107,8 +108,10 @@ test('signs in', async ({ app, screen }) => {
   bounds; when a secure field has no bounds, the screenshot is withheld.
 - On macOS, an app's status items in the menu bar are read with its window,
   and an app with no Dock icon opens on them alone.
-- Not supported yet: the app's own menus (File, Edit), and web content (a browser window, an
-  Electron app, a web view).
+- On macOS, the web content of Electron apps and Chromium browsers reads
+  through the accessibility tree, which the engine asks Chromium to build (see
+  [Web content](https://e2e.com/docs/reference/desktop#web-content)). Not supported yet: the app's own menus (File, Edit),
+  and other web views, such as Safari and WebKit views.
 - The engine limits each target to one runtime. The runner schedules one worker per
   desktop target, and each runtime opens one context at a time. Different
   targets can run together. If they use `physicalInput: true`, set

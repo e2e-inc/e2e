@@ -75,6 +75,12 @@ export class FakeDriver implements DesktopDriver {
   locked: boolean | null = false;
   /** Whether `processesCarrying` cannot list the processes. */
   lookupFails = false;
+  /** What `letGo` answers: false when the app did not turn its switch back off in time. */
+  letGoOff = true;
+  /** How long `letGo` takes to answer, as for an app that answers no write until the driver's deadline. */
+  letGoMs = 0;
+  /** Whether `letGo` rejects, as a driver call that failed. */
+  letGoFails = false;
   /** Whether `processStarted` cannot tell when any process started. */
   startsUnreadable = false;
   /** When each process started, by id; a running process not listed here started at a time its id fixes. */
@@ -149,6 +155,22 @@ export class FakeDriver implements DesktopDriver {
 
   forgetProcess(pid: number): void {
     this.calls.push({ method: 'forgetProcess', args: [pid] });
+  }
+
+  hold(pid: number): void {
+    this.calls.push({ method: 'hold', args: [pid] });
+  }
+
+  letGo(pid: number, timeoutMs: number): Promise<boolean> {
+    this.calls.push({ method: 'letGo', args: [pid, timeoutMs] });
+    if (this.letGoFails) return Promise.reject(new Error('the driver failed'));
+    if (this.letGoMs === 0) return Promise.resolve(this.letGoOff);
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        this.calls.push({ method: 'letGoSettled', args: [pid] });
+        resolve(this.letGoOff);
+      }, this.letGoMs);
+    });
   }
 
   launch(options: Parameters<DesktopDriver['launch']>[0]): Promise<Envelope<Launched>> {

@@ -1,0 +1,42 @@
+<!doctype html>
+<html>
+  <head><title>Web Form</title></head>
+  <body>
+    <h1>Sign in</h1>
+    <form onsubmit="event.preventDefault(); document.getElementById('status').textContent = 'Signed in as ' + user.value + ' with ' + pass.value.length + ' chars, plan ' + plan.value + ', age ' + age.value + (terms.checked ? ', terms' : '');">
+      <label>Username <input id="user"></label>
+      <label>Password <input id="pass" type="password"></label>
+      <label>Plan <select id="plan"><option>Free</option><option>Pro</option><option>Team</option></select></label>
+      <label>Age <input id="age" type="number" value="5"></label>
+      <label><input id="terms" type="checkbox"> Accept terms</label>
+      <div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><div role="group"><button type="submit">Sign in</button></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div></div>
+    </form>
+    <label>Region <select id="region"><option>Home</option><optgroup label="Europe"><option>Paris</option><option>Warsaw</option></optgroup></select></label>
+    <label>Color <select id="color"><option></option><option>Red</option></select></label>
+    <label>Locked <select id="locked" onchange="this.value = 'Kept'"><option>Kept</option><option>Other</option></select></label>
+    <label>Price <input id="price" type="number" step="any" value="2"></label>
+    <label>Volume <input id="volume" type="range" min="0" max="100" value="3"></label>
+    <label>Balance <input id="balance" type="range" min="0" max="1" step="0.1" value="0.2"></label>
+    <label>Tint <input id="tint" type="range" min="0.1" max="0.7" step="0.1" value="0.3"></label>
+    <button id="reload" onclick="reloaded.textContent = 'Reloaded'">Reload invoices</button>
+    <p id="reloaded">Not reloaded</p>
+    <div id="host"></div>
+    <script>document.getElementById('host').attachShadow({ mode: 'closed' }).innerHTML = '<label>Shadow PIN <input type="password" value="shadow-secret"></label>';</script>
+    <iframe title="Frame" srcdoc="<label>Frame PIN <input type='password' value='frame-secret'></label>" style="height: 60px"></iframe>
+    <p id="status" role="status">Not signed in</p>
+    <div id="deep"></div>
+    <p id="deep-status">Deep not pressed</p>
+    <script>
+      // Two hundred unnamed groups around a button: a tree nested deeper than a native value crosses the driver's bridge.
+      // A plain <div> is left out of Chromium's tree; one with a role is kept.
+      let level = document.getElementById('deep');
+      for (let i = 0; i < 200; i += 1) {
+        level = level.appendChild(document.createElement('div'));
+        level.setAttribute('role', 'group');
+      }
+      const deepButton = level.appendChild(document.createElement('button'));
+      deepButton.textContent = 'Deep button';
+      deepButton.onclick = () => { document.getElementById('deep-status').textContent = 'Deep pressed'; };
+    </script>
+  </body>
+</html>

@@ -172,7 +172,7 @@ export class DesktopSurface {
   /** A launch owns the process before its first window is readable. */
   private opened = false;
   /** The app process the engine launched, its launch record, and the launches and quits of it. */
-  private readonly appProcess = new AppProcess({ driver: () => this.driver, requireDriver: () => this.requireDriver(), onGone: () => this.forget() });
+  private readonly appProcess = new AppProcess({ driver: () => this.driver, requireDriver: () => this.requireDriver(), onGone: () => this.forget(), log: (line) => this.notice(line) });
   /** Two handles would share one screen and one app. */
   private handle: OpenHandle | undefined;
   /** How many closes still restore the clipboard or quit the app: a handle opened before they settle could launch the app they then quit. */
