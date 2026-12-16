@@ -196,6 +196,8 @@ export interface DocumentRead {
   readonly order?: Record<string, number>;
   /** The ids whose DOM text matched each requested `textPatterns` entry, positionally aligned. */
   readonly textMatches?: string[][];
+  /** The ids whose Playwright primary label matched each requested `labelPatterns` entry, positionally aligned. */
+  readonly labelMatches?: string[][];
   /** The ids of listed form controls that display a current value (`input` excluding checkbox/radio, `textarea`, `select`). */
   readonly valued?: string[];
   /** The frame each listed iframe shows, by `RawObservedNode.frame`; null for one the browser names none for. */
@@ -208,6 +210,7 @@ export interface ReadRequest {
   readonly selectors: readonly string[];
   readonly enterFrames?: boolean;
   readonly textPatterns?: readonly PageTextPattern[];
+  readonly labelPatterns?: readonly PageTextPattern[];
   readonly valued?: boolean;
 }
 
@@ -218,7 +221,7 @@ export interface ReadRequest {
  * encoded read followed by the element of each listed iframe, whose
  * description names the frame it shows.
  */
-const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatterns, collectValued) {
+const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatterns, collectValued, labelPatterns) {
   const readSemantics = ${readSemanticsFunction.toString()};
   const encodeJsonTransfer = ${encodeJsonTransfer.toString()};
   const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
@@ -343,6 +346,70 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       walkText(document.documentElement);
     }
   }
+  let labelMatches;
+  if (Array.isArray(labelPatterns) && labelPatterns.length > 0) {
+    const normalizeLabel = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
+    const labelTextOf = (root) => {
+      let full = '';
+      const name = root.nodeName;
+      if (name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE') return full;
+      for (let child = root.firstChild; child !== null; child = child.nextSibling) {
+        if (child.nodeType === 3) full += child.nodeValue || '';
+        else if (child.nodeType === 1) full += labelTextOf(child);
+      }
+      if (root.shadowRoot) full += labelTextOf(root.shadowRoot);
+      return full;
+    };
+    const primaryLabelsOf = (element) => {
+      const labelledBy = element.getAttribute('aria-labelledby');
+      if (labelledBy !== null && labelledBy.trim() !== '') {
+        const root = element.getRootNode();
+        const byId = typeof root.getElementById === 'function' ? root : element.ownerDocument;
+        const parts = [];
+        for (const token of labelledBy.trim().split(/\\s+/)) {
+          const target = byId.getElementById(token);
+          if (target !== null) {
+            const text = normalizeLabel(labelTextOf(target));
+            if (text !== '') parts.push(text);
+          }
+        }
+        if (parts.length > 0) return parts;
+      }
+      const ariaLabel = element.getAttribute('aria-label');
+      if (ariaLabel !== null && ariaLabel.trim() !== '') return [normalizeLabel(ariaLabel)];
+      const associated = element.labels;
+      if (associated && associated.length > 0) {
+        const out = [];
+        for (const label of associated) {
+          const text = normalizeLabel(labelTextOf(label));
+          if (text !== '') out.push(text);
+        }
+        if (out.length > 0) return out;
+      }
+      return [];
+    };
+    const labelTests = labelPatterns.map((pattern) => {
+      if (pattern.kind === 'regexp') {
+        const re = new RegExp(pattern.source, pattern.flags);
+        return (value) => {
+          re.lastIndex = 0;
+          return re.test(value);
+        };
+      }
+      const needle = normalizeLabel(pattern.value).toLowerCase();
+      return (value) => normalizeLabel(value).toLowerCase().includes(needle);
+    });
+    labelMatches = labelPatterns.map(() => []);
+    for (const id of read.ids) {
+      const element = registry?.get(id)?.deref();
+      if (element === undefined) continue;
+      const values = primaryLabelsOf(element);
+      if (values.length === 0) continue;
+      for (let index = 0; index < labelTests.length; index += 1) {
+        if (values.some(labelTests[index])) labelMatches[index].push(id);
+      }
+    }
+  }
   let valued;
   if (collectValued === true) {
     valued = [];
@@ -422,6 +489,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
     invalid,
     order,
     ...(textMatches === undefined ? {} : { textMatches }),
+    ...(labelMatches === undefined ? {} : { labelMatches }),
     ...(valued === undefined ? {} : { valued }),
   };
   const sent = encodeJsonTransfer(data, base64);
@@ -449,6 +517,7 @@ export async function readDocument(page: CdpPage, frameId: string, settings: Rea
     { value: enterFrames },
     { value: request.textPatterns ?? [] },
     { value: request.valued === true },
+    { value: request.labelPatterns ?? [] },
   ];
   if (!enterFrames) {
     const { value } = await page.callFunction(frameId, PAGE_READ, args);
@@ -509,6 +578,8 @@ export interface Walk {
   readonly filter?: AllCandidateFilter;
   /** DOM text patterns evaluated synchronously during each document read. */
   readonly textPatterns?: readonly PageTextPattern[];
+  /** Non-exact / RegExp label patterns evaluated with Playwright primary-label precedence during each document read. */
+  readonly labelPatterns?: readonly PageTextPattern[];
   /** Whether to collect ids of form controls that display a current value during each document read. */
   readonly valued?: boolean;
   /** Per-depth selectors and filters, for a pure `frame` chain. */
@@ -548,6 +619,8 @@ export interface Walked {
   readonly shadowOrder: Map<string, number>;
   /** Ids whose DOM text matched each requested `textPatterns` entry, across every document read. */
   readonly textMatches: readonly Set<string>[];
+  /** Ids whose primary label matched each requested `labelPatterns` entry, across every document read. */
+  readonly labelMatches: readonly Set<string>[];
   /** Ids of form controls that display a current value, across every document read. */
   readonly valued: Set<string>;
 }
@@ -616,6 +689,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
       selectors,
       enterFrames,
       ...(walk.textPatterns === undefined ? {} : { textPatterns: walk.textPatterns }),
+      ...(walk.labelPatterns === undefined ? {} : { labelPatterns: walk.labelPatterns }),
       ...(walk.valued === undefined ? {} : { valued: walk.valued }),
     }),
     until - Date.now(),
@@ -653,6 +727,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
   const selected = new Map<string, Set<string>>();
   for (const [selector, matched] of Object.entries(read.selected)) selected.set(selector, new Set(matched.map(alias)));
   const textMatches = (walk.textPatterns ?? []).map((_, index) => new Set((read.textMatches?.[index] ?? []).map(alias)));
+  const labelMatches = (walk.labelPatterns ?? []).map((_, index) => new Set((read.labelMatches?.[index] ?? []).map(alias)));
   const valued = new Set((read.valued ?? []).map(alias));
   const ariaHidden = new Set(ids.filter((_, index) => nodes[index]?.ariaHidden === true));
   const mixed = new Set(ids.filter((_, index) => nodes[index]?.mixed === true));
@@ -719,6 +794,10 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
       const into = textMatches[patternIndex];
       if (into !== undefined) for (const id of matched) into.add(id);
     }
+    for (const [patternIndex, matched] of inner.labelMatches.entries()) {
+      const into = labelMatches[patternIndex];
+      if (into !== undefined) for (const id of matched) into.add(id);
+    }
     for (const id of inner.valued) valued.add(id);
   }
   return {
@@ -737,6 +816,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     homes,
     shadowOrder,
     textMatches,
+    labelMatches,
     valued,
   };
 }

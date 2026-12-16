@@ -116,6 +116,18 @@ function textPatternsOf(expression: LocatorExpression): Map<string, PageTextPatt
   return patterns;
 }
 
+/** Non-exact string and RegExp `label` queries use Playwright's primary-label semantics (highest-priority source, including hidden native labels). */
+function labelPatternsOf(expression: LocatorExpression): Map<string, PageTextPattern> {
+  const patterns = new Map<string, PageTextPattern>();
+  for (const part of allParts(expression)) {
+    if (part.kind === 'query' && part.query.kind === 'label' && !(part.query.value.kind === 'string' && part.query.value.exact)) {
+      const read = pagePattern(part.query.value, false, false);
+      patterns.set(JSON.stringify(read), read);
+    }
+  }
+  return patterns;
+}
+
 /** Whether an expression has a `frame` part anywhere. */
 function hasFrame(expression: LocatorExpression): boolean {
   return webNodesOf(expression).some((node) => node.kind === 'frame');
@@ -485,6 +497,8 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
   const scopedSelector = hasScopedSelector(expression);
   const patterns = textPatternsOf(expression);
   const patternEntries = [...patterns.entries()];
+  const labelPatterns = labelPatternsOf(expression);
+  const labelPatternEntries = [...labelPatterns.entries()];
   const steps = framed ? frameChainSteps(expression) : undefined;
   const filter = framed ? undefined : directFilter(expression);
   const filtered = filter !== undefined || steps !== undefined;
@@ -504,6 +518,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
         selectors,
         ...(filter === undefined ? {} : { filter }),
         ...(patternEntries.length === 0 ? {} : { textPatterns: patternEntries.map(([, pattern]) => pattern) }),
+        ...(labelPatternEntries.length === 0 ? {} : { labelPatterns: labelPatternEntries.map(([, pattern]) => pattern) }),
         ...(displayValueQueried ? { valued: true } : {}),
         ...(steps === undefined ? {} : { steps }),
         deadline,
@@ -647,6 +662,8 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
     const resolveOptions = (document: string) => ({ textQuery: 'text' as const, roleHidden: offTree, mixed, labels, custom: answerIn(document) });
     /** The ids whose text matches each pattern, by its key, as each document's page read it. */
     const textMatches = new Map<string, Set<string>>(patternEntries.map(([key], at) => [key, read.textMatches[at] ?? new Set<string>()]));
+    /** The ids whose primary label matches each non-exact/RegExp label pattern, as each document's page read it. */
+    const labelMatches = new Map<string, Set<string>>(labelPatternEntries.map(([key], at) => [key, read.labelMatches[at] ?? new Set<string>()]));
     const textFilters = new Map<string, (id: string) => boolean>();
     /** A part that keeps the matches of `source` whose text passes `hasText` and `hasNotText`. */
     const textFilterOf = (source: LocatorExpression, hasText: TextPattern | undefined, hasNotText: TextPattern | undefined): LocatorExpression => {
@@ -756,6 +773,35 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
               return markOf(ordered, document);
             }
             const collected = collectFrom(baseRoots);
+            return markOf(nested ? collected : locatorOrder(collected), document);
+          }
+          if (part.query.kind === 'label' && !(part.query.value.kind === 'string' && part.query.value.exact)) {
+            const key = JSON.stringify(pagePattern(part.query.value, false, false));
+            const matchedIds = labelMatches.get(key) ?? new Set<string>();
+            const keepVisible = part.query.visible === true;
+            const collectFrom = (subRoots: readonly SemanticNode[], includeSelf: boolean): SemanticNode[] => {
+              const collected: SemanticNode[] = [];
+              const visit = (node: SemanticNode, checkSelf: boolean): void => {
+                if (checkSelf && matchedIds.has(node.ref.id) && (!keepVisible || node.states?.hidden !== true)) collected.push(node);
+                for (const child of node.children ?? []) visit(child, true);
+              };
+              for (const root of subRoots) visit(root, includeSelf);
+              return collected;
+            };
+            if (within !== undefined) {
+              const scopes = resolveExpression(within, baseRoots, resolveOptions(document));
+              const seen = new Set<string>();
+              const ordered: SemanticNode[] = [];
+              for (const each of scopes) {
+                for (const node of locatorOrder(collectFrom([each], false))) {
+                  if (seen.has(node.ref.id)) continue;
+                  seen.add(node.ref.id);
+                  ordered.push(node);
+                }
+              }
+              return markOf(ordered, document);
+            }
+            const collected = collectFrom(baseRoots, true);
             return markOf(nested ? collected : locatorOrder(collected), document);
           }
           if (part.query.kind === 'placeholder' || part.query.kind === 'testId') {
@@ -920,6 +966,13 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
                   const out = collectIds([subRoot], matchedIds, true).filter((node) => !keepVisible || node.states?.hidden !== true);
                   return locatorOrder(out);
                 }
+                if (expr.query.kind === 'label' && !(expr.query.value.kind === 'string' && expr.query.value.exact)) {
+                  const key = JSON.stringify(pagePattern(expr.query.value, false, false));
+                  const matchedIds = labelMatches.get(key) ?? new Set<string>();
+                  const keepVisible = expr.query.visible === true;
+                  const out = collectIds([subRoot], matchedIds, false).filter((node) => !keepVisible || node.states?.hidden !== true);
+                  return locatorOrder(out);
+                }
                 if (expr.query.kind === 'placeholder' || expr.query.kind === 'testId') {
                   const matchesRaw = expr.query.kind === 'placeholder'
                     ? compilePlaceholderMatcher(expr.query.value)
@@ -1043,7 +1096,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
     let resolved: LocatorExpression;
     const hasFilter = allParts(expression).some((part) => part.kind === 'filter' && (part.has !== undefined || part.hasNot !== undefined));
     const hasWebRawQuery = allParts(expression).some((part) => part.kind === 'query' && (part.query.kind === 'placeholder' || part.query.kind === 'testId'));
-    const rewrote = framed || scopedSelector || roleQueried || displayValueQueried || hasWebRawQuery || read.shadowOrder.size > 0 || patterns.size > 0 || hasFilter;
+    const rewrote = framed || scopedSelector || roleQueried || displayValueQueried || hasWebRawQuery || read.shadowOrder.size > 0 || patterns.size > 0 || labelPatterns.size > 0 || hasFilter;
     try {
       resolved = rewrote ? await rewrite(expression, main) : expression;
     } catch (cause) {
