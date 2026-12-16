@@ -4,11 +4,12 @@
  */
 
 import { loadAiSdkIfInstalled } from '@e2e-dev/core/lib/agent/ai-sdk';
+import type { Engine, EngineDiscoveredApp } from '@e2e-dev/core/lib/engine/index';
 import { openInteractiveSession } from '../agent/interactive-session.ts';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
 import { isAgentError } from '@e2e-dev/core/lib/agent/error';
-import { classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError, type ErrorCategory } from '@e2e-dev/core/lib/internal/errors';
+import { classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError, translateEngineError, type ErrorCategory } from '@e2e-dev/core/lib/internal/errors';
 import { openInitialApp } from '@e2e-dev/core/lib/run/app';
 import { resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
 import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
@@ -28,6 +29,7 @@ import { sessionFills, sessionSecretLines, sessionSecretParams } from '../sessio
 import { appLines } from './app-lines.ts';
 import { SESSION_BOUNDS } from '../session-tools/bounds.ts';
 import type { EngineSession, LoadedConfig } from './config.ts';
+import type { FactoryRef } from './default-engine.ts';
 import { SessionRecorder } from '../session-tools/recording.ts';
 import { sessionHints, type SessionGateway, type SessionHints } from '../session-tools/surface.ts';
 import { SessionRegistry } from './registry.ts';
@@ -111,6 +113,14 @@ type AttachedSession = {
 
 type Session = LiveSession | AttachedSession;
 
+export interface ListAppsOptions {
+  /** The engine to query: a package name or a factory call (`FactoryRef`). */
+  readonly engine: string | FactoryRef;
+  /** Optional case-insensitive substring filter across name, localized name, and bundle ID. */
+  readonly query?: string | undefined;
+  /** When true, return only currently running apps. */
+  readonly runningOnly?: boolean | undefined;
+}
 /** Where a session's config comes from: the project's file, or the engine package the call names. */
 type ConfigSource = { readonly file: string } | { readonly engine: EngineSession };
 
@@ -130,6 +140,8 @@ export interface SessionHostOptions {
   readonly loadConfig: (configPath: string, graph: string) => Promise<LoadedConfig>;
   /** Builds the config of a session opened with `engine`; throws where the project has a config file. */
   readonly loadEngineConfig: (session: EngineSession) => Promise<ResolvedRunConfig>;
+  /** Loads an engine directly for read-only discovery such as `list_apps`. */
+  readonly loadEngine?: ((ref: FactoryRef) => Promise<Engine>) | undefined;
   /** Holds what the process prints while `load` evaluates a config and registers its secrets; by default nothing is held. */
   readonly withholdOutput?: (<T>(load: () => Promise<T>) => Promise<T>) | undefined;
   /** Tracks background command draining so stream redaction does not flush prematurely while cancelled work writes. */
@@ -241,6 +253,25 @@ export class SessionHost {
       if (!this.sessions.hasAny) this.options.onEmpty?.();
       throw cause;
     });
+  }
+
+  /** Lists installed or running apps reported by an engine's read-only `listApps` hook. */
+  async listApps(options: ListAppsOptions, signal?: AbortSignal): Promise<string> {
+    const loader = this.options.loadEngine;
+    if (loader === undefined) {
+      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', 'list_apps is not configured on this server');
+    }
+    const ref: FactoryRef = typeof options.engine === 'string' ? { package: options.engine } : options.engine;
+    const withhold = this.options.withholdOutput ?? ((load) => load());
+    const engine = await withhold(() => loader(ref));
+    if (engine.listApps === undefined) {
+      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `engine "${engine.name}" (${ref.package}) does not support listing apps`);
+    }
+    const effectiveSignal = signal === undefined ? this.shutdown.signal : AbortSignal.any([this.shutdown.signal, signal]);
+    const apps = await engine.listApps({ signal: effectiveSignal }).catch((cause: unknown) => {
+      throw translateEngineError(cause);
+    });
+    return formatDiscoveredApps(engine.name, apps, options.query, options.runningOnly === true);
   }
 
   /** Closes one session, the only one when `session` is omitted, and returns what happened; a session already closing returns that close. */
@@ -845,6 +876,54 @@ export class SessionHost {
     live.actions += 1;
     return live.commands.run(name, body, signal);
   }
+}
+
+/** Formats discovered apps for the read-only `list_apps` MCP tool, filtering by NFC case-insensitive substring and running state. */
+function formatDiscoveredApps(
+  engineName: string,
+  apps: readonly EngineDiscoveredApp[],
+  query: string | undefined,
+  runningOnly: boolean,
+): string {
+  const trimmedQuery = query?.normalize('NFC').trim();
+  const needle = trimmedQuery !== undefined && trimmedQuery !== '' ? trimmedQuery.toLocaleLowerCase() : undefined;
+  const filtered = apps.filter((app) => {
+    if (runningOnly && !app.running) return false;
+    if (needle === undefined) return true;
+    return [app.name, app.localizedName, app.bundleId].some(
+      (field) => field !== undefined && field.normalize('NFC').toLocaleLowerCase().includes(needle),
+    );
+  });
+  if (filtered.length === 0) {
+    const scope = runningOnly ? 'running apps' : 'apps';
+    const filter = needle === undefined ? '' : ` matching ${JSON.stringify(trimmedQuery)}`;
+    return `No ${scope}${filter} found on engine "${engineName}".`;
+  }
+  const runningCount = filtered.filter((app) => app.running).length;
+  const noun = filtered.length === 1 ? 'app' : 'apps';
+  const filterParts = [
+    ...(runningOnly ? ['running only'] : []),
+    ...(needle === undefined ? [] : [`matching ${JSON.stringify(trimmedQuery)}`]),
+  ];
+  const filterClause = filterParts.length === 0 ? '' : ` (${filterParts.join(', ')})`;
+  const runningClause = runningOnly ? '' : `, ${runningCount} running`;
+  const header = `${filtered.length} ${noun} on ${engineName}${filterClause}${runningClause}. Pass bundleId to open_session; pass options: {attach: true} for a [running] app:`;
+  const lines = filtered.map((app) => {
+    const display = formatAppDisplay(app);
+    const status = app.running ? ' [running]' : '';
+    return `- ${display} (${app.bundleId})${status}`;
+  });
+  return [header, ...lines].join('\n');
+}
+
+/** Formats one app's label, showing its localized name alongside its canonical name when they differ. */
+function formatAppDisplay(app: EngineDiscoveredApp): string {
+  const name = app.name.normalize('NFC');
+  const localized = app.localizedName?.normalize('NFC').trim();
+  if (localized === undefined || localized === '' || localized.toLocaleLowerCase() === name.toLocaleLowerCase()) {
+    return name;
+  }
+  return `${localized} / ${name}`;
 }
 
 /** Selects the named target, or the only one the config declares. */
