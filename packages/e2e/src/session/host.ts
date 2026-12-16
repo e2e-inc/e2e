@@ -114,9 +114,6 @@ type Session = LiveSession | AttachedSession;
 /** Where a session's config comes from: the project's file, or the engine package the call names. */
 type ConfigSource = { readonly file: string } | { readonly engine: EngineSession };
 
-/** What sessions opened with `engine` claim as their config: they hold no secrets, so they share it whatever the engine. */
-const ENGINE_DEFAULTS = 'engine defaults, with no config file';
-
 export interface SessionHostOptions {
   /** Supply a connector to enable attachments from the caller's working directory. */
   readonly connectAttachment?: (id: string, sessionId: string, signal: AbortSignal, cwd?: string) => Promise<HeldTestAttachment>;
@@ -128,7 +125,7 @@ export interface SessionHostOptions {
    * loaded in `graph`, where the session's test files load too.
    */
   readonly loadConfig: (configPath: string, graph: string) => Promise<LoadedConfig>;
-  /** Builds the config of a session opened with `engine`; throws where the project has a config file. */
+  /** Builds the config of an ad-hoc session opened with `engine`. */
   readonly loadEngineConfig: (session: EngineSession) => Promise<ResolvedRunConfig>;
   /** Holds what the process prints while `load` evaluates a config and registers its secrets; by default nothing is held. */
   readonly withholdOutput?: (<T>(load: () => Promise<T>) => Promise<T>) | undefined;
@@ -491,10 +488,14 @@ export class SessionHost {
     // here when installed. Without it the catalog reads the tools' Standard
     // Schemas, and only a model-backed call needs the package.
     await loadAiSdkIfInstalled();
-    // Claim the config before it evaluates so open sessions stay on one config
-    // (credentials resolve through a single process-wide registry).
+    // Claim the config before it evaluates so open config sessions stay on one
+    // config (credentials resolve through a single process-wide registry).
+    // Ad-hoc engine sessions load no config file and do not touch that registry,
+    // so they coexist cleanly with project config sessions.
     const source = this.configSource(options);
-    this.sessions.claimConfig(id, 'file' in source ? `config ${source.file}` : ENGINE_DEFAULTS);
+    if ('file' in source) {
+      this.sessions.claimConfig(id, `config ${source.file}`);
+    }
     const withhold = this.options.withholdOutput ?? ((load) => load());
     // The session's own module graph: a test it runs sees every project file as it is now.
     const graph = `${this.hints.gateway}-${id}`;
@@ -541,7 +542,7 @@ export class SessionHost {
         signal: abort.signal,
         timeoutMs: ttlMs + CLOSE_GRACE_MS,
         processes: this.apps,
-        ...('file' in source && { services: { file: source.file, pool: this.services } }),
+        ...('file' in source ? { services: { file: source.file, pool: this.services } } : { holdSecrets: false }),
         notice: (scope, message, level = 'info') => {
           if (openingApp && scope === target.name) opened.push(message);
           this.log(level, `${scope}: ${message}`);
@@ -667,7 +668,7 @@ export class SessionHost {
     }
   }
 
-  /** The project's config file, or the engine the call names for a project without one; `open` refused what cannot go with an engine. */
+  /** The project's config file, or the engine the call names for an ad-hoc session without one; `open` refused what cannot go with an engine. */
   private configSource(options: OpenSessionOptions): ConfigSource {
     const { engine, app } = options;
     if (engine === undefined) return { file: this.options.locateConfig(options.config) };
