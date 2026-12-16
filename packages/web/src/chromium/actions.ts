@@ -638,12 +638,17 @@ async function click(page: CdpPage, budget: CallBudget, at: ViewportPoint, optio
 async function clickNode(step: Step, target: ActionableTarget, options: ClickOptions): Promise<void> {
   const { page, budget } = step;
   const { point } = target;
-  if (!page.mouse.isAt(point.x, point.y)) {
-    budget.check();
-    await page.mouse.move(point.x, point.y, gesture(budget));
-    await confirmUnderPointer(step, target);
-  }
-  await click(page, budget, point, options);
+  const modifiers = options.modifiers ?? [];
+  const run = async (): Promise<void> => {
+    if (!page.mouse.isAt(point.x, point.y)) {
+      budget.check();
+      await page.mouse.move(point.x, point.y, gesture(budget));
+      await confirmUnderPointer(step, target);
+    }
+    await click(page, budget, point, { ...options, modifiers: [] });
+  };
+  if (modifiers.length === 0) return run();
+  await page.keyboard.withModifiers(modifiers, gesture(budget), run);
 }
 
 /**
