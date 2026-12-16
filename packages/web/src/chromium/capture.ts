@@ -387,13 +387,14 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
   let refused = placementFailure(placed, main);
   let shot: Shot | undefined;
   let after: FrameLayers[];
+  const shotAbort = new AbortController();
   try {
     // Read once the masks are in, never beside them: placing them ends the animations, and a field one of those kept from being drawn is drawn from then on.
     refused ??= await unreachedFields(page);
     if (refused === undefined) {
       // Bounded by the call that asked: a capture Chromium never answers must not keep the masks in the page, or the page's next capture waiting.
       budget.check();
-      const taking = takeShot(page, region, scale, main!.guard!.viewport!);
+      const taking = takeShot(page, region, scale, main!.guard!.viewport!, shotAbort.signal);
       taking.catch(() => undefined);
       const timeoutMs = Math.max(1, budget.deadline.remaining());
       shot = await withTimeout(raceAbort(taking, budget.call.signal, 'screenshot'), timeoutMs, () => new EngineError('OPERATION_TIMEOUT', `the screenshot timed out after ${timeoutMs}ms`, { retryable: false }));
@@ -401,6 +402,8 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
       refused = await unreachedFields(page);
     }
   } finally {
+    // Stop any timed-out full-page capture from issuing Page.captureScreenshot after masks are removed.
+    shotAbort.abort();
     after = await Promise.all(frames.map((frameId) => removeFromFrame(page, frameId, selector, watch)));
   }
   if (refused !== undefined || shot === undefined) return { masked, withheld: refused ?? 'the screenshot could not be taken' };
@@ -431,7 +434,7 @@ function overlap(
  * one image pixel per CSS pixel (`css`) or per device pixel (`device`).
  * Chromium paints past the viewport without scrolling or resizing the page.
  */
-async function takeShot(page: CdpPage, region: Region, scale: 'css' | 'device', viewport: Viewport): Promise<Shot> {
+async function takeShot(page: CdpPage, region: Region, scale: 'css' | 'device', viewport: Viewport, signal: AbortSignal): Promise<Shot> {
   const { session } = page;
   const ratio = viewport.ratio > 0 ? viewport.ratio : 1;
   if (!region.fullPage) {
@@ -441,6 +444,7 @@ async function takeShot(page: CdpPage, region: Region, scale: 'css' | 'device', 
     return { image: Buffer.from(data, 'base64'), logicalWidth: viewport.width };
   }
   const metrics = await session.send('Page.getLayoutMetrics');
+  if (signal.aborted) throw new EngineError('OPERATION_TIMEOUT', 'the screenshot ended before capture started', { retryable: false });
   const zoom = metrics.cssVisualViewport.zoom ?? 1;
   const scrolled = { x: metrics.cssVisualViewport.pageX, y: metrics.cssVisualViewport.pageY };
   const content = metrics.cssContentSize;
