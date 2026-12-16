@@ -72,8 +72,9 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
     // runs, even when the config was edited since.
     const shared = options.services;
     const seen = neededServices(config.services, [target]);
-    const needed = shared === undefined ? [] : seen.map(([name, service]) => (holdSignal: AbortSignal) =>
-      shared.pool.acquire(
+    const needed = shared === undefined ? [] : seen.map(([name, service]) => ({
+      name,
+      hold: (holdSignal: AbortSignal) => shared.pool.acquire(
         JSON.stringify([shared.file, name]),
         // The `force` signal never aborts. The server handles one Ctrl+C or
         // SIGTERM and stops every session. A second signal ends the process,
@@ -85,11 +86,12 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
             stopFailed: (cause) => notice?.('service', `cleanup after a failed start: ${errorMessage(cause)}`, 'warning'),
           }, config),
         holdSignal,
-      ));
+      ),
+    }));
     const held: RunServices[] = [];
 
     try {
-      for (const hold of needed) {
+      for (const { hold } of needed) {
         held.push(await hold(signal));
       }
     } finally {
@@ -99,8 +101,11 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
 
     // A session that joins this app command later can come from an edited
     // config that drops a service the command's `env` function read. The
-    // command holds the services itself until it stops, so closing this
-    // session doesn't stop a service the running command still uses.
+    // command holds the services its `env` function read until it stops, so
+    // closing this session doesn't stop a service the running command still
+    // uses. It holds no others, so a service only this session needs stops
+    // when this session closes, whichever session started the command.
+    const read = new Set<string>();
     const apps = options.processes;
     const pool: ProcessPool | undefined = apps === undefined ? undefined : {
       acquire: (key, start, acquireSignal) =>
@@ -118,8 +123,10 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
           };
 
           try {
-            for (const hold of needed) {
-              kept.push(await hold(scope));
+            for (const { name, hold } of needed) {
+              if (read.has(name)) {
+                kept.push(await hold(scope));
+              }
             }
 
             const app = await start(scope, exited);
@@ -156,6 +163,38 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
     };
     const hiddenNames = config.services.flatMap(([name]) => (seen.some(([seenName]) => seenName === name) ? [] : [name]));
     const values = copyServiceValues({ ...services.wire, hiddenNames }, services.call);
+    // The `env` function returns before the pool starts the command, so
+    // `read` holds every service it read by then. Listing the services, as
+    // `Object.keys` or a spread does, reads them all.
+    const recordRead = (key: string | symbol) => {
+      if (typeof key === 'string' && seen.some(([name]) => name === key)) {
+        read.add(key);
+      }
+    };
+    const recording = new Proxy(values, {
+      get: (object, key, receiver) => {
+        recordRead(key);
+
+        return Reflect.get(object, key, receiver);
+      },
+      has: (object, key) => {
+        recordRead(key);
+
+        return Reflect.has(object, key);
+      },
+      getOwnPropertyDescriptor: (object, key) => {
+        recordRead(key);
+
+        return Reflect.getOwnPropertyDescriptor(object, key);
+      },
+      ownKeys: (object) => {
+        for (const [name] of seen) {
+          read.add(name);
+        }
+
+        return Reflect.ownKeys(object);
+      },
+    });
     checkAgentTools(config.agents, values);
     releaseRegistry = holdSecretRegistry(config);
     host = await startHost({
@@ -166,7 +205,7 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
           ci: config.ci, env: options.env,
           notice: (message) => notice?.('app', processSecrets.redact(message)),
           commandExited: (_targets, cause) => notice?.('app', processSecrets.redact(cause.message), 'warning'),
-        }, starting, debug, { services: () => values, pool });
+        }, starting, debug, { services: () => recording, pool });
       },
     });
     const testId = test?.pair.test.id ?? `session:${target.name}`;

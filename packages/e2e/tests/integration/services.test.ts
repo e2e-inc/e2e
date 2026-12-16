@@ -3114,10 +3114,47 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
       expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'stop beta', 'stop alpha']);
     });
 
-    it('keeps a service an edited config drops while an app command that read it runs for another session', async () => {
+    it.each([
+      ['a static env', (port: number) => ({ PORT: String(port), ALPHA_URL: 'none' })],
+      ['an env function that reads no service', (port: number) => () => ({ PORT: String(port), ALPHA_URL: 'none' })],
+    ])('stops a service when the last session that needs it closes, while an app command with %s runs for another session', async (_label, env) => {
+      const port = await freePort();
+      const { project, host } = mcpProject((dir) => {
+        const app = {
+          url: `http://127.0.0.1:${port}`,
+          command: { executable: process.execPath, args: ['server.cjs'], shutdownTimeout: 2000, env: env(port) },
+        };
+
+        return {
+          services: { payments: loggedService(dir, 'payments', false) },
+          targets: [
+            { name: 'shop', engine: createFakeEngine().engine, needs: ['payments'], app },
+            { name: 'blog', engine: createFakeEngine().engine, app },
+          ],
+        };
+      });
+
+      const appStart = `app start ${port} none`;
+      const shop = sessionId(await host.open({ target: 'shop' }));
+      const blog = sessionId(await host.open({ target: 'blog' }));
+
+      expect(eventLines(project)).toEqual(['start payments', appStart]);
+
+      await host.close('done', shop);
+
+      expect(eventLines(project)).toEqual(['start payments', appStart, 'stop payments']);
+
+      await host.close('done', blog);
+
+      expect(eventLines(project)).toEqual(['start payments', appStart, 'stop payments', 'app stop']);
+    });
+
+    it('keeps a service an edited config drops while an app command that read it runs for another session, and not one it never read', async () => {
       const port = await freePort();
       const { project, host } = mcpProject((dir, load) => ({
-        services: load === 0 ? { alpha: loggedService(dir, 'alpha'), beta: loggedService(dir, 'beta') } : { alpha: loggedService(dir, 'alpha') },
+        services: load === 0
+          ? { alpha: loggedService(dir, 'alpha'), beta: loggedService(dir, 'beta'), payments: loggedService(dir, 'payments') }
+          : { alpha: loggedService(dir, 'alpha') },
         targets: [{
           name: 'web',
           engine: createFakeEngine().engine,
@@ -3141,15 +3178,15 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
       const first = sessionId(await host.open({ target: 'web' }));
       const second = sessionId(await host.open({ target: 'web' }));
 
-      expect(eventLines(project)).toEqual(['start alpha', 'start beta', appStart]);
+      expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'start payments', appStart]);
 
       await host.close('done', first);
 
-      expect(eventLines(project)).toEqual(['start alpha', 'start beta', appStart]);
+      expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'start payments', appStart, 'stop payments']);
 
       await host.close('done', second);
 
-      expect(eventLines(project)).toEqual(['start alpha', 'start beta', appStart, 'app stop', 'stop beta', 'stop alpha']);
+      expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'start payments', appStart, 'stop payments', 'app stop', 'stop beta', 'stop alpha']);
     });
 
     it("keeps a service another session needs after the app command that read it exits on its own and its session closes", async () => {
@@ -3228,7 +3265,14 @@ require('node:http').createServer((request, response) => {
           engine: createFakeEngine().engine,
           app: {
             url: `http://127.0.0.1:${port}`,
-            command: { executable: process.execPath, args: ['exiting.cjs'], shutdownTimeout: 2000, env: () => ({ PORT: String(port) }) },
+            command: {
+              executable: process.execPath,
+              args: ['exiting.cjs'],
+              shutdownTimeout: 2000,
+              // The edited config returns the same variables without beta, so
+              // its session shares the command, which holds beta as it read it.
+              env: load === 0 ? ({ services }) => ({ PORT: String(port), BETA: 'beta' in services ? 'on' : 'off' }) : () => ({ PORT: String(port), BETA: 'on' }),
+            },
           },
         }],
       }), (level, message) => {

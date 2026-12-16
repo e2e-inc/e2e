@@ -2454,6 +2454,15 @@ defineConfig({
   targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: ['mailbox'] }, blogTarget] : [blogTarget],
 });
 
+// An app whose env reads a service is checked against each target that uses it.
+const paymentsApp = {
+  url: 'http://127.0.0.1:0',
+  command: { executable: 'node', env: ({ services }: { readonly services: ServiceValues<{ payments: typeof payments }, 'payments'> }) => ({ PAYMENTS_URL: services.payments.url }) },
+};
+defineConfig({ services: { payments }, targets: [{ name: 'shop', engine: paneEngine, needs: ['payments'], app: paymentsApp }] });
+// @ts-expect-error the blog target doesn't need payments, so env may read undefined
+defineConfig({ services: { payments }, targets: [{ name: 'blog', engine: paneEngine, app: paymentsApp }] });
+
 // A needs list spread in on a condition may be missing, so the target's
 // tests see the service as possibly undefined.
 const spreadNeedsConfig = defineConfig({

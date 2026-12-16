@@ -5,7 +5,7 @@
  */
 
 import type { AgentTool } from '@e2e-dev/core/lib/types';
-import type { Target } from '../types/project.ts';
+import type { CommandConfig, Target, TargetApp } from '../types/project.ts';
 import type { CopyableServiceValue, GuaranteedNeeds, Service, ServiceMap, ServiceStartContext, ServiceValues } from '../types/services.ts';
 import type { AgentsConfig } from '@e2e-dev/core';
 import type { E2EConfig } from '../run-types.ts';
@@ -83,8 +83,21 @@ type UnknownTargetKey<Config> = Config extends { readonly targets: readonly (inf
  * the one of a target typed by an annotation, is checked when the runner
  * loads the config.
  */
-type CheckedTarget<Needs, Services, Seen = GuaranteedNeeds<Needs>> = Omit<Target<NoInfer<ServiceValues<Services, Seen>>>, 'needs'> & {
+type CheckedTarget<Needs, Services, Seen = GuaranteedNeeds<Needs>> = Omit<Target, 'app' | 'needs'> & {
+  app?: CheckedApp<NoInfer<ServiceValues<Services, Seen>>>;
   readonly needs?: Needs & (Needs extends readonly [] | readonly [unknown, ...unknown[]] ? readonly DefinedServiceName<Services>[] : readonly string[]);
+};
+
+/**
+ * A target's `app`, with an `env` function declared as a function rather
+ * than as `CommandConfig`'s method, for the reason `CheckedAgents` gives: an
+ * `app` whose `env` reads a service the target may not see is refused, such
+ * as one shared with a target that doesn't need that service.
+ */
+type CheckedApp<Values> = Omit<TargetApp<Values>, 'command'> & {
+  command?: (Omit<CommandConfig<Values>, 'env'> & {
+    env?: Readonly<Record<string, string>> | ((context: { readonly services: Values }) => Readonly<Record<string, string>> | Promise<Readonly<Record<string, string>>>);
+  }) | undefined;
 };
 
 /** The names of the services every member of `Services` defines with an entry that is never `undefined`. */

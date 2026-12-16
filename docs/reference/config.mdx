@@ -544,6 +544,9 @@ targets: [
   runtime effect.
 - If a target is excluded by `--target` or has no tests to run, e2e doesn't
   start its `needs` services for it.
+- A list spread in on a condition with `as const`, such as
+  `...(enabled ? { needs: ['payments'] as const } : {})`, still types the
+  service as defined in that target's `env` and tool functions.
 
 | Throws | When |
 | --- | --- |
