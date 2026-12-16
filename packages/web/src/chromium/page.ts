@@ -1143,8 +1143,8 @@ export class CdpPage {
     }
     if (wants('media') && media !== undefined) {
       const features: Protocol.Emulation.MediaFeature[] = [];
-      if (media.colorScheme !== undefined) features.push({ name: 'prefers-color-scheme', value: media.colorScheme === 'no-preference' ? '' : media.colorScheme });
-      if (media.reducedMotion !== undefined) features.push({ name: 'prefers-reduced-motion', value: media.reducedMotion === 'no-preference' ? '' : media.reducedMotion });
+      if (media.colorScheme !== undefined) features.push({ name: 'prefers-color-scheme', value: media.colorScheme });
+      if (media.reducedMotion !== undefined) features.push({ name: 'prefers-reduced-motion', value: media.reducedMotion });
       sends.push(session.send('Emulation.setEmulatedMedia', { features }));
     }
     if ((wants('userAgent') || wants('locale')) && (userAgent !== undefined || locale !== undefined)) {
