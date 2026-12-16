@@ -328,7 +328,7 @@ export class CdpNetworkManager {
           previous.finish?.('Response body is unavailable for redirect responses');
         }
         const view = requestView(request);
-        this.aborted.delete(view.url);
+        if (this.aborted.get(view.url) !== requestId) this.aborted.delete(view.url);
         const sent: InFlight = { request: view, redirected: redirectResponse !== undefined, waiting: [...this.requests] };
         state.requests.set(requestId, sent);
         // Only Fetch carries cookies added by the browser. Either event can arrive first.
