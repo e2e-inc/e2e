@@ -341,8 +341,9 @@ Test lines: 2, 1 failed.
   [`expect.timeout`](/reference/config#expect-timeout), or (for a
   navigation) [`timeout`](/reference/config#timeout) when that is
   shorter. Engine members with an `action`, `assertion`, or `navigation` budget
-  follow the same rule. Members with a `lifecycle` or `test` budget keep
-  their test timeouts, as do `app.open()`, `app.close()`, and `context.storage`.
+  follow the same rule. Members with a `lifecycle` budget keep their test
+  timeouts, as do `app.open()`, `app.close()`, and `context.storage`. Members
+  with a `test` budget share the call's 5-minute limit.
 - `await import()` takes a Node built-in or a file's absolute path. A
   relative path resolves from e2e's own install, not the project.
 - The whole call may run 5 minutes, the lines it left running included. Code that never yields, such as
@@ -584,8 +585,10 @@ writes your package manager's command: `npx e2e mcp`, `pnpm exec e2e mcp`,
   in a terminal with `EBADDEVENGINES`, the project's `devEngines` pins
   another package manager. Register that manager's command, such as
   `pnpm exec e2e mcp`.
-- **Services.** The first session on a config file starts its
-  [services](/services), and the last one to close stops them.
+- **Services.** The first session on a config file that sees a
+  [service](/services) starts it, and the last of those sessions to close
+  stops it. An app command that read a service keeps it running until the
+  command stops.
 
 The server is also listed in the
 [MCP Registry](https://registry.modelcontextprotocol.io) as
