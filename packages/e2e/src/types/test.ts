@@ -174,6 +174,12 @@ export interface TestRegistrar<Fixtures = TestFixtures & WorkerFixtures> {
     options: Options & (string extends keyof Options ? TestOptions : Record<Exclude<keyof Options, keyof TestOptions>, never>),
     fn: TestFn<SelectedFixtures<Fixtures, Options>>,
   ): TestCase;
+  /**
+   * Registers one configured test with options of a type TypeScript can't
+   * check key by key, such as a type parameter a helper forwards. Its
+   * fixtures are typed for every target.
+   */
+  (title: string, options: TestOptions, fn: TestFn<Fixtures>): TestCase;
 }
 
 /**
@@ -209,6 +215,12 @@ export interface EachRegistrar<Args extends readonly unknown[]> {
     options: Options & UnknownOptions<Options, TestOptions>,
     fn: EachFn<SelectedArgs<Args, Options>>,
   ): readonly TestCase[];
+  /**
+   * Registers one configured test per row with options of a type TypeScript
+   * can't check key by key, such as a type parameter a helper forwards. Its
+   * fixtures are typed for every target.
+   */
+  (title: string, options: TestOptions, fn: EachFn<SelectedArgs<Args, {}>>): readonly TestCase[];
 }
 
 /**
@@ -362,6 +374,12 @@ export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> exten
     options: Options & UnknownOptions<Options, SetupOptions>,
     fn: SetupFn<SelectedFixtures<Fixtures & Worker, Options>>,
   ): TestCase;
+  /**
+   * Registers one setup test with options of a type TypeScript can't check
+   * key by key, such as a type parameter a helper forwards. Its fixtures are
+   * typed for every target.
+   */
+  setup(title: string, options: SetupOptions, fn: SetupFn<Fixtures & Worker>): TestCase;
   /**
    * Returns the same runtime `test`, typed with an engine's contributed
    * fixtures. A pure type refinement, the fixtures still resolve from the

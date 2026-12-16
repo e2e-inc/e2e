@@ -1396,12 +1396,15 @@ export interface TestRegistrar<Fixtures = TestFixtures & WorkerFixtures> {
     options: Options & (string extends keyof Options ? TestOptions : Record<Exclude<keyof Options, keyof TestOptions>, never>),
     fn: TestFn<SelectedFixtures<Fixtures, Options>>,
   ): TestCase;
+  // Options typed by a type parameter a helper forwards keep every target.
+  (title: string, options: TestOptions, fn: TestFn<Fixtures>): TestCase;
 }
 
 export interface EachRegistrar<Args extends readonly unknown[]> {
   (title: string, fn: EachFn<Args>): readonly TestCase[];
   // Simplified: `fn` gets the fixtures of the targets the options keep.
   <const Options extends TestOptions>(title: string, options: Options, fn: EachFn<Args>): readonly TestCase[];
+  (title: string, options: TestOptions, fn: EachFn<Args>): readonly TestCase[];
 }
 
 type Refinements<Extra> = {
@@ -1434,6 +1437,7 @@ export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> exten
   only(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
   // Simplified: `fn` gets the fixtures of the targets the options keep.
   setup<const Options extends SetupOptions>(title: string, options: Options, fn: SetupFn<Fixtures & Worker>): TestCase;
+  setup(title: string, options: SetupOptions, fn: SetupFn<Fixtures & Worker>): TestCase;
   extend<Extra extends Refinements<Extra> = {}, ExtraWorker = {}, Config extends InferredConfig<Config> = {}>(): TestAPI<
     ConfigBase<OmitEach<Fixtures, Extract<keyof Extra, 'launch'>>, Config> & Extra & ConfigFixtures<Config, 'test'>,
     ConfigBase<Worker, Config> & ExtraWorker & ConfigFixtures<Config, 'worker'>

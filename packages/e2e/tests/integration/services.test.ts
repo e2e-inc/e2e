@@ -3204,5 +3204,64 @@ require('node:http').createServer((request, response) => {
         await host.closeAll('done');
       }
     });
+
+    it('waits for a service the app command held to stop when the command exits on its own and its last session closes', async () => {
+      const port = await freePort();
+      const warnings: string[] = [];
+      const { project, host } = mcpProject((dir, load) => ({
+        services: {
+          alpha: loggedService(dir, 'alpha'),
+          ...(load === 0 && {
+            beta: defineService({
+              async *start() {
+                appendFileSync(path.join(dir, 'events.log'), 'start beta\n');
+                yield {};
+                // A slow stop, so a close that returns before it ends would show.
+                await sleep(300);
+                appendFileSync(path.join(dir, 'events.log'), 'stop beta\n');
+              },
+            }),
+          }),
+        },
+        targets: [{
+          name: 'web',
+          engine: createFakeEngine().engine,
+          app: {
+            url: `http://127.0.0.1:${port}`,
+            command: { executable: process.execPath, args: ['exiting.cjs'], shutdownTimeout: 2000, env: () => ({ PORT: String(port) }) },
+          },
+        }],
+      }), (level, message) => {
+        if (level === 'warning') {
+          warnings.push(message);
+        }
+      });
+
+      writeFileSync(path.join(project.dir, 'exiting.cjs'), `const { appendFileSync } = require('node:fs');
+appendFileSync('events.log', 'app start\\n');
+require('node:http').createServer((request, response) => {
+  response.end('ready');
+  if (request.url === '/exit') {
+    appendFileSync('events.log', 'app exit\\n');
+    process.exit(1);
+  }
+}).listen(Number(process.env.PORT), '127.0.0.1');
+`);
+
+      try {
+        const first = sessionId(await host.open({ target: 'web' }));
+        // The edited config drops beta, so only the app command holds it once the first session closes.
+        const second = sessionId(await host.open({ target: 'web' }));
+
+        await host.close('done', first);
+        await fetch(`http://127.0.0.1:${port}/exit`).catch(() => undefined);
+        await vi.waitFor(() => expect(warnings.some((warning) => warning.startsWith('app: '))).toBe(true));
+        await host.close('done', second);
+
+        expect(eventLines(project)).toEqual(['start alpha', 'start beta', 'app start', 'app exit', 'stop beta', 'stop alpha']);
+      } finally {
+        await host.closeAll('done');
+      }
+    });
   });
 });

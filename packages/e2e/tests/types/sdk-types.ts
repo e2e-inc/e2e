@@ -47,6 +47,7 @@ import {
   type Screen,
   type Secret,
   type Service,
+  type SetupOptions,
   type StepExecutor,
   type StepExecutorContext,
   type StepVerdict,
@@ -1520,6 +1521,29 @@ configTest('runs on an unknown target', { targets: ['phone'] }, async ({ context
 const options: TestOptions = { platforms: ['ios'] };
 // @ts-expect-error options typed as TestOptions keep every target
 configTest('takes options', options, async ({ context }) => { await context.closeApp(); });
+// A helper can forward options typed by a type parameter. They keep every target.
+function registerForwarded<Options extends TestOptions, Setup extends SetupOptions>(forwarded: Options, setup: Setup) {
+  configTest('takes forwarded options', forwarded, async ({ context }) => {
+    // @ts-expect-error forwarded options keep every target
+    await context.closeApp();
+  });
+  configTest.each([1])('takes forwarded options %i', forwarded, async (row, { platform }) => {
+    void row;
+    platform satisfies 'web' | 'ios';
+  });
+  configTest.for([1])('takes forwarded options %i', forwarded, async (row, { platform }) => {
+    void row;
+    platform satisfies 'web' | 'ios';
+  });
+  configTest.setup('signs in with forwarded options', setup, async ({ session }) => { await session.save('buyer'); });
+}
+void registerForwarded;
+// @ts-expect-error a test has no tiemout option
+configTest.each([1])('takes a misspelled option %i', { tiemout: 1000 }, async () => {});
+// @ts-expect-error a test has no tiemout option
+configTest.for([1])('takes a misspelled option %i', { tiemout: 1000 }, async () => {});
+// @ts-expect-error a setup test has no tiemout option
+configTest.setup('takes a misspelled option', { sessions: ['buyer'], tiemout: 1000 }, async () => {});
 // @ts-expect-error a fixture in the first type argument still needs a definition
 test.extend<{ start: () => Promise<void> }, {}, typeof mixedConfig>({});
 // An override of the context hands over each target's own.

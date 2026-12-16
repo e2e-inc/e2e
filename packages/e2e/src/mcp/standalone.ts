@@ -106,8 +106,7 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
       acquire: (key, start, acquireSignal) =>
         apps.acquire(key, async (scope, exited) => {
           const kept: RunServices[] = [];
-          // The pool stops a command that exits on its own, and again when
-          // its last session closes, so each service is released only once.
+          // Each service is released once, in reverse order.
           const stopKept = async (onFailure: (cause: unknown) => void) => {
             for (const service of kept.splice(0).toReversed()) {
               try {
@@ -124,13 +123,27 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
             }
 
             const app = await start(scope, exited);
+            // The pool stops a command that exits on its own, and again when
+            // its last session closes, possibly while the first stop still
+            // runs. Each call waits for the one stop and gets its failures.
+            const failures: unknown[] = [];
+            const record = (cause: unknown) => failures.push(cause);
+            const stopAll = async () => {
+              try {
+                await app.stop(record);
+              } finally {
+                await stopKept(record);
+              }
+            };
+            let stopping: Promise<void> | undefined;
 
             return {
               stop: async (onFailure) => {
-                try {
-                  await app.stop(onFailure);
-                } finally {
-                  await stopKept(onFailure);
+                stopping ??= stopAll();
+                await stopping;
+
+                for (const cause of failures) {
+                  onFailure(cause);
                 }
               },
             };
