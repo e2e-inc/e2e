@@ -216,11 +216,20 @@ const CANDIDATE_SCOPED_QUERY = `function (ids, selectors) {
   return out;
 }`;
 
-/** Whether a selector inside `filter({ has / hasNot })` depends on each candidate element as its scope. */
+/** Whether a selector inside `filter({ has / hasNot })` or `within` depends on each candidate element as its scope. */
 function needsCandidateScope(selector: string): boolean {
-  if (selector.includes(':scope') || selector.includes('>>') || selector.includes(':nth-match(') || /^\s*(?:xpath=\s*)?\.(?:\.|\/|$)/.test(selector)) return true;
+  if (selector.includes(':scope') || selector.includes('>>') || selector.includes(':nth-match(')) return true;
+  // Any XPath that does not start at the document root (`/` or `(/`) depends on the context node (`xpath=span[1]`, `xpath=child::span`, `xpath=./span`, `..`).
+  const trimmed = selector.trim();
+  if (/^xpath=/i.test(trimmed)) {
+    const body = trimmed.slice('xpath='.length).trim();
+    if (!body.startsWith('/') && !body.startsWith('(/')) return true;
+  } else if (/^\.(?:\.|\/|$)/.test(trimmed)) {
+    return true;
+  }
   let quote = '';
-  let depth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
   for (let index = 0; index < selector.length; index += 1) {
     const char = selector[index]!;
     if (char === '\\') {
@@ -232,9 +241,12 @@ function needsCandidateScope(selector: string): boolean {
       continue;
     }
     if (char === '"' || char === "'") quote = char;
-    else if (char === '(' || char === '[') depth += 1;
-    else if (char === ')' || char === ']') depth -= 1;
-    else if (depth === 0 && (char === '>' || char === '+' || char === '~' || /\s/.test(char))) return true;
+    else if (char === '[') bracketDepth += 1;
+    else if (char === ']') bracketDepth -= 1;
+    else if (char === '(') parenDepth += 1;
+    else if (char === ')') parenDepth -= 1;
+    else if (bracketDepth === 0 && (char === '>' || char === '+' || char === '~' || (parenDepth === 0 && /\s/.test(char)))) return true;
+    else if (bracketDepth === 0 && parenDepth > 0 && /\s/.test(char) && /:(?:is|where|not|has)\(/i.test(selector)) return true;
   }
   return false;
 }
