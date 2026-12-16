@@ -13,7 +13,7 @@ import type { ChromiumSurface, ChromiumTab } from './surface.ts';
 function readTab(surface: ChromiumSurface, call: EngineCall, field: 'title' | 'url'): Promise<string> {
   return surface.guard(call, field, (operation) => {
     if (!surface.openTabs().some((tab) => surface.isOpen(tab))) throw invalidState(NO_PAGE_OPEN);
-    return surface.onTab(operation, async ({ page }) => (field === 'title' ? page.title() : page.url()));
+    return surface.onTab(operation, async ({ page }) => (field === 'title' ? page.title(operation) : page.url()));
   });
 }
 

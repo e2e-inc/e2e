@@ -608,17 +608,31 @@ export class CdpPage {
     return this.frameStates.get(this.mainFrameId)?.url ?? '';
   }
 
-  /** The document's title, or empty while the page answers none: a navigation race is read again, a page that hangs reads as untitled after a second. */
-  async title(): Promise<string> {
+  /** The document's title. Direct reads use `options` and propagate timeouts; background listing omits `options` and falls back to empty after a second. */
+  async title(options?: { readonly timeoutMs: number; readonly signal: AbortSignal }): Promise<string> {
+    if (options === undefined) {
+      for (let tries = 0; tries < 3; tries += 1) {
+        try {
+          const read = this.evaluateIsolated<string>(this.mainFrameId, 'document.title');
+          const timer = new Promise<string>((resolve) => setTimeout(() => resolve(''), TITLE_TIMEOUT_MS).unref());
+          const title = await Promise.race([read, timer]);
+          read.catch(() => undefined);
+          return typeof title === 'string' ? title : '';
+        } catch (cause) {
+          if (this.closed || !isNavigationRaceError(cause)) throw cause;
+        }
+      }
+      return '';
+    }
+    const deadline = Date.now() + options.timeoutMs;
     for (let tries = 0; tries < 3; tries += 1) {
       try {
         const read = this.evaluateIsolated<string>(this.mainFrameId, 'document.title');
-        const timer = new Promise<string>((resolve) => setTimeout(() => resolve(''), TITLE_TIMEOUT_MS).unref());
-        const title = await Promise.race([read, timer]);
         read.catch(() => undefined);
+        const title = await this.raceWait(read, Math.max(1, deadline - Date.now()), options.signal, 'page title');
         return typeof title === 'string' ? title : '';
       } catch (cause) {
-        if (this.closed || !isNavigationRaceError(cause)) throw cause;
+        if (this.closed || !isNavigationRaceError(cause) || Date.now() >= deadline || options.signal.aborted) throw cause;
       }
     }
     return '';
