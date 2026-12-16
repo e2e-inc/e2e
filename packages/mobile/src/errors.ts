@@ -93,20 +93,18 @@ const RUNTIME_MISSING_REASON = 'generic-route-runtime-missing';
 /**
  * Why agent-device refused a command in density-independent pixels on
  * Android, before sending any input: the device reported no display density
- * to convert with, or the daemon is older than 0.21.47 and doesn't convert.
- * Its own hint names client settings e2e sets for the user, so the message
- * names the `mobile()` option instead.
+ * to convert with. Its own hint names client settings e2e sets for the user,
+ * so the message names the `mobile()` option instead.
  */
-const DP_REFUSALS: ReadonlyMap<unknown, string> = new Map([
-  [
-    'coordinate_unit_density_unknown',
-    "this Android device reports no display density, so its coordinates can't be converted to density-independent pixels (dp). Use physical pixels on it with mobile({ platform: 'android', coordinates: 'px' })",
-  ],
-  [
-    'dp_coordinates_unsupported',
-    "the agent-device daemon doesn't convert Android coordinates to density-independent pixels (dp). Upgrade the daemon to agent-device 0.21.47 or newer, or use physical pixels with mobile({ platform: 'android', coordinates: 'px' })",
-  ],
-]);
+const DENSITY_UNKNOWN_REASON = 'coordinate_unit_density_unknown';
+
+/**
+ * Why the agent-device client refused a command in density-independent
+ * pixels without sending it: the daemon is older than 0.21.47 and doesn't
+ * convert. It refuses every command the same way, a close included, so the
+ * daemon never opens a session.
+ */
+const DP_UNSUPPORTED_REASON = 'dp_coordinates_unsupported';
 
 /**
  * The `details.reason` values agent-device refuses an `@ref` with: the ref
@@ -256,6 +254,11 @@ export function isNoSession(cause: unknown): boolean {
   return normalizeAgentDeviceError(cause).code === 'SESSION_NOT_FOUND' || details(cause).reason === NO_SESSION_REASON;
 }
 
+/** Whether the agent-device client refused a command, unsent, because the daemon doesn't convert Android coordinates to dp. */
+export function isDpUnsupported(cause: unknown): boolean {
+  return details(cause).reason === DP_UNSUPPORTED_REASON;
+}
+
 /**
  * Translates an unexpected agent-device error at the contract boundary.
  * `where` names the session and device the command ran under, for the
@@ -270,9 +273,19 @@ export function translateError(cause: unknown, operation: string, where?: string
   if (isNoSession(cause)) {
     return new EngineError('INVALID_STATE', text, options);
   }
-  const dpRefusal = DP_REFUSALS.get(details(cause).reason);
-  if (dpRefusal !== undefined) {
-    return new EngineError('UNSUPPORTED_CAPABILITY', `${operation} failed: ${dpRefusal}`, options);
+  if (details(cause).reason === DENSITY_UNKNOWN_REASON) {
+    return new EngineError(
+      'UNSUPPORTED_CAPABILITY',
+      `${operation} failed: this Android device reports no display density, so its coordinates can't be converted to density-independent pixels (dp). Use physical pixels on it with mobile({ platform: 'android', coordinates: 'px' })`,
+      options,
+    );
+  }
+  if (isDpUnsupported(cause)) {
+    return new ConfigurationError(
+      'UNSUPPORTED_CAPABILITY',
+      `${operation} failed: the agent-device daemon doesn't convert Android coordinates to density-independent pixels (dp). Upgrade the daemon to agent-device 0.21.47 or newer, or use physical pixels with mobile({ platform: 'android', coordinates: 'px' })`,
+      { cause },
+    );
   }
   if (UNSUPPORTED_CODES.has(normalized.code) || UNSUPPORTED_PATTERN.test(normalized.message) || details(cause).reason === RUNTIME_MISSING_REASON) {
     return new EngineError('UNSUPPORTED_CAPABILITY', text, options);

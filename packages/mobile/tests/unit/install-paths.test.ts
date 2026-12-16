@@ -138,13 +138,14 @@ async function scriptedDaemon(capabilities: readonly string[], client?: DeviceCl
   };
 }
 
-it('fails to start an Android target on a daemon older than agent-device 0.21.47, naming the upgrade and coordinates: px', async () => {
+it('fails to start an Android target on a daemon older than agent-device 0.21.47 as a configuration error, naming the upgrade and coordinates: px', async () => {
   vi.stubEnv('AGENT_DEVICE_DAEMON_TRANSPORT', 'http');
   vi.stubEnv('AGENT_DEVICE_DAEMON_AUTH_TOKEN', undefined);
   await using daemon = await scriptedDaemon([]);
 
   await expect(launch(mobile({ platform: 'android', device: daemon.device }), { app: { bundleId: 'com.example.app' }, timeout: 5000 })).rejects.toMatchObject({
-    code: 'ENGINE_FAILURE',
+    category: 'configuration',
+    code: 'UNSUPPORTED_CAPABILITY',
     message: expect.stringContaining(
       "the agent-device daemon doesn't convert Android coordinates to density-independent pixels (dp). Upgrade the daemon to agent-device 0.21.47 or newer, or use physical pixels with mobile({ platform: 'android', coordinates: 'px' })",
     ),
