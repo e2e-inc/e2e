@@ -224,6 +224,12 @@ web({ screencast: { size: { width: 800, height: 450 }, quality: 60 } });
   screencast's place and ignores these options.
 - Which attempts record is the config's [`video`](/reference/config#video)
   mode.
+- On Chromium, encoding `.webm` needs ffmpeg with VP9 (`libvpx-vp9`): the binary
+  `E2E_FFMPEG_PATH` names, else the pinned build cached by e2e, else `ffmpeg` on
+  `PATH`, else a pinned build downloaded from GitHub Releases on the first
+  recording (verified by SHA-256). A failed download fails the recording with
+  `BROWSER_INSTALL_FAILED`; on offline machines or platforms without a pinned
+  build, set `E2E_FFMPEG_PATH` or put a VP9-capable `ffmpeg` on `PATH`.
 
 ```ts
 export interface WebScreencastOptions {
