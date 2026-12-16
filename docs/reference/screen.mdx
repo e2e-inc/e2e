@@ -508,8 +508,11 @@ const header = await screen.screenshot({ clip: { x: 0, y: 0, width: 1280, height
   density-independent pixels (dp) on Android by default, or physical pixels
   with [`coordinates: 'px'`](/reference/mobile#coordinates). The part outside
   the screenshot is left out. A clip of the viewport needs no flag: e2e cuts it
-  from the engine's screenshot at the screenshot's own density, on any engine
-  that observes and writes PNG screenshots.
+  from the engine's screenshot by scaling with the screenshot's width divided by
+  the viewport's width, on any engine that observes and writes PNG screenshots.
+  On Android, if the app window is narrower than the screenshot (such as in
+  landscape beside a side navigation bar), the crop can miss the target or
+  reject a valid clip.
 - The file is an attempt artifact under `screenshots/`. The report records
   the path relative to the artifact root.
 - The `list` reporter's summary names up to 10 files in a `Screenshots` row,

@@ -6,7 +6,7 @@
 
 #### Migration
 
-Pass `coordinates: 'px'` to keep physical pixels, as Revyl Android and daemons older than agent-device 0.21.47 need. To adopt dp instead, convert hard-coded Android points and `clip` rectangles to dp, regenerate Android `toHaveScreenshot` baselines with `e2e run --update-snapshots`, and re-record Android agent steps that tap or swipe at a point.
+Pass `coordinates: 'px'` to keep physical pixels, as Revyl Android and daemons older than agent-device 0.21.47 need. To adopt dp instead, convert hard-coded Android points and `clip` rectangles to dp by dividing by the display density (for example, 2.625 on a 420 dpi device), regenerate Android `toHaveScreenshot` baselines with `e2e run --update-snapshots`, and re-record Android agent steps that tap or swipe at a point.
 
 ```diff
   targets: [{
