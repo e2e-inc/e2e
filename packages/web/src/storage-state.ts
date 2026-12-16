@@ -83,7 +83,7 @@ export async function restoreStorage(context: BrowserContext, state: StorageStat
 }
 
 /** The storage state inside a `storage.get` envelope; anything else is `SESSION_INVALID`. */
-export function parseStorageState(data: string): StorageState & StorageSnapshot {
+export function parseStorageState(data: string, options?: { readonly allowOpfs?: boolean }): StorageState & StorageSnapshot {
   let envelope: unknown;
   try {
     envelope = JSON.parse(data);
@@ -95,15 +95,15 @@ export function parseStorageState(data: string): StorageState & StorageSnapshot 
     throw new ConfigurationError('SESSION_INVALID', 'unsupported browser storage format or version');
   }
   // A string here would be read by Playwright as a file path; stored storage must never point the browser at the filesystem.
-  if (!isStorageState(state)) throw new ConfigurationError('SESSION_INVALID', 'the stored storage is not a storage-state object');
+  if (!isStorageState(state, options?.allowOpfs ?? true)) throw new ConfigurationError('SESSION_INVALID', 'the stored storage is not a storage-state object');
   return state;
 }
 
 /** Check the envelope contents before Playwright applies browser-specific validation. */
-function isStorageState(data: unknown): data is StorageState & StorageSnapshot {
+function isStorageState(data: unknown, allowOpfs: boolean): data is StorageState & StorageSnapshot {
   if (!isRecord(data)) return false;
   const { cookies, origins } = data;
-  return Array.isArray(cookies) && cookies.every(isCookie) && Array.isArray(origins) && origins.every(isOrigin);
+  return Array.isArray(cookies) && cookies.every(isCookie) && Array.isArray(origins) && origins.every((entry) => isOrigin(entry, allowOpfs));
 }
 
 const SAME_SITE: ReadonlySet<unknown> = new Set(['Strict', 'Lax', 'None']);
@@ -126,12 +126,12 @@ function isCookie(cookie: unknown): boolean {
 }
 
 /** Checks one origin before applying saved data or accepting a browser read. */
-export function isOrigin(entry: unknown): entry is StoredOrigin {
+export function isOrigin(entry: unknown, allowOpfs = true): entry is StoredOrigin {
   if (!isRecord(entry)) return false;
   const { origin, localStorage, indexedDB, opfs } = entry;
   return (
     typeof origin === 'string' &&
-    (opfs === undefined || (Array.isArray(opfs) && opfs.length === 0)) &&
+    (allowOpfs || opfs === undefined || (Array.isArray(opfs) && opfs.length === 0)) &&
     Array.isArray(localStorage) &&
     localStorage.every((item) => isRecord(item) && typeof item['name'] === 'string' && typeof item['value'] === 'string') &&
     (indexedDB === undefined || everyOf(indexedDB, isDatabase))

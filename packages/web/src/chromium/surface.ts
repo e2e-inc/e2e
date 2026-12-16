@@ -1638,7 +1638,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
         return { data: serializeStorageState(state) };
       }),
       set: (storage, call) => this.mutate(call, 'storage write', async (current) => {
-        const state = parseStorageState(await storage.data.text());
+        const state = parseStorageState(await storage.data.text(), { allowOpfs: false });
         await this.replaceStorage(state, current);
       }),
     };
