@@ -247,6 +247,44 @@ test('example', () => {});
     }
   }, 30_000);
 
+  it.each([
+    ['blocks', 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300)', 'TEST_TIMEOUT'],
+    ['throws', "throw new Error('release failed')", 'ERROR'],
+  ])('reports a worker teardown that %s before a later teardown hangs', async (_name, release, code) => {
+    const file = `import { test as base } from 'e2e';
+import { writeFileSync } from 'node:fs';
+const test = base.extend({
+  outer: [async ({}, use) => {
+    await use('ready');
+    writeFileSync('outer.txt', 'started');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);
+  }, { scope: 'worker' }],
+  inner: [async ({ outer }, use) => {
+    await use(outer);
+    ${release};
+  }, { scope: 'worker' }],
+});
+test('completed', ({ inner }) => { if (inner !== 'ready') throw new Error('missing fixture'); });
+`;
+    const errors: string[] = [];
+    const { outcome, project } = await runProjectWithConfigFile(
+      { 'tests/cleanup.e2e.ts': file },
+      {
+        configSource: workerFakeConfigSource(1, 'cleanupTimeout: 150,'),
+        runOptions: { onEvent(event) { if (event.type === 'run-error') errors.push(event.error.code); } },
+      },
+    );
+    try {
+      expect(readFileSync(path.join(project.dir, 'outer.txt'), 'utf8')).toBe('started');
+      expect(resultByTitle(outcome, 'completed').status).toBe('passed');
+      expect(outcome.report.run.errors).toMatchObject([{ code, phase: 'cleanup' }]);
+      expect(errors).toEqual([code]);
+      expect(outcome.exitCode).toBe(1);
+    } finally {
+      project.cleanup();
+    }
+  }, 30_000);
+
   it('times out a fixture teardown that blocks past cleanupTimeout', async () => {
     const file = `import { test as base } from 'e2e';
 const test = base.extend({

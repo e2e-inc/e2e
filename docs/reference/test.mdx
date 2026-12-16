@@ -731,7 +731,7 @@ killed. It receives the same fixtures as
 
 #### Blocked event loop
 
-A test, hook or fixture teardown that blocks the event loop past its
+A test, hook or test fixture teardown that blocks the event loop past its
 deadline times out when it returns. If fixture setup or a `beforeEach`
 hook runs out of time, the remaining setup and the test body do not run.
 Calling `test.skip()` or `test.fixme()` after the deadline also times out.
@@ -1259,7 +1259,9 @@ export const test = base.extend<{}, { database: Database }>({
   suite hook registered through its `test`, named or not.
 - Teardown runs when the worker ends, before the engine is disposed, last set
   up first. Each teardown has `cleanupTimeout`. One that throws is a run error
-  in phase `cleanup`.
+  in phase `cleanup`. The worker reports a failed or overdue teardown before
+  starting the next teardown. If the runner kills the worker while a teardown
+  blocks the event loop, that teardown may not report a result.
 - It sees worker fixtures only: `platform`, `services`, the worker fixtures
   of the `test` it extends, and the ones declared beside it. Naming a test
   fixture, such as `screen` or `context`, is `COLLECTION_ERROR`.
