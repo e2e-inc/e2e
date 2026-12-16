@@ -1696,7 +1696,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const known = this.knownViewport;
     if (known !== undefined) {
       if (read === undefined) return known;
-      if (this.options.platform === 'ios' && !sameScreen(read, known)) {
+      if (!sameScreen(read, known)) {
         const probed = await this.probeViewport(signal, budget);
         if (probed !== undefined && !sameScreen(read, probed)) return known;
       }
