@@ -1,4 +1,4 @@
-import { EngineError, FIRST_SCREEN, TestError } from '@e2e-dev/core/engine';
+import { closedScreenError, EngineError, FIRST_SCREEN, type TestError } from '@e2e-dev/core/engine';
 import type { RawWindow } from './driver.ts';
 import type { ProjectedScreen } from './nodes.ts';
 
@@ -88,7 +88,7 @@ export interface ScreenLock {
 export type WindowListing = 'lenient' | 'appMustRun' | 'whileRunning';
 
 export function closedWindow(screen: string): TestError {
-  return new TestError('ACTION_FAILED', `${screen === FIRST_SCREEN ? 'the first screen, the one `screen` stays on,' : 'the screen'} has closed; context.screens() lists the open ones`);
+  return closedScreenError(screen);
 }
 
 export class OpenWindows {
