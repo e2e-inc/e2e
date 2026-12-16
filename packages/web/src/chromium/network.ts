@@ -625,13 +625,20 @@ export class CdpNetworkManager {
   private async route(session: Session, state: SessionState, event: Protocol.Fetch.RequestPausedEvent, interception: Interception): Promise<void> {
     const { requestId, networkId, frameId } = event;
     const { request } = interception;
-    const resume = async ({ headers, postData, ...changes }: ContinueDecision = {}): Promise<void> => {
+    const resume = async ({ headers, postData, ...changes }: ContinueDecision = {}, recordContinued = false): Promise<void> => {
       const configured = this.configured(changes.url ?? request.url);
       const merged = headers === undefined && configured === undefined ? undefined : { ...lowercaseNames(headers ?? request.headers), ...configured };
       if (merged && changes.url && new URL(changes.url).origin !== new URL(request.url).origin) {
         for (const name of ['cookie', 'authorization', 'proxy-authorization']) {
           if (configured?.[name] === undefined && merged[name] === request.headers[name]) delete merged[name];
         }
+      }
+      if (recordContinued) {
+        interception.continued = {
+          ...changes,
+          ...(merged === undefined ? {} : { headers: merged }),
+          ...(postData === undefined ? {} : { postData }),
+        };
       }
       if (networkId && merged) {
         // Never replay Chromium's own cookies or challenge credentials on a redirect.
@@ -691,8 +698,7 @@ export class CdpNetworkManager {
           fulfill(session, requestId, interception, parseFulfill(response, this.settings.projectPath))),
         continue: (overrides) => decide('continue', () => {
           const result = parseContinue(overrides, request.url, this.settings.resolveUrl);
-          interception.continued = result;
-          return resume(result);
+          return resume(result, true);
         }),
         fallback: (...args: unknown[]) => decide('fallback', () => {
           requireNoArguments('route.fallback', args);
