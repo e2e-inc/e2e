@@ -2346,7 +2346,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
             return current.role === 'box' && isVisibleEmptyBox(el);
           }
           case 'label':
-            if (!listed) return false;
             return (
               hasAttribute.call(el, 'aria-label') ||
               hasAttribute.call(el, 'aria-labelledby') ||
@@ -2355,7 +2354,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           case 'testId':
             return hasAttribute.call(el, options.testIdAttribute);
           case 'placeholder':
-            return listed && hasAttribute.call(el, 'placeholder');
+            return hasAttribute.call(el, 'placeholder');
           case 'displayValue':
             return (
               (el instanceof HTMLInputElement && el.type !== 'checkbox' && el.type !== 'radio') ||
@@ -2487,7 +2486,15 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       let index = parent;
       // An element the walk does not read (a `<title>`, a `<col>`, a canvas's fallback content) is still one a CSS
       // selector or a test id names, as a browser's own locator finds it: it is listed when a locator asks for it.
-      if (!unread || keep?.has(el) === true || hasAttribute.call(el, options.testIdAttribute)) {
+      if (
+        !unread ||
+        keep?.has(el) === true ||
+        hasAttribute.call(el, options.testIdAttribute) ||
+        hasAttribute.call(el, 'placeholder') ||
+        hasAttribute.call(el, 'aria-label') ||
+        hasAttribute.call(el, 'aria-labelledby') ||
+        ((el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels?.length ?? 0) > 0
+      ) {
         if (nodes.length >= maxNodes) {
           truncated = true;
           return;
