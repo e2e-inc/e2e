@@ -71,6 +71,21 @@ const CALL_PRESSABLE = `function (id, x, y) {
   return enabled.ok ? this(element, 'hitTest', [x, y]) : enabled;
 }`;
 
+/** Follows a label to its associated control and returns a reader id for that control, or null when unchanged. */
+const CALL_FOLLOW_LABEL = `function (id) {
+  const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
+  const element = registry?.get(id)?.deref();
+  if (!element?.isConnected) throw new Error('Node is detached: it is no longer in the document');
+  const control = this(element, 'followLabel', []);
+  if (control === null) return null;
+  const REF_KEY = Symbol.for('e2e.observation.ref');
+  const existing = control[REF_KEY];
+  if (typeof existing === 'string' && registry.get(existing)?.deref() === control) return existing;
+  const next = 'label-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36);
+  registry.set(next, new WeakRef(control));
+  return next;
+}`;
+
 /**
  * Page-side: where a point of an iframe's viewport is in its document's
  * viewport, through the iframe's own transform and those of every element
@@ -784,6 +799,20 @@ export class CdpPage {
     });
     if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
     return result.value as Readiness;
+  }
+
+  /** Follows a label node to its associated control, returning a registry id for the control or null when unchanged. */
+  async followLabel(frameId: string, registryId: string): Promise<string | null> {
+    const frame = this.live(frameId);
+    const contextId = await this.mainWorld(frameId);
+    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
+      objectId: await this.installed(frame, contextId, NODE_OP_SOURCE),
+      functionDeclaration: CALL_FOLLOW_LABEL,
+      arguments: [{ value: registryId }],
+      returnByValue: true,
+    });
+    if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
+    return (result.value as string | null) ?? null;
   }
 
   /** Runs one of `NodeOps` that answers an element, and keeps that element as a handle in `objectGroup`; null when it answered none. */

@@ -137,6 +137,12 @@ async function withHandle(step: Step, run: (objectId: string) => Promise<void>, 
   }
 }
 
+/** Retargets a field action from a `<label>` (or text inside one) to its associated control. */
+async function followLabel(step: Step): Promise<Step> {
+  const controlId = await step.page.followLabel(step.frameId, step.registryId);
+  return controlId === null ? step : { ...step, registryId: controlId };
+}
+
 function act(step: Step, action: LocatorAction): Promise<void> {
   switch (action.kind) {
     case 'tap':
@@ -156,14 +162,14 @@ function act(step: Step, action: LocatorAction): Promise<void> {
       return scrollIntoView(step);
     case 'fill':
     case 'clear':
-      return fill(step, action.kind === 'fill' ? action.value : '', action.kind === 'fill' && action.sensitive);
+      return followLabel(step).then((target) => fill(target, action.kind === 'fill' ? action.value : '', action.kind === 'fill' && action.sensitive));
     case 'check':
     case 'uncheck':
       return setChecked(step, action.kind === 'check');
     case 'press':
       return press(step, action.key);
     case 'selectOption':
-      return selectOption(step, action);
+      return followLabel(step).then((target) => selectOption(target, action));
     case 'setInputFiles':
       return step.remote ? readForRemote(resolvePaths(action.paths)).then((upload) => setInputFiles(step, upload)) : setInputFiles(step, resolvePaths(action.paths));
     case 'setInputFilePayloads':
@@ -322,10 +328,12 @@ async function fill(step: Step, value: string, sensitive: boolean): Promise<void
  */
 async function setChecked(step: Step, want: boolean): Promise<void> {
   const verb = want ? 'check' : 'uncheck';
-  const initial = await op(step, 'checkState', want);
+  const control = await followLabel(step);
+  const initial = await op(control, 'checkState', want);
   if (initial.kind === 'none') throw notActionable(`Not a checkbox or radio button: the element has no checked state to ${verb}`);
   if (initial.kind === 'already') return;
   if (initial.kind === 'radio') throw notActionable('uncheck cannot clear a radio button; select another radio in its group');
+  if (control !== step) await waitReady(control, 'checkControlEnabled');
   await clickNode(step, await actionableTarget(step, true), {});
   const unchanged = (detail = ''): EngineError => notActionable(`${verb} clicked the control but its checked state did not change${detail}`);
   let first = true;
@@ -337,7 +345,7 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
       const firstRead = first;
       first = false;
       try {
-        return (await op(step, 'readChecked')) === want;
+        return (await op(control, 'readChecked')) === want;
       } catch (cause) {
         if (!isStaleProtocolError(cause) && !isDetached(cause)) throw cause;
         if (firstRead) return true;
