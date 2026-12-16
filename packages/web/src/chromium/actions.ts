@@ -363,7 +363,11 @@ function isDetached(cause: unknown): boolean {
 async function press(step: Step, key: string): Promise<void> {
   await waitReady(step, 'checkConnected');
   if ((await step.budget.send(() => op(step, 'focus'))) === 'moved') throw lostFocus();
-  await step.budget.send(() => step.page.keyboard.press(key, gesture(step.budget)));
+  await step.budget.send(() => step.page.afterAction(
+    () => step.page.keyboard.press(key, gesture(step.budget)),
+    Math.max(1, step.deadline.remaining()),
+    step.call.signal,
+  ));
 }
 
 async function selectOption(step: Step, action: ActionOf<'selectOption'>): Promise<void> {
@@ -604,7 +608,11 @@ interface ClickOptions {
 /** Clicks at a point with the requested modifiers, button, and consecutive click count. */
 async function click(page: CdpPage, budget: CallBudget, at: ViewportPoint, options: ClickOptions): Promise<void> {
   const { clickCount = 1, button = 'left', modifiers = [] } = options;
-  await budget.send(() => page.mouse.click(at.x, at.y, { clickCount, button, modifiers, ...gesture(budget) }));
+  await budget.send(() => page.afterAction(
+    () => page.mouse.click(at.x, at.y, { clickCount, button, modifiers, ...gesture(budget) }),
+    Math.max(1, budget.waits.remaining()),
+    budget.call.signal,
+  ));
 }
 
 /**

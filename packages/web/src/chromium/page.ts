@@ -449,6 +449,8 @@ export class CdpPage {
   private crashedFlag = false;
   /** True between a main-frame navigation starting and its commit or stop, when Chromium stalls `Runtime.evaluate`. */
   private mainFrameNavigating = false;
+  /** Every loader id seen on the main frame, so `navigate()` never settles on an older navigation's document. */
+  private readonly seenMainLoaders = new Set<string>();
   private documents = 0;
   private withinDocument = 0;
   /**
@@ -1003,8 +1005,15 @@ export class CdpPage {
 
   // --- navigation ---
 
-  /** Waits for the main frame's current document to reach `waitUntil`, once a document other than `before` committed. */
-  private async settle(before: string | undefined, waitUntil: WaitUntil, timeoutMs: number, signal: AbortSignal | undefined, what: string): Promise<void> {
+  /** Waits for the main frame's current document to reach `waitUntil`, once a document other than `before` (and at least `expectedLoaderId`, when given) committed. */
+  private async settle(
+    before: string | undefined,
+    waitUntil: WaitUntil,
+    timeoutMs: number,
+    signal: AbortSignal | undefined,
+    what: string,
+    expectedLoaderId?: string,
+  ): Promise<void> {
     const event = waitUntil === 'domcontentloaded' ? 'DOMContentLoaded' : 'load';
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -1012,6 +1021,7 @@ export class CdpPage {
         if (this.crashedFlag) throw new EngineError('ENGINE_FAILURE', `${what}: the page crashed`, { retryable: false });
         const frame = this.frameStates.get(this.mainFrameId);
         if (frame === undefined) return undefined;
+        if (expectedLoaderId !== undefined && !this.seenMainLoaders.has(expectedLoaderId) && frame.loaderId !== expectedLoaderId) return undefined;
         if (before !== undefined && frame.loaderId === before) return undefined;
         if (waitUntil === 'commit') return true;
         if (!frame.lifecycle.has(event)) return undefined;
@@ -1032,9 +1042,61 @@ export class CdpPage {
     }
   }
 
-  /** Waits for the main frame's current document to reach `waitUntil`, with no navigation of its own. */
-  waitForLoadState(waitUntil: WaitUntil, timeoutMs: number, signal?: AbortSignal): Promise<void> {
-    return this.settle(undefined, waitUntil, timeoutMs, signal, 'load state');
+  /** Waits for the main frame's current document (or one newer than `beforeLoaderId`) to reach `waitUntil`. */
+  waitForLoadState(waitUntil: WaitUntil, timeoutMs: number, signal?: AbortSignal, beforeLoaderId?: string): Promise<void> {
+    return this.settle(beforeLoaderId, waitUntil, timeoutMs, signal, 'load state');
+  }
+
+  /**
+   * Runs `action` and, if it started a main-frame navigation during dispatch,
+   * waits for that navigation to reach `DOMContentLoaded` (or stop loading, as
+   * on a download or 204) within `timeoutMs`. Non-navigating actions return
+   * immediately without waiting.
+   */
+  async afterAction<T>(action: () => Promise<T>, timeoutMs: number, signal: AbortSignal): Promise<T> {
+    const deadline = Date.now() + timeoutMs;
+    const beforeLoader = this.frameStates.get(this.mainFrameId)?.loaderId;
+    let started = false;
+    let stopped = false;
+    const offStarted = this.session.on('Page.frameStartedLoading', ({ frameId }) => {
+      if (frameId === this.mainFrameId) started = true;
+    });
+    const offRequested = this.session.on('Page.frameRequestedNavigation', ({ frameId }) => {
+      if (frameId === this.mainFrameId) started = true;
+    });
+    const offStopped = this.session.on('Page.frameStoppedLoading', ({ frameId }) => {
+      if (frameId === this.mainFrameId && started) {
+        stopped = true;
+        this.changed();
+      }
+    });
+    try {
+      const result = await action();
+      const epilogueLeft = deadline - Date.now();
+      if (!started && !stopped && !this.hasOpenDialog() && !this.closed && epilogueLeft > 0) {
+        // Flush pending browser-side Page events so a navigation initiated by the input is observed before returning.
+        await this.raceWait(this.session.send('Page.enable').catch(() => undefined), epilogueLeft, signal, 'action epilogue');
+      }
+      const frame = this.frameStates.get(this.mainFrameId);
+      const changedLoader = frame !== undefined && beforeLoader !== undefined && frame.loaderId !== beforeLoader;
+      if (!started && !changedLoader) return result;
+      if (stopped || this.hasOpenDialog() || this.closed) return result;
+      const left = deadline - Date.now();
+      if (left <= 0) throw new EngineError('OPERATION_TIMEOUT', 'action navigation wait timed out', { retryable: false });
+      await this.waitFor(() => {
+        if (this.crashedFlag) throw new EngineError('ENGINE_FAILURE', 'action navigation: the page crashed', { retryable: false });
+        if (stopped || this.hasOpenDialog()) return true;
+        const now = this.frameStates.get(this.mainFrameId);
+        if (now === undefined) return true;
+        if (beforeLoader !== undefined && now.loaderId === beforeLoader) return undefined;
+        return now.lifecycle.has('DOMContentLoaded') ? true : undefined;
+      }, left, 'navigation after action', signal);
+      return result;
+    } finally {
+      offStarted();
+      offRequested();
+      offStopped();
+    }
   }
 
   /** The failure of a navigation the browser refused, classified for the caller. */
@@ -1066,7 +1128,7 @@ export class CdpPage {
     if (answer.isDownload === true) throw new NavigationError('Download is starting', url);
     if (answer.errorText !== undefined && answer.errorText !== '') throw this.navigationFailure(answer.errorText, url, options);
     if (answer.loaderId === undefined) return;
-    await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation');
+    await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', answer.loaderId);
     if (options.settleScripts && this.scriptLoader === answer.loaderId) {
       const allowance = Math.min(200, (deadline - Date.now()) / 2);
       if (allowance > 0) {
@@ -1549,7 +1611,10 @@ export class CdpPage {
         }
       }),
       session.on('Page.frameNavigated', ({ frame }) => {
-        if (frame.id === this.mainFrameId) this.mainFrameNavigating = false;
+        if (frame.id === this.mainFrameId) {
+          this.mainFrameNavigating = false;
+          if (frame.loaderId !== '') this.seenMainLoaders.add(frame.loaderId);
+        }
         this.committed(frame, session, true);
         this.changed();
       }),
@@ -1572,6 +1637,7 @@ export class CdpPage {
         if (frame === undefined) return;
         if (name === 'init') {
           if (frame.loaderId !== loaderId) this.frameChangeCount += 1;
+          if (frameId === this.mainFrameId && loaderId !== '') this.seenMainLoaders.add(loaderId);
           frame.loaderId = loaderId;
           frame.lifecycle = new Set();
         } else if (frame.loaderId === loaderId || frame.loaderId === '') {

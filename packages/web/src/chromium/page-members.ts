@@ -160,11 +160,12 @@ async function listTools(page: CdpPage, operation: EngineCall, label: string): P
   const deadline = Date.now() + operation.timeoutMs;
   for (let tries = 0; ; tries += 1) {
     const generation = page.generation;
+    const beforeLoader = page.frame(page.mainFrame)?.loaderId;
     try {
       return await ask(page, label, null);
     } catch (cause) {
       if (!raced(cause, page, generation) || operation.signal.aborted || tries + 1 >= LISTING_RETRIES) throw cause;
-      await page.waitForLoadState('load', Math.max(1, deadline - Date.now()), operation.signal).catch(() => undefined);
+      await page.waitForLoadState('load', Math.max(1, deadline - Date.now()), operation.signal, page.generation === generation ? beforeLoader : undefined).catch(() => undefined);
       if (Date.now() >= deadline) {
         throw new EngineError('OPERATION_TIMEOUT', `${label} timed out after ${operation.timeoutMs}ms while the page replaced its document`, { retryable: false, cause });
       }
@@ -176,11 +177,12 @@ async function listTools(page: CdpPage, operation: EngineCall, label: string): P
 async function callTool(page: CdpPage, operation: EngineCall, label: string, call: PageCall): Promise<ReadyAnswer> {
   const deadline = Date.now() + operation.timeoutMs;
   const generation = page.generation;
+  const beforeLoader = page.frame(page.mainFrame)?.loaderId;
   try {
     return await ask(page, label, call);
   } catch (cause) {
     if (raced(cause, page, generation) && !operation.signal.aborted) {
-      await page.waitForLoadState('load', Math.max(1, deadline - Date.now()), operation.signal).catch(() => undefined);
+      await page.waitForLoadState('load', Math.max(1, deadline - Date.now()), operation.signal, page.generation === generation ? beforeLoader : undefined).catch(() => undefined);
     }
     throw cause;
   }
