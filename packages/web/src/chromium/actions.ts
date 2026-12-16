@@ -153,7 +153,7 @@ function act(step: Step, action: LocatorAction): Promise<void> {
     case 'hover':
       return actionablePoint(step, false).then((point) => step.budget.send(() => step.page.mouse.move(point.x, point.y)));
     case 'longPress':
-      return actionablePoint(step, true).then((point) => longPress(step.page, step.budget, point, action.durationMs));
+      return longPressNode(step, action.durationMs);
     case 'focus':
       return focus(step);
     case 'blur':
@@ -577,6 +577,7 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
     }
   };
   const source = await actionableTarget(step, true);
+  await moveOverNode(step, source);
   let before: ActionableTarget | undefined;
   await pointerDrag(
     page,
@@ -726,9 +727,32 @@ async function holding<T>(page: CdpPage, budget: CallBudget, down: () => Promise
   }
 }
 
+/** Moves the pointer to the locator and checks whether hover invalidated the hit target. */
+async function moveOverNode(step: Step, target: ActionableTarget): Promise<void> {
+  const { point } = target;
+  if (step.page.mouse.isAt(point.x, point.y)) return;
+  step.budget.check();
+  await step.page.mouse.move(point.x, point.y, gesture(step.budget));
+  await confirmUnderPointer(step, target);
+}
+
+/** Presses a locator and waits for any navigation it initiates. */
+async function longPressNode(step: Step, durationMs: number | undefined): Promise<void> {
+  const target = await actionableTarget(step, true);
+  await moveOverNode(step, target);
+  const { page, budget } = step;
+  await page.afterAction(
+    () => longPress(page, budget, target.point, durationMs),
+    Math.max(1, budget.waits.remaining()),
+    budget.call.signal,
+  );
+}
+
 /** Presses at a point and holds for `durationMs`, never past the call's end, and releases whatever happens. */
 async function longPress(page: CdpPage, budget: CallBudget, at: ViewportPoint, durationMs = DEFAULT_LONG_PRESS_MS): Promise<void> {
-  const held = await holding(page, budget, () => page.mouse.downAt(at.x, at.y), async () => {
+  const { mouse } = page;
+  const down = () => (mouse.isAt(at.x, at.y) ? mouse.down() : mouse.downAt(at.x, at.y));
+  const held = await holding(page, budget, down, async () => {
     const time = Math.min(durationMs, Math.max(0, budget.deadline.remaining() - RELEASE_MARGIN_MS));
     await sleep(time, budget.call.signal);
     return time;
@@ -752,7 +776,8 @@ async function pointerDrag(
   confirmTarget?: () => Promise<ViewportPoint>,
 ): Promise<void> {
   const { mouse } = page;
-  await holding(page, budget, () => mouse.downAt(from.x, from.y), async (release) => {
+  const down = () => (mouse.isAt(from.x, from.y) ? mouse.down() : mouse.downAt(from.x, from.y));
+  await holding(page, budget, down, async (release) => {
     const initial = whole(await target());
     if (durationMs === undefined) {
       const middle = whole({ x: (from.x + initial.x) / 2, y: (from.y + initial.y) / 2 });
