@@ -47,14 +47,20 @@ export interface ResolveExpressionOptions {
   readonly textQuery?: 'nameOrText' | 'text';
   /**
    * Whether a node is out of the accessibility tree, as one under
-   * `aria-hidden` is on the web though it may render. With it a role query
-   * reads hidden from this alone, not from `states.hidden`: a browser's
-   * accessibility tree keeps a node with no box (an empty element, an option
-   * of a closed select). Every other kind still answers with such a node,
-   * and `visible` reads `states.hidden` either way. Without it a role query
-   * reads `states.hidden` alone.
+   * `aria-hidden` is on the web though it may render. A role query leaves
+   * such a node out in addition to nodes with `states.hidden === true`; every
+   * other kind still answers with it.
    */
   readonly offTree?: (node: SemanticNode) => boolean;
+  /**
+   * Full accessibility-tree hidden predicate for role queries. When set, a
+   * role query reads hidden from this instead of `states.hidden`, so a
+   * browser's accessibility tree keeps a node with no box (an empty element,
+   * an option of a closed select) while still skipping `aria-hidden` and
+   * CSS-hidden nodes. Every other kind still answers with such a node, and
+   * `visible` reads `states.hidden` either way.
+   */
+  readonly roleHidden?: (node: SemanticNode) => boolean;
   /**
    * Whether a node's `checked` or `pressed` state is mixed, as an
    * indeterminate checkbox's is on the web. A role query that requires
@@ -381,12 +387,15 @@ function roleState(node: SemanticNode, key: (typeof STATE_KEYS)[number]): boolea
  */
 function compileQueryMatcher(
   query: SemanticQuery,
-  { textQuery = 'nameOrText', labels, offTree, mixed }: ResolveExpressionOptions,
+  { textQuery = 'nameOrText', labels, offTree, roleHidden, mixed }: ResolveExpressionOptions,
 ): { matchesQuery: (node: SemanticNode) => boolean; innermost: boolean } {
-  const matches = compileKindMatcher(query, textQuery, labels, offTree === undefined, mixed);
+  const matches = compileKindMatcher(query, textQuery, labels, roleHidden === undefined, mixed);
   const visible = query.visible === true ? (node: SemanticNode) => node.states?.hidden !== true && matches(node) : matches;
   return {
-    matchesQuery: query.kind === 'role' && offTree !== undefined ? (node) => visible(node) && !offTree(node) : visible,
+    matchesQuery:
+      query.kind === 'role' && (offTree !== undefined || roleHidden !== undefined)
+        ? (node) => visible(node) && roleHidden?.(node) !== true && offTree?.(node) !== true
+        : visible,
     innermost: INNERMOST_KINDS.has(query.kind) && !(query.kind === 'label' && labels !== undefined),
   };
 }

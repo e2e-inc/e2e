@@ -644,7 +644,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
     const oneDocument = (part: LocatorExpression, scope: string): void => {
       if (spansDocuments(part, scope)) throw unsupported('a locator chained from or() of locators in different frames cannot be resolved: build it in each frame');
     };
-    const resolveOptions = (document: string) => ({ textQuery: 'text' as const, offTree, mixed, labels, custom: answerIn(document) });
+    const resolveOptions = (document: string) => ({ textQuery: 'text' as const, roleHidden: offTree, mixed, labels, custom: answerIn(document) });
     /** The ids whose text matches each pattern, by its key, as each document's page read it. */
     const textMatches = new Map<string, Set<string>>(patternEntries.map(([key], at) => [key, read.textMatches[at] ?? new Set<string>()]));
     const textFilters = new Map<string, (id: string) => boolean>();

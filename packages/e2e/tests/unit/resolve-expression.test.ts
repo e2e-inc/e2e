@@ -84,14 +84,16 @@ describe('resolveExpression', () => {
     expect(resolveExpression({ kind: 'index', source: groups, index: 'last' }, nodes, { offTree })).toEqual(matches.slice(-1));
   });
 
-  it('reads a role query\'s hidden from offTree alone when given, while visible still reads the hidden state', () => {
+  it('keeps offTree additive with states.hidden and reads roleHidden alone when given, while visible still reads states.hidden', () => {
     const nodes = [
       node('empty', { role: 'button', states: { hidden: true } }),
       node('decorative', { role: 'button' }),
       node('shown', { role: 'button' }),
     ];
-    const offTree = (item: SemanticNode) => item.ref.id === 'decorative';
-    const buttons = (visible?: true) => resolveExpression(query('role', 'button', visible === undefined ? {} : { visible }), nodes, { offTree });
+    const decorative = (item: SemanticNode) => item.ref.id === 'decorative';
+    const byOffTree = resolveExpression(query('role', 'button'), nodes, { offTree: decorative });
+    expect(byOffTree.map((match) => match.ref.id)).toEqual(['shown']);
+    const buttons = (visible?: true) => resolveExpression(query('role', 'button', visible === undefined ? {} : { visible }), nodes, { roleHidden: decorative });
     expect(buttons().map((match) => match.ref.id)).toEqual(['empty', 'shown']);
     expect(buttons(true).map((match) => match.ref.id)).toEqual(['shown']);
     expect(resolveExpression(query('role', 'button'), nodes).map((match) => match.ref.id)).toEqual(['decorative', 'shown']);

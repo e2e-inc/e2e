@@ -271,7 +271,7 @@ export async function locateIn(
   const resolveOptions = {
     // The tree carries every element's text, so a text query reads it alone, as web() does.
     textQuery: 'text' as const,
-    offTree: (node: SemanticNode) => read.ariaHidden.has(node.ref.id),
+    roleHidden: (node: SemanticNode) => read.ariaHidden.has(node.ref.id),
     mixed: (node: SemanticNode) => read.mixed.has(node.ref.id),
     labels: (node: SemanticNode) => read.labels.get(node.ref.id),
     // In the tree's order, which a role query answers in too, so `nth()` picks the same element in both.

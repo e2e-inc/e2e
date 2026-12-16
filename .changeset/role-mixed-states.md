@@ -11,4 +11,4 @@ Fix `getByRole` with `checked` or `pressed` matching a mixed control, such as an
 
 In Chromium and Electron, `getByRole` now finds options in a closed `<select>` and zero-size elements that remain in the accessibility tree. Text reads on hidden elements now use `textContent`.
 
-Engine authors can use `resolveExpression` with `mixed` to identify mixed controls and `offTree` to exclude nodes outside the accessibility tree from role queries. See [resolveExpression](https://e2e.com/docs/reference/engine#resolveexpression).
+Engine authors can use `resolveExpression` with `mixed` to identify mixed controls and `roleHidden` to supply a full accessibility-tree hidden predicate for role queries while keeping `offTree` additive. See [resolveExpression](https://e2e.com/docs/reference/engine#resolveexpression).
