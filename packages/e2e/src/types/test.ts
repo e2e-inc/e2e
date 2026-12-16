@@ -7,7 +7,7 @@ import type { testCaseBrand } from '@e2e-dev/core/lib/internal/brands';
 import type { TestContext, TestLaunchOptions } from './context.ts';
 import type { RecordingMode } from './project.ts';
 import type { SetupSession, TestFixtures } from './fixtures.ts';
-import type { ConfigBase, ConfigFixtures, FixtureDefinitions, FixtureOverrides, InferredConfig, OmitEach, PickEach, SelectedFixtures, TestOverrides, WorkerFixtures } from './fixtures.ts';
+import type { ConfigBase, ConfigFixtures, FixtureDefinitions, FixtureOverrides, InferredConfig, OmitEach, PickEach, SelectedFixtures, TestOverrides, VisibleFixtures, WorkerFixtures } from './fixtures.ts';
 
 // Engine-specific launch signatures replace the generic one. Check built-ins
 // independently of the base so a generic TestAPI can still add new fixtures.
@@ -116,13 +116,13 @@ export interface SetupOptions extends Omit<TestOptions, 'session' | 'sessions' |
  * rest property is a `COLLECTION_ERROR`. The same holds for a hook and for
  * the first parameter of a `test.extend()` fixture.
  */
-export type TestFn<Fixtures = TestFixtures> = (fixtures: Fixtures) => void | Promise<void>;
+export type TestFn<Fixtures = TestFixtures> = (fixtures: VisibleFixtures<Fixtures>) => void | Promise<void>;
 /** A setup test body; `session.save` is the extra fixture. */
 export type SetupFn<Fixtures = TestFixtures> = (
-  fixtures: Fixtures & Omit<SetupFixtures, keyof Fixtures>,
+  fixtures: VisibleFixtures<Fixtures> & Omit<SetupFixtures, keyof Fixtures>,
 ) => void | Promise<void>;
 /** A hook body: `beforeEach` and `afterEach` get the test's fixtures, `beforeAll` and `afterAll` its worker fixtures. */
-export type TestHookFn<Fixtures = TestFixtures> = (fixtures: Fixtures) => void | Promise<void>;
+export type TestHookFn<Fixtures = TestFixtures> = (fixtures: VisibleFixtures<Fixtures>) => void | Promise<void>;
 /** @deprecated use `TestHookFn<WorkerFixtures>`. */
 export type SuiteHookFn = TestHookFn<WorkerFixtures>;
 /** A `describe` body. An async body is a type error. */
@@ -193,14 +193,36 @@ export type EachFn<Args extends readonly unknown[]> = (...args: Args) => void | 
 
 /**
  * The two call forms of `test` for `test.each` and `test.for`: one test per
- * row, each titled from the row. `Args` are the body's arguments.
+ * row, each titled from the row. `Args` are the body's arguments, the
+ * fixtures last.
  */
 export interface EachRegistrar<Args extends readonly unknown[]> {
   /** Registers one test per row synchronously during module evaluation. */
-  (title: string, fn: EachFn<Args>): readonly TestCase[];
-  /** Registers one configured test per row synchronously during module evaluation. */
-  (title: string, options: TestOptions, fn: EachFn<Args>): readonly TestCase[];
+  (title: string, fn: EachFn<SelectedArgs<Args, {}>>): readonly TestCase[];
+  /**
+   * Registers one configured test per row synchronously during module
+   * evaluation. Its fixtures are typed for the targets its `platforms` and
+   * `targets` options keep.
+   */
+  <const Options extends TestOptions>(
+    title: string,
+    options: Options & UnknownOptions<Options, TestOptions>,
+    fn: EachFn<SelectedArgs<Args, Options>>,
+  ): readonly TestCase[];
 }
+
+/**
+ * A `never` key for each key of `Options` that `Allowed` doesn't have, so a
+ * misspelled option is an error, as it is for an object literal. A type
+ * parameter skips that check. Options with a computed key, which TypeScript
+ * types with an index signature, aren't checked, as for an object literal.
+ */
+type UnknownOptions<Options, Allowed> = string extends keyof Options ? {} : { readonly [Key in Exclude<keyof Options, keyof Allowed>]: never };
+
+/** `Args` with the fixtures, last, typed for the targets that `Options` keep. */
+type SelectedArgs<Args extends readonly unknown[], Options> = Args extends readonly [...infer Row, infer Fixtures]
+  ? [...Row, VisibleFixtures<SelectedFixtures<Fixtures, Options>>]
+  : Args;
 
 /**
  * The `test` function and its members. `Fixtures` are what a test attempt
@@ -330,8 +352,16 @@ export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> exten
   step<T>(title: string, body: () => T | Promise<T>): Promise<T>;
   /** Registers one focused local test. CI rejects focused tests. */
   only(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
-  /** Registers one setup test with statically declared session outputs. */
-  setup(title: string, options: SetupOptions, fn: SetupFn<Fixtures & Worker>): TestCase;
+  /**
+   * Registers one setup test with statically declared session outputs. Its
+   * fixtures are typed for the targets its `platforms` and `targets` options
+   * keep.
+   */
+  setup<const Options extends SetupOptions>(
+    title: string,
+    options: Options & UnknownOptions<Options, SetupOptions>,
+    fn: SetupFn<SelectedFixtures<Fixtures & Worker, Options>>,
+  ): TestCase;
   /**
    * Returns the same runtime `test`, typed with an engine's contributed
    * fixtures. A pure type refinement, the fixtures still resolve from the

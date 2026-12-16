@@ -503,7 +503,9 @@ async provision({ demand, signal, onEvent }) {
 - A `provision` that throws part-way releases its own partial leases before it
   rethrows.
 - A run with nothing to run (the test filters left nothing, or
-  `--pass-with-no-tests` on an empty selection) prepares no target.
+  `--pass-with-no-tests` on an empty selection) prepares no target. A run
+  also skips `provision` for a target with no tests to run, such as one that
+  every test's `targets` option leaves out.
 
 For scheduled targets, a provisioning failure ends the run before any test.
 

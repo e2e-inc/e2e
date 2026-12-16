@@ -9,7 +9,20 @@ import type { targetAnnotation } from './project.ts';
 import type { LaunchFixture, TestContext, TestLaunchOptions } from './context.ts';
 import type { Agent, APIRequest, App, Screen } from '@e2e-dev/core/lib/types';
 import type { ContextBase, EngineContextOf, EngineOverridesOf, EnginePlatformOf, SupportsMultipleContexts } from '@e2e-dev/core';
-import type { ServiceValues } from './services.ts';
+import type { GuaranteedNeeds, ServiceValues } from './services.ts';
+
+/**
+ * Never set. Each member of `ConfigFixtures` holds its target's name under
+ * this key, in the worker half too, so a test's worker fixtures pair only
+ * with the test fixtures of their own target. Its type is a string literal,
+ * not a `unique symbol`: a project's emitted `.d.ts` for its fixtures must
+ * name the key, and it cannot name a symbol this package doesn't export.
+ * `VisibleFixtures` drops it from what a test, hook, or fixture receives.
+ */
+declare const configTarget: 'e2e.config.target.v1';
+
+/** `Fixtures` as a test, hook, or fixture function receives them: each member without the key that names its target. */
+export type VisibleFixtures<Fixtures> = Fixtures extends { readonly [configTarget]: unknown } ? Omit<Fixtures, typeof configTarget> : Fixtures;
 
 /**
  * How long one fixture instance lives. `test`, the default, is one instance
@@ -78,7 +91,7 @@ export type SuiteFixtures = WorkerFixtures;
  * are done, whether or not the body failed.
  */
 export type FixtureFn<Fixtures, Value> = (
-  fixtures: Fixtures,
+  fixtures: VisibleFixtures<Fixtures>,
   use: (value: Value) => Promise<void>,
 ) => Promise<void>;
 /**
@@ -127,7 +140,7 @@ export type FixtureDefinitions<Base, Extra, Worker = {}, ExtraWorker = {}> = {
     ? never
     : WorkerFixtureDefinition<Worker & NoInfer<ExtraWorker>, NoInfer<ExtraWorker>[K]>;
 } & {
-  readonly [K in Extract<keyof Base, PropertyKey>]?: K extends keyof Worker
+  readonly [K in Exclude<Extract<keyof Base, PropertyKey>, typeof configTarget>]?: K extends keyof Worker
     ? WorkerFixtureDefinition<Worker & NoInfer<ExtraWorker>, Base[K]>
     : TestFixtureDefinition<Base & NoInfer<Extra> & NoInfer<ExtraWorker>, Base[K]>;
 };
@@ -141,7 +154,7 @@ export type FixtureOverrides<Sees, WorkerSees, Base = Sees, Worker = WorkerSees>
   // `ConfigFixtures`. Mapping directly over `keyof Base` would map each
   // member separately. Each override type would then be a union of fixture
   // functions, and the parameter types could not be inferred.
-  readonly [K in Extract<keyof Base, PropertyKey>]?: FixtureOverride<Base, Worker, K, Sees, WorkerSees>;
+  readonly [K in Exclude<Extract<keyof Base, PropertyKey>, typeof configTarget>]?: FixtureOverride<Base, Worker, K, Sees, WorkerSees>;
 };
 /**
  * A fixture that extends `K`, one the base already has: it hands over the
@@ -170,9 +183,10 @@ export type OmitEach<Worker, Names extends PropertyKey> = Worker extends unknown
 
 /**
  * The fixtures in `Names` that `Worker` has, one target at a time. `platform`
- * is kept, so a member pairs only with the test fixtures of its own target.
+ * and the target's name are kept, so a member pairs only with the test
+ * fixtures of its own target.
  */
-export type PickEach<Worker, Names extends PropertyKey> = Worker extends unknown ? Pick<Worker, Extract<Names | 'platform', keyof Worker>> : never;
+export type PickEach<Worker, Names extends PropertyKey> = Worker extends unknown ? Pick<Worker, Extract<Names | 'platform' | typeof configTarget, keyof Worker>> : never;
 
 /** Project an automation context onto the runner fixtures. */
 export type ContextFixtures<C extends ContextBase, Multiple extends boolean = true, Overrides extends object = never> = {
@@ -184,7 +198,7 @@ export type ContextFixtures<C extends ContextBase, Multiple extends boolean = tr
 
 type NamedTargets<Config> = Config extends { readonly targets: readonly (infer Entry)[] }
   ? Entry extends { readonly engine: infer Engine }
-    ? { name: Entry extends { readonly name: infer Name extends string } ? Name : EnginePlatformOf<Engine>; engine: Engine }
+    ? { name: ConfigTargetName<Entry, Engine>; engine: Engine; needs: TargetNeeds<Entry> }
     : never
   : never;
 
@@ -221,24 +235,28 @@ export interface ConfigLaunch<Config, Engine, Self extends string = NamedTargets
 
 /**
  * Test or worker fixture types for each target in `Config`, the third type
- * argument of `test.extend`. Each union member is one target, its `context`
- * with the target's `platform` and the members and `metadata` that target's
- * engine adds (`EngineExtension`), so checking `context.platform` narrows
+ * argument of `test.extend`. Each union member is one target, or one engine
+ * of a target whose engine may be one of several, its `context` with the
+ * target's `platform` and the members and `metadata` that target's engine
+ * adds (`EngineExtension`), so checking `context.platform` narrows
  * to one engine's members.
  *
  * `app`, `screen`, `context`, and `launch` are test fixtures on every target.
- * `platform` is in both halves, so an intersection of members with
- * different platforms reduces to `never`. The `services` fixture lives in the
- * worker half and gets its type from the config's `services`.
+ * `platform` and the target's name are in both halves, so an intersection of
+ * members of different targets reduces to `never`. The `services` fixture
+ * lives in the worker half and gets its type from the config's `services`
+ * and the target's `needs`.
  */
 export type ConfigFixtures<Config, Half extends FixtureScope, Entry = NamedTargets<Config>> = {} extends Config
   ? {}
-  : Entry extends { name: infer Self extends string; engine: infer Engine }
-    ? { readonly platform: EnginePlatformOf<Engine> }
-      & (Half extends 'worker' ? { readonly services: ConfigServices<Config> } : {})
-      & (Half extends 'test'
-        ? Omit<ContextFixtures<EngineContextOf<Engine> & { readonly target: Self }>, 'launch'> & { readonly launch: ConfigLaunch<Config, Engine, Self> }
-        : {})
+  : Entry extends { name: infer Self extends string; engine: infer Engine; needs: infer Needs }
+    ? Engine extends unknown
+      ? { readonly platform: EnginePlatformOf<Engine>; readonly [configTarget]: Self }
+        & (Half extends 'worker' ? { readonly services: ConfigServices<Config, Needs> } : {})
+        & (Half extends 'test'
+          ? Omit<ContextFixtures<EngineContextOf<Engine> & { readonly target: Self }>, 'launch'> & { readonly launch: ConfigLaunch<Config, Engine, Self> }
+          : {})
+      : never
     : never;
 
 /**
@@ -246,10 +264,28 @@ export type ConfigFixtures<Config, Half extends FixtureScope, Entry = NamedTarge
  * this, a fixture typed on the base `test` would keep that type on every
  * target, whatever the target's engine adds.
  */
-export type ConfigBase<Base, Config> = {} extends Config ? Base : Omit<Base, 'app' | 'screen' | 'context' | 'launch' | 'services'>;
+export type ConfigBase<Base, Config> = {} extends Config ? Base : Omit<Base, 'app' | 'screen' | 'context' | 'launch' | 'services' | typeof configTarget>;
 
-/** Mapped service values from `Config`, keyed by name. Empty when the config doesn't declare any services. */
-type ConfigServices<Config> = Config extends { readonly services?: infer Services } ? ServiceValues<NonNullable<Services>> : {};
+/**
+ * Mapped service values from `Config` as a target that lists `Needs` in
+ * `needs` sees them, keyed by name. Empty when the config doesn't declare
+ * any services.
+ */
+type ConfigServices<Config, Needs> = Config extends { readonly services?: infer Services } ? ServiceValues<NonNullable<Services>, Needs> : {};
+
+/**
+ * The service names a target always lists in `needs`, `never` when it may
+ * list none, such as when `needs` is optional.
+ */
+type TargetNeeds<Target> = Target extends { readonly needs: infer Needs } ? GuaranteedNeeds<Needs> : never;
+
+/**
+ * A target's name: its own, else its engine's platform, as the runner names
+ * it. A name that may be missing gives both.
+ */
+type ConfigTargetName<Target, Engine> = 'name' extends keyof Target
+  ? Extract<Target['name' & keyof Target], string> | (undefined extends Target['name' & keyof Target] ? EnginePlatformOf<Engine> : never)
+  : EnginePlatformOf<Engine>;
 
 /**
  * `Config` with `targets` replaced by an error message when the targets
