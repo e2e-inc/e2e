@@ -98,9 +98,8 @@ The plugin is not listed in any client's public directory.
 ## Requirements
 
 Node.js 24.8 or newer, or 22.22.3 or newer on Node.js 22. In a project that
-does not use e2e yet, the skill asks before setting it up. Agent steps need a
-model: an AI SDK provider key, or a ChatGPT subscription through
-[`e2e login openai`](https://e2e.com/docs/reference/cli).
+does not use e2e yet, the skill asks before setting it up. For agent steps,
+use an AI SDK provider key or [sign in with a ChatGPT subscription](https://e2e.com/docs/reference/cli#e2e-login).
 
 ## MCP server
 
@@ -129,10 +128,11 @@ Writing and running tests through the CLI does not require an MCP connection.
 - The e2e CLI sends anonymous usage telemetry (commands, engines, versions,
   failure codes; never test content, app content, or credentials) to a
   PostHog project run by the e2e maintainers. Turn it off with
-  `E2E_TELEMETRY_DISABLED=1`, `DO_NOT_TRACK=1`, or `e2e telemetry disable`.
-  See [Telemetry](https://e2e.com/docs/telemetry).
-- `e2e feedback` sends a report to the same project. The skill shows the
-  report first and sends it only when you agree.
+  `E2E_TELEMETRY_DISABLED=1` or `DO_NOT_TRACK=1`, or
+  [save your opt-out with the CLI](https://e2e.com/docs/telemetry#opt-out).
+- The [feedback command](https://e2e.com/docs/reference/cli#e2e-feedback)
+  sends a report to the same project. The skill shows the report first and
+  sends it only when you agree.
 - Agent steps send the redacted screen to the model provider you configure.
   See [Security](https://e2e.com/docs/reference/security) for what
   is redacted.
