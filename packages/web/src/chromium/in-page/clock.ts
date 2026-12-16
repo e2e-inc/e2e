@@ -40,6 +40,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   let ticks = 0;
   let anchor = realNow();
   let origin = 0;
+  let timeOrigin: number | undefined;
   let fixed: number | undefined;
   let paused = false;
   let advancing = false;
@@ -155,6 +156,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
       paused = true;
       fixed = undefined;
       origin = current - Math.floor(ticks);
+      timeOrigin ??= current;
       return advance(ms - current, true);
     },
     resume() {
@@ -165,11 +167,12 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     },
     setFixedTime(ms) {
       fixed = ms;
-      controller.resume();
+      timeOrigin ??= ms;
     },
     setSystemTime(ms) {
       fixed = undefined;
       origin = ms - Math.floor(elapsed());
+      timeOrigin ??= ms;
     },
   };
   Reflect.set(globalThis, '__pwClock', { builtins, controller });
@@ -180,8 +183,43 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   });
   Object.defineProperties(performance, {
     now: { value: elapsed, configurable: true },
-    timeOrigin: { get: () => origin, configurable: true },
+    timeOrigin: { get: () => timeOrigin ?? 0, configurable: true },
   });
+  const eventTimeStamp = Symbol('e2eEventTimeStamp');
+  Object.defineProperty(Event.prototype, 'timeStamp', {
+    get() {
+      let stamp = Reflect.get(this, eventTimeStamp) as number | undefined;
+      if (stamp === undefined) {
+        stamp = elapsed();
+        Reflect.set(this, eventTimeStamp, stamp);
+      }
+      return stamp;
+    },
+    configurable: true,
+  });
+  if (typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
+    const proto = Intl.DateTimeFormat.prototype;
+    const nativeFormat = Object.getOwnPropertyDescriptor(proto, 'format')?.get;
+    const nativeFormatToParts = proto.formatToParts;
+    if (nativeFormat !== undefined) {
+      Object.defineProperty(proto, 'format', {
+        get() {
+          const fmt = nativeFormat.call(this);
+          return (date?: Date | number) => fmt(date === undefined ? now() : date);
+        },
+        configurable: true,
+      });
+    }
+    if (typeof nativeFormatToParts === 'function') {
+      Object.defineProperty(proto, 'formatToParts', {
+        value(date?: Date | number) {
+          return nativeFormatToParts.call(this, date === undefined ? now() : date);
+        },
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
   /** Browser timers accept a function and arguments or a string of page code. */
   const callbackOf = (handler: TimerHandler, args: unknown[]): (() => void) =>
     typeof handler === 'function' ? () => Reflect.apply(handler, window, args) : () => window.eval(String(handler));

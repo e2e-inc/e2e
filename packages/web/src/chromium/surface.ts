@@ -1326,8 +1326,12 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
    */
   async clock(call: ClockCall): Promise<void> {
     this.clockUsed = true;
-    this.documentSetup.push(clockScript([call]));
-    await this.everyPage((page) => page.applyClock(call));
+    const sample = this.livePages()[0];
+    const at = sample === undefined
+      ? Date.now()
+      : await sample.evaluateIsolated<number>(sample.mainFrame, 'Date.now()').catch(() => Date.now());
+    this.documentSetup.push(clockScript([call], at));
+    await this.everyPage((page) => page.applyClock(call, at));
   }
 
   /** The latest time a page clock reads across the open pages, or undefined when none has one yet. */

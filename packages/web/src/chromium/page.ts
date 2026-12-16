@@ -397,7 +397,7 @@ const CLOCK_REPLAY = `function (call, at) {
       // No timer is due yet, so a call that advances the clock has nothing to fire: it settles with nothing to report.
       controller[call.method](call.ms)?.catch(() => {});
       if (call.method === 'pauseAt') replay.paused = true;
-      if (call.method === 'install' || call.method === 'setFixedTime') replay.paused = false;
+      if (call.method === 'install') replay.paused = false;
       if (call.method !== 'fastForward' && call.method !== 'runFor') replay.fixed = call.method === 'setFixedTime';
     }
     if (running() && replay.realNow !== undefined) {
@@ -412,8 +412,7 @@ const CLOCK_REPLAY = `function (call, at) {
  * once per document, then each call as it was made now, each in its own
  * try, with the time a running clock has run since (`CLOCK_REPLAY`).
  */
-export function clockScript(calls: readonly ClockCall[]): string {
-  const at = Date.now();
+export function clockScript(calls: readonly ClockCall[], at: number = Date.now()): string {
   return calls.map((call) => `(${CLOCK_REPLAY})(${JSON.stringify(call)}, ${at});`).join('\n');
 }
 
@@ -1092,8 +1091,9 @@ export class CdpPage {
    * frame that navigates under the call has no clock to move; a page timer
    * the call runs that throws fails it.
    */
-  async applyClock(call: ClockCall): Promise<void> {
-    await this.addInitScript(clockScript([call]));
+  async applyClock(call: ClockCall, at?: number): Promise<void> {
+    const browserAt = at ?? await this.evaluateIsolated<number>(this.mainFrameId, 'Date.now()').catch(() => Date.now());
+    await this.addInitScript(clockScript([call], browserAt));
     const failures: unknown[] = [];
     await Promise.all(this.frames().map(async ({ frameId }) => {
       try {
