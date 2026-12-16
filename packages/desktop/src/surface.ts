@@ -55,7 +55,7 @@ const NO_WINDOW_CODES = new Set(['APP_NOT_FOUND', 'WINDOW_NOT_FOUND']);
 
 const QUIT_CEILING_MS = 30_000;
 
-const DRAG_RELEASE_WAIT_MS = 250;
+const DRAG_RELEASE_WAIT_MS = 500;
 
 interface OpenHandle {
   readonly traced: boolean;
@@ -1081,7 +1081,7 @@ export class DesktopSurface {
       action,
       operation,
       (driver, inputId, timeoutMs) => driver.act({ ref, action, inputId, timeoutMs, ...extra }),
-      action === 'dragTo' ? DRAG_RELEASE_WAIT_MS : undefined,
+      action === 'dragTo',
     );
   }
 
@@ -1260,7 +1260,7 @@ export class DesktopSurface {
           target,
           ...(sourceRef === undefined ? {} : { sourceRef }),
         }),
-      DRAG_RELEASE_WAIT_MS,
+      true,
     ).catch((cause: unknown) => Promise.reject(translate(cause, 'dragTo', true)));
   }
 
@@ -1696,7 +1696,7 @@ export class DesktopSurface {
     label: string,
     operation: EngineCall,
     start: (driver: DesktopDriver, inputId: number, timeoutMs: number) => Promise<Envelope<T>>,
-    settleOnCutOffMs?: number,
+    waitForRelease = false,
   ): Promise<T> {
     const inputId = this.requireDriver().inputId();
     return this.driverCall((driver, timeoutMs) => start(driver, inputId, timeoutMs), {
@@ -1705,7 +1705,7 @@ export class DesktopSurface {
       signal: operation.signal,
       timeoutMs: operation.timeoutMs,
       onCutOff: () => this.driver?.cancelInput(inputId),
-      ...(settleOnCutOffMs === undefined ? {} : { settleOnCutOffMs }),
+      ...(waitForRelease ? { settleOnCutOffMs: DRAG_RELEASE_WAIT_MS, isCleanupPending: () => this.driver?.inputPressed(inputId) === true } : {}),
     });
   }
 
