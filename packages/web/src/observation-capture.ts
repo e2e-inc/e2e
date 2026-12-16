@@ -35,7 +35,10 @@ export async function captureObservation(
     })).catch(() => undefined);
     if (operation.signal.aborted) throw callAborted(operation.signal, 'observe');
     const viewport = await currentViewport(page);
-    const capture = { fullPage: options?.fullPage === true };
+    const capture = {
+      fullPage: options?.fullPage === true,
+      ...(options?.scale === undefined ? {} : { scale: options.scale }),
+    };
     const semanticDeadline = options?.pixelFallback === true
       ? deadline - Math.min(PIXEL_FALLBACK_RESERVE_MS, (deadline - Date.now()) / 4)
       : deadline;

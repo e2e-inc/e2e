@@ -260,7 +260,7 @@ disposeOptions.timeoutMs satisfies number | undefined;
   dispose: async () => {},
 }) satisfies EngineSessionHandle;
 
-({ pixels: false, pixelFallback: true }) satisfies EngineObserveOptions;
+({ pixels: false, pixelFallback: true, scale: 'device' }) satisfies EngineObserveOptions;
 interface CustomSnapshot extends EngineSnapshot { readonly projectMetadata?: string }
 interface CustomExecutorObservation extends ExecutorObservation { readonly projectMetadata?: string }
 declare const customSnapshot: CustomSnapshot;

@@ -80,6 +80,7 @@ async function captureOnce(context: ScreenContext, request: CaptureRequest, read
     pixels: true,
     comparable: true,
     ...(cut.fullPage ? { fullPage: true } : {}),
+    ...(request.scale === 'device' ? { scale: 'device' as const } : {}),
   }));
   if (observation.kind === 'semantic' && observation.pixelsWithheld !== undefined) {
     throw new ConfigurationError('POLICY_DENIED', `${request.api} could not prove every secure field on screen was masked, so the screenshot is not kept`);

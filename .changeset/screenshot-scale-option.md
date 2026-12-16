@@ -1,6 +1,8 @@
 ---
 'e2e': patch
 '@e2e-dev/core': patch
+'@e2e-dev/web': patch
+'@e2e-dev/electron': patch
 ---
 
 Add `scale: 'css' | 'device'` to `toHaveScreenshot` and `expect.toHaveScreenshot` in `e2e.config.ts` to capture native device pixels without downscaling.
