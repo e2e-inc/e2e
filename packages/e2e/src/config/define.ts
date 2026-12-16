@@ -43,12 +43,13 @@ export function defineConfig<
  * as `ci ? [shop, blog] : [shop]`: it makes one tuple of the two lists, and
  * one of them doesn't fit it. Each target's `env` and the tool factories see
  * a service with `autoStart: false` as possibly `undefined`, and `needs` is
- * checked as above. `Needs` has no default, so a `Config` given as a type
- * argument skips this signature, which doesn't check targets against it.
+ * checked as above. `Needs` has no default, and a services map isn't a
+ * list of names, so a `Config` given as a type argument, with `Services` or
+ * without, skips this signature, which doesn't check targets against it.
  */
 export function defineConfig<
   const Config extends Omit<E2EConfig, 'agents' | 'services' | 'targets'> & object,
-  const Needs,
+  const Needs extends readonly string[],
   Services extends ServiceMap = {},
 >(
   config: { readonly [Key in keyof Config]: Key extends 'targets' ? unknown : Config[Key] } &

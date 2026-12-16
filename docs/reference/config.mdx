@@ -63,13 +63,7 @@ export default defineConfig({
   target. A service with [`autoStart: false`](#services) may be `undefined`
   unless the target lists it in [`needs`](#needs). In a [`tools`](#tools)
   function, it's always defined only when every target lists it.
-- For TypeScript to narrow a service as defined, write `needs` inline with
-  literal names such as `needs: ['payments']`. If `needs` is typed as
-  `string[]`, contains a union type, or varies behind a condition, the service
-  stays possibly `undefined`.
-- An inline `needs` list can only name services that `services` defines. If
-  `services` varies by condition, you can only list services present in every
-  branch.
+- A `needs` list can only name services that `services` defines.
 - Every rule below is enforced when the runner resolves the config, not when
   `defineConfig` is called.
 
@@ -550,12 +544,6 @@ targets: [
   runtime effect.
 - If a target is excluded by `--target` or has no tests to run, e2e doesn't
   start its `needs` services for it.
-- If `needs` is typed as `string[]`, TypeScript can't check the service names
-  in `defineConfig`, so e2e validates them when loading the config instead.
-- A list spread in on a condition with `as const`, such as
-  `...(enabled ? { needs: ['payments'] as const } : {})`, still types the
-  service as defined in that target's `env` function and tool functions.
-  Check it there (`services.payments?.url`), or leave out `as const`.
 
 | Throws | When |
 | --- | --- |

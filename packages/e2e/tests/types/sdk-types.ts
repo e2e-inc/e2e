@@ -59,6 +59,7 @@ import {
   type TestFilter,
   type TestFilterCandidate,
   type TestFilterContext,
+  type TestAPI,
   type TestOptions,
   type TestRegistrar,
   type EachRegistrar,
@@ -1538,6 +1539,16 @@ function registerForwarded<Options extends TestOptions, Setup extends SetupOptio
   configTest.setup('signs in with forwarded options', setup, async ({ session }) => { await session.save('buyer'); });
 }
 void registerForwarded;
+// A helper generic over a test's fixtures can register a body typed with them.
+function registerGeneric<Fixtures>(registering: TestAPI<Fixtures>, body: (fixtures: Fixtures) => void, suiteBody: (fixtures: WorkerFixtures) => void) {
+  registering('runs the body', body);
+  registering.setup('saves the session', { sessions: ['buyer'] }, body);
+  registering.beforeEach(body);
+  registering.afterEach(body);
+  registering.beforeAll(suiteBody);
+  registering.afterAll(suiteBody);
+}
+registerGeneric(test, ({ app }) => { void app; }, ({ platform }) => { void platform; });
 // @ts-expect-error a test has no tiemout option
 configTest.each([1])('takes a misspelled option %i', { tiemout: 1000 }, async () => {});
 // @ts-expect-error a test has no tiemout option
@@ -2511,6 +2522,9 @@ type ExpectedConfig = { readonly targets: readonly [{ readonly name: 'shop'; rea
 defineConfig<ExpectedConfig>({ targets: [{ name: 'shop', engine: paneEngine }] });
 // @ts-expect-error the expected target is named shop
 defineConfig<ExpectedConfig>({ targets: [{ name: 'blog', engine: paneEngine }] });
+// @ts-expect-error the expected target is named shop, with services given too
+defineConfig<ExpectedConfig, {}>({ targets: [{ name: 'blog', engine: paneEngine }] });
+defineConfig<ExpectedConfig, {}>({ targets: [{ name: 'shop', engine: paneEngine }] });
 
 // A target whose engine is one of two has the fixtures of each, told apart
 // by the platform.

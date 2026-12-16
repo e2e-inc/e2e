@@ -21,8 +21,14 @@ import type { GuaranteedNeeds, ServiceValues } from './services.ts';
  */
 declare const configTarget: 'e2e.config.target.v1';
 
-/** `Fixtures` as a test, hook, or fixture function receives them: each member without the key that names its target. */
-export type VisibleFixtures<Fixtures> = Fixtures extends { readonly [configTarget]: unknown } ? Omit<Fixtures, typeof configTarget> : Fixtures;
+/**
+ * `Fixtures` as a test, hook, or fixture function receives them from a
+ * `test` whose worker fixtures are `Worker`: each member without the key
+ * that names its target when a config types them. It checks `Worker` alone,
+ * so it resolves for a helper's type parameter, such as `Fixtures` in
+ * `TestAPI<Fixtures>`, and keeps that parameter as it is.
+ */
+export type VisibleFixtures<Fixtures, Worker> = [Worker] extends [{ readonly [configTarget]: unknown }] ? OmitEach<Fixtures, typeof configTarget> : Fixtures;
 
 /**
  * How long one fixture instance lives. `test`, the default, is one instance
@@ -91,7 +97,7 @@ export type SuiteFixtures = WorkerFixtures;
  * are done, whether or not the body failed.
  */
 export type FixtureFn<Fixtures, Value> = (
-  fixtures: VisibleFixtures<Fixtures>,
+  fixtures: Fixtures,
   use: (value: Value) => Promise<void>,
 ) => Promise<void>;
 /**
@@ -131,18 +137,18 @@ export type WorkerFixtureDefinition<Worker, Value> = readonly [
 export type FixtureDefinitions<Base, Extra, Worker = {}, ExtraWorker = {}> = {
   readonly [K in keyof Extra]: K extends keyof Base
     ? never
-    : TestFixtureDefinition<Base & NoInfer<Extra> & NoInfer<ExtraWorker>, Extra[K]>;
+    : TestFixtureDefinition<VisibleFixtures<Base & NoInfer<Extra> & NoInfer<ExtraWorker>, Worker>, Extra[K]>;
 } & {
   // Not inferred: an `extend({ ... })` without type arguments infers its test
   // fixtures from the definitions, as before worker fixtures; a worker
   // fixture is declared through the second type argument.
   readonly [K in keyof NoInfer<ExtraWorker>]: K extends keyof Base | keyof Extra
     ? never
-    : WorkerFixtureDefinition<Worker & NoInfer<ExtraWorker>, NoInfer<ExtraWorker>[K]>;
+    : WorkerFixtureDefinition<VisibleFixtures<Worker & NoInfer<ExtraWorker>, Worker>, NoInfer<ExtraWorker>[K]>;
 } & {
   readonly [K in Exclude<Extract<keyof Base, PropertyKey>, typeof configTarget>]?: K extends keyof Worker
-    ? WorkerFixtureDefinition<Worker & NoInfer<ExtraWorker>, Base[K]>
-    : TestFixtureDefinition<Base & NoInfer<Extra> & NoInfer<ExtraWorker>, Base[K]>;
+    ? WorkerFixtureDefinition<VisibleFixtures<Worker & NoInfer<ExtraWorker>, Worker>, Base[K]>
+    : TestFixtureDefinition<VisibleFixtures<Base & NoInfer<Extra> & NoInfer<ExtraWorker>, Worker>, Base[K]>;
 };
 /**
  * Fixtures that extend ones the base already has, each optional. `Sees` and
@@ -167,8 +173,8 @@ export type FixtureOverrides<Sees, WorkerSees, Base = Sees, Worker = WorkerSees>
  * is a test fixture, so it receives every fixture (`Sees`).
  */
 export type FixtureOverride<Base, Worker, K extends keyof Base, Sees, WorkerSees> = K extends keyof Worker
-  ? FixtureFn<Sees, Base[K]> | readonly [FixtureFn<WorkerSees, Base[K]>, { readonly scope?: FixtureScope; readonly auto?: boolean }]
-  : TestFixtureDefinition<Sees, Base[K]>;
+  ? FixtureFn<VisibleFixtures<Sees, Worker>, Base[K]> | readonly [FixtureFn<VisibleFixtures<WorkerSees, Worker>, Base[K]>, { readonly scope?: FixtureScope; readonly auto?: boolean }]
+  : TestFixtureDefinition<VisibleFixtures<Sees, Worker>, Base[K]>;
 
 /** The names in `Overrides` that are test fixtures: every override not declared with `scope: 'worker'`. */
 export type TestOverrides<Overrides> = {

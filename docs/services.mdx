@@ -202,11 +202,8 @@ Here, `payments` starts only when a `shop` test runs, so
 `e2e run --target blog` skips it. On `blog`, `services.payments` is
 `undefined`, even when `shop` tests run alongside it.
 
-Because a test can run on either target, TypeScript types `services.payments`
-as possibly `undefined`. If you restrict the test with
-[`targets`](/reference/test#targets) or
-[`platforms`](/reference/test#platforms), the type narrows to the services
-those targets have:
+Restrict a test with [`targets`](/reference/test#targets) to use
+`services.payments` without checking for `undefined`:
 
 ```ts title="tests/checkout.e2e.ts"
 import { expect } from 'e2e';
@@ -221,8 +218,6 @@ test('charges the card', { targets: ['shop'] }, async ({ screen, services }) => 
   await expect.poll(() => services.payments.charges(orderId)).toHaveLength(1);
 });
 ```
-
-If every target lists the service in `needs`, it's never `undefined`.
 
 ## Use a service in agent tools
 
@@ -297,9 +292,7 @@ target that lists it in `needs`, and stops when the last session using it
 closes.
 If you edit the config while sessions on it are open, the running services
 don't change. A new session joins a running service as it is, and your changes
-to it apply after the last session using it closes and a new one opens. A
-service your edit removes keeps running while an app command started with it
-runs for another session.
+to it apply after the last session using it closes and a new one opens.
 
 ## Run a local API emulator
 

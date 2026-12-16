@@ -847,8 +847,7 @@ describe('developer tools', { targets: ['devtools'] }, () => {});
 - On a test, `targets` [narrows the fixture types](#engine-fixtures-across-targets),
   [`services`](#services) included, to the selected targets. This works on
   `test.each`, `test.for`, `test.skipIf`, `test.runIf`, and `test.setup` as
-  well. A target without a `name` matches by its engine's platform, and a
-  target whose `name` may be missing matches by either.
+  well. A target without a `name` matches by its engine's platform.
 - A `test.setup` that a selected test depends on must run on that test's
   targets.
 
@@ -1124,10 +1123,7 @@ created by other tests.
 
 A service with [`autoStart: false`](/reference/config#services) is only
 available on targets that list it in [`needs`](/reference/config#needs), and
-reads as `undefined` on all other targets. When `test` is typed from your
-config via `test.extend`, TypeScript types the service as possibly `undefined`
-unless every target needs it, or the test's [`platforms`](#platforms) or
-[`targets`](#targets) restrict it to targets that do.
+reads as `undefined` on all other targets.
 
 ```ts
 test('charges a card', { targets: ['shop'] }, async ({ services }) => {
