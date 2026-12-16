@@ -107,7 +107,7 @@ function AttemptPanel({ attempt, model, prompt, platform }: { attempt: AttemptVi
       if (element === null) return;
       const go = () => {
         element.currentTime = position.seconds;
-        void element.play();
+        void element.play().catch(() => {});
       };
       if (element.readyState >= 1) go();
       else element.addEventListener('loadedmetadata', go, { once: true });
@@ -137,7 +137,7 @@ function AttemptPanel({ attempt, model, prompt, platform }: { attempt: AttemptVi
       {attempt.secondaryErrors.map((error) => (
         <ErrorBlock key={`${error.code}:${error.message}`} error={error} model={model} secondary />
       ))}
-      <div className={portrait ? 'grid items-start gap-e2e-4 md:grid-cols-[22rem_minmax(0,1fr)]' : 'flex flex-col gap-e2e-4'}>
+      <div className={portrait && videos.length > 0 ? 'grid items-start gap-e2e-4 md:grid-cols-[22rem_minmax(0,1fr)]' : 'flex flex-col gap-e2e-4'}>
         {videos.length === 0 ? null : (
           <VideoPlayer
             videos={videos}

@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { buildModel, formatDuration, formatTokens, loadWarnings, selectedTarget, statusTabs, stepDepths, timedVideos, videoName, videoPosition, type Artifact, type Step } from '../../app/data.ts';
 import { ListView } from '../../app/list.tsx';
 import { bindRouteListeners, replaceRoute, useRoute } from '../../app/route.ts';
+import { TestView } from '../../app/test.tsx';
 import fixture from '../../../e2e/schema/fixtures/report-v1.valid.json' with { type: 'json' };
 
 // The page's own tsconfig checks this file: the model it tests reads the DOM.
@@ -203,6 +204,49 @@ function RouteProbe() {
   const params = useRoute();
   return createElement('span', null, params.get('q') ?? '');
 }
+
+describe('TestView portrait layout', () => {
+  it('gives steps full width on mobile tests when no video is rendered, and reserves the 22rem column only with video', () => {
+    const baseResult = REPORT.run.results.find((candidate) => candidate.attempts.length > 0)!;
+    const mobileNoVideo = { ...baseResult, platform: 'android', attempts: [{ ...baseResult.attempts[0]!, artifacts: [] }] };
+    const noVideoHtml = renderToStaticMarkup(
+      createElement(TestView, {
+        model: buildModel({ report: { ...REPORT, run: { ...REPORT.run, results: [mobileNoVideo] } }, media: { mode: 'none' }, resultsDir: '.e2e/results', traces: {}, sources: {} }),
+        result: mobileNoVideo,
+        attemptParam: null,
+      }),
+    );
+    expect(noVideoHtml).not.toContain('md:grid-cols-[22rem_minmax(0,1fr)]');
+
+    const withVideo = {
+      ...mobileNoVideo,
+      attempts: [
+        {
+          ...mobileNoVideo.attempts[0]!,
+          artifacts: [
+            {
+              id: 'vid-1',
+              kind: 'video' as const,
+              mediaType: 'video/webm',
+              path: 't/attempt-1/video.webm',
+              startedAt: mobileNoVideo.attempts[0]!.startedAt,
+              redaction: 'incomplete' as const,
+              producer: { kind: 'attempt' as const },
+            },
+          ],
+        },
+      ],
+    };
+    const withVideoHtml = renderToStaticMarkup(
+      createElement(TestView, {
+        model: buildModel({ report: { ...REPORT, run: { ...REPORT.run, results: [withVideo] } }, media: { mode: 'link', base: 'results' }, resultsDir: '.e2e/results', traces: {}, sources: {} }),
+        result: withVideo,
+        attemptParam: null,
+      }),
+    );
+    expect(withVideoHtml).toContain('md:grid-cols-[22rem_minmax(0,1fr)]');
+  });
+});
 
 describe('sandboxed iframe routing', () => {
   it.each([
