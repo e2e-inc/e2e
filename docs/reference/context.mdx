@@ -453,6 +453,9 @@ Web and Electron. The page's current URL.
 Web and Electron. Waits for this screen's URL to match: a string as a
 URL glob against `app.url`, or a RegExp. Electron takes an absolute URL or a
 RegExp. It is bounded by the test's timeout, or its own `timeout` option.
+With standalone [`launch()`](/reference/core#launch) from `@e2e-dev/core`,
+its [`timeout`](/reference/core#timeout) (30 seconds by default) replaces the
+test's timeout.
 
 ```ts
 await screen.getByRole('button', 'Pay').tap();
