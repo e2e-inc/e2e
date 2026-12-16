@@ -69,7 +69,7 @@ import {
 import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
-import { maskPng, type PointScale } from './png.ts';
+import { maskPng, pngSize, type PointScale } from './png.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature } from './scroll-to.ts';
 import { deviceKey, deviceLabel, deviceSelection, pinnedApp, type DeviceSelection, type MobileResource, type SlotBinding } from './bindings.ts';
 import { assertAppId, linkLabel } from './links.ts';
@@ -2663,7 +2663,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     // An Android capture is at the density agent-device divided by under dp,
     // and at 1 in physical pixels, whatever the viewport measures: a window
     // beside a side navigation bar is narrower than the whole-display image.
-    const scale = this.options.coordinates === 'px' ? 1 : projected.density;
+    // An image smaller than the viewport in physical pixels is not of that
+    // screen (it turned in between), so core reads its scale off the sizes.
+    let scale = projected.density;
+    if (this.options.coordinates === 'px') {
+      const size = pngSize(redacted.data);
+      scale = size !== undefined && size.width >= viewport.width && size.height >= viewport.height ? 1 : undefined;
+    }
     return {
       pixels: { data: redacted.data, mediaType: 'image/png', ...(scale === undefined ? {} : { scale }) },
       masked: redacted.masked,
