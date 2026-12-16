@@ -14,10 +14,19 @@ interface RunningStep {
   handed?: Entry;
 }
 
+const deliveredPendingErrors = new WeakSet<object>();
+
+export function isPendingError(cause: unknown): boolean {
+  return typeof cause === 'object' && cause !== null && deliveredPendingErrors.has(cause);
+}
 function delivered(error: unknown): unknown {
   const engineError = asEngineError(error);
-  if (engineError?.retryable !== true) return error;
-  return new EngineError(engineError.code, engineError.message, { retryable: false, cause: error });
+  const out =
+    engineError?.retryable !== true
+      ? error
+      : new EngineError(engineError.code, engineError.message, { retryable: false, cause: error });
+  if (typeof out === 'object' && out !== null) deliveredPendingErrors.add(out);
+  return out;
 }
 
 function mayHaveCommitted(cause: unknown): boolean {
