@@ -528,6 +528,9 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
     const mixed = (node: SemanticNode): boolean => read.mixed.has(node.ref.id);
     const labels = (node: SemanticNode): readonly string[] | undefined => read.labels.get(node.ref.id);
     const answers = new Map<string, ReadonlySet<string>>(read.selected);
+    const selectedOrder = new Map<string, ReadonlyMap<string, number>>(
+      [...read.selected.entries()].map(([sel, set]) => [sel, new Map([...set].map((id, at) => [id, at]))]),
+    );
     const position = (node: SemanticNode): number => order.get(node.ref.id) ?? Number.MAX_SAFE_INTEGER;
     /**
      * A selector's matches among `candidates`, in document order. A selector
@@ -547,8 +550,8 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
       if (ids === undefined) return [];
       const marked = node.selector.startsWith(MARK);
       const found = candidates.filter((each) => ids.has(each.ref.id) && (marked || read.documentOf.get(each.ref.id) === scope));
-      // A mark keeps the order its matches were resolved in: a scoped selector's is the page's, scope match by scope match.
-      const placed = marked ? markOrder.get(node.selector) : undefined;
+      // A mark or page selector keeps the order its matches were resolved in: scope match by scope match.
+      const placed = marked ? markOrder.get(node.selector) : selectedOrder.get(node.selector);
       return placed === undefined
         ? found.toSorted((a, b) => position(a) - position(b))
         : found.toSorted((a, b) => (placed.get(a.ref.id) ?? 0) - (placed.get(b.ref.id) ?? 0));
@@ -698,7 +701,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
             if (node.scope === undefined) {
               if (nested || read.shadowOrder.size === 0 || node.selector.startsWith(MARK)) return part;
               const roots = documentRoots(scope, scopeRoots.get(scope) ?? []);
-              return markOf(locatorOrder(resolveExpression(part, roots, resolveOptions(scope))), scope);
+              return markOf(resolveExpression(part, roots, resolveOptions(scope)), scope);
             }
             if (node.scope.kind === 'query' && node.scope.query.kind === 'displayValue') throw unsupported('a selector cannot be scoped under a display-value query: the page has no element query for a field\'s current value');
             // Scoped, a selector answers from its scope's matches, in the document they are in.
@@ -1033,7 +1036,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
           if (nested || read.shadowOrder.size === 0) return { ...part, left, right };
           const document = documentIn(left) ?? documentIn(right) ?? scope;
           const roots = documentRoots(document, scopeRoots.get(document) ?? []);
-          return markOf(locatorOrder(resolveExpression({ ...part, left, right }, roots, resolveOptions(document))), document);
+          return markOf(resolveExpression({ ...part, left, right }, roots, resolveOptions(document)), document);
         }
       }
     };
