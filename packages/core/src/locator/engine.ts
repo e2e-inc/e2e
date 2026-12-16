@@ -33,6 +33,7 @@ import { abortError, cancelledError, Deadline, MAX_TIMER_MS, pollDelay, pollRead
 import { timestamp } from '../internal/ids.ts';
 import { obj } from '../internal/objects.ts';
 import { targetLabel } from '../cache/trace.ts';
+import { resolveCompoundTarget } from '../run/first-screen-fallback.ts';
 import type { AttemptBudget } from '../run/budget.ts';
 import type { StepEvent } from '../run/steps.ts';
 import type { ScreenPoint } from '../types.ts';
@@ -639,7 +640,12 @@ export class LocatorEngine {
     this.checkAction({ kind: 'focus' });
     this.requireKeyboard('pressSequentially');
     const deadline = this.deadline(timeoutMs);
-    await this.performUntil(expression, { kind: 'focus' }, deadline);
+    const bound = await resolveCompoundTarget(
+      this.session,
+      this.screen,
+      () => this.operationWithin(deadline),
+      () => this.performUntil(expression, { kind: 'focus' }, deadline),
+    );
     const timedOut = (typed: number): TestError =>
       new TestError(
         'ACTION_FAILED',
@@ -653,8 +659,10 @@ export class LocatorEngine {
         if (cut) throw timedOut(index);
       }
       if (deadline.expired()) throw timedOut(index);
+      const { screenId: _screen, ...baseOp } = this.operationWithin(deadline);
+      const op = bound.screenId === undefined ? baseOp : { ...baseOp, screenId: bound.screenId };
       try {
-        await this.session.keyboard.type(chunk, { replace: false }, this.operationWithin(deadline));
+        await bound.session.keyboard.type(chunk, { replace: false }, op);
       } catch (cause) {
         throw translateLocatorError(cause, expression);
       }
