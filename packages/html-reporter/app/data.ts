@@ -50,11 +50,7 @@ export interface ReportModel {
 /** Reads the payload the reporter embedded; undefined when the page was opened unfilled. */
 export function readPayload(): ReportPayload | undefined {
   const embedded = (globalThis as { e2eReportPayload?: unknown }).e2eReportPayload;
-  if (typeof embedded === 'object' && embedded !== null) return embedded as ReportPayload;
-  const text = document.getElementById('e2e-report')?.textContent;
-  if (text === undefined || text === null) return undefined;
-  const value: unknown = JSON.parse(text);
-  return typeof value === 'object' && value !== null ? (value as ReportPayload) : undefined;
+  return typeof embedded === 'object' && embedded !== null ? (embedded as ReportPayload) : undefined;
 }
 
 export function buildModel(payload: ReportPayload): ReportModel {

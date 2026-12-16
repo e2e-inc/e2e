@@ -10,15 +10,13 @@ const REPORT = JSON.parse(
   await readFile(new URL('../../../e2e/schema/fixtures/report-v1.valid.json', import.meta.url), 'utf8'),
 ) as Report;
 
-const TEMPLATE = `<!doctype html><script id="e2e-report" type="application/json">${PAYLOAD_PLACEHOLDER}</script>`;
+const TEMPLATE = `<!doctype html><script id="e2e-app">window.e2eReportPayload=${PAYLOAD_PLACEHOLDER};\n</script>`;
 
 /** The payload the page would parse back out of a filled template. */
 function parsePayload(page: string): ReportPayload {
-  const jsonTag = /<script id="e2e-report" type="application\/json">(.*?)<\/script>/su.exec(page);
-  if (jsonTag?.[1] !== undefined) return JSON.parse(jsonTag[1]) as ReportPayload;
-  const globalAssign = /window\.e2eReportPayload=([^\n]*?);\n/u.exec(page);
-  if (globalAssign?.[1] !== undefined) return JSON.parse(globalAssign[1]) as ReportPayload;
-  throw new Error('no payload script in the page');
+  const match = /window\.e2eReportPayload=([^\n]*?);\n/u.exec(page);
+  if (match?.[1] === undefined) throw new Error('no payload script in the page');
+  return JSON.parse(match[1]) as ReportPayload;
 }
 
 describe('embedPayload', () => {
