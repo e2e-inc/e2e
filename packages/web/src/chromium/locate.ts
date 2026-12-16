@@ -824,7 +824,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
      * The tree lists such a host as a textbox, and a match keeps that role.
      */
     const roleTreeCache = new Map<string, readonly SemanticNode[]>();
-    /** Document roots with observation-only content names replaced by strict accname values for `role` queries (e.g. unlabelled listitem/status/alert). */
+    /** Document roots with `ariaRead` applied for `role` queries: true ARIA roles for editing hosts (including none for bare contenteditable) and strict accname for listitem/status/alert. */
     const roleDocumentRoots = (document: string, roots: readonly SemanticNode[]): readonly SemanticNode[] => {
       if (!roleQueried) return roots;
       const cached = roleTreeCache.get(document);
@@ -832,11 +832,13 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
       const adjust = (node: SemanticNode): SemanticNode => {
         const aria = read.ariaReads.get(node.ref.id);
         const children = node.children?.map(adjust);
-        if (aria !== undefined && aria.role === node.role) {
-          const { name: _oldName, ...rest } = node;
+        if (aria !== undefined) {
+          const { role: _oldRole, name: _oldName, level: _oldLevel, ...rest } = node;
           return {
             ...rest,
+            ...(aria.role === null ? {} : { role: aria.role }),
             ...(aria.name === null ? {} : { name: aria.name }),
+            ...(aria.level === null ? {} : { level: aria.level }),
             ...(children === undefined ? {} : { children }),
           };
         }
@@ -845,24 +847,6 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
       const built = roots.map(adjust);
       roleTreeCache.set(document, built);
       return built;
-    };
-    const withEditingHosts = (query: Extract<LocatorExpression, { kind: 'query' }>, roots: readonly SemanticNode[], found: readonly SemanticNode[], document: string): readonly SemanticNode[] => {
-      const hosts: SemanticNode[] = [];
-      for (const [id, aria] of read.ariaReads) {
-        const node = byId.get(id);
-        if (node === undefined || read.documentOf.get(id) !== document || aria.role === node.role) continue;
-        const { children: _children, name: _name, level: _level, ...rest } = node;
-        hosts.push({ ...rest, role: aria.role, ...(aria.name === null ? {} : { name: aria.name }), ...(aria.level === null ? {} : { level: aria.level }) });
-      }
-      if (hosts.length === 0) return found;
-      const reads = resolveOptions(document);
-      const asTagRole = resolveExpression({ kind: 'query', query: query.query }, hosts, reads).flatMap((host) => byId.get(host.ref.id) ?? []);
-      if (asTagRole.length === 0) return found;
-      // Kept to the query's scope, and to the document's own nodes, as the query itself is.
-      const mark = markOf(asTagRole, document);
-      const placed = resolveExpression(query.scope === undefined ? mark : { ...mark, scope: query.scope }, roots, reads);
-      const all = new Map([...found, ...placed].map((node) => [node.ref.id, node]));
-      return [...all.values()].toSorted((a, b) => position(a) - position(b));
     };
     const scopeRoots = new Map<string, readonly SemanticNode[]>([[main, [read.tree]]]);
     /**
@@ -979,8 +963,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
             const ordered: SemanticNode[] = [];
             for (const each of scopes) {
               const oneScope = { ...part, scope: markOf([each], document) };
-              const raw = restoreOriginal(resolveExpression(oneScope, roots, resolveOptions(document)));
-              const found = roleQueried && part.query.kind === 'role' ? withEditingHosts(oneScope, baseRoots, raw, document) : raw;
+              const found = restoreOriginal(resolveExpression(oneScope, roots, resolveOptions(document)));
               for (const node of locatorOrder(found)) {
                 if (seen.has(node.ref.id)) continue;
                 seen.add(node.ref.id);
@@ -991,8 +974,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
           }
           const query = within === undefined ? part : { ...part, scope: within };
           const found = restoreOriginal(resolveExpression(query, roots, resolveOptions(document)));
-          const resolvedQuery = roleQueried && part.query.kind === 'role' ? withEditingHosts(query, baseRoots, found, document) : found;
-          return markOf(nested ? resolvedQuery : locatorOrder(resolvedQuery), document);
+          return markOf(nested ? found : locatorOrder(found), document);
         }
         case 'filter': {
           const source = await rewrite(part.source, scope, nested);

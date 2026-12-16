@@ -168,7 +168,7 @@ export interface ReadSettings {
  * host as a textbox; Playwright's role selector finds it by its tag's role.
  */
 export interface AriaRead {
-  readonly role: string;
+  readonly role: string | null;
   readonly name: string | null;
   readonly level: number | null;
 }

@@ -14,7 +14,7 @@ import type { AllCandidateFilter, FrameInset, RawNodeData, RawObservation, RawOb
  * reads with, for an engine whose role queries answer from the read.
  */
 interface AriaRead {
-  ariaRead?: { role: string; name: string | null; level: number | null };
+  ariaRead?: { role: string | null; name: string | null; level: number | null };
 }
 
 /**
@@ -2229,8 +2229,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (isMixed(el, node.role)) node.mixed = true;
       if (isEditingHost(el)) {
         const role = ariaRoleOf(el);
-        if (role !== null && role !== node.role) {
-          node.ariaRead = { role, name: reportedName(el, nameAs(el, role, true)), level: levelOf(el, el.tagName.toLowerCase(), role) };
+        if (role !== node.role) {
+          node.ariaRead = {
+            role,
+            name: role === null ? null : reportedName(el, nameAs(el, role, true)),
+            level: role === null ? null : levelOf(el, el.tagName.toLowerCase(), role),
+          };
           return;
         }
       }
@@ -2335,9 +2339,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         switch (current.kind) {
           case 'role': {
             if (!listed) return false;
+            if (isEditingHost(el)) return ariaRoleOf(el) === current.role;
             const implicit = implicitRole(el);
-            // An editing host is a candidate for its tag's role too.
-            if (implicit !== null) return implicit === current.role || (isEditingHost(el) && ariaRoleOf(el) === current.role);
+            if (implicit !== null) return implicit === current.role;
             if (tag === 'iframe') return current.role === 'iframe';
             return current.role === 'box' && isVisibleEmptyBox(el);
           }
