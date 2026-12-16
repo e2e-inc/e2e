@@ -20,7 +20,8 @@ import type { DeviceLease, DeviceProvider, DeviceReleaseContext } from './provid
 import { rollback, unclosedSessions, warmSession, WarmedSessions, withDetail, type SessionClose } from './warm.ts';
 import type { MobileRuntime } from './worker.ts';
 
-const REJECTED_LEASE = 'returned a lease without an id and a daemon baseUrl or JSON client configuration (no `session` or daemon keys)';
+const REJECTED_LEASE =
+  'returned a lease without an id and a daemon baseUrl or JSON client configuration (no `session`, daemon keys, or `coordinateUnit`, which the engine sets from `mobile({ coordinates })`)';
 
 /** Leases, warms, and hands each worker its slot's lease. */
 export async function prepareLeased(runtime: MobileRuntime, provider: DeviceProvider, info: PoolPrepareInfo): Promise<EngineProvisionResult<MobileResource>> {
