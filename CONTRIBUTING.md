@@ -291,6 +291,12 @@ calls (a big launch, `1.0`) opens with `**Release:**` and may be a `minor` or
 `^0.x.y`, which on `0.x` takes patches only, so features as patches reach
 users without a `package.json` edit.
 
+A sibling peer minimum must name a published version or one in the pending
+Changesets release. If raising the minimum drops a supported `0.x` minor,
+give the dependent a `minor` changeset starting with `**Breaking:**`.
+Run `pnpm check:peer-ranges` with release tags available. In a shallow
+checkout, run `git fetch --unshallow --tags` first.
+
 Changes limited to the apps (testbed, web benchmark, mobile benchmark), docs,
 or CI don't need one. Everything under `apps/` is private and skipped entirely
 (`privatePackages: false`), so none gets a version bump, a changelog, or a git
