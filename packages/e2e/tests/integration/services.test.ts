@@ -30,7 +30,6 @@ import type { AgentToolEntry, CommandConfig, E2EConfig, RunEvent, Service } from
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
 import { installFakeLoopModel, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { freePort } from '../helpers/free-port.ts';
-import { commitFiles, initRepo, runGit } from '../helpers/git-repo.ts';
 import { contentsUnder, createProject, listProject, resultByTitle, runExisting, runExistingWithConfigFile, runProject, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
 import type { ScriptedNode } from '../helpers/scripted-scene.ts';
 
@@ -2842,7 +2841,7 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
     expect(eventLines(project)).toEqual(['start alpha', 'start gamma', 'ios sees alpha,gamma', 'stop gamma', 'stop alpha']);
   });
 
-  it('starts neither the services nor the app command of a target with no test to run', async () => {
+  it('starts no service with autoStart: false for a target with no test to run, and still starts its app command without it', async () => {
     const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': seeingTests(['ios']) });
 
     projects.push(project);
@@ -2851,56 +2850,14 @@ test('runs on ios', { targets: ['ios'] }, async () => {});
       config: {
         services: loggedServices(project.dir),
         targets: [
-          { ...commandTarget(() => ({ PORT: '{port}' })), name: 'web', needs: ['beta'] },
+          { ...commandTarget(({ services }) => ({ PORT: '{port}', ALPHA_URL: Object.keys(services).join(',') })), name: 'web', needs: ['beta'] },
           { name: 'ios', engine: createFakeEngine().engine },
         ],
       },
     });
 
     expect(runErrors(outcome)).toEqual([]);
-    expect(eventLines(project)).toEqual(['start alpha', 'ios sees alpha', 'stop alpha']);
-  });
-
-  it('starts the app commands in config order when the run starts the targets in another', async () => {
-    const webPort = await freePort();
-    const iosPort = await freePort();
-    const project = createProject({ 'server.cjs': SERVER, 'tests/a.e2e.ts': seeingTests(['web', 'ios']) });
-
-    projects.push(project);
-
-    // A change on a branch, so the run's filters judge it and rank the tests.
-    initRepo(project.dir);
-    commitFiles(project.dir, { 'src/app.ts': 'export const version = 1;\n' }, 'base');
-    runGit(project.dir, 'checkout', '--quiet', '-b', 'feature');
-    commitFiles(project.dir, { 'src/app.ts': 'export const version = 2;\n' }, 'feature');
-    writeFileSync(path.join(project.dir, '.git', 'info', 'exclude'), '*\n');
-
-    const app = (port: number, name: string) => ({
-      url: `http://127.0.0.1:${port}`,
-      command: { executable: process.execPath, args: ['server.cjs'], shutdownTimeout: 2000, env: { PORT: String(port), ALPHA_URL: name } },
-    });
-
-    const outcome = await runExisting(project, {
-      config: {
-        targets: [
-          { name: 'web', engine: createFakeEngine().engine, app: app(webPort, 'web') },
-          { name: 'ios', engine: createFakeEngine().engine, app: app(iosPort, 'ios') },
-        ],
-        // Ranks the test on ios first, so the run starts the ios target first.
-        filters: [{
-          name: 'ios-first',
-          filter: (tests) => ({
-            exclude: {},
-            relevance: Object.fromEntries(tests.filter((test) => test.titlePath.at(-1) === 'sees the services on ios').map((test) => [test.id, 1])),
-          }),
-        }],
-      },
-      runOptions: { env: { ...process.env, CI: '', GITHUB_ACTIONS: '' }, changedSince: 'main' },
-    });
-
-    expect(runErrors(outcome)).toEqual([]);
-    expect(outcome.report.run.filters).toEqual([{ name: 'ios-first', candidates: 2, excluded: 0 }]);
-    expect(eventLines(project).filter((line) => line.startsWith('app start'))).toEqual([`app start ${webPort} web`, `app start ${iosPort} ios`]);
+    expect(eventLines(project).map((line) => line.replace(/^app start \d+/, 'app start'))).toEqual(['start alpha', 'app start alpha', 'ios sees alpha', 'app stop', 'stop alpha']);
   });
 
   it('starts each service once, in key order, when several targets need it, and stops them in reverse', async () => {

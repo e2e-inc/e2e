@@ -549,7 +549,7 @@ targets: [
 - Listing a service with the default `autoStart: true` is allowed and has no
   runtime effect.
 - If a target is excluded by `--target` or has no tests to run, e2e doesn't
-  start its `needs` services or its [`command`](#command).
+  start its `needs` services for it.
 - If `needs` is typed as `string[]`, TypeScript can't check the service names
   in `defineConfig`, so e2e validates them when loading the config instead.
 - A list spread in on a condition with `as const`, such as
@@ -877,9 +877,6 @@ command: {
   the same values.
 - `startupTimeout` applies to the `env` function and then to the
   [`readyUrl`](#readyurl) probe, the full time each.
-- `e2e run` and `e2e explore` start the command only for targets that have
-  tests to run. If `--target` excludes a target, or all of its tests are
-  filtered out or skipped, its command doesn't start.
 - `shutdownTimeout` is the grace period before force-kill.
 - In `e2e run`, a command that exits after readiness fails the run with `APP_UNREACHABLE` if a dependent target has unfinished work.
   This includes exit code 0 and termination by a signal.

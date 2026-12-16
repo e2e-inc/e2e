@@ -21,6 +21,6 @@ export default defineConfig({
 });
 ```
 
-With `autoStart: false`, `e2e run` and `e2e explore` start the service only when a target running tests lists it in `needs`, and `e2e mcp` starts it only for sessions on those targets. Other targets get `undefined`, and setting `targets` on a test narrows `services` to match. `e2e run` and `e2e explore` also skip starting `app.command`, and skip the engine's `provision`, for targets with no tests to run.
+With `autoStart: false`, `e2e run` and `e2e explore` start the service only when a target running tests lists it in `needs`, and `e2e mcp` starts it only for sessions on those targets. Other targets get `undefined`, and setting `targets` on a test narrows `services` to match.
 
 See [Start a service for some targets](https://e2e.com/docs/services#start-a-service-for-some-targets).

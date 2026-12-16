@@ -1177,18 +1177,16 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 
     // Start configured services before app commands, each as a setup step,
     // because a command's `env` function can read their values. Only a
-    // target with tests to run starts its app command and the services it
-    // needs.
+    // target with tests to run starts the services it needs.
     const serviceStep = (name: string) => ({ kind: 'service' as const, label: `service "${name}"` });
-    // In config order, not the order the plans run in: the first target to
-    // declare an app command starts it, and its URL is the one waited on.
     const activeNames = new Set(plans.filter((plan) => plan.setupUnits.length + plan.fileUnits.length > 0).map((plan) => plan.target.name));
     const activeTargets = targets.filter((target) => activeNames.has(target.name));
+    const started = new Set(neededServices(config.services, activeTargets).map(([name]) => name));
 
     if (hasWork) {
       services = await debug.time('services.start', () =>
         startServices(
-          neededServices(config.services, activeTargets),
+          config.services.filter(([name]) => started.has(name)),
           interrupted,
           forceController.signal,
           {
@@ -1206,10 +1204,12 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 
     // Each target sees the services that start on their own and the ones it
     // needs, never a service only another target needs. Targets that see the
-    // same services share one copy of their values.
+    // same services share one copy of their values. A target with no test to
+    // run still starts its app command, and its `env` function doesn't see
+    // the `autoStart: false` services it needs, since none started for it.
     const views = new Map<string, ServiceView>();
     const serviceView = (target: ResolvedTarget): ServiceView => {
-      const names = neededServices(config.services, [target]).map(([name]) => name);
+      const names = neededServices(config.services, [target]).map(([name]) => name).filter((name) => started.has(name));
       const key = JSON.stringify(names);
       const known = views.get(key);
 
@@ -1237,7 +1237,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         checkAgentTools(agents, view.values);
       }
 
-      processes = await startDeclaredProcesses(activeTargets, config.projectRoot, processHooks, interrupted, debug, { services: (target) => serviceView(target).values });
+      processes = await startDeclaredProcesses(targets, config.projectRoot, processHooks, interrupted, debug, { services: (target) => serviceView(target).values });
     }
 
     // A run cancelled while the app was starting runs no test: the interrupt
@@ -1461,8 +1461,7 @@ async function provisionEngines(
   for (const plan of plans) {
     const { target } = plan;
     const engine = target.engine;
-    // A target with no test to run gets no worker, so nothing is provisioned for it.
-    if (engine.provision === undefined || scope.signal.aborted || plannedSlots(plan, runWorkers) === 0) {
+    if (engine.provision === undefined || scope.signal.aborted) {
       prepared.push(plan);
       continue;
     }
