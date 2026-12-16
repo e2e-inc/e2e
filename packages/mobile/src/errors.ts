@@ -254,13 +254,25 @@ export function isNoSession(cause: unknown): boolean {
   return normalizeAgentDeviceError(cause).code === 'SESSION_NOT_FOUND' || details(cause).reason === NO_SESSION_REASON;
 }
 
+/**
+ * The `UNSUPPORTED_CAPABILITY` of an Android device with no display density
+ * under dp, told apart by its class from the others a screenshot can fail
+ * with, such as a backend that takes none (see `isDensityUnknown`).
+ */
+class DensityUnknownError extends EngineError {}
+
 /** Fails `operation` on an Android device that reports no display density to convert its coordinates to dp with, naming `coordinates: 'px'`. */
 export function densityUnknown(operation: string, cause?: unknown): EngineError {
-  return new EngineError(
+  return new DensityUnknownError(
     'UNSUPPORTED_CAPABILITY',
     `${operation} failed: this Android device reports no display density, so its coordinates can't be converted to density-independent pixels (dp). Use physical pixels on it with mobile({ platform: 'android', coordinates: 'px' })`,
     { retryable: false, cause },
   );
+}
+
+/** Whether `error` is the refusal `densityUnknown` builds. */
+export function isDensityUnknown(error: unknown): boolean {
+  return error instanceof DensityUnknownError;
 }
 
 /** Whether the agent-device client refused a command, unsent, because the daemon doesn't convert Android coordinates to dp. */

@@ -801,6 +801,20 @@ describe('Android coordinates', () => {
     }
   });
 
+  it('observes without pixels on a device whose backend takes no screenshot', async () => {
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', () => screen(1080, 2400, 2.625, []));
+    h.fake.respond('capture.screenshot', () => {
+      throw new AppError('UNSUPPORTED_OPERATION', 'screenshot is not supported by this backend');
+    });
+
+    const snapshot = await h.handle.observe!({ pixels: true }, operation());
+
+    expect(snapshot.pixels).toBeUndefined();
+    expect(snapshot.viewport).toEqual({ width: 411, height: 914 });
+  });
+
   it('fails an observation, a locate, a screenshot, and an observation with pixels as UNSUPPORTED_CAPABILITY that names coordinates: px when agent-device reads no display density', async () => {
     const h = harness({ platform: 'android' });
     await openHandle(h);

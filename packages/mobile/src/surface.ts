@@ -48,7 +48,7 @@ import {
 } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import type { MobileAppDeclaration } from './app.ts';
-import { appNotInstalled, densityUnknown, isAppNotRunning, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
+import { appNotInstalled, densityUnknown, isAppNotRunning, isDensityUnknown, isSnapshotPresentationFailure, isUnreadableCapture, ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING, refusedSwipePath, runCommand, staleOr } from './errors.ts';
 import { pointerInteraction, DEFAULT_LONG_PRESS_MS, MAX_TAP_COUNT } from './actions.ts';
 import { resolveExpression } from './locate.ts';
 import { stopProviderRecording, type ProviderRecording } from './provider-recording.ts';
@@ -2611,9 +2611,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /**
    * Viewport pixels for an observation. Best-effort: a screenshot that cannot
    * be produced, or whose secure fields cannot be masked, costs the observation
-   * its image, not the step, unless the operation's budget ran out or the
-   * device cannot give one at all, such as an Android screenshot under dp
-   * that agent-device read no display density for. A screen
+   * its image, not the step, unless the operation's budget ran out or an
+   * Android screenshot under dp has no display density, which no retry
+   * changes. A screen
    * with a secure field that has no bounds to mask takes none and reports no
    * regions masked, so the harness knows the pixels were withheld, and so does
    * one whose image is not the size of the screen its labelled bounds describe.
@@ -2631,7 +2631,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     try {
       raw = await this.rawScreenshot(operation.signal, capture, budget);
     } catch (cause) {
-      if (cause instanceof EngineError && (cause.code === 'OPERATION_TIMEOUT' || cause.code === 'UNSUPPORTED_CAPABILITY')) throw cause;
+      if ((cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') || isDensityUnknown(cause)) throw cause;
       return undefined;
     }
     const redacted = await redactSecure(raw, secure, this.maskScale(projected, viewport));
