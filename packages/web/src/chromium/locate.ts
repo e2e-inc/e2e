@@ -530,7 +530,7 @@ function validateWebExpression(expression: LocatorExpression): void {
         const states = part.query.states ?? {};
         const requireRole = (attr: string, supported: ReadonlySet<string>): void => {
           if (!supported.has(role)) {
-            const listed = [...supported].sort().map((r) => `"${r}"`).join(', ');
+            const listed = [...supported].toSorted().map((r) => `"${r}"`).join(', ');
             throw new EngineError('ENGINE_FAILURE', `"${attr}" attribute is only supported for roles: ${listed}`, { retryable: false });
           }
         };
@@ -1072,7 +1072,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
                   return resolveExpression(expr, subRoots, opts);
               }
             };
-            const filtered = candidates.filter((candidate) => {
+            const keptCandidates = candidates.filter((candidate) => {
               const regId = idByNode.get(candidate.ref.id);
               const per = regId === undefined ? undefined : table[regId];
               const override = new Map<string, Set<string>>();
@@ -1101,7 +1101,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
               if (hasNotExpr !== undefined && evalBranch(hasNotExpr).length > 0) return false;
               return true;
             });
-            return markOf(filtered, inside);
+            return markOf(keptCandidates, inside);
           }
           return {
             ...rest,
