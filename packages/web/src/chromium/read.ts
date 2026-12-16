@@ -619,20 +619,24 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
     : Promise.resolve(undefined);
   let snapshot: EngineSnapshot;
   try {
-    const { walked, generation } = await readThroughNavigation(page, semanticDeadline, call.signal, async () => {
+    let firstAttempt = true;
+    const { walked, shot } = await readThroughNavigation(page, semanticDeadline, call.signal, async () => {
+      const generation = page.generation;
       const read = await walkFrames({ page, registry, settings, mode: 'tree', enterFrames: true, selectors: [], deadline: semanticDeadline, signal: call.signal }, page.mainFrame, [], MAX_OBSERVED_NODES);
-      return { walked: read, generation: page.generation };
+      let captured = firstAttempt ? await pixels : undefined;
+      // The image and the tree are read apart: a navigation between them would publish one document's refs over another's
+      // pixels. The image is optional, so it is taken once more for the tree's document, and left out if that moved on too.
+      const shouldRetryShot = firstAttempt ? captured !== undefined && captured.generation !== generation : options?.pixels === true;
+      firstAttempt = false;
+      if (shouldRetryShot) {
+        const left = deadline - Date.now();
+        captured = left < MIN_PIXEL_RETRY_MS || page.generation !== generation
+          ? undefined
+          : await capturePixels(page, { ...call, timeoutMs: left }, { fullPage }).catch(() => undefined);
+        if (captured?.generation !== generation) captured = undefined;
+      }
+      return { walked: read, shot: captured };
     });
-    let shot = await pixels;
-    // The image and the tree are read apart: a navigation between them would publish one document's refs over another's
-    // pixels. The image is optional, so it is taken once more for the tree's document, and left out if that moved on too.
-    if (shot !== undefined && shot.generation !== generation) {
-      const left = deadline - Date.now();
-      shot = left < MIN_PIXEL_RETRY_MS || page.generation !== generation
-        ? undefined
-        : await capturePixels(page, { ...call, timeoutMs: left }, { fullPage }).catch(() => undefined);
-      if (shot?.generation !== generation) shot = undefined;
-    }
     if (call.signal.aborted) throw callAborted(call.signal, 'observe');
     registry.publish(capture, walked.homes);
     snapshot = {
