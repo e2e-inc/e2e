@@ -42,7 +42,12 @@ export function maskOptions(masks: readonly Locator[]): Partial<{ mask: Locator[
   return masks.length === 0 ? {} : { mask: [...masks], maskColor: MASK_COLOR };
 }
 
-/** How far the page is scrolled in CSS pixels, and its device-pixel ratio. */
+/** How far the page is scrolled, in CSS pixels. */
+function pageScroll(page: Page): Promise<{ x: number; y: number }> {
+  return page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
+}
+
+/** How far the page is scrolled in CSS pixels, and its device-pixel ratio when the engine has no configured factor (e.g. `viewport: null`). */
 function pageGeometry(page: Page): Promise<{ x: number; y: number; dpr: number }> {
   return page.evaluate(() => ({
     x: window.scrollX,
@@ -74,7 +79,11 @@ export interface PixelCapture {
 export async function capturePixels(
   page: Page,
   operation: EngineCall,
-  { fullPage = false, scale = 'css' }: { readonly fullPage?: boolean; readonly scale?: ScreenshotScale } = {},
+  {
+    fullPage = false,
+    scale = 'css',
+    deviceScaleFactor,
+  }: { readonly fullPage?: boolean; readonly scale?: ScreenshotScale; readonly deviceScaleFactor?: number | undefined } = {},
 ): Promise<PixelCapture> {
   const deadline = Date.now() + operation.timeoutMs;
   const scope = new CaptureScope(deadline, operation.signal);
@@ -83,7 +92,12 @@ export async function capturePixels(
     // A frame that detaches mid-sweep contributes nothing to the count, which can
     // only push the observation toward withholding the image.
     const counts = await scope.read(() => Promise.allSettled(masks.map((mask) => mask.count())));
-    const geometry = fullPage ? await scope.read(() => pageGeometry(page)) : undefined;
+    // Prefer the engine's configured deviceScaleFactor so page JS cannot spoof mask/crop density.
+    const fullPageState = !fullPage
+      ? undefined
+      : scale === 'device' && deviceScaleFactor === undefined
+        ? await scope.read(() => pageGeometry(page))
+        : { ...(await scope.read(() => pageScroll(page))), dpr: scale === 'device' ? (deviceScaleFactor ?? 1) : 1 };
     // The adopted stylesheet hides the caret where Playwright's own option would write an inline style a hydrating framework flags.
     const image = await scope.read(() => withHiddenCaret(page, () => page.screenshot({
       type: 'png',
@@ -101,7 +115,7 @@ export async function capturePixels(
       pixels: {
         data: new Uint8Array(image),
         mediaType: 'image/png',
-        ...(geometry === undefined ? {} : { scale: scale === 'device' ? geometry.dpr : 1, scroll: { x: geometry.x, y: geometry.y } }),
+        ...(fullPageState === undefined ? {} : { scale: fullPageState.dpr, scroll: { x: fullPageState.x, y: fullPageState.y } }),
       },
       maskedRegionCount: counts.reduce((total, count) => total + (count.status === 'fulfilled' ? count.value : 0), 0),
       maskingProven: masks.length > 0 && counts.every((count) => count.status === 'fulfilled'),

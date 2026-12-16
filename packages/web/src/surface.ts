@@ -1126,7 +1126,10 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
     const { refs, page } = tab;
     const capture = refs.beginCapture();
     const captured = await captureObservation(page, refs, {
-      testIdAttribute: this.testIdAttribute, site: this.worker.app.site, base64Transfer: prefersBase64Transfer(this.browserName),
+      testIdAttribute: this.testIdAttribute,
+      site: this.worker.app.site,
+      base64Transfer: prefersBase64Transfer(this.browserName),
+      deviceScaleFactor: this.worker.settings.viewport === null ? undefined : (this.worker.settings.deviceScaleFactor ?? 1),
     }, operation, options);
     const { snapshot, generation } = captured;
     try {
