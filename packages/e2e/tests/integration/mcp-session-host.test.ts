@@ -416,7 +416,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     const opened = await mixed.open({ engine: { package: '@acme/kiosk', options: { lane: 2 } }, app: FAKE_APP });
     const { text } = opened;
     const firstEngine = sessionId(opened);
-    expect(text).toContain('), headless; no config file: one target on @acme/kiosk, every other setting at its default.');
+    expect(text).toContain('), headless; ad-hoc engine session (no config file loaded): one target on @acme/kiosk, every other setting at its default.');
     expect(text).toContain(`App: ${FAKE_APP.url}/`);
     expect(asked).toEqual([{ package: '@acme/kiosk', options: { lane: 2 }, app: FAKE_APP }]);
 
