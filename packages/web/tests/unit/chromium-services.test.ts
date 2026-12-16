@@ -1029,7 +1029,8 @@ echo libvpx-vp9
         cookies: [], origins: [{ origin: 'invalid-private-value', localStorage: [] }],
       }, router)).rejects.toMatchObject({ code: 'SESSION_INVALID', message: 'the browser rejected the saved storage state' });
       const state = { cookies: [], origins: [{ origin: app.origin, localStorage: [], opfs: [{}] }] };
-      expect(() => parseStorageState(JSON.stringify({ format: 'playwright-storage-state', version: 1, state }))).toThrow('not a storage-state object');
+      expect(() => parseStorageState(JSON.stringify({ format: 'playwright-storage-state', version: 1, state }), { allowOpfs: false })).toThrow('not a storage-state object');
+      expect(() => parseStorageState(JSON.stringify({ format: 'playwright-storage-state', version: 1, state }))).not.toThrow();
     } finally {
       await browser.close();
     }
