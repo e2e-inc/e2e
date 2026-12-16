@@ -12,9 +12,13 @@ interface Rgba {
 
 /**
  * How rectangles in logical points map to image pixels: by the image's width
- * over `pointWidth`, or by `density` on an image of `screen` at that density.
+ * over `pointWidth`, by `density` on an image of `screen` at that density, or
+ * as they are on an image at least the size of the `physical` screen.
  */
-type PointScale = { readonly pointWidth?: number | undefined } | { readonly density: number; readonly screen: ViewportSize | undefined };
+export type PointScale =
+  | { readonly pointWidth?: number | undefined }
+  | { readonly density: number; readonly screen: ViewportSize | undefined }
+  | { readonly physical: ViewportSize | undefined };
 
 /**
  * Paints each rectangle opaque black, rounding outward and clipping to the
@@ -24,7 +28,10 @@ type PointScale = { readonly pointWidth?: number | undefined } | { readonly dens
  * `screen`'s width in whole pixels and at least its height, else it is
  * `size-mismatch`: the width proves the image is at that density, with the
  * screen at its top left, which the placement takes for granted. Rows below
- * the screen are a system bar the window leaves out.
+ * the screen are a system bar the window leaves out. Rectangles in the
+ * `physical` screen's pixels are already the image's, wherever a system bar
+ * puts the screen in it, and an image smaller than that screen is
+ * `size-mismatch`.
  */
 export async function maskPng(bytes: Uint8Array, rects: readonly Rect[], scale: PointScale = {}): Promise<Uint8Array | 'size-mismatch'> {
   if (rects.length === 0) return bytes;
@@ -34,6 +41,9 @@ export async function maskPng(bytes: Uint8Array, rects: readonly Rect[], scale: 
     const { density, screen } = scale;
     if (screen === undefined || Math.round(screen.width * density) !== image.width || image.height < Math.round(screen.height * density)) return 'size-mismatch';
     factor = density;
+  } else if ('physical' in scale) {
+    const { physical } = scale;
+    if (physical === undefined || image.width < physical.width || image.height < physical.height) return 'size-mismatch';
   } else if (scale.pointWidth !== undefined && Number.isFinite(scale.pointWidth) && scale.pointWidth > 0) {
     factor = image.width / scale.pointWidth;
   }

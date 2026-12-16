@@ -825,6 +825,33 @@ describe('Android coordinates', () => {
     await expect(h.handle.observe!({ pixels: true }, operation())).rejects.toMatchObject(refused);
   });
 
+  it('masks a secure field at its own pixels with coordinates: px on a landscape window beside a side navigation bar, at a pixel scale of 1', async () => {
+    const h = harness({ platform: 'android', coordinates: 'px' });
+    // The whole display is 2400x1080; the window starts right of a 126 pixel bar on the left.
+    screenshotOf(h, 2400, 1080);
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 126, y: 0, width: 2274, height: 1080 } },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: true, rect: { x: 600, y: 500, width: 800, height: 100 } },
+      ],
+      viewport: { width: 2274, height: 1080 },
+      appBundleId: ANDROID_APP_PACKAGE,
+    }));
+
+    const snapshot = await h.handle.observe!({ pixels: true }, operation());
+    const written = decodePng(new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer()));
+
+    expect(snapshot.maskedRegionCount).toBe(1);
+    expect(snapshot.pixels!.scale).toBe(1);
+    for (const image of [decodePng(snapshot.pixels!.data), written]) {
+      expect(pixelAt(image, 600, 500)).toEqual([0, 0, 0]);
+      expect(pixelAt(image, 1399, 599)).toEqual([0, 0, 0]);
+      expect(pixelAt(image, 1000, 490)).toEqual([255, 255, 255]);
+      expect(pixelAt(image, 1450, 550)).toEqual([255, 255, 255]);
+    }
+  });
+
   it('keeps physical pixel bounds and viewport with coordinates: px, sends points as given, and masks secure fields', async () => {
     const h = harness({ platform: 'android', coordinates: 'px' });
     screenshotOf(h, 1080, 2400);

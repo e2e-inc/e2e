@@ -69,7 +69,7 @@ import {
 import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
-import { maskPng } from './png.ts';
+import { maskPng, type PointScale } from './png.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature } from './scroll-to.ts';
 import { deviceKey, deviceLabel, deviceSelection, pinnedApp, type DeviceSelection, type MobileResource, type SlotBinding } from './bindings.ts';
 import { assertAppId, linkLabel } from './links.ts';
@@ -2585,7 +2585,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
     }
     const data = await this.rawScreenshot(operation.signal, {}, budget);
-    const masked = await redactSecure(data, secure, projected, this.knownViewport);
+    const masked = await redactSecure(data, secure, this.maskScale(projected, this.knownViewport));
     if (masked === undefined) {
       throw new EngineError('ENGINE_FAILURE', 'the screenshot could not be read to mask the secure fields on screen; screenshot withheld', {
         retryable: false,
@@ -2625,18 +2625,31 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (cause instanceof EngineError && (cause.code === 'OPERATION_TIMEOUT' || cause.code === 'UNSUPPORTED_CAPABILITY')) throw cause;
       return undefined;
     }
-    const redacted = await redactSecure(raw, secure, projected, viewport);
+    const redacted = await redactSecure(raw, secure, this.maskScale(projected, viewport));
     // Masking runs off the event loop; a capture cancelled meanwhile is not returned.
     if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
     if (redacted === undefined) return undefined;
     if (redacted === 'size-mismatch') return { masked: 0 };
-    // An Android capture in dp is at the density agent-device divided by,
-    // whatever the viewport measures: a window beside a side navigation bar
-    // is narrower than the whole-display image.
+    // An Android capture is at the density agent-device divided by under dp,
+    // and at 1 in physical pixels, whatever the viewport measures: a window
+    // beside a side navigation bar is narrower than the whole-display image.
+    const scale = this.options.coordinates === 'px' ? 1 : projected.density;
     return {
-      pixels: { data: redacted.data, mediaType: 'image/png', ...(projected.density === undefined ? {} : { scale: projected.density }) },
+      pixels: { data: redacted.data, mediaType: 'image/png', ...(scale === undefined ? {} : { scale }) },
       masked: redacted.masked,
     };
+  }
+
+  /**
+   * How `redactSecure` places secure bounds on a screenshot: as they are on
+   * Android under `coordinates: 'px'`, at the capture's density under dp
+   * (checked against the capture's own viewport, not `viewport`), and by the
+   * image's width over `viewport`'s otherwise.
+   */
+  private maskScale(projected: ProjectedScreen, viewport: ViewportSize | undefined): PointScale {
+    if (this.options.coordinates === 'px') return { physical: projected.viewport };
+    if (projected.density === undefined) return { pointWidth: viewport?.width };
+    return { density: projected.density, screen: projected.viewport };
   }
 }
 
@@ -2665,27 +2678,21 @@ function secureBounds(projected: ProjectedSnapshot): readonly Rect[] | undefined
 }
 
 /**
- * Paints the secure bounds black on a screenshot of the same screen.
- * Returns the masked bytes and how many regions were covered, or undefined
- * when the image cannot be read or edited: the caller then withholds the
- * image rather than ship one it could not prove redacted. Bounds are in
- * logical points; the image may be at device scale.
- *
- * On an Android capture in dp they are scaled by its
- * `density`, back to physical pixels (see `densityOf`), and checked
- * against the capture's own viewport, not the one passed in: an image not
- * that screen at that density is `size-mismatch` (see `maskPng`).
+ * Paints the secure bounds black on a screenshot of the same screen, placed
+ * by `scale`. Returns the masked bytes and how many regions were covered,
+ * or undefined when the image cannot be read or edited: the caller then
+ * withholds the image rather than ship one it could not prove redacted. An
+ * image that is not the screen `scale` names is `size-mismatch` (see
+ * `maskPng`).
  */
 async function redactSecure(
   data: Uint8Array,
   secure: readonly Rect[],
-  screen: ProjectedScreen,
-  viewport: ViewportSize | undefined,
+  scale: PointScale,
 ): Promise<{ data: Uint8Array; masked: number } | 'size-mismatch' | undefined> {
   if (secure.length === 0) return { data, masked: 0 };
-  const { density } = screen;
   try {
-    const masked = await maskPng(data, secure, density === undefined ? { pointWidth: viewport?.width } : { density, screen: screen.viewport });
+    const masked = await maskPng(data, secure, scale);
     return masked === 'size-mismatch' ? masked : { data: masked, masked: secure.length };
   } catch {
     return undefined;
