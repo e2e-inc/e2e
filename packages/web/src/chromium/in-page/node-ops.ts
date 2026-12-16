@@ -1318,7 +1318,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           current = '';
           between = ' ';
         }
-        if (between !== undefined && char.trim() !== '') between = char;
+        if (between !== undefined && char.trim() !== '') {
+          if (between !== ' ') throw new Error(`Invalid selector ${JSON.stringify(item)}`);
+          between = char;
+        }
         continue;
       }
       if (current === '' && between !== undefined) {
@@ -1339,6 +1342,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       else if (char === ')' || char === ']') depth -= 1;
     }
     if (current !== '') compounds.push(current);
+    else if (between !== undefined && between !== ' ') throw new Error(`Invalid selector ${JSON.stringify(item)}`);
+    if (compounds.length === 0) throw new Error(`Invalid selector ${JSON.stringify(item)}`);
     return { compounds, combinators };
   };
   const parentOf = (element: Element): Element | null => {
@@ -1529,7 +1534,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   type PwPseudo =
     | { readonly kind: 'visible' }
     | { readonly kind: 'has-text' | 'text' | 'text-is' | 'text-matches'; readonly test: (el: Element) => boolean }
-    | { readonly kind: 'has' | 'not' | 'is'; readonly arg: string }
+    | { readonly kind: 'has' | 'not' | 'is' | 'light'; readonly arg: string }
     | { readonly kind: 'nth-match'; readonly arg: string; readonly index: number }
     | { readonly kind: LayoutKind; readonly arg: string; readonly maxDistance: number | undefined };
   const readBalancedParen = (source: string, openIndex: number): number => {
@@ -1594,14 +1599,20 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           index += 7;
           continue;
         }
-        const fnMatch = /^:(has-text|text-is|text-matches|text|has|not|is|where|nth-match|left-of|right-of|above|below|near)\(/.exec(compound.slice(index));
+        const fnMatch = /^:(has-text|text-is|text-matches|text|has|not|is|where|light|nth-match|left-of|right-of|above|below|near)\(/.exec(compound.slice(index));
         if (fnMatch !== null) {
-          const kind = fnMatch[1] as 'has-text' | 'text' | 'text-is' | 'text-matches' | 'has' | 'not' | 'is' | 'where' | 'nth-match' | LayoutKind;
+          const kind = fnMatch[1] as 'has-text' | 'text' | 'text-is' | 'text-matches' | 'has' | 'not' | 'is' | 'where' | 'light' | 'nth-match' | LayoutKind;
           const end = readBalancedParen(compound, index + fnMatch[0].length - 1);
           if (end === -1) throw new Error(`Unterminated :${kind}() in selector ${JSON.stringify(compound)}`);
           const arg = compound.slice(index + fnMatch[0].length, end - 1);
           if (kind === 'has-text' || kind === 'text' || kind === 'text-is' || kind === 'text-matches') {
             pseudos.push({ kind, test: makeTextTest(arg, kind) });
+            index = end - 1;
+            continue;
+          }
+          if (kind === 'light') {
+            if (arg.trim() === '') throw new Error(`Invalid :light() selector ${JSON.stringify(compound)}`);
+            pseudos.push({ kind: 'light', arg });
             index = end - 1;
             continue;
           }
@@ -1653,7 +1664,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   ): boolean => {
     const items = split(listText, (index) => (listText[index] === ',' ? 1 : 0)).map((item) => {
       const trimmedItem = item.trim();
-      if (trimmedItem === '' || /[>+~]$/.test(trimmedItem)) throw new Error(`Invalid selector ${JSON.stringify(listText)}`);
+      if (trimmedItem === '') throw new Error(`Invalid selector ${JSON.stringify(listText)}`);
       const raw = complex(trimmedItem);
       const compounds = raw.compounds.map(parseCompound);
       for (const parsed of compounds) {
@@ -1673,6 +1684,19 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       anchorCache.set(cacheKey, cached);
     }
     return cached;
+  };
+  const nthMatchCache = new WeakMap<QueryRoot, Map<string, Element | null>>();
+  const nthMatchPick = (queryRoot: QueryRoot, innerSelector: string, index: number, light: boolean): Element | null => {
+    let byKey = nthMatchCache.get(queryRoot);
+    if (byKey === undefined) {
+      byKey = new Map();
+      nthMatchCache.set(queryRoot, byKey);
+    }
+    const key = `${light ? 'L' : 'D'}:${index}:${innerSelector}`;
+    if (byKey.has(key)) return byKey.get(key)!;
+    const picked = css(queryRoot, innerSelector, light)[index - 1] ?? null;
+    byKey.set(key, picked);
+    return picked;
   };
   /** One compound against one element; `:scope` is the element searched from, as a scoped query reads it. */
   const matchesCompound = (
@@ -1702,8 +1726,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         if (matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, light)) return false;
       } else if (pseudo.kind === 'is') {
         if (!matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, light)) return false;
+      } else if (pseudo.kind === 'light') {
+        if (!matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, true)) return false;
       } else if (pseudo.kind === 'nth-match') {
-        if (!matchesSelectorList(element, pseudo.arg, scope, limit, allowLimit, queryRoot, light)) return false;
+        if (element !== nthMatchPick(queryRoot, pseudo.arg, pseudo.index, light)) return false;
       } else if (pseudo.kind === 'left-of' || pseudo.kind === 'right-of' || pseudo.kind === 'above' || pseudo.kind === 'below' || pseudo.kind === 'near') {
         if (layoutScore(pseudo.kind, element, layoutAnchors(pseudo.arg, light), pseudo.maxDistance) === undefined) return false;
       }
@@ -1788,7 +1814,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     }
     const items = split(text, (index) => (text[index] === ',' ? 1 : 0)).map((item) => {
       let trimmedItem = item.trim();
-      if (trimmedItem === '' || /[>+~]$/.test(trimmedItem)) throw new Error(`Invalid selector ${JSON.stringify(text)}`);
+      if (trimmedItem === '') throw new Error(`Invalid selector ${JSON.stringify(text)}`);
       let leadingSibling = false;
       if (/^[>+~]/.test(trimmedItem)) {
         if (trimmedItem[0] === '+' || trimmedItem[0] === '~') leadingSibling = true;
@@ -1802,10 +1828,14 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         // Validate the native CSS portion through the browser's own parser.
         document.createDocumentFragment().querySelector(replaceScopePseudo(parsed.css));
       }
-      return { compounds, combinators: raw.combinators, scoped: hasScopePseudo(trimmedItem), leadingSibling };
+      const terminal = compounds.at(-1)!;
+      const terminalLight = !light && terminal.css === '*'
+        && terminal.pseudos.find((p) => p.kind === 'is' || p.kind === 'light' || p.kind === 'nth-match')?.kind === 'light';
+      return { compounds, combinators: raw.combinators, scoped: hasScopePseudo(trimmedItem), leadingSibling, terminalLight };
     });
     const scoped = items.some((item) => item.scoped);
     const isElementScope = scope.nodeType === 1;
+    const scopeRootNode = isElementScope ? (scope as Element).getRootNode() : scope;
     const from = isElementScope ? (scope as Element) : ((scope as Partial<Document>).documentElement ?? null);
     // Playwright climbs from `:scope` through a shadow root's host, which a closed root does not give back: nothing matches there.
     if (scoped && from !== null && from.getRootNode().nodeType === 11 && (from.getRootNode() as ShadowRoot).mode === 'closed') return [];
@@ -1832,6 +1862,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const fromSibling = siblingCandidates.has(element);
       return items.some((item) => {
         if (fromSibling && !item.leadingSibling) return false;
+        if (item.terminalLight && element.getRootNode() !== scopeRootNode) return false;
         return matchesFrom(element, item.compounds, item.combinators, item.compounds.length - 1, from, limit, item.scoped, scope, light);
       });
     });
@@ -1848,13 +1879,6 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         return total;
       };
       ordered = matched.map((el, at) => ({ el, score: scoreOf(el), at })).toSorted((a, b) => a.score - b.score || a.at - b.at).map(({ el }) => el);
-    }
-    const nthMatchPseudo = items.length === 1
-      ? items[0]!.compounds.at(-1)!.pseudos.find((p): p is Extract<PwPseudo, { readonly kind: 'nth-match' }> => p.kind === 'nth-match')
-      : undefined;
-    if (nthMatchPseudo !== undefined) {
-      const picked = ordered[nthMatchPseudo.index - 1];
-      return picked === undefined ? [] : [picked];
     }
     return ordered;
   };
@@ -1880,6 +1904,23 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     let wantedDisabled: boolean | undefined;
     let wantedLevel: number | undefined;
     let includeHidden = false;
+    const CHECKED_ROLES = new Set(['checkbox', 'menuitemcheckbox', 'option', 'radio', 'switch', 'menuitemradio', 'treeitem']);
+    const PRESSED_ROLES = new Set(['button']);
+    const SELECTED_ROLES = new Set(['gridcell', 'option', 'row', 'tab', 'rowheader', 'columnheader', 'treeitem']);
+    const EXPANDED_ROLES = new Set([
+      'application', 'button', 'checkbox', 'combobox', 'gridcell', 'link', 'listbox', 'menuitem',
+      'row', 'rowheader', 'tab', 'treeitem', 'columnheader', 'menuitemcheckbox', 'menuitemradio', 'switch',
+    ]);
+    const LEVEL_ROLES = new Set(['heading', 'listitem', 'row', 'treeitem']);
+    const requireAttrRole = (attrName: string, supported: ReadonlySet<string>): void => {
+      if (!supported.has(wantedRole)) {
+        const listed = [...supported].toSorted().map((r) => `"${r}"`).join(', ');
+        throw new Error(`"${attrName}" attribute is only supported for roles: ${listed}`);
+      }
+    };
+    const requireEqOp = (attrName: string, hasVal: boolean, operator: string): void => {
+      if (hasVal && operator !== '=') throw new Error(`"${attrName}" does not support "${operator}" matcher`);
+    };
     while (cursor < trimmed.length) {
       while (cursor < trimmed.length && /\s/.test(trimmed[cursor]!)) cursor += 1;
       if (cursor >= trimmed.length) break;
@@ -1991,27 +2032,39 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           descTest = compileTextAttr();
           break;
         case 'checked':
+          requireAttrRole(attr, CHECKED_ROLES);
+          requireEqOp(attr, hasValue, op);
           wantedChecked = parseTri(rawVal);
           break;
         case 'pressed':
+          requireAttrRole(attr, PRESSED_ROLES);
+          requireEqOp(attr, hasValue, op);
           wantedPressed = parseTri(rawVal);
           break;
         case 'selected':
+          requireAttrRole(attr, SELECTED_ROLES);
+          requireEqOp(attr, hasValue, op);
           wantedSelected = parseBool(rawVal);
           break;
         case 'expanded':
+          requireAttrRole(attr, EXPANDED_ROLES);
+          requireEqOp(attr, hasValue, op);
           wantedExpanded = parseBool(rawVal);
           break;
         case 'disabled':
+          requireEqOp(attr, hasValue, op);
           wantedDisabled = parseBool(rawVal);
           break;
         case 'level': {
+          requireAttrRole(attr, LEVEL_ROLES);
+          if (!hasValue || op !== '=') throw new Error('"level" attribute must be compared to a number');
           const parsedLevel = Number(rawVal);
           if (!Number.isInteger(parsedLevel) || parsedLevel < 1) throw new Error(`Invalid [level=${rawVal}] in role selector`);
           wantedLevel = parsedLevel;
           break;
         }
         case 'include-hidden':
+          requireEqOp(attr, hasValue, op);
           includeHidden = parseBool(rawVal);
           break;
         default:
