@@ -646,6 +646,7 @@ describe('CdpPage regressions on real Chromium', () => {
 
   it('carries the files of a browser on another machine in the call, never as paths', async () => {
     const own = await tab('/upload');
+    const directory = mkdtempSync(path.join(os.tmpdir(), 'e2e-upload-'));
     try {
       const methods: string[] = [];
       const send = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
@@ -653,7 +654,7 @@ describe('CdpPage regressions on real Chromium', () => {
         methods.push(method);
         return send(method, params);
       }) as typeof own.session.send;
-      const file = path.join(mkdtempSync(path.join(os.tmpdir(), 'e2e-upload-')), 'notes.txt');
+      const file = path.join(directory, 'notes.txt');
       writeFileSync(file, 'carried');
       await performOnNode(own, registry, (await onlyNode(own, '#u')).ref, { kind: 'setInputFiles', paths: [file] }, call(), { remote: true });
       expect(await own.evaluateMainWorld<string[]>(own.mainFrame, `(async () => { const [file] = document.querySelector('#u').files; return [file.name, file.type, await file.text()]; })()`)).toEqual(['notes.txt', 'text/plain', 'carried']);
@@ -661,6 +662,7 @@ describe('CdpPage regressions on real Chromium', () => {
       expect(methods).not.toContain('DOM.setFileInputFiles');
       await expect(performOnNode(own, registry, (await onlyNode(own, '#u')).ref, { kind: 'setInputFiles', paths: ['/no/such/file'] }, call(), { remote: true })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     } finally {
+      rmSync(directory, { recursive: true, force: true });
       await own.close();
     }
   });
