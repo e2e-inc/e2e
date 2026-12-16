@@ -517,7 +517,7 @@ it('keeps numeric client names separate from the main video segments', async () 
     'tests/numeric.e2e.ts': `import { test } from 'e2e';
 
 test('numeric names', async ({ launch }) => {
-  for (const name of ['001', '002', '1000', '01']) {
+  for (const name of ['001', '002', '1000', '01', 'a001', '001a']) {
     await using client = await launch({ name });
   }
 });
@@ -529,6 +529,7 @@ test('numeric names', async ({ launch }) => {
     const videos = result.attempts[0]!.artifacts.filter((artifact) => artifact.kind === 'video');
     expect(videos.map((video) => [video.actor, path.basename(video.path!)])).toEqual([
       [undefined, '001.webm'], ['001', '~001.webm'], ['002', '~002.webm'], ['1000', '~1000.webm'], ['01', '01.webm'],
+      ['a001', 'a001.webm'], ['001a', '001a.webm'],
     ]);
     for (const video of videos) expect(existsSync(path.join(project.dir, '.e2e', 'results', video.path!))).toBe(true);
   } finally {
