@@ -92,12 +92,13 @@ const MIME: Record<string, string> = {
   '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 };
 
-/** Decodes inline `postData` or complete base64 `postDataEntries` (multipart FormData / Blob) as UTF-8 text. */
+/** Decodes complete base64 `postDataEntries` with UTF-8 replacement (matching Playwright) or falls back to inline `postData`. */
 function postDataOf(request: Protocol.Network.Request): string | undefined {
-  if (request.postData !== undefined) return request.postData;
   const entries = request.postDataEntries;
-  if (entries === undefined || entries.length === 0 || !entries.every((entry) => entry.bytes !== undefined)) return undefined;
-  return Buffer.concat(entries.map((entry) => Buffer.from(entry.bytes!, 'base64'))).toString('utf8');
+  if (entries !== undefined && entries.length > 0 && entries.every((entry) => entry.bytes !== undefined)) {
+    return new TextDecoder('utf-8').decode(Buffer.concat(entries.map((entry) => Buffer.from(entry.bytes!, 'base64'))));
+  }
+  return request.postData;
 }
 
 /** Converts a request to the public view before any route overrides apply. */
@@ -415,7 +416,7 @@ export class CdpNetworkManager {
     };
     state.off.push(
       session.on('Network.requestWillBeSent', ({ requestId, request, redirectResponse, initiator }) => {
-        if (initiator.type === 'preflight' && this.routes.length) return;
+        if (initiator.type === 'preflight') return;
         const previous = state.requests.get(requestId);
         if (previous && redirectResponse) {
           announce(previous);
