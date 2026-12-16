@@ -17,11 +17,11 @@ import {
   type TextPattern,
 } from '@e2e-dev/core/engine';
 import type { AllCandidateFilter } from '@e2e-dev/dom';
-import { CLOSED_SHADOW_ROOTS_KEY, REGISTRY_KEY } from '@e2e-dev/dom';
+import { REGISTRY_KEY } from '@e2e-dev/dom';
 import { stale, unsupported } from './errors.ts';
 import { querySelectorAllDeep, queryXPath } from './in-page/node-ops.ts';
 import type { CdpPage } from './page.ts';
-import { readDocument, readThroughNavigation, ROOT_NODE_ID, walkFrames, type CdpRefRegistry, type ReadSettings, type RefHome, type WalkStep } from './read.ts';
+import { readDocument, readThroughNavigation, ROOT_NODE_ID, walkFrames, type CdpRefRegistry, type PageTextPattern, type ReadSettings, type RefHome, type WalkStep } from './read.ts';
 
 /** The most elements one locate reads, across its documents. */
 const MAX_LOCATE_NODES = 50_000;
@@ -59,15 +59,11 @@ function selectorNode(selector: string): CustomLocatorExpression {
 }
 
 /** The pattern a text filter or text query matches, as the page reads it. */
-function pagePattern(pattern: TextPattern, exact = false, innermost = false): PagePattern {
+function pagePattern(pattern: TextPattern, exact = false, innermost = false): PageTextPattern {
   return pattern.kind === 'regexp'
     ? { kind: 'regexp', source: pattern.source, flags: pattern.flags, innermost }
     : { kind: 'string', value: pattern.value, exact, innermost };
 }
-
-type PagePattern =
-  | { readonly kind: 'regexp'; readonly source: string; readonly flags: string; readonly innermost: boolean }
-  | { readonly kind: 'string'; readonly value: string; readonly exact: boolean; readonly innermost: boolean };
 
 /** The expressions directly inside a part: a frame's source or a selector's scope, a query's scope, a filter's source and `has` locators, an index's source, a union's sides. */
 function partsOf(expression: LocatorExpression): readonly LocatorExpression[] {
@@ -103,8 +99,8 @@ function webNodesOf(expression: LocatorExpression): WebNode[] {
  * the expression, by its key: each is read from the page's DOM text content
  * before the expression resolves.
  */
-function textPatternsOf(expression: LocatorExpression): Map<string, PagePattern> {
-  const patterns = new Map<string, PagePattern>();
+function textPatternsOf(expression: LocatorExpression): Map<string, PageTextPattern> {
+  const patterns = new Map<string, PageTextPattern>();
   for (const part of allParts(expression)) {
     if (part.kind === 'filter') {
       for (const pattern of [part.hasText, part.hasNotText]) {
@@ -230,140 +226,6 @@ function needsCandidateScope(selector: string): boolean {
   }
   return false;
 }
-
-/**
- * Page-side: for each pattern, the ids the read stamped on every element
- * whose text matches it, as Playwright's `hasText` reads an element's text:
- * its text nodes and its descendants' in tree order, an open shadow root's
- * after its light children, a button input's value, nothing from a script,
- * a style, or the head. A closed root's text does not count toward its host,
- * though elements inside one are read. A RegExp tests the text as it is; a
- * string is a case-insensitive substring of the whitespace-normalized text.
- */
-const TEXT_MATCH = `function (patterns) {
-  const REF_KEY = Symbol.for('e2e.observation.ref');
-  const closedRoots = globalThis[Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)})];
-  const normalize = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
-  const texts = new Map();
-  const textOf = (root) => {
-    let full = texts.get(root);
-    if (full !== undefined) return full;
-    full = '';
-    const name = root.nodeName;
-    const head = root.ownerDocument.head;
-    if (name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(root))) {
-      texts.set(root, full);
-      return full;
-    }
-    if (name === 'INPUT' && (root.type === 'submit' || root.type === 'button' || root.type === 'reset')) {
-      full = root.value;
-    } else {
-      for (let child = root.firstChild; child !== null; child = child.nextSibling) {
-        if (child.nodeType === 3) full += child.nodeValue || '';
-        else if (child.nodeType === 1) full += textOf(child);
-      }
-      if (root.shadowRoot) full += textOf(root.shadowRoot);
-    }
-    texts.set(root, full);
-    return full;
-  };
-  const tests = patterns.map((pattern) => {
-    if (pattern.kind === 'regexp') {
-      const re = new RegExp(pattern.source, pattern.flags);
-      return (full) => {
-        re.lastIndex = 0;
-        return re.test(full);
-      };
-    }
-    if (pattern.exact) {
-      const needle = normalize(pattern.value);
-      return (full) => normalize(full) === needle;
-    }
-    const needle = normalize(pattern.value).toLowerCase();
-    return (full) => normalize(full).toLowerCase().includes(needle);
-  });
-  const skipForText = (element) => {
-    const name = element.nodeName;
-    const head = element.ownerDocument.head;
-    return name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(element));
-  };
-  const found = patterns.map(() => []);
-  const hasAnyAll = patterns.some((pattern) => !pattern.innermost);
-  if (hasAnyAll) {
-    const visit = (root) => {
-      for (const element of root.querySelectorAll('*')) {
-        const id = element[REF_KEY];
-        if (typeof id === 'string') {
-          const full = textOf(element);
-          for (let index = 0; index < tests.length; index += 1) {
-            if (!patterns[index].innermost && tests[index](full)) found[index].push(id);
-          }
-        }
-        const shadow = element.shadowRoot ?? closedRoots?.get(element) ?? null;
-        if (shadow !== null) visit(shadow);
-      }
-    };
-    visit(document);
-  }
-  for (let index = 0; index < patterns.length; index += 1) {
-    if (!patterns[index].innermost || document.documentElement === null) continue;
-    const test = tests[index];
-    const results = found[index];
-    const walk = (root) => {
-      let anyChild = false;
-      for (let child = root.firstElementChild; child !== null; child = child.nextElementSibling) {
-        if (walk(child)) anyChild = true;
-      }
-      if (root.shadowRoot) {
-        for (let child = root.shadowRoot.firstElementChild; child !== null; child = child.nextElementSibling) {
-          if (walk(child)) anyChild = true;
-        }
-      }
-      const closed = closedRoots?.get(root);
-      if (closed) {
-        for (let child = closed.firstElementChild; child !== null; child = child.nextElementSibling) {
-          walk(child);
-        }
-      }
-      const selfMatches = !skipForText(root) && test(textOf(root));
-      if (selfMatches && !anyChild) {
-        const id = root[REF_KEY];
-        if (typeof id === 'string') results.push(id);
-      }
-      return selfMatches || anyChild;
-    };
-    walk(document.documentElement);
-  }
-  return found;
-}`;
-
-/**
- * Page-side: the ids the read stamped on every form control that displays a
- * current value (`input` excluding checkbox/radio, `textarea`, `select`),
- * through open and recorded closed shadow roots.
- */
-const VALUED_MATCH = `function () {
-  const REF_KEY = Symbol.for('e2e.observation.ref');
-  const closedRoots = globalThis[Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)})];
-  const found = [];
-  const visit = (root) => {
-    for (const element of root.querySelectorAll('*')) {
-      const id = element[REF_KEY];
-      if (
-        typeof id === 'string' &&
-        ((element instanceof HTMLInputElement && element.type !== 'checkbox' && element.type !== 'radio') ||
-          element instanceof HTMLTextAreaElement ||
-          element instanceof HTMLSelectElement)
-      ) {
-        found.push(id);
-      }
-      const shadow = element.shadowRoot ?? closedRoots?.get(element) ?? null;
-      if (shadow !== null) visit(shadow);
-    }
-  };
-  visit(document);
-  return found;
-}`;
 
 /** Whether an expression has a `selector` part with a scope anywhere: one the page answers from each scope match. */
 function hasScopedSelector(expression: LocatorExpression): boolean {
@@ -622,9 +484,11 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
   if (framed) framesAlong(expression);
   const scopedSelector = hasScopedSelector(expression);
   const patterns = textPatternsOf(expression);
+  const patternEntries = [...patterns.entries()];
   const steps = framed ? frameChainSteps(expression) : undefined;
   const filter = framed ? undefined : directFilter(expression);
   const filtered = filter !== undefined || steps !== undefined;
+  const displayValueQueried = filter?.kind !== 'displayValue' && allParts(expression).some((part) => part.kind === 'query' && part.query.kind === 'displayValue');
   const frameSelectors = framed && steps === undefined ? new Set<string>() : undefined;
   const selectors = steps === undefined ? [...selectorsOf(expression, new Set(), frameSelectors)] : [];
   return readThroughNavigation(page, deadline, signal, async () => {
@@ -639,6 +503,8 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
         ...(frameSelectors === undefined ? {} : { frameSelectors: [...frameSelectors] }),
         selectors,
         ...(filter === undefined ? {} : { filter }),
+        ...(patternEntries.length === 0 ? {} : { textPatterns: patternEntries.map(([, pattern]) => pattern) }),
+        ...(displayValueQueried ? { valued: true } : {}),
         ...(steps === undefined ? {} : { steps }),
         deadline,
         signal,
@@ -657,19 +523,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
     index(read.tree);
     // A role query finds an editing host by its tag's role too, which only a rewrite of each query adds.
     const roleQueried = read.ariaReads.size > 0 && allParts(expression).some((part) => part.kind === 'query' && part.query.kind === 'role');
-    const displayValueQueried = filter?.kind !== 'displayValue' && allParts(expression).some((part) => part.kind === 'query' && part.query.kind === 'displayValue');
-    const valuedIds = new Set<string>();
-    const readValued = async (): Promise<void> => {
-      const rootRegistryId = registry.lookup(read.tree.ref).registryId;
-      await Promise.all([...new Set(read.documentOf.values())].map(async (document) => {
-        const answer = await page.callFunction(document, VALUED_MATCH, []);
-        const found = Array.isArray(answer.value) ? (answer.value as unknown[]) : [];
-        for (const raw of found) {
-          const id = document === main && raw === rootRegistryId ? ROOT_NODE_ID : raw;
-          if (typeof id === 'string' && read.documentOf.get(id) === document) valuedIds.add(id);
-        }
-      }));
-    };
+    const valuedIds = read.valued;
     const offTree = (node: SemanticNode): boolean => read.ariaHidden.has(node.ref.id);
     const mixed = (node: SemanticNode): boolean => read.mixed.has(node.ref.id);
     const labels = (node: SemanticNode): readonly string[] | undefined => read.labels.get(node.ref.id);
@@ -789,25 +643,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
     };
     const resolveOptions = (document: string) => ({ textQuery: 'text' as const, offTree, mixed, labels, custom: answerIn(document) });
     /** The ids whose text matches each pattern, by its key, as each document's page read it. */
-    const textMatches = new Map<string, Set<string>>();
-    const readTexts = async (): Promise<void> => {
-      const keys = [...patterns.keys()];
-      for (const key of keys) textMatches.set(key, new Set());
-      const rootRegistryId = registry.lookup(read.tree.ref).registryId;
-      await Promise.all([...new Set(read.documentOf.values())].map(async (document) => {
-        const answer = await page.callFunction(document, TEXT_MATCH, [{ value: keys.map((key) => patterns.get(key)) }]);
-        const found = Array.isArray(answer.value) ? (answer.value as unknown[]) : [];
-        for (const [at, key] of keys.entries()) {
-          const ids = found[at];
-          if (!Array.isArray(ids)) continue;
-          const into = textMatches.get(key)!;
-          for (const raw of ids) {
-            const id = document === main && raw === rootRegistryId ? ROOT_NODE_ID : raw;
-            if (typeof id === 'string' && read.documentOf.get(id) === document) into.add(id);
-          }
-        }
-      }));
-    };
+    const textMatches = new Map<string, Set<string>>(patternEntries.map(([key], at) => [key, read.textMatches[at] ?? new Set<string>()]));
     const textFilters = new Map<string, (id: string) => boolean>();
     /** A part that keeps the matches of `source` whose text passes `hasText` and `hasNotText`. */
     const textFilterOf = (source: LocatorExpression, hasText: TextPattern | undefined, hasNotText: TextPattern | undefined): LocatorExpression => {
@@ -1206,8 +1042,6 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
     const hasWebRawQuery = allParts(expression).some((part) => part.kind === 'query' && (part.query.kind === 'placeholder' || part.query.kind === 'testId'));
     const rewrote = framed || scopedSelector || roleQueried || displayValueQueried || hasWebRawQuery || read.shadowOrder.size > 0 || patterns.size > 0 || hasFilter;
     try {
-      if (patterns.size > 0) await readTexts();
-      if (displayValueQueried) await readValued();
       resolved = rewrote ? await rewrite(expression, main) : expression;
     } catch (cause) {
       // A frame chain reads only each depth's selector, so a broken inner selector would hide behind a frame that is not there yet.

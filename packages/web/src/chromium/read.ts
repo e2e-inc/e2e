@@ -173,6 +173,11 @@ export interface AriaRead {
   readonly level: number | null;
 }
 
+/** One text pattern evaluated against DOM text content during a document read. */
+export type PageTextPattern =
+  | { readonly kind: 'regexp'; readonly source: string; readonly flags: string; readonly innermost: boolean }
+  | { readonly kind: 'string'; readonly value: string; readonly exact: boolean; readonly innermost: boolean };
+
 /** One document's read, as the page answers it. */
 export interface DocumentRead {
   /** Each node as the reader lists it; an `all` read adds `ariaRead` to an editing host. */
@@ -189,6 +194,10 @@ export interface DocumentRead {
   readonly invalid: Record<string, string>;
   /** Where a locator counts each listed element inside a shadow root, after the elements outside any: by its root, numbered from 1 (see `PAGE_READ`). Set by a locator read. */
   readonly order?: Record<string, number>;
+  /** The ids whose DOM text matched each requested `textPatterns` entry, positionally aligned. */
+  readonly textMatches?: string[][];
+  /** The ids of listed form controls that display a current value (`input` excluding checkbox/radio, `textarea`, `select`). */
+  readonly valued?: string[];
   /** The frame each listed iframe shows, by `RawObservedNode.frame`; null for one the browser names none for. */
   readonly frameIds: (string | null)[];
 }
@@ -198,6 +207,8 @@ export interface ReadRequest {
   readonly mode: Extract<SemanticMode, { kind: 'tree' | 'all' }>;
   readonly selectors: readonly string[];
   readonly enterFrames?: boolean;
+  readonly textPatterns?: readonly PageTextPattern[];
+  readonly valued?: boolean;
 }
 
 /**
@@ -207,7 +218,7 @@ export interface ReadRequest {
  * encoded read followed by the element of each listed iframe, whose
  * description names the frame it shows.
  */
-const PAGE_READ = `function (options, selectors, base64, enterFrames) {
+const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatterns, collectValued) {
   const readSemantics = ${readSemanticsFunction.toString()};
   const encodeJsonTransfer = ${encodeJsonTransfer.toString()};
   const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
@@ -239,6 +250,114 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames) {
   // elements first, then each shadow root its elements host, in their order, the same way. A closed root, which
   // Playwright never enters, comes after all of those, in the order the read meets them. Only a locator read pays for it.
   const closedRoots = globalThis[Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)})];
+  let textMatches;
+  if (Array.isArray(textPatterns) && textPatterns.length > 0) {
+    const normalize = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
+    const texts = new Map();
+    const textOf = (root) => {
+      let full = texts.get(root);
+      if (full !== undefined) return full;
+      full = '';
+      const name = root.nodeName;
+      const head = root.ownerDocument.head;
+      if (name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(root))) {
+        texts.set(root, full);
+        return full;
+      }
+      if (name === 'INPUT' && (root.type === 'submit' || root.type === 'button' || root.type === 'reset')) {
+        full = root.value;
+      } else {
+        for (let child = root.firstChild; child !== null; child = child.nextSibling) {
+          if (child.nodeType === 3) full += child.nodeValue || '';
+          else if (child.nodeType === 1) full += textOf(child);
+        }
+        if (root.shadowRoot) full += textOf(root.shadowRoot);
+      }
+      texts.set(root, full);
+      return full;
+    };
+    const tests = textPatterns.map((pattern) => {
+      if (pattern.kind === 'regexp') {
+        const re = new RegExp(pattern.source, pattern.flags);
+        return (full) => {
+          re.lastIndex = 0;
+          return re.test(full);
+        };
+      }
+      if (pattern.exact) {
+        const needle = normalize(pattern.value);
+        return (full) => normalize(full) === needle;
+      }
+      const needle = normalize(pattern.value).toLowerCase();
+      return (full) => normalize(full).toLowerCase().includes(needle);
+    });
+    const skipForText = (element) => {
+      const name = element.nodeName;
+      const head = element.ownerDocument.head;
+      return name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(element));
+    };
+    textMatches = textPatterns.map(() => []);
+    if (textPatterns.some((pattern) => !pattern.innermost)) {
+      const visit = (root) => {
+        for (const element of root.querySelectorAll('*')) {
+          const id = element[REF_KEY];
+          if (typeof id === 'string' && listed.has(id)) {
+            const full = textOf(element);
+            for (let index = 0; index < tests.length; index += 1) {
+              if (!textPatterns[index].innermost && tests[index](full)) textMatches[index].push(id);
+            }
+          }
+          const shadow = element.shadowRoot ?? closedRoots?.get(element) ?? null;
+          if (shadow !== null) visit(shadow);
+        }
+      };
+      visit(document);
+    }
+    for (let index = 0; index < textPatterns.length; index += 1) {
+      if (!textPatterns[index].innermost) continue;
+      const test = tests[index];
+      const results = textMatches[index];
+      const walkText = (root) => {
+        let anyChild = false;
+        for (let child = root.firstElementChild; child !== null; child = child.nextElementSibling) {
+          if (walkText(child)) anyChild = true;
+        }
+        if (root.shadowRoot) {
+          for (let child = root.shadowRoot.firstElementChild; child !== null; child = child.nextElementSibling) {
+            if (walkText(child)) anyChild = true;
+          }
+        }
+        const closed = closedRoots?.get(root);
+        if (closed) {
+          for (let child = closed.firstElementChild; child !== null; child = child.nextElementSibling) {
+            walkText(child);
+          }
+        }
+        const selfMatches = !skipForText(root) && test(textOf(root));
+        if (selfMatches && !anyChild) {
+          const id = root[REF_KEY];
+          if (typeof id === 'string' && listed.has(id)) results.push(id);
+        }
+        return selfMatches || anyChild;
+      };
+      walkText(document.documentElement);
+    }
+  }
+  let valued;
+  if (collectValued === true) {
+    valued = [];
+    for (const id of read.ids) {
+      const element = registry?.get(id)?.deref();
+      if (
+        element !== undefined &&
+        ((element instanceof HTMLInputElement && element.type !== 'checkbox' && element.type !== 'radio') ||
+          element instanceof HTMLTextAreaElement ||
+          element instanceof HTMLSelectElement)
+      ) {
+        valued.push(id);
+      }
+    }
+  }
   const order = Object.create(null);
   if (options.mode.kind === 'all') {
     const rootOf = new Map();
@@ -291,7 +410,20 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames) {
       }
     }
   }
-  const data = { nodes: read.nodes, ids: read.ids, truncated: read.truncated, href: location.href, title: document.title, viewport: { width: innerWidth, height: innerHeight }, scroll: { x: scrollX, y: scrollY }, selected, invalid, order };
+  const data = {
+    nodes: read.nodes,
+    ids: read.ids,
+    truncated: read.truncated,
+    href: location.href,
+    title: document.title,
+    viewport: { width: innerWidth, height: innerHeight },
+    scroll: { x: scrollX, y: scrollY },
+    selected,
+    invalid,
+    order,
+    ...(textMatches === undefined ? {} : { textMatches }),
+    ...(valued === undefined ? {} : { valued }),
+  };
   const sent = encodeJsonTransfer(data, base64);
   if (!enterFrames) return sent;
   const frames = [];
@@ -310,7 +442,14 @@ export async function readDocument(page: CdpPage, frameId: string, settings: Rea
   const options = { testIdAttribute: settings.testIdAttribute, secureFieldSelector: SECURE_FIELD_SELECTOR, mode: request.mode };
   // Only a walk entering a child document needs iframe handles for DOM.describeNode.
   const enterFrames = request.enterFrames ?? request.mode.kind === 'tree';
-  const args = [{ value: options }, { value: request.selectors }, { value: settings.base64Transfer }, { value: enterFrames }];
+  const args = [
+    { value: options },
+    { value: request.selectors },
+    { value: settings.base64Transfer },
+    { value: enterFrames },
+    { value: request.textPatterns ?? [] },
+    { value: request.valued === true },
+  ];
   if (!enterFrames) {
     const { value } = await page.callFunction(frameId, PAGE_READ, args);
     if (value == null) throw stale('the page answered the read with no data');
@@ -368,6 +507,10 @@ export interface Walk {
   readonly frameSelectors?: readonly string[];
   readonly selectors: readonly string[];
   readonly filter?: AllCandidateFilter;
+  /** DOM text patterns evaluated synchronously during each document read. */
+  readonly textPatterns?: readonly PageTextPattern[];
+  /** Whether to collect ids of form controls that display a current value during each document read. */
+  readonly valued?: boolean;
   /** Per-depth selectors and filters, for a pure `frame` chain. */
   readonly steps?: readonly WalkStep[];
   /** Absolute time (epoch ms) by which the whole walk must be done. */
@@ -403,6 +546,10 @@ export interface Walked {
   readonly homes: Map<string, RefHome>;
   /** Where a locator counts each node inside a shadow root, as `DocumentRead.order` numbers them, by node id. */
   readonly shadowOrder: Map<string, number>;
+  /** Ids whose DOM text matched each requested `textPatterns` entry, across every document read. */
+  readonly textMatches: readonly Set<string>[];
+  /** Ids of form controls that display a current value, across every document read. */
+  readonly valued: Set<string>;
 }
 
 /** A child frame read past its budget. */
@@ -463,8 +610,18 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     : { kind: 'all', maxNodes: budget, idSeed: registry.reserveIds(budget), ...(filter === undefined ? {} : { filter }) };
   const cap = framePath.length === 0 ? DOCUMENT_READ_TIMEOUT_MS : FRAME_READ_TIMEOUT_MS;
   const until = Math.min(walk.deadline, Date.now() + cap);
-  const read = await withinBudget(readDocument(page, frameId, settings, { mode, selectors, enterFrames }), until - Date.now(), walk.signal, () =>
-    framePath.length === 0 ? new EngineError('OPERATION_TIMEOUT', 'reading the page timed out', { retryable: false }) : new FrameTimeout());
+  const read = await withinBudget(
+    readDocument(page, frameId, settings, {
+      mode,
+      selectors,
+      enterFrames,
+      ...(walk.textPatterns === undefined ? {} : { textPatterns: walk.textPatterns }),
+      ...(walk.valued === undefined ? {} : { valued: walk.valued }),
+    }),
+    until - Date.now(),
+    walk.signal,
+    () => (framePath.length === 0 ? new EngineError('OPERATION_TIMEOUT', 'reading the page timed out', { retryable: false }) : new FrameTimeout()),
+  );
   const invalid = Object.entries(read.invalid)[0];
   if (invalid !== undefined) {
     throw new TestError('INVALID_LOCATOR', `${JSON.stringify(invalid[0])} is not a selector the page can read: ${invalid[1]}`);
@@ -495,6 +652,8 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
   const alias = (id: string): string => (id === rootAlias ? ROOT_NODE_ID : id);
   const selected = new Map<string, Set<string>>();
   for (const [selector, matched] of Object.entries(read.selected)) selected.set(selector, new Set(matched.map(alias)));
+  const textMatches = (walk.textPatterns ?? []).map((_, index) => new Set((read.textMatches?.[index] ?? []).map(alias)));
+  const valued = new Set((read.valued ?? []).map(alias));
   const ariaHidden = new Set(ids.filter((_, index) => nodes[index]?.ariaHidden === true));
   const mixed = new Set(ids.filter((_, index) => nodes[index]?.mixed === true));
   const labels = new Map<string, readonly string[]>();
@@ -556,6 +715,11 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
       for (const id of matched) into.add(id);
       selected.set(matchedSelector, into);
     }
+    for (const [patternIndex, matched] of inner.textMatches.entries()) {
+      const into = textMatches[patternIndex];
+      if (into !== undefined) for (const id of matched) into.add(id);
+    }
+    for (const id of inner.valued) valued.add(id);
   }
   return {
     tree: assembleTree(nodes, ids, framePath, children),
@@ -572,6 +736,8 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     frameDocuments,
     homes,
     shadowOrder,
+    textMatches,
+    valued,
   };
 }
 
