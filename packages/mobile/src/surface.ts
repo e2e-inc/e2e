@@ -136,7 +136,7 @@ type StartAppOptions = Pick<AppLaunchOptions, 'launchArguments' | 'permissions'>
  * is the band the capture's producer measured: `visible` with its frame,
  * `absent`, or that it could not look. `refsGeneration` is the capture its
  * refs were issued from. `warnings` is read for `ORIGIN_WARNING` only.
- * `coordinates` is the unit of the geometry on Android (see `densityOf`).
+ * `coordinates` is the unit of the geometry on Android.
  */
 type RawSnapshot = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'viewport' | 'truncated' | 'appName' | 'appBundleId' | 'snapshotQuality' | 'keyboard' | 'refsGeneration' | 'warnings' | 'coordinates'>>;
 
@@ -182,8 +182,10 @@ function keyboardTop(raw: RawSnapshot, viewport: ViewportSize): number | undefin
  * across an action. `originUnknown` is set when the capture could not place
  * its window on the screen, so its rects may be window-local.
  * `viewportReported` is set when agent-device reported the capture's screen
- * bounds, rather than the projection reading a size off the nodes. `density`
- * is the one its geometry is in (see `densityOf`).
+ * bounds, rather than the projection reading a size off the nodes.
+ * `density` is the physical pixels per dp of an Android capture in dp: the
+ * density agent-device divided by. It is undefined for an unlabelled capture
+ * (`coordinates: 'px'`) and on iOS.
  */
 type ProjectedScreen = ProjectedSnapshot & {
   readonly keyboardVisible: boolean;
@@ -1633,7 +1635,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       keyboardVisible: keyboardShowing(raw),
       originUnknown: raw.warnings?.includes(ORIGIN_WARNING) === true,
       viewportReported: raw.viewport !== undefined,
-      density: densityOf(raw),
+      density: raw.coordinates?.unit === 'dp' ? raw.coordinates.pixelDensity : undefined,
     };
     this.latestScreen = projected;
     const read = projected.viewport;
@@ -1760,7 +1762,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * snapshot. A screen whose viewport is not known yet is skipped rather
    * than probed.
    */
-  private traceScreen(raw: RawSnapshot, projected: ProjectedScreen): void {
+  private traceScreen(raw: RawSnapshot, projected: ProjectedSnapshot): void {
     const handle = this.handle;
     const known = this.knownViewport;
     const onEvent = handle?.onEvent;
@@ -2658,16 +2660,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (projected.density === undefined) return { pointWidth: viewport?.width };
     return { density: projected.density, screen: projected.viewport };
   }
-}
-
-/**
- * Physical pixels per dp of an Android capture in dp: the density
- * agent-device divided by. Undefined for an unlabelled capture
- * (`coordinates: 'px'`) and on iOS, where `redactSecure` scales by the
- * image-to-viewport ratio instead.
- */
-function densityOf(raw: RawSnapshot): number | undefined {
-  return raw.coordinates?.unit === 'dp' ? raw.coordinates.pixelDensity : undefined;
 }
 
 /**
