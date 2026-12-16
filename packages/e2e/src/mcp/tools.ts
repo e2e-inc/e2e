@@ -33,7 +33,7 @@ function listAppsSpec(host: McpSessionHost): McpToolSpec {
   return defineMcpTool({
     name: 'list_apps',
     description:
-      'List installed and currently running apps that an engine can drive, with their display names, localized names, bundle IDs, and running status. Read-only; does not open a session or launch any app.',
+      'List installed and currently running apps that an engine can drive, with their display names, localized names, bundle IDs, and running status. Loads the named engine without opening a session or launching any app.',
     inputSchema: z.object({
       engine: z
         .union([z.string().min(1), FactoryRefSchema])
@@ -48,8 +48,9 @@ function listAppsSpec(host: McpSessionHost): McpToolSpec {
         .optional()
         .describe('When true, list only currently running apps'),
     }).strict(),
-    readOnly: true,
-    openWorld: false,
+    // Loads caller-named packages and invokes factory exports before inspecting the returned engine, so it shares open_session's approval boundary.
+    readOnly: false,
+    openWorld: true,
     call: async (args, extra) => textResult(await host.listApps(args, extra.signal)),
   });
 }
