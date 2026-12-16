@@ -627,10 +627,10 @@ describe('Android coordinates', () => {
     coordinates: { unit: 'dp' as const, pixelDensity: density },
   });
   /** Answers every screenshot with a white PNG of this size. */
-  const screenshotOf = (h: Harness, width: number, height: number) =>
+  const screenshotOf = (h: Harness, width: number, height: number, density?: number) =>
     h.fake.respond('capture.screenshot', (args) => {
       writeFileSync((args as { path: string }).path, encodePng({ width, height, channels: 3, pixels: new Uint8Array(width * height * 3).fill(255) }));
-      return { path: (args as { path: string }).path };
+      return { path: (args as { path: string }).path, ...(density === undefined ? {} : { coordinates: { unit: 'dp' as const, pixelDensity: density } }) };
     });
   /** Answers every capture with a password field at `rect` physical pixels on that screen. */
   const passwordAt = (h: Harness, width: number, height: number, density: number, rect: { x: number; y: number; width: number; height: number }) =>
@@ -739,7 +739,7 @@ describe('Android coordinates', () => {
   it('withholds a screenshot with a secure field on a left-side-bar landscape window that reports no screen bounds', async () => {
     const h = harness({ platform: 'android' });
     // The whole display is 2400x1080; the window starts right of a 126 pixel bar on the left.
-    screenshotOf(h, 2400, 1080);
+    screenshotOf(h, 2400, 1080, 2.625);
     await openHandle(h);
     h.fake.respond('capture.snapshot', () => screen(1080, 2274, 2.625, []));
     await h.handle.observe!({}, operation());
@@ -759,7 +759,7 @@ describe('Android coordinates', () => {
 
   it('masks a secure field on its physical pixel rows, with a pixel scale that divides back to the viewport', async () => {
     const h = harness({ platform: 'android' });
-    screenshotOf(h, 1080, 2400);
+    screenshotOf(h, 1080, 2400, 2.625);
     await openHandle(h);
     passwordAt(h, 1080, 2400, 2.625, { x: 0, y: 2100, width: 1080, height: 150 });
 
@@ -779,7 +779,7 @@ describe('Android coordinates', () => {
   it('reads a landscape screenshot at the display density when the window beside a side navigation bar is narrower than the image', async () => {
     const h = harness({ platform: 'android' });
     // The 2400x1080 display in landscape, with a 126 pixel navigation bar on the right that the window leaves out.
-    screenshotOf(h, 2400, 1080);
+    screenshotOf(h, 2400, 1080, 2.625);
     await openHandle(h);
     h.fake.respond('capture.snapshot', () => screen(2274, 1080, 2.625, []));
 
@@ -791,7 +791,7 @@ describe('Android coordinates', () => {
 
   it('masks an app screenshot using that capture\'s viewport after the screen gets shorter', async () => {
     const h = harness({ platform: 'android' });
-    screenshotOf(h, 800, 1400);
+    screenshotOf(h, 800, 1400, 2);
     await openHandle(h);
     passwordAt(h, 800, 1600, 2, { x: 0, y: 600, width: 800, height: 80 });
     await h.handle.observe!({}, operation());
@@ -808,7 +808,7 @@ describe('Android coordinates', () => {
 
   it('withholds a screenshot with a secure field when the screen size is read off the nodes and the image is larger', async () => {
     const h = harness({ platform: 'android' });
-    screenshotOf(h, 1080, 2400);
+    screenshotOf(h, 1080, 2400, 2);
     await openHandle(h);
     // No viewport and no window node, so the screen is the nodes' 450 by 450
     // dp extent, while the screenshot is the whole 1080 by 2400 pixel screen.
@@ -829,7 +829,7 @@ describe('Android coordinates', () => {
   it('withholds a screenshot with a secure field on a landscape window beside a side navigation bar, which is narrower than the image', async () => {
     const h = harness({ platform: 'android' });
     // The whole display is 2400x1080; the window leaves out a 126 pixel bar on one side, which dp does not say.
-    screenshotOf(h, 2400, 1080);
+    screenshotOf(h, 2400, 1080, 2.625);
     await openHandle(h);
     passwordAt(h, 2274, 1080, 2.625, { x: 600, y: 500, width: 800, height: 100 });
 
@@ -845,7 +845,7 @@ describe('Android coordinates', () => {
   it('masks a secure field at density scale on a screenshot taller than the viewport, whose rows below are a system bar', async () => {
     const h = harness({ platform: 'android' });
     // The window leaves out the bottom navigation bar; the screenshot is the whole display.
-    screenshotOf(h, 1080, 2400);
+    screenshotOf(h, 1080, 2400, 2.625);
     await openHandle(h);
     passwordAt(h, 1080, 2274, 2.625, { x: 0, y: 1500, width: 1080, height: 150 });
 
@@ -859,6 +859,21 @@ describe('Android coordinates', () => {
       expect(pixelAt(image, 540, 1490)).toEqual([255, 255, 255]);
       expect(pixelAt(image, 540, 1660)).toEqual([255, 255, 255]);
     }
+  });
+
+  it('withholds a screenshot with a secure field when the display density changed between the capture and the screenshot', async () => {
+    const h = harness({ platform: 'android' });
+    screenshotOf(h, 1170, 2532, 3);
+    await openHandle(h);
+    passwordAt(h, 1080, 2400, 2.625, { x: 0, y: 1500, width: 1080, height: 150 });
+
+    await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringMatching(/display density changed/),
+    });
+    const snapshot = await h.handle.observe!({ pixels: true }, operation());
+    expect(snapshot.pixels).toBeUndefined();
+    expect(snapshot.maskedRegionCount).toBe(0);
   });
 
   it('observes without pixels on a device whose backend takes no screenshot', async () => {

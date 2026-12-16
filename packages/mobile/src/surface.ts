@@ -2553,9 +2553,20 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return new Blob([masked.data.slice()], { type: 'image/png' });
   }
 
-  /** Raw device pixels; cleanup follows the capture even when its caller abandons it. */
-  private rawScreenshot(signal: AbortSignal, capture: ScreenshotCapture, budget: InputBudget): Promise<Uint8Array> {
-    return this.captureScreenshot(signal, async (shot, file) => new Uint8Array(readFileSync(shot.path ?? file)), capture, budget);
+  /**
+   * Raw device pixels, and the display density agent-device labelled them
+   * with under dp; cleanup follows the capture even when its caller abandons it.
+   */
+  private rawScreenshot(signal: AbortSignal, capture: ScreenshotCapture, budget: InputBudget): Promise<{ data: Uint8Array; density: number | undefined }> {
+    return this.captureScreenshot(
+      signal,
+      async (shot, file) => ({
+        data: new Uint8Array(readFileSync(shot.path ?? file)),
+        density: shot.coordinates?.unit === 'dp' ? shot.coordinates.pixelDensity : undefined,
+      }),
+      capture,
+      budget,
+    );
   }
 
   /**
@@ -2596,8 +2607,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (secure === undefined) {
       throw new ConfigurationError('POLICY_DENIED', 'a secure field on screen has no bounds to mask, so the screenshot is withheld');
     }
-    const data = await this.rawScreenshot(operation.signal, {}, budget);
-    const masked = await redactSecure(data, secure, this.maskScale(projected, this.knownViewport));
+    const shot = await this.rawScreenshot(operation.signal, {}, budget);
+    if (secure.length > 0 && densityChanged(projected, shot.density)) {
+      throw new EngineError('ENGINE_FAILURE', 'the display density changed between the screen capture and the screenshot, so the secure fields on it can\'t be placed to mask them; screenshot withheld', {
+        retryable: false,
+      });
+    }
+    const masked = await redactSecure(shot.data, secure, this.maskScale(projected, this.knownViewport));
     if (masked === undefined) {
       throw new EngineError('ENGINE_FAILURE', 'the screenshot could not be read to mask the secure fields on screen; screenshot withheld', {
         retryable: false,
@@ -2619,7 +2635,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * changes. A screen
    * with a secure field that has no bounds to mask takes none and reports no
    * regions masked, so the harness knows the pixels were withheld, and so does
-   * one whose image is not the size of the screen its labelled bounds describe.
+   * one whose image is not the size of the screen its labelled bounds describe
+   * or whose display density changed since the capture.
    */
   private async capturePixels(
     operation: EngineCall,
@@ -2630,14 +2647,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   ): Promise<{ pixels?: ObservationPixels; masked: number } | undefined> {
     const secure = secureBounds(projected);
     if (secure === undefined) return { masked: 0 };
-    let raw: Uint8Array;
+    let shot: { data: Uint8Array; density: number | undefined };
     try {
-      raw = await this.rawScreenshot(operation.signal, capture, budget);
+      shot = await this.rawScreenshot(operation.signal, capture, budget);
     } catch (cause) {
       if ((cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') || isDensityUnknown(cause)) throw cause;
       return undefined;
     }
-    const redacted = await redactSecure(raw, secure, this.maskScale(projected, viewport));
+    if (secure.length > 0 && densityChanged(projected, shot.density)) return { masked: 0 };
+    const redacted = await redactSecure(shot.data, secure, this.maskScale(projected, viewport));
     // Masking runs off the event loop; a capture cancelled meanwhile is not returned.
     if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
     if (redacted === undefined) return undefined;
@@ -2679,6 +2697,15 @@ function secureBounds(projected: ProjectedSnapshot): readonly Rect[] | undefined
     bounds.push(entry.node.rect);
   }
   return bounds;
+}
+
+/**
+ * Whether a dp screenshot is labelled with a display density other than the
+ * capture's: the density changed between the two, so the capture's bounds
+ * no longer place its secure fields on the image.
+ */
+function densityChanged(projected: ProjectedScreen, density: number | undefined): boolean {
+  return density !== undefined && density !== projected.density;
 }
 
 /**
