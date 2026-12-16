@@ -22,8 +22,10 @@ import type { ExecutorObservation, ExecutorObserveOptions, ExecutorTarget } from
 import type { AgentContext } from './invocation.ts';
 import {
   changeShape,
+  interactiveNodeCount,
   isTransitionalObservation,
   observationShape,
+  pixelDigest,
   pixelsForModel,
   prepareObservation,
   observationDetail,
@@ -105,6 +107,15 @@ export class ObservationFeed {
    * repairs what already worked.
    */
   private pendingChange: (PendingChange & { readonly targetTab: AgentObservation['tabs'] }) | undefined;
+  /**
+   * Pixel digest paired with the semantic shape of the most recent screenshot
+   * observation, kept across untouched pixel-less looks (such as pre-dispatch
+   * point refusals) so a bare canvas's next change wait still waits for pixels
+   * to leave the displayed frame.
+   */
+  private lastPixelBaseline:
+    | { readonly textShape: string; readonly digest: string; readonly actionSteps: number }
+    | undefined;
   /** The last pixel decision recorded on this step: `allowed`, or the withheld reason. */
   private pixelsDecided: string | undefined;
   /** Why requested pixels did not become model input, when they did not. */
@@ -238,7 +249,17 @@ export class ObservationFeed {
    */
   armChange(waitMs: number, targetTab?: number): void {
     if (this.newest === undefined) return;
-    const shape = changeShape(this.newest);
+    let shape = changeShape(this.newest);
+    if (
+      shape !== undefined &&
+      this.newest.kind === 'semantic' &&
+      this.newest.pixels === undefined &&
+      interactiveNodeCount(this.newest) === 0 &&
+      this.lastPixelBaseline !== undefined &&
+      this.lastPixelBaseline.textShape === shape
+    ) {
+      shape = `${shape}\n<pixels ${this.lastPixelBaseline.digest}>`;
+    }
     const { tabs } = this.newest;
     this.pendingChange = shape === undefined ? undefined : {
       shape,
@@ -460,6 +481,24 @@ export class ObservationFeed {
   /** Makes an observation the newest, remembers it among the recent ones, and books its size. */
   private publish(observation: AgentObservation): void {
     this.newest = observation;
+    if (observation.kind === 'pixels') {
+      this.lastPixelBaseline = undefined;
+    } else {
+      const textShape = observationShape({ ...observation, pixels: undefined });
+      if (observation.pixels !== undefined && textShape !== undefined) {
+        this.lastPixelBaseline = {
+          textShape,
+          digest: pixelDigest(observation.pixels.data),
+          actionSteps: this.accounting.metrics.actionSteps,
+        };
+      } else if (
+        this.lastPixelBaseline !== undefined &&
+        (this.lastPixelBaseline.textShape !== textShape ||
+          this.lastPixelBaseline.actionSteps !== this.accounting.metrics.actionSteps)
+      ) {
+        this.lastPixelBaseline = undefined;
+      }
+    }
     if (observation.kind === 'semantic' && observation.truncated) {
       this.observationTruncated = true;
     }
