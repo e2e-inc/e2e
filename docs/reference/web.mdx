@@ -1472,8 +1472,9 @@ recently active tab if the opener is gone.
 - On Chromium, a tab whose opener closed before it loaded still joins the
   list.
 - The screencast records the active tab, one video segment per change.
-  A tab that closes itself keeps no segment. A provider's recording covers
-  every tab.
+  On Chromium, frames already captured from a self-closing tab are kept as a
+  segment; on Firefox and WebKit, a tab that closes itself keeps no segment.
+  A provider's recording covers every tab.
 
 #### `waitForDownload`
 
