@@ -711,9 +711,7 @@ const url = await screen.url();
 #### `waitForURL`
 
 Waits for the tab's URL to match, within the test's timeout or its own
-`timeout`. With standalone [`launch()`](/reference/core#launch) from
-`@e2e-dev/core`, its [`timeout`](/reference/core#timeout) (30 seconds by
-default) replaces the test's timeout.
+`timeout`.
 
 ```ts
 await screen.waitForURL('**/checkout');
@@ -813,10 +811,6 @@ await screen.keyboard.insertText('héllo');
 
 - `press` and `type` replace the [core keyboard's](/reference/screen#keyboard)
   with Playwright's. `type` takes a `delay` between keys.
-- Each call is bounded by `actionTimeout`, or its own `timeout`. `type` with a
-  `delay` is bounded by the test's timeout. With standalone
-  [`launch()`](/reference/core#launch) from `@e2e-dev/core`, its
-  [`timeout`](/reference/core#timeout) applies instead.
 - `down(key)` holds a key until `up(key)` releases it, and a repeated `down`
   sends a repeat event.
 - `insertText(text)` inserts text as an input method would: an `input`
