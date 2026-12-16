@@ -247,10 +247,8 @@ mobile({ platform: 'android', coordinates: 'px' }); // default: 'dp'
   `UNSUPPORTED_CAPABILITY` naming `coordinates: 'px'`. Point actions fail the
   same way before sending input: `tapAt`, `doubleTapAt`, `swipe({ from, to })`,
   `locator.tap({ position })`, `locator.swipe()`, `scrollTo`, and fallback
-  keyboard-dismiss drags. A custom device provider can pass
-  `coordinateDensity` in its lease's `client` config, and agent-device uses
-  it when its own density read fails. Otherwise, set `coordinates: 'px'` to
-  keep physical pixels instead.
+  keyboard-dismiss drags. Set `coordinates: 'px'` to keep physical pixels
+  instead.
 
 #### `settle`
 

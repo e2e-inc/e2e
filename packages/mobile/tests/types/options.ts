@@ -19,7 +19,7 @@ const farm = {
 } satisfies DeviceProvider;
 ({ platform: 'ios', device: farm }) satisfies MobileOptions;
 ({ id: 'lease-1', daemon: { baseUrl: 'http://10.0.0.7:4700' } }) satisfies DeviceLease;
-// A lease can give agent-device a density to fall back on; the unit comes from `mobile({ coordinates })`.
+// @ts-expect-error the lease cannot set the coordinate density.
 ({ id: 'lease-1', client: { coordinateDensity: 2.625 } }) satisfies DeviceLease;
 // @ts-expect-error the lease cannot set the coordinate unit.
 ({ id: 'lease-1', client: { coordinateUnit: 'dp' } }) satisfies DeviceLease;

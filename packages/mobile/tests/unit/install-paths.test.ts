@@ -7,7 +7,6 @@ import { launch } from '@e2e-dev/core';
 import { afterEach, expect, it, vi } from 'vitest';
 import { mobile } from '../../src/engine-entry.ts';
 import { unstable_deviceSession } from '../../src/tools.ts';
-import type { DeviceClientConfig } from '../../src/engine-entry.ts';
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -95,13 +94,10 @@ it.each([
   }
 });
 
-type DaemonRequest = { readonly command: string; readonly meta: { readonly coordinateUnit?: string; readonly coordinateDensity?: number } };
+type DaemonRequest = { readonly command: string; readonly meta: { readonly coordinateUnit?: string } };
 
-/**
- * A daemon on 127.0.0.1 that reports `capabilities` in its health check, records every command, and answers each with a booted device of `platform`.
- * Its provider leases the device with `client` as the lease's client configuration.
- */
-async function scriptedDaemon(capabilities: readonly string[], client?: DeviceClientConfig, platform: 'android' | 'ios' = 'android') {
+/** A daemon on 127.0.0.1 that reports `capabilities` in its health check, records every command, and answers each with a booted device of `platform`. */
+async function scriptedDaemon(capabilities: readonly string[], platform: 'android' | 'ios' = 'android') {
   const deviceId = platform === 'android' ? 'emulator-5554' : 'scripted-udid';
   const requests: DaemonRequest[] = [];
   const server = createServer(async (request, response) => {
@@ -124,7 +120,7 @@ async function scriptedDaemon(capabilities: readonly string[], client?: DeviceCl
     name: 'scripted daemon',
     async acquire() {
       const { port } = server.address() as AddressInfo;
-      return { id: 'leased-device', deviceId, daemon: { baseUrl: `http://127.0.0.1:${port}` }, ...(client === undefined ? {} : { client }) };
+      return { id: 'leased-device', deviceId, daemon: { baseUrl: `http://127.0.0.1:${port}` } };
     },
     async release() {},
   };
@@ -178,23 +174,11 @@ it.each([
 it('sends every iOS command in points, with no coordinate unit, on a daemon that converts Android coordinates to dp', async () => {
   vi.stubEnv('AGENT_DEVICE_DAEMON_TRANSPORT', 'http');
   vi.stubEnv('AGENT_DEVICE_DAEMON_AUTH_TOKEN', undefined);
-  await using daemon = await scriptedDaemon(['android-dp-coordinates'], undefined, 'ios');
+  await using daemon = await scriptedDaemon(['android-dp-coordinates'], 'ios');
   await using context = await launch(mobile({ platform: 'ios', device: daemon.device }), { app: { bundleId: 'com.example.app' }, timeout: 5000 });
 
   await context.unstable_raw.client.apps.list(context.unstable_raw.selection);
 
   expect(daemon.requests.map((request) => request.command)).toContain('boot');
   expect(daemon.requests.map((request) => request.meta.coordinateUnit)).toEqual(daemon.requests.map(() => undefined));
-});
-
-it('sends the coordinateDensity a provider lease sets with every Android command in dp, for agent-device to use when its own density read fails', async () => {
-  vi.stubEnv('AGENT_DEVICE_DAEMON_TRANSPORT', 'http');
-  vi.stubEnv('AGENT_DEVICE_DAEMON_AUTH_TOKEN', undefined);
-  await using daemon = await scriptedDaemon(['android-dp-coordinates'], { coordinateDensity: 2.625 });
-  await using context = await launch(mobile({ platform: 'android', device: daemon.device }), { app: { bundleId: 'com.example.app' }, timeout: 5000 });
-
-  await context.unstable_raw.client.apps.list(context.unstable_raw.selection);
-
-  expect(daemon.requests.map((request) => request.command)).toContain('boot');
-  expect(daemon.requests.map((request) => request.meta)).toEqual(daemon.requests.map(() => expect.objectContaining({ coordinateUnit: 'dp', coordinateDensity: 2.625 })));
 });
