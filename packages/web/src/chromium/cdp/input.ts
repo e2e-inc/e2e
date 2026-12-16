@@ -357,13 +357,13 @@ export class Mouse {
    * progress. The button stays held until the browser took the release, so
    * `HeldInput.release` sends it again after a failure.
    */
-  async up({ button = 'left', clickCount = 1 }: ButtonOptions = {}): Promise<void> {
+  async up({ button = 'left', clickCount = 1, cancel = false }: ButtonOptions & { readonly cancel?: boolean } = {}): Promise<void> {
     if (button === 'left') this.dragPending = false;
     const data = button === 'left' ? this.dragData : undefined;
     const state = this.state(button);
     if (data !== undefined) {
       this.dragData = undefined;
-      await this.session.send('Input.dispatchDragEvent', { type: 'drop', x: state.x, y: state.y, data, modifiers: state.modifiers });
+      await this.session.send('Input.dispatchDragEvent', { type: cancel ? 'dragCancel' : 'drop', x: state.x, y: state.y, data, modifiers: state.modifiers });
     } else {
       await this.session.send('Input.dispatchMouseEvent', { type: 'mouseReleased', button, clickCount, ...state });
     }

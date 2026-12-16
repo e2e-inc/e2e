@@ -507,11 +507,12 @@ async function attach(budget: CallBudget, input: { page: CdpPage; frameId: strin
 }
 
 /**
- * Drags the node onto another. In one document, a drag that starts on a
- * `draggable` element fires the page's HTML drag events, since pointer input
- * starts no HTML drag a page can see; anything else (an app that cancels
- * `dragstart` and follows the pointer, a target in another frame) is a
- * pointer drag. The target is measured again once the source is pressed.
+ * Drags the node onto another using trusted pointer input. Chromium's drag
+ * interception (`Input.setInterceptDrags`) delivers trusted `pointerdown`,
+ * `dragstart`, `dragenter`, `dragover`, `drop`, and `dragend` events for
+ * draggable elements, and regular pointer events otherwise. The target is
+ * measured once the source is pressed and re-checked after the first move
+ * in case `dragstart` shifted or hid the drop zone.
  */
 async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
   const { page, budget, registry } = step;
@@ -528,51 +529,24 @@ async function dragTo(step: Step, action: ActionOf<'dragTo'>): Promise<void> {
       throw cause;
     }
   };
-  const targetPoint = async (): Promise<ViewportPoint> => (await target()).point;
   const source = await actionableTarget(step, true);
-  let from = source.point;
-  if (other.frameId === step.frameId) {
-    // Over the source first, as a person starts a drag: a drop zone can show only while the source is hovered.
-    budget.check();
-    await page.mouse.move(from.x, from.y);
-    // The page's own drag events go to the target too: it must still be the one element the locator named.
-    const before = await target();
-    let dragged: 'none' | 'cancelled' | 'started';
-    let to = before;
-    try {
-      // The page's drag events are at points of its own document's viewport, as each node's check found them: a frame an ancestor scales measures in other lengths than the page around it.
-      dragged = await budget.send(() => op(step, 'startDrag', source.local.x, source.local.y));
-      if (dragged === 'started') {
-        // `dragstart` can move the drop zone (a list that opens a gap, a zone that shows): it is dropped where the target is now.
-        const still = await op(other, 'hitTest', before.local.x, before.local.y).catch(() => undefined);
-        if (still?.ok !== true) to = await target();
-        // Ended through the target, which was just found in the document: the source may have left it since `dragstart`.
-        await budget.send(() => op(other, 'finishDrag', to.local.x, to.local.y));
-      }
-    } catch (cause) {
-      // A drag left with no drop ends where it started, so its source still hears `dragend`; the failure says the source was pressed.
-      await abandonDrag(step, other);
-      throw cause;
-    }
-    if (dragged === 'started') {
-      await budget.send(() => page.mouse.move(to.point.x, to.point.y));
-      return;
-    }
-    // Measuring the target may have scrolled the source away from where it was.
-    const again = await actionablePoint(step, true);
-    if (dragged === 'none') return pointerDrag(page, budget, again, targetPoint, undefined, again.x === from.x && again.y === from.y);
-    from = again;
-  }
-  await pointerDrag(page, budget, from, targetPoint);
-}
-
-/**
- * Ends the HTML drag a document still holds with no drop, through whichever
- * of the two nodes is still in it: the drag is the document's, not a
- * node's. Nothing to end, or no node left to reach it through, is no failure.
- */
-async function abandonDrag(step: Step, other: NodeTarget): Promise<void> {
-  await op(step, 'finishDrag').catch(() => op(other, 'finishDrag')).catch(() => undefined);
+  let before: ActionableTarget | undefined;
+  await pointerDrag(
+    page,
+    budget,
+    source.point,
+    async () => {
+      before = await target();
+      return before.point;
+    },
+    undefined,
+    async () => {
+      if (before === undefined) return (await target()).point;
+      // `dragstart` can move or hide the drop zone: re-measure when it no longer sits at the earlier point.
+      const still = await op(other, 'hitTest', before.local.x, before.local.y).catch(() => undefined);
+      return still?.ok === true ? before.point : (await target()).point;
+    },
+  );
 }
 
 async function swipeNode(step: Step, action: ActionOf<'swipe'>): Promise<void> {
@@ -668,17 +642,17 @@ async function clickNode(step: Step, target: ActionableTarget, options: ClickOpt
  * went out is never sent again, however late its reply, so the app hears
  * one `mouseup` and a late reply cannot release the press of a later gesture.
  */
-async function holding<T>(page: CdpPage, budget: CallBudget, down: () => Promise<void>, held: (release: () => Promise<void>) => Promise<T>): Promise<T> {
+async function holding<T>(page: CdpPage, budget: CallBudget, down: () => Promise<void>, held: (release: (cancel?: boolean) => Promise<void>) => Promise<T>): Promise<T> {
   const { mouse } = page;
   const { signal } = budget.call;
   let pressed = false;
   let releasing: Promise<void> | undefined;
-  const release = (): Promise<void> => {
+  const release = (cancel = false): Promise<void> => {
     // Kept only once a release goes out: an end that found nothing held yet leaves the next one free to release.
-    if (releasing === undefined && pressed && mouse.holds('left')) releasing = mouse.up();
+    if (releasing === undefined && pressed && mouse.holds('left')) releasing = mouse.up({ cancel });
     return releasing ?? Promise.resolve();
   };
-  const end = (): void => void release().catch(() => undefined);
+  const end = (): void => void release(true).catch(() => undefined);
   signal.addEventListener('abort', end, { once: true });
   const timer = setTimeout(end, Math.max(0, budget.deadline.remaining()));
   try {
@@ -691,7 +665,7 @@ async function holding<T>(page: CdpPage, budget: CallBudget, down: () => Promise
     return result;
   } catch (cause) {
     // The gesture's own failure is the one to report.
-    await release().catch(() => undefined);
+    await release(true).catch(() => undefined);
     throw cause;
   } finally {
     clearTimeout(timer);
@@ -716,17 +690,26 @@ async function longPress(page: CdpPage, budget: CallBudget, at: ViewportPoint, d
  * handlers see motion before the drop; with `durationMs`, paced one move a
  * frame across it.
  */
-async function pointerDrag(page: CdpPage, budget: CallBudget, from: ViewportPoint, target: () => Promise<ViewportPoint>, durationMs?: number, hovered = false): Promise<void> {
+async function pointerDrag(
+  page: CdpPage,
+  budget: CallBudget,
+  from: ViewportPoint,
+  target: () => Promise<ViewportPoint>,
+  durationMs?: number,
+  confirmTarget?: () => Promise<ViewportPoint>,
+): Promise<void> {
   const { mouse } = page;
-  await holding(page, budget, () => hovered ? mouse.down() : mouse.downAt(from.x, from.y), async (release) => {
-    const to = whole(await target());
+  await holding(page, budget, () => mouse.downAt(from.x, from.y), async (release) => {
+    const initial = whole(await target());
     if (durationMs === undefined) {
-      const middle = whole({ x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 });
+      const middle = whole({ x: (from.x + initial.x) / 2, y: (from.y + initial.y) / 2 });
       // Chromium coalesces consecutive moves. The app must see motion before release, and the first move can start an HTML drag.
       await budget.send(() => mouse.move(middle.x, middle.y, gesture(budget)));
+      const to = confirmTarget === undefined ? initial : whole(await confirmTarget());
       await budget.send(() => Promise.all([mouse.move(to.x, to.y, gesture(budget)), release()]));
       return;
     }
+    const to = initial;
     const steps = Math.max(2, Math.round(durationMs / FRAME_MS));
     const startedAt = performance.now();
     for (let index = 1; index <= steps; index += 1) {
