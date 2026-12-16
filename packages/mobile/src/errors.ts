@@ -484,7 +484,9 @@ export async function refusedSwipePath(
       ? `Gesture point (${hundredths(x)}, ${hundredths(y)}) is outside the usable area of the ${hundredths(checked.width)}x${hundredths(checked.height)} dp viewport${offset}.`
       : message(cause);
 
-    if (size !== undefined && Math.abs(checked.width - size.width) < 1 && checked.height < size.height && y <= size.height - 1) {
+    const sameWidth = (width: number): boolean => (inDp ? Math.abs(checked.width - width) < 1 : checked.width === width);
+
+    if (size !== undefined && sameWidth(size.width) && checked.height < size.height && y <= size.height - 1) {
       text = `${refused} Hint: Nothing was sent. The open soft keyboard cuts the ${size.height}-${inDp ? 'dp' : 'point'} screen to that viewport for a swipe with no duration; ${origin === 'agent' ? 'dismiss the keyboard first, or end the swipe above it' : 'pass duration to send the path as given, across the keyboard'}.`;
     } else if (inDp) {
       text = `${refused} Hint: Nothing was sent. ${origin === 'agent' ? 'Choose a point farther inside the screenshot, away from its edges.' : 'Use the density-independent pixels (dp) the screen reports, not screenshot pixels, and move the gesture away from the edge.'}`;
