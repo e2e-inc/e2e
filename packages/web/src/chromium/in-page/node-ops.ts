@@ -20,7 +20,7 @@ type ActionableProbe =
       readonly point: { readonly x: number; readonly y: number };
       readonly ownBox: { readonly x: number; readonly y: number; readonly width: number; readonly height: number } | null;
     }
-  | { readonly ok: false; readonly reason: string; readonly covered?: true };
+  | { readonly ok: false; readonly reason: string; readonly covered?: true; readonly final?: true };
 
 /** Outcome of a combined `fillValue` operation on an editable element. */
 type FillOutcome =
@@ -1034,7 +1034,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (align !== undefined) ops.scrollIntoView(align);
       else ops.scrollIntoViewIfNeeded();
       const box = ops.box();
-      return box === null ? { ok: false, reason: 'it has no box on screen to swipe' } : aim(box);
+      if (box !== null) return aim(box);
+      // A `display: contents` element lays out no box of its own to swipe; fail fast rather than polling the full call budget.
+      return getComputedStyle(live()).display === 'contents'
+        ? { ok: false, reason: 'it has no box on screen to swipe', final: true }
+        : { ok: false, reason: 'it has no box on screen to swipe' };
     },
     fillValue(value) {
       const ready = ops.checkEditable();

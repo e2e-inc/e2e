@@ -133,6 +133,7 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
     const checked = await beforeDeadline(target, check);
     if (checked === ENDED || target.call.signal.aborted) return reason;
     if (!checked.ok) {
+      if (checked.final) throw notActionable(`the element cannot take the action: ${checked.reason}`);
       covered = checked.covered === true;
       return checked.reason;
     }
