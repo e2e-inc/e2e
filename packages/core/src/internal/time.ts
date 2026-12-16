@@ -133,12 +133,16 @@ const MIN_POLL_GAP_MS = 10;
  * longer than `POLL_INTERVAL_MS`. The timeline holds every multiple of the
  * interval, so a state that arrives late is seen no later than a wait reading
  * every `POLL_INTERVAL_MS` would see it; an engine whose reads outlast the
- * early times reads as one did.
+ * early times reads as one did. For a strict deadline, passing `remainingMs`
+ * leaves one poll gap for a final read when there is room.
  */
-export function pollDelay(elapsedMs: number): number {
+export function pollDelay(elapsedMs: number, remainingMs = Infinity): number {
   const earliest = elapsedMs + MIN_POLL_GAP_MS;
   const next = EARLY_READS_MS.find((at) => at >= earliest) ?? Math.ceil(earliest / POLL_INTERVAL_MS) * POLL_INTERVAL_MS;
-  return Math.min(next - elapsedMs, POLL_INTERVAL_MS);
+  // A strict deadline leaves no time to read at expiry. Reserve one poll gap for the last read.
+  const delay = Math.min(next - elapsedMs, POLL_INTERVAL_MS);
+  if (remainingMs >= 2 * MIN_POLL_GAP_MS) return Math.min(delay, remainingMs - MIN_POLL_GAP_MS);
+  return remainingMs;
 }
 
 /**

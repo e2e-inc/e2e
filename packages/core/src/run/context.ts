@@ -3,16 +3,17 @@
 import { isRegExp } from 'node:util/types';
 import { FIRST_SCREEN } from '../engine/contract.ts';
 import type { EngineScreen } from '../engine/surface.ts';
-import { asEngineError, ConfigurationError, TestError, translateEngineError } from '../internal/errors.ts';
+import { asEngineError, classifyError, ConfigurationError, TestError, translateEngineError } from '../internal/errors.ts';
 import { guardKeyboard } from '../internal/keys.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
 import { testPattern } from '../internal/regexp.ts';
-import { POLL_INTERVAL_MS, sleep } from '../internal/time.ts';
+import { cancelledError, isOperationTimeout, pollDelay, sleep, withAbort, withScopedBudget } from '../internal/time.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import { createScreen, type ScreenContext } from '../locator/screen.ts';
 import type { ActionOptions, Agent, App, Keyboard, Screen, ScreenMatcher, WindowScreen } from '../types.ts';
 import type { Context, ContextStorage, WindowScreens } from '../types/context.ts';
 import type { AppLifecycle } from './app.ts';
+import { inScreenTrigger } from './operation-scope.ts';
 import { pinnedEngine, screenLifecycle } from './screen-lifecycle.ts';
 import { redactOpening } from './redact-opening.ts';
 
@@ -295,37 +296,75 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
       rejectUnknownOptions('context.waitForScreen', options, ['timeout']);
       return steps.run('screen', 'context.waitForScreen', '', async () => {
         const deadline = engine.deadline(options?.timeout);
+        let last: readonly EngineScreen[] = [];
+        const timedOut = (cause?: unknown) => new TestError(
+          'ACTION_FAILED',
+          match === undefined
+            ? 'context.waitForScreen: no new screen was open in time; the trigger must open a tab or a window, and one that closes itself right after it opens is missed'
+            : `context.waitForScreen: no screen with ${describeMatcher(match)} was open in time; open: ${last.map((each) => JSON.stringify(each.title)).join(', ') || 'none'}`,
+          cause === undefined ? {} : { cause },
+        );
+        // An engine timer can fire a millisecond before the deadline. Earlier timeouts belong to the engine.
+        const listingTimedOut = (error: unknown) => isOperationTimeout(error) && deadline.remaining() <= 1;
         let wanted: (each: EngineScreen) => boolean;
         if (typeof what === 'function') {
-          const before = new Set((await windows.list(engine.operationWithin(deadline))).screens.map((each) => each.id));
-          await what();
+          const initialTimeout = (cause?: unknown) =>
+            new TestError('ACTION_FAILED', 'context.waitForScreen: the initial screen listing timed out before the trigger ran', cause === undefined ? {} : { cause });
+          const initial = await windows.list(engine.operationWithin(deadline)).catch((error: unknown) => {
+            if (listingTimedOut(error) || (deadline.expired() && asEngineError(error)?.retryable === true)) throw initialTimeout(error);
+            throw error;
+          });
+          const before = new Set(initial.screens.map((each) => each.id));
+          if (deadline.expired()) throw initialTimeout();
+          // The trigger can outlive the wait. Release the abort listener even if it never settles.
+          const expired = new AbortController();
+          // A blocking trigger can settle past the deadline before the timer gets a turn.
+          const triggerTimeout = (cause?: unknown) => {
+            // Equal deadlines can still belong to a paused clock. Only an actual
+            // phase timeout keeps the last poll sample from a running trigger.
+            if (steps.timeOutIfDue()) return cancelledError(cause);
+            expired.abort();
+            // A blocked trigger can report an engine failure before the timer gets a turn.
+            if (cause instanceof Error && classifyError(cause).category === 'infrastructure') return cause;
+            return new TestError('ACTION_FAILED', 'context.waitForScreen: the trigger did not finish in time; give the action a shorter timeout to see its own error first', cause === undefined ? {} : { cause });
+          };
+          await withScopedBudget(deadline.remaining(), engine.signal, triggerTimeout, async (signal) => {
+            // Other microtasks can spend the remaining time before this one runs.
+            if (!signal.aborted && deadline.expired()) throw triggerTimeout();
+            try {
+              await withAbort(() => inScreenTrigger(expired.signal, what), signal, cancelledError);
+            } catch (cause) {
+              if (!signal.aborted && deadline.expired()) throw triggerTimeout(cause);
+              throw cause;
+            }
+          });
+          if (deadline.expired()) throw triggerTimeout();
           wanted = (each) => !before.has(each.id);
         } else {
           wanted = (each) => matches(each, what);
         }
-        let last: readonly EngineScreen[] = [];
-        for (;;) {
-          let cut: unknown;
+        const startedMs = Date.now();
+        let cut: unknown;
+        while (!deadline.expired()) {
+          cut = undefined;
           const listed = await windows.list(engine.operationWithin(deadline)).catch((error: unknown) => {
-            // A listing that could not be read yet is this call still waiting, and at the deadline its cause: not a failure of its own.
-            if (asEngineError(error)?.retryable !== true && deadline.remaining() > 0) throw error;
+            if (asEngineError(error)?.retryable !== true) {
+              if (listingTimedOut(error)) throw timedOut(error);
+              throw error;
+            }
+            // A retryable listing failure is the cause if the wait runs out of time.
             cut = error;
             return undefined;
           });
+          const now = Date.now();
+          // An out-of-time listing can have blank titles. Keep the last completed listing for the error.
+          if (deadline.expired(now)) break;
+          last = listed?.screens ?? last;
           const found = listed?.screens.find(wanted);
           if (found !== undefined) return screenOf(found);
-          last = listed?.screens ?? last;
-          if (deadline.remaining() <= 0) {
-            throw new TestError(
-              'ACTION_FAILED',
-              match === undefined
-                ? 'context.waitForScreen: no new screen was open in time; the trigger must open a tab or a window, and one that closes itself right after it opens is missed'
-                : `context.waitForScreen: no screen with ${describeMatcher(match)} was open in time; open: ${last.map((each) => JSON.stringify(each.title)).join(', ') || 'none'}`,
-              cut === undefined ? {} : { cause: cut },
-            );
-          }
-          await sleep(Math.min(POLL_INTERVAL_MS, deadline.remaining()), engine.signal);
+          await sleep(pollDelay(now - startedMs, deadline.remaining(now)), engine.signal);
         }
+        throw timedOut(cut);
       });
     },
     ...(windows.opens

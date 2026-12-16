@@ -1,5 +1,5 @@
 import { runInNewContext } from 'node:vm';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { defineEngine, FIRST_SCREEN, type EngineExtension, type EngineStepFactory } from '@e2e-dev/core/lib/engine/index';
 import type { TestWindowContext as WindowContext } from '../../src/types/context.ts';
 import type { Locator, WindowScreen } from '@e2e-dev/core/lib/types';
@@ -8,6 +8,7 @@ import { locatorInternals } from '@e2e-dev/core/lib/locator/screen';
 import type { ScreenshotContext } from '../../src/run/screenshots.ts';
 import { expect as check } from '../../src/expect/index.ts';
 import { parseScreenshotCall } from '../../src/expect/screenshot-call.ts';
+import { gate } from '../helpers/gate.ts';
 import { ATTEMPT_TARGET, attemptFixtures } from '../helpers/attempt-fixtures.ts';
 import { engineFailure } from '../helpers/engine-runtime.ts';
 import { openEngineSession } from '../helpers/engine-session.ts';
@@ -306,12 +307,232 @@ describe('context.waitForScreen', () => {
     expect(windows.list().map((screen) => screen.focused)).toEqual([true, false, false]);
   });
 
-  it('keeps looking after the trigger returned, for a screen that opens a little later', async () => {
-    const { context, windows } = await windowed();
-    const popup = await context.waitForScreen(async () => {
-      setTimeout(() => windows.add('Late'), 30);
+  /** A clock we can advance between engine calls without firing the timeout timer. */
+  async function timedWindow() {
+    const fixture = await windowed();
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    return fixture;
+  }
+
+  it.each(['matcher', 'trigger'])('checks once more before a short deadline with a %s', async (kind) => {
+    const { context, windows } = await timedWindow();
+    setTimeout(() => windows.add('Just in time'), 70);
+    const pending = kind === 'trigger'
+      ? context.waitForScreen(async () => {}, { timeout: 90 })
+      : context.waitForScreen({ title: 'Just in time' }, { timeout: 90 });
+    const result = pending.then((popup) => popup.title(), () => 'timed out');
+    await vi.advanceTimersByTimeAsync(89);
+    expect(await Promise.race([result, 'pending'])).toBe('Just in time');
+  });
+
+  it('reports the last in-time titles when the final listing runs out of time reading them', async () => {
+    const { context, windows } = await timedWindow();
+    windows.add('Receipt');
+    let reads = 0;
+    windows.relist((open) => {
+      if (++reads === 1) return open;
+      vi.setSystemTime(Date.now() + 40);
+      return open.map((each) => ({ ...each, title: '' }));
     });
-    expect(await popup.title()).toBe('Late');
+    const result = failure(() => context.waitForScreen({ title: 'Refund' }, { timeout: 60 }));
+    await vi.advanceTimersByTimeAsync(60);
+    expect(await result).toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('open: "Main", "Receipt"') });
+  });
+
+  it('retains the last in-time titles when the listing timer fires just before the deadline', async () => {
+    const { context, windows } = await timedWindow();
+    windows.add('Receipt');
+    const end = Date.now() + 60;
+    windows.relist((open) => {
+      if (Date.now() < end - 10) return open;
+      vi.setSystemTime(end - 1);
+      throw engineFailure('OPERATION_TIMEOUT', 'operation timed out');
+    });
+    const result = failure(() => context.waitForScreen({ title: 'Refund' }, { timeout: 60 }));
+    await vi.advanceTimersByTimeAsync(60);
+    expect(await result).toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('open: "Main", "Receipt"'),
+      cause: expect.objectContaining({ code: 'OPERATION_TIMEOUT' }),
+    });
+  });
+
+  it.each([
+    { when: 'matcher', timeout: 5_000, elapsed: 0 },
+    { when: 'matcher', timeout: 60, elapsed: 0 },
+    { when: 'initial', timeout: 60, elapsed: 0 },
+    { when: 'after the trigger', timeout: 60, elapsed: 58 },
+  ])('keeps an early listing timeout during $when after $elapsed of $timeout ms', async ({ when, timeout, elapsed }) => {
+    const { context, windows } = await timedWindow();
+    let triggered = false;
+    windows.relist((open) => {
+      if (when === 'after the trigger' && !triggered) return open;
+      vi.setSystemTime(Date.now() + elapsed);
+      throw engineFailure('OPERATION_TIMEOUT', 'the window service timed out');
+    });
+    const wait = when === 'matcher'
+      ? context.waitForScreen({ title: 'Popup' }, { timeout })
+      : context.waitForScreen(async () => { triggered = true; }, { timeout });
+    await expect(wait).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: 'operation timed out',
+      cause: expect.objectContaining({ code: 'OPERATION_TIMEOUT', message: 'the window service timed out' }),
+    });
+    expect(triggered).toBe(when === 'after the trigger');
+  });
+
+  it.each(['initial', 'after the trigger', 'matcher'])('preserves a terminal engine error at the deadline during the %s listing', async (when) => {
+    const { context, windows } = await timedWindow();
+    let triggered = false;
+    windows.relist((open) => {
+      if (when === 'after the trigger' && !triggered) return open;
+      vi.setSystemTime(Date.now() + 60);
+      throw engineFailure('ENGINE_FAILURE', 'lost the window server');
+    });
+    const wait = when === 'matcher'
+      ? context.waitForScreen({ title: 'Popup' }, { timeout: 60 })
+      : context.waitForScreen(async () => { triggered = true; }, { timeout: 60 });
+    await expect(wait).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('lost the window server') });
+    expect(triggered).toBe(when === 'after the trigger');
+  });
+
+  it.each(['initial', 'matcher'])('reports the wait timeout when the %s listing exhausts its budget', async (when) => {
+    const { context, windows } = await timedWindow();
+    windows.relist(() => {
+      vi.setSystemTime(Date.now() + 60);
+      throw engineFailure('OPERATION_TIMEOUT', 'no time left');
+    });
+    const wait = when === 'matcher'
+      ? context.waitForScreen({ title: 'Popup' }, { timeout: 60 })
+      : context.waitForScreen(async () => {}, { timeout: 60 });
+    await expect(wait).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining(when === 'matcher' ? 'no screen with' : 'initial screen listing timed out'),
+      cause: expect.objectContaining({ code: 'OPERATION_TIMEOUT' }),
+    });
+  });
+
+  it('does not start the trigger when the first listing used up the timeout', async () => {
+    const { context, windows } = await timedWindow();
+    windows.relist((open) => {
+      vi.setSystemTime(Date.now() + 60);
+      return open;
+    });
+    const trigger = vi.fn(async () => { windows.add('Popup'); });
+    await expect(context.waitForScreen(trigger, { timeout: 60 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('initial screen listing timed out before the trigger ran'),
+    });
+    expect(trigger).not.toHaveBeenCalled();
+  });
+
+  it.each([39, 40])('checks the deadline before dispatching a trigger queued for %i ms', async (delay) => {
+    const { context, windows } = await timedWindow();
+    windows.relist((open) => {
+      if (open.length === 1) vi.setSystemTime(Date.now() + 20);
+      return open;
+    });
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    onTestFinished(() => { timers.mockRestore(); });
+    const trigger = vi.fn(async () => { windows.add('Popup'); });
+    const wait = context.waitForScreen(trigger, { timeout: 60 });
+    // Let the listing finish and the wait arm its timer, then run a queued
+    // callback ahead of the trigger, without giving the timer a turn.
+    const armed = () => timers.mock.calls.some(([, ms]) => ms === 40);
+    for (let tick = 0; tick < 100 && !armed(); tick++) await Promise.resolve();
+    expect(armed()).toBe(true);
+    vi.setSystemTime(Date.now() + delay);
+    if (delay === 40) {
+      await expect(wait).rejects.toMatchObject({
+        code: 'ACTION_FAILED',
+        message: expect.stringContaining('trigger did not finish in time'),
+      });
+      expect(trigger).not.toHaveBeenCalled();
+      expect(await context.screens()).toHaveLength(1);
+    } else {
+      expect(await (await wait).title()).toBe('Popup');
+      expect(trigger).toHaveBeenCalledOnce();
+    }
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops waiting for the trigger on the budget left after the first listing', async () => {
+    const { context, windows, steps } = await timedWindow();
+    windows.relist((open) => {
+      vi.setSystemTime(Date.now() + 20);
+      return open;
+    });
+    let rejectTrigger!: (error: Error) => void;
+    const trigger = new Promise<void>((_, reject) => { rejectTrigger = reject; });
+    const result = failure(() => context.waitForScreen(() => trigger, { timeout: 60 }));
+    await vi.advanceTimersByTimeAsync(39);
+    expect(await Promise.race([result, 'pending'])).toBe('pending');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await Promise.race([result, 'pending'])).toMatchObject({ code: 'ACTION_FAILED' });
+    rejectTrigger(new Error('late failure'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(apis(steps)).toEqual(['context.waitForScreen:failed']);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(['trigger', 'listing'])('rejects a screen when the %s returns past the deadline before timers fire', async (late) => {
+    const { context, windows, fake } = await timedWindow();
+    const result = await failure(() => context.waitForScreen(async () => {
+      windows.add('Popup');
+      if (late === 'trigger') vi.setSystemTime(Date.now() + 61);
+      else windows.relist((open) => {
+        vi.setSystemTime(Date.now() + 61);
+        return open;
+      });
+    }, { timeout: 60 }));
+    expect(result).toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining(late === 'trigger' ? 'trigger did not finish' : 'no new screen'),
+    });
+    expect(screensNamed(fake, 'screens.list')).toHaveLength(late === 'trigger' ? 1 : 2);
+  });
+
+  it('cancels a stalled trigger as soon as the attempt ends', async () => {
+    const controller = new AbortController();
+    const fake = createFakeEngine({ screens: {} });
+    const { fixtures } = await attemptFixtures(fake.engine, { signal: controller.signal });
+    const context = fixtures.context as WindowContext;
+    const started = gate();
+    const blocked = gate();
+    const result = failure(() => context.waitForScreen(() => {
+      started.open();
+      return blocked.promise;
+    }, { timeout: 10_000 }));
+    await started.promise;
+    try {
+      controller.abort();
+      expect(await result).toMatchObject({ code: 'CANCELLED' });
+    } finally {
+      blocked.open();
+    }
+  });
+
+  it.each([40, 60, 80])('preserves a terminal engine failure from the trigger at elapsed %i ms', async (elapsed) => {
+    const { context } = await timedWindow();
+    const result = await failure(() => context.waitForScreen(async () => {
+      vi.setSystemTime(Date.now() + elapsed);
+      throw engineFailure('ENGINE_FAILURE', 'lost the window server');
+    }, { timeout: 60 }));
+    expect(result).toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('lost the window server') });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([40, 60, 80])('keeps trigger errors only before the wait expires (elapsed %i ms)', async (elapsed) => {
+    const { context } = await timedWindow();
+    const problem = new TestError('LOCATOR_NOT_FOUND', 'button missing');
+    const result = await failure(() => context.waitForScreen(async () => {
+      vi.setSystemTime(Date.now() + elapsed);
+      throw problem;
+    }, { timeout: 60 }));
+    if (elapsed < 60) expect(result).toBe(problem);
+    else expect(result).toMatchObject({ code: 'ACTION_FAILED', cause: problem, message: expect.stringContaining('give the action a shorter timeout') });
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('fails with ACTION_FAILED when no screen opens in time', async () => {
