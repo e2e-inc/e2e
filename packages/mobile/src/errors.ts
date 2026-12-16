@@ -454,16 +454,14 @@ function rectIn(value: unknown): { readonly x: number; readonly y: number; reado
  * point to dp, but its message keeps the physical pixels it checked and its
  * hint names its own `coordinateUnit` setting, so the message is written
  * again from the dp values. The agent aims in screenshot pixels, so its
- * hint names those instead of dp.
- *
- * The keyboard cut is iOS only, so `screen` is undefined on Android, where a
- * swipe and a timed pan are checked against the same viewport.
+ * hint names those instead of dp. `screen` reports whole dp there, so the
+ * widths only have to agree to within one.
  */
 export async function refusedSwipePath(
   cause: unknown,
   operation: string,
   swipe: { readonly timed: boolean; readonly origin: 'test' | 'agent' },
-  screen: (() => Promise<ViewportSize>) | undefined,
+  screen: () => Promise<ViewportSize>,
 ): Promise<unknown> {
   const { timed, origin } = swipe;
   const { reason, viewport, sample, coordinates } = details(cause);
@@ -476,14 +474,17 @@ export async function refusedSwipePath(
   let text = withHint(cause, message(cause));
 
   if (checked !== undefined && typeof x === 'number' && typeof y === 'number') {
-    const belowCut = screen !== undefined && !timed && x >= checked.x + 1 && x <= checked.x + checked.width && y > checked.y + checked.height;
+    const belowCut = !timed && x >= checked.x + 1 && x <= checked.x + checked.width && y > checked.y + checked.height;
     const size = belowCut ? await screen().catch(() => undefined) : undefined;
+    const offset = checked.x === 0 && checked.y === 0 ? '' : ` at (${hundredths(checked.x)}, ${hundredths(checked.y)})`;
+    const refused = inDp
+      ? `Gesture point (${hundredths(x)}, ${hundredths(y)}) is outside the usable area of the ${hundredths(checked.width)}x${hundredths(checked.height)} dp viewport${offset}.`
+      : message(cause);
 
-    if (size !== undefined && checked.width === size.width && checked.height < size.height && y <= size.height - 1) {
-      text = `${message(cause)} Hint: Nothing was sent. The open soft keyboard cuts the ${size.height}-point screen to that viewport for a swipe with no duration; ${origin === 'agent' ? 'dismiss the keyboard first, or end the swipe above it' : 'pass duration to send the path as given, across the keyboard'}.`;
+    if (size !== undefined && Math.abs(checked.width - size.width) < 1 && checked.height < size.height && y <= size.height - 1) {
+      text = `${refused} Hint: Nothing was sent. The open soft keyboard cuts the ${size.height}-${inDp ? 'dp' : 'point'} screen to that viewport for a swipe with no duration; ${origin === 'agent' ? 'dismiss the keyboard first, or end the swipe above it' : 'pass duration to send the path as given, across the keyboard'}.`;
     } else if (inDp) {
-      const offset = checked.x === 0 && checked.y === 0 ? '' : ` at (${hundredths(checked.x)}, ${hundredths(checked.y)})`;
-      text = `Gesture point (${hundredths(x)}, ${hundredths(y)}) is outside the usable area of the ${hundredths(checked.width)}x${hundredths(checked.height)} dp viewport${offset}. Hint: Nothing was sent. ${origin === 'agent' ? 'Choose a point farther inside the screenshot, away from its edges.' : 'Use the density-independent pixels (dp) the screen reports, not screenshot pixels, and move the gesture away from the edge.'}`;
+      text = `${refused} Hint: Nothing was sent. ${origin === 'agent' ? 'Choose a point farther inside the screenshot, away from its edges.' : 'Use the density-independent pixels (dp) the screen reports, not screenshot pixels, and move the gesture away from the edge.'}`;
     }
   }
 

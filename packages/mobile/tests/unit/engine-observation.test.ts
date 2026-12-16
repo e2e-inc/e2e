@@ -1107,7 +1107,7 @@ describe('Android coordinates', () => {
     expect(names).not.toContain('Back');
   });
 
-  it('shows a refused swipe in physical pixels as agent-device words it, with no keyboard hint', async () => {
+  it('names the open keyboard and duration for a swipe in physical pixels refused below a viewport the keyboard cut', async () => {
     const h = harness({ platform: 'android', coordinates: 'px', settle: false, transition: 0 });
     await openHandle(h);
     h.fake.respond('capture.snapshot', () => ({
@@ -1116,8 +1116,6 @@ describe('Android coordinates', () => {
       appBundleId: ANDROID_APP_PACKAGE,
     }));
     await h.handle.observe!({}, operation());
-    // A point below a viewport cut short of the 1688 pixel screen, the
-    // refusal iOS reads as the keyboard's.
     h.fake.respond('interactions.swipe', () => {
       throw new AppError('INVALID_ARGS', 'Gesture point (400, 1200) is outside the usable area of the 780x1000 viewport', {
         reason: 'GESTURE_TRAJECTORY_OUT_OF_BOUNDS',
@@ -1128,9 +1126,32 @@ describe('Android coordinates', () => {
 
     const failure = h.handle.performAt!({ x: 200, y: 400 }, { kind: 'swipeTo', target: { x: 400, y: 1200 } }, testCall());
 
-    await expect(failure).rejects.toMatchObject({ code: 'NOT_ACTIONABLE' });
-    await expect(failure).rejects.toThrow(/Gesture point \(400, 1200\) is outside the usable area of the 780x1000 viewport/);
-    await expect(failure).rejects.not.toThrow(/pass duration/);
+    await expect(failure).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      message: 'swipeTo at point failed: Gesture point (400, 1200) is outside the usable area of the 780x1000 viewport Hint: Nothing was sent. The open soft keyboard cuts the 1688-point screen to that viewport for a swipe with no duration; pass duration to send the path as given, across the keyboard.',
+    });
+  });
+
+  it('names the open keyboard and duration in dp for a swipe refused below a viewport the keyboard cut', async () => {
+    const h = harness({ platform: 'android', settle: false, transition: 0 });
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', () => screen(1080, 2400, 2.625, []));
+    await h.handle.observe!({}, operation());
+    h.fake.respond('interactions.swipe', () => {
+      throw new AppError('INVALID_ARGS', 'Gesture point (400, 1838) is outside the usable area of the 1080x1575 viewport', {
+        reason: 'GESTURE_TRAJECTORY_OUT_OF_BOUNDS',
+        viewport: { x: 0, y: 0, width: 1080 / 2.625, height: 600 },
+        sample: { offsetMs: 100, point: { x: 400 / 2.625, y: 700 } },
+        coordinates: { unit: 'dp', pixelDensity: 2.625 },
+      });
+    });
+
+    const failure = h.handle.performAt!({ x: 150, y: 300 }, { kind: 'swipeTo', target: { x: 152, y: 700 } }, testCall());
+
+    await expect(failure).rejects.toMatchObject({
+      code: 'NOT_ACTIONABLE',
+      message: 'swipeTo at point failed: Gesture point (152.38, 700) is outside the usable area of the 411.43x600 dp viewport. Hint: Nothing was sent. The open soft keyboard cuts the 914-dp screen to that viewport for a swipe with no duration; pass duration to send the path as given, across the keyboard.',
+    });
   });
 
 });
