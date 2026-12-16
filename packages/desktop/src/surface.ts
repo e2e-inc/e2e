@@ -41,7 +41,7 @@ import { ROOT_ID, projectSnapshot, withStatusItems, withSubtreeText, type NodeBi
 import type { DesktopPlatform, ResolvedDesktopOptions } from './options.ts';
 import { describeCapture, windowPng } from './png.ts';
 import { AppProcess, NOT_SENT, type LaunchTarget } from './app-process.ts';
-import { OpenWindows, PointWindows, UNKNOWN_SHEET, UNREADABLE, byPreference, closedWindow, lockedScreen, pointIn, sheetChange, sheetKey, type CallWindow, type WindowListing } from './windows.ts';
+import { OpenWindows, PointWindows, UNKNOWN_SHEET, UNREADABLE, byPreference, closedWindow, inlinedInScreen, lockedScreen, pointIn, sheetChange, sheetKey, type CallWindow, type WindowListing } from './windows.ts';
 
 const MAX_SNAPSHOT_NODES = '8,000';
 
@@ -164,6 +164,7 @@ export class DesktopSurface {
   private chosenWindow: string | undefined;
   private readonly points = new PointWindows();
   private readonly openWindows = new OpenWindows({ locked: () => this.requireDriver().screenLocked() === true, appName: () => this.appProcess.appName });
+  private readonly inlinedIn = new Map<string, ReadonlySet<string>>();
   private readonly bindings = new Map<string, NodeBinding>();
   private readonly ids = new Map<string, string>();
   private sequence = 0;
@@ -527,7 +528,7 @@ export class DesktopSurface {
   async screens(operation: Pick<EngineCall, 'signal' | 'timeoutMs' | 'screenId'>): Promise<EngineScreenList> {
     if (operation.screenId !== undefined) this.requireApp();
     const windows = await this.ownWindows(operation, operation.screenId === undefined ? 'whileRunning' : 'appMustRun');
-    const listed = this.openWindows.inOrder(windows);
+    const listed = this.openWindows.inOrder(windows, this.excludedInlined(windows));
     const { pid } = this.appProcess;
     if (listed.length === 0 && pid !== undefined && (await this.appProcess.running(pid))) this.unlessLocked();
     const active = this.activeWindow(windows)?.id;
@@ -594,6 +595,7 @@ export class DesktopSurface {
     this.pointerPosition = undefined;
     this.chosenWindow = undefined;
     this.openWindows.reset();
+    this.inlinedIn.clear();
     this.bindings.clear();
     this.ids.clear();
   }
@@ -718,6 +720,7 @@ export class DesktopSurface {
       if (scope !== STATUS_ITEMS && !open.has(scope)) this.ids.delete(identity);
     }
     this.points.keep(open);
+    for (const parent of this.inlinedIn.keys()) if (!open.has(parent)) this.inlinedIn.delete(parent);
     const candidates = target === undefined ? byPreference(windows) : windows.filter((window) => window.id === target);
     const read = { windows, candidates: candidates.length, where };
     const failures: DriverFailure[] = [];
@@ -817,7 +820,8 @@ export class DesktopSurface {
       return { root: { ref: { id: ROOT_ID, revision: '' }, role: 'window' }, viewport: { width: 0, height: 0 } };
     }
     this.remember(screen.bindings.values());
-    const listed = this.openWindows.inOrder(read.windows);
+    this.recordInlined(screen, read.windows);
+    const listed = this.openWindows.inOrder(read.windows, this.excludedInlined(read.windows));
     const active = listed.findIndex((window) => window.id === screen.windowId);
     const pixels = options?.pixels === true ? await this.pixelsFor(screen, operation).catch((cause: unknown) => {
       if (cause instanceof EngineError && (cause.code === 'OPERATION_TIMEOUT' || cause.code === 'CANCELLED')) throw cause;
@@ -839,6 +843,31 @@ export class DesktopSurface {
       ...(screen.truncated ? { truncated: true } : {}),
       ...(location === undefined ? {} : { location }),
     };
+  }
+
+  private recordInlined(screen: ProjectedScreen, windows: readonly RawWindow[]): void {
+    const parent = screen.windowId;
+    if (parent === undefined) return;
+    const found = new Set<string>();
+    for (const window of windows) {
+      if (inlinedInScreen(window, screen)) found.add(window.id);
+    }
+    if (found.size === 0) this.inlinedIn.delete(parent);
+    else this.inlinedIn.set(parent, found);
+  }
+
+  private excludedInlined(windows: readonly RawWindow[]): ReadonlySet<string> | undefined {
+    if (this.inlinedIn.size === 0) return undefined;
+    const excluded = new Set<string>();
+    for (const window of windows) {
+      if (window.system === true || window.accessible === false) continue;
+      const children = this.inlinedIn.get(window.id);
+      if (children === undefined) continue;
+      for (const id of children) {
+        if (id !== this.chosenWindow) excluded.add(id);
+      }
+    }
+    return excluded.size === 0 ? undefined : excluded;
   }
 
   private locationOf(title: string | undefined): string | undefined {
