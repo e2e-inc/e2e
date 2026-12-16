@@ -1154,8 +1154,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return fits && !isHidden(parent);
   });
 
-  /** The element's accessible name when it reads as `role`. */
-  const nameAs = (el: Element, role: string | null): string | null => {
+  /** The element's accessible name when it reads as `role`. With `accnameOnly`, only W3C accname name-from-content roles derive a name from text content. */
+  const nameAs = (el: Element, role: string | null, accnameOnly = false): string | null => {
     // accname reads a labelledby reference (2B) before the element's own aria-label (2C).
     const referenced = referencedNamesOf(el, nameWalk([], true));
     if (referenced !== null) return referenced.join(' ');
@@ -1180,7 +1180,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (el.type === 'submit') return 'Submit';
       if (el.type === 'reset') return 'Reset';
     }
-    if (role !== null && NAME_FROM_CONTENT_ROLES.has(role)) {
+    const contentRoles = accnameOnly ? ACCNAME_CONTENT_ROLES : NAME_FROM_CONTENT_ROLES;
+    if (role !== null && contentRoles.has(role)) {
       const text = nameTextOf(el, true, el, ACCNAME_CONTENT_ROLES.has(role));
       if (text !== '') return text;
     }
@@ -2226,10 +2227,18 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const markRoleRead = (node: RawObservedNode & AriaRead, el: Element, ariaHidden: boolean): void => {
       if (ariaHidden || (isHidden(el) && isHiddenForAria(el))) node.ariaHidden = true;
       if (isMixed(el, node.role)) node.mixed = true;
-      if (!isEditingHost(el)) return;
-      const role = ariaRoleOf(el);
-      if (role === null || role === node.role) return;
-      node.ariaRead = { role, name: reportedName(el, nameAs(el, role)), level: levelOf(el, el.tagName.toLowerCase(), role) };
+      if (isEditingHost(el)) {
+        const role = ariaRoleOf(el);
+        if (role !== null && role !== node.role) {
+          node.ariaRead = { role, name: reportedName(el, nameAs(el, role, true)), level: levelOf(el, el.tagName.toLowerCase(), role) };
+          return;
+        }
+      }
+      // Observation trees name `listitem`, `status`, and `alert` from their text content, but W3C accname and Playwright role queries do not.
+      if (node.role !== null && NAME_FROM_CONTENT_ROLES.has(node.role) && !ACCNAME_CONTENT_ROLES.has(node.role)) {
+        const accname = reportedName(el, nameAs(el, node.role, true));
+        if (accname !== node.name) node.ariaRead = { role: node.role, name: accname, level: node.level };
+      }
     };
     if (filter !== undefined) {
       // Candidate-filtered locator read: skips getComputedStyle, describe, and
