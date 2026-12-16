@@ -10,6 +10,7 @@ import { navigationLabel, redactUrlsInText } from '@e2e-dev/core/lib/internal/ur
 import { NO_HELD_TEST, type HeldTestAttachment } from '../run/step-attachment-wire.ts';
 import { outputLayout } from '../run/output.ts';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { withConfigSecretReferences, withSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import { openStandaloneSession, type StandaloneSession } from './standalone.ts';
 import { ServicePool } from './service-pool.ts';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
@@ -219,18 +220,21 @@ export class SessionHost {
 
     if (live.idleTimer !== undefined) clearTimeout(live.idleTimer);
 
-    let saved: string | undefined;
-    let ended: unknown;
-    let cleanupErrors;
-    try {
-      await live.commands.close();
-      saved = await live.recorder?.saveOnClose().catch((cause: unknown) =>
-        `The running recording could not be saved: ${errorMessage(cause)}`,
-      );
-      ended = live.commands.signal.reason;
-    } finally {
-      cleanupErrors = await live.owner.close().finally(reportEnd);
-    }
+    const { saved, ended, cleanupErrors } = await withSecretRegistry(live.owner.automation.agentRuntime.config, async () => {
+      let saved: string | undefined;
+      let ended: unknown;
+      let cleanupErrors: Awaited<ReturnType<StandaloneSession['close']>> = [];
+      try {
+        await live.commands.close();
+        saved = await live.recorder?.saveOnClose().catch((cause: unknown) =>
+          `The running recording could not be saved: ${errorMessage(cause)}`,
+        );
+        ended = live.commands.signal.reason;
+      } finally {
+        cleanupErrors = await live.owner.close().finally(reportEnd);
+      }
+      return { saved, ended, cleanupErrors };
+    });
     const lines = [`Session ${live.id} closed (${reason}); ${live.actions} tool calls ran.`];
     if (saved !== undefined) lines.push(saved);
     if (ended !== undefined) lines.push(`The session ended with: ${errorMessage(ended)}`);
@@ -412,7 +416,9 @@ export class SessionHost {
       this.sessions.claimConfig(id, `config ${source.file}`);
     }
     const graph = `${this.hints.gateway}-${id}`;
-    const config = 'file' in source ? await this.options.loadConfig(source.file, graph) : await this.options.loadEngineConfig(source.engine);
+    const config = 'file' in source
+      ? await this.options.loadConfig(source.file, graph)
+      : await withConfigSecretReferences(() => this.options.loadEngineConfig(source.engine));
     registerStaticSecrets(config.allSecrets);
     if (opening.aborted) throw abortError(opening, cancelledError);
     const named = 'file' in source ? (options.target ?? this.options.defaultTarget) : undefined;
@@ -455,7 +461,7 @@ export class SessionHost {
         }
         openingApp = true;
         try {
-          openedApp = await openInitialApp(attempt.client.app);
+          openedApp = await withSecretRegistry(config, () => openInitialApp(attempt.client.app));
         } finally {
           openingApp = false;
         }
@@ -530,9 +536,11 @@ export class SessionHost {
       };
       liveRef = live;
       const outcome = test === undefined || ran === undefined ? undefined : attempt.agentRuntime.redact(describeTestOutcome(test, ran, config.projectRoot, this.hints.gateway));
-      const screenLine = await this.firstScreen(live, outcome === undefined, options.path, (active) => {
-        openingApp = active;
-      });
+      const screenLine = await withSecretRegistry(config, () =>
+        this.firstScreen(live, outcome === undefined, options.path, (active) => {
+          openingApp = active;
+        }),
+      );
       const text = this.openingText(live, config, screenLine, outcome);
       if (abort.signal.aborted) throw new InfrastructureError('CANCELLED', `opening session ${id} was cancelled`);
       commands.signal.throwIfAborted();
@@ -712,7 +720,10 @@ export class SessionHost {
   private run<T>(live: LiveSession, name: string, body: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
     this.touch(live);
     live.actions += 1;
-    return live.commands.run(name, body, signal);
+    const { config } = live.owner.automation.agentRuntime;
+    return withSecretRegistry(config, () =>
+      live.commands.run(name, (callSignal) => withSecretRegistry(config, () => body(callSignal)), signal),
+    );
   }
 }
 
