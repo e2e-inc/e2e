@@ -240,6 +240,33 @@ describe('ScreenPresenter', () => {
     expect(observed).not.toContain('Screen unchanged since');
   });
 
+  it('invalidates the screenshot comparison baseline after an action omits pixels, and keeps it on pre-dispatch refusals', () => {
+    const shot = (byte: number) => ({ data: new Uint8Array([byte]), mediaType: 'image/png' as const, width: 1, height: 1, scale: 1 });
+    const textOf = (output: ReturnType<ScreenPresenter['present']>) => (typeof output === 'string' ? output : output.text);
+
+    const presenter = new ScreenPresenter();
+    presenter.open(screen('b1', HOME, { pixels: shot(1) }));
+    presenter.present(screen('b2', HOME), { lead: 'Typed into #n6.', expectChange: true });
+    expect(presenter.latestScreenshot).toBeDefined();
+    const afterNoOp = textOf(presenter.present(screen('b3', HOME, { pixels: shot(2) }), { lead: 'Tapped (300, 300).', expectChange: true }));
+    expect(afterNoOp).not.toContain('the screenshot changed');
+    expect(afterNoOp).toContain('No prior screenshot baseline was available to compare against');
+    expect(reportsNoEffect(afterNoOp)).toBe(true);
+
+    const inverse = new ScreenPresenter();
+    inverse.open(screen('b1', HOME, { pixels: shot(1) }));
+    inverse.present(screen('b2', HOME), { lead: 'Typed into #n6.', expectChange: true });
+    const restored = textOf(inverse.present(screen('b3', HOME, { pixels: shot(1) }), { lead: 'Tapped (300, 300).', expectChange: true }));
+    expect(restored).not.toContain('had no visible effect');
+    expect(restored).toContain('No prior screenshot baseline was available to compare against');
+
+    const refused = new ScreenPresenter();
+    refused.open(screen('b1', HOME, { pixels: shot(1) }));
+    refused.present(screen('b2', HOME), { lead: 'select_at (10, 10) failed: nothing listed.', preservePixelBaseline: true });
+    const moved = textOf(refused.present(screen('b3', HOME, { pixels: shot(2) }), { lead: 'Tapped (300, 300).', expectChange: true }));
+    expect(moved).toContain('listed nodes unchanged; the screenshot changed');
+    expect(reportsNoEffect(moved)).toBe(false);
+  });
   it('ignores focus moving, which every action does, when deciding what changed', () => {
     const presenter = new ScreenPresenter();
     presenter.initial(screen('b1', HOME));
