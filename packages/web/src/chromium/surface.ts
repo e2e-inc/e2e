@@ -1589,28 +1589,30 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       const previous = this.current();
       let next = state === undefined ? undefined : await this.openContext(previous.browser, state, signal);
       try {
-        if (!signal.aborted) await this.video.pageClosing();
         await this.routeOps.run(async () => {
           if (signal.aborted) throw callAborted(signal, 'state replacement');
           // Providers can limit us to one context. A reset has no binding to route against until the new one opens.
           if (next === undefined) {
+            await this.video.pageClosing();
             this.tabs.dropAll();
             this.shown = undefined;
             this.invalidate();
             this.binding = undefined;
             await this.release(previous).catch(() => undefined);
             next = await this.openContext(previous.browser, undefined, signal);
-          }
-          await this.replayRoutes(next.network);
-          if (signal.aborted) throw callAborted(signal, 'state replacement');
-          if (state !== undefined) {
+            await this.replayRoutes(next.network);
+            if (signal.aborted) throw callAborted(signal, 'state replacement');
+          } else {
+            await this.replayRoutes(next.network);
+            if (signal.aborted) throw callAborted(signal, 'state replacement');
+            await this.video.pageClosing();
             this.tabs.dropAll();
             this.shown = undefined;
           }
           this.accept(next);
           this.firstPage = true;
           this.invalidate();
-        });
+        }, signal);
       } catch (cause) {
         if (next !== undefined) await this.release(next).catch(() => undefined);
         if (state === undefined && this.binding === undefined) this.failure = cause instanceof Error ? cause : new Error(String(cause));
