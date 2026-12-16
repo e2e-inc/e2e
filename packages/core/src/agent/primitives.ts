@@ -711,7 +711,9 @@ async function typeIntoNode(
     await context.actions.tap(target);
     await context.actions.typeText(value, { replace: false });
     const line = screen.listedLine(target.id);
-    if (line !== undefined && !LISTED_INPUT_ROLE.test(line)) return keyboardOutcome(label);
+    if (line !== undefined && !hasListedEditableValue(line)) {
+      return { lead: `Typed into ${label}.`, expectChange: false };
+    }
     return undefined;
   }
   const result = await fillWithKeyboardRecovery(
@@ -725,6 +727,12 @@ async function typeIntoNode(
 }
 
 const LISTED_INPUT_ROLE = /^#\S+\s+(?:textbox|searchbox|combobox|spinbutton)(?:\s|$)/;
+
+function hasListedEditableValue(line: string): boolean {
+  if (LISTED_INPUT_ROLE.test(line)) return true;
+  const unquoted = line.replace(/"(?:\\.|[^"\\])*"/g, '""');
+  return /(?:^|\s)value=(?:""|<secure>)(?:\s|$)/.test(unquoted);
+}
 
 function keyboardOutcome(label: string): ActionOutcome {
   return {
