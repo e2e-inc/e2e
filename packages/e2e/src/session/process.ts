@@ -1,7 +1,7 @@
 import { onBun } from '../internal/runtime.ts';
 import type { SessionGateway } from '../session-tools/surface.ts';
 import { loadEngineConfig, loadProjectConfig, locateProjectConfig } from './config.ts';
-import { userEnginesDir } from './default-engine.ts';
+import { loadEngine, userEnginesDir } from './default-engine.ts';
 import { SessionHost, type SessionHostOptions } from './host.ts';
 import type { SessionOutput } from './output.ts';
 import { connectHeldTest } from './step-attachment.ts';
@@ -35,6 +35,7 @@ export function createProjectSessionHost(options: ProjectSessionHostOptions): Se
     loadConfig: (configPath, graph) => loadProjectConfig(configPath, env, graph),
     loadEngineConfig: (session) =>
       loadEngineConfig({ cwd, configPath: options.configPath, env, enginesDir: userEnginesDir(), gateway }, session),
+    loadEngine: (ref) => loadEngine(ref, { cwd, enginesDir: userEnginesDir(), gateway }, 'list_apps'),
     trackWork: output === undefined ? undefined : (work) => output.trackWork(work),
     env,
     headed: options.headed,
