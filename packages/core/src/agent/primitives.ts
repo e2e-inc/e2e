@@ -866,8 +866,6 @@ function createPointTools(
         {
           pixelsOnFailure: (cause) =>
             mayHaveCommitted(cause) || dispatchedUnlisted || (state === 'unlisted' && !isPreDispatchPointRefusal(cause)),
-          preservePixelBaselineOnFailure: (cause) =>
-            !dispatchedUnlisted && (state === 'none' || isPreDispatchPointRefusal(cause)),
         },
       );
     });
@@ -948,7 +946,6 @@ function createPointTools(
         },
         {
           pixelsOnFailure: (cause) => mayHaveCommitted(cause) || (canDispatchBare && !isPreDispatchPointRefusal(cause)),
-          preservePixelBaselineOnFailure: (cause) => isPreDispatchPointRefusal(cause),
         },
       );
     });
@@ -1080,7 +1077,7 @@ function verbKit(context: ActionContext, options: GrammarToolSetup) {
   const perform = (
     label: ActionLabel,
     action: () => Promise<string | ActionOutcome | void>,
-    { expectChange = true, pixels, pixelsOnFailure, preservePixelBaselineOnFailure, ...update }: PerformOptions = {},
+    { expectChange = true, pixels, pixelsOnFailure, ...update }: PerformOptions = {},
   ): Promise<ScreenOutput | string> =>
     guard(async () => {
       let outcome: ActionOutcome = { lead: label.done, expectChange, pixels };
@@ -1097,16 +1094,9 @@ function verbKit(context: ActionContext, options: GrammarToolSetup) {
       } catch (cause) {
         if (isRuntimeHardStop(cause)) throw cause;
         const failurePixels = typeof pixelsOnFailure === 'function' ? pixelsOnFailure(cause) : pixelsOnFailure;
-        const preservePixelBaseline =
-          failurePixels === false &&
-          (typeof preservePixelBaselineOnFailure === 'function'
-            ? preservePixelBaselineOnFailure(cause)
-            : preservePixelBaselineOnFailure === true);
         const failed = await present(
           failureLead(label, cause),
-          failurePixels === undefined
-            ? {}
-            : { pixels: failurePixels, ...(preservePixelBaseline ? { preservePixelBaseline: true } : {}) },
+          failurePixels === undefined ? {} : { pixels: failurePixels },
         );
         // After the look, so a look that throws fails the call once, as itself.
         options.onActionFailed?.(cause);
@@ -1170,8 +1160,6 @@ interface PresentOptions extends ScreenUpdate {
 interface PerformOptions extends PresentOptions {
   /** Whether to attach a fresh screenshot in pixel mode if the action fails; defaults to inheriting pixel mode. */
   readonly pixelsOnFailure?: boolean | ((cause: unknown) => boolean) | undefined;
-  /** Whether a pixel-omitting failure kept the app untouched so the prior screenshot digest stays valid. */
-  readonly preservePixelBaselineOnFailure?: boolean | ((cause: unknown) => boolean) | undefined;
 }
 
 /**
