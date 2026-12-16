@@ -789,6 +789,7 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
     const { walked, shot } = await readThroughNavigation(page, semanticDeadline, call.signal, async () => {
       const generation = page.generation;
       const read = await walkFrames({ page, registry, settings, mode: 'tree', enterFrames: true, selectors: [], deadline: semanticDeadline, signal: call.signal }, page.mainFrame, [], MAX_OBSERVED_NODES);
+      if (page.generation !== generation) throw stale('the page loaded another document while it was read');
       let captured = firstAttempt ? await pixels : undefined;
       // The image and the tree are read apart: a navigation between them would publish one document's refs over another's
       // pixels. The image is optional, so it is taken once more for the tree's document, and left out if that moved on too.
