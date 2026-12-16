@@ -682,7 +682,7 @@ export class DesktopSurface {
   }
 
   /** One read for `capture`: the app's windows, the first of those asked for that accessibility can read, and `where` the read went. */
-  private async readWindows(operation: EngineCall, windowId?: string, forMask = false, whole = false, offscreenItems = whole): Promise<WindowsRead & { readonly where: CallWindow }> {
+  private async readWindows(operation: EngineCall, windowId?: string, forMask = false, whole = false, offscreenItems = whole): Promise<WindowsRead & { readonly where: CallWindow; readonly fellBack: boolean }> {
     const windows = await this.ownWindows(operation, 'appMustRun');
     const where: CallWindow = windowId === undefined ? this.named(operation, windows) : { kind: 'window', id: windowId };
     const target = this.readTarget(where, windows);
@@ -698,10 +698,11 @@ export class DesktopSurface {
     const read = { windows, candidates: candidates.length, where };
     const failures: DriverFailure[] = [];
     const { pid } = this.appProcess;
-    if (pid === undefined) return { ...read, failures };
+    if (pid === undefined) return { ...read, failures, fellBack: false };
     const interactive = this.options.interactiveOnly && !forMask && !whole;
     let screen: ProjectedScreen | undefined;
-    for (const window of candidates) {
+    let fellBack = false;
+    for (const [index, window] of candidates.entries()) {
       if (window.accessible === false) continue;
       // A mask needs only what is drawn, and an item out of view is not.
       const offscreen = offscreenItems && !forMask;
@@ -709,11 +710,12 @@ export class DesktopSurface {
         const raw = await this.read('snapshot', operation, (driver, timeoutMs) => driver.snapshot({ pid, windowId: window.id, maxDepth: this.options.maxDepth, interactive, offscreenItems: offscreen, timeoutMs }));
         if (forMask) {
           let scratch = 0;
-          return { ...read, failures, screen: projectSnapshot(raw, () => `mask${(scratch += 1)}`) };
+          return { ...read, failures, fellBack: index > 0, screen: projectSnapshot(raw, () => `mask${(scratch += 1)}`) };
         }
         const projected = this.project(raw, raw.window?.id ?? window.id, { minimized: window.minimized === true, interactive, offscreenItems: offscreen });
         const sheet = sheetKey(window);
         screen = sheet === undefined ? projected : { ...projected, sheet };
+        fellBack = index > 0;
         break;
       } catch (cause) {
         // A panel accessibility cannot read, or a window that just closed: try the next one.
@@ -739,7 +741,7 @@ export class DesktopSurface {
       const items = raw === null ? undefined : this.project(raw, STATUS_ITEMS, { interactive, offscreenItems, ...(screen === undefined ? {} : { origin: screen.window }) });
       screen = screen === undefined || items === undefined ? (screen ?? items) : withStatusItems(screen, items);
     }
-    return { ...read, failures, ...(screen === undefined ? {} : { screen }) };
+    return { ...read, failures, fellBack, ...(screen === undefined ? {} : { screen }) };
   }
 
   /** Whether the launched app shows in the Dock. One that does not, such as a menu bar app, may never open a window: its status items alone are its screen. */
@@ -1265,11 +1267,17 @@ export class DesktopSurface {
     const operation = withDeadline(context);
     const owner = this.handle;
     // A call that names a window types into that one: it is made the key window before its focused field is read.
-    await this.keyWindow('type', operation);
-    const screen = await this.capture(operation);
+    const where = await this.keyWindow('type', operation);
+    if (where.kind === 'pendingFirst') await this.noWindowForKey();
+    const read = await this.readWindows(operation);
+    const screen = this.readable(read);
     if (screen === undefined) {
       if (this.appProcess.pid === undefined) throw invalidState('the app is not running; open it with app.open()');
       return await this.noWindowForKey();
+    }
+    // If the active (focused) window could not be read and `readWindows` fell back to another window, never type into the fallback window.
+    if (read.fellBack) {
+      throw notActionable('type: the active window closed or could not be read; nothing was typed');
     }
     const focusedBindings = [...screen.bindings.values()].filter((binding) => binding.states?.focused === true);
     const focused = focusedBindings.find((binding) => binding.ref !== undefined) ?? focusedBindings[0];
