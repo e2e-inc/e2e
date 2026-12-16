@@ -26,7 +26,7 @@ type ActionableProbe =
 type FillOutcome =
   | { readonly kind: 'set'; readonly result: Readiness }
   | { readonly kind: 'inserted' }
-  | { readonly kind: 'type' }
+  | { readonly kind: 'insert' }
   | { readonly kind: 'lostFocus' };
 
 /** Outcome of checking a control before toggling its checked state. */
@@ -1094,7 +1094,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const set = ops.setValue(value);
       if (set !== null) return { kind: 'set', result: set };
       if (!ops.selectContents()) return { kind: 'lostFocus' };
-      return ops.insertText(value) ? { kind: 'inserted' } : { kind: 'type' };
+      const target = live();
+      const before = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ? target.value : target.textContent;
+      if (value === '' && (before === '' || before === null)) return { kind: 'inserted' };
+      return { kind: 'insert' };
     },
     checkState(want) {
       const now = ops.readChecked();

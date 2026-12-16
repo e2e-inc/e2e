@@ -162,7 +162,7 @@ function act(step: Step, action: LocatorAction): Promise<void> {
       return scrollIntoView(step);
     case 'fill':
     case 'clear':
-      return followLabel(step).then((target) => fill(target, action.kind === 'fill' ? action.value : '', action.kind === 'fill' && action.sensitive));
+      return followLabel(step).then((target) => fill(target, action.kind === 'fill' ? action.value : ''));
     case 'check':
     case 'uncheck':
       return setChecked(step, action.kind === 'check');
@@ -299,12 +299,12 @@ async function scrollIntoView(step: Step): Promise<void> {
 
 /**
  * Date, time, color, and range inputs take their value directly; a text
- * field is focused, selected, and given the text in one round trip, or typed
- * into when the browser refuses the insertion. A `sensitive` value is never
- * typed: keystrokes reach every key listener on the page, and a field that
- * refuses the insertion is refused instead.
+ * field is focused and selected in the page, then filled through CDP
+ * `Input.insertText` (or `Delete` when clearing), which dispatches a trusted,
+ * cancellable `beforeinput` event without sending keystrokes to page key
+ * listeners.
  */
-async function fill(step: Step, value: string, sensitive: boolean): Promise<void> {
+async function fill(step: Step, value: string): Promise<void> {
   const { budget, page } = step;
   await waitReady(step, 'checkEditable');
   const outcome = await budget.send(() => op(step, 'fillValue', value));
@@ -314,9 +314,8 @@ async function fill(step: Step, value: string, sensitive: boolean): Promise<void
   }
   if (outcome.kind === 'lostFocus') throw lostFocus();
   if (outcome.kind === 'inserted') return;
-  if (sensitive && value !== '') throw notActionable('the field refused the inserted value, and a sensitive value is never typed key by key');
   if (value === '') await budget.send(() => page.keyboard.press('Delete', gesture(budget)));
-  else await budget.send(() => page.keyboard.type(value, gesture(budget)));
+  else await budget.send(() => page.keyboard.insertText(value));
 }
 
 /**

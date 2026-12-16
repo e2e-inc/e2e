@@ -37,11 +37,14 @@ const REMOTE = `<!doctype html><html><body><label>Remote <input id="r"></label><
 
 /** Pages of the regression tests, by path, each loaded in a tab of its own. */
 const PAGES: Readonly<Record<string, string>> = {
-  // A field whose browser refuses the inserted text, so a fill falls back to typing.
-  '/refuses-insert': `<!doctype html><body><input id="f"><script>
-    document.execCommand = () => false;
+  // A field that cancels beforeinput, plus keystroke tracking to confirm sensitive fills never type key by key.
+  '/refuses-insert': `<!doctype html><body><input id="f"><input id="cancel"><script>
     globalThis.keys = 0;
+    globalThis.events = [];
     addEventListener('keydown', () => { globalThis.keys += 1; }, true);
+    const cancel = document.querySelector('#cancel');
+    cancel.addEventListener('beforeinput', (event) => { globalThis.events.push('beforeinput'); event.preventDefault(); });
+    cancel.addEventListener('input', () => { globalThis.events.push('input'); });
   </script></body>`,
   '/number': '<!doctype html><body><input id="n" type="number"></body>',
   // The frame's own mask placement throws, and takes the frame away as it does.
@@ -342,7 +345,7 @@ describe('CdpPage regressions on real Chromium', () => {
     return out;
   }
 
-  it('never types a sensitive value the field refused to take inserted', async () => {
+  it('fills sensitive values without key events and respects beforeinput preventDefault', async () => {
     const own = await tab('/refuses-insert');
     try {
       const methods: string[] = [];
@@ -352,17 +355,15 @@ describe('CdpPage regressions on real Chromium', () => {
         return send(method, params);
       }) as typeof own.session.send;
       const field = await onlyNode(own, '#f');
-      const refused = await performOnNode(own, registry, field.ref, { kind: 'fill', value: 's3cret', sensitive: true }, call()).catch((caught: unknown) => caught);
-      expect(refused).toMatchObject({ code: 'NOT_ACTIONABLE' });
-      expect(messages(refused).join('\n')).not.toContain('s3cret');
+      await performOnNode(own, registry, field.ref, { kind: 'fill', value: 's3cret', sensitive: true }, call());
       expect(methods).not.toContain('Input.dispatchKeyEvent');
-      expect(methods).not.toContain('Input.insertText');
+      expect(methods).toContain('Input.insertText');
       expect(await own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.keys')).toBe(0);
-      expect(await own.evaluateMainWorld<string>(own.mainFrame, 'document.querySelector("#f").value')).toBe('');
-      // The same field takes a value that is not sensitive key by key, so the refusal above is the sensitive one's alone.
-      await performOnNode(own, registry, field.ref, { kind: 'fill', value: 'plain', sensitive: false }, call());
-      expect(methods).toContain('Input.dispatchKeyEvent');
-      expect(await own.evaluateMainWorld<string>(own.mainFrame, 'document.querySelector("#f").value')).toBe('plain');
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, 'document.querySelector("#f").value')).toBe('s3cret');
+      const cancelled = await onlyNode(own, '#cancel');
+      await performOnNode(own, registry, cancelled.ref, { kind: 'fill', value: 'blue', sensitive: false }, call());
+      expect(await own.evaluateMainWorld<string>(own.mainFrame, 'document.querySelector("#cancel").value')).toBe('');
+      expect(await own.evaluateMainWorld<string[]>(own.mainFrame, 'globalThis.events')).toEqual(['beforeinput']);
     } finally {
       await own.close();
     }
