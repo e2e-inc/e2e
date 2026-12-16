@@ -54,9 +54,9 @@ export function createChromiumBrowser(surface: ChromiumSurface, step: EngineStep
     const name = `context.clock.${method}`;
     return step<Args, void>({ name, ...(label === undefined ? {} : { label }) }, (call, ...args) => {
       const clockCall = build(...args);
-      return surface.guard(call, name, async () => {
+      return surface.guard(call, name, async ({ signal }) => {
         if (clockCall.method === 'pauseAt' && clockCall.ms < ((await surface.clockNow()) ?? -Infinity)) throw pausedInThePast(name);
-        await surface.clock(clockCall);
+        await surface.clock(clockCall, signal);
       }, (cause) => translateClockError(cause, name, clockCall.method));
     });
   };

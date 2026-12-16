@@ -1324,12 +1324,13 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
    * Runs one clock call on every open page and logs it for the documents
    * after. The attempt counts as using the clock from the start of the call.
    */
-  async clock(call: ClockCall): Promise<void> {
+  async clock(call: ClockCall, signal?: AbortSignal): Promise<void> {
     this.clockUsed = true;
     const sample = this.livePages()[0];
     const at = sample === undefined
       ? Date.now()
       : await sample.evaluateIsolated<number>(sample.mainFrame, 'Date.now()').catch(() => Date.now());
+    if (signal?.aborted) throw callAborted(signal, 'clock');
     this.documentSetup.push(clockScript([call], at));
     await this.everyPage((page) => page.applyClock(call, at));
   }
