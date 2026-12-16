@@ -98,6 +98,10 @@ export class ScreenPresenter {
     return this.screenshot;
   }
 
+  listedLine(id: string): string | undefined {
+    return this.shown?.byId.get(id.replace(/^#/, ''));
+  }
+
   private movedSinceSeen(observation: ExecutorObservation): string {
     if (this.seen === undefined) return '';
     const tabs = tabNote(this.seen.tabs, observation.tabs);

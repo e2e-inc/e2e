@@ -455,7 +455,7 @@ export function grammarTools(
           ? acting({ done: 'Typed into the focused field.', attempt: 'type into the focused field' }, () =>
               context.actions.typeText(value, { replace: replace === true }),
             )
-          : acting({ done: `Typed into #${id}.`, attempt: `type #${id}` }, () => typeIntoNode(context, { id }, value, `#${id}`, replace));
+          : acting({ done: `Typed into #${id}.`, attempt: `type #${id}` }, () => typeIntoNode(context, screen, { id }, value, `#${id}`, replace));
       },
     });
   }
@@ -695,6 +695,7 @@ export function grammarTools(
 
 async function typeIntoNode(
   context: ActionContext,
+  screen: ScreenPresenter,
   target: { readonly id: string },
   value: string,
   label: string,
@@ -709,6 +710,8 @@ async function typeIntoNode(
     }
     await context.actions.tap(target);
     await context.actions.typeText(value, { replace: false });
+    const line = screen.listedLine(target.id);
+    if (line !== undefined && !LISTED_INPUT_ROLE.test(line)) return keyboardOutcome(label);
     return undefined;
   }
   const result = await fillWithKeyboardRecovery(
@@ -720,6 +723,8 @@ async function typeIntoNode(
   );
   return result === 'keyboard' ? keyboardOutcome(label) : undefined;
 }
+
+const LISTED_INPUT_ROLE = /^#\S+\s+(?:textbox|searchbox|combobox|spinbutton)(?:\s|$)/;
 
 function keyboardOutcome(label: string): ActionOutcome {
   return {
@@ -863,7 +868,7 @@ function createPointTools(
           const replace = (rest as { replace?: boolean }).replace;
           const found = await focusAt(point, px, py, 'type_at');
           if (found.kind === 'control') {
-            const note = await typeIntoNode(context, found.control, value, found.summary, replace);
+            const note = await typeIntoNode(context, screen, found.control, value, found.summary, replace);
             if (note !== undefined) return note;
           } else {
             await context.actions.typeText(value, { replace: replace === true });
