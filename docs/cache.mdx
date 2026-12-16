@@ -117,8 +117,12 @@ see [Cached runs](/tools#cached-runs).
 
 For preview URLs that change on every deploy, set a stable
 [`app.identity`](/reference/config#identity). To reuse recordings from
-`localhost`, also set [`app.environment`](/reference/config#environment) to
-`'test'` on the preview. On mobile devices, replay identifies screens by
+`localhost`, use the same identity locally and set
+[`app.environment`](/reference/config#environment) to `'test'` on the preview.
+If both runs share a cache, use [`cache: 'read-only'`](#modes) on the preview
+so it can't overwrite or delete local recordings.
+
+On mobile devices, replay identifies screens by
 their [screen title](/reference/mobile#replay-cache-on-a-device).
 
 ## Rerun a test while you fix it
