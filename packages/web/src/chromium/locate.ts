@@ -427,6 +427,105 @@ function frameChainSteps(expression: LocatorExpression): readonly WalkStep[] | u
   return steps;
 }
 
+const DISPLAY_VALUE_COMPOSITION_MESSAGE =
+  'displayValue queries cannot scope child queries or serve as a has or hasNot filter in this engine';
+
+const ARIA_CHECKED_ROLES: ReadonlySet<string> = new Set(['checkbox', 'menuitemcheckbox', 'option', 'radio', 'switch', 'menuitemradio', 'treeitem']);
+const ARIA_PRESSED_ROLES: ReadonlySet<string> = new Set(['button']);
+const ARIA_SELECTED_ROLES: ReadonlySet<string> = new Set(['gridcell', 'option', 'row', 'tab', 'rowheader', 'columnheader', 'treeitem']);
+const ARIA_EXPANDED_ROLES: ReadonlySet<string> = new Set([
+  'application', 'button', 'checkbox', 'combobox', 'gridcell', 'link', 'listbox', 'menuitem',
+  'row', 'rowheader', 'tab', 'treeitem', 'columnheader', 'menuitemcheckbox', 'menuitemradio', 'switch',
+]);
+const ARIA_LEVEL_ROLES: ReadonlySet<string> = new Set(['heading', 'listitem', 'row', 'treeitem']);
+
+/** Whether an expression's terminal query is `displayValue`, which cannot compose as a scope, `has`/`hasNot`, or `or()` branch in the web engine. */
+function isDisplayValueExpression(expression: LocatorExpression): boolean {
+  switch (expression.kind) {
+    case 'query':
+      return expression.query.kind === 'displayValue';
+    case 'filter':
+    case 'index':
+      return isDisplayValueExpression(expression.source);
+    case 'custom':
+      return expression.type === 'frame' && expression.source !== undefined && isDisplayValueExpression(expression.source);
+    case 'union':
+      return isDisplayValueExpression(expression.left) || isDisplayValueExpression(expression.right);
+  }
+}
+
+/** Validates web-engine role-state rules and `displayValue` composition rules before querying the page. */
+function validateWebExpression(expression: LocatorExpression): void {
+  for (const part of allParts(expression)) {
+    if (part.kind === 'query') {
+      if (part.scope !== undefined && isDisplayValueExpression(part.scope)) throw unsupported(DISPLAY_VALUE_COMPOSITION_MESSAGE);
+      if (part.query.kind === 'role') {
+        if (part.query.value.kind !== 'string') {
+          throw new EngineError('ENGINE_FAILURE', 'role query value must be a string', { retryable: false });
+        }
+        const role = part.query.value.value === 'image' ? 'img' : part.query.value.value;
+        const states = part.query.states ?? {};
+        const requireRole = (attr: string, supported: ReadonlySet<string>): void => {
+          if (!supported.has(role)) {
+            const listed = [...supported].sort().map((r) => `"${r}"`).join(', ');
+            throw new EngineError('ENGINE_FAILURE', `"${attr}" attribute is only supported for roles: ${listed}`, { retryable: false });
+          }
+        };
+        if (states.checked !== undefined) requireRole('checked', ARIA_CHECKED_ROLES);
+        if (states.pressed !== undefined) requireRole('pressed', ARIA_PRESSED_ROLES);
+        if (states.selected !== undefined) requireRole('selected', ARIA_SELECTED_ROLES);
+        if (states.expanded !== undefined) requireRole('expanded', ARIA_EXPANDED_ROLES);
+        if (part.query.level !== undefined) requireRole('level', ARIA_LEVEL_ROLES);
+      }
+    } else if (part.kind === 'custom') {
+      const node = webNode(part);
+      if (node.kind === 'selector' && node.scope !== undefined && isDisplayValueExpression(node.scope)) {
+        throw unsupported(DISPLAY_VALUE_COMPOSITION_MESSAGE);
+      }
+    } else if (part.kind === 'filter') {
+      if ((part.has !== undefined && isDisplayValueExpression(part.has)) || (part.hasNot !== undefined && isDisplayValueExpression(part.hasNot))) {
+        throw unsupported(DISPLAY_VALUE_COMPOSITION_MESSAGE);
+      }
+    } else if (part.kind === 'union') {
+      if (isDisplayValueExpression(part.left) || isDisplayValueExpression(part.right)) {
+        throw unsupported(DISPLAY_VALUE_COMPOSITION_MESSAGE);
+      }
+    }
+  }
+}
+
+/** Matches a raw placeholder attribute per the web contract (`docs/reference/screen.mdx`): raw RegExp, or Unicode `u`/`iu` whitespace-tolerant string match. */
+function compilePlaceholderMatcher(pattern: TextPattern): (raw: string) => boolean {
+  if (pattern.kind === 'regexp') {
+    const re = new RegExp(pattern.source, pattern.flags);
+    return (raw) => {
+      re.lastIndex = 0;
+      return re.test(raw);
+    };
+  }
+  const body = pattern.value
+    .trim()
+    .split(/\s+/u)
+    .map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
+    .join('\\s+');
+  const re = pattern.exact
+    ? new RegExp(body === '' ? '^\\s*$' : `^\\s*${body}\\s*$`, 'u')
+    : new RegExp(body, 'iu');
+  return (raw) => re.test(raw);
+}
+
+/** Matches a raw `testId` attribute per the web contract: exact raw equality for strings, raw test for RegExp. */
+function compileTestIdMatcher(pattern: TextPattern): (raw: string) => boolean {
+  if (pattern.kind === 'regexp') {
+    const re = new RegExp(pattern.source, pattern.flags);
+    return (raw) => {
+      re.lastIndex = 0;
+      return re.test(raw);
+    };
+  }
+  return (raw) => raw === pattern.value;
+}
+
 /** What a locate found, and the screen it matched against when it read every element (for the trace). */
 export interface Located {
   readonly nodes: readonly SemanticNode[];
@@ -455,6 +554,7 @@ export interface LocateOptions {
  */
 export async function locate(page: CdpPage, expression: LocatorExpression, options: LocateOptions): Promise<Located> {
   const { registry, settings, deadline, signal } = options;
+  validateWebExpression(expression);
   const framed = hasFrame(expression);
   if (framed) framesAlong(expression);
   const scopedSelector = hasScopedSelector(expression);
@@ -772,6 +872,39 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
             const collected = collectFrom(baseRoots);
             return markOf(nested ? collected : locatorOrder(collected), document);
           }
+          if (part.query.kind === 'placeholder' || part.query.kind === 'testId') {
+            const matchesRaw = part.query.kind === 'placeholder'
+              ? compilePlaceholderMatcher(part.query.value)
+              : compileTestIdMatcher(part.query.value);
+            const keepVisible = part.query.visible === true;
+            const collectFrom = (subRoots: readonly SemanticNode[], includeSelf: boolean): SemanticNode[] => {
+              const collected: SemanticNode[] = [];
+              const visit = (node: SemanticNode, checkSelf: boolean): void => {
+                if (checkSelf && (!keepVisible || node.states?.hidden !== true)) {
+                  const raw = part.query.kind === 'placeholder' ? node.attributes?.['placeholder'] : node.testId;
+                  if (raw !== undefined && matchesRaw(raw)) collected.push(node);
+                }
+                for (const child of node.children ?? []) visit(child, true);
+              };
+              for (const root of subRoots) visit(root, includeSelf);
+              return collected;
+            };
+            if (within !== undefined) {
+              const scopes = resolveExpression(within, baseRoots, resolveOptions(document));
+              const seen = new Set<string>();
+              const ordered: SemanticNode[] = [];
+              for (const each of scopes) {
+                for (const node of locatorOrder(collectFrom([each], false))) {
+                  if (seen.has(node.ref.id)) continue;
+                  seen.add(node.ref.id);
+                  ordered.push(node);
+                }
+              }
+              return markOf(ordered, document);
+            }
+            const collected = collectFrom(baseRoots, true);
+            return markOf(nested ? collected : locatorOrder(collected), document);
+          }
           const roots = part.query.kind === 'role' ? roleDocumentRoots(document, baseRoots) : baseRoots;
           const restoreOriginal = (nodes: readonly SemanticNode[]): SemanticNode[] => {
             const restored = part.query.kind === 'role' && roleQueried ? nodes.map((node) => byId.get(node.ref.id) ?? node) : [...nodes];
@@ -934,7 +1067,8 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
     };
     let resolved: LocatorExpression;
     const hasFilter = allParts(expression).some((part) => part.kind === 'filter' && (part.has !== undefined || part.hasNot !== undefined));
-    const rewrote = framed || scopedSelector || roleQueried || displayValueQueried || read.shadowOrder.size > 0 || patterns.size > 0 || hasFilter;
+    const hasWebRawQuery = allParts(expression).some((part) => part.kind === 'query' && (part.query.kind === 'placeholder' || part.query.kind === 'testId'));
+    const rewrote = framed || scopedSelector || roleQueried || displayValueQueried || hasWebRawQuery || read.shadowOrder.size > 0 || patterns.size > 0 || hasFilter;
     try {
       if (patterns.size > 0) await readTexts();
       if (displayValueQueried) await readValued();
