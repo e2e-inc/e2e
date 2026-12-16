@@ -96,7 +96,7 @@ const MIME: Record<string, string> = {
 function postDataOf(request: Protocol.Network.Request): string | undefined {
   const entries = request.postDataEntries;
   if (entries !== undefined && entries.length > 0 && entries.every((entry) => entry.bytes !== undefined)) {
-    return new TextDecoder('utf-8').decode(Buffer.concat(entries.map((entry) => Buffer.from(entry.bytes!, 'base64'))));
+    return new TextDecoder('utf-8', { ignoreBOM: true }).decode(Buffer.concat(entries.map((entry) => Buffer.from(entry.bytes!, 'base64'))));
   }
   return request.postData;
 }
@@ -668,6 +668,7 @@ export class CdpNetworkManager {
       }));
     }
     if (original.hasPostData && payload === undefined) throw new TestError('ACTION_FAILED', 'route.fetch: request body bytes are unavailable');
+    if (payload !== undefined) headers['content-type'] ??= 'application/octet-stream';
     const send = () => raceAbort(() => fetch(request.url, {
       signal, method: request.method, headers, redirect: 'manual',
       ...(payload === undefined ? {} : { body: payload }),
