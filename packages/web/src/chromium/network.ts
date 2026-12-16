@@ -317,14 +317,17 @@ function parseSetCookie(header: string, url: URL): Protocol.Network.CookieParam 
   const lastSlash = url.pathname.lastIndexOf('/');
   const defaultPath = url.pathname.startsWith('/') && lastSlash > 0 ? url.pathname.slice(0, lastSlash) : '/';
   const finalExpires = maxAge !== undefined ? (maxAge <= 0 ? 1 : Math.floor(Date.now() / 1000) + maxAge) : expires !== undefined ? Math.max(1, expires) : undefined;
+  const pathValue = cookiePath ?? defaultPath;
+  // Chromium forces `secure: true` whenever `url` uses https:, even if `secure: false` is passed.
+  const cookieUrl = secure ? url.href : `http://${url.host}${url.pathname}`;
   return {
     name,
     value,
-    url: url.href,
-    path: cookiePath ?? defaultPath,
+    url: cookieUrl,
+    path: pathValue,
     ...(domain === undefined ? {} : { domain: `.${domain}` }),
     ...(finalExpires === undefined ? {} : { expires: finalExpires }),
-    ...(secure ? { secure: true } : {}),
+    ...(secure ? { secure: true } : { secure: false }),
     ...(httpOnly ? { httpOnly: true } : {}),
     ...(sameSite === undefined ? {} : { sameSite }),
   };
@@ -666,7 +669,7 @@ export class CdpNetworkManager {
       responseHeaders['set-cookie'] = setCookies.join('\n');
       const targetUrl = new URL(result.url || request.url);
       const cookies = setCookies.map((header) => parseSetCookie(header, targetUrl)).filter((cookie): cookie is Protocol.Network.CookieParam => cookie !== undefined);
-      if (cookies.length > 0) await session.send('Network.setCookies', { cookies }).catch(() => undefined);
+      if (cookies.length > 0) await Promise.all(cookies.map((cookie) => session.send('Network.setCookie', cookie).catch(() => undefined)));
     }
     const body = await readResponseBody('route.fetch', async () => {
       const bytes = Buffer.from(await result.arrayBuffer());
