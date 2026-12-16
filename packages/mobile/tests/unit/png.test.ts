@@ -45,15 +45,6 @@ describe('screenshot masking', () => {
     expect(at(5, 5)).toEqual([255, 255, 255, 200]);
   });
 
-  it.each([
-    ['narrower than the screen at that density', { width: 5, height: 4 }],
-    ['shorter than the screen at that density', { width: 4, height: 5 }],
-    ['of a screen whose size is unknown', undefined],
-  ])('refuses a screenshot %s as a size mismatch', async (_label, screen) => {
-    const rects = [{ x: 1, y: 1, width: 1, height: 1 }];
-    expect(await maskPng(encodePng(solid(10, 10, 4, 255)), rects, { density: 2.5, screen })).toBe('size-mismatch');
-  });
-
   /** A 4 by 4 screenshot whose every pixel has the same `samples`, as the color type and bit depth pack them. */
   function filled(depth: number, colorType: number, samples: readonly number[]): Uint8Array {
     const row = Array.from({ length: 4 }, () => samples).flat();

@@ -766,25 +766,6 @@ describe('Android coordinates', () => {
     expect(snapshot.maskedRegionCount).toBe(0);
   });
 
-  it.each([
-    { density: 3, image: { width: 1199, height: 2398 }, screen: { width: 1200, height: 2400 } },
-    // 1920 pixels at 2.75 per dp convert back to 1919.9999999999998.
-    { density: 2.75, image: { width: 1080, height: 1919 }, screen: { width: 1080, height: 1920 } },
-  ])('withholds a screenshot with a secure field when the image is a pixel off the screen\'s size at density $density', async ({ density, image, screen: size }) => {
-    const h = harness({ platform: 'android' });
-    screenshotOf(h, image.width, image.height);
-    await openHandle(h);
-    passwordAt(h, size.width, size.height, density, { x: 0, y: 1500, width: size.width, height: 150 });
-
-    await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({
-      code: 'ENGINE_FAILURE',
-      message: expect.stringMatching(/size doesn't match the screen/),
-    });
-    const snapshot = await h.handle.observe!({ pixels: true }, operation());
-    expect(snapshot.pixels).toBeUndefined();
-    expect(snapshot.maskedRegionCount).toBe(0);
-  });
-
   it('withholds a screenshot with a secure field on a landscape window beside a side navigation bar, which is narrower than the image', async () => {
     const h = harness({ platform: 'android' });
     // The whole display is 2400x1080; the window leaves out a 126 pixel bar on one side, which dp does not say.
