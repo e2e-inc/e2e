@@ -35,6 +35,12 @@ export interface LogViewParts {
   readonly screen?: string | undefined;
   readonly steps: Pick<StepRecorder, 'run'>;
   readonly session: Pick<TargetSession, 'reportsLogs' | 'reportsErrors'>;
+  /**
+   * Optional resolver for interactive `run_code` sessions: returns the active
+   * open screen's id when `FIRST_SCREEN` has closed while another screen remains
+   * open, or `undefined` to keep filtering on `FIRST_SCREEN`.
+   */
+  readonly resolveFallbackScreen?: (() => Promise<string | undefined>) | undefined;
 }
 
 export class AppLogStore {
@@ -132,12 +138,16 @@ export class AppLogStore {
       .map(({ line }) => line);
   }
 
-  streams({ owner, screen, steps, session }: LogViewParts): { readonly logs: LogStream<LogEntry>; readonly errors: LogStream<AppError> } {
-    const matches = (kept: Kept<unknown>): boolean => screen === undefined || (screen === FIRST_SCREEN ? kept.firstScreen : kept.screenId === screen);
+  streams({ owner, screen, steps, session, resolveFallbackScreen }: LogViewParts): { readonly logs: LogStream<LogEntry>; readonly errors: LogStream<AppError> } {
+    const matches = (kept: Kept<unknown>, fallbackId: string | undefined): boolean =>
+      fallbackId === undefined
+        ? screen === undefined || (screen === FIRST_SCREEN ? kept.firstScreen : kept.screenId === screen)
+        : kept.screenId === fallbackId;
     const stream = <T>(kind: Kind<T>, after: number): LogStream<T> => {
       const api = `${owner}.${kind.name}`;
-      const inView = (kept: Kept<T>): boolean => kept.index > after && matches(kept);
-      const held = (): Kept<T>[] => kind.buffers.flat().filter(inView).toSorted((a, b) => a.index - b.index);
+      const inView = (kept: Kept<T>, fallbackId: string | undefined): boolean => kept.index > after && matches(kept, fallbackId);
+      const held = (fallbackId: string | undefined): Kept<T>[] =>
+        kind.buffers.flat().filter((kept) => inView(kept, fallbackId)).toSorted((a, b) => a.index - b.index);
       const require = (): void => {
         if (kind.name === 'logs' ? session.reportsLogs : session.reportsErrors) {
           return;
@@ -154,7 +164,8 @@ export class AppLogStore {
           return steps.run('resource', `${api}.snapshot`, '', async () => {
             require();
             registerProviderKeys(process.env);
-            return held().map((kept) => kind.redact(kept.value, kept.cut));
+            const fallbackId = await resolveFallbackScreen?.();
+            return held(fallbackId).map((kept) => kind.redact(kept.value, kept.cut));
           });
         },
         watch: (...args: readonly unknown[]): LogStream<T> => {
@@ -180,7 +191,11 @@ export class AppLogStore {
           let active = true;
           let replaying = false;
           let had = after;
-          const initial = held();
+          let resolvedTarget: string | undefined;
+          const initial =
+            resolveFallbackScreen === undefined
+              ? held(undefined)
+              : kind.buffers.flat().filter((kept) => kept.index > after).toSorted((a, b) => a.index - b.index);
           const early: Kept<T>[] = [];
           const unsubscribe = (): void => {
             active = false;
@@ -196,7 +211,7 @@ export class AppLogStore {
               return;
             }
 
-            if (!active || signal?.aborted === true || kept.index <= had || !inView(kept)) {
+            if (!active || signal?.aborted === true || kept.index <= had || !inView(kept, resolvedTarget)) {
               return;
             }
 
@@ -217,13 +232,23 @@ export class AppLogStore {
             kind.listeners.add(call);
           }
 
-          queueMicrotask(() => {
+          const startReplay = (): void => {
             replaying = true;
             const replay = [...initial, ...early];
             initial.length = 0;
             early.length = 0;
             this.deliver(replay.map((kept) => () => call(kept)));
-          });
+          };
+          if (resolveFallbackScreen === undefined) {
+            queueMicrotask(startReplay);
+          } else {
+            void resolveFallbackScreen()
+              .then((target) => {
+                resolvedTarget = target;
+              })
+              .catch(() => undefined)
+              .finally(startReplay);
+          }
           return unsubscribe;
         },
       };

@@ -13,7 +13,7 @@ import { ConfigurationError, TestError } from '../internal/errors.ts';
 import { resolveSecretValue, sessionLedger } from './secrecy.ts';
 import { appLifecycle, createApp, type AppLifecycle } from './app.ts';
 import { engineStepFactory } from './engine-steps.ts';
-import { followClosedFirstScreen } from './first-screen-fallback.ts';
+import { firstScreenFallbackHook, followClosedFirstScreen } from './first-screen-fallback.ts';
 import { lazily, pinnedEngine } from './screen-lifecycle.ts';
 import { createSessionContext, ownScreen, type OwnerlessContext, type ScreenExtender } from './context.ts';
 import type { AttemptBudget } from './budget.ts';
@@ -83,6 +83,8 @@ export interface Client {
 
 interface ScreenWiring {
   readonly session: TargetSession;
+  /** Optional pre-built locator engine sharing mutable timeout defaults with another client on the same session. */
+  readonly engine?: LocatorEngine | undefined;
   readonly budget: AttemptBudget;
   readonly runId: string;
   readonly attemptId: string;
@@ -95,16 +97,18 @@ interface ScreenWiring {
 
 export function createScreenContext(wiring: ScreenWiring): ScreenContext {
   const { config, steps } = wiring;
-  const engine = LocatorEngine.create({
-    session: wiring.session,
-    budget: wiring.budget,
-    runId: wiring.runId,
-    attemptId: wiring.attemptId,
-    actionTimeout: config.actionTimeout,
-    assertionTimeout: config.assertionTimeout,
-    recordEvent: (event) => steps.recordEvent(event),
-    redact: (text) => steps.redactText(text),
-  });
+  const engine =
+    wiring.engine ??
+    LocatorEngine.create({
+      session: wiring.session,
+      budget: wiring.budget,
+      runId: wiring.runId,
+      attemptId: wiring.attemptId,
+      actionTimeout: config.actionTimeout,
+      assertionTimeout: config.assertionTimeout,
+      recordEvent: (event) => steps.recordEvent(event),
+      redact: (text) => steps.redactText(text),
+    });
   return {
     engine,
     steps,
@@ -126,14 +130,23 @@ export function pinnedScreenContext(context: ScreenContext): ScreenContext {
   return context.engine.session.windows.addressable ? { ...context, engine: pinnedEngine(context.engine) } : context;
 }
 
-function clientSurface(environment: EngineMemberEnvironment) {
+const clientSurfaces = new WeakMap<Client, { readonly engine: LocatorEngine; readonly extension: () => EngineExtension | undefined }>();
+
+function clientSurface(environment: EngineMemberEnvironment, options?: EngineMemberOptions) {
   const ledger = sessionLedger(environment.session, environment.config.allSecrets);
   const secrets: SecretResolver = {
     resolve: (secret) => resolveSecretValue(secret, environment.config, ledger),
   };
 
+  const adaptedSession =
+    options?.followClosedFirstScreen === true
+      ? followClosedFirstScreen(environment.session, { onFallback: options.onFirstScreenFallback })
+      : environment.session;
+  const reused = options?.reuseFrom === undefined ? undefined : clientSurfaces.get(options.reuseFrom);
+
   const screenContext = createScreenContext({
-    session: environment.session,
+    session: adaptedSession,
+    ...(reused === undefined ? {} : { engine: reused.engine.withSession(adaptedSession) }),
     budget: environment.budget,
     runId: environment.runId,
     attemptId: environment.attemptId,
@@ -144,10 +157,15 @@ function clientSurface(environment: EngineMemberEnvironment) {
     redaction: ledger,
   });
   const { engine } = screenContext;
-  const extension = lazily(() => environment.session.extend(engineStepFactory(environment, engine), createScreen(screenContext)));
+  const extension = reused?.extension ?? lazily(() => environment.session.extend(engineStepFactory(environment, engine), createScreen(screenContext)));
 
   const pinned = pinnedScreenContext(screenContext);
-  const screenExtension = engineScreenExtender(extension, (over) => engineStepFactory(environment, over), environment.target);
+  const fallbackHook = firstScreenFallbackHook(adaptedSession);
+  const stepFor = (over: LocatorEngine): EngineStepFactory => {
+    const base = engineStepFactory(environment, over);
+    return fallbackHook === undefined ? base : fallbackHook.wrapStep(base);
+  };
+  const screenExtension = engineScreenExtender(extension, stepFor, environment.target);
   const lifecycleOf = (over: LocatorEngine): AppLifecycle => appLifecycle(environment, over);
   const screen = lazily(() => ownScreen(pinned, screenExtension, lifecycleOf));
   const app = lazily(() => createApp(lifecycleOf(pinned.engine), extension()?.app));
@@ -238,7 +256,7 @@ export function createClient(environment: ClientEnvironment): Client {
   const agent = lazily(() => {
     return loadAgentFixture()(agentRuntime);
   });
-  return {
+  const client: Client = {
     agentRuntime,
     get agent() { return agent(); },
     get app() { return app(); },
@@ -247,6 +265,8 @@ export function createClient(environment: ClientEnvironment): Client {
     services: environment.services ?? {},
     actionTimeout: () => engine.actionTimeout,
   };
+  clientSurfaces.set(client, { engine, extension });
+  return client;
 }
 
 export function engineScreenExtender(extension: () => EngineExtension | undefined, stepOf: (engine: LocatorEngine) => EngineStepFactory, target: Pick<ResolvedTarget, 'engine'>): ScreenExtender {
@@ -294,14 +314,15 @@ export interface EngineMembers {
 interface EngineMemberOptions {
   readonly followClosedFirstScreen?: boolean | undefined;
   readonly onFirstScreenFallback?: (() => void) | undefined;
+  /**
+   * When given, reuses the client's lazy engine extension and shared timeout
+   * defaults so `handle.extend()` runs at most once per session.
+   */
+  readonly reuseFrom?: Client | undefined;
 }
 
 export function createEngineMembers(environment: EngineMemberEnvironment, options?: EngineMemberOptions): EngineMembers {
-  const session =
-    options?.followClosedFirstScreen === true
-      ? followClosedFirstScreen(environment.session, { onFallback: options.onFirstScreenFallback })
-      : environment.session;
-  const { engine, context, app } = clientSurface({ ...environment, session });
+  const { engine, context, app } = clientSurface(environment, options);
   return { engine, context: context(), app: app() };
 }
 

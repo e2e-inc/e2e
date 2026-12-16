@@ -93,6 +93,7 @@ export class LocatorEngine {
     private readonly shared: SharedOptions,
     readonly screen: string | undefined,
     private readonly origin: EngineCall['origin'],
+    private readonly sessionOverride?: TargetSession | undefined,
   ) {}
 
   static create(options: LocatorEngineOptions): LocatorEngine {
@@ -108,11 +109,15 @@ export class LocatorEngine {
   }
 
   onScreen(screen: string): LocatorEngine {
-    return new LocatorEngine(this.shared, screen, this.origin);
+    return new LocatorEngine(this.shared, screen, this.origin, this.sessionOverride);
   }
 
   forAgent(): LocatorEngine {
-    return new LocatorEngine(this.shared, this.screen, 'agent');
+    return new LocatorEngine(this.shared, this.screen, 'agent', this.sessionOverride);
+  }
+
+  withSession(session: TargetSession): LocatorEngine {
+    return new LocatorEngine(this.shared, this.screen, this.origin, session);
   }
 
   setDefaultTimeouts(timeouts: { readonly action: number; readonly assertion: number; readonly lifecycle?: number; readonly navigation?: number }): () => void {
@@ -136,7 +141,7 @@ export class LocatorEngine {
   }
 
   get session(): TargetSession {
-    return this.options.session;
+    return this.sessionOverride ?? this.options.session;
   }
 
   get signal(): AbortSignal {
