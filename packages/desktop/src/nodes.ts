@@ -60,12 +60,15 @@ export interface NodeBinding {
   readonly scrolledOut?: true;
 }
 
+export type TruncationReason = 'incomplete' | 'node_budget' | 'max_depth' | 'subtree_truncated';
+
 export interface ProjectedScreen {
   readonly root: SemanticNode;
   readonly bindings: ReadonlyMap<string, NodeBinding>;
   readonly window: Rect;
   readonly viewport: ViewportSize;
   readonly truncated: boolean;
+  readonly truncationReasons?: readonly TruncationReason[];
   readonly elided: boolean;
   readonly cutShort: boolean;
   readonly timedOut: boolean;
@@ -861,12 +864,14 @@ export function projectSnapshot(
   const vertical = centredScrollable.vertical ?? firstScrollable.vertical;
   const horizontal = centredScrollable.horizontal ?? firstScrollable.horizontal;
   const title = label(raw.tree.name) ?? label(raw.window?.title);
+  const truncationReasons = collectTruncationReasons(raw);
   return {
     root,
     bindings,
     window,
     viewport: { width: window.width, height: window.height },
-    truncated: raw.complete === false || raw.truncated === true || hasTruncatedSubtree(raw.tree),
+    truncated: truncationReasons !== undefined,
+    ...(truncationReasons === undefined ? {} : { truncationReasons }),
     elided: hasElided(raw.tree),
     cutShort: raw.complete === false || raw.truncated === true,
     timedOut: raw.timed_out === true,
@@ -886,6 +891,7 @@ export function withStatusItems(screen: ProjectedScreen, items: ProjectedScreen)
   const vertical = screen.scrollTargets?.vertical ?? items.scrollTargets?.vertical;
   const horizontal = screen.scrollTargets?.horizontal ?? items.scrollTargets?.horizontal;
   const focusedDisabled = screen.focusedDisabled ?? items.focusedDisabled;
+  const truncationReasons = mergeTruncationReasons(screen.truncationReasons, items.truncationReasons);
   return {
     ...screen,
     ...(vertical === undefined && horizontal === undefined
@@ -895,6 +901,7 @@ export function withStatusItems(screen: ProjectedScreen, items: ProjectedScreen)
     root: { ...screen.root, children: [...(screen.root.children ?? []), ...(items.root.children ?? [])] },
     bindings,
     truncated: screen.truncated || items.truncated,
+    ...(truncationReasons === undefined ? {} : { truncationReasons }),
     elided: screen.elided || items.elided,
     cutShort: screen.cutShort || items.cutShort,
     timedOut: screen.timedOut || items.timedOut,
@@ -915,8 +922,30 @@ function cutOff(node: RawNode): boolean {
   return node.subtree_truncated === true || (node.children_count !== undefined && node.children_count > (node.children?.length ?? 0));
 }
 
-function hasTruncatedSubtree(node: RawNode): boolean {
-  return cutOff(node) || (node.children ?? []).some(hasTruncatedSubtree);
+function collectTruncationReasons(raw: RawSnapshot): readonly TruncationReason[] | undefined {
+  const reasons: TruncationReason[] = [];
+  if (raw.complete === false) reasons.push('incomplete');
+  if (raw.truncated === true) reasons.push('node_budget');
+  if (hasDepthTruncated(raw.tree)) reasons.push('max_depth');
+  if (hasSubtreeTruncated(raw.tree) && raw.complete !== false && raw.truncated !== true) reasons.push('subtree_truncated');
+  return reasons.length === 0 ? undefined : reasons;
+}
+
+function mergeTruncationReasons(
+  first: readonly TruncationReason[] | undefined,
+  second: readonly TruncationReason[] | undefined,
+): readonly TruncationReason[] | undefined {
+  if (first === undefined) return second;
+  if (second === undefined) return first;
+  return [...new Set([...first, ...second])];
+}
+
+function hasDepthTruncated(node: RawNode): boolean {
+  return (node.children_count !== undefined && node.children_count > (node.children?.length ?? 0)) || (node.children ?? []).some(hasDepthTruncated);
+}
+
+function hasSubtreeTruncated(node: RawNode): boolean {
+  return node.subtree_truncated === true || (node.children ?? []).some(hasSubtreeTruncated);
 }
 
 function hasElided(node: RawNode): boolean {
