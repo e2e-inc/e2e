@@ -1001,26 +1001,6 @@ describe('Android coordinates', () => {
     expect(snapshot.maskedRegionCount).toBe(0);
   });
 
-  it('reads the pixel scale off the image and viewport sizes under coordinates: px when the image is smaller than the screen', async () => {
-    const h = harness({ platform: 'android', coordinates: 'px' });
-    // A portrait image of a screen captured in landscape just before it turned.
-    screenshotOf(h, 1080, 2400);
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', () => ({
-      nodes: [
-        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width: 2400, height: 1080 } },
-        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: false, rect: { x: 600, y: 500, width: 800, height: 100 } },
-      ],
-      viewport: { width: 2400, height: 1080 },
-      appBundleId: ANDROID_APP_PACKAGE,
-    }));
-
-    const snapshot = await h.handle.observe!({ pixels: true }, operation());
-
-    expect(snapshot.pixels!.scale).toBeUndefined();
-    expect(resolvedScale(snapshot)).toBe(0.45);
-  });
-
   it('keeps physical pixel bounds and viewport with coordinates: px, sends points as given, and masks secure fields', async () => {
     const h = harness({ platform: 'android', coordinates: 'px' });
     screenshotOf(h, 1080, 2400);

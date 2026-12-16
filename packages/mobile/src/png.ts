@@ -3,29 +3,6 @@ import { decode, encode } from '@swc/anyfiles-image';
 import type { ViewportSize } from '@e2e-dev/core/engine';
 import type { Rect } from './support.ts';
 
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
-
-/** `IHDR`, the chunk type every PNG starts with. */
-const IHDR = 0x49484452;
-
-/**
- * The pixel size a PNG's header declares; undefined for bytes that are not a
- * PNG, or one too short to hold the size. `IHDR` comes first, so the width
- * and height sit at fixed offsets and no decoder is needed.
- */
-export function pngSize(bytes: Uint8Array): { readonly width: number; readonly height: number } | undefined {
-  if (bytes.byteLength < 24) return undefined;
-  for (const [offset, byte] of PNG_SIGNATURE.entries()) {
-    if (bytes[offset] !== byte) return undefined;
-  }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (view.getUint32(12) !== IHDR) return undefined;
-  const width = view.getUint32(16);
-  const height = view.getUint32(20);
-  if (width === 0 || height === 0) return undefined;
-  return { width, height };
-}
-
 /** An 8-bit RGBA image, rows top to bottom. */
 interface Rgba {
   readonly width: number;
