@@ -1199,22 +1199,32 @@ export class CdpPage {
   withFileChooser<T>(trigger: () => Promise<void>, use: (chooser: FileChooser) => Promise<T>, timeoutMs: number, signal?: AbortSignal): Promise<T> {
     const deadline = Date.now() + timeoutMs;
     const left = (): number => Math.max(1, deadline - Date.now());
-    /** Takes this upload's wait out of the queue: a chooser must never answer one nobody reads. */
-    let forget = (): void => undefined;
-    const run = async (): Promise<T> => {
-      if (signal?.aborted) throw callAborted(signal, 'file chooser');
-      // Its budget ran out behind the upload before it: a click now would open a chooser nobody waits for.
-      if (Date.now() >= deadline) throw new EngineError('OPERATION_TIMEOUT', `file chooser timed out after ${timeoutMs}ms`, { retryable: false });
+    const before = this.chooserTurn;
+    let releaseTurn!: () => void;
+    const thisTurn = new Promise<void>((resolve) => {
+      releaseTurn = resolve;
+    });
+    // Keep prior uploads in the chain: one whose budget expires while queued does not let the next start ahead of an upload still running.
+    this.chooserTurn = Promise.all([before, thisTurn]).then(() => undefined);
+    return (async (): Promise<T> => {
+      try {
+        await this.raceWait(before, left(), signal, 'file chooser');
+      } catch (cause) {
+        releaseTurn();
+        throw cause;
+      }
       let opened!: (chooser: FileChooser) => void;
       const chooser = new Promise<FileChooser>((resolve) => {
         opened = resolve;
       });
       this.chooserWaits.push(opened);
-      forget = () => {
+      const forget = (): void => {
         const at = this.chooserWaits.indexOf(opened);
         if (at !== -1) this.chooserWaits.splice(at, 1);
       };
       try {
+        if (signal?.aborted) throw callAborted(signal, 'file chooser');
+        if (Date.now() >= deadline) throw new EngineError('OPERATION_TIMEOUT', `file chooser timed out after ${timeoutMs}ms`, { retryable: false });
         // Bounded as the wait is: a trigger that never answers must not keep its wait in the queue.
         await this.raceWait(trigger(), left(), signal, 'file chooser');
         const found = await this.raceWait(chooser, left(), signal, 'file chooser').catch((cause: unknown) => {
@@ -1226,15 +1236,9 @@ export class CdpPage {
         return await use(found);
       } finally {
         forget();
+        releaseTurn();
       }
-    };
-    const before = this.chooserTurn;
-    const turn = before.then(run);
-    // Its wait leaves the queue before the next upload starts, even when its own work has not noticed the end yet.
-    const ended = this.raceWait(turn, Math.max(1, timeoutMs), signal, 'file chooser').then(() => undefined, () => forget());
-    // The uploads before it are kept in the chain: one that ends early, its budget spent waiting, does not end theirs.
-    this.chooserTurn = Promise.all([before, ended]);
-    return turn;
+    })();
   }
 
   // --- lifetime ---
