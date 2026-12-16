@@ -1616,7 +1616,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
           this.accept(next);
           this.firstPage = true;
           this.invalidate();
-        }, signal);
+        });
       } catch (cause) {
         if (next !== undefined) await this.release(next).catch(() => undefined);
         if (state === undefined && this.binding === undefined) this.failure = cause instanceof Error ? cause : new Error(String(cause));
