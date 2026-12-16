@@ -903,6 +903,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     setFiles(files, inDocument = true) {
       const input = fileInput(inDocument);
+      if (files.length > 1 && !input.multiple) throw new Error('Non-multiple file input can only accept single file');
       const transfer = new DataTransfer();
       for (const file of files) transfer.items.add(new File([Uint8Array.from(atob(file.base64), (character) => character.charCodeAt(0))], file.name, { type: file.mimeType }));
       input.files = transfer.files;

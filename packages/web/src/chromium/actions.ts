@@ -459,7 +459,10 @@ async function setInputFiles(step: Step, upload: Upload): Promise<void> {
     // One chooser-opened upload of a page at a time, through its files: a chooser names no click, so two waiting at once could take each other's.
     return step.page.withFileChooser(
       async () => clickNode(step, await actionableTarget(step, true), {}),
-      ({ frameId, backendNodeId }) => withHandle(step, (objectId) => attach(step.budget, { page: step.page, frameId, objectId }, upload, false), { frameId, backendNodeId: backendNodeId ?? -1 }),
+      ({ frameId, backendNodeId, mode }) => {
+        if (count > 1 && mode === 'selectSingle') throw new TestError('INVALID_ARGUMENT', 'setInputFiles: Non-multiple file input can only accept single file');
+        return withHandle(step, (objectId) => attach(step.budget, { page: step.page, frameId, objectId }, upload, false), { frameId, backendNodeId: backendNodeId ?? -1 });
+      },
       Math.max(1, step.deadline.remaining()),
       step.call.signal,
     );
