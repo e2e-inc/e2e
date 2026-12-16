@@ -690,8 +690,12 @@ export interface EngineObserveOptions {
    */
   readonly fullPage?: boolean;
   /**
-   * With `pixels`, the pixel density to capture at: `'css'` (default) for one
-   * image pixel per logical pixel, or `'device'` for native device pixels.
+   * With `pixels`, the preferred pixel density to capture at: `'css'` (default)
+   * for one image pixel per logical pixel, or `'device'` for native device
+   * pixels. Engines that always capture at native density (such as mobile or
+   * desktop) may ignore this preference and report the actual ratio via
+   * `ObservationPixels.scale` or `ObservationPixels.logicalWidth`; the harness
+   * still normalizes `toHaveScreenshot` to CSS pixels when `'css'` is requested.
    */
   readonly scale?: ScreenshotScale;
 }
