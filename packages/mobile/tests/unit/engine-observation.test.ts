@@ -643,20 +643,40 @@ describe('Android coordinates', () => {
   const pixelAt = (image: ReturnType<typeof decodePng>, x: number, y: number) =>
     [...image.pixels.subarray((y * image.width + x) * image.channels, (y * image.width + x) * image.channels + 3)];
 
-  it('reports element bounds as agent-device converts them, rounds the viewport to whole dp, and sends points as given', async () => {
-    const h = harness({ platform: 'android' });
-    await openHandle(h);
-    // The mobile benchmark's 240 by 100 dp tap pad on a 1080x2400 screen at 420 dpi.
+  /** Answers every capture with the mobile benchmark's 240 by 100 dp tap pad on a 1080x2400 screen at 420 dpi. */
+  const tapPad = (h: Harness) =>
     h.fake.respond('capture.snapshot', () =>
       screen(1080, 2400, 2.625, [{ ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.Button', label: 'Pad', rect: dp({ x: 105, y: 1050, width: 630, height: 263 }, 2.625) }]),
     );
+
+  it('reports an element at the size in dp the app laid it out at', async () => {
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    tapPad(h);
+
     const snapshot = await h.handle.observe!({}, operation());
-    const pad = named(snapshot.root, 'Pad');
+
+    expect(named(snapshot.root, 'Pad').rect?.width).toBeCloseTo(240, 6);
+  });
+
+  it('reports the screen size rounded to whole dp', async () => {
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    tapPad(h);
+
+    const snapshot = await h.handle.observe!({}, operation());
 
     expect(snapshot.viewport).toEqual({ width: 411, height: 914 });
-    expect(pad.rect?.width).toBeCloseTo(240, 6);
+  });
+
+  it('swipes between the points in dp a test gives, unconverted', async () => {
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    tapPad(h);
+    await h.handle.observe!({}, operation());
 
     await h.handle.performAt!({ x: 160, y: 450 }, { kind: 'swipeTo', target: { x: 40, y: 400 } }, operation());
+
     expect(h.fake.lastArgs('interactions.swipe')).toMatchObject({ from: { x: 160, y: 450 }, to: { x: 40, y: 400 } });
   });
 

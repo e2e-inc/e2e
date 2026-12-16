@@ -154,11 +154,11 @@ it('fails to start an Android target on a daemon older than agent-device 0.21.47
 });
 
 it.each([
-  { coordinates: 'dp', capabilities: ['android-dp-coordinates'], unit: 'dp' },
-  { coordinates: 'px', capabilities: ['android-dp-coordinates'], unit: undefined },
-  { coordinates: 'px', capabilities: [], unit: undefined },
+  { coordinates: 'dp', sent: 'density-independent pixels', daemon: 'converts them to dp', capabilities: ['android-dp-coordinates'], unit: 'dp' },
+  { coordinates: 'px', sent: 'physical pixels', daemon: 'converts them to dp', capabilities: ['android-dp-coordinates'], unit: undefined },
+  { coordinates: 'px', sent: 'physical pixels', daemon: 'is older than agent-device 0.21.47', capabilities: [], unit: undefined },
 ] as const)(
-  'sends every Android command with coordinates: $coordinates in $unit, through context.unstable_raw and unstable_deviceSession() too, on a daemon with capabilities $capabilities',
+  'sends every Android command in $sent with coordinates: $coordinates, through context.unstable_raw and unstable_deviceSession() too, on a daemon that $daemon',
   async ({ coordinates, capabilities, unit }) => {
     vi.stubEnv('AGENT_DEVICE_DAEMON_TRANSPORT', 'http');
     vi.stubEnv('AGENT_DEVICE_DAEMON_AUTH_TOKEN', undefined);
