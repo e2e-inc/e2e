@@ -332,7 +332,7 @@ export class Mouse {
       if (intercepting) await this.session.send('Input.setInterceptDrags', { enabled: false }).catch(() => undefined);
       off();
     }
-    if (intercepted === undefined || sentState === undefined) return;
+    if (intercepted === undefined || sentState === undefined || !this.holds('left')) return;
     this.dragData = intercepted;
     await this.session.send('Input.dispatchDragEvent', { type: 'dragEnter', x: sentState.x, y: sentState.y, data: intercepted, modifiers: sentState.modifiers });
   }
