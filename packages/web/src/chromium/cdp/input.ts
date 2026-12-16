@@ -209,6 +209,8 @@ export class Mouse {
   private y = 0;
   /** Whether a move told the browser where the pointer is. */
   private placed = false;
+  /** Monotonic move counter so a rejected move never rolls back a newer position. */
+  private moveSeq = 0;
   /** The HTML drag in progress: the data its `dragstart` set. */
   private dragData: Protocol.Input.DragData | undefined;
   /** Whether the first move since the button went down still has to check for a drag. */
@@ -254,29 +256,41 @@ export class Mouse {
     const steps = options.steps ?? 1;
     if (!Number.isSafeInteger(steps) || steps < 1) throw new Error('mouse.move steps must be a positive integer');
     const start = this.state();
+    const dispatchMove = async (nextX: number, nextY: number, send: (state: ReturnType<Mouse['state']>) => Promise<void>): Promise<void> => {
+      const seq = ++this.moveSeq;
+      const rest = { x: this.x, y: this.y, placed: this.placed };
+      this.x = nextX;
+      this.y = nextY;
+      this.placed = false;
+      const state = this.state();
+      try {
+        await send(state);
+        if (this.moveSeq === seq) this.placed = true;
+      } catch (cause) {
+        if (this.moveSeq === seq) ({ x: this.x, y: this.y, placed: this.placed } = rest);
+        throw cause;
+      }
+    };
     for (let i = 1; i <= steps; i += 1) {
       proceed(options);
-      const rest = { x: this.x, y: this.y, placed: this.placed };
-      this.x = start.x + (x - start.x) * i / steps;
-      this.y = start.y + (y - start.y) * i / steps;
-      this.placed = true;
+      const nextX = start.x + (x - start.x) * i / steps;
+      const nextY = start.y + (y - start.y) * i / steps;
       const button = this.buttons.at(-1) ?? 'none';
-      const state = this.state();
       if (this.dragData !== undefined) {
-        await this.session.send('Input.dispatchDragEvent', { type: 'dragOver', x: state.x, y: state.y, data: this.dragData, modifiers: state.modifiers });
+        const data = this.dragData;
+        await dispatchMove(nextX, nextY, (state) => this.session.send('Input.dispatchDragEvent', { type: 'dragOver', x: state.x, y: state.y, data, modifiers: state.modifiers }).then(() => undefined));
         continue;
       }
       if (!this.dragPending || !this.holds('left')) {
-        await this.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button, ...state });
+        await dispatchMove(nextX, nextY, (state) => this.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button, ...state }).then(() => undefined));
         continue;
       }
       this.dragPending = false;
-      await this.moveMaybeDragging(button, state, () => {
+      await this.moveMaybeDragging(button, nextX, nextY, dispatchMove, () => {
         try {
           proceed(options);
         } catch (cause) {
-          // No move went out: the pointer rests where it was, and the first move with the button held is still to come.
-          ({ x: this.x, y: this.y, placed: this.placed } = rest);
+          // No move went out: the first move with the button held is still to come.
           this.dragPending = true;
           throw cause;
         }
@@ -290,16 +304,26 @@ export class Mouse {
    * a round trip the gesture's call can end under, and throws when it did:
    * no move goes out then.
    */
-  private async moveMaybeDragging(button: MouseButton | 'none', state: ReturnType<Mouse['state']>, ready: () => void): Promise<void> {
+  private async moveMaybeDragging(
+    button: MouseButton | 'none',
+    nextX: number,
+    nextY: number,
+    dispatchMove: (nextX: number, nextY: number, send: (state: ReturnType<Mouse['state']>) => Promise<void>) => Promise<void>,
+    ready: () => void,
+  ): Promise<void> {
     let intercepted: Protocol.Input.DragData | undefined;
     let intercepting = false;
     const off = this.session.on('Input.dragIntercepted', ({ data }) => {
       intercepted = data;
     });
+    let sentState: ReturnType<Mouse['state']> | undefined;
     try {
       intercepting = await this.session.send('Input.setInterceptDrags', { enabled: true }).then(() => true, () => false);
       ready();
-      await this.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button, ...state });
+      await dispatchMove(nextX, nextY, (state) => {
+        sentState = state;
+        return this.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button, ...state }).then(() => undefined);
+      });
       if (!intercepting) return;
       // The browser reports the drag as the move starts it, ahead of the move's own answer; a turn of the loop lets a late report land.
       await new Promise((resolve) => setImmediate(resolve));
@@ -308,9 +332,9 @@ export class Mouse {
       if (intercepting) await this.session.send('Input.setInterceptDrags', { enabled: false }).catch(() => undefined);
       off();
     }
-    if (intercepted === undefined) return;
+    if (intercepted === undefined || sentState === undefined) return;
     this.dragData = intercepted;
-    await this.session.send('Input.dispatchDragEvent', { type: 'dragEnter', x: state.x, y: state.y, data: intercepted, modifiers: state.modifiers });
+    await this.session.send('Input.dispatchDragEvent', { type: 'dragEnter', x: sentState.x, y: sentState.y, data: intercepted, modifiers: sentState.modifiers });
   }
 
   /** Holds a button at the current position. */
