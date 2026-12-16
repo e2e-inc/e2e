@@ -754,7 +754,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const readOnly = (at: Element): boolean => at.getAttribute('aria-readonly')?.toLowerCase() === 'true';
       if (field?.readOnly === true || (field === undefined && (readOnly(element) || readOnly(editingHost(element))))) return { ok: false, reason: 'it is read-only' };
       // A value can be set on a field no user reaches; typing into one would fail on its own.
-      if (!element.checkVisibility({ visibilityProperty: true })) return { ok: false, reason: 'it is not visible' };
+      if (!visible(element)) return { ok: false, reason: 'it is not visible' };
       return { ok: true };
     },
     setValue(value) {
@@ -1272,6 +1272,23 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         throw new Error(`"${engine}=" is not a selector engine the page can run`);
     }
   };
+  const isVisible = (element: Element): boolean => {
+    const style = getComputedStyle(element);
+    if (style.display === 'contents') {
+      for (const child of element.childNodes) {
+        if (child.nodeType === 1 && isVisible(child as Element)) return true;
+        if (child.nodeType !== 3 || style.visibility !== 'visible') continue;
+        const range = element.ownerDocument.createRange();
+        range.selectNode(child);
+        const box = range.getBoundingClientRect();
+        if (box.width > 0 && box.height > 0) return true;
+      }
+      return false;
+    }
+    if (!element.checkVisibility({ visibilityProperty: true })) return false;
+    const box = element.getBoundingClientRect();
+    return box.width > 0 && box.height > 0;
+  };
   let scopes: (QueryRoot | Element)[] = Array.isArray(roots) ? [...(roots as readonly QueryRoot[])] : [roots as QueryRoot];
   const parts = split(selector, (index) => (selector.startsWith('>>', index) ? 2 : 0)).map((part) => part.trim());
   for (const [index, written] of parts.entries()) {
@@ -1290,7 +1307,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const visible = /^visible=(true|false)$/.exec(part);
     if (visible !== null && index > 0) {
       const wanted = visible[1] === 'true';
-      scopes = scopes.filter((scope) => scope.nodeType === 1 && (scope as Element).checkVisibility() === wanted);
+      scopes = scopes.filter((scope) => scope.nodeType === 1 && isVisible(scope as Element) === wanted);
       continue;
     }
     const found = new Set<Element>();
