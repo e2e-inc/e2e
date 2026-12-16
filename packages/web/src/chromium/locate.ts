@@ -286,6 +286,34 @@ const TEXT_MATCH = `function (patterns) {
   return found;
 }`;
 
+/**
+ * Page-side: the ids the read stamped on every form control that displays a
+ * current value (`input` excluding checkbox/radio, `textarea`, `select`),
+ * through open and recorded closed shadow roots.
+ */
+const VALUED_MATCH = `function () {
+  const REF_KEY = Symbol.for('e2e.observation.ref');
+  const closedRoots = globalThis[Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)})];
+  const found = [];
+  const visit = (root) => {
+    for (const element of root.querySelectorAll('*')) {
+      const id = element[REF_KEY];
+      if (
+        typeof id === 'string' &&
+        ((element instanceof HTMLInputElement && element.type !== 'checkbox' && element.type !== 'radio') ||
+          element instanceof HTMLTextAreaElement ||
+          element instanceof HTMLSelectElement)
+      ) {
+        found.push(id);
+      }
+      const shadow = element.shadowRoot ?? closedRoots?.get(element) ?? null;
+      if (shadow !== null) visit(shadow);
+    }
+  };
+  visit(document);
+  return found;
+}`;
+
 /** Whether an expression has a `selector` part with a scope anywhere: one the page answers from each scope match. */
 function hasScopedSelector(expression: LocatorExpression): boolean {
   return webNodesOf(expression).some((node) => node.kind === 'selector' && node.scope !== undefined);
@@ -315,6 +343,8 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
         return { kind: 'testId' };
       case 'placeholder':
         return { kind: 'placeholder' };
+      case 'displayValue':
+        return { kind: 'displayValue' };
       default:
         return undefined;
     }
@@ -413,6 +443,19 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
     index(read.tree);
     // A role query finds an editing host by its tag's role too, which only a rewrite of each query adds.
     const roleQueried = read.ariaReads.size > 0 && allParts(expression).some((part) => part.kind === 'query' && part.query.kind === 'role');
+    const displayValueQueried = filter?.kind !== 'displayValue' && allParts(expression).some((part) => part.kind === 'query' && part.query.kind === 'displayValue');
+    const valuedIds = new Set<string>();
+    const readValued = async (): Promise<void> => {
+      const rootRegistryId = registry.lookup(read.tree.ref).registryId;
+      await Promise.all([...new Set(read.documentOf.values())].map(async (document) => {
+        const answer = await page.callFunction(document, VALUED_MATCH, []);
+        const found = Array.isArray(answer.value) ? (answer.value as unknown[]) : [];
+        for (const raw of found) {
+          const id = document === main && raw === rootRegistryId ? ROOT_NODE_ID : raw;
+          if (typeof id === 'string' && read.documentOf.get(id) === document) valuedIds.add(id);
+        }
+      }));
+    };
     const offTree = (node: SemanticNode): boolean => read.ariaHidden.has(node.ref.id);
     const mixed = (node: SemanticNode): boolean => read.mixed.has(node.ref.id);
     const labels = (node: SemanticNode): readonly string[] | undefined => read.labels.get(node.ref.id);
@@ -650,8 +693,10 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
           const document = (within === undefined ? undefined : documentIn(within)) ?? scope;
           const baseRoots = documentRoots(document, scopeRoots.get(document) ?? []);
           const roots = part.query.kind === 'role' ? roleDocumentRoots(document, baseRoots) : baseRoots;
-          const restoreOriginal = (nodes: readonly SemanticNode[]): SemanticNode[] =>
-            part.query.kind === 'role' && roleQueried ? nodes.map((node) => byId.get(node.ref.id) ?? node) : [...nodes];
+          const restoreOriginal = (nodes: readonly SemanticNode[]): SemanticNode[] => {
+            const restored = part.query.kind === 'role' && roleQueried ? nodes.map((node) => byId.get(node.ref.id) ?? node) : [...nodes];
+            return part.query.kind === 'displayValue' && displayValueQueried ? restored.filter((node) => valuedIds.has(node.ref.id)) : restored;
+          };
           if (within !== undefined && read.shadowOrder.size > 0) {
             const scopes = resolveExpression(within, baseRoots, resolveOptions(document));
             const seen = new Set<string>();
@@ -809,9 +854,10 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
     };
     let resolved: LocatorExpression;
     const hasFilter = allParts(expression).some((part) => part.kind === 'filter' && (part.has !== undefined || part.hasNot !== undefined));
-    const rewrote = framed || scopedSelector || roleQueried || read.shadowOrder.size > 0 || patterns.size > 0 || hasFilter;
+    const rewrote = framed || scopedSelector || roleQueried || displayValueQueried || read.shadowOrder.size > 0 || patterns.size > 0 || hasFilter;
     try {
       if (patterns.size > 0) await readTexts();
+      if (displayValueQueried) await readValued();
       resolved = rewrote ? await rewrite(expression, main) : expression;
     } catch (cause) {
       // A frame chain reads only each depth's selector, so a broken inner selector would hide behind a frame that is not there yet.

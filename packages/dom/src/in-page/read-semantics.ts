@@ -2277,6 +2277,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
             return hasAttribute.call(el, options.testIdAttribute);
           case 'placeholder':
             return listed && hasAttribute.call(el, 'placeholder');
+          case 'displayValue':
+            return (
+              (el instanceof HTMLInputElement && el.type !== 'checkbox' && el.type !== 'radio') ||
+              el instanceof HTMLTextAreaElement ||
+              el instanceof HTMLSelectElement
+            );
           case 'keep':
             return keep?.has(el) === true;
         }

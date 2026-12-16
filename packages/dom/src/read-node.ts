@@ -133,6 +133,7 @@ export type AllCandidateFilter =
   | { readonly kind: 'label' }
   | { readonly kind: 'testId' }
   | { readonly kind: 'placeholder' }
+  | { readonly kind: 'displayValue' }
   | { readonly kind: 'keep' };
 
 export type SemanticMode =
