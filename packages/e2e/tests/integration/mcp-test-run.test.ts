@@ -776,7 +776,7 @@ test('marks', async ({ screen }) => {
       await held;
       const other = /^Session (\S+) open/.exec(await sessions.open({}))?.[1];
       expect(other).toBeDefined();
-      const runner = fileURLToPath(new URL('../../dist/runner.js', import.meta.url));
+      const runner = new URL('../../dist/runner.js', import.meta.url).href;
       const missing = path.join(project.dir, 'no-such-project');
       const code = `const { run } = await import(${JSON.stringify(runner)}); return await run({ cwd: ${JSON.stringify(missing)} }).then(() => 'ran', (error) => error.code);`;
       const result = await sessions.call(other!, 'run_code', { code }, { signal: new AbortController().signal });
