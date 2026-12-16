@@ -841,6 +841,22 @@ describe('Android coordinates', () => {
     await expect(h.handle.observe!({ pixels: true }, operation())).rejects.toMatchObject(refused);
   });
 
+  it('traces a locate after a rotation at the landscape window size agent-device reports, not the portrait one', async () => {
+    const h = harness({ platform: 'android' });
+    await h.start();
+    await h.open({ traced: true });
+    await h.handle.openApp!(undefined, operation());
+    const buttons = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } } as const;
+    // Portrait leaves out the bottom navigation bar, landscape the side one.
+    h.fake.respond('capture.snapshot', () => screen(1080, 2274, 2.625, []));
+    await h.handle.locate!(buttons, operation());
+    h.fake.respond('capture.snapshot', () => screen(2274, 954, 2.625, []));
+
+    await h.handle.locate!(buttons, operation());
+
+    expect(h.events.flatMap((event) => (event.type === 'snapshot' ? [event.snapshot.viewport] : []))).toEqual([{ width: 411, height: 866 }, { width: 866, height: 363 }]);
+  });
+
   it('masks a secure field at its own pixels with coordinates: px on a landscape window beside a side navigation bar, at a pixel scale of 1', async () => {
     const h = harness({ platform: 'android', coordinates: 'px' });
     // The whole display is 2400x1080; the window starts right of a 126 pixel bar on the left.

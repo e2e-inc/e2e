@@ -1614,7 +1614,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * rotated. A tree of any other size may be an app drawn smaller than the
    * screen (behind Notification Center, iOS shrinks it to a third), so an
    * observation's `viewportFor` checks it against the device before it
-   * replaces the known one.
+   * replaces the known one. On Android the viewport agent-device reports is
+   * the window's, whatever its size after a rotation, so it always replaces
+   * the known one, and a size read off the nodes never does (see
+   * `viewportFor`).
    */
   private project(raw: RawSnapshot): ProjectedScreen {
     const projected = {
@@ -1633,8 +1636,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       density: densityOf(raw),
     };
     this.latestScreen = projected;
-    const read = this.options.platform === 'android' && !projected.viewportReported ? undefined : projected.viewport;
-    if (read !== undefined && (this.knownViewport === undefined || sameScreen(read, this.knownViewport))) this.knownViewport = read;
+    const read = projected.viewport;
+    if (this.options.platform === 'android') {
+      if (projected.viewportReported) this.knownViewport = read;
+    } else if (read !== undefined && (this.knownViewport === undefined || sameScreen(read, this.knownViewport))) {
+      this.knownViewport = read;
+    }
     return projected;
   }
 
