@@ -709,8 +709,8 @@ fails the run as a configuration error with the provider's code, such as
 
 **`client`** is agent-device client configuration, as JSON data, applied on
 top of the session name and the `daemon` address. A lease that sets
-`session`, `daemonBaseUrl`, `daemonAuthToken`, `daemonTransport`, or
-`coordinateUnit` is refused. For agent-device's own device-cloud runtimes, `client` carries the
+`session`, `daemonBaseUrl`, `daemonAuthToken`, `daemonTransport`,
+`coordinateUnit`, or `coordinateDensity` is refused. For agent-device's own device-cloud runtimes, `client` carries the
 lease scope that `leases.allocate` returned: `tenant`, `runId`, `leaseId`,
 `leaseBackend`, and `leaseProvider`. A command without a scope falls back
 to the local devices. A lease without `daemon` attaches to a local daemon

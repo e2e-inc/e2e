@@ -242,13 +242,9 @@ mobile({ platform: 'android', coordinates: 'px' }); // default: 'dp'
   (which reports no display density), on any other device or provider where
   reading display density fails, on remote or provider daemons older than
   agent-device 0.21.47, or while migrating an existing pixel-based suite.
-- Under `'dp'`, if a device reports no display density, snapshots, screenshots,
-  and reads such as `screen.viewport()` and `boundingBox()` fail with
-  `UNSUPPORTED_CAPABILITY` naming `coordinates: 'px'`. Point actions fail the
-  same way before sending input: `tapAt`, `doubleTapAt`, `swipe({ from, to })`,
-  `locator.tap({ position })`, `locator.swipe()`, `scrollTo`, and fallback
-  keyboard-dismiss drags. Set `coordinates: 'px'` to keep physical pixels
-  instead.
+- Under `'dp'`, on a device that reports no display density, every screen read
+  and point action fails with `UNSUPPORTED_CAPABILITY` naming
+  `coordinates: 'px'`.
 
 #### `settle`
 
@@ -792,10 +788,9 @@ dismiss(options?: ActionOptions): Promise<void>;
 await screen.keyboard.dismiss();
 ```
 
-- Android hides the keyboard directly when the device supports it. On iOS, or
-  on an Android device that does not support direct dismissal, e2e hides it
-  with a short drag that a scroll view turns into a dismissal, horizontal
-  first and vertical second.
+- Android hides the keyboard directly. iOS has no such call, so there it goes
+  the way a user sends it away: a short drag that a scroll view turns into a
+  dismissal, horizontal first and vertical second.
 - Each drag starts at a point no control in the accessibility tree covers. A
   control the tree leaves out, such as pressable text, can still be hit.
 - When it fails, the message names the alternatives: the app's own Done or
@@ -805,7 +800,6 @@ await screen.keyboard.dismiss();
 | Throws | When |
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | Every point above the keyboard (in a scroll view, when the screen has one) is on a control, agent-device reports the keyboard up with no frame and no keyboard element on screen, or the keyboard outlives both drags. |
-| `UNSUPPORTED_CAPABILITY` | An Android fallback drag runs without a display density (see [`coordinates`](#coordinates)). |
 
 <a id="iskeyboardshown" />
 #### `keyboard.isShown`
@@ -917,13 +911,8 @@ await client.apps.list(selection);
 `client` is typed as `DeviceSessionClient`, exported from `@e2e-dev/mobile`.
 It is the engine's own client, so on Android it follows the engine's
 [`coordinates`](#coordinates) setting and uses dp by default or physical
-pixels with `coordinates: 'px'`. Under the default Android `'dp'` mode, a
-snapshot's `viewport` keeps fractional dp, such as 411.43 by 914.29, while
-`screen.viewport()` rounds to whole dp. Each Android `'dp'` snapshot also
-carries `coordinates` (`{ unit: 'dp', pixelDensity }`, or `{ unit: 'px' }`
-when no density was read). With `coordinates: 'px'` and on iOS, `coordinates`
-is omitted. After the worker disposes the session, reading `unstable_raw` or
-`client` throws `INVALID_STATE`.
+pixels with `coordinates: 'px'`. After the worker disposes the session,
+reading `unstable_raw` or `client` throws `INVALID_STATE`.
 
 - Use it for what the methods here do not cover.
 - Calls through `client` bypass e2e. They are not steps, so the report and
