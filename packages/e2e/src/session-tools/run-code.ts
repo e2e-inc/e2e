@@ -24,7 +24,7 @@ import { cancelledError, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { contextMembers } from './engine-context.ts';
 import type { AutomationSession } from '@e2e-dev/core/lib/run/automation-session';
 import { createRequest } from '../run/request.ts';
-import { credentialIn, secrets } from '@e2e-dev/core/lib/secrets';
+import { credentialIn, secrets, withSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import type { Credentials } from '@e2e-dev/core/lib/types';
 import { outsideAttempt } from '../expect/attempt.ts';
 import { SoftFailures } from '../expect/soft.ts';
@@ -236,7 +236,7 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
           stray.push({ cause });
           strayed(cause);
         },
-        () => (options.outsideAttempt === true ? outsideAttempt(() => body(scope)) : body(scope)),
+        () => withSecretRegistry(config, () => (options.outsideAttempt === true ? outsideAttempt(() => body(scope)) : body(scope))),
       );
       end = call.end;
       return Promise.race([call.result, firstStray]);
