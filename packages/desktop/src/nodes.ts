@@ -599,7 +599,7 @@ export interface ProjectOptions {
   readonly offscreenItems?: boolean;
   readonly origin?: Rect;
   readonly onLookAlike?: (identity: string, nthGroup?: string) => void;
-  readonly onCompleteParent?: (prior: string) => void;
+  readonly onCompleteParent?: (prior: string, disambiguated: boolean) => void;
   readonly onPriorSeen?: (identity: string) => void;
   readonly priorIdOf?: (identity: string) => string | undefined;
 }
@@ -870,7 +870,7 @@ export function projectSnapshot(
     const namedCursor = new Map<string, number>();
     // A node whose children the read cut off lists only some of them: one that looks unique may have a twin the read did not reach, so none takes an id.
     const cut = childrenCut(node) || wrapperCut;
-    if (prior !== undefined && !cut) onCompleteParent?.(prior);
+    if (prior !== undefined && !cut) onCompleteParent?.(prior, !stable);
     const previousId = (key: string | undefined): string | undefined => {
       if (prior === undefined || key === undefined) return undefined;
       return priorIdOf?.(`${prior}/${key}`);
