@@ -265,7 +265,7 @@ function parseSetCookie(header: string, url: URL): Protocol.Network.CookieParam 
   const isLocal = url.hostname === 'localhost' || url.hostname.endsWith('.localhost') || url.hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(url.hostname);
   const secureOrigin = url.protocol === 'https:' || isLocal;
   let domain: string | undefined;
-  let path: string | undefined;
+  let cookiePath: string | undefined;
   let maxAge: number | undefined;
   let expires: number | undefined;
   let secure = false;
@@ -284,7 +284,7 @@ function parseSetCookie(header: string, url: URL): Protocol.Network.CookieParam 
         break;
       }
       case 'path':
-        if (val.startsWith('/')) path = val;
+        if (val.startsWith('/')) cookiePath = val;
         break;
       case 'max-age':
         if (/^-?\d+$/.test(val)) maxAge = Number(val);
@@ -313,7 +313,7 @@ function parseSetCookie(header: string, url: URL): Protocol.Network.CookieParam 
   if (domain !== undefined && host !== domain && !host.endsWith(`.${domain}`)) return undefined;
   if (secure && !secureOrigin) return undefined;
   if (name.startsWith('__Secure-') && (!secure || !secureOrigin)) return undefined;
-  if (name.startsWith('__Host-') && (!secure || !secureOrigin || domain !== undefined || path !== '/')) return undefined;
+  if (name.startsWith('__Host-') && (!secure || !secureOrigin || domain !== undefined || cookiePath !== '/')) return undefined;
   const lastSlash = url.pathname.lastIndexOf('/');
   const defaultPath = url.pathname.startsWith('/') && lastSlash > 0 ? url.pathname.slice(0, lastSlash) : '/';
   const finalExpires = maxAge !== undefined ? (maxAge <= 0 ? 1 : Math.floor(Date.now() / 1000) + maxAge) : expires !== undefined ? Math.max(1, expires) : undefined;
@@ -321,7 +321,7 @@ function parseSetCookie(header: string, url: URL): Protocol.Network.CookieParam 
     name,
     value,
     url: url.href,
-    path: path ?? defaultPath,
+    path: cookiePath ?? defaultPath,
     ...(domain === undefined ? {} : { domain: `.${domain}` }),
     ...(finalExpires === undefined ? {} : { expires: finalExpires }),
     ...(secure ? { secure: true } : {}),
