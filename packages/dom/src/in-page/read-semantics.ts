@@ -6,7 +6,7 @@
  * That is why it has a file of its own.
  */
 
-import type { FrameInset, RawNodeData, RawObservation, RawObservedNode, SemanticMode, SemanticResult } from '../read-node.ts';
+import type { AllCandidateFilter, FrameInset, RawNodeData, RawObservation, RawObservedNode, SemanticMode, SemanticResult, TextFilterPattern } from '../read-node.ts';
 
 /**
  * What an `all` read adds to an editing host's node when its tag's role is
@@ -2256,15 +2256,90 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         const parent = parentOrHostOf(el);
         return parent !== null && isDropped(parent);
       });
-      const matchesCandidate = (el: Element, tag: string, listed: boolean): boolean => {
-        switch (filter.kind) {
+      const collectTextPatterns = (current: AllCandidateFilter, into: TextFilterPattern[]): void => {
+        if (current.kind === 'text') into.push(current.pattern);
+        else if (current.kind === 'any') for (const sub of current.filters) collectTextPatterns(sub, into);
+      };
+      const textPatterns: TextFilterPattern[] = [];
+      collectTextPatterns(filter, textPatterns);
+      const textKeep = new Set<Element>();
+      if (textPatterns.length > 0) {
+        const normalizeText = (raw: string): string => raw.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
+        const textCache = new Map<Node, string>();
+        const head = element.ownerDocument.head;
+        const skipTextEl = (el: Element): boolean => {
+          const name = el.nodeName;
+          return name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(el));
+        };
+        const domTextOf = (root: Node): string => {
+          const cached = textCache.get(root);
+          if (cached !== undefined) return cached;
+          let full = '';
+          if (root.nodeType === 1) {
+            const el = root as Element;
+            if (skipTextEl(el)) {
+              textCache.set(root, full);
+              return full;
+            }
+            if (el instanceof HTMLInputElement && (el.type === 'submit' || el.type === 'button' || el.type === 'reset')) {
+              full = el.value;
+              textCache.set(root, full);
+              return full;
+            }
+          }
+          for (let child = root.firstChild; child !== null; child = child.nextSibling) {
+            if (child.nodeType === 3) full += child.nodeValue ?? '';
+            else if (child.nodeType === 1) full += domTextOf(child);
+          }
+          if (root.nodeType === 1 && (root as Element).shadowRoot !== null) full += domTextOf((root as Element).shadowRoot!);
+          textCache.set(root, full);
+          return full;
+        };
+        for (const pattern of textPatterns) {
+          let test: (full: string) => boolean;
+          if (pattern.kind === 'regexp') {
+            const re = new RegExp(pattern.source, pattern.flags);
+            test = (full) => {
+              re.lastIndex = 0;
+              return re.test(full);
+            };
+          } else if (pattern.exact) {
+            const needle = normalizeText(pattern.value);
+            test = (full) => normalizeText(full) === needle;
+          } else {
+            const needle = normalizeText(pattern.value).toLowerCase();
+            test = (full) => normalizeText(full).toLowerCase().includes(needle);
+          }
+          const walkText = (root: Element): boolean => {
+            let anyChild = false;
+            for (let child = root.firstElementChild; child !== null; child = child.nextElementSibling) {
+              if (walkText(child)) anyChild = true;
+            }
+            if (root.shadowRoot !== null) {
+              for (let child = root.shadowRoot.firstElementChild; child !== null; child = child.nextElementSibling) {
+                if (walkText(child)) anyChild = true;
+              }
+            }
+            const closed = closedShadowRoots?.get(root);
+            if (closed !== undefined) {
+              for (let child = closed.firstElementChild; child !== null; child = child.nextElementSibling) walkText(child);
+            }
+            const selfMatches = !skipTextEl(root) && test(domTextOf(root));
+            if (selfMatches && !anyChild) textKeep.add(root);
+            return selfMatches || anyChild;
+          };
+          walkText(element);
+        }
+      }
+      const matchesSingle = (current: AllCandidateFilter, el: Element, tag: string, listed: boolean): boolean => {
+        switch (current.kind) {
           case 'role': {
             if (!listed) return false;
             const implicit = implicitRole(el);
             // An editing host is a candidate for its tag's role too.
-            if (implicit !== null) return implicit === filter.role || (isEditingHost(el) && ariaRoleOf(el) === filter.role);
-            if (tag === 'iframe') return filter.role === 'iframe';
-            return filter.role === 'box' && isVisibleEmptyBox(el);
+            if (implicit !== null) return implicit === current.role || (isEditingHost(el) && ariaRoleOf(el) === current.role);
+            if (tag === 'iframe') return current.role === 'iframe';
+            return current.role === 'box' && isVisibleEmptyBox(el);
           }
           case 'label':
             if (!listed) return false;
@@ -2283,10 +2358,15 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
               el instanceof HTMLTextAreaElement ||
               el instanceof HTMLSelectElement
             );
+          case 'text':
+            return textKeep.has(el);
           case 'keep':
             return keep?.has(el) === true;
+          case 'any':
+            return current.filters.some((sub) => matchesSingle(sub, el, tag, listed));
         }
       };
+      const matchesCandidate = (el: Element, tag: string, listed: boolean): boolean => matchesSingle(filter, el, tag, listed);
       const includeCandidate = (el: Element, parent: number, tag: string, ariaHidden: boolean): number | undefined => {
         const style = styleOf(el);
         // A role query reads hidden as the accessibility tree does, so a box with no size stays a candidate.
@@ -2338,6 +2418,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (!countSkipped && filter.kind === 'keep') {
         if (keep === undefined || keep.size === 0) return observation() as SemanticResult<Mode, Registry>;
         remaining = keep.size - (keep.has(element) ? 1 : 0);
+      } else if (!countSkipped && filter.kind === 'text') {
+        if (textKeep.size === 0) return observation() as SemanticResult<Mode, Registry>;
+        remaining = textKeep.size - (textKeep.has(element) ? 1 : 0);
       }
       if (remaining === 0) return observation() as SemanticResult<Mode, Registry>;
       const walkFiltered = (el: Element, parent: number, aboveUnread: boolean, aboveAriaHidden: boolean): void => {

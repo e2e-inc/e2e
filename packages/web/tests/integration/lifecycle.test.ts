@@ -393,16 +393,20 @@ describe('web engine lifecycle', () => {
         };
         expect(names(await handle.locate(edited, operation()))).toEqual(['Third']);
 
-        // A value match composes like any other: as a scope it holds nothing,
-        // since a form control has no descendants, and as a `has` it keeps the
-        // labels around the fields that still show the value.
+        // What still needs the value predicate inside Playwright's chain stays
+        // unsupported, and says which compositions those are.
         const child: LocatorExpression = {
           kind: 'query',
           query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true } },
           scope: shared,
         };
-        expect(await handle.locate(child, operation())).toEqual([]);
-        expect(await handle.locate({ kind: 'filter', source: selectorNode('label'), has: shared }, operation())).toHaveLength(2);
+        await expect(handle.locate(child, operation())).rejects.toMatchObject({
+          code: 'UNSUPPORTED_CAPABILITY',
+          message: 'displayValue queries cannot scope child queries or serve as a has or hasNot filter in this engine',
+        });
+        await expect(
+          handle.locate({ kind: 'filter', source: byRole('main'), has: shared }, operation()),
+        ).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
       });
     });
 

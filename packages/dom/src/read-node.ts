@@ -123,6 +123,11 @@ export interface RegistryObservation extends ObservedDocument {
 
 export type RawObservation = HandleObservation | RegistryObservation;
 
+/** Pattern used by a page-side `text` candidate filter. */
+export type TextFilterPattern =
+  | { readonly kind: 'string'; readonly value: string; readonly exact: boolean }
+  | { readonly kind: 'regexp'; readonly source: string; readonly flags: string };
+
 /**
  * Optional candidate filter for an `all` read: restricts `describe` and wire
  * output to elements that could match a locator query, skipping style and
@@ -134,7 +139,9 @@ export type AllCandidateFilter =
   | { readonly kind: 'testId' }
   | { readonly kind: 'placeholder' }
   | { readonly kind: 'displayValue' }
-  | { readonly kind: 'keep' };
+  | { readonly kind: 'text'; readonly pattern: TextFilterPattern }
+  | { readonly kind: 'keep' }
+  | { readonly kind: 'any'; readonly filters: readonly AllCandidateFilter[] };
 
 export type SemanticMode =
   | { kind: 'node' }

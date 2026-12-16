@@ -378,33 +378,96 @@ function unwrapIndex(expression: LocatorExpression): LocatorExpression {
 }
 
 /**
- * The filter the page applies before it lists anything, for an expression
- * that judges each element on its own in one document; undefined when the
- * resolver needs the whole tree (a scope, a filter, a union, a text query).
+ * The candidate filter the page applies before calling `describe()` on
+ * elements: collects filters for every leaf query/selector in `expression`
+ * (including `getByText`, scoped queries, filters, and unions) so non-matching
+ * elements are skipped without style/layout reads. Returns `undefined` only
+ * when a scoped or `has`/`hasNot` selector depends on its runtime scope
+ * (`:scope`, relative XPath, or chained combinators).
  */
 function directFilter(expression: LocatorExpression): AllCandidateFilter | undefined {
-  const core = unwrapIndex(expression);
-  if (core.kind === 'query' && core.scope === undefined) {
-    switch (core.query.kind) {
-      case 'role':
-        return core.query.value.kind === 'string' ? { kind: 'role', role: core.query.value.value } : undefined;
-      case 'label':
-        return { kind: 'label' };
-      case 'testId':
-        return { kind: 'testId' };
-      case 'placeholder':
-        return { kind: 'placeholder' };
-      case 'displayValue':
-        return { kind: 'displayValue' };
-      default:
-        return undefined;
+  const filters: AllCandidateFilter[] = [];
+  const seen = new Set<string>();
+  const add = (candidate: AllCandidateFilter): void => {
+    const key = JSON.stringify(candidate);
+    if (seen.has(key)) return;
+    seen.add(key);
+    filters.push(candidate);
+  };
+  const isSelectorOnly = (part: LocatorExpression): boolean => {
+    switch (part.kind) {
+      case 'custom': {
+        const node = webNode(part);
+        return node.kind === 'selector' && (node.scope === undefined || isSelectorOnly(node.scope));
+      }
+      case 'index':
+        return isSelectorOnly(part.source);
+      case 'filter':
+        return isSelectorOnly(part.source);
+      case 'union':
+        return isSelectorOnly(part.left) && isSelectorOnly(part.right);
+      case 'query':
+        return false;
     }
-  }
-  if (core.kind === 'custom') {
-    const node = webNode(core);
-    if (node.kind === 'selector' && node.scope === undefined) return { kind: 'keep' };
-  }
-  return undefined;
+  };
+  const visit = (part: LocatorExpression, inHas: boolean): boolean => {
+    switch (part.kind) {
+      case 'index':
+        return visit(part.source, inHas);
+      case 'union':
+        return visit(part.left, inHas) && visit(part.right, inHas);
+      case 'filter':
+        return (
+          visit(part.source, inHas) &&
+          (part.has === undefined || visit(part.has, true)) &&
+          (part.hasNot === undefined || visit(part.hasNot, true))
+        );
+      case 'query': {
+        if (part.scope !== undefined && !visit(part.scope, false)) return false;
+        switch (part.query.kind) {
+          case 'role':
+            if (part.query.value.kind !== 'string') return false;
+            add({ kind: 'role', role: part.query.value.value });
+            return true;
+          case 'label':
+            add({ kind: 'label' });
+            return true;
+          case 'testId':
+            add({ kind: 'testId' });
+            return true;
+          case 'placeholder':
+            add({ kind: 'placeholder' });
+            return true;
+          case 'displayValue':
+            add({ kind: 'displayValue' });
+            return true;
+          case 'text':
+            add({
+              kind: 'text',
+              pattern:
+                part.query.value.kind === 'regexp'
+                  ? { kind: 'regexp', source: part.query.value.source, flags: part.query.value.flags }
+                  : { kind: 'string', value: part.query.value.value, exact: part.query.value.exact },
+            });
+            return true;
+        }
+      }
+      case 'custom': {
+        const node = webNode(part);
+        if (node.kind === 'frame') return false;
+        if (node.scope !== undefined) {
+          if (needsCandidateScope(node.selector) || !isSelectorOnly(node.scope)) return false;
+          if (!visit(node.scope, false)) return false;
+        } else if (inHas && needsCandidateScope(node.selector)) {
+          return false;
+        }
+        add({ kind: 'keep' });
+        return true;
+      }
+    }
+  };
+  if (!visit(expression, false) || filters.length === 0) return undefined;
+  return filters.length === 1 ? filters[0] : { kind: 'any', filters };
 }
 
 /**
