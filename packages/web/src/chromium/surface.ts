@@ -1352,7 +1352,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   }
 
   /** Removes the routes registered with the same pattern. */
-  unroute(pattern: StoredRoute['pattern']): Promise<void> {
+  unroute(pattern: StoredRoute['pattern'], signal?: AbortSignal): Promise<void> {
     return this.routeOps.run(async () => {
       const binding = this.current();
       await binding.network.removeRoutes(pattern);
@@ -1360,15 +1360,15 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       for (let index = this.routes.length - 1; index >= 0; index -= 1) {
         if (routePatternsEqual(toRoutePattern('context.unroute', this.routes[index]!.pattern), removed)) this.routes.splice(index, 1);
       }
-    });
+    }, signal);
   }
 
   /** Removes every route, keeping the configured headers. */
-  unrouteAll(): Promise<void> {
+  unrouteAll(signal?: AbortSignal): Promise<void> {
     return this.routeOps.run(async () => {
       await this.current().network.clearRoutes();
       this.routes.length = 0;
-    });
+    }, signal);
   }
 
   /** The network of the context, for waits and routes. */

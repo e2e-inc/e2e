@@ -92,8 +92,8 @@ export function createChromiumBrowser(surface: ChromiumSurface, step: EngineStep
       },
     ),
     unroute: step({ name: 'context.unroute', label: (pattern) => patternLabel(pattern) }, (call, pattern: Pattern) =>
-      surface.guard(call, 'unroute', () => surface.unroute(pattern))),
-    unrouteAll: step({ name: 'context.unrouteAll' }, (call) => surface.guard(call, 'unrouteAll', () => surface.unrouteAll())),
+      surface.guard(call, 'unroute', (current) => surface.unroute(pattern, current.signal))),
+    unrouteAll: step({ name: 'context.unrouteAll' }, (call) => surface.guard(call, 'unrouteAll', (current) => surface.unrouteAll(current.signal))),
     waitForResponse: step<[pattern: Pattern | ((response: PageResponse) => boolean | Promise<boolean>), options?: Options], PageResponse>(
       { name: 'context.waitForResponse', label: (pattern) => patternLabel(pattern), timeout: (_pattern, options) => timeoutOption(options) },
       (call, pattern, options) => {
