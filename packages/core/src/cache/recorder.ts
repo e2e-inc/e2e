@@ -24,6 +24,7 @@ import {
 } from './trace.ts';
 import { readRecordedModel } from './trace-fields.ts';
 import { canonicalDigest, sha256Hex } from '../internal/ids.ts';
+import type { ScreenKind } from '../internal/screen-kind.ts';
 import { bound, boundIsAmbiguous } from '../internal/text.ts';
 
 const DERIVED_GAP_SUMMARY = 'tool type (run-time value)';
@@ -33,6 +34,7 @@ const NO_SUMMARY = 'step passed';
 export interface TraceRecorderOptions {
   readonly redact: (text: string) => string;
   readonly maxActions?: number;
+  readonly screenKind?: ScreenKind;
 }
 
 export type CompletedToolCall = {
@@ -46,9 +48,11 @@ export class TraceRecorder {
   private truncated = false;
   private readonly redact: (text: string) => string;
   private readonly maxActions: number;
+  private readonly screenKind: ScreenKind;
 
   constructor(options: TraceRecorderOptions) {
     this.redact = options.redact;
+    this.screenKind = options.screenKind ?? 'tab';
     this.maxActions = Math.min(options.maxActions ?? MAX_TRACE_ACTIONS, MAX_TRACE_ACTIONS);
   }
 
@@ -66,7 +70,7 @@ export class TraceRecorder {
 
   record(action: RecordableAction, path?: string, alertDigest?: string): void {
     if (!this.endsAtGap) {
-      const described = describeAction(action, this.redact);
+      const described = describeAction(action, this.redact, this.screenKind);
       if (described.unsafeTarget === true) this.truncated = true;
       const recorded = this.toRecorded(action, described);
       const onPath = this.anchorPath(path);

@@ -28,6 +28,7 @@ import type { StepAccounting } from './step-accounting.ts';
 import { createStepExecution, type StepExecutionBindings } from './step-execution.ts';
 import { failedStepOutcome, StepTraceSession, type StepCacheHost, type StepOutcome } from './step-cache.ts';
 import { templateParams, type ParamTemplate } from '../cache/template.ts';
+import { screenKindForPlatform } from '../internal/screen-kind.ts';
 
 const EXPLORATION_MAX_ACTIONS = 10;
 const EXPLORATION_MAX_MODEL_CALLS = 6;
@@ -234,6 +235,7 @@ class ActDispatch {
             maxActions: this.accounting.maxActions,
             hasExplicitTimeout: spec.timeout !== undefined,
             step,
+            screenKind: screenKindForPlatform(runtime.target.platform),
           });
   }
 

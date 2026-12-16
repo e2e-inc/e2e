@@ -3,6 +3,7 @@ import type { LocatorAction, LocatorActionKind, SemanticNode, ViewportPoint, Vie
 import { asEngineError, ConfigurationError, hasCause, MAX_STALE_RELOCATIONS, TestError } from '../internal/errors.ts';
 import { requireKey } from '../internal/keys.ts';
 import { SCROLL_INTO_VIEW_LIMIT_MS, scrollIntoViewGaveUp, SWIPE } from '../internal/swipe.ts';
+import { screenKindForPlatform } from '../internal/screen-kind.ts';
 import { sleep } from '../internal/time.ts';
 import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare } from '../internal/geometry.ts';
 import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, ScrollDirection, Secret } from '../types.ts';
@@ -710,6 +711,7 @@ export class ActionDispatcher {
     this.assertAllowed(name);
     this.options.trace()?.beforeDispatch();
     const { redact } = this.runtime;
+    const screenKind = screenKindForPlatform(this.runtime.target.platform);
     let action: RecordableAction;
     try {
       action = await this.inFlight(() =>
@@ -717,7 +719,7 @@ export class ActionDispatcher {
           this.runtime,
           { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name },
           body,
-          (committed) => ({ detail: describeAction(committed, redact).summary }),
+          (committed) => ({ detail: describeAction(committed, redact, screenKind).summary }),
         ),
       );
     } catch (cause) {
@@ -731,7 +733,7 @@ export class ActionDispatcher {
     else if (action.screens > 0) this.actedFrom = undefined;
     this.armAfter(action);
     this.recordTrace(action);
-    await this.notify(action.name, (fields) => actionEvent(action, { ...fields, summary: describeAction(action, redact).summary }));
+    await this.notify(action.name, (fields) => actionEvent(action, { ...fields, summary: describeAction(action, redact, screenKind).summary }));
   }
 
   private recordTrace(action: RecordableAction): void {

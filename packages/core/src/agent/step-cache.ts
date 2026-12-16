@@ -9,6 +9,7 @@ import { holdsSecret } from '../cache/tool-call.ts';
 import { type ActionTrace, type DerivedReason, type RecordedAction, type RecordedModel, type TraceEntry, type TraceTargetDescriptor } from '../cache/trace.ts';
 import { readRecording } from '../cache/store.ts';
 import type { StepCacheInfo } from '../run/steps.ts';
+import type { ScreenKind } from '../internal/screen-kind.ts';
 import type { JsonValue } from '../types.ts';
 import { enclosingRow } from './container-label.ts';
 import { parentsOf, type RecordableAction } from './actions.ts';
@@ -51,6 +52,8 @@ export interface StepCacheOptions {
   readonly maxActions: number;
   readonly hasExplicitTimeout: boolean;
   readonly step: Readonly<TraceStep>;
+  /** Screen terminology for recorded `switchTab`/`closeTab` summaries (`tab` or `window`). */
+  readonly screenKind?: ScreenKind;
 }
 
 export type StepOutcome = 'passed' | 'failed' | 'no-verdict';
@@ -165,6 +168,7 @@ export class StepTraceSession {
       this.recorder = new TraceRecorder({
         redact: options.redact,
         maxActions: options.maxActions,
+        ...(options.screenKind === undefined ? {} : { screenKind: options.screenKind }),
       });
     }
   }
