@@ -253,6 +253,83 @@ async function fulfill(session: Session, requestId: string, interception: Interc
   });
 }
 
+/** Parses one RFC 6265 `Set-Cookie` header against `url` for CDP `Network.setCookies`; undefined when rejected by cookie rules. */
+function parseSetCookie(header: string, url: URL): Protocol.Network.CookieParam | undefined {
+  const parts = header.split(';');
+  const first = parts.shift() ?? '';
+  const eq = first.indexOf('=');
+  if (eq <= 0) return undefined;
+  const name = first.slice(0, eq).trim();
+  if (name === '') return undefined;
+  const value = first.slice(eq + 1).trim();
+  const isLocal = url.hostname === 'localhost' || url.hostname.endsWith('.localhost') || url.hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(url.hostname);
+  const secureOrigin = url.protocol === 'https:' || isLocal;
+  let domain: string | undefined;
+  let path: string | undefined;
+  let maxAge: number | undefined;
+  let expires: number | undefined;
+  let secure = false;
+  let httpOnly = false;
+  let sameSite: Protocol.Network.CookieSameSite | undefined;
+  for (const raw of parts) {
+    const trimmed = raw.trim();
+    if (trimmed === '') continue;
+    const sep = trimmed.indexOf('=');
+    const attr = (sep === -1 ? trimmed : trimmed.slice(0, sep)).trim().toLowerCase();
+    const val = sep === -1 ? '' : trimmed.slice(sep + 1).trim();
+    switch (attr) {
+      case 'domain': {
+        const cleaned = val.replace(/^\./, '').toLowerCase();
+        if (cleaned !== '') domain = cleaned;
+        break;
+      }
+      case 'path':
+        if (val.startsWith('/')) path = val;
+        break;
+      case 'max-age':
+        if (/^-?\d+$/.test(val)) maxAge = Number(val);
+        break;
+      case 'expires': {
+        const parsed = Date.parse(val);
+        if (Number.isFinite(parsed)) expires = Math.floor(parsed / 1000);
+        break;
+      }
+      case 'secure':
+        secure = true;
+        break;
+      case 'httponly':
+        httpOnly = true;
+        break;
+      case 'samesite': {
+        const mode = val.toLowerCase();
+        if (mode === 'strict') sameSite = 'Strict';
+        else if (mode === 'lax') sameSite = 'Lax';
+        else if (mode === 'none') sameSite = 'None';
+        break;
+      }
+    }
+  }
+  const host = url.hostname.toLowerCase();
+  if (domain !== undefined && host !== domain && !host.endsWith(`.${domain}`)) return undefined;
+  if (secure && !secureOrigin) return undefined;
+  if (name.startsWith('__Secure-') && (!secure || !secureOrigin)) return undefined;
+  if (name.startsWith('__Host-') && (!secure || !secureOrigin || domain !== undefined || path !== '/')) return undefined;
+  const lastSlash = url.pathname.lastIndexOf('/');
+  const defaultPath = url.pathname.startsWith('/') && lastSlash > 0 ? url.pathname.slice(0, lastSlash) : '/';
+  const finalExpires = maxAge !== undefined ? (maxAge <= 0 ? 1 : Math.floor(Date.now() / 1000) + maxAge) : expires !== undefined ? Math.max(1, expires) : undefined;
+  return {
+    name,
+    value,
+    url: url.href,
+    path: path ?? defaultPath,
+    ...(domain === undefined ? {} : { domain: `.${domain}` }),
+    ...(finalExpires === undefined ? {} : { expires: finalExpires }),
+    ...(secure ? { secure: true } : {}),
+    ...(httpOnly ? { httpOnly: true } : {}),
+    ...(sameSite === undefined ? {} : { sameSite }),
+  };
+}
+
 /** Routes and waits shared by every attached page and out-of-process frame in one context. */
 export class CdpNetworkManager {
   private readonly sessions = new Map<Session, SessionState>();
@@ -559,7 +636,7 @@ export class CdpNetworkManager {
   }
 
   /** Reads the upstream response without following a redirect or deciding the route. */
-  private async upstream(request: WebRequest, original: Protocol.Network.Request, timeoutMs: number): Promise<WebResponse> {
+  private async upstream(session: Session, request: WebRequest, original: Protocol.Network.Request, timeoutMs: number): Promise<WebResponse> {
     const signal = AbortSignal.timeout(timeoutMs);
     const { basicAuth, credentialScope } = this.settings;
     const headers = { ...request.headers, ...this.configured(request.url) };
@@ -585,7 +662,12 @@ export class CdpNetworkManager {
     }
     const responseHeaders = Object.fromEntries(result.headers);
     const setCookies = result.headers.getSetCookie();
-    if (setCookies.length) responseHeaders['set-cookie'] = setCookies.join('\n');
+    if (setCookies.length) {
+      responseHeaders['set-cookie'] = setCookies.join('\n');
+      const targetUrl = new URL(result.url || request.url);
+      const cookies = setCookies.map((header) => parseSetCookie(header, targetUrl)).filter((cookie): cookie is Protocol.Network.CookieParam => cookie !== undefined);
+      if (cookies.length > 0) await session.send('Network.setCookies', { cookies }).catch(() => undefined);
+    }
     const body = await readResponseBody('route.fetch', async () => {
       const bytes = Buffer.from(await result.arrayBuffer());
       // Node fetch decodes the body but keeps the upstream representation headers.
@@ -692,7 +774,7 @@ export class CdpNetworkManager {
         request,
         fetch: async (...args: unknown[]) => {
           requireNoArguments('route.fetch', args);
-          return this.upstream(request, event.request, route.timeoutMs);
+          return this.upstream(session, request, event.request, route.timeoutMs);
         },
         fulfill: (response) => decide('fulfill', () =>
           fulfill(session, requestId, interception, parseFulfill(response, this.settings.projectPath))),
