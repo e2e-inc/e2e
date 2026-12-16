@@ -160,6 +160,50 @@ describe('StepRecorder step source', () => {
     expect(steps.sourceOf(inner)).toEqual(assertion?.source);
   });
 
+  it('reports the line of a made context\'s call that failed inside a call of the test\'s own on that call and on the attempt', async () => {
+    const projectRoot = path.join(process.cwd(), 'tests');
+    const steps = new StepRecorder('attempt', { projectRoot });
+    const guest = steps.forContext('guest', {});
+    const thrown = new TestError('ASSERTION_FAILED', 'wrong text');
+    thrown.stack = `TestError: wrong text\n${TIMER_FRAME}`;
+    await steps
+      .run('agent', 'agent.act', 'check out', async () => {
+        await guest.run('assertion', 'expect.toHaveText', 'status', async () => { throw thrown; });
+      })
+      .catch(() => undefined);
+    const [act, assertion] = steps.all();
+    expect(assertion).toMatchObject({ actor: 'guest', api: 'expect.toHaveText' });
+    expect(assertion?.error?.source).toEqual(assertion?.source);
+    expect(assertion?.source?.line).not.toBe(act?.source?.line);
+    expect(act?.error?.source).toEqual(assertion?.source);
+    expect(steps.sourceOf(thrown)).toEqual(assertion?.source);
+  });
+
+  it('gives an error made with a string as its cause its own line, not that of a step that rejected with the same string', async () => {
+    const projectRoot = path.join(process.cwd(), 'tests');
+    const steps = new StepRecorder('attempt', { projectRoot });
+    let unrelated: Error | undefined;
+    await steps
+      .group('outer', async () => {
+        await steps.group('caught', () => { throw 'oops'; }).catch(() => undefined);
+        unrelated = new Error('later', { cause: 'oops' });
+        throw unrelated;
+      })
+      .catch(() => undefined);
+    const [outer, caught] = steps.all();
+    expect(caught?.error?.source).toEqual(caught?.source);
+    expect(steps.sourceOf('oops')).toEqual(caught?.source);
+    // The error was made on the line after the caught step's, which its own stack names: the string names no failure of its own.
+    expect(outer?.error?.source).toMatchObject({ file: 'unit/step-progress.test.ts', line: (caught?.source?.line ?? 0) + 1 });
+    expect(steps.sourceOf(unrelated)).toEqual(outer?.error?.source);
+    // Thrown where no step runs, it carries no step's line: the attempt reads its stack.
+    expect(steps.sourceOf(new Error('elsewhere', { cause: 'oops' }))).toBeUndefined();
+    for (const cause of [404, undefined]) {
+      await steps.group('caught', () => { throw cause; }).catch(() => undefined);
+      expect(steps.sourceOf(new Error('elsewhere', { cause }))).toBeUndefined();
+    }
+  });
+
   it('leaves a step that was cut without a line: the timeout that cut it failed, not the step', async () => {
     const projectRoot = path.join(process.cwd(), 'tests');
     const steps = new StepRecorder('attempt', { projectRoot });

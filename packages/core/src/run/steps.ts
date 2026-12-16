@@ -484,7 +484,7 @@ export interface StepGroupOptions {
 class FailedSources {
   /** Held weakly: a recorder that outlives its steps must not keep what they threw. */
   private readonly objects = new WeakMap<object, SourceLocation>();
-  /** A string or another primitive has no identity to hold, so it is matched by value. */
+  /** A string or another primitive has no identity to hold, so it is matched by value, and only as what was thrown. */
   private readonly primitives = new Map<unknown, SourceLocation>();
 
   /** Has `thrown` carry `source`, in place of any line it carried before. */
@@ -493,9 +493,16 @@ class FailedSources {
     else this.primitives.set(thrown, source);
   }
 
-  /** The line reported for `thrown`, or for the value it wraps as its `cause`. */
+  /**
+   * The line reported for `thrown`, or for the error it wraps as its `cause`.
+   * A cause that is a string or another primitive names no step: an error
+   * made anywhere with an equal value would take the line of a step it never
+   * ran in, over the line its own stack names.
+   */
   get(thrown: unknown): SourceLocation | undefined {
-    return this.of(thrown) ?? (isWeakKey(thrown) && 'cause' in thrown ? this.of(thrown.cause) : undefined);
+    const own = this.of(thrown);
+    if (own !== undefined || !isWeakKey(thrown) || !('cause' in thrown)) return own;
+    return isWeakKey(thrown.cause) ? this.objects.get(thrown.cause) : undefined;
   }
 
   /** The line reported for `thrown` itself. */
@@ -808,11 +815,7 @@ export class StepRecorder {
           this.recordError(step, error, thrown, thrown);
         } else if (record.status !== 'cancelled') {
           const inner = step.failedInside?.get(thrown);
-          if (inner !== undefined) {
-            for (const around of [step.group, this.currentStep()]) {
-              if (around !== undefined) (around.failedInside ??= new FailedSources()).set(thrown, inner);
-            }
-          }
+          if (inner !== undefined) this.carry(step, thrown, inner);
         }
       }
       step.group?.rethrown.add(thrown);
@@ -1042,10 +1045,21 @@ export class StepRecorder {
     });
     const { source } = record.error;
     if (!failed || source === undefined) return;
-    for (const around of [step.group, this.currentStep()]) {
-      if (around !== undefined) (around.failedInside ??= new FailedSources()).set(onward, source);
-    }
+    this.carry(step, onward, source);
     this.report.failed.set(onward, source);
+  }
+
+  /**
+   * Has the steps `step` failed inside report `source` when they fail with
+   * `thrown` in turn: its `test.step`, the call it ran in on its own context,
+   * and the call of the test's own that a made context's call ran in, such as
+   * an agent action. That call would report its own line otherwise, and hand
+   * it to the attempt in place of this one.
+   */
+  private carry(step: ActiveStep, thrown: unknown, source: SourceLocation): void {
+    for (const around of new Set([step.group, this.currentStep(), this.report.currentStep()])) {
+      if (around !== undefined) (around.failedInside ??= new FailedSources()).set(thrown, source);
+    }
   }
 
   private async execute<T>(step: ActiveStep, body: () => Promise<T>, options: StepRunOptions): Promise<T> {
