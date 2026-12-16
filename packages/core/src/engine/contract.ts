@@ -248,11 +248,10 @@ export interface SemanticNode {
   /** Platform attributes, what `getAttribute` reads. */
   readonly attributes?: Readonly<Record<string, string>>;
   /**
-   * The node's box in the top-level viewport's logical unit (the space of
-   * `ViewportSize` and `ViewportPoint`), for every node, including those
-   * inside nested documents: an engine that measures a child document
-   * against its own viewport shifts the boxes by the boundary element's
-   * before reporting them.
+   * The node's box in the top-level viewport's CSS pixels (`ViewportPoint`
+   * space), for every node, including those inside nested documents: an
+   * engine that measures a child document against its own viewport shifts
+   * the boxes by the boundary element's before reporting them.
    */
   readonly rect?: {
     readonly x: number;
@@ -298,21 +297,16 @@ export interface SemanticNode {
 }
 
 /**
- * Viewport point in the platform's logical unit (see `ViewportSize`), with
- * origin at the top-left of the viewport. `SemanticNode.rect` and
- * `Engine.performAt` use this same space. Divide a point read from an
- * observation's screenshot by its scale to convert to this space.
+ * Viewport point in CSS pixels, origin at the top-left of the viewport: the
+ * space `SemanticNode.rect` is in, and the space `Engine.performAt` dispatches in.
+ * A point read off an observation's screenshot is divided by its scale to get here.
  */
 export interface ViewportPoint {
   readonly x: number;
   readonly y: number;
 }
 
-/**
- * Viewport size in the platform's logical unit: CSS pixels in a browser,
- * points on iOS and macOS, dp or physical pixels on Android.
- * `SemanticNode.rect`, `ViewportPoint`, and `Engine.performAt` use it.
- */
+/** Viewport size in CSS pixels: the box `SemanticNode.rect` and `ViewportPoint` are measured in. */
 export interface ViewportSize {
   readonly width: number;
   readonly height: number;
@@ -339,18 +333,17 @@ export interface ViewportIntersection {
  * Masked viewport pixels captured for one observation revision.
  *
  * e2e reads the image's size off the PNG's header, so an engine reports only
- * how the image relates to the logical unit of `SemanticNode.rect`
- * (`ViewportSize`), the space actions dispatch in. Bytes without a readable
- * PNG header fail the observation.
+ * how the image relates to the CSS pixels of `SemanticNode.rect`, the space
+ * actions dispatch in. Bytes without a readable PNG header fail the observation.
  */
 export interface ObservationPixels {
   readonly data: Uint8Array;
   readonly mediaType: 'image/png';
   /**
-   * How many logical units (`ViewportSize`) wide the image is: e2e divides
-   * the image's pixel width by it for the scale. Absent means the
-   * observation's viewport width, right for a capture of the viewport; a
-   * capture of a wider surface sets that surface's width.
+   * How many logical units (CSS pixels on web, points on native) wide the
+   * image is: e2e divides the image's pixel width by it for the scale. Absent
+   * means the observation's viewport width, right for a capture of the
+   * viewport; a capture of a wider surface sets that surface's width.
    */
   readonly logicalWidth?: number;
   /**

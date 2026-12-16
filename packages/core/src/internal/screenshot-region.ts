@@ -60,26 +60,22 @@ export function describeClip(clip: ImageBox): string {
 }
 
 /**
- * Cuts the engine's screenshot at `file` to `box`, in the logical unit of
- * `viewport`, at the screenshot's own pixel density, and rewrites the file.
- * Returns false, leaving the file as it was, when none of the box is in the
- * image. `api` names the caller when the engine's screenshot is not a PNG. A
- * `signal` aborted while the cut is encoded leaves the file as it was.
+ * Cuts the engine's screenshot at `file` to `box`, in the CSS pixels of a
+ * viewport `viewportWidth` wide, at the screenshot's own pixel density, and
+ * rewrites the file. Returns false, leaving the file as it was, when none of
+ * the box is in the image. `api` names the caller when the engine's
+ * screenshot is not a PNG. A `signal` aborted while the cut is encoded
+ * leaves the file as it was.
  */
-export async function cutScreenshotFile(file: string, viewport: { readonly width: number; readonly height: number }, box: ImageBox, api: string, signal: AbortSignal): Promise<boolean> {
+export async function cutScreenshotFile(file: string, viewportWidth: number, box: ImageBox, api: string, signal: AbortSignal): Promise<boolean> {
   const bytes = readFileSync(file);
   const size = readPngSize(bytes);
   if (size === undefined) {
     throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `${api} cuts a PNG of the viewport, and this engine's screenshot could not be read as one`);
   }
-  // The width gives the scale. A whole-unit viewport can be half a unit off
-  // per side, and the error grows by the aspect ratio on the height, so an
-  // image as tall as the viewport within that error gets the height's own
-  // scale, and a taller one shows a system bar.
-  const scale = size.width / viewport.width;
-  const rounding = 0.5 * (viewport.height / viewport.width + 1);
-  const scaleY = Math.abs(size.height / scale - viewport.height) <= rounding ? size.height / viewport.height : scale;
-  const kept = clipBox(size, { x: box.x * scale, y: box.y * scaleY, width: box.width * scale, height: box.height * scaleY });
+  // One scale for both axes, from the width, as the engines place their own masks.
+  const scale = size.width / viewportWidth;
+  const kept = clipBox(size, { x: box.x * scale, y: box.y * scale, width: box.width * scale, height: box.height * scale });
   if (kept === undefined) return false;
   let png: Uint8Array;
   try {
