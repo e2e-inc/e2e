@@ -326,9 +326,14 @@ export class Recorder {
     if (chunk) this.unwritten(reader.stream, reader.text, reader.how);
     const unread = receiver instanceof Response && !receiver.bodyUsed;
     const fallback = { fellBack: false };
+    const invoke = (): unknown => {
+      const unwrapped = args.map((arg, index) => this.real(arg, 0, requestOptions(index)));
+      return Reflect.apply(method as (...values: unknown[]) => unknown, receiver, unwrapped);
+    };
     let returned: unknown;
     try {
-      returned = lineFallback.run(fallback, () => Reflect.apply(method as (...values: unknown[]) => unknown, receiver, args.map((arg, index) => this.real(arg, 0, requestOptions(index)))));
+      // Only a recorded line owns a fresh fallback flag; unrecorded nested calls inside callbacks inherit the enclosing line's flag.
+      returned = recording ? lineFallback.run(fallback, invoke) : invoke();
     } catch (cause) {
       if (recording) this.reserve({ source: `${called};`, error: classifyError(cause) });
       throw cause;
@@ -582,7 +587,12 @@ export class Recorder {
     if (known !== undefined) return known;
     const inCall = AsyncLocalStorage.snapshot();
     const handler = function (this: unknown, ...args: unknown[]): unknown {
-      return inCall(() => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args)));
+      // Preserve the enclosing recorded line's fallback tracker even if this callback wrapper was cached by an earlier call.
+      const activeFallback = lineFallback.getStore();
+      return inCall(() => {
+        const run = (): unknown => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args));
+        return activeFallback === undefined ? run() : lineFallback.run(activeFallback, run);
+      });
     };
     // An engine sends a page script as its text, and a handler may be told apart by its arity.
     Object.defineProperties(handler, {
