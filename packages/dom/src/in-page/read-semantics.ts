@@ -909,6 +909,19 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       const block = child.tagName === 'BR' || (style?.display ?? 'inline') !== 'inline';
       out += block ? ` ${token} ` : token;
     }
+    const owns = el.getAttribute('aria-owns');
+    if (owns !== null && owns.trim() !== '') {
+      const root = el.getRootNode();
+      const lookup = root instanceof Document || root instanceof ShadowRoot ? root : el.ownerDocument;
+      for (const id of owns.trim().split(/\s+/)) {
+        const owned = lookup.getElementById(id);
+        if (owned === null || walk.visited.has(owned)) continue;
+        const style = styleOf(owned);
+        const token = contentNameOf(owned, style, walk);
+        const block = owned.tagName === 'BR' || (style?.display ?? 'inline') !== 'inline';
+        out += block ? ` ${token} ` : token;
+      }
+    }
     return walk.accessible ? out + afterContentOf(el) : out;
   };
 
@@ -1187,6 +1200,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     }
     const title = el.getAttribute('title');
     if (title !== null && title.trim() !== '') return title.trim();
+    // HTML-AAM: an unlabeled image input falls back to its default Submit label after alt and title.
+    if (el instanceof HTMLInputElement && el.type === 'image') return 'Submit';
     // HTML-AAM names an unlabeled text control by its placeholder, after the
     // title: a bare search box is `textbox "Search…"`, not an anonymous field.
     if (isPlaceholderNamed(el, role)) {
