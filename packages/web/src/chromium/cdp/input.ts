@@ -189,7 +189,11 @@ export class Keyboard {
     const key = platformKey(name);
     let description = KEY_LAYOUT.get(key);
     if (description === undefined) {
-      if ([...key].length !== 1) throw new Error(`Unknown key ${JSON.stringify(key)}`);
+      const chars = [...key];
+      const codePoint = chars.length === 1 ? chars[0]!.codePointAt(0) : undefined;
+      if (codePoint === undefined || codePoint < 0x20 || (codePoint >= 0x7f && codePoint <= 0x9f)) {
+        throw new Error(`Unknown key ${JSON.stringify(key)}`);
+      }
       description = { key, code: '', keyCode: 0, keyCodeWithoutLocation: 0, text: key, location: 0 };
     }
     const modifiers = this.modifiers();
