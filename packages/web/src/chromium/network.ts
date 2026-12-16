@@ -589,8 +589,11 @@ export class CdpNetworkManager {
     const body = await readResponseBody('route.fetch', async () => {
       const bytes = Buffer.from(await result.arrayBuffer());
       // Node fetch decodes the body but keeps the upstream representation headers.
-      const encodings = responseHeaders['content-encoding']?.toLowerCase().split(',');
-      if (encodings?.every((encoding) => ['gzip', 'x-gzip', 'deflate', 'br', 'zstd'].includes(encoding.trim()))) {
+      // Leave headers intact on bodyless responses and when undici did not decode a zstd frame.
+      const bodyless = request.method.toUpperCase() === 'HEAD' || result.status === 204 || result.status === 304 || (result.status >= 100 && result.status < 200);
+      const encodings = responseHeaders['content-encoding']?.toLowerCase().split(',').map((encoding) => encoding.trim());
+      const undecodedZstd = encodings?.includes('zstd') === true && bytes.length >= 4 && bytes[0] === 0x28 && bytes[1] === 0xb5 && bytes[2] === 0x2f && bytes[3] === 0xfd;
+      if (!bodyless && !undecodedZstd && encodings?.every((encoding) => ['gzip', 'x-gzip', 'deflate', 'br', 'zstd'].includes(encoding))) {
         delete responseHeaders['content-encoding'];
         responseHeaders['content-length'] = String(bytes.byteLength);
       }
