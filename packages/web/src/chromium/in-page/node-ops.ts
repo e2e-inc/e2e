@@ -1120,18 +1120,25 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   const deep = (scope: QueryRoot): Element[] => {
     const out: Element[] = [];
     const visit = (parent: QueryRoot | Element): void => {
-      for (let child = parent.firstElementChild; child !== null; child = child.nextElementSibling) {
-        out.push(child);
-        const shadow = shadowOf(child);
-        if (shadow !== null) visit(shadow);
-        visit(child);
-      }
+      const shadows: ShadowRoot[] = [];
+      const walkTree = (node: QueryRoot | Element): void => {
+        for (let child = node.firstElementChild; child !== null; child = child.nextElementSibling) {
+          out.push(child);
+          const shadow = shadowOf(child);
+          if (shadow !== null) shadows.push(shadow);
+          walkTree(child);
+        }
+      };
+      walkTree(parent);
+      for (const shadow of shadows) visit(shadow);
     };
     if (scope.nodeType === 1) {
       const shadow = shadowOf(scope as Element);
+      visit(scope);
       if (shadow !== null) visit(shadow);
+    } else {
+      visit(scope);
     }
-    visit(scope);
     return out;
   };
   /** Splits `text` at each top-level occurrence of `at` (outside quotes, brackets, and parentheses). */
