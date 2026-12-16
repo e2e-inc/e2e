@@ -35,6 +35,7 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
   const arrays = new Map<string, new (buffer: ArrayBuffer) => ArrayBufferView>([
     ['i8', Int8Array], ['ui8', Uint8Array], ['ui8c', Uint8ClampedArray], ['i16', Int16Array], ['ui16', Uint16Array],
     ['i32', Int32Array], ['ui32', Uint32Array], ['f32', Float32Array], ['f64', Float64Array], ['bi64', BigInt64Array], ['bui64', BigUint64Array],
+    ['dv', DataView],
   ]);
   const base64 = (bytes: Uint8Array): string => {
     let text = '';
