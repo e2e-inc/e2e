@@ -58,12 +58,16 @@ function selectorNode(selector: string): CustomLocatorExpression {
   return { kind: 'custom', type: 'selector', value: selector };
 }
 
-/** The pattern a text filter matches, as the page reads it: a string always as a case-insensitive substring, as Playwright's `hasText` does. */
-function pagePattern(pattern: TextPattern): PagePattern {
-  return pattern.kind === 'regexp' ? { kind: 'regexp', source: pattern.source, flags: pattern.flags } : { kind: 'string', value: pattern.value };
+/** The pattern a text filter or text query matches, as the page reads it. */
+function pagePattern(pattern: TextPattern, exact = false, innermost = false): PagePattern {
+  return pattern.kind === 'regexp'
+    ? { kind: 'regexp', source: pattern.source, flags: pattern.flags, innermost }
+    : { kind: 'string', value: pattern.value, exact, innermost };
 }
 
-type PagePattern = { readonly kind: 'regexp'; readonly source: string; readonly flags: string } | { readonly kind: 'string'; readonly value: string };
+type PagePattern =
+  | { readonly kind: 'regexp'; readonly source: string; readonly flags: string; readonly innermost: boolean }
+  | { readonly kind: 'string'; readonly value: string; readonly exact: boolean; readonly innermost: boolean };
 
 /** The expressions directly inside a part: a frame's source or a selector's scope, a query's scope, a filter's source and `has` locators, an index's source, a union's sides. */
 function partsOf(expression: LocatorExpression): readonly LocatorExpression[] {
@@ -95,17 +99,21 @@ function webNodesOf(expression: LocatorExpression): WebNode[] {
 }
 
 /**
- * Every pattern a `filter`'s `hasText` or `hasNotText` names in the
- * expression, by its key: each is read from the page before the expression
- * resolves.
+ * Every pattern a `filter`'s `hasText`/`hasNotText` or a `text` query names in
+ * the expression, by its key: each is read from the page's DOM text content
+ * before the expression resolves.
  */
 function textPatternsOf(expression: LocatorExpression): Map<string, PagePattern> {
   const patterns = new Map<string, PagePattern>();
   for (const part of allParts(expression)) {
-    if (part.kind !== 'filter') continue;
-    for (const pattern of [part.hasText, part.hasNotText]) {
-      if (pattern === undefined) continue;
-      const read = pagePattern(pattern);
+    if (part.kind === 'filter') {
+      for (const pattern of [part.hasText, part.hasNotText]) {
+        if (pattern === undefined) continue;
+        const read = pagePattern(pattern, false, false);
+        patterns.set(JSON.stringify(read), read);
+      }
+    } else if (part.kind === 'query' && part.query.kind === 'text') {
+      const read = pagePattern(part.query.value, part.query.value.kind === 'string' && part.query.value.exact, true);
       patterns.set(JSON.stringify(read), read);
     }
   }
@@ -267,22 +275,65 @@ const TEXT_MATCH = `function (patterns) {
         return re.test(full);
       };
     }
+    if (pattern.exact) {
+      const needle = normalize(pattern.value);
+      return (full) => normalize(full) === needle;
+    }
     const needle = normalize(pattern.value).toLowerCase();
     return (full) => normalize(full).toLowerCase().includes(needle);
   });
-  const found = patterns.map(() => []);
-  const visit = (root) => {
-    for (const element of root.querySelectorAll('*')) {
-      const id = element[REF_KEY];
-      if (typeof id === 'string') {
-        const full = textOf(element);
-        for (let index = 0; index < tests.length; index += 1) if (tests[index](full)) found[index].push(id);
-      }
-      const shadow = element.shadowRoot ?? closedRoots?.get(element) ?? null;
-      if (shadow !== null) visit(shadow);
-    }
+  const skipForText = (element) => {
+    const name = element.nodeName;
+    const head = element.ownerDocument.head;
+    return name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(element));
   };
-  visit(document);
+  const found = patterns.map(() => []);
+  const hasAnyAll = patterns.some((pattern) => !pattern.innermost);
+  if (hasAnyAll) {
+    const visit = (root) => {
+      for (const element of root.querySelectorAll('*')) {
+        const id = element[REF_KEY];
+        if (typeof id === 'string') {
+          const full = textOf(element);
+          for (let index = 0; index < tests.length; index += 1) {
+            if (!patterns[index].innermost && tests[index](full)) found[index].push(id);
+          }
+        }
+        const shadow = element.shadowRoot ?? closedRoots?.get(element) ?? null;
+        if (shadow !== null) visit(shadow);
+      }
+    };
+    visit(document);
+  }
+  for (let index = 0; index < patterns.length; index += 1) {
+    if (!patterns[index].innermost || document.documentElement === null) continue;
+    const test = tests[index];
+    const results = found[index];
+    const walk = (root) => {
+      let anyChild = false;
+      for (let child = root.firstElementChild; child !== null; child = child.nextElementSibling) {
+        if (walk(child)) anyChild = true;
+      }
+      if (root.shadowRoot) {
+        for (let child = root.shadowRoot.firstElementChild; child !== null; child = child.nextElementSibling) {
+          if (walk(child)) anyChild = true;
+        }
+      }
+      const closed = closedRoots?.get(root);
+      if (closed) {
+        for (let child = closed.firstElementChild; child !== null; child = child.nextElementSibling) {
+          walk(child);
+        }
+      }
+      const selfMatches = !skipForText(root) && test(textOf(root));
+      if (selfMatches && !anyChild) {
+        const id = root[REF_KEY];
+        if (typeof id === 'string') results.push(id);
+      }
+      return selfMatches || anyChild;
+    };
+    walk(document.documentElement);
+  }
   return found;
 }`;
 
@@ -692,6 +743,35 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
           if (within !== undefined) oneDocument(within, scope);
           const document = (within === undefined ? undefined : documentIn(within)) ?? scope;
           const baseRoots = documentRoots(document, scopeRoots.get(document) ?? []);
+          if (part.query.kind === 'text') {
+            const key = JSON.stringify(pagePattern(part.query.value, part.query.value.kind === 'string' && part.query.value.exact, true));
+            const matchedIds = textMatches.get(key) ?? new Set<string>();
+            const keepVisible = part.query.visible === true;
+            const collectFrom = (subRoots: readonly SemanticNode[]): SemanticNode[] => {
+              const collected: SemanticNode[] = [];
+              const visit = (node: SemanticNode): void => {
+                if (matchedIds.has(node.ref.id) && (!keepVisible || node.states?.hidden !== true)) collected.push(node);
+                for (const child of node.children ?? []) visit(child);
+              };
+              for (const root of subRoots) visit(root);
+              return collected;
+            };
+            if (within !== undefined) {
+              const scopes = resolveExpression(within, baseRoots, resolveOptions(document));
+              const seen = new Set<string>();
+              const ordered: SemanticNode[] = [];
+              for (const each of scopes) {
+                for (const node of locatorOrder(collectFrom([each]))) {
+                  if (seen.has(node.ref.id)) continue;
+                  seen.add(node.ref.id);
+                  ordered.push(node);
+                }
+              }
+              return markOf(ordered, document);
+            }
+            const collected = collectFrom(baseRoots);
+            return markOf(nested ? collected : locatorOrder(collected), document);
+          }
           const roots = part.query.kind === 'role' ? roleDocumentRoots(document, baseRoots) : baseRoots;
           const restoreOriginal = (nodes: readonly SemanticNode[]): SemanticNode[] => {
             const restored = part.query.kind === 'role' && roleQueried ? nodes.map((node) => byId.get(node.ref.id) ?? node) : [...nodes];
