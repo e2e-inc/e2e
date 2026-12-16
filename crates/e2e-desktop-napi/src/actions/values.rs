@@ -235,9 +235,9 @@ pub(super) fn finite(text: &str) -> Result<f64, ()> {
     text.trim().parse::<f64>().ok().filter(|number| number.is_finite()).ok_or(())
 }
 
-/// Whether an `AXValue` read back after a numeric write matches `expected` within 32-bit float precision: AppKit
-/// controls such as `NSSlider` store their value as a 32-bit float, so writing `0.6` reads back as
-/// `0.6000000238418579`.
+/// Whether an `AXValue` read back after a numeric write matches `expected`, either exactly or as its 32-bit float
+/// round-trip: AppKit controls such as `NSSlider` can store their value as a 32-bit float, so writing `0.6` reads back
+/// as `0.6000000238418579`.
 pub(super) fn numeric_matches(actual: &Value, expected: f64) -> bool {
     if !expected.is_finite() {
         return false;
@@ -253,17 +253,8 @@ pub(super) fn numeric_matches(actual: &Value, expected: f64) -> bool {
     if actual == expected {
         return true;
     }
-    // Whole numbers a 32-bit float holds exactly (`|n| <= 2^24`) suffer no f32 rounding, so distinct integers (such as
-    // a clamped or unchanged control) never compare equal.
-    const EXACT_F32_INT: f64 = 16_777_216.0;
-    if actual.fract() == 0.0 && expected.fract() == 0.0 && actual.abs() <= EXACT_F32_INT && expected.abs() <= EXACT_F32_INT {
-        return false;
-    }
-    // A few f32 ULPs of relative tolerance cover f64 -> f32 -> f64 round-trips and minor f32 scaling drift, with an
-    // f32-epsilon floor for values that round near zero.
-    let scale = actual.abs().max(expected.abs());
-    let tolerance = (f64::from(f32::EPSILON) * 4.0 * scale).max(f64::from(f32::EPSILON));
-    (actual - expected).abs() <= tolerance
+    let rounded = expected as f32;
+    rounded.is_finite() && rounded != 0.0 && actual == f64::from(rounded)
 }
 
 pub(super) fn set_value(element: &Element, text: &str, deadline: Instant) -> Outcome<()> {
