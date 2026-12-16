@@ -2624,17 +2624,17 @@
     },
     {
       "slug": "planted-bugs",
-      "title": "Do your tests catch the bug? Planted bugs in an AI assistant",
+      "title": "Planted bugs in an AI assistant, tested with e2e",
       "shortTitle": "Planted bugs",
-      "description": "A trip-expenses assistant with five planted bugs, and which exact checks or agent.assert calls catch each one, over 27 runs.",
+      "description": "A trip-expenses assistant with five planted bugs, and which exact checks or agent.assert calls catch each one, over 27 runs per bug.",
       "source": "community",
-      "repository": "https://github.com/maazrehman99/e2e-planted-bugs/tree/1fa50fc9cdee8a8258e46aed4d734a80ca83255b",
+      "repository": "https://github.com/maazrehman99/e2e-planted-bugs/tree/ae9e0a3db79471ba8b2cef7ed049ed3b7f147b68",
       "author": {
         "name": "Maaz Rehman",
         "github": "maazrehman99"
       },
       "license": "MIT",
-      "licenseUrl": "https://github.com/maazrehman99/e2e-planted-bugs/blob/1fa50fc9cdee8a8258e46aed4d734a80ca83255b/LICENSE",
+      "licenseUrl": "https://github.com/maazrehman99/e2e-planted-bugs/blob/ae9e0a3db79471ba8b2cef7ed049ed3b7f147b68/LICENSE",
       "tags": {
         "framework": [
           "nextjs",
