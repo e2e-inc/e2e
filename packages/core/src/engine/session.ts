@@ -42,6 +42,7 @@ import type {
   EngineRuntime,
   VideoSegment,
 } from './index.ts';
+import { closedScreenError } from './closed-screen.ts';
 import { FIRST_SCREEN, type EngineCall } from './contract.ts';
 import { MAX_UNSETTLED, PendingErrors } from './pending-errors.ts';
 import { checkExtension, checkIntersection, checkStorage, handleShapeProblem, withScreenSteps } from './results.ts';
@@ -873,11 +874,8 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         const id = screenId === FIRST_SCREEN ? listed.primaryId : screenId ?? listed.activeId;
         const found = listed.screens.find((each) => each.id === id);
         if (found === undefined) {
-          throw new TestError(
-            'ACTION_FAILED',
-            screenId === FIRST_SCREEN && listed.primaryId === undefined && listed.screens.length > 0
-              ? 'the first screen, the one `screen` stays on, has closed; context.screens() lists the open ones'
-              : 'the screen has closed; context.screens() lists the open ones',
+          throw closedScreenError(
+            screenId === FIRST_SCREEN && listed.primaryId === undefined && listed.screens.length > 0 ? FIRST_SCREEN : '',
           );
         }
         return found.title;
