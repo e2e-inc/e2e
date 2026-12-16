@@ -492,6 +492,8 @@ describe('serialized page clock', () => {
     await expect(apply('runFor', 10)).rejects.toThrow('boom');
     expect(read('Date.now()')).toBe(110);
     await apply('setFixedTime', 700);
+    // setFixedTime leaves a paused clock paused until resume() is called.
+    await apply('resume', 0);
     await read('new Promise(resolve => setTimeout(resolve, 0))');
     expect(read('[Date.now(), +new Date(), +new Date(0)]')).toEqual([700, 700, 0]);
   });

@@ -185,18 +185,20 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     now: { value: elapsed, configurable: true },
     timeOrigin: { get: () => timeOrigin ?? 0, configurable: true },
   });
-  const eventTimeStamp = Symbol('e2eEventTimeStamp');
-  Object.defineProperty(Event.prototype, 'timeStamp', {
-    get() {
-      let stamp = Reflect.get(this, eventTimeStamp) as number | undefined;
-      if (stamp === undefined) {
-        stamp = elapsed();
-        Reflect.set(this, eventTimeStamp, stamp);
-      }
-      return stamp;
-    },
-    configurable: true,
-  });
+  if (typeof Event === 'function') {
+    const eventTimeStamp = Symbol('e2eEventTimeStamp');
+    Object.defineProperty(Event.prototype, 'timeStamp', {
+      get() {
+        let stamp = Reflect.get(this, eventTimeStamp) as number | undefined;
+        if (stamp === undefined) {
+          stamp = elapsed();
+          Reflect.set(this, eventTimeStamp, stamp);
+        }
+        return stamp;
+      },
+      configurable: true,
+    });
+  }
   if (typeof Intl !== 'undefined' && typeof Intl.DateTimeFormat === 'function') {
     const proto = Intl.DateTimeFormat.prototype;
     const nativeFormat = Object.getOwnPropertyDescriptor(proto, 'format')?.get;
