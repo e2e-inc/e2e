@@ -117,11 +117,18 @@ const FRAME_BOX = `function (x, y, hitTest) {
   const height = this.offsetHeight;
   const origin = style.transformOrigin.split(' ').map((part) => parseFloat(part) || 0);
   const matrix = matrixOf(style);
+  const zoomOf = (computed) => {
+    const value = parseFloat(computed.zoom);
+    return Number.isFinite(value) && value > 0 ? value : 1;
+  };
+  let zoom = zoomOf(style);
   // The transforms around the iframe, outermost last: [a, b, c, d] maps (px, py) to (a * px + c * py, b * px + d * py).
   let around = [1, 0, 0, 1];
   const above = (element) => element.assignedSlot ?? element.parentElement ?? (element.getRootNode().host ?? null);
   for (let at = above(this); at !== null; at = above(at)) {
-    const outer = matrixOf(getComputedStyle(at));
+    const atStyle = getComputedStyle(at);
+    zoom *= zoomOf(atStyle);
+    const outer = matrixOf(atStyle);
     if (outer === undefined) continue;
     const [a, b, c, d] = around;
     around = [outer.a * a + outer.c * b, outer.b * a + outer.d * b, outer.a * c + outer.c * d, outer.b * c + outer.d * d];
@@ -133,7 +140,10 @@ const FRAME_BOX = `function (x, y, hitTest) {
       const w = at.w === 0 ? 1 : at.w;
       mapped = { x: at.x / w + origin[0], y: at.y / w + origin[1] };
     }
-    return { x: around[0] * mapped.x + around[2] * mapped.y, y: around[1] * mapped.x + around[3] * mapped.y };
+    return {
+      x: (around[0] * mapped.x + around[2] * mapped.y) * zoom,
+      y: (around[1] * mapped.x + around[3] * mapped.y) * zoom,
+    };
   };
   const corners = [map(0, 0), map(width, 0), map(0, height), map(width, height)];
   const bounds = this.getBoundingClientRect();
