@@ -1177,7 +1177,20 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const labels = associatedLabels(el);
     if (labels.length > 0) {
       const joined = labels
-        .map((label) => nameTextOf(label, true, el))
+        .map((label) =>
+          accnameOnly && isReferenceHidden(label)
+            ? contentNameOf(label, styleOf(label), {
+              inReference: false,
+              hiddenAllowed: true,
+              visited: new Set([el]),
+              accessible: true,
+              fromContent: false,
+            })
+              .replace(/\s+/g, ' ')
+              .trim()
+            : nameTextOf(label, true, el),
+        )
+        .filter((text) => text !== '')
         .join(' ')
         .trim();
       if (joined !== '') return joined;
@@ -2253,8 +2266,15 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           return;
         }
       }
-      // Observation trees name `listitem`, `status`, and `alert` from their text content, but W3C accname and Playwright role queries do not.
-      if (node.role !== null && NAME_FROM_CONTENT_ROLES.has(node.role) && !ACCNAME_CONTENT_ROLES.has(node.role)) {
+      // Observation trees name `listitem`, `status`, and `alert` from their text content and skip hidden associated `<label>` elements;
+      // W3C accname and Playwright role queries follow the opposite rule for both.
+      if (
+        node.role !== null
+        && (
+          (NAME_FROM_CONTENT_ROLES.has(node.role) && !ACCNAME_CONTENT_ROLES.has(node.role))
+          || associatedLabels(el).some(isReferenceHidden)
+        )
+      ) {
         const accname = reportedName(el, nameAs(el, node.role, true));
         if (accname !== node.name) node.ariaRead = { role: node.role, name: accname, level: node.level };
       }
