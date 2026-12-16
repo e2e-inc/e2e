@@ -397,6 +397,8 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
       taking.catch(() => undefined);
       const timeoutMs = Math.max(1, budget.deadline.remaining());
       shot = await withTimeout(raceAbort(taking, budget.call.signal, 'screenshot'), timeoutMs, () => new EngineError('OPERATION_TIMEOUT', `the screenshot timed out after ${timeoutMs}ms`, { retryable: false }));
+      // Re-check after capture so a password field in an untracked closed shadow root that became visible during the shot is still caught.
+      refused = await unreachedFields(page);
     }
   } finally {
     after = await Promise.all(frames.map((frameId) => removeFromFrame(page, frameId, selector, watch)));
