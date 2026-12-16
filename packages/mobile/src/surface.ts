@@ -181,8 +181,9 @@ function keyboardTop(raw: RawSnapshot, viewport: ViewportSize): number | undefin
  * One projection and the keyboard state captured with it, kept together
  * across an action. `originUnknown` is set when the capture could not place
  * its window on the screen, so its rects may be window-local. `screen` is
- * the size the capture is measured against and `screenKnown` whether that
- * size is more than the extent of its nodes (see `learnScreen`). `density`
+ * the size the capture is measured against and `screenReported` whether
+ * agent-device reported that size, rather than a capture reading it off
+ * its nodes (see `learnScreen`). `density`
  * is the physical pixels per dp of an Android capture in dp: the density
  * agent-device divided by. It is undefined for an unlabelled capture
  * (`coordinates: 'px'`) and on iOS.
@@ -191,7 +192,7 @@ type ProjectedScreen = ProjectedSnapshot & {
   readonly keyboardVisible: boolean;
   readonly originUnknown: boolean;
   readonly screen: ViewportSize | undefined;
-  readonly screenKnown: boolean;
+  readonly screenReported: boolean;
   readonly density: number | undefined;
 };
 
@@ -283,6 +284,12 @@ interface ScreenshotCapture {
 function sameScreen(a: ViewportSize, b: ViewportSize): boolean {
   const near = (x: number, y: number): boolean => Math.abs(x - y) < 1;
   return (near(a.width, b.width) && near(a.height, b.height)) || (near(a.width, b.height) && near(a.height, b.width));
+}
+
+/** Whether `a` is `b` turned a quarter: each side within a unit of `b`'s other side, and not of the same side. */
+function turnedScreen(a: ViewportSize, b: ViewportSize): boolean {
+  const near = (x: number, y: number): boolean => Math.abs(x - y) < 1;
+  return near(a.width, b.height) && near(a.height, b.width) && !(near(a.width, b.width) && near(a.height, b.height));
 }
 
 /** The centre of a rect in logical pixels. */
@@ -628,6 +635,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * screen to agree, see `viewportFor`.
    */
   private knownViewport: ViewportSize | undefined;
+
+  /** Whether agent-device reported `knownViewport`, rather than a capture reading it off its nodes. */
+  private knownViewportReported = false;
 
   constructor(
     readonly options: MobileOptions<Platform>,
@@ -1088,6 +1098,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.appIdentity = undefined;
     this.installedApp = undefined;
     this.knownViewport = undefined;
+    this.knownViewportReported = false;
     // A restore that failed above is thrown below; the next start may bind another device.
     this.localeToRestore = undefined;
     let closing: Promise<void> | undefined;
@@ -1610,27 +1621,32 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * The screen a capture is measured against, by one rule. A size is learned
-   * and kept when it is plainly the screen's: the first one the session
-   * reads, the one it knows, or that one rotated. On Android a viewport
-   * agent-device reports is the window's, whatever its size after a
-   * rotation, so it is learned too; a size read off the nodes of any other
-   * size is a dialog or a capture taken mid-rotation, so the known one stands
-   * for it. On iOS a tree of any other size may be an app drawn smaller than
-   * the screen (behind Notification Center, iOS shrinks it to a third), so
-   * an observation's `viewportFor` checks it against the device before it
-   * replaces the known one. `known` is whether the screen is one agent-device
-   * reported or the session knew before this capture, which masking a
-   * screenshot needs: the nodes of a first capture may not span the window.
+   * The screen a capture is measured against, by one rule. On iOS a size is
+   * learned when it is plainly the screen's: the first one the session
+   * reads, the one it knows, or that one rotated. A tree of any other size
+   * may be an app drawn smaller than the screen (behind Notification Center,
+   * iOS shrinks it to a third), so an observation's `viewportFor` checks it
+   * against the device before it replaces the known one. On Android a
+   * viewport agent-device reports is the window's, whatever its size after a
+   * rotation, so it always replaces the known one. A size read off the nodes
+   * is a dialog or a capture taken mid-rotation as often as the screen, so it
+   * replaces only a size the session read off nodes too and that one rotated,
+   * or a reported one turned a quarter, and the known one stands for it
+   * otherwise. `reported` is whether agent-device reported the screen, which
+   * masking a screenshot needs: nodes may not span the window, and the same
+   * extent read twice proves no more than once.
    */
-  private learnScreen(read: ViewportSize | undefined, reported: boolean): { screen: ViewportSize | undefined; known: boolean } {
+  private learnScreen(read: ViewportSize | undefined, reported: boolean): { screen: ViewportSize | undefined; reported: boolean } {
     const before = this.knownViewport;
-    const android = this.options.platform === 'android';
-    if (read !== undefined && ((android && reported) || before === undefined || sameScreen(read, before))) {
-      this.knownViewport = read;
-      return { screen: read, known: reported || before !== undefined };
+    if (this.options.platform === 'ios') {
+      if (read !== undefined && (before === undefined || sameScreen(read, before))) this.knownViewport = read;
+      return { screen: read, reported };
     }
-    return android ? { screen: before, known: before !== undefined } : { screen: read, known: reported };
+    if (read !== undefined && (reported || before === undefined || (this.knownViewportReported ? turnedScreen(read, before) : sameScreen(read, before)))) {
+      this.knownViewport = read;
+      this.knownViewportReported = reported;
+    }
+    return { screen: this.knownViewport, reported: this.knownViewportReported };
   }
 
   /** Projects a snapshot and learns its screen (see `learnScreen`). */
@@ -1644,13 +1660,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       refsGeneration: raw.refsGeneration,
       keyboard: keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport),
     });
-    const { screen, known } = this.learnScreen(projection.viewport, raw.viewport !== undefined);
+    const { screen, reported } = this.learnScreen(projection.viewport, raw.viewport !== undefined);
     const projected = {
       ...projection,
       keyboardVisible: keyboardShowing(raw),
       originUnknown: raw.warnings?.includes(ORIGIN_WARNING) === true,
       screen,
-      screenKnown: known,
+      screenReported: reported,
       density: raw.coordinates?.unit === 'dp' ? raw.coordinates.pixelDensity : undefined,
     };
     this.latestScreen = projected;
@@ -2681,11 +2697,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * How `redactSecure` places secure bounds on a screenshot: as they are on
    * Android under `coordinates: 'px'`, at the capture's density under dp,
    * and by the image's width over `viewport`'s otherwise. On Android the
-   * image is checked against the capture's screen only when that is more
-   * than the extent of its nodes, and withheld otherwise (see `learnScreen`).
+   * image is checked against the capture's screen only when agent-device
+   * reported it, and withheld otherwise (see `learnScreen`).
    */
   private maskScale(projected: ProjectedScreen, viewport: ViewportSize | undefined): PointScale {
-    const screen = projected.screenKnown ? projected.screen : undefined;
+    const screen = projected.screenReported ? projected.screen : undefined;
     if (this.options.coordinates === 'px') return { physical: screen };
     if (projected.density === undefined) return { pointWidth: viewport?.width };
     return { density: projected.density, screen };

@@ -937,21 +937,11 @@ describe('Android coordinates', () => {
     }
   });
 
-  it.each([
-    { name: 'screen.screenshot()', take: async (h: Harness) => expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' }) },
-    {
-      name: 'an observation with pixels',
-      take: async (h: Harness) => {
-        const snapshot = await h.handle.observe!({ pixels: true }, operation());
-        expect(snapshot.pixels).toBeUndefined();
-        expect(snapshot.maskedRegionCount).toBe(0);
-      },
-    },
-  ])('withholds $name with a secure field under coordinates: px when no capture reported the screen and the image is rotated', async ({ take }) => {
+  it('withholds screenshots with a secure field under coordinates: px while no capture reported the screen, as the image may be rotated', async () => {
     const h = harness({ platform: 'android', coordinates: 'px' });
     screenshotOf(h, 2400, 1080);
     await openHandle(h);
-    // A first capture with no screen bounds: a portrait dialog, taken before the screen turned.
+    // Captures with no screen bounds: a portrait dialog, taken before the screen turned.
     h.fake.respond('capture.snapshot', () => ({
       nodes: [
         { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 100, y: 100, width: 900, height: 800 } },
@@ -959,8 +949,36 @@ describe('Android coordinates', () => {
       ],
       appBundleId: ANDROID_APP_PACKAGE,
     }));
+    await h.handle.observe!({}, operation());
 
-    await take(h);
+    await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    const snapshot = await h.handle.observe!({ pixels: true }, operation());
+    expect(snapshot.pixels).toBeUndefined();
+    expect(snapshot.maskedRegionCount).toBe(0);
+  });
+
+  it('masks a secure field against the reported screen when a later capture with no screen bounds has nodes a pixel narrower', async () => {
+    const h = harness({ platform: 'android' });
+    screenshotOf(h, 1080, 2400, 2.625);
+    await openHandle(h);
+    passwordAt(h, 1080, 2400, 2.625, { x: 0, y: 1500, width: 1080, height: 150 });
+    await h.handle.observe!({}, operation());
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: dp({ x: 0, y: 0, width: 1079, height: 2400 }, 2.625) },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: true, rect: dp({ x: 0, y: 1500, width: 1079, height: 150 }, 2.625) },
+      ],
+      coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
+    }));
+
+    const written = decodePng(new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer()));
+    const snapshot = await h.handle.observe!({ pixels: true }, operation());
+
+    expect(snapshot.maskedRegionCount).toBe(1);
+    for (const image of [decodePng(snapshot.pixels!.data), written]) {
+      expect(pixelAt(image, 540, 1500)).toEqual([0, 0, 0]);
+      expect(pixelAt(image, 540, 1490)).toEqual([255, 255, 255]);
+    }
   });
 
   it('withholds a screenshot with a secure field under coordinates: px when the image is smaller than the screen', async () => {
