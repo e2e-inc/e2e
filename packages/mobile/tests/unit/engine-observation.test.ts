@@ -846,7 +846,7 @@ describe('Android coordinates', () => {
 
   it('withholds a screenshot with a secure field when the display density changed between the capture and the screenshot', async () => {
     const h = harness({ platform: 'android' });
-    screenshotOf(h, 1170, 2532, 3);
+    screenshotOf(h, 1080, 2400, 3);
     await openHandle(h);
     passwordAt(h, 1080, 2400, 2.625, { x: 0, y: 1500, width: 1080, height: 150 });
 
