@@ -223,15 +223,17 @@ describe('Chromium watchdog', () => {
     `, entry, '123', 'profile'], { input, encoding: 'utf8', timeout: 5000 });
   }
 
-  it('kills the Windows tree unless the browser exited or its PID was reused', () => {
+  it('kills the Windows tree only when start time verifies ownership', () => {
     expect(cleanup('win32', ['100', '100'])).toBe('/PID 123 /T /F');
-    expect(cleanup('win32', [])).toBe('/PID 123 /T /F');
+    expect(cleanup('win32', [])).toBe('');
+    expect(cleanup('win32', ['100'])).toBe('');
     expect(cleanup('win32', ['100', '101'])).toBe('');
     expect(cleanup('win32', [], 'exited\n')).toBe('');
   });
 
-  it('kills leftover POSIX helpers after the group leader disappears', () => {
+  it('kills leftover POSIX helpers after a verified group leader disappears', () => {
     expect(cleanup('darwin', ['100'])).toBe('-123 SIGKILL');
+    expect(cleanup('darwin', [])).toBe('');
     expect(cleanup('darwin', ['100', '101'])).toBe('');
     expect(cleanup('darwin', ['100'], 'released\n')).toBe('');
   });

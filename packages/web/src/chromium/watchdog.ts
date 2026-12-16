@@ -47,26 +47,35 @@ export function startWatchdog(pid: number, profile: string): Watchdog {
   };
 }
 
+/** Result of inspecting when `pid` started: its start timestamp, `'gone'` when no process holds `pid`, or `'unknown'` when lookup failed. */
+type ProcessStart = { readonly state: 'running'; readonly started: string } | { readonly state: 'gone' } | { readonly state: 'unknown' };
+
 /**
- * When the process `pid` started, or undefined when no such process runs or
- * its start cannot be read. A different start time means the PID was reused.
+ * When the process `pid` started, `'gone'` when no such process runs, or
+ * `'unknown'` when its start cannot be verified. A different start time means
+ * the PID was reused.
  */
-function startedAt(pid: number): string | undefined {
+function startedAt(pid: number): ProcessStart {
   if (process.platform === 'linux') {
     try {
       // The fields after the command's closing parenthesis; the start time is the stat file's 22nd field.
       const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
-      return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
-    } catch {
-      return undefined;
+      const started = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+      return started ? { state: 'running', started } : { state: 'unknown' };
+    } catch (cause) {
+      return (cause as NodeJS.ErrnoException | undefined)?.code === 'ENOENT' ? { state: 'gone' } : { state: 'unknown' };
     }
   }
   const options = { encoding: 'utf8', timeout: 5_000, windowsHide: true } as const;
   const answer = process.platform === 'win32'
     ? spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).StartTime.ToFileTimeUtc()`], options)
     : spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], options);
+  if (answer.error !== undefined || answer.status === null) return { state: 'unknown' };
   const started = answer.status === 0 ? answer.stdout.trim() : '';
-  return started === '' ? undefined : started;
+  if (started !== '') return { state: 'running', started };
+  // On POSIX, `ps -p <pid>` exits 1 (or 0 with empty stdout) when no process holds that PID.
+  if (process.platform !== 'win32' && (answer.status === 0 || answer.status === 1)) return { state: 'gone' };
+  return { state: 'unknown' };
 }
 
 /**
@@ -89,7 +98,8 @@ export function killGroup(pid: number): boolean {
 /** Waits on stdin, then cleans up after a worker that went away without releasing the browser. */
 function watch(pid: number, profile: string): void {
   // Read first, while the browser that was just spawned is surely the process at `pid`.
-  const browserStarted = startedAt(pid);
+  const initial = startedAt(pid);
+  const browserStarted = initial.state === 'running' ? initial.started : undefined;
   let released = false;
   let exited = false;
   let heard = '';
@@ -109,10 +119,12 @@ function watch(pid: number, profile: string): void {
     done = true;
     if (!released) {
       // The worker may have died before it could report an exit and the PID may have been reused.
-      if (!exited) {
-        const now = browserStarted === undefined ? undefined : startedAt(pid);
-        const takenOver = browserStarted !== undefined && now !== undefined && now !== browserStarted;
-        if (!takenOver) killGroup(pid);
+      // Never kill without a verified start time; on POSIX a gone leader cannot have been reused while its helpers still hold the process group.
+      if (!exited && browserStarted !== undefined) {
+        const now = startedAt(pid);
+        const sameProcess = now.state === 'running' && now.started === browserStarted;
+        const goneLeaderHelpers = process.platform !== 'win32' && now.state === 'gone';
+        if (sameProcess || goneLeaderHelpers) killGroup(pid);
       }
       // The browser's helpers can hold files for a moment after the kill.
       rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
