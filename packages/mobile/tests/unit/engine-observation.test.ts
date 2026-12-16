@@ -660,6 +660,23 @@ describe('Android coordinates', () => {
     expect(h.fake.lastArgs('interactions.swipe')).toMatchObject({ from: { x: 160, y: 450 }, to: { x: 40, y: 400 } });
   });
 
+  it('keeps the screen size it knows when a later capture reports no screen bounds and shows only a dialog', async () => {
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', () => screen(1080, 2400, 2.625, []));
+
+    expect((await h.handle.observe!({}, operation())).viewport).toEqual({ width: 411, height: 914 });
+
+    // agent-device 0.22.4 leaves the bounds out when the display changes during the dump.
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', label: 'Dialog', rect: { x: 55, y: 357, width: 300, height: 200 } }],
+      coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
+    }));
+
+    expect((await h.handle.observe!({}, operation())).viewport).toEqual({ width: 411, height: 914 });
+    expect((await h.handle.observe!({}, operation())).viewport).toEqual({ width: 411, height: 914 });
+  });
+
   it('masks a secure field on its physical pixel rows, with a pixel scale that divides back to the viewport', async () => {
     const h = harness({ platform: 'android' });
     screenshotOf(h, 1080, 2400);

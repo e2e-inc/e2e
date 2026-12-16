@@ -181,6 +181,8 @@ function keyboardTop(raw: RawSnapshot, viewport: ViewportSize): number | undefin
  * One projection and the keyboard state captured with it, kept together
  * across an action. `originUnknown` is set when the capture could not place
  * its window on the screen, so its rects may be window-local.
+ * `viewportReported` is set when agent-device reported the capture's screen
+ * bounds, rather than the projection reading a size off the nodes.
  * `physicalPixels` is set for a capture in physical pixels under dp (see
  * `inPhysicalPixels`), and `density` is the one its geometry is in (see
  * `densityOf`).
@@ -188,6 +190,7 @@ function keyboardTop(raw: RawSnapshot, viewport: ViewportSize): number | undefin
 type ProjectedScreen = ProjectedSnapshot & {
   readonly keyboardVisible: boolean;
   readonly originUnknown: boolean;
+  readonly viewportReported: boolean;
   readonly physicalPixels: boolean;
   readonly density: number | undefined;
 };
@@ -252,6 +255,8 @@ interface NodeBinding {
   readonly originUnknown: boolean;
   /** The size that capture read off its own tree, which `viewportFor` checks against the screen. */
   readonly captureViewport: ViewportSize | undefined;
+  /** Whether agent-device reported that size rather than the projection reading it off the nodes. */
+  readonly viewportReported: boolean;
   /** Whether that capture is in physical pixels under dp (see `inPhysicalPixels`). */
   readonly physicalPixels: boolean;
   /** Whether `fill` and `clear` may type into the node, judged with the children `node` leaves out. */
@@ -1635,11 +1640,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       }),
       keyboardVisible: keyboardShowing(raw),
       originUnknown: raw.warnings?.includes(ORIGIN_WARNING) === true,
+      viewportReported: raw.viewport !== undefined,
       physicalPixels: inPhysicalPixels(raw),
       density: densityOf(raw),
     };
     this.latestScreen = projected;
-    const read = projected.viewport;
+    const read = this.options.platform === 'android' && !projected.viewportReported ? undefined : projected.viewport;
     if (!projected.physicalPixels && read !== undefined && (this.knownViewport === undefined || sameScreen(read, this.knownViewport))) this.knownViewport = read;
     return projected;
   }
@@ -1662,13 +1668,24 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * A capture in `physicalPixels` needs its own bounds, since the known
    * viewport and the screenshot's logical size are in dp. Its size is taken
    * as it comes and never kept, and a capture without one fails.
+   *
+   * An Android size agent-device did not report is the extent of the nodes,
+   * which a dialog or a capture taken mid-rotation shrinks, so it is used only
+   * while the session knows no other and is never kept.
    */
-  private async viewportFor(read: ViewportSize | undefined, physicalPixels: boolean, signal: AbortSignal, budget: InputBudget): Promise<ViewportSize> {
+  private async viewportFor(
+    read: ViewportSize | undefined,
+    reported: boolean,
+    physicalPixels: boolean,
+    signal: AbortSignal,
+    budget: InputBudget,
+  ): Promise<ViewportSize> {
     if (physicalPixels) {
       if (read !== undefined) return read;
       throw new EngineError('ENGINE_FAILURE', 'the capture in physical pixels reported no screen bounds, so its viewport is unknown', { retryable: false });
     }
     const known = this.knownViewport;
+    if (read !== undefined && !reported && this.options.platform === 'android') return known ?? read;
     if (known !== undefined) {
       if (read === undefined) return known;
       if (this.options.platform === 'ios' && !sameScreen(read, known)) {
@@ -1700,7 +1717,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   async viewport(operation: EngineCall, budget: InputBudget): Promise<ViewportSize> {
     const raw = await this.snapshotOrEmpty(operation, this.interactiveSnapshots, budget);
     const projected = this.project(raw);
-    const { width, height } = this.shownViewport(await this.viewportFor(projected.viewport, projected.physicalPixels, operation.signal, budget));
+    const { width, height } = this.shownViewport(await this.viewportFor(projected.viewport, projected.viewportReported, projected.physicalPixels, operation.signal, budget));
     return { width, height };
   }
 
@@ -1710,7 +1727,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const raw = await this.snapshotOrEmpty(operation, this.interactiveSnapshots, budget);
     const projected = this.project(raw);
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
-    const viewport = await this.viewportFor(projected.viewport, projected.physicalPixels, operation.signal, budget);
+    const viewport = await this.viewportFor(projected.viewport, projected.viewportReported, projected.physicalPixels, operation.signal, budget);
     const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected));
     const capture = options?.pixels === true ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
     const keyboardVisible = measuredKeyboard(raw);
@@ -1790,7 +1807,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         retryable: false,
       });
     }
-    const screen = await this.viewportFor(entry.captureViewport, entry.physicalPixels, operation.signal, budget);
+    const screen = await this.viewportFor(entry.captureViewport, entry.viewportReported, entry.physicalPixels, operation.signal, budget);
     const width = Math.min(rect.x + rect.width, screen.width) - Math.max(rect.x, 0);
     const height = Math.min(rect.y + rect.height, screen.height) - Math.max(rect.y, 0);
     return { intersects: width > 0 && height > 0 };
@@ -1845,6 +1862,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       keyboardVisible: snapshot.keyboardVisible,
       originUnknown: snapshot.originUnknown,
       captureViewport: snapshot.viewport,
+      viewportReported: snapshot.viewportReported,
       physicalPixels: snapshot.physicalPixels,
       takesText: mayTakeText(entry.node),
       refsGeneration: snapshot.refsGeneration,
@@ -2418,7 +2436,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     for (const axis of ['horizontal', 'vertical'] as const) {
       const { raw } = reading;
       const projected = projectSnapshot(raw.nodes ?? [], { mintId: () => 'keyboard', viewport: raw.viewport });
-      const viewport = await this.viewportFor(projected.viewport, inPhysicalPixels(raw), signal, input);
+      const viewport = await this.viewportFor(projected.viewport, raw.viewport !== undefined, inPhysicalPixels(raw), signal, input);
       const top = keyboardTop(raw, viewport);
       if (top === undefined) {
         throw new EngineError(
