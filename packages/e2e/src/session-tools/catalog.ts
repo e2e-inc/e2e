@@ -16,7 +16,7 @@
 
 import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import type { ToolSet } from 'ai';
+import type { ToolExecutionOptions, ToolSet } from 'ai';
 import { z } from 'zod';
 import { createProjectTools } from '@e2e-dev/core/lib/agent/default-agent';
 import type { ExecutorNode, ActionContext } from '@e2e-dev/core/lib/agent/executor';
@@ -25,8 +25,8 @@ import { imagePointToViewport } from '@e2e-dev/core/lib/agent/point-tap';
 import { GRAMMAR_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
 import { grammarTools } from '@e2e-dev/core/lib/agent/primitives';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
-import { diagnosticCall, type LocatorExpression, type SemanticNode, type TargetSession } from '@e2e-dev/core/lib/engine/surface';
-import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
+import { diagnosticCall, type EngineCall, type LocatorExpression, type SemanticNode, type TargetSession } from '@e2e-dev/core/lib/engine/surface';
+import { ConfigurationError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { projectEntry } from '@e2e-dev/core/lib/internal/paths';
 import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { artifactFile, requireScreenshot } from '@e2e-dev/core/lib/run/artifacts';
@@ -66,7 +66,7 @@ export interface CatalogOptions {
   readonly locator: Pick<LocatorEngine, 'readAllNow' | 'operation'>;
   readonly session: {
     readonly artifacts: Pick<TargetSession['artifacts'], 'screenshot'>;
-    readonly windows: Pick<TargetSession['windows'], 'addressable' | 'list'>;
+    readonly windows?: Pick<TargetSession['windows'], 'addressable' | 'list' | 'focus'> | undefined;
   };
   /** The agent's project tools (`agents.<name>.tools`), served beside the built-in ones. */
   readonly tools: Readonly<Record<string, AgentTool>>;
@@ -88,6 +88,8 @@ export interface CatalogOptions {
   readonly attached?: boolean | undefined;
   /** Whether the session's agent has a model or custom executor configured. */
   readonly hasAgent?: boolean | undefined;
+  /** Whether to record and print test lines (and serve `locate` and `test_lines`); default true. */
+  readonly testLines?: boolean | undefined;
   readonly warn: (message: string) => void;
   /** Told the cause of every grammar action that failed into a result. */
   readonly onActionFailed?: ((cause: unknown) => void) | undefined;
@@ -101,12 +103,13 @@ export interface CatalogOptions {
 export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
   const { screen, locator, attemptDir } = options;
   const gateway = options.gateway ?? 'mcp';
+  const recordTestLines = options.testLines !== false;
   const lines = new SessionTestLines({
     query: locateQuery,
     resolve: (expression) => locator.readAllNow(expression),
     isPrimary: async () => {
       const { windows } = options.session;
-      if (!windows.addressable) return undefined;
+      if (windows === undefined || !windows.addressable) return undefined;
       const { screens, activeId, primaryId } = await windows.list(diagnosticCall(locator.operation()));
       // A windowless desktop app or a navigation with no open screens targets the pinned screen; failed actions on closed web tabs already emit no line.
       if (screens.length === 0) return true;
@@ -125,7 +128,7 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
     hasAgent: options.hasAgent,
     gateway,
   });
-  const context = lines.watch(options.context);
+  const context = recordTestLines ? lines.watch(options.context) : options.context;
   // The grammar's own observe reports a diff for the model loop; the
   // session's shows the whole screen, so it replaces the grammar's.
   const { observe: _diffObserve, ...verbs } = grammarTools(context, {
@@ -134,16 +137,29 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
     ...(attemptDir === undefined ? {} : { saveScreenshot: (file: string) => saveScreenshot(options, attemptDir, file) }),
   });
   const recording = options.recorder === undefined ? {} : recordingTools(options.recorder);
+  const windows = options.session.windows;
   const builtIn: ToolSet = {
     observe: fullObserveTool(context, screen),
-    ...lines.wrap(verbs),
-    locate: locateTool(locator, options.redaction),
-    ...(options.runCode === undefined ? {} : { run_code: runCodeTool({ ...options.runCode, gateway, context, screen, record: (passed) => lines.ran(passed), onFailed: options.onRunCodeFailed }) }),
-    test_lines: lines.tool(),
+    ...(recordTestLines ? lines.wrap(verbs) : verbs),
+    ...(windows?.addressable === true ? { activate: activateTool(windows, locator, context, screen) } : {}),
+    ...(recordTestLines ? { locate: locateTool(locator, options.redaction) } : {}),
+    ...(options.runCode === undefined
+      ? {}
+      : {
+          run_code: runCodeTool({
+            ...options.runCode,
+            gateway,
+            context,
+            screen,
+            ...(recordTestLines ? { record: (passed) => lines.ran(passed) } : { lean: true }),
+            onFailed: options.onRunCodeFailed,
+          }),
+        }),
+    ...(recordTestLines ? { test_lines: lines.tool() } : {}),
     ...recording,
   };
   const defined = options.tools;
-  const readOnly = new Set(['observe', 'locate', 'test_lines', 'screenshot']);
+  const readOnly = new Set(['observe', 'screenshot', ...(recordTestLines ? ['locate', 'test_lines'] : [])]);
   const project: ToolSet = {};
   for (const [name, tool] of Object.entries(createProjectTools(context, defined))) {
     if (Object.hasOwn(builtIn, name)) {
@@ -198,6 +214,39 @@ async function saveScreenshot(
   copyFileSync(source, destination);
   rmSync(source, { force: true });
   return destination;
+}
+
+/**
+ * The session's `activate`: brings the active window (and its app) to the
+ * front without closing or reopening the session, then reports any screen
+ * changes.
+ */
+function activateTool(
+  windows: Pick<TargetSession['windows'], 'list' | 'focus'>,
+  locator: Pick<LocatorEngine, 'operation'>,
+  context: Pick<ActionContext, 'observe'>,
+  screen: Pick<ScreenPresenter, 'update'>,
+): ToolSet[string] {
+  return {
+    description:
+      'Bring the active window (and its app) to the front without closing or reopening the session. Use it when a background desktop shortcut or action needs the app in front.',
+    inputSchema: z.object({}).strict(),
+    execute: async (_args: Record<string, never>, call: ToolExecutionOptions<unknown>) => {
+      const op = (): EngineCall => {
+        const base = locator.operation();
+        return call.abortSignal === undefined ? base : { ...base, signal: AbortSignal.any([base.signal, call.abortSignal]) };
+      };
+      const listed = await windows.list(op());
+      const target = listed.activeId ?? listed.primaryId ?? listed.screens[0]?.id;
+      if (target === undefined) {
+        throw new TestError('ACTION_FAILED', 'no open window to activate');
+      }
+      await windows.focus(target, op(), { foreground: true });
+      const title = listed.screens.find((item) => item.id === target)?.title;
+      const lead = title !== undefined && title !== '' ? `Activated window ${JSON.stringify(title)}.` : 'Activated the window.';
+      return `${lead}\n\n${screen.update(await context.observe(), { expectChange: false })}`;
+    },
+  };
 }
 
 /**
