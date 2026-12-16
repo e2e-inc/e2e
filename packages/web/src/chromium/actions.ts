@@ -401,14 +401,13 @@ function resolvePaths(paths: readonly string[]): Upload & { readonly kind: 'path
 
 /**
  * Reads an upload's files here, for a browser on another machine, which
- * would open their paths on its own disk. A directory is carried by no
- * payload: `attach` refuses it once the input's own checks passed. A file
- * that cannot be read, or more bytes than one message carries, fails before
- * anything is clicked; each file is sized before it is read, so one past
- * the limit is never loaded.
+ * would open their paths on its own disk. A directory cannot be carried as a
+ * payload and fails before anything is clicked. A file that cannot be read,
+ * or more bytes than one message carries, fails before anything is clicked;
+ * each file is sized before it is read, so one past the limit is never loaded.
  */
 async function readForRemote(upload: Upload & { readonly kind: 'paths' }): Promise<Upload> {
-  if (upload.directory) return { ...upload, carried: [] };
+  if (upload.directory) throw new EngineError('UNSUPPORTED_CAPABILITY', 'setInputFiles: a directory cannot be uploaded to a browser on another machine, which reads no path of this one', { retryable: false });
   let bytes = 0;
   const carried: FilePayload[] = [];
   const tooLarge = (): TestError => new TestError('INVALID_ARGUMENT', `setInputFiles: the files are larger than the ${MAX_REMOTE_UPLOAD_BYTES / (1024 * 1024)} MB one upload carries to a browser on another machine`);
