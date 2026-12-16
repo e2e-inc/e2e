@@ -362,7 +362,7 @@ function isDetached(cause: unknown): boolean {
 
 async function press(step: Step, key: string): Promise<void> {
   await waitReady(step, 'checkConnected');
-  await step.budget.send(() => op(step, 'focus'));
+  if ((await step.budget.send(() => op(step, 'focus'))) === 'moved') throw lostFocus();
   await step.budget.send(() => step.page.keyboard.press(key, gesture(step.budget)));
 }
 
