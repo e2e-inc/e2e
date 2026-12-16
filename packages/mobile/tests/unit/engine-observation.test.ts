@@ -697,6 +697,66 @@ describe('Android coordinates', () => {
     expect((await h.handle.observe!({}, operation())).viewport).toEqual({ width: 411, height: 914 });
   });
 
+  it('adopts and traces the rotated size of captures that report no screen bounds, as their nodes span it', async () => {
+    const h = harness({ platform: 'android' });
+    await h.start();
+    await h.open({ traced: true });
+    await h.handle.openApp!(undefined, operation());
+    const buttons = { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'button', exact: true } } } as const;
+    /** A capture with no screen bounds whose window spans `width` by `height` dp. */
+    const unbounded = (width: number, height: number) => () => ({
+      nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 0, y: 0, width, height } }],
+      coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
+    });
+    h.fake.respond('capture.snapshot', unbounded(411, 914));
+    await h.handle.locate!(buttons, operation());
+    h.fake.respond('capture.snapshot', unbounded(914, 411));
+
+    await h.handle.locate!(buttons, operation());
+
+    expect(h.events.flatMap((event) => (event.type === 'snapshot' ? [event.snapshot.viewport] : []))).toEqual([{ width: 411, height: 914 }, { width: 914, height: 411 }]);
+    expect((await h.handle.observe!({}, operation())).viewport).toEqual({ width: 914, height: 411 });
+  });
+
+  it('scrolls the whole screen it knows when a capture with no screen bounds shows only a dialog', async () => {
+    const h = harness({ platform: 'android', settle: false, transition: 0 });
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', () => screen(1080, 2400, 2.625, []));
+    const snapshot = await h.handle.observe!({}, operation());
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [{ ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', label: 'Dialog', rect: { x: 55, y: 357, width: 300, height: 200 } }],
+      coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
+    }));
+
+    await h.handle.perform!(snapshot.root.ref, { kind: 'scrollTo', edge: 'bottom' }, testCall());
+
+    const { from, to } = h.fake.lastArgs('interactions.swipe') as { from: { x: number; y: number }; to: { x: number; y: number } };
+    // Past the dialog's 557 dp bottom edge, inside the 914 dp screen.
+    expect(Math.max(from.y, to.y)).toBeGreaterThan(557);
+    expect(Math.max(from.y, to.y)).toBeLessThan(914);
+  });
+
+  it('withholds a screenshot with a secure field on a left-side-bar landscape window that reports no screen bounds', async () => {
+    const h = harness({ platform: 'android' });
+    // The whole display is 2400x1080; the window starts right of a 126 pixel bar on the left.
+    screenshotOf(h, 2400, 1080);
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', () => screen(1080, 2274, 2.625, []));
+    await h.handle.observe!({}, operation());
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: dp({ x: 126, y: 0, width: 2274, height: 1080 }, 2.625) },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: true, rect: dp({ x: 600, y: 500, width: 800, height: 100 }, 2.625) },
+      ],
+      coordinates: { unit: 'dp' as const, pixelDensity: 2.625 },
+    }));
+
+    await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+    const snapshot = await h.handle.observe!({ pixels: true }, operation());
+    expect(snapshot.pixels).toBeUndefined();
+    expect(snapshot.maskedRegionCount).toBe(0);
+  });
+
   it('masks a secure field on its physical pixel rows, with a pixel scale that divides back to the viewport', async () => {
     const h = harness({ platform: 'android' });
     screenshotOf(h, 1080, 2400);
@@ -877,6 +937,32 @@ describe('Android coordinates', () => {
       expect(pixelAt(image, 1000, 490)).toEqual([255, 255, 255]);
       expect(pixelAt(image, 1450, 550)).toEqual([255, 255, 255]);
     }
+  });
+
+  it.each([
+    { name: 'screen.screenshot()', take: async (h: Harness) => expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' }) },
+    {
+      name: 'an observation with pixels',
+      take: async (h: Harness) => {
+        const snapshot = await h.handle.observe!({ pixels: true }, operation());
+        expect(snapshot.pixels).toBeUndefined();
+        expect(snapshot.maskedRegionCount).toBe(0);
+      },
+    },
+  ])('withholds $name with a secure field under coordinates: px when no capture reported the screen and the image is rotated', async ({ take }) => {
+    const h = harness({ platform: 'android', coordinates: 'px' });
+    screenshotOf(h, 2400, 1080);
+    await openHandle(h);
+    // A first capture with no screen bounds: a portrait dialog, taken before the screen turned.
+    h.fake.respond('capture.snapshot', () => ({
+      nodes: [
+        { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 100, y: 100, width: 900, height: 800 } },
+        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: true, rect: { x: 200, y: 300, width: 600, height: 100 } },
+      ],
+      appBundleId: ANDROID_APP_PACKAGE,
+    }));
+
+    await take(h);
   });
 
   it('keeps physical pixel bounds and viewport with coordinates: px, sends points as given, and masks secure fields', async () => {
