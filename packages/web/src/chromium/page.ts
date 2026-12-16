@@ -1297,10 +1297,30 @@ export class CdpPage {
     return sends;
   }
 
+  /** User-agent and accept-language overrides for a dedicated worker session. */
+  private workerEmulationCommands(session: Session, only?: keyof PageEmulation): Promise<unknown>[] {
+    if (only !== undefined && only !== 'userAgent' && only !== 'locale') return [];
+    const { userAgent, locale } = this.emulation;
+    if (userAgent === undefined && locale === undefined) return [];
+    const userAgentMetadata = userAgent === undefined ? undefined : buildUserAgentMetadata(userAgent);
+    return [
+      session.send('Emulation.setUserAgentOverride', {
+        userAgent: userAgent ?? '',
+        ...(locale === undefined ? {} : { acceptLanguage: locale }),
+        ...(userAgentMetadata === undefined ? {} : { userAgentMetadata }),
+      }).catch(() => undefined),
+    ];
+  }
+
   /** Applies one emulation setting on every session of the page and keeps it for the ones that attach later. */
   private async emulate(change: PageEmulation, key: keyof PageEmulation): Promise<void> {
     this.emulation = { ...this.emulation, ...change };
-    await Promise.all(this.allSessions().flatMap((session) => this.emulationCommands(session, session === this.session, key)));
+    await Promise.all([...this.sessions.values()].flatMap(({ session, info }) =>
+      info.type === 'worker'
+        ? this.workerEmulationCommands(session, key)
+        : info.type === 'page' || info.type === 'iframe'
+          ? this.emulationCommands(session, session === this.session, key)
+          : []));
   }
 
   /** Sizes the viewport in CSS pixels, at `deviceScaleFactor` device pixels each (default 1); null clears the override. */
@@ -1476,6 +1496,7 @@ export class CdpPage {
       tree,
       session.send('Page.setLifecycleEventsEnabled', { enabled: true }),
       session.send('Runtime.enable'),
+      session.send('Log.enable').catch(() => undefined),
       session.send('Network.enable'),
       session.send('Page.setInterceptFileChooserDialog', { enabled: true }).catch(() => undefined),
       session.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }),
@@ -1746,11 +1767,21 @@ export class CdpPage {
     const child = this.connection.session(sessionId);
     const info: ChildSessionInfo = { targetId: targetInfo.targetId, type: targetInfo.type, url: targetInfo.url };
     if (targetInfo.type !== 'iframe') {
-      // A worker has no frames: the hooks see it, then it runs.
-      this.sessions.set(sessionId, { session: child, info, offs: [] });
+      // A worker has no frames: the hooks and user-agent/locale overrides run before it starts.
+      const offs = targetInfo.type === 'worker'
+        ? [
+          child.on('Target.attachedToTarget', (event) => void this.childAttached(event)),
+          child.on('Target.detachedFromTarget', ({ sessionId: detached }) => this.childDetached(detached)),
+        ]
+        : [];
+      this.sessions.set(sessionId, { session: child, info, offs });
       // A worker has no frame to mark and nothing to report to: it runs whatever its hooks did.
-      const hooked = this.runHooks(child, info).catch(() => undefined);
-      await Promise.all([hooked, child.send('Runtime.runIfWaitingForDebugger').catch(() => undefined)]);
+      const setup: Promise<unknown>[] = [this.runHooks(child, info).catch(() => undefined)];
+      if (targetInfo.type === 'worker') {
+        setup.push(...this.workerEmulationCommands(child));
+        setup.push(child.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true }).catch(() => undefined));
+      }
+      await Promise.all([...setup, child.send('Runtime.runIfWaitingForDebugger').catch(() => undefined)]);
       return;
     }
     // The frame keeps its place in the tree while its document moves to the new session.

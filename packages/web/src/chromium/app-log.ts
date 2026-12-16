@@ -165,6 +165,22 @@ export function installCdpAppLog(
       const location = locationOf(stackTrace);
       reportFrom({ type: 'console', text, level: levelOf(type), ...(location === undefined ? {} : { location }) });
     }),
+    session.on('Log.entryAdded', ({ entry }) => {
+      if (entry.args !== undefined) {
+        for (const arg of entry.args) {
+          if (arg.objectId !== undefined) void session.send('Runtime.releaseObject', { objectId: arg.objectId }).catch(() => undefined);
+        }
+      }
+      if (entry.source === 'worker' || (entry.source === 'network' && entry.text.startsWith('Failed to load resource:')) || !live(entry.timestamp)) return;
+      const { text, url, lineNumber } = entry;
+      if (!text.trim()) return;
+      reportFrom({
+        type: 'console',
+        text,
+        level: entry.level === 'verbose' ? 'debug' : entry.level,
+        ...(url ? { location: { url, ...(lineNumber !== undefined && lineNumber >= 0 ? { line: lineNumber + 1 } : {}) } } : {}),
+      });
+    }),
     session.on('Runtime.exceptionThrown', ({ exceptionDetails, timestamp }) => {
       if (!live(timestamp)) return;
       const { stackTrace, ...details } = exceptionDetails;
