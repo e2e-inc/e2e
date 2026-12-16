@@ -1300,31 +1300,21 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   return scopes.filter((scope): scope is Element => scope.nodeType === 1);
 }
 
-/** XPath cannot take a ShadowRoot context. Start descendant queries at each top-level child, including the child itself. */
+/** Evaluates an XPath expression from `root` without piercing shadow roots, matching Playwright's XPath engine. */
 export function queryXPath(root: QueryRoot, expression: string): Element[] {
-  const closed: WeakMap<Element, ShadowRoot> | undefined = Reflect.get(globalThis, Symbol.for('e2e.closedShadowRoots'));
   const found = new Set<Element>();
   const evaluate = (start: Document | Element, path: string): void => {
     const doc = start instanceof Document ? start : start.ownerDocument;
     const result = doc.evaluate(path, start, null, XPathResult.ORDERED_NODE_ITERATOR_TYPE);
     for (let item = result.iterateNext(); item !== null; item = result.iterateNext()) if (item instanceof Element) found.add(item);
   };
-  const visit = (scope: QueryRoot): void => {
-    if (scope instanceof ShadowRoot) {
-      for (const child of scope.children) {
-        const path = expression.replace(/^\.?\/\//, 'descendant-or-self::').replace(/^\.?\//, 'self::');
-        evaluate(child, path);
-      }
-    } else {
-      evaluate(scope, scope instanceof Element && expression.startsWith('/') ? `.${expression}` : expression);
+  if (root instanceof ShadowRoot) {
+    for (const child of root.children) {
+      const path = expression.replace(/^\.?\/\//, 'descendant-or-self::').replace(/^\.?\//, 'self::');
+      evaluate(child, path);
     }
-    const scan = (element: Element): void => {
-      const nested = element.shadowRoot ?? closed?.get(element);
-      if (nested) visit(nested);
-    };
-    if (scope instanceof Element) scan(scope);
-    for (const el of scope.querySelectorAll('*')) scan(el);
-  };
-  visit(root);
+  } else {
+    evaluate(root, root instanceof Element && expression.startsWith('/') ? `.${expression}` : expression);
+  }
   return [...found];
 }
