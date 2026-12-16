@@ -36,6 +36,7 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
     ['i8', Int8Array], ['ui8', Uint8Array], ['ui8c', Uint8ClampedArray], ['i16', Int16Array], ['ui16', Uint16Array],
     ['i32', Int32Array], ['ui32', Uint32Array], ['f32', Float32Array], ['f64', Float64Array], ['bi64', BigInt64Array], ['bui64', BigUint64Array],
     ['dv', DataView],
+    ...(typeof Float16Array === 'function' ? [['f16', Float16Array] as [string, new (buffer: ArrayBuffer) => ArrayBufferView]] : []),
   ]);
   const base64 = (bytes: Uint8Array): string => {
     let text = '';
@@ -90,7 +91,13 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
         }
         if (item instanceof Map) return { id, m: [...item].map(([key, value]) => ({ k: encode(key), v: encode(value) })) };
         if (item instanceof Set) return { id, s: [...item].map(encode) };
-        throw new Error('unsupported IndexedDB value');
+        // Fallback for structured-cloneable platform objects (e.g. DOMPoint, DOMRect): serialize enumerable properties as a plain object so cookies and other storage stay exportable.
+        const entries: { k: string; v: unknown }[] = [];
+        for (const key in item as Record<string, unknown>) {
+          const val = (item as Record<string, unknown>)[key];
+          if (typeof val !== 'function') entries.push({ k: key, v: encode(val) });
+        }
+        return { id, o: entries };
       }
       plain = false;
       return typeof item === 'bigint' ? { bi: String(item) } : { v: Object.is(item, -0) ? '-0' : String(item) };
