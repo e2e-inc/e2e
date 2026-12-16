@@ -362,7 +362,7 @@ function isDetached(cause: unknown): boolean {
 
 async function press(step: Step, key: string): Promise<void> {
   await waitReady(step, 'checkConnected');
-  if ((await step.budget.send(() => op(step, 'focus'))) === 'moved') throw lostFocus();
+  if ((await step.budget.send(() => op(step, 'focus', true))) === 'moved') throw lostFocus();
   await step.budget.send(() => step.page.afterAction(
     () => step.page.keyboard.press(key, gesture(step.budget)),
     Math.max(1, step.deadline.remaining()),
@@ -447,6 +447,13 @@ async function readForRemote(upload: Upload & { readonly kind: 'paths' }): Promi
  */
 async function setInputFiles(step: Step, upload: Upload): Promise<void> {
   const count = upload.kind === 'paths' ? upload.paths.length : upload.files.length;
+  // Retarget a `<label>` (or descendant) to its associated `<input type="file">` without clicking, matching Playwright.
+  const labelled = await followLabel(step);
+  let target = step;
+  if (labelled !== step) {
+    const labelledState = await op(labelled, 'fileInputState', count);
+    if (labelledState.kind !== 'chooser') target = labelled;
+  }
   let reason = '';
   let state: 'chooser' | 'ready' | undefined;
   await pollCondition({
@@ -454,7 +461,7 @@ async function setInputFiles(step: Step, upload: Upload): Promise<void> {
     signal: step.call.signal,
     negated: false,
     evaluate: async () => {
-      const checked = await op(step, 'fileInputState', count);
+      const checked = await op(target, 'fileInputState', count);
       if (checked.kind === 'notReady') {
         reason = checked.reason;
         return false;
@@ -477,7 +484,7 @@ async function setInputFiles(step: Step, upload: Upload): Promise<void> {
       step.call.signal,
     );
   }
-  await withHandle(step, (objectId) => attach(step.budget, { page: step.page, frameId: step.frameId, objectId }, upload, true));
+  await withHandle(target, (objectId) => attach(step.budget, { page: target.page, frameId: target.frameId, objectId }, upload, true));
 }
 
 /**
@@ -507,6 +514,42 @@ async function attach(budget: CallBudget, input: { page: CdpPage; frameId: strin
   }
   const frame = input.page.frame(input.frameId);
   if (frame === undefined) throw new EngineError('NODE_STALE', 'the frame the file input is in went away', { retryable: true });
+  if (upload.directory) {
+    // Chromium enumerates `webkitdirectory` files asynchronously after `DOM.setFileInputFiles` resolves; wait for its `change` event.
+    const armed = frame.session.send('Runtime.callFunctionOn', {
+      objectId: input.objectId,
+      functionDeclaration: `function () {
+        this.__e2eDirDone = new Promise((resolve) => {
+          const onDone = () => { cleanup(); resolve(true); };
+          const cleanup = () => {
+            this.removeEventListener('change', onDone);
+            this.removeEventListener('cancel', onDone);
+          };
+          this.addEventListener('change', onDone, { once: true });
+          this.addEventListener('cancel', onDone, { once: true });
+          this.__e2eDirCleanup = cleanup;
+        });
+      }`,
+      returnByValue: true,
+    });
+    await budget.send(() => armed);
+    try {
+      await budget.send(() => frame.session.send('DOM.setFileInputFiles', { files: [...upload.paths], objectId: input.objectId }));
+      await budget.send(() => frame.session.send('Runtime.callFunctionOn', {
+        objectId: input.objectId,
+        functionDeclaration: 'function () { return this.__e2eDirDone; }',
+        awaitPromise: true,
+        returnByValue: true,
+      }));
+    } finally {
+      await frame.session.send('Runtime.callFunctionOn', {
+        objectId: input.objectId,
+        functionDeclaration: 'function () { this.__e2eDirCleanup?.(); delete this.__e2eDirCleanup; delete this.__e2eDirDone; }',
+        returnByValue: true,
+      }).catch(() => undefined);
+    }
+    return;
+  }
   await budget.send(() => frame.session.send('DOM.setFileInputFiles', { files: [...upload.paths], objectId: input.objectId }));
 }
 
@@ -629,11 +672,13 @@ async function clickNode(step: Step, target: ActionableTarget, options: ClickOpt
   const { point } = target;
   const modifiers = options.modifiers ?? [];
   const run = async (): Promise<void> => {
+    let moved = false;
     if (!page.mouse.isAt(point.x, point.y)) {
       budget.check();
       await page.mouse.move(point.x, point.y, gesture(budget));
-      await confirmUnderPointer(step, target);
+      moved = true;
     }
+    if (moved || modifiers.length > 0) await confirmUnderPointer(step, target);
     await click(page, budget, point, { ...options, modifiers: [] });
   };
   if (modifiers.length === 0) return run();
