@@ -207,6 +207,10 @@
       {
         "id": "automation",
         "label": "Automation"
+      },
+      {
+        "id": "planted-bugs",
+        "label": "Planted bugs"
       }
     ],
     "platform": [
@@ -2615,6 +2619,33 @@
         "platform": [
           "android",
           "ios"
+        ]
+      }
+    },
+    {
+      "slug": "planted-bugs",
+      "title": "Do your tests catch the bug? Planted bugs in an AI assistant",
+      "shortTitle": "Planted bugs",
+      "description": "A trip-expenses assistant with five planted bugs, and which exact checks or agent.assert calls catch each one, over 27 runs.",
+      "source": "community",
+      "repository": "https://github.com/maazrehman99/e2e-planted-bugs/tree/1fa50fc9cdee8a8258e46aed4d734a80ca83255b",
+      "author": {
+        "name": "Maaz Rehman",
+        "github": "maazrehman99"
+      },
+      "license": "MIT",
+      "licenseUrl": "https://github.com/maazrehman99/e2e-planted-bugs/blob/1fa50fc9cdee8a8258e46aed4d734a80ca83255b/LICENSE",
+      "tags": {
+        "framework": [
+          "nextjs",
+          "react"
+        ],
+        "useCase": [
+          "ai-chat",
+          "planted-bugs"
+        ],
+        "platform": [
+          "web"
         ]
       }
     }
