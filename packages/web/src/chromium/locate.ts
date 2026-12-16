@@ -176,6 +176,54 @@ const SCOPED_QUERY = `function (ids, selector) {
 }`;
 
 /**
+ * Page-side: evaluates each selector in `selectors` scoped independently to
+ * each candidate element in `ids`, so `:scope`, relative XPath, and CSS
+ * combinators inside `filter({ has / hasNot })` stay bounded to each candidate.
+ */
+const CANDIDATE_SCOPED_QUERY = `function (ids, selectors) {
+  const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
+  const queryXPath = ${queryXPath.toString()};
+  const REF_KEY = Symbol.for('e2e.observation.ref');
+  const registry = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})];
+  const out = Object.create(null);
+  for (const id of ids) {
+    const element = registry?.get(id)?.deref();
+    if (element === undefined || !element.isConnected) continue;
+    const per = Object.create(null);
+    for (const selector of selectors) {
+      per[selector] = querySelectorAllDeep(element, selector, queryXPath)
+        .map((matched) => matched[REF_KEY])
+        .filter((matchedId) => typeof matchedId === 'string');
+    }
+    out[id] = per;
+  }
+  return out;
+}`;
+
+/** Whether a selector inside `filter({ has / hasNot })` depends on each candidate element as its scope. */
+function needsCandidateScope(selector: string): boolean {
+  if (selector.includes(':scope') || selector.includes('>>') || /^\s*(?:xpath=)?\./.test(selector)) return true;
+  let quote = '';
+  let depth = 0;
+  for (let index = 0; index < selector.length; index += 1) {
+    const char = selector[index]!;
+    if (char === '\\') {
+      index += 1;
+      continue;
+    }
+    if (quote !== '') {
+      if (char === quote) quote = '';
+      continue;
+    }
+    if (char === '"' || char === "'") quote = char;
+    else if (char === '(' || char === '[') depth += 1;
+    else if (char === ')' || char === ']') depth -= 1;
+    else if (depth === 0 && (char === '>' || char === '+' || char === '~' || /\s/.test(char))) return true;
+  }
+  return false;
+}
+
+/**
  * Page-side: for each pattern, the ids the read stamped on every element
  * whose text matches it, as Playwright's `hasText` reads an element's text:
  * its text nodes and its descendants' in tree order, an open shadow root's
@@ -376,7 +424,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
      * does: never in a frame's document inside it. A mark carries matches
      * already resolved where they are.
      */
-    const answerIn = (scope: string) => (part: CustomLocatorExpression, candidates: readonly SemanticNode[], resolve: (expression: LocatorExpression) => readonly SemanticNode[]): readonly SemanticNode[] => {
+    const answerIn = (scope: string, override?: ReadonlyMap<string, ReadonlySet<string>>) => (part: CustomLocatorExpression, candidates: readonly SemanticNode[], resolve: (expression: LocatorExpression) => readonly SemanticNode[]): readonly SemanticNode[] => {
       if (part.type === TEXT_FILTER) {
         const passes = textFilters.get(part.value as string);
         return part.source === undefined || passes === undefined ? [] : resolve(part.source).filter((node) => passes(node.ref.id));
@@ -384,7 +432,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
       const node = webNode(part);
       // Every frame part was rewritten into a mark before the resolver runs.
       if (node.kind === 'frame') throw unsupported('a frame locator resolves only through the frames it names');
-      const ids = answers.get(node.selector);
+      const ids = override?.get(node.selector) ?? answers.get(node.selector);
       if (ids === undefined) return [];
       const marked = node.selector.startsWith(MARK);
       const found = candidates.filter((each) => ids.has(each.ref.id) && (marked || read.documentOf.get(each.ref.id) === scope));
@@ -482,7 +530,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
     const oneDocument = (part: LocatorExpression, scope: string): void => {
       if (spansDocuments(part, scope)) throw unsupported('a locator chained from or() of locators in different frames cannot be resolved: build it in each frame');
     };
-    const resolveOptions = (document: string) => ({ textQuery: 'text' as const, offTree, mixed, labels, custom: answerIn(document) });
+    const resolveOptions = (document: string, override?: ReadonlyMap<string, ReadonlySet<string>>) => ({ textQuery: 'text' as const, offTree, mixed, labels, custom: answerIn(document, override) });
     /** The ids whose text matches each pattern, by its key, as each document's page read it. */
     const textMatches = new Map<string, Set<string>>();
     const readTexts = async (): Promise<void> => {
@@ -591,11 +639,72 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
           const { hasText, hasNotText, ...rest } = part;
           const kept = hasText === undefined && hasNotText === undefined ? source : textFilterOf(source, hasText, hasNotText);
           if (part.has === undefined && part.hasNot === undefined) return kept;
+          const hasExpr = part.has === undefined ? undefined : await inner(part.has);
+          const hasNotExpr = part.hasNot === undefined ? undefined : await inner(part.hasNot);
+          const candidateSelectors = new Set<string>();
+          for (const branch of [hasExpr, hasNotExpr]) {
+            if (branch === undefined) continue;
+            for (const sub of allParts(branch)) {
+              if (sub.kind !== 'custom' || sub.type !== 'selector') continue;
+              const node = webNode(sub);
+              if (node.kind === 'selector' && node.scope === undefined && !node.selector.startsWith(MARK) && needsCandidateScope(node.selector)) {
+                candidateSelectors.add(node.selector);
+              }
+            }
+          }
+          if (candidateSelectors.size > 0) {
+            const roots = documentRoots(inside, scopeRoots.get(inside) ?? []);
+            const candidates = resolveExpression(kept, roots, resolveOptions(inside));
+            if (candidates.length === 0) return markOf([], inside);
+            const rootRegistryId = registry.lookup(read.tree.ref).registryId;
+            const idByNode = new Map<string, string>();
+            const registryIds: string[] = [];
+            for (const candidate of candidates) {
+              const home = candidate.ref.id === ROOT_NODE_ID ? registry.lookup(candidate.ref) : read.homes.get(candidate.ref.id);
+              if (home !== undefined && home.frameId === inside) {
+                idByNode.set(candidate.ref.id, home.registryId);
+                registryIds.push(home.registryId);
+              }
+            }
+            const answer = registryIds.length === 0
+              ? {}
+              : (await page.callFunction(inside, CANDIDATE_SCOPED_QUERY, [{ value: registryIds }, { value: [...candidateSelectors] }])).value;
+            const table = (typeof answer === 'object' && answer !== null ? answer : {}) as Record<string, Record<string, unknown>>;
+            const filtered = candidates.filter((candidate) => {
+              const regId = idByNode.get(candidate.ref.id);
+              const per = regId === undefined ? undefined : table[regId];
+              const override = new Map<string, Set<string>>();
+              for (const selector of candidateSelectors) {
+                const raw = per?.[selector];
+                const set = new Set<string>();
+                if (Array.isArray(raw)) {
+                  for (const item of raw) {
+                    const normalized = inside === main && item === rootRegistryId ? ROOT_NODE_ID : item;
+                    if (typeof normalized === 'string') set.add(normalized);
+                  }
+                }
+                override.set(selector, set);
+              }
+              const subRootsFor = (branch: LocatorExpression): readonly SemanticNode[] => {
+                for (const sub of allParts(branch)) {
+                  if (sub.kind === 'custom' && sub.type === 'selector' && typeof sub.value === 'string' && override.get(sub.value)?.has(candidate.ref.id)) {
+                    return [candidate];
+                  }
+                }
+                return candidate.children ?? [];
+              };
+              const opts = resolveOptions(inside, override);
+              if (hasExpr !== undefined && resolveExpression(hasExpr, subRootsFor(hasExpr), opts).length === 0) return false;
+              if (hasNotExpr !== undefined && resolveExpression(hasNotExpr, subRootsFor(hasNotExpr), opts).length > 0) return false;
+              return true;
+            });
+            return markOf(filtered, inside);
+          }
           return {
             ...rest,
             source: kept,
-            ...(part.has === undefined ? {} : { has: await inner(part.has) }),
-            ...(part.hasNot === undefined ? {} : { hasNot: await inner(part.hasNot) }),
+            ...(hasExpr === undefined ? {} : { has: hasExpr }),
+            ...(hasNotExpr === undefined ? {} : { hasNot: hasNotExpr }),
           };
         }
         case 'index': {
@@ -612,9 +721,10 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
       }
     };
     let resolved: LocatorExpression;
+    const hasFilter = allParts(expression).some((part) => part.kind === 'filter' && (part.has !== undefined || part.hasNot !== undefined));
     try {
       if (patterns.size > 0) await readTexts();
-      resolved = framed || scopedSelector || roleQueried || read.shadowOrder.size > 0 || patterns.size > 0 ? await rewrite(expression, main) : expression;
+      resolved = framed || scopedSelector || roleQueried || read.shadowOrder.size > 0 || patterns.size > 0 || hasFilter ? await rewrite(expression, main) : expression;
     } catch (cause) {
       // A frame chain reads only each depth's selector, so a broken inner selector would hide behind a frame that is not there yet.
       if (steps !== undefined && cause instanceof EngineError && (cause.code === 'FRAME_NOT_FOUND' || cause.code === 'FRAME_AMBIGUOUS')) await validateSelectors(page, settings, registry, steps);

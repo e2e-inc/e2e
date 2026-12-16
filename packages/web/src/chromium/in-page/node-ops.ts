@@ -1211,29 +1211,32 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   /** One compound against one element; `:scope` is the element searched from, as a scoped query reads it. */
   const matchesCompound = (element: Element, compound: string, scope: Element | null): boolean => {
     if (!compound.includes(':scope')) return element.matches(compound);
-    return element === scope && element.matches(compound.replaceAll(':scope', '*'));
+    return element === scope && element.matches(compound.replaceAll(':scope', ':is(*)'));
   };
-  const matchesFrom = (element: Element, compounds: readonly string[], combinators: readonly string[], at: number, scope: Element | null): boolean => {
+  const matchesFrom = (element: Element, compounds: readonly string[], combinators: readonly string[], at: number, scope: Element | null, limit: Element | null, allowLimit: boolean): boolean => {
+    if (!allowLimit && element === limit) return false;
     if (!matchesCompound(element, compounds[at]!, scope)) return false;
     if (at === 0) return true;
+    if (element === limit) return false;
     switch (combinators[at - 1]) {
       case '>': {
         const parent = parentOf(element);
-        return parent !== null && matchesFrom(parent, compounds, combinators, at - 1, scope);
+        return parent !== null && matchesFrom(parent, compounds, combinators, at - 1, scope, limit, allowLimit);
       }
       case '+': {
         const previous = element.previousElementSibling;
-        return previous !== null && matchesFrom(previous, compounds, combinators, at - 1, scope);
+        return previous !== null && matchesFrom(previous, compounds, combinators, at - 1, scope, limit, allowLimit);
       }
       case '~': {
         for (let previous = element.previousElementSibling; previous !== null; previous = previous.previousElementSibling) {
-          if (matchesFrom(previous, compounds, combinators, at - 1, scope)) return true;
+          if (matchesFrom(previous, compounds, combinators, at - 1, scope, limit, allowLimit)) return true;
         }
         return false;
       }
       default: {
         for (let ancestor = parentOf(element); ancestor !== null; ancestor = parentOf(ancestor)) {
-          if (matchesFrom(ancestor, compounds, combinators, at - 1, scope)) return true;
+          if (matchesFrom(ancestor, compounds, combinators, at - 1, scope, limit, allowLimit)) return true;
+          if (ancestor === limit) break;
         }
         return false;
       }
@@ -1244,12 +1247,15 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     document.createDocumentFragment().querySelector(text);
     const items = split(text, (index) => (text[index] === ',' ? 1 : 0)).map((item) => complex(item.trim()));
     const scoped = text.includes(':scope');
-    const from = scope.nodeType === 1 ? (scope as Element) : ((scope as Partial<Document>).documentElement ?? null);
+    const isElementScope = scope.nodeType === 1;
+    const from = isElementScope ? (scope as Element) : ((scope as Partial<Document>).documentElement ?? null);
     // Playwright climbs from `:scope` through a shadow root's host, which a closed root does not give back: nothing matches there.
     if (scoped && from !== null && from.getRootNode().nodeType === 11 && (from.getRootNode() as ShadowRoot).mode === 'closed') return [];
+    const limit = isElementScope ? (scope as Element) : null;
+    const candidates = scoped && isElementScope ? [scope as Element, ...deep(scope)] : deep(scope);
     // Without a combinator or `:scope`, a selector matches an element alone, as the browser matches it.
-    if (!scoped && items.every((item) => item.combinators.length === 0)) return deep(scope).filter((element) => element.matches(text));
-    return deep(scope).filter((element) => items.some(({ compounds, combinators }) => matchesFrom(element, compounds, combinators, compounds.length - 1, from)));
+    if (!scoped && items.every((item) => item.combinators.length === 0)) return candidates.filter((element) => element.matches(text));
+    return candidates.filter((element) => items.some(({ compounds, combinators }) => matchesFrom(element, compounds, combinators, compounds.length - 1, from, limit, scoped)));
   };
   const attribute = (name: string, value: string): string => `[${name}=${JSON.stringify(value)}]`;
   const queryPart = (scope: QueryRoot, part: string): Element[] => {
@@ -1311,7 +1317,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       continue;
     }
     const found = new Set<Element>();
-    for (const scope of scopes) for (const element of queryPart(scope, part)) if (element !== scope) found.add(element);
+    for (const scope of scopes) for (const element of queryPart(scope, part)) found.add(element);
     scopes = [...found];
   }
   return scopes.filter((scope): scope is Element => scope.nodeType === 1);
