@@ -467,6 +467,43 @@ setInterval(() => {
   );
 
   it(
+    'disposes the engine on disconnect with a worker teardown error still awaiting delivery',
+    () => withRunningCli({
+      files: {
+        'e2e.config.ts': config(),
+        'tests/teardown.e2e.ts': `import { appendFileSync } from 'node:fs';
+import { test as base } from 'e2e';
+${LOG_HELPER}
+
+const test = base.extend({
+  resource: [async ({}, use) => {
+    await use(1);
+    // Model a send whose callback is never invoked after the runner goes away.
+    const send = process.send.bind(process);
+    process.send = (message, ...args) => {
+      if (message.type !== 'cleanup-error') return send(message, ...args);
+      log('delivery.pending');
+      return true;
+    };
+    throw new Error('failed to release the worker fixture');
+  }, { scope: 'worker' }],
+});
+
+test('uses the resource', ({ resource }) => log('test.start'));
+`,
+      },
+      until: 'delivery.pending',
+    }, async (run) => {
+      const pid = run.workerPid;
+      run.child.kill('SIGKILL');
+      await run.exit;
+      await waitFor(() => !alive(pid), CLEANUP_TIMEOUT_MS + 5_000, 'the worker to exit after losing the runner');
+      expect(run.events().filter((event) => event.startsWith('dispose'))).toEqual(['dispose', 'dispose.final', 'dispose.end']);
+    }),
+    60_000,
+  );
+
+  it(
     'a worker whose runner is killed closes a cross-target guest before exiting',
     () => withRunningCli({
       files: {
