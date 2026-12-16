@@ -77,7 +77,14 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
           readBlobs.push(async () => { blob.b = base64(new Uint8Array(await item.arrayBuffer())); });
           return { id, blob };
         }
-        if (Array.isArray(item)) return { id, a: item.map(encode) };
+        if (Array.isArray(item)) {
+          const out: unknown[] = [];
+          for (let i = 0; i < item.length; i += 1) {
+            if (!(i in item)) plain = false;
+            out.push(encode(item[i]));
+          }
+          return { id, a: out };
+        }
         if (object) {
           return { id, o: Object.entries(item).map(([k, value]) => ({ k, v: encode(value) })) };
         }
