@@ -81,7 +81,11 @@ const CALL_FOLLOW_LABEL = `function (id) {
   const REF_KEY = Symbol.for('e2e.observation.ref');
   const existing = control[REF_KEY];
   if (typeof existing === 'string' && registry.get(existing)?.deref() === control) return existing;
+  const LABEL_REF_KEY = Symbol.for('e2e.label.ref');
+  const alias = control[LABEL_REF_KEY];
+  if (typeof alias === 'string' && registry.get(alias)?.deref() === control) return alias;
   const next = 'label-' + Math.random().toString(36).slice(2) + '-' + Date.now().toString(36);
+  control[LABEL_REF_KEY] = next;
   registry.set(next, new WeakRef(control));
   return next;
 }`;
