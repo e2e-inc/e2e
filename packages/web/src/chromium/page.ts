@@ -443,6 +443,8 @@ export class CdpPage {
   private readonly openDialogs: { readonly session: Session; open: boolean }[] = [];
   private closed = false;
   private crashedFlag = false;
+  /** True between a main-frame navigation starting and its commit or stop, when Chromium stalls `Runtime.evaluate`. */
+  private mainFrameNavigating = false;
   private documents = 0;
   private withinDocument = 0;
   /**
@@ -608,31 +610,63 @@ export class CdpPage {
     return this.frameStates.get(this.mainFrameId)?.url ?? '';
   }
 
+  /** Whether the main frame cannot answer `Runtime.evaluate` now (an uncommitted navigation or open dialog stalls it). */
+  private evaluationStalled(): boolean {
+    return this.mainFrameNavigating || this.hasOpenDialog();
+  }
+
+  /** Resolves once `evaluationStalled()` becomes true; `cancel` removes the listener when the call ends first. */
+  private waitForStall(): { readonly promise: Promise<''>; readonly cancel: () => void } {
+    let cancel = (): void => undefined;
+    const promise = new Promise<''>((resolve) => {
+      const check = (): void => {
+        if (!this.evaluationStalled()) return;
+        this.listeners.delete(check);
+        resolve('');
+      };
+      cancel = () => {
+        this.listeners.delete(check);
+      };
+      this.listeners.add(check);
+      check();
+    });
+    return { promise, cancel };
+  }
+
   /** The document's title. Direct reads use `options` and propagate timeouts; background listing omits `options` and falls back to empty after a second. */
   async title(options?: { readonly timeoutMs: number; readonly signal: AbortSignal }): Promise<string> {
+    if (this.evaluationStalled()) return '';
     if (options === undefined) {
       for (let tries = 0; tries < 3; tries += 1) {
+        const stall = this.waitForStall();
         try {
           const read = this.evaluateIsolated<string>(this.mainFrameId, 'document.title');
           const timer = new Promise<string>((resolve) => setTimeout(() => resolve(''), TITLE_TIMEOUT_MS).unref());
-          const title = await Promise.race([read, timer]);
+          const title = await Promise.race([read, timer, stall.promise]);
           read.catch(() => undefined);
           return typeof title === 'string' ? title : '';
         } catch (cause) {
+          if (this.evaluationStalled()) return '';
           if (this.closed || !isNavigationRaceError(cause)) throw cause;
+        } finally {
+          stall.cancel();
         }
       }
       return '';
     }
     const deadline = Date.now() + options.timeoutMs;
     for (let tries = 0; tries < 3; tries += 1) {
+      const stall = this.waitForStall();
       try {
         const read = this.evaluateIsolated<string>(this.mainFrameId, 'document.title');
         read.catch(() => undefined);
-        const title = await this.raceWait(read, Math.max(1, deadline - Date.now()), options.signal, 'page title');
+        const title = await this.raceWait(Promise.race([read, stall.promise]), Math.max(1, deadline - Date.now()), options.signal, 'page title');
         return typeof title === 'string' ? title : '';
       } catch (cause) {
+        if (this.evaluationStalled()) return '';
         if (this.closed || !isNavigationRaceError(cause) || Date.now() >= deadline || options.signal.aborted) throw cause;
+      } finally {
+        stall.cancel();
       }
     }
     return '';
@@ -1504,14 +1538,24 @@ export class CdpPage {
         this.upsertFrame(frameId, parentFrameId, session);
         this.changed();
       }),
+      session.on('Page.frameStartedLoading', ({ frameId }) => {
+        if (frameId === this.mainFrameId) {
+          this.mainFrameNavigating = true;
+          this.changed();
+        }
+      }),
       session.on('Page.frameNavigated', ({ frame }) => {
+        if (frame.id === this.mainFrameId) this.mainFrameNavigating = false;
         this.committed(frame, session, true);
         this.changed();
       }),
       session.on('Page.navigatedWithinDocument', ({ frameId, url }) => {
         const frame = this.frameStates.get(frameId);
         if (frame !== undefined) frame.url = url;
-        if (frameId === this.mainFrameId) this.withinDocument += 1;
+        if (frameId === this.mainFrameId) {
+          this.mainFrameNavigating = false;
+          this.withinDocument += 1;
+        }
         this.changed();
       }),
       session.on('Page.frameDetached', ({ frameId, reason }) => {
@@ -1532,6 +1576,7 @@ export class CdpPage {
         this.changed();
       }),
       session.on('Page.frameStoppedLoading', ({ frameId }) => {
+        if (frameId === this.mainFrameId) this.mainFrameNavigating = false;
         // A document that loads no resources of its own (about:blank, an error page) reports no lifecycle; stopping says it has loaded.
         const frame = this.frameStates.get(frameId);
         if (frame === undefined) return;
