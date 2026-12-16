@@ -1215,12 +1215,217 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     if (parent.nodeType === 1) return parent as Element;
     return parent.nodeType === 11 ? ((parent as Partial<ShadowRoot>).host ?? null) : null;
   };
-  /** One compound against one element; `:scope` is the element searched from, as a scoped query reads it. */
-  const matchesCompound = (element: Element, compound: string, scope: Element | null): boolean => {
-    if (!compound.includes(':scope')) return element.matches(compound);
-    return element === scope && element.matches(compound.replaceAll(':scope', ':is(*)'));
+  const isVisible = (element: Element): boolean => {
+    const style = getComputedStyle(element);
+    if (style.display === 'contents') {
+      for (const child of element.childNodes) {
+        if (child.nodeType === 1 && isVisible(child as Element)) return true;
+        if (child.nodeType !== 3 || style.visibility !== 'visible') continue;
+        const range = element.ownerDocument.createRange();
+        range.selectNode(child);
+        const box = range.getBoundingClientRect();
+        if (box.width > 0 && box.height > 0) return true;
+      }
+      return false;
+    }
+    if (!element.checkVisibility({ visibilityProperty: true })) return false;
+    const box = element.getBoundingClientRect();
+    return box.width > 0 && box.height > 0;
   };
-  const matchesFrom = (element: Element, compounds: readonly string[], combinators: readonly string[], at: number, scope: Element | null, limit: Element | null, allowLimit: boolean): boolean => {
+  const normalizeText = (raw: string): string => raw.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
+  const textCache = new Map<Node, string>();
+  const skipForText = (el: Element): boolean => {
+    const name = el.nodeName;
+    const head = el.ownerDocument.head;
+    return name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(el));
+  };
+  const textOf = (root: Node): string => {
+    const cached = textCache.get(root);
+    if (cached !== undefined) return cached;
+    let full = '';
+    if (root.nodeType === 1) {
+      const el = root as Element;
+      if (skipForText(el)) {
+        textCache.set(root, full);
+        return full;
+      }
+      if (el instanceof HTMLInputElement && (el.type === 'submit' || el.type === 'button' || el.type === 'reset')) {
+        full = el.value;
+        textCache.set(root, full);
+        return full;
+      }
+    }
+    for (let child = root.firstChild; child !== null; child = child.nextSibling) {
+      if (child.nodeType === 3) full += child.nodeValue ?? '';
+      else if (child.nodeType === 1) full += textOf(child);
+    }
+    if (root.nodeType === 1 && (root as Element).shadowRoot !== null) full += textOf((root as Element).shadowRoot!);
+    textCache.set(root, full);
+    return full;
+  };
+  const unquote = (raw: string): string => {
+    const body = raw.slice(1, -1);
+    let out = '';
+    for (let i = 0; i < body.length; i += 1) {
+      const ch = body[i]!;
+      if (ch === '\\' && i + 1 < body.length) {
+        const next = body[i + 1]!;
+        out += next === 'n' ? '\n' : next === 'r' ? '\r' : next === 't' ? '\t' : next;
+        i += 1;
+      } else {
+        out += ch;
+      }
+    }
+    return out;
+  };
+  const makeTextTest = (raw: string, mode: 'engine' | 'has-text' | 'text' | 'text-is' | 'text-matches'): ((el: Element) => boolean) => {
+    const trimmed = raw.trim();
+    if (mode === 'text-matches') {
+      const args = split(trimmed, (index) => (trimmed[index] === ',' ? 1 : 0)).map((a) => a.trim());
+      if (args.length < 1 || args.length > 2) throw new Error(`Invalid :text-matches(${raw})`);
+      const patRaw = args[0]!;
+      const pat = (patRaw.startsWith('"') && patRaw.endsWith('"')) || (patRaw.startsWith("'") && patRaw.endsWith("'")) ? unquote(patRaw) : patRaw;
+      const flagsRaw = args[1] ?? '';
+      const flags = (flagsRaw.startsWith('"') && flagsRaw.endsWith('"')) || (flagsRaw.startsWith("'") && flagsRaw.endsWith("'")) ? unquote(flagsRaw) : flagsRaw;
+      const re = new RegExp(pat, flags);
+      return (el) => {
+        if (skipForText(el)) return false;
+        re.lastIndex = 0;
+        return re.test(textOf(el));
+      };
+    }
+    if (trimmed.startsWith('/') && trimmed.lastIndexOf('/') > 0) {
+      const last = trimmed.lastIndexOf('/');
+      const re = new RegExp(trimmed.slice(1, last), trimmed.slice(last + 1));
+      return (el) => {
+        if (skipForText(el)) return false;
+        re.lastIndex = 0;
+        return re.test(textOf(el));
+      };
+    }
+    const quoted = trimmed.length >= 2 && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")));
+    const value = quoted ? unquote(trimmed) : trimmed;
+    const exact = mode === 'text-is' || (mode === 'engine' && quoted);
+    if (exact) {
+      const needle = normalizeText(value);
+      return (el) => !skipForText(el) && normalizeText(textOf(el)) === needle;
+    }
+    const needle = normalizeText(value).toLowerCase();
+    return (el) => !skipForText(el) && normalizeText(textOf(el)).toLowerCase().includes(needle);
+  };
+  const hasMatchingDescendant = (el: Element, test: (node: Element) => boolean): boolean => {
+    for (let child = el.firstElementChild; child !== null; child = child.nextElementSibling) {
+      if (test(child) || hasMatchingDescendant(child, test)) return true;
+    }
+    if (el.shadowRoot !== null) {
+      for (let child = el.shadowRoot.firstElementChild; child !== null; child = child.nextElementSibling) {
+        if (test(child) || hasMatchingDescendant(child, test)) return true;
+      }
+    }
+    return false;
+  };
+  type PwPseudo =
+    | { readonly kind: 'visible' }
+    | { readonly kind: 'has-text' | 'text' | 'text-is' | 'text-matches'; readonly test: (el: Element) => boolean };
+  const parseCompound = (compound: string): { readonly css: string; readonly pseudos: readonly PwPseudo[] } => {
+    let cssText = '';
+    const pseudos: PwPseudo[] = [];
+    let quote = '';
+    let depth = 0;
+    for (let index = 0; index < compound.length; index += 1) {
+      const char = compound[index]!;
+      if (char === '\\') {
+        cssText += char + (compound[index + 1] ?? '');
+        index += 1;
+        continue;
+      }
+      if (quote !== '') {
+        cssText += char;
+        if (char === quote) quote = '';
+        continue;
+      }
+      if (char === '"' || char === "'") {
+        quote = char;
+        cssText += char;
+        continue;
+      }
+      if (char === '(' || char === '[') {
+        depth += 1;
+        cssText += char;
+        continue;
+      }
+      if (char === ')' || char === ']') {
+        depth -= 1;
+        cssText += char;
+        continue;
+      }
+      if (depth === 0 && char === ':') {
+        if (compound.startsWith(':visible', index) && !/[a-zA-Z0-9_-]/.test(compound[index + 8] ?? '')) {
+          pseudos.push({ kind: 'visible' });
+          index += 7;
+          continue;
+        }
+        const fnMatch = /^:(has-text|text-is|text-matches|text)\(/.exec(compound.slice(index));
+        if (fnMatch !== null) {
+          const kind = fnMatch[1] as 'has-text' | 'text' | 'text-is' | 'text-matches';
+          let cursor = index + fnMatch[0].length;
+          let innerDepth = 1;
+          let innerQuote = '';
+          while (cursor < compound.length && innerDepth > 0) {
+            const c = compound[cursor]!;
+            if (c === '\\') {
+              cursor += 2;
+              continue;
+            }
+            if (innerQuote !== '') {
+              if (c === innerQuote) innerQuote = '';
+            } else if (c === '"' || c === "'") {
+              innerQuote = c;
+            } else if (c === '(') {
+              innerDepth += 1;
+            } else if (c === ')') {
+              innerDepth -= 1;
+            }
+            cursor += 1;
+          }
+          if (innerDepth !== 0) throw new Error(`Unterminated :${kind}() in selector ${JSON.stringify(compound)}`);
+          const arg = compound.slice(index + fnMatch[0].length, cursor - 1);
+          pseudos.push({ kind, test: makeTextTest(arg, kind) });
+          index = cursor - 1;
+          continue;
+        }
+      }
+      cssText += char;
+    }
+    return { css: cssText.trim() === '' ? '*' : cssText, pseudos };
+  };
+  /** One compound against one element; `:scope` is the element searched from, as a scoped query reads it. */
+  const matchesCompound = (element: Element, parsed: { readonly css: string; readonly pseudos: readonly PwPseudo[] }, scope: Element | null): boolean => {
+    const { css: compound, pseudos } = parsed;
+    const baseOk = compound.includes(':scope')
+      ? element === scope && element.matches(compound.replaceAll(':scope', ':is(*)'))
+      : element.matches(compound);
+    if (!baseOk) return false;
+    for (const pseudo of pseudos) {
+      if (pseudo.kind === 'visible') {
+        if (!isVisible(element)) return false;
+      } else if (pseudo.kind === 'text') {
+        if (!pseudo.test(element) || hasMatchingDescendant(element, pseudo.test)) return false;
+      } else if (!pseudo.test(element)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  const matchesFrom = (
+    element: Element,
+    compounds: readonly { readonly css: string; readonly pseudos: readonly PwPseudo[] }[],
+    combinators: readonly string[],
+    at: number,
+    scope: Element | null,
+    limit: Element | null,
+    allowLimit: boolean,
+  ): boolean => {
     if (!allowLimit && element === limit) return false;
     if (!matchesCompound(element, compounds[at]!, scope)) return false;
     if (at === 0) return true;
@@ -1250,9 +1455,53 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     }
   };
   const css = (scope: QueryRoot, text: string): Element[] => {
-    // Parses the selector, so an invalid one throws the browser's own error.
-    document.createDocumentFragment().querySelector(text);
-    const items = split(text, (index) => (text[index] === ',' ? 1 : 0)).map((item) => complex(item.trim()));
+    const trimmed = text.trim();
+    if (trimmed.startsWith(':nth-match(') && trimmed.endsWith(')')) {
+      let depth = 0;
+      let quote = '';
+      let closesAtEnd = true;
+      let lastComma = -1;
+      for (let i = ':nth-match('.length; i < trimmed.length - 1; i += 1) {
+        const c = trimmed[i]!;
+        if (c === '\\') {
+          i += 1;
+          continue;
+        }
+        if (quote !== '') {
+          if (c === quote) quote = '';
+        } else if (c === '"' || c === "'") {
+          quote = c;
+        } else if (c === '(' || c === '[') {
+          depth += 1;
+        } else if (c === ')' || c === ']') {
+          depth -= 1;
+          if (depth < 0) {
+            closesAtEnd = false;
+            break;
+          }
+        } else if (depth === 0 && c === ',') {
+          lastComma = i;
+        }
+      }
+      if (closesAtEnd && depth === 0 && lastComma !== -1) {
+        const inner = trimmed.slice(':nth-match('.length, lastComma).trim();
+        const indexText = trimmed.slice(lastComma + 1, -1).trim();
+        if (!/^[1-9]\d*$/.test(indexText)) throw new Error(`Invalid :nth-match index ${JSON.stringify(indexText)}`);
+        const picked = css(scope, inner)[Number(indexText) - 1];
+        return picked === undefined ? [] : [picked];
+      }
+    }
+    const items = split(text, (index) => (text[index] === ',' ? 1 : 0)).map((item) => {
+      const trimmedItem = item.trim();
+      if (trimmedItem === '') throw new Error(`Invalid selector ${JSON.stringify(text)}`);
+      const raw = complex(trimmedItem);
+      const compounds = raw.compounds.map(parseCompound);
+      for (const parsed of compounds) {
+        // Validate the native CSS portion through the browser's own parser.
+        document.createDocumentFragment().querySelector(parsed.css.replaceAll(':scope', ':is(*)'));
+      }
+      return { compounds, combinators: raw.combinators };
+    });
     const scoped = text.includes(':scope');
     const isElementScope = scope.nodeType === 1;
     const from = isElementScope ? (scope as Element) : ((scope as Partial<Document>).documentElement ?? null);
@@ -1260,9 +1509,318 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     if (scoped && from !== null && from.getRootNode().nodeType === 11 && (from.getRootNode() as ShadowRoot).mode === 'closed') return [];
     const limit = isElementScope ? (scope as Element) : null;
     const candidates = scoped && isElementScope ? [scope as Element, ...deep(scope)] : deep(scope);
-    // Without a combinator or `:scope`, a selector matches an element alone, as the browser matches it.
-    if (!scoped && items.every((item) => item.combinators.length === 0)) return candidates.filter((element) => element.matches(text));
+    const hasPseudo = items.some((item) => item.compounds.some((c) => c.pseudos.length > 0));
+    // Without a combinator, `:scope`, or Playwright pseudo-classes, a selector matches an element alone.
+    if (!scoped && !hasPseudo && items.every((item) => item.combinators.length === 0)) return candidates.filter((element) => element.matches(text));
     return candidates.filter((element) => items.some(({ compounds, combinators }) => matchesFrom(element, compounds, combinators, compounds.length - 1, from, limit, scoped)));
+  };
+  const queryText = (scope: QueryRoot, body: string): Element[] => {
+    const test = makeTextTest(body, 'engine');
+    return deep(scope).filter((element) => test(element) && !hasMatchingDescendant(element, test));
+  };
+  const queryRole = (scope: QueryRoot, body: string): Element[] => {
+    const trimmed = body.trim();
+    const roleMatch = /^([a-z][a-z0-9-]*)/i.exec(trimmed);
+    if (roleMatch === null) throw new Error(`Invalid role selector ${JSON.stringify(body)}`);
+    const wantedRole = roleMatch[1]!.toLowerCase();
+    let cursor = roleMatch[0].length;
+    let nameTest: ((name: string) => boolean) | undefined;
+    let wantedChecked: boolean | 'mixed' | undefined;
+    let wantedPressed: boolean | 'mixed' | undefined;
+    let wantedSelected: boolean | undefined;
+    let wantedExpanded: boolean | undefined;
+    let wantedDisabled: boolean | undefined;
+    let wantedLevel: number | undefined;
+    let includeHidden = false;
+    while (cursor < trimmed.length) {
+      while (cursor < trimmed.length && /\s/.test(trimmed[cursor]!)) cursor += 1;
+      if (cursor >= trimmed.length) break;
+      if (trimmed[cursor] !== '[') throw new Error(`Invalid role selector ${JSON.stringify(body)}`);
+      cursor += 1;
+      while (cursor < trimmed.length && /\s/.test(trimmed[cursor]!)) cursor += 1;
+      const attrMatch = /^([a-z][a-z-]*)/i.exec(trimmed.slice(cursor));
+      if (attrMatch === null) throw new Error(`Invalid attribute in role selector ${JSON.stringify(body)}`);
+      const attr = attrMatch[1]!.toLowerCase();
+      cursor += attrMatch[0].length;
+      while (cursor < trimmed.length && /\s/.test(trimmed[cursor]!)) cursor += 1;
+      let hasValue = false;
+      let rawVal = '';
+      if (trimmed[cursor] === '=') {
+        hasValue = true;
+        cursor += 1;
+        while (cursor < trimmed.length && /\s/.test(trimmed[cursor]!)) cursor += 1;
+        const start = cursor;
+        if (trimmed[cursor] === '"' || trimmed[cursor] === "'") {
+          const q = trimmed[cursor]!;
+          cursor += 1;
+          while (cursor < trimmed.length && trimmed[cursor] !== q) {
+            if (trimmed[cursor] === '\\') cursor += 1;
+            cursor += 1;
+          }
+          if (cursor >= trimmed.length) throw new Error(`Unterminated string in role selector ${JSON.stringify(body)}`);
+          cursor += 1;
+          while (cursor < trimmed.length && (trimmed[cursor] === 'i' || trimmed[cursor] === 's' || trimmed[cursor] === 'I' || trimmed[cursor] === 'S')) cursor += 1;
+        } else if (trimmed[cursor] === '/') {
+          cursor += 1;
+          let inClass = false;
+          while (cursor < trimmed.length && (trimmed[cursor] !== '/' || inClass)) {
+            if (trimmed[cursor] === '\\') cursor += 1;
+            else if (trimmed[cursor] === '[') inClass = true;
+            else if (trimmed[cursor] === ']') inClass = false;
+            cursor += 1;
+          }
+          if (cursor >= trimmed.length) throw new Error(`Unterminated regex in role selector ${JSON.stringify(body)}`);
+          cursor += 1;
+          while (cursor < trimmed.length && /[a-z]/i.test(trimmed[cursor]!)) cursor += 1;
+        } else {
+          while (cursor < trimmed.length && trimmed[cursor] !== ']' && !/\s/.test(trimmed[cursor]!)) cursor += 1;
+        }
+        rawVal = trimmed.slice(start, cursor).trim();
+        while (cursor < trimmed.length && /\s/.test(trimmed[cursor]!)) cursor += 1;
+      }
+      if (trimmed[cursor] !== ']') throw new Error(`Expected "]" in role selector ${JSON.stringify(body)}`);
+      cursor += 1;
+      const parseBool = (val: string): boolean => {
+        if (!hasValue || val === 'true') return true;
+        if (val === 'false') return false;
+        throw new Error(`Invalid boolean value ${JSON.stringify(val)} for [${attr}] in role selector`);
+      };
+      const parseTri = (val: string): boolean | 'mixed' => {
+        if (val === 'mixed' || val === '"mixed"' || val === "'mixed'") return 'mixed';
+        return parseBool(val);
+      };
+      switch (attr) {
+        case 'name': {
+          if (!hasValue) throw new Error('role selector [name] requires a value');
+          if (rawVal.startsWith('/') && rawVal.lastIndexOf('/') > 0) {
+            const last = rawVal.lastIndexOf('/');
+            const re = new RegExp(rawVal.slice(1, last), rawVal.slice(last + 1));
+            nameTest = (name) => {
+              re.lastIndex = 0;
+              return re.test(name);
+            };
+          } else {
+            let flag = '';
+            let val = rawVal;
+            if ((val.startsWith('"') || val.startsWith("'")) && /[isIS]$/.test(val)) {
+              flag = val.slice(-1).toLowerCase();
+              val = val.slice(0, -1);
+            }
+            const text = (val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")) ? unquote(val) : val;
+            if (flag === 's') {
+              const needle = normalizeText(text);
+              nameTest = (name) => normalizeText(name) === needle;
+            } else {
+              const needle = normalizeText(text).toLowerCase();
+              nameTest = (name) => normalizeText(name).toLowerCase().includes(needle);
+            }
+          }
+          break;
+        }
+        case 'checked':
+          wantedChecked = parseTri(rawVal);
+          break;
+        case 'pressed':
+          wantedPressed = parseTri(rawVal);
+          break;
+        case 'selected':
+          wantedSelected = parseBool(rawVal);
+          break;
+        case 'expanded':
+          wantedExpanded = parseBool(rawVal);
+          break;
+        case 'disabled':
+          wantedDisabled = parseBool(rawVal);
+          break;
+        case 'level': {
+          const parsedLevel = Number(rawVal);
+          if (!Number.isInteger(parsedLevel) || parsedLevel < 1) throw new Error(`Invalid [level=${rawVal}] in role selector`);
+          wantedLevel = parsedLevel;
+          break;
+        }
+        case 'include-hidden':
+          includeHidden = parseBool(rawVal);
+          break;
+        default:
+          throw new Error(`Unsupported attribute [${attr}] in role selector`);
+      }
+    }
+    const implicitRoleOf = (el: Element): string | null => {
+      const explicit = el.getAttribute('role')?.trim().split(/\s+/)[0]?.toLowerCase();
+      if (explicit) return explicit;
+      const tag = el.tagName.toLowerCase();
+      switch (tag) {
+        case 'button':
+        case 'summary':
+          return 'button';
+        case 'a':
+        case 'area':
+          return el.hasAttribute('href') ? 'link' : null;
+        case 'input': {
+          const t = ((el as HTMLInputElement).type || 'text').toLowerCase();
+          if (t === 'button' || t === 'submit' || t === 'reset' || t === 'image') return 'button';
+          if (t === 'checkbox') return 'checkbox';
+          if (t === 'radio') return 'radio';
+          if (t === 'range') return 'slider';
+          if (t === 'number') return 'spinbutton';
+          if (t === 'search') return el.hasAttribute('list') ? 'combobox' : 'searchbox';
+          if (t === 'hidden') return null;
+          return el.hasAttribute('list') ? 'combobox' : 'textbox';
+        }
+        case 'textarea':
+          return 'textbox';
+        case 'select':
+          return el.hasAttribute('multiple') || (el as HTMLSelectElement).size > 1 ? 'listbox' : 'combobox';
+        case 'option':
+          return 'option';
+        case 'h1':
+        case 'h2':
+        case 'h3':
+        case 'h4':
+        case 'h5':
+        case 'h6':
+          return 'heading';
+        case 'ul':
+        case 'ol':
+        case 'menu':
+          return 'list';
+        case 'li':
+          return 'listitem';
+        case 'img':
+          return el.getAttribute('alt') === '' ? 'presentation' : 'img';
+        case 'nav':
+          return 'navigation';
+        case 'main':
+          return 'main';
+        case 'header':
+          return 'banner';
+        case 'footer':
+          return 'contentinfo';
+        case 'aside':
+          return 'complementary';
+        case 'form':
+          return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') ? 'form' : null;
+        case 'section':
+          return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') ? 'region' : null;
+        case 'article':
+          return 'article';
+        case 'table':
+          return 'table';
+        case 'tr':
+          return 'row';
+        case 'td':
+          return 'cell';
+        case 'th':
+          return el.getAttribute('scope') === 'row' ? 'rowheader' : 'columnheader';
+        case 'dialog':
+          return 'dialog';
+        case 'progress':
+          return 'progressbar';
+        case 'hr':
+          return 'separator';
+        case 'output':
+          return 'status';
+        default:
+          return null;
+      }
+    };
+    const contentRoles = new Set([
+      'button', 'cell', 'checkbox', 'columnheader', 'gridcell', 'heading', 'link', 'menuitem',
+      'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'row', 'rowheader', 'switch', 'tab', 'tooltip', 'treeitem',
+    ]);
+    const nameOf = (el: Element, role: string): string => {
+      const labelledBy = el.getAttribute('aria-labelledby');
+      if (labelledBy) {
+        const root = el.getRootNode() as Document | ShadowRoot;
+        const parts = labelledBy
+          .trim()
+          .split(/\s+/)
+          .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : el.ownerDocument.getElementById(id)))
+          .filter((node): node is Element => node !== null)
+          .map((node) => normalizeText(textOf(node)))
+          .filter(Boolean);
+        if (parts.length > 0) return parts.join(' ');
+      }
+      const ariaLabel = el.getAttribute('aria-label');
+      if (ariaLabel !== null && ariaLabel.trim() !== '') return normalizeText(ariaLabel);
+      const labels = (el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels;
+      if (labels && labels.length > 0) {
+        const joined = Array.from(labels).map((label) => normalizeText(textOf(label))).filter(Boolean).join(' ');
+        if (joined !== '') return joined;
+      }
+      const alt = el.getAttribute('alt');
+      if (alt !== null && alt.trim() !== '') return normalizeText(alt);
+      if (el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset')) {
+        if (el.value.trim() !== '') return normalizeText(el.value);
+        if (el.type === 'submit') return 'Submit';
+        if (el.type === 'reset') return 'Reset';
+      }
+      if (contentRoles.has(role)) {
+        const text = normalizeText(textOf(el));
+        if (text !== '') return text;
+      }
+      const title = el.getAttribute('title');
+      if (title !== null && title.trim() !== '') return normalizeText(title);
+      return '';
+    };
+    const isAriaHidden = (el: Element): boolean => {
+      if (!el.checkVisibility({ visibilityProperty: true })) return true;
+      for (let at: Element | null = el; at !== null; at = parentOf(at)) {
+        if (at.getAttribute('aria-hidden')?.toLowerCase() === 'true') return true;
+      }
+      return false;
+    };
+    const isDisabledEl = (el: Element): boolean => {
+      if (el.hasAttribute('disabled') || el.matches(':disabled')) return true;
+      for (let at: Element | null = el; at !== null; at = parentOf(at)) {
+        const aria = at.getAttribute('aria-disabled')?.toLowerCase();
+        if (aria === 'true') return true;
+        if (aria === 'false') return false;
+      }
+      return false;
+    };
+    const levelOfEl = (el: Element): number => {
+      const m = /^h([1-6])$/i.exec(el.tagName);
+      if (m !== null) return Number(m[1]);
+      const aria = Number(el.getAttribute('aria-level'));
+      return Number.isInteger(aria) && aria >= 1 ? aria : 0;
+    };
+    return deep(scope).filter((el) => {
+      if (!includeHidden && isAriaHidden(el)) return false;
+      const role = implicitRoleOf(el);
+      if (role !== wantedRole) return false;
+      if (nameTest !== undefined && !nameTest(nameOf(el, role))) return false;
+      if (wantedDisabled !== undefined && isDisabledEl(el) !== wantedDisabled) return false;
+      if (wantedChecked !== undefined) {
+        const state: boolean | 'mixed' = el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')
+          ? (el.indeterminate ? 'mixed' : el.checked)
+          : el.getAttribute('aria-checked')?.toLowerCase() === 'mixed'
+            ? 'mixed'
+            : el.getAttribute('aria-checked')?.toLowerCase() === 'true';
+        if (state !== wantedChecked) return false;
+      }
+      if (wantedPressed !== undefined) {
+        const aria = el.getAttribute('aria-pressed')?.toLowerCase();
+        const state: boolean | 'mixed' = aria === 'mixed' ? 'mixed' : aria === 'true';
+        if (state !== wantedPressed) return false;
+      }
+      if (wantedSelected !== undefined) {
+        const state = el instanceof HTMLOptionElement ? el.selected : el.getAttribute('aria-selected')?.toLowerCase() === 'true';
+        if (state !== wantedSelected) return false;
+      }
+      if (wantedExpanded !== undefined) {
+        const state = el.tagName.toLowerCase() === 'details'
+          ? (el as HTMLDetailsElement).open
+          : el.getAttribute('aria-expanded')?.toLowerCase() === 'true'
+            ? true
+            : el.getAttribute('aria-expanded')?.toLowerCase() === 'false'
+              ? false
+              : undefined;
+        if (state !== wantedExpanded) return false;
+      }
+      if (wantedLevel !== undefined && levelOfEl(el) !== wantedLevel) return false;
+      return true;
+    });
   };
   const attribute = (name: string, value: string): string => `[${name}=${JSON.stringify(value)}]`;
   const queryPart = (scope: QueryRoot, part: string): Element[] => {
@@ -1274,6 +1832,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         return css(scope, body);
       case 'xpath':
         return xpath(scope, body);
+      case 'text':
+        return queryText(scope, body);
+      case 'role':
+        return queryRole(scope, body);
       case 'id':
       case 'data-testid':
       case 'data-test-id':
@@ -1284,23 +1846,6 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       default:
         throw new Error(`"${engine}=" is not a selector engine the page can run`);
     }
-  };
-  const isVisible = (element: Element): boolean => {
-    const style = getComputedStyle(element);
-    if (style.display === 'contents') {
-      for (const child of element.childNodes) {
-        if (child.nodeType === 1 && isVisible(child as Element)) return true;
-        if (child.nodeType !== 3 || style.visibility !== 'visible') continue;
-        const range = element.ownerDocument.createRange();
-        range.selectNode(child);
-        const box = range.getBoundingClientRect();
-        if (box.width > 0 && box.height > 0) return true;
-      }
-      return false;
-    }
-    if (!element.checkVisibility({ visibilityProperty: true })) return false;
-    const box = element.getBoundingClientRect();
-    return box.width > 0 && box.height > 0;
   };
   let scopes: (QueryRoot | Element)[] = Array.isArray(roots) ? [...(roots as readonly QueryRoot[])] : [roots as QueryRoot];
   const parts = split(selector, (index) => (selector.startsWith('>>', index) ? 2 : 0)).map((part) => part.trim());

@@ -847,4 +847,19 @@ describe('CdpPage regressions on real Chromium', () => {
       await own.close();
     }
   });
+
+  it('supports Playwright selector engines and pseudo-classes (text=, role=, :has-text, :text, :visible, :nth-match)', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<button id="save">Save</button><button id="cancel">Cancel</button><button id="hidden" style="display:none">Hidden</button>'`);
+      expect((await nodesOn(own, selectorNode('text=Save'))).map((n) => n.name)).toEqual(['Save']);
+      expect((await nodesOn(own, selectorNode('role=button[name="Save"]'))).map((n) => n.name)).toEqual(['Save']);
+      expect((await nodesOn(own, selectorNode('button:has-text("Save")'))).map((n) => n.name)).toEqual(['Save']);
+      expect((await nodesOn(own, selectorNode('button:text("Cancel")'))).map((n) => n.name)).toEqual(['Cancel']);
+      expect((await nodesOn(own, selectorNode('button:visible'))).map((n) => n.name)).toEqual(['Save', 'Cancel']);
+      expect((await nodesOn(own, selectorNode(':nth-match(button:visible, 2)'))).map((n) => n.name)).toEqual(['Cancel']);
+    } finally {
+      await own.close();
+    }
+  });
 });

@@ -210,7 +210,7 @@ const CANDIDATE_SCOPED_QUERY = `function (ids, selectors) {
 
 /** Whether a selector inside `filter({ has / hasNot })` depends on each candidate element as its scope. */
 function needsCandidateScope(selector: string): boolean {
-  if (selector.includes(':scope') || selector.includes('>>') || /^\s*(?:xpath=)?\./.test(selector)) return true;
+  if (selector.includes(':scope') || selector.includes('>>') || selector.includes(':nth-match(') || /^\s*(?:xpath=)?\./.test(selector)) return true;
   let quote = '';
   let depth = 0;
   for (let index = 0; index < selector.length; index += 1) {
