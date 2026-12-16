@@ -322,15 +322,17 @@ export class SessionHost {
     if (live.kind === 'attached') {
       return attachedCatalogInfo({ id: live.id, targetName: live.target.name, attachment: live.attachment }, this.hints, tool);
     }
-    return standaloneCatalogInfo(
-      {
-        id: live.id,
-        targetName: live.target.name,
-        catalog: live.catalog,
-        redact: live.owner.automation.agentRuntime.redact,
-      },
-      this.hints,
-      tool,
+    return this.withSessionSecrets(live, () =>
+      standaloneCatalogInfo(
+        {
+          id: live.id,
+          targetName: live.target.name,
+          catalog: live.catalog,
+          redact: live.owner.automation.agentRuntime.redact,
+        },
+        this.hints,
+        tool,
+      ),
     );
   }
 
@@ -530,7 +532,9 @@ export class SessionHost {
     if (opening.aborted) throw abortError(opening, cancelledError);
     const ttlMs = this.options.ttlMs ?? SESSION_TTL_MS;
     const abort = new AbortController();
-    const cancel = (): void => abort.abort();
+    const adHoc = !('file' in source);
+    const scoped = <T>(body: () => T): T => (adHoc ? withSecretRegistry(config, body) : body());
+    const cancel = (): void => scoped(() => abort.abort());
     if (opening.aborted) cancel();
     else opening.addEventListener('abort', cancel, { once: true });
     let owner: StandaloneSession | undefined;
@@ -538,8 +542,6 @@ export class SessionHost {
     // The lines the target's worker logs while the pinned app opens: how it opened, which only the engine knows.
     const opened: string[] = [];
     let openingApp = false;
-    const adHoc = !('file' in source);
-    const scoped = <T>(body: () => T): T => (adHoc ? withSecretRegistry(config, body) : body());
 
     try {
       owner = await openStandaloneSession({
