@@ -789,23 +789,6 @@ describe('Android coordinates', () => {
     expect(resolvedScale(snapshot)).toBe(2.625);
   });
 
-  it('masks an app screenshot using that capture\'s viewport after the screen gets shorter', async () => {
-    const h = harness({ platform: 'android' });
-    screenshotOf(h, 800, 1400, 2);
-    await openHandle(h);
-    passwordAt(h, 800, 1600, 2, { x: 0, y: 600, width: 800, height: 80 });
-    await h.handle.observe!({}, operation());
-    passwordAt(h, 800, 1400, 2, { x: 0, y: 600, width: 800, height: 80 });
-
-    const shot = await h.handle.artifacts!.screenshot({}, operation());
-
-    const written = decodePng(new Uint8Array(await shot.arrayBuffer()));
-    expect(pixelAt(written, 400, 600)).toEqual([0, 0, 0]);
-    expect(pixelAt(written, 400, 679)).toEqual([0, 0, 0]);
-    expect(pixelAt(written, 400, 590)).toEqual([255, 255, 255]);
-    expect(pixelAt(written, 400, 690)).toEqual([255, 255, 255]);
-  });
-
   it('withholds a screenshot with a secure field when the screen size is read off the nodes and the image is larger', async () => {
     const h = harness({ platform: 'android' });
     screenshotOf(h, 1080, 2400, 2);

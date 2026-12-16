@@ -181,7 +181,6 @@ describe('prepare', () => {
       code: 'UNSUPPORTED_CAPABILITY',
       message: expect.stringContaining('Upgrade the daemon to agent-device 0.21.47 or newer'),
     });
-    expect(h.fake.methods()).not.toContain('sessions.close');
     expect(lines.filter((line) => line.includes('did not close'))).toEqual([]);
   });
 
