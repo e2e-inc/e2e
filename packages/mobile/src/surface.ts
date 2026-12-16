@@ -69,7 +69,7 @@ import {
 import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
-import { maskPng, pngSize } from './png.ts';
+import { maskPng } from './png.ts';
 import { above, clipTo, dragToEdge, EDGE_DIRECTION, regionSignature } from './scroll-to.ts';
 import { deviceKey, deviceLabel, deviceSelection, pinnedApp, type DeviceSelection, type MobileResource, type SlotBinding } from './bindings.ts';
 import { assertAppId, linkLabel } from './links.ts';
@@ -2687,12 +2687,8 @@ function secureBounds(projected: ProjectedSnapshot): readonly Rect[] | undefined
  *
  * On an Android capture labelled with its unit they are scaled by its
  * `density`, back to physical pixels (see `densityOf`), and checked
- * against the capture's own viewport, not the one passed in. The image must be
- * that screen's width in whole physical pixels and at least its height, else
- * it is `size-mismatch`: the width proves the image is at its native scale,
- * with the viewport at its top left, which the mask's placement takes for
- * granted. Rows below the viewport are a system bar the window leaves out,
- * as Appium's window rect does on UiAutomator2.
+ * against the capture's own viewport, not the one passed in: an image not
+ * that screen at that density is `size-mismatch` (see `maskPng`).
  */
 async function redactSecure(
   data: Uint8Array,
@@ -2702,16 +2698,9 @@ async function redactSecure(
 ): Promise<{ data: Uint8Array; masked: number } | 'size-mismatch' | undefined> {
   if (secure.length === 0) return { data, masked: 0 };
   const { density } = screen;
-  if (density !== undefined) {
-    const size = pngSize(data);
-    if (size === undefined) return undefined;
-    const own = screen.viewport;
-    const fits = own !== undefined && Math.round(own.width * density) === size.width && size.height >= Math.round(own.height * density);
-    if (!fits) return 'size-mismatch';
-  }
-  const rects = density === undefined ? secure : secure.map((rect) => ({ x: rect.x * density, y: rect.y * density, width: rect.width * density, height: rect.height * density }));
   try {
-    return { data: await maskPng(data, rects, density === undefined ? viewport?.width : undefined), masked: secure.length };
+    const masked = await maskPng(data, secure, density === undefined ? { pointWidth: viewport?.width } : { density, screen: screen.viewport });
+    return masked === 'size-mismatch' ? masked : { data: masked, masked: secure.length };
   } catch {
     return undefined;
   }

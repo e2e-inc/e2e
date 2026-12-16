@@ -1,29 +1,7 @@
 /** Screenshot masking policy: a PNG decoded with @swc/anyfiles-image, its secure regions painted black, encoded again. */
 import { decode, encode } from '@swc/anyfiles-image';
+import type { ViewportSize } from '@e2e-dev/core/engine';
 import type { Rect } from './support.ts';
-
-const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
-
-/** `IHDR`, the chunk type every PNG starts with. */
-const IHDR = 0x49484452;
-
-/**
- * The pixel size a PNG's header declares; undefined for bytes that are not a
- * PNG, or one too short to hold the size. `IHDR` comes first, so the width
- * and height sit at fixed offsets and no decoder is needed.
- */
-export function pngSize(bytes: Uint8Array): { readonly width: number; readonly height: number } | undefined {
-  if (bytes.byteLength < 24) return undefined;
-  for (const [offset, byte] of PNG_SIGNATURE.entries()) {
-    if (bytes[offset] !== byte) return undefined;
-  }
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (view.getUint32(12) !== IHDR) return undefined;
-  const width = view.getUint32(16);
-  const height = view.getUint32(20);
-  if (width === 0 || height === 0) return undefined;
-  return { width, height };
-}
 
 /** An 8-bit RGBA image, rows top to bottom. */
 interface Rgba {
@@ -33,17 +11,34 @@ interface Rgba {
 }
 
 /**
- * Paints each rectangle opaque black, rounding outward and clipping to the
- * image. The rectangles are in logical points on a screen `pointWidth` wide;
- * the image may be at device scale, so they are scaled by its width over
- * that. Without a positive `pointWidth` they are in image pixels.
+ * How rectangles in logical points map to image pixels: by the image's width
+ * over `pointWidth`, or by `density` on an image of `screen` at that density.
  */
-export async function maskPng(bytes: Uint8Array, rects: readonly Rect[], pointWidth?: number): Promise<Uint8Array> {
+type PointScale = { readonly pointWidth?: number | undefined } | { readonly density: number; readonly screen: ViewportSize | undefined };
+
+/**
+ * Paints each rectangle opaque black, rounding outward and clipping to the
+ * image. The rectangles are in logical points; the image may be at device
+ * scale, so they are scaled by its width over `pointWidth`, and without a
+ * positive one they are in image pixels. At a `density` the image must be
+ * `screen`'s width in whole pixels and at least its height, else it is
+ * `size-mismatch`: the width proves the image is at that density, with the
+ * screen at its top left, which the placement takes for granted. Rows below
+ * the screen are a system bar the window leaves out.
+ */
+export async function maskPng(bytes: Uint8Array, rects: readonly Rect[], scale: PointScale = {}): Promise<Uint8Array | 'size-mismatch'> {
   if (rects.length === 0) return bytes;
   const image = await decodeRgba(bytes);
-  const scale = pointWidth !== undefined && Number.isFinite(pointWidth) && pointWidth > 0 ? image.width / pointWidth : 1;
+  let factor = 1;
+  if ('density' in scale) {
+    const { density, screen } = scale;
+    if (screen === undefined || Math.round(screen.width * density) !== image.width || image.height < Math.round(screen.height * density)) return 'size-mismatch';
+    factor = density;
+  } else if (scale.pointWidth !== undefined && Number.isFinite(scale.pointWidth) && scale.pointWidth > 0) {
+    factor = image.width / scale.pointWidth;
+  }
   for (const points of rects) {
-    const rect = { x: points.x * scale, y: points.y * scale, width: points.width * scale, height: points.height * scale };
+    const rect = { x: points.x * factor, y: points.y * factor, width: points.width * factor, height: points.height * factor };
     const x0 = Math.max(0, Math.floor(rect.x));
     const y0 = Math.max(0, Math.floor(rect.y));
     const x1 = Math.min(image.width, Math.ceil(rect.x + rect.width));
