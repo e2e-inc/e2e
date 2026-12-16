@@ -10,6 +10,8 @@ import { jsonSchema } from 'ai';
 import { z } from 'zod';
 import { launch, prepare, secrets, type Context, type Engine, type SessionEvent, type WindowContext } from '@e2e-dev/core';
 import { defineEngine, type EngineExtension } from '@e2e-dev/core/engine';
+import { localArtifacts } from '@e2e-dev/core/lib/run/artifacts';
+import { launchSession, type SessionOutputOptions } from '@e2e-dev/core/lib/run/automation-session';
 import { startHost } from '@e2e-dev/core/lib/run/standalone';
 import { resolveProjectConfig } from '../../src/config/project.ts';
 import { createFakeEngine, FAKE_APP, FAKE_STORAGE, type FakeEngineHandle } from '../helpers/fake-engine.ts';
@@ -161,12 +163,13 @@ describe('e2e/core', { timeout: 60_000 }, () => {
   it('retires a runtime when a failed launch cannot dispose of its handle', async () => {
     const fake = createFakeEngine({ onClose: () => { throw new Error('isolation did not close'); }, platform: 'kiosk' });
     const resolved = resolveProjectConfig({ targets: [{ name: 'kiosk', engine: fake.engine, app: FAKE_APP }] }, { projectRoot: dir, env: {} });
-    const worker = await startHost({ config: resolved, target: resolved.targets[0]!, headed: false, signal: new AbortController().signal }, (id) => ({ testId: id, segments: [id] }));
-    await expect(worker.openSession({
-      signal: new AbortController().signal,
-      environment: () => { throw new Error('fixtures broke'); },
-    })).rejects.toThrow('fixtures broke');
-    const reuse = await worker.openSession({ signal: new AbortController().signal }).then(() => 'opened', (cause: unknown) => cause);
+    const worker = await startHost({ config: resolved, target: resolved.targets[0]!, headed: false, signal: new AbortController().signal });
+    const output = ({ id, ledger }: SessionOutputOptions) => localArtifacts(path.join(dir, id), id, ledger);
+    await expect(launchSession(worker, {
+      output, signal: new AbortController().signal,
+      createCache: () => { throw new Error('profile rejected'); },
+    })).rejects.toThrow('profile rejected');
+    const reuse = await launchSession(worker, { output, signal: new AbortController().signal }).then(() => 'opened', (cause: unknown) => cause);
     expect(reuse).toMatchObject({ code: 'ENGINE_FAILURE' });
     expect((await worker.close()).map((error) => error.message).join('\n')).toContain('isolation did not close');
     expect(fake.stats()).toMatchObject({ opens: 1, closes: 1, disposes: 1 });
@@ -185,10 +188,10 @@ describe('e2e/core', { timeout: 60_000 }, () => {
   });
 
   it('closes an e2e mcp test whose beforeAll hook failed with no close errors, and the engine opens again', async () => {
-    const attemptModule = new URL('../../dist/mcp/attempt.js', import.meta.url).href;
+    const attemptModule = new URL('../../dist/mcp/standalone.js', import.meta.url).href;
     const standaloneTestModule = new URL('../../dist/run/standalone-test.js', import.meta.url).href;
     const resolveRunModule = new URL('../../dist/config/resolve-run.js', import.meta.url).href;
-    const { openStandaloneAttempt } = (await import(attemptModule)) as typeof import('../../src/mcp/attempt.ts');
+    const { openStandaloneSession } = (await import(attemptModule)) as typeof import('../../src/mcp/standalone.ts');
     const { selectStandaloneTest } = (await import(standaloneTestModule)) as typeof import('../../src/run/standalone-test.ts');
     const { resolveConfig } = (await import(resolveRunModule)) as typeof import('../../src/config/resolve-run.ts');
     writeFileSync(path.join(dir, 'hooks.e2e.ts'), `import { beforeAll, test } from 'e2e';
@@ -198,15 +201,15 @@ test('needs db', async () => {});
     const fake = createFakeEngine({ platform: 'kiosk' });
     const resolved = resolveConfig({ targets: [{ name: 'kiosk', engine: fake.engine, app: FAKE_APP }], tests: ['hooks.e2e.ts'] }, { projectRoot: dir, env: {} });
     const selected = await selectStandaloneTest(resolved, resolved.targets[0]!, 'hooks.e2e.ts', 'before-all-test');
-    const mcpAttempt = await openStandaloneAttempt({
+    const mcpSession = await openStandaloneSession({
       config: resolved, target: resolved.targets[0]!, headed: false, env: {}, signal: new AbortController().signal, timeoutMs: 60_000, test: selected,
     });
     let closeErrors: readonly unknown[];
     try {
-      const outcome = await mcpAttempt.test!.run();
+      const outcome = await mcpSession.test!.run();
       expect(outcome.status).toBe('failed');
     } finally {
-      closeErrors = await mcpAttempt.close();
+      closeErrors = await mcpSession.close();
     }
     expect(closeErrors).toEqual([]);
 
@@ -240,15 +243,16 @@ test('needs db', async () => {});
   it('keeps the downloads a context reported before it was disposed of, and none the engine reports after', async () => {
     const fake = createFakeEngine();
     const artifactsDir = path.join(dir, 'kept');
-    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP, artifactsDir });
+    const tokens = { KEY: 'private-download-token' };
+    await using runtime = prepare(fake.engine, { cwd: dir, app: FAKE_APP, artifactsDir, secrets: tokens });
     const context = await launch(runtime);
     const sibling = await launch(runtime);
-    fake.emit(1, { type: 'download', data: new Blob(['before.txt']), suggestedFilename: 'before.txt' });
+    fake.emit(1, { type: 'download', data: new Blob([`before: ${tokens.KEY}`]), suggestedFilename: 'before.txt' });
     await sibling.dispose();
     fake.emit(1, { type: 'download', data: new Blob(['after.txt']), suggestedFilename: 'after.txt' });
     await context.dispose();
     const kept = readdirSync(artifactsDir, { recursive: true }).map(String).filter((entry) => /[\\/]downloads[\\/]/.test(entry));
-    expect(kept.map((entry) => readFileSync(path.join(artifactsDir, entry), 'utf8'))).toEqual(['before.txt']);
+    expect(kept.map((entry) => readFileSync(path.join(artifactsDir, entry), 'utf8'))).toEqual(['before: <secret:KEY>']);
   });
 
   it('hands onEvent the engine\'s notices, redacted, the app\'s events, and background failures, and ignores what it throws', async () => {

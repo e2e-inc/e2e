@@ -8,7 +8,6 @@
 import { collectFromRegistration, type CollectedTest } from '../../collect/collect.ts';
 import { collectFile } from '../../collect/collect-file.ts';
 import type { ModuleRegistration } from '../../collect/registry.ts';
-import type { TestTargetPair } from '../../collect/select.ts';
 import { loadConfigModule } from '../../config/load.ts';
 import { assignPorts, resolveProjectConfig } from '../../config/project.ts';
 import { setSecretRegistry } from '@e2e-dev/core/lib/secrets';
@@ -27,12 +26,11 @@ import type {
   ChildProcessOutbound,
   OutputMessage,
   RunUnitMessage,
-  WirePair,
   WorkerBootstrap,
   WorkerToMain,
 } from './protocol.ts';
 import { inHeldTestToolCall } from './held-test-tool-scope.ts';
-import { TargetWorker, type ResolveUnitPairs, type TargetWorkerDeps } from './session.ts';
+import { TargetWorker, type TargetWorkerDeps } from './session.ts';
 import { isAbandonedRejection } from '@e2e-dev/core/lib/internal/abandoned';
 import { claimRunCodeStray } from '../../session-tools/code-strays.ts';
 
@@ -224,24 +222,14 @@ async function bootstrap(
   };
   // A registration serves every unit of its file this worker runs, so its tests are collected one time.
   const testsById = new WeakMap<ModuleRegistration, ReadonlyMap<string, CollectedTest>>();
-  const resolvePairs: ResolveUnitPairs = async (unit, reusable) => {
+  const loadTests: TargetWorkerDeps['loadTests'] = async (unit, reusable) => {
     const registration = reusable ?? (await importUnit(unit));
     let byId = testsById.get(registration);
     if (byId === undefined) {
       const collected = collectFromRegistration(config.projectRoot, unit.absolutePath, registration);
       testsById.set(registration, (byId = new Map(collected.tests.map((test) => [test.id, test]))));
     }
-    const pairs: TestTargetPair[] = [];
-    const missing: WirePair[] = [];
-    for (const wire of unit.pairs) {
-      const test = byId.get(wire.test.id);
-      if (test === undefined) {
-        missing.push(wire);
-        continue;
-      }
-      pairs.push({ test, target, agent: wire.agent, repeat: wire.repeat, options: wire.options, disposition: 'run', skip: undefined });
-    }
-    return { pairs, missing, registration };
+    return { tests: byId, registration };
   };
 
   return {
@@ -257,10 +245,10 @@ async function bootstrap(
     rerunDir: message.rerunDir,
     headed: message.headed,
     workerSlot: message.workerSlot,
-    ...(message.worker === undefined ? {} : { worker: message.worker }),
+    resource: message.resource,
     reserveHost,
     isolated: true,
-    resolvePairs,
+    loadTests,
     debug,
     holdSteps: message.holdSteps,
     services: copyServiceValues(message.services, (call, args) => {
@@ -308,9 +296,12 @@ function main(): void {
   // before this worker. A worker nobody is listening to must not keep driving
   // a device or a browser: it tears its engine down right away — bounded by
   // the cleanup budget like every disposal — and exits.
-  process.on('disconnect', () => {
-    if (worker === undefined) process.exit(1);
-    else worker.handle({ type: 'terminate' });
+  const disconnected = new Promise<void>((resolve) => {
+    process.once('disconnect', () => {
+      resolve();
+      if (worker === undefined) process.exit(1);
+      else worker.handle({ type: 'terminate' });
+    });
   });
 
   process.on('message', (message: ChildProcessInbound) => {
@@ -319,7 +310,9 @@ function main(): void {
       // shutdown-done) ships the entries accumulated since the previous one.
       const debug = new DebugTrace(message.bootstrap.debug);
       const aiTrace = message.bootstrap.aiTrace ? new AiTraceRecorder(processSecrets.redact) : undefined;
-      const emit = (outbound: WorkerToMain): void => {
+      const emit = (outbound: WorkerToMain): void | Promise<void> => {
+        // Once the runner is gone, a missing send callback must not hold up engine disposal.
+        if (outbound.type === 'cleanup-error') return Promise.race([send(outbound), disconnected]);
         // Output written without a final newline is still held; it leaves
         // before the message that starts the next pair (a serial member's
         // line must not land on the member after it), ends the test, the

@@ -16,18 +16,19 @@ import { storedRecordingsFor, type StoredRecordings } from '@e2e-dev/core/lib/ca
 import { inLoadOf } from '../collect/collect-file.ts';
 import type { ModuleRegistration, RegisteredTest } from '../collect/registry.ts';
 import { consumedSessions, pairRecordings, type TestTargetPair } from '../collect/select.ts';
-import type { ArtifactStore } from '@e2e-dev/core/lib/types';
-import { createAttemptArtifacts } from '@e2e-dev/core/lib/run/artifacts';
+import type { ArtifactStore } from '../types/artifacts.ts';
+import { createAttemptArtifacts } from './artifacts.ts';
 import { attemptSegments, resultSegment } from './result-paths.ts';
-import { AttemptBudget, AttemptTimeout } from '@e2e-dev/core/lib/run/budget';
+import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
+import { AttemptTimeout } from './attempt-timeout.ts';
 import { planAttemptFixtures, WorkerFixturePool } from './fixture-pool.ts';
 import { captureFailureEvidence } from './failure-evidence.ts';
-import { createFixtures, testScreenshots } from './fixtures.ts';
+import { createFixtures } from './fixtures.ts';
 import { routeDownloads } from '@e2e-dev/core/lib/run/downloads';
 import { createLaunch } from './test-launch.ts';
-import { WrittenScreenshots } from '@e2e-dev/core/lib/run/screenshots';
+import { testArtifacts, WrittenScreenshots } from './screenshots.ts';
 import { publishAttempt } from '../expect/attempt.ts';
-import { PollScope, runInPollScope } from '@e2e-dev/core/lib/expect/poll-scope';
+import { PollScope, runInPollScope } from '../expect/poll-scope.ts';
 import { SoftFailures } from '../expect/soft.ts';
 import { findRegistered, RealmManager, runHook, type FileRef, type Realm } from './realm.ts';
 import { SuiteHooks, type SuiteHooksContext } from './suite-hooks.ts';
@@ -90,6 +91,8 @@ export interface ExecutionEvents {
    * recorded once for the run, not against the test that met it.
    */
   onRunAbort?(error: RunError): void;
+  /** Report a failed worker fixture before another teardown can stall shutdown. */
+  onWorkerFixtureError?(error: RunError): void | Promise<void>;
 }
 
 /** Options for holding an attempt at steps and pauses. */
@@ -272,7 +275,7 @@ export class TargetExecutor implements SerialHost {
   async dispose(options: { readonly reuseSignal?: AbortSignal } = {}): Promise<void> {
     await Promise.all([
       this.activeGuests && waitAtMost(this.activeGuests.closeAll(), this.config.cleanupTimeout),
-      this.suiteHooks.tearDownWorkerFixtures().then(() => this.disposeEngine(options)),
+      this.suiteHooks.tearDownWorkerFixtures(this.options.events?.onWorkerFixtureError).then(() => this.disposeEngine(options)),
     ]);
   }
 
@@ -884,7 +887,7 @@ export class TargetExecutor implements SerialHost {
         runId: this.runId,
         attemptId,
         attempt,
-        artifacts: artifacts.sink,
+        artifacts: testArtifacts(this.config, pair, this.writtenScreenshots, artifacts.sink),
         priorSteps,
         agentContext: pair.options.agentContext,
         agent: pair.agent,
@@ -892,7 +895,6 @@ export class TargetExecutor implements SerialHost {
         ...(cache === undefined ? {} : { cache }),
         debug: this.engine.debug,
         models: this.models,
-        screenshots: testScreenshots(this.config, pair, this.writtenScreenshots, artifacts.sink),
         services: this.services,
       };
       const engine = this.engine;
@@ -914,7 +916,8 @@ export class TargetExecutor implements SerialHost {
       });
       if (hold !== undefined) {
         const tools = new HeldTestTools({
-          runtime: agentRuntime,
+          output: this.config.output,
+          runtime: { ...agentRuntime, artifacts: artifacts.sink },
           runId: this.runId,
           target: this.target,
           headed: this.options.headed,
@@ -1017,6 +1020,7 @@ export class TargetExecutor implements SerialHost {
       const mainWork = async (): Promise<void> => {
         try {
           await fixtures.run((next, owner) => {
+            timeout.checkSetup();
             enter(next);
             steps.owner = owner;
           }, attemptAbort.signal);
