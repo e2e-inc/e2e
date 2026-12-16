@@ -804,7 +804,7 @@ describe('Android coordinates', () => {
     }
   });
 
-  it('fails an observation, a locate, and a screenshot as UNSUPPORTED_CAPABILITY that names coordinates: px when agent-device reads no display density', async () => {
+  it('fails an observation, a locate, a screenshot, and an observation with pixels as UNSUPPORTED_CAPABILITY that names coordinates: px when agent-device reads no display density', async () => {
     const h = harness({ platform: 'android' });
     await openHandle(h);
     // agent-device read no density for these requests, so it labels them px.
@@ -822,6 +822,7 @@ describe('Android coordinates', () => {
     h.fake.respond('capture.snapshot', () => screen(1080, 2400, 2.625, []));
 
     await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject(refused);
+    await expect(h.handle.observe!({ pixels: true }, operation())).rejects.toMatchObject(refused);
   });
 
   it('keeps physical pixel bounds and viewport with coordinates: px, sends points as given, and masks secure fields', async () => {
