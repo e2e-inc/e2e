@@ -1152,7 +1152,15 @@ export class CdpPage {
       const agent = userAgent === undefined ? this.connection.root.send('Browser.getVersion').then((version) => version.userAgent) : Promise.resolve(userAgent);
       sends.push(agent.then((value) => session.send('Emulation.setUserAgentOverride', { userAgent: value, ...(locale === undefined ? {} : { acceptLanguage: locale }) })));
     }
-    if (wants('locale') && locale !== undefined) sends.push(session.send('Emulation.setLocaleOverride', { locale }));
+    if (wants('locale') && locale !== undefined) {
+      sends.push(
+        session.send('Emulation.setLocaleOverride', { locale }).catch((cause: unknown) => {
+          // A same-origin popup can share its opener's renderer process, which already has the context's locale override.
+          if (cause instanceof Error && /Another locale override is already in effect/i.test(cause.message)) return;
+          throw cause;
+        }),
+      );
+    }
     if (wants('timezoneId') && timezoneId !== undefined) sends.push(session.send('Emulation.setTimezoneOverride', { timezoneId }));
     return sends;
   }
