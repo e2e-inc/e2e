@@ -851,13 +851,43 @@ describe('CdpPage regressions on real Chromium', () => {
   it('supports Playwright selector engines and pseudo-classes (text=, role=, :has-text, :text, :visible, :nth-match)', async () => {
     const own = await tab('/plain');
     try {
-      await own.evaluateMainWorld(own.mainFrame, `document.body.innerHTML = '<button id="save">Save</button><button id="cancel">Cancel</button><button id="hidden" style="display:none">Hidden</button>'`);
-      expect((await nodesOn(own, selectorNode('text=Save'))).map((n) => n.name)).toEqual(['Save']);
-      expect((await nodesOn(own, selectorNode('role=button[name="Save"]'))).map((n) => n.name)).toEqual(['Save']);
-      expect((await nodesOn(own, selectorNode('button:has-text("Save")'))).map((n) => n.name)).toEqual(['Save']);
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `document.body.innerHTML = \`
+          <button id="save">Save <span class="tag">draft</span></button>
+          <button id="save-disabled">Save disabled</button>
+          <button id="cancel">Cancel</button>
+          <button id="hidden" style="display:none">Hidden</button>
+          <button id="img-btn"><img alt="Open"></button>
+          <p id="p1">Hello <em>World</em></p>
+          <p id="p2">hello world again</p>
+          <div id="outer"><span id="in">needle</span></div>
+          <fieldset id="fs"><legend>Shipping</legend><input></fieldset>
+          <details id="det"><summary>More</summary></details>
+          <select id="sel"><option>Large</option></select>
+        \``,
+      );
+      expect((await nodesOn(own, selectorNode('text=Cancel'))).map((n) => n.name)).toEqual(['Cancel']);
+      expect((await nodesOn(own, selectorNode('role=button[name="Cancel"]'))).map((n) => n.name)).toEqual(['Cancel']);
+      expect((await nodesOn(own, selectorNode('role=button[name="cancel"]'))).map((n) => n.name)).toEqual([]);
+      expect((await nodesOn(own, selectorNode('role=button[name="cancel" i]'))).map((n) => n.name)).toEqual(['Cancel']);
+      expect((await nodesOn(own, selectorNode('role=button[name="Open"]'))).map((n) => n.name)).toEqual(['Open']);
+      expect((await nodesOn(own, selectorNode('role=group[name="Shipping"]'))).length).toBe(1);
+      expect((await nodesOn(own, selectorNode('role=group'))).length).toBe(2);
+      expect((await nodesOn(own, selectorNode('role=option'))).length).toBe(1);
+      expect((await nodesOn(own, selectorNode('button:has-text("Cancel")'))).map((n) => n.name)).toEqual(['Cancel']);
       expect((await nodesOn(own, selectorNode('button:text("Cancel")'))).map((n) => n.name)).toEqual(['Cancel']);
-      expect((await nodesOn(own, selectorNode('button:visible'))).map((n) => n.name)).toEqual(['Save', 'Cancel']);
-      expect((await nodesOn(own, selectorNode(':nth-match(button:visible, 2)'))).map((n) => n.name)).toEqual(['Cancel']);
+      expect((await nodesOn(own, selectorNode('button:visible'))).map((n) => n.name)).toEqual(['Save draft', 'Save disabled', 'Cancel', 'Open']);
+      expect((await nodesOn(own, selectorNode('button:not(:visible)'))).length).toBe(1);
+      expect((await nodesOn(own, selectorNode(':nth-match(button:visible, 3)'))).map((n) => n.name)).toEqual(['Cancel']);
+      expect((await nodesOn(own, selectorNode('#save:has(:text("draft"))'))).length).toBe(1);
+      expect((await nodesOn(own, selectorNode('#outer:has(span:has-text("needle"))'))).length).toBe(1);
+      expect((await nodesOn(own, selectorNode('#outer >> > span'))).length).toBe(1);
+      expect((await nodesOn(own, selectorNode(':text-matches("needle")'))).length).toBe(1);
+      expect((await nodesOn(own, selectorNode(':text-is("Hello")'))).length).toBe(1);
+      expect((await nodesOn(own, selectorNode('text="Hello"'))).length).toBe(1);
+      expect((await nodesOn(own, selectorNode('p >> text=again'))).length).toBe(1);
+      expect((await nodesOn(own, selectorNode('p >> text=World'))).length).toBe(2);
     } finally {
       await own.close();
     }

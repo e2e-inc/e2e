@@ -1278,6 +1278,30 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     }
     return out;
   };
+  const immediateTextsOf = (el: Element): string[] => {
+    if (skipForText(el)) return [];
+    if (el instanceof HTMLInputElement && (el.type === 'submit' || el.type === 'button' || el.type === 'reset')) {
+      return [el.value];
+    }
+    const runs: string[] = [];
+    let current = '';
+    const flush = (): void => {
+      if (current !== '') {
+        runs.push(current);
+        current = '';
+      }
+    };
+    const walkImmediate = (parent: Node): void => {
+      for (let child = parent.firstChild; child !== null; child = child.nextSibling) {
+        if (child.nodeType === 3) current += child.nodeValue ?? '';
+        else if (child.nodeType === 1) flush();
+      }
+      flush();
+    };
+    walkImmediate(el);
+    if (el.shadowRoot !== null) walkImmediate(el.shadowRoot);
+    return runs;
+  };
   const makeTextTest = (raw: string, mode: 'engine' | 'has-text' | 'text' | 'text-is' | 'text-matches'): ((el: Element) => boolean) => {
     const trimmed = raw.trim();
     if (mode === 'text-matches') {
@@ -1308,7 +1332,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const exact = mode === 'text-is' || (mode === 'engine' && quoted);
     if (exact) {
       const needle = normalizeText(value);
-      return (el) => !skipForText(el) && normalizeText(textOf(el)) === needle;
+      return (el) => {
+        if (skipForText(el)) return false;
+        const immediate = immediateTextsOf(el);
+        if (needle === '' && immediate.length === 0) return true;
+        if (immediate.some((run) => normalizeText(run) === needle)) return true;
+        return normalizeText(textOf(el)) === needle;
+      };
     }
     const needle = normalizeText(value).toLowerCase();
     return (el) => !skipForText(el) && normalizeText(textOf(el)).toLowerCase().includes(needle);
@@ -1324,9 +1354,34 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     }
     return false;
   };
+  const hasPwPseudo = (text: string): boolean => /:(?:visible(?![a-zA-Z0-9_-])|(?:has-text|text-is|text-matches|text|nth-match)\()/.test(text);
   type PwPseudo =
     | { readonly kind: 'visible' }
-    | { readonly kind: 'has-text' | 'text' | 'text-is' | 'text-matches'; readonly test: (el: Element) => boolean };
+    | { readonly kind: 'has-text' | 'text' | 'text-is' | 'text-matches'; readonly test: (el: Element) => boolean }
+    | { readonly kind: 'has' | 'not' | 'is'; readonly arg: string };
+  const readBalancedParen = (source: string, openIndex: number): number => {
+    let cursor = openIndex + 1;
+    let innerDepth = 1;
+    let innerQuote = '';
+    while (cursor < source.length && innerDepth > 0) {
+      const c = source[cursor]!;
+      if (c === '\\') {
+        cursor += 2;
+        continue;
+      }
+      if (innerQuote !== '') {
+        if (c === innerQuote) innerQuote = '';
+      } else if (c === '"' || c === "'") {
+        innerQuote = c;
+      } else if (c === '(') {
+        innerDepth += 1;
+      } else if (c === ')') {
+        innerDepth -= 1;
+      }
+      cursor += 1;
+    }
+    return innerDepth === 0 ? cursor : -1;
+  };
   const parseCompound = (compound: string): { readonly css: string; readonly pseudos: readonly PwPseudo[] } => {
     let cssText = '';
     const pseudos: PwPseudo[] = [];
@@ -1365,39 +1420,34 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           index += 7;
           continue;
         }
-        const fnMatch = /^:(has-text|text-is|text-matches|text)\(/.exec(compound.slice(index));
+        const fnMatch = /^:(has-text|text-is|text-matches|text|has|not|is|where)\(/.exec(compound.slice(index));
         if (fnMatch !== null) {
-          const kind = fnMatch[1] as 'has-text' | 'text' | 'text-is' | 'text-matches';
-          let cursor = index + fnMatch[0].length;
-          let innerDepth = 1;
-          let innerQuote = '';
-          while (cursor < compound.length && innerDepth > 0) {
-            const c = compound[cursor]!;
-            if (c === '\\') {
-              cursor += 2;
-              continue;
-            }
-            if (innerQuote !== '') {
-              if (c === innerQuote) innerQuote = '';
-            } else if (c === '"' || c === "'") {
-              innerQuote = c;
-            } else if (c === '(') {
-              innerDepth += 1;
-            } else if (c === ')') {
-              innerDepth -= 1;
-            }
-            cursor += 1;
+          const kind = fnMatch[1] as 'has-text' | 'text' | 'text-is' | 'text-matches' | 'has' | 'not' | 'is' | 'where';
+          const end = readBalancedParen(compound, index + fnMatch[0].length - 1);
+          if (end === -1) throw new Error(`Unterminated :${kind}() in selector ${JSON.stringify(compound)}`);
+          const arg = compound.slice(index + fnMatch[0].length, end - 1);
+          if (kind === 'has-text' || kind === 'text' || kind === 'text-is' || kind === 'text-matches') {
+            pseudos.push({ kind, test: makeTextTest(arg, kind) });
+            index = end - 1;
+            continue;
           }
-          if (innerDepth !== 0) throw new Error(`Unterminated :${kind}() in selector ${JSON.stringify(compound)}`);
-          const arg = compound.slice(index + fnMatch[0].length, cursor - 1);
-          pseudos.push({ kind, test: makeTextTest(arg, kind) });
-          index = cursor - 1;
-          continue;
+          if (hasPwPseudo(arg)) {
+            pseudos.push({ kind: kind === 'where' ? 'is' : kind, arg });
+            index = end - 1;
+            continue;
+          }
         }
       }
       cssText += char;
     }
     return { css: cssText.trim() === '' ? '*' : cssText, pseudos };
+  };
+  const matchesSelectorList = (element: Element, listText: string, scope: Element | null): boolean => {
+    const items = split(listText, (index) => (listText[index] === ',' ? 1 : 0)).map((item) => {
+      const raw = complex(item.trim());
+      return { compounds: raw.compounds.map(parseCompound), combinators: raw.combinators };
+    });
+    return items.some(({ compounds, combinators }) => matchesFrom(element, compounds, combinators, compounds.length - 1, scope, null, true));
   };
   /** One compound against one element; `:scope` is the element searched from, as a scoped query reads it. */
   const matchesCompound = (element: Element, parsed: { readonly css: string; readonly pseudos: readonly PwPseudo[] }, scope: Element | null): boolean => {
@@ -1409,10 +1459,16 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     for (const pseudo of pseudos) {
       if (pseudo.kind === 'visible') {
         if (!isVisible(element)) return false;
-      } else if (pseudo.kind === 'text') {
+      } else if (pseudo.kind === 'text' || pseudo.kind === 'text-is' || pseudo.kind === 'text-matches') {
         if (!pseudo.test(element) || hasMatchingDescendant(element, pseudo.test)) return false;
-      } else if (!pseudo.test(element)) {
-        return false;
+      } else if (pseudo.kind === 'has-text') {
+        if (!pseudo.test(element)) return false;
+      } else if (pseudo.kind === 'has') {
+        if (css(element, pseudo.arg).length === 0) return false;
+      } else if (pseudo.kind === 'not') {
+        if (matchesSelectorList(element, pseudo.arg, scope)) return false;
+      } else if (pseudo.kind === 'is') {
+        if (!matchesSelectorList(element, pseudo.arg, scope)) return false;
       }
     }
     return true;
@@ -1491,24 +1547,36 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         return picked === undefined ? [] : [picked];
       }
     }
+    let hasLeadingSiblingCombinator = false;
     const items = split(text, (index) => (text[index] === ',' ? 1 : 0)).map((item) => {
-      const trimmedItem = item.trim();
+      let trimmedItem = item.trim();
       if (trimmedItem === '') throw new Error(`Invalid selector ${JSON.stringify(text)}`);
+      if (/^[>+~]/.test(trimmedItem)) {
+        if (trimmedItem[0] === '+' || trimmedItem[0] === '~') hasLeadingSiblingCombinator = true;
+        trimmedItem = `:scope ${trimmedItem}`;
+      }
       const raw = complex(trimmedItem);
       const compounds = raw.compounds.map(parseCompound);
       for (const parsed of compounds) {
         // Validate the native CSS portion through the browser's own parser.
         document.createDocumentFragment().querySelector(parsed.css.replaceAll(':scope', ':is(*)'));
       }
-      return { compounds, combinators: raw.combinators };
+      return { compounds, combinators: raw.combinators, scoped: trimmedItem.includes(':scope') };
     });
-    const scoped = text.includes(':scope');
+    const scoped = items.some((item) => item.scoped);
     const isElementScope = scope.nodeType === 1;
     const from = isElementScope ? (scope as Element) : ((scope as Partial<Document>).documentElement ?? null);
     // Playwright climbs from `:scope` through a shadow root's host, which a closed root does not give back: nothing matches there.
     if (scoped && from !== null && from.getRootNode().nodeType === 11 && (from.getRootNode() as ShadowRoot).mode === 'closed') return [];
     const limit = isElementScope ? (scope as Element) : null;
-    const candidates = scoped && isElementScope ? [scope as Element, ...deep(scope)] : deep(scope);
+    const candidates: Element[] = [];
+    if (scoped && isElementScope) candidates.push(scope as Element);
+    candidates.push(...deep(scope));
+    if (hasLeadingSiblingCombinator && isElementScope) {
+      for (let sibling = (scope as Element).nextElementSibling; sibling !== null; sibling = sibling.nextElementSibling) {
+        candidates.push(sibling, ...deep(sibling));
+      }
+    }
     const hasPseudo = items.some((item) => item.compounds.some((c) => c.pseudos.length > 0));
     // Without a combinator, `:scope`, or Playwright pseudo-classes, a selector matches an element alone.
     if (!scoped && !hasPseudo && items.every((item) => item.combinators.length === 0)) return candidates.filter((element) => element.matches(text));
@@ -1516,7 +1584,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   };
   const queryText = (scope: QueryRoot, body: string): Element[] => {
     const test = makeTextTest(body, 'engine');
-    return deep(scope).filter((element) => test(element) && !hasMatchingDescendant(element, test));
+    const candidates = scope.nodeType === 1 ? [scope as Element, ...deep(scope)] : deep(scope);
+    return candidates.filter((element) => test(element) && !hasMatchingDescendant(element, test));
   };
   const queryRole = (scope: QueryRoot, body: string): Element[] => {
     const trimmed = body.trim();
@@ -1559,7 +1628,14 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           }
           if (cursor >= trimmed.length) throw new Error(`Unterminated string in role selector ${JSON.stringify(body)}`);
           cursor += 1;
-          while (cursor < trimmed.length && (trimmed[cursor] === 'i' || trimmed[cursor] === 's' || trimmed[cursor] === 'I' || trimmed[cursor] === 'S')) cursor += 1;
+          // Allow optional whitespace before an i/s flag (`[name="Save" i]` or `[name="Save"i]`).
+          const afterQuote = cursor;
+          while (cursor < trimmed.length && /\s/.test(trimmed[cursor]!)) cursor += 1;
+          if (cursor < trimmed.length && (trimmed[cursor] === 'i' || trimmed[cursor] === 's' || trimmed[cursor] === 'I' || trimmed[cursor] === 'S')) {
+            cursor += 1;
+          } else {
+            cursor = afterQuote;
+          }
         } else if (trimmed[cursor] === '/') {
           cursor += 1;
           let inClass = false;
@@ -1602,12 +1678,15 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           } else {
             let flag = '';
             let val = rawVal;
-            if ((val.startsWith('"') || val.startsWith("'")) && /[isIS]$/.test(val)) {
-              flag = val.slice(-1).toLowerCase();
-              val = val.slice(0, -1);
+            const flagMatch = /^((?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'))\s*([isIS])?$/.exec(val);
+            const quoted = flagMatch !== null;
+            if (flagMatch !== null) {
+              val = flagMatch[1]!;
+              flag = (flagMatch[2] ?? '').toLowerCase();
             }
-            const text = (val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")) ? unquote(val) : val;
-            if (flag === 's') {
+            const text = quoted ? unquote(val) : val;
+            // In Playwright role selectors, quoted names default to exact case-sensitive unless `i` is specified.
+            if (flag === 's' || (quoted && flag !== 'i')) {
               const needle = normalizeText(text);
               nameTest = (name) => normalizeText(name) === needle;
             } else {
@@ -1651,7 +1730,6 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const tag = el.tagName.toLowerCase();
       switch (tag) {
         case 'button':
-        case 'summary':
           return 'button';
         case 'a':
         case 'area':
@@ -1673,6 +1751,14 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           return el.hasAttribute('multiple') || (el as HTMLSelectElement).size > 1 ? 'listbox' : 'combobox';
         case 'option':
           return 'option';
+        case 'fieldset':
+        case 'details':
+        case 'optgroup':
+          return 'group';
+        case 'figure':
+          return 'figure';
+        case 'meter':
+          return 'meter';
         case 'h1':
         case 'h2':
         case 'h3':
@@ -1706,6 +1792,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           return 'article';
         case 'table':
           return 'table';
+        case 'thead':
+        case 'tbody':
+        case 'tfoot':
+          return 'rowgroup';
         case 'tr':
           return 'row';
         case 'td':
@@ -1728,6 +1818,52 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       'button', 'cell', 'checkbox', 'columnheader', 'gridcell', 'heading', 'link', 'menuitem',
       'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'row', 'rowheader', 'switch', 'tab', 'tooltip', 'treeitem',
     ]);
+    const isAriaHidden = (el: Element): boolean => {
+      for (let at: Element | null = el; at !== null; at = parentOf(at)) {
+        if (at.getAttribute('aria-hidden')?.toLowerCase() === 'true') return true;
+      }
+      if (el instanceof HTMLOptionElement || el instanceof HTMLOptGroupElement) {
+        if (el.hidden) return true;
+        const ownStyle = getComputedStyle(el);
+        if (ownStyle.display === 'none' || ownStyle.visibility === 'hidden') return true;
+        const select = el.closest('select');
+        return select !== null ? !select.checkVisibility({ visibilityProperty: true }) : !el.checkVisibility({ visibilityProperty: true });
+      }
+      return !el.checkVisibility({ visibilityProperty: true });
+    };
+    const accTextOf = (el: Element): string => {
+      if (skipForText(el)) return '';
+      const ariaLabel = el.getAttribute('aria-label');
+      if (ariaLabel !== null && ariaLabel.trim() !== '') return normalizeText(ariaLabel);
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'img' || (el instanceof HTMLInputElement && el.type === 'image')) {
+        return normalizeText(el.getAttribute('alt') ?? el.getAttribute('title') ?? '');
+      }
+      if (tag === 'svg') {
+        for (let child = el.firstElementChild; child !== null; child = child.nextElementSibling) {
+          if (child.tagName.toLowerCase() === 'title') return normalizeText(child.textContent ?? '');
+        }
+      }
+      const parts: string[] = [];
+      const walkAcc = (parent: Node): void => {
+        for (let child = parent.firstChild; child !== null; child = child.nextSibling) {
+          if (child.nodeType === 3) {
+            const v = child.nodeValue ?? '';
+            if (v !== '') parts.push(v);
+          } else if (child.nodeType === 1) {
+            const childEl = child as Element;
+            if (childEl.getAttribute('aria-hidden')?.toLowerCase() === 'true') continue;
+            const childStyle = getComputedStyle(childEl);
+            if (childStyle.display === 'none' || childStyle.visibility === 'hidden') continue;
+            const sub = accTextOf(childEl);
+            if (sub !== '') parts.push(sub);
+          }
+        }
+      };
+      walkAcc(el);
+      if (el.shadowRoot !== null) walkAcc(el.shadowRoot);
+      return normalizeText(parts.join(' '));
+    };
     const nameOf = (el: Element, role: string): string => {
       const labelledBy = el.getAttribute('aria-labelledby');
       if (labelledBy) {
@@ -1737,7 +1873,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           .split(/\s+/)
           .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : el.ownerDocument.getElementById(id)))
           .filter((node): node is Element => node !== null)
-          .map((node) => normalizeText(textOf(node)))
+          .map((node) => accTextOf(node))
           .filter(Boolean);
         if (parts.length > 0) return parts.join(' ');
       }
@@ -1745,8 +1881,19 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (ariaLabel !== null && ariaLabel.trim() !== '') return normalizeText(ariaLabel);
       const labels = (el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels;
       if (labels && labels.length > 0) {
-        const joined = Array.from(labels).map((label) => normalizeText(textOf(label))).filter(Boolean).join(' ');
+        const joined = Array.from(labels).map((label) => accTextOf(label)).filter(Boolean).join(' ');
         if (joined !== '') return joined;
+      }
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'fieldset' || tag === 'figure' || tag === 'table') {
+        const namingTag = tag === 'fieldset' ? 'legend' : tag === 'figure' ? 'figcaption' : 'caption';
+        for (let child = el.firstElementChild; child !== null; child = child.nextElementSibling) {
+          if (child.tagName.toLowerCase() === namingTag) {
+            const caption = accTextOf(child);
+            if (caption !== '') return caption;
+            break;
+          }
+        }
       }
       const alt = el.getAttribute('alt');
       if (alt !== null && alt.trim() !== '') return normalizeText(alt);
@@ -1756,19 +1903,12 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         if (el.type === 'reset') return 'Reset';
       }
       if (contentRoles.has(role)) {
-        const text = normalizeText(textOf(el));
+        const text = accTextOf(el);
         if (text !== '') return text;
       }
       const title = el.getAttribute('title');
       if (title !== null && title.trim() !== '') return normalizeText(title);
       return '';
-    };
-    const isAriaHidden = (el: Element): boolean => {
-      if (!el.checkVisibility({ visibilityProperty: true })) return true;
-      for (let at: Element | null = el; at !== null; at = parentOf(at)) {
-        if (at.getAttribute('aria-hidden')?.toLowerCase() === 'true') return true;
-      }
-      return false;
     };
     const isDisabledEl = (el: Element): boolean => {
       if (el.hasAttribute('disabled') || el.matches(':disabled')) return true;
