@@ -637,6 +637,8 @@ describe('Android coordinates', () => {
     h.fake.respond('capture.snapshot', () =>
       screen(width, height, density, [{ ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.EditText', label: 'Password', password: true, rect: dp(rect, density) }]),
     );
+  /** The image pixels per viewport unit core reads off an observation's pixels: the engine's scale, else the image's width over the viewport's. */
+  const resolvedScale = ({ pixels, viewport }: EngineSnapshot) => pixels!.scale ?? decodePng(pixels!.data).width / viewport.width;
   /** The RGB of the pixel at column `x`, row `y` of a decoded image. */
   const pixelAt = (image: ReturnType<typeof decodePng>, x: number, y: number) =>
     [...image.pixels.subarray((y * image.width + x) * image.channels, (y * image.width + x) * image.channels + 3)];
@@ -672,8 +674,22 @@ describe('Android coordinates', () => {
     expect(pixelAt(decoded, 540, 2249)).toEqual([0, 0, 0]);
     expect(pixelAt(decoded, 540, 2090)).toEqual([255, 255, 255]);
     expect(pixelAt(decoded, 540, 2260)).toEqual([255, 255, 255]);
-    const scale = decoded.width / snapshot.pixels!.logicalWidth!;
+    const scale = resolvedScale(snapshot);
+    expect(scale).toBe(2.625);
     expect({ width: Math.round(decoded.width / scale), height: Math.round(decoded.height / scale) }).toEqual({ width: 411, height: 914 });
+  });
+
+  it('reads a landscape screenshot at the display density when the window beside a side navigation bar is narrower than the image', async () => {
+    const h = harness({ platform: 'android' });
+    // The 2400x1080 display in landscape, with a 126 pixel navigation bar on the right that the window leaves out.
+    screenshotOf(h, 2400, 1080);
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', () => screen(2274, 1080, 2.625, []));
+
+    const snapshot = await h.handle.observe!({ pixels: true }, operation());
+
+    expect(snapshot.viewport).toEqual({ width: 866, height: 411 });
+    expect(resolvedScale(snapshot)).toBe(2.625);
   });
 
   it('masks an app screenshot using that capture\'s viewport after the screen gets shorter', async () => {
@@ -777,7 +793,7 @@ describe('Android coordinates', () => {
     const written = decodePng(new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer()));
 
     expect(snapshot.viewport).toEqual({ width: 800, height: 1600 });
-    expect(decodePng(snapshot.pixels!.data).width / snapshot.pixels!.logicalWidth!).toBe(1);
+    expect(resolvedScale(snapshot)).toBe(1);
     expect(named(snapshot.root, 'Password').rect).toEqual({ x: 0, y: 600, width: 800, height: 80 });
     for (const image of [decodePng(snapshot.pixels!.data), written]) {
       expect(pixelAt(image, 400, 600)).toEqual([0, 0, 0]);
@@ -809,7 +825,7 @@ describe('Android coordinates', () => {
     expect(named(snapshot.root, 'Pad').rect).toEqual({ x: 105, y: 1050, width: 630, height: 263 });
     expect(snapshot.maskedRegionCount).toBe(1);
     const decoded = decodePng(snapshot.pixels!.data);
-    expect([decoded.width, decoded.height, decoded.width / snapshot.pixels!.logicalWidth!]).toEqual([1080, 2400, 1]);
+    expect([decoded.width, decoded.height, resolvedScale(snapshot)]).toEqual([1080, 2400, 1]);
     expect(pixelAt(decoded, 540, 2100)).toEqual([0, 0, 0]);
     expect(pixelAt(decoded, 540, 2249)).toEqual([0, 0, 0]);
     expect(pixelAt(decoded, 540, 2090)).toEqual([255, 255, 255]);

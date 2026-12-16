@@ -2622,10 +2622,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (operation.signal.aborted) throw new EngineError('CANCELLED', 'screenshot cancelled', { retryable: false });
     if (redacted === undefined) return undefined;
     if (redacted === 'size-mismatch') return { masked: 0 };
-    // The observation reports the Android viewport in whole dp, so the image
-    // spans the fractional width agent-device read, not the rounded one.
+    // An Android capture labelled with its unit is at the density agent-device
+    // divided by, whatever the viewport measures: a window beside a side
+    // navigation bar is narrower than the whole-display image.
     return {
-      pixels: { data: redacted.data, mediaType: 'image/png', ...(this.options.platform === 'android' ? { logicalWidth: viewport.width } : {}) },
+      pixels: { data: redacted.data, mediaType: 'image/png', ...(projected.density === undefined ? {} : { scale: projected.density }) },
       masked: redacted.masked,
     };
   }
