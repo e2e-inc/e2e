@@ -101,14 +101,17 @@ export class SuiteHooks implements SuiteHookRunner {
    * Tears the worker fixtures down, last set up first, each within its own
    * cleanup budget. A failed teardown is a run error.
    */
-  async tearDownWorkerFixtures(report: (error: RunError) => void = (error) => this.context.runErrors.push(error)): Promise<void> {
+  async tearDownWorkerFixtures(report?: (error: RunError) => void | Promise<void>): Promise<void> {
     const { config, workerFixtures } = this.context;
     for (const teardown of workerFixtures.close()) {
       try {
         const label = `fixture "${teardown.name}" teardown`;
         await this.within(label, config.cleanupTimeout, { name: `a worker ${label}`, settable: false }, () => teardown.run());
       } catch (cause) {
-        report({ error: serializeError(classifyError(cause), { phase: 'cleanup', projectRoot: config.projectRoot }) });
+        const error = { error: serializeError(classifyError(cause), { phase: 'cleanup', projectRoot: config.projectRoot }) };
+        // The next teardown can block the loop before a queued failure reaches the runner.
+        if (report !== undefined) await report(error);
+        else this.context.runErrors.push(error);
       }
     }
   }

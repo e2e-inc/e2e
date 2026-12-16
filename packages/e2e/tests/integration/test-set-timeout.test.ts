@@ -250,6 +250,7 @@ test('example', () => {});
   it.each([
     ['blocks', 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300)', 'TEST_TIMEOUT'],
     ['throws', "throw new Error('release failed')", 'ERROR'],
+    ['throws with queued output', "process.stdout.write('x'.repeat(4 * 1024 * 1024)); throw new Error('release failed')", 'ERROR'],
   ])('reports a worker teardown that %s before a later teardown hangs', async (_name, release, code) => {
     const file = `import { test as base } from 'e2e';
 import { writeFileSync } from 'node:fs';

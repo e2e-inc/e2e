@@ -36,7 +36,7 @@ export interface TargetWorkerDeps extends Pick<TargetExecutorOptions,
 
 /** Transport callbacks a target worker needs. */
 export interface TargetWorkerHost {
-  emit(message: WorkerToMain): void;
+  emit(message: WorkerToMain): void | Promise<void>;
   /** Unrecoverable failure: the worker must be treated as dead afterwards. */
   fatal(cause: unknown): void;
   /** Graceful end of life, after engine disposal. */

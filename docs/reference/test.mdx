@@ -1260,8 +1260,8 @@ export const test = base.extend<{}, { database: Database }>({
 - Teardown runs when the worker ends, before the engine is disposed, last set
   up first. Each teardown has `cleanupTimeout`. One that throws is a run error
   in phase `cleanup`. The worker reports a failed or overdue teardown before
-  starting the next teardown. If the runner kills the worker while a teardown
-  blocks the event loop, that teardown may not report a result.
+  starting the next teardown. If the runner kills the worker before a teardown
+  finishes, that teardown may not report a result.
 - It sees worker fixtures only: `platform`, `services`, the worker fixtures
   of the `test` it extends, and the ones declared beside it. Naming a test
   fixture, such as `screen` or `context`, is `COLLECTION_ERROR`.

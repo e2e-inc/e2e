@@ -92,7 +92,7 @@ export interface ExecutionEvents {
    */
   onRunAbort?(error: RunError): void;
   /** Report a failed worker fixture before another teardown can stall shutdown. */
-  onWorkerFixtureError?(error: RunError): void;
+  onWorkerFixtureError?(error: RunError): void | Promise<void>;
 }
 
 /** Options for holding an attempt at steps and pauses. */

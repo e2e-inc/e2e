@@ -307,7 +307,8 @@ function main(): void {
       // shutdown-done) ships the entries accumulated since the previous one.
       const debug = new DebugTrace(message.bootstrap.debug);
       const aiTrace = message.bootstrap.aiTrace ? new AiTraceRecorder(processSecrets.redact) : undefined;
-      const emit = (outbound: WorkerToMain): void => {
+      const emit = (outbound: WorkerToMain): void | Promise<void> => {
+        if (outbound.type === 'cleanup-error') return send(outbound);
         // Output written without a final newline is still held; it leaves
         // before the message that starts the next pair (a serial member's
         // line must not land on the member after it), ends the test, the
