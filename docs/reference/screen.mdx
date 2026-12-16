@@ -615,13 +615,10 @@ await screen.tapAt({ x: '50%', y: '50%' });
   same unit as [`boundingBox()`](#boundingbox), or a percentage of the
   viewport from `'0%'` through `'100%'`, rounded to a whole unit (`'100%'`
   is the last one). The unit is CSS pixels on the web, points on iOS and
-  macOS, and density-independent pixels (dp) on Android by default. They may
-  mix: `{ x: '50%', y: 120 }`.
+  macOS, and density-independent pixels (dp) on Android by default (see
+  [`coordinates`](/reference/mobile#coordinates)). They may mix:
+  `{ x: '50%', y: 120 }`.
 - Nothing is resolved or waited for; the page decides what the tap lands on.
-  On Android in the default dp mode, a device that reports no display density
-  fails with `UNSUPPORTED_CAPABILITY` without sending input. Set
-  [`coordinates: 'px'`](/reference/mobile#coordinates) on `mobile()` to use
-  physical pixels instead.
 - Uses `config.actionTimeout`.
 - Prefer a locator when the tree lists the control, since a point moves with
   the layout. For a point inside a node, `tap({ position })` reads the node's
@@ -630,7 +627,7 @@ await screen.tapAt({ x: '50%', y: '50%' });
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | A negative or non-finite coordinate, or a string that is not a percentage from `'0%'` through `'100%'`. |
-| `UNSUPPORTED_CAPABILITY` | The engine does not list `tap` in its pointer actions, or an Android device reports no display density under the default `'dp'` [`coordinates`](/reference/mobile#coordinates) mode. |
+| `UNSUPPORTED_CAPABILITY` | The engine does not list `tap` in its pointer actions. |
 
 <Note>
 Only `screen` has `tapAt` and `doubleTapAt`. A locator and a frame don't:
@@ -658,7 +655,7 @@ await screen.doubleTapAt({ x: 120, y: 240 }, { timeout: 1_000 });
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | A negative or non-finite coordinate, a string that is not a percentage from `'0%'` through `'100%'`, or an unknown option. |
-| `UNSUPPORTED_CAPABILITY` | The engine does not list `doubleTap` in its pointer actions, or an Android device reports no display density under the default `'dp'` [`coordinates`](/reference/mobile#coordinates) mode. |
+| `UNSUPPORTED_CAPABILITY` | The engine does not list `doubleTap` in its pointer actions. |
 
 <Note>
 `doubleTapAt` is not scoped: on a locator it still double-taps a viewport point.
@@ -707,7 +704,7 @@ Uses `config.actionTimeout` and takes no `timeout` option.
 | --- | --- |
 | `ACTION_FAILED` | The gesture is rejected. |
 | `INVALID_ARGUMENT` | A mix of the two shapes, an out-of-range duration, a coordinate off the plane or not a percentage from `'0%'` through `'100%'`, or a `timeout` key. |
-| `UNSUPPORTED_CAPABILITY` | The engine does not list `swipe` in its actions (a direction) or `swipeTo` in its pointer actions (a path), or a `{ from, to }` path (or [`locator.swipe()`](#swipe)) runs on an Android device that reports no display density under the default `'dp'` [`coordinates`](/reference/mobile#coordinates) mode. |
+| `UNSUPPORTED_CAPABILITY` | The engine does not list `swipe` in its actions (a direction) or `swipeTo` in its pointer actions (a path). |
 
 #### `screen.scrollUntilVisible`
 
@@ -802,7 +799,7 @@ inside the page, call it on the list: [`scrollTo`](#scrollto).
 | --- | --- |
 | `INVALID_ARGUMENT` | An edge it does not know, or an option other than `timeout`. |
 | `ACTION_FAILED` | The edge was not reached before the timeout: `scrollTo('bottom') did not reach the edge within 30000ms (the content was still moving after 24 drags when the budget ran out)`. The parentheses hold the engine's reason. |
-| `UNSUPPORTED_CAPABILITY` | The engine does not list `scrollTo` in its actions, as the desktop engine does not, or an Android device reports no display density under the default `'dp'` [`coordinates`](/reference/mobile#coordinates) mode. |
+| `UNSUPPORTED_CAPABILITY` | The engine does not list `scrollTo` in its actions, as the desktop engine does not. |
 
 ### Screen reads
 
@@ -1080,7 +1077,7 @@ await screen.getByText('Shipping address').tap({ count: 3 });
 | `INVALID_ARGUMENT` | An unknown or repeated modifier, `modifiers` beside `position`, a `count` that is not a positive safe integer, or a `count` above 1 beside `position`. |
 | `UNSUPPORTED_CAPABILITY` | `modifiers` on an engine whose `actions` do not declare `modifiers`, the mobile engine among them; thrown before it acts. |
 | `UNSUPPORTED_CAPABILITY` | A `count` of 3 or more on an engine without the `multiTap` action, or above the engine's limit (200 on the mobile engine); thrown before it acts. |
-| `UNSUPPORTED_CAPABILITY` | `position` on an engine without the `tap` pointer action, or on an Android device that reports no display density under the default `'dp'` [`coordinates`](/reference/mobile#coordinates) mode. |
+| `UNSUPPORTED_CAPABILITY` | `position` on an engine without the `tap` pointer action. |
 | `ACTION_FAILED` | `position` on a node the browser engine cannot bring into view; its scroll waits for visibility. Other engines fail as they report it. |
 | `LOCATOR_NOT_FOUND` | `position` on a node that resolves but never shows a visible box within the timeout. |
 

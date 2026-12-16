@@ -235,29 +235,22 @@ mobile({ platform: 'android', coordinates: 'px' }); // default: 'dp'
 ```
 
 - `'dp'` is the default and uses density-independent pixels, matching points on
-  iOS. The agent-device daemon reads the device's display density and converts
-  coordinates, which needs agent-device 0.21.47 or newer.
+  iOS. It needs an agent-device daemon of 0.21.47 or newer. On an older daemon,
+  the Android target fails to start with a configuration
+  `UNSUPPORTED_CAPABILITY` naming the upgrade and `coordinates: 'px'`.
 - `'px'` keeps the same surfaces in physical pixels. Use it on Revyl Android
   (which reports no display density), on any other device or provider where
   reading display density fails, on remote or provider daemons older than
   agent-device 0.21.47, or while migrating an existing pixel-based suite.
-- Under `'dp'`, when a device or capture reports no display density, the
-  viewport, element boxes (`boundingBox()`), and observation pixel scale come
-  back in physical pixels. If the daemon cannot read display density on a
-  point request, the call fails with `UNSUPPORTED_CAPABILITY` before sending
-  input: `tapAt`, `doubleTapAt`, `swipe({ from, to })`,
+- Under `'dp'`, if a device reports no display density, snapshots, screenshots,
+  and reads such as `screen.viewport()` and `boundingBox()` fail with
+  `UNSUPPORTED_CAPABILITY` naming `coordinates: 'px'`. Point actions fail the
+  same way before sending input: `tapAt`, `doubleTapAt`, `swipe({ from, to })`,
   `locator.tap({ position })`, `locator.swipe()`, `scrollTo`, and fallback
   keyboard-dismiss drags. A custom device provider can pass
   `coordinateDensity` in its lease's `client` config, and agent-device uses
   it when its own density read fails. Otherwise, set `coordinates: 'px'` to
-  run those actions in physical pixels instead.
-- Under `'dp'`, a screenshot of a screen with a secure field must be the
-  viewport's width at the screen's density and at least its height, so an
-  image that includes a bottom navigation bar is still masked. The engine
-  withholds any other image, since it can't place the mask:
-  `expect(screen).toHaveScreenshot()` fails with `POLICY_DENIED` instead of
-  retrying until its timeout, the agent sees that e2e withheld the pixels,
-  and `screen.screenshot()` fails with `ENGINE_FAILURE`.
+  keep physical pixels instead.
 
 #### `settle`
 
@@ -807,10 +800,6 @@ await screen.keyboard.dismiss();
   first and vertical second.
 - Each drag starts at a point no control in the accessibility tree covers. A
   control the tree leaves out, such as pressable text, can still be hit.
-- When Android falls back to a drag under the default `'dp'`
-  [`coordinates`](#coordinates) mode, a device that reports no display density
-  fails with `UNSUPPORTED_CAPABILITY` before sending input. Set
-  `coordinates: 'px'` to run the drag in physical pixels instead.
 - When it fails, the message names the alternatives: the app's own Done or
   close control, or pressing Enter on the field.
 - It does nothing when no keyboard is shown.
@@ -818,7 +807,7 @@ await screen.keyboard.dismiss();
 | Throws | When |
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | Every point above the keyboard (in a scroll view, when the screen has one) is on a control, agent-device reports the keyboard up with no frame and no keyboard element on screen, or the keyboard outlives both drags. |
-| `UNSUPPORTED_CAPABILITY` | A fallback drag runs on an Android device that reports no display density under the default `'dp'` [`coordinates`](#coordinates) mode. |
+| `UNSUPPORTED_CAPABILITY` | An Android fallback drag runs without a display density (see [`coordinates`](#coordinates)). |
 
 <a id="iskeyboardshown" />
 #### `keyboard.isShown`

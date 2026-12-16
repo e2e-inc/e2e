@@ -15,3 +15,5 @@ Pass `coordinates: 'px'` to keep physical pixels, as Revyl Android and daemons o
 +   engine: mobile({ platform: 'android', coordinates: 'px' }),
   }]
 ```
+
+- **Custom `DeviceProvider`**: remove `coordinateUnit` from `lease.client` (`DeviceClientConfig` and startup now reject it on iOS and Android) and set `mobile({ platform: 'android', coordinates: 'px' })` instead. Built-in providers are unaffected.
