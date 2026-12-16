@@ -116,7 +116,7 @@ async function pollScreen(
         let last: ScreenSample | undefined;
         await pollReads({
           deadline,
-          reads: engine.reads(deadline),
+          reads: engine.judgedReads(deadline),
           signal: watched.signal,
           negated,
           evaluate: async (reads) => {

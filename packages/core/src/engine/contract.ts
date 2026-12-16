@@ -51,8 +51,9 @@ export interface EngineCall {
   /**
    * Remaining budget when the call starts, as a hint for APIs that take a
    * millisecond timeout. A waiting call's last locate or read can get more
-   * than its deadline leaves: as long as the slowest one it has seen. Always
-   * finite, at most 2147483647 ms.
+   * than its deadline leaves: as long as the slowest one it has seen. The
+   * first read of an assertion or `waitFor` can get 10 s before it has seen
+   * one. Always finite, at most 2147483647 ms.
    */
   readonly timeoutMs: number;
   /**

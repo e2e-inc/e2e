@@ -146,3 +146,31 @@ describe('a slow last read', () => {
     await expect(expectFixture(await slowScreen()).toBeVisible()).resolves.toBeUndefined();
   });
 });
+
+describe('a slow first read', () => {
+  /** A screen whose first read takes 1500 ms, bounded by its operation's budget, and each later read 10 ms; the banner is there from the start. */
+  async function slowFirstScreen() {
+    let reads = 0;
+    const { screen } = await screenOver({
+      locate: (expression, operation) => {
+        reads += 1;
+        return withTimeout(
+          sleep(reads === 1 ? 1_500 : 10).then(() => resolveExpression(expression, [banner])),
+          operation.timeoutMs,
+          () => new EngineError('OPERATION_TIMEOUT', 'locate timed out', { retryable: false }),
+        );
+      },
+      observe: () => snapshot([banner]),
+      timeoutMs: 1_000,
+    });
+    return screen.getByTestId('banner');
+  }
+
+  it('is judged by waitFor, though it outlasts the deadline', async () => {
+    await expect((await slowFirstScreen()).waitFor()).resolves.toBeUndefined();
+  });
+
+  it('is judged by an assertion, though it outlasts the deadline', async () => {
+    await expect(expectFixture(await slowFirstScreen()).toBeVisible()).resolves.toBeUndefined();
+  });
+});

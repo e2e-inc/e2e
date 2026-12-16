@@ -4,6 +4,7 @@ import {
   budgetText,
   checkStepTimeout,
   Deadline,
+  FIRST_READ_ALLOWANCE_MS,
   MAX_TIMER_MS,
   stepTimeout,
   POLL_INTERVAL_MS,
@@ -407,6 +408,60 @@ describe('pollCondition', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(promise).resolves.toBeUndefined();
     expect(timeouts).toEqual([350, 100]);
+  });
+
+  it('lets the first read of a window with an allowance run well past the deadline, up to the window cap, before any read has finished', async () => {
+    vi.useFakeTimers();
+    const cut = new EngineError('OPERATION_TIMEOUT', 'locate timed out', { retryable: false });
+    const slowFirst = (cap: Deadline, firstReadMs: number) => {
+      const deadline = new Deadline(5_000);
+      const timeouts: number[] = [];
+      const promise = pollReads({
+        deadline,
+        reads: new ReadWindow(deadline, cap, FIRST_READ_ALLOWANCE_MS),
+        signal: new AbortController().signal,
+        negated: false,
+        evaluate: (reads) =>
+          reads.read(async (timeoutMs) => {
+            timeouts.push(timeoutMs);
+            await withTimeout(sleep(firstReadMs), timeoutMs, () => cut);
+            return true;
+          }),
+        onTimeout: () => new Error('poll timed out'),
+      });
+      return { promise, timeouts };
+    };
+    // A 6 s first read on a 5 s wait is judged: it saw the condition hold.
+    const slow = slowFirst(new Deadline(60_000), 6_000);
+    // A first read that outlasts the allowance still fails with its own timeout.
+    const hung = slowFirst(new Deadline(60_000), 20_000);
+    const failed = expect(hung.promise).rejects.toBe(cut);
+    // The window cap, the running phase's deadline, still ends it first.
+    const capped = slowFirst(new Deadline(7_000), 8_000);
+    const cappedFailed = expect(capped.promise).rejects.toBe(cut);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(slow.promise).resolves.toBeUndefined();
+    await failed;
+    await cappedFailed;
+    expect(slow.timeouts).toEqual([15_000]);
+    expect(hung.timeouts).toEqual([15_000]);
+    expect(capped.timeouts).toEqual([7_000]);
+  });
+
+  it('gives only the longest finished read as extra time once a read has finished', async () => {
+    vi.useFakeTimers();
+    const deadline = new Deadline(100);
+    const reads = new ReadWindow(deadline, new Deadline(60_000), FIRST_READ_ALLOWANCE_MS);
+    expect(reads.timeoutMs()).toBe(10_100);
+    const fast = reads.read(() => sleep(20));
+    await vi.advanceTimersByTimeAsync(20);
+    await fast;
+    expect(reads.timeoutMs()).toBe(100);
+  });
+
+  it('gives a window without an allowance a first read that ends at the deadline', () => {
+    vi.useFakeTimers();
+    expect(new ReadWindow(new Deadline(100), new Deadline(60_000)).timeoutMs()).toBe(100);
   });
 
   it('shares the extra time past the deadline across the reads that run in it', async () => {

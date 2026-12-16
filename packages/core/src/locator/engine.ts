@@ -28,7 +28,7 @@ import { keyLabel, requireKey } from '../internal/keys.ts';
 import { isPixelPoint, resolveScreenPoint } from '../internal/geometry.ts';
 import { describeExpression, expressionHints, filterSpine } from './expression.ts';
 import { pinnedScreenHint } from './pinned-hint.ts';
-import { abortError, cancelledError, Deadline, MAX_TIMER_MS, pollDelay, pollReads, ReadWindow, sleep, StepDeadline, stepTimeout } from '../internal/time.ts';
+import { abortError, cancelledError, Deadline, FIRST_READ_ALLOWANCE_MS, MAX_TIMER_MS, pollDelay, pollReads, ReadWindow, sleep, StepDeadline, stepTimeout } from '../internal/time.ts';
 import { timestamp } from '../internal/ids.ts';
 import { obj } from '../internal/objects.ts';
 import { targetLabel } from '../cache/trace.ts';
@@ -234,6 +234,16 @@ export class LocatorEngine {
   /** The reads of one wait on `deadline`: the last may run past it, up to the running phase's deadline. */
   reads(deadline: Deadline): ReadWindow {
     return new ReadWindow(deadline, this.options.budget.deadline);
+  }
+
+  /**
+   * `reads` for a wait that judges what it reads, an assertion or `waitFor`:
+   * its first read may also run past the deadline while none has finished,
+   * since a late read can still pass it. An action's resolve uses `reads`: it
+   * sends nothing once its deadline has passed, so a late read cannot help it.
+   */
+  judgedReads(deadline: Deadline): ReadWindow {
+    return new ReadWindow(deadline, this.options.budget.deadline, FIRST_READ_ALLOWANCE_MS);
   }
 
   /**

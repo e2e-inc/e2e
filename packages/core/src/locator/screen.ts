@@ -791,7 +791,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
       await samples.record(engine, () =>
         pollReads({
           deadline,
-          reads: engine.reads(deadline),
+          reads: engine.judgedReads(deadline),
           signal: engine.signal,
           negated: false,
           evaluate: async (reads) => {

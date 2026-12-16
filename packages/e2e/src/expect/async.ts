@@ -196,7 +196,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
         engine.session.verify(engine.operationWithin(deadline), ({ signal }) =>
           pollReads({
             deadline,
-            reads: engine.reads(deadline),
+            reads: engine.judgedReads(deadline),
             signal,
             negated: this.negated,
             evaluate: async (reads) => {

@@ -86,7 +86,7 @@ export async function expectScreenshot(
   }
   await context.steps.run('assertion', api, label, async () => {
     const deadline = context.engine.deadline(call.timeout ?? context.engine.assertionTimeout);
-    const reads = context.engine.reads(deadline);
+    const reads = context.engine.judgedReads(deadline);
     const captureOnce = screenshotCapturer(context, { api, target: call.target, masks: call.masks, maskColor: call.maskColor }, reads);
     const capture = (): Promise<Capture> => captureOnce().catch((error: unknown) => {
       throw labelAmbiguous(error, message);

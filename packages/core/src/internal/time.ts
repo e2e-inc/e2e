@@ -142,27 +142,42 @@ export function pollDelay(elapsedMs: number): number {
 }
 
 /**
+ * How long past its deadline the first read of a wait that judges what it
+ * reads may run, in ms, while no read has finished and so none has shown how
+ * slow the engine is. A first read right after an app launch can take longer
+ * than a short assertion timeout, and the wait would otherwise fail having
+ * judged nothing.
+ */
+export const FIRST_READ_ALLOWANCE_MS = 10_000;
+
+/**
  * The reads of one wait. Each engine read runs until the wait's deadline
  * plus the longest read the wait has finished, capped by `cap` (the running
- * phase's deadline), so a slow last read still finishes. Reads past the
- * deadline share that extra time instead of each getting it again. Without
- * a cap, reads end at the deadline.
+ * phase's deadline), so a slow last read still finishes. Until a read has
+ * finished, the extra time is `firstReadAllowanceMs`, 0 unless given. Reads
+ * past the deadline share that extra time instead of each getting it again.
+ * Without a cap, reads end at the deadline.
  */
 export class ReadWindow {
   readonly deadline: Deadline;
   private readonly cap: Deadline;
   private slowestMs = 0;
+  private answered = false;
   private lastStartedWithMs = Number.POSITIVE_INFINITY;
 
-  constructor(deadline: Deadline, cap: Deadline = deadline) {
+  private readonly firstReadAllowanceMs: number;
+
+  constructor(deadline: Deadline, cap: Deadline = deadline, firstReadAllowanceMs = 0) {
     this.deadline = deadline;
     this.cap = cap;
+    this.firstReadAllowanceMs = firstReadAllowanceMs;
   }
 
   /** The budget for an engine read starting now, never under 1 ms. */
   timeoutMs(): number {
     const now = Date.now();
-    return Math.max(1, Math.min(this.cap.remaining(now), this.deadline.endsAt + this.slowestMs - now));
+    const extraMs = this.answered ? this.slowestMs : this.firstReadAllowanceMs;
+    return Math.max(1, Math.min(this.cap.remaining(now), this.deadline.endsAt + extraMs - now));
   }
 
   /** Marks a read starting now: the one `cutOff` judges until the next starts. */
@@ -170,12 +185,20 @@ export class ReadWindow {
     this.lastStartedWithMs = this.deadline.remaining(now);
   }
 
-  /** Runs one engine read on `timeoutMs()`, timing it when it answers. */
+  /** Runs one engine read on `timeoutMs()`, timing it when it returns. */
   async read<T>(call: (timeoutMs: number) => Promise<T>): Promise<T> {
     const startedAt = Date.now();
     this.starting(startedAt);
-    const value = await call(this.timeoutMs());
+    let value: T;
+    try {
+      value = await call(this.timeoutMs());
+    } catch (cause) {
+      // An engine that failed a read, retryably or not, is answering; only a read that ran out of time says nothing.
+      if (!isOperationTimeout(cause)) this.answered = true;
+      throw cause;
+    }
     this.slowestMs = Math.max(this.slowestMs, Date.now() - startedAt);
+    this.answered = true;
     return value;
   }
 

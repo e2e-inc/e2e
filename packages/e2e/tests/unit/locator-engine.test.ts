@@ -194,6 +194,13 @@ describe('LocatorEngine read retry contract', () => {
     expect(calls).toMatchObject({ resolve: 3, nodes: 1 });
   });
 
+  it('gives the first read of a judged wait 10 s past the deadline, and an action\'s resolve only the deadline', () => {
+    const { engine } = makeEngine({}, { actionTimeout: 1_000 });
+    const deadline = engine.deadline();
+    expect(engine.reads(deadline).timeoutMs()).toBe(1_000);
+    expect(engine.judgedReads(deadline).timeoutMs()).toBe(11_000);
+  });
+
   it('reads zero matches again at 20 and 50 ms, then every poll tick from the start', async () => {
     const { engine, resolveTimeouts } = makeEngine({ resolve: [() => [], () => [], () => [], () => [], () => [REF]] });
     await engine.resolveExactlyOne(EXPRESSION, engine.deadline());
