@@ -26,6 +26,7 @@ type Turn = 'running' | 'settled' | 'cut';
 const CUT_GRACE_MS = 2_000;
 const ALONGSIDE = ' // ran while the line above was still running; a test needs them in one Promise.all';
 const CALLBACK = ' // the function brings none of the variables run_code declared: declare the ones it uses';
+const FIRST_SCREEN_CLOSED = ' // the first screen closed; in a test take the new screen with context.waitForScreen() or context.screens()';
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 const BODY_READS: ReadonlySet<string> = new Set(['json', 'text', 'arrayBuffer', 'bytes']);
 type BodyRead = 'keep' | 'name' | undefined;
@@ -72,6 +73,15 @@ export class KeptFailure {
 }
 
 const insideFunction = new AsyncLocalStorage<true>();
+
+/** Tracks whether the currently running recorded line fell back from a closed first screen to the active screen. */
+const lineFallback = new AsyncLocalStorage<{ fellBack: boolean }>();
+
+/** Marks the currently running recorded line as having fallen back from a closed first screen to the active screen. */
+export function markFirstScreenFallback(): void {
+  const store = lineFallback.getStore();
+  if (store !== undefined) store.fellBack = true;
+}
 
 export class Recorder {
   private readonly slots = new Map<number, Outcome | Gap | undefined>();
@@ -235,9 +245,10 @@ export class Recorder {
     const chunk = reader !== undefined && (text.endsWith('.read') || text.endsWith('.next')) && this.reading.has(rootOf(text));
     if (chunk) this.unwritten(reader.stream, reader.text, reader.how);
     const unread = receiver instanceof Response && !receiver.bodyUsed;
+    const fallback = { fellBack: false };
     let returned: unknown;
     try {
-      returned = Reflect.apply(method as (...values: unknown[]) => unknown, receiver, args.map((arg, index) => this.real(arg, 0, requestOptions(index))));
+      returned = lineFallback.run(fallback, () => Reflect.apply(method as (...values: unknown[]) => unknown, receiver, args.map((arg, index) => this.real(arg, 0, requestOptions(index)))));
     } catch (cause) {
       if (recording) this.reserve({ source: `${called};`, error: classifyError(cause) });
       throw cause;
@@ -267,7 +278,7 @@ export class Recorder {
     if (branches !== undefined && receiver !== undefined) {
       const split = this.splits.get(receiver) ?? { pending: 0, calls: [], failedReads: [], lastRead: -1 };
       for (const branch of branches) if (branch !== null) this.splits.set(branch, split);
-      return this.resolved(returned, this.reserve(), `${called};`, '', text, args, logRead, undefined);
+      return this.resolved(returned, this.reserve(), `${called};`, '', text, args, logRead, undefined, fallback.fellBack);
     }
     if (!isPromiseLike(returned)) return this.given(returned, called);
     if (!recording) return Promise.resolve(returned).then((value) => this.given(value, called));
@@ -285,7 +296,7 @@ export class Recorder {
     const branch = cancellation === undefined ? consumed ?? upload : stream;
     const split = branch === undefined ? undefined : this.splits.get(branch);
     const target = cancellation !== undefined && reader !== undefined ? this.readerCancel(reader, text, cancellation) : text;
-    return this.line(spelled(true, target), returned, text, args, alongside ? ALONGSIDE : '', logRead, bodyRead, split, cancellation, this.textOf(body));
+    return this.line(spelled(true, target), returned, text, args, alongside ? ALONGSIDE : '', logRead, bodyRead, split, cancellation, this.textOf(body), fallback);
   }
 
   private consuming(branch: object): boolean {
@@ -326,7 +337,7 @@ export class Recorder {
     return this.track(line, (cause) => this.slots.set(slot, { source, error: classifyError(cause) }));
   }
 
-  private line(called: string, returned: PromiseLike<unknown>, text: string, args: readonly unknown[], note: string, logRead: boolean, bodyRead: BodyRead, split: Split | undefined, cancellation: Cancellation | undefined, upload: string | undefined): Promise<unknown> {
+  private line(called: string, returned: PromiseLike<unknown>, text: string, args: readonly unknown[], note: string, logRead: boolean, bodyRead: BodyRead, split: Split | undefined, cancellation: Cancellation | undefined, upload: string | undefined, fallback: { readonly fellBack: boolean }): Promise<unknown> {
     const slot = this.reserve();
     const source = `await ${called};`;
     if (split !== undefined) {
@@ -345,7 +356,7 @@ export class Recorder {
           this.slots.set(slot, { source: source + note, read: false, value: undefined });
           resolve(value);
         } else {
-          resolve(this.resolved(value, slot, source, note, text, args, logRead, bodyRead));
+          resolve(this.resolved(value, slot, source, note, text, args, logRead, bodyRead, fallback.fellBack));
         }
       }, reject);
     });
@@ -412,8 +423,9 @@ export class Recorder {
     return sent.line;
   }
 
-  private resolved(value: unknown, slot: number, source: string, alongside: string, text: string, args: readonly unknown[], logRead: boolean, bodyRead: BodyRead): unknown {
+  private resolved(value: unknown, slot: number, source: string, alongside: string, text: string, args: readonly unknown[], logRead: boolean, bodyRead: BodyRead, fellBack: boolean): unknown {
     let note = alongside;
+    if (fellBack) note = `${FIRST_SCREEN_CLOSED}${note}`;
     if (this.functions.some((code) => !this.sentAsText.has(code) && source.includes(Function.prototype.toString.call(code)))) note = `${CALLBACK}${note}`;
     if (isData(value, 0)) {
       const read =

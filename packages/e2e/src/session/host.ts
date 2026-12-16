@@ -36,7 +36,7 @@ import {
   type SessionClose,
   type SessionInfo,
 } from './info.ts';
-import { runCodeApi } from '../session-tools/run-code.ts';
+import { runCodeApi, runCodeSession, type RunCodeSession } from '../session-tools/run-code.ts';
 import { actionResult, catalogLine, catalogTool, toolSignature, errorResult, firstScreenLine, invokeTool, redactResult, sessionScreen, unavailableSessionTool, type McpToolCallExtra } from '../session-tools/tools.ts';
 import { validateOpenSessionOptions, type OpenSessionOptions } from './open-options.ts';
 
@@ -68,6 +68,7 @@ interface LiveSession {
   readonly commands: ReturnType<typeof openInteractiveSession>;
   readonly screen: ScreenPresenter;
   readonly catalog: SessionCatalog;
+  readonly runCode: RunCodeSession;
   readonly recorder: SessionRecorder | undefined;
   readonly opened: readonly string[];
   openedApp: boolean;
@@ -486,6 +487,8 @@ export class SessionHost {
       const recordFailure = (code: string, category: ErrorCategory): void => {
         if (liveRef !== undefined) liveRef.lastFailure = { code, category };
       };
+      // Another session's test or hook may have its turn while this code runs.
+      const runCode: RunCodeSession = { ...runCodeSession(attempt), outsideAttempt: true };
       const catalog = createSessionCatalog({
         gateway: this.hints.gateway,
         context: commands.context,
@@ -509,7 +512,7 @@ export class SessionHost {
         onRunCodeFailed: (code, cause) => {
           recordFailure(code, cause === undefined ? 'test' : classifyError(cause).category);
         },
-        runCode: { attempt: () => attempt, outsideAttempt: true },
+        runCode,
       });
       const now = new Date().toISOString();
       const live: LiveSession = {
@@ -525,6 +528,7 @@ export class SessionHost {
         commands,
         screen,
         catalog,
+        runCode,
         recorder,
         opened,
         openedApp,
@@ -701,7 +705,7 @@ export class SessionHost {
     );
     const runCode = live.catalog.tools['run_code'];
     if (runCode !== undefined) {
-      lines.push(`- ${toolSignature('run_code', runCode)}: JavaScript with loops, variables, and return values. Use it for most of the work: one call that reads, computes, acts, and asserts, in place of many single actions. A read's value shows in the result unless the code returns or logs. Its API:`, ...runCodeApi({ attempt: () => live.owner.automation }, this.hints.gateway).map((line) => `  ${line}`));
+      lines.push(`- ${toolSignature('run_code', runCode)}: JavaScript with loops, variables, and return values. Use it for most of the work: one call that reads, computes, acts, and asserts, in place of many single actions. A read's value shows in the result unless the code returns or logs. Its API:`, ...runCodeApi(live.runCode, this.hints.gateway).map((line) => `  ${line}`));
     }
     lines.push(
       `Node ids ("n42") come from the newest observation; an older id works only when exactly one node on the newest screen reads like its node. Every action prints the test line that repeats it. ${this.hints.closeWhenDone}`,

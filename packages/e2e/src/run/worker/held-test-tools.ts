@@ -16,6 +16,7 @@ import { outputLayout } from '../output.ts';
 import { sessionRecordings } from '@e2e-dev/core/lib/run/recordings';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import type { SessionCatalog } from '../../session-tools/catalog.ts';
+import { markFirstScreenFallback } from '../../session-tools/code-recorder.ts';
 import type { SessionRecorder } from '../../session-tools/recording.ts';
 import { sessionHints, type SessionGateway } from '../../session-tools/surface.ts';
 import { actionResult, catalogLine, catalogTool, describeToolDetail, errorResult, firstScreenLine, invokeTool, redactResult, sessionScreen, toolContract, unavailableSessionTool } from '../../session-tools/tools.ts';
@@ -401,7 +402,10 @@ export class HeldTestTools {
       const target = this.options.target;
       const runId = this.options.runId;
       const attemptId = this.attemptId;
-      const members = createEngineMembers({ config, target, session, steps, budget: statementBudget, runId, attemptId, artifacts });
+      const members = createEngineMembers(
+        { config, target, session, steps, budget: statementBudget, runId, attemptId, artifacts },
+        { followClosedFirstScreen: true, onFirstScreenFallback: markFirstScreenFallback },
+      );
       return {
         agentRuntime: { ...runtime, engine: members.engine, steps },
         budget: statementBudget,

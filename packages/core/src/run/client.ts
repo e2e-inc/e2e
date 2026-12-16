@@ -13,6 +13,7 @@ import { ConfigurationError, TestError } from '../internal/errors.ts';
 import { resolveSecretValue, sessionLedger } from './secrecy.ts';
 import { appLifecycle, createApp, type AppLifecycle } from './app.ts';
 import { engineStepFactory } from './engine-steps.ts';
+import { followClosedFirstScreen } from './first-screen-fallback.ts';
 import { lazily, pinnedEngine } from './screen-lifecycle.ts';
 import { createSessionContext, ownScreen, type OwnerlessContext, type ScreenExtender } from './context.ts';
 import type { AttemptBudget } from './budget.ts';
@@ -290,8 +291,17 @@ export interface EngineMembers {
   readonly app: App;
 }
 
-export function createEngineMembers(environment: EngineMemberEnvironment): EngineMembers {
-  const { engine, context, app } = clientSurface(environment);
+interface EngineMemberOptions {
+  readonly followClosedFirstScreen?: boolean | undefined;
+  readonly onFirstScreenFallback?: (() => void) | undefined;
+}
+
+export function createEngineMembers(environment: EngineMemberEnvironment, options?: EngineMemberOptions): EngineMembers {
+  const session =
+    options?.followClosedFirstScreen === true
+      ? followClosedFirstScreen(environment.session, { onFallback: options.onFirstScreenFallback })
+      : environment.session;
+  const { engine, context, app } = clientSurface({ ...environment, session });
   return { engine, context: context(), app: app() };
 }
 
