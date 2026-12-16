@@ -1336,8 +1336,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         if (skipForText(el)) return false;
         const immediate = immediateTextsOf(el);
         if (needle === '' && immediate.length === 0) return true;
-        if (immediate.some((run) => normalizeText(run) === needle)) return true;
-        return normalizeText(textOf(el)) === needle;
+        return immediate.some((run) => normalizeText(run) === needle);
       };
     }
     const needle = normalizeText(value).toLowerCase();
@@ -1547,12 +1546,12 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         return picked === undefined ? [] : [picked];
       }
     }
-    let hasLeadingSiblingCombinator = false;
     const items = split(text, (index) => (text[index] === ',' ? 1 : 0)).map((item) => {
       let trimmedItem = item.trim();
-      if (trimmedItem === '') throw new Error(`Invalid selector ${JSON.stringify(text)}`);
+      if (trimmedItem === '' || /[>+~]$/.test(trimmedItem)) throw new Error(`Invalid selector ${JSON.stringify(text)}`);
+      let leadingSibling = false;
       if (/^[>+~]/.test(trimmedItem)) {
-        if (trimmedItem[0] === '+' || trimmedItem[0] === '~') hasLeadingSiblingCombinator = true;
+        if (trimmedItem[0] === '+' || trimmedItem[0] === '~') leadingSibling = true;
         trimmedItem = `:scope ${trimmedItem}`;
       }
       const raw = complex(trimmedItem);
@@ -1561,7 +1560,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         // Validate the native CSS portion through the browser's own parser.
         document.createDocumentFragment().querySelector(parsed.css.replaceAll(':scope', ':is(*)'));
       }
-      return { compounds, combinators: raw.combinators, scoped: trimmedItem.includes(':scope') };
+      return { compounds, combinators: raw.combinators, scoped: trimmedItem.includes(':scope'), leadingSibling };
     });
     const scoped = items.some((item) => item.scoped);
     const isElementScope = scope.nodeType === 1;
@@ -1571,16 +1570,28 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const limit = isElementScope ? (scope as Element) : null;
     const candidates: Element[] = [];
     if (scoped && isElementScope) candidates.push(scope as Element);
-    candidates.push(...deep(scope));
-    if (hasLeadingSiblingCombinator && isElementScope) {
+    for (const el of deep(scope)) candidates.push(el);
+    const siblingCandidates = new Set<Element>();
+    if (isElementScope && items.some((item) => item.leadingSibling)) {
       for (let sibling = (scope as Element).nextElementSibling; sibling !== null; sibling = sibling.nextElementSibling) {
-        candidates.push(sibling, ...deep(sibling));
+        candidates.push(sibling);
+        siblingCandidates.add(sibling);
+        for (const el of deep(sibling)) {
+          candidates.push(el);
+          siblingCandidates.add(el);
+        }
       }
     }
     const hasPseudo = items.some((item) => item.compounds.some((c) => c.pseudos.length > 0));
     // Without a combinator, `:scope`, or Playwright pseudo-classes, a selector matches an element alone.
     if (!scoped && !hasPseudo && items.every((item) => item.combinators.length === 0)) return candidates.filter((element) => element.matches(text));
-    return candidates.filter((element) => items.some(({ compounds, combinators }) => matchesFrom(element, compounds, combinators, compounds.length - 1, from, limit, scoped)));
+    return candidates.filter((element) => {
+      const fromSibling = siblingCandidates.has(element);
+      return items.some((item) => {
+        if (fromSibling && !item.leadingSibling) return false;
+        return matchesFrom(element, item.compounds, item.combinators, item.compounds.length - 1, from, limit, item.scoped);
+      });
+    });
   };
   const queryText = (scope: QueryRoot, body: string): Element[] => {
     const test = makeTextTest(body, 'engine');
@@ -1685,8 +1696,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
               flag = (flagMatch[2] ?? '').toLowerCase();
             }
             const text = quoted ? unquote(val) : val;
-            // In Playwright role selectors, quoted names default to exact case-sensitive unless `i` is specified.
-            if (flag === 's' || (quoted && flag !== 'i')) {
+            // In Playwright raw role selectors, quoted names match exact text; `i` makes it case-insensitive without switching to substring matching.
+            if (flag === 'i') {
+              const needle = normalizeText(text).toLowerCase();
+              nameTest = quoted
+                ? (name) => normalizeText(name).toLowerCase() === needle
+                : (name) => normalizeText(name).toLowerCase().includes(needle);
+            } else if (flag === 's' || quoted) {
               const needle = normalizeText(text);
               nameTest = (name) => normalizeText(name) === needle;
             } else {
@@ -1743,6 +1759,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           if (t === 'number') return 'spinbutton';
           if (t === 'search') return el.hasAttribute('list') ? 'combobox' : 'searchbox';
           if (t === 'hidden') return null;
+          if (t === 'file') return 'button';
           return el.hasAttribute('list') ? 'combobox' : 'textbox';
         }
         case 'textarea':
@@ -1856,13 +1873,18 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             const childStyle = getComputedStyle(childEl);
             if (childStyle.display === 'none' || childStyle.visibility === 'hidden') continue;
             const sub = accTextOf(childEl);
-            if (sub !== '') parts.push(sub);
+            if (sub !== '') {
+              const inline = childStyle.display.startsWith('inline') || childStyle.display === 'contents';
+              if (!inline) parts.push(' ');
+              parts.push(sub);
+              if (!inline) parts.push(' ');
+            }
           }
         }
       };
       walkAcc(el);
       if (el.shadowRoot !== null) walkAcc(el.shadowRoot);
-      return normalizeText(parts.join(' '));
+      return normalizeText(parts.join(''));
     };
     const nameOf = (el: Element, role: string): string => {
       const labelledBy = el.getAttribute('aria-labelledby');
