@@ -92,8 +92,18 @@ const MIME: Record<string, string> = {
   '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 };
 
+/** Decodes inline `postData` or complete base64 `postDataEntries` (multipart FormData / Blob) as UTF-8 text. */
+function postDataOf(request: Protocol.Network.Request): string | undefined {
+  if (request.postData !== undefined) return request.postData;
+  const entries = request.postDataEntries;
+  if (entries === undefined || entries.length === 0 || !entries.every((entry) => entry.bytes !== undefined)) return undefined;
+  return Buffer.concat(entries.map((entry) => Buffer.from(entry.bytes!, 'base64'))).toString('utf8');
+}
+
 /** Converts a request to the public view before any route overrides apply. */
-function requestView({ url, method, headers, postData }: Protocol.Network.Request): WebRequest {
+function requestView(request: Protocol.Network.Request): WebRequest {
+  const { url, method, headers } = request;
+  const postData = postDataOf(request);
   return { url, method, headers: lowercaseNames(headers), ...(postData === undefined ? {} : { postData }) };
 }
 
@@ -373,7 +383,12 @@ export class CdpNetworkManager {
     const announce = (sent: InFlight, paused?: Interception) => {
       if (paused) {
         sent.interception = paused;
-        sent.request = { ...sent.request, headers: { ...sent.request.headers, ...paused.request.headers } };
+        const postData = sent.request.postData ?? paused.request.postData;
+        sent.request = {
+          ...sent.request,
+          headers: { ...sent.request.headers, ...paused.request.headers },
+          ...(postData === undefined ? {} : { postData }),
+        };
       }
       const waiting = sent.waiting;
       delete sent.waiting;
