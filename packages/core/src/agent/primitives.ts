@@ -703,7 +703,7 @@ async function typeIntoNode(
   value: string,
   label: string,
   replace?: boolean,
-  onKeyboardFallback?: () => void,
+  onKeyboardFallback?: (stage: 'unlisted' | 'dispatched') => void,
 ): Promise<ActionOutcome | undefined> {
   if (replace === false) {
     if (!context.target.verbs.has('typeText') || !context.target.verbs.has('tap')) {
@@ -713,7 +713,7 @@ async function typeIntoNode(
       );
     }
     await context.actions.tap(target);
-    onKeyboardFallback?.();
+    onKeyboardFallback?.('dispatched');
     await context.actions.typeText(value, { replace: false });
     const line = screen.listedLine(target.id);
     if (line !== undefined && !hasListedEditableValue(line)) {
@@ -727,7 +727,11 @@ async function typeIntoNode(
     target,
     value,
     context.target.verbs.has('typeText') && context.target.verbs.has('tap'),
-    onKeyboardFallback,
+    onKeyboardFallback === undefined
+      ? undefined
+      : (stage) => {
+          onKeyboardFallback(stage === 'before-tap' ? 'unlisted' : 'dispatched');
+        },
   );
   return result === 'keyboard' ? keyboardOutcome(label) : undefined;
 }
@@ -787,21 +791,32 @@ function createPointTools(
     verb: string,
     px: number,
     py: number,
-    action: (point: ViewportPoint, mark: (state: 'listed' | 'unlisted') => void) => Promise<string | ActionOutcome | void>,
+    action: (point: ViewportPoint, mark: (state: 'listed' | 'unlisted' | 'dispatched') => void) => Promise<string | ActionOutcome | void>,
   ): Promise<ScreenOutput | string> =>
     inOrder(() => {
       const point = pointOf(px, py, verb);
       if (typeof point === 'string') return Promise.resolve(point);
       let state: 'none' | 'listed' | 'unlisted' = 'none';
+      // Tracks that an earlier sub-action (such as a focus tap) already ran, so
+      // a subsequent key/text validation or capability refusal cannot suppress the
+      // post-action screenshot or preserve a stale pre-tap pixel baseline.
+      let dispatchedUnlisted = false;
       return perform(
         pointAttempt(verb, at(px, py)),
         () =>
           action(point, (next) => {
-            if (state !== 'unlisted') state = next;
+            if (next === 'dispatched') {
+              state = 'unlisted';
+              dispatchedUnlisted = true;
+            } else if (state !== 'unlisted') {
+              state = next;
+            }
           }),
         {
-          pixelsOnFailure: (cause) => mayHaveCommitted(cause) || (state === 'unlisted' && !isPreDispatchPointRefusal(cause)),
-          preservePixelBaselineOnFailure: (cause) => state === 'none' || isPreDispatchPointRefusal(cause),
+          pixelsOnFailure: (cause) =>
+            mayHaveCommitted(cause) || dispatchedUnlisted || (state === 'unlisted' && !isPreDispatchPointRefusal(cause)),
+          preservePixelBaselineOnFailure: (cause) =>
+            !dispatchedUnlisted && (state === 'none' || isPreDispatchPointRefusal(cause)),
         },
       );
     });
@@ -819,7 +834,7 @@ function createPointTools(
     px: number,
     py: number,
     verb: string,
-    mark: (state: 'listed' | 'unlisted') => void,
+    mark: (state: 'listed' | 'unlisted' | 'dispatched') => void,
   ) => {
     const hit = await context.actions.hitTest(point);
     if (hit.control !== undefined) return { kind: 'control' as const, control: hit.control, summary: hit.summary };
@@ -828,7 +843,7 @@ function createPointTools(
     }
     if (verbs.has('tapAt')) mark('unlisted');
     await context.actions.tapAt(point);
-    mark('unlisted');
+    mark('dispatched');
     return { kind: 'focused' as const, summary: `the field at ${at(px, py)} (tapped to focus it; ${hit.summary})` };
   };
 
@@ -939,11 +954,10 @@ function createPointTools(
           const found = await focusAt(point, px, py, 'type_at', mark);
           if (found.kind === 'control') {
             mark('listed');
-            const note = await typeIntoNode(context, screen, found.control, value, found.summary, replace, () => mark('unlisted'));
+            const note = await typeIntoNode(context, screen, found.control, value, found.summary, replace, mark);
             if (note !== undefined) return { ...note, pixels: true };
             return { lead: `Typed into ${found.summary}.`, pixels: false };
           }
-          mark('unlisted');
           await context.actions.typeText(value, { replace: replace === true });
           return { lead: `Typed into ${found.summary}.`, pixels: true };
         }),
@@ -964,7 +978,6 @@ function createPointTools(
             await context.actions.press(found.control, key);
             return { lead: `Pressed ${key} on ${found.summary}.`, pixels: false };
           }
-          mark('unlisted');
           await context.actions.pressKey(key);
           return { lead: `Pressed ${key} on ${found.summary}.`, pixels: true };
         }),
