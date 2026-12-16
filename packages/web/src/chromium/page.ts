@@ -396,8 +396,8 @@ const CLOCK_REPLAY = `function (call, at) {
       controller.resume();
       replay.paused = false;
     } else {
-      // The time added on the way can pass a pause a millisecond after its target: the clock pauses there, as it did.
-      if (call.method === 'pauseAt' && controller.now() > call.ms) controller.setSystemTime(call.ms);
+      // The time added on the way can pass a pause a millisecond after its target, and a new document starts with 0 ticks.
+      if (call.method === 'pauseAt') controller.setSystemTime(call.ms);
       // No timer is due yet, so a call that advances the clock has nothing to fire: it settles with nothing to report.
       controller[call.method](call.ms)?.catch(() => {});
       if (call.method === 'pauseAt') replay.paused = true;
@@ -418,6 +418,31 @@ const CLOCK_REPLAY = `function (call, at) {
  */
 export function clockScript(calls: readonly ClockCall[], at: number = Date.now()): string {
   return calls.map((call) => `(${CLOCK_REPLAY})(${JSON.stringify(call)}, ${at});`).join('\n');
+}
+
+/** Builds Client Hints metadata from an explicit Chromium/Edge User-Agent string so `Sec-CH-UA` and `navigator.userAgentData.brands` stay populated. */
+function buildUserAgentMetadata(userAgent: string): Protocol.Emulation.UserAgentMetadata | undefined {
+  const chrome = /(?:Chrome|HeadlessChrome|CriOS)\/(\d+)\.[\d.]+/.exec(userAgent);
+  const edge = /Edg(?:A|iOS)?\/(\d+)\.[\d.]+/.exec(userAgent);
+  if (chrome === null && edge === null) return undefined;
+  const fullVersion = (edge?.[0] ?? chrome![0]).split('/')[1] ?? '0';
+  const major = edge?.[1] ?? chrome![1]!;
+  const brands: Protocol.Emulation.UserAgentBrandVersion[] = [
+    { brand: 'Not=A?Brand', version: '24' },
+    { brand: 'Chromium', version: major },
+    ...(edge !== null ? [{ brand: 'Microsoft Edge', version: major }] : [{ brand: 'Google Chrome', version: major }]),
+  ];
+  const mobile = /\bMobile\b/i.test(userAgent);
+  const platform = /\bWindows\b/i.test(userAgent)
+    ? 'Windows'
+    : /\bAndroid\b/i.test(userAgent)
+      ? 'Android'
+      : /\b(?:Macintosh|Mac OS X)\b/i.test(userAgent)
+        ? 'macOS'
+        : /\b(?:iPhone|iPad|iOS)\b/i.test(userAgent)
+          ? 'iOS'
+          : 'Linux';
+  return { brands, fullVersion, platform, platformVersion: '', architecture: '', model: '', mobile };
 }
 
 export class CdpPage {
@@ -1013,6 +1038,7 @@ export class CdpPage {
     signal: AbortSignal | undefined,
     what: string,
     expectedLoaderId?: string,
+    beforeCommit?: number,
   ): Promise<void> {
     const event = waitUntil === 'domcontentloaded' ? 'DOMContentLoaded' : 'load';
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1022,7 +1048,7 @@ export class CdpPage {
         const frame = this.frameStates.get(this.mainFrameId);
         if (frame === undefined) return undefined;
         if (expectedLoaderId !== undefined && !this.seenMainLoaders.has(expectedLoaderId) && frame.loaderId !== expectedLoaderId) return undefined;
-        if (before !== undefined && frame.loaderId === before) return undefined;
+        if (before !== undefined && frame.loaderId === before && (beforeCommit === undefined || this.documents === beforeCommit)) return undefined;
         if (waitUntil === 'commit') return true;
         if (!frame.lifecycle.has(event)) return undefined;
         if (waitUntil !== 'networkidle') return true;
@@ -1121,6 +1147,7 @@ export class CdpPage {
     const deadline = Date.now() + options.timeoutMs;
     const frame = this.live(this.mainFrameId);
     const before = frame.loaderId;
+    const beforeCommit = this.documents;
     options.signal?.throwIfAborted();
     const sent = frame.session.send('Page.navigate', { url, frameId: this.mainFrameId, ...(options.referrer === undefined ? {} : { referrer: options.referrer }) });
     const answer = await this.raceWait(sent, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
@@ -1128,7 +1155,7 @@ export class CdpPage {
     if (answer.isDownload === true) throw new NavigationError('Download is starting', url);
     if (answer.errorText !== undefined && answer.errorText !== '') throw this.navigationFailure(answer.errorText, url, options);
     if (answer.loaderId === undefined) return;
-    await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', answer.loaderId);
+    await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', answer.loaderId, beforeCommit);
     if (options.settleScripts && this.scriptLoader === answer.loaderId) {
       const allowance = Math.min(200, (deadline - Date.now()) / 2);
       if (allowance > 0) {
@@ -1143,9 +1170,10 @@ export class CdpPage {
   async reload(options: Omit<NavigateOptions, 'checkRouteAbort' | 'appUnreachable' | 'referrer'>): Promise<void> {
     const deadline = Date.now() + options.timeoutMs;
     const before = this.live(this.mainFrameId).loaderId;
+    const beforeCommit = this.documents;
     options.signal?.throwIfAborted();
     await this.raceWait(this.session.send('Page.reload', {}), Math.max(1, deadline - Date.now()), options.signal, 'reload');
-    await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'reload');
+    await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'reload', undefined, beforeCommit);
     this.throwIfErrorPage();
   }
 
@@ -1180,7 +1208,7 @@ export class CdpPage {
     // A move to an entry of the same document commits no document: the move itself is the navigation.
     await this.waitFor(() => (this.documents !== documents || this.withinDocument !== within ? true : undefined), Math.max(1, deadline - Date.now()), 'navigation', options.signal);
     if (this.documents === documents) return;
-    await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation');
+    await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', undefined, documents);
     this.throwIfErrorPage();
   }
 
@@ -1248,9 +1276,13 @@ export class CdpPage {
       sends.push(session.send('Emulation.setEmulatedMedia', { features }));
     }
     if ((wants('userAgent') || wants('locale')) && (userAgent !== undefined || locale !== undefined)) {
-      // The override always names a user agent: a locale alone keeps the browser's own.
-      const agent = userAgent === undefined ? this.connection.root.send('Browser.getVersion').then((version) => version.userAgent) : Promise.resolve(userAgent);
-      sends.push(agent.then((value) => session.send('Emulation.setUserAgentOverride', { userAgent: value, ...(locale === undefined ? {} : { acceptLanguage: locale }) })));
+      // An empty userAgent keeps Chromium's own User-Agent and Client Hints when only locale is set.
+      const userAgentMetadata = userAgent === undefined ? undefined : buildUserAgentMetadata(userAgent);
+      sends.push(session.send('Emulation.setUserAgentOverride', {
+        userAgent: userAgent ?? '',
+        ...(locale === undefined ? {} : { acceptLanguage: locale }),
+        ...(userAgentMetadata === undefined ? {} : { userAgentMetadata }),
+      }));
     }
     if (wants('locale') && locale !== undefined) {
       sends.push(
@@ -1770,7 +1802,7 @@ export class CdpPage {
       type: () => event.type,
       message: () => event.message,
       defaultValue: () => event.defaultPrompt ?? '',
-      accept: (promptText) => answer(true, promptText ?? (event.type === 'prompt' ? event.defaultPrompt : undefined)),
+      accept: (promptText) => answer(true, promptText),
       dismiss: () => answer(false),
     };
     this.changed();
