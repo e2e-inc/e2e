@@ -222,6 +222,53 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
       });
     }
   }
+  if (typeof AbortSignal === 'function' && typeof AbortController === 'function') {
+    Object.defineProperty(AbortSignal, 'timeout', {
+      value(ms: number) {
+        const timeoutController = new AbortController();
+        schedule(() => timeoutController.abort(new DOMException('signal timed out', 'TimeoutError')), Number(ms));
+        return timeoutController.signal;
+      },
+      writable: true,
+      configurable: true,
+    });
+  }
+  const nativeTemporal = Reflect.get(globalThis, 'Temporal') as
+    | {
+        readonly Now: {
+          timeZoneId(): string;
+          instant(): unknown;
+          zonedDateTimeISO(timeZone?: string): unknown;
+          plainDateTimeISO(timeZone?: string): unknown;
+          plainDateISO(timeZone?: string): unknown;
+          plainTimeISO(timeZone?: string): unknown;
+        };
+        readonly Instant: {
+          fromEpochMilliseconds(ms: number): {
+            toZonedDateTimeISO(timeZone: string): {
+              toPlainDateTime(): unknown;
+              toPlainDate(): unknown;
+              toPlainTime(): unknown;
+            };
+          };
+        };
+      }
+    | undefined;
+  if (nativeTemporal !== undefined) {
+    const nativeNow = nativeTemporal.Now;
+    const instant = () => nativeTemporal.Instant.fromEpochMilliseconds(Math.trunc(now()));
+    const zonedDateTimeISO = (timeZone?: string) => instant().toZonedDateTimeISO(timeZone ?? nativeNow.timeZoneId());
+    const overrides = {
+      instant,
+      zonedDateTimeISO,
+      plainDateTimeISO: (timeZone?: string) => zonedDateTimeISO(timeZone).toPlainDateTime(),
+      plainDateISO: (timeZone?: string) => zonedDateTimeISO(timeZone).toPlainDate(),
+      plainTimeISO: (timeZone?: string) => zonedDateTimeISO(timeZone).toPlainTime(),
+    };
+    for (const [key, value] of Object.entries(overrides)) {
+      Object.defineProperty(nativeNow, key, { value, writable: true, enumerable: false, configurable: true });
+    }
+  }
   /** Browser timers accept a function and arguments or a string of page code. */
   const callbackOf = (handler: TimerHandler, args: unknown[]): (() => void) =>
     typeof handler === 'function' ? () => Reflect.apply(handler, window, args) : () => window.eval(String(handler));
