@@ -1039,17 +1039,17 @@ describe('Android coordinates', () => {
   });
 
   /**
-   * agent-device's refusal of a path that leaves a 1080x2400 screen at its
-   * bottom edge, at (400, 2400): it checks the path in physical pixels and
-   * words the refusal in them, then converts only the details to dp at
-   * `density`. `top` is a bar above the area it checks.
+   * agent-device's refusal of a path that ends below a 1080x2400 screen, at
+   * (399, 2415), the (152, 920) dp a test sends: it checks the path in
+   * physical pixels and words the refusal in them, then converts only the
+   * details to dp at `density`. `top` is a bar above the area it checks.
    */
   const gestureHint = 'Use the coordinate units snapshot reports: points on Apple platforms, physical pixels on Android (dp under coordinateUnit dp), not screenshot pixels. Move the gesture away from the edge or reduce its translation, scale, or rotation.';
   const outOfBounds = (density: number, top = 0) => () => {
-    throw new AppError('INVALID_ARGS', `Gesture point (400, 2400) is outside the usable area of the 1080x${2400 - top} viewport`, {
+    throw new AppError('INVALID_ARGS', `Gesture point (399, 2415) is outside the usable area of the 1080x${2400 - top} viewport`, {
       reason: 'GESTURE_TRAJECTORY_OUT_OF_BOUNDS',
       viewport: { x: 0, y: top / density, width: 1080 / density, height: (2400 - top) / density },
-      sample: { offsetMs: 100, point: { x: 400 / density, y: 2400 / density } },
+      sample: { offsetMs: 100, point: { x: 399 / density, y: 2415 / density } },
       coordinates: { unit: 'dp', pixelDensity: density },
       hint: gestureHint,
     });
@@ -1071,26 +1071,26 @@ describe('Android coordinates', () => {
       refusal: 'in dp, to a test',
       refuse: outOfBounds(2.625),
       call: testCall,
-      message: `Gesture point (152.38, 914.29) is outside the usable area of the 411.43x914.29 dp viewport. Hint: Nothing was sent. ${testHint}`,
+      message: `Gesture point (152, 920) is outside the usable area of the 411.43x914.29 dp viewport. Hint: Nothing was sent. ${testHint}`,
     },
     {
       refusal: 'in dp, to the agent',
       refuse: outOfBounds(2.625),
       call: operation,
-      message: 'Gesture point (152.38, 914.29) is outside the usable area of the 411.43x914.29 dp viewport. Hint: Nothing was sent. Choose a point farther inside the screenshot, away from its edges.',
+      message: 'Gesture point (152, 920) is outside the usable area of the 411.43x914.29 dp viewport. Hint: Nothing was sent. Choose a point farther inside the screenshot, away from its edges.',
     },
     {
       refusal: 'in dp below a status bar, naming where its area starts',
       refuse: outOfBounds(2.625, 63),
       call: testCall,
-      message: `Gesture point (152.38, 914.29) is outside the usable area of the 411.43x890.29 dp viewport at (0, 24). Hint: Nothing was sent. ${testHint}`,
+      message: `Gesture point (152, 920) is outside the usable area of the 411.43x890.29 dp viewport at (0, 24). Hint: Nothing was sent. ${testHint}`,
     },
   ])('words a swipe agent-device refused as out of bounds $refusal', async ({ refuse, call, message }) => {
     const h = harness({ platform: 'android', settle: false, transition: 0 });
     await openHandle(h);
     h.fake.respond('interactions.swipe', refuse);
 
-    await expect(h.handle.performAt!({ x: 100, y: 200 }, { kind: 'swipeTo', target: { x: 152, y: 914 } }, call())).rejects.toMatchObject({
+    await expect(h.handle.performAt!({ x: 100, y: 200 }, { kind: 'swipeTo', target: { x: 152, y: 920 } }, call())).rejects.toMatchObject({
       code: 'NOT_ACTIONABLE',
       message: `swipeTo at point failed: ${message}`,
     });
@@ -1210,19 +1210,19 @@ describe('Android coordinates', () => {
     h.fake.respond('capture.snapshot', () => screen(1080, 2400, 2.625, []));
     await h.handle.observe!({}, operation());
     h.fake.respond('interactions.swipe', () => {
-      throw new AppError('INVALID_ARGS', 'Gesture point (400, 1838) is outside the usable area of the 1080x1575 viewport', {
+      throw new AppError('INVALID_ARGS', 'Gesture point (399, 1848) is outside the usable area of the 1080x1575 viewport', {
         reason: 'GESTURE_TRAJECTORY_OUT_OF_BOUNDS',
         viewport: { x: 0, y: 0, width: 1080 / 2.625, height: 600 },
-        sample: { offsetMs: 100, point: { x: 400 / 2.625, y: 700 } },
+        sample: { offsetMs: 100, point: { x: 152, y: 704 } },
         coordinates: { unit: 'dp', pixelDensity: 2.625 },
       });
     });
 
-    const failure = h.handle.performAt!({ x: 150, y: 300 }, { kind: 'swipeTo', target: { x: 152, y: 700 } }, testCall());
+    const failure = h.handle.performAt!({ x: 150, y: 300 }, { kind: 'swipeTo', target: { x: 152, y: 704 } }, testCall());
 
     await expect(failure).rejects.toMatchObject({
       code: 'NOT_ACTIONABLE',
-      message: 'swipeTo at point failed: Gesture point (152.38, 700) is outside the usable area of the 411.43x600 dp viewport. Hint: Nothing was sent. The open soft keyboard cuts the 914-dp screen to that viewport for a swipe with no duration; pass duration to send the path as given, across the keyboard.',
+      message: 'swipeTo at point failed: Gesture point (152, 704) is outside the usable area of the 411.43x600 dp viewport. Hint: Nothing was sent. The open soft keyboard cuts the 914-dp screen to that viewport for a swipe with no duration; pass duration to send the path as given, across the keyboard.',
     });
   });
 
