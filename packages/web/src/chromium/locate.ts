@@ -219,14 +219,9 @@ const CANDIDATE_SCOPED_QUERY = `function (ids, selectors) {
 /** Whether a selector inside `filter({ has / hasNot })` or `within` depends on each candidate element as its scope. */
 function needsCandidateScope(selector: string): boolean {
   if (selector.includes(':scope') || selector.includes('>>') || selector.includes(':nth-match(')) return true;
-  // Any XPath that does not start at the document root (`/` or `(/`) depends on the context node (`xpath=span[1]`, `xpath=child::span`, `xpath=./span`, `..`).
+  // Every XPath expression is rewritten relative to the scope element when scoped (`queryXPath`), so it always depends on its candidate.
   const trimmed = selector.trim();
-  if (/^xpath=/i.test(trimmed)) {
-    const body = trimmed.slice('xpath='.length).trim();
-    if (!body.startsWith('/') && !body.startsWith('(/')) return true;
-  } else if (/^\.(?:\.|\/|$)/.test(trimmed)) {
-    return true;
-  }
+  if (/^(?:xpath=|\/\/|\.\.|(?:\(\/))/i.test(trimmed) || /^\.(?:\.|\/|$)/.test(trimmed)) return true;
   let quote = '';
   let parenDepth = 0;
   let bracketDepth = 0;
