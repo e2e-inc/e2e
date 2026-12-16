@@ -1,5 +1,8 @@
 import type { Readable, Writable } from 'node:stream';
+import { debuglog } from 'node:util';
 import type { ProtocolMapping } from 'devtools-protocol/types/protocol-mapping.js';
+
+const debugCdp = debuglog('e2e:cdp');
 
 type Commands = ProtocolMapping.Commands;
 type Events = ProtocolMapping.Events;
@@ -297,8 +300,9 @@ export class Session {
     for (const handler of listeners) {
       try {
         (handler as (params: unknown) => void)(params);
-      } catch {
+      } catch (cause) {
         // A subscriber must not interrupt delivery to other listeners or the next protocol message.
+        debugCdp('CDP event listener for %s threw: %O', event, cause);
       }
     }
   }
