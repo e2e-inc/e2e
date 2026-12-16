@@ -673,24 +673,57 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
               }
             }
           }
-          if (candidateSelectors.size > 0) {
+          const hasNestedIndex = read.shadowOrder.size > 0 && [hasExpr, hasNotExpr].some((branch) => branch !== undefined && allParts(branch).some((sub) => sub.kind === 'index'));
+          if (candidateSelectors.size > 0 || hasNestedIndex) {
             const roots = documentRoots(inside, scopeRoots.get(inside) ?? []);
             const candidates = resolveExpression(kept, roots, resolveOptions(inside));
             if (candidates.length === 0) return markOf([], inside);
             const rootRegistryId = registry.lookup(read.tree.ref).registryId;
             const idByNode = new Map<string, string>();
             const registryIds: string[] = [];
-            for (const candidate of candidates) {
-              const home = candidate.ref.id === ROOT_NODE_ID ? registry.lookup(candidate.ref) : read.homes.get(candidate.ref.id);
-              if (home !== undefined && home.frameId === inside) {
-                idByNode.set(candidate.ref.id, home.registryId);
-                registryIds.push(home.registryId);
+            if (candidateSelectors.size > 0) {
+              for (const candidate of candidates) {
+                const home = candidate.ref.id === ROOT_NODE_ID ? registry.lookup(candidate.ref) : read.homes.get(candidate.ref.id);
+                if (home !== undefined && home.frameId === inside) {
+                  idByNode.set(candidate.ref.id, home.registryId);
+                  registryIds.push(home.registryId);
+                }
               }
             }
             const answer = registryIds.length === 0
               ? {}
               : (await page.callFunction(inside, CANDIDATE_SCOPED_QUERY, [{ value: registryIds }, { value: [...candidateSelectors] }])).value;
             const table = (typeof answer === 'object' && answer !== null ? answer : {}) as Record<string, Record<string, unknown>>;
+            const evalOrdered = (expr: LocatorExpression, subRoots: readonly SemanticNode[], opts: ReturnType<typeof resolveOptions>): readonly SemanticNode[] => {
+              if (expr.kind === 'custom' && expr.type === TEXT_FILTER) {
+                const passes = textFilters.get(expr.value as string);
+                return expr.source === undefined || passes === undefined ? [] : evalOrdered(expr.source, subRoots, opts).filter((node) => passes(node.ref.id));
+              }
+              switch (expr.kind) {
+                case 'index': {
+                  const items = locatorOrder(evalOrdered(expr.source, subRoots, opts));
+                  const pos = expr.index === 'first' ? 0 : expr.index === 'last' ? items.length - 1 : expr.index;
+                  const picked = items[pos];
+                  return picked === undefined ? [] : [picked];
+                }
+                case 'filter': {
+                  const base = evalOrdered(expr.source, subRoots, opts);
+                  return base.filter((node) => {
+                    const children = node.children ?? [];
+                    if (expr.has !== undefined && evalOrdered(expr.has, children, opts).length === 0) return false;
+                    if (expr.hasNot !== undefined && evalOrdered(expr.hasNot, children, opts).length > 0) return false;
+                    return true;
+                  });
+                }
+                case 'union': {
+                  const merged = new Map<string, SemanticNode>();
+                  for (const item of [...evalOrdered(expr.left, subRoots, opts), ...evalOrdered(expr.right, subRoots, opts)]) merged.set(item.ref.id, item);
+                  return locatorOrder([...merged.values()].toSorted((a, b) => position(a) - position(b)));
+                }
+                default:
+                  return resolveExpression(expr, subRoots, opts);
+              }
+            };
             const filtered = candidates.filter((candidate) => {
               const regId = idByNode.get(candidate.ref.id);
               const per = regId === undefined ? undefined : table[regId];
@@ -715,8 +748,9 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
                 return candidate.children ?? [];
               };
               const opts = resolveOptions(inside, override);
-              if (hasExpr !== undefined && resolveExpression(hasExpr, subRootsFor(hasExpr), opts).length === 0) return false;
-              if (hasNotExpr !== undefined && resolveExpression(hasNotExpr, subRootsFor(hasNotExpr), opts).length > 0) return false;
+              const evalBranch = (branch: LocatorExpression) => hasNestedIndex ? evalOrdered(branch, subRootsFor(branch), opts) : resolveExpression(branch, subRootsFor(branch), opts);
+              if (hasExpr !== undefined && evalBranch(hasExpr).length === 0) return false;
+              if (hasNotExpr !== undefined && evalBranch(hasNotExpr).length > 0) return false;
               return true;
             });
             return markOf(filtered, inside);
