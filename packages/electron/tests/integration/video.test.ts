@@ -47,7 +47,7 @@ function fileOf(videos: readonly RecordedVideo[]): string {
 /**
  * A shell script the engine runs in place of ffmpeg: it writes the output
  * path it was given, the last argument, to `pathFile`, creates that file, as
- * ffmpeg does before it reads a frame, and then runs `body`. The engine
+ * ffmpeg does once it starts encoding, and then runs `body`. The engine
  * writes the video into a folder of its own, so `pathFile` is how a test
  * finds the file a failed recording must remove.
  */
@@ -162,6 +162,35 @@ describe('video', () => {
     await expect(context.screen.stopRecording()).rejects.toThrow(/could not be finalized: ffmpeg was killed/);
     expect(Date.now() - started).toBeLessThan(14_000);
     expect(existsSync(recordedOutput(stuck.pathFile))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('fails a recording, and keeps no file, when only a window outside the app was shown', async () => {
+    const outside = path.join(tempFolder(), 'outside.html');
+    writeFileSync(outside, '<title>Outside</title><body style="margin:0;background:rgb(0,0,255)">');
+    // An encoder that opens its output and reads frames until it is killed: the window outside the app sends it none.
+    const idle = encoder('exec cat > /dev/null');
+    vi.stubEnv('E2E_FFMPEG_PATH', idle.script);
+
+    await using context = await launchApp(`app.whenReady().then(async () => {
+  await new BrowserWindow({ show: ${SHOWN}, width: 300, height: 200 }).loadURL(${page('One', 'rgb(255,0,0)')});
+  await new BrowserWindow({ show: ${SHOWN}, width: 300, height: 200 }).loadFile(${JSON.stringify(outside)});
+});`);
+    await context.app.open();
+
+    await expect.poll(async () => (await context.screens()).length).toBe(2);
+    const [, outsideScreen] = await context.screens();
+
+    if (outsideScreen === undefined) {
+      throw new Error('the window outside the app is not listed');
+    }
+
+    await outsideScreen.activate();
+    await context.screen.startRecording();
+    // The recording must end after the encoder opened its output, or there is no file for it to remove.
+    await expect.poll(() => existsSync(idle.pathFile) && existsSync(readFileSync(idle.pathFile, 'utf8'))).toBe(true);
+
+    await expect(context.screen.stopRecording()).rejects.toThrow(/nothing was shown while recording/);
+    expect(existsSync(recordedOutput(idle.pathFile))).toBe(false);
   });
 
   it('ends a recording with no video when the window\'s page never yields', async () => {
