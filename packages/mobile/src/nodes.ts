@@ -184,6 +184,12 @@ export function keyboardElementsTop(nodes: readonly RawNode[], viewport: Viewpor
   return onScreen.length === 0 ? undefined : Math.min(...onScreen.map((rect) => rect.y));
 }
 
+/** Whether a keyboard frame lies wholly off the screen, where iOS keeps a hidden keyboard it still reports; false when nothing bounds the screen. */
+export function keyboardFrameOffScreen(frame: Rect, nodes: readonly RawNode[], viewport: ViewportSize | undefined): boolean {
+  const screen = viewport ?? screenOf(nodes);
+  return screen !== undefined && onScreenRects([frame], screen).length === 0;
+}
+
 /** The rects that overlap a screen of this size. */
 function onScreenRects(rects: readonly Rect[], screen: ViewportSize): Rect[] {
   return rects.filter((rect) => rect.x < screen.width && rect.x + rect.width > 0 && rect.y < screen.height && rect.y + rect.height > 0);

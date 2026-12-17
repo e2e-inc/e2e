@@ -814,16 +814,78 @@ describe('deterministic actions', () => {
     expect(apply?.rect?.y).toBe(520);
   });
 
-  it('waits for the keyboard a fill reopens when the last capture left the dismissed one in the tree off screen', async () => {
+  it.each([
+    { kind: 'tree-rejected', derivation: 'docked-tree' },
+    { kind: 'visible', frame: { x: 0, y: 844, width: 390, height: 264 } },
+  ])('waits for the keyboard a fill reopens when the dismissed one is still in the tree off screen, as $kind', async (fact) => {
     const h = harness();
     await openHandle(h);
     await sleep(600);
     const keyboard: RawNode = { ref: '@e70', index: 12, parentIndex: 0, depth: 1, type: 'Keyboard', rect: { x: 0, y: 844, width: 390, height: 264 } };
-    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: [...SETTINGS_NODES, keyboard], keyboard: { kind: 'tree-rejected', derivation: 'docked-tree' } }));
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: [...SETTINGS_NODES, keyboard], keyboard: fact }));
     await h.handle.perform!((await observed(h, 'Search')).ref, { kind: 'fill', value: 'blue', sensitive: false }, test());
     coveredUntilReflow(h, Date.now());
     await h.handle.perform!((await observed(h, 'Apply')).ref, { kind: 'tap' }, test());
     expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@e42' });
+  });
+
+  describe('a fill while the keyboard is up', () => {
+    const FRAME = { x: 0, y: 580, width: 390, height: 264 };
+    const UP = { ...SETTINGS_SNAPSHOT, keyboard: { kind: 'visible', frame: FRAME } };
+    const GONE = { ...SETTINGS_SNAPSHOT, keyboard: { kind: 'absent' } };
+
+    /** Fills the search field with the keyboard up, and returns when the fill did. */
+    async function filledWithKeyboardUp(h: Harness): Promise<number> {
+      await openHandle(h);
+      await sleep(600);
+      h.fake.respond('capture.snapshot', () => UP);
+      await h.handle.perform!((await observed(h, 'Search')).ref, { kind: 'fill', value: 'blue', sensitive: false }, test());
+      return Date.now();
+    }
+
+    it.each([
+      ['absent', GONE],
+      ['in a rejected tree', { ...SETTINGS_SNAPSHOT, keyboard: { kind: 'tree-rejected', derivation: 'docked-tree' } }],
+      ['visible below the screen', { ...SETTINGS_SNAPSHOT, keyboard: { kind: 'visible', frame: { ...FRAME, y: 844 } } }],
+    ] as const)('taps where the keyboard puts a button when iOS hides it, reported %s, and brings it back', async (_name, hidden) => {
+      const h = harness();
+      const filledAt = await filledWithKeyboardUp(h);
+      const apply = (ref: string, y: number): RawNode => ({ ref, index: 11, parentIndex: 0, depth: 1, type: 'button', label: 'Apply', rect: { x: 0, y, width: 390, height: 44 } });
+      // As measured on iOS 27.2: gone at once, reported again at 0.5 s, the app moved by 1.06 s.
+      h.fake.respond('capture.snapshot', () => {
+        const elapsed = Date.now() - filledAt;
+        return { ...(elapsed < 500 ? hidden : UP), nodes: [...SETTINGS_NODES, elapsed < 1_060 ? apply('@e23', 780) : apply('@e76', 520)] };
+      });
+      await h.handle.perform!((await observed(h, 'Apply')).ref, { kind: 'tap' }, test());
+      expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@e76' });
+    });
+
+    it('waits once for a keyboard the app dismissed, and still waits for the next one to open', async () => {
+      const h = harness();
+      const filledAt = await filledWithKeyboardUp(h);
+      h.fake.respond('capture.snapshot', () => GONE);
+      await observed(h, 'About');
+      expect(Date.now() - filledAt).toBe(1_500);
+      await observed(h, 'About');
+      expect(Date.now() - filledAt).toBe(1_500);
+      await h.handle.perform!((await observed(h, 'Search')).ref, { kind: 'fill', value: 'red', sensitive: false }, test());
+      const refilledAt = Date.now();
+      await observed(h, 'About');
+      expect(Date.now() - refilledAt).toBe(1_500);
+    });
+
+    it.each([
+      ['the keyboard stays up', UP, 0],
+      ['the keyboard is gone only long after', GONE, 2_000],
+    ] as const)('does not wait when %s', async (_name, capture, pauseMs) => {
+      const h = harness();
+      await filledWithKeyboardUp(h);
+      h.fake.respond('capture.snapshot', () => capture);
+      await sleep(pauseMs);
+      const start = Date.now();
+      await observed(h, 'About');
+      expect(Date.now()).toBe(start);
+    });
   });
 
   describe('when no soft keyboard opens', () => {
