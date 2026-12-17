@@ -29,7 +29,8 @@ import { NO_HELD_TEST, type HeldTestAttachment } from '../run/step-attachment-wi
 import { SharedProcesses } from '../run/process-pool.ts';
 import { outputLayout } from '../run/output.ts';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
-import { openStandaloneSession, type PooledService, type StandaloneSession } from './standalone.ts';
+import { openStandaloneSession, type StandaloneSession } from './standalone.ts';
+import { ServicePool } from './service-pool.ts';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
 import type { AutomationSession } from '@e2e-dev/core/lib/run/automation-session';
 import { selectStandaloneTest, testLocation } from '../run/standalone-test.ts';
@@ -152,14 +153,8 @@ export class SessionHost {
   private readonly sessions: SessionRegistry<Session>;
   /** Sessions share app commands and keep their services until an abandoned app start has stopped. */
   private readonly apps = new SharedProcesses({ waitForAbandonedStart: true });
-  /**
-   * Sessions on the same config file share each of its services, keyed by
-   * the file's absolute path and the service's name. The first session that
-   * needs a service starts it, and the last one holding it stops it. An open
-   * cancelled while a service starts waits for that service to stop, so the
-   * services it already holds stop after it, in reverse order.
-   */
-  private readonly services = new SharedProcesses<PooledService>({ waitForAbandonedStart: true });
+  /** The services sessions on the same config file share, and the order they stop in. */
+  private readonly services = new ServicePool();
   /** Aborts every open still running once the server shuts down, so none leaves a process behind. */
   private readonly shutdown = new AbortController();
 
@@ -218,18 +213,26 @@ export class SessionHost {
   /** Closes every session, for a server that is shutting down; undefined when none was open. */
   async closeAll(reason: string): Promise<string | undefined> {
     this.shutdown.abort();
-    try {
-      // One session that fails to close still leaves the others to close.
-      const summaries = await this.sessions.closeAll(reason, (live) => this.teardown(live, reason, 'server').catch((cause: unknown) =>
-        processSecrets.redact(`Session ${live.id} did not close cleanly (${reason}): ${errorMessage(cause)}`),
-      ));
-      return summaries.length === 0 ? undefined : summaries.join('\n');
-    } finally {
-      // An open the shutdown cancelled leaves its cleanup in the pools, and the
-      // process must not exit before that cleanup stops what it started.
-      await this.apps.drained();
-      await this.services.drained();
-    }
+    // The sessions close at once, so the services they hold wait until all
+    // of them have closed, and then stop one at a time, the last started
+    // first. Their failures go to the shutdown's summary.
+    const flush = this.services.defer();
+    // One session that fails to close still leaves the others to close.
+    const summaries = await this.sessions.closeAll(reason, (live) => this.teardown(live, reason, 'server').catch((cause: unknown) =>
+      processSecrets.redact(`Session ${live.id} did not close cleanly (${reason}): ${errorMessage(cause)}`),
+    ));
+    // An open the shutdown cancelled leaves its cleanup in the pools, and the
+    // process must not exit before that cleanup stops what it started.
+    await this.apps.drained();
+    await this.services.shared.drained();
+    const failures: string[] = [];
+    await flush((cause) => {
+      const error = classifyError(cause);
+      failures.push(processSecrets.redact(`Cleanup: ${error.code}: ${error.message}`));
+    });
+    await this.services.drained();
+    const lines = [...summaries, ...failures];
+    return lines.length === 0 ? undefined : lines.join('\n');
   }
 
   /** Detaches from the test or closes the standalone attempt. Returns a summary. */
