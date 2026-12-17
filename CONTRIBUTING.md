@@ -334,9 +334,12 @@ tokens from self-hosted runners, third-party runner services included.
 
 When adding a new public package:
 
-1. Publish the first version by hand from a maintainer machine. Trusted
+1. Publish the first version by hand from a clean commit on `main`. Trusted
    publishers live in package settings on npmjs, so the package has to exist
-   before one can be added.
+   before one can be added. Once npm confirms the release, tag the exact
+   commit you published with `git tag <package>@<version> <commit>` and run
+   `git push origin refs/tags/<package>@<version>`. The offline peer check
+   needs this tag before a sibling can require that version.
 2. On npmjs.com open the package, then Settings, then Trusted Publisher:
    - Publisher: GitHub Actions
    - Organization: `e2e-inc`, Repository: `e2e`
