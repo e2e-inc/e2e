@@ -38,6 +38,13 @@ describe('URL globs', () => {
     expect(matches('/x*?q=1/../y', 'http://localhost:3000/y')).toBe(false);
   });
 
+  it('resolves the literal URL before a query or fragment glob', () => {
+    expect(matches('..?page=*', 'https://shop.test/orders/?page=2', 'https://shop.test/orders/archive/')).toBe(true);
+    expect(matches('/orders/%2e%2e#tab-*', 'http://localhost:3000/#tab-2')).toBe(true);
+    expect(matches('https://bücher.test:443?q=*', 'https://xn--bcher-kva.test/?q=one')).toBe(true);
+    expect(matches('https://shop.test:8443?q=*', 'https://shop.test/?q=one')).toBe(false);
+  });
+
   it('keeps a fragment behind its #, so a later .. stays in the fragment and the host keeps its case rules', () => {
     expect(matches('/account#tab*/../orders', 'http://localhost:3000/account#tab1/../orders')).toBe(true);
     expect(matches('/account#tab*/../orders', 'http://localhost:3000/orders')).toBe(false);
