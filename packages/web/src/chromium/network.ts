@@ -580,8 +580,9 @@ export class CdpNetworkManager {
     );
     try {
       await Promise.all([
-        // A worker starts online with no rule: sending one would only add a refusal that drops it from tracking.
-        this.configure(session, state), ...(type === 'worker' && !this.offline ? [] : [this.emulate(session)]),
+        // A worker starts online with no rule. Its offline rule cannot hold it back (the page starts it either way),
+        // so a refusal must not drop it from request tracking too.
+        this.configure(session, state), ...(type !== 'worker' ? [this.emulate(session)] : this.offline ? [this.emulate(session).catch(() => undefined)] : []),
         ...(type === 'page' && this.headers !== undefined ? [this.blockRegistration(session, state)] : []),
       ]);
       state.off.push(session.onDetach(() => void this.detachSession(session).catch(() => undefined)));
@@ -747,7 +748,8 @@ export class CdpNetworkManager {
     if (this.sessions.get(session)?.worker) {
       // Chromium 160 stopped carrying a page's offline state into its dedicated workers. Only a worker already gone,
       // or a Chromium without the per-rule command (which still carries it), leaves nothing to apply.
-      return session.send('Network.emulateNetworkConditionsByRule', { matchedNetworkConditions: [{ urlPattern: '', ...conditions }] }).then(() => undefined, (cause: unknown) => {
+      // The top-level `offline` is deprecated, but a Chromium before the per-rule `offline` field requires it.
+      return session.send('Network.emulateNetworkConditionsByRule', { offline, matchedNetworkConditions: [{ urlPattern: '', ...conditions }] }).then(() => undefined, (cause: unknown) => {
         if (isDisconnectedError(cause) || (cause instanceof ProtocolError && cause.code === -32601)) return;
         throw cause;
       });
