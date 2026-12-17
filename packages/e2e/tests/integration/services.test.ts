@@ -3391,11 +3391,14 @@ for (const name of ${JSON.stringify(targets)}) {
 
   /**
    * Three services with `autoStart: false` in `dir`, each needing the one
-   * before it: `backend` yields a URL and functions, `seed` creates a user
-   * with `backend`, and `report` reads `seed`. Each logs its start, what it
-   * received, and its stop, and `seed` calls `backend` in its stop code.
+   * before it: `backend` yields a URL, `users` and functions, `seed` adds a
+   * user to the `users` it received and creates one with `backend`, and
+   * `report` reads `seed`. Each logs its start, what it received, and its
+   * stop, and `seed` calls `backend` in its stop code.
    */
   function chain(dir: string) {
+    const users = ['ada'];
+
     const backend = defineService({
       autoStart: false,
       async *start() {
@@ -3403,6 +3406,7 @@ for (const name of ${JSON.stringify(targets)}) {
 
         yield {
           url: 'http://backend.test',
+          users,
           createUser: (name: string) => ({ name, id: name.length }),
           record: (what: string) => log(dir, `backend record ${what}`),
         };
@@ -3417,7 +3421,9 @@ for (const name of ${JSON.stringify(targets)}) {
       async *start({ services }) {
         const pending = services.backend.createUser('ada');
 
-        log(dir, `start seed with ${Object.keys(services).join(',')} at ${services.backend.url}, async ${pending instanceof Promise}`);
+        services.backend.users.push('grace');
+
+        log(dir, `start seed with ${Object.keys(services).join(',')} at ${services.backend.url} for ${services.backend.users.join(',')}, async ${pending instanceof Promise}`);
 
         yield { user: await pending };
 
@@ -3438,12 +3444,12 @@ for (const name of ${JSON.stringify(targets)}) {
       },
     });
 
-    return { backend, seed, report };
+    return { users, backend, seed, report };
   }
 
   it('starts each service after the services it needs, gives it copies of their values, and stops them in reverse', async () => {
     const project = seeingProject(['web', 'ios']);
-    const { backend, seed, report } = chain(project.dir);
+    const { users, backend, seed, report } = chain(project.dir);
 
     const outcome = await runExisting(project, {
       config: {
@@ -3462,13 +3468,14 @@ for (const name of ${JSON.stringify(targets)}) {
 
     expect(lines.slice(0, 4)).toEqual([
       'start backend',
-      'start seed with backend at http://backend.test, async true',
+      'start seed with backend at http://backend.test for ada,grace, async true',
       'start report with {"seed":{"user":{"name":"ada","id":3}}}',
       'start mailbox',
     ]);
     // A target sees the services it lists and the ones that start on their own, not the ones they need.
     expect(lines.slice(4, 6).toSorted()).toEqual(['ios sees backend,mailbox', 'web sees report,mailbox']);
     expect(lines.slice(6)).toEqual(['stop mailbox', 'stop report', 'backend record from seed cleanup', 'stop seed', 'stop backend']);
+    expect(users).toEqual(['ada']);
   });
 
   it('starts a service with autoStart: false that a started service needs, and none that only an unstarted service needs', async () => {
@@ -3694,7 +3701,7 @@ for (const name of ${JSON.stringify(targets)}) {
       try {
         const phone = sessionId(await host.open({ target: 'phone' }));
 
-        expect(eventLines(project)).toEqual(['start backend', 'start seed with backend at http://backend.test, async true']);
+        expect(eventLines(project)).toEqual(['start backend', 'start seed with backend at http://backend.test for ada,grace, async true']);
         expect(await runCode(host, phone, "return Object.keys(services).join(',') + ' ' + services.seed.user.name;")).toContain('seed ada');
 
         await host.close('done', phone);
@@ -3714,7 +3721,7 @@ for (const name of ${JSON.stringify(targets)}) {
 
         await host.close('done', shop);
 
-        expect(eventLines(project)).toEqual(['start backend', 'start seed with backend at http://backend.test, async true']);
+        expect(eventLines(project)).toEqual(['start backend', 'start seed with backend at http://backend.test for ada,grace, async true']);
 
         await host.close('done', phone);
 
