@@ -1102,6 +1102,8 @@ export class ActionDispatcher {
     perform: (node: RedactedNode, observation: SemanticAgentObservation) => Promise<RecordableAction>,
   ): Promise<RecordableAction> {
     const origin = { ...resolved, placement: this.placementOf(resolved) };
+    let sawSemanticTwins =
+      origin.placement.twinsWithoutTestId === true || hasTwinsWithoutTestId(origin.node, undefined, origin.observation.nodes);
     let { node, observation } = resolved;
     for (let relocations = 0; ; relocations += 1) {
       const placement = relocations === 0 ? origin.placement : this.placementOf({ node, observation });
@@ -1110,9 +1112,10 @@ export class ActionDispatcher {
       } catch (cause) {
         const engineError = asEngineError(cause);
         if (engineError?.code !== 'NODE_STALE' || !engineError.retryable) throw cause;
+        const retryPlacement: Placement = sawSemanticTwins ? { ...origin.placement, twinsWithoutTestId: true } : origin.placement;
         const relocated =
           relocations < MAX_STALE_RELOCATIONS
-            ? await this.feed.relocate(origin.node, origin.observation, origin.placement)
+            ? await this.feed.relocate(origin.node, origin.observation, retryPlacement)
             : undefined;
         if (relocated === undefined) {
           throw new AgentError('LOCATOR_NOT_FOUND', 'the target node left the screen before the action reached it', {
@@ -1121,6 +1124,7 @@ export class ActionDispatcher {
         }
         node = relocated.node;
         observation = relocated.observation;
+        sawSemanticTwins ||= hasTwinsWithoutTestId(origin.node, undefined, observation.nodes);
       }
     }
   }

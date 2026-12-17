@@ -55,8 +55,8 @@ const MAX_RECENT_OBSERVATIONS = 8;
  */
 const MAX_SHOWN_TEXTS = 4_096;
 
-/** A bare numeric or ordinal container label ("1", "#2", "3.") tracks row position rather than record identity. */
-const POSITIONAL_CONTAINER_KEY = /^#?\d+[.)]?$/u;
+/** A container label that encodes list position ("1", "#2", "1st", "Rank 2", "Row 1") rather than record identity. */
+const POSITIONAL_CONTAINER_KEY = /^(?:(?:rank|row|line|pos(?:ition)?|no\.?)\s+)?#?\d+(?:st|nd|rd|th)?[.)]?$/iu;
 
 
 /** Refinding an old id needs the nodes and viewport, never the screenshot or formatted listing. */

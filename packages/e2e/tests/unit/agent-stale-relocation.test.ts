@@ -343,15 +343,15 @@ describe('agent action on a stale node', () => {
     expect(performedIds.every((id) => id.startsWith('btn-alpha-'))).toBe(true);
   });
 
-  it('rejects bare positional row labels when controls have no unique testId', async () => {
+  it('records twin evidence seen on an intermediate retry so a later retry does not fall back to that twin', async () => {
     const counts = { observe: 0, perform: 0 };
     const performedIds: string[] = [];
-    const row = (gen: number, rank: string, item: string) => ({
-      ref: { id: `row-${rank}-${gen}`, revision: '' },
+    const row = (gen: number, label: string, item: string) => ({
+      ref: { id: `row-${item}-${gen}`, revision: '' },
       role: 'listitem',
       children: [
-        { ref: { id: `rank-${rank}-${gen}`, revision: '' }, role: 'text', text: rank },
-        { ref: { id: `btn-${item}-${gen}`, revision: '' }, role: 'button', name: 'Open' },
+        { ref: { id: `label-${item}-${gen}`, revision: '' }, role: 'text', text: label },
+        { ref: { id: `btn-${item}-${gen}`, revision: '' }, role: 'button', name: 'Open', testId: `item-${item}` },
       ],
     });
     const engine = defineEngine({
@@ -362,38 +362,93 @@ describe('agent action on a stale node', () => {
         observe: async () => {
           counts.observe += 1;
           const gen = counts.observe;
-          return snapshot(
-            counts.perform > 0
-              ? [row(gen, '1', 'beta'), row(gen, '2', 'alpha')]
-              : [row(gen, '1', 'alpha'), row(gen, '2', 'beta')],
-          );
+          if (counts.perform === 0) return snapshot([row(gen, 'Inbox', 'alpha')]);
+          if (counts.perform === 1) return snapshot([row(gen, 'Inbox', 'alpha'), row(gen, 'Archive', 'beta')]);
+          return snapshot([row(gen, 'Inbox', 'beta')]);
         },
         actions: { kinds: LOCATOR_ACTION_KINDS },
         perform: async (ref) => {
           counts.perform += 1;
           performedIds.push(ref.id);
-          if (counts.perform === 1) throw new EngineError('NODE_STALE', 'rows swapped', { retryable: true });
+          if (counts.perform <= 2) throw new EngineError('NODE_STALE', 'screen changed', { retryable: true });
         },
       }),
     });
     let failure: unknown;
-    let tappedId = '';
     const executor: StepExecutor = {
       name: 'test',
       async runStep(context) {
         await context.observe();
-        tappedId = `btn-alpha-${counts.observe}`;
-        await context.actions.tap({ id: tappedId }).catch((cause: unknown) => {
+        await context.actions.tap({ id: `btn-alpha-${counts.observe}` }).catch((cause: unknown) => {
           failure = cause;
         });
         return { status: 'passed', summary: 'opened' };
       },
     };
     const { fixtures } = await attemptFixtures(engine, { config: { agents: { default: { executor } } } });
-    await fixtures.agent.act('open first row');
+    await fixtures.agent.act('open alpha');
     expect(failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
-    expect(counts.perform).toBe(1);
-    expect(performedIds).toEqual([tappedId]);
+    expect(counts.perform).toBe(2);
+    expect(performedIds.every((id) => id.startsWith('btn-alpha-'))).toBe(true);
+  });
+
+  it('rejects positional row labels (numbers, ordinals, Rank N) when controls have no unique testId', async () => {
+    for (const [first, second] of [
+      ['1', '2'],
+      ['1st', '2nd'],
+      ['Rank 1', 'Rank 2'],
+    ] as const) {
+      const counts = { observe: 0, perform: 0 };
+      const performedIds: string[] = [];
+      const row = (gen: number, rank: string, item: string) => ({
+        ref: { id: `row-${rank}-${gen}`, revision: '' },
+        role: 'listitem',
+        children: [
+          { ref: { id: `rank-${rank}-${gen}`, revision: '' }, role: 'text', text: rank },
+          { ref: { id: `btn-${item}-${gen}`, revision: '' }, role: 'button', name: 'Open' },
+        ],
+      });
+      const engine = defineEngine({
+        name: 'fake',
+        version: '1',
+        platform: 'custom',
+        start: startWith({
+          observe: async () => {
+            counts.observe += 1;
+            const gen = counts.observe;
+            return snapshot(
+              counts.perform > 0
+                ? [row(gen, first, 'beta'), row(gen, second, 'alpha')]
+                : [row(gen, first, 'alpha'), row(gen, second, 'beta')],
+            );
+          },
+          actions: { kinds: LOCATOR_ACTION_KINDS },
+          perform: async (ref) => {
+            counts.perform += 1;
+            performedIds.push(ref.id);
+            if (counts.perform === 1) throw new EngineError('NODE_STALE', 'rows swapped', { retryable: true });
+          },
+        }),
+      });
+      let failure: unknown;
+      let tappedId = '';
+      const executor: StepExecutor = {
+        name: 'test',
+        async runStep(context) {
+          await context.observe();
+          tappedId = `btn-alpha-${counts.observe}`;
+          await context.actions.tap({ id: tappedId }).catch((cause: unknown) => {
+            failure = cause;
+          });
+          return { status: 'passed', summary: 'opened' };
+        },
+      };
+      const { fixtures } = await attemptFixtures(engine, { config: { agents: { default: { executor } } } });
+      await fixtures.agent.act(`open ${first} row`);
+      expect(failure, first).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+      expect(counts.perform, first).toBe(1);
+      expect(performedIds, first).toEqual([tappedId]);
+    }
   });
 
   it('stops when a previously unique testId becomes globally ambiguous instead of falling back to another control in the old container', async () => {
