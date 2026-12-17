@@ -140,6 +140,7 @@ describe('prepare', () => {
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
       ['settings.update', { setting: 'permission', permission: 'camera', state: 'grant', platform: 'ios', device: 'iPhone 16e', app: 'Settings' }],
       ['apps.open', { snapshot: false, app: 'Settings', platform: 'ios', device: 'iPhone 16e', relaunch: true, launchArgs: ['-e2e', 'YES'] }],
+      ['capture.snapshot', { interactiveOnly: true }],
     ]);
   });
 
@@ -164,6 +165,23 @@ describe('prepare', () => {
     await android.prepare({ targetName: 'android', onEvent: (event) => androidLines.push(event.message) });
     expect(android.fake.methods()).toEqual(['devices.boot']);
     expect(androidLines[1]).toMatch(/^emulator-5556: boot \d+\.\ds$/);
+  });
+
+  it('fails an Android prepare on a daemon without dp coordinates as a configuration error, and sends no close for the session it never opened', async () => {
+    const h = harness({ device: 'emulator-5556', platform: 'android' });
+    const refusal = () => {
+      throw new AppError('UNSUPPORTED_OPERATION', 'the daemon does not support dp coordinates', { reason: 'dp_coordinates_unsupported' });
+    };
+    h.fake.respond('devices.boot', refusal);
+    h.fake.respond('sessions.close', refusal);
+    const lines: string[] = [];
+
+    await expect(h.prepare({ targetName: 'android', onEvent: (event) => lines.push(event.message) })).rejects.toMatchObject({
+      category: 'configuration',
+      code: 'UNSUPPORTED_CAPABILITY',
+      message: expect.stringContaining('Upgrade the daemon to agent-device 0.21.47 or newer'),
+    });
+    expect(lines.filter((line) => line.includes('did not close'))).toEqual([]);
   });
 
   it('discovers every booted device of the platform when no device is named, and binds as many as the run has slots', async () => {

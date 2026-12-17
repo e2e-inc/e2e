@@ -10,6 +10,7 @@ import type { ResolvedRecording } from '../run/recording-modes.ts';
 import type { Target } from '../types/project.ts';
 import { checkTargetApp, digestTargetApp, resolveTargetApp, TARGET_KEYS, unknownTargetKey, type ResolvedApp, type TargetAppDeclaration } from './app.ts';
 import { isRecord } from '@e2e-dev/core/lib/internal/objects';
+import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { describeValue } from '@e2e-dev/core/lib/config/validate';
 import { targetName, TARGET_NAME_PATTERN, type ResolvedTarget as AutomationTarget } from '@e2e-dev/core/lib/config/targets';
 
@@ -21,22 +22,26 @@ export interface ResolvedTarget extends AutomationTarget {
   readonly index: number;
   /** The app as declared and checked: what `bindTargets` resolves again on the run's port, and what the digest reads. */
   readonly declaredApp: TargetAppDeclaration;
+  /** Names of the configured services the target requires, the keys of its `needs`; empty when unset. */
+  readonly needs: readonly string[];
   /** Which attempts on the target record a trace: `--trace`, else the target's `trace`, else the config's, else `on` (`on-first-retry` in CI). A test's own `trace` wins over it. */
   readonly trace: ResolvedRecording;
   /** Which attempts on the target record a video: `--video`, else the target's `video`, else the config's, else `off`. A test's own `video` wins over it. */
   readonly video: ResolvedRecording;
   /** Whether the target runs the tests of one file in parallel: `--fully-parallel`, else the target's `fullyParallel`, else the config's, else false. */
   readonly fullyParallel: boolean;
+  /** Whether a test on the target fails when the app threw an error nothing caught: the target's `failOnAppError`, else the config's, else false. A test's own wins over it. */
+  readonly failOnAppError: boolean;
 }
 
 /**
  * Resolves `targets`: each target's name, platform, engine, recordings,
- * `fullyParallel`, and app, without the run's ports.
+ * `fullyParallel`, `failOnAppError`, `needs`, and app, without the run's ports.
  */
 export function resolveTargets(
   declared: unknown,
   projectRoot: string,
-  settings: (target: Pick<Target, 'trace' | 'video' | 'fullyParallel'>, where: string) => Pick<ResolvedTarget, 'trace' | 'video' | 'fullyParallel'>,
+  settings: (target: Pick<Target, 'trace' | 'video' | 'fullyParallel' | 'failOnAppError'>, where: string) => Pick<ResolvedTarget, 'trace' | 'video' | 'fullyParallel' | 'failOnAppError'>,
 ): readonly ResolvedTarget[] {
   if (declared === undefined) {
     throw new ConfigurationError(
@@ -108,9 +113,27 @@ export function resolveTargets(
       engine,
       app: resolveTargetApp(name, declaredApp, projectRoot),
       declaredApp,
+      needs: resolveNeeds(target.needs, where),
       ...settings(target, where),
     };
   });
+}
+
+/**
+ * Checks a target's `needs`, an object of services keyed by name, and
+ * returns its names. Whether each is the configured service of its name is
+ * checked by the runner, which resolves `services`.
+ */
+function resolveNeeds(needs: unknown, where: string): readonly string[] {
+  if (needs === undefined) {
+    return [];
+  }
+
+  if (!isPlainObject(needs)) {
+    throw new ConfigurationError('INVALID_CONFIG', `${where} needs must be an object of services, like needs: { email }, got ${describeValue(needs)}`);
+  }
+
+  return Object.freeze(Object.keys(needs));
 }
 
 /**

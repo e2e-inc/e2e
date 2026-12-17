@@ -45,7 +45,10 @@ import {
   type RunExitCode,
   type RunStatus,
   type Screen,
+  type ScreenshotScale,
   type Secret,
+  type Service,
+  type SetupOptions,
   type StepExecutor,
   type StepExecutorContext,
   type StepVerdict,
@@ -57,6 +60,7 @@ import {
   type TestFilter,
   type TestFilterCandidate,
   type TestFilterContext,
+  type TestAPI,
   type TestOptions,
   type TestRegistrar,
   type EachRegistrar,
@@ -104,7 +108,7 @@ import {
   VERDICT_RULES,
   type ScreenOutput,
 } from '../../src/agent/public.ts';
-import type { AgentToolFactory, Report, ServiceValues, TestFixtures, WorkerFixtures } from '../../src/index.ts';
+import type { AgentToolFactory, Report, ServiceMap, ServiceNeeds, ServiceValues, TestFixtures, WorkerFixtures } from '../../src/index.ts';
 import type { ToolSet } from 'ai';
 import type { LanguageModelV2, LanguageModelV3, LanguageModelV4 } from '@ai-sdk/provider';
 import { chatgpt } from '../../src/oauth/chatgpt.ts';
@@ -259,7 +263,7 @@ disposeOptions.timeoutMs satisfies number | undefined;
   dispose: async () => {},
 }) satisfies EngineSessionHandle;
 
-({ pixels: false, pixelFallback: true }) satisfies EngineObserveOptions;
+({ pixels: false, pixelFallback: true, scale: 'device' }) satisfies EngineObserveOptions;
 interface CustomSnapshot extends EngineSnapshot { readonly projectMetadata?: string }
 interface CustomExecutorObservation extends ExecutorObservation { readonly projectMetadata?: string }
 declare const customSnapshot: CustomSnapshot;
@@ -286,6 +290,11 @@ customExecutorObservation.keyboardVisible satisfies boolean | undefined;
 // @ts-expect-error telemetry is a boolean
 ({ targets, telemetry: 'off' }) satisfies E2EConfig;
 ({ targets: [{ engine, fullyParallel: false }], fullyParallel: true }) satisfies E2EConfig;
+({ targets: [{ engine, failOnAppError: false }], failOnAppError: true }) satisfies E2EConfig;
+// @ts-expect-error failOnAppError is a boolean
+({ targets, failOnAppError: 'on' }) satisfies E2EConfig;
+// @ts-expect-error a target's failOnAppError is a boolean
+({ targets: [{ engine, failOnAppError: 1 }] }) satisfies E2EConfig;
 ({ targets, snapshotPathTemplate: '__screenshots__/{testFilePath}/{arg}{ext}' }) satisfies E2EConfig;
 ({ targets, toPass: { timeout: 200, intervals: [10, 20] } }) satisfies E2EConfig;
 // @ts-expect-error Only timeout and intervals are valid in toPass config.
@@ -293,8 +302,12 @@ customExecutorObservation.keyboardVisible satisfies boolean | undefined;
 ({ targets, expect: { timeout: 250, toPass: { timeout: 200, intervals: [10, 20] } } }) satisfies E2EConfig;
 // @ts-expect-error The deadline under expect is timeout.
 ({ targets, expect: { assertionTimeout: 250 } }) satisfies E2EConfig;
-({ targets, expect: { toHaveScreenshot: { threshold: 0.1, maxDiffPixels: 10, maxDiffPixelRatio: 0.01 } } }) satisfies E2EConfig;
-// @ts-expect-error Only the tolerance options are valid in expect.toHaveScreenshot config.
+({ targets, expect: { toHaveScreenshot: { threshold: 0.1, maxDiffPixels: 10, maxDiffPixelRatio: 0.01, scale: 'device' } } }) satisfies E2EConfig;
+'css' satisfies ScreenshotScale;
+'device' satisfies ScreenshotScale;
+// @ts-expect-error scale is a closed union of css and device.
+({ targets, expect: { toHaveScreenshot: { scale: 'native' } } }) satisfies E2EConfig;
+// @ts-expect-error Only the tolerance and scale options are valid in expect.toHaveScreenshot config.
 ({ targets, expect: { toHaveScreenshot: { mask: [] } } }) satisfies E2EConfig;
 ({ targets, cache: { mode: 'read-only', store: remoteStore, dir: 'shared-cache' } }) satisfies E2EConfig;
 // @ts-expect-error ignoreSnapshots is a boolean.
@@ -766,8 +779,12 @@ void expect.poll('x').toBe('x');
 expect('x').toBe('x', { timeout: 1000 });
 // expect(screen) and expect(locator) compare screenshots; screen gets no locator matcher.
 void (expect(screen).toHaveScreenshot('home.png') satisfies Promise<void>);
-void (expect(screen).not.toHaveScreenshot({ maxDiffPixelRatio: 0.01, mask: [screen.getByTestId('clock')] }) satisfies Promise<void>);
-void (expect(screen.getByRole('button')).toHaveScreenshot({ threshold: 0.1, maxDiffPixels: 10, maskColor: '#000000', timeout: 1000 }) satisfies Promise<void>);
+void (expect(screen).not.toHaveScreenshot({ maxDiffPixelRatio: 0.01, scale: 'device', mask: [screen.getByTestId('clock')] }) satisfies Promise<void>);
+void (expect(screen.getByRole('button')).toHaveScreenshot({ threshold: 0.1, maxDiffPixels: 10, scale: 'css', maskColor: '#000000', timeout: 1000 }) satisfies Promise<void>);
+// @ts-expect-error scale is 'css' or 'device'
+void expect(screen).toHaveScreenshot({ scale: 'native' });
+// @ts-expect-error scale is 'css' or 'device' on locators too
+void expect(screen.getByRole('button')).toHaveScreenshot({ scale: 'native' });
 void (expect.soft(screen).toHaveScreenshot() satisfies Promise<void>);
 // The screen compares the whole page or a part of it; a locator compares its match's box only.
 void (expect(screen).toHaveScreenshot('page', { fullPage: true, clip: { x: 0, y: 0, width: 200, height: 100 } }) satisfies Promise<void>);
@@ -911,6 +928,11 @@ test('scoped', { requires: ['browser'] }, async () => {});
 test('scoped', { platforms: ['web'] }, async () => {});
 test('scoped to named targets', { targets: ['chromium'] }, async () => {});
 test.describe('scoped to named targets', { targets: ['chromium'] }, () => {});
+test.describe('strict about app errors', { failOnAppError: true }, () => {});
+test('planted bug', { failOnAppError: false }, async () => {});
+test.setup('strict setup', { sessions: ['member'], failOnAppError: true }, async () => {});
+// @ts-expect-error failOnAppError is a boolean
+test('planted bug', { failOnAppError: 'off' }, async () => {});
 test.setup('scoped setup', { sessions: ['member'], targets: ['chromium'] }, async () => {});
 // @ts-expect-error targets is a list of target names
 test('scoped', { targets: 'chromium' }, async () => {});
@@ -1489,6 +1511,11 @@ configTest('runs on web', { platforms: ['web'] }, async ({ platform, context }) 
   await context.goto('/');
 });
 configTest('runs on ios', { platforms: ['ios'] }, async ({ context }) => { await context.closeApp(); });
+// Options given as a type argument narrow the same way.
+configTest<{ targets: ['ios'] }>('runs on ios by type argument', { targets: ['ios'] }, async ({ context }) => { await context.closeApp(); });
+// @ts-expect-error a test has no tiemout option
+configTest<{ targets: ['ios']; tiemout: 1000 }>('runs on time', { targets: ['ios'], tiemout: 1000 }, async () => {});
+
 configTest.skipIf(false)('runs on ios after skipIf', { platforms: ['ios'] }, async ({ app, context }) => {
   await app.open();
   await context.closeApp();
@@ -1505,9 +1532,48 @@ configTest('an optional platform filter may be absent', conditionalPlatforms, as
   // @ts-expect-error web is still possible
   await context.closeApp();
 });
+configTest.runIf(true)('runs on a named target after runIf', { targets: ['ios'] }, async ({ context }) => { await context.closeApp(); });
+// @ts-expect-error the web target's context has no closeApp
+configTest('runs on both targets', { targets: ['web', 'ios'] }, async ({ context }) => { await context.closeApp(); });
+// A target the config doesn't name leaves no fixtures: the run fails it with COLLECTION_ERROR.
+// @ts-expect-error no target is named phone
+configTest('runs on an unknown target', { targets: ['phone'] }, async ({ context }) => { await context.closeApp(); });
 const options: TestOptions = { platforms: ['ios'] };
 // @ts-expect-error options typed as TestOptions keep every target
 configTest('takes options', options, async ({ context }) => { await context.closeApp(); });
+// A helper can forward options typed by a type parameter. They keep every target.
+function registerForwarded<Options extends TestOptions, Setup extends SetupOptions>(forwarded: Options, setup: Setup) {
+  configTest('takes forwarded options', forwarded, async ({ context }) => {
+    // @ts-expect-error forwarded options keep every target
+    await context.closeApp();
+  });
+  configTest.each([1])('takes forwarded options %i', forwarded, async (row, { platform }) => {
+    void row;
+    platform satisfies 'web' | 'ios';
+  });
+  configTest.for([1])('takes forwarded options %i', forwarded, async (row, { platform }) => {
+    void row;
+    platform satisfies 'web' | 'ios';
+  });
+  configTest.setup('signs in with forwarded options', setup, async ({ session }) => { await session.save('buyer'); });
+}
+void registerForwarded;
+// A helper generic over a test's fixtures can register a body typed with them.
+function registerGeneric<Fixtures>(registering: TestAPI<Fixtures>, body: (fixtures: Fixtures) => void, suiteBody: (fixtures: WorkerFixtures) => void) {
+  registering('runs the body', body);
+  registering.setup('saves the session', { sessions: ['buyer'] }, body);
+  registering.beforeEach(body);
+  registering.afterEach(body);
+  registering.beforeAll(suiteBody);
+  registering.afterAll(suiteBody);
+}
+registerGeneric(test, ({ app }) => { void app; }, ({ platform }) => { void platform; });
+// @ts-expect-error a test has no tiemout option
+configTest.each([1])('takes a misspelled option %i', { tiemout: 1000 }, async () => {});
+// @ts-expect-error a test has no tiemout option
+configTest.for([1])('takes a misspelled option %i', { tiemout: 1000 }, async () => {});
+// @ts-expect-error a setup test has no tiemout option
+configTest.setup('takes a misspelled option', { sessions: ['buyer'], tiemout: 1000 }, async () => {});
 // @ts-expect-error a fixture in the first type argument still needs a definition
 test.extend<{ start: () => Promise<void> }, {}, typeof mixedConfig>({});
 // An override of the context hands over each target's own.
@@ -2056,6 +2122,812 @@ test.extend<{}, {}, typeof disabledServiceConfig>()('reads a service set to unde
   void services.mailbox?.url;
 });
 
+// defineService keeps whether a service starts on its own: true when unset.
+const payments = defineService({
+  autoStart: false,
+  async *start() {
+    yield { url: 'http://127.0.0.1:4020', charge: (cents: number) => cents > 0 };
+  },
+});
+payments satisfies Service<{ url: string; charge: (cents: number) => boolean }, false>;
+mailbox satisfies Service<{ url: string }, true>;
+// @ts-expect-error a service with autoStart: false may not start
+payments satisfies Service<{ url: string }, true>;
+const switched = defineService({
+  autoStart: withMailbox,
+  async *start() {
+    yield { url: 'http://127.0.0.1:4030' };
+  },
+});
+switched satisfies Service<{ url: string }, boolean>;
+// @ts-expect-error autoStart is a boolean
+defineService({ autoStart: 'no', async *start() { yield {}; } });
+
+declare const chargeTool: ReturnType<typeof defineTool>;
+
+// A target's env function sees a service with autoStart: false when the
+// target needs it, and possibly undefined otherwise. Tool factories see it
+// when every target needs it.
+const neededConfig = defineConfig({
+  services: { mailbox, payments, switched },
+  targets: [
+    {
+      name: 'shop',
+      engine: paneEngine,
+      needs: { payments },
+      app: {
+        url: 'http://127.0.0.1:0',
+        command: {
+          executable: 'node',
+          env: ({ services }) => {
+            services.payments.url satisfies string;
+            services.payments.charge(1) satisfies Promise<boolean>;
+            services.mailbox.url satisfies string;
+            // @ts-expect-error a service whose autoStart is a boolean may not start
+            void services.switched.url;
+            return { PAYMENTS_URL: services.payments.url, SWITCHED_URL: services.switched?.url ?? '' };
+          },
+        },
+      },
+    },
+    {
+      name: 'phone',
+      engine: handsetEngine,
+      app: {
+        command: {
+          executable: 'node',
+          env: ({ services }) => {
+            // @ts-expect-error the phone target doesn't need payments
+            void services.payments.url;
+            return { PAYMENTS_URL: services.payments?.url ?? '', MAILBOX_URL: services.mailbox.url };
+          },
+        },
+      },
+    },
+  ],
+  agents: {
+    default: {
+      tools: {
+        charge: ({ services }) => {
+          // @ts-expect-error the phone target doesn't need payments
+          void services.payments.url;
+          return chargeTool;
+        },
+      },
+    },
+  },
+});
+void (neededConfig satisfies E2EConfig);
+const neededTest = test.extend<{}, {}, typeof neededConfig>();
+neededTest('reads a service another target needs', async ({ services }) => {
+  services.mailbox.url satisfies string;
+  // @ts-expect-error the phone target doesn't need payments
+  void services.payments.url;
+  services.payments?.url satisfies string | undefined;
+});
+// A test's targets and platforms options narrow the services to the targets they keep.
+neededTest('charges on the shop', { targets: ['shop'] }, async ({ services, platform }) => {
+  platform satisfies 'web';
+  (await services.payments.charge(1)) satisfies boolean;
+});
+neededTest('charges on the web', { platforms: ['web'] }, async ({ services }) => {
+  services.payments.url satisfies string;
+});
+neededTest.skipIf(false)('charges on the shop after skipIf', { targets: ['shop'] }, async ({ services }) => {
+  services.payments.url satisfies string;
+});
+neededTest('reads on the phone', { targets: ['phone'] }, async ({ services }) => {
+  // @ts-expect-error the phone target doesn't need payments
+  void services.payments.url;
+});
+neededTest.setup('saves a card on the shop', { sessions: ['card'], targets: ['shop'] }, async ({ services, session }) => {
+  services.payments.url satisfies string;
+  await session.save('card');
+});
+neededTest.beforeAll(async ({ services }) => {
+  // @ts-expect-error a suite hook runs on either target
+  void services.payments.url;
+});
+neededTest.extend<{ charged: boolean }>({
+  charged: async ({ services }, use) => {
+    await use(services.payments === undefined);
+  },
+})('extends a test whose services depend on the target', { targets: ['shop'] }, async ({ charged, services }) => {
+  charged satisfies boolean;
+  services.payments.url satisfies string;
+});
+neededTest.extend({
+  services: [async ({ services }, use) => { await use(services); }, { scope: 'worker' }],
+})('overrides the services fixture', { targets: ['shop'] }, async ({ services }) => {
+  services.payments.url satisfies string;
+});
+
+// A service every target needs is never undefined, in tests and in tool factories.
+const everyTargetConfig = defineConfig({
+  services: { mailbox, payments },
+  targets: [{ engine: paneEngine, needs: { payments } }, { engine: handsetEngine, needs: { payments, mailbox } }],
+  agents: {
+    default: {
+      tools: {
+        charge: ({ services }) => {
+          services.payments.url satisfies string;
+          return chargeTool;
+        },
+      },
+    },
+  },
+});
+test.extend<{}, {}, typeof everyTargetConfig>()('charges on every target', async ({ services }) => {
+  (await services.payments.charge(1)) satisfies boolean;
+});
+
+// A needs key is the name of a service the config always defines, and its value is that service.
+defineConfig({
+  services: { mailbox, payments },
+  // @ts-expect-error the config defines no sms service
+  targets: [{ engine: paneEngine, needs: { sms: mailbox } }],
+});
+defineConfig({
+  services: { mailbox, payments },
+  // @ts-expect-error a needs key is the name the service has in services
+  targets: [{ engine: paneEngine, needs: { pay: payments } }],
+});
+defineConfig({
+  services: { mailbox, payments },
+  // @ts-expect-error the value under a key is the service of that name
+  targets: [{ engine: paneEngine, needs: { payments: mailbox } }],
+});
+defineConfig({
+  // @ts-expect-error a config without services defines none to need
+  targets: [{ engine: paneEngine, needs: { payments } }],
+});
+defineConfig({
+  services: { payments: withMailbox ? payments : undefined },
+  // @ts-expect-error a service that may be undefined starts nothing to need
+  targets: [{ engine: paneEngine, needs: { payments } }],
+});
+defineConfig({ services: { mailbox, payments }, targets: [{ engine: paneEngine, needs: {} }] });
+// A target typed by an annotation keeps its needs typed loosely, which the runner checks.
+const neededTarget: Target = { engine: paneEngine, needs: { payments } };
+defineConfig({ services: { mailbox, payments }, targets: [{ ...neededTarget, engine: paneEngine }] });
+// needs typed as a union is checked for the names of every member.
+declare const pickedSms: { readonly payments: typeof payments; readonly sms: typeof mailbox } | { readonly payments: typeof payments };
+defineConfig({
+  services: { payments },
+  // @ts-expect-error the config defines no service named sms
+  targets: [{ engine: paneEngine, needs: pickedSms }],
+});
+// @ts-expect-error a target lists the services it needs in an object
+({ targets: [{ engine: paneEngine, needs: ['payments'] }] }) satisfies E2EConfig;
+// @ts-expect-error needs holds services from defineService
+({ targets: [{ engine: paneEngine, needs: { payments: 'http://127.0.0.1:4020' } }] }) satisfies E2EConfig;
+defineConfig({
+  services: { payments },
+  // @ts-expect-error needs lists a service that starts nothing
+  targets: [{ engine: paneEngine, needs: { payments: undefined } }],
+});
+
+// A service lists the services it uses in needs. start receives their
+// values as tests do, and a needed service is never undefined, even with
+// autoStart: false.
+const backend = defineService({
+  autoStart: false,
+  async *start() {
+    yield { url: 'http://127.0.0.1:4000', createUser: (name: string) => ({ id: name.length }) };
+  },
+});
+const seed = defineService({
+  needs: { backend, mailbox },
+  autoStart: false,
+  async *start({ services, signal }) {
+    signal satisfies AbortSignal;
+    services.backend.url satisfies string;
+    services.mailbox.count('ada') satisfies Promise<number>;
+    // @ts-expect-error a function of a needed service returns a promise
+    services.backend.createUser('ada') satisfies { id: number };
+    // @ts-expect-error start receives only the services in needs
+    void services.payments;
+    yield { user: await services.backend.createUser('ada') };
+  },
+});
+seed satisfies Service<{ user: { id: number } }, false, { backend: typeof backend; mailbox: typeof mailbox }>;
+seed satisfies Service<object, boolean>;
+defineService({
+  async *start({ services }) {
+    // @ts-expect-error a service without needs receives no services
+    void services.backend;
+    yield {};
+  },
+});
+defineService({
+  // @ts-expect-error needs holds services from defineService
+  needs: { backend: 'http://127.0.0.1:4000' },
+  async *start() {
+    yield {};
+  },
+});
+// @ts-expect-error needs holds services from defineService, with a type argument too
+defineService<{ id: number }>({ needs: ['backend'], async *start() { yield { id: 1 }; } });
+// @ts-expect-error needs holds services on a service typed as Service too
+({ needs: 'backend', async *start() { yield {}; } }) satisfies Service;
+// A start that reads a service needs doesn't list is refused, such as the
+// start of another service.
+// @ts-expect-error the start of seed reads backend and mailbox
+defineService({ start: seed.start });
+defineService({
+  // @ts-expect-error start reads payments, which needs doesn't list
+  async *start({ services }: { readonly signal: AbortSignal; readonly services: { readonly payments: { readonly url: string } } }) {
+    yield { url: services.payments.url };
+  },
+});
+// A service whose needs depend on a condition may not receive a service it
+// needs on one branch.
+defineService({
+  needs: withMailbox ? { backend } : {},
+  async *start({ services }) {
+    // @ts-expect-error backend is missing when the condition is false
+    void services.backend.url;
+    services.backend?.url satisfies string | undefined;
+    yield {};
+  },
+});
+
+// defineConfig checks the needs of each service as it checks a target's.
+defineConfig({
+  // @ts-expect-error the config defines no service named backend
+  services: { mailbox, seed },
+  targets: [{ engine: paneEngine }],
+});
+const apiSeed = defineService({ needs: { api: backend }, async *start() { yield {}; } });
+defineConfig({
+  // @ts-expect-error seed needs backend under the key api
+  services: { backend, seed: apiSeed },
+  targets: [{ engine: paneEngine }],
+});
+// @ts-expect-error needs holds services from defineService
+({ services: { seed: { needs: ['backend'], async *start() { yield {}; } } }, targets: [{ engine: paneEngine }] }) satisfies E2EConfig;
+// @ts-expect-error needs holds services from defineService
+({ services: { seed: { needs: { backend: 'http://127.0.0.1:4000' }, async *start() { yield {}; } } }, targets: [{ engine: paneEngine }] }) satisfies E2EConfig;
+
+// A service whose needs depend on a condition registers like any other.
+const maybeSeed = defineService({
+  needs: withMailbox ? { backend } : {},
+  async *start({ services }) {
+    yield { url: services.backend?.url ?? '' };
+  },
+});
+const maybeSeedConfig = defineConfig({ services: { backend, maybeSeed }, targets: [{ engine: paneEngine }] });
+test.extend<{}, {}, typeof maybeSeedConfig>()('reads a service whose needs depend on a condition', async ({ services }) => {
+  services.maybeSeed.url satisfies string;
+});
+// @ts-expect-error needs lists a service that starts nothing
+defineService({ needs: { backend: undefined }, async *start() { yield {}; } });
+// A service registered on a condition is checked on each branch.
+defineConfig({
+  // @ts-expect-error the config defines no service named backend
+  services: { mailbox, seed: withMailbox ? seed : undefined },
+  targets: [{ engine: paneEngine }],
+});
+defineConfig({
+  // @ts-expect-error the config defines no service named backend
+  services: withMailbox ? { mailbox, seed } : {},
+  targets: [{ engine: paneEngine }],
+});
+defineConfig({ services: withMailbox ? { mailbox, backend, seed } : {}, targets: [{ engine: paneEngine }] });
+defineConfig({ services: { mailbox, backend, seed: withMailbox ? seed : undefined }, targets: [{ engine: paneEngine }] });
+// needs is required when a type argument names services start reads.
+// @ts-expect-error needs is missing
+defineService<{ user: { id: number } }, false, { backend: typeof backend; mailbox: typeof mailbox }>({ autoStart: false, start: seed.start });
+// An entry written in services is checked against its needs too.
+defineConfig({
+  // @ts-expect-error the start of seed reads backend and mailbox, which the entry doesn't need
+  services: { mailbox, backend, copied: { start: seed.start } },
+  targets: [{ engine: paneEngine }],
+});
+defineConfig({ services: { mailbox, backend, copied: { needs: { backend, mailbox }, start: seed.start } }, targets: [{ engine: paneEngine }] });
+// A copy of a service keeps its needs, with other options or without, and a
+// service typed with needs must have them.
+defineService({ ...seed }) satisfies Service<{ user: { id: number } }, false, { backend: typeof backend; mailbox: typeof mailbox }>;
+defineService({ ...seed, shutdownTimeout: 1000 });
+// @ts-expect-error needs is missing
+({ autoStart: false, start: seed.start }) satisfies typeof seed;
+// The start of an entry written in services gets its signal, and services
+// whose values are untyped objects that may be undefined, since only
+// defineService types them from needs.
+defineConfig({
+  services: {
+    backend,
+    written: {
+      needs: { backend },
+      async *start({ services, signal }) {
+        signal satisfies AbortSignal;
+        services.backend satisfies object | undefined;
+        yield {};
+      },
+    },
+    unneeded: {
+      async *start({ signal }) {
+        yield { aborted: signal.aborted };
+      },
+    },
+  },
+  targets: [{ engine: paneEngine }],
+});
+// Such an entry leaves a target's needs to be checked by name only, in a
+// target list a condition picks too.
+defineConfig({
+  services: { backend, written: { async *start({ signal }) { yield { aborted: signal.aborted }; } } },
+  targets: [{ engine: paneEngine, needs: { backend } }],
+});
+defineConfig({
+  services: { backend, written: { async *start({ signal }) { yield { aborted: signal.aborted }; } } },
+  // @ts-expect-error the config defines no service named mailbox
+  targets: [{ engine: paneEngine, needs: { mailbox } }],
+});
+defineConfig({
+  services: { backend, written: { async *start({ signal }) { yield { aborted: signal.aborted }; } } },
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { backend } }, { name: 'blog', engine: paneEngine }] : [{ name: 'blog', engine: paneEngine }],
+});
+defineConfig({
+  services: { backend, written: { async *start({ signal }) { yield { aborted: signal.aborted }; } } },
+  // @ts-expect-error the config defines no service named mailbox
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }, { name: 'blog', engine: paneEngine }] : [{ name: 'blog', engine: paneEngine }],
+});
+// An entry whose needs may be missing, as a spread on a condition gives, is
+// checked as a service that needs nothing too.
+defineConfig({
+  // @ts-expect-error the start of seed reads backend and mailbox, which the entry may not need
+  services: { mailbox, backend, copied: { ...(withMailbox ? { needs: { backend, mailbox } } : {}), start: seed.start } },
+  targets: [{ engine: paneEngine }],
+});
+
+// A service defined in services, or in a map that satisfies ServiceMap,
+// starts on its own like any other without autoStart.
+const inlineServiceConfig = defineConfig({
+  services: { inbox: defineService({ async *start() { yield { url: 'http://127.0.0.1:4070' }; } }) },
+  targets: [{ engine: paneEngine }],
+});
+test.extend<{}, {}, typeof inlineServiceConfig>()('reads a service defined in services', async ({ services }) => {
+  services.inbox.url satisfies string;
+});
+const mappedServices = { inbox: defineService({ async *start() { yield { url: 'http://127.0.0.1:4080' }; } }) } satisfies ServiceMap;
+const mappedServicesConfig = defineConfig({ services: mappedServices, targets: [{ engine: paneEngine }] });
+test.extend<{}, {}, typeof mappedServicesConfig>()('reads a service from a map that satisfies ServiceMap', async ({ services }) => {
+  services.inbox.url satisfies string;
+});
+
+// A target sees the services it lists in needs and the ones that start on
+// their own, not the ones only its services need.
+const seededConfig = defineConfig({
+  services: { mailbox, backend, seed },
+  targets: [
+    {
+      name: 'shop',
+      engine: paneEngine,
+      needs: { seed },
+      app: {
+        url: 'http://127.0.0.1:0',
+        command: {
+          executable: 'node',
+          env: ({ services }) => {
+            services.seed.user.id satisfies number;
+            // @ts-expect-error the shop target needs seed, not backend
+            void services.backend.url;
+            return { USER: String(services.seed.user.id) };
+          },
+        },
+      },
+    },
+  ],
+});
+test.extend<{}, {}, typeof seededConfig>()('reads the seeded user', async ({ services }) => {
+  services.seed.user.id satisfies number;
+  services.mailbox.url satisfies string;
+  // @ts-expect-error the shop target needs seed, not backend
+  void services.backend.url;
+  services.backend?.url satisfies string | undefined;
+});
+
+// A service typed without autoStart starts on its own, however it is written.
+declare const typedService: Service<{ url: string }>;
+const makeService = (): Service<{ url: string }> => defineService({ async *start() { yield { url: 'http://127.0.0.1:4040' }; } });
+const satisfiedService = { async *start() { yield { url: 'http://127.0.0.1:4050' }; } } satisfies Service<{ url: string }>;
+const shapesConfig = defineConfig({
+  services: { typed: typedService, made: makeService(), satisfied: satisfiedService, inline: { async *start() { yield { url: 'http://127.0.0.1:4060' }; } } },
+  targets: [{ engine: paneEngine }],
+});
+test.extend<{}, {}, typeof shapesConfig>()('reads services typed without autoStart', async ({ services }) => {
+  services.typed.url satisfies string;
+  services.made.url satisfies string;
+  services.satisfied.url satisfies string;
+  services.inline.url satisfies string;
+});
+
+// A needs object whose keys aren't known when the config is written doesn't
+// make a service with autoStart: false certain to start.
+declare const pickedNeeds: { readonly payments: typeof payments } | { readonly mailbox: typeof mailbox };
+const listedNeeds: ServiceNeeds = { payments };
+const dynamicConfig = defineConfig({
+  services: { mailbox, payments },
+  targets: [
+    { name: 'listed', engine: paneEngine, needs: listedNeeds },
+    {
+      name: 'picked',
+      engine: paneEngine,
+      needs: pickedNeeds,
+      app: {
+        command: {
+          executable: 'node',
+          env: ({ services }) => {
+            // @ts-expect-error the picked target may need mailbox instead
+            void services.payments.url;
+            return {};
+          },
+        },
+      },
+    },
+    { name: 'maybe', engine: paneEngine, needs: withMailbox ? { payments } : {} },
+    { ...neededTarget, name: 'spread', engine: paneEngine },
+  ],
+});
+const dynamicTest = test.extend<{}, {}, typeof dynamicConfig>();
+dynamicTest('reads payments from a needs object typed as a record', { targets: ['listed'] }, async ({ services }) => {
+  // @ts-expect-error a record may not have payments
+  void services.payments.url;
+});
+dynamicTest('reads payments from a picked needs object', { targets: ['picked'] }, async ({ services }) => {
+  // @ts-expect-error the picked needs may have mailbox instead
+  void services.payments.url;
+});
+dynamicTest('reads payments from a needs object that may be empty', { targets: ['maybe'] }, async ({ services }) => {
+  // @ts-expect-error needs is empty when the condition is false
+  void services.payments.url;
+});
+dynamicTest('reads payments from a spread target', { targets: ['spread'] }, async ({ services }) => {
+  // @ts-expect-error an annotated target's needs is typed as a record
+  void services.payments.url;
+});
+const satisfiedNeedsConfig = { services: { payments }, targets: [{ engine: paneEngine, needs: { payments } }] } satisfies E2EConfig;
+test.extend<{}, {}, typeof satisfiedNeedsConfig>()('reads payments from a config that satisfies E2EConfig', async ({ services }) => {
+  services.payments.url satisfies string;
+});
+
+// needs names only the services every branch of a conditional services defines.
+defineConfig({
+  services: withMailbox ? { payments } : {},
+  // @ts-expect-error payments is missing when the condition is false
+  targets: [{ engine: paneEngine, needs: { payments } }],
+});
+
+// A target in a variable is refused for a key Target doesn't have, too.
+const misspelledTarget = { engine: paneEngine, platfrom: 'web' };
+// @ts-expect-error a target has no platfrom
+defineConfig({ targets: [misspelledTarget] });
+// A wrong option is reported on its own line, without errors on the rest of the config.
+defineConfig({
+  // @ts-expect-error timeout is a number
+  timeout: 'soon',
+  targets: [{ engine: paneEngine }],
+});
+defineConfig({
+  targets: [{
+    engine: paneEngine,
+    // @ts-expect-error trace is a recording mode
+    trace: 'sometimes',
+  }],
+});
+defineConfig({
+  targets: [{
+    engine: paneEngine,
+    // @ts-expect-error app.url is a string
+    app: { url: 3 },
+  }],
+});
+
+// Two targets on one platform: platforms keeps both, targets picks one.
+const storefrontConfig = defineConfig({
+  services: { payments },
+  targets: [{ name: 'shop', engine: paneEngine, needs: { payments } }, { name: 'blog', engine: paneEngine }],
+});
+const storefrontTest = test.extend<{}, {}, typeof storefrontConfig>();
+storefrontTest('charges on the web', { platforms: ['web'] }, async ({ services }) => {
+  // @ts-expect-error the blog target is on the web too and doesn't need payments
+  void services.payments.url;
+});
+storefrontTest<{ targets: ['shop'] }>('charges on the shop by type argument', { targets: ['shop'] }, async ({ services }) => {
+  services.payments.url satisfies string;
+});
+storefrontTest<{ platforms: ['web'] }>('charges on the web by type argument', { platforms: ['web'] }, async ({ services }) => {
+  // @ts-expect-error the blog target is on the web too and doesn't need payments
+  void services.payments.url;
+});
+storefrontTest('charges on the shop', { targets: ['shop'] }, async ({ services }) => {
+  services.payments.url satisfies string;
+});
+storefrontTest.each([1])('charges %i on the shop', { targets: ['shop'] }, async (cents, { services }) => {
+  cents satisfies number;
+  services.payments.url satisfies string;
+});
+storefrontTest.for([[1, 'card']])('charges %i by %s on the shop', { targets: ['shop'] }, async ([cents], { services }) => {
+  cents satisfies number;
+  services.payments.url satisfies string;
+});
+storefrontTest.each([1])('charges %i on either target', async (cents, { services }) => {
+  void cents;
+  // @ts-expect-error the blog target doesn't need payments
+  void services.payments.url;
+});
+neededTest.each([1])('charges %i on the web', { platforms: ['web'] }, async (cents, { platform, services }) => {
+  void cents;
+  platform satisfies 'web';
+  services.payments.url satisfies string;
+});
+neededTest.for([{ cents: 1 }])('charges $cents on the phone', { platforms: ['ios'] }, async ({ cents }, { platform, services }) => {
+  void cents;
+  platform satisfies 'ios';
+  // @ts-expect-error the phone target doesn't need payments
+  void services.payments.url;
+});
+
+// A target whose name may be missing is named by its name or its platform.
+const optionalNameConfig = defineConfig({
+  services: { payments },
+  targets: [{ ...(withMailbox ? { name: 'shop' } : {}), engine: paneEngine, needs: { payments } }],
+});
+const optionalNameTest = test.extend<{}, {}, typeof optionalNameConfig>();
+optionalNameTest('charges on the named target', { targets: ['shop'] }, async ({ services }) => {
+  services.payments.url satisfies string;
+});
+optionalNameTest('charges on the unnamed target', { targets: ['web'] }, async ({ services }) => {
+  services.payments.url satisfies string;
+});
+
+// A targets list that depends on a condition may hold a different number of
+// targets in each branch. Each target's env then sees a service with
+// autoStart: false as possibly undefined.
+const shopTarget = { name: 'shop', engine: paneEngine, needs: { payments } } as const;
+const blogTarget = { name: 'blog', engine: paneEngine };
+const docsTarget = { name: 'docs', engine: paneEngine };
+defineConfig({ services: { payments }, targets: withMailbox ? [shopTarget, blogTarget, docsTarget] : [shopTarget] });
+defineConfig({ services: { payments }, targets: withMailbox ? [blogTarget] as const : [shopTarget, blogTarget] as const });
+// Each branch may hold targets that need different services, or none.
+const textTarget = { name: 'text', engine: paneEngine, needs: { mailbox } } as const;
+defineConfig({ services: { payments, mailbox }, targets: withMailbox ? [shopTarget, textTarget] : [shopTarget] });
+defineConfig({ services: { payments }, targets: withMailbox ? [{ name: 'docs', engine: paneEngine, needs: {} }, shopTarget] : [shopTarget] });
+defineConfig({
+  services: { payments, mailbox },
+  // @ts-expect-error a target needs payments under the key pay
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { pay: payments } }, blogTarget] : [blogTarget],
+});
+defineConfig({
+  services: { payments },
+  targets: withMailbox
+    ? [{
+      name: 'shop',
+      engine: paneEngine,
+      needs: { payments },
+      app: { url: 'http://127.0.0.1:0', command: { executable: 'node', env: ({ services }) => ({ PAYMENTS_URL: services.payments?.url ?? '' }) } },
+    }, blogTarget]
+    : [blogTarget],
+});
+defineConfig({
+  services: { payments },
+  // @ts-expect-error the config defines no service named mailbox
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }, blogTarget] : [blogTarget],
+});
+// The same holds for one target on each branch, where only one sets needs.
+defineConfig({
+  services: { payments },
+  // @ts-expect-error the config defines no service named mailbox
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }] : [blogTarget],
+});
+defineConfig({ services: { payments }, targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { payments } }] : [blogTarget] });
+// A conditional services map with one branch empty compiles beside a
+// conditional target list.
+defineConfig({
+  services: withMailbox ? { mailbox, payments } : {},
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }] : [blogTarget],
+});
+defineConfig({
+  services: withMailbox ? {} : { mailbox },
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }] : [blogTarget],
+});
+// needs is still an object of services when the config always defines none.
+defineConfig({
+  // @ts-expect-error needs holds services
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { payments: 5 } }] : [blogTarget],
+});
+defineConfig({
+  // @ts-expect-error needs is an object of services
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: 'payments' }] : [blogTarget],
+});
+defineConfig({
+  // @ts-expect-error needs is an object of services
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: [payments] }] : [blogTarget],
+});
+defineConfig({
+  services: withMailbox ? { mailbox, payments } : {},
+  // @ts-expect-error needs holds services
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { payments: 5 } }] : [blogTarget],
+});
+defineConfig({
+  services: { payments: withMailbox ? payments : undefined },
+  // @ts-expect-error needs is an object of services
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: 'payments' }] : [blogTarget],
+});
+
+// An app whose env reads a service is checked against each target that uses it.
+const paymentsApp = {
+  url: 'http://127.0.0.1:0',
+  command: { executable: 'node', env: ({ services }: { readonly services: ServiceValues<{ payments: typeof payments }, { payments: typeof payments }> }) => ({ PAYMENTS_URL: services.payments.url }) },
+};
+defineConfig({ services: { payments }, targets: [{ name: 'shop', engine: paneEngine, needs: { payments }, app: paymentsApp }] });
+// @ts-expect-error the blog target doesn't need payments, so env may read undefined
+defineConfig({ services: { payments }, targets: [{ name: 'blog', engine: paneEngine, app: paymentsApp }] });
+
+// A needs object that depends on a condition may be empty, so the target's
+// env, the tool factories, and the target's tests see the service as
+// possibly undefined.
+const maybeNeedsConfig = defineConfig({
+  services: { payments },
+  targets: [{
+    name: 'shop',
+    engine: paneEngine,
+    needs: withMailbox ? { payments } : {},
+    app: {
+      url: 'http://127.0.0.1:0',
+      command: {
+        executable: 'node',
+        env: ({ services }) => {
+          // @ts-expect-error the shop target may not need payments
+          void services.payments.url;
+          return { PAYMENTS_URL: services.payments?.url ?? '' };
+        },
+      },
+    },
+  }],
+  agents: {
+    default: {
+      tools: {
+        charge: ({ services }) => {
+          // @ts-expect-error the shop target may not need payments
+          void services.payments.url;
+          return chargeTool;
+        },
+      },
+    },
+  },
+});
+test.extend<{}, {}, typeof maybeNeedsConfig>()('charges if the shop needs payments', async ({ services }) => {
+  // @ts-expect-error the shop target may not need payments
+  void services.payments.url;
+});
+const maybeNeedsListConfig = defineConfig({
+  services: { payments },
+  targets: withMailbox
+    ? [{
+      name: 'shop',
+      engine: paneEngine,
+      needs: withMailbox ? { payments } : {},
+      app: {
+        url: 'http://127.0.0.1:0',
+        command: {
+          executable: 'node',
+          env: ({ services }) => {
+            // @ts-expect-error the shop target may not need payments
+            void services.payments.url;
+            return { PAYMENTS_URL: services.payments?.url ?? '' };
+          },
+        },
+      },
+    }, blogTarget]
+    : [blogTarget],
+  agents: {
+    default: {
+      tools: {
+        charge: ({ services }) => {
+          // @ts-expect-error the shop target may not need payments
+          void services.payments.url;
+          return chargeTool;
+        },
+      },
+    },
+  },
+});
+test.extend<{}, {}, typeof maybeNeedsListConfig>()('charges if the listed shop needs payments', { targets: ['shop'] }, async ({ services }) => {
+  // @ts-expect-error the shop target may not need payments
+  void services.payments.url;
+});
+
+// A needs object spread in on a condition may be missing, so the target's
+// tests see the service as possibly undefined.
+// FIXME: the target's env and the tool factories still see it as defined.
+// TypeScript drops the optional modifier of a spread property when it
+// infers needs from it. `needs: ci ? { payments } : {}` types all three.
+const spreadNeedsConfig = defineConfig({
+  services: { payments },
+  targets: [{ name: 'shop', engine: paneEngine, ...(withMailbox ? { needs: { payments } } : {}) }],
+});
+test.extend<{}, {}, typeof spreadNeedsConfig>()('charges if the shop needs payments', async ({ services }) => {
+  // @ts-expect-error the shop target may not need payments
+  void services.payments.url;
+});
+
+// Options that may leave targets or platforms out keep every target.
+storefrontTest('charges on the shop if asked', withMailbox ? { targets: ['shop'] } : {}, async ({ services }) => {
+  // @ts-expect-error the test may run on the blog target
+  void services.payments.url;
+});
+storefrontTest('charges on the shop if spread', { timeout: 1000, ...(withMailbox ? { targets: ['shop'] as const } : {}) }, async ({ services }) => {
+  // @ts-expect-error the test may run on the blog target
+  void services.payments.url;
+});
+storefrontTest('charges on the shop either way', withMailbox ? { targets: ['shop'] } : { targets: ['shop'], timeout: 1000 }, async ({ services }) => {
+  services.payments.url satisfies string;
+});
+storefrontTest.each([1])('charges %i on the shop if asked', withMailbox ? { targets: ['shop'] } : {}, async (cents, { services }) => {
+  void cents;
+  // @ts-expect-error the test may run on the blog target
+  void services.payments.url;
+});
+storefrontTest.for([1])('charges %i on the shop if asked', withMailbox ? { targets: ['shop'] } : {}, async (cents, { services }) => {
+  void cents;
+  // @ts-expect-error the test may run on the blog target
+  void services.payments.url;
+});
+storefrontTest.setup('signs in on the shop if asked', withMailbox ? { sessions: ['buyer'], targets: ['shop'] } : { sessions: ['buyer'] }, async ({ services }) => {
+  // @ts-expect-error the setup may run on the blog target
+  void services.payments.url;
+});
+neededTest('charges on the web if asked', withMailbox ? { platforms: ['web'] } : {}, async ({ platform }) => {
+  // @ts-expect-error the test may run on the phone
+  platform satisfies 'web';
+});
+// @ts-expect-error a test has no tiemout option
+storefrontTest('charges on time', { tiemout: 1000 }, async () => {});
+
+// A config type given as a type argument checks the targets against it.
+type ExpectedConfig = { readonly targets: readonly [{ readonly name: 'shop'; readonly engine: typeof paneEngine }] };
+defineConfig<ExpectedConfig>({ targets: [{ name: 'shop', engine: paneEngine }] });
+// @ts-expect-error the expected target is named shop
+defineConfig<ExpectedConfig>({ targets: [{ name: 'blog', engine: paneEngine }] });
+// @ts-expect-error the expected target is named shop, with services given too
+defineConfig<ExpectedConfig, {}>({ targets: [{ name: 'blog', engine: paneEngine }] });
+defineConfig<ExpectedConfig, {}>({ targets: [{ name: 'shop', engine: paneEngine }] });
+
+// A target whose engine is one of two has the fixtures of each, told apart
+// by the platform.
+const switchedEngineConfig = defineConfig({ targets: [{ name: 'device', engine: withMailbox ? paneEngine : handsetEngine }] });
+const switchedEngineTest = test.extend<{}, {}, typeof switchedEngineConfig>();
+switchedEngineTest('narrows on the platform', async ({ context }) => {
+  if (context.platform === 'ios') {
+    await context.closeApp();
+    return;
+  }
+  await context.goto('/');
+});
+switchedEngineTest('runs on the phone', { platforms: ['ios'] }, async ({ context }) => { await context.closeApp(); });
+// @ts-expect-error the device target may be on the web, where the context has no closeApp
+switchedEngineTest('runs on the device', async ({ context }) => { await context.closeApp(); });
+
+// No fixture names the target a test runs on, and a test extended with
+// another config takes that config's targets.
+const adminConfig = defineConfig({ targets: [{ name: 'admin', engine: paneEngine }] });
+storefrontTest.extend<{}, {}, typeof adminConfig>()('opens the admin pane', async ({ context, platform }) => {
+  platform satisfies 'web';
+  await context.goto('/admin');
+});
+// @ts-expect-error no fixture names the target
+storefrontTest('reads the target name', async ({ 'e2e.config.target.v1': target }) => {
+  void target;
+});
+storefrontTest.extend({
+  // @ts-expect-error no fixture names the target
+  'e2e.config.target.v1': async ({}, use: (value: string) => Promise<void>) => {
+    await use('shop');
+  },
+});
+
 // A test, a group, and a call each pin a configured agent by name.
 test('as the buyer', { agent: 'buyer' }, async () => {});
 test('traced on retries', { trace: 'on-all-retries', video: 'retain-on-failure' }, async () => {});
@@ -2237,6 +3109,11 @@ test('request', async ({ request }) => {
   const created = await request.post('/api/orders', { json: { sku: 'A1' }, headers: { authorization: 'Bearer t' } });
   void (created satisfies WebResponse);
   void (created.status satisfies number);
+  void (created.ok satisfies boolean | undefined);
+  void (created.statusText satisfies string | undefined);
+  // A response built by hand before `ok` and `statusText` is still one, for `toBeOK` too.
+  const byHand: WebResponse = { url: 'https://api.test/', status: 200, headers: {}, body: async () => Buffer.from(''), json: async <T>() => ({}) as T, text: async () => '' };
+  expect(byHand).toBeOK();
   void ((await created.body()) satisfies Buffer);
   // @ts-expect-error json() is unknown unless the caller names a type
   void (await created.json()).id;
@@ -2254,8 +3131,29 @@ test('request', async ({ request }) => {
   await request.get('/api/export', { timeout: '45s' });
   // @ts-expect-error the method goes in request.fetch's options, not a shorthand's
   await request.get('/api/orders', { method: 'POST' });
-  // @ts-expect-error a body is a string; an object goes in json
+  // @ts-expect-error a body is text, a form, or bytes; an object goes in json
   await request.post('/api/orders', { body: { sku: 'A1' } });
+  await request.post('/api/upload', { body: new FormData() });
+  await request.post('/api/sign-in', { body: new URLSearchParams({ user: 'ada' }) });
+  await request.put('/api/avatar', { body: Buffer.from('png') });
+  await request.put('/api/avatar', { body: new Uint8Array(2) });
+  await request.put('/api/avatar', { body: new ArrayBuffer(2) });
+  await request.put('/api/avatar', { body: new Blob(['png'], { type: 'image/png' }) });
+  await request.get('/api/orders', { params: { page: 2, open: true, q: 'a b' } });
+  await request.get('/api/orders', { params: new URLSearchParams([['id', '1'], ['id', '2']]) });
+  await request.get('/api/orders', { params: 'page=2&open=true' });
+  await request.fetch('/api/orders', { headers: new Map([['x-n', 'm']]) });
+  await request.get('/api/orders', { headers: { 'x-n': 1, flag: false, empty: null, missing: undefined } });
+  await request.get('/api/orders', { headers: [['x-n', 1], ['flag', false]] });
+  await request.get('/api/orders', { headers: new Headers({ accept: 'application/json' }) });
+  await request.get('/api/orders', { headers: [['accept', 'text/a'], ['accept', 'text/b']] });
+  await request.get('/api/orders', { signal: new AbortController().signal });
+  // @ts-expect-error a param is a string, a number, or a boolean
+  await request.get('/api/orders', { params: { page: null } });
+  // @ts-expect-error a header entry is a [name, value] pair
+  await request.get('/api/orders', { headers: [['accept']] });
+  // @ts-expect-error a signal is an AbortSignal, not its controller
+  await request.get('/api/orders', { signal: new AbortController() });
   // toBeOK takes a response, on every expect form, and not a union that may hold something else.
   const maybe = created as WebResponse | undefined;
   // @ts-expect-error a response or undefined is not a response
@@ -2527,8 +3425,10 @@ declare const coreAppConfig: import('@e2e-dev/core').AppConfig;
 void (coreAppConfig satisfies import('../../src/index.ts').TargetApp);
 // @ts-expect-error launch has no session registry
 await launch(gadgets, { name: 'guest', session: 'saved' });
-// @ts-expect-error only a runner target labels its environment
 void launch(gadgetEngine, { app: { environment: 'test' } });
+void prepare(gadgetEngine, { app: { environment: 'staging' } });
+// @ts-expect-error app.environment takes the same values as a config target
+void launch(gadgetEngine, { app: { environment: 'preview' } });
 
 // An agent's tool may be a factory that builds it from the services, typed from the config's own services.
 const lookupTool = defineTool({ inputSchema: z.object({}), execute: async () => 'found' }, { mutates: false });

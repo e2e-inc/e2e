@@ -33,6 +33,7 @@ const OPTIONS: ResolvedTestOptions = {
   serial: false,
   trace: undefined,
   video: undefined,
+  failOnAppError: undefined,
 };
 
 const FAILED_ATTEMPT: AttemptRecord = {
@@ -76,9 +77,11 @@ function makeTarget(name: string, index: number): ResolvedTarget {
       appIdentity: undefined,
       declared: {},
     },
+    needs: [],
     trace: { mode: 'off', source: 'default' },
     video: { mode: 'off', source: 'default' },
     fullyParallel: false,
+    failOnAppError: false,
   };
 }
 

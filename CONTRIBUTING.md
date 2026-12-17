@@ -205,9 +205,11 @@ Integration tests need Chromium:
 pnpm --filter @e2e-dev/web exec playwright-core install chromium
 ```
 
-Docs are part of the change, not a follow-up. A behavior change updates its
-page under `docs/` in the same review, and `skills/e2e/` when the
-skill describes that surface.
+Docs are part of the change, not a follow-up. A user-facing behavior change
+updates its page under `docs/` in the same review (user-relevant edge cases
+go in `docs/reference/`; skip docs for implementation details or unimportant
+bugfix caveats). Update `skills/e2e/` only when an existing rule, workflow,
+or doc route in the skill would otherwise be wrong.
 
 ```sh
 pnpm docs:check   # check the links, anchors, examples, package manager tabs, and logos
@@ -289,6 +291,12 @@ calls (a big launch, `1.0`) opens with `**Release:**` and may be a `minor` or
 `^0.x.y`, which on `0.x` takes patches only, so features as patches reach
 users without a `package.json` edit.
 
+A sibling peer minimum must name a published version or one in the pending
+Changesets release. If raising the minimum drops a supported `0.x` minor,
+give the dependent a `minor` changeset starting with `**Breaking:**`.
+Run `pnpm check:peer-ranges` with release tags available. In a shallow
+checkout, run `git fetch --unshallow --tags` first.
+
 Changes limited to the apps (testbed, web benchmark, mobile benchmark), docs,
 or CI don't need one. Everything under `apps/` is private and skipped entirely
 (`privatePackages: false`), so none gets a version bump, a changelog, or a git
@@ -326,9 +334,12 @@ tokens from self-hosted runners, third-party runner services included.
 
 When adding a new public package:
 
-1. Publish the first version by hand from a maintainer machine. Trusted
+1. Publish the first version by hand from a clean commit on `main`. Trusted
    publishers live in package settings on npmjs, so the package has to exist
-   before one can be added.
+   before one can be added. Once npm confirms the release, tag the exact
+   commit you published with `git tag <package>@<version> <commit>` and run
+   `git push origin refs/tags/<package>@<version>`. The offline peer check
+   needs this tag before a sibling can require that version.
 2. On npmjs.com open the package, then Settings, then Trusted Publisher:
    - Publisher: GitHub Actions
    - Organization: `e2e-inc`, Repository: `e2e`
@@ -340,6 +351,11 @@ When adding a new public package:
 3. From then on the release workflow publishes every version. There is no
    `NPM_TOKEN` fallback: a package without this connection fails the publish
    step.
+
+If an automated publish stops before pushing a tag, a maintainer should
+verify the version on npm and the commit in the publishing run or npm
+provenance. Run the two Git commands in step 1 to tag that commit, then
+rerun `pnpm check:peer-ranges` before retrying the release.
 
 ### Release channels
 

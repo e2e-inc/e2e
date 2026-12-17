@@ -15,9 +15,10 @@ import { createAttemptArtifacts } from '../run/artifacts.ts';
 import { AttemptGuestSessions } from '../run/guests.ts';
 import type { AppProcesses } from '../run/managed-process.ts';
 import { outputLayout } from '../run/output.ts';
-import type { ProcessPool, SharedProcesses } from '../run/process-pool.ts';
-import { copyServiceValues, NO_SERVICES, startServices, type RunServices } from '../run/services.ts';
+import type { ProcessPool } from '../run/process-pool.ts';
+import { copyServiceValues, mergeServices, NO_SERVICES, pickServices, seenServices, servicesToStart, startServices, type ResolvedService } from '../run/services.ts';
 import { createStandaloneTestRun, type StandaloneTest, type StandaloneTestRun } from '../run/standalone-test.ts';
+import type { PooledService, ServicePool } from './service-pool.ts';
 
 interface SessionOptions {
   readonly config: ResolvedRunConfig;
@@ -27,7 +28,7 @@ interface SessionOptions {
   readonly signal: AbortSignal;
   readonly timeoutMs: number;
   readonly processes?: ProcessPool;
-  readonly services?: { file: string; pool: SharedProcesses<RunServices> };
+  readonly services?: { file: string; pool: ServicePool };
   readonly notice?: StandaloneHostOptions['notice'];
   readonly test?: StandaloneTest | undefined;
 }
@@ -65,16 +66,175 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
   let closing: Promise<readonly SerializedError[]> | undefined;
   const close = () => closing ??= finish();
   try {
-    // Sessions sharing an app must share its services even if the config changed between opens.
-    if (options.services) {
-      services = await options.services.pool.acquire(options.services.file, (scope) =>
-        startServices(config.services, scope, NEVER_ABORTS, {
-          starting: () => undefined,
-          ready: (name, ms) => notice?.('service', `"${name}" started in ${ms} ms`),
-          stopFailed: (cause) => notice?.('service', `cleanup after a failed start: ${errorMessage(cause)}`, 'warning'),
-        }, config), signal);
+    // Start or join the services the target sees before the app command
+    // runs, since its `env` function reads them: the services that start
+    // on their own, the ones the target needs, and the ones those need, in
+    // the order a run starts them. A service another session on this config
+    // file started is joined as it runs, even when the config was edited
+    // since. Each service a session starts only joins services the session
+    // already holds, so two sessions never wait on each other's starts.
+    const shared = options.services;
+    const seen = seenServices(config.services, target.needs);
+    const cleanupFailed = (cause: unknown) => notice?.('service', `cleanup after a failed start: ${errorMessage(cause)}`, 'warning');
+    // Holds are released in reverse of the order their services started,
+    // whichever session started each, as a run stops its services.
+    const release = async (holds: PooledService[], onFailure: (cause: unknown) => void) => {
+      for (const held of holds.splice(0).toSorted((first, second) => second.order - first.order)) {
+        try {
+          await held.stop(onFailure);
+        } catch (cause) {
+          onFailure(cause);
+        }
+      }
+    };
+    // A service holds the services it needs, each through a hold of its
+    // own, until it has stopped. So a needed service keeps running while
+    // any service that needs it runs, whichever session started either.
+    const hold = (service: ResolvedService, holdSignal: AbortSignal): Promise<PooledService> => {
+      if (shared === undefined) {
+        return Promise.resolve({ ...NO_SERVICES, order: 0 });
+      }
+
+      return shared.pool.acquire(
+        JSON.stringify([shared.file, service.name]),
+        async (scope) => {
+          const needed: PooledService[] = [];
+
+          try {
+            for (const need of config.services.filter(({ name }) => service.needs.includes(name))) {
+              needed.push(await hold(need, scope));
+            }
+
+            const order = shared.pool.nextOrder();
+
+            // The `force` signal never aborts. The server handles one Ctrl+C or
+            // SIGTERM and stops every session. A second signal ends the process,
+            // so there's no later signal to pass on.
+            const started = await startServices([service], scope, NEVER_ABORTS, {
+              starting: () => undefined,
+              ready: (name, ms) => notice?.('service', `"${name}" started in ${ms} ms`),
+              stopFailed: cleanupFailed,
+            }, config, mergeServices(needed));
+
+            return {
+              ...started,
+              order,
+              stop: async (onFailure) => {
+                try {
+                  await started.stop(onFailure);
+                } finally {
+                  await release(needed, onFailure);
+                }
+              },
+            };
+          } catch (cause) {
+            await release(needed, cleanupFailed);
+
+            throw cause;
+          }
+        },
+        holdSignal,
+      );
+    };
+    const held: PooledService[] = [];
+
+    try {
+      for (const service of servicesToStart(config.services, target.needs)) {
+        held.push(await hold(service, signal));
+      }
+    } finally {
+      // A failed start releases the services already held when the open fails.
+      services = mergeServices(held.toSorted((first, second) => first.order - second.order));
     }
-    const values = copyServiceValues(services.wire, services.call);
+
+    // A session that joins this app command later can come from an edited
+    // config that drops a service the command's `env` function read. The
+    // command holds the services its `env` function read until it stops, so
+    // closing this session doesn't stop a service the running command still
+    // uses. It holds no others, so a service only this session needs stops
+    // when this session closes, whichever session started the command.
+    const read = new Set<string>();
+    const apps = options.processes;
+    const pool: ProcessPool | undefined = apps === undefined ? undefined : {
+      acquire: (key, start, acquireSignal) =>
+        apps.acquire(key, async (scope, exited) => {
+          const kept: PooledService[] = [];
+
+          try {
+            for (const service of seen) {
+              if (read.has(service.name)) {
+                kept.push(await hold(service, scope));
+              }
+            }
+
+            const app = await start(scope, exited);
+            // The pool stops a command that exits on its own, and again when
+            // its last session closes, possibly while the first stop still
+            // runs. Each call waits for the one stop and gets its failures.
+            const failures: unknown[] = [];
+            const record = (cause: unknown) => failures.push(cause);
+            const stopAll = async () => {
+              try {
+                await app.stop(record);
+              } finally {
+                await release(kept, record);
+              }
+            };
+            let stopping: Promise<void> | undefined;
+
+            return {
+              stop: async (onFailure) => {
+                stopping ??= stopAll();
+                await stopping;
+
+                for (const cause of failures) {
+                  onFailure(cause);
+                }
+              },
+            };
+          } catch (cause) {
+            await release(kept, cleanupFailed);
+
+            throw cause;
+          }
+        }, acquireSignal),
+    };
+    const seenNames = new Set(seen.map(({ name }) => name));
+    const hiddenNames = config.services.flatMap(({ name }) => (seenNames.has(name) ? [] : [name]));
+    const visible = pickServices(services, [...seenNames]);
+    const values = copyServiceValues({ ...visible.wire, hiddenNames }, visible.call);
+    // The `env` function returns before the pool starts the command, so
+    // `read` holds every service it read by then. Listing the services, as
+    // `Object.keys` or a spread does, reads them all.
+    const recordRead = (key: string | symbol) => {
+      if (typeof key === 'string' && seenNames.has(key)) {
+        read.add(key);
+      }
+    };
+    const recording = new Proxy(values, {
+      get: (object, key, receiver) => {
+        recordRead(key);
+
+        return Reflect.get(object, key, receiver);
+      },
+      has: (object, key) => {
+        recordRead(key);
+
+        return Reflect.has(object, key);
+      },
+      getOwnPropertyDescriptor: (object, key) => {
+        recordRead(key);
+
+        return Reflect.getOwnPropertyDescriptor(object, key);
+      },
+      ownKeys: (object) => {
+        for (const name of seenNames) {
+          read.add(name);
+        }
+
+        return Reflect.ownKeys(object);
+      },
+    });
     checkAgentTools(config.agents, values);
     releaseRegistry = holdSecretRegistry(config);
     host = await startHost({
@@ -85,7 +245,7 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
           ci: config.ci, env: options.env,
           notice: (message) => notice?.('app', processSecrets.redact(message)),
           commandExited: (_targets, cause) => notice?.('app', processSecrets.redact(cause.message), 'warning'),
-        }, starting, debug, { services: values, pool: options.processes });
+        }, starting, debug, { services: () => recording, pool });
       },
     });
     const testId = test?.pair.test.id ?? `session:${target.name}`;
@@ -102,7 +262,7 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
           attemptId, identity: { runId, testId }, currentStepId: () => steps.currentStepId, ledger,
           ...(config.artifactStore && { store: config.artifactStore }),
         });
-        if (test) guests = new AttemptGuestSessions(steps, artifacts, { keep: undefined, videoPrefix: '', cleanupTimeout: config.cleanupTimeout });
+        if (test) guests = new AttemptGuestSessions(steps, artifacts, { keep: undefined, trace: undefined, filePrefix: '', cleanupTimeout: config.cleanupTimeout });
         return artifacts;
       },
     });

@@ -74,8 +74,7 @@ describe('ChildProcessRunner', () => {
         debug: false,
         aiTrace: false,
         holdSteps: false,
-        services: NO_SERVICES.wire,
-        callService: NO_SERVICES.call,
+        servicesFor: () => NO_SERVICES,
         env: { ...process.env, NODE_OPTIONS: `--import ${pathToFileURL(preload).href}` },
         resourceFor: () => undefined,
         reserveHost: new HostReservations().reserve,
@@ -150,7 +149,7 @@ async function bootedWorker(engine: Engine, host: Omit<TargetWorkerHost, 'emit'>
     options: {
       timeout: 30_000, retries: 0, platforms: undefined, targets: undefined, session: undefined, sessions: [],
       agents: ['default'], agentContext: undefined, skipReason: undefined, expectedFailure: undefined,
-      serial: false, trace: undefined, video: undefined,
+      serial: false, trace: undefined, video: undefined, failOnAppError: undefined,
     },
   } as const;
   const worker = new TargetWorker({

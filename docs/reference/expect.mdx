@@ -404,7 +404,7 @@ Both forms take the [Screenshot options](#screenshot-options). `fullPage` and
 
 | Throws | When |
 | --- | --- |
-| `INVALID_ARGUMENT` | Before the screen is read: a name with a path separator, an option the matcher does not take (Playwright's `animations`, `caret`, `scale`), `fullPage` or `clip` on a locator, or a value out of range. After the first read: a `clip` with nothing of the viewport inside it |
+| `INVALID_ARGUMENT` | Before the screen is read: a name with a path separator, an option the matcher does not take (Playwright's `animations`, `caret`), `fullPage` or `clip` on a locator, or a value out of range. After the first read: a `clip` with nothing of the viewport inside it |
 | `UNSUPPORTED_CAPABILITY` | `fullPage` on an engine that can't capture beyond the viewport, such as mobile and desktop |
 | `ASSERTION_FAILED` | A missing, different, or same-run stored screenshot, as in the table above |
 | `POLICY_DENIED` | The engine can't prove every secure field on screen is masked |
@@ -416,6 +416,7 @@ Both forms take the [Screenshot options](#screenshot-options). `fullPage` and
 | `threshold` | `number` | `0.2` |
 | `maxDiffPixels` | `number` | `0` |
 | `maxDiffPixelRatio` | `number` | `0` |
+| `scale` | `'css' \| 'device'` | `'css'` |
 | `mask` | `readonly Locator[]` | - |
 | `maskColor` | `string` | `#ff00ff` |
 | `timeout` | `number` | `config.expect.timeout` |
@@ -426,8 +427,14 @@ Both forms take the [Screenshot options](#screenshot-options). `fullPage` and
   same, from 0 (exact) to 1.
 - `maxDiffPixels` is how many pixels may differ.
 - `maxDiffPixelRatio` is the share of the pixels that may differ, from 0 to 1.
+- `scale` chooses the captured pixel density. `'css'` (the default) captures
+  one image pixel per CSS pixel or logical point, downscaling high-density
+  captures (1x points on iOS and 1x dp on Android by default, or device pixels
+  on Android with [`coordinates: 'px'`](/reference/mobile#coordinates)).
+  `'device'` keeps native device pixels without downscaling on every platform
+  whose observations capture at device scale.
 - [`config.expect.toHaveScreenshot`](/reference/config#expect-tohavescreenshot) sets the
-  default `threshold`, and the default `maxDiffPixels` and `maxDiffPixelRatio`
+  default `threshold` and `scale`, and the default `maxDiffPixels` and `maxDiffPixelRatio`
   of a call that sets neither.
 - `mask` lists locators painted over before comparing, for content that
   changes from run to run.
@@ -439,11 +446,13 @@ The type is [`ScreenshotOptions`](#screenexpectation-and-screenshotoptions).
 - `fullPage` compares the whole scrollable page. The web and Electron engines
   declare it; the mobile and desktop engines don't. Masks land where their locators sit
   on the page, however far it's scrolled.
-- `clip` compares one rectangle in CSS pixels, measured from the viewport's
-  top-left corner, or from the page's with `fullPage`. The part outside the
-  screenshot is left out. A clip with nothing of the viewport inside it is
-  `INVALID_ARGUMENT` at once; one past the end of the page is retried until
-  the timeout, since the page may still grow.
+- `clip` compares one rectangle in the viewport's logical unit (CSS pixels on
+  the web, points on iOS and macOS, dp on Android unless
+  [`coordinates: 'px'`](/reference/mobile#coordinates) is set), measured from
+  the viewport's top-left corner, or from the page's with `fullPage`. The part
+  outside the screenshot is left out. A clip with nothing of the viewport
+  inside it is `INVALID_ARGUMENT` at once; one past the end of the page is
+  retried until the timeout, since the page may still grow.
 
 ### browser matchers
 
@@ -575,7 +584,6 @@ expect(order).toMatchObject({ customer: { name: 'Ada' }, lines: [{ sku: 'a' }, {
   element, each element again as a subset.
 - A `RegExp` in `expected` matches another `RegExp` with the same source
   and flags. To test a string, use `expect.stringMatching(/^paid$/)`.
-- A `URL` in `expected` matches another `URL` with the same `href`.
 - Both sides must be objects; a primitive on either side is refused.
 
 #### `toBeTruthy` and `toBeFalsy`
@@ -859,8 +867,6 @@ expect(rows).toContain(expect.objectContaining({ status: 'paid' }));
 expect(response).toHaveProperty('body.total', expect.any(Number));
 ```
 
-- You can reuse `expect.stringMatching(/paid/g)` across fields and poll
-  reads. Each comparison starts at index 0, even with `g` or `y`.
 - In a failure message a matcher prints as its description: `Any<Number>`,
   `ObjectContaining {"name":"Ada"}`, `CloseTo 59.99 (2 digits)`.
 - `expect.closeTo` with a `number` that is not a number, or `digits` that is
@@ -998,10 +1004,6 @@ while the poll still runs, the poll is cancelled and the phase fails with
 `STEP_NOT_AWAITED` at the line of the call, whether or not the poll would
 have passed. A body that threw keeps its own error and records this one
 under `secondaryErrors`, and a suite hook reports it as `HOOK_FAILED`.
-
-If `context.waitForScreen()` times out while its trigger is still running,
-a poll started by that trigger is cancelled at the end of the phase. No
-missing-await error is reported.
 </Note>
 
 A poll never fails a later test: a poll started by work its phase left
@@ -1245,10 +1247,13 @@ export interface ScreenExpectation {
 
 export interface ScreenshotAssertionOptions extends ScreenshotOptions, ScreenScreenshotOptions {}
 
+export type ScreenshotScale = 'css' | 'device';
+
 export interface ScreenshotOptions {
   threshold?: number;
   maxDiffPixels?: number;
   maxDiffPixelRatio?: number;
+  scale?: ScreenshotScale;
   mask?: readonly Locator[];
   maskColor?: string;
   timeout?: number;

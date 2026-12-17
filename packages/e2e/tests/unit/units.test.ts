@@ -51,9 +51,11 @@ const target: ResolvedTarget = {
   engine: stubEngine('web'),
   app: EMPTY_APP,
   declaredApp: EMPTY_DECLARED,
+  needs: [],
   trace: { mode: 'off', source: 'default' },
   video: { mode: 'off', source: 'default' },
   fullyParallel: false,
+  failOnAppError: false,
 };
 
 function makeTest(
@@ -100,6 +102,7 @@ const defaultOptions: ResolvedTestOptions = {
   serial: false,
   trace: undefined,
   video: undefined,
+  failOnAppError: undefined,
 };
 
 function makePair(test: CollectedTest, overrides: Partial<TestTargetPair> = {}): TestTargetPair {

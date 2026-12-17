@@ -69,7 +69,16 @@ export interface AppLogEntry {
   readonly error?: { readonly name: string; readonly message: string; readonly stack: string };
   /** See `EngineLogOrigin.traceOnly`. */
   readonly traceOnly?: boolean;
+  /**
+   * The fields the session's app log route cut at their limit. The app's
+   * text can end in what looks like a cut marker, so only this says a
+   * field was cut.
+   */
+  readonly cut?: readonly AppLogField[];
 }
+
+/** A text field of an app log entry that can be cut at its limit. */
+export type AppLogField = 'text' | 'url' | 'name' | 'message' | 'stack';
 
 /** A video segment as the session hands it on: a file under the attempt's artifact directory, by relative path, or a link. */
 export type SessionVideoSegment =
@@ -397,7 +406,7 @@ export interface TargetSession {
    * rethrows the first failure the engine reported as an `error` event that
    * no step or settle threw yet.
    */
-  settle(operation: EngineCall): Promise<void>;
+  settle(operation: EngineCall, options?: { readonly refreshFacts: boolean }): Promise<void>;
   /** Disposes the handle within the operation's budget. Idempotent. */
   close(operation: EngineCall): Promise<void>;
   /**

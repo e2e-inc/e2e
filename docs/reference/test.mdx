@@ -333,8 +333,7 @@ test('imports a large file', async ({ screen }) => {
 
 - The new timeout counts from the start of the attempt, like the
   [`timeout`](#timeout) option, and replaces it for this attempt. A retry
-  starts from the option again. Call `test.setTimeout()` before the current
-  deadline. Extending it after the deadline cannot revive the test.
+  starts from the option again.
 - A timeout shorter than the time already spent times the test out at once.
 - In a `beforeAll` hook, it replaces that hook's timeout, the config
   `timeout`, counted from the hook's start. The tests keep their own.
@@ -729,32 +728,6 @@ killed. It receives the same fixtures as
 [`beforeAll`](#beforeall) and has `cleanupTimeout` to finish. A throw is
 `HOOK_FAILED`, as for `beforeAll`.
 
-#### Blocked event loop
-
-A test, hook or test fixture teardown that blocks the event loop past its
-deadline times out when it returns. If fixture setup or a `beforeEach`
-hook runs out of time, the remaining setup and the test body do not run.
-Calling `test.skip()` or `test.fixme()` after the deadline also times out.
-A thrown error still reports the original failure.
-
-While the event loop is blocked, the worker cannot run its timeout handler.
-
-- When the worker has not responded `cleanupTimeout` (at least 5 s) after the
-  test timeout, the runner kills it.
-- That attempt is reported `timed-out` with `TEST_TIMEOUT` and no artifacts,
-  after the attempts before it, and is not retried.
-- The rest of its file runs on a new worker. In a serial group, the members
-  after it are skipped.
-- A `beforeAll` or `afterAll` that blocks the event loop and never returns still hangs the run.
-
-<Note>
-A worker with a debugger attached when the test starts (an editor's
-auto-attach, or `NODE_OPTIONS=--inspect=0`) is never killed this way, so a
-breakpoint can stay paused. A programmatic run with an inline config or
-in-memory tests runs in the runner's own process and has no worker to kill: a
-blocked event loop hangs it.
-</Note>
-
 ### Options
 
 | Option | Type | Default |
@@ -772,6 +745,7 @@ blocked event loop hangs it.
 | [`agent`](#agent) | `string \| readonly string[]` | the run's agents |
 | [`trace`](#trace) | `RecordingMode` | the run's |
 | [`video`](#video) | `RecordingMode` | the run's |
+| [`failOnAppError`](#failonapperror) | `boolean` | the target's |
 | [`serial`](#serial) | `boolean` | - |
 | [`parallel`](#parallel) | `boolean` | - |
 | [`sessions`](#sessions) | `readonly string[]` | - |
@@ -871,14 +845,16 @@ describe('developer tools', { targets: ['devtools'] }, () => {});
 ```
 
 - With `platforms` too, the test runs on the targets that match both.
-- On a test, `targets` [narrows the fixture types](#engine-fixtures-across-targets)
-  to the selected targets.
+- On a test, `targets` [narrows the fixture types](#engine-fixtures-across-targets),
+  [`services`](#services) included, to the selected targets. This works on
+  `test.each`, `test.for`, `test.skipIf`, `test.runIf`, and `test.setup` as
+  well. A target without a `name` matches by its engine's platform.
 - A `test.setup` that a selected test depends on must run on that test's
   targets.
 
 | Throws | When |
 | --- | --- |
-| `COLLECTION_ERROR` | The list is empty, repeats a name, or names a target that the config doesn't declare. |
+| `COLLECTION_ERROR` | The list is empty, repeats a name, or names a target not declared in the config. |
 
 #### `session`
 
@@ -951,6 +927,27 @@ test('checkout', { video: 'on' }, async ({ app, agent }) => {
 | Throws | When |
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | When an attempt opens that would record video and the handle does not implement `artifacts.startVideo`. |
+
+#### `failOnAppError`
+
+Whether the test fails when the app threw an error nothing caught, in place
+of the run's [`failOnAppError`](/reference/config#failonapperror).
+
+```ts
+test.describe('checkout', { failOnAppError: true }, () => {
+  test('pays', async ({ app }) => {});
+
+  test('shows the planted bug', { failOnAppError: false }, async ({ app }) => {});
+});
+```
+
+- The innermost value wins, over the target's and the config's.
+- Each member of a serial group keeps its own value.
+
+| Throws | When |
+| --- | --- |
+| `COLLECTION_ERROR` | The value isn't `true` or `false`. |
+| `UNSUPPORTED_CAPABILITY` | It's `true` and the target's session doesn't report errors. Turn it off, or keep the test off the target with [`targets`](#targets) or [`platforms`](#platforms). Also from [`launch`](/reference/context#launch) when it's `true` and the client's session doesn't report errors. |
 
 #### `serial`
 
@@ -1146,6 +1143,16 @@ test('signing up sends one welcome email', async ({ screen, services }) => {
 All workers share one instance of each service, so a test can observe state
 created by other tests.
 
+A service with [`autoStart: false`](/reference/config#services) is only
+available on targets that list it in [`needs`](/reference/config#needs), and
+reads as `undefined` on all other targets.
+
+```ts
+test('charges a card', { targets: ['shop'] }, async ({ services }) => {
+  await services.payments.charge(100);
+});
+```
+
 | Throws | When |
 | --- | --- |
 | `INVALID_ARGUMENT` | An argument is a function, a custom class instance, or another value that can't be copied. |
@@ -1259,9 +1266,7 @@ export const test = base.extend<{}, { database: Database }>({
   suite hook registered through its `test`, named or not.
 - Teardown runs when the worker ends, before the engine is disposed, last set
   up first. Each teardown has `cleanupTimeout`. One that throws is a run error
-  in phase `cleanup`. The worker reports a failed or overdue teardown before
-  starting the next teardown. If the runner kills the worker before it sends
-  a teardown result, the report can omit that result.
+  in phase `cleanup`.
 - It sees worker fixtures only: `platform`, `services`, the worker fixtures
   of the `test` it extends, and the ones declared beside it. Naming a test
   fixture, such as `screen` or `context`, is `COLLECTION_ERROR`.
@@ -1409,10 +1414,14 @@ export interface TestRegistrar<Fixtures = TestFixtures & WorkerFixtures> {
     options: Options & (string extends keyof Options ? TestOptions : Record<Exclude<keyof Options, keyof TestOptions>, never>),
     fn: TestFn<SelectedFixtures<Fixtures, Options>>,
   ): TestCase;
+  // Options typed by a type parameter a helper forwards keep every target.
+  (title: string, options: TestOptions, fn: TestFn<Fixtures>): TestCase;
 }
 
 export interface EachRegistrar<Args extends readonly unknown[]> {
   (title: string, fn: EachFn<Args>): readonly TestCase[];
+  // Simplified: `fn` gets the fixtures of the targets the options keep.
+  <const Options extends TestOptions>(title: string, options: Options, fn: EachFn<Args>): readonly TestCase[];
   (title: string, options: TestOptions, fn: EachFn<Args>): readonly TestCase[];
 }
 
@@ -1444,6 +1453,8 @@ export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> exten
   setTimeout(timeout: number): void;
   step<T>(title: string, body: () => T | Promise<T>): Promise<T>;
   only(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
+  // Simplified: `fn` gets the fixtures of the targets the options keep.
+  setup<const Options extends SetupOptions>(title: string, options: Options, fn: SetupFn<Fixtures & Worker>): TestCase;
   setup(title: string, options: SetupOptions, fn: SetupFn<Fixtures & Worker>): TestCase;
   extend<Extra extends Refinements<Extra> = {}, ExtraWorker = {}, Config extends InferredConfig<Config> = {}>(): TestAPI<
     ConfigBase<OmitEach<Fixtures, Extract<keyof Extra, 'launch'>>, Config> & Extra & ConfigFixtures<Config, 'test'>,
@@ -1496,6 +1507,7 @@ export interface TestOptions {
   agent?: string | readonly string[];
   trace?: RecordingMode;
   video?: RecordingMode;
+  failOnAppError?: boolean;
 }
 
 export interface DescribeOptions extends TestOptions {
