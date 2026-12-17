@@ -900,7 +900,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const contentNameOf = (el: Element, style: CSSStyleDeclaration | undefined, walk: NameWalk): string => {
     if (walk.visited.has(el)) return '';
     walk.visited.add(el);
-    if (!walk.hiddenAllowed && isNameHidden(el, style)) return '';
+    const contentsRoot = style?.display === 'contents' && (el.getAttribute('aria-hidden') ?? '').toLowerCase() !== 'true';
+    if (!walk.hiddenAllowed && !contentsRoot && isNameHidden(el, style)) return '';
     const referenced = referencedNamesOf(el, walk);
     if (referenced !== null) return referenced.join(' ');
     const embedded = walk.accessible ? embeddedControlNameOf(el, walk) : null;
@@ -1260,21 +1261,19 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (btnTitle !== null && btnTitle.trim() !== '') return btnTitle.trim();
     }
     const labels = associatedLabels(el);
+    const accnameOf = (target: Element): string =>
+      contentNameOf(target, styleOf(target), {
+        inReference: false,
+        hiddenAllowed: isReferenceHidden(target),
+        visited: new Set([el]),
+        accessible: true,
+        fromContent: false,
+      })
+        .replace(/\s+/g, ' ')
+        .trim();
     if (labels.length > 0) {
       const joined = labels
-        .map((label) =>
-          accnameOnly && isReferenceHidden(label)
-            ? contentNameOf(label, styleOf(label), {
-              inReference: false,
-              hiddenAllowed: true,
-              visited: new Set([el]),
-              accessible: true,
-              fromContent: false,
-            })
-              .replace(/\s+/g, ' ')
-              .trim()
-            : nameTextOf(label, true, el),
-        )
+        .map((label) => (accnameOnly ? accnameOf(label) : nameTextOf(label, true, el)))
         .filter((text) => text !== '')
         .join(' ')
         .trim();
@@ -1284,19 +1283,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const alternative = altOf(el) ?? (isPresentational(el) ? null : svgTitleOf(el));
     if (alternative !== null) return alternative;
     const caption = namingChildOf(el);
-    const captionText = caption === undefined
-      ? ''
-      : accnameOnly && isReferenceHidden(caption)
-        ? contentNameOf(caption, styleOf(caption), {
-          inReference: false,
-          hiddenAllowed: true,
-          visited: new Set([el]),
-          accessible: true,
-          fromContent: false,
-        })
-          .replace(/\s+/g, ' ')
-          .trim()
-        : nameTextOf(caption, true);
+    const captionText = caption === undefined ? '' : accnameOnly ? accnameOf(caption) : nameTextOf(caption, true);
     if (captionText !== '') return captionText;
     if (el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset')) {
       if (el.value.trim() !== '') return el.value.trim();
@@ -2379,13 +2366,19 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         return;
       }
       if (node.role === null) return;
-      // Observation trees name `listitem`, `status`, and `alert` from their text content and skip hidden associated `<label>` / native captions;
+      // Observation trees name `listitem`, `status`, and `alert` from their text content and skip hidden or ARIA-renamed `<label>` / native captions;
       // W3C accname and Playwright role queries follow Playwright precedence for those, native submit/reset/button/file inputs, and display:contents wrappers.
       const caption = namingChildOf(el);
+      const needsAccname = (target: Element): boolean =>
+        isReferenceHidden(target)
+        || hasAttribute.call(target, 'aria-label')
+        || hasAttribute.call(target, 'aria-labelledby')
+        || hasAttribute.call(target, 'title')
+        || (((target as Element & { ariaLabelledByElements?: readonly Element[] | null }).ariaLabelledByElements?.length ?? 0) > 0);
       if (
         (NAME_FROM_CONTENT_ROLES.has(node.role) && !ACCNAME_CONTENT_ROLES.has(node.role))
-        || associatedLabels(el).some(isReferenceHidden)
-        || (caption !== undefined && isReferenceHidden(caption))
+        || associatedLabels(el).some(needsAccname)
+        || (caption !== undefined && needsAccname(caption))
         || (el instanceof HTMLInputElement && (el.type === 'file' || el.type === 'button' || el.type === 'submit' || el.type === 'reset'))
         || styleOf(el)?.display === 'contents'
       ) {

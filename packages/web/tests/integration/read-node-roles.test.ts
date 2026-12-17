@@ -676,4 +676,21 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     expect(byId.get('strong')?.role).toBeUndefined();
     expect(byId.get('p')?.role).toBeUndefined();
   });
+
+  it('respects aria-label and aria-labelledby on visible native labels and captions in role queries', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent(`
+      <span id="ref-name">Work phone</span>
+      <label for="h" aria-label="Home phone">Phone</label><input id="h" data-testid="home">
+      <label for="m" aria-label="Phone">Mobile phone</label><input id="m" data-testid="mobile">
+      <label for="w" aria-labelledby="ref-name">Ignored text</label><input id="w" data-testid="work">
+      <fieldset data-testid="fs"><legend aria-label="Settings">Icon</legend><input></fieldset>
+    `);
+    const locateIds = async (role: string, name: string) => (await handle.locate(byRole(role, name), op)).map((node) => node.testId);
+    expect(await locateIds('textbox', 'Phone')).toEqual(['mobile']);
+    expect(await locateIds('textbox', 'Home phone')).toEqual(['home']);
+    expect(await locateIds('textbox', 'Work phone')).toEqual(['work']);
+    expect(await locateIds('group', 'Settings')).toEqual(['fs']);
+    expect(await locateIds('group', 'Icon')).toEqual([]);
+  });
 });
