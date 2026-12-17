@@ -6,7 +6,6 @@
 
 - `surfaceOf(context)` returns `undefined` for Chromium contexts (still returns `PlaywrightLiveSurface` on Firefox and WebKit).
 - Unnarrowed Chromium locator queries matching more than 50,000 candidates fail immediately with `ENGINE_FAILURE`.
-- Chromium `fullPage` screenshots larger than 16,384 device pixels on a side fail with `UNSUPPORTED_CAPABILITY` instead of returning repeated tiles.
 
 #### Migration
 
