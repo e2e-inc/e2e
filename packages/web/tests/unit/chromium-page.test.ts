@@ -1037,4 +1037,42 @@ describe('CdpPage regressions on real Chromium', () => {
       await own.close();
     }
   });
+
+  it('waits for a newly mounted ancestor scale animation to commit and settle before scrollIntoView completes', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `const style = document.createElement('style');
+        style.textContent = \`
+          @keyframes enter { 0% { transform: scale3d(0.5, 0.5, 1); } }
+          @keyframes fade { 0% { opacity: 0.2; } 100% { opacity: 1; } }
+          .enter { animation: enter 120ms ease; width: 100px; }
+          .fade { animation: fade 10s linear; width: 100px; }
+        \`;
+        document.head.append(style);`,
+      );
+      for (let i = 0; i < 5; i += 1) {
+        await own.evaluateMainWorld(
+          own.mainFrame,
+          `document.body.innerHTML = '<div class="enter"><button id="target" style="width:100px;height:40px">Go</button></div>';`,
+        );
+        const target = await onlyNode(own, '#target');
+        await performOnNode(own, registry, target.ref, { kind: 'scrollIntoView' }, call());
+        const width = await own.evaluateMainWorld<number>(own.mainFrame, `document.querySelector('#target').getBoundingClientRect().width`);
+        expect(width).toBeCloseTo(100, 1);
+      }
+      // A running animation that does not change geometry settles as soon as the compositor commits it.
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `document.body.innerHTML = '<div class="fade"><button id="fade-target" style="width:100px;height:40px">Fade</button></div>';`,
+      );
+      const fadeTarget = await onlyNode(own, '#fade-target');
+      const started = performance.now();
+      await performOnNode(own, registry, fadeTarget.ref, { kind: 'scrollIntoView' }, call(2_000));
+      expect(performance.now() - started).toBeLessThan(1_000);
+    } finally {
+      await own.close();
+    }
+  });
 });
