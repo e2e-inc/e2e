@@ -300,7 +300,9 @@ function modelFailure(cause: unknown, redact: (text: string) => string): AgentEr
     blocked: cause.blocked,
     ...(cause.screenshot === undefined ? {} : { screenshot: redact(cause.screenshot) }),
   });
-  if (cause.stack !== undefined) error.stack = redact(cause.stack);
+  // The constructor captured a stack of its own that no redactor has seen, so a stackless failure stays stackless.
+  if (typeof cause.stack === 'string') error.stack = redact(cause.stack);
+  else delete error.stack;
   return error;
 }
 
@@ -1099,7 +1101,8 @@ export class StepRecorder {
       const error = cut ?? failed;
       record.status = failedStatus(error, cause);
       // A test catching a handle failure must see the same public code as the step report.
-      const onward = failure === undefined && this.redactThrown
+      // A cut is built here with a stack of its own, so it is copied even over a model failure that is already redacted.
+      const onward = this.redactThrown && (failure === undefined || cut !== undefined)
         ? redactedCopy(cut ?? cause, this.redact ?? redactError)
         : cut ?? failure ?? (asEngineError(cause) !== undefined ? error : cause);
       this.recordError(step, error, cause, onward);

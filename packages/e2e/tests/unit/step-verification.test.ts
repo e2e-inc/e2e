@@ -5,6 +5,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { setFlagsFromString } from 'node:v8';
 import { inspect } from 'node:util';
 import { runInNewContext } from 'node:vm';
@@ -167,6 +168,44 @@ describe('StepRecorder.lastVerifiedStepIndex', () => {
         expect(caught).toMatchObject({ code: 'MODEL_PROVIDER_FAILED', message: 'provider said <secret:k>', explanation: 'provider said <secret:k>' });
         expect((caught as Error).cause).toBeUndefined();
       }
+    }
+  });
+
+  it('keeps a stackless failed model call stackless, so no unredacted workspace path reaches the caller', async () => {
+    // Any stack captured while the failure is rebuilt has a frame under the workspace.
+    const workspace = path.resolve(import.meta.dirname, '../../../..');
+    const redact = (text: string): string => text.replaceAll(workspace, '<secret:workspace>');
+    const own = (): Error => new AgentError('MODEL_PROVIDER_FAILED', 'the provider went away');
+    const foreign = (): Error => {
+      const error = Object.assign(new Error('the provider went away'), { code: 'MODEL_PROVIDER_FAILED', explanation: 'the provider went away', blocked: false });
+      Object.defineProperty(error, Symbol.for('e2e.agent-error.v1'), { value: true });
+      return error;
+    };
+    for (const make of [own, foreign]) {
+      for (const redactThrown of [false, true]) {
+        const stackless = make();
+        delete stackless.stack;
+        const caught = await new StepRecorder('attempt', { redact, redactThrown }).run('agent', 'agent.act', 'x', () => Promise.reject(stackless)).catch((error: unknown) => error);
+        expect(caught).toBeInstanceOf(AgentError);
+        expect(caught).toMatchObject({ code: 'MODEL_PROVIDER_FAILED', message: 'the provider went away' });
+        expect((caught as Error).stack).toBeUndefined();
+        expect(inspect(caught, { depth: 10, showHidden: true })).not.toContain(workspace);
+      }
+    }
+  });
+
+  it('redacts the stack of a failed model call that its phase deadline cut', async () => {
+    const workspace = path.resolve(import.meta.dirname, '../../../..');
+    const redact = (text: string): string => text.replaceAll(workspace, '<secret:workspace>');
+    for (const stackless of [false, true]) {
+      const steps = new StepRecorder('attempt', { redact, redactThrown: true });
+      steps.timedBy({ timeOutIfDue: () => true });
+      const thrown = new AgentError('MODEL_PROVIDER_FAILED', 'the provider went away', { cause: { responseBody: workspace } });
+      if (stackless) delete thrown.stack;
+      const caught = await steps.run('agent', 'agent.act', 'x', () => Promise.reject(thrown)).catch((error: unknown) => error);
+      expect(caught).toMatchObject({ code: 'CANCELLED', category: 'infrastructure' });
+      expect(inspect(caught, { depth: 10, showHidden: true })).not.toContain(workspace);
+      expect(caught).not.toHaveProperty('cause');
     }
   });
 
