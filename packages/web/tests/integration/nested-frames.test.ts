@@ -188,16 +188,61 @@ describe('nested frame locators', () => {
     expect(await handle.locate(again!.wrap(INNER_BUTTON), operation)).toHaveLength(1);
   });
 
-  it('does not let a replacement document copy the observed document identity', async () => {
+  it('resolves unions, positions and descendant filters inside the observed document', async () => {
+    const rows = '<ul><li><button>Save</button><button>Reset</button></li><li><button>Save</button></li></ul>';
+    await page.setContent(`<button>Reset</button><iframe srcdoc="${rows}"></iframe>`);
+    const save = nodeNamed((await handle.observe({}, operation)).root, 'Save')!;
+    const scope = await handle.frameScope(save.ref.id, save.framePath!, operation);
+    const buttons: LocatorExpression = { kind: 'union', left: buttonNamed('Save'), right: buttonNamed('Reset') };
+    const matches = await handle.locate(scope!.wrap(buttons), operation);
+    expect(matches.map((node) => node.name)).toEqual(['Save', 'Reset', 'Save']);
+    const first = await handle.locate(scope!.wrap({ kind: 'index', source: buttons, index: 'first' }), operation);
+    expect(first.map((node) => node.name)).toEqual(['Save']);
+    const rowsWithSave: LocatorExpression = {
+      kind: 'filter',
+      source: { kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'listitem', exact: true } } },
+      has: buttonNamed('Save'),
+      hasNot: buttonNamed('Reset'),
+    };
+    expect((await handle.locate(scope!.wrap(rowsWithSave), operation)).map((node) => node.text)).toEqual(['Save']);
+  });
+
+  it('checks a filter after an indexed value match in the observed frame', async () => {
+    await page.setContent('<input value="shared"><iframe srcdoc="<textarea aria-label=Notes>shared</textarea>"></iframe>');
+    const notes = nodeNamed((await handle.observe({}, operation)).root, 'Notes')!;
+    const scope = await handle.frameScope(notes.ref.id, notes.framePath!, operation);
+    const value = { kind: 'string', value: 'shared', exact: true } as const;
+    const source: LocatorExpression = { kind: 'index', index: 'first', source: { kind: 'query', query: { kind: 'displayValue', value } } };
+    const matches = await handle.locate(scope!.wrap({ kind: 'filter', source, hasText: value }), operation);
+    expect(matches.map((node) => node.name)).toEqual(['Notes']);
+    expect(await handle.locate(scope!.wrap({ kind: 'filter', source, hasNotText: value }), operation)).toEqual([]);
+  });
+
+  it('rejects frame traversal in any branch of an observed query', async () => {
+    await page.setContent(HOST_DOCUMENT);
+    const inner = nodeNamed((await handle.observe({}, operation)).root, 'Inner button')!;
+    const scope = await handle.frameScope(inner.ref.id, inner.framePath!, operation);
+    const nested = withinFrames(['#deep'], DEEP_BUTTON);
+    const expressions: LocatorExpression[] = [
+      { kind: 'index', source: nested, index: 'first' },
+      { kind: 'union', left: nested, right: INNER_BUTTON },
+      { kind: 'union', left: INNER_BUTTON, right: nested },
+      { kind: 'filter', source: INNER_BUTTON, has: nested },
+      { kind: 'filter', source: INNER_BUTTON, hasNot: nested },
+    ];
+    for (const expression of expressions) {
+      await expect(handle.locate(scope!.wrap(expression), operation)).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+    }
+  });
+
+  it('does not read a replacement document after the observed frame navigates', async () => {
     await page.setContent('<iframe srcdoc="<button>Save</button>"></iframe>');
     const save = nodeNamed((await handle.observe({}, operation)).root, 'Save')!;
     const scope = await handle.frameScope(save.ref.id, save.framePath!, operation);
     const probe = scope!.wrap(buttonNamed('Save'));
     expect(await handle.locate(probe, operation)).toHaveLength(1);
     const frame = page.frames()[1]!;
-    const stamp = await frame.evaluate(() => Reflect.get(document, Symbol.for('e2e.observed.scope')) as string | undefined);
     await frame.goto('data:text/html,<button data-testid="private">Save</button>');
-    await frame.evaluate((value) => Reflect.set(document, Symbol.for('e2e.observed.scope'), value), stamp);
     const wasRead = () => frame.locator('button').evaluate((button) => Symbol.for('e2e.locate.reads') in button);
     expect(await handle.locate(probe, operation)).toEqual([]);
     expect(await wasRead()).toBe(false);

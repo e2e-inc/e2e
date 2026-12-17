@@ -46,11 +46,16 @@ export function frameProbe(expression: LocatorExpression) {
   return { id: value[0]!, selectors: value.slice(1), source };
 }
 
-/** Recorder queries can narrow by a container or its text, but never enter another frame. */
+/** Every branch must stay in the observed document, including filter predicates. */
 function probeQuery(expression: LocatorExpression): boolean {
   switch (expression.kind) {
     case 'query': return expression.scope === undefined || probeQuery(expression.scope);
-    case 'filter': return expression.has === undefined && expression.hasNot === undefined && probeQuery(expression.source);
+    case 'index': return probeQuery(expression.source);
+    case 'union': return probeQuery(expression.left) && probeQuery(expression.right);
+    case 'filter':
+      return probeQuery(expression.source) &&
+        (expression.has === undefined || probeQuery(expression.has)) &&
+        (expression.hasNot === undefined || probeQuery(expression.hasNot));
     default: return false;
   }
 }

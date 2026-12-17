@@ -907,8 +907,16 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
             candidates.filter(({ raw }) => predicate(raw)),
             steps,
             // A filter after a position runs on that one element alone.
-            async ({ index }, options) =>
-              (await projected.locator.nth(index).filter(options).count()) > 0,
+            async ({ index }, options) => {
+              const filtered = projected.locator.nth(index).filter(options);
+              if (observed === undefined) return (await filtered.count()) > 0;
+              const hits = await probeMatches(observed.target, filtered);
+              try {
+                return hits.length === 1 && await hits[0]!.evaluate((hit, selected) => hit === selected, handles![index]!);
+              } finally {
+                for (const hit of hits) void hit.dispose().catch(() => undefined);
+              }
+            },
           );
     if (currentOperation.signal.aborted) {
       releaseHandles();

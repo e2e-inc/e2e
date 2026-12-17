@@ -316,7 +316,11 @@ interface EngineFrameScope {
 ```
 
 `wrap` must restrict each probe to the observed document before reading
-matches. A sibling can briefly take the same position, or the frame can
+matches. This includes both branches of a union, indexed queries, and
+the `has` and `hasNot` predicates of a filter. Web rejects custom nodes
+inside a probe, including any further frame traversal.
+
+A sibling can briefly take the same position, or the frame can
 navigate outside the app between the two path checks. Give the equivalent
 expression in `code`, starting with `screen` and quoting each selector with
 `JSON.stringify`. Use `comment` to flag a path that depends on position.
