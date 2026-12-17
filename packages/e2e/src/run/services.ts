@@ -327,7 +327,7 @@ export async function startServices(
       }
 
       const startedAt = Date.now();
-      const available = pickServices(needed ?? { wire: wire(), call }, needs);
+      const available = needs.length === 0 ? NO_SERVICES : pickServices(needed ?? { wire: wire(), call }, needs);
       const value = await startService(name, service, copyServiceValues(available.wire, available.call), signal, started);
 
       if (value === ABORTED) {
