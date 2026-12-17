@@ -234,7 +234,8 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   const queryXPath = ${queryXPath.toString()};
   const REF_KEY = Symbol.for('e2e.observation.ref');
   const registryKey = ${JSON.stringify(REGISTRY_KEY)};
-  const getNodeName = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName')?.get;
+  const nodeProto = Object.getPrototypeOf(Element.prototype);
+  const getNodeName = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeName')?.get : undefined;
   const nodeNameOf = (node) => (getNodeName ? getNodeName.call(node) : node.nodeName);
   const normalizeText = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
   const domTexts = new Map();

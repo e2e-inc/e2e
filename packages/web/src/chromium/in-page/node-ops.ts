@@ -595,7 +595,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (style.display === 'contents') {
       for (const child of element.childNodes) {
         if (child instanceof Element && visible(child)) return true;
-        if (child.nodeType !== Node.TEXT_NODE || style.visibility !== 'visible') continue;
+        if (child.nodeType !== 3 || style.visibility !== 'visible') continue;
         const range = element.ownerDocument.createRange();
         range.selectNode(child);
         const box = range.getBoundingClientRect();
@@ -1161,7 +1161,9 @@ type QueryRoot = Document | Element | ShadowRoot;
 export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], selector: string, xpath: (root: QueryRoot, expression: string) => Element[]): Element[] {
   // Read tag/node names and run matches() through native prototypes so `<form><input name="tagName|matches">` never shadows them.
   const rawTagName = Object.getOwnPropertyDescriptor(Element.prototype, 'tagName')?.get;
-  const rawNodeName = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName')?.get;
+  // Walk to Node.prototype through Element.prototype so pages that delete `window.Node` still resolve the native getter.
+  const nodeProto: unknown = Object.getPrototypeOf(Element.prototype);
+  const rawNodeName = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeName')?.get : undefined;
   const rawMatches = Element.prototype.matches;
   const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName);
   const nodeNameOf = (node: Node): string => (rawNodeName !== undefined ? rawNodeName.call(node) : node.nodeName);

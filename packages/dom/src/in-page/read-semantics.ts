@@ -55,7 +55,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   // Native getters bypass HTMLFormElement named-property shadowing (`<form><input name="tagName|matches">`).
   const rawTagName = Object.getOwnPropertyDescriptor(Element.prototype, 'tagName')?.get;
   const rawLocalName = Object.getOwnPropertyDescriptor(Element.prototype, 'localName')?.get;
-  const rawNodeName = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName')?.get;
+  // Walk to Node.prototype through Element.prototype so pages that delete `window.Node` still resolve the native getter.
+  const nodeProto: unknown = Object.getPrototypeOf(Element.prototype);
+  const rawNodeName = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeName')?.get : undefined;
   const rawMatches = Element.prototype.matches;
   const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName);
   const localOf = (el: Element): string => (rawLocalName !== undefined ? rawLocalName.call(el) : el.localName);
@@ -570,8 +572,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     let text = '';
     const walk = (node: Node): void => {
       for (let child = node.firstChild; child !== null; child = child.nextSibling) {
-        if (child.nodeType === Node.TEXT_NODE || child.nodeType === Node.CDATA_SECTION_NODE) text += (child as CharacterData).data;
-        else if (child.nodeType === Node.ELEMENT_NODE && UNPAINTED_TEXT_TAGS.indexOf(localOf(child as Element)) === -1) walk(child);
+        if (child.nodeType === 3 || child.nodeType === 4) text += (child as CharacterData).data;
+        else if (child.nodeType === 1 && UNPAINTED_TEXT_TAGS.indexOf(localOf(child as Element)) === -1) walk(child);
       }
     };
     walk(el);
@@ -1484,7 +1486,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (style.display === 'contents') {
       for (let child = el.firstChild; child !== null; child = child.nextSibling) {
         if (child instanceof Element && !isHidden(child)) return false;
-        if (child.nodeType === Node.TEXT_NODE && style.visibility === 'visible' && isVisibleText(child)) return false;
+        if (child.nodeType === 3 && style.visibility === 'visible' && isVisibleText(child)) return false;
       }
       return true;
     }
@@ -1511,7 +1513,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (style.display === 'contents' && !isSlot) {
       for (let child = el.firstChild; child !== null; child = child.nextSibling) {
         if (child instanceof Element && !isHiddenForAria(child)) return false;
-        if (child.nodeType === Node.TEXT_NODE && isVisibleText(child)) return false;
+        if (child.nodeType === 3 && isVisibleText(child)) return false;
       }
       return true;
     }
