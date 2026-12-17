@@ -188,7 +188,7 @@ describe('nested frame locators', () => {
             id="moving"
             title="moving"
             style="position:absolute;left:20px;top:20px;width:240px;height:120px;border:0;transition:top 250ms linear,height 250ms linear"
-            srcdoc="${attribute('<body style="margin:0"><button id="go" style="width:120px;height:40px" onclick="window.top.__clickedAt = window.top.document.querySelector(\'#moving\').getBoundingClientRect().top; this.textContent = \'Settled\'">Go</button></body>')}"
+            srcdoc="${attribute('<body style="margin:0"><button id="go" style="width:120px;height:40px" onclick="window.top.clickedAt = window.top.document.querySelector(\'#moving\').getBoundingClientRect().top; this.textContent = \'Settled\'">Go</button></body>')}"
           ></iframe>
         </body>
       `);
@@ -201,7 +201,7 @@ describe('nested frame locators', () => {
         frame.style.height = '80px';
       });
       await handle.perform(btn!.ref, { kind: 'tap' }, operation);
-      const clickedAt = await page.evaluate(() => (window as unknown as { __clickedAt?: number }).__clickedAt);
+      const clickedAt = await page.evaluate(() => (window as unknown as { clickedAt?: number }).clickedAt);
       expect(clickedAt).toBe(260);
       expect(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#moving')!.contentDocument!.querySelector('#go')!.textContent)).toBe('Settled');
     });
