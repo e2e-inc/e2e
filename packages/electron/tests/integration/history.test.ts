@@ -9,11 +9,6 @@ import type { Context } from '@e2e-dev/core';
 import type { ElectronEngine } from '@e2e-dev/electron/engine';
 import { launchApp, oneWindow } from './app.ts';
 
-// FIXME: A wait with no timeout in a standalone launch() session gets an unlimited deadline, as the step's budget is the
-// remaining test time and there is no test. Under load it hung past the test's own timeout, so every URL wait here sets
-// one of its own until ENG-1872 is fixed.
-const URL_WAIT = { timeout: 10_000 };
-
 /**
  * An app with a server for `/a` and `/b`, where `/a` holds its load on an
  * image the server answers `imageMs` late, every time it is asked.
@@ -70,7 +65,7 @@ describe('screen.back()', () => {
     await context.screen.evaluate(() => {
       location.assign('/b');
     });
-    await context.screen.waitForURL(/\/b$/, URL_WAIT);
+    await context.screen.waitForURL(/\/b$/);
 
     await context.screen.back({ timeout: 10_000 });
 
@@ -89,7 +84,7 @@ describe('screen.back()', () => {
     await context.screen.evaluate(() => {
       location.assign('/b');
     });
-    await context.screen.waitForURL(/\/b$/, URL_WAIT);
+    await context.screen.waitForURL(/\/b$/);
 
     await expect(context.screen.back({ timeout: 1500 })).rejects.toThrow('its input may have reached the app');
     expect(await context.screen.url()).toMatch(/\/a$/);
@@ -117,7 +112,7 @@ describe('screen.back()', () => {
     await context.screen.evaluate(() => {
       location.assign('/b');
     });
-    await context.screen.waitForURL(/\/b$/, URL_WAIT);
+    await context.screen.waitForURL(/\/b$/);
     await expect.poll(async () => (await frameUrls(context)).join()).toMatch(/\/frame#\d+$/);
     const during = context.app.logs.watch();
 
