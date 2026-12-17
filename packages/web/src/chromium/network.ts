@@ -516,7 +516,7 @@ export class CdpNetworkManager {
     };
     state.off.push(
       session.on('Network.requestWillBeSent', ({ requestId, request, redirectResponse, initiator }) => {
-        if (initiator.type === 'preflight') return;
+        if (initiator.type === 'preflight' || /^data:/i.test(request.url)) return;
         const previous = state.requests.get(requestId);
         if (previous && redirectResponse) {
           announce(previous);
