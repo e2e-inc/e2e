@@ -50,7 +50,7 @@ export interface NodeOps {
   checkControlEnabled(): Readiness;
   readCheckedAsLeft(): boolean | null;
   takesDirectory(): boolean;
-  setFiles(files: readonly { readonly name: string; readonly mimeType: string; readonly base64: string }[], inDocument?: boolean): void;
+  setFiles(files: readonly { readonly name: string; readonly mimeType: string; readonly base64: string; readonly lastModified?: number; readonly relativePath?: string }[], inDocument?: boolean): void;
   /** In the document. */
   checkConnected(): Readiness;
   /** In the document, visible, and enabled when `enabled` asks. */
@@ -885,9 +885,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     setFiles(files, inDocument = true) {
       const input = fileInput(inDocument);
-      if (files.length > 1 && !input.multiple) throw new Error('Non-multiple file input can only accept single file');
+      if (files.length > 1 && !input.multiple && !input.webkitdirectory) throw new Error('Non-multiple file input can only accept single file');
       const transfer = new DataTransfer();
-      for (const file of files) transfer.items.add(new File([Uint8Array.from(atob(file.base64), (character) => character.charCodeAt(0))], file.name, { type: file.mimeType }));
+      for (const file of files) {
+        const entry = new File(
+          [Uint8Array.from(atob(file.base64), (character) => character.charCodeAt(0))],
+          file.name,
+          { type: file.mimeType, ...(file.lastModified === undefined ? {} : { lastModified: file.lastModified }) },
+        );
+        if (file.relativePath !== undefined) {
+          Object.defineProperty(entry, 'webkitRelativePath', { value: file.relativePath, enumerable: true, configurable: true });
+        }
+        transfer.items.add(entry);
+      }
       input.files = transfer.files;
       fire(input);
     },
@@ -1097,9 +1107,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     fileInputState(count) {
       const element = live();
       if (!(element instanceof HTMLInputElement) || element.type !== 'file') return { kind: 'chooser' };
-      if (isDisabled(element)) return { kind: 'notReady', reason: 'it is disabled' };
-      if (isInert(element)) return { kind: 'notReady', reason: 'it is inert (a modal or the app blocks it)' };
-      if (count > 1 && !element.multiple) return { kind: 'invalid', reason: `the file input takes one file, not ${count}: it has no multiple attribute` };
+      if (count > 1 && !element.multiple && !element.webkitdirectory) return { kind: 'invalid', reason: `the file input takes one file, not ${count}: it has no multiple attribute` };
       return { kind: 'ready' };
     },
   };
@@ -1782,7 +1790,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     for (const pseudo of pseudos) {
       if (pseudo.kind === 'visible') {
         if (!isVisible(element)) return false;
-      } else if (pseudo.kind === 'text' || pseudo.kind === 'text-is' || pseudo.kind === 'text-matches') {
+      } else if (pseudo.kind === 'text-is') {
+        // Exact `:text-is()` matches immediate text runs on the element itself, so a matching child does not suppress it.
+        if (!pseudo.test(element)) return false;
+      } else if (pseudo.kind === 'text' || pseudo.kind === 'text-matches') {
         if (!pseudo.test(element) || hasMatchingDescendant(element, pseudo.test)) return false;
       } else if (pseudo.kind === 'has-text') {
         if (!pseudo.test(element)) return false;
@@ -1975,11 +1986,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     return ordered;
   };
   const queryText = (scope: QueryRoot, body: string, light = false): Element[] => {
+    const trimmed = body.trim();
+    const exact = trimmed.length >= 2 && ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'")));
     const test = makeTextTest(body, 'engine');
     const candidates: Element[] = [];
     if (scope.nodeType === 1) candidates.push(scope as Element);
     for (const el of light ? shallow(scope) : deep(scope)) candidates.push(el);
-    return candidates.filter((element) => test(element) && !hasMatchingDescendant(element, test));
+    return candidates.filter((element) => test(element) && (exact || !hasMatchingDescendant(element, test)));
   };
   const queryRole = (scope: QueryRoot, body: string): Element[] => {
     const trimmed = body.trim();
@@ -2452,6 +2465,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (tag === 'img' || (el instanceof HTMLInputElement && el.type === 'image')) {
         return el.getAttribute('alt') ?? el.getAttribute('title') ?? '';
       }
+      if (el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset')) {
+        if (el.value.trim() !== '') return el.value.trim();
+        if (el.type === 'submit') return 'Submit';
+        if (el.type === 'reset') return 'Reset';
+        const btnTitle = el.getAttribute('title');
+        return btnTitle === null ? '' : btnTitle.trim();
+      }
       if (tag === 'svg') {
         for (let child = el.firstElementChild; child !== null; child = child.nextElementSibling) {
           if (tagOf(child).toLowerCase() === 'title') return child.textContent ?? '';
@@ -2556,7 +2576,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       const after = pseudoContentOf(el, '::after');
       if (after !== '') parts.push(after);
-      return parts.join('');
+      const joined = parts.join('');
+      if (joined !== '') return joined;
+      const title = el.getAttribute('title');
+      return title === null ? '' : title.trim();
     };
     const accTextOf = (el: Element, inReference = false): string => normalizeText(rawAccTextOf(el, new Set(), inReference, false, false));
     const nameOf = (el: Element, role: string): string => {
@@ -2777,6 +2800,14 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         }
         break;
       }
+      const isCss = engine === 'css' || engine === 'css:light' || (
+        engine === undefined
+        && !raw.startsWith('//', index)
+        && !raw.startsWith('..', index)
+        && !/^\(+\s*\//.test(raw.slice(index))
+        && raw[index] !== '"'
+        && raw[index] !== "'"
+      );
       let depth = 0;
       let quote = '';
       while (index < len) {
@@ -2790,7 +2821,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           index += 1;
           continue;
         }
-        if (ch === '/' && raw[index + 1] === '*') {
+        // Only CSS parts support `/* ... */` comments; XPath wildcards like `//*[@id="x"]` must not open a comment.
+        if (isCss && ch === '/' && raw[index + 1] === '*') {
           const end = raw.indexOf('*/', index + 2);
           index = end === -1 ? len : end + 2;
           continue;

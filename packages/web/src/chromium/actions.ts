@@ -7,7 +7,7 @@
  */
 
 import { statSync } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { mimeTypeForPath } from './mime.ts';
 import {
@@ -372,6 +372,8 @@ interface FilePayload {
   readonly name: string;
   readonly mimeType: string;
   readonly base64: string;
+  readonly lastModified?: number;
+  readonly relativePath?: string;
 }
 
 /** Files for an upload: paths on this machine, or in-memory payloads. `carried` is set for a browser on another machine: the files' bytes, none for a directory. */
@@ -400,22 +402,42 @@ function resolvePaths(paths: readonly string[]): Upload & { readonly kind: 'path
   return { kind: 'paths', paths: resolved, directory: directories === 1 };
 }
 
+/** Collects every file under `rootDir` with its POSIX `webkitRelativePath` (`<rootName>/...`), sorted deterministically. */
+async function collectDirectoryFiles(rootDir: string): Promise<{ readonly file: string; readonly relativePath: string }[]> {
+  const rootName = path.basename(rootDir);
+  const out: { readonly file: string; readonly relativePath: string }[] = [];
+  const walk = async (dir: string, prefix: string): Promise<void> => {
+    const entries = (await readdir(dir, { withFileTypes: true })).toSorted((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      const rel = `${prefix}/${entry.name}`;
+      if (entry.isDirectory()) await walk(full, rel);
+      else if (entry.isFile() || (entry.isSymbolicLink() && (await stat(full)).isFile())) out.push({ file: full, relativePath: rel });
+    }
+  };
+  await walk(rootDir, rootName);
+  return out;
+}
+
 /**
- * Reads an upload's files here, for a browser on another machine, which
- * would open their paths on its own disk. A directory cannot be carried as a
- * payload and fails before anything is clicked. A file that cannot be read,
- * or more bytes than one message carries, fails before anything is clicked;
- * each file is sized before it is read, so one past the limit is never loaded.
+ * Reads an upload's files here, for a browser attached over WebSocket or on
+ * another machine, which does not receive raw runner paths. A file that cannot
+ * be read, or more bytes than one message carries, fails before anything is
+ * clicked; each file is sized before it is read, so one past the limit is never loaded.
  */
 async function readForRemote(upload: Upload & { readonly kind: 'paths' }): Promise<Upload> {
-  if (upload.directory) throw new EngineError('UNSUPPORTED_CAPABILITY', 'setInputFiles: a directory cannot be uploaded to a browser on another machine, which reads no path of this one', { retryable: false });
+  const entries: { readonly file: string; readonly relativePath?: string }[] = upload.directory
+    ? await collectDirectoryFiles(upload.paths[0]!)
+    : upload.paths.map((file) => ({ file }));
   let bytes = 0;
   const carried: FilePayload[] = [];
   const tooLarge = (): TestError => new TestError('INVALID_ARGUMENT', `setInputFiles: the files are larger than the ${MAX_REMOTE_UPLOAD_BYTES / (1024 * 1024)} MB one upload carries to a browser on another machine`);
-  for (const file of upload.paths) {
+  for (const { file, relativePath } of entries) {
+    let info: Awaited<ReturnType<typeof stat>>;
     let content: Buffer;
     try {
-      if (bytes + (await stat(file)).size > MAX_REMOTE_UPLOAD_BYTES) throw tooLarge();
+      info = await stat(file);
+      if (bytes + info.size > MAX_REMOTE_UPLOAD_BYTES) throw tooLarge();
       content = await readFile(file);
     } catch (cause) {
       if (cause instanceof TestError) throw cause;
@@ -424,7 +446,13 @@ async function readForRemote(upload: Upload & { readonly kind: 'paths' }): Promi
     // The file can have grown since it was sized.
     bytes += content.byteLength;
     if (bytes > MAX_REMOTE_UPLOAD_BYTES) throw tooLarge();
-    carried.push({ name: path.basename(file), mimeType: mimeTypeForPath(file) ?? '', base64: content.toString('base64') });
+    carried.push({
+      name: path.basename(file),
+      mimeType: mimeTypeForPath(file) ?? '',
+      base64: content.toString('base64'),
+      lastModified: Math.trunc(info.mtimeMs),
+      ...(relativePath === undefined ? {} : { relativePath }),
+    });
   }
   return { ...upload, carried };
 }
@@ -485,8 +513,13 @@ async function setInputFiles(step: Step, upload: Upload): Promise<void> {
  */
 async function attach(budget: CallBudget, input: { page: CdpPage; frameId: string; objectId: string }, upload: Upload, inDocument: boolean): Promise<void> {
   if (upload.kind === 'payloads') {
-    if (upload.files.length === 0) await budget.send(() => op(input, 'clearFiles', inDocument));
-    else await budget.send(() => op(input, 'setFiles', upload.files, inDocument));
+    if (upload.files.length === 0) {
+      await budget.send(() => op(input, 'clearFiles', inDocument));
+      return;
+    }
+    const takesDirectory = await budget.send(() => op(input, 'takesDirectory'));
+    if (takesDirectory) throw new TestError('INVALID_ARGUMENT', 'setInputFiles: [webkitdirectory] input requires passing a path to a directory');
+    await budget.send(() => op(input, 'setFiles', upload.files, inDocument));
     return;
   }
   if (upload.paths.length === 0) {
@@ -498,7 +531,6 @@ async function attach(budget: CallBudget, input: { page: CdpPage; frameId: strin
   if (!upload.directory && takesDirectory) throw new TestError('INVALID_ARGUMENT', 'setInputFiles: [webkitdirectory] input requires passing a path to a directory');
   const { carried } = upload;
   if (carried !== undefined) {
-    if (upload.directory) throw new EngineError('UNSUPPORTED_CAPABILITY', 'setInputFiles: a directory cannot be uploaded to a browser on another machine, which reads no path of this one', { retryable: false });
     await budget.send(() => op(input, 'setFiles', carried, inDocument));
     return;
   }
