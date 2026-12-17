@@ -17,8 +17,10 @@ pub(super) const LONG_LIST: usize = 100;
 
 /// The children of one long list left for the end of the read.
 pub(super) struct Deferred {
-    /// The level the children are read at.
+    /// The parent's semantic level the children are read under.
     level: usize,
+    /// The raw accessibility nesting depth the children are read at.
+    raw_depth: usize,
     /// The part of the screen the children show in.
     clip: Option<Rect>,
     /// Where each child the walk listed sits among the list's children, in order.
@@ -35,6 +37,7 @@ struct Mark {
     complete: bool,
     timed_out: bool,
     truncated: bool,
+    subtree_cut: bool,
     lost: usize,
 }
 
@@ -69,14 +72,14 @@ impl Walk {
 
     /// Leaves a list's children out of view for the end of the read, or out of it: `node.elided` counts them until
     /// `fill` reads them.
-    pub(super) fn defer(&mut self, node: &mut RawNode, level: usize, clip: Option<Rect>, listed: Vec<usize>, pending: Vec<(usize, Element)>) {
+    pub(super) fn defer(&mut self, node: &mut RawNode, level: usize, raw_depth: usize, clip: Option<Rect>, listed: Vec<usize>, pending: Vec<(usize, Element)>) {
         if pending.is_empty() {
             return;
         }
         node.elided = pending.len();
         if self.offscreen_items {
             node.deferred = Some(self.deferred.len());
-            self.deferred.push(Deferred { level, clip, listed, pending });
+            self.deferred.push(Deferred { level, raw_depth, clip, listed, pending });
         }
     }
 
@@ -89,7 +92,8 @@ impl Walk {
             let id = next;
             next += 1;
             let job = &mut self.deferred[id];
-            let (level, clip, listed, pending) = (job.level, job.clip, std::mem::take(&mut job.listed), std::mem::take(&mut job.pending));
+            let (level, raw_depth, clip, listed, pending) =
+                (job.level, job.raw_depth, job.clip, std::mem::take(&mut job.listed), std::mem::take(&mut job.pending));
             let total = pending.len();
             let mut done = 0;
             let mut read = Vec::new();
@@ -98,7 +102,7 @@ impl Walk {
                     break;
                 }
                 let mark = self.mark();
-                let child = self.node(&element, level, false, clip);
+                let child = self.node(&element, level, raw_depth, false, clip);
                 if self.cut_since(&mark) {
                     self.restore(mark);
                     break;
@@ -123,6 +127,7 @@ impl Walk {
             complete: self.complete,
             timed_out: self.timed_out,
             truncated: self.truncated,
+            subtree_cut: self.subtree_cut,
             lost: self.lost,
         }
     }
@@ -140,6 +145,7 @@ impl Walk {
         self.complete = mark.complete;
         self.timed_out = mark.timed_out;
         self.truncated = mark.truncated;
+        self.subtree_cut = mark.subtree_cut;
         self.lost = mark.lost;
     }
 }
@@ -191,5 +197,25 @@ mod tests {
         let mut nothing_late = vec!["row 0"];
         merge(&mut nothing_late, &[0], Vec::new());
         assert_eq!(nothing_late, ["row 0"]);
+    }
+
+    #[test]
+    fn restore_reverts_subtree_cut_alongside_other_cut_flags() {
+        let request = super::super::Request {
+            pid: 0,
+            max_depth: 24,
+            interactive: false,
+            offscreen_items: true,
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(5),
+        };
+        let mut walk = super::Walk::focused_on(&request, crate::refs::Home::Window(1), None, false);
+        let mark = walk.mark();
+        walk.subtree_cut = true;
+        walk.lose();
+        assert!(walk.cut_since(&mark));
+        walk.restore(mark);
+        assert!(!walk.subtree_cut);
+        assert!(walk.complete);
+        assert_eq!(walk.holes(), 0);
     }
 }

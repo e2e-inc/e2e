@@ -60,6 +60,8 @@ interface Harness {
   readonly tools: ToolSet;
   /** How many locators the session tried on the live screen. */
   readonly resolves: () => number;
+  /** The probe options passed to each `resolve` call. */
+  readonly resolveOptions: () => readonly ({ readonly retry?: boolean } | undefined)[];
   readonly lines: SessionTestLines;
   readonly context: StepExecutorContext;
   /** Runs one tool through the session's `call` path and returns its text. */
@@ -77,6 +79,10 @@ async function harness(options: {
   readonly matches: Readonly<Record<string, readonly Fake[]>>;
   readonly actions?: Partial<ExecutorActions>;
   readonly tree?: boolean;
+  /** Whether each observation reports `truncated: true`, read anew for each. */
+  readonly truncated?: () => boolean;
+  /** Optional error thrown by `resolve` to simulate a failing live probe. */
+  readonly resolveError?: () => Error | undefined;
   readonly hasAgent?: boolean;
   /** The open tabs each observation reports, read anew for each. */
   readonly tabs?: () => ExecutorObservation['tabs'];
@@ -101,7 +107,7 @@ async function harness(options: {
   const observe = async (asked: ExecutorObserveOptions = {}, tabs = options.tabs?.()): Promise<ExecutorObservation> => ({
     revision: 'r1',
     text: '#root document "Page"',
-    truncated: false,
+    truncated: options.truncated?.() ?? false,
     viewport: { width: 800, height: 600 },
     ...(tabs === undefined ? {} : { tabs }),
     ...(asked.tree === true && options.tree !== false ? { tree: listed(root) } : {}),
@@ -110,11 +116,15 @@ async function harness(options: {
   });
   const context: StepExecutorContext = { ...base, target: { ...base.target, platform: options.platform ?? base.target.platform }, actions, observe };
   let resolves = 0;
+  const resolveOptions: ({ readonly retry?: boolean } | undefined)[] = [];
   const presenter = new ScreenPresenter();
   const lines = new SessionTestLines({
     query: locateQuery,
-    resolve: async (expression: LocatorExpression): Promise<readonly SemanticNode[]> => {
+    resolve: async (expression: LocatorExpression, probe?: { readonly retry?: boolean }): Promise<readonly SemanticNode[]> => {
       resolves += 1;
+      resolveOptions.push(probe);
+      const failure = options.resolveError?.();
+      if (failure !== undefined) throw failure;
       return (options.matches[describeExpression(expression)] ?? []).map(read);
     },
     redact: (text) => text.replaceAll('sk-live-0000', '<secret:apiKey>'),
@@ -132,6 +142,7 @@ async function harness(options: {
   return {
     tools,
     resolves: () => resolves,
+    resolveOptions: () => resolveOptions,
     lines,
     context: watched,
     run: async (tool, args) => {
@@ -470,6 +481,34 @@ describe('SessionTestLines', () => {
   it('forgets every id after a screen read without a tree, as the step does', async () => {
     const session = await harness({ screen: [save], matches: { 'getByRole("button", name: "Save")': [save] }, tree: false });
     expect(noteOf(await session.run('tap', { target: 'n2' }))).toBe('No test line: #n2 is not on the newest screen.');
+  });
+
+  it('probes with retry: false only on truncated observations, still emits test lines on success, and reports probe failures immediately', async () => {
+    const field: Fake = { id: 'n3', role: 'textbox', name: 'Name', y: 80 };
+    let truncated = true;
+    let failure: Error | undefined;
+    const session = await harness({
+      screen: [save, field],
+      matches: { 'getByRole("button", name: "Save")': [save], 'getByRole("textbox", name: "Name")': [field] },
+      truncated: () => truncated,
+      resolveError: () => failure,
+    });
+    expect(noteOf(await session.run('tap', { target: 'n2' }))).toBe('Test line: await screen.getByRole("button", "Save").tap();');
+    expect(noteOf(await session.run('type', { target: 'n3', value: 'hello' }))).toBe('Test line: await screen.getByRole("textbox", "Name").fill("hello");');
+    expect(session.resolveOptions()).toEqual([{ retry: false }, { retry: false }]);
+
+    failure = new Error('the window was read only in part (a subtree could not be read whole)');
+    expect(noteOf(await session.run('tap', { target: 'n2' }))).toBe(
+      'No test line: trying its locator failed: the window was read only in part (a subtree could not be read whole).',
+    );
+    expect(session.resolveOptions()).toEqual([{ retry: false }, { retry: false }, { retry: false }]);
+
+    // Once a whole observation arrives, normal race-retry behavior resumes.
+    truncated = false;
+    failure = undefined;
+    await session.context.observe();
+    expect(noteOf(await session.run('tap', { target: 'n2' }))).toBe('Test line: await screen.getByRole("button", "Save").tap();');
+    expect(session.resolveOptions()).toEqual([{ retry: false }, { retry: false }, { retry: false }, undefined]);
   });
 
   it('finds an id an earlier screen listed on the newest one, as the step does for the action', async () => {

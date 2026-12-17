@@ -97,7 +97,7 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
   const { screen, locator, attemptDir } = options;
   const lines = new SessionTestLines({
     query: locateQuery,
-    resolve: (expression) => locator.readAllNow(expression),
+    resolve: (expression, probe) => locator.readAllNow(expression, undefined, undefined, probe),
     redact: options.redaction.redact,
     // The point tools read their points off the screenshot the presenter last sent.
     pointOf: (x, y) => {
