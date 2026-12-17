@@ -1184,6 +1184,7 @@ export class CdpPage {
     const beforeLoader = this.frameStates.get(this.mainFrameId)?.loaderId;
     let started = false;
     let stopped = false;
+    let beforeUnload = false;
     const offStarted = this.session.on('Page.frameStartedLoading', ({ frameId }) => {
       if (frameId === this.mainFrameId) started = true;
     });
@@ -1195,6 +1196,16 @@ export class CdpPage {
         stopped = true;
         this.changed();
       }
+    });
+    const offDialogOpened = this.session.on('Page.javascriptDialogOpening', ({ type }) => {
+      beforeUnload = type === 'beforeunload';
+    });
+    const offDialogClosed = this.session.on('Page.javascriptDialogClosed', ({ result }) => {
+      if (!beforeUnload) return;
+      beforeUnload = false;
+      if (result) return;
+      stopped = true;
+      this.changed();
     });
     try {
       const result = await action();
@@ -1222,6 +1233,8 @@ export class CdpPage {
       offStarted();
       offRequested();
       offStopped();
+      offDialogOpened();
+      offDialogClosed();
     }
   }
 

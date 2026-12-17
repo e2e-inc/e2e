@@ -415,6 +415,39 @@ describe('browser route and waitForResponse decisions', () => {
     await off();
   });
 
+  it('completes a click when a beforeunload dialog is dismissed', async () => {
+    await browser.route('/draft', (route) => route.fulfill({
+      contentType: 'text/html',
+      body: `<!doctype html>
+        <title>Draft</title>
+        <input id="note" type="text">
+        <a id="leave" href="${origin}/other">Leave</a>
+        <script>
+          window.addEventListener('beforeunload', (event) => {
+            event.preventDefault();
+            event.returnValue = '';
+          });
+        </script>`,
+    }));
+    await browser.shown.navigate('/draft');
+    const seen: string[] = [];
+    const off = await browser.onDialog(async (dialog) => {
+      seen.push(dialog.type);
+      await dialog.dismiss();
+    });
+    try {
+      const [input] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true } } }, call({ timeoutMs: 5_000 }));
+      await surface.perform(input!.ref, { kind: 'fill', value: 'unsaved', sensitive: false }, call({ timeoutMs: 5_000 }));
+      const [link] = await surface.locate({ kind: 'query', query: { kind: 'role', value: { kind: 'string', value: 'link', exact: true } } }, call({ timeoutMs: 5_000 }));
+      await surface.perform(link!.ref, { kind: 'tap' }, call({ timeoutMs: 5_000 }));
+      expect(seen).toEqual(['beforeunload']);
+      expect(await browser.shown.url()).toBe(`${origin}/draft`);
+      expect(await browser.shown.title()).toBe('Draft');
+    } finally {
+      await off();
+    }
+  });
+
   it('answers with the route registered last when two fulfill', async () => {
     await browser.route('**/api/**', (route) => route.fulfill({ body: 'earlier' }));
     await browser.route('**/api/quote', (route) => route.fulfill({ body: 'later' }));
