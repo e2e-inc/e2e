@@ -1043,25 +1043,44 @@ describe('CdpPage regressions on real Chromium', () => {
     try {
       await own.evaluateMainWorld(
         own.mainFrame,
-        `const style = document.createElement('style');
-        style.textContent = \`
-          @keyframes enter { 0% { transform: scale3d(0.5, 0.5, 1); } }
-          @keyframes fade { 0% { opacity: 0.2; } 100% { opacity: 1; } }
-          .enter { animation: enter 120ms ease; width: 100px; }
-          .fade { animation: fade 10s linear; width: 100px; }
-        \`;
-        document.head.append(style);`,
+        `document.body.innerHTML = \`
+          <style>
+            @keyframes fade { 0% { opacity: 0.2; } 100% { opacity: 1; } }
+            .enter { width: 100px; transform: scale(0.5); }
+            .fade { animation: fade 10s linear; width: 100px; }
+          </style>
+          <div id="host" class="enter"><button id="target" style="width:100px;height:40px">Go</button></div>
+        \`;`,
       );
-      for (let i = 0; i < 5; i += 1) {
-        await own.evaluateMainWorld(
-          own.mainFrame,
-          `document.body.innerHTML = '<div class="enter"><button id="target" style="width:100px;height:40px">Go</button></div>';`,
-        );
-        const target = await onlyNode(own, '#target');
-        await performOnNode(own, registry, target.ref, { kind: 'scrollIntoView' }, call());
-        const width = await own.evaluateMainWorld<number>(own.mainFrame, `document.querySelector('#target').getBoundingClientRect().width`);
-        expect(width).toBeCloseTo(100, 1);
-      }
+      // Hold the ancestor in a pending running animation across three rAFs so the pending window deterministically spans stableBox's two-frame check.
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `(() => {
+          const host = document.querySelector('#host');
+          const origGetAnimations = host.getAnimations.bind(host);
+          const origRaf = window.requestAnimationFrame.bind(window);
+          let pendingFrames = 3;
+          let active = true;
+          const pendingAnim = { playState: 'running', pending: true, timeline: document.timeline };
+          host.getAnimations = () => (active ? [pendingAnim] : origGetAnimations());
+          window.requestAnimationFrame = (cb) => origRaf((ts) => {
+            if (active && pendingFrames > 0) {
+              pendingFrames -= 1;
+              if (pendingFrames === 0) {
+                active = false;
+                host.style.transform = 'scale(1)';
+                window.requestAnimationFrame = origRaf;
+              }
+            }
+            cb(ts);
+          });
+        })()`,
+      );
+      const target = await onlyNode(own, '#target');
+      await performOnNode(own, registry, target.ref, { kind: 'scrollIntoView' }, call(2_000));
+      const width = await own.evaluateMainWorld<number>(own.mainFrame, `document.querySelector('#target').getBoundingClientRect().width`);
+      expect(width).toBeCloseTo(100, 1);
+
       // A running animation that does not change geometry settles as soon as the compositor commits it.
       await own.evaluateMainWorld(
         own.mainFrame,
