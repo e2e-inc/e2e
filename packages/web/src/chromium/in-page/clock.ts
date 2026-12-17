@@ -28,7 +28,9 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   }
 
   const NativeDate = Date;
-  const realNow = performance.now.bind(performance);
+  const nativePerfNow = performance.now.bind(performance);
+  // Match Playwright's integer millisecond tick resolution so paused clock boundaries stay aligned with timers and rAF.
+  const realNow = (): number => Math.ceil(nativePerfNow());
   const builtins = {
     setTimeout: window.setTimeout.bind(window),
     clearTimeout: window.clearTimeout.bind(window),
@@ -104,7 +106,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     pin();
     advancing = true;
     arm();
-    const end = ticks + span;
+    const end = Math.ceil(ticks + span);
     const failures: unknown[] = [];
     // Nested native timeouts are clamped to 4 ms. MessageChannel gives every
     // callback its own task without adding seconds to a busy virtual second.
@@ -160,8 +162,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
       const current = now();
       if (ms < current) throw new Error("the time is before the clock's current time");
       paused = true;
-      fixed = undefined;
-      origin = current - Math.floor(ticks);
+      if (fixed === undefined) origin = current - Math.floor(ticks);
       timeOrigin ??= current;
       return advance(ms - current, true);
     },
