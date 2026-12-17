@@ -1164,9 +1164,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   // Walk to Node.prototype through Element.prototype so pages that delete `window.Node` still resolve the native getter.
   const nodeProto: unknown = Object.getPrototypeOf(Element.prototype);
   const rawNodeName = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeName')?.get : undefined;
+  const rawGetRootNode = nodeProto !== null && typeof nodeProto === 'object'
+    ? (Object.getOwnPropertyDescriptor(nodeProto, 'getRootNode')?.value as ((this: Node) => Node) | undefined)
+    : undefined;
   const rawMatches = Element.prototype.matches;
   const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName);
   const nodeNameOf = (node: Node): string => (rawNodeName !== undefined ? rawNodeName.call(node) : node.nodeName);
+  const rootNodeOf = (node: Node): Node => (typeof rawGetRootNode === 'function' ? rawGetRootNode.call(node) : node.getRootNode());
   const elMatches = (el: Element, sel: string): boolean => rawMatches.call(el, sel);
   // Node kinds by number: the page may have replaced `Element` or `Node`, so no `instanceof` on its globals.
   // CSS stops at a closed shadow root, as Playwright's does: only a scope inside one searches it.
@@ -1938,10 +1942,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     });
     const scoped = items.some((item) => item.scoped);
     const isElementScope = scope.nodeType === 1;
-    const scopeRootNode = isElementScope ? (scope as Element).getRootNode() : scope;
+    const scopeRootNode = isElementScope ? rootNodeOf(scope as Element) : scope;
     const from = isElementScope ? (scope as Element) : ((scope as Partial<Document>).documentElement ?? null);
     // Playwright climbs from `:scope` through a shadow root's host, which a closed root does not give back: nothing matches there.
-    if (scoped && from !== null && from.getRootNode().nodeType === 11 && (from.getRootNode() as ShadowRoot).mode === 'closed') return [];
+    if (scoped && from !== null && rootNodeOf(from).nodeType === 11 && (rootNodeOf(from) as ShadowRoot).mode === 'closed') return [];
     const limit = isElementScope ? (scope as Element) : null;
     // Only multi-selector lists or standalone `:is()`/`:where()` (no native terminal selector) use composed document order, matching Playwright.
     const useDocOrder = !light && (items.length > 1 || items.some((item) => {
@@ -1969,7 +1973,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const fromSibling = siblingCandidates.has(element);
       return items.some((item) => {
         if (fromSibling && !item.leadingSibling) return false;
-        if (item.terminalLight && element.getRootNode() !== scopeRootNode) return false;
+        if (item.terminalLight && rootNodeOf(element) !== scopeRootNode) return false;
         return matchesFrom(element, item.compounds, item.combinators, item.compounds.length - 1, from, limit, item.scoped, scope, light);
       });
     });
@@ -2462,7 +2466,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (reflected !== undefined && reflected !== null && reflected.length > 0) return Array.from(reflected);
       const labelledBy = el.getAttribute('aria-labelledby');
       if (!labelledBy) return [];
-      const root = el.getRootNode() as Document | ShadowRoot;
+      const root = rootNodeOf(el) as Document | ShadowRoot;
       return labelledBy
         .trim()
         .split(/\s+/)
@@ -2579,7 +2583,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       const owns = el.getAttribute('aria-owns');
       if (owns !== null && owns.trim() !== '') {
-        const root = el.getRootNode() as Document | ShadowRoot;
+        const root = rootNodeOf(el) as Document | ShadowRoot;
         for (const id of owns.trim().split(/\s+/)) {
           const owned = 'getElementById' in root ? root.getElementById(id) : el.ownerDocument.getElementById(id);
           if (owned === null || visited.has(owned)) continue;
@@ -2666,7 +2670,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const descriptionOf = (el: Element): string => {
       const describedBy = el.getAttribute('aria-describedby');
       if (describedBy) {
-        const root = el.getRootNode() as Document | ShadowRoot;
+        const root = rootNodeOf(el) as Document | ShadowRoot;
         const parts = describedBy
           .trim()
           .split(/\s+/)

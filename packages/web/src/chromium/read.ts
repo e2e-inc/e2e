@@ -236,7 +236,9 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   const registryKey = ${JSON.stringify(REGISTRY_KEY)};
   const nodeProto = Object.getPrototypeOf(Element.prototype);
   const getNodeName = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeName')?.get : undefined;
+  const getRootNodeFn = nodeProto ? Object.getOwnPropertyDescriptor(nodeProto, 'getRootNode')?.value : undefined;
   const nodeNameOf = (node) => (getNodeName ? getNodeName.call(node) : node.nodeName);
+  const rootNodeOf = (node) => (typeof getRootNodeFn === 'function' ? getRootNodeFn.call(node) : node.getRootNode());
   const normalizeText = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
   const domTexts = new Map();
   const domTextOf = (root) => {
@@ -378,7 +380,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       }
       const labelledBy = element.getAttribute('aria-labelledby');
       if (labelledBy !== null && labelledBy.trim() !== '') {
-        const root = element.getRootNode();
+        const root = rootNodeOf(element);
         const byId = typeof root.getElementById === 'function' ? root : element.ownerDocument;
         const parts = [];
         for (const token of labelledBy.trim().split(/\\s+/)) {
@@ -439,7 +441,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
     const rootOf = new Map();
     const hosted = new Map();
     const adopt = (root) => {
-      const above = root.host.getRootNode();
+      const above = rootNodeOf(root.host);
       const beside = hosted.get(above);
       if (beside !== undefined) {
         if (!beside.includes(root)) beside.push(root);
@@ -449,8 +451,10 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       if (above.nodeType === 11 && above.host != null) adopt(above);
     };
     for (const id of read.ids) {
-      const root = registry?.get(id)?.deref()?.getRootNode();
-      if (root === undefined || root.nodeType !== 11 || root.host == null) continue;
+      const element = registry?.get(id)?.deref();
+      if (element === undefined) continue;
+      const root = rootNodeOf(element);
+      if (root.nodeType !== 11 || root.host == null) continue;
       rootOf.set(id, root);
       adopt(root);
     }

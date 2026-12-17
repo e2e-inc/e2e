@@ -58,10 +58,14 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   // Walk to Node.prototype through Element.prototype so pages that delete `window.Node` still resolve the native getter.
   const nodeProto: unknown = Object.getPrototypeOf(Element.prototype);
   const rawNodeName = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'nodeName')?.get : undefined;
+  const rawGetRootNode = nodeProto !== null && typeof nodeProto === 'object'
+    ? (Object.getOwnPropertyDescriptor(nodeProto, 'getRootNode')?.value as ((this: Node) => Node) | undefined)
+    : undefined;
   const rawMatches = Element.prototype.matches;
   const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName);
   const localOf = (el: Element): string => (rawLocalName !== undefined ? rawLocalName.call(el) : el.localName);
   const nodeNameOf = (node: Node): string => (rawNodeName !== undefined ? rawNodeName.call(node) : node.nodeName);
+  const rootNodeOf = (node: Node): Node => (typeof rawGetRootNode === 'function' ? rawGetRootNode.call(node) : node.getRootNode());
   const elMatches = (el: Element, selector: string): boolean => rawMatches.call(el, selector);
   const SKIP_TAGS = [
     'script',
@@ -238,7 +242,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const isPageLevel = (el: Element): boolean => {
     for (let candidate: Element | null = el; candidate !== null;) {
       if (candidate.closest(SECTIONING_SCOPE) !== null) return false;
-      const root = candidate.getRootNode();
+      const root = rootNodeOf(candidate);
       candidate = root instanceof ShadowRoot ? root.host : null;
     }
     return true;
@@ -764,7 +768,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    * either kind answers for its tree once the reader holds the element.
    */
   const referencedElementOf = (el: Element, id: string): Element | null => {
-    const root = el.getRootNode();
+    const root = rootNodeOf(el);
     return root instanceof Document || root instanceof DocumentFragment ? root.getElementById(id) : null;
   };
 
@@ -1003,7 +1007,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     }
     const owns = el.getAttribute('aria-owns');
     if (owns !== null && owns.trim() !== '') {
-      const root = el.getRootNode();
+      const root = rootNodeOf(el);
       const lookup = root instanceof Document || root instanceof ShadowRoot ? root : el.ownerDocument;
       for (const id of owns.trim().split(/\s+/)) {
         const owned = lookup.getElementById(id);
@@ -1957,7 +1961,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (options.registry === undefined) return pathTo(el).selector;
     const segments: string[] = [];
     let at = el;
-    for (let root = at.getRootNode(); root instanceof ShadowRoot; root = at.getRootNode()) {
+    for (let root = rootNodeOf(at); root instanceof ShadowRoot; root = rootNodeOf(at)) {
       const steps: string[] = [];
       for (let current: Element | null = at; current !== null; current = current.parentElement) {
         const siblings = current.parentElement === null ? childrenOf(root) : childrenOf(current.parentElement);
@@ -2001,7 +2005,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   /** The parent `aria-disabled` inherits across: the tree parent, or the host at a shadow root. */
   const parentOrHostOf = (el: Element): Element | null => {
     if (el.parentElement !== null) return el.parentElement;
-    const root = el.getRootNode();
+    const root = rootNodeOf(el);
     return root instanceof ShadowRoot ? root.host : null;
   };
 
