@@ -20,9 +20,6 @@ const PIXEL_CAPTURE_TIMEOUT_MS = 10_000;
 /** The most one frame may hold a capture while its masks are placed or taken away. */
 const FRAME_MASK_TIMEOUT_MS = 2_000;
 
-/** The most pixels on a side one `Page.captureScreenshot` paints; past it Chromium repeats the start of the page. */
-const MAX_CAPTURE_PIXELS = 16_384;
-
 /** The most password fields inside closed shadow roots one capture checks one by one; a page with more is withheld. */
 const MAX_CLOSED_FIELDS = 64;
 
@@ -455,13 +452,6 @@ async function takeShot(page: CdpPage, region: Region, scale: 'css' | 'device', 
     const { x, y, width, height } = region.clip;
     if (inside === undefined) throw new TestError('INVALID_ARGUMENT', `screenshot clip { x: ${x}, y: ${y}, width: ${width}, height: ${height} } is outside the page`);
     kept = inside;
-  }
-  const factor = scale === 'css' ? 1 : ratio;
-  if (Math.max(kept.width * factor, kept.height * factor) > MAX_CAPTURE_PIXELS) {
-    throw new ConfigurationError(
-      'UNSUPPORTED_CAPABILITY',
-      `a ${Math.ceil(kept.width * factor)}x${Math.ceil(kept.height * factor)} capture is past the ${MAX_CAPTURE_PIXELS} pixels on a side Chromium paints in one screenshot; capture a clip of the page`,
-    );
   }
   // The clip is read in the page's zoomed pixels, and `devicePixelRatio` counts the zoom too.
   const clip = { x: kept.x * zoom, y: kept.y * zoom, width: kept.width * zoom, height: kept.height * zoom, scale: scale === 'css' ? 1 / ratio : 1 };

@@ -56,9 +56,6 @@ const MAX_FRAME_DEPTH = 4;
 /** The most nodes one observation lists, across its documents. */
 const MAX_OBSERVED_NODES = 3_000;
 
-/** Budget for reading the main document, still capped by the operation's deadline. */
-const DOCUMENT_READ_TIMEOUT_MS = 15_000;
-
 /** Budget for reading one child document: a stalled frame (an ad, a tracker) costs an observation a moment, not its whole budget. */
 const FRAME_READ_TIMEOUT_MS = 3_000;
 
@@ -712,8 +709,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
   const mode: ReadRequest['mode'] = walk.mode === 'tree'
     ? { kind: 'tree', maxNodes: budget, idSeed: registry.reserveIds(budget), nameLimit: OBSERVED_NAME_LIMIT, textLimit: OBSERVED_TEXT_LIMIT }
     : { kind: 'all', maxNodes: budget, idSeed: registry.reserveIds(budget), ...(filter === undefined ? {} : { filter }) };
-  const cap = framePath.length === 0 ? DOCUMENT_READ_TIMEOUT_MS : FRAME_READ_TIMEOUT_MS;
-  const until = Math.min(walk.deadline, Date.now() + cap);
+  const until = framePath.length === 0 ? walk.deadline : Math.min(walk.deadline, Date.now() + FRAME_READ_TIMEOUT_MS);
   const read = await withinBudget(
     readDocument(page, frameId, settings, {
       mode,

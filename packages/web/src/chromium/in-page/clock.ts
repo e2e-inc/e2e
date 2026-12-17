@@ -292,8 +292,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     const wait = timers.size === 0 ? 0 : 50;
     const timeout = options?.timeout !== undefined && options.timeout > 0 ? options.timeout : Infinity;
     return schedule(() => {
-      const start = elapsed();
-      callback({ didTimeout: timeout < wait, timeRemaining: () => Math.max(0, 50 - (elapsed() - start)) });
+      callback({ didTimeout: false, timeRemaining: () => 0 });
     }, Math.min(wait, timeout));
   };
   window.cancelIdleCallback = clear;
