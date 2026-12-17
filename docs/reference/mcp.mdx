@@ -606,14 +606,14 @@ writes your package manager's command: `npx e2e mcp`, `pnpm exec e2e mcp`,
   in a terminal with `EBADDEVENGINES`, the project's `devEngines` pins
   another package manager. Register that manager's command, such as
   `pnpm exec e2e mcp`.
-- **Services.** The first session on a config file that uses a
-  [service](/services) starts it, and the last of those sessions to close
-  stops it. A session uses the services its target sees and the services
-  they [need](/reference/config#services). A service that another running
-  service needs keeps running until that service stops. An app command that
-  read a service keeps it running until the command stops. A closing session
-  stops the services it frees one at a time, the last started first.
-  Services that different sessions free can stop in any order.
+- **Services.** A [service](/services) starts when the first session on a config
+  file that uses it opens, and stops when the last of those sessions closes. A
+  session uses the services its target sees and any services they
+  [need](/reference/config#services). A service keeps running while another
+  running service needs it or an app command that read it is still running, so
+  every service stops before the services it needs. When a session closes, it
+  stops the services it frees one at a time in reverse start order. Unrelated
+  services freed by different sessions can stop in any order.
 
 The server is also listed in the
 [MCP Registry](https://registry.modelcontextprotocol.io) as

@@ -21,8 +21,8 @@ export default defineConfig({
 });
 ```
 
-With `autoStart: false`, a service starts when a target running tests lists it in `needs`, or when a service that starts needs it. In `e2e mcp`, that applies to the targets of open sessions.
+A service with `autoStart: false` starts only when a target running tests lists it in `needs`, or when a service that starts needs it. In `e2e mcp`, the same rule applies to the targets of open sessions.
 
-Only the targets that list a service in `needs` see its value. Other targets get `undefined`, and setting `targets` on a test narrows `services` to match.
+For an `autoStart: false` service, only targets that list it in `needs` see its value. Other targets get `undefined`, and setting `targets` on a test narrows `services` to match.
 
 See [Start a service for some targets](https://e2e.com/docs/services#start-a-service-for-some-targets).
