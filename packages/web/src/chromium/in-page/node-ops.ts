@@ -182,6 +182,9 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (owner instanceof HTMLInputElement && owner.type === 'file') return owner;
     throw new Error(`the input no longer takes files: it is ${owner instanceof HTMLInputElement ? `a ${owner.type} input` : owner === null ? 'no element' : `a <${owner.tagName.toLowerCase()}>`}`);
   };
+  // Native prototype method bypasses HTMLFormElement named-property shadowing (`<form><input name="matches">`).
+  const rawMatches = Element.prototype.matches;
+  const elMatches = (el: Element, selector: string): boolean => rawMatches.call(el, selector);
   /** An input's type as the browser reads it (an unknown type is `text`); another element's type attribute. */
   const typeOf = (target: Element): string => (target instanceof HTMLInputElement ? target.type : (target.getAttribute('type') ?? '').toLowerCase());
   /**
@@ -191,7 +194,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
    */
   const above = (target: Element, selector: string): Element | null => {
     for (let at: Element | null = target; at !== null; at = flatParent(at)) {
-      if (at.matches(selector)) return at;
+      if (elMatches(at, selector)) return at;
     }
     return null;
   };
@@ -203,7 +206,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
    */
   const isDisabled = (target: Element): boolean => {
     const control = target.closest('button, input, select, textarea, option, optgroup');
-    if (control?.matches(':disabled') === true) return true;
+    if (control !== null && elMatches(control, ':disabled')) return true;
     return above(target, '[aria-disabled]')?.getAttribute('aria-disabled')?.toLowerCase() === 'true';
   };
   const closedRoots = (globalThis as Record<symbol, (WeakMap<Element, ShadowRoot> & { readonly count?: number }) | undefined>)[Symbol.for('e2e.closedShadowRoots')];
@@ -389,7 +392,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         // Only the resolved topmost modal stays live; if multiple open modals cannot be ordered by any signal,
         // conservatively treat them as inert so actions never mutate a lower modal behind an undecided top modal.
         if (topModal !== undefined && at === topModal) return false;
-      } else if (at.matches('dialog:modal')) {
+      } else if (elMatches(at, 'dialog:modal')) {
         return false;
       }
     }
@@ -417,7 +420,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return { ok: false, reason: `no option matches ${JSON.stringify(wanted)}; the options are ${options.map((each) => JSON.stringify(each.label)).join(', ')}${byValue}` };
     }
     // :disabled covers an option a disabled group holds.
-    if (option.matches(':disabled')) return { ok: false, reason: `option being selected is not enabled: ${JSON.stringify(option.label)} is disabled` };
+    if (elMatches(option, ':disabled')) return { ok: false, reason: `option being selected is not enabled: ${JSON.stringify(option.label)} is disabled` };
     return { index };
   };
   /**
@@ -430,7 +433,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
    */
   const labelled = (): Element => {
     const element = live();
-    if (element.matches(FOLLOW_LABEL_STOPS) || (element instanceof HTMLElement && element.isContentEditable)) return element;
+    if (elMatches(element, FOLLOW_LABEL_STOPS) || (element instanceof HTMLElement && element.isContentEditable)) return element;
     return element.closest('label')?.control ?? element;
   };
   /** The editing host an element in a contenteditable sits in, which takes focus for it: the element itself otherwise. */
@@ -451,7 +454,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     if (hit === null) return { ok: false, reason: 'its centre is outside the window' };
     // A part of a button or link is pressed through it, as Playwright retargets one: a hit on the control (its
     // part may have pointer-events: none) reaches the part too. A field is never retargeted.
-    const control = element.matches('input, textarea, select') ? element : (element.closest('button, [role=button], a, [role=link]') ?? element);
+    const control = elMatches(element, 'input, textarea, select') ? element : (element.closest('button, [role=button], a, [role=link]') ?? element);
     // Walk up from the hit through slots, parents, and shadow hosts: Node.contains stops at a slot and a shadow root.
     for (let at: Element | null = hit; at !== null; at = flatParent(at)) {
       if (at === element || at === control) return { ok: true };
@@ -463,7 +466,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         if (at.control === element) return { ok: true };
         break;
       }
-      if (at.matches(INTERACTIVE)) break;
+      if (elMatches(at, INTERACTIVE)) break;
     }
     return { ok: false, reason: `another element (${hit.tagName.toLowerCase()}${hit.id === '' ? '' : `#${hit.id}`}) would receive the click` };
   };
@@ -1146,11 +1149,13 @@ type QueryRoot = Document | Element | ShadowRoot;
  * `queryXPath` passed in.
  */
 export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], selector: string, xpath: (root: QueryRoot, expression: string) => Element[]): Element[] {
-  // Read tag/node names through native prototype getters so `<form><input name="tagName">` never shadows them.
+  // Read tag/node names and run matches() through native prototypes so `<form><input name="tagName|matches">` never shadows them.
   const rawTagName = Object.getOwnPropertyDescriptor(Element.prototype, 'tagName')?.get;
   const rawNodeName = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName')?.get;
-  const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : tagOf(el));
+  const rawMatches = Element.prototype.matches;
+  const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName);
   const nodeNameOf = (node: Node): string => (rawNodeName !== undefined ? rawNodeName.call(node) : node.nodeName);
+  const elMatches = (el: Element, sel: string): boolean => rawMatches.call(el, sel);
   // Node kinds by number: the page may have replaced `Element` or `Node`, so no `instanceof` on its globals.
   // CSS stops at a closed shadow root, as Playwright's does: only a scope inside one searches it.
   const shadowOf = (element: Element): ShadowRoot | null => element.shadowRoot;
@@ -1267,25 +1272,42 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     }
     return out;
   };
-  /** Elements in composed document order (entering each shadow root right after its host), matching Playwright for multi-type selector lists and `:is()`/`:where()`. */
+  /** Elements in Playwright's `sortInDOMOrder` order (each host's light children before its open shadow root), for multi-selector lists and `:is()`/`:where()`. */
   const deepDocOrder = (scope: QueryRoot): Element[] => {
     const out: Element[] = [];
     const visitDoc = (parent: QueryRoot): void => {
       for (let child = parent.firstElementChild; child !== null; child = child.nextElementSibling) {
         out.push(child);
+        visitDoc(child);
         const shadow = shadowOf(child);
         if (shadow !== null) visitDoc(shadow);
-        visitDoc(child);
       }
     };
     if (scope.nodeType === 1) {
+      visitDoc(scope);
       const shadow = shadowOf(scope as Element);
       if (shadow !== null) visitDoc(shadow);
-      visitDoc(scope);
     } else {
       visitDoc(scope);
     }
     return out;
+  };
+  /** Strips leading whitespace and CSS `/* ... *\/` comments so relative combinators such as `/* note *\/ > p` are detected. */
+  const stripLeadingComments = (source: string): string => {
+    let cursor = 0;
+    while (cursor < source.length) {
+      if (/\s/.test(source[cursor]!)) {
+        cursor += 1;
+        continue;
+      }
+      if (source[cursor] === '/' && source[cursor + 1] === '*') {
+        const end = source.indexOf('*/', cursor + 2);
+        cursor = end === -1 ? source.length : end + 2;
+        continue;
+      }
+      break;
+    }
+    return source.slice(cursor);
   };
   /** Light-DOM-only descendants of `scope` (never enters shadow roots). */
   const shallow = (scope: QueryRoot): Element[] => {
@@ -1702,7 +1724,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     light = false,
   ): boolean => {
     const items = split(listText, (index) => (listText[index] === ',' ? 1 : 0)).map((item) => {
-      const trimmedItem = item.trim();
+      const trimmedItem = stripLeadingComments(item).trim();
       if (trimmedItem === '') throw new Error(`Invalid selector ${JSON.stringify(listText)}`);
       const raw = complex(trimmedItem);
       const compounds = raw.compounds.map(parseCompound);
@@ -1754,8 +1776,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   ): boolean => {
     const { css: compound, pseudos } = parsed;
     const baseOk = hasScopePseudo(compound)
-      ? element === scope && element.matches(replaceScopePseudo(compound))
-      : element.matches(compound);
+      ? element === scope && elMatches(element, replaceScopePseudo(compound))
+      : elMatches(element, compound);
     if (!baseOk) return false;
     for (const pseudo of pseudos) {
       if (pseudo.kind === 'visible') {
@@ -1857,15 +1879,9 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
     }
     const items = split(text, (index) => (text[index] === ',' ? 1 : 0)).map((item) => {
-      let trimmedItem = item.trim();
+      let trimmedItem = stripLeadingComments(item).trim();
       if (trimmedItem === '') throw new Error(`Invalid selector ${JSON.stringify(text)}`);
-      let leadingSibling = false;
-      if (/^[>+~]/.test(trimmedItem)) {
-        if (trimmedItem[0] === '+' || trimmedItem[0] === '~') leadingSibling = true;
-        trimmedItem = `:scope ${trimmedItem}`;
-      } else if (/^:scope(?![a-zA-Z0-9_-])\s*[+~]/.test(trimmedItem)) {
-        leadingSibling = true;
-      }
+      if (/^[>+~]/.test(trimmedItem)) trimmedItem = `:scope ${trimmedItem}`;
       const raw = complex(trimmedItem);
       const compounds = raw.compounds.map(parseCompound);
       for (const parsed of compounds) {
@@ -1876,8 +1892,30 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         parsedList.some((parsed) =>
           hasScopePseudo(parsed.css)
           || parsed.pseudos.some((p) => (p.kind === 'is' || p.kind === 'not' || p.kind === 'light')
-            && split(p.arg, (idx) => (p.arg[idx] === ',' ? 1 : 0)).some((sub) => hasOuterScope(complex(sub.trim()).compounds.map(parseCompound)))),
+            && split(p.arg, (idx) => (p.arg[idx] === ',' ? 1 : 0)).some((sub) => hasOuterScope(complex(stripLeadingComments(sub).trim()).compounds.map(parseCompound)))),
         );
+      const compoundCanMatchScope = (parsed: { readonly css: string; readonly pseudos: readonly PwPseudo[] }): boolean =>
+        hasScopePseudo(parsed.css)
+        || parsed.pseudos.some((p) => (p.kind === 'is' || p.kind === 'light')
+          && split(p.arg, (idx) => (p.arg[idx] === ',' ? 1 : 0)).some((sub) => {
+            const subRaw = complex(stripLeadingComments(sub).trim());
+            return subRaw.combinators.length === 0 && compoundCanMatchScope(parseCompound(subRaw.compounds[0]!));
+          }));
+      const reachesFollowingSibling = (
+        parsedList: readonly { readonly css: string; readonly pseudos: readonly PwPseudo[] }[],
+        combinatorsList: readonly string[],
+      ): boolean => {
+        for (let i = 0; i < combinatorsList.length; i += 1) {
+          if ((combinatorsList[i] === '+' || combinatorsList[i] === '~') && compoundCanMatchScope(parsedList[i]!)) return true;
+        }
+        return parsedList.some((parsed) =>
+          parsed.pseudos.some((p) => (p.kind === 'is' || p.kind === 'light')
+            && split(p.arg, (idx) => (p.arg[idx] === ',' ? 1 : 0)).some((sub) => {
+              const subRaw = complex(stripLeadingComments(sub).trim());
+              return reachesFollowingSibling(subRaw.compounds.map(parseCompound), subRaw.combinators);
+            })));
+      };
+      const leadingSibling = reachesFollowingSibling(compounds, raw.combinators);
       const terminal = compounds.at(-1)!;
       const terminalLight = !light && terminal.css === '*'
         && terminal.pseudos.find((p) => p.kind === 'is' || p.kind === 'light' || p.kind === 'nth-match')?.kind === 'light';
@@ -1911,7 +1949,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     }
     const hasPseudo = items.some((item) => item.compounds.some((c) => c.pseudos.length > 0));
     // Without a combinator, `:scope`, or Playwright/functional pseudo-classes, a selector matches an element alone.
-    if (!scoped && !hasPseudo && items.every((item) => item.combinators.length === 0)) return candidates.filter((element) => element.matches(text));
+    if (!scoped && !hasPseudo && items.every((item) => item.combinators.length === 0)) return candidates.filter((element) => elMatches(element, text));
     const matched = candidates.filter((element) => {
       const fromSibling = siblingCandidates.has(element);
       return items.some((item) => {
@@ -2604,7 +2642,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       return '';
     };
     const isDisabledEl = (el: Element): boolean => {
-      if (el.hasAttribute('disabled') || el.matches(':disabled')) return true;
+      if (el.hasAttribute('disabled') || elMatches(el, ':disabled')) return true;
       for (let at: Element | null = el; at !== null; at = parentOf(at)) {
         const aria = at.getAttribute('aria-disabled')?.toLowerCase();
         if (aria === 'true') return true;
@@ -2681,7 +2719,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         return css(scope, attribute(engine, body.replace(/^"(.*)"$/s, '$1')));
       case undefined:
         if (/^(["'])[\s\S]*\1$/.test(part)) return queryText(scope, part);
-        return part.startsWith('//') || part.startsWith('..') || part.startsWith('(/') ? xpath(scope, part) : css(scope, part);
+        return part.startsWith('//') || part.startsWith('..') || /^\(+\s*\//.test(part) ? xpath(scope, part) : css(scope, part);
       default:
         throw new Error(`"${engine}=" is not a selector engine the page can run`);
     }

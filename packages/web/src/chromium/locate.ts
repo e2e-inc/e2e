@@ -221,7 +221,7 @@ function needsCandidateScope(selector: string): boolean {
   if (selector.includes(':scope') || selector.includes('>>') || selector.includes(':nth-match(') || /:(?:left-of|right-of|above|below|near)\(/i.test(selector)) return true;
   // Every XPath or text= expression depends on its scope element when scoped (`queryXPath` / `queryText` includes the candidate itself).
   const trimmed = selector.trim();
-  if (/^(?:xpath=|text(?::light)?=|["']|\/\/|\.\.|(?:\(\/))/i.test(trimmed) || /^\.(?:\.|\/|$)/.test(trimmed)) return true;
+  if (/^(?:xpath=|text(?::light)?=|["']|\/\/|\.\.|(?:\(+\s*\/))/i.test(trimmed) || /^\.(?:\.|\/|$)/.test(trimmed)) return true;
   let quote = '';
   let parenDepth = 0;
   let bracketDepth = 0;

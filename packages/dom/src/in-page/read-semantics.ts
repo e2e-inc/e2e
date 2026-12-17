@@ -52,13 +52,15 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 ): SemanticResult<Mode, Registry> => {
   // A named form control can shadow a method on its form.
   const hasAttribute = Element.prototype.hasAttribute;
-  // Native getters bypass HTMLFormElement named-property shadowing (`<form><input name="tagName">`).
+  // Native getters bypass HTMLFormElement named-property shadowing (`<form><input name="tagName|matches">`).
   const rawTagName = Object.getOwnPropertyDescriptor(Element.prototype, 'tagName')?.get;
   const rawLocalName = Object.getOwnPropertyDescriptor(Element.prototype, 'localName')?.get;
   const rawNodeName = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName')?.get;
+  const rawMatches = Element.prototype.matches;
   const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName);
   const localOf = (el: Element): string => (rawLocalName !== undefined ? rawLocalName.call(el) : el.localName);
   const nodeNameOf = (node: Node): string => (rawNodeName !== undefined ? rawNodeName.call(node) : node.nodeName);
+  const elMatches = (el: Element, selector: string): boolean => rawMatches.call(el, selector);
   const SKIP_TAGS = [
     'script',
     'style',
@@ -290,7 +292,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   /** Whether a person can focus the element, as Playwright decides presentational-role conflicts. */
   const isFocusable = (el: Element): boolean => {
     const tag = tagOf(el).toLowerCase();
-    if (['button', 'input', 'select', 'textarea', 'option', 'optgroup'].indexOf(tag) !== -1 && el.matches(':disabled')) {
+    if (['button', 'input', 'select', 'textarea', 'option', 'optgroup'].indexOf(tag) !== -1 && elMatches(el, ':disabled')) {
       return false;
     }
     if (hasTabIndex(el) || ['button', 'details', 'select', 'textarea'].indexOf(tag) !== -1) return true;
@@ -782,7 +784,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     const role = implicitRole(el);
     if (role === null) return null;
     if (el.id !== '' && (el.getAttribute('aria-labelledby') ?? '').trim().split(/\s+/).indexOf(el.id) !== -1) return null;
-    if (el.matches(options.secureFieldSelector)) return '';
+    if (elMatches(el, options.secureFieldSelector)) return '';
     if (role === 'textbox' || role === 'searchbox') {
       return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value : el.textContent ?? '';
     }
@@ -1475,7 +1477,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       (label) =>
         styleOf(label)?.display !== 'contents' &&
         !isHidden(label) &&
-        !label.matches(INTERACTIVE) &&
+        !elMatches(label, INTERACTIVE) &&
         !Array.from(label.querySelectorAll(INTERACTIVE)).some((inner) => inner !== el),
     );
   };
@@ -1528,7 +1530,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const isOpenModalDialog = (el: Element): boolean => {
     if (localOf(el) !== 'dialog') return false;
     try {
-      return el.matches('dialog:modal');
+      return elMatches(el, 'dialog:modal');
     } catch {
       return false;
     }
@@ -1965,7 +1967,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    * applies to, as Playwright reads it.
    */
   const isDisabled = (el: Element): boolean => {
-    if (el.matches(':disabled')) return true;
+    if (elMatches(el, ':disabled')) return true;
     if (ariaBoolean(el, 'aria-disabled') === true) return true;
     const role = implicitRole(el);
     return role !== null && ARIA_DISABLED_ROLES.indexOf(role) !== -1 && ariaDisabledInChain(el);
@@ -2079,7 +2081,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     // Matched against the shared selector rather than re-derived from tag and
     // type, so this node's `secure` flag and the screenshot mask agree by
     // construction.
-    const secure = el.matches(options.secureFieldSelector);
+    const secure = elMatches(el, options.secureFieldSelector);
     let selection: string | null = null;
     if (focusedElement === el && !secure) {
       selection = selectedTextOf(el);
