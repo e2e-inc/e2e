@@ -371,6 +371,10 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   if (Array.isArray(labelPatterns) && labelPatterns.length > 0) {
     const normalizeLabel = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
     const primaryLabelsOf = (element) => {
+      const labelledByElements = element.ariaLabelledByElements;
+      if (labelledByElements && labelledByElements.length > 0) {
+        return Array.from(labelledByElements, (target) => domTextOf(target));
+      }
       const labelledBy = element.getAttribute('aria-labelledby');
       if (labelledBy !== null && labelledBy.trim() !== '') {
         const root = element.getRootNode();

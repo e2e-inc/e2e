@@ -10,7 +10,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineCall, LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
 import type { WebEngine } from '../../src/index.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { appAt, call, openHandle, startWorker, testPage, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 function operation(): EngineCall {
   return call({ timeoutMs: 30_000 });
@@ -108,5 +108,16 @@ describe('an exact label query composed as a has filter', () => {
     await handle.perform(button!.ref, { kind: 'tap' }, op);
     expect(await testIds(rows)).toEqual(['row-last-name', 'row-quoted', 'row-name-hidden']);
     expect(await testIds(byLabel('Last Name', true))).toHaveLength(1);
+  });
+
+  it('does not fall through to aria-label when aria-labelledby resolves to an empty element', async () => {
+    const page = await testPage(handle);
+    await page.setContent(`
+      <span id="empty"></span>
+      <input aria-labelledby="empty" aria-label="Fallback" data-testid="empty-ref">
+      <input aria-labelledby="missing" aria-label="Fallback" data-testid="missing-ref">
+    `);
+    expect(await testIds(byLabel('Fallback', false))).toEqual(['missing-ref']);
+    expect(await testIds({ kind: 'query', query: { kind: 'label', value: { kind: 'regexp', source: 'Fallback', flags: '' } } })).toEqual(['missing-ref']);
   });
 });
