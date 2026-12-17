@@ -674,19 +674,21 @@ export class CdpNetworkManager {
       const cookies = setCookies.map((header) => parseSetCookie(header, targetUrl)).filter((cookie): cookie is Protocol.Network.CookieParam => cookie !== undefined);
       if (cookies.length > 0) await Promise.all(cookies.map((cookie) => session.send('Network.setCookie', cookie).catch(() => undefined)));
     }
-    const body = await readResponseBody('route.fetch', async () => {
-      const bytes = Buffer.from(await result.arrayBuffer());
-      // Node fetch decodes the body but keeps the upstream representation headers.
-      // Leave headers intact on bodyless responses and when undici did not decode a zstd frame.
-      const bodyless = request.method.toUpperCase() === 'HEAD' || result.status === 204 || result.status === 304 || (result.status >= 100 && result.status < 200);
-      const encodings = responseHeaders['content-encoding']?.toLowerCase().split(',').map((encoding) => encoding.trim());
-      const undecodedZstd = encodings?.includes('zstd') === true && bytes.length >= 4 && bytes[0] === 0x28 && bytes[1] === 0xb5 && bytes[2] === 0x2f && bytes[3] === 0xfd;
-      if (!bodyless && !undecodedZstd && encodings?.every((encoding) => ['gzip', 'x-gzip', 'deflate', 'br', 'zstd'].includes(encoding))) {
-        delete responseHeaders['content-encoding'];
-        responseHeaders['content-length'] = String(bytes.byteLength);
-      }
-      return bytes;
-    });
+    if (result.bodyUsed) {
+      const body = await readResponseBody('route.fetch', async () => Buffer.from(await result.arrayBuffer()));
+      return webResponse(result.url, result.status, responseHeaders, body);
+    }
+    const bytes = Buffer.from(await raceAbort(() => result.arrayBuffer(), signal, 'route.fetch'));
+    // Node fetch decodes the body but keeps the upstream representation headers.
+    // Leave headers intact on bodyless responses and when undici did not decode a zstd frame.
+    const bodyless = request.method.toUpperCase() === 'HEAD' || result.status === 204 || result.status === 304 || (result.status >= 100 && result.status < 200);
+    const encodings = responseHeaders['content-encoding']?.toLowerCase().split(',').map((encoding) => encoding.trim());
+    const undecodedZstd = encodings?.includes('zstd') === true && bytes.length >= 4 && bytes[0] === 0x28 && bytes[1] === 0xb5 && bytes[2] === 0x2f && bytes[3] === 0xfd;
+    if (!bodyless && !undecodedZstd && encodings?.every((encoding) => ['gzip', 'x-gzip', 'deflate', 'br', 'zstd'].includes(encoding))) {
+      delete responseHeaders['content-encoding'];
+      responseHeaders['content-length'] = String(bytes.byteLength);
+    }
+    const body = async (): Promise<Buffer> => Buffer.from(bytes);
     return webResponse(result.url, result.status, responseHeaders, body);
   }
 
