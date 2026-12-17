@@ -4269,7 +4269,6 @@ for (const name of ${JSON.stringify(targets)}) {
         const closing = host.closeAll('done').finally(() => {
           settled = true;
         });
-        const rejected = expect(closing).rejects.toThrow('session end failed');
 
         await vi.waitFor(() => expect(ends).toBe(1));
         await new Promise((resolve) => setImmediate(resolve));
@@ -4279,7 +4278,8 @@ for (const name of ${JSON.stringify(targets)}) {
         expect(settled).toBe(false);
 
         finishClose();
-        await rejected;
+
+        expect(await closing).toContain('did not close cleanly (done): session end failed');
 
         expect(eventLines(project).slice(2)).toEqual(['stop a', 'stop b']);
       } finally {
