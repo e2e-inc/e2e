@@ -101,7 +101,9 @@ describe('locators', () => {
 
     await expect(screen.getByRole('checkbox')).toHaveCount(1);
     await expect(screen.getByRole('checkbox')).toHaveAccessibleName('Drawn');
+    await expect(screen.locator('#gone')).toHaveCount(1);
     await expect(screen.locator('#gone')).toBeHidden();
+    await expect(screen.locator('#unlisted')).toHaveCount(1);
     await expect(screen.locator('#unlisted')).toBeHidden();
   });
 

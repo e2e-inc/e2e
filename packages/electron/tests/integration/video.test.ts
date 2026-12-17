@@ -5,7 +5,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, inject, it, vi } from 'vitest';
 import type { RecordedVideo } from '@e2e-dev/core';
@@ -44,9 +44,29 @@ function fileOf(videos: readonly RecordedVideo[]): string {
   return video.path;
 }
 
-/** The video files under `directory`. */
-function videosIn(directory: string): string[] {
-  return readdirSync(directory, { recursive: true, encoding: 'utf8' }).filter((name) => name.endsWith('.webm'));
+/**
+ * A shell script the engine runs in place of ffmpeg: it writes the output
+ * path it was given, the last argument, to `pathFile`, creates that file, as
+ * ffmpeg does before it reads a frame, and then runs `body`. The engine
+ * writes the video into a folder of its own, so `pathFile` is how a test
+ * finds the file a failed recording must remove.
+ */
+function encoder(body: string): { readonly script: string; readonly pathFile: string } {
+  const folder = tempFolder();
+  const pathFile = path.join(folder, 'output');
+  const script = path.join(folder, 'ffmpeg.sh');
+  writeFileSync(script, `#!/bin/sh\nfor output; do :; done\nprintf '%s' "$output" > ${JSON.stringify(pathFile)}\n: > "$output"\n${body}\n`, { mode: 0o755 });
+
+  return { script, pathFile };
+}
+
+/** The output path `encoder` wrote to `pathFile`, which a recording that failed has removed. */
+function recordedOutput(pathFile: string): string {
+  expect(existsSync(pathFile)).toBe(true);
+  const output = readFileSync(pathFile, 'utf8');
+  expect(output).toMatch(/\.webm$/);
+
+  return output;
 }
 
 /** Each frame of a video as one averaged colour. */
@@ -111,29 +131,26 @@ describe('video', () => {
   });
 
   it.skipIf(process.platform === 'win32')('fails a recording, and keeps no file, when the encoder fails before writing video', async () => {
-    const artifacts = tempFolder();
-    // An encoder that opens its output, as ffmpeg does before it reads a frame, and then fails.
-    const failing = path.join(tempFolder(), 'failing-ffmpeg.sh');
-    writeFileSync(failing, '#!/bin/sh\nfor output; do :; done\n: > "$output"\ncat > /dev/null\nexit 23\n', { mode: 0o755 });
-    vi.stubEnv('E2E_FFMPEG_PATH', failing);
+    // An encoder that opens its output and then fails.
+    const failing = encoder('cat > /dev/null\nexit 23');
+    vi.stubEnv('E2E_FFMPEG_PATH', failing.script);
 
-    await using context = await launchApp(TWO_WINDOWS, { artifactsDir: artifacts });
+    await using context = await launchApp(TWO_WINDOWS);
     await context.app.open();
 
     await context.screen.startRecording();
     await record(300);
 
     await expect(context.screen.stopRecording()).rejects.toThrow(/exited with 23/);
-    expect(videosIn(artifacts)).toEqual([]);
+    expect(existsSync(recordedOutput(failing.pathFile))).toBe(false);
   });
 
   it.skipIf(process.platform === 'win32')('fails a recording within seconds when the encoder stops reading its frames', async () => {
     // Noise, redrawn every frame: each JPEG is large, so the encoder's input pipe fills in a moment.
     const noise = '<body style="margin:0"><canvas width="600" height="400"></canvas><script>const c = document.querySelector("canvas").getContext("2d"); const image = c.createImageData(600, 400); setInterval(() => { for (let i = 0; i < image.data.length; i += 1) image.data[i] = Math.random() * 256; c.putImageData(image, 0, 0); }, 30)</script>';
-    // An encoder that never reads a frame: its input pipe fills, and a write waits on it for good.
-    const stuck = path.join(tempFolder(), 'stuck-ffmpeg.sh');
-    writeFileSync(stuck, '#!/bin/sh\nexec sleep 60\n', { mode: 0o755 });
-    vi.stubEnv('E2E_FFMPEG_PATH', stuck);
+    // An encoder that opens its output and never reads a frame: its input pipe fills, and a write waits on it for good.
+    const stuck = encoder('exec sleep 60');
+    vi.stubEnv('E2E_FFMPEG_PATH', stuck.script);
 
     await using context = await launchApp(`app.whenReady().then(() => new BrowserWindow({ show: ${SHOWN}, width: 600, height: 400 }).loadURL(${JSON.stringify(dataUrl(noise))}));`);
     await context.app.open();
@@ -144,11 +161,11 @@ describe('video', () => {
 
     await expect(context.screen.stopRecording()).rejects.toThrow(/could not be finalized: ffmpeg was killed/);
     expect(Date.now() - started).toBeLessThan(14_000);
+    expect(existsSync(recordedOutput(stuck.pathFile))).toBe(false);
   });
 
   it('ends a recording with no video when the window\'s page never yields', async () => {
-    const artifacts = tempFolder();
-    await using context = await launchApp(TWO_WINDOWS, { artifactsDir: artifacts });
+    await using context = await launchApp(TWO_WINDOWS);
     await context.app.open();
 
     // The page says it is busy from inside the loop's own script, so the recording starts only once the page has stopped answering.
@@ -167,7 +184,6 @@ describe('video', () => {
 
     await expect(context.screen.stopRecording()).rejects.toThrow(/nothing was shown while recording/);
     expect(Date.now() - started).toBeLessThan(5000);
-    expect(videosIn(artifacts)).toEqual([]);
   });
 
   it('stops a recording within seconds, and keeps its video, while the main process is busy', async () => {
