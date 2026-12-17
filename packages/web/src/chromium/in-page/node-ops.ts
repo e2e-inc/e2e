@@ -2326,18 +2326,24 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           return 'blockquote';
         case 'caption':
           return 'caption';
+        case 'datalist':
+          return 'listbox';
         case 'dd':
           return 'definition';
         case 'del':
+        case 's':
           return 'deletion';
         case 'ins':
           return 'insertion';
         case 'mark':
           return 'mark';
+        case 'math':
+          return 'math';
         case 'sub':
           return 'subscript';
         case 'sup':
           return 'superscript';
+        case 'dfn':
         case 'dt':
           return 'term';
         case 'time':
@@ -2370,6 +2376,14 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           return isPresentationalRole(explicitRoleOf(list));
         }
         return false;
+      }
+      if (tagOf(el) === 'DT' || tagOf(el) === 'DD') {
+        let parent = el.parentElement;
+        if (parent !== null && tagOf(parent) === 'DIV') {
+          if (isPresentationalRole(explicitRoleOf(parent))) return true;
+          parent = parent.parentElement;
+        }
+        return parent !== null && tagOf(parent) === 'DL' && isPresentationalRole(explicitRoleOf(parent));
       }
       if (nativeRole === 'rowgroup' || nativeRole === 'row' || nativeRole === 'cell' || nativeRole === 'gridcell' || nativeRole === 'columnheader' || nativeRole === 'rowheader') {
         const table = el.closest('table');

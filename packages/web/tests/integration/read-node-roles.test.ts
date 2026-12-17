@@ -667,6 +667,11 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     expect(await locateIds('search')).toEqual(['search']);
     expect(await locateIds('math')).toEqual(['math']);
     expect(await locateIds('mark')).toEqual(['mark']);
+    // Raw Playwright role= selectors match the same implicit HTML-AAM roles.
+    const rawRoleIds = async (role: string) => (await handle.locate({ kind: 'custom', type: 'selector', value: `role=${role}` }, op)).map((node) => node.testId);
+    expect(await rawRoleIds('term')).toEqual(['dfn', 'dt']);
+    expect(await rawRoleIds('math')).toEqual(['math']);
+    expect(await rawRoleIds('deletion')).toEqual(['del', 's']);
     // Neither HTML-AAM nor Playwright maps <summary> to an implicit ARIA button role.
     expect(await locateIds('button')).toEqual([]);
 
