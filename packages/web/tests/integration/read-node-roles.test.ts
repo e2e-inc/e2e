@@ -649,7 +649,7 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
   });
 
-  it('matches HTML-AAM implicit text, structural, and summary roles while keeping observation trees compact', async () => {
+  it('matches HTML-AAM implicit text and structural roles without mapping summary to button', async () => {
     const locateIds = async (role: string, name?: string) => (await handle.locate(byRole(role, name), op)).map((node) => node.testId);
     expect(await locateIds('strong')).toEqual(['strong']);
     expect(await locateIds('emphasis')).toEqual(['em']);
@@ -667,8 +667,8 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     expect(await locateIds('search')).toEqual(['search']);
     expect(await locateIds('math')).toEqual(['math']);
     expect(await locateIds('mark')).toEqual(['mark']);
-    expect(await locateIds('button', 'More info')).toEqual(['summary']);
-    expect(await locateIds('button')).toEqual(['summary']);
+    // Neither HTML-AAM nor Playwright maps <summary> to an implicit ARIA button role.
+    expect(await locateIds('button')).toEqual([]);
 
     // Observation tree still omits implicit roles for compacted text/structural tags.
     const observed = await handle.observe({}, op);

@@ -527,14 +527,6 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         return 'superscript';
       case 'time':
         return 'time';
-      case 'summary': {
-        const parent = el.parentElement;
-        if (parent === null || tagOf(parent).toLowerCase() !== 'details') return null;
-        for (let sibling = parent.firstElementChild; sibling !== null; sibling = sibling.nextElementSibling) {
-          if (tagOf(sibling).toLowerCase() === 'summary') return sibling === el ? 'button' : null;
-        }
-        return null;
-      }
       default:
         return tagRole(el);
     }
