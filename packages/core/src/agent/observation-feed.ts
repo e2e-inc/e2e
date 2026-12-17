@@ -9,7 +9,7 @@
  */
 
 import { diagnosticCall, type SemanticNode } from '../engine/surface.ts';
-import { relocateDescriptor } from '../cache/relocate.ts';
+import { hasTwinsWithoutTestId, matchedTierRank, relocateDescriptor } from '../cache/relocate.ts';
 import { TestError } from '../internal/errors.ts';
 import { checkObservedLocation } from '../internal/urls.ts';
 import { takesText } from '../internal/roles.ts';
@@ -289,18 +289,14 @@ export class ObservationFeed {
    */
   async relocate(
     stale: RedactedNode,
+    previous: SemanticAgentObservation,
     placement?: Placement,
   ): Promise<{ node: RedactedNode; observation: SemanticAgentObservation } | undefined> {
     const base = describeTarget(stale);
     if (base === undefined) return undefined;
-    const descriptor: TraceTargetDescriptor = {
-      ...base,
-      // Keep container identity (and twin-safety guards), never bare twin position: indistinguishable
-      // uncontained controls that reorder under a stale retry must fail closed instead of acting on a neighbor.
-      ...(placement?.within === undefined ? {} : { within: withinKey(placement.within) }),
-      ...(placement?.twinsWithoutTestId === undefined ? {} : { twinsWithoutTestId: placement.twinsWithoutTestId }),
-      ...(placement?.countedOnEarlierLook === undefined ? {} : { countedOnEarlierLook: placement.countedOnEarlierLook }),
-    };
+    // If the target already had twins inside its container on the look it came from,
+    // neither its descriptor nor its container uniquely identified it; never guess on retry.
+    if (placement?.position !== undefined && placement.position.of > 1) return undefined;
     this.accounting.checkpoint();
     const observation = await instrumentPhase(
       this.runtime,
@@ -310,6 +306,21 @@ export class ObservationFeed {
     );
     this.publish(observation);
     if (observation.kind === 'pixels') return undefined;
+    // A globally unique testId that moved under another container label keeps its strict identity
+    // before container-scoped fallback can match a semantic neighbor in the old container.
+    if (base.testId !== undefined && relocateDescriptor(base, previous.nodes).kind === 'found') {
+      const strictGlobal = relocateDescriptor(base, observation.nodes);
+      if (strictGlobal.kind === 'found' && matchedTierRank(base, observation.nodes) === 0) {
+        const node = observation.nodes.get(strictGlobal.id);
+        return node === undefined ? undefined : { node, observation };
+      }
+    }
+    const twinsWithoutTestId = placement?.twinsWithoutTestId === true || hasTwinsWithoutTestId(stale, undefined, previous.nodes);
+    const descriptor: TraceTargetDescriptor = {
+      ...base,
+      ...(placement?.within === undefined ? {} : { within: withinKey(placement.within) }),
+      ...(twinsWithoutTestId ? { twinsWithoutTestId: true } : {}),
+    };
     const relocated = relocateDescriptor(descriptor, observation.nodes);
     if (relocated.kind !== 'found') return undefined;
     const node = observation.nodes.get(relocated.id);

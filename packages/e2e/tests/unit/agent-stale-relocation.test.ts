@@ -130,6 +130,170 @@ describe('agent action on a stale node', () => {
     expect(performedIds[1]).not.toBe(performedIds[0]);
   });
 
+  it('fails closed when a targeted row vanishes and another row shares the same container label', async () => {
+    const counts = { observe: 0, perform: 0 };
+    const performedIds: string[] = [];
+    const row = (gen: number, key: string, label: string) => ({
+      ref: { id: `row-${key}-${gen}`, revision: '' },
+      role: 'listitem',
+      children: [
+        { ref: { id: `label-${key}-${gen}`, revision: '' }, role: 'text', text: label },
+        { ref: { id: `btn-${key}-${gen}`, revision: '' }, role: 'button', name: 'Delete' },
+      ],
+    });
+    const engine = defineEngine({
+      name: 'fake',
+      version: '1',
+      platform: 'custom',
+      start: startWith({
+        observe: async () => {
+          counts.observe += 1;
+          const gen = counts.observe;
+          const rows =
+            counts.perform > 0
+              ? [row(gen, 'p2', 'Pending'), row(gen, 'd1', 'Done')]
+              : [row(gen, 'p1', 'Pending'), row(gen, 'p2', 'Pending'), row(gen, 'd1', 'Done')];
+          return snapshot(rows);
+        },
+        actions: { kinds: LOCATOR_ACTION_KINDS },
+        perform: async (ref) => {
+          counts.perform += 1;
+          performedIds.push(ref.id);
+          if (counts.perform === 1) throw new EngineError('NODE_STALE', 'row vanished', { retryable: true });
+        },
+      }),
+    });
+    let failure: unknown;
+    let tappedId = '';
+    const executor: StepExecutor = {
+      name: 'test',
+      async runStep(context) {
+        await context.observe();
+        tappedId = `btn-p1-${counts.observe}`;
+        await context.actions.tap({ id: tappedId }).catch((cause: unknown) => {
+          failure = cause;
+        });
+        return { status: 'passed', summary: 'deleted' };
+      },
+    };
+    const { fixtures } = await attemptFixtures(engine, { config: { agents: { default: { executor } } } });
+    await fixtures.agent.act('delete first pending row');
+    expect(failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(counts.perform).toBe(1);
+    expect(performedIds).toEqual([tappedId]);
+  });
+
+  it('follows a globally unique testId across reordered positional row labels, and fails closed if that testId disappears', async () => {
+    const run = async (secondScreen: 'reordered' | 'replaced') => {
+      const counts = { observe: 0, perform: 0 };
+      const performedIds: string[] = [];
+      const row = (gen: number, rank: string, item: string) => ({
+        ref: { id: `row-${rank}-${gen}`, revision: '' },
+        role: 'listitem',
+        children: [
+          { ref: { id: `rank-${rank}-${gen}`, revision: '' }, role: 'text', text: rank },
+          { ref: { id: `btn-${item}-${gen}`, revision: '' }, role: 'button', name: 'Open', testId: `item-${item}` },
+        ],
+      });
+      const engine = defineEngine({
+        name: 'fake',
+        version: '1',
+        platform: 'custom',
+        start: startWith({
+          observe: async () => {
+            counts.observe += 1;
+            const gen = counts.observe;
+            if (counts.perform === 0) return snapshot([row(gen, '1', 'alpha'), row(gen, '2', 'beta')]);
+            return snapshot(
+              secondScreen === 'reordered' ? [row(gen, '1', 'beta'), row(gen, '2', 'alpha')] : [row(gen, '1', 'beta')],
+            );
+          },
+          actions: { kinds: LOCATOR_ACTION_KINDS },
+          perform: async (ref) => {
+            counts.perform += 1;
+            performedIds.push(ref.id);
+            if (counts.perform === 1) throw new EngineError('NODE_STALE', 'rows reordered', { retryable: true });
+          },
+        }),
+      });
+      let failure: unknown;
+      let tappedId = '';
+      const executor: StepExecutor = {
+        name: 'test',
+        async runStep(context) {
+          await context.observe();
+          tappedId = `btn-alpha-${counts.observe}`;
+          await context.actions.tap({ id: tappedId }).catch((cause: unknown) => {
+            failure = cause;
+          });
+          return { status: 'passed', summary: 'opened' };
+        },
+      };
+      const { fixtures } = await attemptFixtures(engine, { config: { agents: { default: { executor } } } });
+      await fixtures.agent.act('open alpha');
+      return { failure, counts, performedIds, tappedId };
+    };
+
+    const reordered = await run('reordered');
+    expect(reordered.failure).toBeUndefined();
+    expect(reordered.counts.perform).toBe(2);
+    expect(reordered.performedIds).toEqual([reordered.tappedId, `btn-alpha-${reordered.counts.observe}`]);
+
+    const replaced = await run('replaced');
+    expect(replaced.failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(replaced.counts.perform).toBe(1);
+    expect(replaced.performedIds).toEqual([replaced.tappedId]);
+  });
+
+  it('fails closed when two rows share a testId and the targeted row disappears', async () => {
+    const counts = { observe: 0, perform: 0 };
+    const performedIds: string[] = [];
+    const row = (gen: number, offer: string) => ({
+      ref: { id: `row-${offer}-${gen}`, revision: '' },
+      role: 'listitem',
+      children: [
+        { ref: { id: `label-${offer}-${gen}`, revision: '' }, role: 'text', text: `Offer ${offer}` },
+        { ref: { id: `btn-${offer}-${gen}`, revision: '' }, role: 'button', name: 'Reserve now', testId: 'reserve-btn' },
+      ],
+    });
+    const engine = defineEngine({
+      name: 'fake',
+      version: '1',
+      platform: 'custom',
+      start: startWith({
+        observe: async () => {
+          counts.observe += 1;
+          const gen = counts.observe;
+          return snapshot(counts.perform > 0 ? [row(gen, 'A')] : [row(gen, 'A'), row(gen, 'B')]);
+        },
+        actions: { kinds: LOCATOR_ACTION_KINDS },
+        perform: async (ref) => {
+          counts.perform += 1;
+          performedIds.push(ref.id);
+          if (counts.perform === 1) throw new EngineError('NODE_STALE', 'offer B disappeared', { retryable: true });
+        },
+      }),
+    });
+    let failure: unknown;
+    let tappedId = '';
+    const executor: StepExecutor = {
+      name: 'test',
+      async runStep(context) {
+        await context.observe();
+        tappedId = `btn-B-${counts.observe}`;
+        await context.actions.tap({ id: tappedId }).catch((cause: unknown) => {
+          failure = cause;
+        });
+        return { status: 'passed', summary: 'reserved' };
+      },
+    };
+    const { fixtures } = await attemptFixtures(engine, { config: { agents: { default: { executor } } } });
+    await fixtures.agent.act('reserve offer B');
+    expect(failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(counts.perform).toBe(1);
+    expect(performedIds).toEqual([tappedId]);
+  });
+
   it('fails closed instead of guessing by position when uncontained identical twins go stale', async () => {
     const counts = { observe: 0, perform: 0 };
     const performedIds: string[] = [];
