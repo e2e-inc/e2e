@@ -693,4 +693,23 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     expect(await locateIds('group', 'Settings')).toEqual(['fs']);
     expect(await locateIds('group', 'Icon')).toEqual([]);
   });
+
+  it('excludes unassigned light-DOM children from shadow-host accessible names', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent(`
+      <x-box id="noslot" role="button" data-testid="noslot"><span>Fallback</span></x-box>
+      <x-box id="slotted" role="button" data-testid="slotted"><span>Shown</span><span slot="unused">Hidden</span></x-box>
+    `);
+    await tab.evaluate(() => {
+      const noSlot = document.getElementById('noslot')!;
+      noSlot.attachShadow({ mode: 'open' }).innerHTML = '<span>Shadow</span>';
+      const slotted = document.getElementById('slotted')!;
+      slotted.attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
+    });
+    const locateIds = async (role: string, name: string) => (await handle.locate(byRole(role, name), op)).map((node) => node.testId);
+    expect(await locateIds('button', 'Shadow')).toEqual(['noslot']);
+    expect(await locateIds('button', 'Fallback Shadow')).toEqual([]);
+    expect(await locateIds('button', 'Shown')).toEqual(['slotted']);
+    expect(await locateIds('button', 'Hidden Shown')).toEqual([]);
+  });
 });

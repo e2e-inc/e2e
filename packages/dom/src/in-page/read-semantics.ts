@@ -1002,13 +1002,10 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   /**
    * The nodes a name from content reads under an element, in the order the
-   * page composes them: a `<slot>` reads what is assigned to it, and a host
-   * reads its light children (a slotted one skipped, its slot reads it) and
-   * then its shadow tree, so `<button>` whose text lives behind a shadow root
-   * is named by that text as Playwright's role selector names it. Which light
-   * children are slotted is read from the root's slots, not from each child's
-   * `assignedSlot`: a closed root hides that property from the outside while
-   * the tracked root's slots still list their assigned nodes.
+   * page composes them: a `<slot>` reads what is assigned to it (or its
+   * fallback children when unassigned), and a shadow host reads its shadow
+   * tree alone so unassigned light-DOM children that do not render in the
+   * composed tree are excluded.
    */
   const contentChildrenOf = (el: Element): ChildNode[] => {
     if (el instanceof HTMLSlotElement) {
@@ -1017,12 +1014,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     }
     const shadow = shadowRootOf(el);
     if (shadow === null) return Array.from(el.childNodes);
-    const slotted = new Set<Node>();
-    for (const slot of Array.from(shadow.querySelectorAll('slot'))) {
-      for (const node of slot.assignedNodes()) slotted.add(node);
-    }
-    const own = Array.from(el.childNodes).filter((child) => !slotted.has(child));
-    return own.concat(Array.from(shadow.childNodes));
+    return Array.from(shadow.childNodes);
   };
 
   /**
