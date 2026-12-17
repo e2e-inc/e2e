@@ -49,7 +49,7 @@ export interface BrowserRequest {
   readonly attemptId?: string | undefined;
   /** The environment of the process that asks: where a provider reads its token from. */
   readonly env: Readonly<Record<string, string | undefined>>;
-  /** Aborts on interrupt, and when the worker or handle that needs the browser is cancelled or exceeds its budget. */
+  /** Aborts on interrupt, when the worker or handle that needs the browser is cancelled or exceeds its budget, and when another worker slot of the same run fails to lease. */
   readonly signal: AbortSignal;
   /** Reports one line of progress to the run's reporter (a session URL to watch), from the runner and from a worker alike. */
   readonly log: (line: string) => void;
@@ -406,12 +406,12 @@ async function sweepLeases(provider: BrowserProvider, context: BrowserReleaseCon
  * billed from the moment they do), each handed to its worker as
  * `WebResource`; in `attempt` scope the slots alone, since every handle
  * leases its own. A slot that fails to lease, or an abort, fails the run
- * without waiting for the other slots: the leases already granted are
- * released at once, and one granted meanwhile as it arrives, all within 30
- * seconds, before the failure is thrown. One granted later still is released
- * on its own. `close` releases what was leased here, then, unless its
- * deadline passed, has the provider sweep up the leases a worker that died
- * left open, whatever the releases did.
+ * without waiting for the other slots: their requests are aborted, the
+ * leases already granted are released at once, and one granted meanwhile as
+ * it arrives, all within 30 seconds, before the failure is thrown. One
+ * granted later still is released on its own. `close` releases what was
+ * leased here, then, unless its deadline passed, has the provider sweep up
+ * the leases a worker that died left open, whatever the releases did.
  */
 export async function prepareLeases(provider: BrowserProvider, options: EngineProvisionOptions): Promise<EngineProvisionResult<WebResource>> {
   const { runId, targetName, demand: slots } = options;
@@ -433,6 +433,10 @@ export async function prepareLeases(provider: BrowserProvider, options: EnginePr
   let unanswered = 0;
   let requests: Promise<BrowserLease>[] = [];
   const leasing = `browser lease from "${provider.name}"`;
+  // Cancels every slot's request with the caller, or with the first slot to fail, so a provider still waiting on a browser
+  // it started deletes it within the rollback's budget. `options.signal` stays the caller's cancellation alone.
+  const failed = new AbortController();
+  const requestSignal = AbortSignal.any([options.signal, failed.signal]);
   // `async` so an acquire that throws before its first await is a rejection like any other.
   const request = async (slot: number): Promise<BrowserLease> => {
     unanswered += 1;
@@ -443,7 +447,7 @@ export async function prepareLeases(provider: BrowserProvider, options: EnginePr
         slot,
         slots,
         env,
-        signal: options.signal,
+        signal: requestSignal,
         log: (line) => notice(`${provider.name} (${slot + 1} of ${slots}): ${line}`),
       });
       if (late !== undefined) {
@@ -466,6 +470,7 @@ export async function prepareLeases(provider: BrowserProvider, options: EnginePr
     // Ends with the first slot that fails or with the abort: a request that never answers must not keep the granted leases billed.
     leases = await raceAbort(() => Promise.all((requests = Array.from({ length: slots }, (_, slot) => request(slot)))), options.signal, leasing);
   } catch (cause) {
+    failed.abort();
     const cleanupNotice = (detail: string): void => notice(`cleanup after failed prepare: ${detail}`);
     throw await rollback(
       cause,

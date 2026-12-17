@@ -1708,8 +1708,9 @@ such as a recording, on `lease.id`.
   lease.
 - When one worker slot's `acquire` fails or the run is cancelled, the leases
   the other slots hold are released at once. A slot still waiting on
-  `acquire` gets 30 seconds: a lease it returns in that time is released
-  before the run fails, and the error counts the requests left unanswered.
+  `acquire` has its `request.signal` aborted and gets 30 seconds: a lease it
+  returns in that time is released before the run fails, and the error
+  counts the requests left unanswered.
 
 An error thrown from `acquire` is reported with one of these codes, whether
 the lease was for a worker slot, a replacement, or an attempt:

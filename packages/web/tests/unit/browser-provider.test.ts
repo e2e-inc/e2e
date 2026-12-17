@@ -563,6 +563,41 @@ describe('worker scope', () => {
     }
   });
 
+  it('aborts the request of a slot still waiting on its browser as soon as another slot fails, and leaves the caller\'s signal alone', async () => {
+    const cloud = provider({ failSlot: 0 });
+    const acquire = cloud.impl.acquire.bind(cloud.impl);
+    let waiting: AbortSignal | undefined;
+    let deleted = false;
+    // A service call that started a machine and waits for its CDP endpoint: only the abort makes it delete the machine and give up.
+    cloud.impl.acquire = async (request) => {
+      if (request.slot !== 1) return acquire(request);
+      waiting = request.signal;
+      return new Promise<BrowserLease>((_, reject) => {
+        request.signal.addEventListener('abort', () => {
+          deleted = true;
+          reject(request.signal.reason as Error);
+        }, { once: true });
+      });
+    };
+    const caller = new AbortController();
+    vi.useFakeTimers();
+    try {
+      const preparing = web({ browser: cloud.impl })
+        .provision!({ ...prepareOptions(2), signal: caller.signal })
+        .catch((cause: unknown) => cause);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waiting?.aborted).toBe(true);
+      expect(deleted).toBe(true);
+      expect(caller.signal.aborted).toBe(false);
+      // Slot 1 answered the abort, so the failure is slot 0's own, with nothing left unanswered and none of the budget spent.
+      expect(await preparing).toMatchObject({ code: 'ENGINE_FAILURE', message: 'browser provider "toy-cloud" could not lease a browser: no capacity for slot 0' });
+      expect(cloud.released).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reports an EngineError from acquire as ENGINE_FAILURE with the provider\'s own text, whatever its code', async () => {
     const timedOut: BrowserProvider = {
       name: 'slow',
