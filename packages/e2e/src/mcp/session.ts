@@ -45,7 +45,7 @@ import { SessionRegistry } from './sessions.ts';
 import { describeTestOutcome } from './test-outcome.ts';
 import { SessionUsage, type McpSessionSummary, type SessionEndedBy } from './usage.ts';
 import { runCodeApi } from '../session-tools/run-code.ts';
-import { actionResult, catalogLine, catalogTool, toolSignature, defineMcpTool, describeToolDetail, errorResult, firstScreenLine, invokeTool, redacting, redactResult, sessionScreen, textResult, unavailableSessionTool, type McpToolCallExtra, type McpToolResult, type McpToolSpec } from '../session-tools/tools.ts';
+import { actionResult, catalogLine, catalogTool, toolSignature, defineMcpTool, describeToolDetail, errorResult, firstScreenLine, redacting, redactResult, sessionScreen, textResult, unavailableSessionTool, type McpToolCallExtra, type McpToolResult, type McpToolSpec } from '../session-tools/tools.ts';
 
 /** How long one session may live, whatever happens. */
 const SESSION_TTL_MS = 4 * 60 * 60 * 1000;
@@ -318,7 +318,7 @@ export class SessionHost {
       throw error;
     }
     const redact = live.owner.automation.agentRuntime.redact;
-    return this.run(live, name, () => invokeTool(name, tool, args, extra)).then(
+    return this.run(live, name, () => live.catalog.invoke(name, tool, args, extra)).then(
       (result) => {
         if (!isGrammarVerb(name)) {
           // A grammar action's failure, and run_code's, was counted with its code as it happened; a project tool's result carries none.
@@ -493,7 +493,7 @@ export class SessionHost {
         onActionFailed: (cause) => usage.failed(classifyError(cause).code),
         onRunCodeFailed: (code) => usage.failed(code),
         // Another session's test or hook may have its turn while this code runs.
-        runCode: { attempt: () => attempt, outsideAttempt: true },
+        runCode: { attempt: () => attempt, cleanupTimeout: config.cleanupTimeout, outsideAttempt: true },
       });
       const live: LiveSession = {
         kind: 'standalone',

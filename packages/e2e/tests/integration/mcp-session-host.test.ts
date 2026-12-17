@@ -59,6 +59,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
 
   interface HostOptions {
     readonly headed?: boolean;
+    readonly cleanupTimeout?: number;
     readonly idleMs?: number;
     readonly ttlMs?: number;
     readonly maxSessions?: number;
@@ -97,6 +98,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
         const config = resolveConfig(
           {
             targets: [{ name: 'kiosk', engine: engine().engine, app: options.app ?? FAKE_APP }],
+            ...(options.cleanupTimeout === undefined ? {} : { cleanupTimeout: options.cleanupTimeout }),
             credentials: { admin: { username: 'admin', password: 'kiosk-pw' } },
             ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
             ...(options.services === undefined ? {} : { services: options.services }),
@@ -810,6 +812,67 @@ describe('SessionHost', { timeout: 60_000 }, () => {
       expect(windows.list().map((window) => window.title)).toEqual(['Main']);
     } finally {
       await coded.close('done');
+    }
+  });
+
+  it.each([false, true])('refuses queued actions only while a screen trigger is still cleaning up (wait caught: %s)', async (caught) => {
+    const started = gate();
+    const release = gate();
+    const closed = gate();
+    const observed = vi.fn();
+    const navigated = vi.fn();
+    const fake = createFakeEngine({ screens: { open: true }, observe: observed, onNavigate: navigated });
+    const windows = fake.screens!;
+    const hooksFor = windows.hooksFor;
+    windows.hooksFor = (handle) => {
+      const hooks = hooksFor(handle);
+      return {
+        ...hooks,
+        async open(call) {
+          const tab = await hooks.open!(call);
+          started.open();
+          await release.promise;
+          return tab;
+        },
+        async close(tab, call) {
+          await hooks.close(tab, call);
+          closed.open();
+        },
+      };
+    };
+    const sessions = [fake, createFakeEngine({ screens: { open: true } })];
+    const coded = host(() => sessions.shift()!, { cleanupTimeout: 100, maxSessions: 2 });
+    const id = sessionId(await coded.open({}));
+    const other = sessionId(await coded.open({}));
+    const extra = { signal: new AbortController().signal };
+    const count = (session: string) => coded.call(session, 'run_code', { code: 'return (await context.screens()).length;' }, extra);
+    const one = [{ text: expect.stringMatching(/^Returned: 1\n/), type: 'text' }];
+    const blocked = { isError: true, content: [{ text: expect.stringContaining('CLEANUP_TIMEOUT') }] };
+    const fallback = setTimeout(release.open, 5_000);
+    try {
+      observed.mockClear();
+      navigated.mockClear();
+      const wait = 'await context.waitForScreen(async () => { await context.newScreen(); }, { timeout: 200 });';
+      const first = coded.call(id, 'run_code', { code: caught ? `try { ${wait} } catch {}` : wait }, extra);
+      await Promise.race([started.promise, first]);
+      const queued = coded.call(id, 'navigate', { url: '/queued' }, extra);
+      const failed = await first;
+      expect(failed).toMatchObject(blocked);
+      expect(failed.content).toMatchObject([{ text: expect.stringMatching(caught ? /^Failed: CLEANUP_TIMEOUT/ : /^Failed: ACTION_FAILED/) }]);
+      expect(await queued).toMatchObject(blocked);
+      expect(await count(id)).toMatchObject(blocked);
+      expect(observed).not.toHaveBeenCalled();
+      expect(navigated).not.toHaveBeenCalled();
+      expect((await count(other)).content).toMatchObject(one);
+      release.open();
+      await closed.promise;
+      // The close hook signals before its caller has returned the driver operation.
+      await new Promise((resolve) => setImmediate(resolve));
+      expect((await count(id)).content).toMatchObject(one);
+    } finally {
+      clearTimeout(fallback);
+      release.open();
+      await coded.closeAll('done');
     }
   });
 

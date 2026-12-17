@@ -736,6 +736,35 @@ ${CONFIG.replace('  video: true,', `  video: true,
     expect(await held.exited).toBe(0);
   });
 
+  it('lets an attached session close while a screen trigger still owns the driver', async () => {
+    const config = CONFIG
+      .replace('const { engine } = createFakeEngine({', 'const fake = createFakeEngine({\n  screens: { open: true },')
+      .replace('export default {', `const { engine, screens } = fake;
+const hooksFor = screens.hooksFor;
+screens.hooksFor = handle => ({
+  ...hooksFor(handle),
+  open: () => new Promise(() => {}),
+});
+export default {
+  cleanupTimeout: 100,`);
+    const dir = project(`await screen.pause(); ${STEP}`, config);
+    const held = await pause(dir);
+    const { client } = await mcp(dir);
+    const { session } = await openSession(client, { attach: held.id });
+    const first = await invoke(client, 'call', {
+      session, tool: 'run_code',
+      args: { code: 'await context.waitForScreen(async () => { await context.newScreen(); }, { timeout: 200 });' },
+    });
+    expect(first.text).toMatch(/^Failed: ACTION_FAILED/);
+    expect(first.text).toContain('CLEANUP_TIMEOUT');
+    const blocked = await invoke(client, 'call', { session, tool: 'observe', args: {} });
+    expect(blocked.isError, blocked.text).toBe(true);
+    expect(blocked.text).toContain('CLEANUP_TIMEOUT');
+    expect((await invoke(client, 'close_session', { session })).isError).toBe(false);
+    expect(await sendStep(stepAddress(dir), 'next')).toBe(0);
+    expect(await held.exited).toBe(0);
+  });
+
   it("opens the app from attached run_code on the first screen, as its screen reads, while a popup has focus", async () => {
     const config = CONFIG.replace('const { engine } = createFakeEngine({', 'const fake = createFakeEngine({\n  screens: {},')
       .replace('});\n\nexport default {', '});\nconst { engine } = fake;\n\nexport default {')

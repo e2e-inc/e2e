@@ -587,6 +587,52 @@ await first.close();`);
     expect(later.text, later.text).toMatch(/^Returned: "\/"\n/);
   });
 
+  it.each(['run_code', 'navigate'])('lets a saved route start a fresh screen wait during %s', async (tool) => {
+    const registered = await runCode(`await context.route('**/echo', async route => {
+  try {
+    async function open() { await context.newScreen(); }
+    const child = await context.waitForScreen(open.bind(null));
+    await child.close();
+    globalThis.routeWait = 'opened';
+  } catch (error) { globalThis.routeWait = error.code; }
+  return route.continue();
+});`);
+    expect(registered.isError, registered.text).toBe(false);
+    try {
+      const next = tool === 'run_code' ? await runCode("await screen.navigate('/echo');") : await call('navigate', { url: '/echo' });
+      expect(next.isError, next.text).toBe(false);
+      const result = await runCode('return [globalThis.routeWait, (await context.screens()).length];');
+      expect(result.text).toMatch(/^Returned: \["opened",1\]\n/);
+    } finally {
+      await runCode("delete globalThis.routeWait; await context.unrouteAll(); await screen.navigate('/');");
+    }
+  });
+
+  it('ends a pending trigger in a saved route with the navigation that fired it', async () => {
+    const registered = await runCode(`await context.route('**/echo', async route => {
+  const resume = Promise.withResolvers();
+  const finished = Promise.withResolvers();
+  globalThis.finishRoute = () => { resume.resolve(); return finished.promise; };
+  try {
+    await context.waitForScreen(async () => {
+      await resume.promise;
+      try { await screen.navigate('/'); finished.resolve('navigated'); }
+      catch (error) { finished.resolve(error.code); }
+    }, { timeout: 200 });
+  } catch (error) { globalThis.routeError = error.code; }
+  return route.continue();
+});`);
+    expect(registered.isError, registered.text).toBe(false);
+    try {
+      const fired = await call('navigate', { url: '/echo' });
+      expect(fired.isError, fired.text).toBe(false);
+      const result = await runCode('return [globalThis.routeError, await globalThis.finishRoute(), new URL(await screen.url()).pathname];');
+      expect(result.text).toMatch(/^Returned: \["ACTION_FAILED","CANCELLED","\/echo"\]\n/);
+    } finally {
+      await runCode("delete globalThis.finishRoute; delete globalThis.routeError; await context.unrouteAll(); await screen.navigate('/');");
+    }
+  });
+
   it('runs a handler one call left behind when a later call fires it', async () => {
     // The handler closes over the first call's browser, and every request of the second waits on it.
     const routed = await runCode("await context.route('**/*', async (route) => { await screen.title(); return route.continue(); });");

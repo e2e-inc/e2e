@@ -7,12 +7,12 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { classifyError, type E2EError, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import { classifyError, type E2EError } from '@e2e-dev/core/lib/internal/errors';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
-import { withTimeout } from '@e2e-dev/core/lib/internal/time';
 import { isLogStream } from '@e2e-dev/core/lib/run/log-stream';
 import { inScreenTrigger, screenTriggerTimeout } from '@e2e-dev/core/lib/run/operation-scope';
-import { PollScope, runInPollScope } from '../expect/poll-scope.ts';
+import { runInPollScope } from '../expect/poll-scope.ts';
+import type { SessionTriggers } from './screen-triggers.ts';
 
 /** What became of one line: the value it resolved with, or the error it failed with. */
 export type Outcome = { readonly source: string; readonly read: boolean; readonly value: unknown } | { readonly source: string; readonly error: E2EError };
@@ -73,29 +73,7 @@ export class KeptFailure {
 /** Set while the server runs a function of the code: what that calls is the function's doing, already written in its line. */
 const insideFunction = new AsyncLocalStorage<true>();
 
-/** Wait for managed actions, never an arbitrary callback that may not return. */
-class CommandTriggers extends PollScope {
-  private readonly actions = new Set<Promise<unknown>>();
-
-  /** Track the underlying operation even when the public step rejects first. */
-  trackTriggerAction(work: Promise<unknown>): void {
-    this.actions.add(work);
-    const done = (): void => { this.actions.delete(work); };
-    void work.then(done, done);
-  }
-
-  /** Bound the time the command holds the session while its actions unwind. */
-  settle(timeoutMs: number): Promise<unknown> | undefined {
-    if (this.actions.size === 0) return undefined;
-    return withTimeout(Promise.allSettled(this.actions), timeoutMs,
-      () => new InfrastructureError('CLEANUP_TIMEOUT', 'a screen trigger did not release its actions before the next command'));
-  }
-}
-
 export class Recorder {
-  /** A screen trigger belongs to this command. Route handlers can serve later commands. */
-  readonly screenTriggers = new CommandTriggers('run_code');
-
   /** One entry per line, in the order the code made them; a line still running holds its place. */
   private readonly slots: (Outcome | undefined)[] = [];
   private readonly reals = new WeakMap<object, object>();
@@ -122,6 +100,7 @@ export class Recorder {
     private readonly nextHandle: () => number,
     /** How a test writes a string it does not spell out, such as a credential's username; a string has no identity, so it is known by its value. */
     private readonly named: (text: string) => string | undefined = () => undefined,
+    private readonly triggers?: SessionTriggers,
   ) {}
 
   /** The roots whose calls that give a value back only read: the test API's own. An engine's fixture may act and answer at once. */
@@ -350,12 +329,12 @@ export class Recorder {
     const inCall = screenTriggerTimeout() === undefined
       ? AsyncLocalStorage.snapshot()
       : runInPollScope(undefined, () => AsyncLocalStorage.snapshot());
-    const phase = this.screenTriggers;
+    const triggers = this.triggers;
     const handler = function (this: unknown, ...args: unknown[]): unknown {
       // Keep the trigger that invoked the callback.
       const timeout = screenTriggerTimeout();
       const invoke = () => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args));
-      return inCall(() => timeout === undefined ? invoke() : runInPollScope(phase, () => inScreenTrigger(timeout, invoke)));
+      return inCall(() => timeout === undefined ? invoke() : runInPollScope(triggers?.current, () => inScreenTrigger(timeout, invoke)));
     };
     // An engine sends a page script as its text, and a handler may be told apart by its arity.
     Object.defineProperties(handler, {

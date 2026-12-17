@@ -30,6 +30,7 @@ import { outsideAttempt } from '../expect/attempt.ts';
 import { SoftFailures } from '../expect/soft.ts';
 import { expect } from '../expect/index.ts';
 import { KeptFailure, Recorder, type Outcome } from './code-recorder.ts';
+import type { SessionTriggers } from './screen-triggers.ts';
 import { asRunCodeCall, queueRunCodeMicrotask } from './code-strays.ts';
 
 /** How long one screen action or matcher may wait unless the call says otherwise, in milliseconds. */
@@ -58,6 +59,8 @@ type RunCodeAttempt = Pick<AutomationSession, 'agentRuntime' | 'budget' | 'sessi
 
 /** What the session hands `run_code`. */
 export interface RunCodeSession {
+  /** The session's budget for releasing a screen trigger's pending actions. */
+  readonly cleanupTimeout: number;
   /** The fixtures, runtime, and budget for this call on the session's attempt. */
   readonly attempt: (signal: AbortSignal | undefined) => RunCodeAttempt;
   /**
@@ -70,6 +73,7 @@ export interface RunCodeSession {
 }
 
 interface RunCodeOptions extends RunCodeSession {
+  readonly triggers: SessionTriggers;
   /** The session step, observed once the code ran. */
   readonly context: Pick<StepExecutorContext, 'observe'>;
   /** The session's presenter, so the screen comes back as changes since the one the agent holds. */
@@ -101,7 +105,7 @@ interface Ended {
 }
 
 /** What `run_code`'s code may call, as the session's opening and the tool's description both spell it. */
-export function runCodeApi(session: RunCodeSession): readonly string[] {
+export function runCodeApi(session: Pick<RunCodeSession, 'attempt'>): readonly string[] {
   let context: object | undefined;
   let members: readonly string[] = [];
   let screen: readonly string[] = [];
@@ -196,7 +200,8 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const redact = attempt.agentRuntime.redact;
   // As the single actions draft a typed username: by the credential's name, so the test follows the environment's account.
   const usernames = new Map([...attempt.agentRuntime.config.credentials].map(([name, credential]) => [credential.username, `credentials.user('${name.replaceAll('\\', '\\\\').replaceAll("'", "\\'")}').username`]));
-  const recorder = new Recorder(redact, nextHandle, (text) => usernames.get(text));
+  const triggers = options.triggers.current;
+  const recorder = new Recorder(redact, nextHandle, (text) => usernames.get(text), options.triggers);
   const logs: string[] = [];
   // Kept with its wrapper: a promise may reject with nothing at all.
   const stray: { readonly cause: unknown }[] = [];
@@ -260,22 +265,25 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const { unawaited, lost } = await drain();
   clearTimeout(deadline);
   // A failed wait can finish the last recorded line while its trigger is still acting on the app.
-  const unfinished = recorder.screenTriggers.close();
-  await recorder.screenTriggers.settle(config.cleanupTimeout)?.catch((cause: unknown) => { thrown ??= { cause }; });
+  const unfinished = triggers.close();
+  const cleanup = await triggers.settle(config.cleanupTimeout)?.then(() => undefined, (cause: unknown) => ({ cause }));
   end();
   const notes = unawaited === 0 ? [] : [`Note: ${String(unawaited)} call(s) on the app were not awaited when the code ended. Lines without await start together and do not run in order; await each one.`];
   const finalFailure = soft.close(redact) ?? unfinished;
   // What the code threw first; then a failure it never waited on, which reached nothing in it.
-  const failure = thrown ?? lost ?? stray[0] ?? (finalFailure === undefined ? undefined : { cause: finalFailure });
+  const failure = thrown ?? lost ?? stray[0] ?? (finalFailure === undefined ? cleanup : { cause: finalFailure });
+  if (cleanup !== undefined && failure !== cleanup) notes.push(codedMessage(cleanup.cause));
   const ended: Ended = { value: failure === undefined ? plain(value) : undefined, error: failure === undefined ? undefined : describe(failure.cause, Object.keys(scope)), logs, notes };
   const { outcomes } = recorder;
   if (ended.error !== undefined) options.onFailed?.(ended.error.code ?? 'ERROR');
   options.record?.(outcomes.flatMap((outcome) => ('error' in outcome || outcome.read ? [] : [outcome.source])));
-  let screen: string;
-  try {
-    screen = options.screen.update(await options.context.observe(), { expectChange: false });
-  } catch (cause) {
-    screen = `Observing the screen afterwards failed: ${codedMessage(cause)}`;
+  let screen = 'Screen observation skipped while cleanup is pending.';
+  if (cleanup === undefined) {
+    try {
+      screen = options.screen.update(await options.context.observe(), { expectChange: false });
+    } catch (cause) {
+      screen = `Observing the screen afterwards failed: ${codedMessage(cause)}`;
+    }
   }
   return { text: redact(render(ended, outcomes, screen, redact)), failed: ended.error !== undefined };
 }

@@ -35,6 +35,8 @@ import type { AgentTool, Role } from '@e2e-dev/core/lib/types';
 import { recordingTools, type RecordingControls } from './recording.ts';
 import { SessionTestLines, type TestLineFills } from './test-lines.ts';
 import { runCodeTool, type RunCodeSession } from './run-code.ts';
+import { SessionTriggers } from './screen-triggers.ts';
+import { invokeTool } from './tools.ts';
 
 /** How many matching nodes `locate` describes. */
 const MAX_LOCATE_NODES = 10;
@@ -44,6 +46,8 @@ export function isGrammarVerb(name: string): boolean {
 }
 
 export interface SessionCatalog {
+  /** Run a tool in the scope of the command that is now at the front of the queue. */
+  readonly invoke: typeof invokeTool;
   /** Every tool `call` can run, in the order `tools` lists them. */
   readonly tools: ToolSet;
   /** The tools that change nothing on the app. */
@@ -119,11 +123,14 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
     ...(attemptDir === undefined ? {} : { saveScreenshot: (file: string) => saveScreenshot(options, attemptDir, file) }),
   });
   const recording = options.recorder === undefined ? {} : recordingTools(options.recorder);
+  const triggers = new SessionTriggers();
+  const code = options.runCode;
+  const invoke: typeof invokeTool = code === undefined ? invokeTool : (...args) => triggers.run(code.cleanupTimeout, () => invokeTool(...args));
   const builtIn: ToolSet = {
     observe: fullObserveTool(context, screen),
     ...lines.wrap(verbs),
     locate: locateTool(locator, options.redaction),
-    ...(options.runCode === undefined ? {} : { run_code: runCodeTool({ ...options.runCode, context, screen, record: (passed) => lines.ran(passed), onFailed: options.onRunCodeFailed }) }),
+    ...(code === undefined ? {} : { run_code: runCodeTool({ ...code, triggers, context, screen, record: (passed) => lines.ran(passed), onFailed: options.onRunCodeFailed }) }),
     test_lines: lines.tool(),
     ...recording,
   };
@@ -138,7 +145,7 @@ export function createSessionCatalog(options: CatalogOptions): SessionCatalog {
     project[name] = tool;
     if (defined[name]?.annotations.mutates === false) readOnly.add(name);
   }
-  return { tools: { ...builtIn, ...project }, readOnly, project: new Set(Object.keys(project)), context, lines };
+  return { tools: { ...builtIn, ...project }, invoke, readOnly, project: new Set(Object.keys(project)), context, lines };
 }
 
 /**

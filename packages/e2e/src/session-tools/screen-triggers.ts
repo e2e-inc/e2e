@@ -1,0 +1,57 @@
+import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import { withTimeout } from '@e2e-dev/core/lib/internal/time';
+import { PollScope } from '../expect/poll-scope.ts';
+
+/** A command may stop waiting for the driver before the driver releases the app. */
+function cleanupTimeout(): InfrastructureError {
+  return new InfrastructureError('CLEANUP_TIMEOUT', 'a screen trigger is still cleaning up; wait for it to finish or close the session');
+}
+
+/** Track the underlying operations, never an arbitrary callback that may not return. */
+class CommandTriggers extends PollScope {
+  private readonly actions = new Set<Promise<unknown>>();
+
+  /** Whether a driver operation still owns the app. */
+  get pending(): boolean {
+    return this.actions.size > 0;
+  }
+
+  /** Keep tracking an operation even when the public step rejects first. */
+  trackTriggerAction(work: Promise<unknown>): void {
+    this.actions.add(work);
+    const done = (): void => { this.actions.delete(work); };
+    void work.then(done, done);
+  }
+
+  /** Limit the wait for cleanup without forgetting operations that are still running. */
+  settle(timeoutMs: number): Promise<unknown> | undefined {
+    if (!this.pending) return undefined;
+    return withTimeout(Promise.allSettled(this.actions), timeoutMs, cleanupTimeout);
+  }
+}
+
+/** A saved route can start a wait during any command in this session. */
+export class SessionTriggers {
+  private command?: CommandTriggers;
+
+  /** Resolve at invocation. A running trigger then keeps this scope for its entire lifetime. */
+  get current(): CommandTriggers {
+    return this.command ??= new CommandTriggers('run_code');
+  }
+
+  /** Check inside the session queue, including for calls queued before cleanup timed out. */
+  async run<T>(timeoutMs: number, call: () => Promise<T>): Promise<T> {
+    if (this.command?.pending) throw cleanupTimeout();
+    const phase = new CommandTriggers('run_code');
+    this.command = phase;
+    try {
+      return await call();
+    } finally {
+      // run_code ends its scope before observing the screen. Other tools can also fire a route.
+      if (!phase.over) {
+        phase.close();
+        await phase.settle(timeoutMs);
+      }
+    }
+  }
+}
