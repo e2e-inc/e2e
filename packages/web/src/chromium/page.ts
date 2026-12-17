@@ -420,29 +420,40 @@ export function clockScript(calls: readonly ClockCall[], at: number = Date.now()
   return calls.map((call) => `(${CLOCK_REPLAY})(${JSON.stringify(call)}, ${at});`).join('\n');
 }
 
-/** Builds Client Hints metadata from an explicit Chromium/Edge User-Agent string so `Sec-CH-UA` and `navigator.userAgentData.brands` stay populated. */
-function buildUserAgentMetadata(userAgent: string): Protocol.Emulation.UserAgentMetadata | undefined {
-  const chrome = /(?:Chrome|HeadlessChrome|CriOS)\/(\d+)\.[\d.]+/.exec(userAgent);
-  const edge = /Edg(?:A|iOS)?\/(\d+)\.[\d.]+/.exec(userAgent);
-  if (chrome === null && edge === null) return undefined;
-  const fullVersion = (edge?.[0] ?? chrome![0]).split('/')[1] ?? '0';
-  const major = edge?.[1] ?? chrome![1]!;
-  const brands: Protocol.Emulation.UserAgentBrandVersion[] = [
-    { brand: 'Not=A?Brand', version: '24' },
-    { brand: 'Chromium', version: major },
-    ...(edge !== null ? [{ brand: 'Microsoft Edge', version: major }] : [{ brand: 'Google Chrome', version: major }]),
-  ];
-  const mobile = /\bMobile\b/i.test(userAgent);
-  const platform = /\bWindows\b/i.test(userAgent)
-    ? 'Windows'
-    : /\bAndroid\b/i.test(userAgent)
-      ? 'Android'
-      : /\b(?:Macintosh|Mac OS X)\b/i.test(userAgent)
-        ? 'macOS'
-        : /\b(?:iPhone|iPad|iOS)\b/i.test(userAgent)
-          ? 'iOS'
-          : 'Linux';
-  return { brands, fullVersion, platform, platformVersion: '', architecture: '', model: '', mobile };
+/** Builds Client Hints platform metadata from an explicit User-Agent string without overriding the browser's own `brands`, matching Playwright. */
+function buildUserAgentMetadata(userAgent: string): Protocol.Emulation.UserAgentMetadata {
+  const androidMatch = /Android (\d+(?:\.\d+)?(?:\.\d+)?)/.exec(userAgent);
+  const iPhoneMatch = /iPhone OS (\d+(?:_\d+)?)/.exec(userAgent);
+  const iPadMatch = /iPad; CPU OS (\d+(?:_\d+)?)/.exec(userAgent);
+  const macOSMatch = /Mac OS X (\d+(?:_\d+)?(?:_\d+)?)/.exec(userAgent);
+  const windowsMatch = /Windows\D+(\d+(?:\.\d+)?(?:\.\d+)?)/.exec(userAgent);
+  let platform = 'Windows';
+  let platformVersion = '';
+  let architecture = 'x86';
+  if (androidMatch !== null) {
+    platform = 'Android';
+    platformVersion = androidMatch[1]!;
+    architecture = 'arm';
+  } else if (iPhoneMatch !== null) {
+    platform = 'iOS';
+    platformVersion = iPhoneMatch[1]!;
+    architecture = 'arm';
+  } else if (iPadMatch !== null) {
+    platform = 'iOS';
+    platformVersion = iPadMatch[1]!;
+    architecture = 'arm';
+  } else if (macOSMatch !== null) {
+    platform = 'macOS';
+    platformVersion = macOSMatch[1]!;
+    if (!userAgent.includes('Intel')) architecture = 'arm';
+  } else if (windowsMatch !== null) {
+    platform = 'Windows';
+    platformVersion = windowsMatch[1]!;
+  } else if (userAgent.toLowerCase().includes('linux')) {
+    platform = 'Linux';
+  }
+  if (userAgent.includes('ARM')) architecture = 'arm';
+  return { mobile: /\bMobile\b/i.test(userAgent), model: '', architecture, platform, platformVersion };
 }
 
 export class CdpPage {
@@ -1154,7 +1165,12 @@ export class CdpPage {
     // The browser hands a download to its download manager and aborts the navigation: the page stays where it was.
     if (answer.isDownload === true) throw new NavigationError('Download is starting', url);
     if (answer.errorText !== undefined && answer.errorText !== '') throw this.navigationFailure(answer.errorText, url, options);
-    if (answer.loaderId === undefined) return;
+    if (answer.loaderId === undefined) {
+      if ((options.waitUntil ?? 'load') === 'networkidle') {
+        await this.settle(undefined, 'networkidle', Math.max(1, deadline - Date.now()), options.signal, 'navigation');
+      }
+      return;
+    }
     await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', answer.loaderId, beforeCommit);
     if (options.settleScripts && this.scriptLoader === answer.loaderId) {
       const allowance = Math.min(200, (deadline - Date.now()) / 2);
@@ -1207,7 +1223,12 @@ export class CdpPage {
     await this.raceWait(this.session.send('Page.navigateToHistoryEntry', { entryId: entry.id }), Math.max(1, deadline - Date.now()), options.signal, 'navigation');
     // A move to an entry of the same document commits no document: the move itself is the navigation.
     await this.waitFor(() => (this.documents !== documents || this.withinDocument !== within ? true : undefined), Math.max(1, deadline - Date.now()), 'navigation', options.signal);
-    if (this.documents === documents) return;
+    if (this.documents === documents) {
+      if ((options.waitUntil ?? 'load') === 'networkidle') {
+        await this.settle(undefined, 'networkidle', Math.max(1, deadline - Date.now()), options.signal, 'navigation');
+      }
+      return;
+    }
     await this.settle(before, options.waitUntil ?? 'load', Math.max(1, deadline - Date.now()), options.signal, 'navigation', undefined, documents);
     this.throwIfErrorPage();
   }
