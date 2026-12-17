@@ -232,13 +232,15 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   const queryXPath = ${queryXPath.toString()};
   const REF_KEY = Symbol.for('e2e.observation.ref');
   const registryKey = ${JSON.stringify(REGISTRY_KEY)};
+  const getNodeName = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName')?.get;
+  const nodeNameOf = (node) => (getNodeName ? getNodeName.call(node) : node.nodeName);
   const normalizeText = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
   const domTexts = new Map();
   const domTextOf = (root) => {
     let full = domTexts.get(root);
     if (full !== undefined) return full;
     full = '';
-    const name = root.nodeName;
+    const name = nodeNameOf(root);
     const head = root.ownerDocument.head;
     if (name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(root))) {
       domTexts.set(root, full);
@@ -312,7 +314,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   if (Array.isArray(textPatterns) && textPatterns.length > 0) {
     const tests = textPatterns.map(compilePageText);
     const skipForText = (element) => {
-      const name = element.nodeName;
+      const name = nodeNameOf(element);
       const head = element.ownerDocument.head;
       return name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(element));
     };
@@ -785,7 +787,8 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     if (childFrame === undefined || childFrame.mainWorldId === undefined) continue;
     // Third-party frames (ads, trackers, embeds) are not the agent's to read: they stay boundary nodes by design.
     if (walk.mode === 'tree' && !isOnSiteFrame(childFrame.url, settings.site)) continue;
-    if (framePath.length >= MAX_FRAME_DEPTH || budget - nodeCount <= 0 || Date.now() >= walk.deadline) {
+    const depthLimit = walk.mode === 'tree' ? MAX_FRAME_DEPTH : 64;
+    if (framePath.length >= depthLimit || budget - nodeCount <= 0 || Date.now() >= walk.deadline) {
       truncated = true;
       if (budget - nodeCount <= 0) truncatedByLimit = true;
       continue;
