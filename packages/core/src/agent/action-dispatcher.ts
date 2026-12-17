@@ -19,7 +19,7 @@ import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare
 import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, Momentum, ScrollDirection, Secret } from '../types.ts';
 import { PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName } from './action-names.ts';
 import { actionEvent, containerText, describeAction, describeTarget, withinKey, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
-import { describePosition, hasTwinsWithoutTestId, matchedTierRank, relocateDescriptor } from '../cache/relocate.ts';
+import { describePosition, hasTwinsWithoutTestId } from '../cache/relocate.ts';
 import type { CompletedToolCall } from '../cache/recorder.ts';
 import { jsonWords, plainToolOutput, sanitizeToolInput } from '../cache/tool-call.ts';
 import { appNavigation } from '../cache/route.ts';
@@ -1103,24 +1103,24 @@ export class ActionDispatcher {
   ): Promise<RecordableAction> {
     let { node, observation } = resolved;
     let sawSemanticTwins = false;
-    const sharedTestIds = new Set<string>();
+    // Any testId seen on a different node during this action cannot later authorize a cross-container strict match.
+    const otherNodeTestIds = new Set<string>();
     for (let relocations = 0; ; relocations += 1) {
       const placement = this.placementOf({ node, observation });
       sawSemanticTwins ||= placement.twinsWithoutTestId === true || hasTwinsWithoutTestId(node, undefined, observation.nodes);
-      const described = describeTarget(node);
-      if (
-        described?.testId !== undefined &&
-        !(relocateDescriptor(described, observation.nodes).kind === 'found' && matchedTierRank(described, observation.nodes) === 0)
-      ) {
-        sharedTestIds.add(described.testId);
+      for (const candidate of observation.nodes.values()) {
+        if (candidate.ref.id === node.ref.id || candidate.testId === undefined) continue;
+        const testId = describeTarget(candidate)?.testId;
+        if (testId !== undefined) otherNodeTestIds.add(testId);
       }
+      const targetTestId = node.testId === undefined ? undefined : describeTarget(node)?.testId;
       try {
         return { ...(await perform(node, observation)), ...placement };
       } catch (cause) {
         const engineError = asEngineError(cause);
         if (engineError?.code !== 'NODE_STALE' || !engineError.retryable) throw cause;
         const retryPlacement: Placement = sawSemanticTwins ? { ...placement, twinsWithoutTestId: true } : placement;
-        const allowGlobalStrict = described?.testId === undefined || !sharedTestIds.has(described.testId);
+        const allowGlobalStrict = targetTestId === undefined || !otherNodeTestIds.has(targetTestId);
         const relocated =
           relocations < MAX_STALE_RELOCATIONS
             ? await this.feed.relocate(node, observation, retryPlacement, allowGlobalStrict)
