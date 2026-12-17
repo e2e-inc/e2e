@@ -1110,8 +1110,8 @@ export class CdpPage {
     const offStarted = this.session.on('Page.frameStartedLoading', ({ frameId }) => {
       if (frameId === this.mainFrameId) started = true;
     });
-    const offRequested = this.session.on('Page.frameRequestedNavigation', ({ frameId }) => {
-      if (frameId === this.mainFrameId) started = true;
+    const offRequested = this.session.on('Page.frameRequestedNavigation', ({ frameId, disposition }) => {
+      if (frameId === this.mainFrameId && disposition === 'currentTab') started = true;
     });
     const offStopped = this.session.on('Page.frameStoppedLoading', ({ frameId }) => {
       if (frameId === this.mainFrameId && started) {

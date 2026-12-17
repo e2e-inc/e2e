@@ -20,6 +20,7 @@ const PAGES: Readonly<Record<string, string>> = {
   '/opener': `<!doctype html><title>Opener</title><h1>Opener</h1>
     <button onclick="window.open('/popup', '_blank')">Open window</button>
     <a href="/popup" target="_blank">Open link</a>
+    <a href="/popup">Plain link</a>
     <button onclick="const tab = window.open('', '_blank'); tab.document.write('<title>Written</title><p>Code TAB-88421</p>'); tab.document.close();">Write tab</button>
     <a href="/slow" target="_blank">Open slow</a>
     <a href="/hang" target="_blank">Open hang</a>
@@ -271,6 +272,18 @@ describe('tabs', () => {
       await focus(handle, 2);
       await expect.poll(async () => nodesOf(await observe(handle)).some((node) => node.text === 'Code TAB-88421'), { timeout: 10_000 }).toBe(true);
       expect(await tabsOf(handle)).toEqual({ count: 3, focused: 2 });
+    });
+  });
+
+  it('modifier-clicking a plain link opens a new tab or window without waiting for the opener to navigate', async () => {
+    await withAttempt(async (handle) => {
+      const link = nodesOf(await observe(handle)).find((candidate) => candidate.name === 'Plain link');
+      expect(link).toBeDefined();
+      await handle.perform(link!.ref, { kind: 'tap', modifiers: ['ControlOrMeta'] }, call({ timeoutMs: 3_000 }));
+      await withTabs(handle, 2);
+      await handle.perform(link!.ref, { kind: 'tap', modifiers: ['Shift'] }, call({ timeoutMs: 3_000 }));
+      await withTabs(handle, 3);
+      expect((await observe(handle)).location).toBe(`${url}/opener`);
     });
   });
 
