@@ -1043,14 +1043,14 @@ describe('CdpPage regressions on real Chromium', () => {
     try {
       await own.evaluateMainWorld(
         own.mainFrame,
-        `document.body.innerHTML = \`
-          <style>
-            @keyframes fade { 0% { opacity: 0.2; } 100% { opacity: 1; } }
-            .enter { width: 100px; transform: scale(0.5); }
-            .fade { animation: fade 10s linear; width: 100px; }
-          </style>
-          <div id="host" class="enter"><button id="target" style="width:100px;height:40px">Go</button></div>
-        \`;`,
+        `const style = document.createElement('style');
+        style.textContent = \`
+          @keyframes fade { 0% { opacity: 0.2; } 100% { opacity: 1; } }
+          .enter { width: 100px; transform: scale(0.5); }
+          .fade { animation: fade 10s linear; width: 100px; }
+        \`;
+        document.head.append(style);
+        document.body.innerHTML = '<div id="host" class="enter"><button id="target" style="width:100px;height:40px">Go</button></div>';`,
       );
       // Hold the ancestor in a pending running animation across three rAFs so the pending window deterministically spans stableBox's two-frame check.
       await own.evaluateMainWorld(
@@ -1086,6 +1086,7 @@ describe('CdpPage regressions on real Chromium', () => {
         own.mainFrame,
         `document.body.innerHTML = '<div class="fade"><button id="fade-target" style="width:100px;height:40px">Fade</button></div>';`,
       );
+      expect(await own.evaluateMainWorld<boolean>(own.mainFrame, `document.querySelector('.fade').getAnimations().some((a) => a.playState === 'running')`)).toBe(true);
       const fadeTarget = await onlyNode(own, '#fade-target');
       const started = performance.now();
       await performOnNode(own, registry, fadeTarget.ref, { kind: 'scrollIntoView' }, call(2_000));
