@@ -209,13 +209,20 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return null;
   });
 
+  /** Reflected `ariaLabelledByElements` targets when non-empty; null otherwise. */
+  const labelledByElementsOf = (el: Element): readonly Element[] | null => {
+    const reflected = (el as Element & { ariaLabelledByElements?: readonly Element[] | null }).ariaLabelledByElements;
+    return reflected !== undefined && reflected !== null && reflected.length > 0 ? Array.from(reflected) : null;
+  };
+
   /**
    * True when an element carries a name of its own (HTML-AAM: `aria-label`,
-   * `aria-labelledby`, or `title`). A `<form>` or `<section>` is a landmark
-   * only when named; unnamed, it is a plain container.
+   * `aria-labelledby` / `ariaLabelledByElements`, or `title`). A `<form>` or
+   * `<section>` is a landmark only when named; unnamed, it is a plain container.
    */
   const hasOwnName = (el: Element): boolean =>
-    ['aria-label', 'aria-labelledby', 'title'].some((attribute) => (el.getAttribute(attribute) ?? '').trim() !== '');
+    labelledByElementsOf(el) !== null
+    || ['aria-label', 'aria-labelledby', 'title'].some((attribute) => (el.getAttribute(attribute) ?? '').trim() !== '');
 
   const SECTIONING_SCOPE = [
     'article', 'aside', 'main', 'nav', 'section',
@@ -772,12 +779,22 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    */
   const referencedNamesOf = (el: Element, walk: NameWalk): string[] | null => {
     if (walk.inReference) return null;
-    const ids = (el.getAttribute('aria-labelledby') ?? '').trim();
-    if (ids === '') return null;
+    const reflected = labelledByElementsOf(el);
+    let targets: readonly Element[];
+    if (reflected !== null) {
+      targets = reflected;
+    } else {
+      const ids = (el.getAttribute('aria-labelledby') ?? '').trim();
+      if (ids === '') return null;
+      const resolved: Element[] = [];
+      for (const id of ids.split(/\s+/)) {
+        const target = referencedElementOf(el, id);
+        if (target !== null) resolved.push(target);
+      }
+      targets = resolved;
+    }
     const contributions: string[] = [];
-    for (const id of ids.split(/\s+/)) {
-      const target = referencedElementOf(el, id);
-      if (target === null) continue;
+    for (const target of targets) {
       contributions.push(
         contentNameOf(target, styleOf(target), {
           inReference: true,
@@ -2492,6 +2509,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
             return (
               hasAttribute.call(el, 'aria-label') ||
               hasAttribute.call(el, 'aria-labelledby') ||
+              labelledByElementsOf(el) !== null ||
               ((el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels?.length ?? 0) > 0
             );
           case 'testId':

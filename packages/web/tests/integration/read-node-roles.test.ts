@@ -712,4 +712,22 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     expect(await locateIds('button', 'Shown')).toEqual(['slotted']);
     expect(await locateIds('button', 'Hidden Shown')).toEqual([]);
   });
+
+  it('resolves reflected ariaLabelledByElements in role queries and raw role= selectors', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent(`
+      <span id="ref">Ref</span>
+      <button id="btn" aria-label="fallback" data-testid="btn">Inner</button>
+    `);
+    await tab.evaluate(() => {
+      const btn = document.getElementById('btn') as HTMLElement & { ariaLabelledByElements?: Element[] };
+      const ref = document.getElementById('ref')!;
+      btn.ariaLabelledByElements = [ref];
+    });
+    const locateIds = async (role: string, name: string) => (await handle.locate(byRole(role, name), op)).map((node) => node.testId);
+    expect(await locateIds('button', 'Ref')).toEqual(['btn']);
+    expect(await locateIds('button', 'fallback')).toEqual([]);
+    const rawMatched = await handle.locate({ kind: 'custom', type: 'selector', value: 'role=button[name="Ref"]' }, op);
+    expect(rawMatched.map((node) => node.testId)).toEqual(['btn']);
+  });
 });

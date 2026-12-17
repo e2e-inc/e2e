@@ -2272,9 +2272,9 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         case 'aside':
           return 'complementary';
         case 'form':
-          return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') ? 'form' : null;
+          return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') || (((el as Element & { ariaLabelledByElements?: readonly Element[] | null }).ariaLabelledByElements?.length ?? 0) > 0) ? 'form' : null;
         case 'section':
-          return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') ? 'region' : null;
+          return el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') || (((el as Element & { ariaLabelledByElements?: readonly Element[] | null }).ariaLabelledByElements?.length ?? 0) > 0) ? 'region' : null;
         case 'article':
           return 'article';
         case 'table':
@@ -2443,20 +2443,29 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       return null;
     };
+    const labelledByTargetsOf = (el: Element): readonly Element[] => {
+      const reflected = (el as Element & { ariaLabelledByElements?: readonly Element[] | null }).ariaLabelledByElements;
+      if (reflected !== undefined && reflected !== null && reflected.length > 0) return Array.from(reflected);
+      const labelledBy = el.getAttribute('aria-labelledby');
+      if (!labelledBy) return [];
+      const root = el.getRootNode() as Document | ShadowRoot;
+      return labelledBy
+        .trim()
+        .split(/\s+/)
+        .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : el.ownerDocument.getElementById(id)))
+        .filter((node): node is Element => node !== null);
+    };
     const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded = false): string => {
       if (skipForText(el) || visited.has(el)) return '';
       visited.add(el);
-      const labelledBy = el.getAttribute('aria-labelledby');
-      if (labelledBy && !inReference) {
-        const root = el.getRootNode() as Document | ShadowRoot;
-        const refParts = labelledBy
-          .trim()
-          .split(/\s+/)
-          .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : el.ownerDocument.getElementById(id)))
-          .filter((node): node is Element => node !== null)
-          .map((node) => rawAccTextOf(node, visited, true, isAriaHidden(node), false).trim())
-          .filter(Boolean);
-        if (refParts.length > 0) return refParts.join(' ');
+      if (!inReference) {
+        const refTargets = labelledByTargetsOf(el);
+        if (refTargets.length > 0) {
+          const refParts = refTargets
+            .map((node) => rawAccTextOf(node, visited, true, isAriaHidden(node), false).trim())
+            .filter(Boolean);
+          if (refParts.length > 0) return refParts.join(' ');
+        }
       }
       if (embedded) {
         const embeddedVal = embeddedControlValueOf(el, visited, inReference, hiddenAllowed);
@@ -2516,15 +2525,11 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             let childLabel: string | null = null;
             if (childRole === 'img') {
               // An image names itself (labelledby outside a reference traversal, aria-label, alt, svg <title>, title); `visited` breaks labelledby cycles.
-              const imgLabelledBy = inReference ? null : childEl.getAttribute('aria-labelledby');
-              if (imgLabelledBy) {
-                const root = childEl.getRootNode() as Document | ShadowRoot;
+              const imgTargets = inReference ? [] : labelledByTargetsOf(childEl);
+              if (imgTargets.length > 0) {
                 visited.add(childEl);
-                const named = imgLabelledBy
-                  .trim()
-                  .split(/\s+/)
-                  .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : childEl.ownerDocument.getElementById(id)))
-                  .filter((node): node is Element => node !== null && !visited.has(node))
+                const named = imgTargets
+                  .filter((node) => !visited.has(node))
                   .map((node) => normalizeText(rawAccTextOf(node, visited, true, hiddenAllowed || isAriaHidden(node), false)))
                   .filter(Boolean)
                   .join(' ');
@@ -2587,15 +2592,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     };
     const accTextOf = (el: Element, inReference = false): string => normalizeText(rawAccTextOf(el, new Set(), inReference, false, false));
     const nameOf = (el: Element, role: string): string => {
-      const labelledBy = el.getAttribute('aria-labelledby');
-      if (labelledBy) {
-        const root = el.getRootNode() as Document | ShadowRoot;
+      const labelledByTargets = labelledByTargetsOf(el);
+      if (labelledByTargets.length > 0) {
         const visited = new Set<Element>();
-        const parts = labelledBy
-          .trim()
-          .split(/\s+/)
-          .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : el.ownerDocument.getElementById(id)))
-          .filter((node): node is Element => node !== null)
+        const parts = labelledByTargets
           .map((node) => normalizeText(rawAccTextOf(node, visited, true, isAriaHidden(node), false)))
           .filter(Boolean);
         if (parts.length > 0) return parts.join(' ');
