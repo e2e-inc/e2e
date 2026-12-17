@@ -113,10 +113,9 @@ Each service starts after the services it
 [needs](#use-a-service-in-another-service), with ties following key order in
 `services`. Services stop in reverse start order.
 
-The `env` function is called after services start and before any app commands
-start, once for each set of services the targets that share it see. That's one
-time per run when those targets all see the same services. For the other `env` rules, see
-[`command`](/reference/config#command) in the config reference.
+The `env` function runs after services start and before any app commands start.
+For the full `env` rules, see [`command`](/reference/config#command) in the
+config reference.
 
 Use [`defineConfig`](/reference/config#defineconfig) instead of
 `satisfies E2EConfig` here so `services` in `env` is typed from your config.
@@ -203,8 +202,8 @@ Here, `payments` starts only when a `shop` test runs, so
 `e2e run --target blog` skips it. On `blog`, `services.payments` is
 `undefined`, even when `shop` tests run alongside it.
 
-Restrict a test with [`targets`](/reference/test#targets) to use
-`services.payments` without checking for `undefined`:
+Restrict a test to `shop` with [`targets`](/reference/test#targets) so it can
+use `services.payments`:
 
 ```ts title="tests/checkout.e2e.ts"
 import { expect } from 'e2e';
@@ -259,8 +258,6 @@ export default defineConfig({
 ```
 
 `start` gets the same copies as tests, so `createUser` is an async function.
-Each key in `needs` must match the service's name in `services`, and its value
-must be that same object.
 
 A target sees every `autoStart: true` service plus the ones it lists in `needs`.
 Here, `shop` tests can read `services.seed`, while `services.backend` is
@@ -331,11 +328,10 @@ The [error reference](/reference/errors#runner-codes) lists the failure codes:
 
 ## Services in e2e mcp
 
-`e2e mcp` shares services across all sessions on the same config file. A
-service starts when the first session that uses it opens. For a service with
-`autoStart: false`, that means a session for a target that needs it, or whose
-services need it. A service stops when the last session using it closes and
-every service that needs it has stopped.
+`e2e mcp` shares services across all sessions on the same config file. Each
+service starts when the first session that uses it opens and stops when the
+last one closes. See [`services`](/reference/config#services) for the full
+lifecycle rules.
 
 If you edit the config while sessions are open, running services don't change.
 New sessions join each running service as it is, and your changes apply after

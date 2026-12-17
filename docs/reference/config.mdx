@@ -59,12 +59,6 @@ export default defineConfig({
   variable too.
 - The config keeps its inferred type, so `typeof config` still works as a
   type argument of [`test.extend`](/reference/test#test-extend).
-- Each target's `env` function receives only the services available to that
-  target. A service with [`autoStart: false`](#services) may be `undefined`
-  unless the target lists it in [`needs`](#needs). In a [`tools`](#tools)
-  function, that service may be `undefined` unless every target lists it.
-- Each key in a target's or service's `needs` must match the name of a service
-  that `services` always defines, and its value must be that same service.
 - Every rule below is enforced when the runner resolves the config, not when
   `defineConfig` is called.
 
@@ -542,9 +536,8 @@ targets: [
 ],
 ```
 
-- Each key must match the service's name in `services`, and its value must be
-  that same object. e2e matches services by object identity, so a copy like
-  `{ ...payments }` doesn't match.
+- Pass the same service object you put in `services`, under the same key. A
+  copy like `{ ...payments }` doesn't match.
 - A target sees `autoStart: true` services plus the `autoStart: false` services
   it lists in `needs`. For any other `autoStart: false` service, that target's
   tests, `env` functions, and tool functions see `undefined`, even if another
@@ -554,16 +547,10 @@ targets: [
   doesn't change runtime behavior.
 - If `--target` excludes a target or it has no tests to run, e2e doesn't start
   the services in its `needs` for that target.
-- To include a service conditionally, write
-  `needs: enabled ? { payments } : {}`, which types the service as possibly
-  `undefined` in the target's `env` function, tool functions, and tests.
-- Avoid conditional spreads like
-  `...(enabled ? { needs: { payments } } : {})`. When TypeScript infers `needs`
-  from the spread, it drops the optional modifier, so the service is typed as
-  possibly `undefined` only in tests while the target's `env` and tool
-  functions still see it as defined. Without `exactOptionalPropertyTypes`,
-  `needs: enabled ? { payments } : undefined` does the same because TypeScript
-  drops the `undefined`.
+- To include a service conditionally, write `needs: enabled ? { payments } : {}`.
+  Conditional spreads like `...(enabled ? { needs: { payments } } : {})` and
+  `needs: enabled ? { payments } : undefined` can leave the service typed as
+  defined in `env` and tool functions.
 
 | Throws | When |
 | --- | --- |
@@ -1646,11 +1633,8 @@ Service lifecycle:
   it.
 - `e2e mcp`: a service starts when the first session on a config file opens for
   a target that uses it, either directly or through another service's `needs`.
-  It stops when the last session using it closes and every service that needs
-  it has stopped. When a session closes or an app command stops, it stops the
-  services it frees one at a time in reverse start order. Unrelated services
-  freed by different sessions, such as during server shutdown, can stop in any
-  order, while every service still stops before the services it needs.
+  It stops after every service that needs it, every session using it, and every
+  app command that read it have stopped.
 
 If a service fails to start, e2e stops every service that already started. An
 entry set to `undefined` doesn't start anything, and its value in tests is
@@ -1668,19 +1652,16 @@ const seed = defineService({
 });
 ```
 
-- `services` has the same copies tests get. Yielded functions become async
-  functions that run in the runner process.
+- `services` has the same copies tests get, so yielded functions become async
+  functions.
 - Each key must match the service's name in `services`, and its value must be
   that same object, as in a target's [`needs`](#needs).
 - Every service listed in `needs` starts before this service, even with
   `autoStart: false`, and isn't `undefined` in `start`. Those services stop
   after this service stops, so the cleanup code after `yield` can still call
   them.
-- To include a service conditionally, write `needs: enabled ? { inbox } : {}`,
-  so `start` sees it as possibly `undefined`. `defineService` rejects
-  conditional spreads like `...(enabled ? { needs: { inbox } } : {})` and
-  `needs: enabled ? { inbox } : undefined`, because TypeScript types `inbox` as
-  always needed there.
+- To include a service conditionally, write `needs: enabled ? { inbox } : {}`.
+  `defineService` rejects conditional spreads and `undefined`.
 
 One instance of each service is shared across all workers. The values are
 available in tests through the [`services` fixture](/reference/test#services),
@@ -2221,18 +2202,10 @@ export function defineService<Value extends object, AutoStart extends boolean = 
 
 `defineService` returns the service unchanged. Each function on a yielded
 value becomes an async function in tests and `env` functions
-(`ServiceValue<Value>`), and every other value is copied. TypeScript reports
-a type error if `start` yields a value that can't be copied to tests, or if
-it reads a service not listed in `needs`. When `Needs` always includes a
-service, `needs` is a required key on `Service`, so a copy like `{ ...seed }`
-keeps it.
-
-When `autoStart` is omitted, `AutoStart` defaults to `true`, so the service
-is always typed as defined. The same default applies to services typed as
-`Service<Value>`, written inline in `services`, or checked with
-`satisfies Service<Value>`. Inside `start` on a service written inline in
-`services`, each value in `services` is an untyped `object` that may be
-`undefined`. Use `defineService` to type them from `needs`.
+(`ServiceValue<Value>`), and every other value is copied. Yielding a value
+that can't be copied to tests is a type error. Define a service with
+`defineService` rather than inline in `services` so `services` in `start` is
+typed from `needs`.
 
 ### `ArtifactsConfig`
 
