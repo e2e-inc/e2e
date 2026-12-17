@@ -21,7 +21,7 @@ Set `coordinates: 'px'` on `mobile()` to keep physical pixels. Revyl Android and
 To adopt dp on Android:
 
 - Divide hard-coded Android points and `clip` rectangles by the display density (for example, 2.625 on a 420 dpi device).
-- Regenerate Android `toHaveScreenshot` baselines with `e2e run --update-snapshots`.
+- Regenerate Android `toHaveScreenshot` baselines with `e2e run --update-snapshots`, because the default `scale: 'css'` saves them at the smaller dp size unless you set `scale: 'device'` to keep native resolution.
 - Re-record Android agent steps that tap or swipe at a point.
 
 **Custom `DeviceProvider`:** remove `coordinateUnit` and `coordinateDensity` from `lease.client` (`DeviceClientConfig` and startup reject both on iOS and Android) and set `mobile({ platform: 'android', coordinates: 'px' })` instead. Built-in providers set neither key.

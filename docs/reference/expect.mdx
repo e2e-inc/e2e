@@ -429,9 +429,10 @@ Both forms take the [Screenshot options](#screenshot-options). `fullPage` and
 - `maxDiffPixelRatio` is the share of the pixels that may differ, from 0 to 1.
 - `scale` chooses the captured pixel density. `'css'` (the default) captures
   one image pixel per CSS pixel or logical point, downscaling high-density
-  captures (1x points on iOS; Android captures at device pixels while it uses
-  pixel coordinates). `'device'` keeps native device pixels without
-  downscaling on every platform whose observations capture at device scale.
+  captures (1x points on iOS and 1x dp on Android by default, or device pixels
+  on Android with [`coordinates: 'px'`](/reference/mobile#coordinates)).
+  `'device'` keeps native device pixels without downscaling on every platform
+  whose observations capture at device scale.
 - [`config.expect.toHaveScreenshot`](/reference/config#expect-tohavescreenshot) sets the
   default `threshold` and `scale`, and the default `maxDiffPixels` and `maxDiffPixelRatio`
   of a call that sets neither.
