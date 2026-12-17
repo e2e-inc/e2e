@@ -1615,7 +1615,7 @@ describe('discoverConfig', () => {
 
 describe('services', () => {
   /** A service that needs `needs`, a new object on each call. */
-  const service = (needs?: Readonly<Record<string, unknown>>) => ({
+  const needing = (needs?: Readonly<Record<string, unknown>>) => ({
     ...(needs && { needs }),
     async *start() {
       yield {};
@@ -1746,40 +1746,40 @@ describe('services', () => {
     {
       label: 'a service needs a copy of a service',
       services: () => {
-        const backend = service();
+        const backend = needing();
 
-        return { backend, seed: service({ backend: { ...backend } }) };
+        return { backend, seed: needing({ backend: { ...backend } }) };
       },
       message: 'service "seed" needs "backend", which isn\'t the object services.backend has. Services are matched by object identity, so a copy like { ...backend } doesn\'t match. Pass the object services has',
     },
     {
       label: 'a service needs a service under another key',
       services: () => {
-        const backend = service();
+        const backend = needing();
 
-        return { backend, seed: service({ api: backend }) };
+        return { backend, seed: needing({ api: backend }) };
       },
       message: 'service "seed" needs services.backend under the key "api". Use the name it has in services: needs: { backend }',
     },
     {
       label: 'a service needs a service services does not have',
-      services: () => ({ seed: service({ backend: service() }) }),
+      services: () => ({ seed: needing({ backend: needing() }) }),
       message: 'service "seed" needs "backend", which isn\'t a service in services. Add it to services, like services: { backend }',
     },
     {
       label: 'a service needs a value that is not a service',
-      services: () => ({ backend: service(), seed: service({ backend: 'http://backend.test' }) }),
+      services: () => ({ backend: needing(), seed: needing({ backend: 'http://backend.test' }) }),
       message: 'service "seed" needs.backend must be a service from defineService, got "http://backend.test"',
     },
     {
       label: 'a service needs undefined under the key of a service',
-      services: () => ({ backend: service(), seed: service({ backend: undefined }) }),
+      services: () => ({ backend: needing(), seed: needing({ backend: undefined }) }),
       message: 'service "seed" needs.backend must be a service from defineService, got undefined',
     },
     {
       label: 'one service is registered under two names',
       services: () => {
-        const backend = service();
+        const backend = needing();
 
         return { backend, api: backend };
       },
@@ -1788,19 +1788,19 @@ describe('services', () => {
     {
       label: 'services need each other',
       services: () => {
-        const backend = service();
-        const seed = service({ backend });
+        const backend = needing();
+        const seed = needing({ backend });
 
         Object.assign(backend, { needs: { seed } });
 
-        return { mailbox: service(), backend, seed };
+        return { mailbox: needing(), backend, seed };
       },
       message: 'services need each other in a cycle: backend -> seed -> backend. Remove one of these needs',
     },
     {
       label: 'a service needs itself',
       services: () => {
-        const backend = service();
+        const backend = needing();
 
         Object.assign(backend, { needs: { backend } });
 
@@ -1811,12 +1811,12 @@ describe('services', () => {
     {
       label: 'a service needs a service in a cycle it is not part of',
       services: () => {
-        const backend = service();
-        const seed = service({ backend });
+        const backend = needing();
+        const seed = needing({ backend });
 
         Object.assign(backend, { needs: { seed } });
 
-        return { report: service({ seed }), backend, seed };
+        return { report: needing({ seed }), backend, seed };
       },
       message: 'services need each other in a cycle: seed -> backend -> seed. Remove one of these needs',
     },
