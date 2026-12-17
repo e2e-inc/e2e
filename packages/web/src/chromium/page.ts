@@ -463,12 +463,14 @@ const CLOCK_REPLAY = `function (call, at) {
     if (call.method === 'resume') {
       controller.resume();
       replay.paused = false;
+    } else if (call.method === 'pauseAt') {
+      // A new document has no timers due yet: pause directly at call.ms so a millisecond tick never throws and leaves the clock running.
+      controller.freezeAt(call.ms);
+      replay.paused = true;
+      replay.fixed = false;
     } else {
-      // The time added on the way can pass a pause a millisecond after its target, and a new document starts with 0 ticks.
-      if (call.method === 'pauseAt') controller.setSystemTime(call.ms);
       // No timer is due yet, so a call that advances the clock has nothing to fire: it settles with nothing to report.
       controller[call.method](call.ms)?.catch(() => {});
-      if (call.method === 'pauseAt') replay.paused = true;
       if (call.method === 'install') replay.paused = false;
       if (call.method !== 'fastForward' && call.method !== 'runFor') replay.fixed = call.method === 'setFixedTime';
     }

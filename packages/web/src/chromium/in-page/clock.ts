@@ -7,6 +7,8 @@ interface Controller {
   fastForward(ms: number): Promise<void>;
   runFor(ms: number): Promise<void>;
   pauseAt(ms: number): Promise<void>;
+  /** Pauses directly at `ms` without advancing timers or rejecting on a backward wall-clock tick (used during new-document replay). */
+  freezeAt(ms: number): void;
   resume(): void;
   setFixedTime(ms: number): void;
   setSystemTime(ms: number): void;
@@ -165,6 +167,14 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
       if (fixed === undefined) origin = current - Math.floor(ticks);
       timeOrigin ??= current;
       return advance(ms - current, true);
+    },
+    freezeAt(ms) {
+      pin();
+      paused = true;
+      fixed = undefined;
+      origin = ms - Math.floor(ticks);
+      timeOrigin ??= ms;
+      arm();
     },
     resume() {
       if (!paused) return;

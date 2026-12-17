@@ -12,6 +12,7 @@ import { openCdpSocket } from '../../src/chromium/cdp/socket.ts';
 import { consoleText, exceptionEvent } from '../../src/chromium/console-text.ts';
 import { CLOCK_INIT_SCRIPT, clockControl } from '../../src/chromium/in-page/clock.ts';
 import { connectChromium, launchChromium, type LaunchedChromium } from '../../src/chromium/launch.ts';
+import { clockScript } from '../../src/chromium/page.ts';
 import { ChromiumConnection } from '../../src/chromium/shared-browser.ts';
 import { importStorageState } from '../../src/chromium/storage.ts';
 import { TargetRouter } from '../../src/chromium/targets.ts';
@@ -530,6 +531,31 @@ describe('serialized page clock', () => {
     await apply('resume', 0);
     await read('new Promise(resolve => setTimeout(resolve, 0))');
     expect(read('[Date.now(), +new Date(), +new Date(0)]')).toEqual([700, 700, 0]);
+  });
+
+  it('keeps a replayed pauseAt frozen even when performance.now crosses a millisecond tick', () => {
+    let perf = 10.4;
+    const context = createContext({
+      Date,
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+      performance: { now: () => { perf += 0.7; return perf; } },
+      requestAnimationFrame: (fn: (t: number) => void) => setTimeout(() => fn(perf), 16),
+      cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
+    });
+    runInContext('globalThis.window = globalThis;', context);
+    const script = clockScript([
+      { method: 'install', ms: 1_700_000_000_000 },
+      { method: 'pauseAt', ms: 1_700_003_600_000 },
+    ], 1_700_000_000_000);
+    runInContext(script, context);
+    const before = runInContext('Date.now()', context) as number;
+    perf += 250;
+    const after = runInContext('Date.now()', context) as number;
+    expect(before).toBe(1_700_003_600_000);
+    expect(after).toBe(1_700_003_600_000);
   });
 });
 
