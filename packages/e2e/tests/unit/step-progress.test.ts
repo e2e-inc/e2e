@@ -144,20 +144,23 @@ describe('StepRecorder step source', () => {
     const steps = new StepRecorder('attempt', { projectRoot });
     const inner = new TestError('ASSERTION_FAILED', 'wrong text');
     inner.stack = `TestError: wrong text\n${TIMER_FRAME}`;
+    const wrapper = new TestError('ASSERTION_FAILED', 'never passed', { cause: inner });
+    wrapper.stack = `TestError: never passed\n${TIMER_FRAME}`;
     await steps
       .group('outer', async () => {
-        await steps.run('assertion', 'expect.toPass', 'retry', async () => {
-          await steps.group('inner', async () => {
+        // toPass is no step: it fails with an error of its own that wraps what its last try threw.
+        await steps
+          .group('inner', async () => {
             await steps.run('assertion', 'expect.toHaveText', 'status', async () => { throw inner; });
-          });
-        });
+          })
+          .catch(() => { throw wrapper; });
       })
       .catch(() => undefined);
-    const [, toPass, , assertion] = steps.all();
+    const [outer, , assertion] = steps.all();
     expect(assertion?.error?.source).toEqual(assertion?.source);
-    expect(assertion?.source?.line).not.toBe(toPass?.source?.line);
-    expect(toPass?.error?.source).toEqual(assertion?.source);
-    expect(steps.sourceOf(inner)).toEqual(assertion?.source);
+    expect(assertion?.source?.line).not.toBe(outer?.source?.line);
+    expect(outer?.error?.source).toEqual(assertion?.source);
+    expect(steps.sourceOf(wrapper)).toEqual(assertion?.source);
   });
 
   it('reports the line of a made context\'s call that failed inside a call of the test\'s own on that call and on the attempt', async () => {

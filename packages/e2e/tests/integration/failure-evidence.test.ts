@@ -78,6 +78,17 @@ test('fails in a step inside toPass inside a step', async ({ screen }) => {
 });
 `;
 
+/** The test deadline ends the block while it waits to try again, so the failure of line 6 is kept beside the timeout. */
+const CUT_TO_PASS_TEST = `import { test, expect } from 'e2e';
+
+test('times out inside toPass', { timeout: 1000 }, async ({ screen }) => {
+  await screen.navigate('/');
+  await expect(async () => {
+    await expect(screen.getByRole('button', { name: 'Submit' })).toHaveCount(2, { timeout: 100 });
+  }).toPass({ timeout: 10_000, intervals: [10_000] });
+});
+`;
+
 /** Line 5 rejects with a string, which has no stack at all; line 14 fails with an error line 13 already failed with and caught; line 20 makes an error of its own out of the string line 19 rejected with. */
 const CARRIED_LINE_TESTS = `import { test } from 'e2e';
 
@@ -239,6 +250,27 @@ describe('failure evidence', () => {
           // A failed step reports the same line, which is how a report finds the step that ended the attempt.
           expect(attempt.steps.filter((step) => step.api === 'expect.toHaveCount').map((step) => step.error?.source)).toContainEqual(attempt.error?.source);
         }
+      } finally {
+        project.cleanup();
+      }
+    },
+    30_000,
+  );
+
+  it(
+    'names the line of the assertion that failed last in a toPass block the test deadline cut, on the error kept beside the timeout',
+    async () => {
+      const fake = createFakeEngine({ platform: 'web' });
+      const { outcome, project } = await runProject(
+        { 'tests/cut.e2e.mjs': CUT_TO_PASS_TEST },
+        { appUrl: FAKE_APP_URL, config: fakeConfig(fake, { tests: 'tests/**/*.e2e.mjs' }) },
+      );
+      try {
+        assertValidReport(outcome.report);
+        const attempt = reported(outcome, 'times out inside toPass').attempts.at(-1)!;
+        expect(attempt.error?.code).toBe('TEST_TIMEOUT');
+        expect(attempt.secondaryErrors).toMatchObject([{ code: 'ASSERTION_FAILED', source: { file: 'tests/cut.e2e.mjs', line: 6 } }]);
+        expect(attempt.steps.filter((step) => step.api === 'expect.toHaveCount').map((step) => step.error?.source)).toContainEqual(attempt.secondaryErrors[0]?.source);
       } finally {
         project.cleanup();
       }

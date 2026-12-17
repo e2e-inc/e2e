@@ -979,7 +979,7 @@ export class TargetExecutor implements SerialHost {
           assertionTimeout: this.config.assertionTimeout,
           toPass: this.config.toPass,
           recordSecondaryError: (error) => {
-            secondaryErrors.push(serializeError(error, { phase, projectRoot: this.config.projectRoot, redact }));
+            secondaryErrors.push(serializeError(error, { phase, projectRoot: this.config.projectRoot, redact, stepSource: steps.sourceOf(error) }));
           },
           budget,
           soft,
