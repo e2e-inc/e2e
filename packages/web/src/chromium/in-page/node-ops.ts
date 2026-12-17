@@ -728,6 +728,12 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     focus(resetSelection = false) {
       const target = live();
       const wasFocused = holdsFocus(target);
+      // Match Playwright's focusNode: blur any unrelated active element before focusing a contenteditable target or descendant.
+      const prevRoot = target.getRootNode();
+      const prevActive = prevRoot instanceof Document || prevRoot instanceof ShadowRoot ? prevRoot.activeElement : target.ownerDocument.activeElement;
+      if (target instanceof HTMLElement && target.isContentEditable && !wasFocused && prevActive instanceof HTMLElement) {
+        prevActive.blur();
+      }
       // Whether the element took focus at all, even for a moment: an app's focus handler can send it on at once.
       let took = false;
       const onFocus = (): void => {
@@ -786,15 +792,17 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (!SET_VALUE_TYPES.has(type)) return null;
       // As Playwright's fill: the value trimmed, a color in the lower case the input keeps, a range clamped by the input.
       const set = type === 'color' ? value.trim().toLowerCase() : value.trim();
-      if (type === 'range') {
-        if (!/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(set) || !Number.isFinite(Number(set))) return refused;
-      } else {
-        // Tried on a detached input of the same type first: the field would sanitize a malformed value to "" and lose what it held.
-        const probe = element.ownerDocument.createElement('input');
-        probe.type = type;
-        probe.value = set;
-        // A malformed value sanitizes to "" (a color to black); a well-formed one may come back normalized, such as seconds of :00 dropped.
-        if (type === 'color' ? probe.value !== set : set !== '' && probe.value === '') return refused;
+      if (set !== '') {
+        if (type === 'range') {
+          if (!/^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(set) || !Number.isFinite(Number(set))) return refused;
+        } else {
+          // Tried on a detached input of the same type first: the field would sanitize a malformed value to "" and lose what it held.
+          const probe = element.ownerDocument.createElement('input');
+          probe.type = type;
+          probe.value = set;
+          // A malformed value sanitizes to "" (a color to black); a well-formed one may come back normalized, such as seconds of :00 dropped.
+          if (type === 'color' ? probe.value !== set : probe.value === '') return refused;
+        }
       }
       element.focus();
       // A focus handler that rendered a new input leaves this one detached, and no value is set on it.
@@ -1849,10 +1857,16 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         // Validate the native CSS portion through the browser's own parser.
         document.createDocumentFragment().querySelector(replaceScopePseudo(parsed.css));
       }
+      const hasOuterScope = (parsedList: readonly { readonly css: string; readonly pseudos: readonly PwPseudo[] }[]): boolean =>
+        parsedList.some((parsed) =>
+          hasScopePseudo(parsed.css)
+          || parsed.pseudos.some((p) => (p.kind === 'is' || p.kind === 'not' || p.kind === 'light')
+            && split(p.arg, (idx) => (p.arg[idx] === ',' ? 1 : 0)).some((sub) => hasOuterScope(complex(sub.trim()).compounds.map(parseCompound)))),
+        );
       const terminal = compounds.at(-1)!;
       const terminalLight = !light && terminal.css === '*'
         && terminal.pseudos.find((p) => p.kind === 'is' || p.kind === 'light' || p.kind === 'nth-match')?.kind === 'light';
-      return { compounds, combinators: raw.combinators, scoped: hasScopePseudo(trimmedItem), leadingSibling, terminalLight };
+      return { compounds, combinators: raw.combinators, scoped: hasOuterScope(compounds), leadingSibling, terminalLight };
     });
     const scoped = items.some((item) => item.scoped);
     const isElementScope = scope.nodeType === 1;
@@ -1861,7 +1875,11 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     // Playwright climbs from `:scope` through a shadow root's host, which a closed root does not give back: nothing matches there.
     if (scoped && from !== null && from.getRootNode().nodeType === 11 && (from.getRootNode() as ShadowRoot).mode === 'closed') return [];
     const limit = isElementScope ? (scope as Element) : null;
-    const useDocOrder = !light && (items.length > 1 || items.some((item) => item.compounds.some((c) => c.pseudos.some((p) => p.kind === 'is'))));
+    // Only multi-selector lists or standalone `:is()`/`:where()` (no native terminal selector) use composed document order, matching Playwright.
+    const useDocOrder = !light && (items.length > 1 || items.some((item) => {
+      const terminal = item.compounds.at(-1)!;
+      return terminal.css === '*' && terminal.pseudos.some((p) => p.kind === 'is');
+    }));
     const candidates: Element[] = [];
     if (scoped && isElementScope) candidates.push(scope as Element);
     for (const el of light ? shallow(scope) : useDocOrder ? deepDocOrder(scope) : deep(scope)) candidates.push(el);
@@ -2417,17 +2435,22 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             if (childEl.getAttribute('aria-hidden')?.toLowerCase() === 'true') continue;
             if (childStyle.display === 'none' || childStyle.visibility === 'hidden') continue;
           }
-          // A descendant with a non-text widget/live role (such as a status badge) contributes only its explicit label or title.
+          // A descendant with a non-text widget/live/image role (such as a status badge or role="img") contributes only its explicit label or title.
           const childRole = implicitRoleOf(childEl);
-          if (childRole === 'status' || childRole === 'alert' || childRole === 'group' || childRole === 'log' || childRole === 'timer' || childRole === 'marquee') {
+          if (childRole === 'img' || childRole === 'status' || childRole === 'alert' || childRole === 'group' || childRole === 'log' || childRole === 'timer' || childRole === 'marquee') {
             const childLabel = childEl.getAttribute('aria-label') ?? childEl.getAttribute('title');
             const trimmedLabel = childLabel === null ? '' : normalizeText(childLabel);
-            if (trimmedLabel !== '') parts.push(' ', trimmedLabel, ' ');
+            if (trimmedLabel !== '') {
+              const inline = childStyle.display === 'inline';
+              if (!inline) parts.push(' ');
+              parts.push(trimmedLabel);
+              if (!inline) parts.push(' ');
+            }
             continue;
           }
           const sub = rawAccTextOf(childEl, visited, inReference, hiddenAllowed, true);
           if (sub !== '') {
-            const inline = childEl.tagName !== 'BR' && (childStyle.display.startsWith('inline') || childStyle.display === 'contents');
+            const inline = childEl.tagName !== 'BR' && childStyle.display === 'inline';
             if (!inline) parts.push(' ');
             parts.push(sub);
             if (!inline) parts.push(' ');
@@ -2447,7 +2470,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           }
           const sub = rawAccTextOf(owned, visited, inReference, hiddenAllowed, true);
           if (sub !== '') {
-            const inline = owned.tagName !== 'BR' && (ownedStyle.display.startsWith('inline') || ownedStyle.display === 'contents');
+            const inline = owned.tagName !== 'BR' && ownedStyle.display === 'inline';
             if (!inline) parts.push(' ');
             parts.push(sub);
             if (!inline) parts.push(' ');
@@ -2475,17 +2498,25 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       const ariaLabel = el.getAttribute('aria-label');
       if (ariaLabel !== null && ariaLabel.trim() !== '') return normalizeText(ariaLabel);
+      if (el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset')) {
+        if (el.value.trim() !== '') return normalizeText(el.value);
+        if (el.type === 'submit') return 'Submit';
+        if (el.type === 'reset') return 'Reset';
+        const btnTitle = el.getAttribute('title');
+        if (btnTitle !== null && btnTitle.trim() !== '') return normalizeText(btnTitle);
+      }
       const labels = (el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels;
       if (labels && labels.length > 0) {
-        const joined = Array.from(labels).map((label) => accTextOf(label)).filter(Boolean).join(' ');
+        const joined = Array.from(labels).map((label) => normalizeText(rawAccTextOf(label, new Set([el]), false, isAriaHidden(label), false))).filter(Boolean).join(' ');
         if (joined !== '') return joined;
       }
+      if (el instanceof HTMLInputElement && el.type === 'file') return 'Choose File';
       const tag = el.tagName.toLowerCase();
       if (tag === 'fieldset' || tag === 'figure' || tag === 'table') {
         const namingTag = tag === 'fieldset' ? 'legend' : tag === 'figure' ? 'figcaption' : 'caption';
         for (let child = el.firstElementChild; child !== null; child = child.nextElementSibling) {
           if (child.tagName.toLowerCase() === namingTag) {
-            const caption = accTextOf(child);
+            const caption = normalizeText(rawAccTextOf(child, new Set([el]), false, isAriaHidden(child), false));
             if (caption !== '') return caption;
             break;
           }
@@ -2493,11 +2524,6 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       const alt = el.getAttribute('alt');
       if (alt !== null && alt.trim() !== '') return normalizeText(alt);
-      if (el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset')) {
-        if (el.value.trim() !== '') return normalizeText(el.value);
-        if (el.type === 'submit') return 'Submit';
-        if (el.type === 'reset') return 'Reset';
-      }
       if (tag === 'svg') {
         for (let child = el.firstElementChild; child !== null; child = child.nextElementSibling) {
           if (child.tagName.toLowerCase() === 'title') {
