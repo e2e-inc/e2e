@@ -170,6 +170,7 @@ export interface ReadSettings {
 export interface AriaRead {
   readonly role: string | null;
   readonly name: string | null;
+  readonly rawName?: string | null;
   readonly level: number | null;
 }
 
@@ -177,6 +178,11 @@ export interface AriaRead {
 export type PageTextPattern =
   | { readonly kind: 'regexp'; readonly source: string; readonly flags: string; readonly innermost: boolean }
   | { readonly kind: 'string'; readonly value: string; readonly exact: boolean; readonly innermost: boolean };
+
+/** One in-page narrowing step applied to a single selector's matches before building semantic nodes. */
+export type SelectorNarrowStep =
+  | { readonly kind: 'text'; readonly pattern: PageTextPattern; readonly negate: boolean }
+  | { readonly kind: 'index'; readonly index: 'first' | 'last' | number };
 
 /** One document's read, as the page answers it. */
 export interface DocumentRead {
@@ -212,6 +218,7 @@ export interface ReadRequest {
   readonly textPatterns?: readonly PageTextPattern[];
   readonly labelPatterns?: readonly PageTextPattern[];
   readonly valued?: boolean;
+  readonly narrow?: readonly SelectorNarrowStep[];
 }
 
 /**
@@ -221,19 +228,70 @@ export interface ReadRequest {
  * encoded read followed by the element of each listed iframe, whose
  * description names the frame it shows.
  */
-const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatterns, collectValued, labelPatterns) {
+const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatterns, collectValued, labelPatterns, narrow) {
   const readSemantics = ${readSemanticsFunction.toString()};
   const encodeJsonTransfer = ${encodeJsonTransfer.toString()};
   const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
   const queryXPath = ${queryXPath.toString()};
   const REF_KEY = Symbol.for('e2e.observation.ref');
   const registryKey = ${JSON.stringify(REGISTRY_KEY)};
+  const normalizeText = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
+  const domTexts = new Map();
+  const domTextOf = (root) => {
+    let full = domTexts.get(root);
+    if (full !== undefined) return full;
+    full = '';
+    const name = root.nodeName;
+    const head = root.ownerDocument.head;
+    if (name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(root))) {
+      domTexts.set(root, full);
+      return full;
+    }
+    if (name === 'INPUT' && (root.type === 'submit' || root.type === 'button' || root.type === 'reset')) {
+      full = root.value;
+    } else {
+      for (let child = root.firstChild; child !== null; child = child.nextSibling) {
+        if (child.nodeType === 3) full += child.nodeValue || '';
+        else if (child.nodeType === 1) full += domTextOf(child);
+      }
+      if (root.shadowRoot) full += domTextOf(root.shadowRoot);
+    }
+    domTexts.set(root, full);
+    return full;
+  };
+  const compilePageText = (pattern) => {
+    if (pattern.kind === 'regexp') {
+      const re = new RegExp(pattern.source, pattern.flags);
+      return (full) => {
+        re.lastIndex = 0;
+        return re.test(full);
+      };
+    }
+    if (pattern.exact) {
+      const needle = normalizeText(pattern.value);
+      return (full) => normalizeText(full) === needle;
+    }
+    const needle = normalizeText(pattern.value).toLowerCase();
+    return (full) => normalizeText(full).toLowerCase().includes(needle);
+  };
   const matched = Object.create(null);
   const invalid = Object.create(null);
   const keep = new Set();
   for (const selector of selectors) {
     try {
-      const found = querySelectorAllDeep(document, selector, queryXPath);
+      let found = querySelectorAllDeep(document, selector, queryXPath);
+      if (Array.isArray(narrow) && narrow.length > 0 && selectors.length === 1) {
+        for (const step of narrow) {
+          if (step.kind === 'text') {
+            const test = compilePageText(step.pattern);
+            found = found.filter((el) => step.negate ? !test(domTextOf(el)) : test(domTextOf(el)));
+          } else {
+            const pos = step.index === 'first' ? 0 : step.index === 'last' ? found.length - 1 : step.index;
+            const picked = found[pos];
+            found = picked === undefined ? [] : [picked];
+          }
+        }
+      }
       matched[selector] = found;
       for (const element of found) keep.add(element);
     } catch (error) {
@@ -255,45 +313,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   const closedRoots = globalThis[Symbol.for(${JSON.stringify(CLOSED_SHADOW_ROOTS_KEY)})];
   let textMatches;
   if (Array.isArray(textPatterns) && textPatterns.length > 0) {
-    const normalize = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
-    const texts = new Map();
-    const textOf = (root) => {
-      let full = texts.get(root);
-      if (full !== undefined) return full;
-      full = '';
-      const name = root.nodeName;
-      const head = root.ownerDocument.head;
-      if (name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(root))) {
-        texts.set(root, full);
-        return full;
-      }
-      if (name === 'INPUT' && (root.type === 'submit' || root.type === 'button' || root.type === 'reset')) {
-        full = root.value;
-      } else {
-        for (let child = root.firstChild; child !== null; child = child.nextSibling) {
-          if (child.nodeType === 3) full += child.nodeValue || '';
-          else if (child.nodeType === 1) full += textOf(child);
-        }
-        if (root.shadowRoot) full += textOf(root.shadowRoot);
-      }
-      texts.set(root, full);
-      return full;
-    };
-    const tests = textPatterns.map((pattern) => {
-      if (pattern.kind === 'regexp') {
-        const re = new RegExp(pattern.source, pattern.flags);
-        return (full) => {
-          re.lastIndex = 0;
-          return re.test(full);
-        };
-      }
-      if (pattern.exact) {
-        const needle = normalize(pattern.value);
-        return (full) => normalize(full) === needle;
-      }
-      const needle = normalize(pattern.value).toLowerCase();
-      return (full) => normalize(full).toLowerCase().includes(needle);
-    });
+    const tests = textPatterns.map(compilePageText);
     const skipForText = (element) => {
       const name = element.nodeName;
       const head = element.ownerDocument.head;
@@ -305,7 +325,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
         for (const element of root.querySelectorAll('*')) {
           const id = element[REF_KEY];
           if (typeof id === 'string' && listed.has(id)) {
-            const full = textOf(element);
+            const full = domTextOf(element);
             for (let index = 0; index < tests.length; index += 1) {
               if (!textPatterns[index].innermost && tests[index](full)) textMatches[index].push(id);
             }
@@ -336,7 +356,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
             walkText(child);
           }
         }
-        const selfMatches = !skipForText(root) && test(textOf(root));
+        const selfMatches = !skipForText(root) && test(domTextOf(root));
         if (selfMatches && !anyChild) {
           const id = root[REF_KEY];
           if (typeof id === 'string' && listed.has(id)) results.push(id);
@@ -518,6 +538,7 @@ export async function readDocument(page: CdpPage, frameId: string, settings: Rea
     { value: request.textPatterns ?? [] },
     { value: request.valued === true },
     { value: request.labelPatterns ?? [] },
+    { value: request.narrow ?? [] },
   ];
   if (!enterFrames) {
     const { value } = await page.callFunction(frameId, PAGE_READ, args);
@@ -584,6 +605,8 @@ export interface Walk {
   readonly valued?: boolean;
   /** Per-depth selectors and filters, for a pure `frame` chain. */
   readonly steps?: readonly WalkStep[];
+  /** In-page narrowing steps for a pure single-selector chain on the main frame. */
+  readonly narrow?: readonly SelectorNarrowStep[];
   /** Absolute time (epoch ms) by which the whole walk must be done. */
   readonly deadline: number;
   readonly signal: AbortSignal;
@@ -595,6 +618,8 @@ export interface Walked {
   readonly nodeCount: number;
   /** Nodes on screen are missing: a node cap, a depth limit, or an on-site frame that could not be read. */
   readonly truncated: boolean;
+  /** True specifically when the read hit its node-count budget (retrying will not help). */
+  readonly truncatedByLimit: boolean;
   /** The main document's read, for its location, title, viewport, and scroll. */
   readonly main: DocumentRead;
   /** Where the main document was when it was read. */
@@ -691,6 +716,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
       ...(walk.textPatterns === undefined ? {} : { textPatterns: walk.textPatterns }),
       ...(walk.labelPatterns === undefined ? {} : { labelPatterns: walk.labelPatterns }),
       ...(walk.valued === undefined ? {} : { valued: walk.valued }),
+      ...(framePath.length === 0 && walk.narrow !== undefined ? { narrow: walk.narrow } : {}),
     }),
     until - Date.now(),
     walk.signal,
@@ -744,6 +770,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
   const frameDocuments = new Map<string, string>();
   let nodeCount = nodes.length;
   let truncated = read.truncated;
+  let truncatedByLimit = read.truncated;
   const children = new Map<number, FrameChild>();
   for (let index = 0; index < nodes.length; index += 1) {
     const raw = nodes[index]!;
@@ -758,6 +785,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     if (walk.mode === 'tree' && !isOnSiteFrame(childFrame.url, settings.site)) continue;
     if (framePath.length >= MAX_FRAME_DEPTH || budget - nodeCount <= 0 || Date.now() >= walk.deadline) {
       truncated = true;
+      if (budget - nodeCount <= 0) truncatedByLimit = true;
       continue;
     }
     let inner: Walked;
@@ -780,6 +808,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     for (const [id, root] of inner.shadowOrder) shadowOrder.set(id, root);
     nodeCount += inner.nodeCount;
     truncated ||= inner.truncated;
+    truncatedByLimit ||= inner.truncatedByLimit;
     // A frame under aria-hidden is out of the accessibility tree with everything in it.
     for (const id of raw.ariaHidden === true ? inner.documentOf.keys() : inner.ariaHidden) ariaHidden.add(id);
     for (const id of inner.mixed) mixed.add(id);
@@ -804,6 +833,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     tree: assembleTree(nodes, ids, framePath, children),
     nodeCount,
     truncated,
+    truncatedByLimit,
     main: read,
     location,
     selected,

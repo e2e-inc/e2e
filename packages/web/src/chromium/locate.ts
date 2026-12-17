@@ -21,7 +21,7 @@ import { REGISTRY_KEY } from '@e2e-dev/dom';
 import { stale, unsupported } from './errors.ts';
 import { querySelectorAllDeep, queryXPath } from './in-page/node-ops.ts';
 import type { CdpPage } from './page.ts';
-import { readDocument, readThroughNavigation, ROOT_NODE_ID, walkFrames, type CdpRefRegistry, type PageTextPattern, type ReadSettings, type RefHome, type WalkStep } from './read.ts';
+import { readDocument, readThroughNavigation, ROOT_NODE_ID, walkFrames, type CdpRefRegistry, type PageTextPattern, type ReadSettings, type RefHome, type SelectorNarrowStep, type WalkStep } from './read.ts';
 
 /** The most elements one locate reads, across its documents. */
 const MAX_LOCATE_NODES = 50_000;
@@ -218,7 +218,7 @@ const CANDIDATE_SCOPED_QUERY = `function (ids, selectors) {
 
 /** Whether a selector inside `filter({ has / hasNot })` or `within` depends on each candidate element as its scope. */
 function needsCandidateScope(selector: string): boolean {
-  if (selector.includes(':scope') || selector.includes('>>') || selector.includes(':nth-match(')) return true;
+  if (selector.includes(':scope') || selector.includes('>>') || selector.includes(':nth-match(') || /:(?:left-of|right-of|above|below|near)\(/i.test(selector)) return true;
   // Every XPath expression is rewritten relative to the scope element when scoped (`queryXPath`), so it always depends on its candidate.
   const trimmed = selector.trim();
   if (/^(?:xpath=|\/\/|\.\.|(?:\(\/))/i.test(trimmed) || /^\.(?:\.|\/|$)/.test(trimmed)) return true;
@@ -458,6 +458,58 @@ function compilePlaceholderMatcher(pattern: TextPattern): (raw: string) => boole
   return (raw) => re.test(raw);
 }
 
+/** Normalizes browser accessible-name whitespace and strips zero-width / soft-hyphen characters, matching Playwright. */
+function normalizeWebRoleName(raw: string): string {
+  return raw.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
+}
+
+/** Matches a role query's `name` per the web contract: raw RegExp, or glyph-tolerant Unicode `u`/`iu` string match on the browser's normalized accessible name. */
+function compileWebRoleNameMatcher(pattern: TextPattern): (raw: string) => boolean {
+  if (pattern.kind === 'regexp') {
+    const re = new RegExp(pattern.source, pattern.flags);
+    return (raw) => {
+      re.lastIndex = 0;
+      return re.test(normalizeWebRoleName(raw));
+    };
+  }
+  const gap = '[\\s\\p{Co}]';
+  const body = pattern.value
+    .trim()
+    .split(/\s+/u)
+    .map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
+    .join(`${gap}+`);
+  const re = pattern.exact
+    ? new RegExp(body === '' ? `^${gap}*$` : `^${gap}*${body}${gap}*$`, 'u')
+    : new RegExp(body, 'iu');
+  return (raw) => re.test(normalizeWebRoleName(raw));
+}
+
+/** Extracts an in-page narrowing plan for a pure main-frame selector wrapped in text filters and/or positional indexes. */
+function selectorNarrowPlan(expression: LocatorExpression): { readonly selector: string; readonly steps: readonly SelectorNarrowStep[] } | undefined {
+  const reversed: SelectorNarrowStep[] = [];
+  let current: LocatorExpression = expression;
+  for (;;) {
+    if (current.kind === 'index') {
+      reversed.push({ kind: 'index', index: current.index });
+      current = current.source;
+      continue;
+    }
+    if (current.kind === 'filter' && current.has === undefined && current.hasNot === undefined) {
+      if (current.hasNotText !== undefined) reversed.push({ kind: 'text', pattern: pagePattern(current.hasNotText, false, false), negate: true });
+      if (current.hasText !== undefined) reversed.push({ kind: 'text', pattern: pagePattern(current.hasText, false, false), negate: false });
+      current = current.source;
+      continue;
+    }
+    if (current.kind === 'custom') {
+      const node = webNode(current);
+      if (node.kind === 'selector' && node.scope === undefined && reversed.length > 0) {
+        return { selector: node.selector, steps: reversed.toReversed() };
+      }
+    }
+    return undefined;
+  }
+}
+
 /** Matches a raw `testId` attribute per the web contract: exact raw equality for strings, raw test for RegExp. */
 function compileTestIdMatcher(pattern: TextPattern): (raw: string) => boolean {
   if (pattern.kind === 'regexp') {
@@ -501,8 +553,9 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
   validateWebExpression(expression);
   const framed = hasFrame(expression);
   if (framed) framesAlong(expression);
+  const narrowPlan = framed ? undefined : selectorNarrowPlan(expression);
   const scopedSelector = hasScopedSelector(expression);
-  const patterns = textPatternsOf(expression);
+  const patterns = narrowPlan === undefined ? textPatternsOf(expression) : new Map<string, PageTextPattern>();
   const patternEntries = [...patterns.entries()];
   const labelPatterns = labelPatternsOf(expression);
   const labelPatternEntries = [...labelPatterns.entries()];
@@ -528,6 +581,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
         ...(labelPatternEntries.length === 0 ? {} : { labelPatterns: labelPatternEntries.map(([, pattern]) => pattern) }),
         ...(displayValueQueried ? { valued: true } : {}),
         ...(steps === undefined ? {} : { steps }),
+        ...(narrowPlan === undefined ? {} : { narrow: narrowPlan.steps }),
         deadline,
         signal,
       },
@@ -845,8 +899,26 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
             return markOf(nested ? collected : locatorOrder(collected), document);
           }
           const roots = part.query.kind === 'role' ? roleDocumentRoots(document, baseRoots) : baseRoots;
+          const roleNameMatcher = part.query.kind === 'role' && part.query.name !== undefined
+            ? compileWebRoleNameMatcher(part.query.name)
+            : undefined;
+          const rolePart = roleNameMatcher !== undefined
+            ? (() => {
+              const { name: _name, ...withoutName } = part.query;
+              return { ...part, query: withoutName };
+            })()
+            : part;
+          const filterRoleName = (nodes: readonly SemanticNode[]): SemanticNode[] => {
+            if (roleNameMatcher === undefined) return [...nodes];
+            return nodes.filter((node) => {
+              const aria = read.ariaReads.get(node.ref.id);
+              const raw = aria !== undefined ? (aria.rawName !== undefined ? aria.rawName : aria.name) : node.name;
+              return roleNameMatcher(raw ?? '');
+            });
+          };
           const restoreOriginal = (nodes: readonly SemanticNode[]): SemanticNode[] => {
-            const restored = part.query.kind === 'role' && roleQueried ? nodes.map((node) => byId.get(node.ref.id) ?? node) : [...nodes];
+            const matchedRole = filterRoleName(nodes);
+            const restored = part.query.kind === 'role' && roleQueried ? matchedRole.map((node) => byId.get(node.ref.id) ?? node) : matchedRole;
             return part.query.kind === 'displayValue' && displayValueQueried ? restored.filter((node) => valuedIds.has(node.ref.id)) : restored;
           };
           if (within !== undefined && read.shadowOrder.size > 0) {
@@ -854,7 +926,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
             const seen = new Set<string>();
             const ordered: SemanticNode[] = [];
             for (const each of scopes) {
-              const oneScope = { ...part, scope: markOf([each], document) };
+              const oneScope = { ...rolePart, scope: markOf([each], document) };
               const found = restoreOriginal(resolveExpression(oneScope, roots, resolveOptions(document)));
               for (const node of locatorOrder(found)) {
                 if (seen.has(node.ref.id)) continue;
@@ -864,7 +936,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
             }
             return markOf(ordered, document);
           }
-          const query = within === undefined ? part : { ...part, scope: within };
+          const query = within === undefined ? rolePart : { ...rolePart, scope: within };
           const found = restoreOriginal(resolveExpression(query, roots, resolveOptions(document)));
           return markOf(nested ? found : locatorOrder(found), document);
         }
@@ -998,8 +1070,22 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
                 }
                 if (expr.query.kind === 'role') {
                   const roleSub = roleById.get(subRoot.ref.id) ?? subRoot;
-                  const raw = resolveExpression(expr, roleSub.children ?? [], resolveOptions(inside));
-                  const restored = roleQueried ? raw.map((node) => byId.get(node.ref.id) ?? node) : raw;
+                  const roleNameMatcher = expr.query.name !== undefined ? compileWebRoleNameMatcher(expr.query.name) : undefined;
+                  const roleExpr = roleNameMatcher !== undefined
+                    ? (() => {
+                      const { name: _name, ...withoutName } = expr.query;
+                      return { ...expr, query: withoutName };
+                    })()
+                    : expr;
+                  const raw = resolveExpression(roleExpr, roleSub.children ?? [], resolveOptions(inside));
+                  const matchedRole = roleNameMatcher === undefined
+                    ? raw
+                    : raw.filter((node) => {
+                      const aria = read.ariaReads.get(node.ref.id);
+                      const rawName = aria !== undefined ? (aria.rawName !== undefined ? aria.rawName : aria.name) : node.name;
+                      return roleNameMatcher(rawName ?? '');
+                    });
+                  const restored = roleQueried ? matchedRole.map((node) => byId.get(node.ref.id) ?? node) : matchedRole;
                   return locatorOrder(restored);
                 }
                 const raw = resolveExpression(expr, subRoot.children ?? [], resolveOptions(inside));
@@ -1102,20 +1188,26 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
     };
     let resolved: LocatorExpression;
     const hasFilter = allParts(expression).some((part) => part.kind === 'filter' && (part.has !== undefined || part.hasNot !== undefined));
-    const hasWebRawQuery = allParts(expression).some((part) => part.kind === 'query' && (part.query.kind === 'placeholder' || part.query.kind === 'testId'));
-    const rewrote = framed || scopedSelector || roleQueried || displayValueQueried || hasWebRawQuery || read.shadowOrder.size > 0 || patterns.size > 0 || labelPatterns.size > 0 || hasFilter;
+    const hasWebRawQuery = allParts(expression).some((part) =>
+      part.kind === 'query' && (part.query.kind === 'placeholder' || part.query.kind === 'testId' || (part.query.kind === 'role' && part.query.name !== undefined)),
+    );
+    const rewrote = narrowPlan === undefined && (framed || scopedSelector || roleQueried || displayValueQueried || hasWebRawQuery || read.shadowOrder.size > 0 || patterns.size > 0 || labelPatterns.size > 0 || hasFilter);
     try {
-      resolved = rewrote ? await rewrite(expression, main) : expression;
+      resolved = narrowPlan !== undefined ? selectorNode(narrowPlan.selector) : rewrote ? await rewrite(expression, main) : expression;
     } catch (cause) {
       // A frame chain reads only each depth's selector, so a broken inner selector would hide behind a frame that is not there yet.
       if (steps !== undefined && cause instanceof EngineError && (cause.code === 'FRAME_NOT_FOUND' || cause.code === 'FRAME_AMBIGUOUS')) await validateSelectors(page, settings, registry, steps);
       throw cause;
     }
     const rawMatched = resolveExpression(resolved, [read.tree], resolveOptions(documentIn(resolved) ?? main));
-    const matched = rewrote ? rawMatched : locatorOrder(rawMatched);
-    // A read cut short can leave a match out, so neither no match nor the last of several nor a single one is what the page holds: the locator reads again until its deadline.
+    const matched = rewrote || narrowPlan !== undefined ? rawMatched : locatorOrder(rawMatched);
+    // A node-cap truncation cannot recover by retrying; fail fast with the limit instead of timing out after 30 s.
+    if (read.truncatedByLimit) {
+      throw new EngineError('ENGINE_FAILURE', `the locator matched more than ${MAX_LOCATE_NODES} elements; narrow the query to fewer than ${MAX_LOCATE_NODES} candidates`, { retryable: false });
+    }
+    // A read cut short by a frame changing under the read can recover on retry.
     if (read.truncated) {
-      throw stale(`the page was read only in part (more than ${MAX_LOCATE_NODES} elements, or a frame that changed under the read), so its matches may not be all of them`);
+      throw stale(`the page was read only in part (a frame changed under the read), so its matches may not be all of them`);
     }
     if (options.store === false) {
       return { nodes: [], homes: matched.map((node) => (node.ref.id === ROOT_NODE_ID ? registry.lookup(node.ref) : read.homes.get(node.ref.id))) };

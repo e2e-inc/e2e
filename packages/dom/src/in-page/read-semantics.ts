@@ -14,7 +14,7 @@ import type { AllCandidateFilter, FrameInset, RawNodeData, RawObservation, RawOb
  * reads with, for an engine whose role queries answer from the read.
  */
 interface AriaRead {
-  ariaRead?: { role: string | null; name: string | null; level: number | null };
+  ariaRead?: { role: string | null; name: string | null; rawName?: string | null; level: number | null };
 }
 
 /**
@@ -2258,25 +2258,34 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (isEditingHost(el)) {
         const role = ariaRoleOf(el);
         if (role !== node.role) {
+          const raw = role === null ? null : nameAs(el, role, true);
+          const name = reportedName(el, raw);
           node.ariaRead = {
             role,
-            name: role === null ? null : reportedName(el, nameAs(el, role, true)),
+            name,
+            ...(raw !== name ? { rawName: raw } : {}),
             level: role === null ? null : levelOf(el, el.tagName.toLowerCase(), role),
           };
           return;
         }
       }
+      if (node.role === null) return;
       // Observation trees name `listitem`, `status`, and `alert` from their text content and skip hidden associated `<label>` elements;
-      // W3C accname and Playwright role queries follow the opposite rule for both.
+      // W3C accname and Playwright role queries follow the opposite rule for both, and match against the raw unstripped accessible name.
       if (
-        node.role !== null
-        && (
-          (NAME_FROM_CONTENT_ROLES.has(node.role) && !ACCNAME_CONTENT_ROLES.has(node.role))
-          || associatedLabels(el).some(isReferenceHidden)
-        )
+        (NAME_FROM_CONTENT_ROLES.has(node.role) && !ACCNAME_CONTENT_ROLES.has(node.role))
+        || associatedLabels(el).some(isReferenceHidden)
       ) {
-        const accname = reportedName(el, nameAs(el, node.role, true));
-        if (accname !== node.name) node.ariaRead = { role: node.role, name: accname, level: node.level };
+        const raw = nameAs(el, node.role, true);
+        const name = reportedName(el, raw);
+        if (name !== node.name || raw !== name) {
+          node.ariaRead = { role: node.role, name, ...(raw !== name ? { rawName: raw } : {}), level: node.level };
+        }
+        return;
+      }
+      const raw = accessibleName(el);
+      if (raw !== node.name) {
+        node.ariaRead = { role: node.role, name: node.name, rawName: raw, level: node.level };
       }
     };
     if (filter !== undefined) {
