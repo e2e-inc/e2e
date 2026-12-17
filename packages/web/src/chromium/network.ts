@@ -15,7 +15,6 @@ import { parseContinue, parseFulfill, requireNoArguments, type ContinueDecision,
 import { routeMethodMatches, routePatternsEqual, toRoutePattern, toWaitPattern, type NormalizedRoutePattern } from '../route-pattern.ts';
 import { message, type BackgroundHandlers } from '../support.ts';
 import { ProtocolError, type Session } from './cdp/connection.ts';
-import { markUserCallbackError } from './errors.ts';
 
 interface Settings {
   readonly resolveUrl: (url: string) => string;
@@ -278,11 +277,10 @@ async function waitFor<T>(
       const candidate = make(signal);
       if (typeof wanted !== 'function') return resolve(candidate);
       // Pass through the predicate's exact rejection, including thrown non-Errors.
-      const rejectUser = (cause: unknown): void => reject(markUserCallbackError(cause));
       try {
-        void Promise.resolve(wanted(candidate.view)).then((accept) => { if (accept) resolve(candidate); }, rejectUser);
+        void Promise.resolve(wanted(candidate.view)).then((accept) => { if (accept) resolve(candidate); }, reject);
       } catch (cause) {
-        rejectUser(cause);
+        reject(cause);
       }
     };
     listeners.add(listener);

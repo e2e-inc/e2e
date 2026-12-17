@@ -39,19 +39,6 @@ export class PageScriptError extends Error {
   }
 }
 
-const userCallbackErrors = new WeakSet<object>();
-
-/** Marks an error thrown by user callback code so engine error translators never misclassify it by message, while preserving the exact thrown value. */
-export function markUserCallbackError(cause: unknown): unknown {
-  if (typeof cause === 'object' && cause !== null) userCallbackErrors.add(cause);
-  return cause;
-}
-
-/** Whether `cause` originated from user callback code rather than the CDP transport or engine. */
-export function isUserCallbackError(cause: unknown): boolean {
-  return typeof cause === 'object' && cause !== null && userCallbackErrors.has(cause);
-}
-
 /** Protocol and page texts that mean the node, or the document it was in, is gone. */
 const GONE = /No node found|Could not find node|Node is detached|no longer in the document|No node with given id|Cannot find object with id|Could not find object with given id|Node is not an element|does not belong to the document|frame was detached|Node with given id does not belong/i;
 

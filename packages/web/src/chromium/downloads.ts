@@ -11,7 +11,6 @@ import { callTimedOut } from '../operation-budget.ts';
 import type { LeaseDownloads } from '../provider.ts';
 import { message, sanitizeFilename } from '../support.ts';
 import type { Connection } from './cdp/connection.ts';
-import { markUserCallbackError } from './errors.ts';
 
 interface Settings {
   readonly dir: string;
@@ -143,7 +142,7 @@ export class CdpDownloadManager {
       } catch (cause) {
         triggerFailure = { cause };
         wait.triggerFailure = triggerFailure;
-        throw markUserCallbackError(cause);
+        throw cause;
       }
       triggerMs = Date.now() - start;
       await raceAbort(completed, signal, 'download');

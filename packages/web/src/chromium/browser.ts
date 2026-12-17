@@ -28,19 +28,41 @@ import { patternLabel, toRoutePattern } from '../route-pattern.ts';
 import { ProtocolError } from './cdp/connection.ts';
 import { clearCookies, getCookies, setCookies } from './cookies.ts';
 import type { DownloadWait } from './downloads.ts';
-import { isDisconnectedError, isUserCallbackError, translateCdpError } from './errors.ts';
+import { isDisconnectedError, translateCdpError } from './errors.ts';
 import type { ChromiumSurface } from './surface.ts';
 
 type Options = { timeout?: number } | undefined;
 type Pattern = string | RegExp | RouteMatcher;
 
 /**
+ * Carries any value thrown by user callback code (including primitives such as
+ * `"Target closed"`) across `surface.guard`'s translation boundary so engine
+ * translators never misclassify it by message and the caller receives the
+ * exact thrown value.
+ */
+class UserCallbackError {
+  constructor(readonly value: unknown) {}
+}
+
+/** Wraps a user callback so its sync throws and async rejections cross `surface.guard` as `UserCallbackError`. */
+function wrapUserCallback<Args extends unknown[], Result>(fn: (...args: Args) => Result | Promise<Result>): (...args: Args) => Promise<Result> {
+  return async (...args) => {
+    try {
+      return await fn(...args);
+    } catch (cause) {
+      throw new UserCallbackError(cause);
+    }
+  };
+}
+
+/**
  * The translation of a wait or a download: a failure of the browser is the
  * engine's, and anything else (what a test's predicate or trigger threw) is
- * thrown as it was, so an `expect` keeps `ASSERTION_FAILED`.
+ * thrown as it was, so an `expect` keeps `ASSERTION_FAILED` and primitive
+ * throws such as `"Target closed"` are never misclassified as disconnects.
  */
 function keepTestFailures(cause: unknown, label: string): Error {
-  if (isUserCallbackError(cause)) throw cause;
+  if (cause instanceof UserCallbackError) throw cause.value;
   if (cause instanceof ProtocolError || isE2EError(cause) || isDisconnectedError(cause)) return translateCdpError(cause, label);
   throw cause;
 }
@@ -71,10 +93,11 @@ export function createChromiumBrowser(surface: ChromiumSurface, step: EngineStep
   const downloads = async (call: EngineCall, trigger: () => Promise<void>, count: number, api: 'context.waitForDownload' | 'context.waitForDownloads', options: { timeout?: number; count?: number } | undefined) => {
     const wait: DownloadWait = {};
     try {
-      return await surface.guard(call, 'download', (current) => surface.downloads().collectDownloads(trigger, count, api, current, options, wait), keepTestFailures, 'test-code');
+      return await surface.guard(call, 'download', (current) => surface.downloads().collectDownloads(wrapUserCallback(trigger), count, api, current, options, wait), keepTestFailures, 'test-code');
     } catch (cause) {
       // A call budget that runs out around the wait still names the downloads it saw.
-      const fromTrigger = wait.triggerFailure !== undefined && Object.is(cause, wait.triggerFailure.cause);
+      const triggerCause = wait.triggerFailure?.cause instanceof UserCallbackError ? wait.triggerFailure.cause.value : wait.triggerFailure?.cause;
+      const fromTrigger = wait.triggerFailure !== undefined && Object.is(cause, triggerCause);
       throw !fromTrigger && wait.timedOut !== undefined && callTimedOut(call) ? wait.timedOut() : cause;
     }
   };
@@ -99,14 +122,16 @@ export function createChromiumBrowser(surface: ChromiumSurface, step: EngineStep
       { name: 'context.waitForResponse', label: (pattern) => patternLabel(pattern), timeout: (_pattern, options) => timeoutOption(options) },
       (call, pattern, options) => {
         rejectUnknownOptions('context.waitForResponse', options, ['timeout']);
-        return surface.guard(call, 'waitForResponse', (current) => surface.network().waitForResponse(pattern, options, current), keepTestFailures);
+        const wrapped = typeof pattern === 'function' ? wrapUserCallback(pattern) : pattern;
+        return surface.guard(call, 'waitForResponse', (current) => surface.network().waitForResponse(wrapped, options, current), keepTestFailures);
       },
     ),
     waitForRequest: step<[pattern: Pattern | ((request: WebRequest) => boolean | Promise<boolean>), options?: Options], WebRequest>(
       { name: 'context.waitForRequest', label: (pattern) => patternLabel(pattern), timeout: (_pattern, options) => timeoutOption(options) },
       (call, pattern, options) => {
         rejectUnknownOptions('context.waitForRequest', options, ['timeout']);
-        return surface.guard(call, 'waitForRequest', (current) => surface.network().waitForRequest(pattern, options, current), keepTestFailures);
+        const wrapped = typeof pattern === 'function' ? wrapUserCallback(pattern) : pattern;
+        return surface.guard(call, 'waitForRequest', (current) => surface.network().waitForRequest(wrapped, options, current), keepTestFailures);
       },
     ),
     cookies: step({ name: 'context.cookies', label: cookieUrlsLabel }, (call, urls?: string | readonly string[]) => {
