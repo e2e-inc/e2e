@@ -389,20 +389,20 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
         for (const token of labelledBy.trim().split(/\\s+/)) {
           const target = byId.getElementById(token);
           if (target !== null) {
-            const text = normalizeLabel(labelTextOf(target));
-            if (text !== '') parts.push(text);
+            const raw = labelTextOf(target);
+            if (normalizeLabel(raw) !== '') parts.push(raw);
           }
         }
         if (parts.length > 0) return parts;
       }
       const ariaLabel = element.getAttribute('aria-label');
-      if (ariaLabel !== null && ariaLabel.trim() !== '') return [normalizeLabel(ariaLabel)];
+      if (ariaLabel !== null && ariaLabel.trim() !== '') return [ariaLabel];
       const associated = element.labels;
       if (associated && associated.length > 0) {
         const out = [];
         for (const label of associated) {
-          const text = normalizeLabel(labelTextOf(label));
-          if (text !== '') out.push(text);
+          const raw = labelTextOf(label);
+          if (normalizeLabel(raw) !== '') out.push(raw);
         }
         if (out.length > 0) return out;
       }
@@ -466,34 +466,40 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       adopt(root);
     }
     if (rootOf.size !== 0) {
-      const ranks = new Map();
-      const closedOver = new Map();
-      const walk = (above, closed) => {
+      const isClosed = (root) => root.mode === 'closed' || closedRoots?.get(root.host) === root;
+      const sortRoots = (above) => {
         const roots = hosted.get(above);
-        if (roots === undefined) return;
-        roots.sort((a, b) => (a.host.compareDocumentPosition(b.host) & 4 ? -1 : 1));
-        for (const root of roots) {
-          const within = closed ?? (root.mode === 'closed' || closedRoots?.get(root.host) === root ? root : undefined);
-          if (within === undefined) ranks.set(root, ranks.size + 1);
-          else closedOver.set(root, within);
-          walk(root, within);
+        if (roots === undefined) return [];
+        return roots.slice().sort((a, b) => (a.host.compareDocumentPosition(b.host) & 4 ? -1 : 1));
+      };
+      // Collect every closed shadow root in host document order (DFS), matching Playwright's closedRootsUnder.
+      const closedList = [];
+      const collectClosed = (above) => {
+        for (const root of sortRoots(above)) {
+          if (isClosed(root)) closedList.push(root);
+          collectClosed(root);
         }
       };
-      walk(document, undefined);
-      const open = ranks.size;
-      const ordinals = new Map();
+      collectClosed(document);
+      // Rank open roots under document first, then each closed root followed by its own nested open roots.
+      const ranks = new Map();
+      const rankOpen = (above) => {
+        for (const root of sortRoots(above)) {
+          if (isClosed(root)) continue;
+          ranks.set(root, ranks.size + 1);
+          rankOpen(root);
+        }
+      };
+      rankOpen(document);
+      for (const closed of closedList) {
+        ranks.set(closed, ranks.size + 1);
+        rankOpen(closed);
+      }
       for (const id of read.ids) {
         const root = rootOf.get(id);
         if (root === undefined) continue;
         const rank = ranks.get(root);
-        if (rank !== undefined) {
-          order[id] = rank;
-          continue;
-        }
-        const within = closedOver.get(root);
-        if (within === undefined) continue;
-        if (!ordinals.has(within)) ordinals.set(within, ordinals.size + 1);
-        order[id] = open + ordinals.get(within);
+        if (rank !== undefined) order[id] = rank;
       }
     }
   }
