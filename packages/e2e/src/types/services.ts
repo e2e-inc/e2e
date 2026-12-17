@@ -28,7 +28,9 @@ export type ServiceStartContext<Needs = {}> = {
 /**
  * A dependency of the app under test (like an email API, an OAuth provider,
  * or a database) started before the app commands and stopped at the end of
- * the run. One instance is shared across all workers.
+ * the run. One instance is shared across all workers. `needs` is required
+ * when `Needs` always holds a service, so a copy of the service, like
+ * `{ ...seed }`, keeps it.
  */
 export type Service<Value extends object = object, AutoStart extends boolean = true, Needs extends ServiceNeeds = {}> = {
   /**
@@ -38,12 +40,6 @@ export type Service<Value extends object = object, AutoStart extends boolean = t
    * `needs` see its value. Other targets read `undefined`.
    */
   autoStart?: AutoStart;
-  /**
-   * The services this service uses, keyed by the names they have in
-   * `services`. They start before this service, even with
-   * `autoStart: false`, and stop after it. `start` gets their values.
-   */
-  needs?: Needs;
   /**
    * Milliseconds the service gets to yield (default 60000). When the timeout
    * passes, the service's signal aborts and startup fails with
@@ -61,6 +57,16 @@ export type Service<Value extends object = object, AutoStart extends boolean = t
    * it.
    */
   start(context: ServiceStartContext<Needs>): AsyncGenerator<Value, void, undefined>;
+} & ({} extends Needs ? NeedsProperty<Needs> : Required<NeedsProperty<Needs>>);
+
+/** The `needs` of a `Service`. */
+type NeedsProperty<Needs> = {
+  /**
+   * The services this service uses, keyed by the names they have in
+   * `services`. They start before this service, even with
+   * `autoStart: false`, and stop after it. `start` gets their values.
+   */
+  needs?: Needs;
 };
 
 /** Configured services, keyed by name. An `undefined` entry starts nothing. */

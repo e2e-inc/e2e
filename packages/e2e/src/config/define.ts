@@ -32,7 +32,11 @@ export function defineConfig<
   const Needs extends readonly unknown[] = readonly unknown[],
 >(
   config: { readonly [Key in keyof Config]: Key extends 'targets' ? (readonly unknown[] extends Needs ? Config[Key] : unknown) : Config[Key] } &
-    { readonly services?: Services & NoInfer<CheckedServices<Services>> } &
+    // TypeScript types the parameters of a `start` written in `services`
+    // while `Services` is still its default, `{}`, so `ServiceMap` types
+    // them: `services` holds any service, each possibly `undefined`.
+    // `defineService` types them from the service's `needs`.
+    { readonly services?: Services & NoInfer<CheckedServices<Services>> & ServiceMap } &
     { readonly [Key in Exclude<keyof Config, keyof E2EConfig>]: never } &
     { readonly targets: { readonly [Index in keyof Needs]: CheckedTarget<Needs[Index], Services> } } &
     { readonly agents?: CheckedAgents<NoInfer<ServiceValues<Services, Needs[number]>>> } &
@@ -54,7 +58,7 @@ export function defineConfig<
   Services extends ServiceMap = {},
 >(
   config: { readonly [Key in keyof Config]: Key extends 'targets' ? unknown : Config[Key] } &
-    { readonly services?: Services & NoInfer<CheckedServices<Services>> } &
+    { readonly services?: Services & NoInfer<CheckedServices<Services>> & ServiceMap } &
     { readonly [Key in Exclude<keyof Config, keyof E2EConfig>]: never } &
     { readonly targets: readonly CheckedTarget<{ readonly [Name in NeededName]?: Service<object, boolean> }, Services, ServiceValues<Services>>[] } &
     { readonly agents?: CheckedAgents<NoInfer<ServiceValues<Services>>> } &
@@ -82,11 +86,15 @@ type UnknownTargetKey<Config> = Config extends { readonly targets: readonly (inf
  * `Values`, the services it sees. Each key of `needs` must be a service the
  * config always defines, and its value must fit that service. That the value
  * is the same object `services` has is checked when the runner loads the
- * config.
+ * config. TypeScript infers `Needs` as `unknown` for a target in a list a
+ * condition picks, like `ci ? [shop] : [blog]`, so that target's `needs` is
+ * checked against the services the config always defines.
  */
 type CheckedTarget<Needs, Services, Values = ServiceValues<Services, Needs>> = Omit<Target, 'app' | 'needs'> & {
   app?: CheckedApp<NoInfer<Values>>;
-  readonly needs?: Needs & ServiceNeeds & NoInfer<DefinedNeeds<Needs, Services>>;
+  readonly needs?: unknown extends Needs
+    ? { readonly [Name in keyof Services as undefined extends Services[Name] ? never : Name]?: Services[Name] }
+    : Needs & ServiceNeeds & NoInfer<DefinedNeeds<Needs, Services>>;
 };
 
 /**
@@ -170,9 +178,6 @@ export function defineService<Value extends object, AutoStart extends boolean | 
     // object of services when `Needs` is given as a type argument.
     { readonly autoStart?: AutoStart } &
     { readonly needs?: Needs & ServiceNeeds & NoInfer<PresentNeeds<Needs>> } &
-    // `needs` may be left out only when `Needs` names no service `start` is
-    // sure to read, which a type argument can.
-    NoInfer<{} extends NeedsOf<Needs> ? unknown : { readonly needs: unknown }> &
     // A function rather than `Service`'s method, so its parameter is
     // compared one way: a `start` that reads a service `needs` doesn't list,
     // such as another service's `start`, is refused.

@@ -240,6 +240,29 @@ defineConfig({
   targets: [{ engine: web() }],
 });
 
+// A copy of a service keeps its needs, the start of an entry written in
+// services gets its context, and a target in a list a condition picks is
+// checked against the services the config always defines.
+defineService({ ...reader });
+defineService({ ...reader, shutdownTimeout: 1000 });
+defineConfig({
+  services: {
+    backend,
+    written: {
+      needs: { backend },
+      async *start({ services, signal }) {
+        yield { aborted: signal.aborted, ready: services.backend !== undefined };
+      },
+    },
+  },
+  targets: [{ engine: web() }],
+});
+defineConfig({
+  services: { backend },
+  // @ts-expect-error the config defines no payments service
+  targets: ci ? [{ name: 'shop', engine: web(), needs: { payments } }] : [{ name: 'blog', engine: web() }],
+});
+
 defineConfig({
   // @ts-expect-error a permission state is grant, deny, or reset
   targets: [{ engine: web(), app: { url: 'http://localhost:3000', permissions: ci ? { geolocation: 'granted' } : {} } }],

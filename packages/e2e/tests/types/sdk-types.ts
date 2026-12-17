@@ -2413,6 +2413,34 @@ defineConfig({
   targets: [{ engine: paneEngine }],
 });
 defineConfig({ services: { mailbox, backend, copied: { needs: { backend, mailbox }, start: seed.start } }, targets: [{ engine: paneEngine }] });
+// A copy of a service keeps its needs, with other options or without, and a
+// service typed with needs must have them.
+defineService({ ...seed }) satisfies Service<{ user: { id: number } }, false, { backend: typeof backend; mailbox: typeof mailbox }>;
+defineService({ ...seed, shutdownTimeout: 1000 });
+// @ts-expect-error needs is missing
+({ autoStart: false, start: seed.start }) satisfies typeof seed;
+// The start of an entry written in services gets its signal, and services
+// that may hold any service, since only defineService types them from needs.
+defineConfig({
+  services: {
+    backend,
+    written: {
+      needs: { backend },
+      async *start({ services, signal }) {
+        signal satisfies AbortSignal;
+        // @ts-expect-error backend may be undefined in an entry written in services
+        void services.backend.url;
+        yield {};
+      },
+    },
+    unneeded: {
+      async *start({ signal }) {
+        yield { aborted: signal.aborted };
+      },
+    },
+  },
+  targets: [{ engine: paneEngine }],
+});
 
 // A service defined in services, or in a map that satisfies ServiceMap,
 // starts on its own like any other without autoStart.
@@ -2648,6 +2676,13 @@ defineConfig({
   // @ts-expect-error the config defines no service named mailbox
   targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }, blogTarget] : [blogTarget],
 });
+// The same holds for one target on each branch, where only one sets needs.
+defineConfig({
+  services: { payments },
+  // @ts-expect-error the config defines no service named mailbox
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }] : [blogTarget],
+});
+defineConfig({ services: { payments }, targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { payments } }] : [blogTarget] });
 
 // An app whose env reads a service is checked against each target that uses it.
 const paymentsApp = {
