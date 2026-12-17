@@ -67,6 +67,8 @@ describe('the app log', () => {
     ]);
   });
 
+  // FIXME: The name "HTTP Error" can be read only from V8's preview of the error. This sometimes fails with an empty
+  // name, likely because an error thrown while the app opens can come without a preview (ENG-1907).
   it('keeps an error\'s full name separate from its message even when the name is not an identifier', async () => {
     await using context = await launchPage("class Blocked extends Error {\n  name = 'HTTP Error';\n}\nsetTimeout(() => {\n  throw new Blocked('blocked: by policy');\n});");
     await context.app.open();

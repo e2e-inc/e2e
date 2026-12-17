@@ -37,6 +37,11 @@ export const SHOWN_MS = 1000;
  * The options of an action the test expects to be refused. A refusal waits
  * out its timeout, retrying, and fails with the last reason it saw. On a busy
  * machine a shorter one can run out before the window is read at all.
+ *
+ * FIXME: The readiness poll and the action's own timer end at the same
+ * deadline. On a slow machine the timer can win, and the refusal fails with
+ * a bare "timed out" and no reason. A longer timeout moves both deadlines,
+ * so it does not help (ENG-1906).
  */
 export const REFUSAL_WAIT = { timeout: 3_000 };
 

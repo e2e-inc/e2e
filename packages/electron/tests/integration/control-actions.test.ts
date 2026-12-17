@@ -98,6 +98,8 @@ describe('controls', () => {
     await expect(screen.getByRole('textbox', { name: 'Name' })).toBeFocused();
   });
 
+  // FIXME: This sometimes fails on a slow machine with a bare "fill timed out" and no "read-only" reason. The readiness
+  // poll and the call's own timer end at the same deadline, and the timer can win (ENG-1906, see REFUSAL_WAIT).
   it('refuses to fill a read-only input or an element that is not a text field', async () => {
     await using context = await launchApp(oneWindow(`<title>Page</title><input readonly aria-label="Code" value="A1"><p data-testid="plain">Plain</p>`));
     await context.app.open();
