@@ -2494,6 +2494,24 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           walkText(element);
         }
       }
+      const testIdMatchers = new Map<AllCandidateFilter, (raw: string) => boolean>();
+      const collectTestIdMatchers = (current: AllCandidateFilter): void => {
+        if (current.kind === 'testId' && current.pattern !== undefined) {
+          const { pattern } = current;
+          if (pattern.kind === 'string') {
+            testIdMatchers.set(current, (raw) => raw === pattern.value);
+          } else {
+            const re = new RegExp(pattern.source, pattern.flags);
+            testIdMatchers.set(current, (raw) => {
+              re.lastIndex = 0;
+              return re.test(raw);
+            });
+          }
+        } else if (current.kind === 'any') {
+          for (const sub of current.filters) collectTestIdMatchers(sub);
+        }
+      };
+      collectTestIdMatchers(filter);
       const matchesSingle = (current: AllCandidateFilter, el: Element, tag: string, listed: boolean): boolean => {
         switch (current.kind) {
           case 'role': {
@@ -2512,8 +2530,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
               labelledByElementsOf(el) !== null ||
               ((el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels?.length ?? 0) > 0
             );
-          case 'testId':
-            return hasAttribute.call(el, options.testIdAttribute);
+          case 'testId': {
+            const raw = el.getAttribute(options.testIdAttribute);
+            if (raw === null) return false;
+            const matcher = testIdMatchers.get(current);
+            return matcher === undefined ? true : matcher(raw);
+          }
           case 'placeholder':
             return hasAttribute.call(el, 'placeholder');
           case 'displayValue':

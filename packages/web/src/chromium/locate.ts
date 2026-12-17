@@ -314,7 +314,13 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
             add({ kind: 'label' });
             return true;
           case 'testId':
-            add({ kind: 'testId' });
+            add({
+              kind: 'testId',
+              pattern:
+                part.query.value.kind === 'regexp'
+                  ? { kind: 'regexp', source: part.query.value.source, flags: part.query.value.flags }
+                  : { kind: 'string', value: part.query.value.value, exact: true },
+            });
             return true;
           case 'placeholder':
             add({ kind: 'placeholder' });
@@ -1208,7 +1214,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
     const matched = rewrote || narrowPlan !== undefined ? rawMatched : locatorOrder(rawMatched);
     // A node-cap truncation cannot recover by retrying; fail fast with the limit instead of timing out after 30 s.
     if (read.truncatedByLimit) {
-      throw new EngineError('ENGINE_FAILURE', `the locator matched more than ${MAX_LOCATE_NODES} elements; narrow the query to fewer than ${MAX_LOCATE_NODES} candidates`, { retryable: false });
+      throw new EngineError('ENGINE_FAILURE', `the locator matched more than ${MAX_LOCATE_NODES} elements; narrow the query to at most ${MAX_LOCATE_NODES} candidates`, { retryable: false });
     }
     // A read cut short by a frame changing under the read can recover on retry.
     if (read.truncated) {

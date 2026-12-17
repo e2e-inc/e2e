@@ -735,4 +735,26 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     const rawMatched = await handle.locate({ kind: 'custom', type: 'selector', value: 'role=button[name="Ref"]' }, op);
     expect(rawMatched.map((node) => node.testId)).toEqual(['btn']);
   });
+
+  it('filters testId candidates by value in-page past 50000 elements and fails broad queries with at most 50000', async () => {
+    const tab = await testPage(handle);
+    await tab.setContent('<div id="root"></div>');
+    await tab.evaluate(() => {
+      const root = document.getElementById('root')!;
+      const frag = document.createDocumentFragment();
+      for (let i = 0; i < 50_001; i += 1) {
+        const span = document.createElement('span');
+        span.setAttribute('data-testid', `r${i}`);
+        frag.appendChild(span);
+      }
+      root.appendChild(frag);
+    });
+    const exact = await handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'string', value: 'r1234', exact: true } } }, op);
+    expect(exact.map((node) => node.testId)).toEqual(['r1234']);
+    const regex = await handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'regexp', source: '^r1234$', flags: '' } } }, op);
+    expect(regex.map((node) => node.testId)).toEqual(['r1234']);
+    await expect(
+      handle.locate({ kind: 'query', query: { kind: 'testId', value: { kind: 'regexp', source: '^r', flags: '' } } }, op),
+    ).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('at most 50000 candidates') });
+  });
 });

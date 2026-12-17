@@ -136,7 +136,7 @@ export type TextFilterPattern =
 export type AllCandidateFilter =
   | { readonly kind: 'role'; readonly role: string }
   | { readonly kind: 'label' }
-  | { readonly kind: 'testId' }
+  | { readonly kind: 'testId'; readonly pattern?: TextFilterPattern }
   | { readonly kind: 'placeholder' }
   | { readonly kind: 'displayValue' }
   | { readonly kind: 'text'; readonly pattern: TextFilterPattern }
