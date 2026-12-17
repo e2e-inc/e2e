@@ -1109,7 +1109,7 @@ export class ActionDispatcher {
       } catch (cause) {
         const engineError = asEngineError(cause);
         if (engineError?.code !== 'NODE_STALE' || !engineError.retryable) throw cause;
-        const relocated = relocations < MAX_STALE_RELOCATIONS ? await this.feed.relocate(node) : undefined;
+        const relocated = relocations < MAX_STALE_RELOCATIONS ? await this.feed.relocate(node, placement) : undefined;
         if (relocated === undefined) {
           throw new AgentError('LOCATOR_NOT_FOUND', 'the target node left the screen before the action reached it', {
             cause,

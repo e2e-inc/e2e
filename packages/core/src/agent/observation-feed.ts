@@ -14,7 +14,8 @@ import { TestError } from '../internal/errors.ts';
 import { checkObservedLocation } from '../internal/urls.ts';
 import { takesText } from '../internal/roles.ts';
 import type { StepAgentDetails, VisionDegradation } from '../run/steps.ts';
-import { describeTarget } from './actions.ts';
+import type { TraceTargetDescriptor } from '../cache/trace.ts';
+import { describeTarget, withinKey, type Placement } from './actions.ts';
 import type { StepEvidence } from './derived.ts';
 import { AgentError } from './error.ts';
 import type { ExecutorObservation, ExecutorObserveOptions, ExecutorTarget } from './executor.ts';
@@ -286,9 +287,19 @@ export class ObservationFeed {
    * through the queued observe: this runs inside a queued action body, and a
    * queued observation would wait on its own caller.
    */
-  async relocate(stale: RedactedNode): Promise<{ node: RedactedNode; observation: SemanticAgentObservation } | undefined> {
-    const descriptor = describeTarget(stale);
-    if (descriptor === undefined) return undefined;
+  async relocate(
+    stale: RedactedNode,
+    placement?: Placement,
+  ): Promise<{ node: RedactedNode; observation: SemanticAgentObservation } | undefined> {
+    const base = describeTarget(stale);
+    if (base === undefined) return undefined;
+    const descriptor: TraceTargetDescriptor = {
+      ...base,
+      ...(placement?.within === undefined ? {} : { within: withinKey(placement.within) }),
+      ...(placement?.position === undefined ? {} : { position: placement.position }),
+      ...(placement?.twinsWithoutTestId === undefined ? {} : { twinsWithoutTestId: placement.twinsWithoutTestId }),
+      ...(placement?.countedOnEarlierLook === undefined ? {} : { countedOnEarlierLook: placement.countedOnEarlierLook }),
+    };
     this.accounting.checkpoint();
     const observation = await instrumentPhase(
       this.runtime,
