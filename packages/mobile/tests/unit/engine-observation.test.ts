@@ -937,11 +937,11 @@ describe('Android coordinates', () => {
     }
   });
 
-  it('withholds screenshots with a secure field under coordinates: px while no capture reported the screen, as the image may be rotated', async () => {
+  it('masks a secure field at its own pixels with coordinates: px when no capture reported the screen bounds, at a pixel scale of 1', async () => {
     const h = harness({ platform: 'android', coordinates: 'px' });
-    screenshotOf(h, 2400, 1080);
+    screenshotOf(h, 1080, 2400);
     await openHandle(h);
-    // Captures with no screen bounds: a portrait dialog, taken before the screen turned.
+    // Captures with no screen bounds: a dialog, so its nodes span less than the screen.
     h.fake.respond('capture.snapshot', () => ({
       nodes: [
         { ref: 'e1', index: 0, depth: 0, type: 'android.widget.FrameLayout', rect: { x: 100, y: 100, width: 900, height: 800 } },
@@ -949,12 +949,18 @@ describe('Android coordinates', () => {
       ],
       appBundleId: ANDROID_APP_PACKAGE,
     }));
-    await h.handle.observe!({}, operation());
 
-    await expect(h.handle.artifacts!.screenshot({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     const snapshot = await h.handle.observe!({ pixels: true }, operation());
-    expect(snapshot.pixels).toBeUndefined();
-    expect(snapshot.maskedRegionCount).toBe(0);
+    const written = decodePng(new Uint8Array(await (await h.handle.artifacts!.screenshot({}, operation())).arrayBuffer()));
+
+    expect(snapshot.maskedRegionCount).toBe(1);
+    expect(snapshot.pixels!.scale).toBe(1);
+    for (const image of [decodePng(snapshot.pixels!.data), written]) {
+      expect(pixelAt(image, 200, 300)).toEqual([0, 0, 0]);
+      expect(pixelAt(image, 799, 399)).toEqual([0, 0, 0]);
+      expect(pixelAt(image, 500, 290)).toEqual([255, 255, 255]);
+      expect(pixelAt(image, 500, 410)).toEqual([255, 255, 255]);
+    }
   });
 
   it('masks a secure field against the reported screen when a later capture with no screen bounds has nodes a pixel narrower', async () => {

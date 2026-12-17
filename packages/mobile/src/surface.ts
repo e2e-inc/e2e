@@ -1633,8 +1633,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * replaces only a size the session read off nodes too and that one rotated,
    * or a reported one turned a quarter, and the known one stands for it
    * otherwise. `reported` is whether agent-device reported the screen, which
-   * masking a screenshot needs: nodes may not span the window, and the same
-   * extent read twice proves no more than once.
+   * masking a screenshot in dp needs: nodes may not span the window, and the
+   * same extent read twice proves no more than once.
    */
   private learnScreen(read: ViewportSize | undefined, reported: boolean): { screen: ViewportSize | undefined; reported: boolean } {
     const before = this.knownViewport;
@@ -2690,13 +2690,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /**
    * How `redactSecure` places secure bounds on a screenshot: as they are on
    * Android under `coordinates: 'px'`, at the capture's density under dp,
-   * and by the image's width over `viewport`'s otherwise. On Android the
-   * image is checked against the capture's screen only when agent-device
-   * reported it, and withheld otherwise (see `learnScreen`).
+   * and by the image's width over `viewport`'s otherwise. Under
+   * `coordinates: 'px'` the image is checked against the capture's screen,
+   * reported or read off its nodes. Under dp it is checked against the
+   * screen only when agent-device reported it, and withheld otherwise (see
+   * `learnScreen`).
    */
   private maskScale(projected: ProjectedScreen, viewport: ViewportSize | undefined): PointScale {
+    if (this.options.coordinates === 'px') return { physical: projected.screen };
     const screen = projected.screenReported ? projected.screen : undefined;
-    if (this.options.coordinates === 'px') return { physical: screen };
     if (projected.density === undefined) return { pointWidth: viewport?.width };
     return { density: projected.density, screen };
   }
