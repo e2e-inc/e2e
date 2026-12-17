@@ -202,6 +202,11 @@ describe('URL globs', () => {
     expect(matches('http{,s}://localhost:3000/a/../b', 'https://localhost:3000/b')).toBe(true);
   });
 
+  it('keeps an explicit port before a query when the scheme is a glob', () => {
+    expect(matches('http{,s}://example.com:80?q=*', 'https://example.com:80/?q=1')).toBe(true);
+    expect(matches('http{,s}://example.com:80?q=*', 'https://example.com/?q=1')).toBe(false);
+  });
+
   it('tests a RegExp against the full URL', () => {
     expect(matches(/\/orders\/\d+$/, 'http://localhost:3000/orders/7')).toBe(true);
     expect(matches(/api\/\w+$/, 'http://x.test/api/flags')).toBe(true);

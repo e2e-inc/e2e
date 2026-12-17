@@ -190,20 +190,19 @@ function resolveUrlGlob(glob: string, base: () => string): string {
     return placeholder;
   };
   const relative = segments.map((segment, index) => {
-    if (segment === '.' || segment === '..' || segment === '') return segment;
     if (index === 0 && inSchemePlace(segment)) return segment;
-    if (!/[*?{}\\]/.test(segment)) {
-      if (index === authority) return segment;
-      // A delimiter in an earlier alternative does not determine the actual
-      // component of a literal in this segment. Preserve its spelling.
-      return segment.replace(COMPONENT_PUNCTUATION, hold);
-    }
-    // The query or fragment is held behind its own `?` or `#`, so the URL parser still sees where the path ends
-    // and a later `..` stays in the query or fragment instead of eating a path segment.
+    // Leave a literal host or dot segment visible to the URL parser even
+    // when the query or fragment that follows it contains a wildcard.
     const end = segment.search(/[?#]/);
-    if (end === -1) return hold(segment);
-    const delimiter = segment[end]!;
-    return hold(segment.slice(0, end)) + delimiter + hold(segment.slice(end + 1));
+    const prefix = end === -1 ? segment : segment.slice(0, end);
+    const suffix = end === -1 ? '' : segment[end]! + hold(segment.slice(end + 1));
+    if (/[*{}\\]/.test(prefix)) return hold(prefix) + suffix;
+    // The temporary http: scheme would strip port 80 even for an HTTPS match.
+    if (schemeGlob !== undefined && end !== -1 && /:\d+$/.test(prefix)) return hold(prefix) + suffix;
+    if (index === authority) return prefix + suffix;
+    // A delimiter in an earlier alternative does not determine the actual
+    // component of a literal in this segment. Preserve its spelling.
+    return prefix.replace(COMPONENT_PUNCTUATION, hold) + suffix;
   }).join('/');
   const url = URL.parse(relative, baseHref);
   if (url === null) return glob;
