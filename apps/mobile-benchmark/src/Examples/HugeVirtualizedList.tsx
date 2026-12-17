@@ -25,6 +25,8 @@ function rowLabel(row: number): string {
  */
 export default function HugeVirtualizedList() {
   const [found, setFound] = useState(false);
+  const [lastPressed, setLastPressed] = useState<number | null>(null);
+  const [presses, setPresses] = useState(0);
 
   if (found) {
     return (
@@ -37,38 +39,54 @@ export default function HugeVirtualizedList() {
   }
 
   return (
-    <FlatList
-      testID="huge-list"
-      data={rows}
-      keyExtractor={(item) => String(item)}
-      getItemLayout={(_, index) => ({
-        length: ROW_HEIGHT,
-        offset: ROW_HEIGHT * index,
-        index,
-      })}
-      ListHeaderComponent={
-        <Text style={styles.hint}>
-          All {TOTAL_ROWS} rows are loaded. Scroll to {rowLabel(TARGET_ROW)} and tap it.
-        </Text>
-      }
-      renderItem={({ item }) => (
-        <TouchableOpacity
-          testID={`row-${item}`}
-          style={styles.row}
-          onPress={() => {
-            if (item === TARGET_ROW) {
-              setFound(true);
-            }
-          }}
-        >
-          <Text style={styles.rowText}>{rowLabel(item)}</Text>
-        </TouchableOpacity>
-      )}
-    />
+    <View style={styles.screen}>
+      <View style={styles.pressFeedback}>
+        <Text testID="scroll-tap-last-pressed">Pressed: {lastPressed === null ? "none" : `row-${lastPressed}`}</Text>
+        <Text testID="scroll-tap-press-count">Presses: {presses}</Text>
+      </View>
+      <FlatList
+        testID="huge-list"
+        data={rows}
+        keyExtractor={(item) => String(item)}
+        getItemLayout={(_, index) => ({
+          length: ROW_HEIGHT,
+          offset: ROW_HEIGHT * index,
+          index,
+        })}
+        ListHeaderComponent={
+          <Text style={styles.hint}>
+            All {TOTAL_ROWS} rows are loaded. Scroll to {rowLabel(TARGET_ROW)} and tap it.
+          </Text>
+        }
+        renderItem={({ item }) => (
+          <TouchableOpacity
+            testID={`row-${item}`}
+            style={styles.row}
+            onPress={() => {
+              if (item === TARGET_ROW) {
+                setFound(true);
+              } else {
+                setLastPressed(item);
+                setPresses((count) => count + 1);
+              }
+            }}
+          >
+            <Text style={styles.rowText}>{rowLabel(item)}</Text>
+          </TouchableOpacity>
+        )}
+      />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
+  screen: { flex: 1 },
+  pressFeedback: {
+    height: 56,
+    justifyContent: "center",
+    paddingHorizontal: 8,
+    backgroundColor: "#fff",
+  },
   hint: {
     padding: 16,
     fontSize: 13,

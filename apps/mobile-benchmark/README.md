@@ -198,3 +198,12 @@ demo backend.
    alone can finish it. If the case is about degraded accessibility, hide or
    merge the tree on purpose and skip test ids: that is the point.
 4. If it came from a real app, describe the surface, not the company.
+
+## Scroll-and-tap regression (#3165)
+
+`tests/scroll-and-tap.e2e.ts` visits ten far-apart rows in both directions
+on iOS, based on [the public reproduction](https://github.com/mdjastrzebski/e2e-repro-gliding-tap).
+A fixed header outside the list shows which row received `onPress` and the
+press count. Every row must be found and pressed without an added settling
+wait or a second tap. This complements the one-way row-512 test and keeps
+its success path unchanged.
