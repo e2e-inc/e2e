@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { STATUS_CODES } from 'node:http';
-import path from 'node:path';
+import { mimeTypeForPath } from './mime.ts';
 import {
   EngineError, raceAbort, rejectUnknownOptions, TestError, timeoutOption, waitDeadline, withTimeout,
   type EngineCall, type EngineStepFactory, type WebResponse,
@@ -74,23 +74,6 @@ interface Candidate<T> {
 }
 
 type Listener<T> = (request: WebRequest, make: (signal: AbortSignal) => Candidate<T>) => void;
-
-const MIME: Record<string, string> = {
-  '.html': 'text/html', '.htm': 'text/html', '.xhtml': 'application/xhtml+xml', '.xml': 'application/xml',
-  '.txt': 'text/plain', '.csv': 'text/csv', '.ics': 'text/calendar', '.md': 'text/markdown', '.css': 'text/css',
-  '.js': 'text/javascript', '.mjs': 'text/javascript', '.cjs': 'text/javascript', '.wasm': 'application/wasm',
-  '.json': 'application/json', '.map': 'application/json', '.webmanifest': 'application/manifest+json',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.gif': 'image/gif',
-  '.ico': 'image/x-icon', '.webp': 'image/webp', '.avif': 'image/avif', '.bmp': 'image/bmp', '.tiff': 'image/tiff', '.tif': 'image/tiff',
-  '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.otf': 'font/otf', '.eot': 'application/vnd.ms-fontobject',
-  '.mp4': 'video/mp4', '.webm': 'video/webm', '.ogv': 'video/ogg', '.mov': 'video/quicktime', '.vtt': 'text/vtt',
-  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.m4a': 'audio/mp4', '.flac': 'audio/flac',
-  '.pdf': 'application/pdf', '.zip': 'application/zip', '.gz': 'application/gzip', '.tar': 'application/x-tar',
-  '.doc': 'application/msword', '.xls': 'application/vnd.ms-excel', '.ppt': 'application/vnd.ms-powerpoint',
-  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-};
 
 /** Decodes complete base64 `postDataEntries` with UTF-8 replacement (matching Playwright) or falls back to inline `postData`. */
 function postDataOf(request: Protocol.Network.Request): string | undefined {
@@ -253,7 +236,7 @@ async function fulfill(session: Session, requestId: string, interception: Interc
     headers['access-control-allow-credentials'] ??= 'true';
   }
   const type = decision.contentType ?? (json !== undefined ? 'application/json'
-    : file !== undefined ? MIME[path.extname(file).toLowerCase()] ?? 'application/octet-stream' : undefined);
+    : file !== undefined ? mimeTypeForPath(file) ?? 'application/octet-stream' : undefined);
   if (type !== undefined) headers['content-type'] = type;
   if (bytes.length) headers['content-length'] ??= String(bytes.length);
   // Chromium can discard the body before Network.getResponseBody, e.g. for a rejected stylesheet.

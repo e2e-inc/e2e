@@ -9,6 +9,7 @@
 import { statSync } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { mimeTypeForPath } from './mime.ts';
 import {
   CallBudget,
   EngineError,
@@ -57,17 +58,6 @@ const WHEEL_SHARE: Readonly<Record<Momentum, number>> = { none: 0.5, slow: 0.75,
 const MIN_JUMP_MS = 50;
 /** The most bytes one upload carries to a browser on another machine: they cross the protocol in one message. */
 const MAX_REMOTE_UPLOAD_BYTES = 50 * 1024 * 1024;
-/** The type a browser gives a chosen file by its extension, for the ones an app is likely to check; any other file has none. */
-const UPLOAD_TYPES: Readonly<Record<string, string>> = {
-  '.txt': 'text/plain', '.csv': 'text/csv', '.html': 'text/html', '.htm': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.md': 'text/markdown',
-  '.json': 'application/json', '.xml': 'text/xml', '.pdf': 'application/pdf', '.zip': 'application/zip', '.gz': 'application/gzip',
-  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif', '.svg': 'image/svg+xml', '.bmp': 'image/bmp', '.ico': 'image/x-icon',
-  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
-  '.doc': 'application/msword', '.xls': 'application/vnd.ms-excel', '.ppt': 'application/vnd.ms-powerpoint',
-  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-};
 
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
 
@@ -434,7 +424,7 @@ async function readForRemote(upload: Upload & { readonly kind: 'paths' }): Promi
     // The file can have grown since it was sized.
     bytes += content.byteLength;
     if (bytes > MAX_REMOTE_UPLOAD_BYTES) throw tooLarge();
-    carried.push({ name: path.basename(file), mimeType: UPLOAD_TYPES[path.extname(file).toLowerCase()] ?? '', base64: content.toString('base64') });
+    carried.push({ name: path.basename(file), mimeType: mimeTypeForPath(file) ?? '', base64: content.toString('base64') });
   }
   return { ...upload, carried };
 }
