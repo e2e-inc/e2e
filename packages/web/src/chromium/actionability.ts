@@ -173,10 +173,10 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
  * to. Stale when it does not, so the node is located and waited for again
  * before anything is pressed.
  */
-export async function confirmUnderPointer(target: NodeTarget, found: ActionableTarget): Promise<void> {
+export async function confirmUnderPointer(target: NodeTarget, found: ActionableTarget, enabled = true): Promise<void> {
   // A node that left its document fails the read as a stale one.
   if (target.frameId === target.page.mainFrame) {
-    const pressable = await target.page.checkPressable(target.frameId, target.registryId, found.point.x, found.point.y);
+    const pressable = await target.page.checkPressable(target.frameId, target.registryId, found.point.x, found.point.y, enabled);
     if (!pressable.ok) throw stale(`the element moved, was covered, or stopped taking the action as the pointer reached it: ${pressable.reason}`);
     return;
   }
@@ -185,13 +185,8 @@ export async function confirmUnderPointer(target: NodeTarget, found: ActionableT
   if (!placed.hit || now.x !== found.point.x || now.y !== found.point.y) throw stale('the frame the element is in moved or was covered as the pointer reached it');
   const localX = found.local.x + (found.point.x - placed.point.x);
   const localY = found.local.y + (found.point.y - placed.point.y);
-  const pressable = await target.page.checkPressable(target.frameId, target.registryId, localX, localY);
+  const pressable = await target.page.checkPressable(target.frameId, target.registryId, localX, localY, enabled);
   if (!pressable.ok) throw stale(`the element moved, was covered, or stopped taking the action as the pointer reached it: ${pressable.reason}`);
-}
-
-/** The point `actionableTarget` finds. */
-export async function actionablePoint(target: NodeTarget, enabled: boolean): Promise<ViewportPoint> {
-  return (await actionableTarget(target, enabled)).point;
 }
 
 /**

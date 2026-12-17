@@ -32,7 +32,7 @@ import {
   type ScrollDirection,
   type ViewportPoint,
 } from '@e2e-dev/core/engine';
-import { actionablePoint, actionableTarget, confirmUnderPointer, op, requireEditableFocus, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
+import { actionableTarget, confirmUnderPointer, op, requireEditableFocus, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
 import type { MouseButton } from './cdp/input.ts';
 import { classifyCdpActionError, classifyCdpInputError, isStaleProtocolError, lostFocus, notActionable, stale } from './errors.ts';
 import { nextFrame } from './in-page/node-ops.ts';
@@ -141,7 +141,11 @@ function act(step: Step, action: LocatorAction): Promise<void> {
     case 'multiTap':
       return tap(step, action);
     case 'hover':
-      return actionablePoint(step, false).then((point) => step.budget.send(() => step.page.mouse.move(point.x, point.y)));
+      return actionableTarget(step, false).then(async (target) => {
+        step.budget.check();
+        await step.page.mouse.move(target.point.x, target.point.y, gesture(step.budget));
+        await confirmUnderPointer(step, target, false);
+      });
     case 'longPress':
       return longPressNode(step, action.durationMs);
     case 'focus':

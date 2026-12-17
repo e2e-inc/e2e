@@ -63,12 +63,15 @@ const CALL_REGISTRY_OP = `function (id, op, args) {
   if (!element?.isConnected) throw new Error('Node is detached: it is no longer in the document');
   return this(element, op, args);
 }`;
-/** `checkEnabled` then `hitTest` on a reader id, in one call: the page runs nothing between the two. */
-const CALL_PRESSABLE = `function (id, x, y) {
+/** Optional `checkEnabled` then `hitTest` on a reader id, in one call: the page runs nothing between the two. */
+const CALL_PRESSABLE = `function (id, x, y, checkEnabled) {
   const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
   if (!element?.isConnected) throw new Error('Node is detached: it is no longer in the document');
-  const enabled = this(element, 'checkEnabled', [true]);
-  return enabled.ok ? this(element, 'hitTest', [x, y]) : enabled;
+  if (checkEnabled) {
+    const enabled = this(element, 'checkEnabled', [true]);
+    if (!enabled.ok) return enabled;
+  }
+  return this(element, 'hitTest', [x, y]);
 }`;
 
 /** Follows a label to its associated control and returns a reader id for that control, or null when unchanged. */
@@ -895,17 +898,17 @@ export class CdpPage {
   }
 
   /**
-   * Whether a press at a point of the node's document reaches the node and
-   * the node takes it: enabled, visible, and the topmost thing there, read
-   * in one call so the two answers are of the same moment.
+   * Whether a pointer action at a point of the node's document reaches the node
+   * (and, when `enabled` is true, whether the node is enabled), read in one
+   * call so the two answers are of the same moment.
    */
-  async checkPressable(frameId: string, registryId: string, x: number, y: number): Promise<Readiness> {
+  async checkPressable(frameId: string, registryId: string, x: number, y: number, enabled = true): Promise<Readiness> {
     const frame = this.live(frameId);
     const contextId = await this.mainWorld(frameId);
     const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
       objectId: await this.installed(frame, contextId, NODE_OP_SOURCE),
       functionDeclaration: CALL_PRESSABLE,
-      arguments: [{ value: registryId }, { value: x }, { value: y }],
+      arguments: [{ value: registryId }, { value: x }, { value: y }, { value: enabled }],
       returnByValue: true,
     });
     if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));

@@ -892,4 +892,41 @@ describe('CdpPage regressions on real Chromium', () => {
       await own.close();
     }
   });
+
+  it('hover throws NODE_STALE when parent hover shifts the target out from under the pointer and succeeds on retry, and allows disabled targets', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `document.body.innerHTML = \`
+          <style>
+            #row { display: flex; justify-content: flex-end; width: 240px; }
+            #reveal { display: none; width: 120px; height: 40px; }
+            #row:hover #reveal { display: inline-block; }
+            #target { width: 80px; height: 40px; }
+          </style>
+          <div id="row">
+            <button id="target">Target</button>
+            <button id="reveal">Reveal</button>
+          </div>
+          <button id="off" disabled style="width:80px;height:40px">Disabled</button>
+        \``,
+      );
+      const reg = new CdpRefRegistry();
+      const targetRef = (await locate(own, selectorNode('#target'), { registry: reg, settings: { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true }, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
+      const before = await own.evaluateMainWorld<{ x: number; y: number }>(own.mainFrame, `(() => { const r = document.querySelector('#target').getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+      await expect(performOnNode(own, reg, targetRef, { kind: 'hover' }, call())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+      // The first move revealed #reveal under the original point, pushing #target left.
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.elementFromPoint(${before.x}, ${before.y})?.id`)).toBe('reveal');
+      // On retry while the row is hovered, hover moves to the shifted box and lands on #target.
+      await performOnNode(own, reg, targetRef, { kind: 'hover' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#target').matches(':hover')`)).toBe(true);
+
+      const disabledRef = (await locate(own, selectorNode('#off'), { registry: reg, settings: { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true }, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
+      await performOnNode(own, reg, disabledRef, { kind: 'hover' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#off').matches(':hover')`)).toBe(true);
+    } finally {
+      await own.close();
+    }
+  });
 });
