@@ -335,19 +335,26 @@ const PLATFORM_FONTS: Readonly<Record<'linux' | 'mac' | 'win', FontFamilies>> = 
   },
 };
 
-const headlessFonts = new WeakMap<Connection, Promise<FontFamilies | undefined>>();
+interface BrowserPlatformInfo {
+  readonly fonts: FontFamilies | undefined;
+  readonly isMac: boolean;
+}
 
-/** The fonts a page of a headless browser sets, by the platform its user agent names; undefined for a headed browser, which has its own. */
-function fontsFor(connection: Connection): Promise<FontFamilies | undefined> {
-  let fonts = headlessFonts.get(connection);
-  if (fonts === undefined) {
-    fonts = connection.root.send('Browser.getVersion').then(({ userAgent }) => {
-      if (!userAgent.includes('HeadlessChrome')) return undefined;
-      return PLATFORM_FONTS[userAgent.includes('Windows') ? 'win' : userAgent.includes('Macintosh') ? 'mac' : 'linux'];
-    }, () => undefined);
-    headlessFonts.set(connection, fonts);
+const browserPlatformInfo = new WeakMap<Connection, Promise<BrowserPlatformInfo>>();
+
+/** Headless default fonts and browser OS derived once per connection from `Browser.getVersion`. */
+function browserInfoFor(connection: Connection): Promise<BrowserPlatformInfo> {
+  let info = browserPlatformInfo.get(connection);
+  if (info === undefined) {
+    info = connection.root.send('Browser.getVersion').then(({ userAgent }) => ({
+      fonts: userAgent.includes('HeadlessChrome')
+        ? PLATFORM_FONTS[userAgent.includes('Windows') ? 'win' : userAgent.includes('Macintosh') ? 'mac' : 'linux']
+        : undefined,
+      isMac: userAgent.includes('Macintosh'),
+    }), () => ({ fonts: undefined, isMac: process.platform === 'darwin' }));
+    browserPlatformInfo.set(connection, info);
   }
-  return fonts;
+  return info;
 }
 
 let objectGroups = 0;
@@ -505,13 +512,13 @@ export class CdpPage {
   private readonly failedSessions = new WeakSet<Session>();
   private frameChangeCount = 0;
 
-  private constructor(options: CdpPageOptions, session: Session) {
+  private constructor(options: CdpPageOptions, session: Session, browserIsMac: boolean) {
     this.connection = options.connection;
     this.targetId = options.targetId;
     this.browserContextId = options.browserContextId;
     this.session = session;
     this.held = options.held ?? new HeldInput();
-    this.keyboard = new Keyboard(session, this.held);
+    this.keyboard = new Keyboard(session, this.held, browserIsMac);
     this.mouse = new Mouse(session, this.keyboard, this.held);
     this.mainFrameId = options.targetId;
     this.initScripts = [...(options.initScripts ?? [])];
@@ -536,8 +543,13 @@ export class CdpPage {
    */
   static async attach(options: CdpPageOptions): Promise<CdpPage> {
     const { connection } = options;
-    const sessionId = options.sessionId ?? (await connection.root.send('Target.attachToTarget', { targetId: options.targetId, flatten: true })).sessionId;
-    const page = new CdpPage(options, connection.session(sessionId));
+    const [{ isMac }, sessionId] = await Promise.all([
+      browserInfoFor(connection),
+      options.sessionId === undefined
+        ? connection.root.send('Target.attachToTarget', { targetId: options.targetId, flatten: true }).then((res) => res.sessionId)
+        : Promise.resolve(options.sessionId),
+    ]);
+    const page = new CdpPage(options, connection.session(sessionId), isMac);
     page.watchRoot();
     try {
       await page.setUpSession(page.session, { targetId: options.targetId, type: 'page', url: '' }, true);
@@ -1507,7 +1519,7 @@ export class CdpPage {
   private async setUpSession(session: Session, info: ChildSessionInfo, main: boolean): Promise<void> {
     const offs = this.listen(session);
     this.sessions.set(session.sessionId, { session, info, offs });
-    const fonts = await fontsFor(this.connection);
+    const { fonts } = await browserInfoFor(this.connection);
     const readerScripts = READER_INIT_SCRIPTS.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, runImmediately: true }));
     const runImmediately = main && this.runInitScriptsNow;
     const userScripts = this.initScripts.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, ...(runImmediately ? { runImmediately } : {}) }));

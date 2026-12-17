@@ -62,7 +62,11 @@ export class HeldInput {
 
 /** Trusted keyboard events for one Chromium target. */
 export class Keyboard {
-  constructor(private readonly session: Session, readonly held = new HeldInput()) {}
+  constructor(
+    private readonly session: Session,
+    readonly held = new HeldInput(),
+    private readonly browserIsMac = IS_MAC,
+  ) {}
 
   /** The modifiers held on either side of the keyboard. */
   modifiers(): ReadonlySet<Modifier> {
@@ -95,7 +99,7 @@ export class Keyboard {
     this.held.keys.set(id, press);
     const modifiers = this.modifiers();
     const chord = [...(['Shift', 'Control', 'Alt', 'Meta'] as const).filter((mod) => modifiers.has(mod)), key.code].join('+');
-    const commands = IS_MAC ? (MAC_EDITING_COMMANDS[chord] ?? []).filter((command) => !command.startsWith('insert')) : [];
+    const commands = this.browserIsMac ? (MAC_EDITING_COMMANDS[chord] ?? []).filter((command) => !command.startsWith('insert')) : [];
     try {
       await this.session.send('Input.dispatchKeyEvent', {
         type: key.text === '' && key.code !== '' ? 'rawKeyDown' : 'keyDown',
