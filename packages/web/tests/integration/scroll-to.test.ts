@@ -12,7 +12,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { EngineError, type NodeRef, type ScrollEdge } from '@e2e-dev/core/engine';
 import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '../../src/closed-shadow.ts';
 import { scrollToEdge } from '../../src/scroll-to.ts';
-import { appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { selectorNode } from '../../src/locators.ts';
+import { appAt, call, openHandle, startWorker, testPage, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 let browser: Browser;
 let page: Page;
@@ -250,7 +251,7 @@ describe('scrollTo out of budget', () => {
   });
 });
 
-describe('scrollTo through the engine', () => {
+describe('scrolling through the engine', () => {
   let server: Server;
   let origin: string;
   let worker: AnyWorker | undefined;
@@ -277,6 +278,42 @@ describe('scrollTo through the engine', () => {
     await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
+  });
+
+  it('pages without measuring non-clipping wrappers on every swipe', async () => {
+    const shown = await testPage(handle);
+    await shown.setContent(`<!doctype html><main><div id="list" style="height:320px;overflow:auto">${ROWS}</div></main>
+      <script>
+        const list = document.getElementById('list');
+        list.onscroll = () => requestAnimationFrame(() => {
+          list.dataset.first = list.children[Math.floor(list.scrollTop / 40)].textContent;
+        });
+      </script>`);
+    const [list] = await handle.locate(selectorNode('#list'), operation());
+    await shown.evaluate(() => {
+      const wrapper = document.querySelector('main')!;
+      const read = wrapper.getBoundingClientRect.bind(wrapper);
+      wrapper.getBoundingClientRect = () => {
+        wrapper.dataset.measured = 'yes';
+        return read();
+      };
+    });
+    for (const row of ['Row 7', 'Row 13', 'Row 19']) {
+      await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', momentum: 'slow' }, operation());
+      expect(await shown.evaluate(() => document.getElementById('list')!.dataset.first)).toBe(row);
+    }
+    expect(await shown.evaluate(() => document.querySelector('main')!.dataset.measured ?? 'no')).toBe('no');
+  });
+
+  it('still scrolls a list into view through a scaled clipping ancestor', async () => {
+    const shown = await testPage(handle);
+    await shown.setContent(`<!doctype html><div id="outer" style="height:280px;overflow:hidden;transform:scale(.8);transform-origin:top left">
+      <main style="padding-top:300px"><div id="list" style="height:240px;overflow:auto">${ROWS}</div></main>
+      </div>`);
+    const [list] = await handle.locate(selectorNode('#list'), operation());
+    await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', momentum: 'slow' }, operation());
+    expect(await shown.evaluate(() => document.getElementById('outer')!.scrollTop)).toBe(260);
+    expect(await shown.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(144);
   });
 
   it.each(['screen', 'locator'] as const)('keeps the reason an endless feed ran out of budget on the %s form', async (form) => {
