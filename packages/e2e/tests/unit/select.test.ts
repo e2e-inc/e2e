@@ -597,6 +597,22 @@ describe('select', () => {
     );
   });
 
+  it('keeps serial groups that share a title apart when a filter or a shard picks one', async () => {
+    const col = await collection(() => {
+      test.describe('flow', { serial: true }, () => {
+        test('first', noop);
+        test('second', noop);
+      });
+      test.describe('flow', { serial: true }, () => {
+        test('third', noop);
+        test('fourth', noop);
+      });
+    });
+    expect(running(select(col, config(), { grep: [/third/] }))).toEqual(['third', 'fourth']);
+    expect(running(select(col, config(), { grep: [/first/] }))).toEqual(['first', 'second']);
+    expect(running(select(col, config(), { shard: { index: 2, total: 2 } }))).toEqual(['third', 'fourth']);
+  });
+
   it('reports a skipped test in one shard only, the shard of the test before it', async () => {
     const col = await collection(() => {
       test('skipped first', { skip: true }, noop);

@@ -1043,6 +1043,44 @@ describe('collectFromRegistration', () => {
     expect(collected.tests[1]!.serialId).toBe('serial::tests/wizard.e2e.ts::wizard');
   });
 
+  it('gives serial groups that share a title path their own unit source IDs', async () => {
+    const registration = await collectModule(async () => {
+      test.describe('flow', { serial: true }, () => {
+        test('first', noop);
+        test('second', noop);
+      });
+      test.describe('flow', { serial: true }, () => {
+        test('third', noop);
+        test('fourth', noop);
+      });
+      test.describe('outer', () => {
+        test.describe('flow', { serial: true }, () => {
+          test('fifth', noop);
+        });
+      });
+      test.describe('outer', () => {
+        test.describe('flow', { serial: true }, () => {
+          test('sixth', noop);
+        });
+      });
+      test.describe('flow', { serial: true }, () => {
+        test('seventh', noop);
+      });
+    });
+    const collected = collectFromRegistration('/root', '/root/tests/flow.e2e.ts', registration);
+    expect(collected.tests.map((item) => item.serialId)).toEqual([
+      'serial::tests/flow.e2e.ts::flow',
+      'serial::tests/flow.e2e.ts::flow',
+      'serial::tests/flow.e2e.ts::flow#2',
+      'serial::tests/flow.e2e.ts::flow#2',
+      'serial::tests/flow.e2e.ts::outer::flow',
+      'serial::tests/flow.e2e.ts::outer::flow#2',
+      'serial::tests/flow.e2e.ts::flow#3',
+    ]);
+    const other = collectFromRegistration('/root', '/root/tests/other.e2e.ts', registration);
+    expect(other.tests[2]!.serialId).toBe('serial::tests/other.e2e.ts::flow#2');
+  });
+
   it('rejects files outside the project root', async () => {
     const registration = await collectModule(async () => {
       test('x', noop);

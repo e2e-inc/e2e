@@ -160,6 +160,27 @@ function serialSourceId(file: string, group: GroupNode): string {
 }
 
 /**
+ * Gives each serial group of a file its own unit source ID. Groups that share
+ * a title path are told apart by their order, `#2` for the second, so they
+ * stay two units; `#` is percent-encoded in a title and never ends one.
+ */
+function serialIdOf(file: string): (group: GroupNode) => string {
+  const ids = new Map<GroupNode, string>();
+  const sharing = new Map<string, number>();
+  return (group) => {
+    let id = ids.get(group);
+    if (id === undefined) {
+      const base = serialSourceId(file, group);
+      const count = (sharing.get(base) ?? 0) + 1;
+      sharing.set(base, count);
+      id = count === 1 ? base : `${base}#${count}`;
+      ids.set(group, id);
+    }
+    return id;
+  };
+}
+
+/**
  * Whether a test's recorded declaration is in the collected module itself,
  * rather than in a module it imports. `captureSource` records the module's
  * own frame when there is one, so the paths agree except for symlinks.
@@ -177,6 +198,7 @@ function toCollectedTests(
   lines: readonly number[] | undefined,
 ): CollectedTest[] {
   const seenTitlePaths = new Set<string>();
+  const serialId = serialIdOf(file);
   const placementOf = parallelPlacements(registration);
   const isSelected = registration.tests.map(
     (registered) =>
@@ -199,7 +221,7 @@ function toCollectedTests(
       id: registered.kind === 'setup' ? setupTestId(file, registered.titlePath) : encoded,
       serialRoot,
       parallel: placementOf(groupChain(registered.group)),
-      serialId: serialRoot === undefined ? undefined : serialSourceId(file, serialRoot),
+      serialId: serialRoot === undefined ? undefined : serialId(serialRoot),
       selected: isSelected[index]!,
       focused: focused[index]!,
     };
