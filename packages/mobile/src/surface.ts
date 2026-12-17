@@ -56,6 +56,7 @@ import { launchArgumentList, launchArgumentsForOpen, type ResolvedLaunchArgument
 import {
   isWithin,
   keyboardElementsTop,
+  keyboardFrameOffScreen,
   keyboardBand,
   mayTakeText,
   projectSnapshot,
@@ -66,7 +67,7 @@ import {
   type ProjectedNode,
   type ProjectedSnapshot,
 } from './nodes.ts';
-import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
+import { describeField, isFieldByRole, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
 import { maskPng } from './png.ts';
@@ -202,12 +203,18 @@ function measuredKeyboard(raw: RawSnapshot): boolean | undefined {
 const NO_ADB_TEXT_PROVIDERS: ReadonlySet<string> = new Set(['browserstack', 'testmu', 'revyl']);
 
 /**
- * Whether a capture shows the soft keyboard, by {@link keyboardShownIn}: a
- * capture that cannot answer counts as no keyboard here, since a drag on a
- * guess costs more than a keyboard a later tap refuses against by name.
+ * Where a capture puts the soft keyboard, by {@link keyboardShownIn}: `up`
+ * on screen, `gone` from it, or undefined when it cannot tell. iOS keeps a
+ * hidden keyboard in the tree below the screen, and agent-device then
+ * rejects its frame or reports it visible there: both are `gone`.
  */
-function keyboardShowing(raw: RawSnapshot): boolean {
-  return keyboardShownIn(raw, isTruncated(raw)) === true;
+function keyboardPlace(raw: RawSnapshot): 'up' | 'gone' | undefined {
+  const shown = keyboardShownIn(raw, isTruncated(raw));
+  if (typeof shown === 'object') return shown.settling === true ? 'gone' : undefined;
+  const fact = raw.keyboard;
+  const measured = fact?.kind === 'visible' || fact?.kind === 'derived' ? fact.frame : undefined;
+  if (measured !== undefined && keyboardFrameOffScreen(measured, raw.nodes ?? [], raw.viewport)) return 'gone';
+  return shown ? 'up' : 'gone';
 }
 
 /**
@@ -249,6 +256,19 @@ interface NodeBinding {
  * stayed the same; a visible keyboard can precede the app's relayout.
  */
 const DEFAULT_TRANSITION_MS = 500;
+
+/**
+ * The iOS keyboard can start sliding 700 ms after a fill returns, even
+ * when XCTest already reports it visible. Allow for that delay before
+ * counting the transition that covers the slide and the app's reflow.
+ */
+const IOS_KEYBOARD_START_MS = 1_000;
+
+/** The actions besides `fill` and `clear` that touch a node the way a tap does, which focuses a field. */
+const FOCUSING_ACTIONS: ReadonlySet<LocatorAction['kind']> = new Set<LocatorAction['kind']>(['tap', 'focus', 'doubleTap', 'multiTap', 'longPress', 'press']);
+
+/** What the keyboard wait leaves of a call's budget for its input, beside the captures it needs. */
+const KEYBOARD_WAIT_RESERVE_MS = 500;
 
 /**
  * How long after a test's swipe or scroll skipped agent-device's stabilization
@@ -579,6 +599,16 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   readonly settleOptions: SettleOptions;
   /** When this surface last acted on the device (an input or an app launch); the screen may be in transition for a while after. */
   private lastActionAt = 0;
+  /** When a keyboard an action may have opened has finished moving the screen; 0 when none is awaited. */
+  private keyboardSettledAt = 0;
+  /** Whether the last action may have opened the keyboard and no capture has shown yet whether it did. */
+  private keyboardUnproven = false;
+  /** Whether a full keyboard wait ended with no keyboard, as with a hardware one attached; later actions skip the wait until a capture shows one. */
+  private keyboardNeverOpened = false;
+  /** Whether the last action was a fill with the keyboard up, which iOS can hide and bring back; the next capture shows whether it did. */
+  private keyboardMayReturn = false;
+  /** How long the newest capture took, to tell whether a budget fits another. */
+  private lastCaptureMs = 0;
   /** When a test's swipe or scroll last went out without agent-device's stabilization wait; 0 when nothing is pending. */
   private skippedStabilizationAt = 0;
   /** The screen as last projected before that action, to tell controls that were already there from ones that came with it. */
@@ -1307,6 +1337,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    */
   private screenReplaced(): void {
     this.markAction(undefined);
+    this.keyboardSettledAt = 0;
     this.generation = new Map();
     this.located.clear();
   }
@@ -1482,11 +1513,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private async snapshot(signal: AbortSignal, interactiveOnly: boolean, budget: InputBudget): Promise<RawSnapshot> {
     const handle = this.handle;
     let last: RawSnapshot = {};
-    let captureMs = 0;
     for (const backoffMs of SPARSE_RETRY_BACKOFF_MS) {
       if (backoffMs > 0) {
         // A sparse capture is still the screen: a retry the budget cannot fit returns it instead of timing out.
-        if (budget !== undefined && budget.remainingMs() <= backoffMs + captureMs) return last;
+        if (budget !== undefined && budget.remainingMs() <= backoffMs + this.lastCaptureMs) return last;
         await sleep(backoffMs, signal);
       }
       if (this.handle !== handle) throw invalidState('the handle has closed');
@@ -1501,8 +1531,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         }
         throw cause;
       }
-      captureMs = Date.now() - startedAt;
+      this.lastCaptureMs = Date.now() - startedAt;
       if (this.handle !== handle) throw invalidState('the handle has closed');
+      this.noteKeyboard(last);
       this.launching = false;
       if (last.appBundleId !== undefined || last.appName !== undefined) {
         this.appIdentity = last.appBundleId ?? last.appName;
@@ -1539,7 +1570,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    */
   private async snapshotOrEmpty(operation: EngineCall, interactiveOnly: boolean, budget: InputBudget): Promise<RawSnapshot> {
     try {
-      return await this.snapshot(operation.signal, interactiveOnly, budget);
+      // scrollUntilVisible can finish on the first read without ever dispatching a gesture.
+      if (this.keyboardSettledAt !== 0) await this.waitForKeyboard(operation, budget);
+      const raw = await this.snapshot(operation.signal, interactiveOnly, budget);
+      return this.keyboardReturning(raw) && await this.waitForKeyboard(operation, budget)
+        ? await this.snapshot(operation.signal, interactiveOnly, budget)
+        : raw;
     } catch (cause) {
       if (!this.managesApp && cause instanceof EngineError && cause.code === 'INVALID_STATE') return { nodes: [] };
       throw cause;
@@ -1586,7 +1622,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         refsGeneration: raw.refsGeneration,
         keyboard: keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport),
       }),
-      keyboardVisible: keyboardShowing(raw),
+      keyboardVisible: keyboardPlace(raw) === 'up',
       originUnknown: raw.warnings?.includes(ORIGIN_WARNING) === true,
     };
     this.latestScreen = projected;
@@ -1669,6 +1705,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /** Retains only action bindings for matches, independently of the observation generation. */
   async locate(expression: LocatorExpression, operation: EngineCall, budget: InputBudget): Promise<readonly SemanticNode[]> {
     this.requireApp();
+    // Only a long press needs room for its hold; a read takes the whole wait, since nothing after it waits out the rest.
+    if (operation.forAction?.kind === 'longPress') budget.holdMs = operation.forAction.durationMs ?? DEFAULT_LONG_PRESS_MS;
     const raw = await this.locateSnapshot(operation, budget);
     if (raw === undefined) return [];
     const projected = this.project(raw);
@@ -1850,6 +1888,61 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
+   * Waits for a keyboard an action may have opened, as far as the budget
+   * allows: a read cannot tell whether its caller needs the layout, so a short
+   * timeout shortens the wait instead of failing the call. Two captures (the
+   * locate and an input's relocation) and the input itself, with its hold,
+   * must still fit. A shortened wait stays pending for the next read or
+   * action. Returns whether a layout read before this call is out of date and
+   * the budget fits another read.
+   */
+  private async waitForKeyboard(operation: EngineCall, budget: InputBudget): Promise<boolean> {
+    const remaining = this.keyboardSettledAt - Date.now();
+    const available = budget.remainingMs() - budget.holdMs - KEYBOARD_WAIT_RESERVE_MS - 2 * this.lastCaptureMs;
+    const waitMs = Math.min(remaining, available);
+    if (waitMs > 0) await raceAbort(() => this.timed('wait.transition', sleep(waitMs, operation.signal)), operation.signal, 'keyboard wait');
+    if (available >= remaining) this.keyboardSettledAt = 0;
+    return waitMs > 0 || (remaining <= 0 && available >= 0);
+  }
+
+  /**
+   * Learns from a capture whether this device opens a soft keyboard at all.
+   * One taken after the full wait for an action that should have opened it,
+   * and that shows it gone, means none will come. A keyboard on screen
+   * ends that; a capture that cannot tell changes nothing.
+   */
+  private noteKeyboard(raw: RawSnapshot): void {
+    const place = keyboardPlace(raw);
+    const waitedOut = this.keyboardUnproven && this.keyboardSettledAt === 0;
+    if (place !== 'up' && !(place === 'gone' && waitedOut)) return;
+    this.keyboardNeverOpened = place === 'gone';
+    this.keyboardUnproven = false;
+  }
+
+  /**
+   * Whether the first capture after a fill with the keyboard up shows it
+   * gone, and so starts the wait for it. iOS can hide the keyboard as a fill
+   * moves focus, and brings it back about half a second later: until then the
+   * app is laid out as if there were none. A keyboard still up needs no
+   * wait, and one gone for longer than the wait was dismissed.
+   */
+  private keyboardReturning(raw: RawSnapshot): boolean {
+    if (!this.keyboardMayReturn) return false;
+    const place = keyboardPlace(raw);
+    if (place === undefined) return false;
+    this.keyboardMayReturn = false;
+    const settledAt = this.keyboardSettledAfterAction();
+    if (place === 'up' || Date.now() >= settledAt) return false;
+    this.keyboardSettledAt = settledAt;
+    return true;
+  }
+
+  /** When a keyboard the last action opened has finished moving the screen. */
+  private keyboardSettledAfterAction(): number {
+    return this.lastActionAt + IOS_KEYBOARD_START_MS + this.transitionMs;
+  }
+
+  /**
    * Waits for a control that arrived or moved with the last action, returning
    * whether it needs a fresh capture. Controls already present at the same
    * place need no wait, unless keyboard state changed: a keyboard change can
@@ -1897,10 +1990,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return current;
   }
 
-  /** Refreshes a control after a transition wait, keeping the binding when no wait was needed. */
+  /**
+   * Refreshes a control after a transition wait, or after what a locate left
+   * of a keyboard wait, keeping the binding when no wait was needed.
+   */
   private async settled(entry: NodeBinding, operation: EngineCall, budget: InputBudget): Promise<NodeBinding> {
-    if (await this.waitForTransition(entry, operation, budget)) return this.relocated(entry, operation, budget);
-    return entry;
+    const waited = await this.waitForTransition(entry, operation, budget)
+      || (this.keyboardSettledAt !== 0 && await this.waitForKeyboard(operation, budget));
+    return waited ? this.relocated(entry, operation, budget) : entry;
   }
 
   /**
@@ -1933,11 +2030,38 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /**
    * Records an action the device received: the screen as it was projected
    * before it, and when it returned. The transition budget counts from the
-   * return, since the input lands late in the command's own round trip.
+   * return, since the input lands late in the command's own round trip. A
+   * keyboard wait still pending outlives an action that opens none, such as
+   * typing into the field a tap just focused.
    */
-  private markAction(before: ProjectedScreen | undefined): void {
+  private markAction(before: ProjectedScreen | undefined, keyboard?: 'opens' | 'returns'): void {
     this.screenBeforeAction = before;
     this.lastActionAt = Date.now();
+    // Any later action could itself hide the keyboard, so its absence then proves nothing.
+    this.keyboardUnproven = keyboard === 'opens';
+    this.keyboardMayReturn = keyboard === 'returns';
+    if (keyboard === 'opens') this.keyboardSettledAt = this.keyboardSettledAfterAction();
+  }
+
+  /**
+   * Whether a test's action on `entry` may have opened the iOS keyboard, or,
+   * for a fill with the keyboard up, hidden it for a moment. A
+   * touch counts only on an enabled field without focus, and not on an
+   * unclassified `other`: that is as often a pressable around text, and every
+   * tap on one would wait for a keyboard that never comes. Only a capture
+   * that shows the keyboard on screen counts as one already up: one that
+   * cannot tell may list a dismissed keyboard left off screen, which this
+   * action opens again. No wait follows one that ended with no keyboard
+   * ({@link noteKeyboard}).
+   */
+  private keyboardAfter(kind: LocatorAction['kind'], entry: NodeBinding, operation: EngineCall): 'opens' | 'returns' | undefined {
+    if (operation.origin !== 'test' || this.options.platform !== 'ios' || this.transitionMs <= 0 || this.latestScreen === undefined) return undefined;
+    const filled = kind === 'fill' || kind === 'clear';
+    if (this.latestScreen.keyboardVisible) return filled ? 'returns' : undefined;
+    if (this.keyboardNeverOpened) return undefined;
+    if (filled) return 'opens';
+    const { states } = entry.node;
+    return FOCUSING_ACTIONS.has(kind) && isFieldByRole(entry.node) && states?.disabled !== true && states?.focused !== true ? 'opens' : undefined;
   }
 
   async perform(ref: NodeRef, action: LocatorAction, operation: EngineCall, input: InputBudget): Promise<void> {
@@ -1994,6 +2118,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (action.kind === 'multiTap' && action.count > MAX_TAP_COUNT) {
       throw unsupported(`agent-device presses at most ${MAX_TAP_COUNT} times in a row; got a count of ${action.count}`);
     }
+    if (action.kind === 'longPress') input.holdMs = action.durationMs ?? DEFAULT_LONG_PRESS_MS;
     const label = `perform ${action.kind}`;
     const client = this.requireClient();
     // A toggle already in the wanted state sends nothing, so it neither waits
@@ -2110,7 +2235,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     } catch (cause) {
       throw staleOr(cause, label, this.where);
     }
-    this.markAction(before);
+    this.markAction(before, this.keyboardAfter(action.kind, entry, operation));
   }
 
   /**
@@ -2169,7 +2294,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (rect !== undefined && viewport !== undefined) rect = clipTo(rect, viewport);
     if (rect === undefined || rect.width < 1 || rect.height < 1) throw notActionable(`${target} has no bounds on screen to scroll within`);
     const keyboard = viewport === undefined ? undefined : keyboardTop(raw, viewport);
-    if (keyboard === undefined && keyboardShowing(raw)) {
+    if (keyboard === undefined && keyboardPlace(raw) === 'up') {
       throw notActionable('the soft keyboard is up and its bounds are unknown, so a drag could land on it; dismiss it first');
     }
     const region = above(rect, keyboard);
@@ -2206,7 +2331,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     // A tap on anything but a field, and on a disabled or read-only one,
     // leaves focus where it was, so Backspace on it would delete from
     // whichever field kept focus.
-    if (sent.kind === 'delete' && (!deletesFromNode(entry.node) || entry.node.states?.disabled === true || entry.node.states?.readonly === true)) {
+    if (sent.kind === 'delete' && (!isFieldByRole(entry.node) || entry.node.states?.disabled === true || entry.node.states?.readonly === true)) {
       const instead = field && entry.node.role === 'other' ? '; an unclassified element may hold text without being a field, so use fill() or clear() on it' : '';
       throw unsupported(`agent-device can only press Backspace on an enabled, editable field; node ${entry.id} is ${describeField(entry.node)}${instead}`);
     }

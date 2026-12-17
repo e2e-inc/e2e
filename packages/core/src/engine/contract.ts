@@ -72,6 +72,14 @@ export interface EngineCall {
    * restart, a storage read) ignores it.
    */
   readonly screenId?: string;
+  /**
+   * On a `locate`, the action its match is for, so an engine that delays the
+   * read can leave that action its time, such as the hold of a long press.
+   * `durationMs` is the hold a `longPress` asked for; omitted, the engine's
+   * default applies. Absent when the caller only reads, and when the action
+   * is built from the match (a drag, a secret fill).
+   */
+  readonly forAction?: { readonly kind: LocatorAction['kind']; readonly durationMs?: number };
 }
 
 export type TextPattern =

@@ -577,14 +577,13 @@ describe('deterministic actions', () => {
     else if (action === 'clear') await h.handle.perform!(search.ref, { kind: 'clear' }, test());
     else await h.handle.perform!(search.ref, { kind: action }, test());
     // The first stale layout already reports the keyboard, as in the live probe.
-    h.fake.respond('capture.snapshot', () => visible);
-    const stale = await observed(h, 'About');
-    h.fake.respond('capture.snapshot', () => ({
+    const started = Date.now();
+    h.fake.respond('capture.snapshot', () => Date.now() - started < 100 ? visible : ({
       ...visible,
       nodes: visible.nodes.map(node => node.identifier === 'ABOUT' || node.label === 'About'
         ? { ...node, ref: '@e42', rect: { x: 0, y: 200, width: 390, height: 44 } } : node),
     }));
-    await h.handle.perform!(stale.ref, { kind: 'tap' }, test());
+    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
     expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@e42' });
   });
 
@@ -608,7 +607,173 @@ describe('deterministic actions', () => {
     expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@e42' });
   });
 
-  it.each(['type', 'fill', 'clear'] as const)('keeps unchanged controls immediate after %s when keyboard state is unchanged', async action => {
+  it.each([0, 700])('reads the new layout when iOS reports the keyboard %i ms after fill', async reportedAt => {
+    const h = harness();
+    await openHandle(h);
+    const search = await observed(h, 'Search');
+    await h.handle.perform!(search.ref, { kind: 'fill', value: 'blue', sensitive: false }, test());
+    const filledAt = Date.now();
+    h.fake.respond('capture.snapshot', () => {
+      const elapsed = Date.now() - filledAt;
+      if (elapsed < reportedAt) return { ...SETTINGS_SNAPSHOT, keyboard: { kind: 'absent' } };
+      return {
+        ...SETTINGS_SNAPSHOT,
+        keyboard: { kind: 'visible', frame: { x: 0, y: 580, width: 390, height: 264 } },
+        nodes: SETTINGS_NODES.map(node => {
+          if (elapsed < 1_100) return node;
+          if (node.label === 'About') return { ...node, ref: '@e42', rect: { x: 0, y: 200, width: 390, height: 44 } };
+          if (node.label === 'Search') return { ...node, rect: { x: 0, y: 620, width: 390, height: 44 } };
+          return node;
+        }),
+      };
+    });
+    const [field] = await h.handle.locate!({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Search', exact: true } } }, test());
+    expect(field?.states?.hidden).toBe(true);
+    await h.handle.perform!((await observed(h, 'About')).ref, { kind: 'tap' }, test());
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@e42' });
+  });
+
+  it.each([
+    ['android', 500],
+    ['ios', 0],
+  ] as const)('does not delay the first read after fill on %s with transition %i', async (platform, transition) => {
+    const h = harness({ platform, transition });
+    await openHandle(h);
+    const search = await observed(h, 'Search');
+    await h.handle.perform!(search.ref, { kind: 'fill', value: 'blue', sensitive: false }, test());
+    const start = Date.now();
+    await observed(h, 'About');
+    expect(Date.now()).toBe(start);
+  });
+
+  it.each([0, 60, 200])('reads and taps within a 1 s timeout after fill when a capture takes %i ms', async captureMs => {
+    const h = harness();
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', async () => { await sleep(captureMs); return SETTINGS_SNAPSHOT; });
+    const search = await observed(h, 'Search');
+    await h.handle.perform!(search.ref, { kind: 'fill', value: 'blue', sensitive: false }, test());
+    h.fake.respond('capture.snapshot', async () => {
+      await sleep(captureMs);
+      return { ...SETTINGS_SNAPSHOT, keyboard: { kind: 'visible', frame: { x: 0, y: 580, width: 390, height: 264 } } };
+    });
+    // The locate and the action share one step deadline, as core runs them.
+    const endsAt = Date.now() + 1_000;
+    const call = () => ({ ...test(), timeoutMs: endsAt - Date.now() });
+    const [about] = await h.handle.locate!({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'About', exact: true } } }, call());
+    await h.handle.perform!(about!.ref, { kind: 'tap' }, call());
+    expect(h.fake.methods()).toContain('interactions.press');
+    expect(Date.now()).toBeLessThan(endsAt);
+  });
+
+  it('keeps the keyboard wait pending when a short read could not fit it', async () => {
+    const h = harness();
+    await openHandle(h);
+    const search = await observed(h, 'Search');
+    await h.handle.perform!(search.ref, { kind: 'fill', value: 'blue', sensitive: false }, test());
+    const start = Date.now();
+    await h.handle.observe!({}, { ...test(), timeoutMs: 200 });
+    expect(Date.now() - start).toBe(0);
+    await h.handle.observe!({}, { ...test(), timeoutMs: 1_000 });
+    expect(Date.now() - start).toBe(500);
+    await observed(h, 'About');
+    expect(Date.now() - start).toBe(1_500);
+  });
+
+  /** A button the keyboard covers until the app moves it up, 1.1 s after `openedAt`; agent-device refuses a press before that. */
+  function coveredUntilReflow(h: Harness, openedAt: number): void {
+    const apply = (ref: string, y: number): RawNode => ({ ref, index: 11, parentIndex: 0, depth: 1, type: 'button', label: 'Apply', rect: { x: 0, y, width: 390, height: 44 } });
+    const moved = () => Date.now() - openedAt >= 1_100;
+    h.fake.respond('capture.snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      keyboard: { kind: 'visible', frame: { x: 0, y: 580, width: 390, height: 264 } },
+      nodes: [...SETTINGS_NODES, moved() ? apply('@e42', 520) : apply('@e69', 780)],
+    }));
+    h.fake.respond('interactions.press', () => {
+      if (moved()) return {};
+      throw new AppError('COMMAND_FAILED', 'Ref @e69 is behind the visible keyboard and cannot be tapped', { reason: 'tap_keyboard_occludes_target', dispatched: 'no' });
+    });
+  }
+
+  it.each([
+    { kind: 'tap' }, { kind: 'focus' }, { kind: 'doubleTap' }, { kind: 'multiTap', count: 3 }, { kind: 'longPress' }, { kind: 'press', key: 'a' },
+  ] as const)('taps a button where the iOS keyboard moved it after $kind on a field', async action => {
+    const h = harness();
+    await openHandle(h);
+    await h.handle.perform!((await observed(h, 'Search')).ref, action, test());
+    coveredUntilReflow(h, Date.now());
+    await h.handle.perform!((await observed(h, 'Apply')).ref, { kind: 'tap' }, test());
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@e42' });
+  });
+
+  it.each([2_000, 2_500])('long presses within a %i ms timeout after fill', async timeoutMs => {
+    const h = harness();
+    await openHandle(h);
+    h.fake.respond('capture.snapshot', async () => { await sleep(60); return SETTINGS_SNAPSHOT; });
+    await h.handle.perform!((await observed(h, 'Search')).ref, { kind: 'fill', value: 'blue', sensitive: false }, test());
+    const endsAt = Date.now() + timeoutMs;
+    const call = () => ({ ...test(), timeoutMs: endsAt - Date.now() });
+    const [about] = await h.handle.locate!({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'About', exact: true } } }, { ...call(), forAction: { kind: 'longPress' } });
+    await h.handle.perform!(about!.ref, { kind: 'longPress' }, call());
+    expect(h.fake.methods()).toContain('interactions.longPress');
+  });
+
+  it('waits out in the tap what a 2 s timeout cut from the locate, and taps where the keyboard moved the button', async () => {
+    const h = harness();
+    await openHandle(h);
+    await h.handle.perform!((await observed(h, 'Search')).ref, { kind: 'fill', value: 'blue', sensitive: false }, test());
+    const filledAt = Date.now();
+    coveredUntilReflow(h, filledAt);
+    const call = () => ({ ...test(), timeoutMs: filledAt + 2_000 - Date.now() });
+    const [apply] = await h.handle.locate!({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Apply', exact: true } } }, call());
+    await h.handle.perform!(apply!.ref, { kind: 'tap' }, call());
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@e42' });
+  });
+
+  it('finds a button again when the keyboard finished opening between a shortened locate and the tap', async () => {
+    const h = harness();
+    await openHandle(h);
+    await h.handle.perform!((await observed(h, 'Search')).ref, { kind: 'fill', value: 'blue', sensitive: false }, test());
+    coveredUntilReflow(h, Date.now());
+    const [apply] = await h.handle.locate!({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Apply', exact: true } } }, { ...test(), timeoutMs: 1_000 });
+    await sleep(1_600);
+    await h.handle.perform!(apply!.ref, { kind: 'tap' }, { ...test(), timeoutMs: 1_000 });
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@e42' });
+  });
+
+  it('keeps the keyboard wait from a tap on a field through typing into it', async () => {
+    const h = harness();
+    await openHandle(h);
+    await h.handle.perform!((await observed(h, 'Search')).ref, { kind: 'tap' }, test());
+    const tappedAt = Date.now();
+    coveredUntilReflow(h, tappedAt);
+    await h.handle.keyboard!.type({ text: 'blue', replace: false }, test());
+    await h.handle.perform!((await observed(h, 'Apply')).ref, { kind: 'tap' }, test());
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@e42' });
+    expect(Date.now() - tappedAt).toBe(1_500);
+  });
+
+  it.each([
+    ['a button', { type: 'button' }, 'absent'],
+    ['an unclassified element with text', { type: 'Other', value: 'wifi' }, 'absent'],
+    ['a disabled field', { enabled: false }, 'absent'],
+    ['a field that already has focus', { focused: true }, 'absent'],
+    ['a field while the keyboard is up', {}, 'visible'],
+  ] as const)('does not delay the first read after a tap on %s', async (_name, changes, keyboard) => {
+    const h = harness();
+    await openHandle(h);
+    await sleep(600);
+    h.fake.respond('capture.snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      keyboard: keyboard === 'visible' ? { kind: 'visible', frame: { x: 0, y: 580, width: 390, height: 264 } } : { kind: 'absent' },
+      nodes: SETTINGS_NODES.map(node => node.label === 'Search' ? { ...node, ...changes } : node),
+    }));
+    await h.handle.perform!((await observed(h, 'Search')).ref, { kind: 'tap' }, test());
+    const start = Date.now();
+    await observed(h, 'About');
+    expect(Date.now()).toBe(start);
+  });
+
+  it.each(['type', 'fill', 'clear'] as const)('waits only for a possible keyboard opening after %s when visibility stays unchanged', async action => {
     for (const visible of [false, true]) {
       const h = harness({ transition: 120 });
       await openHandle(h);
@@ -620,8 +785,145 @@ describe('deterministic actions', () => {
       if (action === 'type') await h.handle.keyboard!.type({ text: 'blue', replace: false }, test());
       else if (action === 'fill') await h.handle.perform!(search.ref, { kind: 'fill', value: 'blue', sensitive: false }, test());
       else await h.handle.perform!(search.ref, { kind: 'clear' }, test());
+      const start = Date.now();
       await tapsAtOnce(h, await observed(h, 'About'), { ref: '@e4' });
+      expect(Date.now() - start).toBe(!visible && action !== 'type' ? 1_120 : 0);
     }
+  });
+
+  it('leaves a locate for a long press room for the hold it asked for', async () => {
+    const h = harness();
+    await openHandle(h);
+    await h.handle.perform!((await observed(h, 'Search')).ref, { kind: 'fill', value: 'blue', sensitive: false }, test());
+    const endsAt = Date.now() + 4_000;
+    const call = () => ({ ...test(), timeoutMs: endsAt - Date.now() });
+    const about = { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'About', exact: true } } } as const;
+    const [node] = await h.handle.locate!(about, { ...call(), forAction: { kind: 'longPress', durationMs: 3_000 } });
+    await h.handle.perform!(node!.ref, { kind: 'longPress', durationMs: 3_000 }, call());
+    expect(h.fake.lastArgs('interactions.longPress')).toMatchObject({ durationMs: 3_000 });
+  });
+
+  it('waits out the keyboard before a 2.5 s read that no action follows', async () => {
+    const h = harness();
+    await openHandle(h);
+    await h.handle.perform!((await observed(h, 'Search')).ref, { kind: 'fill', value: 'blue', sensitive: false }, test());
+    const filledAt = Date.now();
+    coveredUntilReflow(h, filledAt);
+    const [apply] = await h.handle.locate!({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'Apply', exact: true } } }, { ...test(), timeoutMs: 2_500 });
+    expect(Date.now() - filledAt).toBe(1_500);
+    expect(apply?.rect?.y).toBe(520);
+  });
+
+  it.each([
+    { kind: 'tree-rejected', derivation: 'docked-tree' },
+    { kind: 'visible', frame: { x: 0, y: 844, width: 390, height: 264 } },
+  ])('waits for the keyboard a fill reopens when the dismissed one is still in the tree off screen, as $kind', async (fact) => {
+    const h = harness();
+    await openHandle(h);
+    await sleep(600);
+    const keyboard: RawNode = { ref: '@e70', index: 12, parentIndex: 0, depth: 1, type: 'Keyboard', rect: { x: 0, y: 844, width: 390, height: 264 } };
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes: [...SETTINGS_NODES, keyboard], keyboard: fact }));
+    await h.handle.perform!((await observed(h, 'Search')).ref, { kind: 'fill', value: 'blue', sensitive: false }, test());
+    coveredUntilReflow(h, Date.now());
+    await h.handle.perform!((await observed(h, 'Apply')).ref, { kind: 'tap' }, test());
+    expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@e42' });
+  });
+
+  describe('a fill while the keyboard is up', () => {
+    const FRAME = { x: 0, y: 580, width: 390, height: 264 };
+    const UP = { ...SETTINGS_SNAPSHOT, keyboard: { kind: 'visible', frame: FRAME } };
+    const GONE = { ...SETTINGS_SNAPSHOT, keyboard: { kind: 'absent' } };
+
+    /** Fills the search field with the keyboard up, and returns when the fill did. */
+    async function filledWithKeyboardUp(h: Harness): Promise<number> {
+      await openHandle(h);
+      await sleep(600);
+      h.fake.respond('capture.snapshot', () => UP);
+      await h.handle.perform!((await observed(h, 'Search')).ref, { kind: 'fill', value: 'blue', sensitive: false }, test());
+      return Date.now();
+    }
+
+    it.each([
+      ['absent', GONE],
+      ['in a rejected tree', { ...SETTINGS_SNAPSHOT, keyboard: { kind: 'tree-rejected', derivation: 'docked-tree' } }],
+      ['visible below the screen', { ...SETTINGS_SNAPSHOT, keyboard: { kind: 'visible', frame: { ...FRAME, y: 844 } } }],
+    ] as const)('taps where the keyboard puts a button when iOS hides it, reported %s, and brings it back', async (_name, hidden) => {
+      const h = harness();
+      const filledAt = await filledWithKeyboardUp(h);
+      const apply = (ref: string, y: number): RawNode => ({ ref, index: 11, parentIndex: 0, depth: 1, type: 'button', label: 'Apply', rect: { x: 0, y, width: 390, height: 44 } });
+      // As measured on iOS 27.2: gone at once, reported again at 0.5 s, the app moved by 1.06 s.
+      h.fake.respond('capture.snapshot', () => {
+        const elapsed = Date.now() - filledAt;
+        return { ...(elapsed < 500 ? hidden : UP), nodes: [...SETTINGS_NODES, elapsed < 1_060 ? apply('@e23', 780) : apply('@e76', 520)] };
+      });
+      await h.handle.perform!((await observed(h, 'Apply')).ref, { kind: 'tap' }, test());
+      expect(h.fake.lastArgs('interactions.press')).toEqual({ ref: '@e76' });
+    });
+
+    it('waits once for a keyboard the app dismissed, and still waits for the next one to open', async () => {
+      const h = harness();
+      const filledAt = await filledWithKeyboardUp(h);
+      h.fake.respond('capture.snapshot', () => GONE);
+      await observed(h, 'About');
+      expect(Date.now() - filledAt).toBe(1_500);
+      await observed(h, 'About');
+      expect(Date.now() - filledAt).toBe(1_500);
+      await h.handle.perform!((await observed(h, 'Search')).ref, { kind: 'fill', value: 'red', sensitive: false }, test());
+      const refilledAt = Date.now();
+      await observed(h, 'About');
+      expect(Date.now() - refilledAt).toBe(1_500);
+    });
+
+    it.each([
+      ['the keyboard stays up', UP, 0],
+      ['the keyboard is gone only long after', GONE, 2_000],
+    ] as const)('does not wait when %s', async (_name, capture, pauseMs) => {
+      const h = harness();
+      await filledWithKeyboardUp(h);
+      h.fake.respond('capture.snapshot', () => capture);
+      await sleep(pauseMs);
+      const start = Date.now();
+      await observed(h, 'About');
+      expect(Date.now()).toBe(start);
+    });
+  });
+
+  describe('when no soft keyboard opens', () => {
+    const ABSENT = { ...SETTINGS_SNAPSHOT, keyboard: { kind: 'absent' } };
+    const SHOWN = { ...SETTINGS_SNAPSHOT, keyboard: { kind: 'visible', frame: { x: 0, y: 580, width: 390, height: 264 } } };
+
+    /** Fills the search field and returns how long the next read then took. */
+    async function readAfterFill(h: Harness, between?: () => Promise<void>): Promise<number> {
+      await h.handle.perform!((await observed(h, 'Search')).ref, { kind: 'fill', value: 'blue', sensitive: false }, test());
+      await between?.();
+      const start = Date.now();
+      await observed(h, 'About');
+      return Date.now() - start;
+    }
+
+    it('waits once, then not again until a capture shows a keyboard', async () => {
+      const h = harness();
+      await openHandle(h);
+      h.fake.respond('capture.snapshot', () => ABSENT);
+      expect(await readAfterFill(h)).toBe(1_500);
+      expect(await readAfterFill(h)).toBe(0);
+      h.fake.respond('capture.snapshot', () => SHOWN);
+      await observed(h, 'About');
+      h.fake.respond('capture.snapshot', () => ABSENT);
+      expect(await readAfterFill(h)).toBe(1_500);
+    });
+
+    it.each([
+      ['another action came before the read', ABSENT, true],
+      ['the capture cannot tell', { ...SETTINGS_SNAPSHOT, keyboard: { kind: 'unmeasurable', reason: 'keyboard-frame-query-timeout' } }, false],
+    ] as const)('keeps waiting when %s', async (_name, capture, pressesEnter) => {
+      const h = harness();
+      await openHandle(h);
+      h.fake.respond('capture.snapshot', () => capture);
+      const between = pressesEnter ? () => h.handle.keyboard!.press({ key: 'Enter' }, test()) : undefined;
+      expect(await readAfterFill(h, between)).toBe(1_500);
+      expect(await readAfterFill(h, between)).toBe(1_500);
+    });
   });
 
   it('acts on the duplicate nearest where the control was when a fresh snapshot lists several alike', async () => {

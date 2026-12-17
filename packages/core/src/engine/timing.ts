@@ -67,6 +67,7 @@ export function engineCall(operation: EngineCall): { readonly call: EngineCall; 
     timeoutMs: operation.timeoutMs,
     origin: operation.origin,
     ...(operation.screenId === undefined ? {} : { screenId: operation.screenId }),
+    ...(operation.forAction === undefined ? {} : { forAction: operation.forAction }),
   };
   return { call, done: () => clearTimeout(timer) };
 }
