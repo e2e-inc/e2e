@@ -199,6 +199,9 @@ web({ deviceScaleFactor: 2 }); // default: 1
 - Saved screenshots are in device pixels:
   [`screen.screenshot()`](/reference/screen), a failure's, and an
   `agent.assert`'s. At 2, a 1280 by 720 viewport makes a 2560 by 1440 file.
+- On Chromium, a `fullPage` screenshot whose width or height exceeds 16,384
+  device pixels fails with `UNSUPPORTED_CAPABILITY` instead of returning a
+  corrupted Chromium tile repeat.
 - The factor does not change the image the model reads or the one
   [`toHaveScreenshot`](/reference/expect#tohavescreenshot) compares.
 
@@ -226,9 +229,10 @@ web({ screencast: { size: { width: 800, height: 450 }, quality: 60 } });
   mode.
 - On Chromium, encoding `.webm` needs ffmpeg with VP9 (`libvpx-vp9`): the binary
   `E2E_FFMPEG_PATH` names, else the pinned build cached by e2e, else `ffmpeg` on
-  `PATH`, else a pinned build downloaded from GitHub Releases on the first
-  recording (verified by SHA-256). A failed download fails the recording with
-  `BROWSER_INSTALL_FAILED`; on offline machines or platforms without a pinned
+  `PATH`, else Playwright's installed ffmpeg build, else a pinned build
+  downloaded from GitHub Releases on the first recording (verified by SHA-256).
+  A failed download fails the recording with `BROWSER_INSTALL_FAILED`; on
+  offline machines without Playwright's ffmpeg or on platforms without a pinned
   build, set `E2E_FFMPEG_PATH` or put a VP9-capable `ffmpeg` on `PATH`.
 
 ```ts
@@ -594,11 +598,13 @@ const conditions = screen.locator(
 - `locator` stops at a closed shadow root, which `screen` queries reach into.
   See [Shadow DOM](#shadow-dom).
 
-In Chromium, a locator read that collects more than 50,000 candidate elements
-(or an unfiltered scoped `:scope`/relative-XPath read on a document with more
-than 50,000 elements) treats the result as stale and retries until its
-deadline. It never returns partial matches. On large pages, narrow the query
-to fewer than 50,000 matching candidates.
+In Chromium, an unnarrowed locator read that collects more than 50,000
+candidate elements (or an unfiltered scoped `:scope`/relative-XPath read on a
+document with more than 50,000 elements) fails immediately with a non-retryable
+`ENGINE_FAILURE` instead of returning partial matches. Main-frame selector
+chains narrowed with `.first()`, `.last()`, `.nth()`, or
+`.filter({ hasText / hasNotText })` narrow in-page before the limit applies. On
+large pages, narrow other queries to at most 50,000 matching candidates.
 
 Pass `within` to run the selector inside another locator, as Playwright's
 `within.locator(selector)` does:
