@@ -3,7 +3,7 @@
  * connection to a held test.
  *
  * Use `open_session` to start an attempt from a project config, pass an engine
- * in a project without a config, or attach to a held test. For a held test,
+ * for an ad-hoc session, or attach to a held test. For a held test,
  * requests reach the worker through the step socket.
  *
  * Use `tools` to read the catalog, `call` to run a catalog tool, and
@@ -29,6 +29,7 @@ import { NO_HELD_TEST, type HeldTestAttachment } from '../run/step-attachment-wi
 import { SharedProcesses } from '../run/process-pool.ts';
 import { outputLayout } from '../run/output.ts';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
+import { withConfigSecretReferences, withSecretRegistry } from '@e2e-dev/core/lib/secrets';
 import { openStandaloneSession, type StandaloneSession } from './standalone.ts';
 import type { RunServices } from '../run/services.ts';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
@@ -65,6 +66,8 @@ interface LiveSession {
   /** Where the session's config came from, as the opening summary says it. */
   readonly origin: string;
   readonly headed: boolean;
+  /** True for ad-hoc `engine` sessions that isolate `credentials.user()` via `withSecretRegistry` instead of holding the process-wide slot. */
+  readonly scopedSecrets: boolean;
   readonly owner: StandaloneSession;
   readonly commands: ReturnType<typeof openInteractiveSession>;
   readonly screen: ScreenPresenter;
@@ -104,9 +107,10 @@ export interface OpenSessionOptions {
   /** Where on the app's URL the session opens instead of its root, as `screen.navigate(path)` takes it. Excludes `test`. */
   readonly path?: string | undefined;
   /**
-   * The engine to open on where the project has no config file: a package
-   * whose default export is its factory (`@e2e-dev/web`), or that factory
-   * call as data (`FactoryRef`). Excludes `target`, `config`, and `test`.
+   * The engine to open an ad-hoc session on without loading a config file: a
+   * package whose default export is its factory (`@e2e-dev/web`), or that
+   * factory call as data (`FactoryRef`). Works whether or not a config file
+   * exists. Excludes `target`, `config`, and `test`.
    */
   readonly engine?: string | FactoryRef | undefined;
   /** The app of an `engine` session. */
@@ -115,9 +119,6 @@ export interface OpenSessionOptions {
 
 /** Where a session's config comes from: the project's file, or the engine package the call names. */
 type ConfigSource = { readonly file: string } | { readonly engine: EngineSession };
-
-/** What sessions opened with `engine` claim as their config: they hold no secrets, so they share it whatever the engine. */
-const ENGINE_DEFAULTS = 'engine defaults, with no config file';
 
 export interface SessionHostOptions {
   /** Supply a connector to enable attachments from the MCP server's working directory. */
@@ -130,14 +131,14 @@ export interface SessionHostOptions {
    * loaded in `graph`, where the session's test files load too.
    */
   readonly loadConfig: (configPath: string, graph: string) => Promise<LoadedConfig>;
-  /** Builds the config of a session opened with `engine`; throws where the project has a config file. */
+  /** Builds the config of an ad-hoc session opened with `engine`. */
   readonly loadEngineConfig: (session: EngineSession) => Promise<ResolvedRunConfig>;
   /** Holds what the process prints while `load` evaluates a config and registers its secrets; by default nothing is held. */
   readonly withholdOutput?: (<T>(load: () => Promise<T>) => Promise<T>) | undefined;
   readonly env: NodeJS.ProcessEnv;
   /** Whether a session shows its UI when `open_session` does not say, from `--headed`. */
   readonly headed: boolean;
-  /** The target every session opens on, from `--target`; a call may still name one. */
+  /** The target every config session opens on, from `--target`; a call may still name one. Ignored by ad-hoc `engine` sessions. */
   readonly defaultTarget?: string | undefined;
   readonly log: (level: 'info' | 'warning' | 'error', message: string) => void;
   readonly idleMs?: number | undefined;
@@ -240,15 +241,18 @@ export class SessionHost {
 
     let saved: string | undefined;
     let ended: unknown;
-    let cleanupErrors;
+    let cleanupErrors: Awaited<ReturnType<StandaloneSession['close']>> = [];
     try {
-      await live.commands.close();
-      // A recording may still be saving when the session deadline interrupts a call.
-      saved = await live.recorder?.saveOnClose().catch((cause: unknown) =>
-        `The running recording could not be saved: ${errorMessage(cause)}`,
-      );
-      ended = live.commands.signal.reason;
+      await this.withSessionSecrets(live, async () => {
+        await live.commands.close();
+        // A recording may still be saving when the session deadline interrupts a call.
+        saved = await live.recorder?.saveOnClose().catch((cause: unknown) =>
+          `The running recording could not be saved: ${errorMessage(cause)}`,
+        );
+        ended = live.commands.signal.reason;
+      });
     } finally {
+      // Called outside `withSessionSecrets`: config sessions stop shared services that hold their own startup registry, while ad-hoc sessions already scope `finish()` inside `openStandaloneSession`.
       cleanupErrors = await live.owner.close().finally(() => this.options.onSessionEnd?.(live.usage.closed(endedBy)));
     }
     const lines = [`Session ${live.id} closed (${reason}); ${live.actions} tool calls ran.`];
@@ -281,12 +285,14 @@ export class SessionHost {
         ...catalog,
       ].join('\n');
     }
-    if (tool === undefined) {
-      return [`Session ${live.id} on target "${live.target.name}": ${Object.keys(live.catalog.tools).length} tools. Run one with call {tool, args}; tools {tool} shows a tool's arguments.`, ...this.catalogLines(live)].join('\n');
-    }
-    const found = catalogTool(live.catalog, tool);
-    if (found === undefined) throw unavailableSessionTool(live.target.name, live.catalog, tool);
-    return describeToolDetail(tool, found, live.catalog.readOnly.has(tool));
+    return this.withSessionSecrets(live, () => {
+      if (tool === undefined) {
+        return [`Session ${live.id} on target "${live.target.name}": ${Object.keys(live.catalog.tools).length} tools. Run one with call {tool, args}; tools {tool} shows a tool's arguments.`, ...this.catalogLines(live)].join('\n');
+      }
+      const found = catalogTool(live.catalog, tool);
+      if (found === undefined) throw unavailableSessionTool(live.target.name, live.catalog, tool);
+      return describeToolDetail(tool, found, live.catalog.readOnly.has(tool));
+    });
   }
 
   /** Runs a tool and redacts its result or failure. */
@@ -390,15 +396,22 @@ export class SessionHost {
     // here when installed. Without it the catalog reads the tools' Standard
     // Schemas, and only a model-backed call needs the package.
     await loadAiSdkIfInstalled();
-    // Claim the config before it evaluates so open sessions stay on one config
-    // (credentials resolve through a single process-wide registry).
+    // Claim the config before it evaluates so open config sessions stay on one
+    // config (credentials resolve through a single process-wide registry).
+    // Ad-hoc engine sessions load no config file and do not touch that registry,
+    // so they coexist cleanly with project config sessions.
     const source = this.configSource(options);
-    this.sessions.claimConfig(id, 'file' in source ? `config ${source.file}` : ENGINE_DEFAULTS);
+    if ('file' in source) {
+      this.sessions.claimConfig(id, `config ${source.file}`);
+    }
     const withhold = this.options.withholdOutput ?? ((load) => load());
     // The session's own module graph: a test it runs sees every project file as it is now.
     const graph = `mcp-${id}`;
     const loaded = await withhold(async () => {
-      const fresh = 'file' in source ? await this.options.loadConfig(source.file, graph) : await this.options.loadEngineConfig(source.engine);
+      // Hide any active config session's registry even when a custom loadEngineConfig is injected.
+      const fresh = 'file' in source
+        ? await this.options.loadConfig(source.file, graph)
+        : await withConfigSecretReferences(() => this.options.loadEngineConfig(source.engine));
       // Known to the process before anything can fail with one, so an open
       // failure and what the config printed while it loaded are redacted
       // like any other text; a session registers them only once its engine
@@ -422,7 +435,9 @@ export class SessionHost {
     const abort = new AbortController();
     // Until the session is live, the request and the server's shutdown can abort the open.
     const opening = AbortSignal.any([this.shutdown.signal, ...(request === undefined ? [] : [request])]);
-    const cancel = (): void => abort.abort();
+    const adHoc = !('file' in source);
+    const scoped = <T>(body: () => T): T => (adHoc ? withSecretRegistry(config, body) : body());
+    const cancel = (): void => scoped(() => abort.abort());
     if (opening.aborted) cancel();
     else opening.addEventListener('abort', cancel, { once: true });
     let owner: StandaloneSession | undefined;
@@ -443,7 +458,7 @@ export class SessionHost {
         signal: abort.signal,
         timeoutMs: ttlMs + CLOSE_GRACE_MS,
         processes: this.apps,
-        ...('file' in source && { services: { file: source.file, pool: this.services } }),
+        ...('file' in source ? { services: { file: source.file, pool: this.services } } : { holdSecrets: false }),
         notice: (scope, message, level = 'info') => {
           if (openingApp && scope === target.name) opened.push(message);
           this.log(level, `${scope}: ${message}`);
@@ -459,17 +474,18 @@ export class SessionHost {
         }
         openingApp = true;
         try {
-          openedApp = await openInitialApp(attempt.client.app);
+          openedApp = await scoped(() => openInitialApp(attempt.client.app));
         } finally {
           openingApp = false;
         }
       }
       const ran = await owner.test?.run();
-      commands = openInteractiveSession(attempt.agentRuntime, sessionSecretParams(config), ttlMs);
+      const interactive = openInteractiveSession(attempt.agentRuntime, sessionSecretParams(config), ttlMs);
+      commands = interactive;
       const screen = sessionScreen();
       const recorder = this.recorder(id, config, attempt);
-      const catalog = createSessionCatalog({
-        context: commands.context,
+      const catalog = scoped(() => createSessionCatalog({
+        context: interactive.context,
         screen,
         session: attempt.session,
         tools: attempt.agentRuntime.withEngineTools(resolveAgentTools(config.agent.tools, attempt.client.services, `agents.${config.agentNames[0]}`), `agents.${config.agentNames[0]}`),
@@ -493,7 +509,7 @@ export class SessionHost {
         onActionFailed: (cause) => usage.failed(classifyError(cause).code),
         onRunCodeFailed: (code) => usage.failed(code),
         runCode: { attempt: () => attempt },
-      });
+      }));
       const live: LiveSession = {
         kind: 'standalone',
         id,
@@ -501,10 +517,11 @@ export class SessionHost {
         origin:
           'file' in source
             ? `config ${source.file}, read with the e2e mcp server's environment, not your shell's.`
-            : `no config file: one target on ${source.engine.package}, every other setting at its default. e2e run and open_session {test} need an e2e.config.ts (npx e2e init writes one).`,
+            : `ad-hoc engine session (no config file loaded): one target on ${source.engine.package}, every other setting at its default. To use a project config or run tests (e2e run, open_session {test}), omit engine (or create e2e.config.ts with npx e2e init).`,
         headed,
+        scopedSecrets: adHoc,
         owner,
-        commands,
+        commands: interactive,
         screen,
         catalog,
         recorder,
@@ -517,23 +534,25 @@ export class SessionHost {
       // The code frame reads the test file as it is on disk, so the text passes the session's ledger like a tool result.
       const outcome = test === undefined || ran === undefined ? undefined : attempt.agentRuntime.redact(describeTestOutcome(test, ran, config.projectRoot));
       // The screen a test stopped on is the one to show; only a fresh session opens the app.
-      const screenLine = await this.firstScreen(live, outcome === undefined, options.path, (active) => {
-        openingApp = active;
-      });
-      const text = this.openingText(live, config, screenLine, outcome);
+      const screenLine = await scoped(() =>
+        this.firstScreen(live, outcome === undefined, options.path, (active) => {
+          openingApp = active;
+        }),
+      );
+      const text = scoped(() => this.openingText(live, config, screenLine, outcome));
       // A first screen that came back despite the cancel must not become a live session nobody asked for.
       if (abort.signal.aborted) throw new InfrastructureError('CANCELLED', `opening session ${id} was cancelled`);
-      commands.signal.throwIfAborted();
+      interactive.signal.throwIfAborted();
       opening.removeEventListener('abort', cancel);
       this.sessions.activate(live);
-      const { signal } = commands;
+      const { signal } = interactive;
       signal.addEventListener('abort', () => this.endOnItsOwn(live, errorMessage(signal.reason), 'step'), { once: true });
       this.touch(live);
       return text;
     } catch (cause) {
       opening.removeEventListener('abort', cancel);
 
-      await commands?.close().catch((error: unknown) => this.log('warning', errorMessage(error)));
+      await scoped(() => commands?.close().catch((error: unknown) => this.log('warning', errorMessage(error))));
       for (const error of await owner?.close() ?? []) {
         this.log('warning', `cleanup after a failed open: ${error.code}: ${error.message}`);
       }
@@ -543,9 +562,9 @@ export class SessionHost {
   }
 
   /**
-   * The project's config file, or the engine the call names for a project
-   * without one. Naming an engine excludes what only a config file gives: a
-   * path to one, a target of it, a test it discovers.
+   * The project's config file, or the engine the call names for an ad-hoc
+   * session without one. Naming an engine excludes what only a config file
+   * gives: a path to one, a target of it, a test it discovers.
    */
   private configSource(options: OpenSessionOptions): ConfigSource {
     const { engine, app } = options;
@@ -728,11 +747,16 @@ export class SessionHost {
     live.idleTimer.unref();
   }
 
+  /** Runs `body` with the session's own empty secret registry for ad-hoc sessions; config sessions use the process-wide hold. */
+  private withSessionSecrets<T>(live: LiveSession, body: () => T): T {
+    return live.scopedSecrets ? withSecretRegistry(live.owner.automation.agentRuntime.config, body) : body();
+  }
+
   /** Counts a tool request when received, including one cancelled before execution. */
   private run<T>(live: LiveSession, name: string, body: () => Promise<T>): Promise<T> {
     this.touch(live);
     live.actions += 1;
-    return live.commands.run(name, body);
+    return this.withSessionSecrets(live, () => live.commands.run(name, () => this.withSessionSecrets(live, body)));
   }
 
   // --- the fixed tools ---
@@ -741,9 +765,9 @@ export class SessionHost {
     return defineMcpTool({
       name: 'open_session',
       description: [
-        'Open a live session on one target of an e2e project, or on an app with no project. The reply has the session ID and its tools.',
+        'Open a live session on one target of an e2e project, or an ad-hoc session on any app by engine. The reply has the session ID and its tools.',
         "The target's config decides the engine, the app URL or pinned app, and any app command.",
-        'In a project without an e2e config file, pass engine and app: {engine: "@e2e-dev/web", app: {url: "http://localhost:3000"}}, or, for a desktop app on this computer, {engine: "@e2e-dev/desktop", app: {bundleId: "<app>"}}.',
+        'To open a session without loading a config file (even when e2e.config.ts exists), pass engine and app: {engine: "@e2e-dev/web", app: {url: "http://localhost:3000"}}, or, for a desktop app on this computer, {engine: "@e2e-dev/desktop", app: {bundleId: "<app>"}}.',
         'Pass test to run one test first; the session opens on the screen where it passed or failed, and a failure and its line lead the reply.',
         'To use a held test, pass only attach: {attach: "k3f9"}.',
       ].join(' '),
@@ -781,7 +805,7 @@ export class SessionHost {
           ])
           .optional()
           .describe(
-            'Only where the project has no config file: the engine to open on. A package name calls its default export with no options: "@e2e-dev/web". An object passes options, and an option of this same shape is called first and replaced by its result, which is how an engine gets a device or browser provider: {package: "@e2e-dev/mobile", options: {platform: "ios", device: {package: "@e2e-dev/limrun", export: "limrun", options: {region: "eu"}}}}. Excludes target, config, and test',
+            'Open an ad-hoc session on this engine without loading a config file (works whether or not e2e.config.ts exists). A package name calls its default export with no options: "@e2e-dev/web". An object passes options, and an option of this same shape is called first and replaced by its result, which is how an engine gets a device or browser provider: {package: "@e2e-dev/mobile", options: {platform: "ios", device: {package: "@e2e-dev/limrun", export: "limrun", options: {region: "eu"}}}}. Excludes target, config, and test',
           ),
         app: z
           .looseObject({

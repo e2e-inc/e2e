@@ -1,5 +1,5 @@
 /**
- * The engine of a session opened without a config file. `open_session`
+ * The engine of an ad-hoc session opened with `engine` without loading a config file. `open_session`
  * names it as a config would build it, a factory call written as data:
  * `{package: "@e2e-dev/mobile", options: {platform: "ios", device: {package:
  * "@e2e-dev/limrun"}}}` is `mobile({ platform: 'ios', device: limrun() })`.
@@ -53,7 +53,7 @@ export interface EngineLookup {
   readonly enginesDir: string;
 }
 
-/** `~/.e2e/engines`: where an engine installed once serves every project that has no config. */
+/** `~/.e2e/engines`: where an engine installed once serves ad-hoc `engine` sessions in any directory. */
 export function userEnginesDir(): string {
   return path.join(os.homedir(), '.e2e', 'engines');
 }
