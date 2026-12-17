@@ -346,10 +346,13 @@ export class Recorder {
   private handler(code: object): object {
     const known = this.handlers.get(code);
     if (known !== undefined) return known;
-    const inCall = AsyncLocalStorage.snapshot();
+    // A route registered by a trigger can serve later commands. Keep the call without the registering trigger.
+    const inCall = screenTriggerTimeout() === undefined
+      ? AsyncLocalStorage.snapshot()
+      : runInPollScope(undefined, () => AsyncLocalStorage.snapshot());
     const phase = this.screenTriggers;
     const handler = function (this: unknown, ...args: unknown[]): unknown {
-      // The snapshot predates the wait. Keep the trigger that invoked the callback.
+      // Keep the trigger that invoked the callback.
       const timeout = screenTriggerTimeout();
       const invoke = () => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args));
       return inCall(() => timeout === undefined ? invoke() : runInPollScope(phase, () => inScreenTrigger(timeout, invoke)));

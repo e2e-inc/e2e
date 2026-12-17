@@ -564,6 +564,29 @@ return { array: Array.isArray(items), texts: await Promise.all(items.map((item) 
     expect(listed.text, listed.text).toMatch(/^Returned: \{"array":true,"texts":\["Item Alpha","Item Beta","Item Gamma"\]\}\n/);
   });
 
+  it('keeps a route registered inside a screen trigger usable in a later command', async () => {
+    const registered = await runCode(`await screen.navigate('/');
+const first = await context.waitForScreen(async () => {
+  await context.route('**/echo', async route => {
+    try { globalThis.openerPath = new URL(await screen.url()).pathname; }
+    catch (error) { globalThis.openerPath = error.code; }
+    return route.continue();
+  });
+  await context.newScreen();
+});
+await first.close();`);
+    expect(registered.isError, registered.text).toBe(false);
+    const later = await runCode(`try {
+  const second = await context.newScreen('/echo');
+  await second.close();
+  return globalThis.openerPath;
+} finally {
+  delete globalThis.openerPath;
+  await context.unrouteAll();
+}`);
+    expect(later.text, later.text).toMatch(/^Returned: "\/"\n/);
+  });
+
   it('runs a handler one call left behind when a later call fires it', async () => {
     // The handler closes over the first call's browser, and every request of the second waits on it.
     const routed = await runCode("await context.route('**/*', async (route) => { await screen.title(); return route.continue(); });");

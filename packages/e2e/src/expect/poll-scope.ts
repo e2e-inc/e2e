@@ -119,7 +119,7 @@ function storage(): AsyncLocalStorage<PollOwner> {
  * async work and however long that work outlives the phase: a poll belongs
  * to the phase that started it, never to the one running when it is called.
  */
-export function runInPollScope<T>(scope: PollScope, run: () => T): T {
+export function runInPollScope<T>(scope: PollScope | undefined, run: () => T): T {
   return storage().run({ scope }, run);
 }
 
