@@ -29,7 +29,6 @@ import {
   type EngineCall,
   type EngineDisposeOptions,
   type EngineEvent,
-  type EngineFrameScope,
   type EngineKeyboard,
   type EngineNavigateOptions,
   type EngineObserveOptions,
@@ -70,7 +69,7 @@ import { environmentFacts, TraceFeed } from './trace-feed.ts';
 import { DialogRouter } from './dialogs.ts';
 import { applyPostSteps, frameSelectors, projectExpression } from './locators.ts';
 import { ROOT_NODE_ID } from './observation.ts';
-import { frameProbe, frameSelectorsForProbe, observedFrameScope } from './frame-probe.ts';
+import { frameProbe } from './frame-probe.ts';
 import { probeMatches, withObservedFrame } from './observed-frame.ts';
 import { captureObservation } from './observation-capture.ts';
 import { maskOptions, secureFieldMasks } from './observe.ts';
@@ -778,15 +777,6 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
 
   // --- location tier ---
 
-  /** Match the actual owner frame, even if a sibling has taken its old position. */
-  frameScope(id: string, framePath: readonly string[], operation: EngineCall): Promise<EngineFrameScope | undefined> {
-    return this.guard(operation, 'frame scope', (call) => this.readingTab(call, async (tab) => {
-      const selectors = frameSelectorsForProbe(framePath);
-      if (selectors === undefined) return undefined;
-      return withObservedFrame(tab, this.worker.app.site, id, selectors, async () => observedFrameScope(id, selectors));
-    }), navigationStaleOr);
-  }
-
   /**
    * Resolves one expression to every node it currently matches, fully read,
    * in one in-page round trip. A `displayValue` query is filtered here by the
@@ -803,12 +793,14 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
       (currentOperation) => this.readingTab(currentOperation, async (tab) => {
         const probe = frameProbe(expression);
         if (probe !== undefined) {
+          if (probe.path.some((selector) => selector.includes(' >>> '))) return [];
           return await withObservedFrame(tab, this.worker.app.site, probe.id, probe.selectors, async (target, frames) => {
             const hidden = await Promise.all(frames.map((frame) => frame.evaluate(readSemanticsFunction<{ kind: 'hidden' }>, {
               testIdAttribute: this.testIdAttribute, secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'hidden' as const },
             })));
             const geometry = await this.frameGeometry(frames, hidden.some(Boolean));
-            return this.locateNow(tab, probe.source, currentOperation, { target, ...geometry });
+            const matches = await this.locateNow(tab, probe.source, currentOperation, { target, ...geometry });
+            return matches.map((node) => ({ ...node, framePath: probe.path }));
           }) ?? [];
         }
         try {

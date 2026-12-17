@@ -18,7 +18,7 @@ import {
 } from '@e2e-dev/core/engine';
 import type { AllCandidateFilter } from '@e2e-dev/dom';
 import { REGISTRY_KEY } from '@e2e-dev/dom';
-import { frameProbe, frameSelectorsForProbe, observedFrameScope } from '../frame-probe.ts';
+import { frameProbe } from '../frame-probe.ts';
 import { stale, unsupported } from './errors.ts';
 import { querySelectorAllDeep, queryXPath } from './in-page/node-ops.ts';
 import type { CdpPage } from './page.ts';
@@ -358,11 +358,6 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
   return filters.length === 1 ? filters[0] : { kind: 'any', filters };
 }
 
-/** Read just the selected frame element before descending to the next document. */
-function frameStep(selector: string): WalkStep {
-  return { selectors: [selector], filter: { kind: 'keep' }, enterFrames: true, frameSelectors: [selector] };
-}
-
 /**
  * Per-depth reads for an expression that is a chain of `frame` parts around
  * one inner expression: each outer depth lists only its frame selector's
@@ -374,7 +369,7 @@ function frameChainSteps(expression: LocatorExpression): readonly WalkStep[] | u
   while (current.kind === 'custom') {
     const node = webNode(current);
     if (node.kind !== 'frame') break;
-    steps.push(frameStep(node.selector));
+    steps.push({ selectors: [node.selector], filter: { kind: 'keep' }, enterFrames: true, frameSelectors: [node.selector] });
     current = unwrapIndex(node.source);
   }
   if (steps.length === 0 || hasFrame(current)) return undefined;
@@ -553,20 +548,6 @@ export interface LocateOptions {
   readonly store?: boolean;
 }
 
-/** Verify the path with the same strict document checks each candidate will use. */
-export async function frameScope(page: CdpPage, id: string, path: readonly string[], options: LocateOptions) {
-  const selectors = frameSelectorsForProbe(path);
-  if (selectors === undefined) return undefined;
-  const observedFrames = options.registry.observedFrames(id, selectors);
-  if (observedFrames === undefined) return undefined;
-  const steps: WalkStep[] = [...selectors.map(frameStep), { selectors: [], enterFrames: false, filter: { kind: 'keep' } }];
-  const read = await walkFrames({
-    ...options, page, mode: 'all', enterFrames: true, selectors: [], steps, observedFrames,
-  }, page.mainFrame, [], MAX_LOCATE_NODES);
-  if (read.truncated || read.frameDocuments.size !== selectors.length) return undefined;
-  return observedFrameScope(id, selectors);
-}
-
 /**
  * Resolves an expression in the page, once. Each match comes back without
  * its children, its box in the page's viewport, its ref kept in the
@@ -577,7 +558,7 @@ export async function frameScope(page: CdpPage, id: string, path: readonly strin
 export async function locate(page: CdpPage, requested: LocatorExpression, options: LocateOptions): Promise<Located> {
   const { registry, settings, deadline, signal } = options;
   const probe = frameProbe(requested);
-  const observedFrames = probe === undefined ? undefined : registry.observedFrames(probe.id, probe.selectors);
+  const observedFrames = probe === undefined ? undefined : registry.observedFrames(probe.id, probe.path);
   if (probe !== undefined && observedFrames === undefined) return { nodes: [] };
   const expression = probe === undefined ? requested : probe.selectors.reduceRight<LocatorExpression>(
     (source, value) => ({ kind: 'custom', type: 'frame', value, source }), probe.source,

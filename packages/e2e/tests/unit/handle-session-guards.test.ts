@@ -55,7 +55,6 @@ describe('HandleSession.open refuses a half-declared handle', () => {
     ['an unknown pointer action kind', { performAt: noop, pointerActions: { kinds: ['tap', 'pinch'] } }, 'declares pointerActions.kinds with an unknown kind "pinch"'],
     ['a startVideo that is not a function', { artifacts: { screenshot: async () => new Blob([]), startVideo: true, stopVideo: async () => [] } }, 'must give artifacts.startVideo and stopVideo as functions'],
     ['a stopVideo that is not a function', { artifacts: { screenshot: async () => new Blob([]), startVideo: noop, stopVideo: 'stop' } }, 'must give artifacts.startVideo and stopVideo as functions'],
-    ['frameScope without locate', { frameScope: async () => undefined }, 'declares frameScope without locate'],
     ['measureViewportIntersection without locate', { measureViewportIntersection: async () => ({ intersects: true }) }, 'declares measureViewportIntersection without locate'],
     ['a measureViewportIntersection that is not a function', { locate: async () => [], measureViewportIntersection: true }, 'declares measureViewportIntersection as a non-function'],
   ] as const)('%s', async (_name, members, problem) => {
@@ -87,17 +86,6 @@ describe('HandleSession.open refuses a half-declared handle', () => {
 });
 
 describe('HandleSession operations', () => {
-  it.each([
-    ['missing wrap', { code: 'screen' }],
-    ['missing code', { wrap: noop }],
-    ['empty code', { wrap: noop, code: ' ' }],
-    ['invalid comment', { wrap: noop, code: 'screen', comment: false }],
-    ['null', null],
-  ] as const)('declines an invalid frame scope from an untyped engine (%s)', async (_name, scope) => {
-    const session = await openOver({ locate: async () => [], frameScope: async () => scope as never });
-    expect(await session.frameScope!('n2', ['#frame'], OP)).toBeUndefined();
-  });
-
   it('calls the navigation method it checked even when a second read would lose it', async () => {
     let sent = 0;
     const handle = { dispose: noop, navigate: noop };

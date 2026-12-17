@@ -175,10 +175,9 @@ export function handleShapeProblem(handle: EngineSessionHandle): string | undefi
   }
   if (handle.screens !== undefined && !fn(handle.observe)) return 'declares screens without observe';
   if (handle.artifacts?.startVideo !== undefined && (!fn(handle.artifacts.startVideo) || !fn(handle.artifacts.stopVideo))) return 'must give artifacts.startVideo and stopVideo as functions';
-  for (const key of ['measureViewportIntersection', 'frameScope'] as const) {
-    if (handle[key] === undefined) continue;
-    if (!fn(handle[key])) return `declares ${key} as a non-function`;
-    if (!fn(handle.locate)) return `declares ${key} without locate`;
+  if (handle.measureViewportIntersection !== undefined) {
+    if (!fn(handle.measureViewportIntersection)) return 'declares measureViewportIntersection as a non-function';
+    if (!fn(handle.locate)) return 'declares measureViewportIntersection without locate';
   }
   return undefined;
 }

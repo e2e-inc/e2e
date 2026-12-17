@@ -129,9 +129,9 @@ export class CdpRefRegistry {
   }
 
   /** Only the latest observation can authorize a probe into a nested document. */
-  observedFrames(id: string, selectors: readonly string[]): readonly FrameDocument[] | undefined {
+  observedFrames(id: string, path: readonly string[]): readonly FrameDocument[] | undefined {
     const home = this.observed.get(id);
-    if (home?.documents?.length !== selectors.length || selectors.some((selector, i) => selector !== `css:light=${home.framePath[i]}`)) return undefined;
+    if (home?.documents?.length !== path.length || path.some((selector, i) => selector !== home.framePath[i] || selector.includes(' >>> '))) return undefined;
     return home.documents;
   }
 
