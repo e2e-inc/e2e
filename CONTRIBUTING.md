@@ -352,6 +352,11 @@ When adding a new public package:
    `NPM_TOKEN` fallback: a package without this connection fails the publish
    step.
 
+If an automated publish stops before pushing a tag, a maintainer should
+verify the version on npm and the commit in the publishing run or npm
+provenance. Run the two Git commands in step 1 to tag that commit, then
+rerun `pnpm check:peer-ranges` before retrying the release.
+
 ### Release channels
 
 - `latest`: the current stable release. Install with no tag.
