@@ -330,7 +330,10 @@ export class ObservationFeed {
         return node === undefined ? undefined : { node, observation };
       }
     }
-    const twinsWithoutTestId = placement?.twinsWithoutTestId === true || hasTwinsWithoutTestId(stale, undefined, previous.nodes);
+    const twinsWithoutTestId =
+      placement?.twinsWithoutTestId === true ||
+      hasTwinsWithoutTestId(stale, undefined, previous.nodes) ||
+      hasTwinsWithoutTestId(stale, undefined, observation.nodes);
     const descriptor: TraceTargetDescriptor = {
       ...scopedBase,
       ...(twinsWithoutTestId ? { twinsWithoutTestId: true } : {}),
