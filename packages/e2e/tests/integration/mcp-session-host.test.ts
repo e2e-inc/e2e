@@ -769,6 +769,45 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(summaries[0]).toMatchObject({ projectToolCalls: 2, failedCalls: 1, errorCodes: new Map([['CANCELLED', 1]]) });
   });
 
+  it('waits for the engine to release a tab opened after its run_code trigger was cancelled', async () => {
+    const fake = createFakeEngine({ screens: { open: true } });
+    const windows = fake.screens!;
+    const hooksFor = windows.hooksFor;
+    const events: string[] = [];
+    windows.hooksFor = (handle) => {
+      const hooks = hooksFor(handle);
+      return {
+        ...hooks,
+        async open(call) {
+          const tab = await hooks.open!(call);
+          // Also release on a broken implementation so the test can report its assertion.
+          const cancelled = AbortSignal.any([call.signal, AbortSignal.timeout(2_000)]);
+          if (!cancelled.aborted) await new Promise<void>((resolve) => cancelled.addEventListener('abort', () => resolve(), { once: true }));
+          await sleep(0);
+          events.push('opened');
+          return tab;
+        },
+        async close(tab, call) {
+          await sleep(0);
+          call.signal.throwIfAborted();
+          await hooks.close(tab, call);
+          events.push('closed');
+        },
+      };
+    };
+    const coded = host(() => fake);
+    const id = sessionId(await coded.open({}));
+    try {
+      const code = 'await context.waitForScreen(async () => { await context.newScreen(); }, { timeout: 150 });';
+      const result = await coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
+      expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining('the trigger did not finish in time') })]);
+      expect(events).toEqual(['opened', 'closed']);
+      expect(windows.list().map((window) => window.title)).toEqual(['Main']);
+    } finally {
+      await coded.close('done');
+    }
+  });
+
   it('keeps the app timeout while run_code overrides screen navigation on the same context', async () => {
     let extensions = 0;
     const fake = createFakeEngine({ extend: () => () => { extensions += 1; return {}; } });

@@ -4,7 +4,11 @@ import { realmSlot } from '../internal/realm-slot.ts';
 
 /** The caller controls the phase. A nested screen trigger can have its own timeout. */
 export interface OperationScope {
-  readonly scope: { readonly over: boolean; readonly endSignal?: AbortSignal } | undefined;
+  readonly scope: {
+    readonly over: boolean;
+    readonly endSignal?: AbortSignal;
+    trackTriggerAction?(work: Promise<unknown>): void;
+  } | undefined;
   readonly triggerTimeout?: AbortSignal;
   readonly readSignal?: AbortSignal;
   readonly outlives?: true;
@@ -20,6 +24,13 @@ const slot = operationSlot<OperationScope>();
 /** The wait that owns this work can time out without cancelling the trigger's actions. */
 export function screenTriggerTimeout(): AbortSignal | undefined {
   return slot.get(globalThis)?.getStore()?.triggerTimeout;
+}
+
+/** A cancelled step may still be releasing the driver when the command ends. */
+export function trackTriggerAction<T>(work: Promise<T>): Promise<T> {
+  const owner = slot.get(globalThis)?.getStore();
+  if (owner?.triggerTimeout !== undefined) owner.scope?.trackTriggerAction?.(work);
+  return work;
 }
 
 /** A trigger keeps its own deadlines until the phase ends. Nested triggers belong to both waits. */

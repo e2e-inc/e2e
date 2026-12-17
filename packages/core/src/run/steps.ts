@@ -20,7 +20,7 @@ import { APP_LOG_LIMITS } from '../engine/session-routes.ts';
 import type { AppEvent } from '../engine/surface.ts';
 import { MAX_EVENT_DETAIL_CHARS, type STEP_KINDS, type StepEvent } from './step-event.ts';
 import { compareScreens, type ScreenText, type StepScreen } from './step-screens.ts';
-import { operationSignal, readSignal, screenTriggerTimeout } from './operation-scope.ts';
+import { operationSignal, readSignal, screenTriggerTimeout, trackTriggerAction } from './operation-scope.ts';
 import { processSecrets, redactError, registerProviderKeys } from './secrecy.ts';
 import { redactedCopy } from './redact-opening.ts';
 import { AppLogStore } from './log-stream.ts';
@@ -1088,6 +1088,7 @@ export class StepRecorder {
     try {
       // Model calls made inside the body are attributed to this step.
       const work = this.inside({ record }, () => withAiTraceStep(record.api, record.label, body));
+      if (step.triggerTimeout !== undefined) trackTriggerAction(work);
       const result = await (signal === undefined ? work : withAbort(work, signal, () => new TestError('CANCELLED', `${record.api} cancelled`)));
       if (step.abandoned) return result;
       record.durationMs = Date.now() - startedMs;

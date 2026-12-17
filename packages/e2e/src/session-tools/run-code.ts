@@ -259,11 +259,14 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   }
   const { unawaited, lost } = await drain();
   clearTimeout(deadline);
+  // A failed wait can finish the last recorded line while its trigger is still acting on the app.
+  const unfinished = recorder.screenTriggers.close();
+  await recorder.screenTriggers.settle(config.cleanupTimeout)?.catch((cause: unknown) => { thrown ??= { cause }; });
   end();
   const notes = unawaited === 0 ? [] : [`Note: ${String(unawaited)} call(s) on the app were not awaited when the code ended. Lines without await start together and do not run in order; await each one.`];
-  const softFailure = soft.close(redact);
+  const finalFailure = soft.close(redact) ?? unfinished;
   // What the code threw first; then a failure it never waited on, which reached nothing in it.
-  const failure = thrown ?? lost ?? stray[0] ?? (softFailure === undefined ? undefined : { cause: softFailure });
+  const failure = thrown ?? lost ?? stray[0] ?? (finalFailure === undefined ? undefined : { cause: finalFailure });
   const ended: Ended = { value: failure === undefined ? plain(value) : undefined, error: failure === undefined ? undefined : describe(failure.cause, Object.keys(scope)), logs, notes };
   const { outcomes } = recorder;
   if (ended.error !== undefined) options.onFailed?.(ended.error.code ?? 'ERROR');

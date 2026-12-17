@@ -285,6 +285,68 @@ return (await screen.reload()) === undefined;`);
     expect(result.text).toContain('await screen.reload();\n');
   });
 
+  it('keeps an expired screen trigger from navigating after the next command', async () => {
+    const failed = await runCode(`const resume = Promise.withResolvers();
+const finished = Promise.withResolvers();
+const fallback = setTimeout(resume.resolve, 2_000);
+globalThis.resumeScreenTrigger = () => {
+  clearTimeout(fallback);
+  resume.resolve();
+  return finished.promise;
+};
+await context.waitForScreen(async () => {
+  await resume.promise;
+  try { await screen.navigate('/'); } finally { finished.resolve(); }
+}, { timeout: 250 });`);
+    expect(failed.isError, failed.text).toBe(true);
+    const next = await runCode("await screen.navigate('/echo');");
+    expect(next.isError, next.text).toBe(false);
+    const after = await runCode(`await globalThis.resumeScreenTrigger();
+delete globalThis.resumeScreenTrigger;
+return new URL(await screen.url()).pathname;`);
+    expect(after.isError, after.text).toBe(false);
+    expect(after.text).toContain('/echo');
+    expect(failed.text).toContain('the trigger did not finish in time');
+    const home = await runCode("await screen.navigate('/');");
+    expect(home.isError, home.text).toBe(false);
+  });
+
+  it('closes an unreturned tab when the command cancels an expired trigger during navigation', async () => {
+    const count = async (): Promise<number> => {
+      const result = await runCode('return (await context.screens()).length;');
+      expect(result.isError, result.text).toBe(false);
+      return Number(/^Returned: (\d+)$/m.exec(result.text)![1]);
+    };
+    const before = await count();
+    const started = app.hangRequests();
+    const failed = await runCode(`await context.waitForScreen(async () => {
+  await context.newScreen('/hang');
+}, { timeout: 600 });`);
+    expect(failed.isError, failed.text).toBe(true);
+    expect(failed.text).toContain('the trigger did not finish in time');
+    expect(app.hangRequests()).toBeGreaterThan(started);
+    expect(await count()).toBe(before);
+  });
+
+  it('cancels the pending tap of an expired screen trigger before the next command', async () => {
+    const failed = await runCode(`globalThis.screenTap = 'active';
+await context.waitForScreen(async () => {
+  try {
+    await screen.getByRole('button', 'Next command').tap({ timeout: 3_000 });
+  } catch (error) {
+    globalThis.screenTap = error.code;
+    throw error;
+  }
+}, { timeout: 250 });`);
+    expect(failed.isError, failed.text).toBe(true);
+    const next = await runCode(`const previous = globalThis.screenTap;
+delete globalThis.screenTap;
+return previous;`);
+    expect(next.isError, next.text).toBe(false);
+    expect(next.text).toMatch(/^Returned: "CANCELLED"/);
+    expect(failed.text).toContain('the trigger did not finish in time');
+  });
+
   it("bounds screen.navigate() by the call's timeout, and a line's own timeout over it", async () => {
     // Timed inside the code, which then reopens the app, so the call's own read of the screen does not wait on the hung page.
     const timed = (navigate: string): string => `const started = Date.now();

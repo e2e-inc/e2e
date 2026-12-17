@@ -2,23 +2,25 @@
 
 import { isRegExp } from 'node:util/types';
 import { FIRST_SCREEN } from '../engine/contract.ts';
-import type { EngineScreen } from '../engine/surface.ts';
+import { diagnosticCall, type EngineScreen } from '../engine/surface.ts';
 import { asEngineError, classifyError, ConfigurationError, TestError, translateEngineError } from '../internal/errors.ts';
 import { guardKeyboard } from '../internal/keys.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
 import { testPattern } from '../internal/regexp.ts';
-import { cancelledError, isOperationTimeout, pollDelay, sleep, withAbort, withScopedBudget } from '../internal/time.ts';
+import { cancelledError, isOperationTimeout, NEVER_ABORTS, pollDelay, sleep, withAbort, withScopedBudget } from '../internal/time.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import { createScreen, type ScreenContext } from '../locator/screen.ts';
 import type { ActionOptions, Agent, App, Keyboard, Screen, ScreenMatcher, WindowScreen } from '../types.ts';
 import type { Context, ContextStorage, WindowScreens } from '../types/context.ts';
 import type { AppLifecycle } from './app.ts';
-import { inScreenTrigger } from './operation-scope.ts';
+import { inScreenTrigger, screenTriggerTimeout, trackTriggerAction } from './operation-scope.ts';
 import { pinnedEngine, screenLifecycle } from './screen-lifecycle.ts';
 import { redactOpening } from './redact-opening.ts';
 
 /** What a context is built from. */
 export interface ContextParts {
+  /** Budget for closing a screen that was never returned to its caller. */
+  readonly cleanupTimeout: number;
   /** The target's platform label. */
   readonly platform: string;
   /** The context's own `screen`: the built-in `screen` fixture. */
@@ -279,6 +281,42 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
     return screen;
   };
 
+  // The cancelled trigger cannot run another step. Close only its unreturned tab,
+  // without consuming an outstanding route error on the session.
+  const discard = (id: string) => windows.close(id, diagnosticCall({
+    screenId: id, signal: NEVER_ABORTS, origin: 'test', timeoutMs: parts.cleanupTimeout,
+  })).catch(() => undefined);
+
+  const openScreen = async (url?: string): Promise<WindowScreen> => {
+    if (url !== undefined && typeof url !== 'string') throw new TestError('INVALID_ARGUMENT', 'context.newScreen takes the URL to open, as a string, or nothing for a blank screen');
+    const trigger = screenTriggerTimeout();
+    let abandoned = false;
+    let id: string | undefined;
+    let opened: WindowScreen | undefined;
+    try {
+      opened = await steps.run('screen', 'context.newScreen', '', async () => {
+        const listed = await windows.open(engine.operation());
+        // The engine can finish opening after cancellation rejected the public step.
+        if (abandoned) {
+          await discard(listed.id);
+          throw cancelledError();
+        }
+        id = listed.id;
+        return screenOf(listed);
+      });
+      if (url !== undefined) await opened.navigate(url);
+      return opened;
+    } catch (cause) {
+      if (trigger?.aborted) {
+        abandoned = true;
+        if (id !== undefined) await discard(id);
+      } else if (opened !== undefined) {
+        await opened.close().catch(() => undefined);
+      }
+      throw cause;
+    }
+  };
+
   return {
     screens: (match?: ScreenMatcher) => steps.unrecorded(async () => {
       checkMatcher('context.screens', match);
@@ -367,22 +405,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
         throw timedOut(cut);
       });
     },
-    ...(windows.opens
-      ? {
-          newScreen: async (url?: string): Promise<WindowScreen> => {
-            if (url !== undefined && typeof url !== 'string') throw new TestError('INVALID_ARGUMENT', 'context.newScreen takes the URL to open, as a string, or nothing for a blank screen');
-            const opened = await steps.run('screen', 'context.newScreen', '', async () => screenOf(await windows.open(engine.operation())));
-            if (url === undefined) return opened;
-            try {
-              await opened.navigate(url);
-            } catch (cause) {
-              // A screen the caller never got back is closed here, or it stays open with nothing to close it.
-              await opened.close().catch(() => undefined);
-              throw cause;
-            }
-            return opened;
-          },
-        }
-      : {}),
+    // Include the close after cancellation in the command's cleanup.
+    ...(windows.opens && { newScreen: (url?: string) => trackTriggerAction(openScreen(url)) }),
   };
 }
