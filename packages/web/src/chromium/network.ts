@@ -580,7 +580,8 @@ export class CdpNetworkManager {
     );
     try {
       await Promise.all([
-        this.configure(session, state), this.emulate(session),
+        // A worker starts online with no rule: sending one would only add a refusal that drops it from tracking.
+        this.configure(session, state), ...(type === 'worker' && !this.offline ? [] : [this.emulate(session)]),
         ...(type === 'page' && this.headers !== undefined ? [this.blockRegistration(session, state)] : []),
       ]);
       state.off.push(session.onDetach(() => void this.detachSession(session).catch(() => undefined)));
