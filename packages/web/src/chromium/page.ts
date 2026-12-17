@@ -1387,11 +1387,15 @@ export class CdpPage {
     const direction = delta < 0 ? 'back' : 'forward';
     const deadline = Date.now() + options.timeoutMs;
     const { before, documents, within } = await this.sendActivePage(
-      async () => {
+      async (attemptSignal) => {
         const { currentIndex, entries } = await this.session.send('Page.getNavigationHistory');
         const entry = entries[currentIndex + delta];
         if (entry === undefined) throw new EngineError('NOT_ACTIONABLE', `the tab has no page to go ${direction} to`, { retryable: false });
         options.signal?.throwIfAborted();
+        attemptSignal.throwIfAborted();
+        if (Date.now() >= deadline) {
+          throw new EngineError('OPERATION_TIMEOUT', 'navigation timed out', { retryable: false });
+        }
         const snapshot = {
           before: this.live(this.mainFrameId).loaderId,
           documents: this.documents,
@@ -1422,7 +1426,7 @@ export class CdpPage {
    * browser rejects the command with `Not attached to an active page`.
    */
   private async sendActivePage<T>(
-    send: () => Promise<T>,
+    send: (attemptSignal: AbortSignal) => Promise<T>,
     deadline: number,
     signal: AbortSignal | undefined,
     what: string,
@@ -1437,9 +1441,11 @@ export class CdpPage {
           cause: lastCause,
         });
       }
+      const attemptAbort = new AbortController();
       try {
-        return await this.raceWait(send(), Math.max(1, beforeSend), signal, what);
+        return await this.raceWait(send(attemptAbort.signal), Math.max(1, beforeSend), signal, what);
       } catch (cause) {
+        attemptAbort.abort(cause);
         if (!(cause instanceof ProtocolError) || cause.code !== -32000 || !COMMITTING_PAGE.test(cause.message)) throw cause;
         lastCause = cause;
         const remaining = deadline - Date.now();

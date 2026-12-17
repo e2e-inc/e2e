@@ -20,7 +20,7 @@ const COMMITTING_ERROR = { error: { code: -32000, message: 'Not attached to an a
 
 /** Attaches a `CdpPage` to a fake flat CDP transport whose handler scripts replies and events. */
 async function attachScriptedPage(
-  reply: (command: Command, count: number, emit: (message: object) => void) => Reply | undefined,
+  reply: (command: Command, count: number, emit: (message: object) => void) => Reply | 'defer' | undefined,
 ) {
   let receive: (raw: string) => void = () => undefined;
   const counts = new Map<string, number>();
@@ -31,6 +31,7 @@ async function attachScriptedPage(
       const count = (counts.get(command.method) ?? 0) + 1;
       counts.set(command.method, count);
       const custom = reply(command, count, emit);
+      if (custom === 'defer') return;
       if (custom !== undefined) {
         queueMicrotask(() => emit({ id: command.id, ...custom }));
         return;
@@ -248,6 +249,35 @@ describe('CdpPage history and reload during RenderDocument commit', () => {
     try {
       await page.reload({ waitUntil: 'load', timeoutMs: 1_000 });
       expect(reloadedCommitted).toBe(true);
+    } finally {
+      connection.close();
+    }
+  });
+
+  it('does not send Page.navigateToHistoryEntry when Page.getNavigationHistory answers after timeout', async () => {
+    let answerHistory: (() => void) | undefined;
+    const { page, counts, connection } = await attachScriptedPage((command, _count, emit) => {
+      if (command.method === 'Page.getNavigationHistory') {
+        answerHistory = () =>
+          emit({
+            id: command.id,
+            result: {
+              currentIndex: 1,
+              entries: [
+                { id: 1, url: 'http://127.0.0.1/a', userTypedURL: 'http://127.0.0.1/a', title: 'A', transitionType: 'typed' },
+                { id: 2, url: 'http://127.0.0.1/b', userTypedURL: 'http://127.0.0.1/b', title: 'B', transitionType: 'link' },
+              ],
+            },
+          });
+        return 'defer';
+      }
+      return undefined;
+    });
+    try {
+      await expect(page.back({ waitUntil: 'load', timeoutMs: 25 })).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      answerHistory?.();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(counts.get('Page.navigateToHistoryEntry')).toBeUndefined();
     } finally {
       connection.close();
     }
