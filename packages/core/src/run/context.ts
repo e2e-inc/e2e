@@ -7,6 +7,7 @@ import { asEngineError, ConfigurationError, TestError, translateEngineError } fr
 import { guardKeyboard } from '../internal/keys.ts';
 import { isPlainObject, rejectUnknownOptions } from '../internal/options.ts';
 import { testPattern } from '../internal/regexp.ts';
+import { matchesText, toTextPattern } from '../internal/text.ts';
 import { POLL_INTERVAL_MS, sleep } from '../internal/time.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import { createScreen, type ScreenContext } from '../locator/screen.ts';
@@ -158,15 +159,39 @@ export function ownScreen(pinned: ScreenContext, extender: ScreenExtender | unde
 
 const MATCHED = ['title', 'url'] as const satisfies readonly (keyof ScreenMatcher)[];
 
-function matchesText(text: string | undefined, wanted: string | RegExp | undefined): boolean {
+/**
+ * Matches a screen title against a string or RegExp. Strings match after
+ * whitespace and Unicode NFC normalization (as `toHaveTitle` does). RegExps
+ * test the raw title first so patterns built from `screen.title()` (including
+ * literal NBSP or raw whitespace) keep matching, then fall back to normalized
+ * matching.
+ */
+function matchesTitle(title: string | undefined, wanted: string | RegExp | undefined): boolean {
+  if (wanted === undefined) return true;
+  if (title === undefined) return false;
+  if (typeof wanted !== 'string' && testPattern(wanted.source, wanted.flags, title)) return true;
+  return matchesText(title, toTextPattern(wanted, { exact: true }));
+}
+
+/** Matches a screen URL or location verbatim against a string or RegExp. */
+function matchesLocation(location: string | undefined, wanted: string | RegExp | undefined): boolean {
   if (wanted === undefined) return true;
   // A screen with no URL, as a desktop window, matches none.
-  if (text === undefined) return false;
-  return typeof wanted === 'string' ? text === wanted : testPattern(wanted.source, wanted.flags, text);
+  if (location === undefined) return false;
+  return typeof wanted === 'string' ? location === wanted : testPattern(wanted.source, wanted.flags, location);
 }
 
 function matches(screen: EngineScreen, match: ScreenMatcher | undefined): boolean {
-  return matchesText(screen.title, match?.title) && matchesText(screen.location, match?.url);
+  return matchesTitle(screen.title, match?.title) && matchesLocation(screen.location, match?.url);
+}
+
+/** Whether `screen` matches `match` verbatim against its raw title (and URL, if any). */
+function matchesRawTitle(screen: EngineScreen, match: ScreenMatcher): boolean {
+  const wanted = match.title;
+  if (wanted === undefined || screen.title === undefined) return false;
+  const titleMatches =
+    typeof wanted === 'string' ? screen.title === wanted : testPattern(wanted.source, wanted.flags, screen.title);
+  return titleMatches && matchesLocation(screen.location, match.url);
 }
 
 function checkMatcher(api: string, match: ScreenMatcher | undefined): void {
@@ -312,7 +337,10 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
             cut = error;
             return undefined;
           });
-          const found = listed?.screens.find(wanted);
+          const found =
+            match !== undefined
+              ? (listed?.screens.find((each) => matchesRawTitle(each, match)) ?? listed?.screens.find(wanted))
+              : listed?.screens.find(wanted);
           if (found !== undefined) return screenOf(found);
           last = listed?.screens ?? last;
           if (deadline.remaining() <= 0) {
