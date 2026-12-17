@@ -2273,7 +2273,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const ids: string[] = [];
   /** Each listed iframe's window, by the node's `frame` index: an engine's protocol answers a window as its frame. */
   const frames: (Window | null)[] = [];
-  let nextId = options.mode.idSeed;
+  const idSeed = options.mode.idSeed;
+  let nextId = idSeed;
   let truncated = false;
 
   // The engine's node operations find an element again by its id, for as long as it lives in this document. An
@@ -2298,6 +2299,15 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   // application code (no attribute, no enumerable property), gone with the
   // element, and readable by every later observation of the same document.
   const REF_KEY = Symbol.for('e2e.observation.ref');
+  const PLACEHOLDER_REF_KEY = Symbol.for('e2e.observation.placeholderRef');
+  const register = (el: Element, id: string): string => {
+    if (registry !== undefined && registry.get(id)?.deref() !== el) {
+      // Registered before it is kept: an entry in the map always has what drops it.
+      registry.collected.register(el, id);
+      registry.set(id, new WeakRef(el));
+    }
+    return id;
+  };
   const stamp = (el: Element): string => {
     const carrier = el as Element & { [REF_KEY]?: string };
     let id = carrier[REF_KEY];
@@ -2306,12 +2316,15 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       nextId += 1;
       carrier[REF_KEY] = id;
     }
-    if (registry !== undefined && registry.get(id)?.deref() !== el) {
-      // Registered before it is kept: an entry in the map always has what drops it.
-      registry.collected.register(el, id);
-      registry.set(id, new WeakRef(el));
-    }
-    return id;
+    return register(el, id);
+  };
+  const stampPlaceholder = (el: Element): string => {
+    const carrier = el as Element & { [REF_KEY]?: string; [PLACEHOLDER_REF_KEY]?: string };
+    const existing = carrier[REF_KEY] ?? carrier[PLACEHOLDER_REF_KEY];
+    if (existing !== undefined) return register(el, existing);
+    const id = `r${String(idSeed)}`;
+    carrier[PLACEHOLDER_REF_KEY] = id;
+    return register(el, id);
   };
 
   const include = (el: Element, parent: number, style = styleOf(el)): number => {
@@ -2565,7 +2578,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         if (rootAriaHidden) placeholder.ariaHidden = true;
         nodes.push(placeholder);
         if (registry === undefined) elements.push(element);
-        ids.push(stamp(element));
+        // Keep the placeholder outside the [idSeed, idSeed + maxNodes) candidate ID allocation so filtered reads never
+        // stamp maxNodes + 1 fresh IDs and collide with the next read's idSeed.
+        ids.push(stampPlaceholder(element));
       }
       // Counting skipped elements rules out stopping at an aria-hidden subtree or the last selector match.
       let visited = 1;

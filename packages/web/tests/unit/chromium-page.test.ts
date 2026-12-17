@@ -13,7 +13,7 @@ import { classifyCdpActionError } from '../../src/chromium/errors.ts';
 import { launchChromium, type LaunchedChromium } from '../../src/chromium/launch.ts';
 import { locate } from '../../src/chromium/locate.ts';
 import { CdpPage } from '../../src/chromium/page.ts';
-import { CdpRefRegistry, measureCdpViewportIntersection as measureViewportIntersection, observePage, type ReadSettings } from '../../src/chromium/read.ts';
+import { CdpRefRegistry, measureCdpViewportIntersection as measureViewportIntersection, observePage, walkFrames, type ReadSettings } from '../../src/chromium/read.ts';
 import { frameNode, selectorNode } from '../../src/locators.ts';
 
 const MAIN = `<!doctype html><html><head><title>Chromium page</title></head><body>
@@ -991,6 +991,48 @@ describe('CdpPage regressions on real Chromium', () => {
         code: 'ACTION_MAY_HAVE_COMMITTED',
         retryable: false,
       });
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('keeps filtered placeholder roots outside the candidate ID budget so consecutive reads never collide', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `document.body.innerHTML = \`
+          <button id="b1" onclick="this.dataset.hit='b1'">One</button>
+          <button id="b2" onclick="this.dataset.hit='b2'">Two</button>
+          <a id="l1" href="#1" onclick="event.preventDefault(); this.dataset.hit='l1'">Link 1</a>
+          <a id="l2" href="#2" onclick="event.preventDefault(); this.dataset.hit='l2'">Link 2</a>
+        \``,
+      );
+      const reg = new CdpRefRegistry();
+      const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
+      const signal = new AbortController().signal;
+      const deadline = Date.now() + 5_000;
+      const first = await walkFrames(
+        { page: own, registry: reg, settings, mode: 'all', selectors: [], filter: { kind: 'role', role: 'button' }, enterFrames: false, deadline, signal },
+        own.mainFrame,
+        [],
+        2,
+      );
+      const firstButtons = (first.tree.children ?? []).map((node) => node.ref);
+      expect(firstButtons.map((ref) => ref.id)).toEqual(['n1', 'n2']);
+      for (const ref of firstButtons) reg.storeLocated(ref.id, first.homes.get(ref.id)!);
+
+      const second = await walkFrames(
+        { page: own, registry: reg, settings, mode: 'all', selectors: [], filter: { kind: 'role', role: 'link' }, enterFrames: false, deadline, signal },
+        own.mainFrame,
+        [],
+        2,
+      );
+      const secondLinks = (second.tree.children ?? []).map((node) => node.ref);
+      expect(secondLinks.map((ref) => ref.id)).toEqual(['n3', 'n4']);
+
+      await performOnNode(own, reg, firstButtons[1]!, { kind: 'tap' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `[document.querySelector('#b2').dataset.hit ?? '', document.querySelector('#l1').dataset.hit ?? '']`)).toEqual(['b2', '']);
     } finally {
       await own.close();
     }
