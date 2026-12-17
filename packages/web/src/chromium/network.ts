@@ -13,6 +13,7 @@ import { parseContinue, parseFulfill, requireNoArguments, type ContinueDecision,
 import { routeMethodMatches, routePatternsEqual, toRoutePattern, toWaitPattern, type NormalizedRoutePattern } from '../route-pattern.ts';
 import { message, type BackgroundHandlers } from '../support.ts';
 import { ProtocolError, type Session } from './cdp/connection.ts';
+import { markUserCallbackError } from './errors.ts';
 
 interface Settings {
   readonly resolveUrl: (url: string) => string;
@@ -162,10 +163,11 @@ async function waitFor<T>(
       const candidate = make(signal);
       if (typeof wanted !== 'function') return resolve(candidate);
       // Pass through the predicate's exact rejection, including thrown non-Errors.
+      const rejectUser = (cause: unknown): void => reject(markUserCallbackError(cause));
       try {
-        void Promise.resolve(wanted(candidate.view)).then((accept) => { if (accept) resolve(candidate); }, reject);
+        void Promise.resolve(wanted(candidate.view)).then((accept) => { if (accept) resolve(candidate); }, rejectUser);
       } catch (cause) {
-        reject(cause);
+        rejectUser(cause);
       }
     };
     listeners.add(listener);
@@ -579,9 +581,10 @@ export class CdpNetworkManager {
   private configure(session: Session, state: SessionState, detach = false): Promise<void> {
     // Fetch.disable would resume a paused request when its own handler removes the last route.
     if (!detach && state.activeRoutes > 0 && !this.routes.length) return Promise.resolve();
-    const bypass = !detach && (this.routes.length > 0 || this.headers !== undefined);
+    const bypass = !detach && this.headers !== undefined;
+    const disableCache = bypass || (!detach && this.routes.length > 0);
     const handleAuthRequests = !detach && this.settings.basicAuth !== undefined;
-    const intercept = bypass || handleAuthRequests;
+    const intercept = disableCache || handleAuthRequests;
     // Dedicated workers inherit interception and connectivity from the page and cannot configure either directly.
     if (state.worker) {
       state.intercepting = intercept;
@@ -589,8 +592,8 @@ export class CdpNetworkManager {
     }
     const apply = async () => {
       const changes: Promise<void>[] = [];
-      if (state.cacheDisabled !== bypass) {
-        changes.push(session.send('Network.setCacheDisabled', { cacheDisabled: bypass }).then(() => { state.cacheDisabled = bypass; }));
+      if (state.cacheDisabled !== disableCache) {
+        changes.push(session.send('Network.setCacheDisabled', { cacheDisabled: disableCache }).then(() => { state.cacheDisabled = disableCache; }));
       }
       if (state.bypassing !== bypass) {
         changes.push(session.send('Network.setBypassServiceWorker', { bypass }).then(() => { state.bypassing = bypass; }));

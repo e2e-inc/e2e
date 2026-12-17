@@ -28,7 +28,7 @@ import { patternLabel, toRoutePattern } from '../route-pattern.ts';
 import { ProtocolError } from './cdp/connection.ts';
 import { clearCookies, getCookies, setCookies } from './cookies.ts';
 import type { DownloadWait } from './downloads.ts';
-import { isDisconnectedError, translateCdpError } from './errors.ts';
+import { isDisconnectedError, isUserCallbackError, translateCdpError } from './errors.ts';
 import type { ChromiumSurface } from './surface.ts';
 
 type Options = { timeout?: number } | undefined;
@@ -40,6 +40,7 @@ type Pattern = string | RegExp | RouteMatcher;
  * thrown as it was, so an `expect` keeps `ASSERTION_FAILED`.
  */
 function keepTestFailures(cause: unknown, label: string): Error {
+  if (isUserCallbackError(cause)) throw cause;
   if (cause instanceof ProtocolError || isE2EError(cause) || isDisconnectedError(cause)) return translateCdpError(cause, label);
   throw cause;
 }
