@@ -4404,6 +4404,7 @@ for (const name of ${JSON.stringify(targets)}) {
         const abandoned = host.open({ target: 'web' }, cancelled.signal);
 
         await loads[1];
+        await new Promise((resolve) => setImmediate(resolve));
         cancelled.abort();
 
         await expect(abandoned).rejects.toMatchObject({ code: 'CANCELLED' });
@@ -4411,6 +4412,7 @@ for (const name of ${JSON.stringify(targets)}) {
         const reopening = host.open({ target: 'web' });
 
         await loads[2];
+        await new Promise((resolve) => setImmediate(resolve));
 
         expect(eventLines(project)).toEqual(['start a', 'stopping a']);
 
