@@ -22,8 +22,10 @@ import type { ExecutorObservation, ExecutorObserveOptions, ExecutorTarget } from
 import type { AgentContext } from './invocation.ts';
 import {
   changeShape,
+  interactiveNodeCount,
   isTransitionalObservation,
   observationShape,
+  pixelDigest,
   pixelsForModel,
   prepareObservation,
   observationDetail,
@@ -105,6 +107,17 @@ export class ObservationFeed {
    * repairs what already worked.
    */
   private pendingChange: PendingChange | undefined;
+  /**
+   * Pixel digest paired with the semantic shape of the most recent screenshot
+   * observation, kept across untouched pixel-less looks (such as pre-dispatch
+   * point refusals) so a bare canvas's next change wait still waits for pixels
+   * to leave the displayed frame.
+   */
+  private lastPixelBaseline:
+    | { readonly textShape: string; readonly digest: string; readonly committedActions: number }
+    | undefined;
+  /** Number of committed or potentially committed mutations; unlike actionSteps, excludes pre-dispatch refusals. */
+  private committedActions = 0;
   /** The last pixel decision recorded on this step: `allowed`, or the withheld reason. */
   private pixelsDecided: string | undefined;
   /** Why requested pixels did not become model input, when they did not. */
@@ -229,6 +242,11 @@ export class ObservationFeed {
     };
   }
 
+  /** Records that a mutating action or tool completed or may have reached the app. */
+  noteCommitted(): void {
+    this.committedActions += 1;
+  }
+
   /**
    * Gives the screen `waitMs` from this completed action to leave the newest
    * observation's shape. Captures and time before the next observation count
@@ -236,7 +254,22 @@ export class ObservationFeed {
    */
   armChange(waitMs: number): void {
     if (this.newest === undefined) return;
-    const shape = changeShape(this.newest);
+    let shape = changeShape(this.newest);
+    if (
+      shape !== undefined &&
+      this.newest.kind === 'semantic' &&
+      this.newest.pixels === undefined &&
+      interactiveNodeCount(this.newest) === 0
+    ) {
+      if (this.lastPixelBaseline !== undefined && this.lastPixelBaseline.textShape === shape) {
+        shape = `${shape}\n<pixels ${this.lastPixelBaseline.digest}>`;
+      } else {
+        // Without a pixel digest on a bare canvas, comparing a text-only baseline
+        // against the next pixel-bearing capture would treat the mere presence of
+        // pixels as an immediate change and short-circuit the redraw wait.
+        shape = undefined;
+      }
+    }
     this.pendingChange = shape === undefined ? undefined : { shape, deadlineMs: Date.now() + waitMs };
   }
 
@@ -455,6 +488,24 @@ export class ObservationFeed {
   /** Makes an observation the newest, remembers it among the recent ones, and books its size. */
   private publish(observation: AgentObservation): void {
     this.newest = observation;
+    if (observation.kind === 'pixels') {
+      this.lastPixelBaseline = undefined;
+    } else {
+      const textShape = observationShape({ ...observation, pixels: undefined });
+      if (observation.pixels !== undefined && textShape !== undefined) {
+        this.lastPixelBaseline = {
+          textShape,
+          digest: pixelDigest(observation.pixels.data),
+          committedActions: this.committedActions,
+        };
+      } else if (
+        this.lastPixelBaseline !== undefined &&
+        (this.lastPixelBaseline.textShape !== textShape ||
+          this.lastPixelBaseline.committedActions !== this.committedActions)
+      ) {
+        this.lastPixelBaseline = undefined;
+      }
+    }
     if (observation.kind === 'semantic' && observation.truncated) {
       this.observationTruncated = true;
     }
