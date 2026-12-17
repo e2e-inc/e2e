@@ -137,6 +137,17 @@ describe('console messages and uncaught errors', () => {
     ]);
   });
 
+  it('prints a date, a map, a set, a regular expression, and a typed array by what they are, and an object by its properties', async () => {
+    await start();
+    await screen.navigate('/');
+    await screen.evaluate(() => {
+      console.log('values', new Date(NaN), new Map([[1, 2]]), new Set([1, 2, 3]), /a+b/gi, new Uint8Array(3), { when: new Date(NaN) });
+      return null;
+    });
+
+    await expect.poll(() => texts(entries())).toEqual(['values Invalid Date Map(1) Set(3) /a+b/gi Uint8Array(3) {when: Invalid Date}']);
+  });
+
   it('reports thrown errors and unhandled rejections with their name, message, and stack', async () => {
     const started = await start();
     await screen.navigate('/page-errors');

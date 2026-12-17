@@ -21,8 +21,18 @@ function argumentText(arg: Protocol.Runtime.RemoteObject): string {
   if (arg.type !== 'object' && arg.type !== 'function') return String(arg.value);
   if (arg.subtype === 'null') return 'null';
   // An error prints as its stack does; a plain object or array as the preview the protocol sends with it.
-  if (arg.subtype === 'error' || arg.preview === undefined) return arg.description ?? arg.type;
+  if (arg.subtype === 'error' || arg.preview === undefined || namesItself(arg)) return arg.description ?? arg.type;
   return previewText(arg.preview);
+}
+
+/**
+ * Whether the object has a subtype other than `array` (a date, map, set,
+ * regexp, typed array, or node), which prints as its description. Its
+ * preview lists internals, and none for a date; the description is what the
+ * same value prints inside an object.
+ */
+function namesItself({ subtype, description }: Protocol.Runtime.RemoteObject): boolean {
+  return subtype !== undefined && subtype !== 'array' && description !== undefined;
 }
 
 /** Formats the properties V8 included in the preview. */

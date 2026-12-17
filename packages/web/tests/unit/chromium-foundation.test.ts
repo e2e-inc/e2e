@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createContext, runInContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { WebSocketServer } from 'ws';
+import type { Protocol } from 'devtools-protocol';
 import { Connection, pipeTransport, ProtocolError, type Transport } from '../../src/chromium/cdp/connection.ts';
 import { Keyboard, Mouse } from '../../src/chromium/cdp/input.ts';
 import { openCdpSocket } from '../../src/chromium/cdp/socket.ts';
@@ -531,6 +532,27 @@ describe('serialized page clock', () => {
     await read('new Promise(resolve => setTimeout(resolve, 0))');
     expect(read('[Date.now(), +new Date(), +new Date(0)]')).toEqual([700, 700, 0]);
   });
+});
+
+it.each([
+  ['a date', { type: 'object', subtype: 'date', description: 'Thu Jan 01 1970 00:00:00 GMT+0000 (UTC)', preview: { type: 'object', subtype: 'date', overflow: false, properties: [] } }, 'Thu Jan 01 1970 00:00:00 GMT+0000 (UTC)'],
+  ['an invalid date', { type: 'object', subtype: 'date', description: 'Invalid Date', preview: { type: 'object', subtype: 'date', overflow: false, properties: [] } }, 'Invalid Date'],
+  ['a map', { type: 'object', subtype: 'map', description: 'Map(2)', preview: { type: 'object', subtype: 'map', overflow: false, properties: [{ name: 'size', type: 'number', value: '2' }] } }, 'Map(2)'],
+  ['a set', { type: 'object', subtype: 'set', description: 'Set(3)', preview: { type: 'object', subtype: 'set', overflow: false, properties: [{ name: 'size', type: 'number', value: '3' }] } }, 'Set(3)'],
+  ['a weak map', { type: 'object', subtype: 'weakmap', description: 'WeakMap', preview: { type: 'object', subtype: 'weakmap', overflow: false, properties: [] } }, 'WeakMap'],
+  ['a regular expression', { type: 'object', subtype: 'regexp', description: '/a+b/gi', preview: { type: 'object', subtype: 'regexp', overflow: true, properties: [{ name: 'lastIndex', type: 'number', value: '0' }] } }, '/a+b/gi'],
+  ['a typed array', { type: 'object', subtype: 'typedarray', description: 'Uint8Array(3)', preview: { type: 'object', subtype: 'typedarray', overflow: false, properties: [{ name: '0', type: 'number', value: '1' }, { name: 'length', type: 'number', value: '3' }] } }, 'Uint8Array(3)'],
+  ['a promise', { type: 'object', subtype: 'promise', description: 'Promise', preview: { type: 'object', subtype: 'promise', overflow: false, properties: [{ name: '[[PromiseState]]', type: 'string', value: 'fulfilled' }] } }, 'Promise'],
+  ['a DOM node', { type: 'object', subtype: 'node', description: 'body', preview: { type: 'object', subtype: 'node', overflow: true, properties: [{ name: 'text', type: 'string', value: '' }] } }, 'body'],
+] satisfies readonly [string, Protocol.Runtime.RemoteObject, string][])('prints %s as its description, not as a property list of its internals', (_, argument, text) => {
+  expect(consoleText([argument])).toBe(text);
+});
+
+it('keeps printing a class instance, an array, and a described object with no description as property lists', () => {
+  const instance: Protocol.Runtime.RemoteObject = { type: 'object', className: 'Foo', description: 'Foo', preview: { type: 'object', description: 'Foo', overflow: false, properties: [{ name: 'a', type: 'number', value: '1' }] } };
+  const array: Protocol.Runtime.RemoteObject = { type: 'object', subtype: 'array', description: 'Array(2)', preview: { type: 'object', subtype: 'array', overflow: false, properties: [{ name: '0', type: 'number', value: '1' }, { name: '1', type: 'object', value: 'Date' }] } };
+  const undescribed: Protocol.Runtime.RemoteObject = { type: 'object', subtype: 'map', preview: { type: 'object', subtype: 'map', overflow: false, properties: [{ name: 'size', type: 'number', value: '2' }] } };
+  expect(consoleText([instance, array, undescribed])).toBe('{a: 1} [1, Date] {size: 2}');
 });
 
 it('formats special console values and separates exception stacks from their message', () => {

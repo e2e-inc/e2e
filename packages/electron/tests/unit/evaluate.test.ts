@@ -86,6 +86,30 @@ describe('consoleText', () => {
     expect(consoleText([{ type: 'function', description: 'function run() {}' }])).toBe('function run() {}');
   });
 
+  it('prints a date, a map, a set, a regular expression, and a typed array as their description, not their internals', () => {
+    const subtyped = (subtype: NonNullable<Protocol.Runtime.ObjectPreview['subtype']>, description: string, properties: Protocol.Runtime.PropertyPreview[] = []): Protocol.Runtime.RemoteObject => ({
+      type: 'object',
+      subtype,
+      description,
+      preview: { type: 'object', subtype, overflow: false, properties },
+    });
+    expect(
+      consoleText([
+        subtyped('date', 'Invalid Date'),
+        subtyped('map', 'Map(2)', [{ name: 'size', type: 'number', value: '2' }]),
+        subtyped('set', 'Set(3)', [{ name: 'size', type: 'number', value: '3' }]),
+        subtyped('regexp', '/a+b/gi', [{ name: 'lastIndex', type: 'number', value: '0' }]),
+        subtyped('typedarray', 'Uint8Array(3)', [{ name: '0', type: 'number', value: '1' }]),
+        subtyped('node', 'body', [{ name: 'text', type: 'string', value: '' }]),
+      ]),
+    ).toBe('Invalid Date Map(2) Set(3) /a+b/gi Uint8Array(3) body');
+  });
+
+  it('prints an object with a subtype but no description as its property list', () => {
+    const map: Protocol.Runtime.RemoteObject = { type: 'object', subtype: 'map', preview: { type: 'object', subtype: 'map', overflow: false, properties: [{ name: 'size', type: 'number', value: '2' }] } };
+    expect(consoleText([map])).toBe('{size: 2}');
+  });
+
   it('prints a preview value V8 shortened as …, so no part of a secret in it reaches the log', () => {
     const token = `tok_${'a1b2c3d4e5'.repeat(14)}`;
     const shortened = `${token.slice(0, 50)}…${token.slice(-49)}`;
