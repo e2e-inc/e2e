@@ -266,10 +266,20 @@ defineConfig({
   // @ts-expect-error needs holds services
   targets: ci ? [{ name: 'shop', engine: web(), needs: { payments: 5 } }] : [{ name: 'blog', engine: web() }],
 });
+// The same config with a valid needs compiles, so the error above is about needs.
+const conditionalConfig = defineConfig({
+  services: ci ? { backend, payments } : {},
+  targets: ci ? [{ name: 'shop', engine: web(), needs: { backend } }] : [{ name: 'blog', engine: web() }],
+});
+void run({ config: conditionalConfig });
 defineConfig({
   services: ci ? { backend, payments } : {},
   // @ts-expect-error needs is an object of services
   targets: ci ? [{ name: 'shop', engine: web(), needs: 'payments' }] : [{ name: 'blog', engine: web() }],
+});
+defineConfig({
+  services: ci ? {} : { backend },
+  targets: ci ? [{ name: 'shop', engine: web(), needs: { backend } }] : [{ name: 'blog', engine: web() }],
 });
 
 // A copy of a service whose needs depend on a condition keeps every branch.

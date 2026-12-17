@@ -34,13 +34,15 @@ export function defineConfig<
 >(
   config: { readonly [Key in keyof Config]: Key extends 'targets' ? (readonly unknown[] extends Needs ? Config[Key] : unknown) : Config[Key] } &
     // TypeScript types the parameters of a `start` written in `services`
-    // while `Services` is still its default, `{}`, so `ServiceMap`'s entry
-    // types them: `services` holds any service, each possibly `undefined`.
+    // while `Services` is still its default, `{}`, so `ServiceMap` types
+    // them: `services` holds any service, each possibly `undefined`.
     // `defineService` types them from the service's `needs`. When a target
     // lists `needs`, TypeScript then fixes `Services` at `{}`, so
     // `ServiceName`, which it infers from the keys alone, holds the names
-    // that target may need.
-    { readonly services?: Services & NoInfer<CheckedServices<Services>> & { readonly [Name in ServiceName]?: ServiceMap[string] } } &
+    // that target may need. It sits in a member of its own, since in the
+    // same one it keeps one branch of `ci ? { backend } : {}`.
+    { readonly services?: Services & NoInfer<CheckedServices<Services>> & ServiceMap } &
+    { readonly services?: { readonly [Name in ServiceName]?: ServiceMap[string] } } &
     { readonly [Key in Exclude<keyof Config, keyof E2EConfig>]: never } &
     { readonly targets: { readonly [Index in keyof Needs]: CheckedTarget<Needs[Index], Services, ServiceName> } } &
     { readonly agents?: CheckedAgents<NoInfer<ServiceValues<Services, Needs[number]>>> } &
@@ -52,7 +54,7 @@ export function defineConfig<
  * one of them doesn't fit it. Each target's `env` and the tool factories see
  * a service with `autoStart: false` as possibly `undefined`, and `needs` is
  * checked as above, with `NeededName` holding the keys of every target's
- * `needs`. `NeededName` has no default, and a services map isn't a string,
+ * `needs` and `ServiceName` the names in `services`. `NeededName` has no default, and a services map isn't a string,
  * so a `Config` given as a type argument, with `Services` or without, skips
  * this signature, which doesn't check targets against it.
  */
@@ -60,11 +62,13 @@ export function defineConfig<
   const Config extends Omit<E2EConfig, 'agents' | 'services' | 'targets'> & object,
   NeededName extends string,
   Services extends ServiceMap = {},
+  ServiceName extends string = Extract<keyof Services, string>,
 >(
   config: { readonly [Key in keyof Config]: Key extends 'targets' ? unknown : Config[Key] } &
     { readonly services?: Services & NoInfer<CheckedServices<Services>> & ServiceMap } &
+    { readonly services?: { readonly [Name in ServiceName]?: ServiceMap[string] } } &
     { readonly [Key in Exclude<keyof Config, keyof E2EConfig>]: never } &
-    { readonly targets: readonly CheckedTarget<{ readonly [Name in NeededName]?: Service<object, boolean> }, Services, never, ServiceValues<Services>>[] } &
+    { readonly targets: readonly CheckedTarget<{ readonly [Name in NeededName]?: Service<object, boolean> }, Services, ServiceName, ServiceValues<Services>>[] } &
     { readonly agents?: CheckedAgents<NoInfer<ServiceValues<Services>>> } &
     UnknownTargetKeys<Config>,
 ): Config;

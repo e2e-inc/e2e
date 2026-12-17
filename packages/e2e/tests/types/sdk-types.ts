@@ -2441,7 +2441,8 @@ defineConfig({
   },
   targets: [{ engine: paneEngine }],
 });
-// Such an entry leaves a target's needs to be checked by name only.
+// Such an entry leaves a target's needs to be checked by name only, in a
+// target list a condition picks too.
 defineConfig({
   services: { backend, written: { async *start({ signal }) { yield { aborted: signal.aborted }; } } },
   targets: [{ engine: paneEngine, needs: { backend } }],
@@ -2450,6 +2451,15 @@ defineConfig({
   services: { backend, written: { async *start({ signal }) { yield { aborted: signal.aborted }; } } },
   // @ts-expect-error the config defines no service named mailbox
   targets: [{ engine: paneEngine, needs: { mailbox } }],
+});
+defineConfig({
+  services: { backend, written: { async *start({ signal }) { yield { aborted: signal.aborted }; } } },
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { backend } }, { name: 'blog', engine: paneEngine }] : [{ name: 'blog', engine: paneEngine }],
+});
+defineConfig({
+  services: { backend, written: { async *start({ signal }) { yield { aborted: signal.aborted }; } } },
+  // @ts-expect-error the config defines no service named mailbox
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }, { name: 'blog', engine: paneEngine }] : [{ name: 'blog', engine: paneEngine }],
 });
 // An entry whose needs may be missing, as a spread on a condition gives, is
 // checked as a service that needs nothing too.
@@ -2700,6 +2710,16 @@ defineConfig({
   targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }] : [blogTarget],
 });
 defineConfig({ services: { payments }, targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { payments } }] : [blogTarget] });
+// A conditional services map with one branch empty compiles beside a
+// conditional target list.
+defineConfig({
+  services: withMailbox ? { mailbox, payments } : {},
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }] : [blogTarget],
+});
+defineConfig({
+  services: withMailbox ? {} : { mailbox },
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }] : [blogTarget],
+});
 // needs is still an object of services when the config always defines none.
 defineConfig({
   // @ts-expect-error needs holds services
