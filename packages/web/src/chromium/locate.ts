@@ -603,7 +603,14 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
       [],
       MAX_LOCATE_NODES,
     );
-    if (observedFrames !== undefined && read.frameDocuments.size !== observedFrames.length) return { nodes: [] };
+    if (observedFrames !== undefined) {
+      if (read.frameDocuments.size !== observedFrames.length) return { nodes: [] };
+      // A child can navigate during the walk without changing the main page's generation.
+      for (const { frameId, loaderId, mainWorldId } of observedFrames) {
+        const current = page.frame(frameId);
+        if (current?.loaderId !== loaderId || current.mainWorldId !== mainWorldId) return { nodes: [] };
+      }
+    }
     const order = new Map<string, number>();
     const byId = new Map<string, SemanticNode>();
     const index = (node: SemanticNode): void => {

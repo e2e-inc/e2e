@@ -264,6 +264,9 @@ export class SessionTestLines {
     }
     const body = this.entries.map((entry) => ('line' in entry ? entry.line : `// ${entry.tool}: no test line: ${entry.reason}`));
     const imports = ['credentials', 'secrets'].filter((name) => body.some((line) => line.includes(`${name}.`)));
+    const frameImport = this.entries.some((entry) => 'line' in entry && entry.line.includes('.frameLocator('))
+      ? ' For screen.frameLocator(), import test from your web engine package.'
+      : '';
     const count = `in order (${String(this.entries.filter((entry) => 'line' in entry).length)} lines)`;
     const { testRan, attached, hasAgent } = this.options;
     const agentGuidance =
@@ -291,7 +294,7 @@ export class SessionTestLines {
       '',
       ...body,
       '',
-      `${place}${imports.length === 0 ? '' : ` Import ${imports.join(' and ')} from 'e2e'.`}`,
+      `${place}${frameImport}${imports.length === 0 ? '' : ` Import ${imports.join(' and ')} from 'e2e'.`}`,
     ].join('\n');
   }
 
@@ -588,7 +591,7 @@ export class SessionTestLines {
       return { reason: 'the frame path or locator changed while checking the target' };
     }
     const root = 'screen' + framePath.map((selector) => `.frameLocator(${JSON.stringify(`css:light=${selector}`)})`).join('');
-    const position = framePath.some((selector) => selector.includes(':nth-child(')) ? 'frame selected by position' : undefined;
+    const position = framePath.some((selector) => /:nth-child\(\d+\)$/.test(selector)) ? 'frame selected by position' : undefined;
     const comment = [position, found.comment].filter(Boolean).join('; ');
     return { ...found, code: found.code.replace(/^screen/, () => root), ...(comment === '' ? {} : { comment }) };
   }

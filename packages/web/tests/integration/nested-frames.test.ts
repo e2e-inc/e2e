@@ -6,10 +6,10 @@
  * clipped by every frame around it the way the observed tree's boxes are.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
 import { web } from '../../src/index.ts';
-import { testPage, type TestPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+import { testPage, type TestPage, appAt, call, chromiumOf, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
 
 /** Escapes HTML for a double-quoted attribute value, so a document can carry a nested `srcdoc`. */
 function attribute(html: string): string {
@@ -238,11 +238,42 @@ describe('nested frame locators', () => {
     }
   });
 
-  it.each(['srcdoc', 'data'])('does not read a replacement %s document after the observed frame navigates', async (destination) => {
+  it('drops a Chromium probe if the frame navigates while its read is in flight', async () => {
+    await page.setContent('<iframe srcdoc="<button>Save</button>"></iframe>');
+    const save = nodeNamed((await handle.observe({}, operation)).root, 'Save')!;
+    const cdp = chromiumOf(handle).target(undefined).page;
+    const callFunction = cdp.callFunction.bind(cdp);
+    let navigated = false;
+    const read = vi.spyOn(cdp, 'callFunction').mockImplementation(async (...args) => {
+      const result = await callFunction(...args);
+      if (args[0] !== cdp.mainFrame && !navigated) {
+        navigated = true;
+        await page.evaluate(() => new Promise<void>((resolve) => {
+          const frame = document.querySelector('iframe')!;
+          frame.addEventListener('load', () => resolve(), { once: true });
+          frame.srcdoc = '<button>Replacement</button>';
+        }));
+      }
+      return result;
+    });
+    try {
+      expect(await handle.locate(inObservedDocument(save, buttonNamed('Save')), operation)).toEqual([]);
+      expect(navigated).toBe(true);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it.each([
+    { destination: 'srcdoc', cached: false },
+    { destination: 'srcdoc', cached: true },
+    { destination: 'data', cached: false },
+    { destination: 'data', cached: true },
+  ])('does not read a replacement $destination document (cached handle: $cached)', async ({ destination, cached }) => {
     await page.setContent('<iframe srcdoc="<button>Save</button>"></iframe>');
     const save = nodeNamed((await handle.observe({}, operation)).root, 'Save')!;
     const probe = inObservedDocument(save, buttonNamed('Save'));
-    expect(await handle.locate(probe, operation)).toHaveLength(1);
+    if (cached) expect(await handle.locate(probe, operation)).toHaveLength(1);
     await page.evaluate((kind) => new Promise<void>((resolve) => {
       const frame = document.querySelector('iframe')!;
       const html = `<button>Save</button><script>

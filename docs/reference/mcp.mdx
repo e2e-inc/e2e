@@ -384,13 +384,14 @@ Test line: await screen.getByRole("button", "Sign in").tap();
 - The locator comes from the target as the newest observation listed it,
   before the action runs. It is the first of role and name, label,
   placeholder, text, and test id that matches the target and nothing else
-  on the live screen, as [`locate`](#locate) would report it.
+  in the target's document. [`locate`](#locate) searches the main document.
 - For a control inside an observed web iframe, the line starts with
   [`screen.frameLocator(...)`](/reference/web#framelocator), once per frame.
   Import `test` from `@e2e-dev/web` for the typed web screen.
   A comment flags a frame selected by position. If a selector is redacted,
   an iframe sits in a shadow root, or the engine can't verify the path,
-  the action still runs but prints no line.
+  the action still runs. MCP reports `No test line` and leaves a comment
+  in the draft.
 - Inside a frame, `type_secret`, `upload`, and typing a configured username
   with `type` or `type_at` leave only a comment in the draft. The action
   still runs. On replay, the same frame selector could send credentials,

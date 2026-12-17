@@ -11,7 +11,12 @@ export async function withObservedFrame<T>(
   selectors: readonly string[],
   read: (target: ElementHandle<Element>, frames: ElementHandle<Element>[]) => Promise<T>,
 ): Promise<T | undefined> {
-  const target = await tab.refs.observedElement(id);
+  // Retrying the same observation cannot restore a document that navigated away.
+  const target = await tab.refs.observedElement(id).catch((cause: unknown) => {
+    if (cause instanceof EngineError && cause.code === 'NODE_STALE' && cause.retryable) return undefined;
+    throw cause;
+  });
+  if (target === undefined) return undefined;
   const owner = await target.ownerFrame().catch(() => null);
   const ancestors: Frame[] = [];
   for (let at = owner; at !== null && at.parentFrame() !== null; at = at.parentFrame()) ancestors.unshift(at);

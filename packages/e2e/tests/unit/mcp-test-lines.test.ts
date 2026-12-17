@@ -223,12 +223,13 @@ describe('SessionTestLines', () => {
     for (const probe of probes) expect(probe).toMatchObject({ kind: 'custom', type: 'observedDocument', value: [second.id, ...framePath] });
     expect(probes.at(-1)).toMatchObject({ source: { kind: 'index', index: 1 } });
     expect(session.lines.draft()).toContain(line);
+    expect(session.lines.draft()).toContain('import test from your web engine package');
   });
 
   it('describes an unnamed control as unique only in its frame', async () => {
-    const button = { id: 'n3', role: 'button', y: 80, framePath: ['#panel'] };
+    const button = { id: 'n3', role: 'button', y: 80, framePath: ['[name="panel:nth-child(1)"]'] };
     const session = await harness({ screen: [save, button], matches: {}, resolve: async () => [read(button)] });
-    expect(noteOf(await session.run('tap', { target: button.id }))).toContain('screen.frameLocator("css:light=#panel").getByRole("button").tap(); // the only button in this frame');
+    expect(noteOf(await session.run('tap', { target: button.id }))).toContain('.getByRole("button").tap(); // the only button in this frame');
   });
 
   it('skips the line when a sibling takes the frame position during the probe', async () => {
