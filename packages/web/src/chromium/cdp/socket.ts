@@ -16,13 +16,41 @@ export function connectionFailure(target: CdpTarget, cause: unknown): unknown {
   return error;
 }
 
+/** Fetches a CDP discovery URL; follows up to 5 same-origin redirects only when no custom handshake headers are configured. */
+async function fetchDiscovery(target: URL, headers: CdpTarget['headers'], signal: AbortSignal): Promise<Response> {
+  if (headers !== undefined) return fetch(target, { signal, headers: { ...headers }, redirect: 'error' });
+  let current = target;
+  for (let hop = 0; hop < 5; hop += 1) {
+    const response = await fetch(current, { signal, redirect: 'manual' });
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location');
+      await response.body?.cancel();
+      if (location === null) throw new Error(`CDP discovery redirect missing location (HTTP ${response.status})`);
+      const next = new URL(location, current);
+      if (next.origin !== target.origin) throw new Error('CDP discovery redirected across origins');
+      current = next;
+      continue;
+    }
+    return response;
+  }
+  throw new Error('CDP discovery exceeded maximum redirects');
+}
+
 /** Discovers the browser endpoint, preserving a provider's path prefix and query string. */
 async function debuggerUrl({ endpoint, headers }: CdpTarget, signal: AbortSignal): Promise<URL> {
   const url = new URL(endpoint);
   if (url.protocol === 'ws:' || url.protocol === 'wss:') return url;
   if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('Expected an HTTP(S) or WebSocket CDP endpoint');
-  url.pathname = `${url.pathname.replace(/\/+$/, '')}/json/version`;
-  const response = await fetch(url, { signal, headers: { ...headers }, redirect: 'error' });
+  const trimmedPath = url.pathname.replace(/\/+$/, '');
+  const hasVersion = trimmedPath.endsWith('/json/version');
+  if (!hasVersion) url.pathname = `${trimmedPath}/json/version`;
+  let response = await fetchDiscovery(url, headers, signal);
+  if (response.status === 404 && !hasVersion) {
+    await response.body?.cancel();
+    const withSlash = new URL(url.href);
+    withSlash.pathname = `${url.pathname}/`;
+    response = await fetchDiscovery(withSlash, headers, signal);
+  }
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error(`CDP discovery failed with HTTP ${response.status}`);
