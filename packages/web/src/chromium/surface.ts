@@ -1654,7 +1654,13 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
 
   /** What a read of a page needs beside the page. */
   private readSettings(): ReadSettings {
-    return { testIdAttribute: this.testIdAttribute, site: this.worker.app.site, base64Transfer: true };
+    const deviceScaleFactor = this.viewport === null ? undefined : (this.settings.deviceScaleFactor ?? 1);
+    return {
+      testIdAttribute: this.testIdAttribute,
+      site: this.worker.app.site,
+      base64Transfer: true,
+      ...(deviceScaleFactor === undefined ? {} : { deviceScaleFactor }),
+    };
   }
 
   /** Sets the viewport for the agent's `resize` verb, as `context.setViewport` does. */

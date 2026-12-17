@@ -8,7 +8,7 @@
  * moved, a document with no record of its closed shadow roots) is withheld.
  */
 
-import { CallBudget, ConfigurationError, EngineError, raceAbort, TestError, withTimeout, type EngineCall, type EngineScreenshotOptions, type ObservationPixels } from '@e2e-dev/core/engine';
+import { CallBudget, ConfigurationError, EngineError, raceAbort, TestError, withTimeout, type EngineCall, type EngineScreenshotOptions, type ObservationPixels, type ScreenshotScale } from '@e2e-dev/core/engine';
 import { CLOSED_SHADOW_ROOTS_KEY, placeMasks, removeMasks, SECURE_FIELD_SELECTOR, type MaskState } from '@e2e-dev/dom';
 import type { Session } from './cdp/connection.ts';
 import { translateCdpError } from './errors.ts';
@@ -252,10 +252,11 @@ interface Region {
   readonly clip?: EngineScreenshotOptions['clip'];
 }
 
-/** A capture's pixels, how many CSS pixels wide they span, and how far a whole-page capture is scrolled. */
+/** A capture's pixels, how many CSS pixels wide they span, its device-pixel ratio, and how far a whole-page capture is scrolled. */
 interface Shot {
   readonly image: Uint8Array<ArrayBuffer>;
   readonly logicalWidth: number;
+  readonly ratio: number;
   readonly scroll?: { readonly x: number; readonly y: number };
 }
 
@@ -438,7 +439,7 @@ async function takeShot(page: CdpPage, region: Region, scale: 'css' | 'device', 
     // A clip is in the document's coordinates, so the viewport's is where the document is scrolled to; its whole inner size, scrollbars included.
     const clip = scale === 'css' && ratio !== 1 ? { x: viewport.x, y: viewport.y, width: viewport.width, height: viewport.height, scale: 1 / ratio } : undefined;
     const { data } = await session.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, ...(clip === undefined ? {} : { clip }) });
-    return { image: Buffer.from(data, 'base64'), logicalWidth: viewport.width };
+    return { image: Buffer.from(data, 'base64'), logicalWidth: viewport.width, ratio };
   }
   const metrics = await session.send('Page.getLayoutMetrics');
   if (signal.aborted) throw new EngineError('OPERATION_TIMEOUT', 'the screenshot ended before capture started', { retryable: false });
@@ -456,7 +457,7 @@ async function takeShot(page: CdpPage, region: Region, scale: 'css' | 'device', 
   // The clip is read in the page's zoomed pixels, and `devicePixelRatio` counts the zoom too.
   const clip = { x: kept.x * zoom, y: kept.y * zoom, width: kept.width * zoom, height: kept.height * zoom, scale: scale === 'css' ? 1 / ratio : 1 };
   const { data } = await session.send('Page.captureScreenshot', { format: 'png', optimizeForSpeed: true, clip, captureBeyondViewport: true });
-  return { image: Buffer.from(data, 'base64'), logicalWidth: kept.width, scroll: scrolled };
+  return { image: Buffer.from(data, 'base64'), logicalWidth: kept.width, ratio, scroll: scrolled };
 }
 
 /** An observation's masked pixels, how many regions the masks covered, and whether every mask was proven to hold. */
@@ -471,20 +472,30 @@ export interface PixelCapture {
 
 /**
  * Masked pixels for an observation: the viewport, or with `fullPage` the
- * whole page with `scroll` set to how far it is scrolled, at one image pixel
- * per CSS pixel so a point in the image is a point in the tree. A capture
- * whose masks did not hold is refused (`POLICY_DENIED`): no pixels leave.
+ * whole page with `scroll` set to how far it is scrolled, at CSS scale by
+ * default or native device scale when requested. A capture whose masks did
+ * not hold is refused (`POLICY_DENIED`): no pixels leave.
  */
-export function capturePixels(page: CdpPage, call: EngineCall, { fullPage = false }: { readonly fullPage?: boolean } = {}): Promise<PixelCapture> {
+export function capturePixels(
+  page: CdpPage,
+  call: EngineCall,
+  {
+    fullPage = false,
+    scale = 'css',
+    deviceScaleFactor,
+  }: { readonly fullPage?: boolean; readonly scale?: ScreenshotScale; readonly deviceScaleFactor?: number | undefined } = {},
+): Promise<PixelCapture> {
   const budget = new CallBudget({ ...call, timeoutMs: Math.max(1, Math.min(call.timeoutMs, PIXEL_CAPTURE_TIMEOUT_MS)) }, 'observation screenshot', translateCdpError);
   return budget.run(async () => {
-    const capture = await inTurn(page, budget, () => captureUnderMasks(page, { fullPage }, 'css', SECURE_FIELD_SELECTOR, budget));
+    const capture = await inTurn(page, budget, () => captureUnderMasks(page, { fullPage }, scale, SECURE_FIELD_SELECTOR, budget));
     if ('withheld' in capture) throw new ConfigurationError('POLICY_DENIED', capture.withheld);
     return {
       pixels: {
         data: capture.image,
         mediaType: 'image/png',
-        ...(fullPage ? { scale: 1, scroll: capture.scroll ?? { x: 0, y: 0 } } : { logicalWidth: capture.logicalWidth }),
+        ...(fullPage
+          ? { scale: scale === 'device' ? (deviceScaleFactor ?? capture.ratio) : 1, scroll: capture.scroll ?? { x: 0, y: 0 } }
+          : { logicalWidth: capture.logicalWidth }),
       },
       maskedRegionCount: capture.masked,
       maskingProven: true,

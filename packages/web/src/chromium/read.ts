@@ -157,6 +157,8 @@ export interface ReadSettings {
   readonly site: string | undefined;
   /** Whether a read with non-ASCII text crosses the protocol as base64 (`prefersBase64Transfer`); true on Chromium. */
   readonly base64Transfer: boolean;
+  /** Trusted context DPR when a viewport is configured, so full-page `scale: 'device'` never trusts page JS. */
+  readonly deviceScaleFactor?: number | undefined;
 }
 
 /**
@@ -876,10 +878,14 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
   if (call.signal.aborted) throw callAborted(call.signal, 'observe');
   const capture = registry.beginCapture();
   const semanticDeadline = options?.pixelFallback === true ? deadline - Math.min(PIXEL_FALLBACK_RESERVE_MS, (deadline - Date.now()) / 4) : deadline;
-  const fullPage = options?.fullPage === true;
+  const pixelOptions = {
+    fullPage: options?.fullPage === true,
+    ...(options?.scale === undefined ? {} : { scale: options.scale }),
+    ...(settings.deviceScaleFactor === undefined ? {} : { deviceScaleFactor: settings.deviceScaleFactor }),
+  };
   // The initial image is independent of the reader; a fallback always takes a fresh one.
   const pixels = options?.pixels === true
-    ? capturePixels(page, { ...call, timeoutMs: Math.max(1, semanticDeadline - Date.now()) }, { fullPage }).catch(() => undefined)
+    ? capturePixels(page, { ...call, timeoutMs: Math.max(1, semanticDeadline - Date.now()) }, pixelOptions).catch(() => undefined)
     : Promise.resolve(undefined);
   let snapshot: EngineSnapshot;
   try {
@@ -897,7 +903,7 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
         const left = deadline - Date.now();
         captured = left < MIN_PIXEL_RETRY_MS || page.generation !== generation
           ? undefined
-          : await capturePixels(page, { ...call, timeoutMs: left }, { fullPage }).catch(() => undefined);
+          : await capturePixels(page, { ...call, timeoutMs: left }, pixelOptions).catch(() => undefined);
         if (captured?.generation !== generation) captured = undefined;
       }
       return { walked: read, shot: captured };
@@ -914,7 +920,7 @@ export async function observePage(page: CdpPage, registry: CdpRefRegistry, setti
   } catch (cause) {
     if (options?.pixelFallback !== true || !(cause instanceof EngineError) || cause.code !== 'OPERATION_TIMEOUT') throw cause;
     await pixels;
-    const shot = await capturePixels(page, { ...call, timeoutMs: Math.max(1, deadline - Date.now()) }, { fullPage }).catch(() => undefined);
+    const shot = await capturePixels(page, { ...call, timeoutMs: Math.max(1, deadline - Date.now()) }, pixelOptions).catch(() => undefined);
     if (shot === undefined || !shot.maskingProven) throw cause;
     registry.publish(capture, new Map(), true);
     snapshot = {
