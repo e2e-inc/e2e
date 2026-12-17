@@ -851,6 +851,13 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel.trim();
     const alternative = altOf(el) ?? svgTitleOf(el);
     if (alternative !== null) return alternative;
+    if (el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset') && !elMatches(el, options.secureFieldSelector)) {
+      if (el.value.trim() !== '') return el.value.trim();
+      if (el.type === 'submit') return 'Submit';
+      if (el.type === 'reset') return 'Reset';
+      const title = el.getAttribute('title');
+      return title === null ? '' : title.trim();
+    }
     if (NAME_OPAQUE_TAGS.has(tagOf(el))) return '';
     if (walk.fromContent && !addsContentToName(el)) return excludedDescendantNameOf(el, walk);
     const content = childrenNameOf(el, walk);

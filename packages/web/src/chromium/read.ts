@@ -368,17 +368,6 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   let labelMatches;
   if (Array.isArray(labelPatterns) && labelPatterns.length > 0) {
     const normalizeLabel = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
-    const labelTextOf = (root) => {
-      let full = '';
-      const name = root.nodeName;
-      if (name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE') return full;
-      for (let child = root.firstChild; child !== null; child = child.nextSibling) {
-        if (child.nodeType === 3) full += child.nodeValue || '';
-        else if (child.nodeType === 1) full += labelTextOf(child);
-      }
-      if (root.shadowRoot) full += labelTextOf(root.shadowRoot);
-      return full;
-    };
     const primaryLabelsOf = (element) => {
       const labelledBy = element.getAttribute('aria-labelledby');
       if (labelledBy !== null && labelledBy.trim() !== '') {
@@ -387,10 +376,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
         const parts = [];
         for (const token of labelledBy.trim().split(/\\s+/)) {
           const target = byId.getElementById(token);
-          if (target !== null) {
-            const raw = labelTextOf(target);
-            if (normalizeLabel(raw) !== '') parts.push(raw);
-          }
+          if (target !== null) parts.push(domTextOf(target));
         }
         if (parts.length > 0) return parts;
       }
@@ -399,11 +385,8 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       const associated = element.labels;
       if (associated && associated.length > 0) {
         const out = [];
-        for (const label of associated) {
-          const raw = labelTextOf(label);
-          if (normalizeLabel(raw) !== '') out.push(raw);
-        }
-        if (out.length > 0) return out;
+        for (const label of associated) out.push(domTextOf(label));
+        return out;
       }
       return [];
     };
