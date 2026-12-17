@@ -19,7 +19,7 @@ import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare
 import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, Momentum, ScrollDirection, Secret } from '../types.ts';
 import { PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName } from './action-names.ts';
 import { actionEvent, containerText, describeAction, describeTarget, withinKey, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
-import { describePosition, hasTwinsWithoutTestId } from '../cache/relocate.ts';
+import { describePosition, hasTwinsWithoutTestId, matchedTierRank, relocateDescriptor } from '../cache/relocate.ts';
 import type { CompletedToolCall } from '../cache/recorder.ts';
 import { jsonWords, plainToolOutput, sanitizeToolInput } from '../cache/tool-call.ts';
 import { appNavigation } from '../cache/route.ts';
@@ -1103,6 +1103,7 @@ export class ActionDispatcher {
   ): Promise<RecordableAction> {
     let { node, observation } = resolved;
     let sawSemanticTwins = false;
+    let sawGlobalAmbiguity = false;
     // Any testId seen on a different node during this action cannot later authorize a cross-container strict match.
     const otherNodeTestIds = new Set<string>();
     for (let relocations = 0; ; relocations += 1) {
@@ -1113,14 +1114,22 @@ export class ActionDispatcher {
         const testId = describeTarget(candidate)?.testId;
         if (testId !== undefined) otherNodeTestIds.add(testId);
       }
-      const targetTestId = node.testId === undefined ? undefined : describeTarget(node)?.testId;
+      const described = describeTarget(node);
+      if (
+        described !== undefined &&
+        described.testId === undefined &&
+        !(relocateDescriptor(described, observation.nodes).kind === 'found' && matchedTierRank(described, observation.nodes) === 0)
+      ) {
+        sawGlobalAmbiguity = true;
+      }
+      const targetTestId = described?.testId;
       try {
         return { ...(await perform(node, observation)), ...placement };
       } catch (cause) {
         const engineError = asEngineError(cause);
         if (engineError?.code !== 'NODE_STALE' || !engineError.retryable) throw cause;
         const retryPlacement: Placement = sawSemanticTwins ? { ...placement, twinsWithoutTestId: true } : placement;
-        const allowGlobalStrict = targetTestId === undefined || !otherNodeTestIds.has(targetTestId);
+        const allowGlobalStrict = targetTestId === undefined ? !sawGlobalAmbiguity : !otherNodeTestIds.has(targetTestId);
         const relocated =
           relocations < MAX_STALE_RELOCATIONS
             ? await this.feed.relocate(node, observation, retryPlacement, allowGlobalStrict)

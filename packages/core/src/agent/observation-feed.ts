@@ -340,9 +340,26 @@ export class ObservationFeed {
       ...(twinsWithoutTestId ? { twinsWithoutTestId: true } : {}),
     };
     const relocated = relocateDescriptor(descriptor, observation.nodes);
-    if (relocated.kind !== 'found') return undefined;
-    const node = observation.nodes.get(relocated.id);
-    return node === undefined ? undefined : { node, observation };
+    if (relocated.kind === 'found') {
+      const node = observation.nodes.get(relocated.id);
+      return node === undefined ? undefined : { node, observation };
+    }
+    // A control without a testId that has been globally unique on every look so far keeps relocating
+    // if its container label changes during the same re-render (e.g. "Loading..." -> "Results").
+    if (
+      relocated.failure === 'target-not-found' &&
+      base.testId === undefined &&
+      within !== undefined &&
+      wasUniqueGlobal &&
+      allowGlobalStrict
+    ) {
+      const globalStrict = relocateDescriptor(base, observation.nodes);
+      if (globalStrict.kind === 'found' && matchedTierRank(base, observation.nodes) === 0) {
+        const node = observation.nodes.get(globalStrict.id);
+        return node === undefined ? undefined : { node, observation };
+      }
+    }
+    return undefined;
   }
 
   /**
