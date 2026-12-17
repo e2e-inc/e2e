@@ -18,8 +18,8 @@ import { sleep } from '../internal/time.ts';
 import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare } from '../internal/geometry.ts';
 import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, Momentum, ScrollDirection, Secret } from '../types.ts';
 import { PROJECT_TOOL_EVENT_PREFIX, READ_ONLY_GRAMMAR, type GrammarActionName } from './action-names.ts';
-import { actionEvent, containerText, describeAction, withinKey, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
-import { describePosition, hasTwinsWithoutTestId } from '../cache/relocate.ts';
+import { actionEvent, containerText, describeAction, describeTarget, withinKey, type PlacedPoint, type Placement, type RecordableAction } from './actions.ts';
+import { describePosition, hasTwinsWithoutTestId, matchedTierRank, relocateDescriptor } from '../cache/relocate.ts';
 import type { CompletedToolCall } from '../cache/recorder.ts';
 import { jsonWords, plainToolOutput, sanitizeToolInput } from '../cache/tool-call.ts';
 import { appNavigation } from '../cache/route.ts';
@@ -1103,17 +1103,28 @@ export class ActionDispatcher {
   ): Promise<RecordableAction> {
     let { node, observation } = resolved;
     let sawSemanticTwins = false;
+    const sharedTestIds = new Set<string>();
     for (let relocations = 0; ; relocations += 1) {
       const placement = this.placementOf({ node, observation });
       sawSemanticTwins ||= placement.twinsWithoutTestId === true || hasTwinsWithoutTestId(node, undefined, observation.nodes);
+      const described = describeTarget(node);
+      if (
+        described?.testId !== undefined &&
+        !(relocateDescriptor(described, observation.nodes).kind === 'found' && matchedTierRank(described, observation.nodes) === 0)
+      ) {
+        sharedTestIds.add(described.testId);
+      }
       try {
         return { ...(await perform(node, observation)), ...placement };
       } catch (cause) {
         const engineError = asEngineError(cause);
         if (engineError?.code !== 'NODE_STALE' || !engineError.retryable) throw cause;
         const retryPlacement: Placement = sawSemanticTwins ? { ...placement, twinsWithoutTestId: true } : placement;
+        const allowGlobalStrict = described?.testId === undefined || !sharedTestIds.has(described.testId);
         const relocated =
-          relocations < MAX_STALE_RELOCATIONS ? await this.feed.relocate(node, observation, retryPlacement) : undefined;
+          relocations < MAX_STALE_RELOCATIONS
+            ? await this.feed.relocate(node, observation, retryPlacement, allowGlobalStrict)
+            : undefined;
         if (relocated === undefined) {
           throw new AgentError('LOCATOR_NOT_FOUND', 'the target node left the screen before the action reached it', {
             cause,

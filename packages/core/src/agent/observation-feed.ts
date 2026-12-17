@@ -294,11 +294,14 @@ export class ObservationFeed {
     stale: RedactedNode,
     previous: SemanticAgentObservation,
     placement?: Placement,
+    allowGlobalStrict = true,
   ): Promise<{ node: RedactedNode; observation: SemanticAgentObservation } | undefined> {
     const base = describeTarget(stale);
     if (base === undefined) return undefined;
     const wasUniqueGlobal =
-      relocateDescriptor(base, previous.nodes).kind === 'found' && matchedTierRank(base, previous.nodes) === 0;
+      allowGlobalStrict &&
+      relocateDescriptor(base, previous.nodes).kind === 'found' &&
+      matchedTierRank(base, previous.nodes) === 0;
     const rawWithin = placement?.within === undefined ? undefined : withinKey(placement.within);
     // Reject bare positional row labels ("1", "2") as a container discriminator: they stay put when rows reorder.
     const within = rawWithin !== undefined && !POSITIONAL_CONTAINER_KEY.test(rawWithin) ? rawWithin : undefined;
