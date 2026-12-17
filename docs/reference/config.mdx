@@ -1678,10 +1678,10 @@ const seed = defineService({
   it, so its stop code can still call them.
 - For a service needed only on a condition, write
   `needs: enabled ? { inbox } : {}`, so `start` sees it as possibly
-  `undefined`. A spread like `...(enabled ? { needs: { inbox } } : {})`, or
-  `needs: enabled ? { inbox } : undefined` without
-  `exactOptionalPropertyTypes`, still types it as defined in `start`, for
-  the reason a target's does.
+  `undefined`. `defineService` refuses a spread like
+  `...(enabled ? { needs: { inbox } } : {})` and
+  `needs: enabled ? { inbox } : undefined`, since TypeScript types `inbox`
+  as always needed there.
 
 One instance of each service is shared across all workers. The values are
 available in tests through the [`services` fixture](/reference/test#services),
@@ -2193,11 +2193,10 @@ export interface CommandConfig<Services = Readonly<Record<string, unknown>>> {
 ```ts
 export type Service<Value extends object = object, AutoStart extends boolean = true, Needs extends ServiceNeeds = {}> = {
   autoStart?: AutoStart;
-  needs?: Needs;
   startupTimeout?: number;
   shutdownTimeout?: number;
   start(context: ServiceStartContext<Needs>): AsyncGenerator<Value, void, undefined>;
-};
+} & ({} extends Needs ? { needs?: Needs } : { needs: Needs });
 
 export type ServiceStartContext<Needs = {}> = {
   readonly signal: AbortSignal;
@@ -2225,9 +2224,13 @@ export function defineService<Value extends object, AutoStart extends boolean = 
 value becomes an async function in tests and `env` functions
 (`ServiceValue<Value>`), and every other value is copied. A yielded value
 that can't be copied to tests is a type error, and so is a `start` that reads
-a service its `needs` doesn't list. When `autoStart` is omitted,
+a service its `needs` doesn't list. When `Needs` always holds a service,
+`needs` is a required key of `Service`, so a copy like `{ ...seed }` keeps
+it. When `autoStart` is omitted,
 `AutoStart` defaults to `true`, so the service is always typed as defined. Services typed as `Service<Value>`, written inline in `services`, or
 checked with `satisfies Service<Value>` also default to `autoStart: true`.
+The `start` of a service written inline in `services` sees each service as
+possibly `undefined`. Use `defineService` to type them from its `needs`.
 
 ### `ArtifactsConfig`
 
