@@ -29,8 +29,7 @@ import { NO_HELD_TEST, type HeldTestAttachment } from '../run/step-attachment-wi
 import { SharedProcesses } from '../run/process-pool.ts';
 import { outputLayout } from '../run/output.ts';
 import { processSecrets, registerStaticSecrets } from '@e2e-dev/core/lib/run/secrecy';
-import { openStandaloneSession, type StandaloneSession } from './standalone.ts';
-import type { RunServices } from '../run/services.ts';
+import { openStandaloneSession, type PooledService, type StandaloneSession } from './standalone.ts';
 import type { ResolvedRunConfig } from '../config/resolve-run.ts';
 import type { AutomationSession } from '@e2e-dev/core/lib/run/automation-session';
 import { selectStandaloneTest, testLocation } from '../run/standalone-test.ts';
@@ -160,7 +159,7 @@ export class SessionHost {
    * cancelled while a service starts waits for that service to stop, so the
    * services it already holds stop after it, in reverse order.
    */
-  private readonly services = new SharedProcesses<RunServices>({ waitForAbandonedStart: true });
+  private readonly services = new SharedProcesses<PooledService>({ waitForAbandonedStart: true });
   /** Aborts every open still running once the server shuts down, so none leaves a process behind. */
   private readonly shutdown = new AbortController();
 

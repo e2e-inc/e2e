@@ -27,7 +27,7 @@ import { z } from 'zod';
 import { defineTool } from '@e2e-dev/core/lib/agent/tool';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { credentials, defineService, secrets } from '../../src/index.ts';
-import type { AgentToolEntry, CommandConfig, E2EConfig, RunEvent, Service } from '../../src/index.ts';
+import type { AgentToolEntry, CommandConfig, E2EConfig, RunEvent, Service, ServiceNeeds } from '../../src/index.ts';
 import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
 import { installFakeLoopModel, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { freePort } from '../helpers/free-port.ts';
@@ -3544,6 +3544,50 @@ for (const name of ${JSON.stringify(targets)}) {
     expect(eventLines(project)).toEqual(['start backend', 'start seed', 'stop backend']);
   });
 
+  it('stops the services of a chain in reverse when the run is interrupted while the last one starts', async () => {
+    const project = seeingProject();
+    const interrupt = new AbortController();
+    const backend = yielding(project.dir, 'backend', {}, false);
+
+    const seed = defineService({
+      needs: { backend },
+      autoStart: false,
+      async *start() {
+        log(project.dir, 'start seed');
+
+        yield {};
+
+        log(project.dir, 'stop seed');
+      },
+    });
+
+    const report = defineService({
+      needs: { seed },
+      // oxlint-disable-next-line require-yield -- the run is interrupted before this service yields, which is what the test checks
+      async *start({ signal }) {
+        log(project.dir, 'start report');
+
+        const aborted = new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+
+        interrupt.abort();
+        await aborted;
+        log(project.dir, 'report aborted');
+      },
+    });
+
+    const outcome = await runExisting(project, {
+      config: {
+        services: { report, seed, backend },
+        targets: [{ name: 'web', engine: createFakeEngine().engine, needs: { report } }],
+      },
+      runOptions: { interruptSignal: interrupt.signal },
+    });
+
+    expect(outcome.status).toBe('interrupted');
+    expect(runErrors(outcome)).toEqual([]);
+    expect(eventLines(project)).toEqual(['start backend', 'start seed', 'start report', 'report aborted', 'stop seed', 'stop backend']);
+  });
+
   it('fails the run with INVALID_CONFIG before any service starts when needs has a service services does not have under that key, or services form a cycle', async () => {
     const identity = 'Services are matched by object identity, so a copy like { ...backend } doesn\'t match. Pass the object services has';
 
@@ -3622,13 +3666,24 @@ for (const name of ${JSON.stringify(targets)}) {
   });
 
   describe('e2e mcp', () => {
-    /** A session host on a fresh project whose sessions load `configFor(dir)`. */
-    function mcpHost(configFor: (dir: string) => E2EConfig) {
+    /**
+     * A session host on a fresh project whose sessions load `configFor`
+     * fresh, as a config file loads: `load` counts the loads before, so a
+     * later session can get an edited config.
+     */
+    function mcpHost(configFor: (dir: string, load: number) => E2EConfig) {
       const project = seeingProject();
+      let loads = 0;
 
       const host = new SessionHost({
         locateConfig: () => path.join(project.dir, 'e2e.config.ts'),
-        loadConfig: async (configPath) => ({ ...resolveConfig(configFor(project.dir), { projectRoot: project.dir, env: {}, configPath }), configPath }),
+        loadConfig: async (configPath) => {
+          const config = configFor(project.dir, loads);
+
+          loads += 1;
+
+          return { ...resolveConfig(config, { projectRoot: project.dir, env: {}, configPath }), configPath };
+        },
         loadEngineConfig: async () => {
           throw new Error('no engine sessions here');
         },
@@ -3647,6 +3702,33 @@ for (const name of ${JSON.stringify(targets)}) {
     /** What `code` returns in session `id`. */
     const runCode = async (host: InstanceType<typeof SessionHost>, id: string, code: string): Promise<string> =>
       JSON.stringify((await host.call(id, 'run_code', { code }, { signal: new AbortController().signal })).content);
+
+    /**
+     * A service that logs its start and stop to `events.log` in `dir`, needs
+     * `needs`, and starts on its own when `autoStart` is set. With `fails`,
+     * it waits for `fails` to resolve and then fails to start.
+     */
+    const logged = (dir: string, name: string, options: { readonly needs?: ServiceNeeds; readonly autoStart?: boolean; readonly fails?: Promise<unknown> } = {}) =>
+      defineService({
+        needs: options.needs ?? {},
+        autoStart: options.autoStart ?? false,
+        async *start() {
+          log(dir, `start ${name}`);
+
+          if (options.fails) {
+            await options.fails;
+
+            throw new Error(`${name} is down`);
+          }
+
+          yield {};
+
+          log(dir, `stop ${name}`);
+        },
+      });
+
+    /** The names of the services session `id` sees, from `run_code`. */
+    const visible = (host: InstanceType<typeof SessionHost>, id: string): Promise<string> => runCode(host, id, "return 'sees ' + Object.keys(services).join(',');");
 
     /** The chain of services, with a `shop` target that needs `backend` and a `phone` target that needs `seed`. */
     const chainConfig = (dir: string): E2EConfig => {
@@ -3692,6 +3774,251 @@ for (const name of ${JSON.stringify(targets)}) {
         await host.close('done', phone);
 
         expect(eventLines(project).slice(2)).toEqual(['backend record from seed cleanup', 'stop seed', 'stop backend']);
+      } finally {
+        await host.closeAll('done');
+      }
+    });
+
+    it('starts the services a session sees and the ones they need in the order a run starts them, and shows it only the ones it sees', async () => {
+      const { project, host } = mcpHost((dir) => {
+        const a = logged(dir, 'a');
+
+        return {
+          services: { a, b: logged(dir, 'b', { autoStart: true }), c: logged(dir, 'c', { needs: { a }, autoStart: true }) },
+          targets: [{ name: 'web', engine: createFakeEngine().engine }],
+        };
+      });
+
+      try {
+        const web = sessionId(await host.open({ target: 'web' }));
+
+        expect(eventLines(project)).toEqual(['start a', 'start b', 'start c']);
+        expect(await visible(host, web)).toContain('sees b,c\\"');
+
+        await host.close('done', web);
+
+        expect(eventLines(project).slice(3)).toEqual(['stop c', 'stop b', 'stop a']);
+      } finally {
+        await host.closeAll('done');
+      }
+    });
+
+    it('starts the services an edited config adds to the needs of a service another session started', async () => {
+      const { project, host } = mcpHost((dir, load) => {
+        const a = logged(dir, 'a');
+
+        return {
+          services: { a, c: logged(dir, 'c', { needs: load === 0 ? {} : { a }, autoStart: true }) },
+          targets: [{ name: 'web', engine: createFakeEngine().engine }],
+        };
+      });
+
+      try {
+        const first = sessionId(await host.open({ target: 'web' }));
+        const second = sessionId(await host.open({ target: 'web' }));
+
+        expect(eventLines(project)).toEqual(['start c', 'start a']);
+
+        await host.close('done', first);
+
+        expect(eventLines(project)).toEqual(['start c', 'start a']);
+
+        await host.close('done', second);
+
+        expect(eventLines(project).slice(2)).toEqual(['stop a', 'stop c']);
+      } finally {
+        await host.closeAll('done');
+      }
+    });
+
+    it('stops the services that sessions share in reverse of the order they started, whichever session started each', async () => {
+      const { project, host } = mcpHost((dir, load) => ({
+        services: load === 0 ? { b: logged(dir, 'b', { autoStart: true }) } : { a: logged(dir, 'a', { autoStart: true }), b: logged(dir, 'b', { autoStart: true }) },
+        targets: [{ name: 'web', engine: createFakeEngine().engine }],
+      }));
+
+      try {
+        const first = sessionId(await host.open({ target: 'web' }));
+        const second = sessionId(await host.open({ target: 'web' }));
+
+        expect(eventLines(project)).toEqual(['start b', 'start a']);
+
+        await host.close('done', first);
+        await host.close('done', second);
+
+        expect(eventLines(project).slice(2)).toEqual(['stop a', 'stop b']);
+      } finally {
+        await host.closeAll('done');
+      }
+    });
+
+    it('stops the services a failed open holds in reverse of the order they started, whichever session started each', async () => {
+      const failing = Promise.withResolvers<void>();
+      const { project, host } = mcpHost((dir, load) => ({
+        services: load === 0
+          ? { b: logged(dir, 'b', { autoStart: true }) }
+          : { a: logged(dir, 'a', { autoStart: true }), b: logged(dir, 'b', { autoStart: true }), x: logged(dir, 'x', { autoStart: true, fails: failing.promise }) },
+        targets: [{ name: 'web', engine: createFakeEngine().engine }],
+      }));
+
+      try {
+        const first = sessionId(await host.open({ target: 'web' }));
+        const opening = host.open({ target: 'web' });
+
+        await vi.waitFor(() => expect(eventLines(project)).toEqual(['start b', 'start a', 'start x']));
+        await host.close('done', first);
+        failing.resolve();
+
+        await expect(opening).rejects.toMatchObject({ code: 'SERVICE_START_FAILED', message: 'service "x" failed to start: x is down' });
+        expect(eventLines(project).slice(3)).toEqual(['stop a', 'stop b']);
+      } finally {
+        await host.closeAll('done');
+      }
+    });
+
+    it('opens two sessions whose configs need the same services in opposite orders while one of them starts', async () => {
+      const delayed = Promise.withResolvers<void>();
+      const { project, host } = mcpHost((dir, load) => {
+        if (load === 0) {
+          const delay = defineService({
+            autoStart: false,
+            async *start() {
+              log(dir, 'start delay');
+              await delayed.promise;
+
+              yield {};
+
+              log(dir, 'stop delay');
+            },
+          });
+          const b = logged(dir, 'b');
+
+          return { services: { delay, b, a: logged(dir, 'a', { needs: { delay, b }, autoStart: true }) }, targets: [{ name: 'web', engine: createFakeEngine().engine }] };
+        }
+
+        const a = logged(dir, 'a');
+
+        return { services: { a, b: logged(dir, 'b', { needs: { a }, autoStart: true }) }, targets: [{ name: 'web', engine: createFakeEngine().engine }] };
+      });
+
+      try {
+        const opening = host.open({ target: 'web' });
+
+        await vi.waitFor(() => expect(eventLines(project)).toEqual(['start delay']));
+
+        const reopening = host.open({ target: 'web' });
+
+        await vi.waitFor(() => expect(eventLines(project)).toEqual(['start delay', 'start a', 'start b']));
+
+        const second = sessionId(await reopening);
+
+        delayed.resolve();
+
+        const first = sessionId(await opening);
+
+        await host.close('done', first);
+
+        expect(eventLines(project).slice(3)).toEqual(['stop delay']);
+
+        await host.close('done', second);
+
+        expect(eventLines(project).slice(4)).toEqual(['stop b', 'stop a']);
+      } finally {
+        delayed.resolve();
+        await host.closeAll('done');
+      }
+    }, 10_000);
+
+    it('stops a service a failed dependent needs unless another session holds it', async () => {
+      const failing = Promise.resolve();
+      const { project, host } = mcpHost((dir) => {
+        const a = logged(dir, 'a');
+        const c = logged(dir, 'c', { needs: { a }, fails: failing });
+
+        return {
+          services: { a, c },
+          targets: [
+            { name: 'web', engine: createFakeEngine().engine, needs: { c } },
+            { name: 'shop', engine: createFakeEngine().engine, needs: { a } },
+          ],
+        };
+      });
+
+      try {
+        await expect(host.open({ target: 'web' })).rejects.toMatchObject({ code: 'SERVICE_START_FAILED', message: 'service "c" failed to start: c is down' });
+        expect(eventLines(project)).toEqual(['start a', 'start c', 'stop a']);
+
+        const shop = sessionId(await host.open({ target: 'shop' }));
+
+        await expect(host.open({ target: 'web' })).rejects.toMatchObject({ code: 'SERVICE_START_FAILED' });
+        expect(eventLines(project).slice(3)).toEqual(['start a', 'start c']);
+
+        await host.close('done', shop);
+
+        expect(eventLines(project).slice(5)).toEqual(['stop a']);
+      } finally {
+        await host.closeAll('done');
+      }
+    });
+
+    it('starts a service two needed services need once, and stops it after both have stopped', async () => {
+      const { project, host } = mcpHost((dir) => {
+        const a = logged(dir, 'a');
+        const b = logged(dir, 'b', { needs: { a } });
+        const c = logged(dir, 'c', { needs: { a } });
+        const d = logged(dir, 'd', { needs: { b, c } });
+
+        return {
+          services: { a, b, c, d },
+          targets: [
+            { name: 'shop', engine: createFakeEngine().engine, needs: { b } },
+            { name: 'web', engine: createFakeEngine().engine, needs: { d } },
+          ],
+        };
+      });
+
+      try {
+        const shop = sessionId(await host.open({ target: 'shop' }));
+        const web = sessionId(await host.open({ target: 'web' }));
+
+        expect(eventLines(project)).toEqual(['start a', 'start b', 'start c', 'start d']);
+        expect(await visible(host, web)).toContain('sees d\\"');
+
+        await host.close('done', shop);
+
+        expect(eventLines(project)).toHaveLength(4);
+
+        await host.close('done', web);
+
+        expect(eventLines(project).slice(4)).toEqual(['stop d', 'stop c', 'stop b', 'stop a']);
+      } finally {
+        await host.closeAll('done');
+      }
+    });
+
+    it('keeps a service a running service needs after an edited config drops that need and the session that started both closes', async () => {
+      const { project, host } = mcpHost((dir, load) => {
+        const a = logged(dir, 'a');
+
+        return {
+          services: { a, c: logged(dir, 'c', { needs: load === 0 ? { a } : {}, autoStart: true }) },
+          targets: [{ name: 'web', engine: createFakeEngine().engine }],
+        };
+      });
+
+      try {
+        const first = sessionId(await host.open({ target: 'web' }));
+        const second = sessionId(await host.open({ target: 'web' }));
+
+        expect(eventLines(project)).toEqual(['start a', 'start c']);
+
+        await host.close('done', first);
+
+        expect(eventLines(project)).toEqual(['start a', 'start c']);
+
+        await host.close('done', second);
+
+        expect(eventLines(project).slice(2)).toEqual(['stop c', 'stop a']);
       } finally {
         await host.closeAll('done');
       }
