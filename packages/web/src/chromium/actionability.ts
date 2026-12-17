@@ -8,7 +8,7 @@
 
 import { EngineError, pollCondition, type Deadline, type EngineCall, type ViewportPoint } from '@e2e-dev/core/engine';
 import { notActionable, stale } from './errors.ts';
-import { activeUnder, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
+import { activeUnder, nextFrame, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
 import { newObjectGroup, type CdpPage } from './page.ts';
 
 /** A box in CSS pixels. */
@@ -98,16 +98,48 @@ export function whole(point: ViewportPoint): ViewportPoint {
   return { x: Math.round(point.x), y: Math.round(point.y) };
 }
 
+/** One page-viewport placement read through every ancestor iframe. */
+interface PlacedPoint {
+  readonly point: ViewportPoint;
+  readonly hit: boolean;
+  readonly boxes: readonly { readonly left: number; readonly top: number; readonly width: number; readonly height: number }[];
+  readonly animated: boolean;
+  readonly ancestorFrameIds: readonly string[];
+}
+
 /**
  * Where a point of a frame's viewport is in the page's, and whether a click
  * there reaches through every iframe on the way. Stale when a frame on the
  * way went away.
  */
-async function toPage(page: CdpPage, frameId: string, point: ViewportPoint): Promise<{ readonly point: ViewportPoint; readonly hit: boolean }> {
-  if (frameId === page.mainFrame) return { point, hit: true };
-  const offset = await page.frameOffset(frameId, point);
+async function toPage(page: CdpPage, frameId: string, point: ViewportPoint, scrollAlign?: ScrollAlign): Promise<PlacedPoint> {
+  if (frameId === page.mainFrame) return { point, hit: true, boxes: [], animated: false, ancestorFrameIds: [] };
+  const offset = await page.frameOffset(frameId, point, scrollAlign);
   if (offset === undefined) throw stale('the frame the element is in went away');
-  return { point: { x: point.x + offset.x, y: point.y + offset.y }, hit: offset.hit };
+  return {
+    point: { x: point.x + offset.x, y: point.y + offset.y },
+    hit: offset.hit,
+    boxes: offset.boxes,
+    animated: offset.animated,
+    ancestorFrameIds: offset.ancestorFrameIds,
+  };
+}
+
+/** Whether the transformed page point or any ancestor iframe's box changed between two animation frames. */
+function frameMoved(before: PlacedPoint, after: PlacedPoint): boolean {
+  if (before.point.x !== after.point.x || before.point.y !== after.point.y) return true;
+  if (before.boxes.length !== after.boxes.length) return true;
+  for (let index = 0; index < before.boxes.length; index += 1) {
+    const a = before.boxes[index]!;
+    const b = after.boxes[index]!;
+    if (a.left !== b.left || a.top !== b.top || a.width !== b.width || a.height !== b.height) return true;
+  }
+  return false;
+}
+
+/** Waits for the next animation frame in each listed frame. */
+async function waitFrames(page: CdpPage, frameIds: readonly string[]): Promise<void> {
+  await Promise.all(frameIds.map((id) => page.evaluateMainWorld<void>(id, nextFrame).catch(() => undefined)));
 }
 
 /**
@@ -125,6 +157,8 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
   let found: ActionableTarget | undefined;
   let covered = false;
   let retries = 0;
+  let frameRetries = 0;
+  let frameScrolled = false;
   const probe = async (): Promise<ActionableTarget | string> => {
     const align = covered ? RETRY_ALIGNS[retries++ % RETRY_ALIGNS.length] : undefined;
     covered = false;
@@ -137,14 +171,43 @@ export async function actionableTarget(target: NodeTarget, enabled: boolean | 's
       covered = checked.covered === true;
       return checked.reason;
     }
-    // The frames on the way are measured over the protocol: one that does not answer must not outlast the wait.
-    const placed = await beforeDeadline(target, toPage(target.page, target.frameId, checked.point));
-    if (placed === ENDED) return reason;
-    if (!placed.hit) {
-      covered = true;
-      return 'the frame it is in is hidden, or something covers the frame there';
+    if (target.frameId === target.page.mainFrame) {
+      return { point: whole(checked.point), local: checked.point, ownBox: checked.ownBox };
     }
-    return { point: whole(placed.point), local: checked.point, ownBox: checked.ownBox };
+    const scrollUncoveredFrame = async (): Promise<string> => {
+      const frameAlign: ScrollAlign = frameRetries === 0 ? 'center' : RETRY_ALIGNS[(frameRetries - 1) % RETRY_ALIGNS.length]!;
+      frameRetries += 1;
+      await beforeDeadline(target, toPage(target.page, target.frameId, checked.point, frameAlign));
+      frameScrolled = true;
+      return 'the frame it is in is hidden, or something covers the frame there';
+    };
+    // The frames on the way are measured over the protocol: one that does not answer must not outlast the wait.
+    const first = await beforeDeadline(target, toPage(target.page, target.frameId, checked.point));
+    if (first === ENDED || target.call.signal.aborted) return reason;
+    if (!first.hit) return scrollUncoveredFrame();
+    if (enabled === 'swipe') {
+      return { point: whole(first.point), local: checked.point, ownBox: checked.ownBox };
+    }
+    const framesToTick = [...first.ancestorFrameIds, target.frameId];
+    const ticked = await beforeDeadline(target, waitFrames(target.page, framesToTick));
+    if (ticked === ENDED || target.call.signal.aborted) return reason;
+    const second = await beforeDeadline(target, toPage(target.page, target.frameId, checked.point));
+    if (second === ENDED || target.call.signal.aborted) return reason;
+    if (!second.hit) return scrollUncoveredFrame();
+    const justScrolled = frameScrolled;
+    frameScrolled = false;
+    if (frameMoved(first, second)) return 'the frame it is in is still moving';
+    let settled = second;
+    if (justScrolled || first.animated || second.animated) {
+      const tickedAgain = await beforeDeadline(target, waitFrames(target.page, framesToTick));
+      if (tickedAgain === ENDED || target.call.signal.aborted) return reason;
+      const third = await beforeDeadline(target, toPage(target.page, target.frameId, checked.point));
+      if (third === ENDED || target.call.signal.aborted) return reason;
+      if (!third.hit) return scrollUncoveredFrame();
+      if (frameMoved(second, third)) return 'the frame it is in is still moving';
+      settled = third;
+    }
+    return { point: whole(settled.point), local: checked.point, ownBox: checked.ownBox };
   };
   await pollCondition({
     deadline: target.deadline,

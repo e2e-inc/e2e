@@ -16,7 +16,7 @@ import type { Connection, Session } from './cdp/connection.ts';
 import { HeldInput, Keyboard, Mouse } from './cdp/input.ts';
 import { isNavigationRaceError, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { CLOCK_INIT_SCRIPT, clockControl } from './in-page/clock.ts';
-import { nodeOp, type NodeOps, type Readiness } from './in-page/node-ops.ts';
+import { nodeOp, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
 
 /** The isolated world the engine's own reads run in, apart from the app's globals. */
 const WORLD_NAME = '__e2e_web__';
@@ -104,7 +104,7 @@ const CALL_FOLLOW_LABEL = `function (id) {
  * leave once the mapped corners are taken away. The `scale` and `rotate`
  * properties count as `transform` does.
  */
-const FRAME_BOX = `function (x, y, hitTest) {
+const FRAME_BOX = `function (x, y, hitTest, scrollAlign) {
   const matrixOf = (style) => {
     if (typeof DOMMatrix !== 'function') return undefined;
     const parts = [];
@@ -119,56 +119,87 @@ const FRAME_BOX = `function (x, y, hitTest) {
     if (style.transform && style.transform !== 'none') parts.push(style.transform);
     return parts.length === 0 ? undefined : new DOMMatrix(parts.join(' '));
   };
-  const style = getComputedStyle(this);
-  const width = this.offsetWidth;
-  const height = this.offsetHeight;
-  const origin = style.transformOrigin.split(' ').map((part) => parseFloat(part) || 0);
-  const matrix = matrixOf(style);
   const zoomOf = (computed) => {
     const value = parseFloat(computed.zoom);
     return Number.isFinite(value) && value > 0 ? value : 1;
   };
-  let zoom = zoomOf(style);
-  // The transforms around the iframe, outermost last: [a, b, c, d] maps (px, py) to (a * px + c * py, b * px + d * py).
-  let around = [1, 0, 0, 1];
   const above = (element) => element.assignedSlot ?? element.parentElement ?? (element.getRootNode().host ?? null);
-  for (let at = above(this); at !== null; at = above(at)) {
-    const atStyle = getComputedStyle(at);
-    zoom *= zoomOf(atStyle);
-    const outer = matrixOf(atStyle);
-    if (outer === undefined) continue;
-    const [a, b, c, d] = around;
-    around = [outer.a * a + outer.c * b, outer.b * a + outer.d * b, outer.a * c + outer.c * d, outer.b * c + outer.d * d];
-  }
-  const map = (px, py) => {
-    let mapped = { x: px, y: py };
-    if (matrix !== undefined) {
-      const at = matrix.transformPoint({ x: px - origin[0], y: py - origin[1], z: 0, w: 1 });
-      const w = at.w === 0 ? 1 : at.w;
-      mapped = { x: at.x / w + origin[0], y: at.y / w + origin[1] };
+  const measure = () => {
+    const style = getComputedStyle(this);
+    const width = this.offsetWidth;
+    const height = this.offsetHeight;
+    const origin = style.transformOrigin.split(' ').map((part) => parseFloat(part) || 0);
+    const matrix = matrixOf(style);
+    let zoom = zoomOf(style);
+    // The transforms around the iframe, outermost last: [a, b, c, d] maps (px, py) to (a * px + c * py, b * px + d * py).
+    let around = [1, 0, 0, 1];
+    let animated = this.getAnimations?.().some((animation) => animation.pending || animation.playState === 'running') ?? false;
+    for (let at = above(this); at !== null; at = above(at)) {
+      if (!animated && (at.getAnimations?.().some((animation) => animation.pending || animation.playState === 'running') ?? false)) animated = true;
+      const atStyle = getComputedStyle(at);
+      zoom *= zoomOf(atStyle);
+      const outer = matrixOf(atStyle);
+      if (outer === undefined) continue;
+      const [a, b, c, d] = around;
+      around = [outer.a * a + outer.c * b, outer.b * a + outer.d * b, outer.a * c + outer.c * d, outer.b * c + outer.d * d];
     }
+    const map = (px, py) => {
+      let mapped = { x: px, y: py };
+      if (matrix !== undefined) {
+        const at = matrix.transformPoint({ x: px - origin[0], y: py - origin[1], z: 0, w: 1 });
+        const w = at.w === 0 ? 1 : at.w;
+        mapped = { x: at.x / w + origin[0], y: at.y / w + origin[1] };
+      }
+      return {
+        x: (around[0] * mapped.x + around[2] * mapped.y) * zoom,
+        y: (around[1] * mapped.x + around[3] * mapped.y) * zoom,
+      };
+    };
+    const corners = [map(0, 0), map(width, 0), map(0, height), map(width, height)];
+    const bounds = this.getBoundingClientRect();
+    const left = bounds.left - Math.min(...corners.map((corner) => corner.x));
+    const top = bounds.top - Math.min(...corners.map((corner) => corner.y));
+    const inner = map(this.clientLeft + (parseFloat(style.paddingLeft) || 0) + x, this.clientTop + (parseFloat(style.paddingTop) || 0) + y);
     return {
-      x: (around[0] * mapped.x + around[2] * mapped.y) * zoom,
-      y: (around[1] * mapped.x + around[3] * mapped.y) * zoom,
+      point: { x: left + inner.x, y: top + inner.y },
+      box: { left: bounds.left, top: bounds.top, width: bounds.width, height: bounds.height },
+      animated,
     };
   };
-  const corners = [map(0, 0), map(width, 0), map(0, height), map(width, height)];
-  const bounds = this.getBoundingClientRect();
-  const left = bounds.left - Math.min(...corners.map((corner) => corner.x));
-  const top = bounds.top - Math.min(...corners.map((corner) => corner.y));
-  const inner = map(this.clientLeft + (parseFloat(style.paddingLeft) || 0) + x, this.clientTop + (parseFloat(style.paddingTop) || 0) + y);
-  const point = { x: left + inner.x, y: top + inner.y };
-  if (!hitTest) return { ...point, hit: true };
-  if (!this.checkVisibility({ visibilityProperty: true })) return { ...point, hit: false };
-  const closed = globalThis[Symbol.for('e2e.closedShadowRoots')];
-  let at = document.elementFromPoint(point.x, point.y);
-  for (let depth = 0; at !== null && depth < 32; depth += 1) {
-    const shadow = at.shadowRoot ?? closed?.get(at);
-    const found = shadow?.elementFromPoint(point.x, point.y) ?? null;
-    if (found === null || found === at) break;
-    at = found;
+  const checkHit = (point) => {
+    if (!this.checkVisibility({ visibilityProperty: true })) return false;
+    const closed = globalThis[Symbol.for('e2e.closedShadowRoots')];
+    let at = document.elementFromPoint(point.x, point.y);
+    for (let depth = 0; at !== null && depth < 32; depth += 1) {
+      const shadow = at.shadowRoot ?? closed?.get(at);
+      const found = shadow?.elementFromPoint(point.x, point.y) ?? null;
+      if (found === null || found === at) break;
+      at = found;
+    }
+    return at === this;
+  };
+  let measured = measure();
+  if (scrollAlign !== undefined && scrollAlign !== null && !checkHit(measured.point)) {
+    this.scrollIntoView({ block: scrollAlign, inline: scrollAlign, behavior: 'instant' });
+    measured = measure();
+    const scrolling = document.scrollingElement ?? document.documentElement;
+    const viewW = scrolling?.clientWidth ?? innerWidth;
+    const viewH = scrolling?.clientHeight ?? innerHeight;
+    const targetX = scrollAlign === 'start' ? Math.min(16, viewW / 2) : scrollAlign === 'end' ? Math.max(viewW - 16, viewW / 2) : viewW / 2;
+    const targetY = scrollAlign === 'start' ? Math.min(16, viewH / 2) : scrollAlign === 'end' ? Math.max(viewH - 16, viewH / 2) : viewH / 2;
+    const outX = measured.point.x < 0 || measured.point.x >= viewW;
+    const outY = measured.point.y < 0 || measured.point.y >= viewH;
+    if (outX || outY) {
+      window.scrollBy({
+        left: outX ? measured.point.x - targetX : 0,
+        top: outY ? measured.point.y - targetY : 0,
+        behavior: 'instant',
+      });
+      measured = measure();
+    }
   }
-  return { ...point, hit: at === this };
+  const { point, box, animated } = measured;
+  return { ...point, hit: hitTest ? checkHit(point) : true, box, animated };
 }`;
 
 /** One frame of the page, in its own document or an out-of-process one. */
@@ -1041,25 +1072,49 @@ export class CdpPage {
    * reach the page's: through the content box of each iframe between them,
    * and each one's own transform, measured now. With `point`, `hit` says
    * whether a click there reaches every iframe on the way: each shown and
-   * uncovered. Undefined when the frame, or one on the way, is gone, or the
-   * way does not end at the main frame: the point is then no point of the
-   * page's viewport.
+   * uncovered. When `scrollAlign` is set, any ancestor iframe not currently
+   * hit at the mapped point is scrolled into view in its parent document.
+   * Undefined when the frame, or one on the way, is gone, or the way does not
+   * end at the main frame: the point is then no point of the page's viewport.
    */
-  async frameOffset(frameId: string, point?: { readonly x: number; readonly y: number }): Promise<{ x: number; y: number; hit: boolean } | undefined> {
+  async frameOffset(
+    frameId: string,
+    point?: { readonly x: number; readonly y: number },
+    scrollAlign?: ScrollAlign,
+  ): Promise<{
+    readonly x: number;
+    readonly y: number;
+    readonly hit: boolean;
+    readonly boxes: readonly { readonly left: number; readonly top: number; readonly width: number; readonly height: number }[];
+    readonly animated: boolean;
+    readonly ancestorFrameIds: readonly string[];
+  } | undefined> {
     const start = point ?? { x: 0, y: 0 };
     let at = start;
     let hit = true;
+    let animated = false;
+    const boxes: { readonly left: number; readonly top: number; readonly width: number; readonly height: number }[] = [];
+    const ancestorFrameIds: string[] = [];
     let frame = this.frameStates.get(frameId);
     if (frame === undefined) return undefined;
     while (frame.parentId !== undefined) {
       const parent = this.frameStates.get(frame.parentId);
       if (parent === undefined) return undefined;
+      ancestorFrameIds.push(parent.frameId);
       const objectGroup = newObjectGroup();
       try {
         const { backendNodeId } = await parent.session.send('DOM.getFrameOwner', { frameId: frame.frameId });
         const owner = await this.resolveBackendNode(parent.frameId, backendNodeId, objectGroup);
-        const box = await this.callOn<{ x: number; y: number; hit: boolean }>(parent.frameId, owner, FRAME_BOX, [at.x, at.y, point !== undefined]);
+        const box = await this.callOn<{
+          x: number;
+          y: number;
+          hit: boolean;
+          box: { left: number; top: number; width: number; height: number };
+          animated: boolean;
+        }>(parent.frameId, owner, FRAME_BOX, [at.x, at.y, point !== undefined, scrollAlign ?? null]);
         hit &&= box.hit;
+        animated ||= box.animated;
+        boxes.push(box.box);
         at = { x: box.x, y: box.y };
       } catch (cause) {
         if (this.frameStates.get(frameId) === undefined || isNavigationRaceError(cause)) return undefined;
@@ -1070,7 +1125,7 @@ export class CdpPage {
       frame = parent;
     }
     if (frame.frameId !== this.mainFrameId) return undefined;
-    return { x: at.x - start.x, y: at.y - start.y, hit };
+    return { x: at.x - start.x, y: at.y - start.y, hit, boxes, animated, ancestorFrameIds };
   }
 
   // --- navigation ---

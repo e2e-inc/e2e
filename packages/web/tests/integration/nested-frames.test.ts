@@ -179,4 +179,49 @@ describe('nested frame locators', () => {
       expect(located!.rect).toBeUndefined();
     });
   });
+
+  describe('ancestor iframe stability and scrolling', () => {
+    it('waits for a transitioning ancestor iframe to settle before tapping inside it', async () => {
+      await page.setContent(`
+        <body style="margin:0">
+          <iframe
+            id="moving"
+            title="moving"
+            style="position:absolute;left:20px;top:20px;width:240px;height:120px;border:0;transition:top 250ms linear,height 250ms linear"
+            srcdoc="${attribute('<body style="margin:0"><button id="go" style="width:120px;height:40px" onclick="window.top.__clickedAt = window.top.document.querySelector(\'#moving\').getBoundingClientRect().top; this.textContent = \'Settled\'">Go</button></body>')}"
+          ></iframe>
+        </body>
+      `);
+      await expect.poll(() => handle.locate(withinFrames(['#moving'], buttonNamed('Go')), operation).catch(() => [])).toHaveLength(1);
+      const [btn] = await handle.locate(withinFrames(['#moving'], buttonNamed('Go')), operation);
+      await page.evaluate(() => {
+        const frame = document.querySelector<HTMLIFrameElement>('#moving')!;
+        frame.getBoundingClientRect();
+        frame.style.top = '260px';
+        frame.style.height = '80px';
+      });
+      await handle.perform(btn!.ref, { kind: 'tap' }, operation);
+      const clickedAt = await page.evaluate(() => (window as unknown as { __clickedAt?: number }).__clickedAt);
+      expect(clickedAt).toBe(260);
+      expect(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#moving')!.contentDocument!.querySelector('#go')!.textContent)).toBe('Settled');
+    });
+
+    it('scrolls an offscreen ancestor iframe into view before tapping inside it', async () => {
+      await page.setContent(`
+        <body style="margin:0">
+          <div style="height:2000px">spacer</div>
+          <iframe
+            id="below"
+            title="below"
+            style="width:240px;height:100px;border:0"
+            srcdoc="${attribute('<body style="margin:0"><button id="far" style="width:120px;height:40px" onclick="this.textContent = \'Reached\'">Far</button></body>')}"
+          ></iframe>
+        </body>
+      `);
+      await expect.poll(() => handle.locate(withinFrames(['#below'], buttonNamed('Far')), operation).catch(() => [])).toHaveLength(1);
+      const [btn] = await handle.locate(withinFrames(['#below'], buttonNamed('Far')), operation);
+      await handle.perform(btn!.ref, { kind: 'tap' }, operation);
+      expect(await page.evaluate(() => document.querySelector<HTMLIFrameElement>('#below')!.contentDocument!.querySelector('#far')!.textContent)).toBe('Reached');
+    });
+  });
 });
