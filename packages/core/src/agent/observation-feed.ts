@@ -322,13 +322,15 @@ export class ObservationFeed {
     if (observation.kind === 'pixels') return undefined;
     // A globally unique testId checks strict matches across the screen first: a unique match follows the control across
     // container labels, and an ambiguous strict match stops instead of falling back to a semantic neighbor in the old container.
-    if (base.testId !== undefined && wasUniqueGlobal && allowGlobalStrict) {
+    if (base.testId !== undefined && wasUniqueGlobal) {
       const globalRank = matchedTierRank(base, observation.nodes);
       if (globalRank === 0) {
         const strictGlobal = relocateDescriptor(base, observation.nodes);
         if (strictGlobal.kind !== 'found') return undefined;
-        const node = observation.nodes.get(strictGlobal.id);
-        return node === undefined ? undefined : { node, observation };
+        if (allowGlobalStrict) {
+          const node = observation.nodes.get(strictGlobal.id);
+          return node === undefined ? undefined : { node, observation };
+        }
       }
     }
     const twinsWithoutTestId =
