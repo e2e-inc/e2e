@@ -327,7 +327,8 @@ export class LocatorEngine {
    * matches, and a read that promised not to wait must not wait for it. The
    * nodes come with the refs the resolve minted, so nothing reads them back.
    * A `diagnostic` resolve (`SessionCall.diagnostic`) leaves a pending
-   * `error` event for the step it fails.
+   * `error` event for the step it fails. `forAction` names the action the
+   * match is for (`EngineCall.forAction`).
    */
   private async resolveOnce(
     expression: LocatorExpression,
@@ -335,13 +336,14 @@ export class LocatorEngine {
     missingFrame: MissingFrame = 'wait',
     diagnostic = false,
     signal: AbortSignal = this.signal,
+    forAction?: EngineCall['forAction'],
   ): Promise<readonly SemanticNode[]> {
     let retried: unknown;
     const startedMs = Date.now();
     for (;;) {
       try {
         return await reads.read((timeoutMs) => {
-          const operation = { ...this.readOperation(timeoutMs), signal };
+          const operation = { ...this.readOperation(timeoutMs), signal, ...(forAction === undefined ? {} : { forAction }) };
           return this.session.locateNodes(expression, diagnostic ? diagnosticCall(operation) : operation);
         });
       } catch (cause) {
@@ -371,7 +373,7 @@ export class LocatorEngine {
   }
 
   /** `resolveExactlyOne`, timing how long it polled before the match appeared. */
-  private async resolveCounted(expression: LocatorExpression, reads: ReadWindow): Promise<Resolved> {
+  private async resolveCounted(expression: LocatorExpression, reads: ReadWindow, forAction?: EngineCall['forAction']): Promise<Resolved> {
     const { deadline } = reads;
     const startedMs = Date.now();
     // The wait as it happened: a deadline capped by the test's remaining
@@ -392,7 +394,7 @@ export class LocatorEngine {
     for (let rounds = 1; ; rounds += 1) {
       let nodes: readonly SemanticNode[];
       try {
-        nodes = await this.resolveOnce(expression, reads);
+        nodes = await this.resolveOnce(expression, reads, 'wait', false, this.signal, forAction);
       } catch (cause) {
         // A resolve the deadline cut off, after one that matched nothing, is the wait running out.
         if (sampled && reads.cutOff(cause)) throw await notFound(cause);
@@ -839,8 +841,9 @@ export class LocatorEngine {
     const startedMs = Date.now();
     let stale = 0;
     const reads = this.reads(deadline);
+    const forAction = typeof action === 'function' ? undefined : actionHint(action);
     for (;;) {
-      const { node, waitedMs } = await this.resolveCounted(expression, reads);
+      const { node, waitedMs } = await this.resolveCounted(expression, reads, forAction);
       const { ref } = node;
       const resolved = typeof action === 'function' ? await action(deadline, node) : action;
       const record = (status: StepEvent['status'], code?: string): void =>
@@ -903,6 +906,11 @@ export class LocatorEngine {
       detail,
     });
   }
+}
+
+/** What a locate tells the engine of the action its match is for: never the action's value, which may be secret. */
+function actionHint(action: LocatorAction): NonNullable<EngineCall['forAction']> {
+  return obj({ kind: action.kind, durationMs: action.kind === 'longPress' ? action.durationMs : undefined });
 }
 
 /** A located node as a report line names it, `button "Add"`, each label redacted before it is bounded. */

@@ -244,6 +244,7 @@ export interface EngineCall {
   readonly timeoutMs: number;
   readonly origin: 'test' | 'agent';
   readonly screenId?: string;
+  readonly forAction?: { readonly kind: LocatorAction['kind']; readonly durationMs?: number };
 }
 
 export function isTimeoutReason(reason: unknown): boolean;
@@ -255,6 +256,7 @@ export function isTimeoutReason(reason: unknown): boolean;
 | `timeoutMs` | The budget left when the call starts, as a hint for APIs that take a millisecond timeout. A waiting call's last locate or read can get more than its deadline leaves: as long as the slowest one it has seen. Always finite, at most 2147483647 ms. |
 | `origin` | `'test'` for a test's own deterministic step, `'agent'` for the agent acting on a screen it observed. A deterministic step verifies its outcome with `expect`, so an engine may act as soon as the target holds still. An agent reads the screen right after acting, so an engine may wait for the transition to end first. |
 | `screenId` | The [screen](#screens) the call reads or acts on: an id `screens.list` gave, or `FIRST_SCREEN`. Omitted, the call goes to the focused screen. Only a handle that declares `screens` receives one. |
+| `forAction` | On a `locate`, the action its match is for, so an engine that delays the read can leave that action its time. `durationMs` is the hold a `longPress` asked for; omitted, the engine's default applies. Absent when the caller only reads, and when the action is built from the match (a drag, a secret fill). |
 
 ```ts
 const reason = call.signal.reason;

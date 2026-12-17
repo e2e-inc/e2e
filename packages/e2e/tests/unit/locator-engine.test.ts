@@ -75,6 +75,7 @@ function makeEngine(script: ScreenScript, options: { actionTimeout?: number; bud
   const origins: (string | undefined)[] = [];
   const performed: unknown[] = [];
   const resolveTimeouts: number[] = [];
+  const resolvesFor: EngineCall['forAction'][] = [];
   const next = <T>(steps: T[] | undefined, kind: keyof typeof calls): T | undefined => {
     const step = steps?.[calls[kind]];
     calls[kind] += 1;
@@ -89,6 +90,7 @@ function makeEngine(script: ScreenScript, options: { actionTimeout?: number; bud
   const session = {
       async locateNodes(_expression: LocatorExpression, operation: EngineCall) {
         resolveTimeouts.push(operation.timeoutMs);
+        resolvesFor.push(operation.forAction);
         const step = next(script.resolve, 'resolve');
         if (step === undefined || typeof step === 'function') {
           const refs = await withinBudget(operation, () => step?.() ?? [REF]);
@@ -135,7 +137,7 @@ function makeEngine(script: ScreenScript, options: { actionTimeout?: number; bud
     actionTimeout: options.actionTimeout ?? 1_000,
     assertionTimeout: 1_000,
   });
-  return { engine, calls, origins, resolveTimeouts, performed };
+  return { engine, calls, origins, resolveTimeouts, resolvesFor, performed };
 }
 
 describe('readViewport', () => {
@@ -366,6 +368,15 @@ describe('LocatorEngine perform contract', () => {
     await engine.perform(EXPRESSION, { kind: 'tap' });
     expect(calls.perform).toBe(2);
     expect(calls.resolve).toBe(2);
+  });
+
+  it('tells a locate which action its match is for, without the value, and nothing on a read', async () => {
+    const { engine, resolvesFor } = makeEngine({});
+    await engine.perform(EXPRESSION, { kind: 'longPress', durationMs: 3_000 });
+    await engine.perform(EXPRESSION, { kind: 'longPress' });
+    await engine.perform(EXPRESSION, { kind: 'fill', value: 'secret', sensitive: true });
+    await engine.read(EXPRESSION);
+    expect(resolvesFor).toEqual([{ kind: 'longPress', durationMs: 3_000 }, { kind: 'longPress' }, { kind: 'fill' }, undefined]);
   });
 
   it('never sends an action whose target resolved past the deadline', async () => {
@@ -694,6 +705,7 @@ describe('LocatorEngine visible queries', () => {
   /** Locator engine over the real session adapter and an engine that answers every locate with the twins. */
   async function makeLocatorEngineOverEngine(nodes: readonly SemanticNode[] = twins) {
     const expressions: LocatorExpression[] = [];
+    const calls: EngineCall[] = [];
     const session = await openEngineSession(
       defineEngine({
         name: 'twins',
@@ -701,8 +713,9 @@ describe('LocatorEngine visible queries', () => {
         platform: 'fake',
         start: startWith({
           observe: async () => snapshot([]),
-          locate: async (expression) => {
+          locate: async (expression, call) => {
             expressions.push(expression);
+            calls.push(call);
             return nodes;
           },
         }),
@@ -717,7 +730,7 @@ describe('LocatorEngine visible queries', () => {
       actionTimeout: 1_000,
       assertionTimeout: 1_000,
     });
-    return { engine, expressions };
+    return { engine, expressions, session, calls };
   }
 
   const kinds: Array<[string, (visible: boolean | undefined) => LocatorExpression]> = [
@@ -756,6 +769,14 @@ describe('LocatorEngine visible queries', () => {
       code: 'LOCATOR_AMBIGUOUS',
       message: expect.stringContaining('getByText("Save", visible: true)'),
     });
+  });
+
+  it('hands the engine the action a locate is for', async () => {
+    const { engine, session, calls } = await makeLocatorEngineOverEngine();
+    const forAction = { kind: 'longPress', durationMs: 3_000 } as const;
+    await session.locateNodes(kinds[1]![1](true), { ...engine.operation(), forAction });
+    await session.locateNodes(kinds[1]![1](true), engine.operation());
+    expect(calls.map((call) => call.forAction)).toEqual([forAction, undefined]);
   });
 
   it('keeps nodes whose engine reports no visibility at all', async () => {
