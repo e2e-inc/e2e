@@ -1140,7 +1140,7 @@ export class DesktopSurface {
     }
   }
 
-  /** Scrolls by `distance` screens of the scrolled area, as the web engine does. A scroll has no drag, so `durationMs` changes nothing. */
+  /** Scrolls by `distance` of the target area, matching the web engine. Ignores `durationMs` because desktop scrolls have no drag. */
   private async scroll(binding: NodeBinding, action: SwipeAction, operation: EngineCall): Promise<void> {
     await this.refCommand('scroll', binding, operation, { direction: action.direction, pages: action.distance });
   }

@@ -20,10 +20,8 @@ export const SCROLL_EDGES = ['top', 'bottom', 'left', 'right'] as const;
 export type ScrollEdge = (typeof SCROLL_EDGES)[number];
 /**
  * Default step for `scrollUntilVisible` and the agent's `scroll_to`. Each step
- * scrolls `0.65` of the scroll container, which a device sends as a single
- * `800` ms drag. The slower `800` ms drag limits how far a touch list keeps
- * moving after the finger lifts, though how much of the previous view stays on
- * screen still depends on that post-lift drift.
+ * scrolls `0.65` of the container, which fits in one device drag, and the
+ * `800` ms duration limits coasting after the finger lifts.
  */
 export const SCROLL_STEP = { distance: 0.65, durationMs: 800 } as const;
 /** One option of a select: its label (a bare string too), its `value` attribute, or its zero-based index. */
@@ -453,12 +451,11 @@ export type SwipeAction = {
    */
   readonly distance: number;
   /**
-   * Duration of each touch drag in milliseconds. Wheel-based engines ignore
-   * this field. If the remaining timeout isn't enough for the drags, the
-   * engine throws `OPERATION_TIMEOUT` when no drag was sent, or
-   * `ACTION_MAY_HAVE_COMMITTED` when some drags already went out. Give the
-   * error an `OPERATION_TIMEOUT` cause so `scrollUntilVisible` treats it as
-   * the search timing out.
+   * Duration of each touch drag in milliseconds. Wheel engines ignore this
+   * field. If the remaining timeout isn't enough for the drags, throw
+   * `OPERATION_TIMEOUT` when no drag was sent, or `ACTION_MAY_HAVE_COMMITTED`
+   * when some drags already went out. Attach an `OPERATION_TIMEOUT` cause in
+   * both cases so `scrollUntilVisible` treats it as a timeout.
    */
   readonly durationMs: number;
   /** Set on follow-up viewport swipes within the same `scrollUntilVisible` search, after re-checking the target. */

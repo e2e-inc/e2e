@@ -215,11 +215,10 @@ function isEngineErrorCode(value: unknown): value is EngineErrorCode {
 }
 
 /**
- * How many times an action or a search re-finds its node after the engine
- * reports it stale. One relocation covers a re-render between the read and
- * the action; the second covers a render tick landing between the fresh read
- * and the action itself. A node that keeps vanishing faster than that is
- * reported as gone.
+ * Maximum retries after the engine reports a node as stale. The first retry
+ * covers a re-render between reading and acting, and the second covers another
+ * render tick right before the retry lands. A node that disappears faster than
+ * that is reported as gone.
  */
 export const MAX_STALE_RELOCATIONS = 2;
 

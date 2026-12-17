@@ -858,10 +858,9 @@ async function swipeViewport(page: CdpPage, budget: CallBudget, action: ActionOf
 }
 
 /**
- * A wheel at `point` for `action.distance` of the scroll container under it.
- * The pointer moves there before the container is measured: a `:hover` rule
- * can show or swap the element at the point, and so the container the
- * wheel scrolls.
+ * Sends a wheel event at `point` for `action.distance` of the scroll container
+ * under it. Moves the pointer before measuring because a `:hover` rule can
+ * reveal or swap the element at `point` and change which container scrolls.
  */
 async function swipeAt(page: CdpPage, budget: CallBudget, point: ViewportPoint, action: { readonly direction: ScrollDirection; readonly distance: number }): Promise<void> {
   await budget.send(() => page.mouse.move(point.x, point.y));
@@ -870,7 +869,7 @@ async function swipeAt(page: CdpPage, budget: CallBudget, point: ViewportPoint, 
   await wheel(page, budget, extent, action, point);
 }
 
-/** A wheel scroll at `point` for `action.distance` of `extent`, the swipe axis's size of the box it scrolls. */
+/** Sends a wheel event at `point` for `action.distance` of `extent` along the swipe axis. */
 async function wheel(page: CdpPage, budget: CallBudget, extent: number, action: { readonly direction: ScrollDirection; readonly distance: number }, point: ViewportPoint): Promise<void> {
   const { direction } = action;
   const distance = Math.max(1, Math.round(extent * action.distance));

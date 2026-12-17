@@ -260,10 +260,9 @@ mobile({ platform: 'ios', settle: 300 }); // default: 150
   scroll, or back before the agent observes again. `false` skips the wait.
 - Raise it for slow devices or apps that settle in stages, or lower it to `0`
   to keep only the first re-observation.
-- A test's steps do not settle, except `screen.back()` and the drag that
-  moves a node cut off at its list's edge into view before an action:
-  `expect` verifies their outcome, and [`transition`](#transition) covers a
-  control that is still arriving.
+- Test steps don't settle, except `screen.back()` and `scrollIntoView` drags.
+  `expect` verifies other steps, and [`transition`](#transition) handles
+  controls that are still arriving.
 
 #### `transition`
 
@@ -281,8 +280,8 @@ moved. Raise it for slower transitions.
 - An unmoved control is acted on at once only when keyboard visibility is
   unchanged. Opening or closing the keyboard also uses the remaining budget.
 - A screen swipe in a test waits out the remaining budget. Inside
-  `screen.scrollUntilVisible()`, repeat swipes cap that wait at 500 ms, while
-  later taps still use `transition`.
+  `screen.scrollUntilVisible()`, repeat swipes cap that wait at 500 ms. Later
+  taps still use `transition`.
 
 If the control changes during the wait, the action finds it again within its timeout before acting.
 
@@ -1601,27 +1600,24 @@ so does the focused field.
 
 ## Scrolling
 
-- A scroll container is any visible node with a non-zero area that is a
-  scroll view, table, collection view, Android list (`RecyclerView`,
-  `ListView`, `GridView`), or view Android marks as scrollable.
-- Screen swipes target the smallest scroll container under the screen's center,
-  or the whole screen if none is there. A vertical screen swipe can still
-  target a horizontal carousel under the center, except Android's
-  `HorizontalScrollView`. Call `locator.swipe()` on the vertical list instead.
+- A scroll container is a visible scroll view, table, collection view, Android
+  list (`RecyclerView`, `ListView`, `GridView`), or any view Android marks as
+  scrollable.
+- Screen swipes scroll the smallest scroll container under the screen's center,
+  or the whole screen if none is there. A vertical screen swipe can still hit a
+  horizontal carousel under the center, except Android's `HorizontalScrollView`.
+  When that happens, call `locator.swipe()` on the vertical list instead.
 - `scrollIntoView` drags an element vertically toward the middle of its nearest
-  scroll container when the top or bottom edge clips it. Because agent-device
-  clips a row's box to the screen, a row flush with an edge also counts as
-  clipped if the container reports hidden content past that edge. Elements
-  already inside the container or outside a scroll container don't move, and a
-  list at the top won't trigger pull-to-refresh. An element taller than its
-  container moves only until it fills it.
-- `scrollIntoView` drags vertically only, so horizontally clipped elements stay
-  put. On iOS, an element inside a horizontal carousel targets the carousel
-  instead of the vertical list around it, so it doesn't move.
-- An element behind the soft keyboard counts as clipped and scrolls above it,
-  unless the device reports no keyboard bounds.
-- An element already inside its container doesn't move, even when a sticky
-  header or footer covers it.
+  scroll container when the top or bottom edge cuts it off. An element taller
+  than its container moves only until it fills the container.
+- Elements already inside their container don't move, even if a sticky header
+  or footer covers them. Elements outside a scroll container don't move either,
+  and a list already at the top won't trigger pull-to-refresh.
+- `scrollIntoView` moves elements vertically only, so horizontally clipped
+  elements stay put. On iOS, an element inside a horizontal carousel targets
+  the carousel instead of the vertical list around it and doesn't move.
+- An element behind the soft keyboard counts as clipped and scrolls above the
+  keyboard, unless the device reports no keyboard bounds.
 
 ## Video recording cleanup
 

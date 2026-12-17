@@ -346,20 +346,18 @@ class ScreenInput {
 }
 
 /**
- * Swipes until `target` reads visible or the scroll's deadline passes: the
- * container under the screen's center when `scope` is undefined, else the
- * node `scope` resolves to. A target made by another engine session is
- * refused before any step.
+ * Swipes until `target` is visible or the deadline expires, scrolling the
+ * container under the screen's center when `scope` is undefined, else the node
+ * `scope` resolves to. Rejects targets from another engine session up front.
  */
 async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpression | undefined, target: Locator, options: ScrollUntilVisibleOptions | undefined): Promise<void> {
   const internals = ownedLocator(context, target, 'scrollUntilVisible');
   rejectUnknownOptions('scrollUntilVisible', options, ['direction', 'distance', 'duration', 'timeout']);
   const step = swipeAction('scrollUntilVisible', options?.direction === undefined ? 'down' : options.direction, options, SCROLL_STEP);
   const { engine } = context;
-  // On `screen`, the scroll container under the screen's center scrolls. On
-  // a locator, the node scrolls, so a scroll container pages without the
-  // pointer hovering it first. Every swipe is bounded by the scroll's
-  // deadline instead of the action timeout.
+  // On `screen`, scroll the container under the screen's center. On a locator,
+  // scroll that node directly so a container pages without hovering it first.
+  // Bound every swipe by the search deadline rather than the action timeout.
   const swipeStep = (deadline: Deadline, continuation: boolean) =>
     scope === undefined
       ? engine.session.swipe(continuation ? { ...step, continuation: true } : step, engine.operationWithin(deadline))
@@ -376,10 +374,9 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
     let sampled = false;
     let swiped = false;
     let stale = 0;
-    // A scroll into view that gave up leaves the next read to decide: the
-    // node counts as found only if it still reads as visible. That read
-    // runs even when the scroll used up the deadline, on at least a poll
-    // interval and the slowest read so far.
+    // When scrollIntoView gives up, run one more read to confirm the node is
+    // still visible. Give that read a fresh window even if the deadline
+    // expired during scrollIntoView.
     let gaveUp: { readonly cause: unknown } | undefined;
     for (;;) {
       const window = gaveUp === undefined ? reads : reads.confirming(POLL_INTERVAL_MS);
@@ -388,39 +385,33 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
         ({ node } = await engine.tryRead(internals.expression, window));
         sampled = true;
       } catch (cause) {
-        // A confirmation read that timed out before the search's deadline
-        // hung on its own, so its timeout is the failure.
+        // If a confirmation read times out before the search deadline, the
+        // read itself hung, so surface its timeout instead of notVisible.
         if (sampled && (window.cutOff(cause) || (gaveUp !== undefined && deadline.expired() && isOperationTimeout(cause)))) throw notVisible(gaveUp?.cause ?? cause);
         throw cause;
       }
       if (isNodeVisible(node)) {
-        // The node is brought into view, on the first read too: a row read
-        // as visible can still be cut off at its container's edge, or below
-        // the fold of a page that isn't windowed. The action goes to the ref
-        // just read, so a device doesn't capture the screen again. With the
-        // deadline spent, the node read as visible is the answer, since a
-        // scroll then could only fail on a node that moved since the read.
-        // The scroll has a shorter limit of its own, so a node that never
-        // stops moving doesn't hold the search for the whole deadline.
+        // Bring the node into view even on the first read, since a visible row
+        // can still be clipped at a container edge or below the fold. Act on
+        // the ref we just read so a device skips an extra capture, skip if the
+        // deadline is already spent, and cap the scroll so a moving node can't
+        // consume the whole search timeout.
         if (engine.supports('scrollIntoView') && !deadline.expired() && gaveUp === undefined) {
           try {
             await engine.session.perform(node.ref, { kind: 'scrollIntoView' }, engine.readOperation(Math.min(deadline.remaining(), SCROLL_INTO_VIEW_LIMIT_MS)));
           } catch (cause) {
             if (engine.signal.aborted) throw abortError(engine.signal, () => cancelledError(cause));
-            // A node that left the screen before the scroll reached it must
-            // be read as visible again.
+            // If the node left the screen before scrollIntoView ran, re-read
+            // to confirm it is still visible.
             const engineError = asEngineError(cause);
             if (engineError?.code === 'NODE_STALE' && engineError.retryable) {
               if (deadline.expired() || stale >= MAX_STALE_RELOCATIONS) throw notVisible(cause);
               stale += 1;
               continue;
             }
-            // The node is visible, so a scroll that can't finish in its time,
-            // or that the engine refuses because the node keeps moving,
-            // doesn't fail the search. A scroll cut off after its input went
-            // out may have committed, which an engine reports with an
-            // `OPERATION_TIMEOUT` cause. The node may have been hidden since
-            // the read, so it is read once more.
+            // Don't fail the search if scrollIntoView times out or the engine
+            // rejects a moving node. Re-read once more because the node may
+            // have left the screen since the last read.
             if (!scrollIntoViewGaveUp(cause)) throw translateLocatorError(cause, internals.expression);
             gaveUp = { cause };
             continue;
@@ -438,9 +429,8 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
         // engine's timer can wake a millisecond before this clock reads the
         // deadline, so a swipe that ran out of its budget within a poll
         // interval of the deadline is the deadline too, whichever timer fired first.
-        // A step the engine refused because what was left of the deadline
-        // couldn't fit its input, such as a device's drags, is the scroll
-        // timing out too, however much time is left.
+        // Treat an early refusal for insufficient remaining time, such as a
+        // device swipe that can't fit its drags, as the search timing out.
         if (deadline.expired() || (isOperationTimeout(cause) && deadline.remaining() < POLL_INTERVAL_MS) || isInputBudgetTimeout(cause)) {
           throw notVisible(cause);
         }

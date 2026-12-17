@@ -684,36 +684,35 @@ there.
   reveals content below.
 - `distance` is the fraction of the container to scroll along that axis,
   greater than `0` and up to `1`. Defaults to `0.5`.
-- `duration` is how long each touch drag takes, an integer from `16` to
-  `10000` ms. Defaults to `400`.
+- `duration` is how long each touch drag takes in milliseconds, an integer from
+  `16` to `10000`. Defaults to `400`.
 
-On a device, a swipe runs as touch drags. One drag covers at most `0.65` of the
-container, so larger `distance` values split into equal drags. Content coasts
-after the finger lifts and can travel past `distance`. Shorter `duration`
-values fling it further.
+On a device, each drag covers at most `0.65` of the container, so larger
+`distance` values split into equal drags. Content coasts after the finger lifts
+and can travel past `distance`, and a shorter `duration` flings it further.
 
-On the web, the pointer moves to the screen's center and fires one wheel
-event for `distance` of the container, ignoring `duration`. Moving the
-pointer can trigger hover states. For a pane inside an iframe, `distance` uses
-the viewport size. Call [`locator.swipe()`](#swipe) on the pane to scroll a
-fraction of its own size.
+On the web, the swipe moves the pointer to the screen's center, sends one wheel
+event for `distance` of the container, and ignores `duration`. Moving the
+pointer can trigger hover states. Inside an iframe, `distance` uses the
+viewport size, so call [`locator.swipe()`](#swipe) on the pane to scroll by its
+own size.
 
-Pass `{ from, to, duration? }` to swipe between two viewport points, such as to
-reveal row actions or dismiss a sheet. It runs as a touch swipe on a device and
-a pointer drag elsewhere.
+Pass `{ from, to, duration? }` to swipe between two viewport points, for
+example to reveal row actions or dismiss a sheet. It runs as a touch swipe on a
+device and a pointer drag elsewhere.
 
-- `from` and `to` are `ScreenPoint` values of numbers or percentages, in the
-  same unit as [`tapAt`](#screen-tapat).
+- `from` and `to` take numbers or percentages in the same unit as
+  [`tapAt`](#screen-tapat).
 - `duration` is the gesture length in milliseconds, an integer from `16` to
-  `10000`. Omitting it uses the engine's default.
+  `10000`. Omit it to use the engine's default.
 
 Uses `config.actionTimeout` and doesn't accept `timeout`.
 
 | Throws | When |
 | --- | --- |
 | `ACTION_FAILED` | The engine rejects the gesture. |
-| `INVALID_ARGUMENT` | Mixing both option shapes, a `direction` other than `'up'`, `'down'`, `'left'`, or `'right'`, a `distance` not greater than `0` and up to `1`, an out-of-range `duration`, a coordinate off the plane or not a percentage from `'0%'` through `'100%'`, or a `timeout` option. |
-| `UNSUPPORTED_CAPABILITY` | The engine doesn't support `swipe` (for directional swipes) or `swipeTo` (for path swipes). |
+| `INVALID_ARGUMENT` | Mixing both option shapes, an invalid `direction`, a `distance` at or below `0` or above `1`, an out-of-range `duration`, a coordinate off the plane or outside `'0%'` to `'100%'`, or a `timeout` option. |
+| `UNSUPPORTED_CAPABILITY` | The engine doesn't support `swipe` for directional swipes or `swipeTo` for path swipes. |
 
 #### `screen.scrollUntilVisible`
 
@@ -743,24 +742,25 @@ await feed.scrollUntilVisible(feed.getByText('Design review'));
   limits coasting so short rows aren't skipped.
 - `timeout` ignores `config.actionTimeout` and covers the whole search,
   including every swipe.
-- On `screen`, each step swipes the screen. On a locator, each step swipes that
-  element directly.
+- On `screen`, each step swipes the container under the screen's center, or the
+  screen if none is there. On a locator, each step swipes that element
+  directly.
 - Scrolling stops at the first visible match. On a device, an element behind
   the soft keyboard counts as hidden, so scrolling continues
   ([Mobile visibility](/reference/mobile#visibility)).
-- Once found, it runs [`scrollIntoView`](#scrollintoview) if the engine
-  supports it, even on the first check. On a device, it may drag the element
-  toward the middle of its container
+- After finding the target, it calls [`scrollIntoView`](#scrollintoview) when
+  the engine supports it, even on the first check. On a device, that can drag a
+  clipped element toward the middle of its container
   ([Mobile scrolling](/reference/mobile#scrolling)). If the element keeps
-  moving, the search stops trying to bring it into view after at most 10
-  seconds and returns if it still reads as visible. On the web, a moving
-  element can then stay outside the viewport.
+  moving, the search stops trying after at most 10 seconds and still succeeds
+  if the element reads as visible. On the web, a moving element can stay
+  outside the viewport.
 
 | Throws | When |
 | --- | --- |
 | `INVALID_LOCATOR` | `target` isn't a runner locator, or came from another target's screen. |
-| `INVALID_ARGUMENT` | An unsupported option, a `direction` other than `'up'`, `'down'`, `'left'`, or `'right'`, a `distance` not greater than `0` and up to `1`, or an out-of-range `duration`. |
-| `LOCATOR_NOT_FOUND` | The timeout expires before a match appears, a swipe it cut short included. On a device, a `timeout` too short for one drag fails without swiping. |
+| `INVALID_ARGUMENT` | An unsupported option, an invalid `direction`, a `distance` at or below `0` or above `1`, or an out-of-range `duration`. |
+| `LOCATOR_NOT_FOUND` | The timeout expires before a match appears, including when it cuts a swipe short. On a device, a `timeout` too short for one drag fails without swiping. |
 
 #### `screen.scrollTo`
 
@@ -1358,9 +1358,9 @@ await screen.getByTestId('feed').swipe({ direction: 'down', distance: 0.25 });
 ```
 
 Takes the directional options from [`screen.swipe`](#screen-swipe) plus
-`timeout`, with no `{ from, to }` form. `distance` is a fraction of the
+`timeout`, without the `{ from, to }` form. `distance` is a fraction of the
 element's size along the swipe axis. On a device, the drag runs across the
-element. On the web, it fires a wheel event over it.
+element. On the web, it sends a wheel event over the element.
 
 #### `scrollTo`
 

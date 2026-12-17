@@ -180,9 +180,9 @@ export class ReadWindow {
   }
 
   /**
-   * A window for one more read, which can run past this one's deadline: to
-   * that deadline, the slowest read this window finished, or `minMs` from
-   * now, whichever is longest, still capped by the running phase's deadline.
+   * Returns a window for one confirmation read that can extend past this
+   * deadline. It gives at least `minMs`, the slowest read seen so far, or the
+   * remaining time, whichever is longest, capped by the phase deadline.
    */
   confirming(minMs: number): ReadWindow {
     return new ReadWindow(new Deadline(Math.max(minMs, this.slowestMs, this.deadline.remaining())), this.cap);
@@ -208,11 +208,10 @@ export function isOperationTimeout(cause: unknown): boolean {
 }
 
 /**
- * Whether an engine failed `cause` because the operation's timeout ran out
- * or what was left of it couldn't fit its input, such as a device swipe's
- * drags: an `OPERATION_TIMEOUT` or `ACTION_MAY_HAVE_COMMITTED` whose own
- * cause is an `OPERATION_TIMEOUT`, bare or wrapped by the locator failure it
- * was translated into.
+ * Reports whether `cause` is a timeout where the engine refused or cut off
+ * input for lack of time, such as a device swipe's drags. Matches a bare or
+ * wrapped `OPERATION_TIMEOUT` or `ACTION_MAY_HAVE_COMMITTED` that has an
+ * `OPERATION_TIMEOUT` cause.
  */
 export function isInputBudgetTimeout(cause: unknown): boolean {
   if (!(cause instanceof Error)) return false;

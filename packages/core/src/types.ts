@@ -530,7 +530,7 @@ export interface SwipeOptions {
   distance?: number;
   /**
    * Duration of each touch drag in milliseconds, an integer from `16` to
-   * `10000`. Wheel-based engines ignore this option. Default `400`.
+   * `10000`. Wheel engines ignore this option. Default `400`.
    */
   duration?: number;
   from?: never;
@@ -545,7 +545,7 @@ export interface ScrollUntilVisibleOptions {
   distance?: number;
   /**
    * Duration of each touch drag in milliseconds, an integer from `16` to
-   * `10000`. Wheel-based engines ignore this option. Default `800`.
+   * `10000`. Wheel engines ignore this option. Default `800`.
    */
   duration?: number;
   /** Maximum time in milliseconds for the whole search. Default `30000`. */
@@ -800,8 +800,8 @@ export interface Locator extends ScreenQueries {
   swipe(options: SwipeOptions & ActionOptions): Promise<void>;
   /**
    * Swipes this node until `target` resolves visibly or times out, so a
-   * scroll container pages without the pointer hovering it first. The found
-   * node is then brought into view when the engine supports `scrollIntoView`.
+   * scroll container pages without the pointer hovering it first. Once found,
+   * the engine brings the node into view if it supports `scrollIntoView`.
    */
   scrollUntilVisible(target: Locator, options?: ScrollUntilVisibleOptions): Promise<void>;
   /**

@@ -948,10 +948,11 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
 
   /**
    * One action on a located or observed node. A `swipe` on the observation
-   * root is the viewport swipe: a wheel gesture at the viewport's center,
-   * sized by the scroll container under it, with no element resolved behind it, so it needs only the page; so is a `scrollTo`
-   * on the root, which scrolls the page, else the container under the viewport's center. Every other action
-   * on the root acts on the document element the root stands for.
+   * root sends a wheel event at the viewport's center sized by the scroll
+   * container under it, needing only the page. `scrollTo` on the root also
+   * needs only the page, scrolling the page or the container under the
+   * viewport's center. Every other action on the root acts on the document
+   * element the root stands for.
    */
   perform(ref: NodeRef, action: LocatorAction, operation: EngineCall): Promise<void> {
     return this.acted(operation, this.guard(

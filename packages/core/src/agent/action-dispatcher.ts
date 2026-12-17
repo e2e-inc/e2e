@@ -69,12 +69,11 @@ const CREDENTIAL_PROBE_BASE = 'http://navigate.invalid/';
 const SMALL_INPUT_NUMBER = 1000;
 
 /**
- * How many pages a scroll to a text may turn. Each page is one
- * `scrollUntilVisible` step (`SCROLL_STEP`, 0.65 of the list). A windowed
- * table of five thousand short rows is about five hundred pages on a
- * browser. The cap bounds a text that never shows, the step's own clock
- * bounds the time, and a screen that stops moving ends the paging before
- * either.
+ * Maximum number of pages a text scroll can turn. Each page is one
+ * `scrollUntilVisible` step (`SCROLL_STEP`, 0.65 of the list), so a windowed
+ * table of 5,000 short rows takes roughly 500 pages in a browser. This cap
+ * stops searches for text that never appears, while the step timeout and
+ * stalled-screen detection end paging sooner.
  */
 const MAX_SCROLL_UNTIL_SCREENS = 800;
 const MAX_SCROLL_UNTIL_TEXT_CHARS = 200;
@@ -733,8 +732,8 @@ export class ActionDispatcher {
       let previous: PageReading | undefined;
       let still = 0;
       let stale = 0;
-      // Once a scroll into view gives up, as on a row that keeps moving, the
-      // search reads and pages as it does on an engine without the action.
+      // After scrollIntoView gives up, such as on a moving row, fall back to
+      // checking and paging as on engines without scrollIntoView.
       let intoViewGaveUp = false;
       let within = list;
       let screens = 0;
@@ -751,9 +750,8 @@ export class ActionDispatcher {
         const found = readFound(observation);
         if (found !== undefined) {
           // An engine that can bring a node in does, whatever the box says: a
-          // windowed list renders a row a little before it is visible. If
-          // the engine doesn't support `scrollIntoView`, the loop pages once
-          // more when the row is still past the edge.
+          // windowed list renders a row a little before it is visible. Without
+          // `scrollIntoView`, page once more if the row is still past the edge.
           if (!this.verbs.has('scrollTo') || intoViewGaveUp) {
             if (isInViewport(found.rect, observation.viewport)) return { name: 'scrollUntil', text, direction, screens, ...paged };
           } else {
@@ -763,10 +761,9 @@ export class ActionDispatcher {
             } catch (cause) {
               // A cancelled or expired step ends here, whatever the scroll reports.
               this.accounting.checkpoint(cause);
-              // A row a windowed list remounted between the look and the
-              // scroll is read again from a fresh look, and so is a row whose
-              // scroll ran out of time or that the engine refused because it
-              // keeps moving: it may have been hidden since the look.
+              // Re-read the screen when a windowed list remounted the row, or
+              // when scrollIntoView timed out or rejected a moving row, since
+              // the row may have left the screen since the last read.
               const engineError = asEngineError(cause);
               if (engineError?.code === 'NODE_STALE' && engineError.retryable && stale < MAX_STALE_RELOCATIONS) {
                 stale += 1;
@@ -781,10 +778,9 @@ export class ActionDispatcher {
               continue;
             }
             if (isInViewport(found.rect, observation.viewport)) return { name: 'scrollUntil', text, direction, screens, ...paged };
-            // A browser brings in a row it rendered past the edge, but a
-            // device leaves a row it can't place in a scroll container where
-            // it is. The row is read again, and the loop pages once more
-            // when it's still past the edge.
+            // Browsers scroll an off-edge row into view, but a device leaves a
+            // row alone when it can't find a scroll container for it. Re-read
+            // the row and page once more if it's still past the edge.
             observation = await this.feed.look('raw');
             const again = readFound(observation);
             if (again !== undefined && isInViewport(again.rect, observation.viewport)) return { name: 'scrollUntil', text, direction, screens, ...paged };

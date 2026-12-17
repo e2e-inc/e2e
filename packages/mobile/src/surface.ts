@@ -185,8 +185,8 @@ function keyboardTop(raw: RawSnapshot, viewport: ViewportSize): number | undefin
 }
 
 /**
- * `rect` cut off above the soft keyboard, so a drag never starts on a key:
- * undefined when the keyboard is up with bounds the capture doesn't give.
+ * Clips `rect` to the area above the soft keyboard so drags never start on a
+ * key. Returns undefined when the keyboard is up without known bounds.
  */
 function aboveKeyboard(rect: Rect, raw: RawSnapshot, viewport: ViewportSize | undefined): Rect | undefined {
   const keyboard = viewport === undefined ? undefined : keyboardTop(raw, viewport);
@@ -292,11 +292,11 @@ const GESTURE_STEADY_MS = 2_000;
 const GESTURE_STEADY_POLL_MS = 100;
 
 /**
- * How long a screen swipe reads its scroll container from the newest capture
- * instead of capturing again. The app can change the screen with no input,
- * such as a list that loads or a banner that slides in, so a swipe after an
- * older capture captures again. It is not `transitionMs`, which a test can
- * set to 0 while `scrollUntilVisible` still swipes right after each read.
+ * How long a screen swipe reuses the latest capture to locate its scroll
+ * container. Older captures are discarded because the app can update on its
+ * own, such as loading a list or showing a banner. Kept separate from
+ * `transitionMs` because tests can set `transition: 0` while
+ * `scrollUntilVisible` still swipes right after each read.
  */
 const CAPTURE_REUSE_MS = 500;
 
@@ -647,9 +647,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /** The most recent projection of the screen, from any observe or locate. */
   private latestScreen: ProjectedScreen | undefined;
   /**
-   * The newest capture, its projection, and when it was taken, while no
-   * input went out after it, which a screen swipe reads its scroll container
-   * and the keyboard from instead of capturing again.
+   * Latest capture taken before any further input, reused by screen swipes to
+   * read the scroll container and keyboard bounds without re-capturing.
    */
   private unchangedCapture: { readonly raw: RawSnapshot; readonly projected: ProjectedScreen; readonly at: number } | undefined;
   /** Budget a control that came with the last action gets to finish arriving; see DEFAULT_TRANSITION_MS. */
@@ -2005,14 +2004,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * Sends `drags` one after another, each taking `durationMs`, with the
-   * settle wait on the last one. If there isn't enough time left for all
-   * drags, it throws `OPERATION_TIMEOUT` without sending anything. If an
-   * earlier drag finishes late and a later one runs out of time, it throws
-   * `ACTION_MAY_HAVE_COMMITTED` (`InputBudget.send`). Both have an
-   * `OPERATION_TIMEOUT` cause, so `scrollUntilVisible` treats them as its
-   * deadline running out. A cancel that lands during a drag sends no
-   * further drag.
+   * Dispatches `drags` sequentially for `durationMs` each, applying `settle`
+   * only on the last drag. Throws `OPERATION_TIMEOUT` up front when the
+   * remaining budget can't fit all drags, or `ACTION_MAY_HAVE_COMMITTED` if a
+   * later drag runs out of time. Both carry an `OPERATION_TIMEOUT` cause so
+   * `scrollUntilVisible` treats them as a timeout. Stops before the next drag
+   * if `signal` aborts.
    */
   private async pan(client: AgentDeviceClient, drags: readonly Drag[], durationMs: number, settle: SettleOptions, input: InputBudget, signal: AbortSignal): Promise<void> {
     const needed = drags.length * durationMs;
@@ -2112,9 +2109,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     // acting, so its actions settle first.
     const deterministic = operation.origin === 'test';
     const settle = deterministic ? {} : this.settleOptions;
-    // The observation root is the screen. A swipe on it scrolls the scroll
-    // container under the screen's centre, or the whole screen when there
-    // isn't one.
+    // The observation root is the screen. A swipe on it scrolls the container
+    // under the screen's centre, or the whole screen when there isn't one.
     if (ref.id === ROOT_ID) {
       if (action.kind !== 'swipe' && action.kind !== 'scrollTo') {
         throw notActionable(`the screen root takes swipe and scrollTo only, not ${action.kind}; act on a node`);
@@ -2246,11 +2242,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           return undefined;
         }
         case 'scrollIntoView': {
-          // Only what's on screen is listed on a device, so the node is at
-          // least partly in view. A node cut off at its container's edge is
-          // dragged toward the middle (`centringDrags`). A node that can't be
-          // placed in a container on the screen, or whose container is under
-          // a keyboard with unknown bounds, is left where it is.
+          // A device only lists on-screen nodes, so the target is already at
+          // least partly visible. Drag it toward the middle when clipped at a
+          // container edge, and leave it alone if it has no scroll container
+          // on screen or sits under a keyboard with unknown bounds.
           if (target.originUnknown) return undefined;
           const { raw, projected } = await this.fullCapture(operation, input);
           const found = this.refind(target, projected.index);
@@ -2258,9 +2253,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           const container = scrollBoxOf(found.parent);
           const rect = found.node.rect;
           if (container === undefined || rect === undefined || projected.originUnknown) return undefined;
-          // The drags start where `scrollRegion` would let them: on the
-          // screen and above the soft keyboard. A side the screen or the
-          // keyboard cuts off has content hidden past it.
+          // Keep drags on screen and above the soft keyboard, matching
+          // `scrollRegion`. Any edge clipped by the screen or keyboard has
+          // hidden content past it.
           const viewport = this.knownViewport ?? projected.screen;
           const region = aboveKeyboard(viewport === undefined ? container : clipTo(container, viewport), raw, viewport);
           if (region === undefined || region.width < 1 || region.height < 1) return undefined;
@@ -2271,10 +2266,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           };
           const drags = centringDrags(rect, visible, this.options.platform === 'ios' ? 'points' : this.inDp() ? 'dp' : 'px');
           if (drags.length === 0) return undefined;
-          // A test's centring pan waits for the screen to settle too: a
-          // positioned tap reads the node's box once right after it and taps
-          // a bare point, which skips the check that a node action makes for
-          // a list still moving.
+          // Settle even in deterministic tests because a follow-up positioned
+          // tap reads the node's box once and taps a bare coordinate, skipping
+          // the moving-list check that node actions perform.
           await this.pan(client, drags, SCROLL_STEP.durationMs, this.settleOptions, input, operation.signal);
           this.noteGesture(operation);
           return undefined;
@@ -2312,8 +2306,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       }
       throw staleOr(cause, label, this.where);
     }
-    // A `scrollIntoView` with nothing to move sends nothing, so it isn't an
-    // action the next control must wait on.
+    // Skip `markAction` when `scrollIntoView` sent no drag, so the next
+    // control doesn't wait on a no-op.
     if (action.kind !== 'scrollIntoView' || input.hasSent) this.markAction(before);
   }
 
@@ -2352,10 +2346,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * The newest capture while no input went out after it and it is at most
-   * `CAPTURE_REUSE_MS` old, else a fresh one. A capture of interactive nodes
-   * only can leave the scroll containers out, so the screen is read in full
-   * in that mode.
+   * Returns `unchangedCapture` if it is within `CAPTURE_REUSE_MS`, otherwise
+   * takes a fresh full snapshot. Interactive-only snapshots can omit scroll
+   * containers, so this always captures the full tree in that mode.
    */
   private async fullCapture(operation: EngineCall, input: InputBudget): Promise<{ raw: RawSnapshot; projected: ProjectedScreen }> {
     const latest = this.interactiveSnapshots ? undefined : this.unchangedCapture;
@@ -2365,22 +2358,22 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * Where `scrollTo` and a swipe drag: the node's box, or the screen for the
-   * root (with `swipeDirection`, the scroll container under the screen's
-   * centre that scrolls that way, else the screen), clipped to the screen
-   * and cut off above the soft keyboard. Refuses, with
+   * Returns the drag region for `scrollTo` and `swipe`: the node's bounds, or
+   * the screen for the root, clipped to the screen and above the soft
+   * keyboard. When `swipeDirection` is set on the root, prefers the scroll
+   * container under the screen's centre that scrolls that way. Refuses, with
    * nothing sent, a node whose bounds may be window-local, a region with no
    * area, and a keyboard that is up with bounds the capture does not give.
    */
   private scrollRegion(entry: NodeBinding | undefined, raw: RawSnapshot, projected: ProjectedScreen, swipeDirection?: ScrollDirection): Rect {
-    // The screen the session confirmed, since a capture can report the
-    // smaller bounds of the app's window (see `viewportFor`).
+    // Prefer the session's confirmed screen size, since a capture can report
+    // the smaller app window bounds (see `viewportFor`).
     const viewport = this.knownViewport ?? projected.screen;
     let rect: Rect | undefined;
     if (entry === undefined) {
       const screen = viewport === undefined ? undefined : { x: 0, y: 0, width: viewport.width, height: viewport.height };
-      // The boxes in a capture that couldn't place its window on the screen
-      // are in another frame, so its containers aren't trusted.
+      // Ignore containers when the capture couldn't place the window on screen,
+      // because their bounds are in a different coordinate space.
       const container = screen === undefined || swipeDirection === undefined || projected.originUnknown ? undefined : scrollBoxAt(projected.index, { x: screen.width / 2, y: screen.height / 2 }, swipeDirection);
       rect = container ?? screen;
     } else {
@@ -2524,7 +2517,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       }
       const startedAt = Date.now();
       const raw = await this.snapshot(signal, false, input);
-      // This capture is not projected, so an older one can't stand for the screen any more.
+      // Drop the cached capture since this raw snapshot supersedes it without being projected.
       this.unchangedCapture = undefined;
       captureMs = Date.now() - startedAt;
       reading = { raw, shown: keyboardShownIn(raw, isTruncated(raw)) };

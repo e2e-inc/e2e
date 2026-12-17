@@ -518,9 +518,9 @@ async function drag(budget: Budget, window: AppWindow, from: ViewportPoint, targ
 }
 
 /**
- * A wheel scroll with the pointer at a point, its distance the action's share
- * of `box`, then a frame for the app to render it. A wheel has no drag, so
- * `durationMs` changes nothing.
+ * Sends a wheel event at `at` for `action.distance` of `box`, then waits a
+ * frame for the app to render. Ignores `durationMs` because wheel events have
+ * no drag.
  */
 async function swipe(budget: Budget, window: AppWindow, at: ViewportPoint, box: Size, action: { readonly direction: ScrollDirection; readonly distance: number }): Promise<void> {
   const { direction } = action;

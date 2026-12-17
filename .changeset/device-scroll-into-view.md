@@ -2,7 +2,7 @@
 '@e2e-dev/mobile': patch
 ---
 
-Add `locator.scrollIntoView()` and agent `scroll_to` by node ID on mobile devices. When an element is clipped at the edge of its scroll container, the engine drags it toward the middle.
+Add `locator.scrollIntoView()` and agent `scroll_to` by node ID on mobile devices. When the top or bottom edge of a scroll container cuts off an element, `scrollIntoView()` drags it toward the middle.
 
 ```ts
 await screen.getByTestId('row').scrollIntoView();

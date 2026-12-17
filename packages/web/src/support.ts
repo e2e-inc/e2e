@@ -540,11 +540,9 @@ export function staleOr(cause: unknown, operation: string): Error {
 }
 
 /**
- * Sends a wheel event at `point` for `distance` of the scroll container
- * under it. The container is the nearest element there that scrolls toward
- * `direction`, or the viewport if none does. The event lands on that
- * container, scrolling the same element a user's wheel would. Once
- * `signal` aborts, it sends no further input.
+ * Sends a wheel event at `point` for `distance` of the nearest element under
+ * `point` that scrolls in `direction`, or the viewport if none does. Sends no
+ * further input once `signal` aborts.
  */
 export async function performPointSwipe(
   page: Page,
@@ -679,17 +677,16 @@ function wheelAim(element: Element): WheelAim {
 
 /**
  * Runs in the page and returns the client size along the swipe axis of the
- * container scrolled by a wheel event at `at`. Starting at the element at
- * that point, it finds the nearest ancestor (or itself) that overflows and
- * scrolls on that axis. A container already at its end in `direction` is
- * passed over, since the browser chains the wheel to the next one up, unless
- * its `overscroll-behavior` on that axis stops the chain. More than a pixel
- * must be left to scroll, as a zoomed page can leave a fractional offset.
+ * container a wheel event at `at` will scroll. Walks up from the hit element
+ * to the nearest overflowing ancestor that scrolls on that axis. Skips
+ * containers within 1 px of their end in `direction` so fractional zoomed
+ * offsets don't block wheel chaining, unless `overscroll-behavior` stops the
+ * chain.
  *
- * The element at the point is found inside open and closed shadow roots. On
- * the way up, the walk goes from a slotted element to its slot, and from a
- * shadow root to its host, as `scrollTo` finds its container. The viewport's
- * size is returned when no element scrolls, and for a pane inside an iframe.
+ * Pierces open and closed shadow roots to find the hit element, and walks
+ * across slots and shadow hosts on the way up, matching `scrollTo`. Falls back
+ * to the viewport size when nothing scrolls or when the target is inside an
+ * iframe.
  */
 export function scrollExtent({ direction, at, closedRootsKey }: { direction: ScrollDirection; at: ViewportPoint; closedRootsKey: string }): number {
   const vertical = direction === 'up' || direction === 'down';
@@ -703,19 +700,19 @@ export function scrollExtent({ direction, at, closedRootsKey }: { direction: Scr
     node = inner;
   }
 
-  // The root element scrolls the viewport. `body` does too unless the root
-  // element sets an `overflow` other than `visible` on either axis (CSS
-  // Overflow 3, section 3.3), or either has containment, in which case
-  // `body` scrolls independently. A container type applies containment
-  // without showing in `contain`, except `scroll-state`, and an older
-  // browser has no `containerType`.
+  // The root element scrolls the viewport, and `body` does too unless the root
+  // sets non-`visible` overflow on either axis (CSS Overflow 3, section 3.3)
+  // or either element has containment, which makes `body` scroll on its own.
+  // Any `containerType` other than `normal` or `scroll-state` implies
+  // containment without appearing in `contain`, and older browsers lack
+  // `containerType`.
   const contained = (style: CSSStyleDeclaration): boolean =>
     style.contain !== 'none' || (style.containerType ?? 'normal').split(' ').some((type) => type !== 'normal' && type !== 'scroll-state');
   const rootStyle = getComputedStyle(document.documentElement);
   const bodyScrollsViewport = document.body !== null && rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible'
     && !contained(rootStyle) && !contained(getComputedStyle(document.body));
 
-  // A closed shadow root hides its slots from `assignedSlot`; the registry of closed roots finds them.
+  // Closed shadow roots hide slots from `assignedSlot`, so look them up in the closed-roots registry.
   const slotOf = (element: Element): Element | null => {
     if (element.assignedSlot !== null) return element.assignedSlot;
     const root = element.parentElement === null ? undefined : closedRoots?.get(element.parentElement);
@@ -726,7 +723,7 @@ export function scrollExtent({ direction, at, closedRootsKey }: { direction: Scr
     if (slot !== null) return slot;
     if (element.parentElement !== null) return element.parentElement;
     const parent = element.parentNode;
-    // A shadow root by its node type: a page can replace the global `ShadowRoot`.
+    // Check nodeType instead of `instanceof ShadowRoot` because pages can overwrite the global.
     return parent !== null && parent.nodeType === 11 && 'host' in parent ? (parent as ShadowRoot).host : null;
   };
 

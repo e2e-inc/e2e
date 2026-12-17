@@ -85,8 +85,8 @@ export class InputBudget {
    * earlier input of this operation went out. A gesture that holds (`holdMs`)
    * at least as long as the budget left could only be cut off mid-gesture, so
    * it is refused unsent: `NOT_ACTIONABLE`, or `ACTION_MAY_HAVE_COMMITTED`
-   * with an `OPERATION_TIMEOUT` cause once an earlier input went out, which
-   * tells a caller the timeout ran out, not the device (see
+   * with an `OPERATION_TIMEOUT` cause after an earlier input went out, so
+   * callers know the timeout ran out rather than the device failing (see
    * `SwipeAction.durationMs`). An input that does not answer in time
    * may have landed, so it is `ACTION_MAY_HAVE_COMMITTED` and the runner
    * never repeats it.
@@ -150,7 +150,7 @@ export class InputBudget {
       : new EngineError('OPERATION_TIMEOUT', `${this.label} timed out before it was sent`, { retryable: false, cause });
   }
 
-  /** Whether an input of this operation went out. */
+  /** Whether this operation has dispatched any input. */
   get hasSent(): boolean {
     return this.sent;
   }
@@ -204,7 +204,7 @@ export function sanitizeFilename(name: string): string {
   return name.replaceAll(/[^A-Za-z0-9._-]/g, '_').slice(0, 64).replace(/^\.+/, '') || 'artifact';
 }
 
-/** One finger drag in logical pixels, as agent-device's `pan` takes it: where it starts and how far it travels. */
+/** One finger drag in logical pixels for agent-device's `pan`, with a start point and travel delta. */
 export interface Drag {
   readonly x: number;
   readonly y: number;
@@ -212,28 +212,25 @@ export interface Drag {
   readonly dy: number;
 }
 
-/** Where a drag starts, as a share of the box in from the edge the content comes from. */
+/** Fraction of the box inset from the edge the content scrolls in from where a drag starts. */
 const DRAG_START = 0.25;
 
-/** The longest single drag, as a share of the box: from `DRAG_START` in to a tenth from the far edge. */
+/** Maximum fraction of the box one drag covers, ending 10% before the far edge. */
 const MAX_SINGLE_DRAG = 0.65;
 
-/** The unit of a device's node boxes: iOS points, or Android dp or, under `coordinates: 'px'`, physical pixels. */
+/** Coordinate unit for device node bounds: iOS points, Android dp, or physical pixels under `coordinates: 'px'`. */
 export type BoxUnit = 'points' | 'dp' | 'px';
 
 /**
- * The shortest centring move, in the boxes' unit, about 1.5 times the touch
- * slop: iOS's of about 11 to 12 points, and Android's default of 8 dp, which
- * is 21 to 28 px at common densities. A shorter drag is taken as a tap or
- * moves the content by a pixel or two, for a full pan's duration.
+ * Minimum vertical distance for a centring drag, roughly 1.5x platform touch
+ * slop (11 to 12 pt on iOS, 8 dp or 21 to 28 px on Android). Shorter drags
+ * register as taps or barely move the list while still paying a full pan.
  */
 const MIN_CENTRING_MOVE: Readonly<Record<BoxUnit, number>> = { points: 16, dp: 12, px: 32 };
 
 /**
- * Returns the drags that scroll `box`'s content in `direction` by `distance`
- * of the box. One drag moves `MAX_SINGLE_DRAG` of the box at most, so a
- * longer distance is split into equal drags from the same start
- * (`dragWithin`).
+ * Splits a scroll of `distance` of `box` in `direction` into equal drags,
+ * each covering at most `MAX_SINGLE_DRAG` of the box.
  */
 export function swipeDrags(box: Rect, direction: ScrollDirection, distance: number): Drag[] {
   const count = Math.ceil(distance / MAX_SINGLE_DRAG);
@@ -242,12 +239,10 @@ export function swipeDrags(box: Rect, direction: ScrollDirection, distance: numb
 }
 
 /**
- * Returns the one drag that scrolls `box`'s content in `direction` by
- * `distance` of the box, the way Appium's WebDriverAgent scrolls. Scrolling
- * down shows what is below, so the finger travels up. The drag starts a
- * quarter in from the edge the content comes from, centred on the other
- * axis, so it starts on the content instead of a footer or tab bar along
- * that edge. At `MAX_SINGLE_DRAG` it ends a tenth from the far edge.
+ * Builds one drag that scrolls `box` in `direction` by `distance`, matching
+ * Appium's WebDriverAgent. Scrolling down reveals content below, so the finger
+ * moves up. The drag starts `DRAG_START` in from that edge, centred on the
+ * cross axis, to stay clear of footers and tab bars.
  */
 export function dragWithin(box: Rect, direction: ScrollDirection, distance: number): Drag {
   const vertical = direction === 'up' || direction === 'down';
@@ -261,22 +256,20 @@ export function dragWithin(box: Rect, direction: ScrollDirection, distance: numb
 }
 
 /**
- * Returns the drags that move `rect` to the middle of `container`, or none
- * when the node stays where it is:
+ * Returns vertical drags to move `rect` toward the middle of `container`, or
+ * an empty list when the node should stay put:
  *
- * - A node inside its container, edges included and within a pixel, stays.
- *   A pull-to-refresh list takes a drag on its first row as a refresh, and
- *   a row's box can be a fraction of a pixel past the edge of a list at its
- *   top. A row flush with an edge that has content hidden past it counts as
- *   cut off, since agent-device clips a row's box to the screen.
- * - A node taller than its container can't fit, so it moves only to fill
- *   the container, by the shorter way: its top to the container's top, or
- *   its bottom to the container's bottom.
+ * - A node already inside its container within 1 pixel stays put. A
+ *   pull-to-refresh list treats a drag on its first row as a refresh, and row
+ *   bounds can sit a fraction of a pixel past the top edge. A row flush with
+ *   an edge that has hidden content past it still counts as clipped because
+ *   agent-device clips row bounds to the screen.
+ * - A node taller than its container moves only far enough to fill it,
+ *   aligning whichever edge is closer.
  *
- * The drags are vertical only. A node in a vertical list often sits off the
- * list's horizontal middle, and a sideways drag on a row can trigger the
- * row's swipe action. A move shorter than the touch slop in `unit`
- * (`MIN_CENTRING_MOVE`) sends nothing, and a move never scrolls more than
+ * Drags are vertical only because rows in vertical lists are often off-center
+ * horizontally, and a sideways drag can trigger a row swipe action. Moves
+ * shorter than `MIN_CENTRING_MOVE` for `unit` are skipped, and no move exceeds
  * the container's height.
  */
 export function centringDrags(rect: Rect, container: ScrollBox, unit: BoxUnit): Drag[] {

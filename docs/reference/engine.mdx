@@ -1094,30 +1094,30 @@ an agent tool an engine adds through [`extend`](#agent-tools).
 A `swipe` scrolls `distance`, greater than `0` and up to `1`, of the target box
 along `direction`. On a locator, the target is the node itself. On the
 observation root, scroll the viewport or the scroll container under its center.
-Touch engines run each drag for `durationMs`, while wheel-based engines ignore
-`durationMs`. The harness always sets both fields. `screen.swipe()` and the
-agent's `scroll` default to `0.5` and `400` ms, while `scrollUntilVisible()`
-and `scroll_to` default to `SCROLL_STEP`.
+Touch engines run each drag for `durationMs`, and wheel engines ignore it. The
+harness always sets both fields. `screen.swipe()` and the agent's `scroll`
+default to `0.5` and `400` ms, while `scrollUntilVisible()` and `scroll_to`
+default to `SCROLL_STEP`.
 
-When a `swipe` or `scrollIntoView` runs out of time before any input went
-out, throw `OPERATION_TIMEOUT`. If input may have gone out, throw
+When a `swipe` or `scrollIntoView` runs out of time before sending any input,
+throw `OPERATION_TIMEOUT`. If input may have gone out, throw
 `ACTION_MAY_HAVE_COMMITTED` with an `OPERATION_TIMEOUT` `cause`. If you refuse
-early because the time left can't fit the gesture, throw `OPERATION_TIMEOUT`
-when nothing went out, or `ACTION_MAY_HAVE_COMMITTED` when some input did,
-either with an `OPERATION_TIMEOUT` `cause`. On a `swipe`,
-`scrollUntilVisible()` treats these as its timeout expiring.
+early because the remaining time can't fit the gesture, attach an
+`OPERATION_TIMEOUT` `cause` in both cases: throw `OPERATION_TIMEOUT` when no
+input went out, or `ACTION_MAY_HAVE_COMMITTED` when some input already did. On
+a `swipe`, `scrollUntilVisible()` treats all of these as its timeout expiring.
 
-The `scrollIntoView` call of `scrollUntilVisible()` and of the agent's
-`scroll_to({ text })` gets a `timeoutMs` of at most 10 seconds. On these
-errors and on `NOT_ACTIONABLE`, they read the target again and count it as
-found if it still reads as visible. `scroll_to({ target })` uses the action
-timeout as any other action does.
+When `scrollUntilVisible()` or the agent's `scroll_to({ text })` calls
+`scrollIntoView`, it caps `timeoutMs` at 10 seconds. If that call throws one
+of those timeout errors or `NOT_ACTIONABLE`, the search reads the target again
+and succeeds if it still reads as visible. `scroll_to({ target })` uses the
+normal action timeout.
 
-`scrollUntilVisible()` and the agent's `scroll_to` call `scrollIntoView` once
-they find the target, even if it was already visible. Leave a node that is
-wholly in view where it is. For example, the web engine scrolls only when part
-of the node is out of view, and the mobile engine drags a node toward the
-middle of its scroll container only when the container's edge cuts it off.
+`scrollUntilVisible()` and `scroll_to({ text })` call `scrollIntoView` after
+finding the target, even if it matched on the first check. Leave a node alone
+when it's already fully in view. For example, the web engine scrolls only when
+part of the node lies outside the viewport, and the mobile engine drags a node
+toward its container's middle only when an edge cuts it off.
 
 Only repeat viewport swipes inside `screen.scrollUntilVisible()` set
 `continuation: true`, so engines can shorten the wait between swipes.

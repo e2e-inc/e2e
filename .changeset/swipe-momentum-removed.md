@@ -7,13 +7,13 @@
 '@e2e-dev/electron': minor
 ---
 
-**Breaking:** Remove the `momentum` option from `screen.swipe()`, `locator.swipe()`, and `scrollUntilVisible()`, along with the `Momentum` type. Pass `distance` to set how much of the container to scroll and `duration` to set each touch drag in milliseconds. Swipes default to `distance: 0.5` and `duration: 400`, while each `scrollUntilVisible()` step defaults to `distance: 0.65` and `duration: 800`.
+**Breaking:** Remove the `momentum` option from `screen.swipe()`, `locator.swipe()`, and `scrollUntilVisible()`, along with the `Momentum` type. Use `distance` to set what fraction of the container to scroll and `duration` to set each touch drag in milliseconds. Swipes default to `distance: 0.5` and `duration: 400`, and `scrollUntilVisible()` steps default to `distance: 0.65` and `duration: 800`.
 
-On both web and mobile, `screen.swipe()` and `screen.scrollUntilVisible()` now scroll the container under the screen's center instead of the whole viewport. Mobile swipes run as one or more touch drags, while web swipes send a single wheel event and ignore `duration`.
+On web and mobile, `screen.swipe()` and `screen.scrollUntilVisible()` now scroll the container under the screen's center instead of the whole viewport. Mobile swipes run as one or more touch drags. Web swipes send one wheel event and ignore `duration`.
 
 #### Migration
 
-Replace `momentum` with `distance`. On web, `'fast'` scrolled 1.5 viewports and `'slow'` scrolled 0.75. Because `distance` caps at `1`, swipe twice on web when you need to travel further than one container. On a device, screen swipes ignored `momentum`, while node swipes scrolled `0.8` of the node's box for `'fast'` and `0.25` for `'slow'`. Lower `duration` on a device if you want a fling.
+Replace `momentum` with `distance`. On the web, `'fast'` scrolled `1.5` viewports and `'slow'` scrolled `0.75`. Since `distance` caps at `1`, swipe twice on the web to move further than one container. On a device, screen swipes previously ignored `momentum`, and locator swipes scrolled `0.8` of the element for `'fast'` and `0.25` for `'slow'`. Lower `duration` on a device when you want a fling.
 
 ```diff
   // Web

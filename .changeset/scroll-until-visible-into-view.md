@@ -6,4 +6,6 @@
 '@e2e-dev/electron': patch
 ---
 
-Scroll the matched element into view after `scrollUntilVisible()` finds it, even when it matches on the first check. On the web, an already-rendered element below the fold scrolls into view without a swipe. On a device, an element clipped at the edge of its scroll container is dragged toward the middle. An element that keeps moving still counts as found if it reads as visible, and the search stops trying to scroll it into view after 10 seconds. See [screen.scrollUntilVisible](https://e2e.com/docs/reference/screen#screen-scrolluntilvisible).
+Scroll the matched element into view after `scrollUntilVisible()` finds it, even on the first check. On the web, an element already rendered below the fold scrolls into view without a swipe. On a device, the engine drags a clipped element toward the middle of its scroll container. If the element keeps moving, the search stops trying after at most 10 seconds and still succeeds if the element reads as visible.
+
+See [screen.scrollUntilVisible](https://e2e.com/docs/reference/screen#screen-scrolluntilvisible).

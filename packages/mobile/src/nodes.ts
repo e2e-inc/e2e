@@ -953,9 +953,8 @@ export function isWithin(entry: ProjectedNode, ancestor: ProjectedNode): boolean
 }
 
 /**
- * Returns the nearest scroll container from `entry` up that scrolls
- * vertically, `entry` included, or undefined when no container holds the
- * node.
+ * Returns the nearest vertical scroll container at or above `entry`, or
+ * undefined if none exists.
  */
 export function scrollBoxOf(entry: ProjectedNode | undefined): ScrollBox | undefined {
   for (let current = entry; current !== undefined; current = current.parent) {
@@ -987,8 +986,8 @@ const SCROLL_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Returns the node's box if it's a visible scroll container with a non-zero
- * area: one of `SCROLL_KINDS`, or a node Android reports as scrollable.
+ * Returns the node's `ScrollBox` if it is a visible, non-empty scroll
+ * container in `SCROLL_KINDS` or marked scrollable by Android.
  */
 function scrollBox(entry: ProjectedNode): ScrollBox | undefined {
   const rect = entry.node.rect;
@@ -1000,8 +999,8 @@ function scrollBox(entry: ProjectedNode): ScrollBox | undefined {
 }
 
 /**
- * Returns the innermost scroll container under `point` (the smallest one
- * that holds it) that can scroll in `direction`.
+ * Returns the smallest scroll container containing `point` that can scroll in
+ * `direction`.
  */
 export function scrollBoxAt(index: readonly ProjectedNode[], point: Point, direction: ScrollDirection): ScrollBox | undefined {
   const vertical = direction === 'up' || direction === 'down';
