@@ -24,6 +24,7 @@ import {
 } from '../internal/errors.ts';
 import { baseMediaType, writeBlob } from '../internal/blob.ts';
 import { requireKey } from '../internal/keys.ts';
+import { inDriverAction } from '../internal/operation-owner.ts';
 import { pollDelay, sleep, withAbort } from '../internal/time.ts';
 import { pixelsProvenMasked, registerProviderKeys } from '../run/secrecy.ts';
 import { screenPixels } from './screen-pixels.ts';
@@ -343,7 +344,12 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       what: string,
       receiver: (current: EngineSessionHandle) => Owner | undefined,
       member: (owner: Owner) => ((...args: [...A, EngineCall]) => Promise<R>) | undefined,
-      { steps = true, read, bound = false }: { steps?: boolean; bound?: boolean; read?: (result: R) => Promise<R> } = {},
+      { steps = true, read, bound = false, mutates = false }: {
+        steps?: boolean;
+        bound?: boolean;
+        mutates?: boolean;
+        read?: (result: R) => Promise<R>;
+      } = {},
     ) =>
     async (operation: SessionCall, ...args: A): Promise<R> => {
       const owner = receiver(requireHandle());
@@ -355,7 +361,8 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       const { call, done } = engineCall(operation);
       try {
         const run = () => Reflect.apply(invoke, owner, [...args, call]);
-        const result = await (bound ? raceAbort(run, call.signal, what) : run());
+        const dispatch = bound ? () => raceAbort(run, call.signal, what) : run;
+        const result = await (mutates ? inDriverAction(dispatch) : dispatch());
         return read === undefined ? result : await read(result);
       } catch (cause) {
         if (step) pending.throwOver(cause, operation.signal);
@@ -374,7 +381,8 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     (step: EngineStepFactory): EngineStepFactory =>
     (stepOptions, run) => {
       const verifies = stepOptions.verifies ?? stepOptions.kind === 'assertion';
-      return step(stepOptions, (call, ...args) => pending.step(call, (watched) => run(watched, ...args), verifies));
+      return step(stepOptions, (call, ...args) =>
+        pending.step(call, (watched) => inDriverAction(() => run(watched, ...args), args), verifies));
     };
 
   let locateRevision = 0;
@@ -396,30 +404,30 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
 
   const onHandle = (current: EngineSessionHandle) => current;
   const listScreensRaw = guard('screens', (h) => h.screens, (screens) => screens.list, { bound: true });
-  const focusScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.focus);
-  const closeScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.close);
-  const openScreenRaw = guard('opening a screen', (h) => h.screens, (screens) => screens.open);
+  const focusScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.focus, { mutates: true });
+  const closeScreenRaw = guard('screens', (h) => h.screens, (screens) => screens.close, { mutates: true });
+  const openScreenRaw = guard('opening a screen', (h) => h.screens, (screens) => screens.open, { mutates: true });
   const screenTitle = guard('screen title', (h) => h.screens, (screens) => screens.title, { bound: true });
   const locateRaw = guard('locators (screen)', onHandle, (h) => h.locate);
   const observeRaw = guard('observation', onHandle, (h) => h.observe);
   const viewportIntersectionRaw = guard('viewport geometry (toBeInViewport)', onHandle, (h) => h.measureViewportIntersection);
-  const performRaw = guard('actions', onHandle, (h) => h.perform);
-  const performAtRaw = guard('point actions', onHandle, (h) => h.performAt);
+  const performRaw = guard('actions', onHandle, (h) => h.perform, { mutates: true });
+  const performAtRaw = guard('point actions', onHandle, (h) => h.performAt, { mutates: true });
   const screenshotRaw = guard('screenshots', (h) => h.artifacts, (artifacts) => artifacts.screenshot);
-  const navigateRaw = guard('navigation', onHandle, (h) => h.navigate);
+  const navigateRaw = guard('navigation', onHandle, (h) => h.navigate, { mutates: true });
   // Read into memory inside the call: a Blob backed by the engine's file would fail to read once the handle is disposed.
   const storageGetRaw = guard('storage read', (h) => h.storage, (storage) => storage.get, {
     read: (state) => inMemory(checkStorage(state, engine.name)),
   });
-  const storageSetRaw = guard('storage restore', (h) => h.storage, (storage) => storage.set);
-  const typeRaw = guard('keyboard input', (h) => h.keyboard, (keyboard) => keyboard.type);
-  const pressRaw = guard('keyboard input', (h) => h.keyboard, (keyboard) => keyboard.press);
+  const storageSetRaw = guard('storage restore', (h) => h.storage, (storage) => storage.set, { mutates: true });
+  const typeRaw = guard('keyboard input', (h) => h.keyboard, (keyboard) => keyboard.type, { mutates: true });
+  const pressRaw = guard('keyboard input', (h) => h.keyboard, (keyboard) => keyboard.press, { mutates: true });
   const startVideoRaw = guard('video recording', (h) => h.artifacts, (artifacts) => artifacts.startVideo);
   // Never a step: a pending failure never costs the recording (`throwPending`).
   const stopVideoRaw = guard('video recording', (h) => h.artifacts, (artifacts) => artifacts.stopVideo, { steps: false });
   const flushRaw = guard('flushing background handlers', onHandle, (h) => h.flush, { steps: false });
   const infoRaw = guard('handle facts', onHandle, (h) => h.info, { steps: false });
-  const resizeRaw = guard('viewport resizing', onHandle, (h) => h.resize);
+  const resizeRaw = guard('viewport resizing', onHandle, (h) => h.resize, { mutates: true });
 
   /**
    * Merges what the handle's `info` reports into `environment`, best effort.
@@ -474,10 +482,10 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
     get hasOpen() {
       return handle?.openApp !== undefined;
     },
-    open: guard('opening the app', onHandle, (h) => h.openApp, { bound: true }),
-    close: guard('closing the app', onHandle, (h) => h.closeApp),
+    open: guard('opening the app', onHandle, (h) => h.openApp, { bound: true, mutates: true }),
+    close: guard('closing the app', onHandle, (h) => h.closeApp, { mutates: true }),
     navigate: (url, operation, extra) => navigateRaw(operation, extra === undefined ? { url } : { url, options: extra }),
-    back: guard('back navigation', onHandle, (h) => h.back),
+    back: guard('back navigation', onHandle, (h) => h.back, { mutates: true }),
     resize: (size, operation) => resizeRaw(operation, size),
     async switchTab(index, operation) {
       const startedMs = Date.now();
@@ -485,7 +493,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
       await focusScreenRaw(leftSince(operation, startedMs), { id });
     },
     closeTab,
-    reset: guard('app state reset', onHandle, (h) => h.reset),
+    reset: guard('app state reset', onHandle, (h) => h.reset, { mutates: true }),
   };
 
   let screenshots = 0;
@@ -886,7 +894,7 @@ export function createHandleSession(options: HandleSessionOptions): HandleSessio
         requireKey(key);
         return pressRaw(operation, { key });
       },
-      dismiss: guard('keyboard dismissal', (h) => h.keyboard, (keyboard) => keyboard.dismiss),
+      dismiss: guard('keyboard dismissal', (h) => h.keyboard, (keyboard) => keyboard.dismiss, { mutates: true }),
     },
     async settle(operation, settlement) {
       let flushed: { readonly failure: unknown } | undefined;

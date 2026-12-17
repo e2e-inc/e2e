@@ -365,7 +365,7 @@ export async function withAbort<T>(
     ]);
   } finally {
     if (listener !== undefined) signal.removeEventListener('abort', listener);
-    // An abort ends this wait, but a tab opening or closing can still change the session.
+    // The engine can stop waiting before a dispatched action stops changing the app.
     if (signal.aborted) operationOwner.get(globalThis)?.getStore()?.trackDriver?.(promise);
   }
 }

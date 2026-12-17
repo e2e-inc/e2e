@@ -13,14 +13,6 @@ export function trackTriggerAction<T>(work: Promise<T>): Promise<T> {
   return work;
 }
 
-/** Keep the browser work behind a tab operation when the engine stops waiting for it. */
-export function inScreenMutation<T>(run: () => T): T {
-  const storage = slot.get(globalThis);
-  const owner = storage?.getStore();
-  if (storage === undefined || owner?.triggerTimeout === undefined || owner.scope?.trackTriggerAction === undefined) return run();
-  return storage.run({ ...owner, trackDriver: owner.scope.trackTriggerAction.bind(owner.scope) }, run);
-}
-
 /** A trigger keeps its own deadlines until the phase ends. Nested triggers belong to both waits. */
 export function inScreenTrigger<T>(timeout: AbortSignal, run: () => T): T {
   let storage = slot.get(globalThis);

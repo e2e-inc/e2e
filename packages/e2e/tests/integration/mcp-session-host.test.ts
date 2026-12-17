@@ -916,6 +916,111 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     }
   });
 
+  it.each([
+    ['activation', 'await (await context.screens())[1].activate()'],
+    ['reopen', 'await app.open()'],
+    ['extension', 'await context.setViewport({ width: 741, height: 555 })'],
+    ['tap', 'await screen.getByRole("button", "Submit").tap()'],
+  ])('blocks session calls while a cancelled %s is still in the driver', async (action, code) => {
+    const started = gate();
+    const release = gate();
+    const finished = gate();
+    let armed = false;
+    const hold = async (): Promise<void> => {
+      started.open();
+      await release.promise;
+    };
+    const heldAction = async (): Promise<void> => {
+      await hold();
+      finished.open();
+    };
+    const fake = createFakeEngine({
+      screens: { open: true },
+      async onNavigate() {
+        if (!armed) return;
+        await heldAction();
+      },
+      extend: () => (_handle, step) => ({
+        context: {
+          setViewport: step({ name: 'context.setViewport' }, (call) => raceAbort(heldAction, call.signal, 'setViewport')),
+        },
+      }),
+      perform: (_ref, _action, call) => raceAbort(heldAction, call.signal, 'tap'),
+    });
+    const windows = fake.screens!;
+    windows.add('Other');
+    const hooksFor = windows.hooksFor;
+    windows.hooksFor = (handle) => {
+      const hooks = hooksFor(handle);
+      return {
+        ...hooks,
+        focus: (tab, call) => raceAbort(async () => {
+          await hold();
+          await hooks.focus(tab, call);
+          finished.open();
+        }, call.signal, 'screen'),
+      };
+    };
+    const coded = host(() => fake, { cleanupTimeout: 100 });
+    const id = sessionId(await coded.open({}));
+    const extra = { signal: new AbortController().signal };
+    const run = (body: string) => coded.call(id, 'run_code', { code: body }, extra);
+    const active = 'return (await context.screens())[1].isActive()';
+    const blocked = { isError: true, content: [{ text: expect.stringContaining('CLEANUP_TIMEOUT') }] };
+    const fallback = setTimeout(release.open, 5_000);
+    try {
+      armed = true;
+      const first = run(`await context.waitForScreen(async () => { ${code} }, { timeout: 200 })`);
+      await Promise.race([started.promise, first]);
+      const queued = run(active);
+      const failed = await first;
+      expect(failed.content).toMatchObject([{ text: expect.stringMatching(/^Failed: ACTION_FAILED/) }]);
+      expect(failed).toMatchObject(blocked);
+      expect(await queued).toMatchObject(blocked);
+      expect(await run(active)).toMatchObject(blocked);
+      expect(windows.list()[1]?.focused).toBe(false);
+      release.open();
+      await finished.promise;
+      await new Promise((resolve) => setImmediate(resolve));
+      expect((await run(active)).content).toMatchObject([{ text: expect.stringContaining(`Returned: ${String(action === 'activation')}`) }]);
+    } finally {
+      clearTimeout(fallback);
+      release.open();
+      await coded.close('done');
+    }
+  });
+
+  it('allows later commands when only a callback in an engine step is still running', async () => {
+    const invoked = vi.fn();
+    const release = gate();
+    const fake = createFakeEngine({
+      screens: { open: true },
+      extend: () => (_handle, step) => ({
+        context: {
+          waitForDownload: step({ name: 'context.waitForDownload' }, (call, trigger: () => Promise<void>) => raceAbort(async () => {
+            invoked();
+            await Promise.race([trigger(), release.promise]);
+          }, call.signal, 'download')),
+        },
+      }),
+    });
+    const coded = host(() => fake, { cleanupTimeout: 100 });
+    const id = sessionId(await coded.open({}));
+    const run = (code: string) => coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
+    const fallback = setTimeout(release.open, 5_000);
+    try {
+      const failed = await run('await context.waitForScreen(() => context.waitForDownload(() => new Promise(() => {})), { timeout: 200 });');
+      expect(invoked).toHaveBeenCalledOnce();
+      expect(failed.content).toMatchObject([{ text: expect.stringMatching(/^Failed: ACTION_FAILED/) }]);
+      expect(failed.content).toMatchObject([{ text: expect.not.stringContaining('CLEANUP_TIMEOUT') }]);
+      expect((await run('return (await context.screens()).length;')).content).toMatchObject([{ text: expect.stringContaining('Returned: 1') }]);
+    } finally {
+      clearTimeout(fallback);
+      release.open();
+      await coded.close('done');
+    }
+  });
+
   it.each([false, true])('counts navigation once when a saved route overruns cleanup (navigation failed: %s)', async (failed) => {
     const release = gate();
     let route: (() => Promise<void>) | undefined;

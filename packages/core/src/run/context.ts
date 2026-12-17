@@ -13,7 +13,7 @@ import { createScreen, type ScreenContext } from '../locator/screen.ts';
 import type { ActionOptions, Agent, App, Keyboard, Screen, ScreenMatcher, WindowScreen } from '../types.ts';
 import type { Context, ContextStorage, WindowScreens } from '../types/context.ts';
 import type { AppLifecycle } from './app.ts';
-import { inScreenMutation, inScreenTrigger, screenTriggerTimeout, trackTriggerAction } from './operation-scope.ts';
+import { inScreenTrigger, screenTriggerTimeout, trackTriggerAction } from './operation-scope.ts';
 import { pinnedEngine, screenLifecycle } from './screen-lifecycle.ts';
 import { redactOpening } from './redact-opening.ts';
 
@@ -117,7 +117,7 @@ function windowMembers(context: ScreenContext, id: string): Omit<WindowScreen, k
         // Engines refuse an id that names no open screen, and closing is idempotent everywhere else: a closed screen is already what was asked for.
         if ((await status()) === 'closed') return;
         try {
-          await inScreenMutation(() => windows.close(id, engine.operation()));
+          await windows.close(id, engine.operation());
         } catch (error) {
           // It closed between the listing and the call, by itself or through a second close().
           if ((await status()) !== 'closed') throw error;
@@ -283,9 +283,9 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
 
   // The cancelled trigger cannot run another step. Close only its unreturned tab,
   // without consuming an outstanding route error on the session.
-  const discard = (id: string) => inScreenMutation(() => windows.close(id, diagnosticCall({
+  const discard = (id: string) => windows.close(id, diagnosticCall({
     screenId: id, signal: NEVER_ABORTS, origin: 'test', timeoutMs: parts.cleanupTimeout,
-  }))).catch(() => undefined);
+  })).catch(() => undefined);
 
   const openScreen = async (url?: string): Promise<WindowScreen> => {
     if (url !== undefined && typeof url !== 'string') throw new TestError('INVALID_ARGUMENT', 'context.newScreen takes the URL to open, as a string, or nothing for a blank screen');
@@ -295,7 +295,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
     let opened: WindowScreen | undefined;
     try {
       opened = await steps.run('screen', 'context.newScreen', '', async () => {
-        const listed = await inScreenMutation(() => windows.open(engine.operation()));
+        const listed = await windows.open(engine.operation());
         // The engine can finish opening after cancellation rejected the public step.
         if (abandoned) {
           await discard(listed.id);
