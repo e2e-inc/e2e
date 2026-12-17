@@ -149,9 +149,8 @@ Unknown or invalid options fail config load with `INVALID_CONFIG`.
   into the focused field. On Android, the error comes before anything is
   sent. On iOS, `locator.press('Backspace')` first taps an unfocused field,
   which only focuses it. Use `clear()` or `fill()`.
-- Revyl Android reports no display density, so under the default
-  density-independent pixel (dp) mode every screen read and point action fails
-  with `UNSUPPORTED_CAPABILITY`. Set
+- Revyl Android reports no display density, so screen reads and point actions
+  fail with `UNSUPPORTED_CAPABILITY` under the default dp mode. Set
   [`coordinates: 'px'`](/reference/mobile#coordinates) on
   `mobile({ platform: 'android', ... })` for Revyl Android targets.
 - `setAppearance` and `setPermission` work on both platforms, but Revyl's
