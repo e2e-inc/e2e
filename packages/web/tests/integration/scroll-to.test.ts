@@ -305,12 +305,16 @@ describe('scrolling through the engine', () => {
     expect(await shown.evaluate(() => document.querySelector('main')!.dataset.measured ?? 'no')).toBe('no');
   });
 
-  it('still scrolls a list into view through a scaled clipping ancestor', async () => {
+  it('still scrolls an absolute list into view through a scaled clipping ancestor', async () => {
     const shown = await testPage(handle);
     await shown.setContent(`<!doctype html><div id="outer" style="height:280px;overflow:hidden;transform:scale(.8);transform-origin:top left">
-      <main style="padding-top:300px"><div id="list" style="height:240px;overflow:auto">${ROWS}</div></main>
+      <main style="position:relative;height:540px">
+        <div id="list" style="position:absolute;top:300px;left:0;right:0;height:240px;overflow:auto">${ROWS}</div>
+      </main>
       </div>`);
     const [list] = await handle.locate(selectorNode('#list'), operation());
+    // The relative wrapper does not clip, but makes the static outer box clip this absolute list.
+    expect((await handle.measureViewportIntersection(list!.ref, operation())).ratio).toBe(0);
     await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', momentum: 'slow' }, operation());
     expect(await shown.evaluate(() => document.getElementById('outer')!.scrollTop)).toBe(260);
     expect(await shown.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(144);
