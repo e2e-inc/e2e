@@ -131,4 +131,11 @@ describe('screen.evaluate error boundaries', () => {
     await expect(browser.shown.evaluate((n: number) => ({ items: [n, 'two'] }), 1)).resolves.toEqual({ items: [1, 'two'] });
     await expect(browser.shown.evaluate('() => [1, 2]')).resolves.toEqual([1, 2]);
   });
+
+  it('preserves negative zero in top-level and nested evaluate arguments', async () => {
+    await expect(browser.shown.evaluate((n: number) => Object.is(n, -0), -0)).resolves.toBe(true);
+    await expect(
+      browser.shown.evaluate((arg: [number, { x: number }]) => Object.is(arg[0], -0) && Object.is(arg[1].x, -0), [-0, { x: -0 }]),
+    ).resolves.toBe(true);
+  });
 });

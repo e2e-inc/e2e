@@ -41,15 +41,42 @@ function evaluationFailure(cause: unknown, label: string): Error {
   return translateCdpError(cause, label);
 }
 
+/** Finds property paths of nested `-0` numbers so CDP's JSON argument transport preserves negative zero inside objects and arrays. */
+function negativeZeroPaths(root: unknown): readonly (readonly (string | number)[])[] {
+  if (typeof root !== 'object' || root === null) return [];
+  const paths: (readonly (string | number)[])[] = [];
+  const walk = (value: unknown, path: (string | number)[]): void => {
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i += 1) {
+        const entry = value[i];
+        if (Object.is(entry, -0)) paths.push([...path, i]);
+        else if (typeof entry === 'object' && entry !== null) walk(entry, [...path, i]);
+      }
+      return;
+    }
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (Object.is(entry, -0)) paths.push([...path, key]);
+      else if (typeof entry === 'object' && entry !== null) walk(entry, [...path, key]);
+    }
+  };
+  walk(root, []);
+  return paths;
+}
+
 /** Evaluates test code on the step's tab. */
 function evaluation(surface: ChromiumSurface, step: EngineStepFactory): WebScreenMembers['evaluate'] {
   const evaluate = step({ name: 'screen.evaluate' }, async (call, fn: string | ((arg?: never) => JsonValue | Promise<JsonValue>), arg?: JsonValue): Promise<JsonValue> => {
     const source = typeof fn === 'string' ? fn : pageFunctionSource(fn);
     validateJsonValue(arg, 'evaluate argument');
     const compiled = compileEvaluation(source, arg !== undefined);
+    const negZeros = negativeZeroPaths(arg);
+    const runner = negZeros.length === 0
+      ? compiled
+      : `function (arg, paths) { for (let i = 0; i < paths.length; i++) { const p = paths[i]; let cur = arg; for (let j = 0; j < p.length - 1; j++) cur = cur[p[j]]; cur[p[p.length - 1]] = -0; } return (${compiled.toString()})(arg); }`;
+    const args: readonly unknown[] = negZeros.length === 0 ? [arg] : [arg, negZeros];
     const report = await surface.guard(call, 'evaluate', (operation) => surface.onTab(operation, async ({ page }) => {
       try {
-        return await page.evaluateMainWorld<string>(page.mainFrame, compiled, [arg], true);
+        return await page.evaluateMainWorld<string>(page.mainFrame, runner, args, true);
       } catch (cause) {
         // The boundary catches what the test's code throws; a throw past it means the page broke what the boundary needs.
         if (cause instanceof PageScriptError) throw new TestError('EVALUATE_FAILED', `evaluate failed: ${cause.message}`, { cause });

@@ -357,7 +357,9 @@ function thrown(details: Protocol.Runtime.ExceptionDetails): string {
 /** One argument of a protocol call: JSON data, or an unserializable number. */
 function argument(value: unknown): Protocol.Runtime.CallArgument {
   if (value === undefined) return {};
-  if (typeof value === 'number' && !Number.isFinite(value)) return { unserializableValue: String(value) };
+  if (typeof value === 'number' && (!Number.isFinite(value) || Object.is(value, -0))) {
+    return { unserializableValue: Object.is(value, -0) ? '-0' : String(value) };
+  }
   if (typeof value === 'bigint') return { unserializableValue: `${value}n` };
   return { value };
 }
