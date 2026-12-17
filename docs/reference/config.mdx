@@ -63,8 +63,8 @@ export default defineConfig({
   target. A service with [`autoStart: false`](#services) may be `undefined`
   unless the target lists it in [`needs`](#needs). In a [`tools`](#tools)
   function, it's always defined only when every target lists it.
-- Each key of a target's `needs` must be the name of a service that
-  `services` defines, with that service as its value.
+- Each key of a target's or a service's `needs` must be the name of a
+  service that `services` always defines, with that service as its value.
 - Every rule below is enforced when the runner resolves the config, not when
   `defineConfig` is called.
 
@@ -532,8 +532,9 @@ Each target uses the platform its engine declares.
 #### `needs`
 
 The [`services`](#services) this target uses, keyed by the names they have in
-`services`. A service with `autoStart: false` starts only when at least one
-target running tests needs it.
+`services`. A service with `autoStart: false` starts when at least one target
+running tests needs it, or when a service that starts needs it. Only the
+targets that list it see its value.
 
 ```ts
 targets: [
@@ -554,13 +555,18 @@ targets: [
   runtime effect.
 - If a target is excluded by `--target` or has no tests to run, e2e doesn't
   start its `needs` services for it.
+- For a service a target needs only on a condition, write
+  `needs: enabled ? { payments } : {}`. The service is then possibly
+  `undefined` in the target's `env` function, tool functions, and tests.
 - A `needs` object spread in on a condition, such as
-  `...(enabled ? { needs: { payments } } : {})`, still types the service as
-  defined in that target's `env` and tool functions.
+  `...(enabled ? { needs: { payments } } : {})`, types the service as possibly
+  `undefined` only in tests. TypeScript drops the optional modifier when it
+  infers `needs` from the spread, so the target's `env` and tool functions
+  still see it as defined.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | At config load, `needs` isn't an object, a key isn't the name its service has in `services`, or a value isn't a service in `services`, such as a copy of one or an entry set to `undefined`. |
+| `INVALID_CONFIG` | At config load, `needs` isn't an object, a value isn't a service from `defineService`, a key isn't the name its service has in `services`, `services` has no service under a key or has `undefined` there, or a value isn't the object `services` has under its key, such as a copy of it. |
 
 ### The app under test
 
@@ -1664,6 +1670,10 @@ const seed = defineService({
 - The services in `needs` start before the service, even with
   `autoStart: false`, and are never `undefined` in `start`. They stop after
   it, so its stop code can still call them.
+- For a service needed only on a condition, write
+  `needs: enabled ? { inbox } : {}`, so `start` sees it as possibly
+  `undefined`. A spread like `...(enabled ? { needs: { inbox } } : {})` still
+  types it as defined in `start`, for the reason a target's spread does.
 
 One instance of each service is shared across all workers. The values are
 available in tests through the [`services` fixture](/reference/test#services),
@@ -1672,7 +1682,7 @@ in the argument to an [`env` function](#command) on `app.command`, and in a
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | At config load, `services` isn't a plain object, an entry isn't a plain object with a `start` function, an entry has an unknown key, or `autoStart` isn't a boolean. `needs` isn't an object or has a service that `services` doesn't have under that key, one service is registered under two names, or services need each other in a cycle. |
+| `INVALID_CONFIG` | At config load, `services` isn't a plain object, an entry isn't a plain object with a `start` function, an entry has an unknown key, or `autoStart` isn't a boolean. `needs` is refused as a target's is, one service is registered under two names, or services need each other in a cycle. |
 | `SERVICE_START_FAILED` | `start` throws, finishes without yielding, isn't an async generator, or doesn't yield within its `startupTimeout`. |
 | `INVALID_SERVICE_VALUE` | The yielded value isn't a plain object, contains a value that can't be copied, like a custom class instance, or contains a function inside a map or a set. See [What a service can yield](/services#what-a-service-can-yield). |
 | `SERVICE_STOP_FAILED` | The code after `yield` throws, yields a second time, or doesn't finish within the service's `shutdownTimeout`. |
@@ -2186,14 +2196,14 @@ export type ServiceStartContext<Needs = {}> = {
   readonly services: ServiceValues<Needs, Needs>;
 };
 
-export type ServiceMap = Readonly<Record<string, Service<object, boolean> | undefined>>;
+export type ServiceMap = Readonly<Record<string, Service<object, boolean, ServiceNeeds> | undefined>>;
 
-export type ServiceNeeds = Readonly<Record<string, Service<object, boolean>>>;
+export type ServiceNeeds = { readonly [name: string]: Service<object, boolean, ServiceNeeds> };
 
 // Simplified
 export function defineService<Value extends object, AutoStart extends boolean = true, Needs extends ServiceNeeds = {}>(
   service: Service<Value, AutoStart, Needs> & {
-    start(context: ServiceStartContext<Needs>): AsyncGenerator<CopyableServiceValue<Value>, void, undefined>;
+    start: (context: ServiceStartContext<Needs>) => AsyncGenerator<CopyableServiceValue<Value>, void, undefined>;
   },
 ): Service<Value, AutoStart, Needs>;
 ```
@@ -2206,7 +2216,8 @@ export function defineService<Value extends object, AutoStart extends boolean = 
 `defineService` returns the service unchanged. Each function on a yielded
 value becomes an async function in tests and `env` functions
 (`ServiceValue<Value>`), and every other value is copied. A yielded value
-that can't be copied to tests is a type error. When `autoStart` is omitted,
+that can't be copied to tests is a type error, and so is a `start` that reads
+a service its `needs` doesn't list. When `autoStart` is omitted,
 `AutoStart` defaults to `true`, so the service is always typed as defined. Services typed as `Service<Value>`, written inline in `services`, or
 checked with `satisfies Service<Value>` also default to `autoStart: true`.
 

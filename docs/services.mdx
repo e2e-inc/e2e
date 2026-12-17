@@ -335,9 +335,9 @@ The [error reference](/reference/errors#runner-codes) lists the failure codes:
 it that uses the service opens, and stops it when the last of those sessions
 closes. All sessions on that file share them.
 A service with `autoStart: false` starts when the first session opens for a
-target that needs it, and stops when the last session using it closes. A
-service that another service needs keeps running until every service that
-needs it has stopped.
+target that needs it, or for one whose services need it, and stops when the
+last session using it closes. A service that another service needs keeps
+running until every service that needs it has stopped.
 If you edit the config while sessions on it are open, the running services
 don't change. A new session joins a running service as it is, and your changes
 to it apply after the last session using it closes and a new one opens.

@@ -134,8 +134,9 @@ export interface Target<Services = Readonly<Record<string, unknown>>> {
   /**
    * Configured services the target requires, keyed by the names they have
    * in `services`, like `needs: { payments }`. A service with
-   * `autoStart: false` starts only when a target that runs tests needs it,
-   * and only the targets that list it here see its value.
+   * `autoStart: false` starts when a target that runs tests needs it, or a
+   * service that starts needs it. Only the targets that list it here see
+   * its value.
    */
   needs?: ServiceNeeds;
   /**
