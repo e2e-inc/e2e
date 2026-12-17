@@ -191,6 +191,55 @@ test.extend<{}, {}, typeof maybeNeedsConfig>()('reads a service the target may n
   void services.payments.url;
 });
 
+// A service whose needs depend on a condition may not receive a service it
+// needs, which TypeScript types the {} branch of as { backend?: undefined }.
+const backend = defineService({
+  autoStart: false,
+  async *start() {
+    yield { url: 'http://localhost:4030' };
+  },
+});
+const maybeSeed = defineService({
+  needs: ci ? { backend } : {},
+  async *start({ services }) {
+    // @ts-expect-error backend is missing when ci is false
+    void services.backend.url;
+    yield { url: services.backend?.url ?? '' };
+  },
+});
+const maybeSeedConfig = defineConfig({ services: { backend, maybeSeed }, targets: [{ engine: web() }] });
+void run({ config: maybeSeedConfig });
+const unlisted = defineService({ needs: ci ? { payments } : {}, async *start() { yield {}; } });
+defineConfig({
+  // @ts-expect-error the config defines no payments service
+  services: { backend, unlisted },
+  targets: [{ engine: web() }],
+});
+const listedNeeds = ci ? { payments } : {};
+const listedConfig = defineConfig({ services: { payments }, targets: [{ engine: web(), needs: listedNeeds }] });
+test.extend<{}, {}, typeof listedConfig>()('reads a service from needs in a variable', async ({ services }) => {
+  // @ts-expect-error the target may not need payments
+  void services.payments.url;
+});
+// @ts-expect-error needs lists a service that starts nothing
+defineService({ needs: { backend: undefined }, async *start() { yield {}; } });
+
+// needs is required when a type argument names services start reads, and an
+// entry written in services is checked against its needs.
+const reader = defineService({
+  needs: { backend },
+  async *start({ services }) {
+    yield { url: services.backend.url };
+  },
+});
+// @ts-expect-error needs is missing
+defineService<{ url: string }, true, { backend: typeof backend }>({ start: reader.start });
+defineConfig({
+  // @ts-expect-error the entry doesn't need backend, which its start reads
+  services: { backend, copied: { start: reader.start } },
+  targets: [{ engine: web() }],
+});
+
 defineConfig({
   // @ts-expect-error a permission state is grant, deny, or reset
   targets: [{ engine: web(), app: { url: 'http://localhost:3000', permissions: ci ? { geolocation: 'granted' } : {} } }],

@@ -70,7 +70,7 @@ export type ServiceMap = Readonly<Record<string, Service<object, boolean, Servic
  * The services a target or a service needs, keyed by the names they have in
  * the config's `services`. Each value is the same object `services` has.
  */
-export type ServiceNeeds = { readonly [name: string]: Service<object, boolean, ServiceNeeds> };
+export type ServiceNeeds = { readonly [name: string]: Service<object, boolean, ServiceNeeds> | undefined };
 
 /** Built-in classes that keep their type when copied with `v8.serialize`. */
 type CopiedValue = Date | RegExp | ReadonlyMap<unknown, unknown> | ReadonlySet<unknown> | ArrayBuffer | ArrayBufferView | Error;

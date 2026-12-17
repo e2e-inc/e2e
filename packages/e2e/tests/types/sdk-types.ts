@@ -2291,6 +2291,11 @@ defineConfig({
 ({ targets: [{ engine: paneEngine, needs: ['payments'] }] }) satisfies E2EConfig;
 // @ts-expect-error needs holds services from defineService
 ({ targets: [{ engine: paneEngine, needs: { payments: 'http://127.0.0.1:4020' } }] }) satisfies E2EConfig;
+defineConfig({
+  services: { payments },
+  // @ts-expect-error needs lists a service that starts nothing
+  targets: [{ engine: paneEngine, needs: { payments: undefined } }],
+});
 
 // A service lists the services it uses in needs. start receives their
 // values as tests do, and a needed service is never undefined, even with
@@ -2371,6 +2376,43 @@ defineConfig({
 ({ services: { seed: { needs: ['backend'], async *start() { yield {}; } } }, targets: [{ engine: paneEngine }] }) satisfies E2EConfig;
 // @ts-expect-error needs holds services from defineService
 ({ services: { seed: { needs: { backend: 'http://127.0.0.1:4000' }, async *start() { yield {}; } } }, targets: [{ engine: paneEngine }] }) satisfies E2EConfig;
+
+// A service whose needs depend on a condition registers like any other.
+const maybeSeed = defineService({
+  needs: withMailbox ? { backend } : {},
+  async *start({ services }) {
+    yield { url: services.backend?.url ?? '' };
+  },
+});
+const maybeSeedConfig = defineConfig({ services: { backend, maybeSeed }, targets: [{ engine: paneEngine }] });
+test.extend<{}, {}, typeof maybeSeedConfig>()('reads a service whose needs depend on a condition', async ({ services }) => {
+  services.maybeSeed.url satisfies string;
+});
+// @ts-expect-error needs lists a service that starts nothing
+defineService({ needs: { backend: undefined }, async *start() { yield {}; } });
+// A service registered on a condition is checked on each branch.
+defineConfig({
+  // @ts-expect-error the config defines no service named backend
+  services: { mailbox, seed: withMailbox ? seed : undefined },
+  targets: [{ engine: paneEngine }],
+});
+defineConfig({
+  // @ts-expect-error the config defines no service named backend
+  services: withMailbox ? { mailbox, seed } : {},
+  targets: [{ engine: paneEngine }],
+});
+defineConfig({ services: withMailbox ? { mailbox, backend, seed } : {}, targets: [{ engine: paneEngine }] });
+defineConfig({ services: { mailbox, backend, seed: withMailbox ? seed : undefined }, targets: [{ engine: paneEngine }] });
+// needs is required when a type argument names services start reads.
+// @ts-expect-error needs is missing
+defineService<{ user: { id: number } }, false, { backend: typeof backend; mailbox: typeof mailbox }>({ autoStart: false, start: seed.start });
+// An entry written in services is checked against its needs too.
+defineConfig({
+  // @ts-expect-error the start of seed reads backend and mailbox, which the entry doesn't need
+  services: { mailbox, backend, copied: { start: seed.start } },
+  targets: [{ engine: paneEngine }],
+});
+defineConfig({ services: { mailbox, backend, copied: { needs: { backend, mailbox }, start: seed.start } }, targets: [{ engine: paneEngine }] });
 
 // A service defined in services, or in a map that satisfies ServiceMap,
 // starts on its own like any other without autoStart.

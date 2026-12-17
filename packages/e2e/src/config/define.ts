@@ -90,12 +90,24 @@ type CheckedTarget<Needs, Services, Values = ServiceValues<Services, Needs>> = O
 };
 
 /**
- * Each service's `needs`, checked as a target's is. Services that need each
- * other in a cycle are refused when the runner loads the config.
+ * Each service's `needs`, checked as a target's is, in each services map a
+ * condition can give, like `ci ? { backend, seed } : {}`. Services that need
+ * each other in a cycle are refused when the runner loads the config.
  */
-type CheckedServices<Services> = {
-  readonly [Name in keyof Services]: Services[Name] extends { readonly needs?: infer Needs } ? { readonly needs?: DefinedNeeds<Needs, Services> } : unknown;
-};
+type CheckedServices<Services> = Services extends unknown ? { readonly [Name in keyof Services]: CheckedService<Services[Name], Services> } : never;
+
+/**
+ * One entry of `services`, each member of a union like `ci ? seed : undefined`
+ * checked on its own. Its `start` is checked one way against its `needs`, as
+ * `defineService` checks it, so an entry written in `services` whose `start`
+ * reads a service its `needs` doesn't list is refused too.
+ */
+type CheckedService<Entry, Services> = Entry extends { readonly start: unknown; readonly needs?: infer Needs }
+  ? {
+    readonly needs?: DefinedNeeds<Needs, Services>;
+    readonly start: (context: ServiceStartContext<unknown extends Needs ? {} : Exclude<Needs, undefined>>) => unknown;
+  }
+  : Entry;
 
 /**
  * `Needs` with each value a service of the same name in `Services`, or
@@ -105,9 +117,18 @@ type CheckedServices<Services> = {
  * signature, such as the one of a target typed by an annotation, is checked
  * when the runner loads the config.
  */
-type DefinedNeeds<Needs, Services> = string extends NeedName<Needs>
+type DefinedNeeds<Needs, Services> = PresentNeeds<Needs> & (string extends NeedName<Needs>
   ? unknown
-  : { readonly [Name in NeedName<Needs>]?: Name extends keyof Services ? (undefined extends Services[Name] ? never : Services[Name]) : never };
+  : { readonly [Name in NeedName<Needs>]?: Name extends keyof Services ? (undefined extends Services[Name] ? never : Services[Name]) : never });
+
+/**
+ * `Needs` with `never` for each name a member lists without `?` whose value
+ * may be `undefined`, like `needs: { backend: undefined }`, which needs a
+ * service that starts nothing. `ServiceNeeds` allows `undefined` values, so
+ * `ci ? { backend } : {}` fits it without `exactOptionalPropertyTypes`, where
+ * TypeScript types the `{}` as `{ backend?: undefined }`.
+ */
+type PresentNeeds<Needs> = Needs extends unknown ? { readonly [Name in keyof Needs]: {} extends Pick<Needs, Name> ? Needs[Name] : Exclude<Needs[Name], undefined> } : never;
 
 /** The names any member of `Needs` has. */
 type NeedName<Needs> = Needs extends unknown ? keyof Needs : never;
@@ -148,7 +169,10 @@ export function defineService<Value extends object, AutoStart extends boolean | 
     // service `start` reads. `ServiceNeeds` refuses a `needs` that isn't an
     // object of services when `Needs` is given as a type argument.
     { readonly autoStart?: AutoStart } &
-    { readonly needs?: Needs & ServiceNeeds } &
+    { readonly needs?: Needs & ServiceNeeds & NoInfer<PresentNeeds<Needs>> } &
+    // `needs` may be left out only when `Needs` names no service `start` is
+    // sure to read, which a type argument can.
+    NoInfer<{} extends NeedsOf<Needs> ? unknown : { readonly needs: unknown }> &
     // A function rather than `Service`'s method, so its parameter is
     // compared one way: a `start` that reads a service `needs` doesn't list,
     // such as another service's `start`, is refused.
