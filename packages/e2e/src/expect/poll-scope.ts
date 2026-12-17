@@ -2,7 +2,8 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { markAbandonedRejection, relocateStack } from '@e2e-dev/core/lib/internal/abandoned';
-import { operationSlot, type OperationScope, screenTriggerTimeout } from '@e2e-dev/core/lib/run/operation-scope';
+import { operationSlot, type OperationScope } from '@e2e-dev/core/lib/internal/operation-owner';
+import { screenTriggerTimeout } from '@e2e-dev/core/lib/run/operation-scope';
 import { TestError, withHint } from '@e2e-dev/core/lib/internal/errors';
 
 interface RunningPoll {

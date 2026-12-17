@@ -1,25 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { pollScopesBrand } from '../internal/brands.ts';
-import { realmSlot } from '../internal/realm-slot.ts';
-
-/** The caller controls the phase. A nested screen trigger can have its own timeout. */
-export interface OperationScope {
-  readonly scope: {
-    readonly over: boolean;
-    readonly endSignal?: AbortSignal;
-    trackTriggerAction?(work: Promise<unknown>): void;
-  } | undefined;
-  readonly triggerTimeout?: AbortSignal;
-  readonly readSignal?: AbortSignal;
-  readonly outlives?: true;
-}
-
-/** Share the caller's async context across package copies. */
-export function operationSlot<T extends OperationScope>() {
-  return realmSlot<AsyncLocalStorage<T>>(pollScopesBrand);
-}
-
-const slot = operationSlot<OperationScope>();
+import { operationOwner as slot, type OperationScope } from '../internal/operation-owner.ts';
 
 /** The wait that owns this work can time out without cancelling the trigger's actions. */
 export function screenTriggerTimeout(): AbortSignal | undefined {
@@ -31,6 +11,14 @@ export function trackTriggerAction<T>(work: Promise<T>): Promise<T> {
   const owner = slot.get(globalThis)?.getStore();
   if (owner?.triggerTimeout !== undefined) owner.scope?.trackTriggerAction?.(work);
   return work;
+}
+
+/** Keep the browser work behind a tab operation when the engine stops waiting for it. */
+export function inScreenMutation<T>(run: () => T): T {
+  const storage = slot.get(globalThis);
+  const owner = storage?.getStore();
+  if (storage === undefined || owner?.triggerTimeout === undefined || owner.scope?.trackTriggerAction === undefined) return run();
+  return storage.run({ ...owner, trackDriver: owner.scope.trackTriggerAction.bind(owner.scope) }, run);
 }
 
 /** A trigger keeps its own deadlines until the phase ends. Nested triggers belong to both waits. */

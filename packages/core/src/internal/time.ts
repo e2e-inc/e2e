@@ -1,6 +1,7 @@
 /** Deadline and cancellation helpers. */
 
 import { asEngineError, E2EError, isE2EError, TestError } from './errors.ts';
+import { operationOwner } from './operation-owner.ts';
 
 export class Deadline {
   readonly endsAt: number;
@@ -347,17 +348,14 @@ export async function withAbort<T>(
   signal: AbortSignal,
   fallback: () => Error,
 ): Promise<T> {
-  if (signal.aborted) {
-    if (typeof work !== 'function') void work.catch(() => undefined);
-    throw abortError(signal, fallback);
-  }
+  if (typeof work === 'function' && signal.aborted) throw abortError(signal, fallback);
   const promise = typeof work === 'function' ? work() : work;
-  if (signal.aborted) {
-    void promise.catch(() => undefined);
-    throw abortError(signal, fallback);
-  }
   let listener: (() => void) | undefined;
   try {
+    if (signal.aborted) {
+      void promise.catch(() => undefined);
+      throw abortError(signal, fallback);
+    }
     return await Promise.race([
       promise,
       new Promise<never>((_, reject) => {
@@ -367,6 +365,8 @@ export async function withAbort<T>(
     ]);
   } finally {
     if (listener !== undefined) signal.removeEventListener('abort', listener);
+    // An abort ends this wait, but a tab opening or closing can still change the session.
+    if (signal.aborted) operationOwner.get(globalThis)?.getStore()?.trackDriver?.(promise);
   }
 }
 

@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { raceAbort } from '@e2e-dev/core/engine';
 import { createFakeEngine, FAKE_APP, type FakeEngineBehavior, type FakeEngineHandle } from '../helpers/fake-engine.ts';
 import { freePort } from '../helpers/free-port.ts';
 import { gate } from '../helpers/gate.ts';
@@ -815,9 +816,16 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     }
   });
 
-  it.each([false, true])('refuses queued actions only while a screen trigger is still cleaning up (wait caught: %s)', async (caught) => {
+  it.each([
+    { caught: false, delayed: 'open' },
+    { caught: true, delayed: 'open' },
+    { caught: false, delayed: 'guarded open' },
+    { caught: false, delayed: 'close' },
+    { caught: false, delayed: 'explicit close' },
+  ])('refuses queued actions only while a screen trigger is still cleaning up (wait caught: $caught, delayed: $delayed)', async ({ caught, delayed }) => {
     const started = gate();
     const release = gate();
+    const closeReturned = gate();
     const closed = gate();
     const observed = vi.fn();
     const navigated = vi.fn();
@@ -831,12 +839,38 @@ describe('SessionHost', { timeout: 60_000 }, () => {
         async open(call) {
           const tab = await hooks.open!(call);
           started.open();
-          await release.promise;
+          if (delayed === 'guarded open') {
+            // The driver discards a late tab after its caller has stopped waiting for it.
+            return raceAbort(async () => {
+              await release.promise;
+              if (call.signal.aborted) {
+                await hooks.close(tab, call);
+                closed.open();
+              }
+              return tab;
+            }, call.signal, 'screen');
+          }
+          if (delayed === 'open') await release.promise;
+          else if (delayed === 'close') {
+            const cancelled = AbortSignal.any([call.signal, AbortSignal.timeout(2_000)]);
+            if (!cancelled.aborted) await new Promise<void>((resolve) => cancelled.addEventListener('abort', () => resolve(), { once: true }));
+            // The late open starts its close after the command has begun waiting for cleanup.
+            await sleep(0);
+          }
           return tab;
         },
         async close(tab, call) {
-          await hooks.close(tab, call);
-          closed.open();
+          // The browser's deadline can reject the call before the tab actually closes.
+          const signal = delayed === 'close' ? AbortSignal.any([call.signal, AbortSignal.timeout(20)]) : call.signal;
+          try {
+            await raceAbort(async () => {
+              if (delayed !== 'open') await release.promise;
+              await hooks.close(tab, call);
+              closed.open();
+            }, signal, 'screen');
+          } finally {
+            closeReturned.open();
+          }
         },
       };
     };
@@ -852,7 +886,8 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     try {
       observed.mockClear();
       navigated.mockClear();
-      const wait = 'await context.waitForScreen(async () => { await context.newScreen(); }, { timeout: 200 });';
+      const trigger = delayed === 'explicit close' ? 'await (await context.newScreen()).close();' : 'await context.newScreen();';
+      const wait = `await context.waitForScreen(async () => { ${trigger} }, { timeout: 200 });`;
       const first = coded.call(id, 'run_code', { code: caught ? `try { ${wait} } catch {}` : wait }, extra);
       await Promise.race([started.promise, first]);
       const queued = coded.call(id, 'navigate', { url: '/queued' }, extra);
@@ -860,6 +895,11 @@ describe('SessionHost', { timeout: 60_000 }, () => {
       expect(failed).toMatchObject(blocked);
       expect(failed.content).toMatchObject([{ text: expect.stringMatching(caught ? /^Failed: CLEANUP_TIMEOUT/ : /^Failed: ACTION_FAILED/) }]);
       expect(await queued).toMatchObject(blocked);
+      if (delayed === 'close' || delayed === 'explicit close') {
+        await closeReturned.promise;
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(windows.list()).toHaveLength(2);
       expect(await count(id)).toMatchObject(blocked);
       expect(observed).not.toHaveBeenCalled();
       expect(navigated).not.toHaveBeenCalled();

@@ -26,10 +26,15 @@ class CommandTriggers extends PollScope {
     void work.then(done, done);
   }
 
+  /** A late open can start a close while the command is already waiting. */
+  private async drain(): Promise<void> {
+    while (this.pending) await Promise.allSettled(this.actions);
+  }
+
   /** Limit the wait for cleanup without forgetting operations that are still running. */
   settle(timeoutMs: number): Promise<CleanupFailure | undefined> | undefined {
     if (!this.pending) return undefined;
-    return withTimeout(Promise.allSettled(this.actions), timeoutMs, cleanupTimeout).then(() => undefined, (cause: unknown) => ({ cause }));
+    return withTimeout(this.drain(), timeoutMs, cleanupTimeout).then(() => undefined, (cause: unknown) => ({ cause }));
   }
 }
 
