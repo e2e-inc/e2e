@@ -55,6 +55,9 @@ const MAX_RECENT_OBSERVATIONS = 8;
  */
 const MAX_SHOWN_TEXTS = 4_096;
 
+/** A bare numeric or ordinal container label ("1", "#2", "3.") tracks row position rather than record identity. */
+const POSITIONAL_CONTAINER_KEY = /^#?\d+[.)]?$/u;
+
 
 /** Refinding an old id needs the nodes and viewport, never the screenshot or formatted listing. */
 type PastScreen = Pick<SemanticAgentObservation, 'nodes' | 'viewport'>;
@@ -294,9 +297,19 @@ export class ObservationFeed {
   ): Promise<{ node: RedactedNode; observation: SemanticAgentObservation } | undefined> {
     const base = describeTarget(stale);
     if (base === undefined) return undefined;
-    // If the target already had twins inside its container on the look it came from,
-    // neither its descriptor nor its container uniquely identified it; never guess on retry.
-    if (placement?.position !== undefined && placement.position.of > 1) return undefined;
+    const wasUniqueGlobal =
+      relocateDescriptor(base, previous.nodes).kind === 'found' && matchedTierRank(base, previous.nodes) === 0;
+    const rawWithin = placement?.within === undefined ? undefined : withinKey(placement.within);
+    // Reject bare positional row labels ("1", "2") as a container discriminator: they stay put when rows reorder.
+    const within = rawWithin !== undefined && !POSITIONAL_CONTAINER_KEY.test(rawWithin) ? rawWithin : undefined;
+    const scopedBase: TraceTargetDescriptor = within === undefined ? base : { ...base, within };
+    // Check scoped uniqueness directly on the previous observation rather than via describePosition (which caps at 1,000
+    // twins and counts shape-tier twins even when an exact testId is unique).
+    const wasUniqueScoped =
+      within !== undefined &&
+      relocateDescriptor(scopedBase, previous.nodes).kind === 'found' &&
+      matchedTierRank(scopedBase, previous.nodes) === 0;
+    if (!wasUniqueGlobal && !wasUniqueScoped) return undefined;
     this.accounting.checkpoint();
     const observation = await instrumentPhase(
       this.runtime,
@@ -306,19 +319,20 @@ export class ObservationFeed {
     );
     this.publish(observation);
     if (observation.kind === 'pixels') return undefined;
-    // A globally unique testId that moved under another container label keeps its strict identity
-    // before container-scoped fallback can match a semantic neighbor in the old container.
-    if (base.testId !== undefined && relocateDescriptor(base, previous.nodes).kind === 'found') {
-      const strictGlobal = relocateDescriptor(base, observation.nodes);
-      if (strictGlobal.kind === 'found' && matchedTierRank(base, observation.nodes) === 0) {
+    // A globally unique testId checks strict matches across the screen first: a unique match follows the control across
+    // container labels, and an ambiguous strict match stops instead of falling back to a semantic neighbor in the old container.
+    if (base.testId !== undefined && wasUniqueGlobal) {
+      const globalRank = matchedTierRank(base, observation.nodes);
+      if (globalRank === 0) {
+        const strictGlobal = relocateDescriptor(base, observation.nodes);
+        if (strictGlobal.kind !== 'found') return undefined;
         const node = observation.nodes.get(strictGlobal.id);
         return node === undefined ? undefined : { node, observation };
       }
     }
     const twinsWithoutTestId = placement?.twinsWithoutTestId === true || hasTwinsWithoutTestId(stale, undefined, previous.nodes);
     const descriptor: TraceTargetDescriptor = {
-      ...base,
-      ...(placement?.within === undefined ? {} : { within: withinKey(placement.within) }),
+      ...scopedBase,
       ...(twinsWithoutTestId ? { twinsWithoutTestId: true } : {}),
     };
     const relocated = relocateDescriptor(descriptor, observation.nodes);

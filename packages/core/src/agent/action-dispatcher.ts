@@ -1101,15 +1101,19 @@ export class ActionDispatcher {
     resolved: Resolved,
     perform: (node: RedactedNode, observation: SemanticAgentObservation) => Promise<RecordableAction>,
   ): Promise<RecordableAction> {
+    const origin = { ...resolved, placement: this.placementOf(resolved) };
     let { node, observation } = resolved;
     for (let relocations = 0; ; relocations += 1) {
-      const placement = this.placementOf({ node, observation });
+      const placement = relocations === 0 ? origin.placement : this.placementOf({ node, observation });
       try {
         return { ...(await perform(node, observation)), ...placement };
       } catch (cause) {
         const engineError = asEngineError(cause);
         if (engineError?.code !== 'NODE_STALE' || !engineError.retryable) throw cause;
-        const relocated = relocations < MAX_STALE_RELOCATIONS ? await this.feed.relocate(node, observation, placement) : undefined;
+        const relocated =
+          relocations < MAX_STALE_RELOCATIONS
+            ? await this.feed.relocate(origin.node, origin.observation, origin.placement)
+            : undefined;
         if (relocated === undefined) {
           throw new AgentError('LOCATOR_NOT_FOUND', 'the target node left the screen before the action reached it', {
             cause,
