@@ -2253,8 +2253,18 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
      * tree lists it as a textbox.
      */
     const markRoleRead = (node: RawObservedNode & AriaRead, el: Element, ariaHidden: boolean): void => {
-      if (ariaHidden || (isHidden(el) && isHiddenForAria(el))) node.ariaHidden = true;
+      if (ariaHidden || ((isHidden(el) || styleOf(el)?.display === 'contents') && isHiddenForAria(el))) node.ariaHidden = true;
       if (isMixed(el, node.role)) node.mixed = true;
+      if (el === el.ownerDocument.documentElement && explicitRole(el) === null) {
+        const raw = nameAs(el, 'document', true);
+        const name = reportedName(el, raw);
+        node.ariaRead = { role: 'document', name, ...(raw !== name ? { rawName: raw } : {}), level: null };
+        return;
+      }
+      if (el.tagName.toLowerCase() === 'address' && explicitRole(el) === null) {
+        node.ariaRead = { role: null, name: node.name, level: null };
+        return;
+      }
       if (isEditingHost(el)) {
         const role = ariaRoleOf(el);
         if (role !== node.role) {
@@ -2383,6 +2393,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         switch (current.kind) {
           case 'role': {
             if (!listed) return false;
+            if (el === el.ownerDocument.documentElement && explicitRole(el) === null) return current.role === 'document';
+            if (tag === 'address' && explicitRole(el) === null) return false;
             if (isEditingHost(el)) return ariaRoleOf(el) === current.role;
             const implicit = implicitRole(el);
             if (implicit !== null) return implicit === current.role;
@@ -2414,11 +2426,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         }
       };
       const matchesCandidate = (el: Element, tag: string, listed: boolean): boolean => matchesSingle(filter, el, tag, listed);
+      let rootPlaceholder = false;
       const includeCandidate = (el: Element, parent: number, tag: string, ariaHidden: boolean): number | undefined => {
         const style = styleOf(el);
-        // A role query reads hidden as the accessibility tree does, so a box with no size stays a candidate.
-        if (filter.kind === 'role' && isHidden(el) && isHiddenForAria(el)) return undefined;
-        if (nodes.length >= maxNodes) {
+        // A role query reads hidden as the accessibility tree does, so a box with no size stays a candidate while display:contents checks ARIA-visible descendants.
+        if (filter.kind === 'role' && (isHidden(el) || style?.display === 'contents') && isHiddenForAria(el)) return undefined;
+        if (nodes.length >= maxNodes + (rootPlaceholder ? 1 : 0)) {
           truncated = true;
           return undefined;
         }
@@ -2436,6 +2449,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         rootIncluded = includeCandidate(element, -1, rootTag, rootAriaHidden) !== undefined;
       }
       if (!rootIncluded) {
+        rootPlaceholder = true;
         // Placeholder root avoids calling documentElement.innerText on every filtered locate.
         const placeholder: RawObservedNode = {
           parent: -1,
