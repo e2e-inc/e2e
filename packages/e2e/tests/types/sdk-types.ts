@@ -2338,6 +2338,8 @@ defineService({
 });
 // @ts-expect-error needs holds services from defineService, with a type argument too
 defineService<{ id: number }>({ needs: ['backend'], async *start() { yield { id: 1 }; } });
+// @ts-expect-error needs holds services on a service typed as Service too
+({ needs: 'backend', async *start() { yield {}; } }) satisfies Service;
 // A start that reads a service needs doesn't list is refused, such as the
 // start of another service.
 // @ts-expect-error the start of seed reads backend and mailbox

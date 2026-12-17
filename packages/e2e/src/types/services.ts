@@ -61,12 +61,15 @@ export type Service<Value extends object = object, AutoStart extends boolean = t
 
 /** The `needs` of a `Service`. */
 type NeedsProperty<Needs> = {
+  // `Needs` defaults to `{}`, which a string fits, so a `Needs` with no
+  // names takes an object of services instead. A `Needs` with names stays
+  // as it is, since `defineConfig` checks each of its names.
   /**
    * The services this service uses, keyed by the names they have in
    * `services`. They start before this service, even with
    * `autoStart: false`, and stop after it. `start` gets their values.
    */
-  needs?: Needs;
+  needs?: [Needs extends unknown ? keyof Needs : never] extends [never] ? ServiceNeeds : Needs;
 };
 
 /** Configured services, keyed by name. An `undefined` entry starts nothing. */
