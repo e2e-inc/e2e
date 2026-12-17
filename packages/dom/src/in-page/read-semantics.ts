@@ -963,7 +963,10 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    * descendant's role decides whether its content counts.
    */
   const nameTextOf = (el: Element, accessible: boolean, named: Element = el, fromContent = false): string => {
-    if (isNameHidden(el, styleOf(el))) return '';
+    const style = styleOf(el);
+    // A `display: contents` element with `visibility: hidden` stays exposed when a descendant restores `visibility: visible`.
+    const contentsRoot = style?.display === 'contents' && (el.getAttribute('aria-hidden') ?? '').toLowerCase() !== 'true';
+    if (!contentsRoot && isNameHidden(el, style)) return '';
     if (NAME_OPAQUE_TAGS.has(el.tagName)) return '';
     return childrenNameOf(el, nameWalk([el, named], accessible, fromContent)).replace(/\s+/g, ' ').trim();
   };
@@ -1174,6 +1177,14 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     if (referenced !== null) return referenced.join(' ');
     const ariaLabel = el.getAttribute('aria-label');
     if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel.trim();
+    // Playwright / HTML-AAM: native submit, reset, and button inputs read their value / default name before associated `<label>`.
+    if (accnameOnly && el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset')) {
+      if (el.value.trim() !== '') return el.value.trim();
+      if (el.type === 'submit') return 'Submit';
+      if (el.type === 'reset') return 'Reset';
+      const btnTitle = el.getAttribute('title');
+      if (btnTitle !== null && btnTitle.trim() !== '') return btnTitle.trim();
+    }
     const labels = associatedLabels(el);
     if (labels.length > 0) {
       const joined = labels
@@ -1195,10 +1206,23 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         .trim();
       if (joined !== '') return joined;
     }
+    if (accnameOnly && el instanceof HTMLInputElement && el.type === 'file') return 'Choose File';
     const alternative = altOf(el) ?? (isPresentational(el) ? null : svgTitleOf(el));
     if (alternative !== null) return alternative;
     const caption = namingChildOf(el);
-    const captionText = caption === undefined ? '' : nameTextOf(caption, true);
+    const captionText = caption === undefined
+      ? ''
+      : accnameOnly && isReferenceHidden(caption)
+        ? contentNameOf(caption, styleOf(caption), {
+          inReference: false,
+          hiddenAllowed: true,
+          visited: new Set([el]),
+          accessible: true,
+          fromContent: false,
+        })
+          .replace(/\s+/g, ' ')
+          .trim()
+        : nameTextOf(caption, true);
     if (captionText !== '') return captionText;
     if (el instanceof HTMLInputElement && (el.type === 'button' || el.type === 'submit' || el.type === 'reset')) {
       if (el.value.trim() !== '') return el.value.trim();
@@ -2280,11 +2304,15 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         }
       }
       if (node.role === null) return;
-      // Observation trees name `listitem`, `status`, and `alert` from their text content and skip hidden associated `<label>` elements;
-      // W3C accname and Playwright role queries follow the opposite rule for both, and match against the raw unstripped accessible name.
+      // Observation trees name `listitem`, `status`, and `alert` from their text content and skip hidden associated `<label>` / native captions;
+      // W3C accname and Playwright role queries follow Playwright precedence for those, native submit/reset/button/file inputs, and display:contents wrappers.
+      const caption = namingChildOf(el);
       if (
         (NAME_FROM_CONTENT_ROLES.has(node.role) && !ACCNAME_CONTENT_ROLES.has(node.role))
         || associatedLabels(el).some(isReferenceHidden)
+        || (caption !== undefined && isReferenceHidden(caption))
+        || (el instanceof HTMLInputElement && (el.type === 'file' || el.type === 'button' || el.type === 'submit' || el.type === 'reset'))
+        || styleOf(el)?.display === 'contents'
       ) {
         const raw = nameAs(el, node.role, true);
         const name = reportedName(el, raw);
