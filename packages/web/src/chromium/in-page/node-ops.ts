@@ -1146,6 +1146,11 @@ type QueryRoot = Document | Element | ShadowRoot;
  * `queryXPath` passed in.
  */
 export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], selector: string, xpath: (root: QueryRoot, expression: string) => Element[]): Element[] {
+  // Read tag/node names through native prototype getters so `<form><input name="tagName">` never shadows them.
+  const rawTagName = Object.getOwnPropertyDescriptor(Element.prototype, 'tagName')?.get;
+  const rawNodeName = Object.getOwnPropertyDescriptor(Node.prototype, 'nodeName')?.get;
+  const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : tagOf(el));
+  const nodeNameOf = (node: Node): string => (rawNodeName !== undefined ? rawNodeName.call(node) : node.nodeName);
   // Node kinds by number: the page may have replaced `Element` or `Node`, so no `instanceof` on its globals.
   // CSS stops at a closed shadow root, as Playwright's does: only a scope inside one searches it.
   const shadowOf = (element: Element): ShadowRoot | null => element.shadowRoot;
@@ -1294,7 +1299,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     walkLight(scope);
     return out;
   };
-  /** Splits `text` at each top-level occurrence of `at` (outside quotes, brackets, and parentheses). */
+  /** Splits `text` at each top-level occurrence of `at` (outside quotes, CSS comments, brackets, and parentheses). */
   const split = (text: string, at: (index: number) => number): string[] => {
     const parts: string[] = [];
     let depth = 0;
@@ -1308,6 +1313,11 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       if (quote !== '') {
         if (char === quote) quote = '';
+        continue;
+      }
+      if (char === '/' && text[index + 1] === '*') {
+        const end = text.indexOf('*/', index + 2);
+        index = end === -1 ? text.length - 1 : end + 1;
         continue;
       }
       if (char === '"' || char === "'") quote = char;
@@ -1335,6 +1345,11 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     let between: string | undefined;
     for (let index = 0; index < item.length; index += 1) {
       const char = item[index]!;
+      if (quote === '' && char === '/' && item[index + 1] === '*') {
+        const end = item.indexOf('*/', index + 2);
+        index = end === -1 ? item.length - 1 : end + 1;
+        continue;
+      }
       const combinator = quote === '' && depth === 0 && (char === '>' || char === '+' || char === '~' || /\s/.test(char));
       if (combinator) {
         if (current !== '') {
@@ -1396,7 +1411,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   const normalizeText = (raw: string): string => raw.replace(/[\u200b\u00ad]/g, '').trim().replace(/\s+/g, ' ');
   const textCache = new Map<Node, string>();
   const skipForText = (el: Element): boolean => {
-    const name = el.nodeName;
+    const name = nodeNameOf(el);
     const head = el.ownerDocument.head;
     return name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(el));
   };
@@ -2125,13 +2140,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') || el.hasAttribute('aria-describedby') || el.hasAttribute('title')) return true;
       const tabindex = el.getAttribute('tabindex');
       if (tabindex !== null && tabindex.trim() !== '') return true;
-      const tag = el.tagName.toLowerCase();
+      const tag = tagOf(el).toLowerCase();
       if (tag === 'button' || tag === 'input' || tag === 'select' || tag === 'textarea' || tag === 'summary') return !el.hasAttribute('disabled');
       if ((tag === 'a' || tag === 'area') && el.hasAttribute('href')) return true;
       return false;
     };
     const nativeRoleOf = (el: Element): string | null => {
-      const tag = el.tagName.toLowerCase();
+      const tag = tagOf(el).toLowerCase();
       switch (tag) {
         case 'html':
           return el === el.ownerDocument.documentElement ? 'document' : null;
@@ -2141,16 +2156,18 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         case 'area':
           return el.hasAttribute('href') ? 'link' : null;
         case 'input': {
-          const t = ((el as HTMLInputElement).type || 'text').toLowerCase();
+          const input = el as HTMLInputElement;
+          const t = (input.type || 'text').toLowerCase();
+          if (input.list !== null && (t === 'text' || t === 'search' || t === 'tel' || t === 'url' || t === 'email')) return 'combobox';
           if (t === 'button' || t === 'submit' || t === 'reset' || t === 'image') return 'button';
           if (t === 'checkbox') return 'checkbox';
           if (t === 'radio') return 'radio';
           if (t === 'range') return 'slider';
           if (t === 'number') return 'spinbutton';
-          if (t === 'search') return el.hasAttribute('list') ? 'combobox' : 'searchbox';
+          if (t === 'search') return 'searchbox';
           if (t === 'hidden') return null;
           if (t === 'file') return 'button';
-          return el.hasAttribute('list') ? 'combobox' : 'textbox';
+          return 'textbox';
         }
         case 'textarea':
           return 'textbox';
@@ -2191,7 +2208,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         case 'header':
         case 'footer': {
           for (let at = parentOf(el); at !== null; at = parentOf(at)) {
-            if (SECTIONING_TAGS.has(at.tagName.toLowerCase())) return null;
+            if (SECTIONING_TAGS.has(tagOf(at).toLowerCase())) return null;
             const atRole = at.getAttribute('role');
             if (atRole !== null && atRole.trim().split(/\s+/).some((tok) => SECTIONING_ROLES.has(tok.toLowerCase()))) return null;
           }
@@ -2222,21 +2239,17 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           const scopeAttr = el.getAttribute('scope')?.toLowerCase();
           if (scopeAttr === 'row' || scopeAttr === 'rowgroup') return 'rowheader';
           if (scopeAttr === 'col' || scopeAttr === 'colgroup') return 'columnheader';
-          const tr = el.parentElement;
-          if (tr !== null && tr.tagName.toLowerCase() === 'tr') {
-            const parentSection = tr.parentElement?.tagName.toLowerCase();
-            if (parentSection !== 'thead') {
-              let hasTd = false;
-              for (let sib = tr.firstElementChild; sib !== null; sib = sib.nextElementSibling) {
-                if (sib.tagName.toLowerCase() === 'td') {
-                  hasTd = true;
-                  break;
-                }
-              }
-              if (hasTd) return 'rowheader';
-            }
+          const previous = el.previousElementSibling;
+          const next = el.nextElementSibling;
+          if (previous === null && next === null) {
+            const tr = el.parentElement;
+            const table = tr !== null && tagOf(tr).toLowerCase() === 'tr' ? tr.closest('table') : null;
+            return table !== null && (table as HTMLTableElement).rows.length <= 1 ? null : 'columnheader';
           }
-          return 'columnheader';
+          if (previous !== null && tagOf(previous).toLowerCase() === 'th' && next !== null && tagOf(next).toLowerCase() === 'th') return 'columnheader';
+          const hasDataNeighbor = [previous, next].some((cell) =>
+            cell !== null && tagOf(cell).toLowerCase() === 'td' && ((cell.textContent ?? '').trim() !== '' || cell.children.length > 0));
+          return hasDataNeighbor ? 'rowheader' : 'columnheader';
         }
         case 'dialog':
           return 'dialog';
@@ -2298,7 +2311,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (hasGlobalAriaOrFocus(el)) return false;
       if (nativeRole === 'listitem') {
         const list = el.parentElement;
-        if (list !== null && (list.tagName === 'UL' || list.tagName === 'OL' || list.tagName === 'MENU')) {
+        if (list !== null && (tagOf(list) === 'UL' || tagOf(list) === 'OL' || tagOf(list) === 'MENU')) {
           return isPresentationalRole(explicitRoleOf(list));
         }
         return false;
@@ -2396,14 +2409,14 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       const ariaLabel = el.getAttribute('aria-label');
       if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel;
-      const tag = el.tagName.toLowerCase();
+      const tag = tagOf(el).toLowerCase();
       if (tag === 'br') return ' ';
       if (tag === 'img' || (el instanceof HTMLInputElement && el.type === 'image')) {
         return el.getAttribute('alt') ?? el.getAttribute('title') ?? '';
       }
       if (tag === 'svg') {
         for (let child = el.firstElementChild; child !== null; child = child.nextElementSibling) {
-          if (child.tagName.toLowerCase() === 'title') return child.textContent ?? '';
+          if (tagOf(child).toLowerCase() === 'title') return child.textContent ?? '';
         }
       }
       const parts: string[] = [];
@@ -2455,8 +2468,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
                   .join(' ');
                 if (named !== '') childLabel = named;
               }
-              const svgTitle = childEl.tagName.toLowerCase() === 'svg'
-                ? Array.from(childEl.children).find((c) => c.tagName.toLowerCase() === 'title')?.textContent ?? null
+              const svgTitle = tagOf(childEl).toLowerCase() === 'svg'
+                ? Array.from(childEl.children).find((c) => tagOf(c).toLowerCase() === 'title')?.textContent ?? null
                 : null;
               for (const candidate of [childEl.getAttribute('aria-label'), childEl.getAttribute('alt'), svgTitle, childEl.getAttribute('title')]) {
                 if (childLabel !== null) break;
@@ -2476,7 +2489,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           }
           const sub = rawAccTextOf(childEl, visited, inReference, hiddenAllowed, true);
           if (sub !== '') {
-            const inline = childEl.tagName !== 'BR' && childStyle.display === 'inline';
+            const inline = tagOf(childEl) !== 'BR' && childStyle.display === 'inline';
             if (!inline) parts.push(' ');
             parts.push(sub);
             if (!inline) parts.push(' ');
@@ -2496,7 +2509,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           }
           const sub = rawAccTextOf(owned, visited, inReference, hiddenAllowed, true);
           if (sub !== '') {
-            const inline = owned.tagName !== 'BR' && ownedStyle.display === 'inline';
+            const inline = tagOf(owned) !== 'BR' && ownedStyle.display === 'inline';
             if (!inline) parts.push(' ');
             parts.push(sub);
             if (!inline) parts.push(' ');
@@ -2537,11 +2550,11 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         if (joined !== '') return joined;
       }
       if (el instanceof HTMLInputElement && el.type === 'file') return 'Choose File';
-      const tag = el.tagName.toLowerCase();
+      const tag = tagOf(el).toLowerCase();
       if (tag === 'fieldset' || tag === 'figure' || tag === 'table') {
         const namingTag = tag === 'fieldset' ? 'legend' : tag === 'figure' ? 'figcaption' : 'caption';
         for (let child = el.firstElementChild; child !== null; child = child.nextElementSibling) {
-          if (child.tagName.toLowerCase() === namingTag) {
+          if (tagOf(child).toLowerCase() === namingTag) {
             const caption = normalizeText(rawAccTextOf(child, new Set([el]), false, isAriaHidden(child), false));
             if (caption !== '') return caption;
             break;
@@ -2552,7 +2565,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (alt !== null && alt.trim() !== '') return normalizeText(alt);
       if (tag === 'svg') {
         for (let child = el.firstElementChild; child !== null; child = child.nextElementSibling) {
-          if (child.tagName.toLowerCase() === 'title') {
+          if (tagOf(child).toLowerCase() === 'title') {
             const svgTitle = normalizeText(child.textContent ?? '');
             if (svgTitle !== '') return svgTitle;
           }
@@ -2600,7 +2613,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       return false;
     };
     const levelOfEl = (el: Element): number => {
-      const m = /^h([1-6])$/i.exec(el.tagName);
+      const m = /^h([1-6])$/i.exec(tagOf(el));
       if (m !== null) return Number(m[1]);
       const aria = Number(el.getAttribute('aria-level'));
       return Number.isInteger(aria) && aria >= 1 ? aria : 0;
@@ -2630,7 +2643,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         if (state !== wantedSelected) return false;
       }
       if (wantedExpanded !== undefined) {
-        const state = el.tagName.toLowerCase() === 'details'
+        const state = tagOf(el).toLowerCase() === 'details'
           ? (el as HTMLDetailsElement).open
           : el.getAttribute('aria-expanded')?.toLowerCase() === 'true'
             ? true
@@ -2673,9 +2686,95 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         throw new Error(`"${engine}=" is not a selector engine the page can run`);
     }
   };
+  const splitChain = (raw: string): string[] => {
+    const out: string[] = [];
+    let index = 0;
+    const len = raw.length;
+    while (index <= len) {
+      while (index < len && /\s/.test(raw[index]!)) index += 1;
+      const partStart = index;
+      const prefix = /^\*?([a-z][a-z-]*(?::light)?)=/.exec(raw.slice(index));
+      const engine = prefix?.[1];
+      if (engine === 'text' || engine === 'text:light') {
+        index += prefix![0].length;
+        let bodyStart = index;
+        while (bodyStart < len && /\s/.test(raw[bodyStart]!)) bodyStart += 1;
+        const first = raw[bodyStart];
+        if (first === '"' || first === "'") {
+          index = bodyStart + 1;
+          while (index < len && raw[index] !== first) {
+            if (raw[index] === '\\') index += 2;
+            else index += 1;
+          }
+          if (index < len) index += 1;
+          while (index < len && !raw.startsWith('>>', index)) index += 1;
+        } else if (first === '/') {
+          index = bodyStart + 1;
+          let inClass = false;
+          while (index < len && (raw[index] !== '/' || inClass)) {
+            if (raw[index] === '\\') index += 2;
+            else {
+              if (raw[index] === '[') inClass = true;
+              else if (raw[index] === ']') inClass = false;
+              index += 1;
+            }
+          }
+          if (index < len) index += 1;
+          while (index < len && !raw.startsWith('>>', index)) index += 1;
+        } else {
+          // Bare unquoted text= body: apostrophes and quotes are literal text, only unescaped `>>` splits.
+          while (index < len) {
+            if (raw[index] === '\\') {
+              index += 2;
+              continue;
+            }
+            if (raw.startsWith('>>', index)) break;
+            index += 1;
+          }
+        }
+        out.push(raw.slice(partStart, index).trim());
+        if (raw.startsWith('>>', index)) {
+          index += 2;
+          continue;
+        }
+        break;
+      }
+      let depth = 0;
+      let quote = '';
+      while (index < len) {
+        const ch = raw[index]!;
+        if (ch === '\\') {
+          index = cssEscapeEnd(raw, index);
+          continue;
+        }
+        if (quote !== '') {
+          if (ch === quote) quote = '';
+          index += 1;
+          continue;
+        }
+        if (ch === '/' && raw[index + 1] === '*') {
+          const end = raw.indexOf('*/', index + 2);
+          index = end === -1 ? len : end + 2;
+          continue;
+        }
+        if (ch === '"' || ch === "'") quote = ch;
+        else if (ch === '(' || ch === '[') depth += 1;
+        else if (ch === ')' || ch === ']') depth -= 1;
+        else if (depth === 0 && raw.startsWith('>>', index)) break;
+        index += 1;
+      }
+      out.push(raw.slice(partStart, index).trim());
+      if (raw.startsWith('>>', index)) {
+        index += 2;
+        continue;
+      }
+      break;
+    }
+    return out;
+  };
   let scopes: (QueryRoot | Element)[] = Array.isArray(roots) ? [...(roots as readonly QueryRoot[])] : [roots as QueryRoot];
   const KNOWN_ENGINES = new Set(['css', 'css:light', 'xpath', 'text', 'text:light', 'role', 'id', 'data-testid', 'data-test-id', 'data-test']);
-  const parts = split(selector, (index) => (selector.startsWith('>>', index) ? 2 : 0)).map((part) => part.trim());
+  const parts = splitChain(selector);
   // Validate every chain part upfront so an empty prefix never hides a typo in a later engine name.
   for (const [index, written] of parts.entries()) {
     if (written === '') throw new Error(`${JSON.stringify(selector)} has an empty part`);
