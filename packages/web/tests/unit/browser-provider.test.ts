@@ -761,7 +761,7 @@ describe('worker scope', () => {
   it('keeps a configuration error from a replacement lease a configuration error, named after the provider', async () => {
     const cloud = provider();
     const fake = fakeBrowser('context');
-    vi.mocked(connectCdp).mockResolvedValue(fake.browser);
+    vi.mocked(connectChromium).mockResolvedValue(fake.browser);
     const worker = await started(await prepared(cloud.impl, 1));
     fake.drop();
     cloud.impl.acquire = keyless('worker').acquire;
