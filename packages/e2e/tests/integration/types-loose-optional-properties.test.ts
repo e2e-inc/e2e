@@ -157,6 +157,40 @@ test.extend<{}, {}, typeof seededConfig>()('reads a service that needs another',
   void services.payments.url;
 });
 
+// needs: undefined needs no service, like leaving it out.
+defineService({
+  needs: undefined,
+  async *start({ services }) {
+    // @ts-expect-error a service without needs receives no services
+    void services.payments;
+    yield {};
+  },
+});
+
+// A needs object that depends on a condition may be empty.
+const maybeNeedsConfig = defineConfig({
+  services: { payments },
+  targets: [{
+    engine: web(),
+    needs: ci ? { payments } : {},
+    app: {
+      url: 'http://localhost:3000',
+      command: {
+        executable: 'node',
+        env: ({ services }) => {
+          // @ts-expect-error the target may not need payments
+          void services.payments.url;
+          return {};
+        },
+      },
+    },
+  }],
+});
+test.extend<{}, {}, typeof maybeNeedsConfig>()('reads a service the target may not need', async ({ services }) => {
+  // @ts-expect-error the target may not need payments
+  void services.payments.url;
+});
+
 defineConfig({
   // @ts-expect-error a permission state is grant, deny, or reset
   targets: [{ engine: web(), app: { url: 'http://localhost:3000', permissions: ci ? { geolocation: 'granted' } : {} } }],

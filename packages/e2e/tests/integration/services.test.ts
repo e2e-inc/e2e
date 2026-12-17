@@ -3795,11 +3795,14 @@ for (const name of ${JSON.stringify(targets)}) {
     });
 
     it('stops the services a failed open holds in reverse of the order they started, whichever session started each', async () => {
-      const failing = Promise.withResolvers<void>();
+      let fail: () => void = () => undefined;
+      const failing = new Promise<void>((resolve) => {
+        fail = resolve;
+      });
       const { project, host } = mcpHost((dir, load) => ({
         services: load === 0
           ? { b: logged(dir, 'b', { autoStart: true }) }
-          : { a: logged(dir, 'a', { autoStart: true }), b: logged(dir, 'b', { autoStart: true }), x: logged(dir, 'x', { autoStart: true, fails: failing.promise }) },
+          : { a: logged(dir, 'a', { autoStart: true }), b: logged(dir, 'b', { autoStart: true }), x: logged(dir, 'x', { autoStart: true, fails: failing }) },
         targets: [{ name: 'web', engine: createFakeEngine().engine }],
       }));
 
@@ -3809,7 +3812,7 @@ for (const name of ${JSON.stringify(targets)}) {
 
         await vi.waitFor(() => expect(eventLines(project)).toEqual(['start b', 'start a', 'start x']));
         await host.close('done', first);
-        failing.resolve();
+        fail();
 
         await expect(opening).rejects.toMatchObject({ code: 'SERVICE_START_FAILED', message: 'service "x" failed to start: x is down' });
         expect(eventLines(project).slice(3)).toEqual(['stop a', 'stop b']);
@@ -3819,14 +3822,17 @@ for (const name of ${JSON.stringify(targets)}) {
     });
 
     it('opens two sessions whose configs need the same services in opposite orders while one of them starts', async () => {
-      const delayed = Promise.withResolvers<void>();
+      let proceed: () => void = () => undefined;
+      const delayed = new Promise<void>((resolve) => {
+        proceed = resolve;
+      });
       const { project, host } = mcpHost((dir, load) => {
         if (load === 0) {
           const delay = defineService({
             autoStart: false,
             async *start() {
               log(dir, 'start delay');
-              await delayed.promise;
+              await delayed;
 
               yield {};
 
@@ -3854,7 +3860,7 @@ for (const name of ${JSON.stringify(targets)}) {
 
         const second = sessionId(await reopening);
 
-        delayed.resolve();
+        proceed();
 
         const first = sessionId(await opening);
 
@@ -3866,7 +3872,7 @@ for (const name of ${JSON.stringify(targets)}) {
 
         expect(eventLines(project).slice(4)).toEqual(['stop b', 'stop a']);
       } finally {
-        delayed.resolve();
+        proceed();
         await host.closeAll('done');
       }
     }, 10_000);

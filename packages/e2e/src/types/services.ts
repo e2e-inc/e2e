@@ -64,13 +64,13 @@ export type Service<Value extends object = object, AutoStart extends boolean = t
 };
 
 /** Configured services, keyed by name. An `undefined` entry starts nothing. */
-export type ServiceMap = Readonly<Record<string, Service<object, boolean> | undefined>>;
+export type ServiceMap = Readonly<Record<string, Service<object, boolean, ServiceNeeds> | undefined>>;
 
 /**
  * The services a target or a service needs, keyed by the names they have in
  * the config's `services`. Each value is the same object `services` has.
  */
-export type ServiceNeeds = Readonly<Record<string, Service<object, boolean>>>;
+export type ServiceNeeds = { readonly [name: string]: Service<object, boolean, ServiceNeeds> };
 
 /** Built-in classes that keep their type when copied with `v8.serialize`. */
 type CopiedValue = Date | RegExp | ReadonlyMap<unknown, unknown> | ReadonlySet<unknown> | ArrayBuffer | ArrayBufferView | Error;
