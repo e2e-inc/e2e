@@ -1,12 +1,12 @@
 /**
  * Ends a browser its worker can no longer end. The browser leads a process
- * group of its own and is driven over a debugging port, so nothing ties its
- * life to the worker's: a worker the runner kills with SIGKILL runs no exit
- * hook, and the browser, its helpers, and its profile would stay behind.
- * This process holds a pipe from the worker on its stdin instead. When the
- * pipe closes without a word, the worker is gone: it kills the browser's
- * process group and removes the profile. It imports nothing but Node's own
- * modules, so it starts fast and from the source as well as the build.
+ * group of its own and is driven over `--remote-debugging-pipe`; a worker the
+ * runner kills with SIGKILL runs no exit hook, and helper processes or the
+ * temporary profile directory could stay behind. This process holds a pipe
+ * from the worker on its stdin instead. When the pipe closes without a word,
+ * the worker is gone: it kills the browser's process group and removes the
+ * profile. It imports nothing but Node's own modules, so it starts fast and
+ * from the source as well as the build.
  */
 
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';

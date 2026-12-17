@@ -1171,6 +1171,7 @@ export class CdpPage {
     const frame = this.live(this.mainFrameId);
     const before = frame.loaderId;
     const beforeCommit = this.documents;
+    const beforeWithin = this.withinDocument;
     options.signal?.throwIfAborted();
     const sent = frame.session.send('Page.navigate', { url, frameId: this.mainFrameId, ...(options.referrer === undefined ? {} : { referrer: options.referrer }) });
     const answer = await this.raceWait(sent, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
@@ -1178,6 +1179,7 @@ export class CdpPage {
     if (answer.isDownload === true) throw new NavigationError('Download is starting', url);
     if (answer.errorText !== undefined && answer.errorText !== '') throw this.navigationFailure(answer.errorText, url, options);
     if (answer.loaderId === undefined) {
+      await this.waitFor(() => (this.withinDocument !== beforeWithin || !this.mainFrameNavigating ? true : undefined), Math.max(1, deadline - Date.now()), 'navigation', options.signal);
       if ((options.waitUntil ?? 'load') === 'networkidle') {
         await this.settle(undefined, 'networkidle', Math.max(1, deadline - Date.now()), options.signal, 'navigation');
       }
