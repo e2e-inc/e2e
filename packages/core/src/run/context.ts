@@ -1,6 +1,7 @@
 /** One isolated client and the screens its app opens. */
 
 import { isRegExp } from 'node:util/types';
+import { windowIdentity } from '../engine/window-identity.ts';
 import { FIRST_SCREEN } from '../engine/contract.ts';
 import type { EngineScreen } from '../engine/surface.ts';
 import { asEngineError, ConfigurationError, TestError, translateEngineError } from '../internal/errors.ts';
@@ -266,15 +267,18 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
   const { engine, steps } = base;
   const { windows } = engine.session;
 
-  // One object per screen for the whole attempt, so a test can compare the screens two calls gave.
-  const held = new Map<string, WindowScreen>();
+  // An open window keeps its screen. A caller holding the screen keeps the
+  // same identity through a temporary omission. Neither map owns its keys.
+  const held = new WeakMap<object, WindowScreen>();
+  const identities = new WeakMap<WindowScreen, object>();
   const screenOf = (listed: EngineScreen): WindowScreen => {
-    let screen = held.get(listed.id);
-    if (screen === undefined) {
-      const screenContext: ScreenContext = { ...base, engine: engine.onScreen(listed.id) };
-      screen = buildScreen<WindowScreen>(screenContext, parts.screenExtension, parts.lifecycle, windowMembers(screenContext, listed.id));
-      held.set(listed.id, screen);
-    }
+    const identity = windowIdentity(listed);
+    const known = held.get(identity);
+    if (known !== undefined) return known;
+    const screenContext: ScreenContext = { ...base, engine: engine.onScreen(listed.id) };
+    const screen = buildScreen<WindowScreen>(screenContext, parts.screenExtension, parts.lifecycle, windowMembers(screenContext, listed.id));
+    held.set(identity, screen);
+    identities.set(screen, identity);
     return screen;
   };
 

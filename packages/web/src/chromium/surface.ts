@@ -862,7 +862,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     bound: OperationBound = 'deadline',
   ): Promise<T> {
     try {
-      const budget = await this.ready(operation, label);
+      const budget = await this.ready(operation, label, bound);
       return await withOperationDeadline(budget, label, (remaining) => fn({ ...operation, ...remaining() }), bound);
     } catch (cause) {
       throw translate(cause, label);
@@ -870,13 +870,15 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   }
 
   /** Connection recovery and earlier tab changes share the caller's deadline. */
-  private async ready(operation: EngineCall, label: string): Promise<ConnectionBudget> {
+  private async ready(operation: EngineCall, label: string, bound: OperationBound = 'deadline'): Promise<ConnectionBudget> {
     const signal = AbortSignal.any([operation.signal, this.lifetime.signal]);
     if (signal.aborted) throw callAborted(signal, label);
     if (this.failure !== undefined) throw this.failure;
     const endsAt = Date.now() + operation.timeoutMs;
     const binding = this.binding;
     if (this.persistentBinding !== undefined && (this.reconnecting !== undefined || (binding !== undefined && !binding.browser.isConnected()))) {
+      // A short cleanup deadline must never own or cancel foreground recovery.
+      if (bound === 'cleanup') throw invalidState('connection recovery needs a foreground operation');
       await withConnectionBudget({ signal, timeoutMs: operation.timeoutMs }, label, (remaining) => this.reconnect(remaining()));
     }
     const settling = endsAt - Date.now();
@@ -973,6 +975,12 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   }
 
   // --- tabs ---
+
+  /** A reset can leave no binding. A reconnect during tab activation needs a fresh listing. */
+  listingConnection(): Pick<Binding, 'browser' | 'identity'> | undefined {
+    if (this.reconnecting !== undefined) throw new EngineError('NODE_STALE', 'the connection changed before listing screens', { retryable: true });
+    return this.binding;
+  }
 
   /** The handle's open tabs, in the order they opened. */
   openTabs(): readonly ChromiumTab[] {

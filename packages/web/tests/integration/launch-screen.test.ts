@@ -15,6 +15,8 @@ import { launch, prepare } from '@e2e-dev/core';
 import { missingBrowserLibraries } from '../../src/install.ts';
 import { ChromiumWorker } from '../../src/chromium/worker.ts';
 import { surfaceOf, web } from '../../src/engine.ts';
+import { WebWorker } from '../../src/worker.ts';
+import { call } from '../helpers/harness.ts';
 
 let hasWebKit = existsSync(webkit.executablePath());
 if (hasWebKit && process.platform === 'linux') {
@@ -56,7 +58,129 @@ describe('a web context launch() opened', { timeout: 60_000 }, () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  const open = (timeout?: number) => launch(web(), { app: { url }, cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')), ...(timeout === undefined ? {} : { timeout }) });
+  const open = (timeout?: number, browser: 'chromium' | 'webkit' = 'chromium') => launch(web({ browser }), { app: { url }, cwd: mkdtempSync(path.join(tmpdir(), 'e2e-web-launch-')), ...(timeout === undefined ? {} : { timeout }) });
+
+  for (const browserName of ['chromium', 'webkit'] as const) {
+    describe.runIf(browserName === 'chromium' || hasWebKit)(`screen listings in ${browserName}`, () => {
+      it.each(['clear', 'restore', 'failed restore'])('lists the current tabs while storage %s prepares a replacement context', async (change) => {
+        using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
+        await using context = await open(undefined, browserName);
+        const handle = await launched.mock.results.at(-1)?.value;
+        await context.app.open();
+        const saved = await context.storage.get();
+        const popup = await context.newScreen();
+        const [first] = await context.screens();
+        let entered!: () => void;
+        let release!: () => void;
+        const started = new Promise<void>((resolve) => { entered = resolve; });
+        const resume = new Promise<void>((resolve) => { release = resolve; });
+        const hold = async () => {
+          entered();
+          await resume;
+          if (change === 'failed restore') throw new Error('context creation failed');
+        };
+        if (handle !== undefined) {
+          const { connection } = handle.target(undefined).page;
+          const send = connection.send.bind(connection);
+          vi.spyOn(connection, 'send').mockImplementation(async (method, params, session) => {
+            if (method === 'Target.createBrowserContext') await hold();
+            return send(method, params, session);
+          });
+        } else {
+          const browser = surfaceOf(context)!.context().browser()!;
+          const create = browser.newContext.bind(browser);
+          vi.spyOn(browser, 'newContext').mockImplementationOnce(async (options) => {
+            await hold();
+            return create(options);
+          });
+        }
+        const cleared = change === 'clear';
+        const replacing = cleared ? context.storage.clear() : context.storage.set(saved);
+        try {
+          await Promise.race([started, replacing.then(() => { throw new Error('expected to start opening a replacement context'); })]);
+          const listing = context.screens();
+          await expect(listing).resolves.toHaveLength(cleared ? 0 : 2);
+          if (!cleared) {
+            const listed = await listing;
+            expect(listed[0]).toBe(first);
+            expect(listed[1]).toBe(popup);
+          }
+          expect(await context.screen.isClosed()).toBe(cleared);
+          expect(await popup.isClosed()).toBe(cleared);
+        } finally {
+          release();
+          if (change === 'failed restore') await expect(replacing).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+          else await replacing;
+        }
+        const after = await context.screens();
+        if (change === 'failed restore') {
+          expect(after[0]).toBe(first);
+          expect(after[1]).toBe(popup);
+        } else expect(after).toEqual([]);
+      });
+
+      it('treats screens as closed when the local browser closed before the listing', async () => {
+        using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
+        await using context = await open(TIMEOUT_MS, browserName);
+        const handle = await launched.mock.results.at(-1)?.value;
+        await context.app.open();
+        const popup = await context.newScreen();
+        if (handle !== undefined) handle.target(undefined).page.connection.close();
+        else await surfaceOf(context)!.context().browser()!.close();
+        await expect(context.screens()).resolves.toEqual([]);
+        expect(await context.screen.isClosed()).toBe(true);
+        expect(await popup.isClosed()).toBe(true);
+        await popup.close();
+        await context.screen.close();
+      });
+
+      it.each(['tab', 'browser'])('distinguishes a closed tab from a lost browser when the %s closes during listing', async (closed) => {
+        using launched = vi.spyOn(ChromiumWorker.prototype, 'launch');
+        await using context = await open(TIMEOUT_MS, browserName);
+        const handle = await launched.mock.results.at(-1)?.value;
+        await context.app.open();
+        const [primary] = await context.screens();
+        await context.newScreen();
+        const page = handle === undefined ? surfaceOf(context)!.context().pages()[1]! : handle.openTabs()[1]!.page;
+        const title = page.title.bind(page);
+        vi.spyOn(page, 'title').mockImplementationOnce(async () => {
+          if (closed === 'tab') await page.close();
+          else if (handle !== undefined) handle.target(undefined).page.connection.close();
+          else await surfaceOf(context)!.context().browser()!.close();
+          return title();
+        });
+        if (closed === 'browser') {
+          await expect(context.screens()).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
+        } else {
+          const listed = context.screens();
+          await expect(listed).resolves.toHaveLength(1);
+          expect((await listed)[0]).toBe(primary);
+        }
+      });
+    });
+  }
+
+  it.runIf(hasWebKit)('lists the opener as active when the shown WebKit tab closes during listing', async () => {
+    using launched = vi.spyOn(WebWorker.prototype, 'launch');
+    await using context = await open(TIMEOUT_MS, 'webkit');
+    await context.app.open();
+    const popup = await context.newScreen();
+    await popup.activate();
+    const handle = await launched.mock.results.at(-1)!.value;
+    const before = await handle.screens.list(call());
+    expect(before.activeId).toBe(before.screens[1]!.id);
+    const [opener, shown] = surfaceOf(context)!.context().pages();
+    // Finish the other title before the close event. WebKit classifies the close on the next turn.
+    vi.spyOn(opener!, 'title').mockResolvedValueOnce('Ready');
+    vi.spyOn(shown!, 'title').mockImplementationOnce(async () => {
+      await new Promise<void>((resolve, reject) => {
+        shown!.once('close', () => { resolve(); });
+        void shown!.close().catch(reject);
+      });
+      throw new Error('tab closed during title read');
+    });
+    await expect(handle.screens.list(call())).resolves.toMatchObject({ activeId: before.screens[0]!.id });
+  });
 
   it('shares a browser while keeping viewport, locale and time zone local to each launch', async () => {
     const defaults = { locale: 'en-US', timezoneId: 'UTC', viewport: { width: 1024, height: 768 } };

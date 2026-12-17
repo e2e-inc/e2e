@@ -141,6 +141,18 @@ export class AttemptSession {
     return this.state.binding;
   }
 
+  /** Storage replacement keeps the browser. Its previous tabs stay readable until restore commits, or disappear when reset starts. */
+  listingConnection(): Pick<SessionBinding, 'browser' | 'identity'> {
+    const state = this.state;
+    if (state.kind === 'pending') {
+      // Recovery may have started while this listing waited for tab activation.
+      // Retrying lets the foreground read join it with its remaining budget.
+      if (this.options.persistent !== undefined) throw new EngineError('NODE_STALE', 'the connection changed before listing screens', { retryable: true });
+      if (state.binding !== undefined) return state.binding;
+    }
+    return this.current();
+  }
+
   /** Invalidates every asynchronous read and every tab's references at a connection transition, or when the attempt's page opens or restarts. */
   private invalidate(): void {
     this.generation = {};
@@ -188,6 +200,8 @@ export class AttemptSession {
     const endsAt = Date.now() + operation.timeoutMs;
     // Recovery is the engine's own work, so the deadline bounds it whatever the operation runs.
     if (persistent !== undefined && reconnect) {
+      // The first caller owns recovery. A cancelled background listing must never fail the session.
+      if (bound === 'cleanup') throw invalidState('connection recovery needs a foreground operation');
       await withConnectionBudget({ signal, timeoutMs: operation.timeoutMs }, label, async (remaining) => {
         if (this.state.kind === 'pending') {
           await raceAbort(this.state.work, remaining().signal, 'CDP recovery');

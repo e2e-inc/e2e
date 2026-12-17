@@ -1492,6 +1492,14 @@ export interface EngineNavigateOptions {
   `INVALID_STATE` and `retryable: false`. Core reports `APP_NOT_OPEN`.
 - Omitting `openApp` or `closeApp` makes the corresponding call fail with
   `UNSUPPORTED_CAPABILITY`.
+- Engines that implement `screens` should reject unsupported `openApp` or
+  `navigate` calls with `UNSUPPORTED_CAPABILITY` before changing the app or its
+  windows. An open or restart can also fail with `UNSUPPORTED_CAPABILITY` when
+  reading windows after launch. Core keeps the original error and can check
+  which windows survived in the background with `screens.listForCleanup`.
+  Without `screens.listForCleanup`, a newly discovered window keeps its screen
+  object until the next successful listing, so a live replacement keeps its
+  extension state.
 
 ### Screens
 
@@ -1509,8 +1517,8 @@ export interface EngineScreen {
 
 export interface EngineScreenList {
   readonly screens: readonly EngineScreen[];
-  readonly primaryId?: string;
-  readonly activeId?: string;
+  readonly primaryId?: string | undefined;
+  readonly activeId?: string | undefined;
 }
 
 export interface EngineScreenTarget {
@@ -1519,6 +1527,7 @@ export interface EngineScreenTarget {
 
 export interface EngineScreens {
   list(call: EngineCall): Promise<EngineScreenList>;
+  listForCleanup?(call: EngineCall): Promise<EngineScreenList>;
   focus(options: EngineScreenTarget, call: EngineCall): Promise<void>;
   close(options: EngineScreenTarget, call: EngineCall): Promise<void>;
   open?(call: EngineCall): Promise<EngineScreen>;
@@ -1530,6 +1539,7 @@ export interface EngineScreens {
 | Hook | Does |
 | --- | --- |
 | `list` | Returns the open screens in the order they opened. Return `{ screens: [] }` before launch. For a named read such as `screen.title()`, check that the app is running. |
+| `listForCleanup` | Optional. In the background, return the same open screen IDs as `list`. You may omit `primaryId` and `activeId`. Never start connection recovery for this call. |
 | `focus({ id })` | Makes a screen the focused one, and brings it to the front where the platform has a front. |
 | `close({ id })` | Closes a screen. The engine focuses another when it was the focused one. |
 | `url` | Reads the selected screen's URL. Implement it to provide `screen.url()` and [browser matchers](#expectations). |
@@ -1549,8 +1559,19 @@ export interface EngineScreens {
 - Closing the first screen never promotes another screen. Navigating the
   first screen can open a replacement even when other tabs are open.
   The screen `open` returns is never the first.
-- The harness retries `list` while it throws a retryable error and the
-  call's budget lasts, such as when a window closes under the read.
+- The harness can release the screen object for any window missing from a
+  successful listing. If a disconnect interrupts a listing, reject the call
+  and do not return partial results. Mark the error retryable when another
+  read can succeed.
+- When the context lists screens, the harness retries `list` on retryable
+  errors within the remaining timeout. When the agent switches or closes
+  a tab by index, the list is read once.
+- The harness can call `listForCleanup` to check which screens remain open
+  after a restart, overlapping calls, a failed operation, or `app.open()`
+  with known windows. It receives the
+  remaining timeout and no `screenId`. This background read can overlap the
+  next call, and e2e can cancel it at any time. If an engine omits it or the
+  call fails, cleanup waits for a later listing.
 
 | Throws | When |
 | --- | --- |
