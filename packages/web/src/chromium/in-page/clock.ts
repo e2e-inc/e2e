@@ -110,7 +110,13 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
     // callback its own task without adding seconds to a busy virtual second.
     let channel: MessageChannel | undefined;
     try {
-      if (jump) ticks = end;
+      if (jump) {
+        // Coalesce overdue deadlines at the destination so ties preserve registration order, matching Playwright.
+        for (const timer of timers.values()) {
+          if (timer.due < end) timer.due = end;
+        }
+        ticks = end;
+      }
       for (;;) {
         const timer = next();
         if (timer === undefined || timer.due > end) break;
@@ -284,7 +290,7 @@ export function clockControl(call?: ClockCall): void | Promise<void> {
   };
   window.requestIdleCallback = (callback, options) => {
     const wait = timers.size === 0 ? 0 : 50;
-    const timeout = options?.timeout ?? Infinity;
+    const timeout = options?.timeout !== undefined && options.timeout > 0 ? options.timeout : Infinity;
     return schedule(() => {
       const start = elapsed();
       callback({ didTimeout: timeout < wait, timeRemaining: () => Math.max(0, 50 - (elapsed() - start)) });
