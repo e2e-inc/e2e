@@ -13,7 +13,7 @@ import type { ClockCall } from '../clock.ts';
 import type { WebMedia } from '../media.ts';
 import { invalidState } from '../support.ts';
 import type { Connection, Session } from './cdp/connection.ts';
-import { HeldInput, Keyboard, Mouse } from './cdp/input.ts';
+import { HeldInput, Keyboard, Mouse, type DragProbe } from './cdp/input.ts';
 import { isNavigationRaceError, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { CLOCK_INIT_SCRIPT, clockControl } from './in-page/clock.ts';
 import { nodeOp, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
@@ -32,6 +32,33 @@ const CONTEXT_WAIT_MS = 10_000;
 
 /** How long `title()` waits on a page that does not answer before it reports no title. */
 const TITLE_TIMEOUT_MS = 1_000;
+
+/** Installs isolated-world capture listeners to detect whether a mousemove starts an un-prevented HTML5 drag. */
+const ARM_DRAG_PROBE = `function () {
+  if (typeof window.__e2eCleanupDrag === 'function') void window.__e2eCleanupDrag(false);
+  let dragEvent = null;
+  let didStartDrag = Promise.resolve(false);
+  const onDragStart = (event) => { dragEvent = event; };
+  const onMouseMove = () => {
+    didStartDrag = new Promise((resolve) => {
+      setTimeout(() => resolve(dragEvent !== null && !dragEvent.defaultPrevented), 0);
+    });
+  };
+  window.addEventListener('dragstart', onDragStart, { once: true, capture: true });
+  window.addEventListener('mousemove', onMouseMove, { once: true, capture: true });
+  window.__e2eCleanupDrag = async (inspect) => {
+    const started = inspect ? await didStartDrag : false;
+    window.removeEventListener('mousemove', onMouseMove, { capture: true });
+    window.removeEventListener('dragstart', onDragStart, { capture: true });
+    delete window.__e2eCleanupDrag;
+    return inspect && (started || (dragEvent !== null && !dragEvent.defaultPrevented));
+  };
+}`;
+
+/** Removes the isolated-world drag probe listeners and optionally reports whether an un-prevented `dragstart` fired. */
+const CLEANUP_DRAG_PROBE = `function (inspect) {
+  return typeof window.__e2eCleanupDrag === 'function' ? window.__e2eCleanupDrag(inspect) : false;
+}`;
 
 /**
  * Async scripts can attach their event handlers after DOMContentLoaded.
@@ -553,7 +580,7 @@ export class CdpPage {
     this.session = session;
     this.held = options.held ?? new HeldInput();
     this.keyboard = new Keyboard(session, this.held, browserIsMac);
-    this.mouse = new Mouse(session, this.keyboard, this.held);
+    this.mouse = new Mouse(session, this.keyboard, this.held, this.createDragProbe());
     this.mainFrameId = options.targetId;
     this.initScripts = [...(options.initScripts ?? [])];
     this.runInitScriptsNow = options.runInitScriptsNow === true;
@@ -876,6 +903,34 @@ export class CdpPage {
   async evaluateIsolated<T>(frameId: string, fn: string | ((...args: never[]) => unknown), args: readonly unknown[] = []): Promise<T> {
     const frame = this.live(frameId);
     return this.evaluateIn<T>(frame, await this.ensureIsolatedWorld(frameId), fn, args);
+  }
+
+  /** Creates the page-backed probe `Mouse` uses to know whether a move triggered an HTML5 drag. */
+  private createDragProbe(): DragProbe {
+    let armed: FrameState[] = [];
+    const cleanup = async (inspect: boolean): Promise<boolean> => {
+      const frames = armed;
+      armed = [];
+      if (frames.length === 0) return false;
+      const results = await Promise.all(frames.map(async (frame) => {
+        if (this.frameStates.get(frame.frameId) !== frame || frame.isolatedWorldId === undefined) return false;
+        return this.evaluateIn<boolean>(frame, frame.isolatedWorldId, CLEANUP_DRAG_PROBE, [inspect]).catch(() => false);
+      }));
+      return results.some(Boolean);
+    };
+    return {
+      arm: async () => {
+        const live = this.frames()
+          .map((frame) => this.frameStates.get(frame.frameId))
+          .filter((frame): frame is FrameState => frame !== undefined && frame.mainWorldId !== undefined);
+        armed = live;
+        await Promise.all(live.map((frame) => this.evaluateIsolated<void>(frame.frameId, ARM_DRAG_PROBE).catch(() => undefined)));
+      },
+      finish: () => cleanup(true),
+      cancel: async () => {
+        await cleanup(false);
+      },
+    };
   }
 
   /**
