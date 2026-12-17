@@ -1,8 +1,10 @@
 import { readFile } from 'node:fs/promises';
-import { STATUS_CODES } from 'node:http';
+import http, { STATUS_CODES } from 'node:http';
+import https from 'node:https';
+import zlib from 'node:zlib';
 import { mimeTypeForPath } from './mime.ts';
 import {
-  EngineError, raceAbort, rejectUnknownOptions, TestError, timeoutOption, waitDeadline, withTimeout,
+  EngineError, isE2EError, raceAbort, rejectUnknownOptions, TestError, timeoutOption, waitDeadline, withTimeout,
   type EngineCall, type EngineStepFactory, type WebResponse,
 } from '@e2e-dev/core/engine';
 import { urlPattern } from '@e2e-dev/dom';
@@ -90,6 +92,119 @@ function requestView(request: Protocol.Network.Request): WebRequest {
   const { url, method, headers } = request;
   const postData = postDataOf(request);
   return { url, method, headers: lowercaseNames(headers), ...(postData === undefined ? {} : { postData }) };
+}
+
+const NATIVE_FETCH = globalThis.fetch;
+
+/** Decompresses standard HTTP content-encodings using `node:zlib`; returns undefined when an encoding is unsupported or not actually compressed. */
+function decodeBody(raw: Buffer, encodings: readonly string[]): Buffer | undefined {
+  let current = raw;
+  for (const encoding of [...encodings].toReversed()) {
+    if (encoding === 'gzip' || encoding === 'x-gzip') {
+      current = zlib.gunzipSync(current);
+    } else if (encoding === 'deflate') {
+      try {
+        current = zlib.inflateSync(current);
+      } catch {
+        current = zlib.inflateRawSync(current);
+      }
+    } else if (encoding === 'br') {
+      current = zlib.brotliDecompressSync(current);
+    } else if (encoding === 'zstd') {
+      const zstdDecompress = (zlib as typeof zlib & { zstdDecompressSync?: (buf: Buffer) => Buffer }).zstdDecompressSync;
+      if (typeof zstdDecompress !== 'function') return undefined;
+      current = zstdDecompress(current);
+    } else if (encoding !== '' && encoding !== 'identity') {
+      return undefined;
+    }
+  }
+  return current;
+}
+
+/** Sends one upstream HTTP(S) request via `node:http`/`node:https` so forbidden Fetch headers like `sec-fetch-mode` pass through verbatim. */
+function rawHttpRequest(
+  url: string,
+  method: string,
+  headers: HeadersMap,
+  payload: string | Buffer<ArrayBuffer> | undefined,
+  signal: AbortSignal,
+): Promise<{ readonly url: string; readonly status: number; readonly headers: HeadersMap; readonly setCookies: readonly string[]; readonly body: Buffer; readonly decoded: boolean }> {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(url);
+    const transport = parsed.protocol === 'https:' ? https : http;
+    const bodyBuf = payload === undefined ? undefined : typeof payload === 'string' ? Buffer.from(payload) : payload;
+    const outHeaders: Record<string, string> = { ...headers };
+    if (bodyBuf !== undefined && outHeaders['content-length'] === undefined && outHeaders['transfer-encoding'] === undefined) {
+      outHeaders['content-length'] = String(bodyBuf.byteLength);
+    }
+    const req = transport.request(parsed, { method, headers: outHeaders, signal }, (res) => {
+      const chunks: Buffer[] = [];
+      let completed = false;
+      res.on('data', (chunk: Buffer) => chunks.push(chunk));
+      res.on('error', (err) => reject(err));
+      res.on('aborted', () => reject(new Error('upstream response aborted')));
+      res.on('end', () => {
+        completed = true;
+        const status = res.statusCode ?? 0;
+        const rawBytes = Buffer.concat(chunks);
+        const bodyless = method.toUpperCase() === 'HEAD' || status === 204 || status === 304 || (status >= 100 && status < 200);
+        const declaredLength = res.headers['content-length'] === undefined ? undefined : Number(res.headers['content-length']);
+        if (!bodyless && declaredLength !== undefined && Number.isFinite(declaredLength) && rawBytes.byteLength < declaredLength) {
+          reject(new Error(`upstream response truncated: received ${rawBytes.byteLength} of ${declaredLength} bytes`));
+          return;
+        }
+        const responseHeaders: Record<string, string> = {};
+        const setCookies: string[] = [];
+        for (const [key, value] of Object.entries(res.headers)) {
+          if (value === undefined) continue;
+          const lower = key.toLowerCase();
+          if (lower === 'set-cookie') {
+            for (const entry of Array.isArray(value) ? value : [value]) setCookies.push(entry);
+            responseHeaders['set-cookie'] = setCookies.join('\n');
+          } else {
+            responseHeaders[lower] = Array.isArray(value) ? value.join(', ') : value;
+          }
+        }
+        let body: Buffer = rawBytes;
+        let decoded = false;
+        const encodings = responseHeaders['content-encoding']?.toLowerCase().split(',').map((e) => e.trim()).filter(Boolean);
+        if (!bodyless && encodings !== undefined && encodings.length > 0 && rawBytes.byteLength > 0) {
+          try {
+            const plain = decodeBody(rawBytes, encodings);
+            if (plain !== undefined) {
+              body = plain;
+              decoded = true;
+              delete responseHeaders['content-encoding'];
+              responseHeaders['content-length'] = String(body.byteLength);
+            }
+          } catch {
+            // Unrecognized or invalid encoding: leave raw bytes and headers untouched.
+          }
+        }
+        resolve({ url, status, headers: responseHeaders, setCookies, body, decoded });
+      });
+      res.on('close', () => {
+        if (!completed) reject(new Error('upstream connection closed prematurely'));
+      });
+    });
+    req.on('error', (err) => reject(err));
+    if (bodyBuf !== undefined) req.end(bodyBuf);
+    else req.end();
+  });
+}
+
+/** Translates raw upstream transport errors from `route.fetch()` into `ENGINE_FAILURE`, keeping e2e/abort/timeout errors intact. */
+function translateUpstreamError(cause: unknown, signal: AbortSignal): never {
+  if (isE2EError(cause)) throw cause;
+  if (signal.aborted) {
+    const reason = signal.reason;
+    if (reason instanceof Error && reason.name === 'TimeoutError') {
+      throw new EngineError('OPERATION_TIMEOUT', 'route.fetch timed out', { retryable: false, cause });
+    }
+    throw cause;
+  }
+  if (cause instanceof Error && (cause.name === 'AbortError' || cause.name === 'TimeoutError')) throw cause;
+  throw new EngineError('ENGINE_FAILURE', `route.fetch failed: ${message(cause)}`, { retryable: false, cause });
 }
 
 /** A body read always gives the caller its own bytes or the original read failure. */
@@ -655,41 +770,65 @@ export class CdpNetworkManager {
     }
     if (original.hasPostData && payload === undefined) throw new TestError('ACTION_FAILED', 'route.fetch: request body bytes are unavailable');
     if (payload !== undefined) headers['content-type'] ??= 'application/octet-stream';
+    if (globalThis.fetch === NATIVE_FETCH && /^https?:/i.test(request.url)) {
+      const sendRaw = () => raceAbort(() => rawHttpRequest(request.url, request.method, headers, payload, signal), signal, 'route.fetch');
+      try {
+        let result = await sendRaw();
+        if (result.status === 401 && basicAuth && credentialScope.has(new URL(request.url).origin) &&
+          headers['authorization'] === undefined && challengesBasic(result.headers['www-authenticate'] ?? null)) {
+          headers['authorization'] = `Basic ${Buffer.from(`${basicAuth.username}:${basicAuth.password}`).toString('base64')}`;
+          result = await sendRaw();
+        }
+        if (result.setCookies.length) {
+          const targetUrl = new URL(result.url || request.url);
+          const cookies = result.setCookies.map((header) => parseSetCookie(header, targetUrl)).filter((cookie): cookie is Protocol.Network.CookieParam => cookie !== undefined);
+          if (cookies.length > 0) await Promise.all(cookies.map((cookie) => session.send('Network.setCookie', cookie).catch(() => undefined)));
+        }
+        const bytes = result.body;
+        return webResponse(result.url, result.status, result.headers, async () => Buffer.from(bytes));
+      } catch (cause) {
+        translateUpstreamError(cause, signal);
+      }
+    }
     const send = () => raceAbort(() => fetch(request.url, {
       signal, method: request.method, headers, redirect: 'manual',
       ...(payload === undefined ? {} : { body: payload }),
     }), signal, 'route.fetch');
-    let result = await send();
-    if (result.status === 401 && basicAuth && credentialScope.has(new URL(request.url).origin) &&
-      headers['authorization'] === undefined && challengesBasic(result.headers.get('www-authenticate'))) {
-      await result.body?.cancel();
-      headers['authorization'] = `Basic ${Buffer.from(`${basicAuth.username}:${basicAuth.password}`).toString('base64')}`;
-      result = await send();
-    }
-    const responseHeaders = Object.fromEntries(result.headers);
-    const setCookies = result.headers.getSetCookie();
-    if (setCookies.length) {
-      responseHeaders['set-cookie'] = setCookies.join('\n');
-      const targetUrl = new URL(result.url || request.url);
-      const cookies = setCookies.map((header) => parseSetCookie(header, targetUrl)).filter((cookie): cookie is Protocol.Network.CookieParam => cookie !== undefined);
-      if (cookies.length > 0) await Promise.all(cookies.map((cookie) => session.send('Network.setCookie', cookie).catch(() => undefined)));
-    }
-    if (result.bodyUsed) {
-      const body = await readResponseBody('route.fetch', async () => Buffer.from(await result.arrayBuffer()));
+    try {
+      let result = await send();
+      if (result.status === 401 && basicAuth && credentialScope.has(new URL(request.url).origin) &&
+        headers['authorization'] === undefined && challengesBasic(result.headers.get('www-authenticate'))) {
+        await result.body?.cancel();
+        headers['authorization'] = `Basic ${Buffer.from(`${basicAuth.username}:${basicAuth.password}`).toString('base64')}`;
+        result = await send();
+      }
+      const responseHeaders = Object.fromEntries(result.headers);
+      const setCookies = result.headers.getSetCookie();
+      if (setCookies.length) {
+        responseHeaders['set-cookie'] = setCookies.join('\n');
+        const targetUrl = new URL(result.url || request.url);
+        const cookies = setCookies.map((header) => parseSetCookie(header, targetUrl)).filter((cookie): cookie is Protocol.Network.CookieParam => cookie !== undefined);
+        if (cookies.length > 0) await Promise.all(cookies.map((cookie) => session.send('Network.setCookie', cookie).catch(() => undefined)));
+      }
+      if (result.bodyUsed) {
+        const body = await readResponseBody('route.fetch', async () => Buffer.from(await result.arrayBuffer()));
+        return webResponse(result.url, result.status, responseHeaders, body);
+      }
+      const bytes = Buffer.from(await raceAbort(() => result.arrayBuffer(), signal, 'route.fetch'));
+      // Node fetch decodes the body but keeps the upstream representation headers.
+      // Leave headers intact on bodyless responses and when undici did not decode a zstd frame.
+      const bodyless = request.method.toUpperCase() === 'HEAD' || result.status === 204 || result.status === 304 || (result.status >= 100 && result.status < 200);
+      const encodings = responseHeaders['content-encoding']?.toLowerCase().split(',').map((encoding) => encoding.trim());
+      const undecodedZstd = encodings?.includes('zstd') === true && bytes.length >= 4 && bytes[0] === 0x28 && bytes[1] === 0xb5 && bytes[2] === 0x2f && bytes[3] === 0xfd;
+      if (!bodyless && !undecodedZstd && encodings?.every((encoding) => ['gzip', 'x-gzip', 'deflate', 'br', 'zstd'].includes(encoding))) {
+        delete responseHeaders['content-encoding'];
+        responseHeaders['content-length'] = String(bytes.byteLength);
+      }
+      const body = async (): Promise<Buffer> => Buffer.from(bytes);
       return webResponse(result.url, result.status, responseHeaders, body);
+    } catch (cause) {
+      translateUpstreamError(cause, signal);
     }
-    const bytes = Buffer.from(await raceAbort(() => result.arrayBuffer(), signal, 'route.fetch'));
-    // Node fetch decodes the body but keeps the upstream representation headers.
-    // Leave headers intact on bodyless responses and when undici did not decode a zstd frame.
-    const bodyless = request.method.toUpperCase() === 'HEAD' || result.status === 204 || result.status === 304 || (result.status >= 100 && result.status < 200);
-    const encodings = responseHeaders['content-encoding']?.toLowerCase().split(',').map((encoding) => encoding.trim());
-    const undecodedZstd = encodings?.includes('zstd') === true && bytes.length >= 4 && bytes[0] === 0x28 && bytes[1] === 0xb5 && bytes[2] === 0x2f && bytes[3] === 0xfd;
-    if (!bodyless && !undecodedZstd && encodings?.every((encoding) => ['gzip', 'x-gzip', 'deflate', 'br', 'zstd'].includes(encoding))) {
-      delete responseHeaders['content-encoding'];
-      responseHeaders['content-length'] = String(bytes.byteLength);
-    }
-    const body = async (): Promise<Buffer> => Buffer.from(bytes);
-    return webResponse(result.url, result.status, responseHeaders, body);
   }
 
   /** Let the route decide the actual request, without exposing a browser-generated OPTIONS request. */
