@@ -262,6 +262,21 @@ defineConfig({
   // @ts-expect-error the config defines no payments service
   targets: ci ? [{ name: 'shop', engine: web(), needs: { payments } }] : [{ name: 'blog', engine: web() }],
 });
+defineConfig({
+  // @ts-expect-error needs holds services
+  targets: ci ? [{ name: 'shop', engine: web(), needs: { payments: 5 } }] : [{ name: 'blog', engine: web() }],
+});
+defineConfig({
+  services: ci ? { backend, payments } : {},
+  // @ts-expect-error needs is an object of services
+  targets: ci ? [{ name: 'shop', engine: web(), needs: 'payments' }] : [{ name: 'blog', engine: web() }],
+});
+
+// A copy of a service whose needs depend on a condition keeps every branch.
+const eitherSeed = defineService({ needs: ci ? { backend } : { payments }, async *start() { yield {}; } });
+const bothSeed = defineService({ needs: ci ? { backend, payments } : { backend }, async *start() { yield {}; } });
+defineService({ ...eitherSeed });
+defineService({ ...bothSeed });
 
 defineConfig({
   // @ts-expect-error a permission state is grant, deny, or reset

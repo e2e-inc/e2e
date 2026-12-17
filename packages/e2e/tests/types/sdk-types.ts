@@ -2420,7 +2420,8 @@ defineService({ ...seed, shutdownTimeout: 1000 });
 // @ts-expect-error needs is missing
 ({ autoStart: false, start: seed.start }) satisfies typeof seed;
 // The start of an entry written in services gets its signal, and services
-// that may hold any service, since only defineService types them from needs.
+// whose values are untyped objects that may be undefined, since only
+// defineService types them from needs.
 defineConfig({
   services: {
     backend,
@@ -2428,8 +2429,7 @@ defineConfig({
       needs: { backend },
       async *start({ services, signal }) {
         signal satisfies AbortSignal;
-        // @ts-expect-error backend may be undefined in an entry written in services
-        void services.backend.url;
+        services.backend satisfies object | undefined;
         yield {};
       },
     },
@@ -2439,6 +2439,23 @@ defineConfig({
       },
     },
   },
+  targets: [{ engine: paneEngine }],
+});
+// Such an entry leaves a target's needs to be checked by name only.
+defineConfig({
+  services: { backend, written: { async *start({ signal }) { yield { aborted: signal.aborted }; } } },
+  targets: [{ engine: paneEngine, needs: { backend } }],
+});
+defineConfig({
+  services: { backend, written: { async *start({ signal }) { yield { aborted: signal.aborted }; } } },
+  // @ts-expect-error the config defines no service named mailbox
+  targets: [{ engine: paneEngine, needs: { mailbox } }],
+});
+// An entry whose needs may be missing, as a spread on a condition gives, is
+// checked as a service that needs nothing too.
+defineConfig({
+  // @ts-expect-error the start of seed reads backend and mailbox, which the entry may not need
+  services: { mailbox, backend, copied: { ...(withMailbox ? { needs: { backend, mailbox } } : {}), start: seed.start } },
   targets: [{ engine: paneEngine }],
 });
 
@@ -2683,6 +2700,29 @@ defineConfig({
   targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }] : [blogTarget],
 });
 defineConfig({ services: { payments }, targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { payments } }] : [blogTarget] });
+// needs is still an object of services when the config always defines none.
+defineConfig({
+  // @ts-expect-error needs holds services
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { payments: 5 } }] : [blogTarget],
+});
+defineConfig({
+  // @ts-expect-error needs is an object of services
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: 'payments' }] : [blogTarget],
+});
+defineConfig({
+  // @ts-expect-error needs is an object of services
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: [payments] }] : [blogTarget],
+});
+defineConfig({
+  services: withMailbox ? { mailbox, payments } : {},
+  // @ts-expect-error needs holds services
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { payments: 5 } }] : [blogTarget],
+});
+defineConfig({
+  services: { payments: withMailbox ? payments : undefined },
+  // @ts-expect-error needs is an object of services
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: 'payments' }] : [blogTarget],
+});
 
 // An app whose env reads a service is checked against each target that uses it.
 const paymentsApp = {
