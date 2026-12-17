@@ -330,7 +330,9 @@ Test lines: 2, 1 failed.
 - When cleanup takes longer than `cleanupTimeout`, the reply keeps the
   original error and reports `CLEANUP_TIMEOUT`. Calls on that session fail
   with `CLEANUP_TIMEOUT` while cleanup is pending. Close the session if the
-  driver never finishes.
+  driver never finishes. For web sessions, upgrade `@e2e-dev/web` together
+  with `e2e` so that request, response, and download waits release the
+  session when they time out.
 - `expect.soft` keeps its failures for the end of the call, which then fails
   with them.
 - The result lists the lines that ran. A read shows its value there when the

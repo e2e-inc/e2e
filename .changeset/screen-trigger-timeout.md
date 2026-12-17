@@ -9,6 +9,8 @@ Keep the original `run_code` error and report `CLEANUP_TIMEOUT` when cleanup exc
 
 #### Migration
 
+If you use MCP with the web engine, upgrade `@e2e-dev/web` together with `e2e`. Older versions of `@e2e-dev/web` can leave a session blocked after a screen trigger times out waiting for a request, response, or download.
+
 Give the click a shorter timeout so it can report its own error first.
 
 ```diff

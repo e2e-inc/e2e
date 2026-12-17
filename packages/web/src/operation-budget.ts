@@ -26,6 +26,21 @@ const PLAYWRIGHT_TIMEOUT_LEAD_MS = 250;
  */
 export type OperationBound = 'deadline' | 'test-code' | 'mutation';
 
+/** An event can no longer arrive once the wait removes its listeners. Settle the driver's promise then too. */
+export function pendingEvent<T>(
+  lifetime: AbortSignal,
+  listen: (resolve: (value: T) => void, reject: (cause: unknown) => void) => void,
+): Promise<T> {
+  const event = new Promise<T>((resolve, reject) => {
+    lifetime.throwIfAborted();
+    lifetime.addEventListener('abort', () => reject(lifetime.reason), { once: true });
+    listen(resolve, reject);
+  });
+  // A download can fail while its trigger is still running. The trigger's own failure takes precedence.
+  void event.catch(() => undefined);
+  return event;
+}
+
 /**
  * Bounds one operation by its budget: a call still pending at the deadline
  * is abandoned as `OPERATION_TIMEOUT` instead of holding the test until its

@@ -920,6 +920,9 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     ['activation', 'await (await context.screens())[1].activate()'],
     ['reopen', 'await app.open()'],
     ['extension', 'await context.setViewport({ width: 741, height: 555 })'],
+    ['page function', 'await screen.evaluate(() => document.title)'],
+    ['page string', 'await screen.evaluate("document.title")'],
+    ['action after a callback', 'await context.updateAfterCallback(async () => {})'],
     ['tap', 'await screen.getByRole("button", "Submit").tap()'],
   ])('blocks session calls while a cancelled %s is still in the driver', async (action, code) => {
     const started = gate();
@@ -943,7 +946,17 @@ describe('SessionHost', { timeout: 60_000 }, () => {
       extend: () => (_handle, step) => ({
         context: {
           setViewport: step({ name: 'context.setViewport' }, (call) => raceAbort(heldAction, call.signal, 'setViewport')),
+          updateAfterCallback: step({ name: 'context.updateAfterCallback' }, async (call, callback: () => Promise<void>) => {
+            await callback();
+            return raceAbort(heldAction, call.signal, 'updateAfterCallback');
+          }),
         },
+        screen: (_screen, screenStep) => ({
+          evaluate: screenStep({ name: 'screen.evaluate' }, (call, script: string | (() => string)) => {
+            expect(typeof script).toBe(action === 'page function' ? 'function' : 'string');
+            return raceAbort(heldAction, call.signal, 'evaluate');
+          }),
+        }),
       }),
       perform: (_ref, _action, call) => raceAbort(heldAction, call.signal, 'tap'),
     });
@@ -990,7 +1003,12 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     }
   });
 
-  it('allows later commands when only a callback in an engine step is still running', async () => {
+  it.each([
+    ['ordinary', 'callback'],
+    ['bound', 'callback.bind(null)'],
+    ['proxied', 'new Proxy(callback, {})'],
+    ['thenable', '() => ({ then() {} })'],
+  ])('allows later commands when only a callback in an engine step is still running (%s)', async (_kind, argument) => {
     const invoked = vi.fn();
     const release = gate();
     const fake = createFakeEngine({
@@ -1009,7 +1027,8 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     const run = (code: string) => coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
     const fallback = setTimeout(release.open, 5_000);
     try {
-      const failed = await run('await context.waitForScreen(() => context.waitForDownload(() => new Promise(() => {})), { timeout: 200 });');
+      const failed = await run(`const callback = () => new Promise(() => {});
+await context.waitForScreen(() => context.waitForDownload(${argument}), { timeout: 200 });`);
       expect(invoked).toHaveBeenCalledOnce();
       expect(failed.content).toMatchObject([{ text: expect.stringMatching(/^Failed: ACTION_FAILED/) }]);
       expect(failed.content).toMatchObject([{ text: expect.not.stringContaining('CLEANUP_TIMEOUT') }]);

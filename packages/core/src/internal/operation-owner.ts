@@ -11,6 +11,7 @@ export interface OperationScope {
   } | undefined;
   readonly triggerTimeout?: AbortSignal;
   readonly trackDriver?: (work: Promise<unknown>) => void;
+  readonly driverCallbacks?: { readonly args: readonly unknown[]; pending: number };
   readonly readSignal?: AbortSignal;
   readonly outlives?: true;
 }
@@ -28,7 +29,12 @@ export function inDriverAction<T>(run: () => T, extensionArgs?: readonly unknown
   const storage = operationOwner.get(globalThis);
   const owner = storage?.getStore();
   if (storage === undefined || owner?.triggerTimeout === undefined || owner.scope?.trackTriggerAction === undefined) return run();
-  // An extension can be waiting on arbitrary test code. Actions started by the callback are tracked separately.
-  if (extensionArgs?.some((arg) => typeof arg === 'function')) return run();
-  return storage.run({ ...owner, trackDriver: owner.scope.trackTriggerAction.bind(owner.scope) }, run);
+  const track = owner.scope.trackTriggerAction.bind(owner.scope);
+  // A page script is also a function. Only an unfinished local callback can leave the driver waiting on test code.
+  const driverCallbacks = { args: extensionArgs ?? [], pending: 0 };
+  return storage.run({
+    ...owner,
+    driverCallbacks,
+    trackDriver: (work) => { if (driverCallbacks.pending === 0) track(work); },
+  }, run);
 }

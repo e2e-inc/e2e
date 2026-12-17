@@ -8,6 +8,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { classifyError, type E2EError } from '@e2e-dev/core/lib/internal/errors';
+import { operationOwner } from '@e2e-dev/core/lib/internal/operation-owner';
 import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { isLogStream } from '@e2e-dev/core/lib/run/log-stream';
 import { inScreenTrigger, screenTriggerTimeout } from '@e2e-dev/core/lib/run/operation-scope';
@@ -27,6 +28,7 @@ const ALONGSIDE = ' // ran while the line above was still running; a test needs 
 const CALLBACK = ' // the function brings none of the variables run_code declared: declare the ones it uses';
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 const MAX_DEPTH = 50;
+const TRIGGER_METHODS = new Set(['context.waitForScreen', 'context.waitForDownload', 'context.waitForDownloads']);
 
 /**
  * The promise of one line. `await`, `then`, `catch`, and `finally` all reach
@@ -217,7 +219,7 @@ export class Recorder {
     try {
       const values = args.map((arg, index) => {
         // A bound trigger looks like a native function, but it still belongs to this command.
-        if (text === 'context.waitForScreen' && index === 0 && typeof arg === 'function') return this.handler(arg);
+        if (index === 0 && typeof arg === 'function' && TRIGGER_METHODS.has(text)) return this.handler(arg);
         return this.real(arg, 0, requestOptions(index));
       });
       returned = Reflect.apply(method as (...values: unknown[]) => unknown, receiver, values);
@@ -334,7 +336,8 @@ export class Recorder {
       // Keep the trigger that invoked the callback.
       const timeout = screenTriggerTimeout();
       const invoke = () => insideFunction.run(true, () => Reflect.apply(code as (...values: unknown[]) => unknown, this, args));
-      return inCall(() => timeout === undefined ? invoke() : runInPollScope(triggers?.current, () => inScreenTrigger(timeout, invoke)));
+      const result = inCall(() => timeout === undefined ? invoke() : runInPollScope(triggers?.current, () => inScreenTrigger(timeout, invoke)));
+      return callbackResult(handler, result);
     };
     // An engine sends a page script as its text, and a handler may be told apart by its arity.
     Object.defineProperties(handler, {
@@ -477,6 +480,14 @@ function memberText(text: string, key: string): string {
 function isCallback(value: object): boolean {
   const source = Function.prototype.toString.call(value);
   return !source.startsWith('class') && !/\{\s*\[native code\]\s*\}$/.test(source);
+}
+
+/** A driver may be waiting only for the caller's JavaScript. Nested actions own their driver work separately. */
+function callbackResult(handler: object, result: unknown): unknown {
+  const callbacks = operationOwner.get(globalThis)?.getStore()?.driverCallbacks;
+  if (!callbacks?.args.includes(handler) || !isThenable(result)) return result;
+  callbacks.pending++;
+  return Promise.resolve(result).finally(() => { callbacks.pending--; });
 }
 
 function isThenable(value: unknown): value is PromiseLike<unknown> {

@@ -312,6 +312,26 @@ return new URL(await screen.url()).pathname;`);
     expect(home.isError, home.text).toBe(false);
   });
 
+  it.each([
+    ['request', "context.waitForRequest('**/never', { timeout: 200 })"],
+    ['response', 'context.waitForResponse(/never$/, { timeout: 200 })'],
+    ['download', 'context.waitForDownload(async () => {}, { timeout: 200 })'],
+    ['downloads', 'context.waitForDownloads(async () => {}, { timeout: 200, count: 2 })'],
+  ])('releases the session when a %s listener in a screen trigger times out', async (_event, wait) => {
+    const session = /Session (\S+) open/.exec((await invoke('open_session')).text)?.[1];
+    expect(session).toBeDefined();
+    try {
+      const run = (code: string) => invoke('call', { tool: 'run_code', session, args: { code } });
+      const failed = await run(`await context.waitForScreen(() => ${wait}, { timeout: 2_000 });`);
+      const next = await run('return (await context.screens()).length;');
+      expect(failed.text).toMatch(/^Failed: ACTION_FAILED/);
+      expect(failed.text).not.toContain('CLEANUP_TIMEOUT');
+      expect(next.text, next.text).toMatch(/^Returned: 1\n/);
+    } finally {
+      await invoke('close_session', { session });
+    }
+  });
+
   it('closes an unreturned tab when the command cancels an expired trigger during navigation', async () => {
     const count = async (): Promise<number> => {
       const result = await runCode('return (await context.screens()).length;');

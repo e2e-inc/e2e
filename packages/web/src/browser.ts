@@ -41,7 +41,7 @@ import { cookieUrlsLabel, resolveCookieUrl, resolveCookieUrls, validateCookies }
 import type { DialogHandler } from './dialogs.ts';
 import { onDownloads, saveDownloadsTo, saveFromBrowser, saveLocally } from './downloads.ts';
 import { message as causeMessage, sanitizeFilename, translatePwError } from './support.ts';
-import { callTimedOut } from './operation-budget.ts';
+import { callTimedOut, pendingEvent } from './operation-budget.ts';
 import { initScriptLabel, testInitScriptSource } from './init-scripts.ts';
 import { MEDIA_KEYS, mediaLabel, mediaProblem, type WebMedia } from './media.ts';
 import { lowercaseNames } from './protected-app.ts';
@@ -443,7 +443,7 @@ async function collectDownloads(
       if (remote !== undefined) await saveDownloadsTo(browserContext, remote.dir, currentOperation.signal);
       requireOpen();
       let allStarted!: () => void;
-      const received = new Promise<void>((resolve) => { allStarted = resolve; });
+      const received = pendingEvent<void>(scope.signal, (resolve) => { allStarted = resolve; });
       const onDownload = (download: Download): void => {
         if (scope.signal.aborted || started.length === count) return;
         started.push(download);

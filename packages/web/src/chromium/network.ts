@@ -10,6 +10,7 @@ import {
 import { urlPattern } from '@e2e-dev/dom';
 import type { Protocol } from 'devtools-protocol';
 import type { BrowserMembers, PageResponse, WebRequest, WebRoute } from '../browser.ts';
+import { pendingEvent } from '../operation-budget.ts';
 import { configuredHeadersFor, lowercaseNames } from '../protected-app.ts';
 import { parseContinue, parseFulfill, requireNoArguments, type ContinueDecision, type FulfillDecision } from '../route-options.ts';
 import { routeMethodMatches, routePatternsEqual, toRoutePattern, toWaitPattern, type NormalizedRoutePattern } from '../route-pattern.ts';
@@ -274,7 +275,7 @@ async function waitFor<T>(
   const scope = new AbortController();
   const signal = AbortSignal.any([scope.signal, call.signal]);
   let listener!: Listener<T>;
-  const match = new Promise<Candidate<T>>((resolve, reject) => {
+  const match = pendingEvent<Candidate<T>>(scope.signal, (resolve, reject) => {
     listener = (request, make) => {
       if (typeof wanted !== 'function' && (!url?.matches(request.url) || !routeMethodMatches(wanted, request.method))) return;
       const candidate = make(signal);

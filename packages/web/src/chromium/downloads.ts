@@ -7,7 +7,7 @@ import {
 } from '@e2e-dev/core/engine';
 import type { Protocol } from 'devtools-protocol';
 import type { DownloadedFile } from '../browser.ts';
-import { callTimedOut } from '../operation-budget.ts';
+import { callTimedOut, pendingEvent } from '../operation-budget.ts';
 import type { LeaseDownloads } from '../provider.ts';
 import { message, sanitizeFilename } from '../support.ts';
 import type { Connection } from './cdp/connection.ts';
@@ -105,7 +105,7 @@ export class CdpDownloadManager {
     const collect = async (): Promise<SavedFile[]> => {
       const source = await this.configure();
       check();
-      const completed = new Promise<void>((resolve, reject) => {
+      const completed = pendingEvent<void>(scope.signal, (resolve, reject) => {
         off.push(
           this.connection.onClose(() => reject(new EngineError('ENGINE_FAILURE', 'download failed: connection closed', { retryable: false }))),
           // A popup that immediately downloads can close before it joins the context's pages.
@@ -134,8 +134,6 @@ export class CdpDownloadManager {
           }),
         );
       });
-      // A canceled download can precede the trigger's own failure, which takes precedence.
-      void completed.catch(() => undefined);
       const start = Date.now();
       try {
         await trigger();
