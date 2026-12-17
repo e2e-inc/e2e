@@ -80,7 +80,7 @@ async function sendKey(api: string, send: () => Promise<void>): Promise<void> {
   try {
     await send();
   } catch (cause) {
-    if (cause instanceof Error && cause.message.startsWith('Unknown key ')) {
+    if (cause instanceof Error && (cause.message.startsWith('Unknown key ') || cause.message.startsWith('Unknown modifier '))) {
       throw new TestError('INVALID_ARGUMENT', `${api}: Unknown key; name a key such as "Enter", "Digit5", or "ControlOrMeta+KeyA"`);
     }
     throw cause;

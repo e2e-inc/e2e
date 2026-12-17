@@ -1,5 +1,5 @@
 import type { Protocol } from 'devtools-protocol';
-import { sleep, type KeyModifier } from '@e2e-dev/core/engine';
+import { sleep, TestError, type KeyModifier } from '@e2e-dev/core/engine';
 import type { Session } from './connection.ts';
 import { KEY_LAYOUT, MAC_EDITING_COMMANDS, type KeyDescription } from './keys.ts';
 
@@ -43,12 +43,12 @@ function modifierOf(key: string): Modifier | undefined {
 }
 
 /**
- * A shared keyboard across tabs, and every tab's pointer that holds a
- * button: Chromium keeps a pointer per tab, so a button one tab holds is not
- * held in another. Releases go to the tab that received each press.
+ * Attempt-wide tracker of every tab's held keyboard keys and pointer buttons.
+ * Each tab's keyboard tracks its own held keys independently so a modifier
+ * held in one tab never leaks into another; `release()` unwinds every tab at cleanup.
  */
 export class HeldInput {
-  readonly keys = new Map<string, { keyboard: Keyboard; name: string }>();
+  readonly keyboards = new Set<Keyboard>();
   readonly mice = new Set<Mouse>();
 
   /** Best effort after cancellation, even if one of the tabs has detached. */
@@ -56,22 +56,27 @@ export class HeldInput {
     for (const mouse of [...this.mice].toReversed()) {
       for (const button of mouse.pressed().toReversed()) await mouse.up({ button }).catch(() => undefined);
     }
-    for (const { keyboard, name } of [...this.keys.values()].toReversed()) await keyboard.up(name).catch(() => undefined);
+    for (const keyboard of [...this.keyboards].toReversed()) {
+      await keyboard.releaseAll();
+    }
   }
 }
 
 /** Trusted keyboard events for one Chromium target. */
 export class Keyboard {
+  /** Keys currently held on this tab, in press order (`id -> name`). */
+  private readonly heldKeys = new Map<string, string>();
+
   constructor(
     private readonly session: Session,
     readonly held = new HeldInput(),
     private readonly browserIsMac = IS_MAC,
   ) {}
 
-  /** The modifiers held on either side of the keyboard. */
+  /** The modifiers held on either side of this tab's keyboard. */
   modifiers(): ReadonlySet<Modifier> {
     const result = new Set<Modifier>();
-    for (const { name } of this.held.keys.values()) {
+    for (const name of this.heldKeys.values()) {
       const modifier = modifierOf(name);
       if (modifier !== undefined) result.add(modifier);
     }
@@ -87,16 +92,23 @@ export class Keyboard {
 
   /** Drops the keys a closed or crashed tab held. */
   reset(): void {
-    for (const [code, press] of this.held.keys) if (press.keyboard === this) this.held.keys.delete(code);
+    this.heldKeys.clear();
+    this.held.keyboards.delete(this);
+  }
+
+  /** Best-effort release of every key held on this tab, in reverse press order. */
+  async releaseAll(): Promise<void> {
+    for (const name of [...this.heldKeys.values()].toReversed()) await this.up(name).catch(() => undefined);
+    this.held.keyboards.delete(this);
   }
 
   /** Presses a physical key, or a Unicode character with no physical key on a US keyboard. */
   async down(name: string): Promise<void> {
     const key = this.describe(name);
     const id = key.code || key.key;
-    const previous = this.held.keys.get(id);
-    const press = { keyboard: this, name };
-    this.held.keys.set(id, press);
+    const previous = this.heldKeys.get(id);
+    this.heldKeys.set(id, name);
+    this.held.keyboards.add(this);
     const modifiers = this.modifiers();
     const chord = [...(['Shift', 'Control', 'Alt', 'Meta'] as const).filter((mod) => modifiers.has(mod)), key.code].join('+');
     const commands = this.browserIsMac ? (MAC_EDITING_COMMANDS[chord] ?? []).filter((command) => !command.startsWith('insert')) : [];
@@ -108,10 +120,11 @@ export class Keyboard {
         autoRepeat: previous !== undefined, location: key.location, isKeypad: key.location === 3,
       });
     } catch (cause) {
-      if (this.held.keys.get(id) === press) {
-        if (previous === undefined) this.held.keys.delete(id);
-        else this.held.keys.set(id, previous);
+      if (this.heldKeys.get(id) === name) {
+        if (previous === undefined) this.heldKeys.delete(id);
+        else this.heldKeys.set(id, previous);
       }
+      if (this.heldKeys.size === 0) this.held.keyboards.delete(this);
       throw cause;
     }
   }
@@ -119,25 +132,47 @@ export class Keyboard {
   /** Releases a key before sending its event so a closed tab cannot leave it held. */
   async up(name: string): Promise<void> {
     const key = this.describe(name);
-    this.held.keys.delete(key.code || key.key);
+    this.heldKeys.delete(key.code || key.key);
     if (platformKey(name) === modifierOf(name)) {
-      for (const [id, held] of this.held.keys) if (modifierOf(held.name) === key.key) this.held.keys.delete(id);
+      for (const [id, heldName] of this.heldKeys) if (modifierOf(heldName) === key.key) this.heldKeys.delete(id);
     }
+    if (this.heldKeys.size === 0) this.held.keyboards.delete(this);
     await this.session.send('Input.dispatchKeyEvent', {
       type: 'keyUp', modifiers: this.mask(), key: key.key, windowsVirtualKeyCode: key.keyCodeWithoutLocation,
       code: key.code, location: key.location, isKeypad: key.location === 3,
     });
   }
 
-  /** Keeps pre-existing holds and unwinds the gesture's modifiers in reverse order. */
-  async withModifiers(modifiers: readonly string[], gesture: Gesture, action: () => Promise<void>): Promise<void> {
+  /**
+   * Applies `modifiers` for `action` and unwinds changes afterward. With
+   * `replace`, any currently-held modifiers not in `modifiers` are temporarily
+   * released for `action` and re-pressed on exit, matching Playwright `click({ modifiers })`.
+   */
+  async withModifiers(modifiers: readonly string[], gesture: Gesture, action: () => Promise<void>, replace = false): Promise<void> {
+    // Validate the full modifier list before dispatching any input so an unknown modifier fails as INVALID_ARGUMENT.
+    const wanted = new Set<Modifier>();
+    for (const name of modifiers) {
+      const modifier = modifierOf(name);
+      if (modifier === undefined) throw new TestError('INVALID_ARGUMENT', `Unknown modifier ${JSON.stringify(name)}`);
+      wanted.add(modifier);
+    }
+    const paused: string[] = [];
     const added: string[] = [];
     const failures: unknown[] = [];
     try {
+      if (replace) {
+        for (const heldName of [...this.heldKeys.values()].toReversed()) {
+          const mod = modifierOf(heldName);
+          if (mod !== undefined && !wanted.has(mod)) {
+            proceed(gesture);
+            await this.up(heldName);
+            paused.push(heldName);
+          }
+        }
+      }
       for (const name of modifiers) {
         proceed(gesture);
-        const modifier = modifierOf(name);
-        if (modifier === undefined) throw new Error(`Unknown modifier ${JSON.stringify(name)}`);
+        const modifier = modifierOf(name)!;
         if (this.modifiers().has(modifier)) continue;
         await this.down(name);
         added.push(name);
@@ -148,6 +183,7 @@ export class Keyboard {
       failures.push(cause);
     } finally {
       for (const name of added.toReversed()) await this.up(name).catch((error: unknown) => failures.push(error));
+      for (const name of paused.toReversed()) await this.down(name).catch((error: unknown) => failures.push(error));
     }
     if (failures.length > 0) throw failures[0];
   }
@@ -405,7 +441,8 @@ export class Mouse {
   /** Clicks with the requested modifiers and consecutive click counts. */
   async click(x: number, y: number, options: ClickOptions = {}): Promise<void> {
     const { signal, delay, button = 'left' } = options;
-    await this.keyboard.withModifiers(options.modifiers ?? [], options, async () => {
+    const modifiers = options.modifiers ?? [];
+    await this.keyboard.withModifiers(modifiers, options, async () => {
       const count = options.clickCount ?? 1;
       // A pointer that rests on the point is pressed where it is: a move would only cost its reply.
       const resting = this.isAt(x, y);
@@ -428,7 +465,7 @@ export class Mouse {
           await this.up({ button, clickCount });
         }
       }
-    });
+    }, modifiers.length > 0);
   }
 
   /** Clicks twice at one point. */

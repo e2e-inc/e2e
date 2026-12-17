@@ -673,7 +673,7 @@ async function clickNode(step: Step, target: ActionableTarget, options: ClickOpt
     await click(page, budget, point, { ...options, modifiers: [] });
   };
   if (modifiers.length === 0) return run();
-  await page.keyboard.withModifiers(modifiers, gesture(budget), run);
+  await page.keyboard.withModifiers(modifiers, gesture(budget), run, true);
 }
 
 /**
