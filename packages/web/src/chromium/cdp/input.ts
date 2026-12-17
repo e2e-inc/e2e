@@ -243,6 +243,42 @@ export class Keyboard {
 }
 
 /**
+ * Observes whether a left-button mouse move started an un-prevented HTML5 drag
+ * in any live frame so `Mouse` waits for Chromium's asynchronous
+ * `Input.dragIntercepted` event instead of racing a single event-loop turn.
+ */
+export interface DragProbe {
+  /** Installs capture listeners in live frames before the move is dispatched. */
+  arm(): Promise<void>;
+  /** Removes the listeners and reports whether an un-prevented `dragstart` fired. */
+  finish(): Promise<boolean>;
+  /** Best-effort listener cleanup when a move aborts or fails before `finish`. */
+  cancel(): Promise<void>;
+}
+
+/** Upper bound for Chromium's `Input.dragIntercepted` event once a frame reported an un-prevented `dragstart`. */
+const DRAG_INTERCEPT_WAIT_MS = 1_000;
+
+/** Awaits Chromium's asynchronous `Input.dragIntercepted` event once the page confirmed `dragstart`. */
+function waitForDragIntercepted(
+  intercepted: Promise<Protocol.Input.DragData>,
+  signal: AbortSignal | undefined,
+): Promise<Protocol.Input.DragData | undefined> {
+  if (signal?.aborted) return Promise.resolve(undefined);
+  return new Promise<Protocol.Input.DragData | undefined>((resolve) => {
+    const finish = (value: Protocol.Input.DragData | undefined): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      resolve(value);
+    };
+    const onAbort = (): void => finish(undefined);
+    const timer = setTimeout(() => finish(undefined), DRAG_INTERCEPT_WAIT_MS);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    void intercepted.then(finish);
+  });
+}
+
+/**
  * Trusted pointer input in viewport CSS pixels. A move with the left button
  * held that starts an HTML drag is intercepted, as Playwright does: headless
  * Chromium runs no drag loop of its own, so the drag's enter, over, and drop
@@ -257,12 +293,15 @@ export class Mouse {
   private moveSeq = 0;
   /** The HTML drag in progress: the data its `dragstart` set. */
   private dragData: Protocol.Input.DragData | undefined;
-  /** Whether the first move since the button went down still has to check for a drag. */
-  private dragPending = false;
   /** The buttons this tab's pointer holds, in the order they went down. */
   private readonly buttons: MouseButton[] = [];
 
-  constructor(private readonly session: Session, private readonly keyboard: Keyboard, private readonly held = keyboard.held) {}
+  constructor(
+    private readonly session: Session,
+    private readonly keyboard: Keyboard,
+    private readonly held = keyboard.held,
+    private readonly dragProbe?: DragProbe,
+  ) {}
 
   /** The buttons this tab's pointer holds, in the order they went down. */
   pressed(): readonly MouseButton[] {
@@ -285,7 +324,6 @@ export class Mouse {
     this.buttons.length = 0;
     this.held.mice.delete(this);
     this.dragData = undefined;
-    this.dragPending = false;
   }
 
   /** Current coordinates and CDP bit fields, without `releasing`; `force` is the pointer's pressure, half while a button is held, as a mouse reports it. */
@@ -325,53 +363,64 @@ export class Mouse {
         await dispatchMove(nextX, nextY, (state) => this.session.send('Input.dispatchDragEvent', { type: 'dragOver', x: state.x, y: state.y, data, modifiers: state.modifiers }).then(() => undefined));
         continue;
       }
-      if (!this.dragPending || !this.holds('left')) {
+      if (!this.holds('left')) {
         await dispatchMove(nextX, nextY, (state) => this.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button, ...state }).then(() => undefined));
         continue;
       }
-      this.dragPending = false;
-      await this.moveMaybeDragging(button, nextX, nextY, dispatchMove, () => {
-        try {
-          proceed(options);
-        } catch (cause) {
-          // No move went out: the first move with the button held is still to come.
-          this.dragPending = true;
-          throw cause;
-        }
-      });
+      await this.moveMaybeDragging(button, nextX, nextY, dispatchMove, options);
     }
   }
 
   /**
-   * The first move with the left button held: a drag it starts is held back
-   * from the browser and taken over. `ready` runs once interception is set,
-   * a round trip the gesture's call can end under, and throws when it did:
-   * no move goes out then.
+   * A move with the left button held while no HTML drag is active: a drag it
+   * starts is held back from the browser and taken over. `options` are checked
+   * once interception is set, a round trip the gesture's call can end under, so
+   * no move goes out after the call ends.
    */
   private async moveMaybeDragging(
     button: MouseButton | 'none',
     nextX: number,
     nextY: number,
     dispatchMove: (nextX: number, nextY: number, send: (state: ReturnType<Mouse['state']>) => Promise<void>) => Promise<void>,
-    ready: () => void,
+    options: Pick<Gesture, 'signal' | 'check'>,
   ): Promise<void> {
     let intercepted: Protocol.Input.DragData | undefined;
+    let resolveIntercepted: ((data: Protocol.Input.DragData) => void) | undefined;
+    const interceptedPromise = new Promise<Protocol.Input.DragData>((resolve) => {
+      resolveIntercepted = resolve;
+    });
     let intercepting = false;
+    let armed = false;
     const off = this.session.on('Input.dragIntercepted', ({ data }) => {
       intercepted = data;
+      resolveIntercepted?.(data);
     });
     let sentState: ReturnType<Mouse['state']> | undefined;
     try {
       intercepting = await this.session.send('Input.setInterceptDrags', { enabled: true }).then(() => true, () => false);
-      ready();
+      proceed(options);
+      if (intercepting && this.dragProbe !== undefined) {
+        await this.dragProbe.arm();
+        armed = true;
+        proceed(options);
+      }
       await dispatchMove(nextX, nextY, (state) => {
         sentState = state;
         return this.session.send('Input.dispatchMouseEvent', { type: 'mouseMoved', button, ...state }).then(() => undefined);
       });
       if (!intercepting) return;
-      // The browser reports the drag as the move starts it, ahead of the move's own answer; a turn of the loop lets a late report land.
-      await new Promise((resolve) => setImmediate(resolve));
+      if (armed && this.dragProbe !== undefined) {
+        const expectingDrag = await this.dragProbe.finish();
+        armed = false;
+        if (expectingDrag && intercepted === undefined) {
+          intercepted = await waitForDragIntercepted(interceptedPromise, options.signal);
+        }
+      } else {
+        // Standalone Mouse without a page probe: yield one turn for an already-queued event.
+        await new Promise((resolve) => setImmediate(resolve));
+      }
     } finally {
+      if (armed && this.dragProbe !== undefined) await this.dragProbe.cancel().catch(() => undefined);
       // Left on, interception would hold back every later drag of the page, including a person's.
       if (intercepting) await this.session.send('Input.setInterceptDrags', { enabled: false }).catch(() => undefined);
       off();
@@ -384,15 +433,12 @@ export class Mouse {
   /** Holds a button at the current position. */
   async down({ button = 'left', clickCount = 1 }: ButtonOptions = {}): Promise<void> {
     const previous = this.holds(button);
-    const pending = this.dragPending;
     if (!previous) this.buttons.push(button);
     this.held.mice.add(this);
-    if (button === 'left') this.dragPending = true;
     try {
       await this.session.send('Input.dispatchMouseEvent', { type: 'mousePressed', button, clickCount, ...this.state() });
     } catch (cause) {
       if (!previous && this.holds(button)) {
-        if (button === 'left') this.dragPending = pending;
         this.drop(button);
       }
       throw cause;
@@ -426,7 +472,6 @@ export class Mouse {
    * `HeldInput.release` sends it again after a failure.
    */
   async up({ button = 'left', clickCount = 1, cancel = false }: ButtonOptions & { readonly cancel?: boolean } = {}): Promise<void> {
-    if (button === 'left') this.dragPending = false;
     const data = button === 'left' ? this.dragData : undefined;
     const state = this.state(button);
     if (data !== undefined) {

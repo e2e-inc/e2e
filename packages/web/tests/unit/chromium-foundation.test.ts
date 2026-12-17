@@ -443,6 +443,40 @@ describe('CDP input', () => {
     await mouse.wheel(0, 20);
     expect(commands.at(-1)?.params).toMatchObject({ type: 'mouseWheel', deltaY: 20, modifiers: 0, buttons: 0 });
   });
+
+  it('waits for a late Input.dragIntercepted event when the drag probe confirms dragstart', async () => {
+    const { commands, emit, connection } = wire(({ method, params }) => {
+      if (method === 'Input.dispatchMouseEvent' && params.type === 'mouseMoved') {
+        setTimeout(() => {
+          emit({ method: 'Input.dragIntercepted', params: { data: { items: [], dragOperationsMask: 1 } } });
+        }, 20);
+      }
+      return {};
+    });
+    const keyboard = new Keyboard(connection.root);
+    let armed = false;
+    const mouse = new Mouse(connection.root, keyboard, keyboard.held, {
+      arm: async () => { armed = true; },
+      finish: async () => {
+        expect(armed).toBe(true);
+        armed = false;
+        return true;
+      },
+      cancel: async () => { armed = false; },
+    });
+    await mouse.downAt(10, 10);
+    await mouse.move(30, 30);
+    await mouse.move(60, 60);
+    await mouse.up();
+    const dragTypes = commands
+      .filter(({ method }) => method === 'Input.dispatchDragEvent')
+      .map(({ params }) => ({ type: params.type, x: params.x, y: params.y }));
+    expect(dragTypes).toEqual([
+      { type: 'dragEnter', x: 30, y: 30 },
+      { type: 'dragOver', x: 60, y: 60 },
+      { type: 'drop', x: 60, y: 60 },
+    ]);
+  });
 });
 
 /** Installs the serialized script with a deterministic native time source, isolated from the runner. */

@@ -836,7 +836,9 @@ async function pointerDrag(
       // Chromium coalesces consecutive moves. The app must see motion before release, and the first move can start an HTML drag.
       await budget.send(() => mouse.move(middle.x, middle.y, gesture(budget)));
       const to = confirmTarget === undefined ? initial : whole(await confirmTarget());
-      await budget.send(() => Promise.all([mouse.move(to.x, to.y, gesture(budget)), release()]));
+      // Complete the final move (and its `dragover` handler during an HTML drag) before releasing so `drop` sees the updated drop effect.
+      await budget.send(() => mouse.move(to.x, to.y, gesture(budget)));
+      await budget.send(() => release());
       return;
     }
     const to = initial;
