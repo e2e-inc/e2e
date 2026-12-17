@@ -320,6 +320,22 @@ describe('scrolling through the engine', () => {
     expect(await shown.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(144);
   });
 
+  it.each([['visible clip', 0], ['clip', 62]] as const)('centers an overflowing list only if the wrapper clips it (%s)', async (overflow, outerTop) => {
+    const shown = await testPage(handle);
+    await shown.setContent(`<!doctype html><div id="outer" style="height:480px;overflow:auto">
+      <div style="height:170px"></div>
+      <div style="width:200px;height:240px;border:12px solid;overflow:${overflow}">
+        <div id="list" style="width:260px;height:240px;overflow:auto">${ROWS}</div>
+      </div>
+      <div style="height:400px"></div>
+    </div>`);
+    const [list] = await handle.locate(selectorNode('#list'), operation());
+    await handle.perform(list!.ref, { kind: 'swipe', direction: 'down', momentum: 'slow' }, operation());
+    // Centering moves the pane by 170 + 12 + 120 - 240 pixels, including the wrapper's border.
+    expect(await shown.evaluate(() => document.getElementById('outer')!.scrollTop)).toBe(outerTop);
+    expect(await shown.evaluate(() => document.getElementById('list')!.scrollTop)).toBe(180);
+  });
+
   it.each(['screen', 'locator'] as const)('keeps the reason an endless feed ran out of budget on the %s form', async (form) => {
     await handle.navigate({ url: `${origin}/` }, operation(10_000));
     const { root } = await handle.observe({}, operation(10_000));

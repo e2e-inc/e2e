@@ -2,4 +2,4 @@
 '@e2e-dev/web': patch
 ---
 
-Read fewer element dimensions and positions when Chromium checks whether a scroll target is in view.
+Update `agent.act` to reduce the time spent checking whether a scroll target is in view during Chromium swipes.
