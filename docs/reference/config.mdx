@@ -63,7 +63,8 @@ export default defineConfig({
   target. A service with [`autoStart: false`](#services) may be `undefined`
   unless the target lists it in [`needs`](#needs). In a [`tools`](#tools)
   function, it's always defined only when every target lists it.
-- A `needs` list can only name services that `services` defines.
+- Each key of a target's `needs` must be the name of a service that
+  `services` defines, with that service as its value.
 - Every rule below is enforced when the runner resolves the config, not when
   `defineConfig` is called.
 
@@ -492,7 +493,7 @@ targets: [
 | [`name`](#name) | `string` | the platform |
 | [`engine`](#engine) | `Engine` | required |
 | [`app`](#the-app-under-test) | `TargetApp` | - |
-| [`needs`](#needs) | `readonly string[]` | `[]` |
+| [`needs`](#needs) | `ServiceNeeds` | `{}` |
 | [`trace`](#trace) | `RecordingMode` | the config's `trace` |
 | [`video`](#video) | `RecordingMode` | the config's `video` |
 | [`fullyParallel`](#fullyparallel) | `boolean` | the config's |
@@ -530,31 +531,36 @@ Each target uses the platform its engine declares.
 
 #### `needs`
 
-Names of [`services`](#services) from your config that this target uses. A
-service with `autoStart: false` starts only when at least one target running
-tests lists it here.
+The [`services`](#services) this target uses, keyed by the names they have in
+`services`. A service with `autoStart: false` starts only when at least one
+target running tests needs it.
 
 ```ts
 targets: [
-  { name: 'shop', engine: web(), needs: ['payments'], app: { url: 'http://localhost:3000' } },
+  { name: 'shop', engine: web(), needs: { payments }, app: { url: 'http://localhost:3000' } },
   { name: 'blog', engine: web(), app: { url: 'http://localhost:3001' } },
 ],
 ```
 
+- Each value must be the same object that `services` has under that key.
+  Services are matched by object identity, so a copy like `{ ...payments }`
+  doesn't match.
 - Only targets that list an `autoStart: false` service in `needs` receive its
   value. On other targets, tests, `env` functions, and tool functions see
-  `undefined`, even if another target started the service in the same run.
+  `undefined`, even if another target or service started it in the same run.
+  That includes the services a listed service needs: list them too to use
+  them.
 - Listing a service with the default `autoStart: true` is allowed and has no
   runtime effect.
 - If a target is excluded by `--target` or has no tests to run, e2e doesn't
   start its `needs` services for it.
-- A list spread in on a condition with `as const`, such as
-  `...(enabled ? { needs: ['payments'] as const } : {})`, still types the
-  service as defined in that target's `env` and tool functions.
+- A `needs` object spread in on a condition, such as
+  `...(enabled ? { needs: { payments } } : {})`, still types the service as
+  defined in that target's `env` and tool functions.
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | At config load, `needs` isn't an array, contains an empty string or duplicate names, or references a service that isn't defined in `services` or is set to `undefined`. |
+| `INVALID_CONFIG` | At config load, `needs` isn't an object, a key isn't the name its service has in `services`, or a value isn't a service in `services`, such as a copy of one or an entry set to `undefined`. |
 
 ### The app under test
 
@@ -1610,8 +1616,8 @@ takes too long (see [`ServiceStartContext`](#service)).
 On a service, `startupTimeout` and `shutdownTimeout` are the time limits in
 milliseconds for starting (default 60000) and stopping (default 10000).
 
-Set `autoStart: false` to start a service only for targets that list it in
-[`needs`](#needs), and to expose its value only to those targets.
+Set `autoStart: false` to start a service only for targets or services that
+list it in `needs`, and to expose its value only to the targets that list it.
 By default, `autoStart` is `true` and the service starts for every target.
 
 ```ts
@@ -1625,54 +1631,39 @@ const payments = defineService({
 
 Service lifecycle:
 
-- `e2e run` and `e2e explore`: services start in key order before any app
-  commands and stop in reverse order after the app commands stop. Services
-  with `autoStart: false` start only when at least one target running tests
-  lists them in `needs`.
+- `e2e run` and `e2e explore`: services start one at a time in key order,
+  each after the services in its `needs`, before any app commands. They stop
+  in reverse order after the app commands stop. Services with
+  `autoStart: false` start only when at least one target running tests, or a
+  service that starts, lists them in `needs`.
 - `e2e mcp`: a service starts when the first session on a config file opens
-  for a target that uses it, and stops when the last session using it closes.
+  for a target that uses it, directly or through another service's `needs`.
+  It stops when the last session using it closes and every service that
+  needs it has stopped.
 
 If a service fails to start, any services already started are stopped. An
 entry set to `undefined` starts nothing, and its value in tests is
 `undefined`.
 
-An entry can also be a function that takes `{ services }` and returns a
-service. e2e calls it right before the service starts, after every service
-listed earlier has yielded:
+A service lists the services it uses in `needs`, keyed by the names they have
+in `services`. `start` receives their values in `services`:
 
 ```ts
-interface Services extends Partial<ServiceValues<typeof services>> {}
-
-const services = {
-  inbox,
-  seed: ({ services }) =>
-    defineService({
-      async *start() {
-        yield { inboxUrl: services.inbox?.url };
-      },
-    }),
-} satisfies ServiceFactories<Services>;
+const seed = defineService({
+  needs: { inbox },
+  async *start({ services }) {
+    yield { inboxUrl: services.inbox.url };
+  },
+});
 ```
 
 - `services` contains the same copies tests get. Yielded functions become async
   functions that run in the runner process.
-- A service that didn't start because `autoStart` is `false` reads as
-  `undefined`.
-- e2e calls the function to check `autoStart` even when a service has
-  `autoStart: false` and no target needs it. `start` doesn't run in that case.
-- In `e2e mcp`, each session calls the function with the services available to
-  it, but `start` runs once. Later sessions join the running service instead of
-  starting a new instance. A shared service created by a function keeps running
-  after the services it read stop, so calls it makes to them reach a stopped
-  service.
-- Listing a service in `needs` doesn't start the services its function reads.
-  Add those services to `needs`, or leave them with `autoStart: true`.
-- In each function, `services` is typed as `Services`, with every entry
-  possibly `undefined`. `Services` must be an `interface`. Function entries
-  that read `services` need `satisfies ServiceFactories<Services>`. Every
-  property on `Services` is optional, so don't use it to type the
-  [`services` fixture](/reference/test#services). Tests typed through
-  `defineConfig` aren't affected.
+- Each value must be the same object that `services` has under that key, as
+  in a target's [`needs`](#needs).
+- The services in `needs` start before the service, even with
+  `autoStart: false`, and are never `undefined` in `start`. They stop after
+  it, so its stop code can still call them.
 
 One instance of each service is shared across all workers. The values are
 available in tests through the [`services` fixture](/reference/test#services),
@@ -1681,7 +1672,7 @@ in the argument to an [`env` function](#command) on `app.command`, and in a
 
 | Throws | When |
 | --- | --- |
-| `INVALID_CONFIG` | At config load, `services` isn't a plain object, an entry isn't a function or a plain object with a `start` function, an entry has an unknown key, or `autoStart` isn't a boolean. A function entry doesn't return a service or reads a service that isn't listed before it. |
+| `INVALID_CONFIG` | At config load, `services` isn't a plain object, an entry isn't a plain object with a `start` function, an entry has an unknown key, or `autoStart` isn't a boolean. `needs` isn't an object or has a service that `services` doesn't have under that key, one service is registered under two names, or services need each other in a cycle. |
 | `SERVICE_START_FAILED` | `start` throws, finishes without yielding, isn't an async generator, or doesn't yield within its `startupTimeout`. |
 | `INVALID_SERVICE_VALUE` | The yielded value isn't a plain object, contains a value that can't be copied, like a custom class instance, or contains a function inside a map or a set. See [What a service can yield](/services#what-a-service-can-yield). |
 | `SERVICE_STOP_FAILED` | The code after `yield` throws, yields a second time, or doesn't finish within the service's `shutdownTimeout`. |
@@ -2154,7 +2145,7 @@ export interface Target<Services = Readonly<Record<string, unknown>>> {
   name?: string;
   engine: Engine;
   app?: TargetApp<Services>;
-  needs?: readonly string[];
+  needs?: ServiceNeeds;
   trace?: RecordingMode;
   video?: RecordingMode;
   fullyParallel?: boolean;
@@ -2182,36 +2173,35 @@ export interface CommandConfig<Services = Readonly<Record<string, unknown>>> {
 ### `Service`
 
 ```ts
-export type Service<Value extends object = object, AutoStart extends boolean = true> = {
+export type Service<Value extends object = object, AutoStart extends boolean = true, Needs extends ServiceNeeds = {}> = {
   autoStart?: AutoStart;
+  needs?: Needs;
   startupTimeout?: number;
   shutdownTimeout?: number;
-  start(context: ServiceStartContext): AsyncGenerator<Value, void, undefined>;
+  start(context: ServiceStartContext<Needs>): AsyncGenerator<Value, void, undefined>;
 };
 
-export type ServiceStartContext = {
+export type ServiceStartContext<Needs = {}> = {
   readonly signal: AbortSignal;
+  readonly services: ServiceValues<Needs, Needs>;
 };
 
-export type ServiceMap = Readonly<
-  Record<string, Service<object, boolean> | undefined | ((context: { readonly services: never }) => Service<object, boolean>)>
->;
+export type ServiceMap = Readonly<Record<string, Service<object, boolean> | undefined>>;
 
-export type ServiceFactories<Services> = {
-  readonly [name: string]: Service<object, boolean> | undefined | ((context: { readonly services: Services }) => void);
-};
+export type ServiceNeeds = Readonly<Record<string, Service<object, boolean>>>;
 
 // Simplified
-export function defineService<Value extends object, AutoStart extends boolean = true>(
-  service: Service<Value, AutoStart> & {
-    start(context: ServiceStartContext): AsyncGenerator<CopyableServiceValue<Value>, void, undefined>;
+export function defineService<Value extends object, AutoStart extends boolean = true, Needs extends ServiceNeeds = {}>(
+  service: Service<Value, AutoStart, Needs> & {
+    start(context: ServiceStartContext<Needs>): AsyncGenerator<CopyableServiceValue<Value>, void, undefined>;
   },
-): Service<Value, AutoStart>;
+): Service<Value, AutoStart, Needs>;
 ```
 
 | Field | Description |
 | --- | --- |
 | `ServiceStartContext.signal` | Aborts when startup is cancelled or the service doesn't yield within `startupTimeout`, when the code after `yield` doesn't finish within `shutdownTimeout`, and when Ctrl+C is pressed a second time in `e2e run` or `e2e explore`, during the tests or while services are stopping. |
+| `ServiceStartContext.services` | The values of the services in `needs`, keyed by name, as tests get them. |
 
 `defineService` returns the service unchanged. Each function on a yielded
 value becomes an async function in tests and `env` functions

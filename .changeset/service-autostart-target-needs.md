@@ -15,7 +15,7 @@ const payments = defineService({
 export default defineConfig({
   services: { payments },
   targets: [
-    { name: 'shop', engine: web(), needs: ['payments'], app: { url: 'http://localhost:3000' } },
+    { name: 'shop', engine: web(), needs: { payments }, app: { url: 'http://localhost:3000' } },
     { name: 'blog', engine: web(), app: { url: 'http://localhost:3001' } },
   ],
 });

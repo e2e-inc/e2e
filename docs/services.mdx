@@ -109,7 +109,8 @@ export default defineConfig({
 });
 ```
 
-Services start in the order of their keys in `services` and stop in reverse
+Services start in the order of their keys in `services`, each after the
+services it [needs](#use-a-service-in-another-service), and stop in reverse
 order.
 
 The `env` function is called after services start and before any app commands
@@ -170,7 +171,7 @@ reads only the emails sent to it.
 ## Start a service for some targets
 
 If only some targets use a service, set `autoStart: false` on the service and
-list its name in those targets' [`needs`](/reference/config#needs):
+add it to those targets' [`needs`](/reference/config#needs):
 
 ```ts title="e2e.config.ts"
 import { defineConfig, defineService } from 'e2e';
@@ -192,7 +193,7 @@ const payments = defineService({
 export default defineConfig({
   services: { email, payments },
   targets: [
-    { name: 'shop', engine: web(), needs: ['payments'], app: { url: 'http://localhost:3000' } },
+    { name: 'shop', engine: web(), needs: { payments }, app: { url: 'http://localhost:3000' } },
     { name: 'blog', engine: web(), app: { url: 'http://localhost:3001' } },
   ],
 });
@@ -221,48 +222,49 @@ test('charges the card', { targets: ['shop'] }, async ({ screen, services }) => 
 
 ## Use a service in another service
 
-If a service uses services listed before it, write its entry as a function that
-takes `{ services }` and returns the service. e2e calls it after the earlier
-services have yielded:
+If a service uses other services, list them in its `needs`. e2e starts them
+first, even with `autoStart: false`, stops them after it, and passes their
+values to `start` in `services`:
 
 ```ts title="e2e.config.ts"
-import { defineConfig, defineService, type ServiceFactories, type ServiceValues } from 'e2e';
+import { defineConfig, defineService } from 'e2e';
 import { web } from '@e2e-dev/web';
 import { startBackend } from './services/backend.ts';
 
-interface Services extends Partial<ServiceValues<typeof services>> {}
+const backend = defineService({
+  autoStart: false,
 
-const services = {
-  backend: defineService({
-    async *start({ signal }) {
-      const server = await startBackend({ signal });
+  async *start({ signal }) {
+    const server = await startBackend({ signal });
 
-      yield { url: server.url, createUser: (name: string) => server.createUser(name) };
+    yield { url: server.url, createUser: (name: string) => server.createUser(name) };
 
-      await server.close();
-    },
-  }),
+    await server.close();
+  },
+});
 
-  seed: ({ services }) =>
-    defineService({
-      async *start() {
-        yield { user: await services.backend?.createUser('ada') };
-      },
-    }),
-} satisfies ServiceFactories<Services>;
+const seed = defineService({
+  needs: { backend },
+  autoStart: false,
+
+  async *start({ services }) {
+    yield { user: await services.backend.createUser('ada') };
+  },
+});
 
 export default defineConfig({
-  services,
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  services: { backend, seed },
+  targets: [{ name: 'shop', engine: web(), needs: { seed }, app: { url: 'http://localhost:3000' } }],
 });
 ```
 
 You get the same copies here as in tests, so `createUser` is an async function.
-Declare `Services` as an interface and check the object with
-`satisfies ServiceFactories<Services>` so `services` is typed in each function.
-Every entry is typed as possibly `undefined`. See
-[`services`](/reference/config#services) for the rules on which services a
-function can read.
+Each key in `needs` is the name the service has in `services`, and its value
+is the same object.
+
+A target sees the services it lists in `needs` and the ones that start on their
+own. Here, `shop` tests read `services.seed`, but `services.backend` is
+`undefined` because `shop` doesn't list it.
 
 ## Use a service in agent tools
 
@@ -333,8 +335,9 @@ The [error reference](/reference/errors#runner-codes) lists the failure codes:
 it that uses the service opens, and stops it when the last of those sessions
 closes. All sessions on that file share them.
 A service with `autoStart: false` starts when the first session opens for a
-target that lists it in `needs`, and stops when the last session using it
-closes.
+target that needs it, and stops when the last session using it closes. A
+service that another service needs keeps running until every service that
+needs it has stopped.
 If you edit the config while sessions on it are open, the running services
 don't change. A new session joins a running service as it is, and your changes
 to it apply after the last session using it closes and a new one opens.

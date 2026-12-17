@@ -2,22 +2,24 @@
 'e2e': patch
 ---
 
-Add function entries to `services` that can read services listed before them, and export `ServiceFactories` to type the `services` argument.
+Add `needs` to `defineService` so a service can start and use other services.
 
 ```ts
-interface Services extends Partial<ServiceValues<typeof services>> {}
+const seed = defineService({
+  needs: { backend },
+  autoStart: false,
 
-const services = {
-  backend,
-  seed: ({ services }) =>
-    defineService({
-      async *start() {
-        yield { user: await services.backend?.createUser('ada') };
-      },
-    }),
-} satisfies ServiceFactories<Services>;
+  async *start({ services }) {
+    yield { user: await services.backend.createUser('ada') };
+  },
+});
 
-export default defineConfig({ services, targets: [{ engine: web() }] });
+export default defineConfig({
+  services: { backend, seed },
+  targets: [{ name: 'shop', engine: web(), needs: { seed } }],
+});
 ```
+
+A service starts after the services in its `needs`, even ones with `autoStart: false`, and stops before them. Its `start` gets their values as tests do. Each key in `needs` is the name the service has in `services`, and its value is that same object.
 
 See [Use a service in another service](https://e2e.com/docs/services#use-a-service-in-another-service).
