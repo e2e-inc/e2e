@@ -236,7 +236,12 @@ export class Recorder {
     const logRead = receiver !== undefined && isLogStream(receiver);
     let returned: unknown;
     try {
-      returned = Reflect.apply(method as (...values: unknown[]) => unknown, receiver, args.map((arg, index) => this.real(arg, 0, requestOptions(index))));
+      const values = args.map((arg, index) => {
+        // A bound trigger looks like a native function, but it still belongs to this command.
+        if (text === 'context.waitForScreen' && index === 0 && typeof arg === 'function') return this.handler(arg);
+        return this.real(arg, 0, requestOptions(index));
+      });
+      returned = Reflect.apply(method as (...values: unknown[]) => unknown, receiver, values);
     } catch (cause) {
       if (recording) this.slots.push({ source: `${called};`, error: classifyError(cause) });
       throw cause;

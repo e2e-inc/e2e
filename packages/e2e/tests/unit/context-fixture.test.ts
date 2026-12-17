@@ -484,7 +484,7 @@ describe('context.waitForScreen', () => {
       expect(trigger).not.toHaveBeenCalled();
       expect(await context.screens()).toHaveLength(1);
     } else {
-      expect(await (await wait).title()).toBe('Popup');
+      await expect(wait.then((popup) => popup.title())).resolves.toBe('Popup');
       expect(trigger).toHaveBeenCalledOnce();
     }
     expect(vi.getTimerCount()).toBe(0);

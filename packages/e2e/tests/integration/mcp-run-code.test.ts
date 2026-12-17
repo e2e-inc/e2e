@@ -285,7 +285,7 @@ return (await screen.reload()) === undefined;`);
     expect(result.text).toContain('await screen.reload();\n');
   });
 
-  it('keeps an expired screen trigger from navigating after the next command', async () => {
+  it.each(['trigger', 'trigger.bind(null)'])('keeps an expired screen trigger from navigating after the next command with %s', async (callback) => {
     const failed = await runCode(`const resume = Promise.withResolvers();
 const finished = Promise.withResolvers();
 const fallback = setTimeout(resume.resolve, 2_000);
@@ -294,10 +294,11 @@ globalThis.resumeScreenTrigger = () => {
   resume.resolve();
   return finished.promise;
 };
-await context.waitForScreen(async () => {
+async function trigger() {
   await resume.promise;
   try { await screen.navigate('/'); } finally { finished.resolve(); }
-}, { timeout: 250 });`);
+}
+await context.waitForScreen(${callback}, { timeout: 250 });`);
     expect(failed.isError, failed.text).toBe(true);
     const next = await runCode("await screen.navigate('/echo');");
     expect(next.isError, next.text).toBe(false);
