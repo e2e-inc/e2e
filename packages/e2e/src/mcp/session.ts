@@ -14,14 +14,15 @@
 
 import { z } from 'zod';
 import { loadAiSdkIfInstalled } from '@e2e-dev/core/lib/agent/ai-sdk';
+import type { Engine, EngineDiscoveredApp } from '@e2e-dev/core/lib/engine/index';
 import { openInteractiveSession } from '../agent/interactive-session.ts';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
 import { isAgentError } from '@e2e-dev/core/lib/agent/error';
-import { classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import { classifyError, ConfigurationError, E2EError, errorMessage, InfrastructureError, translateEngineError } from '@e2e-dev/core/lib/internal/errors';
 import { openInitialApp } from '@e2e-dev/core/lib/run/app';
 import { resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
-import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
+import { abortError, cancelledError, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { hasResidualSensitiveUrl, navigationLabel, redactUrlsInText } from '@e2e-dev/core/lib/internal/urls';
 import { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
 import { allocateTargetPorts } from '../run/app-ports.ts';
@@ -57,6 +58,21 @@ const CLOSE_GRACE_MS = 60 * 1000;
 const SESSION_ARGUMENT = 'Session ID from open_session; optional while one session is open';
 /** Where an agent reads how to write a test, said in the server's instructions and every session's opening. */
 export const READ_WRITING_GUIDE = 'Before you write or edit a test, read the e2e skill: the resource e2e://guide, or .agents/skills/e2e/SKILL.md.';
+
+/** Schema shared by `open_session` and `list_apps` for naming an engine package or factory call. */
+const ENGINE_REF_SCHEMA = z.union([
+  z.string().min(1),
+  z
+    .object({
+      package: z.string().min(1).describe('The package, with a subpath when the factory lives on one: @e2e-dev/testmu/web'),
+      export: z.string().min(1).optional().describe('The export to call; default: the default export'),
+      options: z
+        .record(z.string(), z.unknown())
+        .optional()
+        .describe('What the factory is called with, as in an e2e.config.ts'),
+    })
+    .strict(),
+]);
 
 interface LiveSession {
   readonly id: string;
@@ -113,6 +129,15 @@ export interface OpenSessionOptions {
   readonly app?: EngineSession['app'];
 }
 
+export interface ListAppsOptions {
+  /** The engine to query: a package name or a factory call (`FactoryRef`). */
+  readonly engine: string | FactoryRef;
+  /** Optional case-insensitive substring filter across app name, host-locale display name, bundle file name, and bundle ID. */
+  readonly query?: string | undefined;
+  /** When true, return only currently running apps. */
+  readonly runningOnly?: boolean | undefined;
+}
+
 /** Where a session's config comes from: the project's file, or the engine package the call names. */
 type ConfigSource = { readonly file: string } | { readonly engine: EngineSession };
 
@@ -132,6 +157,8 @@ export interface SessionHostOptions {
   readonly loadConfig: (configPath: string, graph: string) => Promise<LoadedConfig>;
   /** Builds the config of a session opened with `engine`; throws where the project has a config file. */
   readonly loadEngineConfig: (session: EngineSession) => Promise<ResolvedRunConfig>;
+  /** Loads an engine directly for read-only discovery such as `list_apps`. */
+  readonly loadEngine?: ((ref: FactoryRef) => Promise<Engine>) | undefined;
   /** Holds what the process prints while `load` evaluates a config and registers its secrets; by default nothing is held. */
   readonly withholdOutput?: (<T>(load: () => Promise<T>) => Promise<T>) | undefined;
   readonly env: NodeJS.ProcessEnv;
@@ -176,9 +203,9 @@ export class SessionHost {
     return this.options.maxSessions ?? SESSION_BOUNDS.default;
   }
 
-  /** The server's tools: the same four whatever the project, the config, or the target, each redacting what it returns. */
+  /** The server's tools: the same five whatever the project, the config, or the target, each redacting what it returns. */
   toolSpecs(): readonly McpToolSpec[] {
-    return [this.openSpec(), this.catalogSpec(), this.callSpec(), this.closeSpec()].map(redacting);
+    return [this.openSpec(), this.listAppsSpec(), this.catalogSpec(), this.callSpec(), this.closeSpec()].map(redacting);
   }
 
   /** Logs a line for the operator and the client, redacted with every secret value the process knows. */
@@ -208,6 +235,35 @@ export class SessionHost {
       this.options.onSessionEnd?.(usage.openFailed(classifyError(cause).code));
       throw cause;
     });
+  }
+
+  /** Lists installed or running apps reported by an engine's read-only `listApps` hook. */
+  async listApps(options: ListAppsOptions, signal?: AbortSignal): Promise<string> {
+    const loader = this.options.loadEngine;
+    if (loader === undefined) {
+      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', 'list_apps is not configured on this server');
+    }
+    const effectiveSignal = signal === undefined ? this.shutdown.signal : AbortSignal.any([this.shutdown.signal, signal]);
+    if (effectiveSignal.aborted) {
+      throw abortError(effectiveSignal, cancelledError);
+    }
+    const ref: FactoryRef = typeof options.engine === 'string' ? { package: options.engine } : options.engine;
+    const withhold = this.options.withholdOutput ?? ((load) => load());
+    const engine = await withAbort(withhold(() => loader(ref)), effectiveSignal, cancelledError);
+    if (effectiveSignal.aborted) {
+      throw abortError(effectiveSignal, cancelledError);
+    }
+    if (engine.listApps === undefined) {
+      throw new ConfigurationError('UNSUPPORTED_CAPABILITY', `engine "${engine.name}" (${ref.package}) does not support listing apps`);
+    }
+    let rawApps: unknown;
+    try {
+      rawApps = await engine.listApps({ signal: effectiveSignal });
+    } catch (cause) {
+      throw translateEngineError(cause);
+    }
+    const apps = validateDiscoveredApps(engine.name, rawApps);
+    return formatDiscoveredApps(engine.name, ref, apps, options.query, options.runningOnly === true);
   }
 
   /** Closes one session, the only one when `session` is omitted, and returns what happened; a session already closing returns that close. */
@@ -772,20 +828,7 @@ export class SessionHost {
           .min(1)
           .optional()
           .describe('One test to run first, named as npx e2e run takes it: tests/checkout.e2e.ts:12 (the line of its test( call, not a failing line inside it), or a file or name that selects one test. afterEach hooks and fixture teardown run at close_session. To rerun an edited test, close_session and open_session with test again'),
-        engine: z
-          .union([
-            z.string().min(1),
-            z
-              .object({
-                package: z.string().min(1).describe('The package, with a subpath when the factory lives on one: @e2e-dev/testmu/web'),
-                export: z.string().min(1).optional().describe('The export to call; default: the default export'),
-                options: z
-                  .record(z.string(), z.unknown())
-                  .optional()
-                  .describe('What the factory is called with, as in an e2e.config.ts'),
-              })
-              .strict(),
-          ])
+        engine: ENGINE_REF_SCHEMA
           .optional()
           .describe(
             'Only where the project has no config file: the engine to open on. A package name calls its default export with no options: "@e2e-dev/web". An object passes options, and an option of this same shape is called first and replaced by its result, which is how an engine gets a device or browser provider: {package: "@e2e-dev/mobile", options: {platform: "ios", device: {package: "@e2e-dev/limrun", export: "limrun", options: {region: "eu"}}}}. Excludes target, config, and test',
@@ -804,6 +847,32 @@ export class SessionHost {
       readOnly: false,
       openWorld: true,
       call: async (args, extra) => textResult(await this.open(args, extra.signal)),
+    });
+  }
+
+  private listAppsSpec(): McpToolSpec {
+    return defineMcpTool({
+      name: 'list_apps',
+      description:
+        'List installed and currently running apps that an engine can drive, with their display names, localized names, bundle IDs, and running status. Loads the named engine without opening a session or launching any app.',
+      inputSchema: z.object({
+        engine: ENGINE_REF_SCHEMA.describe(
+          'The engine package to query, e.g. "@e2e-dev/desktop", or a factory call {package, export?, options?}',
+        ),
+        query: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Optional case-insensitive substring filter matched against app name, host-locale display name, bundle file name, and bundle ID (other locales are matched at launch resolution, not by query)'),
+        runningOnly: z
+          .boolean()
+          .optional()
+          .describe('When true, list only currently running apps'),
+      }).strict(),
+      // Loads caller-named packages and invokes factory exports before inspecting the returned engine, so it shares open_session's approval boundary.
+      readOnly: false,
+      openWorld: true,
+      call: async (args, extra) => textResult(await this.listApps(args, extra.signal)),
     });
   }
 
@@ -855,6 +924,114 @@ export class SessionHost {
       call: async (args) => textResult(await this.close('closed by the agent', args.session)),
     });
   }
+}
+
+/** Validates the untyped result of a third-party engine's `listApps` hook at the runner boundary. */
+function validateDiscoveredApps(engineName: string, value: unknown): readonly EngineDiscoveredApp[] {
+  if (!Array.isArray(value)) {
+    throw new InfrastructureError('ENGINE_FAILURE', `engine "${engineName}" listApps() must return an array of discovered apps`);
+  }
+  return value.map((item: unknown, index: number) => {
+    if (typeof item !== 'object' || item === null) {
+      throw new InfrastructureError('ENGINE_FAILURE', `engine "${engineName}" listApps()[${index}] must be an object`);
+    }
+    const { bundleId, name, localizedName, appPath, running } = item as Record<string, unknown>;
+    if (typeof bundleId !== 'string' || bundleId === '') {
+      throw new InfrastructureError('ENGINE_FAILURE', `engine "${engineName}" listApps()[${index}].bundleId must be a non-empty string`);
+    }
+    if (typeof name !== 'string' || name === '') {
+      throw new InfrastructureError('ENGINE_FAILURE', `engine "${engineName}" listApps()[${index}].name must be a non-empty string`);
+    }
+    if (typeof running !== 'boolean') {
+      throw new InfrastructureError('ENGINE_FAILURE', `engine "${engineName}" listApps()[${index}].running must be a boolean`);
+    }
+    if (localizedName !== undefined && typeof localizedName !== 'string') {
+      throw new InfrastructureError('ENGINE_FAILURE', `engine "${engineName}" listApps()[${index}].localizedName must be a string when present`);
+    }
+    if (appPath !== undefined && typeof appPath !== 'string') {
+      throw new InfrastructureError('ENGINE_FAILURE', `engine "${engineName}" listApps()[${index}].appPath must be a string when present`);
+    }
+    return {
+      bundleId,
+      name,
+      ...(localizedName === undefined ? {} : { localizedName }),
+      ...(appPath === undefined ? {} : { appPath }),
+      running,
+    };
+  });
+}
+
+/** Normalizes an app name or query with NFC, Unicode whitespace folding (e.g. U+00A0), and Unicode case folding (`ß` -> `ss`, `ς` -> `σ`). */
+function normalizeAppSearchKey(text: string): string {
+  return text
+    .normalize('NFC')
+    .trim()
+    .replace(/\s+/gu, ' ')
+    .toLowerCase()
+    .replaceAll('ß', 'ss')
+    .replaceAll('ς', 'σ');
+}
+
+/** Extracts the bundle or executable filename stem from `appPath` (for example `/Applications/Visual Studio Code.app` -> `Visual Studio Code`). */
+function appPathStem(appPath: string | undefined): string | undefined {
+  if (appPath === undefined || appPath.trim() === '') return undefined;
+  const trimmed = appPath.replace(/[/\\]+$/u, '');
+  const base = trimmed.slice(Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\')) + 1);
+  const stem = base.replace(/\.(?:app|exe)$/iu, '').trim();
+  return stem === '' ? undefined : stem;
+}
+
+/** Formats discovered apps for the `list_apps` MCP tool, filtering by NFC whitespace- and case-folded substring and running state. */
+function formatDiscoveredApps(
+  engineName: string,
+  ref: FactoryRef,
+  apps: readonly EngineDiscoveredApp[],
+  query: string | undefined,
+  runningOnly: boolean,
+): string {
+  const trimmedQuery = query?.normalize('NFC').trim();
+  const needle = trimmedQuery !== undefined && trimmedQuery !== '' ? normalizeAppSearchKey(trimmedQuery) : undefined;
+  const filtered = apps.filter((app) => {
+    if (runningOnly && !app.running) return false;
+    if (needle === undefined) return true;
+    return [app.name, app.localizedName, appPathStem(app.appPath), app.bundleId].some(
+      (field) => field !== undefined && normalizeAppSearchKey(field).includes(needle),
+    );
+  });
+  if (filtered.length === 0) {
+    const scope = runningOnly ? 'running apps' : 'apps';
+    const filter = needle === undefined ? '' : ` matching ${JSON.stringify(trimmedQuery)}`;
+    return `No ${scope}${filter} found on engine "${engineName}".`;
+  }
+  const runningCount = filtered.filter((app) => app.running).length;
+  const noun = filtered.length === 1 ? 'app' : 'apps';
+  const filterParts = [
+    ...(runningOnly ? ['running only'] : []),
+    ...(needle === undefined ? [] : [`matching ${JSON.stringify(trimmedQuery)}`]),
+  ];
+  const filterClause = filterParts.length === 0 ? '' : ` (${filterParts.join(', ')})`;
+  const runningClause = runningOnly ? '' : `, ${runningCount} running`;
+  const attachHint =
+    ref.export === undefined && ref.options === undefined
+      ? `pass engine: {package: ${JSON.stringify(ref.package)}, options: {attach: true}}`
+      : 'reuse this engine reference with attach: true merged into its options';
+  const header = `${filtered.length} ${noun} on ${engineName}${filterClause}${runningClause}. Pass app: {bundleId: "<id>"} to open_session (or set app.bundleId in e2e.config.ts); for a [running] app on engines that support attaching, ${attachHint}:`;
+  const lines = filtered.map((app) => {
+    const display = formatAppDisplay(app);
+    const status = app.running ? ' [running]' : '';
+    return `- ${display} (${app.bundleId})${status}`;
+  });
+  return [header, ...lines].join('\n');
+}
+
+/** Formats one app's label, showing its localized name alongside its canonical name when they differ. */
+function formatAppDisplay(app: EngineDiscoveredApp): string {
+  const name = app.name.normalize('NFC');
+  const localized = app.localizedName?.normalize('NFC').trim();
+  if (localized === undefined || localized === '' || normalizeAppSearchKey(localized) === normalizeAppSearchKey(name)) {
+    return name;
+  }
+  return `${localized} / ${name}`;
 }
 
 /** Selects the named target, or the only one the config declares. */
