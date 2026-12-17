@@ -770,10 +770,13 @@ describe('SessionHost', { timeout: 60_000 }, () => {
   });
 
   it('waits for the engine to release a tab opened after its run_code trigger was cancelled', async () => {
-    const fake = createFakeEngine({ screens: { open: true } });
+    const events: string[] = [];
+    const fake = createFakeEngine({
+      screens: { open: true },
+      observe: () => { events.push('observed'); },
+    });
     const windows = fake.screens!;
     const hooksFor = windows.hooksFor;
-    const events: string[] = [];
     windows.hooksFor = (handle) => {
       const hooks = hooksFor(handle);
       return {
@@ -797,11 +800,13 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     };
     const coded = host(() => fake);
     const id = sessionId(await coded.open({}));
+    events.length = 0;
     try {
       const code = 'await context.waitForScreen(async () => { await context.newScreen(); }, { timeout: 150 });';
       const result = await coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
       expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining('the trigger did not finish in time') })]);
-      expect(events).toEqual(['opened', 'closed']);
+      // The command must release the tab before it observes the screen for its reply.
+      expect(events.slice(0, 3)).toEqual(['opened', 'closed', 'observed']);
       expect(windows.list().map((window) => window.title)).toEqual(['Main']);
     } finally {
       await coded.close('done');
