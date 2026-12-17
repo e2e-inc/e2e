@@ -57,12 +57,8 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
     try { if (guests) for (const cause of await guests.settle('passed')) failure(cause); } catch (cause) { failure(cause); }
     try { if (automation) errors.push(...await automation.close()); } catch (cause) { failure(cause); }
     try { if (host) errors.push(...await host.close()); } catch (cause) { failure(cause); }
-    // The services this close frees, through the app command or the
-    // session, stop together once both have released them.
-    const flush = options.services?.pool.defer();
     try { await processes?.stop(failure); } catch (cause) { failure(cause); }
     try { await services.stop(failure); } catch (cause) { failure(cause); }
-    try { await flush?.(failure); } catch (cause) { failure(cause); }
     guests?.[Symbol.dispose]();
     releaseRegistry?.();
     return errors;
@@ -80,10 +76,16 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
     const shared = options.services;
     const seen = seenServices(config.services, target.needs);
     const cleanupFailed = (cause: unknown) => notice?.('service', `cleanup after a failed start: ${errorMessage(cause)}`, 'warning');
-    // Each hold is released once. The holds go back together, and the pool
-    // stops the services they free in reverse of the order they started.
+    // Holds are released in reverse of the order their services started,
+    // whichever session started each, as a run stops its services.
     const release = async (holds: PooledService[], onFailure: (cause: unknown) => void) => {
-      await Promise.all(holds.splice(0).map((held) => held.stop(onFailure).catch(onFailure)));
+      for (const held of holds.splice(0).toSorted((first, second) => second.order - first.order)) {
+        try {
+          await held.stop(onFailure);
+        } catch (cause) {
+          onFailure(cause);
+        }
+      }
     };
     // A service holds the services it needs, each through a hold of its
     // own, until it has stopped. So a needed service keeps running while
@@ -93,21 +95,15 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
         return Promise.resolve({ ...NO_SERVICES, order: 0 });
       }
 
-      const key = JSON.stringify([shared.file, service.name]);
-
-      return shared.pool.shared.acquire(
-        key,
+      return shared.pool.acquire(
+        JSON.stringify([shared.file, service.name]),
         async (scope) => {
           const needed: PooledService[] = [];
 
           try {
-            await shared.pool.stopped(key, scope);
-
             for (const need of config.services.filter(({ name }) => service.needs.includes(name))) {
               needed.push(await hold(need, scope));
             }
-
-            const order = shared.pool.nextOrder();
 
             // The `force` signal never aborts. The server handles one Ctrl+C or
             // SIGTERM and stops every session. A second signal ends the process,
@@ -120,20 +116,12 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
 
             return {
               ...started,
-              order,
-              // The services it needs are released as soon as it stops, so
-              // the pool stops the ones that frees in their turn. Waiting
-              // for them inside the stop would hold up the pool's queue.
-              stop: (onFailure) => {
-                let releasing = Promise.resolve();
-
-                return shared.pool.stop(key, order, async (report) => {
-                  try {
-                    await started.stop(report);
-                  } finally {
-                    releasing = release(needed, report);
-                  }
-                }, onFailure).then(() => releasing);
+              stop: async (onFailure) => {
+                try {
+                  await started.stop(onFailure);
+                } finally {
+                  await release(needed, onFailure);
+                }
               },
             };
           } catch (cause) {
