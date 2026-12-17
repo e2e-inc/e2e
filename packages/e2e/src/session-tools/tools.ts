@@ -80,7 +80,7 @@ export function errorResult(cause: unknown): McpToolResult {
  * testing agent, so the result keeps it; its lead (`tap #n9 failed:
  * LOCATOR_NOT_FOUND: …`) carries the code.
  */
-export function actionResult(name: string, result: McpToolResult): McpToolResult {
+function actionResult(name: string, result: McpToolResult): McpToolResult {
   const lead = result.content.find((part) => part.type === 'text');
   return lead !== undefined && isFailedResult(name, lead.text) ? { ...result, isError: true } : result;
 }
@@ -245,7 +245,8 @@ export async function invokeTool(
     abortSignal: extra.signal,
     context: undefined,
   };
-  return resultFromOutput(tool, await resolveOutput(await tool.execute(input, options)), input);
+  const result = await resultFromOutput(tool, await resolveOutput(await tool.execute(input, options)), input);
+  return GRAMMAR_TOOL_NAMES.has(name) ? actionResult(name, result) : result;
 }
 
 async function validateArgs(name: string, tool: ToolSet[string], args: Record<string, unknown>): Promise<unknown> {

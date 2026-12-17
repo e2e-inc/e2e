@@ -1,6 +1,9 @@
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { withTimeout } from '@e2e-dev/core/lib/internal/time';
 import { PollScope } from '../expect/poll-scope.ts';
+import { errorResult, type McpToolResult } from './tools.ts';
+
+type CleanupFailure = { readonly cause: unknown };
 
 /** A command may stop waiting for the driver before the driver releases the app. */
 function cleanupTimeout(): InfrastructureError {
@@ -24,9 +27,9 @@ class CommandTriggers extends PollScope {
   }
 
   /** Limit the wait for cleanup without forgetting operations that are still running. */
-  settle(timeoutMs: number): Promise<unknown> | undefined {
+  settle(timeoutMs: number): Promise<CleanupFailure | undefined> | undefined {
     if (!this.pending) return undefined;
-    return withTimeout(Promise.allSettled(this.actions), timeoutMs, cleanupTimeout);
+    return withTimeout(Promise.allSettled(this.actions), timeoutMs, cleanupTimeout).then(() => undefined, (cause: unknown) => ({ cause }));
   }
 }
 
@@ -40,18 +43,24 @@ export class SessionTriggers {
   }
 
   /** Check inside the session queue, including for calls queued before cleanup timed out. */
-  async run<T>(timeoutMs: number, call: () => Promise<T>): Promise<T> {
+  async run(timeoutMs: number, call: () => Promise<McpToolResult>): Promise<McpToolResult> {
     if (this.command?.pending) throw cleanupTimeout();
     const phase = new CommandTriggers('run_code');
     this.command = phase;
+    let result: McpToolResult;
+    let cleanup: CleanupFailure | undefined;
     try {
-      return await call();
+      result = await call();
     } finally {
       // run_code ends its scope before observing the screen. Other tools can also fire a route.
       if (!phase.over) {
         phase.close();
-        await phase.settle(timeoutMs);
+        cleanup = await phase.settle(timeoutMs);
       }
     }
+    if (cleanup === undefined) return result;
+    // A failed action already reported its error and counted it against the session.
+    if (result.isError !== true) throw cleanup.cause;
+    return { ...result, content: [...result.content, ...errorResult(cleanup.cause).content] };
   }
 }

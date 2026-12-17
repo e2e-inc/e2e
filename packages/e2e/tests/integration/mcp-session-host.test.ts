@@ -876,6 +876,55 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     }
   });
 
+  it.each([false, true])('counts navigation once when a saved route overruns cleanup (navigation failed: %s)', async (failed) => {
+    const release = gate();
+    let route: (() => Promise<void>) | undefined;
+    const fake = createFakeEngine({
+      screens: { open: true },
+      extend: () => () => ({ context: { route: (handler: () => Promise<void>) => { route = handler; } } }),
+      async onNavigate(url) {
+        if (!url.endsWith('/overrun')) return;
+        await route?.();
+        if (failed) throw new Error('navigation refused');
+      },
+    });
+    const windows = fake.screens!;
+    const hooksFor = windows.hooksFor;
+    windows.hooksFor = (handle) => {
+      const hooks = hooksFor(handle);
+      return {
+        ...hooks,
+        async open(call) {
+          const tab = await hooks.open!(call);
+          await release.promise;
+          return tab;
+        },
+      };
+    };
+    const summaries: McpSessionSummary[] = [];
+    const coded = host(() => fake, { cleanupTimeout: 100, onSessionEnd: (summary) => summaries.push(summary) });
+    const id = sessionId(await coded.open({}));
+    const extra = { signal: new AbortController().signal };
+    const fallback = setTimeout(release.open, 5_000);
+    try {
+      const code = `await context.route(async () => {
+  try { await context.waitForScreen(async () => { await context.newScreen(); }, { timeout: 200 }); }
+  catch (error) { if (error.code !== 'ACTION_FAILED') throw error; }
+});`;
+      const registered = await coded.call(id, 'run_code', { code }, extra);
+      expect(registered.isError).not.toBe(true);
+      const result = await coded.call(id, 'navigate', { url: '/overrun' }, extra);
+      expect(result.isError).toBe(true);
+      const cleanup = { text: expect.stringContaining('CLEANUP_TIMEOUT') };
+      expect(result.content).toMatchObject(failed ? [{ text: expect.stringContaining('navigation refused') }, cleanup] : [cleanup]);
+    } finally {
+      clearTimeout(fallback);
+      release.open();
+      await coded.closeAll('done');
+    }
+    expect(summaries[0]).toMatchObject({ failedCalls: 1, errorCodes: new Map([[failed ? 'APP_UNREACHABLE' : 'CLEANUP_TIMEOUT', 1]]) });
+  });
+
   it('keeps the app timeout while run_code overrides screen navigation on the same context', async () => {
     let extensions = 0;
     const fake = createFakeEngine({ extend: () => () => { extensions += 1; return {}; } });

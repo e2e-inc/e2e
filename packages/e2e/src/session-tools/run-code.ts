@@ -266,7 +266,7 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   clearTimeout(deadline);
   // A failed wait can finish the last recorded line while its trigger is still acting on the app.
   const unfinished = triggers.close();
-  const cleanup = await triggers.settle(config.cleanupTimeout)?.then(() => undefined, (cause: unknown) => ({ cause }));
+  const cleanup = await triggers.settle(config.cleanupTimeout);
   end();
   const notes = unawaited === 0 ? [] : [`Note: ${String(unawaited)} call(s) on the app were not awaited when the code ended. Lines without await start together and do not run in order; await each one.`];
   const finalFailure = soft.close(redact) ?? unfinished;

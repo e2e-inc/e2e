@@ -1,5 +1,4 @@
 import path from 'node:path';
-import { GRAMMAR_TOOL_NAMES } from '@e2e-dev/core/lib/agent/action-names';
 import { createActionSession } from '@e2e-dev/core/lib/agent/action-session';
 import { loadAiSdkIfInstalled } from '@e2e-dev/core/lib/agent/ai-sdk';
 import type { AgentContext } from '@e2e-dev/core/lib/agent/invocation';
@@ -18,7 +17,7 @@ import { sessionRecordings } from '@e2e-dev/core/lib/run/recordings';
 import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import type { SessionCatalog } from '../../session-tools/catalog.ts';
 import type { SessionRecorder } from '../../session-tools/recording.ts';
-import { actionResult, catalogLine, catalogTool, describeToolDetail, errorResult, firstScreenLine, redactResult, sessionScreen, unavailableSessionTool } from '../../session-tools/tools.ts';
+import { catalogLine, catalogTool, describeToolDetail, errorResult, firstScreenLine, redactResult, sessionScreen, unavailableSessionTool } from '../../session-tools/tools.ts';
 import { sessionFills, sessionSecretLines, sessionSecretParams } from '../../session-tools/secrets.ts';
 import { heldTestToolCallScope } from './held-test-tool-scope.ts';
 import type { StepAttachmentRequest, StepAttachmentResponse, StepHoldMessage } from './protocol.ts';
@@ -120,10 +119,9 @@ export class HeldTestTools {
           try {
             return await this.run(requestId, attachment, async (signal) => {
               const result = await catalog.invoke(request.name, this.tool(catalog, request.name), request.args, { signal });
-              const output = GRAMMAR_TOOL_NAMES.has(request.name) ? actionResult(request.name, result) : result;
               const errorCode = heldTestToolCallScope.getStore()?.errorCode;
 
-              return { kind: 'call', result: redactResult(output, redact), errorCode };
+              return { kind: 'call', result: redactResult(result, redact), errorCode };
             });
           } catch (cause) {
             return {
