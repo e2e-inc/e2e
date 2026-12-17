@@ -1614,6 +1614,14 @@ describe('discoverConfig', () => {
 });
 
 describe('services', () => {
+  /** A service that needs `needs`, a new object on each call. */
+  const service = (needs?: Readonly<Record<string, unknown>>) => ({
+    ...(needs && { needs }),
+    async *start() {
+      yield {};
+    },
+  });
+
   it.each([
     { services: [], message: 'services must be a plain object keyed by name, like services: { email: defineService({ ... }) }' },
     { services: 'email', message: 'services must be a plain object keyed by name, like services: { email: defineService({ ... }) }' },
@@ -1734,6 +1742,88 @@ describe('services', () => {
     );
   });
 
+  it.each([
+    {
+      label: 'a service needs a copy of a service',
+      services: () => {
+        const backend = service();
+
+        return { backend, seed: service({ backend: { ...backend } }) };
+      },
+      message: 'service "seed" needs "backend", which isn\'t the object services.backend has. Services are matched by object identity, so a copy like { ...backend } doesn\'t match. Pass the object services has',
+    },
+    {
+      label: 'a service needs a service under another key',
+      services: () => {
+        const backend = service();
+
+        return { backend, seed: service({ api: backend }) };
+      },
+      message: 'service "seed" needs services.backend under the key "api". Use the name it has in services: needs: { backend }',
+    },
+    {
+      label: 'a service needs a service services does not have',
+      services: () => ({ seed: service({ backend: service() }) }),
+      message: 'service "seed" needs "backend", which isn\'t a service in services. Add it to services, like services: { backend }',
+    },
+    {
+      label: 'a service needs a value that is not a service',
+      services: () => ({ backend: service(), seed: service({ backend: 'http://backend.test' }) }),
+      message: 'service "seed" needs.backend must be a service from defineService, got "http://backend.test"',
+    },
+    {
+      label: 'a service needs undefined under the key of a service',
+      services: () => ({ backend: service(), seed: service({ backend: undefined }) }),
+      message: 'service "seed" needs.backend must be a service from defineService, got undefined',
+    },
+    {
+      label: 'one service is registered under two names',
+      services: () => {
+        const backend = service();
+
+        return { backend, api: backend };
+      },
+      message: 'services.backend and services.api are the same service object. Register it under one name, or call defineService again for a second service',
+    },
+    {
+      label: 'services need each other',
+      services: () => {
+        const backend = service();
+        const seed = service({ backend });
+
+        Object.assign(backend, { needs: { seed } });
+
+        return { mailbox: service(), backend, seed };
+      },
+      message: 'services need each other in a cycle: backend -> seed -> backend. Remove one of these needs',
+    },
+    {
+      label: 'a service needs itself',
+      services: () => {
+        const backend = service();
+
+        Object.assign(backend, { needs: { backend } });
+
+        return { backend };
+      },
+      message: 'services need each other in a cycle: backend -> backend. Remove one of these needs',
+    },
+    {
+      label: 'a service needs a service in a cycle it is not part of',
+      services: () => {
+        const backend = service();
+        const seed = service({ backend });
+
+        Object.assign(backend, { needs: { seed } });
+
+        return { report: service({ seed }), backend, seed };
+      },
+      message: 'services need each other in a cycle: seed -> backend -> seed. Remove one of these needs',
+    },
+  ])('refuses a config where $label', ({ services, message }) => {
+    expect(() => resolve(invalid({ services: services() }))).toThrow(expect.objectContaining({ code: 'INVALID_CONFIG', message }));
+  });
+
   it('refuses an autoStart that is not a boolean', () => {
     const service = {
       autoStart: 'no',
@@ -1792,8 +1882,10 @@ describe('target needs', () => {
     {
       label: 'a copy of a service',
       needs: { email: { ...email } },
-      message: 'target "web" needs "email", which isn\'t a service in services. Services are matched by object identity, so a copy like { ...email } doesn\'t match. Pass the object services has',
+      message: 'target "web" needs "email", which isn\'t the object services.email has. Services are matched by object identity, so a copy like { ...email } doesn\'t match. Pass the object services has',
     },
+    { label: 'a value that is not a service', needs: { email: 'http://email.test' }, message: 'target "web" needs.email must be a service from defineService, got "http://email.test"' },
+    { label: 'a service services does not have', needs: { payments }, message: 'target "web" needs "payments", which isn\'t a service in services. Add it to services, like services: { payments }' },
     { label: 'a service set to undefined', needs: { disabled: payments }, message: 'target "web" needs "disabled", but services.disabled is undefined, so it starts nothing' },
   ])('refuses needs with $label', ({ needs, message }) => {
     expect(() => resolve(invalid({ services: { email, disabled: undefined }, targets: [{ ...WEB, needs }] }))).toThrow(

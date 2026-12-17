@@ -138,14 +138,24 @@ function neededNames(owner: string, needs: Readonly<Record<string, unknown>> | u
       throw new ConfigurationError('INVALID_CONFIG', `${owner} needs services.${name} under the key "${key}". Use the name it has in services: needs: { ${name} }`);
     }
 
-    if (raw !== undefined && Object.hasOwn(raw, key) && raw[key] === undefined) {
+    const registered = raw !== undefined && Object.hasOwn(raw, key);
+
+    if (registered && raw[key] === undefined) {
       throw new ConfigurationError('INVALID_CONFIG', `${owner} needs "${key}", but services.${key} is undefined, so it starts nothing`);
     }
 
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `${owner} needs "${key}", which isn't a service in services. Services are matched by object identity, so a copy like { ...${key} } doesn't match. Pass the object services has`,
-    );
+    if (!isPlainObject(service) || typeof service['start'] !== 'function') {
+      throw new ConfigurationError('INVALID_CONFIG', `${owner} needs.${key} must be a service from defineService, got ${describeValue(service)}`);
+    }
+
+    if (registered) {
+      throw new ConfigurationError(
+        'INVALID_CONFIG',
+        `${owner} needs "${key}", which isn't the object services.${key} has. Services are matched by object identity, so a copy like { ...${key} } doesn't match. Pass the object services has`,
+      );
+    }
+
+    throw new ConfigurationError('INVALID_CONFIG', `${owner} needs "${key}", which isn't a service in services. Add it to services, like services: { ${key} }`);
   });
 }
 

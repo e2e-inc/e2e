@@ -3588,81 +3588,23 @@ for (const name of ${JSON.stringify(targets)}) {
     expect(eventLines(project)).toEqual(['start backend', 'start seed', 'start report', 'report aborted', 'stop seed', 'stop backend']);
   });
 
-  it('fails the run with INVALID_CONFIG before any service starts when needs has a service services does not have under that key, or services form a cycle', async () => {
-    const identity = 'Services are matched by object identity, so a copy like { ...backend } doesn\'t match. Pass the object services has';
+  it('fails the run with INVALID_CONFIG before any service starts when services need each other in a cycle', async () => {
+    const project = seeingProject();
+    const backend = yielding(project.dir, 'backend', {});
+    const seed = defineService({ needs: { backend }, async *start() { yield {}; } });
 
-    const cases: { readonly label: string; readonly message: string; readonly config: (dir: string) => Partial<E2EConfig> }[] = [
-      {
-        label: 'a service needs a copy of a service',
-        message: `service "seed" needs "backend", which isn't a service in services. ${identity}`,
-        config: (dir) => {
-          const backend = yielding(dir, 'backend', {});
+    Object.assign(backend, { needs: { seed } });
 
-          return { services: { backend, seed: defineService({ needs: { backend: { ...backend } }, async *start() { yield {}; } }) } };
-        },
+    const outcome = await runExisting(project, {
+      config: {
+        services: { mailbox: yielding(project.dir, 'mailbox', {}), backend, seed },
+        targets: [{ name: 'web', engine: createFakeEngine().engine }],
       },
-      {
-        label: 'a target needs a copy of a service',
-        message: `target "web" needs "backend", which isn't a service in services. ${identity}`,
-        config: (dir) => {
-          const backend = yielding(dir, 'backend', {});
+    });
 
-          return { services: { backend }, targets: [{ name: 'web', engine: createFakeEngine().engine, needs: { backend: { ...backend } } }] };
-        },
-      },
-      {
-        label: 'a service needs a service under another key',
-        message: 'service "seed" needs services.backend under the key "api". Use the name it has in services: needs: { backend }',
-        config: (dir) => {
-          const backend = yielding(dir, 'backend', {});
-
-          return { services: { backend, seed: defineService({ needs: { api: backend }, async *start() { yield {}; } }) } };
-        },
-      },
-      {
-        label: 'a target needs a service under another key',
-        message: 'target "web" needs services.backend under the key "api". Use the name it has in services: needs: { backend }',
-        config: (dir) => {
-          const backend = yielding(dir, 'backend', {});
-
-          return { services: { backend }, targets: [{ name: 'web', engine: createFakeEngine().engine, needs: { api: backend } }] };
-        },
-      },
-      {
-        label: 'one service is registered under two names',
-        message: 'services.backend and services.api are the same service object. Register it under one name, or call defineService again for a second service',
-        config: (dir) => {
-          const backend = yielding(dir, 'backend', {});
-
-          return { services: { backend, api: backend } };
-        },
-      },
-      {
-        label: 'services need each other',
-        message: 'services need each other in a cycle: backend -> seed -> backend. Remove one of these needs',
-        config: (dir) => {
-          const backend = yielding(dir, 'backend', {});
-          const seed = defineService({ needs: { backend }, async *start() { yield {}; } });
-
-          Object.assign(backend, { needs: { seed } });
-
-          return { services: { mailbox: yielding(dir, 'mailbox', {}), backend, seed } };
-        },
-      },
-    ];
-
-    for (const { label, message, config } of cases) {
-      const project = seeingProject();
-
-      const outcome = await runExisting(project, { config: { targets: [{ name: 'web', engine: createFakeEngine().engine }], ...config(project.dir) } });
-
-      expect({ label, errors: runErrors(outcome), exitCode: outcome.exitCode, events: readFileSync(path.join(project.dir, 'events.log'), 'utf8') }).toEqual({
-        label,
-        errors: [{ code: 'INVALID_CONFIG', message }],
-        exitCode: 2,
-        events: '',
-      });
-    }
+    expect(runErrors(outcome)).toEqual([{ code: 'INVALID_CONFIG', message: 'services need each other in a cycle: backend -> seed -> backend. Remove one of these needs' }]);
+    expect(outcome.exitCode).toBe(2);
+    expect(readFileSync(path.join(project.dir, 'events.log'), 'utf8')).toBe('');
   });
 
   describe('e2e mcp', () => {
