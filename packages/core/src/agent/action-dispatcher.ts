@@ -14,6 +14,7 @@ import { isKeyModifier, KEY_MODIFIERS, type KeyModifier } from '../engine/contra
 import type { LocatorAction, LocatorActionKind, SemanticNode, ViewportPoint, ViewportSize } from '../engine/surface.ts';
 import { asEngineError, ConfigurationError, TestError } from '../internal/errors.ts';
 import { requireKey } from '../internal/keys.ts';
+import { screenKindForPlatform } from '../internal/screen-kind.ts';
 import { sleep } from '../internal/time.ts';
 import { clampToViewport, requireFinitePoint, requireViewportSize, viewportShare } from '../internal/geometry.ts';
 import type { ActionEvent, ActionHook, BeforeActionHook, ClickOptions, JsonValue, Momentum, ScrollDirection, Secret } from '../types.ts';
@@ -633,10 +634,10 @@ export class ActionDispatcher {
     });
   }
 
-  /** Shows the open tab numbered `tab` from 1, as the observation counts them. */
+  /** Shows the open tab/window numbered `tab` from 1, as the observation counts them. */
   private async switchTab(tab: number): Promise<void> {
     if (!Number.isSafeInteger(tab) || tab < 1) {
-      throw new TestError('INVALID_ARGUMENT', 'switchTab requires a tab number from 1');
+      throw new TestError('INVALID_ARGUMENT', `switchTab requires a ${screenKindForPlatform(this.runtime.target.platform)} number from 1`);
     }
     await this.runAction('switchTab', async () => {
       await this.session.app.switchTab(tab - 1, this.accounting.operation());
@@ -644,10 +645,10 @@ export class ActionDispatcher {
     });
   }
 
-  /** Closes the open tab numbered `tab` from 1, as the observation counts them. */
+  /** Closes the open tab/window numbered `tab` from 1, as the observation counts them. */
   private async closeTab(tab: number): Promise<void> {
     if (!Number.isSafeInteger(tab) || tab < 1) {
-      throw new TestError('INVALID_ARGUMENT', 'closeTab requires a tab number from 1');
+      throw new TestError('INVALID_ARGUMENT', `closeTab requires a ${screenKindForPlatform(this.runtime.target.platform)} number from 1`);
     }
     await this.runAction('closeTab', async () => {
       await this.session.app.closeTab(tab - 1, this.accounting.operation());
@@ -917,6 +918,7 @@ export class ActionDispatcher {
     this.accounting.reserveAction();
     await this.before();
     const redaction = { redact: this.runtime.redact, redactCut: this.runtime.redactCut };
+    const screenKind = screenKindForPlatform(this.runtime.target.platform);
     let action: RecordableAction;
     try {
       action = await this.inFlight(() =>
@@ -924,7 +926,7 @@ export class ActionDispatcher {
           this.runtime,
           { api: this.accounting.api, kind: 'engine', phase: 'agent.action', name },
           body,
-          (committed) => ({ detail: describeAction(committed, redaction).summary }),
+          (committed) => ({ detail: describeAction(committed, redaction, screenKind).summary }),
         ),
       );
     } catch (cause) {
@@ -939,7 +941,7 @@ export class ActionDispatcher {
     else if (action.screens > 0) this.actedFrom = undefined;
     this.armAfter(action);
     this.recordTrace(action);
-    await this.notify(action.name, (fields) => actionEvent(action, { ...fields, summary: describeAction(action, redaction).summary }));
+    await this.notify(action.name, (fields) => actionEvent(action, { ...fields, summary: describeAction(action, redaction, screenKind).summary }));
   }
 
   /** Writes a committed action to the step's trace cache, when caching is on. */

@@ -6,24 +6,108 @@
 
 import { EngineError, FIRST_SCREEN, TestError } from '@e2e-dev/core/engine';
 import type { RawWindow } from './driver.ts';
-import type { ProjectedScreen } from './nodes.ts';
+import type { ProjectedScreen, Rect } from './nodes.ts';
 
 /**
  * The app's windows in the order a command reads them when the test chose
  * none: the focused one, the main one (an app in the background may have no
  * focused window), the visible ones, the rest. A dialog macOS adds (Siri's,
  * which macOS 27 shows over an app after a press in a SwiftUI sheet, and
- * lists first) is left out, though it may take focus: read in place of an
- * unreadable window of the app, it would let a negative assertion pass.
+ * lists first) and a sheet already attached to a readable window are left out,
+ * though they may take focus: read in place of an unreadable window of the
+ * app, a system dialog would let a negative assertion pass, and an attached
+ * sheet is already inlined inside its parent window's snapshot tree.
  */
-export function byPreference(windows: readonly RawWindow[]): RawWindow[] {
-  const rank = (window: RawWindow): number => (window.is_focused === true ? 0 : window.is_main === true ? 1 : window.visible !== false ? 2 : 3);
-  return windows.filter((window) => window.system !== true).toSorted((a, b) => rank(a) - rank(b));
+export function byPreference(windows: readonly RawWindow[], exclude?: ReadonlySet<string>, keep?: string, maxDepth?: number): RawWindow[] {
+  const sheets = attachedSheetIds(windows, keep, maxDepth);
+  const excluded = (window: RawWindow): boolean => window.id !== keep && (sheets.has(window.id) || exclude?.has(window.id) === true);
+  // Carry focus from an excluded attached child (such as a multi-hop popover) up to its retained containing window.
+  const byId = new Map<string, RawWindow>();
+  for (const window of windows) byId.set(window.id, window);
+  const focusedOwners = new Set<string>();
+  for (const window of windows) {
+    if (window.system === true || !excluded(window) || window.is_focused !== true) continue;
+    let parentId = window.parent_id;
+    const seen = new Set<string>([window.id]);
+    while (parentId !== undefined && !seen.has(parentId)) {
+      seen.add(parentId);
+      const parent = byId.get(parentId);
+      if (parent === undefined || parent.system === true) break;
+      if (!excluded(parent)) {
+        focusedOwners.add(parent.id);
+        break;
+      }
+      parentId = parent.parent_id;
+    }
+  }
+  const rank = (window: RawWindow): number =>
+    window.sheet_focused === true || focusedOwners.has(window.id)
+      ? 0
+      : window.is_focused === true
+        ? 1
+        : window.is_main === true
+          ? 2
+          : window.visible !== false
+            ? 3
+            : 4;
+  return windows.filter((window) => window.system !== true && !excluded(window)).toSorted((a, b) => rank(a) - rank(b));
 }
 
 /** Whether a window is one of the app's own that accessibility reads: not a dialog macOS put over the app, nor one only the window server lists. */
 function isReadable(window: RawWindow): boolean {
   return window.system !== true && window.accessible !== false;
+}
+
+/** Whether a rect has usable positive width and height. */
+function usableRect(rect: Rect | undefined): rect is Rect {
+  return rect !== undefined && rect.width > 0 && rect.height > 0;
+}
+
+/** Point tolerance when checking whether a remembered focused sheet stayed at the same bounds. */
+const SHEET_BOUNDS_TOLERANCE = 4;
+
+/** Whether two rects match within `SHEET_BOUNDS_TOLERANCE` points on every side. */
+function nearlySameRect(a: Rect, b: Rect): boolean {
+  return (
+    Math.abs(a.x - b.x) <= SHEET_BOUNDS_TOLERANCE &&
+    Math.abs(a.y - b.y) <= SHEET_BOUNDS_TOLERANCE &&
+    Math.abs(a.width - b.width) <= SHEET_BOUNDS_TOLERANCE &&
+    Math.abs(a.height - b.height) <= SHEET_BOUNDS_TOLERANCE
+  );
+}
+
+/**
+ * Window server ids of sheets or dialogs already attached to another readable
+ * window in the listing (via `parent_id` within `maxDepth`, or
+ * `sheet_focused`/`sheet_id`). macOS lists an attached modal sheet or inlined
+ * popover both inside its parent window's accessibility tree and in
+ * `AXWindows`; counting it as a separate screen would tell the agent an unseen
+ * window opened when the dialog is already in the parent's snapshot. `keep`,
+ * when given, preserves an already activated window so it stays listed while
+ * open.
+ */
+function attachedSheetIds(windows: readonly RawWindow[], keep?: string, maxDepth?: number): ReadonlySet<string> {
+  const readableIds = new Set<string>();
+  for (const window of windows) {
+    if (isReadable(window)) readableIds.add(window.id);
+  }
+  const sheets = new Set<string>();
+  for (const window of windows) {
+    const withinDepth = maxDepth === undefined || window.parent_depth === undefined || window.parent_depth <= maxDepth;
+    if (withinDepth && window.parent_id !== undefined && window.parent_id !== window.id && window.id !== keep && readableIds.has(window.parent_id)) {
+      sheets.add(window.id);
+    }
+    if (
+      isReadable(window) &&
+      window.sheet_focused === true &&
+      window.sheet_id !== undefined &&
+      window.sheet_id !== window.id &&
+      window.sheet_id !== keep
+    ) {
+      sheets.add(window.sheet_id);
+    }
+  }
+  return sheets;
 }
 
 /** The window a screen was read from, and the sheet that held its focus then: where a point taken in it was taken. */
@@ -147,15 +231,21 @@ export class OpenWindows {
   private missingFirst: string | undefined;
   /** When each open window was first listed, as a rank. */
   private readonly ranks = new Map<string, number>();
+  /** Attached sheets seen via `sheet_focused`/`sheet_id` without native `parent_id`, kept across focus moves while the parent stays open and the sheet stays in place. */
+  private readonly attached = new Map<string, { readonly parentId: string; readonly bounds?: Rect }>();
   private rank = 0;
 
-  constructor(private readonly lock: ScreenLock) {}
+  constructor(
+    private readonly lock: ScreenLock,
+    private readonly maxDepth?: number,
+  ) {}
 
   /** After a launch or a quit: the next window listed is the first. */
   reset(): void {
     this.first = undefined;
     this.missingFirst = undefined;
     this.ranks.clear();
+    this.attached.clear();
   }
 
   /** The window a launch showed, which is the first whatever a listing made while the app was still opening took for it (a splash window). */
@@ -165,35 +255,83 @@ export class OpenWindows {
   }
 
   /**
+   * Window server ids currently known to be attached sheets in `windows`,
+   * combining stateless `parent_id`/`sheet_id` matches with previously seen
+   * focused sheets that lacked native `parent_id` and remain open in place
+   * under a readable parent. Never excludes `keep` or the launch window
+   * (`this.first`).
+   */
+  attachedIds(windows: readonly RawWindow[], keep?: string): ReadonlySet<string> {
+    const sheets = new Set(attachedSheetIds(windows, keep, this.maxDepth));
+    if (this.first !== undefined) sheets.delete(this.first);
+    const byId = new Map<string, RawWindow>();
+    for (const window of windows) byId.set(window.id, window);
+    for (const window of windows) {
+      if (!isReadable(window) || window.sheet_focused !== true || window.sheet_id === undefined || window.sheet_id === window.id) continue;
+      const child = byId.get(window.sheet_id);
+      if (child === undefined) continue;
+      // When the driver reports native `parent_id`, rely on it statelessly so in-place detachment clears immediately.
+      if (child.parent_id !== undefined) {
+        this.attached.delete(child.id);
+        continue;
+      }
+      const bounds = usableRect(child.bounds) ? child.bounds : undefined;
+      this.attached.set(child.id, { parentId: window.id, ...(bounds === undefined ? {} : { bounds }) });
+    }
+    for (const [childId, entry] of this.attached) {
+      const parent = byId.get(entry.parentId);
+      const child = byId.get(childId);
+      if (parent === undefined || !isReadable(parent) || child === undefined) {
+        this.attached.delete(childId);
+        continue;
+      }
+      if (child.is_focused === true && parent.is_focused !== true) {
+        this.attached.delete(childId);
+        continue;
+      }
+      if (entry.bounds !== undefined && usableRect(child.bounds) && !nearlySameRect(entry.bounds, child.bounds)) {
+        this.attached.delete(childId);
+        continue;
+      }
+      if (childId !== keep && childId !== this.first) sheets.add(childId);
+    }
+    return sheets;
+  }
+
+  /**
    * Takes in one listing of the app's windows. The lock is asked only of a
    * listing with no window of the app's own: a locked screen lists none of
    * the windows it hides, which is no proof that they closed.
    */
-  see(windows: readonly RawWindow[]): void {
+  see(windows: readonly RawWindow[], keep?: string): void {
     if (windows.every((window) => window.system === true)) {
       if ((this.first !== undefined || this.ranks.size > 0) && !this.lock.locked()) this.reset();
       return;
     }
-    const open = new Set(windows.map((window) => window.id));
+    const sheets = this.attachedIds(windows, keep);
+    const rawOpen = new Set(windows.map((window) => window.id));
+    const topLevel = windows.filter((window) => !sheets.has(window.id));
+    const open = new Set(topLevel.map((window) => window.id));
     for (const id of this.ranks.keys()) if (!open.has(id)) this.ranks.delete(id);
     // The window server numbers windows as they open, which orders the ones one listing shows for the first time.
-    const fresh = windows.filter((window) => !this.ranks.has(window.id)).toSorted((a, b) => Number(a.id) - Number(b.id) || 0);
+    const fresh = topLevel.filter((window) => !this.ranks.has(window.id)).toSorted((a, b) => Number(a.id) - Number(b.id) || 0);
     for (const window of fresh) this.ranks.set(window.id, (this.rank += 1));
-    if (this.first !== undefined && !open.has(this.first)) {
+    // Track launch-window closure from the raw window listing so temporary attachment never invalidates `FIRST_SCREEN`.
+    if (this.first !== undefined && !rawOpen.has(this.first)) {
       this.missingFirst = this.first;
       this.first = undefined;
     }
     if (this.missingFirst !== undefined) {
-      if (open.has(this.missingFirst) && windows.some((window) => window.id === this.missingFirst && isReadable(window))) {
+      if (open.has(this.missingFirst) && topLevel.some((window) => window.id === this.missingFirst && isReadable(window))) {
         this.first = this.missingFirst;
         this.missingFirst = undefined;
-      } else if (!windows.some(isReadable) && !this.lock.locked()) {
+      } else if (!topLevel.some(isReadable) && !this.lock.locked()) {
         // Only unreadable helpers remain. The next window to open is the first.
         this.missingFirst = undefined;
       }
       return;
     }
-    this.first ??= byPreference(windows).find(isReadable)?.id;
+    this.first ??= byPreference(windows, sheets, keep, this.maxDepth).find(isReadable)?.id;
   }
 
   /** The id of the first window, undefined while it is missing or the app has shown none. */
@@ -221,8 +359,9 @@ export class OpenWindows {
   }
 
   /** The windows a test can name, the first one first and the rest in the order they opened. */
-  inOrder(windows: readonly RawWindow[]): RawWindow[] {
+  inOrder(windows: readonly RawWindow[], keep?: string): RawWindow[] {
+    const sheets = this.attachedIds(windows, keep);
     const rank = (window: RawWindow): number => (window.id === this.first ? 0 : (this.ranks.get(window.id) ?? Number.MAX_SAFE_INTEGER));
-    return windows.filter(isReadable).toSorted((a, b) => rank(a) - rank(b));
+    return windows.filter((window) => isReadable(window) && !sheets.has(window.id)).toSorted((a, b) => rank(a) - rank(b));
   }
 }
