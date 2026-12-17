@@ -565,7 +565,16 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (style.display === 'contents') continue;
       if (position !== 'absolute' || style.position !== 'static') {
         const inner = parent.getBoundingClientRect();
-        const edge = { left: inner.left + parent.clientLeft, top: inner.top + parent.clientTop, right: inner.left + parent.clientLeft + parent.clientWidth, bottom: inner.top + parent.clientTop + parent.clientHeight };
+        const scaleX = parent instanceof HTMLElement && parent.offsetWidth > 0 ? inner.width / parent.offsetWidth : 1;
+        const scaleY = parent instanceof HTMLElement && parent.offsetHeight > 0 ? inner.height / parent.offsetHeight : 1;
+        const leftPad = parent.clientLeft * scaleX;
+        const topPad = parent.clientTop * scaleY;
+        const edge = {
+          left: inner.left + leftPad,
+          top: inner.top + topPad,
+          right: inner.left + leftPad + parent.clientWidth * scaleX,
+          bottom: inner.top + topPad + parent.clientHeight * scaleY,
+        };
         if (parent !== document.documentElement && parent !== document.body) clip(edge, style.overflowX !== 'visible', style.overflowY !== 'visible');
         position = style.position;
       }
@@ -728,7 +737,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (target instanceof HTMLElement || target instanceof SVGElement) target.focus();
       target.removeEventListener('focus', onFocus);
       if (holdsFocus(target)) {
-        if (resetSelection && !wasFocused && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
+        if (resetSelection && !wasFocused && target instanceof HTMLInputElement) {
           try {
             target.setSelectionRange(0, 0);
           } catch {
@@ -816,9 +825,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const target = live();
       if (!holdsFocus(editingHost(target))) return false;
       const doc = target.ownerDocument;
-      const before = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ? target.value : target.textContent;
+      const empty = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+        ? target.value === ''
+        : target.firstElementChild === null && (target.textContent ?? '') === '';
       // An empty value deletes the selection; deleting nothing from an empty field changes nothing, which is the fill asked for.
-      if (text === '') return before === '' || doc.execCommand('delete', false);
+      if (text === '') return empty || doc.execCommand('delete', false);
       return doc.execCommand('insertText', false, text);
     },
     readChecked() {
@@ -1056,8 +1067,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (set !== null) return { kind: 'set', result: set };
       if (!ops.selectContents()) return { kind: 'lostFocus' };
       const target = live();
-      const before = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ? target.value : target.textContent;
-      if (value === '' && (before === '' || before === null)) return { kind: 'inserted' };
+      const empty = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+        ? target.value === ''
+        : target.firstElementChild === null && (target.textContent ?? '') === '';
+      if (value === '' && empty) return { kind: 'inserted' };
       return { kind: 'insert' };
     },
     checkState(want) {
@@ -1675,13 +1688,18 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     return items.some(({ compounds, combinators, scoped }) =>
       matchesFrom(element, compounds, combinators, compounds.length - 1, scope, limit, allowLimit || scoped, queryRoot, light));
   };
-  const anchorCache = new Map<string, Element[]>();
-  const layoutAnchors = (innerSelector: string, light: boolean): Element[] => {
+  const anchorCache = new WeakMap<QueryRoot, Map<string, Element[]>>();
+  const layoutAnchors = (queryRoot: QueryRoot, innerSelector: string, light: boolean): Element[] => {
+    let byKey = anchorCache.get(queryRoot);
+    if (byKey === undefined) {
+      byKey = new Map();
+      anchorCache.set(queryRoot, byKey);
+    }
     const cacheKey = `${light ? 'L:' : 'D:'}${innerSelector}`;
-    let cached = anchorCache.get(cacheKey);
+    let cached = byKey.get(cacheKey);
     if (cached === undefined) {
-      cached = css(document, innerSelector, light);
-      anchorCache.set(cacheKey, cached);
+      cached = css(queryRoot, innerSelector, light);
+      byKey.set(cacheKey, cached);
     }
     return cached;
   };
@@ -1731,7 +1749,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       } else if (pseudo.kind === 'nth-match') {
         if (element !== nthMatchPick(queryRoot, pseudo.arg, pseudo.index, light)) return false;
       } else if (pseudo.kind === 'left-of' || pseudo.kind === 'right-of' || pseudo.kind === 'above' || pseudo.kind === 'below' || pseudo.kind === 'near') {
-        if (layoutScore(pseudo.kind, element, layoutAnchors(pseudo.arg, light), pseudo.maxDistance) === undefined) return false;
+        if (layoutScore(pseudo.kind, element, layoutAnchors(queryRoot, pseudo.arg, light), pseudo.maxDistance) === undefined) return false;
       }
     }
     return true;
@@ -1874,7 +1892,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       const scoreOf = (el: Element): number => {
         let total = 0;
         for (const p of layoutPseudos) {
-          total += layoutScore(p.kind, el, layoutAnchors(p.arg, light), p.maxDistance) ?? Number.MAX_SAFE_INTEGER;
+          total += layoutScore(p.kind, el, layoutAnchors(scope, p.arg, light), p.maxDistance) ?? Number.MAX_SAFE_INTEGER;
         }
         return total;
       };
@@ -2007,7 +2025,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           flag = (flagMatch[2] ?? '').toLowerCase();
         }
         const text = quoted ? unquote(val) : val;
-        const caseInsensitive = flag === 'i' || (op === '=' && !quoted && flag !== 's');
+        const caseInsensitive = flag === 'i';
         const normNeedle = caseInsensitive ? normalizeText(text).toLowerCase() : normalizeText(text);
         const normVal = (value: string): string => (caseInsensitive ? normalizeText(value).toLowerCase() : normalizeText(value));
         if (op === '^=') return (value) => normVal(value).startsWith(normNeedle);
@@ -2020,9 +2038,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             return candidate === normNeedle || candidate.startsWith(`${normNeedle}-`);
           };
         }
-        if (flag === 'i') return quoted ? (value) => normVal(value) === normNeedle : (value) => normVal(value).includes(normNeedle);
-        if (flag === 's' || quoted) return (value) => normVal(value) === normNeedle;
-        return (value) => normVal(value).includes(normNeedle);
+        return (value) => normVal(value) === normNeedle;
       };
       switch (attr) {
         case 'name':
@@ -2083,6 +2099,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       'treeitem',
     ]);
     const SECTIONING_TAGS = new Set(['article', 'aside', 'main', 'nav', 'section']);
+    const SECTIONING_ROLES = new Set(['article', 'complementary', 'main', 'navigation', 'region']);
     const hasGlobalAriaOrFocus = (el: Element): boolean => {
       if (el.hasAttribute('aria-label') || el.hasAttribute('aria-labelledby') || el.hasAttribute('aria-describedby') || el.hasAttribute('title')) return true;
       const tabindex = el.getAttribute('tabindex');
@@ -2142,6 +2159,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         case 'img':
           if (el.getAttribute('alt') === '' && !hasGlobalAriaOrFocus(el)) return 'presentation';
           return 'img';
+        case 'svg':
+          return 'img';
         case 'nav':
           return 'navigation';
         case 'main':
@@ -2150,6 +2169,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         case 'footer': {
           for (let at = parentOf(el); at !== null; at = parentOf(at)) {
             if (SECTIONING_TAGS.has(at.tagName.toLowerCase())) return null;
+            const atRole = at.getAttribute('role');
+            if (atRole !== null && atRole.trim().split(/\s+/).some((tok) => SECTIONING_ROLES.has(tok.toLowerCase()))) return null;
           }
           return tag === 'header' ? 'banner' : 'contentinfo';
         }
@@ -2273,18 +2294,18 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) return unquote(raw);
       return '';
     };
-    const rawAccTextOf = (el: Element, visited: Set<Element>): string => {
+    const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false): string => {
       if (skipForText(el) || visited.has(el)) return '';
       visited.add(el);
       const labelledBy = el.getAttribute('aria-labelledby');
-      if (labelledBy && visited.size === 1) {
+      if (labelledBy && !inReference) {
         const root = el.getRootNode() as Document | ShadowRoot;
         const refParts = labelledBy
           .trim()
           .split(/\s+/)
           .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : el.ownerDocument.getElementById(id)))
           .filter((node): node is Element => node !== null)
-          .map((node) => rawAccTextOf(node, visited).trim())
+          .map((node) => rawAccTextOf(node, visited, true).trim())
           .filter(Boolean);
         if (refParts.length > 0) return refParts.join(' ');
       }
@@ -2335,7 +2356,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             if (trimmedLabel !== '') parts.push(' ', trimmedLabel, ' ');
             continue;
           }
-          const sub = rawAccTextOf(childEl, visited);
+          const sub = rawAccTextOf(childEl, visited, inReference);
           if (sub !== '') {
             const inline = childEl.tagName !== 'BR' && (childStyle.display.startsWith('inline') || childStyle.display === 'contents');
             if (!inline) parts.push(' ');
@@ -2352,7 +2373,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           if (owned === null || visited.has(owned) || owned.getAttribute('aria-hidden')?.toLowerCase() === 'true') continue;
           const ownedStyle = getComputedStyle(owned);
           if (ownedStyle.display === 'none' || ownedStyle.visibility === 'hidden') continue;
-          const sub = rawAccTextOf(owned, visited);
+          const sub = rawAccTextOf(owned, visited, inReference);
           if (sub !== '') parts.push(sub);
         }
       }
@@ -2360,17 +2381,18 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (after !== '') parts.push(after);
       return parts.join('');
     };
-    const accTextOf = (el: Element): string => normalizeText(rawAccTextOf(el, new Set()));
+    const accTextOf = (el: Element, inReference = false): string => normalizeText(rawAccTextOf(el, new Set(), inReference));
     const nameOf = (el: Element, role: string): string => {
       const labelledBy = el.getAttribute('aria-labelledby');
       if (labelledBy) {
         const root = el.getRootNode() as Document | ShadowRoot;
+        const visited = new Set<Element>();
         const parts = labelledBy
           .trim()
           .split(/\s+/)
           .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : el.ownerDocument.getElementById(id)))
           .filter((node): node is Element => node !== null)
-          .map((node) => accTextOf(node))
+          .map((node) => normalizeText(rawAccTextOf(node, visited, true)))
           .filter(Boolean);
         if (parts.length > 0) return parts.join(' ');
       }
