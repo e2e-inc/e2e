@@ -2438,7 +2438,33 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           // A descendant with a non-text widget/live/image role (such as a status badge or role="img") contributes only its explicit label or title.
           const childRole = implicitRoleOf(childEl);
           if (childRole === 'img' || childRole === 'status' || childRole === 'alert' || childRole === 'group' || childRole === 'log' || childRole === 'timer' || childRole === 'marquee') {
-            const childLabel = childEl.getAttribute('aria-label') ?? childEl.getAttribute('title');
+            let childLabel: string | null = null;
+            if (childRole === 'img') {
+              // An image names itself (labelledby outside a reference traversal, aria-label, alt, svg <title>, title); `visited` breaks labelledby cycles.
+              const imgLabelledBy = inReference ? null : childEl.getAttribute('aria-labelledby');
+              if (imgLabelledBy) {
+                const root = childEl.getRootNode() as Document | ShadowRoot;
+                visited.add(childEl);
+                const named = imgLabelledBy
+                  .trim()
+                  .split(/\s+/)
+                  .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : childEl.ownerDocument.getElementById(id)))
+                  .filter((node): node is Element => node !== null && !visited.has(node))
+                  .map((node) => normalizeText(rawAccTextOf(node, visited, true, hiddenAllowed || isAriaHidden(node), false)))
+                  .filter(Boolean)
+                  .join(' ');
+                if (named !== '') childLabel = named;
+              }
+              const svgTitle = childEl.tagName.toLowerCase() === 'svg'
+                ? Array.from(childEl.children).find((c) => c.tagName.toLowerCase() === 'title')?.textContent ?? null
+                : null;
+              for (const candidate of [childEl.getAttribute('aria-label'), childEl.getAttribute('alt'), svgTitle, childEl.getAttribute('title')]) {
+                if (childLabel !== null) break;
+                if (candidate !== null && candidate.trim() !== '') childLabel = candidate;
+              }
+            } else {
+              childLabel = childEl.getAttribute('aria-label') ?? childEl.getAttribute('title');
+            }
             const trimmedLabel = childLabel === null ? '' : normalizeText(childLabel);
             if (trimmedLabel !== '') {
               const inline = childStyle.display === 'inline';
