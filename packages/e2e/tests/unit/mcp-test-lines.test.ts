@@ -220,7 +220,7 @@ describe('SessionTestLines', () => {
     });
     const line = 'await screen.frameLocator("css:light=#outer").frameLocator("css:light=iframe:nth-child(2)").getByRole("button", "Save").nth(1).tap();';
     expect(noteOf(await session.run('tap', { target: second.id }))).toContain(`Test line: ${line} // frame selected by position; 2 of 2 matches`);
-    for (const probe of probes) expect(probe).toMatchObject({ kind: 'custom', type: 'observedDocument', value: [second.id, ...framePath] });
+    for (const probe of probes) expect(probe).toMatchObject({ kind: 'custom', type: 'observedTarget', value: [second.id, ...framePath] });
     expect(probes.at(-1)).toMatchObject({ source: { kind: 'index', index: 1 } });
     expect(session.lines.draft()).toContain(line);
     expect(session.lines.draft()).toContain('import test from your web engine package');

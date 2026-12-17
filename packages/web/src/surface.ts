@@ -906,6 +906,17 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
               }
             },
           );
+    if (observed !== undefined && handles !== null && matches.length > 0) {
+      const elements = matches.map(({ index }) => handles[index]!);
+      const found = await observed.target.evaluate((target, hits) => hits.includes(target), elements).catch((cause: unknown) => {
+        releaseHandles();
+        throw cause;
+      });
+      if (!found) {
+        releaseHandles();
+        return [];
+      }
+    }
     if (currentOperation.signal.aborted) {
       releaseHandles();
       throw callAborted(currentOperation.signal, 'locate');

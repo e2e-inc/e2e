@@ -1236,6 +1236,8 @@ export async function locate(page: CdpPage, requested: LocatorExpression, option
     if (read.truncated) {
       throw stale(`the page was read only in part (a frame changed under the read), so its matches may not be all of them`);
     }
+    // The reader's ids are stable per element until we mint fresh located refs below.
+    if (probe !== undefined && !matched.some((node) => node.ref.id === probe.id)) return { nodes: [] };
     if (options.store === false) {
       return { nodes: [], homes: matched.map((node) => (node.ref.id === ROOT_NODE_ID ? registry.lookup(node.ref) : read.homes.get(node.ref.id))) };
     }

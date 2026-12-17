@@ -1,14 +1,14 @@
 import { TestError, type LocatorExpression } from '@e2e-dev/core/engine';
 
-/** Decode the observation id and outermost-first path on a document-scoped query. */
+/** A probe returns all matches if they include the observed target, otherwise none. */
 export function frameProbe(expression: LocatorExpression) {
-  if (expression.kind !== 'custom' || expression.type !== 'observedDocument') return undefined;
+  if (expression.kind !== 'custom' || expression.type !== 'observedTarget') return undefined;
   const { value, source } = expression;
   if (
     !Array.isArray(value) || value.length < 2 || !value.every((part) => typeof part === 'string' && part !== '') ||
     expression.scope !== undefined || source === undefined || !probeQuery(source)
   ) {
-    throw new TestError('INVALID_LOCATOR', 'an observed document needs a node id, a frame path and a semantic query');
+    throw new TestError('INVALID_LOCATOR', 'an observed target needs a node id, a frame path and a semantic query');
   }
   const path = value.slice(1);
   // Observation selectors are unique only in the light DOM.

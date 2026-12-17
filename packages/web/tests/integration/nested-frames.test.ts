@@ -24,9 +24,9 @@ function withinFrames(selectors: readonly string[], source: LocatorExpression): 
   );
 }
 
-/** Scope a semantic query to the document that supplied an observed node. */
-function inObservedDocument(node: SemanticNode, source: LocatorExpression, path = node.framePath!): LocatorExpression {
-  return { kind: 'custom', type: 'observedDocument', value: [node.ref.id, ...path], source };
+/** Probe a query for the observed node, including every competing match. */
+function forObservedTarget(node: SemanticNode, source: LocatorExpression, path = node.framePath!): LocatorExpression {
+  return { kind: 'custom', type: 'observedTarget', value: [node.ref.id, ...path], source };
 }
 
 const TWIN_FRAME = '<iframe class="twin" title="twin" srcdoc="<p>twin</p>"></iframe>';
@@ -156,7 +156,7 @@ describe('nested frame locators', () => {
   it('rejects a positional path taken by an inserted sibling and an ambiguous path', async () => {
     await page.setContent('<iframe srcdoc="<button>Save</button>"></iframe>');
     const save = nodeNamed((await handle.observe({}, operation)).root, 'Save')!;
-    const probe = inObservedDocument(save, buttonNamed('Save'));
+    const probe = forObservedTarget(save, buttonNamed('Save'));
     expect(await handle.locate(probe, operation)).toHaveLength(1);
     await page.evaluate(() => new Promise<void>((resolve) => {
       const frame = document.querySelector('iframe')!;
@@ -165,13 +165,13 @@ describe('nested frame locators', () => {
       frame.before(sibling);
     }));
     expect(await handle.locate(probe, operation)).toEqual([]);
-    expect(await handle.locate(inObservedDocument(save, buttonNamed('Save'), ['iframe']), operation)).toEqual([]);
+    expect(await handle.locate(forObservedTarget(save, buttonNamed('Save'), ['iframe']), operation)).toEqual([]);
   });
 
   it('rejects matches from a sibling that takes the observed frame position for one probe', async () => {
     await page.setContent('<iframe srcdoc="<button>Save</button><button>Save</button>"></iframe>');
     const save = nodeNamed((await handle.observe({}, operation)).root, 'Save')!;
-    const probe = inObservedDocument(save, buttonNamed('Save'));
+    const probe = forObservedTarget(save, buttonNamed('Save'));
     await page.evaluate(() => new Promise<void>((resolve) => {
       const sibling = document.createElement('iframe');
       sibling.srcdoc = '<button>Save</button>';
@@ -183,25 +183,41 @@ describe('nested frame locators', () => {
     expect(await handle.locate(probe, operation)).toHaveLength(2);
   });
 
+  it('rejects a unique match when another button takes the observed name', async () => {
+    await page.setContent('<iframe srcdoc="<button>Save</button><button>Reset</button>"></iframe>');
+    const save = nodeNamed((await handle.observe({}, operation)).root, 'Save')!;
+    const probe = forObservedTarget(save, buttonNamed('Save'));
+    expect(await handle.locate(probe, operation)).toHaveLength(1);
+    await page.evaluate(() => {
+      const buttons = document.querySelector('iframe')!.contentDocument!.querySelectorAll('button');
+      buttons[0]!.textContent = 'Reset';
+      buttons[1]!.textContent = 'Save';
+    });
+    expect(await handle.locate(withinFrames(['iframe'], buttonNamed('Save')), operation)).toHaveLength(1);
+    expect(await handle.locate(probe, operation)).toEqual([]);
+  });
+
   it('keeps scopes independent across repeated checks and a shared ancestor', async () => {
     await page.setContent(HOST_DOCUMENT);
     const { root } = await handle.observe({}, operation);
     const inner = nodeNamed(root, 'Inner button')!;
     const deep = nodeNamed(root, 'Deep button')!;
-    const probe = inObservedDocument(inner, INNER_BUTTON);
+    const probe = forObservedTarget(inner, INNER_BUTTON);
     expect(await handle.locate(probe, operation)).toMatchObject([{ framePath: inner.framePath }]);
-    expect(await handle.locate(inObservedDocument(deep, DEEP_BUTTON), operation)).toMatchObject([{ framePath: deep.framePath }]);
+    expect(await handle.locate(forObservedTarget(deep, DEEP_BUTTON), operation)).toMatchObject([{ framePath: deep.framePath }]);
     expect(await handle.locate(probe, operation)).toMatchObject([{ framePath: inner.framePath }]);
   });
 
   it('resolves unions, positions and descendant filters inside the observed document', async () => {
-    const rows = '<ul><li><button>Save</button><button>Reset</button></li><li><button>Save</button></li></ul>';
+    const rows = '<ul><li><button>Save</button><button>Reset</button></li><li aria-label=Single><button>Save</button></li></ul>';
     await page.setContent(`<button>Reset</button><iframe srcdoc="${rows}"></iframe>`);
-    const save = nodeNamed((await handle.observe({}, operation)).root, 'Save')!;
+    const { root } = await handle.observe({}, operation);
+    const save = nodeNamed(root, 'Save')!;
+    const row = nodeNamed(root, 'Single')!;
     const buttons: LocatorExpression = { kind: 'union', left: buttonNamed('Save'), right: buttonNamed('Reset') };
-    const matches = await handle.locate(inObservedDocument(save, buttons), operation);
+    const matches = await handle.locate(forObservedTarget(save, buttons), operation);
     expect(matches.map((node) => node.name)).toEqual(['Save', 'Reset', 'Save']);
-    const first = await handle.locate(inObservedDocument(save, { kind: 'index', source: buttons, index: 'first' }), operation);
+    const first = await handle.locate(forObservedTarget(save, { kind: 'index', source: buttons, index: 'first' }), operation);
     expect(first.map((node) => node.name)).toEqual(['Save']);
     const rowsWithSave: LocatorExpression = {
       kind: 'filter',
@@ -209,7 +225,7 @@ describe('nested frame locators', () => {
       has: buttonNamed('Save'),
       hasNot: buttonNamed('Reset'),
     };
-    expect((await handle.locate(inObservedDocument(save, rowsWithSave), operation)).map((node) => node.text)).toEqual(['Save']);
+    expect((await handle.locate(forObservedTarget(row, rowsWithSave), operation)).map((node) => node.text)).toEqual(['Save']);
   });
 
   it('checks a filter after an indexed value match in the observed frame', async () => {
@@ -217,9 +233,9 @@ describe('nested frame locators', () => {
     const notes = nodeNamed((await handle.observe({}, operation)).root, 'Notes')!;
     const value = { kind: 'string', value: 'shared', exact: true } as const;
     const source: LocatorExpression = { kind: 'index', index: 'first', source: { kind: 'query', query: { kind: 'displayValue', value } } };
-    const matches = await handle.locate(inObservedDocument(notes, { kind: 'filter', source, hasText: value }), operation);
+    const matches = await handle.locate(forObservedTarget(notes, { kind: 'filter', source, hasText: value }), operation);
     expect(matches.map((node) => node.name)).toEqual(['Notes']);
-    expect(await handle.locate(inObservedDocument(notes, { kind: 'filter', source, hasNotText: value }), operation)).toEqual([]);
+    expect(await handle.locate(forObservedTarget(notes, { kind: 'filter', source, hasNotText: value }), operation)).toEqual([]);
   });
 
   it('rejects frame traversal in any branch of an observed query', async () => {
@@ -234,7 +250,7 @@ describe('nested frame locators', () => {
       { kind: 'filter', source: INNER_BUTTON, hasNot: nested },
     ];
     for (const expression of expressions) {
-      await expect(handle.locate(inObservedDocument(inner, expression), operation)).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+      await expect(handle.locate(forObservedTarget(inner, expression), operation)).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
     }
   });
 
@@ -257,7 +273,7 @@ describe('nested frame locators', () => {
       return result;
     });
     try {
-      expect(await handle.locate(inObservedDocument(save, buttonNamed('Save')), operation)).toEqual([]);
+      expect(await handle.locate(forObservedTarget(save, buttonNamed('Save')), operation)).toEqual([]);
       expect(navigated).toBe(true);
     } finally {
       read.mockRestore();
@@ -272,7 +288,7 @@ describe('nested frame locators', () => {
   ])('does not read a replacement $destination document (cached handle: $cached)', async ({ destination, cached }) => {
     await page.setContent('<iframe srcdoc="<button>Save</button>"></iframe>');
     const save = nodeNamed((await handle.observe({}, operation)).root, 'Save')!;
-    const probe = inObservedDocument(save, buttonNamed('Save'));
+    const probe = forObservedTarget(save, buttonNamed('Save'));
     if (cached) expect(await handle.locate(probe, operation)).toHaveLength(1);
     await page.evaluate((kind) => new Promise<void>((resolve) => {
       const frame = document.querySelector('iframe')!;
@@ -308,8 +324,8 @@ describe('nested frame locators', () => {
     const { root } = await handle.observe({}, operation);
     const light = nodeNamed(root, 'Light')!;
     const shadow = nodeNamed(root, 'Shadow')!;
-    expect(await handle.locate(inObservedDocument(shadow, buttonNamed('Shadow')), operation)).toEqual([]);
-    const matches = await handle.locate(inObservedDocument(light, buttonNamed('Light')), operation);
+    expect(await handle.locate(forObservedTarget(shadow, buttonNamed('Shadow')), operation)).toEqual([]);
+    const matches = await handle.locate(forObservedTarget(light, buttonNamed('Light')), operation);
     expect(matches.map((node) => node.name)).toEqual(['Light']);
   });
 

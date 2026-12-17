@@ -599,7 +599,7 @@ export class SessionTestLines {
   /** Keep the observation id in live probes only. Engines that ignore the scope cannot supply a verified path. */
   private async resolve(source: LocatorExpression, { id, framePath }: ExecutorNode): Promise<readonly SemanticNode[]> {
     if (framePath === undefined || framePath.length === 0) return this.options.resolve(source);
-    const nodes = await this.options.resolve({ kind: 'custom', type: 'observedDocument', value: [id, ...framePath], source });
+    const nodes = await this.options.resolve({ kind: 'custom', type: 'observedTarget', value: [id, ...framePath], source });
     return nodes.every((node) => node.framePath?.length === framePath.length && node.framePath.every((part, i) => part === framePath[i])) ? nodes : [];
   }
 
