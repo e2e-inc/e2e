@@ -799,7 +799,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       element.focus();
       // A focus handler that rendered a new input leaves this one detached, and no value is set on it.
       live();
-      element.value = set;
+      // Use the native prototype setter so React's instance-level value tracker still detects the change on `input`/`change`.
+      const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      if (nativeSet !== undefined) nativeSet.call(element, set);
+      else element.value = set;
       fire(element);
       return { ok: true };
     },
@@ -2112,6 +2115,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     const nativeRoleOf = (el: Element): string | null => {
       const tag = el.tagName.toLowerCase();
       switch (tag) {
+        case 'html':
+          return el === el.ownerDocument.documentElement ? 'document' : null;
         case 'button':
           return 'button';
         case 'a':
@@ -2257,7 +2262,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           return null;
       }
     };
-    const implicitRoleOf = (el: Element): string | null => {
+    const explicitRoleOf = (el: Element): string | null => {
       const roleAttr = el.getAttribute('role');
       if (roleAttr !== null && roleAttr.trim() !== '') {
         for (const token of roleAttr.trim().split(/\s+/)) {
@@ -2268,7 +2273,30 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           return lower;
         }
       }
-      return nativeRoleOf(el);
+      return null;
+    };
+    const isPresentationalRole = (role: string | null): boolean => role === 'presentation' || role === 'none';
+    const inheritsPresentation = (el: Element, nativeRole: string): boolean => {
+      if (hasGlobalAriaOrFocus(el)) return false;
+      if (nativeRole === 'listitem') {
+        const list = el.parentElement;
+        if (list !== null && (list.tagName === 'UL' || list.tagName === 'OL' || list.tagName === 'MENU')) {
+          return isPresentationalRole(explicitRoleOf(list));
+        }
+        return false;
+      }
+      if (nativeRole === 'rowgroup' || nativeRole === 'row' || nativeRole === 'cell' || nativeRole === 'gridcell' || nativeRole === 'columnheader' || nativeRole === 'rowheader') {
+        const table = el.closest('table');
+        return table !== null && isPresentationalRole(explicitRoleOf(table));
+      }
+      return false;
+    };
+    const implicitRoleOf = (el: Element): string | null => {
+      const explicit = explicitRoleOf(el);
+      if (explicit !== null) return explicit;
+      const native = nativeRoleOf(el);
+      if (native !== null && inheritsPresentation(el, native)) return 'presentation';
+      return native;
     };
     const contentRoles = new Set([
       'button', 'cell', 'checkbox', 'columnheader', 'gridcell', 'heading', 'link', 'menuitem',
@@ -2281,11 +2309,24 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (el instanceof HTMLOptionElement || el instanceof HTMLOptGroupElement) {
         if (el.hidden) return true;
         const ownStyle = getComputedStyle(el);
-        if (ownStyle.display === 'none' || ownStyle.visibility === 'hidden') return true;
+        if (ownStyle.display === 'none') return true;
         const select = el.closest('select');
-        return select !== null ? !select.checkVisibility({ visibilityProperty: true }) : !el.checkVisibility({ visibilityProperty: true });
+        if (select !== null) return isAriaHidden(select);
+        return ownStyle.visibility === 'hidden' || !el.checkVisibility({ visibilityProperty: true });
       }
-      if (getComputedStyle(el).display === 'contents') return !isVisible(el);
+      const style = getComputedStyle(el);
+      if (style.display === 'contents') {
+        for (let child = el.firstChild; child !== null; child = child.nextSibling) {
+          if (child.nodeType === 1 && !isAriaHidden(child as Element)) return false;
+          if (child.nodeType === 3 && style.visibility === 'visible') {
+            const range = el.ownerDocument.createRange();
+            range.selectNode(child);
+            const box = range.getBoundingClientRect();
+            if (box.width > 0 && box.height > 0) return false;
+          }
+        }
+        return true;
+      }
       return !el.checkVisibility({ visibilityProperty: true });
     };
     const pseudoContentOf = (el: Element, pseudo: '::before' | '::after'): string => {
@@ -2294,7 +2335,29 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) return unquote(raw);
       return '';
     };
-    const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false): string => {
+    const RANGE_ROLES = new Set(['progressbar', 'scrollbar', 'slider', 'spinbutton', 'meter']);
+    const embeddedControlValueOf = (el: Element, visited: Set<Element>, inReference: boolean, hiddenAllowed: boolean): string | null => {
+      const role = implicitRoleOf(el);
+      if (role === null) return null;
+      if (role === 'textbox' || role === 'searchbox') {
+        if (el instanceof HTMLInputElement && el.type === 'password') return '';
+        return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value : (el.textContent ?? '');
+      }
+      if (role === 'combobox' || role === 'listbox') {
+        if (el instanceof HTMLSelectElement) {
+          const selected = el.selectedOptions.length > 0 ? Array.from(el.selectedOptions) : (el.options.length > 0 ? [el.options[0]!] : []);
+          return selected.map((opt) => rawAccTextOf(opt, visited, inReference, hiddenAllowed, true)).join(' ');
+        }
+        if (el instanceof HTMLInputElement) return el.value;
+      }
+      if (RANGE_ROLES.has(role)) {
+        if (el.hasAttribute('aria-valuetext')) return el.getAttribute('aria-valuetext') ?? '';
+        if (el.hasAttribute('aria-valuenow')) return el.getAttribute('aria-valuenow') ?? '';
+        return el.getAttribute('value') ?? '';
+      }
+      return null;
+    };
+    const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded = false): string => {
       if (skipForText(el) || visited.has(el)) return '';
       visited.add(el);
       const labelledBy = el.getAttribute('aria-labelledby');
@@ -2305,9 +2368,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           .split(/\s+/)
           .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : el.ownerDocument.getElementById(id)))
           .filter((node): node is Element => node !== null)
-          .map((node) => rawAccTextOf(node, visited, true).trim())
+          .map((node) => rawAccTextOf(node, visited, true, isAriaHidden(node), false).trim())
           .filter(Boolean);
         if (refParts.length > 0) return refParts.join(' ');
+      }
+      if (embedded) {
+        const embeddedVal = embeddedControlValueOf(el, visited, inReference, hiddenAllowed);
+        if (embeddedVal !== null) return embeddedVal;
       }
       const ariaLabel = el.getAttribute('aria-label');
       if (ariaLabel !== null && ariaLabel.trim() !== '') return ariaLabel;
@@ -2345,9 +2412,11 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           if (v !== '') parts.push(v);
         } else if (child.nodeType === 1) {
           const childEl = child as Element;
-          if (childEl.getAttribute('aria-hidden')?.toLowerCase() === 'true') continue;
           const childStyle = getComputedStyle(childEl);
-          if (childStyle.display === 'none' || childStyle.visibility === 'hidden') continue;
+          if (!hiddenAllowed) {
+            if (childEl.getAttribute('aria-hidden')?.toLowerCase() === 'true') continue;
+            if (childStyle.display === 'none' || childStyle.visibility === 'hidden') continue;
+          }
           // A descendant with a non-text widget/live role (such as a status badge) contributes only its explicit label or title.
           const childRole = implicitRoleOf(childEl);
           if (childRole === 'status' || childRole === 'alert' || childRole === 'group' || childRole === 'log' || childRole === 'timer' || childRole === 'marquee') {
@@ -2356,7 +2425,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             if (trimmedLabel !== '') parts.push(' ', trimmedLabel, ' ');
             continue;
           }
-          const sub = rawAccTextOf(childEl, visited, inReference);
+          const sub = rawAccTextOf(childEl, visited, inReference, hiddenAllowed, true);
           if (sub !== '') {
             const inline = childEl.tagName !== 'BR' && (childStyle.display.startsWith('inline') || childStyle.display === 'contents');
             if (!inline) parts.push(' ');
@@ -2370,18 +2439,26 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         const root = el.getRootNode() as Document | ShadowRoot;
         for (const id of owns.trim().split(/\s+/)) {
           const owned = 'getElementById' in root ? root.getElementById(id) : el.ownerDocument.getElementById(id);
-          if (owned === null || visited.has(owned) || owned.getAttribute('aria-hidden')?.toLowerCase() === 'true') continue;
+          if (owned === null || visited.has(owned)) continue;
           const ownedStyle = getComputedStyle(owned);
-          if (ownedStyle.display === 'none' || ownedStyle.visibility === 'hidden') continue;
-          const sub = rawAccTextOf(owned, visited, inReference);
-          if (sub !== '') parts.push(sub);
+          if (!hiddenAllowed) {
+            if (owned.getAttribute('aria-hidden')?.toLowerCase() === 'true') continue;
+            if (ownedStyle.display === 'none' || ownedStyle.visibility === 'hidden') continue;
+          }
+          const sub = rawAccTextOf(owned, visited, inReference, hiddenAllowed, true);
+          if (sub !== '') {
+            const inline = owned.tagName !== 'BR' && (ownedStyle.display.startsWith('inline') || ownedStyle.display === 'contents');
+            if (!inline) parts.push(' ');
+            parts.push(sub);
+            if (!inline) parts.push(' ');
+          }
         }
       }
       const after = pseudoContentOf(el, '::after');
       if (after !== '') parts.push(after);
       return parts.join('');
     };
-    const accTextOf = (el: Element, inReference = false): string => normalizeText(rawAccTextOf(el, new Set(), inReference));
+    const accTextOf = (el: Element, inReference = false): string => normalizeText(rawAccTextOf(el, new Set(), inReference, false, false));
     const nameOf = (el: Element, role: string): string => {
       const labelledBy = el.getAttribute('aria-labelledby');
       if (labelledBy) {
@@ -2392,7 +2469,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           .split(/\s+/)
           .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : el.ownerDocument.getElementById(id)))
           .filter((node): node is Element => node !== null)
-          .map((node) => normalizeText(rawAccTextOf(node, visited, true)))
+          .map((node) => normalizeText(rawAccTextOf(node, visited, true, isAriaHidden(node), false)))
           .filter(Boolean);
         if (parts.length > 0) return parts.join(' ');
       }
