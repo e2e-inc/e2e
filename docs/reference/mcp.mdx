@@ -611,7 +611,9 @@ writes your package manager's command: `npx e2e mcp`, `pnpm exec e2e mcp`,
   stops it. A session uses the services its target sees and the services
   they [need](/reference/config#services). A service that another running
   service needs keeps running until that service stops. An app command that
-  read a service keeps it running until the command stops.
+  read a service keeps it running until the command stops. A closing session
+  stops the services it frees one at a time, the last started first.
+  Services that different sessions free can stop in any order.
 
 The server is also listed in the
 [MCP Registry](https://registry.modelcontextprotocol.io) as

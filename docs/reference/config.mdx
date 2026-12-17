@@ -1647,9 +1647,11 @@ Service lifecycle:
 - `e2e mcp`: a service starts when the first session on a config file opens
   for a target that uses it, directly or through another service's `needs`.
   It stops when the last session using it closes and every service that
-  needs it has stopped. Services that stop together, such as when a session
-  closes or the server shuts down, stop one at a time, the last started
-  first, whichever session started each.
+  needs it has stopped. A closing session, or an app command that stops,
+  stops the services it frees one at a time, the last started first.
+  Services that different sessions free, such as when the server shuts
+  down, can stop in any order, but a service always stops before the
+  services it needs.
 
 If a service fails to start, any services already started are stopped. An
 entry set to `undefined` starts nothing, and its value in tests is
