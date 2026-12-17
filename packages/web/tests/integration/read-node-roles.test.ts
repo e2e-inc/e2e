@@ -2,9 +2,10 @@
 
 import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { SemanticNode } from '@e2e-dev/core/engine';
+import type { LocatorExpression, SemanticNode } from '@e2e-dev/core/engine';
 import { captureDocument } from '../../src/observation.ts';
 import { CLOSED_SHADOW_ROOTS_INIT_SCRIPT } from '../../src/closed-shadow.ts';
+import { appAt, call, openHandle, startWorker, testPage, type AnySurface, type AnyWorker, type OpenedHandle } from '../helpers/harness.ts';
 import { Published } from '../helpers/published.ts';
 
 let browser: Browser;
@@ -598,5 +599,81 @@ describe('contenteditable editing hosts', () => {
     expect(nodes.get('editor')).toMatchObject({ role: 'textbox', name: 'Notes', value: 'Typed', states: { focused: true } });
     expect(nodes.get('plain')).toMatchObject({ role: 'textbox', name: 'Plain', value: 'Typed' });
     expect(nodes.get('plain')?.states?.focused).toBeUndefined();
+  });
+});
+
+describe('HTML-AAM implicit roles in Chromium role queries', () => {
+  let worker: AnyWorker;
+  let opened: OpenedHandle;
+  let handle: AnySurface;
+  const op = call({ timeoutMs: 10_000 });
+
+  const byRole = (role: string, name?: string): LocatorExpression => ({
+    kind: 'query',
+    query: {
+      kind: 'role',
+      value: { kind: 'string', value: role, exact: true },
+      ...(name === undefined ? {} : { name: { kind: 'string', value: name, exact: true } }),
+    },
+  });
+
+  beforeAll(async () => {
+    ({ worker } = await startWorker({}, { app: appAt(undefined) }));
+    opened = await openHandle(worker);
+    handle = opened.handle;
+    await handle.navigate({ url: 'about:blank' }, op);
+    const tab = await testPage(handle);
+    await tab.setContent(`
+      <p data-testid="p">Paragraph with <strong data-testid="strong">bold</strong> and <em data-testid="em">italic</em></p>
+      <code data-testid="code">x = 1</code>
+      <del data-testid="del">old</del>
+      <s data-testid="s">struck</s>
+      <ins data-testid="ins">new</ins>
+      <blockquote data-testid="blockquote">Quote</blockquote>
+      <table><caption data-testid="caption">Totals</caption><tbody><tr><td>1</td></tr></tbody></table>
+      <sub data-testid="sub">2</sub><sup data-testid="sup">3</sup>
+      <time data-testid="time">2026-12-17</time>
+      <dfn data-testid="dfn">Term</dfn>
+      <dl><dt data-testid="dt">Key</dt><dd data-testid="dd">Value</dd></dl>
+      <dl role="presentation"><dt data-testid="pres-dt">Ignored</dt><dd data-testid="pres-dd">Ignored</dd></dl>
+      <search data-testid="search">Search area</search>
+      <math data-testid="math"><mi>x</mi></math>
+      <mark data-testid="mark">Highlighted</mark>
+      <details><summary data-testid="summary">More info</summary><summary data-testid="second-summary">Not first</summary><p>Body</p></details>
+      <summary data-testid="orphan-summary">Orphan</summary>
+    `);
+  });
+
+  afterAll(async () => {
+    await opened?.close();
+    await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
+  });
+
+  it('matches HTML-AAM implicit text, structural, and summary roles while keeping observation trees compact', async () => {
+    const locateIds = async (role: string, name?: string) => (await handle.locate(byRole(role, name), op)).map((node) => node.testId);
+    expect(await locateIds('strong')).toEqual(['strong']);
+    expect(await locateIds('emphasis')).toEqual(['em']);
+    expect(await locateIds('code')).toEqual(['code']);
+    expect(await locateIds('deletion')).toEqual(['del', 's']);
+    expect(await locateIds('insertion')).toEqual(['ins']);
+    expect(await locateIds('paragraph')).toEqual(['p']);
+    expect(await locateIds('blockquote')).toEqual(['blockquote']);
+    expect(await locateIds('caption')).toEqual(['caption']);
+    expect(await locateIds('subscript')).toEqual(['sub']);
+    expect(await locateIds('superscript')).toEqual(['sup']);
+    expect(await locateIds('time')).toEqual(['time']);
+    expect(await locateIds('term')).toEqual(['dfn', 'dt']);
+    expect(await locateIds('definition')).toEqual(['dd']);
+    expect(await locateIds('search')).toEqual(['search']);
+    expect(await locateIds('math')).toEqual(['math']);
+    expect(await locateIds('mark')).toEqual(['mark']);
+    expect(await locateIds('button', 'More info')).toEqual(['summary']);
+    expect(await locateIds('button')).toEqual(['summary']);
+
+    // Observation tree still omits implicit roles for compacted text/structural tags.
+    const observed = await handle.observe({}, op);
+    const byId = new Map(flatten(observed.root).map((node) => [node.testId, node]));
+    expect(byId.get('strong')?.role).toBeUndefined();
+    expect(byId.get('p')?.role).toBeUndefined();
   });
 });

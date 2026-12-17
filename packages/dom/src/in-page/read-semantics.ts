@@ -278,7 +278,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   /** Playwright's implicit role for the tags whose role some global ARIA attributes do not count on. */
   const NAME_PROHIBITED_TAG_ROLES: Readonly<Record<string, string>> = {
     caption: 'caption', code: 'code', del: 'deletion', em: 'emphasis', ins: 'insertion', p: 'paragraph',
-    strong: 'strong', sub: 'subscript', sup: 'superscript',
+    s: 'deletion', strong: 'strong', sub: 'subscript', sup: 'superscript',
   };
 
   /** True when the element carries a global ARIA attribute that counts on `role`. */
@@ -309,10 +309,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   /**
    * The parent tags a required child inherits a presentational role from, as
-   * Playwright's `getByRole` reads it. Playwright's `dt`, `dd`, and `div`
-   * entries are left out on purpose: this reader gives those tags no role.
+   * Playwright's `getByRole` reads it.
    */
   const PRESENTATION_INHERITANCE_PARENTS: ReadonlyMap<string, readonly string[]> = new Map([
+    ['dd', ['dl', 'div']],
+    ['div', ['dl']],
+    ['dt', ['dl', 'div']],
     ['li', ['ol', 'ul']],
     ['thead', ['table']],
     ['tbody', ['table']],
@@ -474,6 +476,68 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     }
   };
 
+  /**
+   * Full HTML-AAM implicit role mapping for role queries, including text and
+   * structural roles omitted from `tagRole` to keep observation trees compact.
+   */
+  const ariaTagRole = (el: Element): string | null => {
+    const tag = tagOf(el).toLowerCase();
+    switch (tag) {
+      case 'html':
+        return el === el.ownerDocument.documentElement ? 'document' : null;
+      case 'address':
+        return null;
+      case 'area':
+        return hasAttribute.call(el, 'href') ? 'link' : null;
+      case 'blockquote':
+        return 'blockquote';
+      case 'caption':
+        return 'caption';
+      case 'code':
+        return 'code';
+      case 'datalist':
+        return 'listbox';
+      case 'dd':
+        return 'definition';
+      case 'del':
+      case 's':
+        return 'deletion';
+      case 'dfn':
+      case 'dt':
+        return 'term';
+      case 'em':
+        return 'emphasis';
+      case 'ins':
+        return 'insertion';
+      case 'mark':
+        return 'mark';
+      case 'math':
+        return 'math';
+      case 'p':
+        return 'paragraph';
+      case 'search':
+        return 'search';
+      case 'strong':
+        return 'strong';
+      case 'sub':
+        return 'subscript';
+      case 'sup':
+        return 'superscript';
+      case 'time':
+        return 'time';
+      case 'summary': {
+        const parent = el.parentElement;
+        if (parent === null || tagOf(parent).toLowerCase() !== 'details') return null;
+        for (let sibling = parent.firstElementChild; sibling !== null; sibling = sibling.nextElementSibling) {
+          if (tagOf(sibling).toLowerCase() === 'summary') return sibling === el ? 'button' : null;
+        }
+        return null;
+      }
+      default:
+        return tagRole(el);
+    }
+  };
+
   const computeRole = (el: Element, editorHostIsTextbox: boolean): string | null => {
     const explicit = explicitRole(el);
     const tag = tagOf(el).toLowerCase();
@@ -487,7 +551,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     // Ahead of the tag: an editor's host is the control, whatever landmark or
     // structure its tag would otherwise be.
     if (editorHostIsTextbox && isEditingHost(el)) return 'textbox';
-    const role = tagRole(el);
+    const role = editorHostIsTextbox ? tagRole(el) : ariaTagRole(el);
     return role === null ? null : inheritedPresentationRole(el) ?? role;
   };
 
@@ -2294,30 +2358,18 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
      */
     const markRoleRead = (node: RawObservedNode & AriaRead, el: Element, ariaHidden: boolean): void => {
       if (ariaHidden || ((isHidden(el) || styleOf(el)?.display === 'contents') && isHiddenForAria(el))) node.ariaHidden = true;
-      if (isMixed(el, node.role)) node.mixed = true;
-      if (el === el.ownerDocument.documentElement && explicitRole(el) === null) {
-        const raw = nameAs(el, 'document', true);
+      const ariaRole = ariaRoleOf(el);
+      if (isMixed(el, ariaRole ?? node.role)) node.mixed = true;
+      if (ariaRole !== node.role) {
+        const raw = ariaRole === null ? null : nameAs(el, ariaRole, true);
         const name = reportedName(el, raw);
-        node.ariaRead = { role: 'document', name, ...(raw !== name ? { rawName: raw } : {}), level: null };
+        node.ariaRead = {
+          role: ariaRole,
+          name,
+          ...(raw !== name ? { rawName: raw } : {}),
+          level: ariaRole === null ? null : levelOf(el, tagOf(el).toLowerCase(), ariaRole),
+        };
         return;
-      }
-      if (tagOf(el).toLowerCase() === 'address' && explicitRole(el) === null) {
-        node.ariaRead = { role: null, name: node.name, level: null };
-        return;
-      }
-      if (isEditingHost(el)) {
-        const role = ariaRoleOf(el);
-        if (role !== node.role) {
-          const raw = role === null ? null : nameAs(el, role, true);
-          const name = reportedName(el, raw);
-          node.ariaRead = {
-            role,
-            name,
-            ...(raw !== name ? { rawName: raw } : {}),
-            level: role === null ? null : levelOf(el, tagOf(el).toLowerCase(), role),
-          };
-          return;
-        }
       }
       if (node.role === null) return;
       // Observation trees name `listitem`, `status`, and `alert` from their text content and skip hidden associated `<label>` / native captions;
@@ -2437,11 +2489,10 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         switch (current.kind) {
           case 'role': {
             if (!listed) return false;
-            if (el === el.ownerDocument.documentElement && explicitRole(el) === null) return current.role === 'document';
+            const ariaRole = ariaRoleOf(el);
+            if (ariaRole !== null) return ariaRole === current.role;
             if (tag === 'address' && explicitRole(el) === null) return false;
-            if (isEditingHost(el)) return ariaRoleOf(el) === current.role;
-            const implicit = implicitRole(el);
-            if (implicit !== null) return implicit === current.role;
+            if (isEditingHost(el)) return false;
             if (tag === 'iframe') return current.role === 'iframe';
             return current.role === 'box' && isVisibleEmptyBox(el);
           }
