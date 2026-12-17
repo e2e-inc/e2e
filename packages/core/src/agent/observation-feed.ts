@@ -299,9 +299,7 @@ export class ObservationFeed {
     const base = describeTarget(stale);
     if (base === undefined) return undefined;
     const wasUniqueGlobal =
-      allowGlobalStrict &&
-      relocateDescriptor(base, previous.nodes).kind === 'found' &&
-      matchedTierRank(base, previous.nodes) === 0;
+      relocateDescriptor(base, previous.nodes).kind === 'found' && matchedTierRank(base, previous.nodes) === 0;
     const rawWithin = placement?.within === undefined ? undefined : withinKey(placement.within);
     // Reject bare positional row labels ("1", "2") as a container discriminator: they stay put when rows reorder.
     const within = rawWithin !== undefined && !POSITIONAL_CONTAINER_KEY.test(rawWithin) ? rawWithin : undefined;
@@ -324,7 +322,7 @@ export class ObservationFeed {
     if (observation.kind === 'pixels') return undefined;
     // A globally unique testId checks strict matches across the screen first: a unique match follows the control across
     // container labels, and an ambiguous strict match stops instead of falling back to a semantic neighbor in the old container.
-    if (base.testId !== undefined && wasUniqueGlobal) {
+    if (base.testId !== undefined && wasUniqueGlobal && allowGlobalStrict) {
       const globalRank = matchedTierRank(base, observation.nodes);
       if (globalRank === 0) {
         const strictGlobal = relocateDescriptor(base, observation.nodes);

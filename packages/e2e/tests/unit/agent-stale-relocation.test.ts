@@ -597,6 +597,51 @@ describe('agent action on a stale node', () => {
     expect(performedIds.every((id) => id.startsWith('btn-alpha-'))).toBe(true);
   });
 
+  it('still relocates uncontained buttons with distinct names that share a testId', async () => {
+    const counts = { observe: 0, perform: 0 };
+    const performedIds: string[] = [];
+    const engine = defineEngine({
+      name: 'fake',
+      version: '1',
+      platform: 'custom',
+      start: startWith({
+        observe: async () => {
+          counts.observe += 1;
+          const gen = counts.observe;
+          return snapshot([
+            { ref: { id: `save-${gen}`, revision: '' }, role: 'button', name: 'Save', testId: 'action' },
+            { ref: { id: `cancel-${gen}`, revision: '' }, role: 'button', name: 'Cancel', testId: 'action' },
+          ]);
+        },
+        actions: { kinds: LOCATOR_ACTION_KINDS },
+        perform: async (ref) => {
+          counts.perform += 1;
+          performedIds.push(ref.id);
+          if (counts.perform === 1) throw new EngineError('NODE_STALE', 'buttons remounted', { retryable: true });
+        },
+      }),
+    });
+    let failure: unknown;
+    let tappedId = '';
+    const executor: StepExecutor = {
+      name: 'test',
+      async runStep(context) {
+        await context.observe();
+        tappedId = `save-${counts.observe}`;
+        await context.actions.tap({ id: tappedId }).catch((cause: unknown) => {
+          failure = cause;
+        });
+        return { status: 'passed', summary: 'saved' };
+      },
+    };
+    const { fixtures } = await attemptFixtures(engine, { config: { agents: { default: { executor } } } });
+    await fixtures.agent.act('tap save');
+    expect(failure).toBeUndefined();
+    expect(counts.perform).toBe(2);
+    expect(performedIds).toEqual([tappedId, `save-${counts.observe}`]);
+    expect(performedIds[1]).not.toBe(performedIds[0]);
+  });
+
   it('rejects positional row labels (numbers, ordinals, Rank N) when controls have no unique testId', async () => {
     for (const [first, second] of [
       ['1', '2'],
