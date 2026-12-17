@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { checkAgentTools } from '@e2e-dev/core/lib/config/agent';
 import { classifyError, errorMessage, serializeError, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
-import { abortError, cancelledError, NEVER_ABORTS } from '@e2e-dev/core/lib/internal/time';
+import { NEVER_ABORTS } from '@e2e-dev/core/lib/internal/time';
 import { localArtifacts } from '@e2e-dev/core/lib/run/artifacts';
 import { launchSession, type AutomationSession } from '@e2e-dev/core/lib/run/automation-session';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
@@ -16,8 +16,7 @@ import { AttemptGuestSessions } from '../run/guests.ts';
 import type { AppProcesses } from '../run/managed-process.ts';
 import { outputLayout } from '../run/output.ts';
 import type { ProcessPool, SharedProcesses } from '../run/process-pool.ts';
-import { copyServiceValues, createService, mergeServices, NO_SERVICES, startServices, startsFor, type RunServices } from '../run/services.ts';
-import type { Service } from '../types/services.ts';
+import { copyServiceValues, mergeServices, NO_SERVICES, seenServices, startServices, type ResolvedService, type RunServices } from '../run/services.ts';
 import { createStandaloneTestRun, type StandaloneTest, type StandaloneTestRun } from '../run/standalone-test.ts';
 
 interface SessionOptions {
@@ -68,63 +67,64 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
   try {
     // Start or join the services the target sees before the app command
     // runs, since its `env` function reads them: the services that start
-    // on their own and the ones the target needs, in config order. A
+    // on their own and the ones the target needs, in startup order. A
     // service another session on this config file started is joined as it
-    // runs, even when the config was edited since. A function entry is
-    // called with the values of the services this session holds so far,
-    // and when its service already runs, the session joins that one.
+    // runs, even when the config was edited since.
     const shared = options.services;
-    const names = config.services.map(([name]) => name);
-    const needed: { readonly name: string; readonly hold: (holdSignal: AbortSignal) => Promise<RunServices> }[] = [];
-    const held: RunServices[] = [];
+    const seen = seenServices(config.services, target.needs);
     const cleanupFailed = (cause: unknown) => notice?.('service', `cleanup after a failed start: ${errorMessage(cause)}`, 'warning');
+    // A service holds the services it needs, each through a hold of its
+    // own, until it has stopped. So a needed service keeps running while
+    // any service that needs it runs, whichever session started either.
+    const hold = (service: ResolvedService, holdSignal: AbortSignal): Promise<RunServices> => {
+      if (shared === undefined) {
+        return Promise.resolve(NO_SERVICES);
+      }
+
+      return shared.pool.acquire(
+        JSON.stringify([shared.file, service.name]),
+        async (scope) => {
+          const needed: RunServices[] = [];
+
+          try {
+            for (const need of config.services.filter(({ name }) => service.needs.includes(name))) {
+              needed.push(await hold(need, scope));
+            }
+
+            const needs = mergeServices(needed);
+            // The `force` signal never aborts. The server handles one Ctrl+C or
+            // SIGTERM and stops every session. A second signal ends the process,
+            // so there's no later signal to pass on.
+            const started = await startServices([service], scope, NEVER_ABORTS, {
+              starting: () => undefined,
+              ready: (name, ms) => notice?.('service', `"${name}" started in ${ms} ms`),
+              stopFailed: cleanupFailed,
+            }, config, needs);
+
+            return {
+              ...started,
+              stop: async (onFailure) => {
+                try {
+                  await started.stop(onFailure);
+                } finally {
+                  await needs.stop(onFailure);
+                }
+              },
+            };
+          } catch (cause) {
+            await mergeServices(needed).stop(cleanupFailed);
+
+            throw cause;
+          }
+        },
+        holdSignal,
+      );
+    };
+    const held: RunServices[] = [];
 
     try {
-      if (shared !== undefined) {
-        for (const [name, entry] of config.services) {
-          if (signal.aborted) {
-            throw abortError(signal, () => cancelledError());
-          }
-
-          let service: Service<object, boolean>;
-
-          if (typeof entry === 'function') {
-            // Sessions hold the config's secrets only while their own code
-            // runs, so a function that reads `credentials` or `secrets` needs
-            // them held while it's called.
-            const releaseSecrets = holdSecretRegistry(config);
-
-            try {
-              service = createService(name, entry, names, mergeServices(held));
-            } finally {
-              releaseSecrets();
-            }
-          } else {
-            service = entry;
-          }
-
-          if (!startsFor(name, service, target.needs)) {
-            continue;
-          }
-
-          const hold = (holdSignal: AbortSignal) =>
-            shared.pool.acquire(
-              JSON.stringify([shared.file, name]),
-              // The `force` signal never aborts. The server handles one Ctrl+C or
-              // SIGTERM and stops every session. A second signal ends the process,
-              // so there's no later signal to pass on.
-              (scope) =>
-                startServices([[name, service]], target.needs, scope, NEVER_ABORTS, {
-                  starting: () => undefined,
-                  ready: (started, ms) => notice?.('service', `"${started}" started in ${ms} ms`),
-                  stopFailed: cleanupFailed,
-                }, config),
-              holdSignal,
-            );
-
-          needed.push({ name, hold });
-          held.push(await hold(signal));
-        }
+      for (const service of seen) {
+        held.push(await hold(service, signal));
       }
     } finally {
       // A failed start releases the services already held when the open fails.
@@ -155,9 +155,9 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
           };
 
           try {
-            for (const { name, hold } of needed) {
-              if (read.has(name)) {
-                kept.push(await hold(scope));
+            for (const service of seen) {
+              if (read.has(service.name)) {
+                kept.push(await hold(service, scope));
               }
             }
 
@@ -193,14 +193,14 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
           }
         }, acquireSignal),
     };
-    const startedNames = new Set(services.started.map(([name]) => name));
-    const hiddenNames = names.filter((name) => !startedNames.has(name));
+    const seenNames = new Set(seen.map(({ name }) => name));
+    const hiddenNames = config.services.flatMap(({ name }) => (seenNames.has(name) ? [] : [name]));
     const values = copyServiceValues({ ...services.wire, hiddenNames }, services.call);
     // The `env` function returns before the pool starts the command, so
     // `read` holds every service it read by then. Listing the services, as
     // `Object.keys` or a spread does, reads them all.
     const recordRead = (key: string | symbol) => {
-      if (typeof key === 'string' && startedNames.has(key)) {
+      if (typeof key === 'string' && seenNames.has(key)) {
         read.add(key);
       }
     };
@@ -221,7 +221,7 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
         return Reflect.getOwnPropertyDescriptor(object, key);
       },
       ownKeys: (object) => {
-        for (const name of startedNames) {
+        for (const name of seenNames) {
           read.add(name);
         }
 

@@ -108,7 +108,7 @@ import {
   VERDICT_RULES,
   type ScreenOutput,
 } from '../../src/agent/public.ts';
-import type { AgentToolFactory, Report, ServiceFactories, ServiceValues, TestFixtures, WorkerFixtures } from '../../src/index.ts';
+import type { AgentToolFactory, Report, ServiceNeeds, ServiceValues, TestFixtures, WorkerFixtures } from '../../src/index.ts';
 import type { ToolSet } from 'ai';
 import type { LanguageModelV2, LanguageModelV3, LanguageModelV4 } from '@ai-sdk/provider';
 import { chatgpt } from '../../src/oauth/chatgpt.ts';
@@ -2144,7 +2144,7 @@ const neededConfig = defineConfig({
     {
       name: 'shop',
       engine: paneEngine,
-      needs: ['payments'],
+      needs: { payments },
       app: {
         url: 'http://127.0.0.1:0',
         command: {
@@ -2235,7 +2235,7 @@ neededTest.extend({
 // A service every target needs is never undefined, in tests and in tool factories.
 const everyTargetConfig = defineConfig({
   services: { mailbox, payments },
-  targets: [{ engine: paneEngine, needs: ['payments'] }, { engine: handsetEngine, needs: ['payments', 'mailbox'] }],
+  targets: [{ engine: paneEngine, needs: { payments } }, { engine: handsetEngine, needs: { payments, mailbox } }],
   agents: {
     default: {
       tools: {
@@ -2251,130 +2251,111 @@ test.extend<{}, {}, typeof everyTargetConfig>()('charges on every target', async
   (await services.payments.charge(1)) satisfies boolean;
 });
 
-// needs names only the services the config defines.
+// A needs key is the name of a service the config always defines, and its value is that service.
 defineConfig({
   services: { mailbox, payments },
   // @ts-expect-error the config defines no sms service
-  targets: [{ engine: paneEngine, needs: ['sms'] }],
+  targets: [{ engine: paneEngine, needs: { sms: mailbox } }],
+});
+defineConfig({
+  services: { mailbox, payments },
+  // @ts-expect-error a needs key is the name the service has in services
+  targets: [{ engine: paneEngine, needs: { pay: payments } }],
+});
+defineConfig({
+  services: { mailbox, payments },
+  // @ts-expect-error the value under a key is the service of that name
+  targets: [{ engine: paneEngine, needs: { payments: mailbox } }],
 });
 defineConfig({
   // @ts-expect-error a config without services defines none to need
-  targets: [{ engine: paneEngine, needs: ['payments'] }],
+  targets: [{ engine: paneEngine, needs: { payments } }],
 });
 defineConfig({
   services: { payments: withMailbox ? payments : undefined },
   // @ts-expect-error a service that may be undefined starts nothing to need
-  targets: [{ engine: paneEngine, needs: ['payments'] }],
+  targets: [{ engine: paneEngine, needs: { payments } }],
 });
-declare const serviceName: string;
-defineConfig({
-  services: { mailbox, payments },
-  // @ts-expect-error a name typed string may name no service
-  targets: [{ engine: paneEngine, needs: [serviceName] }],
-});
-defineConfig({ services: { mailbox, payments }, targets: [{ engine: paneEngine, needs: [] }] });
-// A target typed by an annotation keeps its needs typed string[], which the runner checks.
-const neededTarget: Target = { engine: paneEngine, needs: ['payments'] };
+defineConfig({ services: { mailbox, payments }, targets: [{ engine: paneEngine, needs: {} }] });
+// A target typed by an annotation keeps its needs typed loosely, which the runner checks.
+const neededTarget: Target = { engine: paneEngine, needs: { payments } };
 defineConfig({ services: { mailbox, payments }, targets: [{ ...neededTarget, engine: paneEngine }] });
-// @ts-expect-error a target lists the services it needs as an array
-({ targets: [{ engine: paneEngine, needs: 'payments' }] }) satisfies E2EConfig;
+// @ts-expect-error a target lists the services it needs in an object
+({ targets: [{ engine: paneEngine, needs: ['payments'] }] }) satisfies E2EConfig;
+// @ts-expect-error needs holds services from defineService
+({ targets: [{ engine: paneEngine, needs: { payments: 'http://127.0.0.1:4020' } }] }) satisfies E2EConfig;
 
-// A services entry can be a function that creates its service from the
-// values of the services listed before it. ServiceFactories types what it
-// receives through an interface that extends the values of the services,
-// each possibly undefined.
-declare function signIn(url: string | undefined): Promise<string>;
-interface SeededServices extends Partial<ServiceValues<typeof seededServices>> {}
-const seededServices = {
-  mailbox,
-  backend: defineService({ async *start() { yield { url: 'http://127.0.0.1:4000' }; } }),
-  seed: ({ services }) =>
-    defineService({
-      async *start() {
-        // @ts-expect-error a plain service a function entry reads may be undefined
-        void services.backend.url;
-        // @ts-expect-error a yielded function becomes an async function
-        services.mailbox?.count('ada') satisfies number | undefined;
-        services.mailbox?.count('ada') satisfies Promise<number> | undefined;
-        services.mailbox?.clear() satisfies Promise<void> | undefined;
-        yield { token: await signIn(services.backend?.url) };
-      },
-    }),
-  worker: ({ services }) =>
-    defineService({
-      async *start() {
-        // @ts-expect-error a function entry another one reads may be undefined
-        void services.seed.token;
-        services.seed?.token satisfies string | undefined;
-        // @ts-expect-error a received service value keeps its type
-        services.seed?.token satisfies number | undefined;
-        yield { result: services.seed?.token.length ?? 0 };
-      },
-    }),
-  report: ({ services }) =>
-    defineService({
-      autoStart: false,
-      async *start() {
-        yield { total: services.worker?.result ?? 0 };
-      },
-    }),
-} satisfies ServiceFactories<SeededServices>;
-declare const seeded: SeededServices;
-seeded.seed?.token satisfies string | undefined;
-seeded.worker?.result satisfies number | undefined;
-// @ts-expect-error every service in the interface may be undefined
-void seeded.worker.result;
+// A service lists the services it uses in needs. start receives their
+// values as tests do, and a needed service is never undefined, even with
+// autoStart: false.
+const backend = defineService({
+  autoStart: false,
+  async *start() {
+    yield { url: 'http://127.0.0.1:4000', createUser: (name: string) => ({ id: name.length }) };
+  },
+});
+const seed = defineService({
+  needs: { backend, mailbox },
+  autoStart: false,
+  async *start({ services, signal }) {
+    signal satisfies AbortSignal;
+    services.backend.url satisfies string;
+    services.mailbox.count('ada') satisfies Promise<number>;
+    // @ts-expect-error a function of a needed service returns a promise
+    services.backend.createUser('ada') satisfies { id: number };
+    // @ts-expect-error start receives only the services in needs
+    void services.payments;
+    yield { user: await services.backend.createUser('ada') };
+  },
+});
+seed satisfies Service<{ user: { id: number } }, false, { backend: typeof backend; mailbox: typeof mailbox }>;
+seed satisfies Service<object, boolean>;
+defineService({
+  async *start({ services }) {
+    // @ts-expect-error a service without needs receives no services
+    void services.backend;
+    yield {};
+  },
+});
+defineService({
+  // @ts-expect-error needs holds services from defineService
+  needs: { backend: 'http://127.0.0.1:4000' },
+  async *start() {
+    yield {};
+  },
+});
 
-// defineConfig types env functions and tests from function entries as from services.
+// A target sees the services it lists in needs and the ones that start on
+// their own, not the ones only its services need.
 const seededConfig = defineConfig({
-  services: seededServices,
+  services: { mailbox, backend, seed },
   targets: [
     {
       name: 'shop',
       engine: paneEngine,
-      needs: ['report'],
+      needs: { seed },
       app: {
         url: 'http://127.0.0.1:0',
         command: {
           executable: 'node',
-          env: ({ services }) => ({ TOKEN: services.seed.token, TOTAL: String(services.report.total) }),
+          env: ({ services }) => {
+            services.seed.user.id satisfies number;
+            // @ts-expect-error the shop target needs seed, not backend
+            void services.backend.url;
+            return { USER: String(services.seed.user.id) };
+          },
         },
       },
     },
-    { name: 'phone', engine: handsetEngine },
   ],
 });
-void (seededConfig satisfies E2EConfig);
-const seededTest = test.extend<{}, {}, typeof seededConfig>();
-seededTest('reads a service a function entry creates', async ({ services }) => {
-  services.backend.url satisfies string;
-  services.seed.token satisfies string;
-  services.worker.result satisfies number;
-  services.mailbox.count('ada') satisfies Promise<number>;
-  // @ts-expect-error the phone target doesn't need report
-  void services.report.total;
+test.extend<{}, {}, typeof seededConfig>()('reads the seeded user', async ({ services }) => {
+  services.seed.user.id satisfies number;
+  services.mailbox.url satisfies string;
+  // @ts-expect-error the shop target needs seed, not backend
+  void services.backend.url;
+  services.backend?.url satisfies string | undefined;
 });
-seededTest('reads report on the shop', { targets: ['shop'] }, async ({ services }) => {
-  services.report.total satisfies number;
-});
-defineConfig({
-  services: { mailbox, seed: () => mailbox },
-  targets: [{ engine: paneEngine, needs: ['seed'] }],
-});
-defineConfig({
-  // @ts-expect-error a function entry returns a service from defineService
-  services: { seed: () => ({ url: 'http://127.0.0.1:4000' }) },
-  targets: [{ engine: paneEngine }],
-});
-defineConfig({
-  // @ts-expect-error a function entry that returns undefined starts nothing
-  services: { seed: () => undefined },
-  targets: [{ engine: paneEngine }],
-});
-// ServiceValues gives never for a function entry that doesn't return a service.
-declare const notServices: ServiceValues<{ empty: () => undefined; nested: () => () => typeof mailbox }>;
-notServices.empty satisfies never;
-notServices.nested satisfies never;
 
 // A service typed without autoStart starts on its own, however it is written.
 declare const typedService: Service<{ url: string }>;
@@ -2391,10 +2372,10 @@ test.extend<{}, {}, typeof shapesConfig>()('reads services typed without autoSta
   services.inline.url satisfies string;
 });
 
-// A needs list whose names aren't known when the config is written doesn't
+// A needs object whose keys aren't known when the config is written doesn't
 // make a service with autoStart: false certain to start.
-declare const pickedService: 'payments' | 'mailbox';
-const listedNeeds: string[] = ['payments'];
+declare const pickedNeeds: { readonly payments: typeof payments } | { readonly mailbox: typeof mailbox };
+const listedNeeds: ServiceNeeds = { payments };
 const dynamicConfig = defineConfig({
   services: { mailbox, payments },
   targets: [
@@ -2402,7 +2383,7 @@ const dynamicConfig = defineConfig({
     {
       name: 'picked',
       engine: paneEngine,
-      needs: [pickedService],
+      needs: pickedNeeds,
       app: {
         command: {
           executable: 'node',
@@ -2414,34 +2395,29 @@ const dynamicConfig = defineConfig({
         },
       },
     },
-    { name: 'maybe', engine: paneEngine, needs: withMailbox ? ['payments'] : [] },
+    { name: 'maybe', engine: paneEngine, needs: withMailbox ? { payments } : {} },
     { ...neededTarget, name: 'spread', engine: paneEngine },
   ],
 });
 const dynamicTest = test.extend<{}, {}, typeof dynamicConfig>();
-dynamicTest('reads payments from a string[] list', { targets: ['listed'] }, async ({ services }) => {
-  // @ts-expect-error a string[] list may not name payments
+dynamicTest('reads payments from a needs object typed as a record', { targets: ['listed'] }, async ({ services }) => {
+  // @ts-expect-error a record may not have payments
   void services.payments.url;
 });
-dynamicTest('reads payments from a picked name', { targets: ['picked'] }, async ({ services }) => {
-  // @ts-expect-error the picked name may be mailbox
+dynamicTest('reads payments from a picked needs object', { targets: ['picked'] }, async ({ services }) => {
+  // @ts-expect-error the picked needs may have mailbox instead
   void services.payments.url;
 });
-dynamicTest('reads payments from a list that may be empty', { targets: ['maybe'] }, async ({ services }) => {
-  // @ts-expect-error the list is empty when the condition is false
+dynamicTest('reads payments from a needs object that may be empty', { targets: ['maybe'] }, async ({ services }) => {
+  // @ts-expect-error needs is empty when the condition is false
   void services.payments.url;
 });
 dynamicTest('reads payments from a spread target', { targets: ['spread'] }, async ({ services }) => {
-  // @ts-expect-error an annotated target's list is typed string[]
+  // @ts-expect-error an annotated target's needs is typed as a record
   void services.payments.url;
 });
-const satisfiedNeedsConfig = { services: { payments }, targets: [{ engine: paneEngine, needs: ['payments'] }] } satisfies E2EConfig;
+const satisfiedNeedsConfig = { services: { payments }, targets: [{ engine: paneEngine, needs: { payments } }] } satisfies E2EConfig;
 test.extend<{}, {}, typeof satisfiedNeedsConfig>()('reads payments from a config that satisfies E2EConfig', async ({ services }) => {
-  // @ts-expect-error without as const, the list is typed string[]
-  void services.payments.url;
-});
-const constNeedsConfig = { services: { payments }, targets: [{ engine: paneEngine, needs: ['payments'] }] } as const satisfies E2EConfig;
-test.extend<{}, {}, typeof constNeedsConfig>()('reads payments from a const config', async ({ services }) => {
   services.payments.url satisfies string;
 });
 
@@ -2449,7 +2425,7 @@ test.extend<{}, {}, typeof constNeedsConfig>()('reads payments from a const conf
 defineConfig({
   services: withMailbox ? { payments } : {},
   // @ts-expect-error payments is missing when the condition is false
-  targets: [{ engine: paneEngine, needs: ['payments'] }],
+  targets: [{ engine: paneEngine, needs: { payments } }],
 });
 
 // A target in a variable is refused for a key Target doesn't have, too.
@@ -2480,7 +2456,7 @@ defineConfig({
 // Two targets on one platform: platforms keeps both, targets picks one.
 const storefrontConfig = defineConfig({
   services: { payments },
-  targets: [{ name: 'shop', engine: paneEngine, needs: ['payments'] }, { name: 'blog', engine: paneEngine }],
+  targets: [{ name: 'shop', engine: paneEngine, needs: { payments } }, { name: 'blog', engine: paneEngine }],
 });
 const storefrontTest = test.extend<{}, {}, typeof storefrontConfig>();
 storefrontTest('charges on the web', { platforms: ['web'] }, async ({ services }) => {
@@ -2525,7 +2501,7 @@ neededTest.for([{ cents: 1 }])('charges $cents on the phone', { platforms: ['ios
 // A target whose name may be missing is named by its name or its platform.
 const optionalNameConfig = defineConfig({
   services: { payments },
-  targets: [{ ...(withMailbox ? { name: 'shop' } : {}), engine: paneEngine, needs: ['payments'] }],
+  targets: [{ ...(withMailbox ? { name: 'shop' } : {}), engine: paneEngine, needs: { payments } }],
 });
 const optionalNameTest = test.extend<{}, {}, typeof optionalNameConfig>();
 optionalNameTest('charges on the named target', { targets: ['shop'] }, async ({ services }) => {
@@ -2538,7 +2514,7 @@ optionalNameTest('charges on the unnamed target', { targets: ['web'] }, async ({
 // A targets list that depends on a condition may hold a different number of
 // targets in each branch. Each target's env then sees a service with
 // autoStart: false as possibly undefined.
-const shopTarget = { name: 'shop', engine: paneEngine, needs: ['payments'] } as const;
+const shopTarget = { name: 'shop', engine: paneEngine, needs: { payments } } as const;
 const blogTarget = { name: 'blog', engine: paneEngine };
 const docsTarget = { name: 'docs', engine: paneEngine };
 defineConfig({ services: { payments }, targets: withMailbox ? [shopTarget, blogTarget, docsTarget] : [shopTarget] });
@@ -2549,7 +2525,7 @@ defineConfig({
     ? [{
       name: 'shop',
       engine: paneEngine,
-      needs: ['payments'],
+      needs: { payments },
       app: { url: 'http://127.0.0.1:0', command: { executable: 'node', env: ({ services }) => ({ PAYMENTS_URL: services.payments?.url ?? '' }) } },
     }, blogTarget]
     : [blogTarget],
@@ -2557,44 +2533,25 @@ defineConfig({
 defineConfig({
   services: { payments },
   // @ts-expect-error the config defines no service named mailbox
-  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: ['mailbox'] }, blogTarget] : [blogTarget],
+  targets: withMailbox ? [{ name: 'shop', engine: paneEngine, needs: { mailbox } }, blogTarget] : [blogTarget],
 });
 
 // An app whose env reads a service is checked against each target that uses it.
 const paymentsApp = {
   url: 'http://127.0.0.1:0',
-  command: { executable: 'node', env: ({ services }: { readonly services: ServiceValues<{ payments: typeof payments }, 'payments'> }) => ({ PAYMENTS_URL: services.payments.url }) },
+  command: { executable: 'node', env: ({ services }: { readonly services: ServiceValues<{ payments: typeof payments }, { payments: typeof payments }> }) => ({ PAYMENTS_URL: services.payments.url }) },
 };
-defineConfig({ services: { payments }, targets: [{ name: 'shop', engine: paneEngine, needs: ['payments'], app: paymentsApp }] });
+defineConfig({ services: { payments }, targets: [{ name: 'shop', engine: paneEngine, needs: { payments }, app: paymentsApp }] });
 // @ts-expect-error the blog target doesn't need payments, so env may read undefined
 defineConfig({ services: { payments }, targets: [{ name: 'blog', engine: paneEngine, app: paymentsApp }] });
 
-// A needs list spread in on a condition may be missing, so the target's
+// A needs object spread in on a condition may be missing, so the target's
 // tests see the service as possibly undefined.
 const spreadNeedsConfig = defineConfig({
   services: { payments },
-  targets: [{ name: 'shop', engine: paneEngine, ...(withMailbox ? { needs: ['payments'] } : {}) }],
-  agents: {
-    default: {
-      tools: {
-        charge: ({ services }) => {
-          // @ts-expect-error the shop target may not need payments
-          void services.payments.url;
-          return chargeTool;
-        },
-      },
-    },
-  },
+  targets: [{ name: 'shop', engine: paneEngine, ...(withMailbox ? { needs: { payments } } : {}) }],
 });
 test.extend<{}, {}, typeof spreadNeedsConfig>()('charges if the shop needs payments', async ({ services }) => {
-  // @ts-expect-error the shop target may not need payments
-  void services.payments.url;
-});
-const constSpreadNeedsConfig = defineConfig({
-  services: { payments },
-  targets: [{ name: 'shop', engine: paneEngine, ...(withMailbox ? { needs: ['payments'] as const } : {}) }],
-});
-test.extend<{}, {}, typeof constSpreadNeedsConfig>()('charges if the shop needs payments', async ({ services }) => {
   // @ts-expect-error the shop target may not need payments
   void services.payments.url;
 });

@@ -9,21 +9,13 @@
  */
 
 import { deserialize, serialize } from 'node:v8';
-import { errorMessage, InfrastructureError, ConfigurationError, isE2EError, TestError } from '@e2e-dev/core/lib/internal/errors';
-import { optionalBoolean, timerMs } from '@e2e-dev/core/lib/config/validate';
-import { isPlainObject, rejectUnknownKeys } from '@e2e-dev/core/lib/internal/options';
+import { errorMessage, InfrastructureError, ConfigurationError, TestError } from '@e2e-dev/core/lib/internal/errors';
+import { isPlainObject } from '@e2e-dev/core/lib/internal/options';
 import { holdSecretRegistry, type SecretRegistry } from '@e2e-dev/core/lib/secrets';
 import type { Service } from '../types/services.ts';
 
 /** Marker returned when a wait ends because the runner stopped waiting. */
 const ABORTED = Symbol('aborted');
-
-/**
- * Errors thrown when a service reads itself or a service listed after it.
- * They keep their `INVALID_CONFIG` code when thrown from `start`, where other
- * errors are wrapped as start or stop failures.
- */
-const ORDER_ERRORS = new WeakSet<Error>();
 
 /** A path into a value: object keys and array indexes. */
 type ValuePath = readonly (string | number)[];
@@ -54,11 +46,12 @@ export type ServiceReply = { readonly result: string } | { readonly error: strin
 /** Sends a call for function index `call` with serialized `args` to the runner process. */
 export type ServiceCaller = (call: number, args: string) => Promise<ServiceReply>;
 
-/**
- * A configured `services` entry: a service, or a function that creates one
- * from the values of the services listed before it.
- */
-export type ServiceEntry = Service<object, boolean> | ((context: { readonly services: never }) => unknown);
+/** A configured service, with the names of the services it needs. */
+export type ResolvedService = {
+  readonly name: string;
+  readonly service: Service<object, boolean>;
+  readonly needs: readonly string[];
+};
 
 /** Tracks a service generator that has been created so it can be resumed on stop. */
 type StartedService = {
@@ -99,8 +92,6 @@ export type ServiceHooks = {
 
 /** Started services for an active run. */
 export type RunServices = {
-  /** The started services, in startup order, with the service each function entry created. */
-  readonly started: readonly (readonly [string, Service<object, boolean>])[];
   /** Serialized service values ready to send to workers. */
   readonly wire: ServiceWire;
   /** Runs a service function with serialized arguments and resolves to its serialized result or error. */
@@ -114,15 +105,37 @@ export type RunServices = {
 
 /** Empty `RunServices` used when no services were started. */
 export const NO_SERVICES: RunServices = {
-  started: [],
   wire: { data: encode({}), functions: [] },
   call: async () => errorReply(new Error("this run doesn't have any services")),
   stop: async () => undefined,
 };
 
-/** Whether the service `name` starts when the targets list `needs`: it starts on its own, or `needs` lists it. */
-export function startsFor(name: string, service: Service<object, boolean>, needs: readonly string[]): boolean {
-  return service.autoStart !== false || needs.includes(name);
+/**
+ * The services a target that lists `needs` sees, in startup order: every
+ * service that starts on its own, and each one `needs` lists.
+ */
+export function seenServices(services: readonly ResolvedService[], needs: readonly string[]): readonly ResolvedService[] {
+  return services.filter(({ name, service }) => service.autoStart !== false || needs.includes(name));
+}
+
+/**
+ * The services to start for targets that list `needs`, in startup order:
+ * the ones they see, and every service those need, directly or not.
+ */
+export function servicesToStart(services: readonly ResolvedService[], needs: readonly string[]): readonly ResolvedService[] {
+  const starting = new Set(seenServices(services, needs).map(({ name }) => name));
+
+  // A service comes after the ones it needs, so walking back from the last
+  // reaches each needed service after the services that need it.
+  for (const { name, needs: own } of services.toReversed()) {
+    if (starting.has(name)) {
+      for (const need of own) {
+        starting.add(need);
+      }
+    }
+  }
+
+  return services.filter(({ name }) => starting.has(name));
 }
 
 /**
@@ -178,7 +191,6 @@ export function mergeServices(parts: readonly RunServices[]): RunServices {
   const remaining = [...parts];
 
   return {
-    started: parts.flatMap((part) => part.started),
     wire: { data: encode(values), functions: functions.map(({ path }) => path) },
     call: forwardCalls(functions),
     stop: async (onFailure) => {
@@ -207,95 +219,12 @@ function forwardCalls(functions: readonly { readonly call: ServiceCaller; readon
 }
 
 /**
- * Checks that `value`, found at `path`, is a service from `defineService`.
- * Services are checked structurally rather than with `instanceof` because
- * the config may import a different copy of `e2e`.
- */
-export function checkService(path: string, value: unknown): Service<object, boolean> {
-  if (!isService(value)) {
-    throw new ConfigurationError('INVALID_CONFIG', `${path} must be a service from defineService({ async *start() { ... } })`);
-  }
-
-  rejectUnknownKeys(path, value, ['start', 'autoStart', 'startupTimeout', 'shutdownTimeout']);
-  optionalBoolean(value.autoStart, `${path}.autoStart`);
-  timerMs(value.startupTimeout, `${path}.startupTimeout`);
-  timerMs(value.shutdownTimeout, `${path}.shutdownTimeout`);
-
-  return value;
-}
-
-/** Whether `value` is a plain object with a `start` function. Its options are checked by `checkService`. */
-function isService(value: unknown): value is Service<object, boolean> {
-  return isPlainObject(value) && typeof value['start'] === 'function';
-}
-
-/**
- * Calls the function entry `services.<name>` and returns the service it
- * creates. The function receives the values of `earlier` as tests do:
- * copies, with each function sent through `earlier.call`. `names` lists every
- * configured service in startup order. Reading a service listed after
- * `name`, or `name` itself, throws, and reading an earlier service that
- * didn't start gives `undefined`.
- *
- * Like an `env` function, the function is setup code: an error it throws
- * that isn't a config or infrastructure error becomes `INVALID_CONFIG`.
- */
-export function createService(
-  name: string,
-  create: Exclude<ServiceEntry, Service<object, boolean>>,
-  names: readonly string[],
-  earlier: Pick<RunServices, 'wire' | 'call'>,
-): Service<object, boolean> {
-  const later = new Set(names.slice(names.indexOf(name)));
-
-  const services = new Proxy(copyServiceValues(earlier.wire, earlier.call), {
-    get: (values, key, receiver) => {
-      if (typeof key !== 'string' || !names.includes(key)) {
-        return Reflect.get(values, key, receiver);
-      }
-
-      if (!later.has(key)) {
-        return Object.hasOwn(values, key) ? values[key] : undefined;
-      }
-
-      const error = new ConfigurationError(
-        'INVALID_CONFIG',
-        key === name
-          ? `service "${name}" read its own value. A service reads only the services listed before it`
-          : `service "${name}" read services.${key}, which starts after it. List "${key}" before "${name}" in services`,
-      );
-
-      ORDER_ERRORS.add(error);
-
-      throw error;
-    },
-  });
-
-  let created: unknown;
-
-  try {
-    created = Reflect.apply(create, undefined, [{ services }]);
-  } catch (cause) {
-    throw isE2EError(cause) && cause.category !== 'test' ? cause : new ConfigurationError('INVALID_CONFIG', `services.${name} threw: ${errorMessage(cause)}`, { cause });
-  }
-
-  if (created instanceof Promise) {
-    // The rejection of a promise returned by mistake would go unhandled.
-    void created.catch(() => undefined);
-
-    throw new ConfigurationError('INVALID_CONFIG', `services.${name} must return a service, not a promise. Put async work inside start`);
-  }
-
-  return checkService(`services.${name}()`, created);
-}
-
-/**
- * Starts `services` in order and validates each yielded value. A function
- * entry is called right before its service starts, with the values of the
- * services started before it. A service with `autoStart: false` starts only
- * when `needs` lists it. If `signal` aborts, remaining services don't start.
- * If a service fails to start, any services already created are stopped
- * before the error is rethrown.
+ * Starts `services` in order and validates each yielded value. Each
+ * service's `start` gets copies of the values of the services it needs,
+ * started before it, or held in `needed` when they were started elsewhere,
+ * as `e2e mcp` does. If `signal` aborts, remaining services don't start. If
+ * a service fails to start, any services already created are stopped before
+ * the error is rethrown.
  *
  * When `force` aborts (a second Ctrl+C), the active service's stop signal
  * aborts along with the signals of any remaining services.
@@ -305,17 +234,15 @@ export function createService(
  * `e2e run` installs it for the whole run instead.
  */
 export async function startServices(
-  services: readonly (readonly [string, ServiceEntry])[],
-  needs: readonly string[],
+  services: readonly ResolvedService[],
   signal: AbortSignal,
   force: AbortSignal,
   hooks: ServiceHooks,
   registry?: SecretRegistry,
+  needed?: Pick<RunServices, 'wire' | 'call'>,
 ): Promise<RunServices> {
   const hold = (): (() => void) => (registry === undefined ? () => undefined : holdSecretRegistry(registry));
   const started: StartedService[] = [];
-  const ready: (readonly [string, Service<object, boolean>])[] = [];
-  const names = services.map(([name]) => name);
   // A null prototype keeps a service named `__proto__` as a plain key.
   const values: Record<string, unknown> = Object.create(null);
   const functions: { readonly path: ValuePath; readonly call: ServiceFunction }[] = [];
@@ -387,15 +314,9 @@ export async function startServices(
   const release = hold();
 
   try {
-    for (const [name, entry] of services) {
+    for (const { name, service, needs } of services) {
       if (signal.aborted) {
         break;
-      }
-
-      const service = typeof entry === 'function' ? createService(name, entry, names, { wire: wire(), call }) : entry;
-
-      if (!startsFor(name, service, needs)) {
-        continue;
       }
 
       hooks.starting(name);
@@ -406,7 +327,8 @@ export async function startServices(
       }
 
       const startedAt = Date.now();
-      const value = await startService(name, service, signal, started);
+      const available = pickServices(needed ?? { wire: wire(), call }, needs);
+      const value = await startService(name, service, copyServiceValues(available.wire, available.call), signal, started);
 
       if (value === ABORTED) {
         break;
@@ -429,12 +351,10 @@ export async function startServices(
         copies: new Map(),
       });
 
-      ready.push([name, service]);
       hooks.ready(name, Date.now() - startedAt);
     }
 
     return {
-      started: ready,
       wire: wire(),
       call,
       stop,
@@ -449,7 +369,8 @@ export async function startServices(
 }
 
 /**
- * Runs one service's generator up to its `yield`. The service is added to
+ * Runs one service's generator up to its `yield`, passing `needed`, the
+ * values of the services it needs, to `start`. The service is added to
  * `started` as soon as the generator is created, so cleanup still resumes it
  * if it yields after the runner stops waiting.
  *
@@ -457,7 +378,13 @@ export async function startServices(
  * was cancelled). The service's signal aborts when the run is cancelled or
  * when startup doesn't yield within the service's `startupTimeout`.
  */
-async function startService(name: string, service: Service<object, boolean>, signal: AbortSignal, started: StartedService[]): Promise<unknown> {
+async function startService(
+  name: string,
+  service: Service<object, boolean>,
+  needed: Readonly<Record<string, unknown>>,
+  signal: AbortSignal,
+  started: StartedService[],
+): Promise<unknown> {
   const limitMs = service.startupTimeout ?? 60_000;
 
   const controller = new AbortController();
@@ -465,7 +392,7 @@ async function startService(name: string, service: Service<object, boolean>, sig
   let generator: AsyncGenerator<object, void, undefined>;
 
   try {
-    generator = service.start({ signal: controller.signal });
+    generator = service.start({ signal: controller.signal, services: needed });
   } catch (cause) {
     throw startFailure(name, cause);
   }
@@ -581,9 +508,7 @@ async function stopService({ name, generator, controller, first, settled, shutdo
 
   const untilStopped = async <T>(promise: Promise<T>): Promise<T> => {
     const outcome = await Promise.race([promise, expired]).catch((cause: unknown) => {
-      throw cause instanceof Error && ORDER_ERRORS.has(cause)
-        ? cause
-        : new InfrastructureError('SERVICE_STOP_FAILED', `service "${name}" failed to stop: ${errorMessage(cause)}`, { cause });
+      throw new InfrastructureError('SERVICE_STOP_FAILED', `service "${name}" failed to stop: ${errorMessage(cause)}`, { cause });
     });
 
     if (outcome !== ABORTED) {
@@ -639,12 +564,8 @@ async function stopService({ name, generator, controller, first, settled, shutdo
   }
 }
 
-/** Wraps a service startup error with the service name. A read of a service listed after it keeps its own error. */
-function startFailure(name: string, cause: unknown): Error {
-  if (cause instanceof Error && ORDER_ERRORS.has(cause)) {
-    return cause;
-  }
-
+/** Wraps a service startup error with the service name. */
+function startFailure(name: string, cause: unknown): InfrastructureError {
   return new InfrastructureError('SERVICE_START_FAILED', `service "${name}" failed to start: ${errorMessage(cause)}`, { cause });
 }
 

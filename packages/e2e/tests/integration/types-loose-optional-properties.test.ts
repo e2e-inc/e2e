@@ -98,7 +98,7 @@ const neededConfig = defineConfig({
     {
       name: 'shop',
       engine: web(),
-      needs: ['payments'],
+      needs: { payments },
       app: { url: 'http://localhost:3000', command: { executable: 'node', env: ({ services }) => ({ PAYMENTS_URL: services.payments.url }) } },
     },
     { name: 'blog', engine: web(), app: { url: 'http://localhost:3001' } },
@@ -119,7 +119,7 @@ neededTest('reads a service its target needs', { targets: ['shop'] }, async ({ s
 defineConfig({
   services: { email, payments },
   // @ts-expect-error the config defines no sms service
-  targets: [{ engine: web(), needs: ['sms'] }],
+  targets: [{ engine: web(), needs: { sms: email } }],
 });
 
 // autoStart: undefined starts the service on its own, like leaving it out.
@@ -137,6 +137,24 @@ const unsetConfig = defineConfig({
 test.extend<{}, {}, typeof unsetConfig>()('reads a service with autoStart: undefined', async ({ services }) => {
   const url: string = services.unset.url;
   void url;
+});
+
+// A service reads the services in its needs, and a target sees the ones it lists.
+const seed = defineService({
+  needs: { payments },
+  async *start({ services }) {
+    yield { paymentsUrl: services.payments.url };
+  },
+});
+const seededConfig = defineConfig({
+  services: { email, payments, seed },
+  targets: [{ engine: web(), needs: { seed } }],
+});
+test.extend<{}, {}, typeof seededConfig>()('reads a service that needs another', async ({ services }) => {
+  const url: string = services.seed.paymentsUrl;
+  void url;
+  // @ts-expect-error the target needs seed, not payments
+  void services.payments.url;
 });
 
 defineConfig({
