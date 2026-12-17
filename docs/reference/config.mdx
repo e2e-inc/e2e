@@ -2229,8 +2229,9 @@ a service its `needs` doesn't list. When `Needs` always holds a service,
 it. When `autoStart` is omitted,
 `AutoStart` defaults to `true`, so the service is always typed as defined. Services typed as `Service<Value>`, written inline in `services`, or
 checked with `satisfies Service<Value>` also default to `autoStart: true`.
-The `start` of a service written inline in `services` sees each service as
-possibly `undefined`. Use `defineService` to type them from its `needs`.
+In the `start` of a service written inline in `services`, each value in
+`services` is an untyped `object` that may be `undefined`. Use
+`defineService` to type them from its `needs`.
 
 ### `ArtifactsConfig`
 
