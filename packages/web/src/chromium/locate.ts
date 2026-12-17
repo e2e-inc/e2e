@@ -18,6 +18,7 @@ import {
 } from '@e2e-dev/core/engine';
 import type { AllCandidateFilter } from '@e2e-dev/dom';
 import { REGISTRY_KEY } from '@e2e-dev/dom';
+import { frameProbe, frameSelectorsForProbe, observedFrameScope } from '../frame-probe.ts';
 import { stale, unsupported } from './errors.ts';
 import { querySelectorAllDeep, queryXPath } from './in-page/node-ops.ts';
 import type { CdpPage } from './page.ts';
@@ -357,6 +358,11 @@ function directFilter(expression: LocatorExpression): AllCandidateFilter | undef
   return filters.length === 1 ? filters[0] : { kind: 'any', filters };
 }
 
+/** Read just the selected frame element before descending to the next document. */
+function frameStep(selector: string): WalkStep {
+  return { selectors: [selector], filter: { kind: 'keep' }, enterFrames: true, frameSelectors: [selector] };
+}
+
 /**
  * Per-depth reads for an expression that is a chain of `frame` parts around
  * one inner expression: each outer depth lists only its frame selector's
@@ -368,7 +374,7 @@ function frameChainSteps(expression: LocatorExpression): readonly WalkStep[] | u
   while (current.kind === 'custom') {
     const node = webNode(current);
     if (node.kind !== 'frame') break;
-    steps.push({ selectors: [node.selector], filter: { kind: 'keep' }, enterFrames: true, frameSelectors: [node.selector] });
+    steps.push(frameStep(node.selector));
     current = unwrapIndex(node.source);
   }
   if (steps.length === 0 || hasFrame(current)) return undefined;
@@ -547,6 +553,20 @@ export interface LocateOptions {
   readonly store?: boolean;
 }
 
+/** Verify the path with the same strict document checks each candidate will use. */
+export async function frameScope(page: CdpPage, id: string, path: readonly string[], options: LocateOptions) {
+  const selectors = frameSelectorsForProbe(path);
+  if (selectors === undefined) return undefined;
+  const observedFrames = options.registry.observedFrames(id, selectors);
+  if (observedFrames === undefined) return undefined;
+  const steps: WalkStep[] = [...selectors.map(frameStep), { selectors: [], enterFrames: false, filter: { kind: 'keep' } }];
+  const read = await walkFrames({
+    ...options, page, mode: 'all', enterFrames: true, selectors: [], steps, observedFrames,
+  }, page.mainFrame, [], MAX_LOCATE_NODES);
+  if (read.truncated || read.frameDocuments.size !== selectors.length) return undefined;
+  return observedFrameScope(id, selectors);
+}
+
 /**
  * Resolves an expression in the page, once. Each match comes back without
  * its children, its box in the page's viewport, its ref kept in the
@@ -554,8 +574,14 @@ export interface LocateOptions {
  * a document under starts over; a read cut short is stale, since its matches
  * may not be all the page holds.
  */
-export async function locate(page: CdpPage, expression: LocatorExpression, options: LocateOptions): Promise<Located> {
+export async function locate(page: CdpPage, requested: LocatorExpression, options: LocateOptions): Promise<Located> {
   const { registry, settings, deadline, signal } = options;
+  const probe = frameProbe(requested);
+  const observedFrames = probe === undefined ? undefined : registry.observedFrames(probe.id, probe.selectors);
+  if (probe !== undefined && observedFrames === undefined) return { nodes: [] };
+  const expression = probe === undefined ? requested : probe.selectors.reduceRight<LocatorExpression>(
+    (source, value) => ({ kind: 'custom', type: 'frame', value, source }), probe.source,
+  );
   validateWebExpression(expression);
   const framed = hasFrame(expression);
   if (framed) framesAlong(expression);
@@ -587,6 +613,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
         ...(labelPatternEntries.length === 0 ? {} : { labelPatterns: labelPatternEntries.map(([, pattern]) => pattern) }),
         ...(displayValueQueried ? { valued: true } : {}),
         ...(steps === undefined ? {} : { steps }),
+        ...(observedFrames === undefined ? {} : { observedFrames }),
         ...(narrowPlan === undefined ? {} : { narrow: narrowPlan.steps }),
         deadline,
         signal,
@@ -595,6 +622,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
       [],
       MAX_LOCATE_NODES,
     );
+    if (observedFrames !== undefined && read.frameDocuments.size !== observedFrames.length) return { nodes: [] };
     const order = new Map<string, number>();
     const byId = new Map<string, SemanticNode>();
     const index = (node: SemanticNode): void => {
@@ -1225,7 +1253,7 @@ export async function locate(page: CdpPage, expression: LocatorExpression, optio
     }
     // Each match gets an id of its own, apart from the ids the reader stamped: an observation that reads the same
     // element later lists it under its stamp, and a ref one locate returned never names a node another read lists.
-    const unique = matched.length === 1 ? { expression, settings } : undefined;
+    const unique = matched.length === 1 ? { expression: requested, settings } : undefined;
     const nodes = matched.map((node) => {
       const { children: _children, ...rest } = node;
       if (node.ref.id === ROOT_NODE_ID) return rest;

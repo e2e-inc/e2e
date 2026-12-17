@@ -70,7 +70,8 @@ import { environmentFacts, TraceFeed } from './trace-feed.ts';
 import { DialogRouter } from './dialogs.ts';
 import { applyPostSteps, frameSelectors, projectExpression } from './locators.ts';
 import { ROOT_NODE_ID } from './observation.ts';
-import { frameProbe, probeMatches, withObservedFrame } from './observed-frame.ts';
+import { frameProbe, frameSelectorsForProbe, observedFrameScope } from './frame-probe.ts';
+import { probeMatches, withObservedFrame } from './observed-frame.ts';
 import { captureObservation } from './observation-capture.ts';
 import { maskOptions, secureFieldMasks } from './observe.ts';
 import { clipOutsidePage, regionOptions } from './screenshot-region.ts';
@@ -780,14 +781,9 @@ export class PlaywrightSurface implements EngineSessionHandle<WebExtension> {
   /** Match the actual owner frame, even if a sibling has taken its old position. */
   frameScope(id: string, framePath: readonly string[], operation: EngineCall): Promise<EngineFrameScope | undefined> {
     return this.guard(operation, 'frame scope', (call) => this.readingTab(call, async (tab) => {
-      if (framePath.length === 0 || framePath.includes('')) return undefined;
-      // The observation's selectors are unique only within the light DOM.
-      const selectors = framePath.map((selector) => `css:light=${selector}`);
-      return withObservedFrame(tab, this.worker.app.site, id, selectors, async () => ({
-        wrap: (source: LocatorExpression) => ({ kind: 'custom', type: 'observedDocument', value: [id, ...selectors], source }),
-        code: 'screen' + selectors.map((selector) => `.frameLocator(${JSON.stringify(selector)})`).join(''),
-        ...(selectors.some((selector) => selector.includes(':nth-child(')) ? { comment: 'frame selected by position' } : {}),
-      }));
+      const selectors = frameSelectorsForProbe(framePath);
+      if (selectors === undefined) return undefined;
+      return withObservedFrame(tab, this.worker.app.site, id, selectors, async () => observedFrameScope(id, selectors));
     }), navigationStaleOr);
   }
 

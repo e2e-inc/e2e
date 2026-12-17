@@ -1,5 +1,5 @@
 import type { ElementHandle, Frame, Locator } from 'playwright-core';
-import { EngineError, TestError, type LocatorExpression } from '@e2e-dev/core/engine';
+import { EngineError } from '@e2e-dev/core/engine';
 import { isOnSiteFrame } from './observation.ts';
 import type { TabTarget } from './tab-target.ts';
 
@@ -30,33 +30,6 @@ export async function withObservedFrame<T>(
     return await read(target, frames);
   } finally {
     for (const frame of frames) void frame.dispose().catch(() => undefined);
-  }
-}
-
-/** Unpack the node id and outermost-first selectors supplied by frameScope. */
-export function frameProbe(expression: LocatorExpression) {
-  if (expression.kind !== 'custom' || expression.type !== 'observedDocument') return undefined;
-  const { value, source } = expression;
-  if (
-    !Array.isArray(value) || value.length < 2 || !value.every((part) => typeof part === 'string' && part !== '') ||
-    expression.scope !== undefined || source === undefined || !probeQuery(source)
-  ) {
-    throw new TestError('INVALID_LOCATOR', 'an observed document needs a node id, a frame path and a semantic query');
-  }
-  return { id: value[0]!, selectors: value.slice(1), source };
-}
-
-/** Every branch must stay in the observed document, including filter predicates. */
-function probeQuery(expression: LocatorExpression): boolean {
-  switch (expression.kind) {
-    case 'query': return expression.scope === undefined || probeQuery(expression.scope);
-    case 'index': return probeQuery(expression.source);
-    case 'union': return probeQuery(expression.left) && probeQuery(expression.right);
-    case 'filter':
-      return probeQuery(expression.source) &&
-        (expression.has === undefined || probeQuery(expression.has)) &&
-        (expression.hasNot === undefined || probeQuery(expression.hasNot));
-    default: return false;
   }
 }
 

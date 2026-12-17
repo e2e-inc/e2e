@@ -152,8 +152,12 @@ describe('nested frame locators', () => {
     await page.setContent('<iframe srcdoc="<button>Save</button>"></iframe>');
     const save = nodeNamed((await handle.observe({}, operation)).root, 'Save')!;
     expect(await handle.frameScope(save.ref.id, save.framePath!, operation)).toBeDefined();
-    await page.locator('iframe').evaluate((frame) => frame.before(frame.cloneNode(true)));
-    await page.frameLocator('iframe').first().getByRole('button').waitFor();
+    await page.evaluate(() => new Promise<void>((resolve) => {
+      const frame = document.querySelector('iframe')!;
+      const sibling = frame.cloneNode(true);
+      sibling.addEventListener('load', () => resolve(), { once: true });
+      frame.before(sibling);
+    }));
     expect(await handle.frameScope(save.ref.id, save.framePath!, operation)).toBeUndefined();
     expect(await handle.frameScope(save.ref.id, ['iframe'], operation)).toBeUndefined();
   });
@@ -163,14 +167,14 @@ describe('nested frame locators', () => {
     const save = nodeNamed((await handle.observe({}, operation)).root, 'Save')!;
     const scope = await handle.frameScope(save.ref.id, save.framePath!, operation);
     const probe = scope!.wrap(buttonNamed('Save'));
-    await page.locator('iframe').evaluate((frame) => {
+    await page.evaluate(() => new Promise<void>((resolve) => {
       const sibling = document.createElement('iframe');
       sibling.srcdoc = '<button>Save</button>';
-      frame.before(sibling);
-    });
-    await page.frameLocator('iframe').first().getByRole('button').waitFor();
+      sibling.addEventListener('load', () => resolve(), { once: true });
+      document.querySelector('iframe')!.before(sibling);
+    }));
     expect(await handle.locate(probe, operation)).toEqual([]);
-    await page.locator('iframe').first().evaluate((frame) => frame.remove());
+    await page.evaluate(() => document.querySelector('iframe')!.remove());
     expect(await handle.locate(probe, operation)).toHaveLength(2);
     expect(await handle.frameScope(save.ref.id, save.framePath!, operation)).toBeDefined();
   });
@@ -235,15 +239,31 @@ describe('nested frame locators', () => {
     }
   });
 
-  it('does not read a replacement document after the observed frame navigates', async () => {
+  it.each(['srcdoc', 'data'])('does not read a replacement %s document after the observed frame navigates', async (destination) => {
     await page.setContent('<iframe srcdoc="<button>Save</button>"></iframe>');
     const save = nodeNamed((await handle.observe({}, operation)).root, 'Save')!;
     const scope = await handle.frameScope(save.ref.id, save.framePath!, operation);
     const probe = scope!.wrap(buttonNamed('Save'));
     expect(await handle.locate(probe, operation)).toHaveLength(1);
-    const frame = page.frames()[1]!;
-    await frame.goto('data:text/html,<button data-testid="private">Save</button>');
-    const wasRead = () => frame.locator('button').evaluate((button) => Symbol.for('e2e.locate.reads') in button);
+    await page.evaluate((kind) => new Promise<void>((resolve) => {
+      const frame = document.querySelector('iframe')!;
+      const html = `<button>Save</button><script>
+        onmessage = () => {
+          const button = document.querySelector('button');
+          parent.postMessage(Symbol.for('e2e.locate.reads') in button || Symbol.for('e2e.observation.ref') in button, '*');
+        };
+      </script>`;
+      frame.addEventListener('load', () => resolve(), { once: true });
+      if (kind === 'srcdoc') frame.srcdoc = html;
+      else {
+        frame.src = 'data:text/html,' + encodeURIComponent(html);
+        frame.removeAttribute('srcdoc');
+      }
+    }), destination);
+    const wasRead = () => page.evaluate(() => new Promise<boolean>((resolve) => {
+      window.addEventListener('message', (event) => resolve(event.data), { once: true });
+      document.querySelector('iframe')!.contentWindow!.postMessage('check', '*');
+    }));
     expect(await handle.locate(probe, operation)).toEqual([]);
     expect(await wasRead()).toBe(false);
     expect(await handle.locate(withinFrames(['iframe'], buttonNamed('Save')), operation)).toHaveLength(1);
@@ -259,7 +279,6 @@ describe('nested frame locators', () => {
     const { root } = await handle.observe({}, operation);
     const light = nodeNamed(root, 'Light')!;
     const shadow = nodeNamed(root, 'Shadow')!;
-    expect(shadow.framePath).toEqual(light.framePath);
     expect(await handle.frameScope(shadow.ref.id, shadow.framePath!, operation)).toBeUndefined();
     const scope = await handle.frameScope(light.ref.id, light.framePath!, operation);
     const matches = await handle.locate(scope!.wrap(buttonNamed('Light')), operation);

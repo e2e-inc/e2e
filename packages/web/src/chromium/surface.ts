@@ -29,6 +29,7 @@ import {
   type EngineCall,
   type EngineDisposeOptions,
   type EngineEvent,
+  type EngineFrameScope,
   type EngineKeyboard,
   type EngineLaunchOptions,
   type EngineNavigateOptions,
@@ -77,7 +78,7 @@ import type { Session } from './cdp/connection.ts';
 import { CdpDownloadManager } from './downloads.ts';
 import { isNavigationRaceError, translateCdpError, translateReadError } from './errors.ts';
 import type { LaunchedChromium } from './launch.ts';
-import { locate } from './locate.ts';
+import { frameScope, locate } from './locate.ts';
 import { CdpNetworkManager } from './network.ts';
 import { CdpPage, clockScript, type ChildSessionInfo } from './page.ts';
 import { chromiumScreenHooks } from './page-members.ts';
@@ -1676,6 +1677,17 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   measureViewportIntersection(ref: NodeRef, operation: EngineCall): Promise<ViewportIntersection> {
     return this.guard(operation, 'measure viewport intersection', (current) =>
       this.readingTab(current, (tab) => measureCdpViewportIntersection(tab.page, ref, tab.refs, current)));
+  }
+
+  /** Verify the frame chain on the tab that supplied the observation. */
+  frameScope(id: string, framePath: readonly string[], operation: EngineCall): Promise<EngineFrameScope | undefined> {
+    return this.guard(operation, 'frame scope', (current) => this.readingTab(current, async (tab) => {
+      const scope = await frameScope(tab.page, id, framePath, {
+        registry: tab.refs, settings: this.readSettings(), deadline: Date.now() + current.timeoutMs, signal: current.signal,
+      });
+      tab.check();
+      return scope;
+    }), translateReadError);
   }
 
   /** Resolves one expression to every node it currently matches, fully read, in one read of the page. */
