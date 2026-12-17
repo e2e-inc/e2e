@@ -1,6 +1,6 @@
 ---
 title: From Playwright
-description: "Migrate from Playwright to e2e one spec at a time. Ask which login to use for agent steps and wait for a choice before writing config or tests."
+description: "Migrate from Playwright to e2e side by side, one spec at a time, with a map of each Playwright API. Choose an existing subscription, another provider, or locators only before writing config or tests."
 "og:image": "https://e2e.com/docs/images/og/migrate/playwright.png?v=e01f34cedb"
 "twitter:image": "https://e2e.com/docs/images/og/migrate/playwright.png?v=e01f34cedb"
 ---
@@ -434,7 +434,7 @@ purpose. Use the workaround, or keep the test in Playwright.
 A suite that drives an Electron app with Playwright's `_electron` moves to the
 [Electron engine](/electron), not the web one: a target with
 `engine: electron()` and `app: { appPath: '.' }`, and `test` from
-`@e2e-dev/electron`. Add `--engine electron` to the init command above to write
+`@e2e-dev/electron`. `npx e2e init --yes --gateway <id> --engine electron` writes
 that config and an example test.
 
 | Playwright | e2e |
