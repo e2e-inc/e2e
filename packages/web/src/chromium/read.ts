@@ -814,8 +814,8 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     nodeCount += inner.nodeCount;
     truncated ||= inner.truncated;
     truncatedByLimit ||= inner.truncatedByLimit;
-    // A frame under aria-hidden is out of the accessibility tree with everything in it.
-    for (const id of raw.ariaHidden === true ? inner.documentOf.keys() : inner.ariaHidden) ariaHidden.add(id);
+    // A hidden frame or a frame under aria-hidden is out of the accessibility tree with everything in it.
+    for (const id of raw.ariaHidden === true || raw.states.hidden ? inner.documentOf.keys() : inner.ariaHidden) ariaHidden.add(id);
     for (const id of inner.mixed) mixed.add(id);
     for (const [id, aria] of inner.ariaReads) ariaReads.set(id, aria);
     for (const [id, found] of inner.labels) labels.set(id, found);
