@@ -105,6 +105,8 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
               needed.push(await hold(need, scope));
             }
 
+            const order = shared.pool.nextOrder();
+
             // The `force` signal never aborts. The server handles one Ctrl+C or
             // SIGTERM and stops every session. A second signal ends the process,
             // so there's no later signal to pass on.
@@ -116,6 +118,7 @@ export async function openStandaloneSession(options: SessionOptions): Promise<St
 
             return {
               ...started,
+              order,
               stop: async (onFailure) => {
                 try {
                   await started.stop(onFailure);

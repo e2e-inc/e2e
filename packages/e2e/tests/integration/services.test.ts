@@ -4165,6 +4165,34 @@ for (const name of ${JSON.stringify(targets)}) {
       }
     });
 
+    it('stops the services of a session in reverse start order when another session starts a service they need at the same time', async () => {
+      const { project, host } = mcpHost((dir) => {
+        const x = logged(dir, 'x');
+        const b = logged(dir, 'b');
+        const a = logged(dir, 'a', { needs: { x } });
+
+        return {
+          services: { x, b, a },
+          targets: [
+            { name: 'shop', engine: createFakeEngine().engine, needs: { a } },
+            { name: 'web', engine: createFakeEngine().engine, needs: { x, b, a } },
+          ],
+        };
+      });
+
+      try {
+        const [shop, web] = (await Promise.all([host.open({ target: 'shop' }), host.open({ target: 'web' })])).map(sessionId);
+        const starts = eventLines(project);
+
+        await host.close('done', shop);
+        await host.close('done', web);
+
+        expect(eventLines(project).slice(3)).toEqual(starts.toReversed().map((line) => line.replace('start', 'stop')));
+      } finally {
+        await host.closeAll('done');
+      }
+    });
+
     /** A service with `autoStart` that fails to stop with `<name> failed to stop`. */
     const failingStop = (name: string, autoStart = false) =>
       defineService({

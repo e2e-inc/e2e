@@ -17,23 +17,20 @@ export class ServicePool {
   private readonly shared = new SharedProcesses<PooledService>({ waitForAbandonedStart: true });
   private started = 0;
 
+  /** Joins the service `key` names, or starts it with `start` once a stop of it still running has finished. */
+  acquire(key: string, start: (signal: AbortSignal) => Promise<PooledService>, signal: AbortSignal): Promise<PooledService> {
+    return this.shared.acquire(key, start, signal);
+  }
+
   /**
-   * Joins the service `key` names, or starts it with `start` once a stop of
-   * it still running has finished. Its place in the start order is taken as
-   * its start begins, so a service that is slow to start keeps its place.
+   * The place in the start order of a service whose own start begins now,
+   * after the services it needs are held, so a service that is slow to
+   * start keeps its place.
    */
-  acquire(key: string, start: (signal: AbortSignal) => Promise<RunServices>, signal: AbortSignal): Promise<PooledService> {
-    return this.shared.acquire(
-      key,
-      async (scope) => {
-        this.started += 1;
+  nextOrder(): number {
+    this.started += 1;
 
-        const order = this.started;
-
-        return { ...(await start(scope)), order };
-      },
-      signal,
-    );
+    return this.started;
   }
 
   /**
