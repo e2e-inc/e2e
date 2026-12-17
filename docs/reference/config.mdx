@@ -1658,7 +1658,8 @@ const seed = defineService({
   after this service stops, so the cleanup code after `yield` can still call
   them.
 - To include a service conditionally, write `needs: enabled ? { inbox } : {}`.
-  `defineService` rejects conditional spreads and `undefined`.
+  `defineService` rejects conditional spreads and
+  `needs: enabled ? { inbox } : undefined`.
 
 One instance of each service is shared across all workers. The values are
 available in tests through the [`services` fixture](/reference/test#services),
