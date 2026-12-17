@@ -328,7 +328,10 @@ export async function startServices(
 
       const startedAt = Date.now();
       const available = needs.length === 0 ? NO_SERVICES : pickServices(needed ?? { wire: wire(), call }, needs);
-      const value = await startService(name, service, copyServiceValues(available.wire, available.call), signal, started);
+      // A null prototype makes a service left out of `needs`, named like a
+      // member of `Object.prototype` such as `constructor`, read as `undefined`.
+      const received: Record<string, unknown> = Object.assign(Object.create(null), copyServiceValues(available.wire, available.call));
+      const value = await startService(name, service, received, signal, started);
 
       if (value === ABORTED) {
         break;

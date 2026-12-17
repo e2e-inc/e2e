@@ -3544,6 +3544,41 @@ for (const name of ${JSON.stringify(targets)}) {
     expect(eventLines(project)).toEqual(['start backend', 'start seed with http://backend.test', 'web sees seed', 'stop seed', 'stop backend']);
   });
 
+  it('reads a service left out of needs as undefined in start, even when it is named like an Object member', async () => {
+    const project = seeingProject();
+
+    const backend = defineService({
+      async *start() {
+        log(project.dir, 'start backend');
+
+        yield { url: 'http://backend.test' };
+
+        log(project.dir, 'stop backend');
+      },
+    });
+
+    const constructor = yielding(project.dir, 'constructor', { url: 'http://constructor.test' }, false);
+
+    const seed = defineService({
+      needs: { backend },
+      async *start({ services }) {
+        log(project.dir, `start seed with constructor ${typeof services.constructor}, backend ${services.backend.url}`);
+
+        yield {};
+      },
+    });
+
+    const outcome = await runExisting(project, {
+      config: {
+        services: { backend, constructor, seed },
+        targets: [{ name: 'web', engine: createFakeEngine().engine }],
+      },
+    });
+
+    expect(runErrors(outcome)).toEqual([]);
+    expect(eventLines(project)).toEqual(['start backend', 'start seed with constructor undefined, backend http://backend.test', 'web sees backend,seed', 'stop backend']);
+  });
+
   it('stops the services a failed service needs after it fails to start', async () => {
     const project = seeingProject();
     const backend = yielding(project.dir, 'backend', {});
