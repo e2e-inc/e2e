@@ -295,8 +295,9 @@ export class ObservationFeed {
     if (base === undefined) return undefined;
     const descriptor: TraceTargetDescriptor = {
       ...base,
+      // Keep container identity (and twin-safety guards), never bare twin position: indistinguishable
+      // uncontained controls that reorder under a stale retry must fail closed instead of acting on a neighbor.
       ...(placement?.within === undefined ? {} : { within: withinKey(placement.within) }),
-      ...(placement?.position === undefined ? {} : { position: placement.position }),
       ...(placement?.twinsWithoutTestId === undefined ? {} : { twinsWithoutTestId: placement.twinsWithoutTestId }),
       ...(placement?.countedOnEarlierLook === undefined ? {} : { countedOnEarlierLook: placement.countedOnEarlierLook }),
     };

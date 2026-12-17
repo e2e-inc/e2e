@@ -130,60 +130,50 @@ describe('agent action on a stale node', () => {
     expect(performedIds[1]).not.toBe(performedIds[0]);
   });
 
-  it('re-finds an uncontained twin by position when the count holds, and fails closed when a twin vanishes', async () => {
-    const run = async (secondCount: number) => {
-      const counts = { observe: 0, perform: 0 };
-      const performedIds: string[] = [];
-      const engine = defineEngine({
-        name: 'fake',
-        version: '1',
-        platform: 'custom',
-        start: startWith({
-          observe: async () => {
-            counts.observe += 1;
-            const gen = counts.observe;
-            const total = counts.perform > 0 ? secondCount : 3;
-            return snapshot(
-              Array.from({ length: total }, (_, index) => ({
-                ref: { id: `add-${index}-${gen}`, revision: '' },
-                role: 'button',
-                name: 'Add',
-              })),
-            );
-          },
-          actions: { kinds: LOCATOR_ACTION_KINDS },
-          perform: async (ref) => {
-            counts.perform += 1;
-            performedIds.push(ref.id);
-            if (counts.perform === 1) throw new EngineError('NODE_STALE', 'shifted under pointer', { retryable: true });
-          },
-        }),
-      });
-      let failure: unknown;
-      let tappedId = '';
-      const executor: StepExecutor = {
-        name: 'test',
-        async runStep(context) {
-          await context.observe();
-          tappedId = `add-1-${counts.observe}`;
-          await context.actions.tap({ id: tappedId }).catch((cause: unknown) => {
-            failure = cause;
-          });
-          return { status: 'passed', summary: 'added' };
+  it('fails closed instead of guessing by position when uncontained identical twins go stale', async () => {
+    const counts = { observe: 0, perform: 0 };
+    const performedIds: string[] = [];
+    const engine = defineEngine({
+      name: 'fake',
+      version: '1',
+      platform: 'custom',
+      start: startWith({
+        observe: async () => {
+          counts.observe += 1;
+          const gen = counts.observe;
+          return snapshot(
+            Array.from({ length: 3 }, (_, index) => ({
+              ref: { id: `add-${index}-${gen}`, revision: '' },
+              role: 'button',
+              name: 'Add',
+            })),
+          );
         },
-      };
-      const { fixtures } = await attemptFixtures(engine, { config: { agents: { default: { executor } } } });
-      await fixtures.agent.act('tap second add');
-      return { failure, counts, performedIds, tappedId };
+        actions: { kinds: LOCATOR_ACTION_KINDS },
+        perform: async (ref) => {
+          counts.perform += 1;
+          performedIds.push(ref.id);
+          if (counts.perform === 1) throw new EngineError('NODE_STALE', 'shifted under pointer', { retryable: true });
+        },
+      }),
+    });
+    let failure: unknown;
+    let tappedId = '';
+    const executor: StepExecutor = {
+      name: 'test',
+      async runStep(context) {
+        await context.observe();
+        tappedId = `add-1-${counts.observe}`;
+        await context.actions.tap({ id: tappedId }).catch((cause: unknown) => {
+          failure = cause;
+        });
+        return { status: 'passed', summary: 'added' };
+      },
     };
-
-    const held = await run(3);
-    expect(held.failure).toBeUndefined();
-    expect(held.performedIds).toEqual([held.tappedId, `add-1-${held.counts.observe}`]);
-    expect(held.performedIds[1]).not.toBe(held.performedIds[0]);
-
-    const shrank = await run(2);
-    expect(shrank.failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
-    expect(shrank.counts.perform).toBe(1);
+    const { fixtures } = await attemptFixtures(engine, { config: { agents: { default: { executor } } } });
+    await fixtures.agent.act('tap second add');
+    expect(failure).toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(counts.perform).toBe(1);
+    expect(performedIds).toEqual([tappedId]);
   });
 });
