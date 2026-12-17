@@ -6,10 +6,11 @@
 
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { chromium } from 'playwright-core';
 import { EngineError, InfrastructureError, raceAbort } from '@e2e-dev/core/engine';
 
 /** The pinned `eugeneware/ffmpeg-static` release, and the SHA-256 of each platform's `.gz` asset. */
@@ -36,6 +37,45 @@ function cacheDirectory(env: Env): string {
 /** Location of the pinned build for this platform. */
 function cachedFfmpeg(env: Env): string {
   return path.join(cacheDirectory(env), `ffmpeg-${BUILD}`, process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+}
+
+/** Locates Playwright's already-installed VP9 ffmpeg binary next to the provisioned Chromium, if present. */
+function playwrightFfmpeg(env: Env): string | undefined {
+  const binary = process.platform === 'darwin' ? 'ffmpeg-mac' : process.platform === 'win32' ? 'ffmpeg-win64.exe' : 'ffmpeg-linux';
+  const roots: string[] = [];
+  const configured = env['PLAYWRIGHT_BROWSERS_PATH'];
+  if (configured !== undefined && configured !== '' && configured !== '0') roots.push(path.resolve(configured));
+  try {
+    const exe = chromium.executablePath();
+    let dir = path.dirname(exe);
+    for (let depth = 0; depth < 6; depth += 1) {
+      if (path.basename(dir).startsWith('chromium')) {
+        roots.push(path.dirname(dir));
+        break;
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {
+    // Playwright executable path unavailable; continue checking standard cache locations.
+  }
+  if (process.platform === 'darwin') roots.push(path.join(os.homedir(), 'Library', 'Caches', 'ms-playwright'));
+  else if (process.platform === 'win32') roots.push(path.join(env['LOCALAPPDATA'] ?? path.join(os.homedir(), 'AppData', 'Local'), 'ms-playwright'));
+  else roots.push(path.join(env['XDG_CACHE_HOME'] ?? path.join(os.homedir(), '.cache'), 'ms-playwright'));
+  for (const root of new Set(roots)) {
+    if (!existsSync(root)) continue;
+    try {
+      const dirs = readdirSync(root).filter((name) => name.startsWith('ffmpeg-')).toSorted().toReversed();
+      for (const name of dirs) {
+        const candidate = path.join(root, name, binary);
+        if (existsSync(candidate)) return candidate;
+      }
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
 }
 
 interface Probe {
@@ -109,6 +149,8 @@ export class Ffmpeg {
     const available = await systemFfmpeg(active);
     active.throwIfAborted();
     if (available) return 'ffmpeg';
+    const bundled = playwrightFfmpeg(env);
+    if (bundled !== undefined) return bundled;
     // Windows on Arm runs the x64 build.
     const platform = process.platform === 'win32' ? 'win32-x64' : `${process.platform}-${process.arch}`;
     const sha256 = SHA256[platform];
