@@ -1075,4 +1075,33 @@ describe('CdpPage regressions on real Chromium', () => {
       await own.close();
     }
   });
+
+  it('does not stall scrollIntoView or tap on an inactive scroll-driven animation timeline', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `document.body.innerHTML = \`
+          <style>
+            @keyframes grow { from { transform: scale(0.95); } to { transform: scale(1); } }
+            #scroller { width: 200px; height: 200px; overflow: auto; }
+            #item { animation: grow auto linear; animation-timeline: scroll(nearest); }
+          </style>
+          <div id="scroller"><div id="item"><button id="btn" onclick="globalThis.tapped = true">Click</button></div></div>
+        \`;
+        globalThis.tapped = false;`,
+      );
+      const state = await own.evaluateMainWorld<{ playState: string; pending: boolean; currentTime: unknown }>(
+        own.mainFrame,
+        `(() => { const [a] = document.querySelector('#item').getAnimations(); return { playState: a.playState, pending: a.pending, currentTime: a.timeline?.currentTime ?? null }; })()`,
+      );
+      expect(state).toEqual({ playState: 'running', pending: true, currentTime: null });
+      const button = await onlyNode(own, '#btn');
+      await performOnNode(own, registry, button.ref, { kind: 'scrollIntoView' }, call(2_000));
+      await performOnNode(own, registry, button.ref, { kind: 'tap' }, call(2_000));
+      expect(await own.evaluateMainWorld<boolean>(own.mainFrame, 'globalThis.tapped')).toBe(true);
+    } finally {
+      await own.close();
+    }
+  });
 });

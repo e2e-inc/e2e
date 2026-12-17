@@ -950,10 +950,11 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         return false;
       };
       // A newly started animation reports identical geometry across frames until the compositor commits its startTime (`pending` clears).
+      // Animations on an inactive timeline (such as `animation-timeline: scroll()` with no scroll range) stay pending until the timeline activates.
       const pendingAnimation = (): boolean => {
         if (document.visibilityState === 'hidden') return false;
         for (let at: Element | null = element; at !== null; at = flatParent(at)) {
-          if (at.getAnimations?.().some((animation) => animation.playState === 'running' && animation.pending)) return true;
+          if (at.getAnimations?.().some((animation) => animation.playState === 'running' && animation.pending && animation.timeline !== null && animation.timeline.currentTime !== null)) return true;
         }
         return false;
       };
