@@ -562,7 +562,9 @@ targets: [
   `...(enabled ? { needs: { payments } } : {})`, types the service as possibly
   `undefined` only in tests. TypeScript drops the optional modifier when it
   infers `needs` from the spread, so the target's `env` and tool functions
-  still see it as defined.
+  still see it as defined. Without `exactOptionalPropertyTypes`,
+  `needs: enabled ? { payments } : undefined` does the same, since TypeScript
+  drops the `undefined`.
 
 | Throws | When |
 | --- | --- |
@@ -1645,7 +1647,9 @@ Service lifecycle:
 - `e2e mcp`: a service starts when the first session on a config file opens
   for a target that uses it, directly or through another service's `needs`.
   It stops when the last session using it closes and every service that
-  needs it has stopped.
+  needs it has stopped. Services that stop together, such as when a session
+  closes or the server shuts down, stop one at a time, the last started
+  first, whichever session started each.
 
 If a service fails to start, any services already started are stopped. An
 entry set to `undefined` starts nothing, and its value in tests is
@@ -1672,8 +1676,10 @@ const seed = defineService({
   it, so its stop code can still call them.
 - For a service needed only on a condition, write
   `needs: enabled ? { inbox } : {}`, so `start` sees it as possibly
-  `undefined`. A spread like `...(enabled ? { needs: { inbox } } : {})` still
-  types it as defined in `start`, for the reason a target's spread does.
+  `undefined`. A spread like `...(enabled ? { needs: { inbox } } : {})`, or
+  `needs: enabled ? { inbox } : undefined` without
+  `exactOptionalPropertyTypes`, still types it as defined in `start`, for
+  the reason a target's does.
 
 One instance of each service is shared across all workers. The values are
 available in tests through the [`services` fixture](/reference/test#services),
@@ -2198,7 +2204,7 @@ export type ServiceStartContext<Needs = {}> = {
 
 export type ServiceMap = Readonly<Record<string, Service<object, boolean, ServiceNeeds> | undefined>>;
 
-export type ServiceNeeds = { readonly [name: string]: Service<object, boolean, ServiceNeeds> };
+export type ServiceNeeds = { readonly [name: string]: Service<object, boolean, ServiceNeeds> | undefined };
 
 // Simplified
 export function defineService<Value extends object, AutoStart extends boolean = true, Needs extends ServiceNeeds = {}>(
