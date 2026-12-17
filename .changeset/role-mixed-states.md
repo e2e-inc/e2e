@@ -1,8 +1,11 @@
 ---
 '@e2e-dev/dom': patch
 '@e2e-dev/core': patch
+'e2e': patch
 '@e2e-dev/web': patch
 '@e2e-dev/electron': patch
+'@e2e-dev/mobile': patch
+'@e2e-dev/desktop': patch
 ---
 
 Fix `getByRole` with `checked` or `pressed` matching a mixed control, such as an indeterminate checkbox or `aria-pressed="mixed"`, inside a closed shadow root or in an Electron app. A mixed control now matches neither `true` nor `false`, as in Playwright.
