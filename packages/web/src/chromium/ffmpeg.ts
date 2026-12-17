@@ -39,18 +39,23 @@ function cachedFfmpeg(env: Env): string {
 }
 
 /** Locates Playwright's already-installed VP9 ffmpeg binary without eagerly importing `playwright-core`. */
-async function playwrightFfmpeg(env: Env): Promise<string | undefined> {
+async function playwrightFfmpeg(env: Env, signal: AbortSignal): Promise<string | undefined> {
   const binary = process.platform === 'darwin' ? 'ffmpeg-mac' : process.platform === 'win32' ? 'ffmpeg-win64.exe' : 'ffmpeg-linux';
-  const findIn = (root: string): string | undefined => {
+  const revOf = (name: string): number => Number(name.slice('ffmpeg-'.length));
+  const findIn = async (root: string): Promise<string | undefined> => {
     if (!existsSync(root)) return undefined;
+    let dirs: string[];
     try {
-      const dirs = readdirSync(root).filter((name) => name.startsWith('ffmpeg-')).toSorted().toReversed();
-      for (const name of dirs) {
-        const candidate = path.join(root, name, binary);
-        if (existsSync(candidate)) return candidate;
-      }
+      dirs = readdirSync(root)
+        .filter((name) => name.startsWith('ffmpeg-'))
+        .toSorted((a, b) => (Number.isFinite(revOf(b)) && Number.isFinite(revOf(a)) ? revOf(b) - revOf(a) : b.localeCompare(a)));
     } catch {
       return undefined;
+    }
+    for (const name of dirs) {
+      signal.throwIfAborted();
+      const candidate = path.join(root, name, binary);
+      if (existsSync(candidate) && await encodesVp9(signal, candidate)) return candidate;
     }
     return undefined;
   };
@@ -61,14 +66,14 @@ async function playwrightFfmpeg(env: Env): Promise<string | undefined> {
   else if (process.platform === 'win32') roots.push(path.join(env['LOCALAPPDATA'] ?? path.join(os.homedir(), 'AppData', 'Local'), 'ms-playwright'));
   else roots.push(path.join(env['XDG_CACHE_HOME'] ?? path.join(os.homedir(), '.cache'), 'ms-playwright'));
   for (const root of new Set(roots)) {
-    const found = findIn(root);
+    const found = await findIn(root);
     if (found !== undefined) return found;
   }
   try {
     const { chromium } = await import('playwright-core');
     let dir = path.dirname(chromium.executablePath());
     for (let depth = 0; depth < 6; depth += 1) {
-      if (path.basename(dir).startsWith('chromium')) return findIn(path.dirname(dir));
+      if (path.basename(dir).startsWith('chromium')) return await findIn(path.dirname(dir));
       const parent = path.dirname(dir);
       if (parent === dir) break;
       dir = parent;
@@ -87,10 +92,10 @@ interface Probe {
 
 let probe: Probe | undefined;
 
-/** Checks the system encoder without blocking browser events while ffmpeg starts. */
-function encodesVp9(signal: AbortSignal): Promise<boolean> {
+/** Checks whether `binary` encodes VP9 without blocking browser events while ffmpeg starts. */
+function encodesVp9(signal: AbortSignal, binary = 'ffmpeg'): Promise<boolean> {
   return new Promise((resolve) => {
-    const child = spawn('ffmpeg', ['-hide_banner', '-encoders'], {
+    const child = spawn(binary, ['-hide_banner', '-encoders'], {
       signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]), killSignal: 'SIGKILL',
       stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
     });
@@ -150,7 +155,7 @@ export class Ffmpeg {
     const available = await systemFfmpeg(active);
     active.throwIfAborted();
     if (available) return 'ffmpeg';
-    const bundled = await playwrightFfmpeg(env);
+    const bundled = await playwrightFfmpeg(env, active);
     active.throwIfAborted();
     if (bundled !== undefined) return bundled;
     // Windows on Arm runs the x64 build.
