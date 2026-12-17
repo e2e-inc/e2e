@@ -32,7 +32,7 @@ interface SessionOptions {
   readonly test?: StandaloneTest | undefined;
 }
 
-/** A service in the pool, with `order` counting the services that started before it, in any session. */
+/** A service in the pool, with `order`, its place among the services that sessions started. */
 export type PooledService = RunServices & { readonly order: number };
 
 /** How many services sessions started, so each pooled service knows its place in the start order. */
