@@ -4242,10 +4242,15 @@ for (const name of ${JSON.stringify(targets)}) {
 
     it('stops the services of every session when a session fails to close as the server shuts down, and reports that failure', async () => {
       let ends = 0;
+      let finishClose: () => void = () => undefined;
+      const engineClosing = new Promise<void>((resolve) => {
+        finishClose = resolve;
+      });
       const { project, host } = mcpHost(
         (dir, load) => ({
           services: load === 0 ? { a: logged(dir, 'a', { autoStart: true }) } : { b: logged(dir, 'b', { autoStart: true }) },
-          targets: [{ name: 'web', engine: createFakeEngine().engine }],
+          // The second session's engine closes only once finishClose runs, before the session releases b.
+          targets: [{ name: 'web', engine: createFakeEngine(load === 0 ? {} : { onClose: () => engineClosing }).engine }],
         }),
         () => {
           ends += 1;
@@ -4256,11 +4261,31 @@ for (const name of ${JSON.stringify(targets)}) {
         },
       );
 
-      await host.open({ target: 'web' });
-      await host.open({ target: 'web' });
+      try {
+        await host.open({ target: 'web' });
+        await host.open({ target: 'web' });
 
-      await expect(host.closeAll('done')).rejects.toThrow('session end failed');
-      expect(eventLines(project).slice(2).toSorted()).toEqual(['stop a', 'stop b']);
+        let settled = false;
+        const closing = host.closeAll('done').finally(() => {
+          settled = true;
+        });
+        const rejected = expect(closing).rejects.toThrow('session end failed');
+
+        await vi.waitFor(() => expect(ends).toBe(1));
+        await new Promise((resolve) => setImmediate(resolve));
+
+        // The first session's close has failed, and the shutdown waits for the second session to stop b.
+        expect(eventLines(project).slice(2)).toEqual(['stop a']);
+        expect(settled).toBe(false);
+
+        finishClose();
+        await rejected;
+
+        expect(eventLines(project).slice(2)).toEqual(['stop a', 'stop b']);
+      } finally {
+        finishClose();
+        await host.closeAll('done');
+      }
     });
 
     it('stops the services of two cancelled opens when the server shuts down while one of them stops', async () => {
@@ -4317,11 +4342,17 @@ for (const name of ${JSON.stringify(targets)}) {
         start();
         await vi.waitFor(() => expect(eventLines(project)).toContain('stopping b'));
 
-        const closing = host.closeAll('done');
-
-        finishStop();
+        let settled = false;
+        const closing = host.closeAll('done').finally(() => {
+          settled = true;
+        });
 
         await vi.waitFor(() => expect(eventLines(project)).toContain('stop a'));
+        await new Promise((resolve) => setImmediate(resolve));
+
+        expect(settled).toBe(false);
+
+        finishStop();
         await cancelled;
         await closing;
         expect(eventLines(project).slice(2).toSorted()).toEqual(['stop a', 'stop b', 'stopping a', 'stopping b']);
@@ -4337,22 +4368,31 @@ for (const name of ${JSON.stringify(targets)}) {
       const stopping = new Promise<void>((resolve) => {
         finishStop = resolve;
       });
-      const { project, host } = mcpHost((dir) => ({
-        services: {
-          a: defineService({
-            async *start() {
-              log(dir, 'start a');
-
-              yield {};
-
-              log(dir, 'stopping a');
-              await stopping;
-              log(dir, 'stop a');
-            },
-          }),
-        },
-        targets: [{ name: 'web', engine: createFakeEngine().engine }],
+      // Each open loads the config, so a load says the open that follows it has begun.
+      const loaded: (() => void)[] = [];
+      const loads = [0, 1, 2].map((load) => new Promise<void>((resolve) => {
+        loaded[load] = resolve;
       }));
+      const { project, host } = mcpHost((dir, load) => {
+        loaded[load]?.();
+
+        return {
+          services: {
+            a: defineService({
+              async *start() {
+                log(dir, 'start a');
+
+                yield {};
+
+                log(dir, 'stopping a');
+                await stopping;
+                log(dir, 'stop a');
+              },
+            }),
+          },
+          targets: [{ name: 'web', engine: createFakeEngine().engine }],
+        };
+      });
 
       try {
         const first = sessionId(await host.open({ target: 'web' }));
@@ -4363,14 +4403,14 @@ for (const name of ${JSON.stringify(targets)}) {
         const cancelled = new AbortController();
         const abandoned = host.open({ target: 'web' }, cancelled.signal);
 
-        await sleep(100);
+        await loads[1];
         cancelled.abort();
 
         await expect(abandoned).rejects.toMatchObject({ code: 'CANCELLED' });
 
         const reopening = host.open({ target: 'web' });
 
-        await sleep(100);
+        await loads[2];
 
         expect(eventLines(project)).toEqual(['start a', 'stopping a']);
 
