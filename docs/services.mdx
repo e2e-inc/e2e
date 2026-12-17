@@ -154,9 +154,6 @@ test('signing up sends one welcome email', async ({ screen, services }) => {
 Each worker gets a copy of the yielded data. Any function you yield becomes
 an async function in tests, so `services.email.createInbox()` returns a
 promise.
-When a test calls it, the process that started the services runs the real
-function and sends back a copy of the result. That's the runner process in
-`e2e run` and the server in `e2e mcp`.
 
 In `e2e run` and `e2e explore`, all workers share the same service instance,
 so one test can see emails sent by other tests. If you reset a shared service
@@ -201,23 +198,6 @@ export default defineConfig({
 Here, `payments` starts only when a `shop` test runs, so
 `e2e run --target blog` skips it. On `blog`, `services.payments` is
 `undefined`, even when `shop` tests run alongside it.
-
-Restrict a test to `shop` with [`targets`](/reference/test#targets) so it can
-use `services.payments`:
-
-```ts title="tests/checkout.e2e.ts"
-import { expect } from 'e2e';
-import { test } from './fixtures.ts';
-
-test('charges the card', { targets: ['shop'] }, async ({ screen, services }) => {
-  const orderId = crypto.randomUUID();
-
-  await screen.navigate(`/checkout?order=${orderId}`);
-  await screen.getByRole('button', { name: 'Pay' }).click();
-
-  await expect.poll(() => services.payments.charges(orderId)).toHaveLength(1);
-});
-```
 
 ## Use a service in another service
 

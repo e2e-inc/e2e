@@ -1611,8 +1611,9 @@ On a service, `startupTimeout` and `shutdownTimeout` are the time limits in
 milliseconds for starting (default 60000) and stopping (default 10000).
 
 Set `autoStart: false` to start a service only when a target or another service
-lists it in `needs`, and to expose its value only to targets that list it. By
-default, `autoStart` is `true` and the service starts for every target.
+lists it in [`needs`](#needs), and to expose its value only to targets that
+list it. By default, `autoStart` is `true` and the service starts for every
+target.
 
 ```ts
 const payments = defineService({
@@ -1628,9 +1629,7 @@ Service lifecycle:
 - `e2e run` and `e2e explore`: services start one at a time before any app
   commands. Each starts after the services in its `needs`, with ties following
   key order in `services`. After the app commands stop, services stop in
-  reverse start order. A service with `autoStart: false` starts only when a
-  target running tests lists it in `needs`, or when a service that starts needs
-  it.
+  reverse start order.
 - `e2e mcp`: a service starts when the first session on a config file opens for
   a target that uses it, either directly or through another service's `needs`.
   It stops after every service that needs it, every session using it, and every
@@ -1640,8 +1639,8 @@ If a service fails to start, e2e stops every service that already started. An
 entry set to `undefined` doesn't start anything, and its value in tests is
 `undefined`.
 
-A service can list the services it uses in `needs`, keyed by their names in
-`services`. `start` receives their values in `services`:
+A service can list the services it uses in [`needs`](#needs), keyed by their
+names in `services`. `start` receives their values in `services`:
 
 ```ts
 const seed = defineService({
@@ -1654,8 +1653,6 @@ const seed = defineService({
 
 - `services` has the same copies tests get, so yielded functions become async
   functions.
-- Each key must match the service's name in `services`, and its value must be
-  that same object, as in a target's [`needs`](#needs).
 - Every service listed in `needs` starts before this service, even with
   `autoStart: false`, and isn't `undefined` in `start`. Those services stop
   after this service stops, so the cleanup code after `yield` can still call
