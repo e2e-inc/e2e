@@ -883,6 +883,20 @@ describe('direct Chromium services', () => {
     expect(both.origins).toMatchObject([{ origin, localStorage: [{ name: 'token', value: 'first-party' }] }]);
   });
 
+  it('skips an unverified live frame when Storage.getStorageKeyForFrame fails', async () => {
+    await navigate(session);
+    const frame = await otherFrame(session);
+    await evaluate("localStorage.setItem('token', 'third-party')", frame);
+    const failingFrame = Object.assign(Object.create(Object.getPrototypeOf(frame)), frame, {
+      send: (method: string, params?: unknown) =>
+        method === 'Storage.getStorageKeyForFrame'
+          ? Promise.reject(new Error('storage key lookup failed'))
+          : (frame.send as (m: string, p?: unknown) => Promise<unknown>)(method, params),
+    }) as typeof frame;
+    const state = await exportStorageState(connection, contextId, [session, failingFrame]);
+    expect(state.origins).toEqual([]);
+  });
+
   it('exports local storage and IndexedDB after closing the last tab and before reopening a restored origin', async () => {
     const { worker } = await startWorker({}, { app: appAt(app.origin) });
     try {

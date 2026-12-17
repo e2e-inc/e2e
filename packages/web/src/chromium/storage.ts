@@ -286,7 +286,7 @@ export async function exportStorageState(
     if (url && (url.protocol === 'http:' || url.protocol === 'https:') && frame.securityOrigin !== '://') {
       const storageKey = await session.send('Storage.getStorageKeyForFrame', { frameId: frame.id })
         .then((res) => res.storageKey)
-        .catch(() => `${url.origin}/`);
+        .catch(() => undefined);
       if (storageKey === `${url.origin}/`) frames.set(url.origin, { session, id: frame.id });
     }
     for (const child of childFrames ?? []) await visit(session, child);
