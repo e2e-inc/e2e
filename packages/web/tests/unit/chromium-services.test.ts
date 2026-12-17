@@ -641,10 +641,12 @@ describe('direct Chromium services', () => {
     await manager.attachSession(session);
     await session.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true });
     const url = other.origin.replace('127.0.0.1', 'localhost') + '/';
-    const attached = session.once('Target.attachedToTarget', (event) => event.targetInfo.type === 'iframe');
     const response = manager.waitForResponse(url, undefined, call());
-    await evaluate(`const frame = document.createElement('iframe'); frame.src = ${JSON.stringify(url)}; document.body.append(frame)`);
-    const frame = connection.session((await attached).sessionId);
+    const [attached] = await Promise.all([
+      session.once('Target.attachedToTarget', (event) => event.targetInfo.type === 'iframe'),
+      evaluate(`const frame = document.createElement('iframe'); frame.src = ${JSON.stringify(url)}; document.body.append(frame)`),
+    ]);
+    const frame = connection.session(attached.sessionId);
     await Promise.all([frame.send('Network.enable'), manager.attachSession(frame), frame.send('Runtime.runIfWaitingForDebugger')]);
     expect(await (await response).text()).toBe('<html><body>test</body></html>');
     for (const state of manager['sessions'].values()) {
@@ -1094,12 +1096,13 @@ echo libvpx-vp9
       dir, emit: () => {}, ownsFrame: (id) => owned.has(id),
     });
     const begin = async (tab: Session, name: string) => {
-      const started = root.once('Browser.downloadWillBegin', (event) => event.suggestedFilename === name);
-      await tab.send('Runtime.evaluate', {
-        expression: `const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([${JSON.stringify(name)}]));
-          a.download = ${JSON.stringify(name)}; a.click()`, userGesture: true,
-      });
-      await started;
+      await Promise.all([
+        root.once('Browser.downloadWillBegin', (event) => event.suggestedFilename === name),
+        tab.send('Runtime.evaluate', {
+          expression: `const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([${JSON.stringify(name)}]));
+            a.download = ${JSON.stringify(name)}; a.click()`, userGesture: true,
+        }),
+      ]);
     };
     await Promise.all([navigate(session), navigate(second.session), navigate(sibling.session)]);
     const foreign = new CdpDownloadManager(connection, siblingId, {

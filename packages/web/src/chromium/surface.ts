@@ -408,7 +408,13 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
   /** Opens one handle on `worker`; a handle that fails to open closes what it opened before the failure is thrown. */
   static async open(worker: ChromiumWorker, options: EngineLaunchOptions<WebLaunchOptions>): Promise<ChromiumSurface> {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'e2e-web-'));
-    const handle = new ChromiumSurface(worker, options, dir);
+    let handle: ChromiumSurface;
+    try {
+      handle = new ChromiumSurface(worker, options, dir);
+    } catch (cause) {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      throw cause;
+    }
     try {
       worker.begin(handle);
       await handle.start(options.signal);
