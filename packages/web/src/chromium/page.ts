@@ -14,7 +14,7 @@ import type { WebMedia } from '../media.ts';
 import { invalidState } from '../support.ts';
 import type { Connection, Session } from './cdp/connection.ts';
 import { HeldInput, Keyboard, Mouse } from './cdp/input.ts';
-import { isNavigationRaceError, PageScriptError, stale } from './errors.ts';
+import { isNavigationRaceError, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { CLOCK_INIT_SCRIPT, clockControl } from './in-page/clock.ts';
 import { nodeOp, type NodeOps, type Readiness } from './in-page/node-ops.ts';
 
@@ -60,7 +60,7 @@ const CALL_SELF = 'function (...args) { return this(...args); }';
 const NODE_OP_SOURCE = nodeOp.toString();
 const CALL_REGISTRY_OP = `function (id, op, args) {
   const element = globalThis[Symbol.for(${JSON.stringify(REGISTRY_KEY)})]?.get(id)?.deref();
-  if (!element?.isConnected) throw new Error('Node is detached: it is no longer in the document');
+  if (!element?.isConnected) throw new Error(${JSON.stringify(PRE_MUTATION_DETACHED)});
   return this(element, op, args);
 }`;
 /** Optional `checkEnabled` then `hitTest` on a reader id, in one call: the page runs nothing between the two. */
@@ -872,27 +872,46 @@ export class CdpPage {
    * world of its frame, where the reader's records of closed shadow roots
    * and modal dialogs are.
    */
-  async callNodeOp<K extends keyof NodeOps>(frameId: string, objectId: string, op: K, args: Parameters<NodeOps[K]>): Promise<Awaited<ReturnType<NodeOps[K]>>> {
-    return this.runNodeOp(frameId, { objectId }, op, args);
+  async callNodeOp<K extends keyof NodeOps>(
+    frameId: string,
+    objectId: string,
+    op: K,
+    args: Parameters<NodeOps[K]>,
+    dispatch?: <T>(input: () => Promise<T>) => Promise<T>,
+  ): Promise<Awaited<ReturnType<NodeOps[K]>>> {
+    return this.runNodeOp(frameId, { objectId }, op, args, dispatch);
   }
 
   /** Dereferences a reader id in the same call as the operation, without a remote object handle. */
-  callRegistryOp<K extends keyof NodeOps>(frameId: string, registryId: string, op: K, args: Parameters<NodeOps[K]>): Promise<Awaited<ReturnType<NodeOps[K]>>> {
-    return this.runNodeOp(frameId, { value: registryId }, op, args);
+  callRegistryOp<K extends keyof NodeOps>(
+    frameId: string,
+    registryId: string,
+    op: K,
+    args: Parameters<NodeOps[K]>,
+    dispatch?: <T>(input: () => Promise<T>) => Promise<T>,
+  ): Promise<Awaited<ReturnType<NodeOps[K]>>> {
+    return this.runNodeOp(frameId, { value: registryId }, op, args, dispatch);
   }
 
   /** Chromium requires activation to move focus into a sandboxed child document. */
-  private async runNodeOp<K extends keyof NodeOps>(frameId: string, node: Protocol.Runtime.CallArgument, op: K, args: Parameters<NodeOps[K]>): Promise<Awaited<ReturnType<NodeOps[K]>>> {
+  private async runNodeOp<K extends keyof NodeOps>(
+    frameId: string,
+    node: Protocol.Runtime.CallArgument,
+    op: K,
+    args: Parameters<NodeOps[K]>,
+    dispatch: <T>(input: () => Promise<T>) => Promise<T> = (input) => input(),
+  ): Promise<Awaited<ReturnType<NodeOps[K]>>> {
     const frame = this.live(frameId);
     const contextId = await this.mainWorld(frameId);
-    const { result, exceptionDetails } = await frame.session.send('Runtime.callFunctionOn', {
-      objectId: await this.installed(frame, contextId, NODE_OP_SOURCE),
+    const objectId = await this.installed(frame, contextId, NODE_OP_SOURCE);
+    const { result, exceptionDetails } = await dispatch(() => frame.session.send('Runtime.callFunctionOn', {
+      objectId,
       functionDeclaration: node.objectId === undefined ? CALL_REGISTRY_OP : CALL_SELF,
       arguments: [node, { value: op }, { value: args }],
       userGesture: frameId !== this.mainFrameId && (op === 'fillValue' || op === 'focus' || op === 'selectOption'),
       returnByValue: true,
       awaitPromise: true,
-    });
+    }));
     if (exceptionDetails !== undefined) throw new PageScriptError(thrown(exceptionDetails));
     return result.value as Awaited<ReturnType<NodeOps[K]>>;
   }

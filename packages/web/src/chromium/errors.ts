@@ -23,6 +23,14 @@ export function lostFocus(): EngineError {
   return notActionable('the element did not keep keyboard focus (the app moved it), so the input would reach another element');
 }
 
+/** Error text thrown inside the page when a node detached before a mutating op started. */
+export const PRE_MUTATION_DETACHED = 'Node is detached before action: it is no longer in the document';
+
+/** Whether `cause` proves a node detached before any page mutation ran. */
+export function isPreMutationDetached(cause: unknown): boolean {
+  return cause instanceof PageScriptError && cause.message.includes(PRE_MUTATION_DETACHED);
+}
+
 /** A page function threw: what it threw, as the protocol reports it. */
 export class PageScriptError extends Error {
   constructor(message: string) {

@@ -165,8 +165,10 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
    */
   const FOLLOW_LABEL_STOPS = 'a, input, textarea, button, select, [role=link], [role=button], [role=checkbox], [role=switch], [role=radio]';
   /** The node's element. A node the document dropped fails as one: the harness locates it again, where a reason would only wait out the deadline. */
-  const live = (): Element => {
-    if (owner?.isConnected !== true) throw new Error('Node is detached: it is no longer in the document');
+  const live = (beforeMutation = true): Element => {
+    if (owner?.isConnected !== true) {
+      throw new Error(beforeMutation ? 'Node is detached before action: it is no longer in the document' : 'Node is detached: it is no longer in the document');
+    }
     return owner;
   };
   /**
@@ -809,7 +811,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       }
       element.focus();
       // A focus handler that rendered a new input leaves this one detached, and no value is set on it.
-      live();
+      live(false);
       // Use the native prototype setter so React's instance-level value tracker still detects the change on `input`/`change`.
       const nativeSet = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
       if (nativeSet !== undefined) nativeSet.call(element, set);
@@ -822,7 +824,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       // An element inside an editing host takes no focus of its own: the host does, and the target's contents are selected in it.
       const host = editingHost(target);
       if (host instanceof HTMLElement) host.focus();
-      live();
+      live(false);
       if (!holdsFocus(host)) return false;
       if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
         target.select();
@@ -1090,7 +1092,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const set = ops.setValue(value);
       if (set !== null) return { kind: 'set', result: set };
       if (!ops.selectContents()) return { kind: 'lostFocus' };
-      const target = live();
+      const target = live(false);
       const empty = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
         ? target.value === ''
         : target.firstElementChild === null && (target.textContent ?? '') === '';

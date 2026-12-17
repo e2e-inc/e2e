@@ -929,4 +929,70 @@ describe('CdpPage regressions on real Chromium', () => {
       await own.close();
     }
   });
+
+  it('retries pre-mutation detachment as NODE_STALE and keeps post-mutation detachment as ACTION_MAY_HAVE_COMMITTED', async () => {
+    const own = await tab('/plain');
+    try {
+      const detachBefore = async (selector: string, triggerOp: string, action: Parameters<typeof performOnNode>[3], isNodeOp = false): Promise<void> => {
+        await own.evaluateMainWorld(
+          own.mainFrame,
+          `document.body.innerHTML = \`
+            <input id="txt" type="text">
+            <select id="sel"><option value="a">Alpha</option><option value="b">Beta</option></select>
+            <input id="file" type="file">
+          \``,
+        );
+        const reg = new CdpRefRegistry();
+        const ref = (await locate(own, selectorNode(selector), { registry: reg, settings: { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true }, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
+        const origRegistry = own.callRegistryOp.bind(own);
+        const origNode = own.callNodeOp.bind(own);
+        let detached = false;
+        if (isNodeOp) {
+          own.callNodeOp = (async (frameId, objectId, opName, args, dispatch) => {
+            if (!detached && opName === triggerOp) {
+              detached = true;
+              await own.evaluateMainWorld(own.mainFrame, `document.querySelector(${JSON.stringify(selector)}).remove()`);
+            }
+            return origNode(frameId, objectId, opName, args, dispatch);
+          }) as typeof own.callNodeOp;
+        } else {
+          own.callRegistryOp = (async (frameId, registryId, opName, args, dispatch) => {
+            if (!detached && opName === triggerOp) {
+              detached = true;
+              await own.evaluateMainWorld(own.mainFrame, `document.querySelector(${JSON.stringify(selector)}).remove()`);
+            }
+            return origRegistry(frameId, registryId, opName, args, dispatch);
+          }) as typeof own.callRegistryOp;
+        }
+        try {
+          await expect(performOnNode(own, reg, ref, action, call())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+        } finally {
+          own.callRegistryOp = origRegistry;
+          own.callNodeOp = origNode;
+        }
+      };
+
+      await detachBefore('#txt', 'focus', { kind: 'press', key: 'Enter' });
+      await detachBefore('#txt', 'focus', { kind: 'focus' });
+      await detachBefore('#txt', 'blur', { kind: 'blur' });
+      await detachBefore('#txt', 'fillValue', { kind: 'fill', value: 'hello', sensitive: false });
+      await detachBefore('#sel', 'selectOption', { kind: 'selectOption', value: 'Beta' });
+      await detachBefore('#file', 'setFiles', { kind: 'setInputFilePayloads', files: [{ name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') }] }, true);
+
+      // Post-mutation detachment (focus listener removes the field after focus ran) must remain ACTION_MAY_HAVE_COMMITTED.
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `document.body.innerHTML = '<input id="vanish" type="text">';
+         document.querySelector('#vanish').addEventListener('focus', (e) => e.target.remove(), { once: true });`,
+      );
+      const reg = new CdpRefRegistry();
+      const vanishRef = (await locate(own, selectorNode('#vanish'), { registry: reg, settings: { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true }, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
+      await expect(performOnNode(own, reg, vanishRef, { kind: 'fill', value: 'hello', sensitive: false }, call())).rejects.toMatchObject({
+        code: 'ACTION_MAY_HAVE_COMMITTED',
+        retryable: false,
+      });
+    } finally {
+      await own.close();
+    }
+  });
 });

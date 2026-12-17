@@ -34,8 +34,8 @@ import {
 } from '@e2e-dev/core/engine';
 import { actionableTarget, confirmUnderPointer, op, requireEditableFocus, waitReady, whole, type ActionableTarget, type Box, type NodeTarget } from './actionability.ts';
 import type { MouseButton } from './cdp/input.ts';
-import { classifyCdpActionError, classifyCdpInputError, isStaleProtocolError, lostFocus, notActionable, stale } from './errors.ts';
-import { nextFrame } from './in-page/node-ops.ts';
+import { classifyCdpActionError, classifyCdpInputError, isPreMutationDetached, isStaleProtocolError, lostFocus, notActionable, stale } from './errors.ts';
+import { nextFrame, type NodeOps } from './in-page/node-ops.ts';
 import { locate } from './locate.ts';
 import { newObjectGroup, type CdpPage } from './page.ts';
 import { ROOT_NODE_ID, type CdpRefRegistry, type RefHome } from './read.ts';
@@ -127,6 +127,30 @@ async function withHandle(step: Step, run: (objectId: string) => Promise<void>, 
   }
 }
 
+/**
+ * Runs a mutating `NodeOps` call through `budget`: frame and world setup runs
+ * before marking input sent, and a pre-mutation detachment withdraws the mark
+ * (when nothing earlier in the call sent input) so the harness retries as
+ * `NODE_STALE` instead of reporting `ACTION_MAY_HAVE_COMMITTED`.
+ */
+async function sendOp<K extends keyof NodeOps>(
+  budget: CallBudget,
+  target: Pick<NodeTarget, 'page' | 'frameId' | 'registryId'> | { readonly page: CdpPage; readonly frameId: string; readonly objectId: string },
+  name: K,
+  ...args: Parameters<NodeOps[K]>
+): Promise<Awaited<ReturnType<NodeOps[K]>>> {
+  const alreadySent = budget.sent;
+  try {
+    const dispatch = <T>(input: () => Promise<T>): Promise<T> => budget.send(input);
+    return 'objectId' in target
+      ? await target.page.callNodeOp(target.frameId, target.objectId, name, args, dispatch)
+      : await target.page.callRegistryOp(target.frameId, target.registryId, name, args, dispatch);
+  } catch (cause) {
+    if (!alreadySent && isPreMutationDetached(cause)) budget.withdraw();
+    throw cause;
+  }
+}
+
 /** Retargets a field action from a `<label>` (or text inside one) to its associated control. */
 async function followLabel(step: Step): Promise<Step> {
   const controlId = await step.page.followLabel(step.frameId, step.registryId);
@@ -151,7 +175,7 @@ function act(step: Step, action: LocatorAction): Promise<void> {
     case 'focus':
       return focus(step);
     case 'blur':
-      return waitReady(step, 'checkConnected').then(() => step.budget.send(() => op(step, 'blur')));
+      return waitReady(step, 'checkConnected').then(() => sendOp(step.budget, step, 'blur'));
     case 'scrollIntoView':
       return scrollIntoView(step);
     case 'fill':
@@ -217,7 +241,7 @@ export function dispatchTypeText(page: CdpPage, { text, replace }: EngineTypeOpt
     try {
       if (replace === true) {
         // Selected in the page rather than with a shortcut, whose binding differs by platform. Focus that left meanwhile would take the Delete.
-        if (!(await budget.send(() => page.callNodeOp(focused.frameId, focused.objectId, 'selectAll', [])))) throw lostFocus();
+        if (!(await sendOp(budget, { page, frameId: focused.frameId, objectId: focused.objectId }, 'selectAll'))) throw lostFocus();
         await budget.send(() => page.keyboard.press('Delete', gesture(budget)));
       }
       await budget.send(() => page.keyboard.type(text, gesture(budget)));
@@ -250,7 +274,7 @@ async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondary
 
 async function focus(step: Step): Promise<void> {
   await waitReady(step, 'checkConnected');
-  if ((await step.budget.send(() => op(step, 'focus'))) === 'moved') throw lostFocus();
+  if ((await sendOp(step.budget, step, 'focus')) === 'moved') throw lostFocus();
 }
 
 /**
@@ -301,7 +325,7 @@ async function scrollIntoView(step: Step): Promise<void> {
 async function fill(step: Step, value: string): Promise<void> {
   const { budget, page } = step;
   await waitReady(step, 'checkEditable');
-  const outcome = await budget.send(() => op(step, 'fillValue', value));
+  const outcome = await sendOp(budget, step, 'fillValue', value);
   if (outcome.kind === 'set') {
     if (!outcome.result.ok) throw notActionable(outcome.result.reason);
     return;
@@ -356,7 +380,7 @@ function isDetached(cause: unknown): boolean {
 
 async function press(step: Step, key: string): Promise<void> {
   await waitReady(step, 'checkConnected');
-  if ((await step.budget.send(() => op(step, 'focus', true))) === 'moved') throw lostFocus();
+  if ((await sendOp(step.budget, step, 'focus', true)) === 'moved') throw lostFocus();
   await step.budget.send(() => step.page.afterAction(
     () => step.page.keyboard.press(key, gesture(step.budget)),
     Math.max(1, step.deadline.remaining()),
@@ -367,7 +391,7 @@ async function press(step: Step, key: string): Promise<void> {
 async function selectOption(step: Step, action: ActionOf<'selectOption'>): Promise<void> {
   const option = typeof action.value === 'string' ? { label: action.value } : action.value;
   await waitReady(step, 'checkSelect', option);
-  const outcome = await step.budget.send(() => op(step, 'selectOption', option));
+  const outcome = await sendOp(step.budget, step, 'selectOption', option);
   if (!outcome.ok) throw notActionable(outcome.reason);
 }
 
@@ -518,24 +542,26 @@ async function setInputFiles(step: Step, upload: Upload): Promise<void> {
 async function attach(budget: CallBudget, input: { page: CdpPage; frameId: string; objectId: string }, upload: Upload, inDocument: boolean): Promise<void> {
   if (upload.kind === 'payloads') {
     if (upload.files.length === 0) {
-      await budget.send(() => op(input, 'clearFiles', inDocument));
+      await sendOp(budget, input, 'clearFiles', inDocument);
       return;
     }
-    const takesDirectory = await budget.send(() => op(input, 'takesDirectory'));
+    budget.check();
+    const takesDirectory = await op(input, 'takesDirectory');
     if (takesDirectory) throw new TestError('INVALID_ARGUMENT', 'setInputFiles: [webkitdirectory] input requires passing a path to a directory');
-    await budget.send(() => op(input, 'setFiles', upload.files, inDocument));
+    await sendOp(budget, input, 'setFiles', upload.files, inDocument);
     return;
   }
   if (upload.paths.length === 0) {
-    await budget.send(() => op(input, 'clearFiles', inDocument));
+    await sendOp(budget, input, 'clearFiles', inDocument);
     return;
   }
-  const takesDirectory = await budget.send(() => op(input, 'takesDirectory'));
+  budget.check();
+  const takesDirectory = await op(input, 'takesDirectory');
   if (upload.directory && !takesDirectory) throw new TestError('INVALID_ARGUMENT', 'setInputFiles: File input does not support directories, pass individual files instead');
   if (!upload.directory && takesDirectory) throw new TestError('INVALID_ARGUMENT', 'setInputFiles: [webkitdirectory] input requires passing a path to a directory');
   const { carried } = upload;
   if (carried !== undefined) {
-    await budget.send(() => op(input, 'setFiles', carried, inDocument));
+    await sendOp(budget, input, 'setFiles', carried, inDocument);
     return;
   }
   const frame = input.page.frame(input.frameId);
