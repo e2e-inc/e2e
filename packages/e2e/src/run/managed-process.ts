@@ -1,19 +1,18 @@
-/** Spawned-process management for the app commands targets declare. */
+/** Spawned-process management for `server()` services. */
 
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import type { Readiness, SpawnedCommand } from '../config/command.ts';
+import { DEFAULT_SHUTDOWN_TIMEOUT_MS, DEFAULT_STARTUP_TIMEOUT_MS, type SpawnedCommand } from '../config/command.ts';
 import { InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { SecretLedger, StreamRedactor, type SecretList } from '@e2e-dev/core/lib/internal/redact';
 import { sleep } from '@e2e-dev/core/lib/internal/time';
+import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
 import { processSecrets, processSecretsBeside } from '@e2e-dev/core/lib/run/secrecy';
 
 const INHERITED_ENV = ['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'SystemRoot', 'COMSPEC'] as const;
 
-/** How long an app command gets to become ready, and its `env` function gets to return, when `startupTimeout` isn't set. */
-export const DEFAULT_STARTUP_TIMEOUT_MS = 60_000;
 /** Readiness polling starts fast and backs off; a booting server answers late, not on a schedule. */
 const READY_POLL_MIN_MS = 25;
 const READY_POLL_MAX_MS = 250;
@@ -145,21 +144,10 @@ async function answers(url: string, timeoutMs: number, signal?: AbortSignal): Pr
   }
 }
 
-/**
- * What the runner tells a managed process about the run: whether CI mode is
- * active (where `reuseExisting` is ignored), the environment the run resolves
- * against (what `inheritEnv` copies from; default `process.env`), where to
- * narrate run-level progress such as a reused app, and where to report the
- * process starting and becoming ready.
- */
-export interface ManagedProcessHooks {
+interface ManagedProcessHooks {
   readonly ci?: boolean;
   readonly env?: NodeJS.ProcessEnv;
-  readonly notice?: (message: string) => void;
-  /** `url` is the one the readiness probe polls; undefined for a command that is ready when it exits. */
-  readonly starting?: (label: string, url: string | undefined) => void;
-  /** `reused` when the process attached to one already serving the URL instead of spawning. */
-  readonly ready?: (label: string, url: string | undefined, durationMs: number, reused: boolean) => void;
+  readonly notice?: ((message: string) => void) | undefined;
   /** The owned command exited after URL readiness and before `stop` was requested. */
   readonly unexpectedExit?: (cause: InfrastructureError) => void;
 }
@@ -167,14 +155,12 @@ export interface ManagedProcessHooks {
 /**
  * One command the runner owns: spawned as a process group, waited on until
  * its readiness contract holds, and terminated signal-then-force. `label`
- * names it in every error (`target "web" command`, `service "postgres"`).
+ * names it in every error (`service "postgres"`).
  */
 export class ManagedProcess {
   private child: ChildProcess | null = null;
   private stopping: Promise<void> | undefined;
   private watching = false;
-  private reusedExisting = false;
-  private spawnedProcess = false;
   /** The `command.env` and `inheritEnv` values a quote of the log redacts, taken at spawn. */
   private envSecrets: SecretList = [];
 
@@ -182,17 +168,9 @@ export class ManagedProcess {
     private readonly label: string,
     private readonly command: SpawnedCommand,
     private readonly projectRoot: string,
-    private readonly readiness: Readiness,
+    private readonly readyUrl: string,
     private readonly hooks: ManagedProcessHooks = {},
   ) {}
-
-  /**
-   * True once `start` spawned a process: not when it attached to one already
-   * serving the URL, found one there it may not reuse, or failed to spawn.
-   */
-  get spawned(): boolean {
-    return this.spawnedProcess;
-  }
 
   /**
    * Spawns the process group and waits for readiness. An already aborted
@@ -208,48 +186,32 @@ export class ManagedProcess {
    * rather than letting the old server pass as the new command's readiness.
    * The probe spends from the same `startupTimeout` budget as the wait.
    */
-  async start(signal?: AbortSignal): Promise<void> {
-    // A function, not a narrowed local: the signal flips while `launch` awaits.
+  async start(signal?: AbortSignal, force?: AbortSignal): Promise<'reused' | void> {
     const aborted = (): boolean => signal?.aborted === true;
     if (aborted()) return;
-    const startedAt = Date.now();
-    const url = 'readyUrl' in this.readiness ? this.readiness.readyUrl : undefined;
-    this.hooks.starting?.(this.label, url);
-    await this.launch(signal);
-    if (!aborted()) this.hooks.ready?.(this.label, url, Date.now() - startedAt, this.reusedExisting);
-  }
-
-  /** The preflight probe, the spawn, and the readiness wait behind `start`. */
-  private async launch(signal?: AbortSignal): Promise<void> {
-    // A function, not a narrowed local: the signal flips while the loop awaits.
-    const aborted = (): boolean => signal?.aborted === true;
-    if (aborted()) return;
-    // Without a URL to probe, the process exiting 0 is the readiness event.
-    const readyUrl = 'readyUrl' in this.readiness ? this.readiness.readyUrl : undefined;
+    const { readyUrl } = this;
+    const displayUrl = printableUrl(readyUrl);
     const startupTimeout = this.command.startupTimeout ?? DEFAULT_STARTUP_TIMEOUT_MS;
     const deadline = Date.now() + startupTimeout;
-    if (readyUrl !== undefined) {
-      const reuse = this.command.reuseExisting === true && this.hooks.ci !== true;
-      if (this.command.reuseExisting === true && !reuse) {
-        this.hooks.notice?.(`${this.label}: reuseExisting is ignored in CI, starting the command`);
-      }
-      if (await answers(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, startupTimeout), signal)) {
-        if (reuse) {
-          this.reusedExisting = true;
-          this.hooks.notice?.(`${this.label}: reusing the process already serving ${readyUrl}`);
-          return;
-        }
-        throw new InfrastructureError(
-          'APP_ALREADY_RUNNING',
-          `${readyUrl} already answered before ${this.label} started; ${
-            this.hooks.ci === true
-              ? 'stop that process (reuseExisting is ignored in CI)'
-              : 'stop that process or set reuseExisting: true'
-          }`,
-        );
-      }
-      if (aborted()) return;
+    const reuse = this.command.reuseExisting === true && this.hooks.ci !== true;
+    if (this.command.reuseExisting === true && !reuse) {
+      this.hooks.notice?.(`${this.label}: reuseExisting is ignored in CI, starting the command`);
     }
+    if (await answers(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, startupTimeout), signal)) {
+      if (reuse) {
+        this.hooks.notice?.(`${this.label}: reusing the process already serving ${displayUrl}`);
+        return 'reused';
+      }
+      throw new InfrastructureError(
+        'APP_ALREADY_RUNNING',
+        `${displayUrl} already answered before ${this.label} started; ${
+          this.hooks.ci === true
+            ? 'stop that process (reuseExisting is ignored in CI)'
+            : 'stop that process or set reuseExisting: true'
+        }`,
+      );
+    }
+    if (aborted()) return;
     const { env, inherited } = childEnv(this.command, this.hooks.env ?? process.env);
     this.envSecrets = [...inherited, ...Object.entries(this.command.env ?? {})].filter(([, value]) => value.length >= REDACTED_ENV_MIN_LENGTH);
 
@@ -273,7 +235,6 @@ export class ManagedProcess {
       if (logFd !== undefined) fs.closeSync(logFd);
     }
     this.child = child;
-    this.spawnedProcess = child.pid !== undefined;
     live.add(child);
     let spawnError: Error | undefined;
     child.on('error', (error) => {
@@ -297,7 +258,7 @@ export class ManagedProcess {
     let pollMs = READY_POLL_MIN_MS;
     for (;;) {
       if (aborted()) {
-        await this.stop();
+        await this.stop(force);
         return;
       }
       if (spawnError !== undefined) {
@@ -308,37 +269,24 @@ export class ManagedProcess {
         );
       }
       if (exit !== undefined) {
-        if (readyUrl === undefined && exit.code === 0) return;
-        throw this.unreachable(
-          `${this.label} ${describeExit(exit)} ${readyUrl === undefined ? 'instead of 0' : 'before becoming ready'}`,
-          logOffset,
-        );
+        throw this.unreachable(`${this.label} ${describeExit(exit)} before becoming ready`, logOffset);
       }
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
-        await this.stop();
-        throw this.unreachable(
-          readyUrl === undefined
-            ? `${this.label} did not exit within ${startupTimeout} ms`
-            : `${this.label} was not reachable at ${readyUrl} within ${startupTimeout} ms`,
-          logOffset,
-        );
+        await this.stop(force);
+        throw this.unreachable(`${this.label} was not reachable at ${displayUrl} within ${startupTimeout} ms`, logOffset);
       }
       if (!noticed && remaining <= half) {
         noticed = true;
-        const waitingFor = readyUrl === undefined ? 'waiting for it to exit' : `waiting for ${readyUrl}`;
         const log = this.command.log === undefined ? '' : `; log: ${this.logDisplayPath()}`;
         this.hooks.notice?.(
-          `${this.label} still starting after ${Math.round((startupTimeout - remaining) / 1000)}s: ${waitingFor}${log}`,
+          `${this.label} still starting after ${Math.round((startupTimeout - remaining) / 1000)}s: waiting for ${displayUrl}${log}`,
         );
       }
       // Until the notice is out, neither a probe nor a sleep runs past the
       // half mark, so it lands on time instead of after a 2 s probe.
       const untilHalf = noticed ? Number.POSITIVE_INFINITY : Math.max(READY_POLL_MIN_MS, remaining - half);
-      if (
-        readyUrl !== undefined &&
-        (await answers(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, remaining, untilHalf), signal))
-      ) {
+      if (await answers(readyUrl, Math.min(READY_PROBE_TIMEOUT_MS, remaining, untilHalf), signal)) {
         if (exit !== undefined || aborted()) continue;
         this.watching = true;
         return;
@@ -452,15 +400,18 @@ export class ManagedProcess {
     }
   }
 
-  /** Gracefully terminates the whole process group, then force-kills. A reused process was never ours to stop. */
-  async stop(): Promise<void> {
-    if (this.reusedExisting) return;
+  /**
+   * Gracefully terminates the whole process group, then force-kills it after
+   * `shutdownTimeout`, or as soon as `force` aborts. A reused process was
+   * never ours to stop.
+   */
+  async stop(force?: AbortSignal): Promise<void> {
     if (this.stopping !== undefined) return this.stopping;
     this.watching = false;
     const child = this.child;
     this.child = null;
     if (child === null) return;
-    const stopped = this.terminate(child);
+    const stopped = this.terminate(child, force);
     this.stopping = stopped;
     stopping.add(stopped);
     try {
@@ -471,9 +422,9 @@ export class ManagedProcess {
     }
   }
 
-  /** Sends SIGTERM to the process group behind `child`, then SIGKILL once `shutdownTimeout` passes. */
-  private async terminate(child: ChildProcess): Promise<void> {
-    const shutdownTimeout = this.command.shutdownTimeout ?? 10_000;
+  /** Sends SIGTERM to the process group behind `child`, then SIGKILL once `shutdownTimeout` passes or `force` aborts. */
+  private async terminate(child: ChildProcess, force?: AbortSignal): Promise<void> {
+    const shutdownTimeout = this.command.shutdownTimeout ?? DEFAULT_SHUTDOWN_TIMEOUT_MS;
     signalProcessGroup(child, 'SIGTERM');
     const exited = child.exitCode !== null || child.signalCode !== null
       ? Promise.resolve()
@@ -485,6 +436,11 @@ export class ManagedProcess {
       () => 'timeout' as const,
       () => 'exited' as const,
     );
+    const forced = new Promise<'timeout'>((resolve) => {
+      if (force === undefined) return;
+      if (force.aborted) resolve('timeout');
+      else force.addEventListener('abort', () => resolve('timeout'), { once: true, signal: timer.signal });
+    });
     const groupExited = (async () => {
       while (processGroupRunning(child)) {
         const poll = sleep(25, timer.signal);
@@ -492,7 +448,7 @@ export class ManagedProcess {
         await (child.exitCode === null && child.signalCode === null ? Promise.race([exited, poll]) : poll);
       }
     })().catch(() => undefined);
-    const winner = await Promise.race([groupExited.then(() => 'exited' as const), timedOut]);
+    const winner = await Promise.race([groupExited.then(() => 'exited' as const), timedOut, forced]);
     timer.abort();
     if (winner === 'timeout') {
       signalProcessGroup(child, 'SIGKILL');
@@ -858,14 +814,4 @@ class OutputQuote {
 /** Count the line break only when the process wrote one. */
 function quotedBytes(line: string, broken = true): number {
   return Buffer.byteLength(line) + (broken ? 1 : 0);
-}
-
-/** What one started process, or everything a run or a session started, is released by. */
-export interface AppProcesses {
-  /**
-   * Stops what was started, in reverse. Every failure is reported through
-   * `onFailure` and never skips the rest, so one failing stop cannot leave
-   * the others running.
-   */
-  stop(onFailure: (cause: unknown) => void): Promise<void>;
 }
