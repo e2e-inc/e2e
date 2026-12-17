@@ -502,6 +502,16 @@ describe('toThrow', () => {
     );
   });
 
+  it('compares collection entries inside asymmetric matchers for thrown and rejected errors', async () => {
+    const error = Object.assign(new Error('invalid form'), { fields: new Set(['email']), codes: new Map([['email', 'required']]) });
+    const submit = (): never => {
+      throw error;
+    };
+    e2eExpect(submit).toThrow(e2eExpect.objectContaining({ fields: new Set(['email']) }));
+    e2eExpect(submit).not.toThrow(e2eExpect.objectContaining({ fields: new Set(['name']) }));
+    await e2eExpect(Promise.reject(error)).rejects.not.toThrow(e2eExpect.objectContaining({ codes: new Map([['email', 'invalid']]) }));
+  });
+
   it('calls the function once', () => {
     let calls = 0;
     e2eExpect(() => {
