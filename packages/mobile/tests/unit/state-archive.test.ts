@@ -151,6 +151,15 @@ describe('archive validation and extraction', () => {
         { name: 'files/link', type: 'symlink', linkname: 'alias/data' },
         { name: 'files/alias', type: 'symlink', linkname: 'real' },
       ], /symlink chain/i],
+      [[
+        { name: 'a/b/c/d', type: 'symlink', linkname: '../..' },
+        { name: 'a/b/c/d/x', type: 'symlink', linkname: '../../outside' },
+        { name: 'a/x/pwn', content: 'escaped' },
+      ], /traverses a symlink/i],
+      [[
+        { name: 'files/alias', content: 'real' },
+        { name: 'files/alias', type: 'symlink', linkname: 'other' },
+      ], /conflicts with a symlink/i],
     ];
     for (const [entries, pattern] of badAndroidCases) {
       await expect(validateAndroidTar(await makeTar(entries))).rejects.toThrow(pattern);

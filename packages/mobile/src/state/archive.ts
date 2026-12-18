@@ -357,6 +357,8 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
   assertRawTar(tarBuffer);
   const extractor = options.extractor ?? 'node-tar';
   const caseInsensitive = extractor === 'node-tar';
+  const seenKeys = new Set<string>();
+  const parentDirs: string[] = [];
   const symlinkKeys = new Set<string>();
   const symlinkTargets: string[] = [];
   const androidEntries: WriteEntry[] | undefined = extractor === 'toybox' ? [] : undefined;
@@ -383,10 +385,11 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
       if (!isSafeRelativePath(rel)) {
         throw invalidState('session state archive contains an invalid path');
       }
+      const key = normalizeKey(rel, caseInsensitive);
       if (matchesPrefix(rel, protectedKeys, caseInsensitive)) {
         throw invalidState('session state archive attempts to write a protected container path');
       }
-      if (requireDirKeys.has(normalizeKey(rel, caseInsensitive)) && entry.type !== 'Directory') {
+      if (requireDirKeys.has(key) && entry.type !== 'Directory') {
         throw invalidState('session state archive must not replace required directory');
       }
       if (extractor === 'toybox' && entry.type === 'Directory' && ((entry.mode ?? 0) & 0o300) !== 0o300) {
@@ -398,7 +401,10 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
         if (resolved === undefined) {
           throw invalidState('session state archive contains an unsafe symlink');
         }
-        symlinkKeys.add(normalizeKey(rel, caseInsensitive));
+        if (seenKeys.has(key)) {
+          throw invalidState('session state archive conflicts with a symlink');
+        }
+        symlinkKeys.add(key);
         symlinkTargets.push(resolved);
         if (
           extractor === 'toybox' &&
@@ -406,7 +412,12 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
         ) {
           throw invalidState('session state archive symlink exceeds Android ustar length limit');
         }
+      } else if (symlinkKeys.has(key)) {
+        throw invalidState('session state archive conflicts with a symlink');
       }
+      seenKeys.add(key);
+      const slash = rel.lastIndexOf('/');
+      if (slash !== -1) parentDirs.push(rel.slice(0, slash));
       totalBytes += entry.size;
       if (totalBytes > maxUncompressed) {
         throw invalidState('session state archive exceeds the session state limit');
@@ -417,6 +428,9 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
   } catch (cause) {
     if (cause instanceof EngineError) throw cause;
     throw invalidState('session state archive is invalid');
+  }
+  if (parentDirs.some((parent) => matchesPrefix(parent, symlinkKeys, caseInsensitive))) {
+    throw invalidState('session state archive traverses a symlink');
   }
   if (symlinkTargets.some((target) => matchesPrefix(target, symlinkKeys, caseInsensitive))) {
     throw invalidState('session state archive contains a symlink chain');
