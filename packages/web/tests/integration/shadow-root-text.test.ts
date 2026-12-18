@@ -20,7 +20,8 @@ const PAGE = `
   <closed-total data-testid="closed"></closed-total>
   <button data-testid="save" style="text-transform: uppercase">Save<br>all <x-icon></x-icon></button>
   <drop-down data-testid="menu"><div>Delete item</div></drop-down>
-  <details data-testid="folded"><summary>More</summary><p>Folded <x-icon></x-icon></p></details>
+  <details data-testid="folded"><summary>More</summary><p data-testid="inside">Folded <x-icon></x-icon></p></details>
+  <details data-testid="bare">Bare <x-icon></x-icon></details>
   <div data-testid="skipped" style="content-visibility: hidden">Skipped <x-icon></x-icon></div>
   <fwd-outer data-testid="forwarded">Forwarded</fwd-outer>
   <up-case data-testid="cased">shout</up-case>
@@ -89,6 +90,8 @@ describe('text an open shadow root renders', () => {
 
   it('leaves out what innerText leaves out around a host: a folded details body, skipped content, and text a slot hides or restyles', async () => {
     expect(await texts(byTestId('folded'))).toEqual(['More']);
+    expect(await texts(byTestId('inside'))).toEqual(['']);
+    expect(await texts(byTestId('bare'))).toEqual(['']);
     expect(await texts(byTestId('skipped'))).toEqual(['']);
     expect(await texts(byTestId('forwarded'))).toEqual(['']);
     expect(await texts(byTestId('cased'))).toEqual(['SHOUT']);
