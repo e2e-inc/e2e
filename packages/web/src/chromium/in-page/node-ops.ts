@@ -1609,6 +1609,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   // Read tag/node names and run matches() through native prototypes so `<form><input name="tagName|matches">` never shadows them.
   const rawTagName = Object.getOwnPropertyDescriptor(Element.prototype, 'tagName')?.get;
   const rawFirstElementChild = Object.getOwnPropertyDescriptor(Element.prototype, 'firstElementChild')?.get;
+  const rawLocalName = Object.getOwnPropertyDescriptor(Element.prototype, 'localName')?.get;
+  const rawNamespaceURI = Object.getOwnPropertyDescriptor(Element.prototype, 'namespaceURI')?.get;
   const rawNextElementSibling = Object.getOwnPropertyDescriptor(Element.prototype, 'nextElementSibling')?.get;
   const rawPreviousElementSibling = Object.getOwnPropertyDescriptor(Element.prototype, 'previousElementSibling')?.get;
   const rawShadowRoot = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
@@ -1637,6 +1639,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   const nextElSibling = (el: Element): Element | null => (rawNextElementSibling !== undefined ? rawNextElementSibling.call(el) : el.nextElementSibling);
   const prevElSibling = (el: Element): Element | null => (rawPreviousElementSibling !== undefined ? rawPreviousElementSibling.call(el) : el.previousElementSibling);
   const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName);
+  const localNameOf = (el: Element): string => (rawLocalName !== undefined ? rawLocalName.call(el) : el.localName);
+  const namespaceOf = (el: Element): string | null => (rawNamespaceURI !== undefined ? rawNamespaceURI.call(el) : el.namespaceURI);
   const nodeNameOf = (node: Node): string => (rawNodeName !== undefined ? rawNodeName.call(node) : node.nodeName);
   const parentNodeOf = (node: Node): ParentNode | null => (rawParentNode !== undefined ? rawParentNode.call(node) : node.parentNode);
   const parentElOf = (node: Node): HTMLElement | null => (rawParentElement !== undefined ? rawParentElement.call(node) : node.parentElement);
@@ -3142,8 +3146,10 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       const ariaLabel = getAttr(el, 'aria-label');
       if (ariaLabel !== null && ariaLabel.trim() !== '') return normalizeText(ariaLabel);
+      const isHtmlNs = namespaceOf(el) === 'http://www.w3.org/1999/xhtml';
+      const local = localNameOf(el);
       const tag = tagOf(el).toLowerCase();
-      if (tag === 'input') {
+      if (isHtmlNs && local === 'input') {
         const input = el as Partial<HTMLInputElement>;
         if (input.type === 'button' || input.type === 'submit' || input.type === 'reset') {
           if (typeof input.value === 'string' && input.value.trim() !== '') return normalizeText(input.value);
@@ -3153,19 +3159,21 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           if (btnTitle !== null && btnTitle.trim() !== '') return normalizeText(btnTitle);
         }
       }
-      const isLabelable = tag === 'button'
-        || tag === 'input'
-        || tag === 'meter'
-        || tag === 'output'
-        || tag === 'progress'
-        || tag === 'select'
-        || tag === 'textarea';
+      const isLabelable = isHtmlNs && (
+        local === 'button'
+        || local === 'input'
+        || local === 'meter'
+        || local === 'output'
+        || local === 'progress'
+        || local === 'select'
+        || local === 'textarea'
+      );
       const labels = isLabelable ? (el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels : null;
       if (labels && labels.length > 0) {
         const joined = Array.from(labels).map((label) => normalizeText(rawAccTextOf(label, new Set([el]), false, includeHidden || isAriaHidden(label), false))).filter(Boolean).join(' ');
         if (joined !== '') return joined;
       }
-      if (tag === 'input' && (el as HTMLInputElement).type === 'file') return 'Choose File';
+      if (isHtmlNs && local === 'input' && (el as Partial<HTMLInputElement>).type === 'file') return 'Choose File';
       const captionElement = namingChild(el, tag);
       if (captionElement !== undefined) {
         const caption = normalizeText(rawAccTextOf(captionElement, new Set([el]), false, includeHidden || isAriaHidden(captionElement), false));
@@ -3187,8 +3195,8 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
       const title = getAttr(el, 'title');
       if (title !== null && title.trim() !== '') return normalizeText(title);
-      if (el instanceof HTMLInputElement && el.type === 'image') return 'Submit';
-      if (el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && PLACEHOLDER_INPUT_TYPES.has((el.type || 'text').toLowerCase()))) {
+      if (isHtmlNs && local === 'input' && (el as Partial<HTMLInputElement>).type === 'image') return 'Submit';
+      if (isHtmlNs && (local === 'textarea' || (local === 'input' && PLACEHOLDER_INPUT_TYPES.has(((el as Partial<HTMLInputElement>).type || 'text').toLowerCase())))) {
         const placeholder = getAttr(el, 'placeholder');
         if (placeholder !== null && placeholder.trim() !== '') return normalizeText(placeholder);
       }
