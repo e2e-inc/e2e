@@ -194,9 +194,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
 
   /**
    * Whether the element's `checked` or `pressed` state is mixed, as
-   * Playwright's role selector reads it: an indeterminate checkbox,
-   * `aria-checked="mixed"` on a role that takes it (a native checkbox or
-   * radio keeps its own state), or `aria-pressed="mixed"` on a button.
+   * Playwright's role selector reads it: an indeterminate checkbox or radio
+   * whose effective role takes `checked`, `aria-checked="mixed"` on a role
+   * that takes it, or `aria-pressed="mixed"` on a button.
    */
   const isMixed = (el: Element, role: string | null): boolean => {
     if (role === 'button') return (el.getAttribute('aria-pressed') ?? '').toLowerCase() === 'mixed';
@@ -1259,9 +1259,9 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return fits && !isHidden(parent);
   });
 
+  /** Whether ARIA prohibits author naming on `role`, matching Playwright's role-name exclusion list (`presentation`, not `none`). */
   const prohibitsName = (role: string): boolean =>
-    role === 'none'
-    || role === 'definition'
+    role === 'definition'
     || role === 'mark'
     || role === 'term'
     || role === 'time'

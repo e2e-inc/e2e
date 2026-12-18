@@ -792,11 +792,16 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     expect(radioFalse.map((node) => node.testId)).toEqual([]);
   });
 
-  it('excludes name-prohibited titles, time/term/mark/definition labels, aria-placeholder, and editor placeholders from strict getByRole names', async () => {
+  it('excludes name-prohibited titles, time/term/mark/definition/generic labels, aria-placeholder, and editor placeholders from strict getByRole names', async () => {
     const tab = await testPage(handle);
     await tab.setContent(`
       <p title="Help" data-testid="para">Plain copy</p>
+      <p role="none" aria-label="Lead" data-testid="role-none">None role</p>
+      <div role="generic" aria-label="G" data-testid="role-generic">Box</div>
       <time aria-label="AL" data-testid="time-el">2026-12-17</time>
+      <dfn aria-label="T" data-testid="term-el">Term</dfn>
+      <mark aria-label="M" data-testid="mark-el">Mark</mark>
+      <dl><dd aria-label="D" data-testid="def-el">Def</dd></dl>
       <textarea aria-placeholder="Details" data-testid="ta"></textarea>
       <div contenteditable="true" role="textbox" aria-placeholder="Hello" data-placeholder="World" data-testid="ed-both"></div>
       <div contenteditable="true" role="textbox" data-placeholder="OnlyEditor" data-testid="ed-only"></div>
@@ -804,10 +809,16 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     const locateIds = async (role: string, name: string) => (await handle.locate(byRole(role, name), op)).map((node) => node.testId);
     expect(await locateIds('paragraph', 'Help')).toEqual([]);
     expect(await locateIds('paragraph', '')).toEqual(['para']);
+    expect(await locateIds('none', 'Lead')).toEqual(['role-none']);
+    expect(await locateIds('generic', 'G')).toEqual([]);
     expect(await locateIds('time', 'AL')).toEqual([]);
+    expect(await locateIds('term', 'T')).toEqual([]);
+    expect(await locateIds('mark', 'M')).toEqual([]);
+    expect(await locateIds('definition', 'D')).toEqual([]);
     expect(await locateIds('textbox', 'Details')).toEqual([]);
     expect(await locateIds('textbox', 'Hello')).toEqual([]);
     expect(await locateIds('textbox', 'World')).toEqual([]);
     expect(await locateIds('textbox', 'OnlyEditor')).toEqual([]);
+    expect(await locateIds('textbox', '')).toEqual(['ta', 'ed-both', 'ed-only']);
   });
 });
