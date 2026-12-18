@@ -632,6 +632,19 @@ test.describe('flow', { serial: true }, () => {
     expect(listed.stderr).toContain('found api/login.test.ts, which the pattern does not match');
   });
 
+  it("points a near miss for a target's own tests at that target, not the config", () => {
+    const literal = project({
+      'api/other.e2e.js': test('other'),
+      'e2e.config.ts': configSource([fakeTarget('api', ", tests: 'api/login.e2e.ts'")]),
+    });
+    const listed = cli(literal.dir, ['list']);
+    expect(listed.status).toBe(2);
+    expect(listed.stderr).toContain('found api/other.e2e.js, which the pattern does not match: set tests on target "api" to a glob that matches');
+    // A config whose targets all inherit its globs keeps the config wording and example.
+    const inherited = project({ 'tests/other.e2e.js': test('other'), 'e2e.config.ts': configSource([fakeTarget('api')]) });
+    expect(cli(inherited.dir, ['list']).stderr).toContain('set tests in the config to a glob such as "tests/**/*.e2e.js"');
+  });
+
   it("names a target's own ! entry for a positional no target finds", () => {
     const created = project({
       'tests/wip/draft.e2e.ts': test('draft'),

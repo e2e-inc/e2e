@@ -182,6 +182,6 @@ export function digestTargets(targets: readonly ResolvedTarget[], configTests: r
 }
 
 /** Whether two `tests` lists hold the same globs in the same order: a target that runs the config's own. */
-function sameTests(a: readonly string[], b: readonly string[]): boolean {
+export function sameTests(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((entry, index) => entry === b[index]);
 }

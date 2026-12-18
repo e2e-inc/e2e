@@ -5,6 +5,7 @@
 
 import { suggestionNote } from '@e2e-dev/core/lib/internal/suggest';
 import type { ResolvedConfig, ResolvedTarget } from '../config/project.ts';
+import { sameTests } from '../config/targets.ts';
 import { excludingEntry, targetGlobLists, type Collection, type CollectedTest } from './collect.ts';
 import type { Selection, SelectionFilters, Shard, TagMode, TestTargetPair } from './select.ts';
 
@@ -80,14 +81,21 @@ export function describeNoTests(
   if (discovered.length === 0) {
     const globs = [...new Set(lists.flatMap((list) => list.tests))].map((glob) => `"${glob}"`).join(', ');
     const where = `no test file matched ${globs} under ${config.projectRoot}`;
+    // A target with its own `tests` ignores the config's, so the hint names the setting that reaches it.
+    const own = lists.filter((list) => !sameTests(list.tests, config.tests)).flatMap((list) => list.targets);
+    const onTargets = `${own.length === 1 ? 'target' : 'targets'} ${own.map((name) => `"${name}"`).join(', ')}`;
+    const setting =
+      own.length === 0 ? 'tests in the config' : own.length === config.targets.length ? `tests on ${onTargets}` : `tests in the config or on ${onTargets}`;
     const javascript = ['.e2e.js', '.e2e.mjs'].find((suffix) => nearMisses.length > 0 && nearMisses.every((file) => file.endsWith(suffix)));
     if (javascript !== undefined) {
-      return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: set tests in the config to a glob such as "tests/**/*${javascript}"`;
+      // The example glob is the config's default location, so it only fits when no target has its own `tests`.
+      const glob = own.length === 0 ? `a glob such as "tests/**/*${javascript}"` : 'a glob that matches';
+      return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: set ${setting} to ${glob}`;
     }
     if (nearMisses.length > 0) {
-      return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: rename to *.e2e.ts, or set tests in the config to a glob that matches`;
+      return `${where}; found ${nameFiles(nearMisses)}, which the pattern does not match: rename to *.e2e.ts, or set ${setting} to a glob that matches`;
     }
-    return `${where}; create a test file such as tests/example.e2e.ts, or set tests in the config`;
+    return `${where}; create a test file such as tests/example.e2e.ts, or set ${setting}`;
   }
   if (!files.some((file) => file.selected) && unmatchedPositionals.length > 0) {
     // A positional may be a whole path or just a file name, so a near miss is looked for as either.
