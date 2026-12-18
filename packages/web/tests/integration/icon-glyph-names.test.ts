@@ -27,6 +27,7 @@ const PAGE = `
   <button>Log<i class="glyph"></i>out</button>
   <label class="next">Email <input></label>
   <label><i class="glyph"></i> Phone <input></label>
+  <label>Post<br>code <input></label>
   <p data-testid="lines">Line one<br>line two</p>
   <h2 data-testid="don't">Don't "quote" a &gt;&gt; b</h2>
 `;
@@ -131,11 +132,13 @@ describe('names with CSS generated content', () => {
     expect(await texts(lines('one line'))).toEqual(['Line one line two']);
     expect(await texts(text('Line oneline two'))).toEqual([]);
     expect(await texts(lines('oneline'))).toEqual([]);
+    expect(await texts({ kind: 'query', query: { kind: 'text', value: { kind: 'regexp', source: '^Line one line two$', flags: '' } } })).toEqual(['Line one line two']);
   });
 
   it('keeps generated content out of label text, as getByLabel reads it, and drops a glyph from it', async () => {
     const label = (value: string): LocatorExpression => ({ kind: 'query', query: { kind: 'label', value: { kind: 'string', value, exact: true } } });
     expect(await names(label('Email'))).toEqual(['→Email']);
     expect(await names(label('Phone'))).toEqual(['Phone']);
+    expect(await names({ kind: 'query', query: { kind: 'label', value: { kind: 'string', value: 'postcode', exact: false } } })).toHaveLength(1);
   });
 });

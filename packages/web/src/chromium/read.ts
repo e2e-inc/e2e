@@ -255,30 +255,35 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   const nodeNameOf = (node) => (getNodeName ? getNodeName.call(node) : node.nodeName);
   const rootNodeOf = (node) => (typeof getRootNodeFn === 'function' ? getRootNodeFn.call(node) : node.getRootNode());
   const normalizeText = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
-  const domTexts = new Map();
-  const domTextOf = (root) => {
-    let full = domTexts.get(root);
-    if (full !== undefined) return full;
-    full = '';
-    const name = nodeNameOf(root);
-    const head = root.ownerDocument.head;
-    if (name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(root))) {
-      domTexts.set(root, full);
-      return full;
-    }
-    if (name === 'INPUT' && (root.type === 'submit' || root.type === 'button' || root.type === 'reset')) {
-      full = root.value;
-    } else {
-      for (let child = root.firstChild; child !== null; child = child.nextSibling) {
-        if (child.nodeType === 3) full += child.nodeValue || '';
-        // A line break separates words, as the text a locator reads has it; Playwright's DOM text joins them.
-        else if (child.nodeType === 1) full += nodeNameOf(child) === 'BR' ? '\\n' : domTextOf(child);
+  // A text query and a text filter read a line break as a space, as the text a locator reads has it;
+  // a label reads Playwright's DOM text, which joins the words either side.
+  const domTextReader = (lineBreak) => {
+    const texts = new Map();
+    const read = (root) => {
+      let full = texts.get(root);
+      if (full !== undefined) return full;
+      full = '';
+      const name = nodeNameOf(root);
+      const head = root.ownerDocument.head;
+      if (name === 'SCRIPT' || name === 'NOSCRIPT' || name === 'STYLE' || (head !== null && head.contains(root))) {
+        texts.set(root, full);
+        return full;
       }
-      if (root.shadowRoot) full += domTextOf(root.shadowRoot);
-    }
-    domTexts.set(root, full);
-    return full;
+      if (name === 'INPUT' && (root.type === 'submit' || root.type === 'button' || root.type === 'reset')) {
+        full = root.value;
+      } else {
+        for (let child = root.firstChild; child !== null; child = child.nextSibling) {
+          if (child.nodeType === 3) full += child.nodeValue || '';
+          else if (child.nodeType === 1) full += nodeNameOf(child) === 'BR' ? lineBreak : read(child);
+        }
+        if (root.shadowRoot) full += read(root.shadowRoot);
+      }
+      texts.set(root, full);
+      return full;
+    };
+    return read;
   };
+  const domTextOf = domTextReader(' ');
   const compilePageText = (pattern) => {
     if (pattern.kind === 'regexp') {
       const re = new RegExp(pattern.source, pattern.flags);
@@ -389,10 +394,11 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
   let labelMatches;
   if (Array.isArray(labelPatterns) && labelPatterns.length > 0) {
     const normalizeLabel = (text) => text.replace(/[\\u200b\\u00ad]/g, '').trim().replace(/\\s+/g, ' ');
+    const labelTextOf = domTextReader('');
     const primaryLabelsOf = (element) => {
       const labelledByElements = element.ariaLabelledByElements;
       if (labelledByElements && labelledByElements.length > 0) {
-        return Array.from(labelledByElements, (target) => domTextOf(target));
+        return Array.from(labelledByElements, (target) => labelTextOf(target));
       }
       const labelledBy = element.getAttribute('aria-labelledby');
       if (labelledBy !== null && labelledBy.trim() !== '') {
@@ -401,7 +407,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
         const parts = [];
         for (const token of labelledBy.trim().split(/\\s+/)) {
           const target = byId.getElementById(token);
-          if (target !== null) parts.push(domTextOf(target));
+          if (target !== null) parts.push(labelTextOf(target));
         }
         if (parts.length > 0) return parts;
       }
@@ -410,7 +416,7 @@ const PAGE_READ = `function (options, selectors, base64, enterFrames, textPatter
       const associated = element.labels;
       if (associated && associated.length > 0) {
         const out = [];
-        for (const label of associated) out.push(domTextOf(label));
+        for (const label of associated) out.push(labelTextOf(label));
         return out;
       }
       return [];
