@@ -984,12 +984,11 @@ export class ActionDispatcher {
     // screen, and no model chose it.
     const typed = this.accounting.replayingTrace ? undefined : typedValue(action);
     if (typed !== undefined) {
+      // Typing at the focus names no node. Its value may be a one-time code if this step saw such a field.
+      const focusedPurpose = this.feed.oneTimeCodeShown ? 'one-time-code' : undefined;
       const derived = derivedReason(typed, this.options.instruction, this.options.params, {
         ...this.feed.evidence(),
-        // Typing at the focus names no field: in a step whose screens listed a one-time-code field, its value may be that code.
-        ...(action.name === 'type' || action.name === 'press'
-          ? { inputPurpose: action.node.inputPurpose }
-          : this.feed.oneTimeCodeShown ? { inputPurpose: 'one-time-code' as const } : {}),
+        inputPurpose: action.name === 'type' || action.name === 'press' ? action.node.inputPurpose : focusedPurpose,
       });
       const index = trace.recordedCount;
       if (derived === undefined) trace.record(action);
