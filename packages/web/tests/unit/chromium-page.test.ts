@@ -401,6 +401,19 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('captures a page whose main thread is busy for longer than a child frame may take, within the call', async () => {
+    const own = await tab('/plain');
+    try {
+      // A long task starts on the page right after this answer, as a heavy page or a starved CPU makes one; the main
+      // document's masks wait for it, past the 2 s a child frame gets.
+      await own.evaluateMainWorld(own.mainFrame, 'setTimeout(() => { const end = Date.now() + 2500; while (Date.now() < end) {} }, 0), true');
+      const blob = await captureScreenshot(own, {}, call());
+      expect(blob.size).toBeGreaterThan(0);
+    } finally {
+      await own.close();
+    }
+  });
+
   it('withholds a capture past the viewport during which the viewport scrolled', async () => {
     const own = await tab('/scrolls');
     try {

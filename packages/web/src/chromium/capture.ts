@@ -17,7 +17,7 @@ import { newObjectGroup, paintsWithoutWorld, type CdpPage } from './page.ts';
 /** Budget for one masked capture of an observation, still capped by its call: a heavy page costs the observation a moment, not the step. */
 const PIXEL_CAPTURE_TIMEOUT_MS = 10_000;
 
-/** The most one frame may hold a capture while its masks are placed or taken away. */
+/** The most one child frame may hold a capture while its masks are placed or taken away. */
 const FRAME_MASK_TIMEOUT_MS = 2_000;
 
 /** The most password fields inside closed shadow roots one capture checks one by one; a page with more is withheld. */
@@ -276,12 +276,21 @@ function inTurn<T>(page: CdpPage, budget: CallBudget, work: () => Promise<T>): P
   return turn;
 }
 
-/** Runs a mask function in one world of a frame, bounded; undefined when the frame could not answer. */
-function inFrame<T>(page: CdpPage, frameId: string, world: 'main' | 'isolated', source: string, args: readonly unknown[]): Promise<T | undefined> {
+/**
+ * How long a document may take to answer for its masks: a child frame the fixed bound, so one stuck frame cannot hold
+ * the capture, and the main document what is left of the call, never less. Its masks are placed by a script in the page
+ * itself, which a long task on the page delays, and without them nothing of the page is captured.
+ */
+function maskTimeout(page: CdpPage, frameId: string, budget: CallBudget): number {
+  return frameId === page.mainFrame ? Math.max(FRAME_MASK_TIMEOUT_MS, budget.deadline.remaining()) : FRAME_MASK_TIMEOUT_MS;
+}
+
+/** Runs a mask function in one world of a frame, bounded by `timeoutMs`; undefined when the frame could not answer. */
+function inFrame<T>(page: CdpPage, frameId: string, world: 'main' | 'isolated', source: string, args: readonly unknown[], timeoutMs: number): Promise<T | undefined> {
   // With no arguments a source is evaluated as an expression: the function is called in it.
   const run = args.length === 0 ? `(${source})()` : source;
   const work = world === 'main' ? page.evaluateMainWorld<T>(frameId, run, args) : page.evaluateIsolated<T>(frameId, run, args);
-  return withTimeout(work, FRAME_MASK_TIMEOUT_MS, () => new Error('the frame did not answer in time')).catch(() => undefined);
+  return withTimeout(work, timeoutMs, () => new Error('the frame did not answer in time')).catch(() => undefined);
 }
 
 /**
@@ -290,17 +299,17 @@ function inFrame<T>(page: CdpPage, frameId: string, world: 'main' | 'isolated', 
  * never match the isolated world's layer, then the isolated world's over the
  * secure fields, which a page that replaced its own DOM queries cannot hide.
  */
-async function placeInFrame(page: CdpPage, frameId: string, selector: string, watch: boolean): Promise<FrameLayers> {
-  const watching = watch ? await inFrame<boolean>(page, frameId, 'isolated', WATCH, [SECURE_FIELD_SELECTOR]) : true;
-  const own = await inFrame<FrameMasks>(page, frameId, 'main', PLACE, [selector]);
-  const guard = await inFrame<FrameMasks>(page, frameId, 'isolated', GUARD, [SECURE_FIELD_SELECTOR]);
+async function placeInFrame(page: CdpPage, frameId: string, selector: string, watch: boolean, budget: CallBudget): Promise<FrameLayers> {
+  const watching = watch ? await inFrame<boolean>(page, frameId, 'isolated', WATCH, [SECURE_FIELD_SELECTOR], maskTimeout(page, frameId, budget)) : true;
+  const own = await inFrame<FrameMasks>(page, frameId, 'main', PLACE, [selector], maskTimeout(page, frameId, budget));
+  const guard = await inFrame<FrameMasks>(page, frameId, 'isolated', GUARD, [SECURE_FIELD_SELECTOR], maskTimeout(page, frameId, budget));
   return { own, guard: watching === true ? guard : undefined };
 }
 
 /** Takes a frame's masks away in the reverse order, the isolated world's (and its watch) first. */
-async function removeFromFrame(page: CdpPage, frameId: string, selector: string, watch: boolean): Promise<FrameLayers> {
-  const guard = await inFrame<FrameMasks>(page, frameId, 'isolated', UNGUARD, [SECURE_FIELD_SELECTOR, watch]);
-  const own = await inFrame<FrameMasks>(page, frameId, 'main', REMOVE, [selector]);
+async function removeFromFrame(page: CdpPage, frameId: string, selector: string, watch: boolean, budget: CallBudget): Promise<FrameLayers> {
+  const guard = await inFrame<FrameMasks>(page, frameId, 'isolated', UNGUARD, [SECURE_FIELD_SELECTOR, watch], maskTimeout(page, frameId, budget));
+  const own = await inFrame<FrameMasks>(page, frameId, 'main', REMOVE, [selector], maskTimeout(page, frameId, budget));
   return { own, guard };
 }
 
@@ -373,7 +382,7 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
   const frames = all.filter((frame) => frame.mainWorldId !== undefined).map((frame) => frame.frameId);
   // Only a capture past the viewport moves it: a viewport capture paints what is shown, and a scroll the app made just before would withhold it for nothing.
   const watch = region.fullPage;
-  const placed = await Promise.all(frames.map((frameId) => placeInFrame(page, frameId, selector, watch)));
+  const placed = await Promise.all(frames.map((frameId) => placeInFrame(page, frameId, selector, watch, budget)));
   // Both worlds cover the secure fields outside closed shadow roots: a frame counts the regions of the world that found more.
   const masked = placed.reduce((sum, { own, guard }) => sum + Math.max(own?.count ?? 0, guard?.count ?? 0), 0);
   const main = placed[frames.indexOf(page.mainFrame)];
@@ -397,7 +406,7 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
   } finally {
     // Stop any timed-out full-page capture from issuing Page.captureScreenshot after masks are removed.
     shotAbort.abort();
-    after = await Promise.all(frames.map((frameId) => removeFromFrame(page, frameId, selector, watch)));
+    after = await Promise.all(frames.map((frameId) => removeFromFrame(page, frameId, selector, watch, budget)));
   }
   if (refused !== undefined || shot === undefined) return { masked, withheld: refused ?? 'the screenshot could not be taken' };
   if (page.frameChanges !== changes) return { masked, withheld: 'a frame attached, went away, or loaded another document while the screenshot was taken, so it is withheld' };
