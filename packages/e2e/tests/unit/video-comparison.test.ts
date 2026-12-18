@@ -141,7 +141,11 @@ it.each(['toPass', 'negated', 'poll', 'nested', 'compare'] as const)('refuses na
     return checkVideo(review).toPass(options);
   };
 
-  await expect(run()).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('toPass or expect.poll') });
+  const operation = mode === 'compare' ? 'Native video review' : 'expect(...).toHaveVideo()';
+  await expect(run()).rejects.toMatchObject({
+    code: 'INVALID_ARGUMENT',
+    message: expect.stringContaining(`${operation} cannot run inside toPass or expect.poll`),
+  });
   expect(review).toHaveBeenCalledOnce();
   expect(preparePair).not.toHaveBeenCalled();
   expect(requests).toEqual([]);
