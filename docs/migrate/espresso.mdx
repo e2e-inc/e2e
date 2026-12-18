@@ -305,7 +305,7 @@ is not a step, so it skips the report and secret redaction.
   move full-app user flows to e2e.
 - If a test replaces the Wear OS transport inside the app, keep that test
   in Android instrumentation. Run the phone and watch checks together in
-  CI so they can verify message delivery across process restarts.
+  CI to verify message delivery across process restarts.
 - e2e doesn't wait for the main thread to go idle. Actions wait and assertions
   retry. For a control that is still arriving, raise
   [`transition`](/reference/mobile#transition); for agent actions,

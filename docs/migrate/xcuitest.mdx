@@ -179,12 +179,12 @@ included. Like XCUITest without `.firstMatch`, an e2e action fails with
 | Swiping in a loop until a cell appears | `list.scrollUntilVisible(el)`, or `list.scrollTo('bottom')` / `scrollTo('top')` |
 | `UIPasteboard.general.string = "SAVE20"` | `context.setClipboard('SAVE20')`, `context.clipboard()` |
 
-When the keyboard opens in a SwiftUI chat, the Send button can move.
+The Send button can move when the keyboard opens in a SwiftUI chat.
 [Poll the button and keyboard bounds together](/reference/mobile#keyboard-bounds)
 to check that Send clears the keyboard. If `tap()` reports another view
 covering Send, inspect the screenshot and the current button frame.
 [`tap({ position })`](/reference/screen#tap) skips the check for a covering
-view and still uses the button's frame.
+view. That call still uses the button's frame.
 
 </Accordion>
 <Accordion title="Assertions">

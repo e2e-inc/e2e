@@ -840,13 +840,14 @@ await expect.poll(() => screen.keyboard.isShown()).toBe(false);
 bounds(): Promise<{ x: number; y: number; width: number; height: number } | null>;
 ```
 
-Returns the on-screen rectangle of the soft keyboard, including a suggestion
-strip touching its top edge, or `null` when the keyboard is hidden. It uses
-the same [coordinates](#coordinates) as `locator.boundingBox()`.
+Returns the on-screen rectangle of the soft keyboard, or `null` when the
+keyboard is hidden. The rectangle includes a suggestion strip touching its
+top edge. The rectangle uses the same [coordinates](#coordinates) as
+`locator.boundingBox()`.
 
-Each call reads the screen again. While the keyboard opens, poll both
-rectangles together. This check allows the reply to touch the top of the
-keyboard and fails if even part of the reply extends below it.
+Each call reads the screen again. Poll both rectangles together while the
+keyboard opens. This check allows the reply to touch the top of the keyboard.
+The check fails if any part of the reply extends below the keyboard's top edge.
 
 ```ts
 const reply = screen.getByTestId('latest-reply');
@@ -860,8 +861,8 @@ await expect.poll(async () => {
 
 | Throws | When |
 | --- | --- |
-| `ENGINE_FAILURE` | The keyboard is still moving or the capture is incomplete and can't tell whether it's shown. |
-| `UNSUPPORTED_CAPABILITY` | The device can't tell whether the keyboard is shown or can't place it on screen. [`isShown()`](#keyboard-isshown) can return `true` even when the device can't measure the keyboard. |
+| `ENGINE_FAILURE` | The keyboard is still moving, or an incomplete capture cannot tell whether the keyboard is shown. |
+| `UNSUPPORTED_CAPABILITY` | The device cannot tell whether the keyboard is shown or place it on screen. [`isShown()`](#keyboard-isshown) can return `true` even when the device cannot measure the keyboard. |
 
 #### `viewport`
 
