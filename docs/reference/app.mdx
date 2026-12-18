@@ -9,7 +9,10 @@ The `app` fixture is the app under test in the test's
 [`context`](/reference/context): a browser's tabs on the web, the pinned app
 on a device, Electron, or the desktop. Nothing opens it on its own: a test
 calls `app.open()`, or `screen.navigate()`, before it reads or acts on a
-screen.
+screen. `app.logs` and `app.errors` collect console output and uncaught
+errors across all of the app's screens.
+For a single tab or window, use
+[`screen.logs` and `screen.errors`](/reference/context#screen-logs-and-screen-errors).
 
 ```ts title="tests/settings.e2e.ts"
 import { expect, test } from 'e2e';
@@ -21,15 +24,19 @@ test('settings open', async ({ app, screen }) => {
 });
 ```
 
-Available from `e2e` 0.27.0. The `app` fixture and `context.app` are the same object.
+The `app` fixture and `context.app` are the same object.
 See [Migrating from 0.26](#migration) for the removed methods.
 
 ## Reference
+
+<Fold>
 
 | Member | Returns |
 | --- | --- |
 | [`open`](#open) | `Promise<void>` |
 | [`close`](#close) | `Promise<void>` |
+| [`logs`](#logs) | `LogStream<LogEntry>` |
+| [`errors`](#errors) | `LogStream<AppError>` |
 | [the engine's members](#engine-members) | the engine's |
 
 ### `open`
@@ -100,6 +107,117 @@ await app.open(); // a fresh start, storage kept
 | `ACTION_FAILED`, `ENGINE_FAILURE` | The operation or the engine failed. |
 | `UNSUPPORTED_CAPABILITY` | The engine can't close the app, or on the desktop a copy the session attached to. |
 
+### `logs`
+
+Collects console output from the app during the attempt, across every tab or
+window, oldest first.
+
+```ts
+await screen.navigate('/checkout');
+const afterOpen = app.logs.watch();
+
+await screen.getByRole('button', 'Place order').tap();
+await expect(screen.getByText('Order placed')).toBeVisible();
+
+const errors = (await afterOpen.snapshot()).filter((entry) => entry.level === 'error');
+expect(errors).toEqual([]);
+```
+
+A `LogStream<T>` has three methods:
+
+- `snapshot()` returns a new array of all entries in the stream so far,
+  oldest first. Each call records an `app.logs.snapshot` step.
+- `watch()` returns a new stream that collects only entries arriving after
+  the call.
+- `subscribe(listener, { signal }?)` calls `listener` with every entry in
+  the stream, oldest first, and then with each new entry as it arrives. It
+  stops when you call the returned function, when `signal` aborts, or when
+  the attempt ends. The existing entries arrive just after `subscribe()`
+  returns, so the listener can call the returned function from its first
+  entry. Every listener receives entries in the order the stream holds them,
+  even when a listener logs. Call `watch().subscribe(...)` to receive only new
+  entries. e2e ignores anything `listener` throws or rejects with, so a
+  failing listener won't block later entries or fail the attempt.
+
+```ts
+const warnings: string[] = [];
+const stop = app.logs.subscribe((entry) => {
+  if (entry.level === 'warning') warnings.push(entry.text);
+});
+
+await screen.getByRole('button', 'Sync').tap();
+await expect(screen.getByText('Synced')).toBeVisible();
+stop();
+expect(warnings).toEqual([]);
+```
+
+Behavior:
+
+- Collects entries from every tab and window in the current context,
+  including closed ones, across navigations, `app.open({ restart: true })`,
+  `app.close()`, and `context.storage.clear()`. For a single tab or window,
+  use [`screen.logs`](/reference/context#screen-logs-and-screen-errors).
+- Before `app.open()`, `snapshot()` returns `[]` instead of throwing
+  `APP_NOT_OPEN`.
+- Keeps up to 500 `error` and `warning` entries and 500 `info` and `debug`
+  entries. Past each limit, it drops the oldest entry in that group so
+  verbose output never pushes out an error.
+- `at` is the ISO 8601 timestamp when e2e received the entry. `location`
+  holds the source `url` (a URL, file path, or runtime name like `node:...`)
+  and 1-based `line` and `column` numbers when available.
+- e2e redacts `text` and `location.url` with the attempt's secrets on
+  arrival, on each `snapshot()` call, and before passing an entry to a
+  `subscribe()` listener, covering secrets the test learns later.
+- e2e cuts any `text` or `location.url` longer than 65,536 characters on
+  arrival, after the first redaction, so that it ends in
+  `…[cut: <n> more characters]` and is 65,536 characters long at most.
+  A secret learned later is also masked when the cut keeps only its first 8
+  or more characters, or half of a secret shorter than 16.
+- Each attempt, retry, serial group member and context opened by the
+  [`launch` fixture](/reference/context#launch) starts with an empty stream.
+- When an attempt that keeps its [trace](/reference/config#trace) ends, e2e
+  writes what `logs` and `errors` kept to
+  [a file per client](/reference/config#app-log-files).
+- Entries arrive asynchronously. Wait for the expected UI change, or use
+  [`expect.poll`](/reference/expect#polling-a-value), before calling
+  `snapshot()`.
+- See [Console logs and errors](/reference/web#console-logs-and-errors) for
+  browser-specific behavior. On Electron, `app.logs` also includes
+  main-process console output prefixed with `[main] `, and `app.errors`
+  includes renderer crashes. See
+  [Electron console logs and errors](/reference/electron#console-logs-and-errors).
+
+### `errors`
+
+Collects uncaught errors and unhandled promise rejections from the app
+during the attempt, across every tab or window, oldest first.
+
+```ts
+await screen.navigate('/checkout');
+await screen.getByRole('button', 'Place order').tap();
+await expect(screen.getByText('Order placed')).toBeVisible();
+expect(await app.errors.snapshot()).toEqual([]);
+```
+
+- Shares the same `snapshot()`, `watch()`, and `subscribe()` behavior,
+  secret redaction, and empty start per attempt as [`logs`](#logs).
+- Keeps up to 500 errors and drops the oldest past that limit.
+- e2e redacts `name`, `message`, and `stack`, and truncates each field at
+  65,536 characters the same way as a log entry's `text`. Missing `name` or
+  `stack` values default to `''`.
+- Uncaught errors don't fail a test unless
+  [`failOnAppError`](/reference/config#failonapperror) is on. To fail one test
+  on them, pass [`{ failOnAppError: true }`](/reference/test#failonapperror)
+  in its options. To fail only on some of them, filter
+  `await app.errors.snapshot()` and assert on what's left.
+
+`logs` and `errors` throw:
+
+| Throws | When |
+| --- | --- |
+| `UNSUPPORTED_CAPABILITY` | The target's engine doesn't support `app.logs` or `app.errors` (such as `@e2e-dev/mobile` and `@e2e-dev/desktop`). |
+| `INVALID_ARGUMENT` | You pass an argument to `snapshot()` or `watch()`, or pass `subscribe()` a listener that isn't a function, an unknown option, or a `signal` that isn't an `AbortSignal`. |
+
 <a id="baseurl" />
 
 ### Engine members
@@ -118,6 +236,8 @@ slash, for requests beside the browser:
 ```ts
 const health = await request.get(`${app.baseUrl}/api/health`);
 ```
+
+</Fold>
 
 ## When the app isn't open
 
@@ -161,21 +281,3 @@ or `context.newScreen()`, or pick one from `context.screens()`.
 | `app.startRecording()` | [`screen.startRecording()`](/reference/screen#screen-startrecording) |
 | `app.stopRecording()` | [`screen.stopRecording()`](/reference/screen#screen-stoprecording) |
 | `app.baseUrl` | Only on `WebApp`. Import `test` from `@e2e-dev/web` or use `createTest(config)`. |
-
-## Types
-
-```ts
-export interface AppOpenOptions {
-  readonly restart?: boolean;
-  readonly timeout?: number;
-}
-
-export interface App<OpenOptions extends AppOpenOptions = AppOpenOptions> {
-  open(options?: OpenOptions): Promise<void>;
-  close(options?: ActionOptions): Promise<void>;
-}
-```
-
-The engine packages export `WebApp`, `MobileApp`, `ElectronApp`, and
-`DesktopApp`. Mobile and Electron also export `MobileAppOpenOptions` and
-`ElectronAppOpenOptions`.
