@@ -118,9 +118,8 @@ export function hasCause(
 const CALLER_CAUSE = Symbol.for('e2e.caller-cause.v1');
 
 /**
- * Expose the caller's exact reason without making it part of the report.
- * An accessor also keeps generic inspection and assertion diffs, which
- * display an Error's own data properties, from printing the reason.
+ * Keep the caller's reason available to code but out of e2e's formatting.
+ * An assertion that reads getters can still include it in its own message.
  */
 export function withCallerCause<T extends Error>(error: T, reason: unknown): T {
   Object.defineProperties(error, {

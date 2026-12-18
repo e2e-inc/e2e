@@ -244,9 +244,11 @@ The error message includes the redirect status unless you set `integrity`.
 | `'timeout'` | The call exceeds its own `timeout`. |
 | `'aborted'` | The caller's `signal` aborts, including one from `AbortSignal.timeout()`. |
 
-On an abort, `error.cause` holds the original `signal.reason`, which e2e omits
-from failure reports. Invalid options and expired test or hook budgets keep their
-own error codes.
+On abort, `error.cause` holds the original `signal.reason`. e2e omits the reason
+when formatting the failure, though other tools such as `node:assert` can include
+that reason in messages that appear in the report.
+
+Invalid options and expired test or hook budgets keep their own error codes.
 
 ```ts
 import type { APIRequestError } from 'e2e';

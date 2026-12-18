@@ -1009,7 +1009,7 @@ export interface APIRequestOptions {
 /** A request that failed after validation and before response headers arrived. */
 export interface APIRequestError extends Error {
   readonly code: 'ACTION_FAILED';
-  /** A caller's abort keeps the original `signal.reason` as `cause`, outside reports. */
+  /** When `kind` is `'aborted'`, `cause` holds the original `signal.reason`. e2e omits it when formatting the failure. */
   readonly kind: 'network' | 'redirect' | 'timeout' | 'aborted';
 }
 
