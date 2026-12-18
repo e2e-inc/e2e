@@ -502,14 +502,13 @@ export async function replayTrace(
  * replay must not pass on its own. Waits on the same settling backoff
  * relocation uses, because the recording run's final look came seconds of
  * model latency after its last action and a replay's comes right away: a
- * save still in flight is a wait, not a divergence. A surface that cannot be
- * observed at all is a mismatch too — the executor gets the step and judges
- * the live state; only runtime hard stops propagate.
+ * save can still be in flight. A surface that cannot be observed counts as
+ * a mismatch. Only runtime hard stops propagate.
  */
 export async function verifyEndState(
   host: ScreenHost,
   holds: (screen: SemanticScreen) => boolean,
-  options: { readonly waitMs?: number; readonly initial?: SemanticScreen } = {},
+  options: { readonly waitMs?: number; readonly useStepTimeout?: boolean; readonly initial?: SemanticScreen } = {},
 ): Promise<boolean> {
   const startedMs = Date.now();
   try {
@@ -518,11 +517,12 @@ export async function verifyEndState(
       options.initial === undefined ? HELD_STILL : { kind: 'in-hand', screen: options.initial },
     );
     if (present === true) return true;
-    // The settling backoff covers a slow re-render; the recorded run may have
-    // waited far longer than that for its effect — a report that takes half a
-    // minute — and so does the replay, up to what the recording needed, while
-    // the step clock leaves room for a hand-off to act.
-    const deadline = startedMs + Math.min(options.waitMs ?? 0, Math.max(0, host.remainingMs() - END_WAIT_RESERVE_MS));
+    // Strict replay has no agent to hand off to. When the caller set a timeout,
+    // keep checking for the effect within that budget, leaving one poll
+    // interval for the last observation to finish before the step times out.
+    const deadline = options.useStepTimeout
+      ? Date.now() + host.remainingMs() - END_WAIT_POLL_MS
+      : startedMs + Math.min(options.waitMs ?? 0, Math.max(0, host.remainingMs() - END_WAIT_RESERVE_MS));
     while (Date.now() < deadline && !host.signal.aborted) {
       await sleep(Math.min(END_WAIT_POLL_MS, deadline - Date.now()), host.signal);
       const screen = await host.observe('raw');

@@ -296,6 +296,7 @@ class ActDispatch {
             redact: runtime.redact,
             redactCut: runtime.redactCut,
             maxActions: this.accounting.maxActions,
+            hasExplicitTimeout: spec.timeout !== undefined,
             step,
           });
   }

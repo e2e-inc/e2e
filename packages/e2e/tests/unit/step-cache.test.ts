@@ -116,6 +116,7 @@ function makeSession(cache: AgentCacheContext, host: StepCacheHost, overrides: P
     redact: (text) => text,
     redactCut: (text) => text,
     maxActions: 25,
+    hasExplicitTimeout: false,
     step: { index: 1, firstCheck: 2, completionOrder: 1 },
     ...overrides,
   });
@@ -1076,6 +1077,29 @@ describe('settleStagedTraces and a re-recorded flow', () => {
 
 describe('cache.strict', () => {
   const strict = (context: AgentCacheContext): AgentCacheContext => ({ ...context, mode: 'read-only', strict: { advice: 're-record it', recordAdvice: 'record it' } });
+
+  it('keeps the recorded wait by default and when the agent can take over', async () => {
+    vi.useFakeTimers();
+    vi.setTimerTickMode('nextTimerAsync');
+    const RECORDED_WAIT_MS = 20_000;
+    const STEP_TIMEOUT_MS = 60_000;
+    const entry = () => entryContext({ endPath: '/customers', endAnchors: [savedAnchor], endWaitMs: RECORDED_WAIT_MS });
+    const host = (start: number) => ({
+      ...makeHost(['/pricing', '/customers']),
+      remainingMs: () => start + STEP_TIMEOUT_MS - Date.now(),
+    });
+
+    const start = Date.now();
+    const implicit = makeSession(strict(entry()), host(start));
+    await expect(implicit.begin()).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+    expect(Date.now() - start).toBe(RECORDED_WAIT_MS);
+
+    const next = Date.now();
+    const live = makeSession(entry(), host(next), { hasExplicitTimeout: true });
+    expect(await live.begin()).toBeUndefined();
+    expect(live.replayedPrefix?.stopReason).toBe('end-mismatch');
+    expect(Date.now() - next).toBe(RECORDED_WAIT_MS);
+  });
 
   it('fails diverged, malformed, and wrong-context recordings with REPLAY_STALE and missed cacheInfo', async () => {
     const diverged = makeSession(strict(entryContext({ endPath: '/customers', endAnchors: [savedAnchor] })), makeHost(['/pricing', '/customers']));
