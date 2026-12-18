@@ -204,6 +204,12 @@ function inWaitForState(node: SemanticNode | null, state: WaitForState): boolean
   }
 }
 
+/** An in-memory upload needs a name, a MIME type and the file bytes. */
+function isFilePayload(value: unknown): value is FilePayload {
+  if (!isPlainObject(value) || typeof value['name'] !== 'string' || value['name'].trim() === '') return false;
+  return typeof value['mimeType'] === 'string' && Buffer.isBuffer(value['buffer']);
+}
+
 /** The queries a screen, a frame scope, and a locator share, and nothing else. */
 class QueriesImpl implements ScreenQueries {
   constructor(
@@ -387,7 +393,9 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
       } catch (cause) {
         // If a confirmation read times out before the search deadline, the
         // read itself hung, so surface its timeout instead of notVisible.
-        if (sampled && (window.cutOff(cause) || (gaveUp !== undefined && deadline.expired() && isOperationTimeout(cause)))) throw notVisible(gaveUp?.cause ?? cause);
+        if (!sampled) throw cause;
+        const confirmationTimedOut = gaveUp !== undefined && deadline.expired() && isOperationTimeout(cause);
+        if (window.cutOff(cause) || confirmationTimedOut) throw notVisible(gaveUp?.cause ?? cause);
         throw cause;
       }
       if (isNodeVisible(node)) {
@@ -396,26 +404,25 @@ async function scrollUntilVisible(context: ScreenContext, scope: LocatorExpressi
         // the ref we just read so a device skips an extra capture, skip if the
         // deadline is already spent, and cap the scroll so a moving node can't
         // consume the whole search timeout.
-        if (engine.supports('scrollIntoView') && !deadline.expired() && gaveUp === undefined) {
-          try {
-            await engine.session.perform(node.ref, { kind: 'scrollIntoView' }, engine.readOperation(Math.min(deadline.remaining(), SCROLL_INTO_VIEW_LIMIT_MS)));
-          } catch (cause) {
-            if (engine.signal.aborted) throw abortError(engine.signal, () => cancelledError(cause));
-            // If the node left the screen before scrollIntoView ran, re-read
-            // to confirm it is still visible.
-            const engineError = asEngineError(cause);
-            if (engineError?.code === 'NODE_STALE' && engineError.retryable) {
-              if (deadline.expired() || stale >= MAX_STALE_RELOCATIONS) throw notVisible(cause);
-              stale += 1;
-              continue;
-            }
-            // Don't fail the search if scrollIntoView times out or the engine
-            // rejects a moving node. Re-read once more because the node may
-            // have left the screen since the last read.
-            if (!scrollIntoViewGaveUp(cause)) throw translateLocatorError(cause, internals.expression);
-            gaveUp = { cause };
+        if (!engine.supports('scrollIntoView') || deadline.expired() || gaveUp !== undefined) return;
+        try {
+          await engine.session.perform(node.ref, { kind: 'scrollIntoView' }, engine.readOperation(Math.min(deadline.remaining(), SCROLL_INTO_VIEW_LIMIT_MS)));
+        } catch (cause) {
+          if (engine.signal.aborted) throw abortError(engine.signal, () => cancelledError(cause));
+          // If the node left the screen before scrollIntoView ran, re-read
+          // to confirm it is still visible.
+          const engineError = asEngineError(cause);
+          if (engineError?.code === 'NODE_STALE' && engineError.retryable) {
+            if (deadline.expired() || stale >= MAX_STALE_RELOCATIONS) throw notVisible(cause);
+            stale += 1;
             continue;
           }
+          // Don't fail the search if scrollIntoView times out or the engine
+          // rejects a moving node. Re-read once more because the node may
+          // have left the screen since the last read.
+          if (!scrollIntoViewGaveUp(cause)) throw translateLocatorError(cause, internals.expression);
+          gaveUp = { cause };
+          continue;
         }
         return;
       }
@@ -533,10 +540,11 @@ class LocatorImpl extends QueriesImpl implements Locator {
     rejectUnknownOptions(api, options, ['timeout', 'position', 'modifiers', 'count']);
     const modifiers = requireModifiers(options?.modifiers, api);
     const count = requireTapCount(options?.count, api);
+    const pointer: { readonly pointer?: 'mouse' } = api === 'click' ? { pointer: 'mouse' } : {};
     if (options?.position === undefined) {
-      if (count === 1) return this.dispatchTap(api, { kind: 'tap', ...modifiers }, options?.timeout);
-      if (count === 2) return this.dispatchTap(api, { kind: 'doubleTap', ...modifiers }, options?.timeout, count);
-      return this.dispatchTap(api, { kind: 'multiTap', count, ...modifiers }, options?.timeout, count);
+      if (count === 1) return this.dispatchTap(api, { kind: 'tap', ...pointer, ...modifiers }, options?.timeout);
+      if (count === 2) return this.dispatchTap(api, { kind: 'doubleTap', ...pointer, ...modifiers }, options?.timeout, count);
+      return this.dispatchTap(api, { kind: 'multiTap', count, ...pointer, ...modifiers }, options?.timeout, count);
     }
     if (count !== 1) {
       throw new TestError('INVALID_ARGUMENT', `${api}() does not take count with a position yet; drop one of them`);
@@ -549,30 +557,34 @@ class LocatorImpl extends QueriesImpl implements Locator {
       'locator',
       `locator.${api}`,
       `${this.label} at ${describePoint(position)}`,
-      () => this.context.engine.performWithin(this.expression, position, { kind: 'tap' }, options.timeout),
+      () => this.context.engine.performWithin(this.expression, position, { kind: 'tap', ...pointer }, options.timeout),
     );
   }
 
   doubleTap(options?: ClickOptions): Promise<void> {
-    return this.clickWith('doubleTap', 'doubleTap', options);
+    return this.clickWith('doubleTap', options);
   }
 
   dblclick(options?: ClickOptions): Promise<void> {
-    return this.clickWith('dblclick', 'doubleTap', options);
+    return this.clickWith('dblclick', options);
   }
 
   secondaryTap(options?: ClickOptions): Promise<void> {
-    return this.clickWith('secondaryTap', 'secondaryTap', options);
+    return this.clickWith('secondaryTap', options);
   }
 
   /** A double or secondary tap, with the keys `modifiers` holds for it. */
   private clickWith(
     api: 'doubleTap' | 'dblclick' | 'secondaryTap',
-    kind: 'doubleTap' | 'secondaryTap',
     options: ClickOptions | undefined,
   ): Promise<void> {
     rejectUnknownOptions(api, options, ['timeout', 'modifiers']);
-    return this.dispatchTap(api, { kind, ...requireModifiers(options?.modifiers, api) }, options?.timeout);
+    const modifiers = requireModifiers(options?.modifiers, api);
+    const action: TapAction =
+      api === 'dblclick'
+        ? { kind: 'doubleTap', pointer: 'mouse', ...modifiers }
+        : { kind: api, ...modifiers };
+    return this.dispatchTap(api, action, options?.timeout);
   }
 
   /**
@@ -624,7 +636,7 @@ class LocatorImpl extends QueriesImpl implements Locator {
     }
     rejectUnknownOptions('pressSequentially', options, ['timeout', 'delay']);
     const delay = validateDelay(options?.delay);
-    const chunks = text.length === 0 ? [] : delay === undefined ? [text] : [...text];
+    const chunks = delay === undefined && text.length > 0 ? [text] : [...text];
     return this.action('locator.pressSequentially', () =>
       this.context.engine.pressSequentially(this.expression, chunks, delay ?? 0, options?.timeout),
     );
@@ -684,12 +696,11 @@ class LocatorImpl extends QueriesImpl implements Locator {
       return this.perform('setInputFiles', { kind: 'setInputFiles', paths }, options);
     }
     const payloads = list.map((entry) => {
-      if (!isPlainObject(entry) || typeof entry['name'] !== 'string' || entry['name'].trim() === '' ||
-          typeof entry['mimeType'] !== 'string' || !Buffer.isBuffer(entry['buffer'])) {
+      if (!isFilePayload(entry)) {
         throw new TestError('INVALID_ARGUMENT', 'setInputFiles payloads require a non-empty name, a mimeType string, and a Buffer');
       }
       rejectUnknownOptions('setInputFiles payload', entry, ['name', 'mimeType', 'buffer']);
-      return { name: entry['name'], mimeType: entry['mimeType'], buffer: entry['buffer'] };
+      return { name: entry.name, mimeType: entry.mimeType, buffer: entry.buffer };
     });
     if (payloads.reduce((size, file) => size + file.buffer.byteLength, 0) >= 50 * 1024 * 1024) {
       throw new TestError('INVALID_ARGUMENT', 'Cannot set buffer larger than 50Mb, please write it to a file and pass its path instead.');
@@ -832,7 +843,8 @@ class LocatorImpl extends QueriesImpl implements Locator {
           evaluate: async (reads) => {
             const { node } = await engine.tryRead(this.expression, reads, ABSENCE_STATES.has(state) ? 'empty' : 'wait');
             absent = node === null;
-            samples.add(node === null ? 'absent' : isNodeVisible(node) ? 'visible' : 'hidden');
+            if (node === null) samples.add('absent');
+            else samples.add(isNodeVisible(node) ? 'visible' : 'hidden');
             return inWaitForState(node, state);
           },
           onTimeout: async (cause) =>
