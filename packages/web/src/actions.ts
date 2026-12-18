@@ -279,24 +279,28 @@ interface ChangeWatch {
  * role attribute lists, so `role="switch checkbox"` is a switch.
  */
 function checkControl(node: Element, roles: readonly string[]): Element {
+  const matches = (element: Element, selector: string): boolean => Element.prototype.matches.call(element, selector);
+  const attr = (element: Element, name: string): string | null => Element.prototype.getAttribute.call(element, name);
+  const closest = (element: Element, selector: string): Element | null => Element.prototype.closest.call(element, selector);
   const role = (element: Element): string =>
-    (element.getAttribute('role') ?? '').trim().split(/\s+/).map((token) => token.toLowerCase()).find((token) => roles.includes(token)) ?? '';
+    (attr(element, 'role') ?? '').trim().split(/\s+/).map((token) => token.toLowerCase()).find((token) => roles.includes(token)) ?? '';
   const editable = (element: Element): boolean => element instanceof HTMLElement && element.isContentEditable;
   const parentGetter = Object.getOwnPropertyDescriptor(Node.prototype, 'parentElement')?.get;
   const parentOf = (element: Element): Element | null => (parentGetter === undefined ? element.parentElement : (parentGetter.call(element) as Element | null));
   let control = node;
-  if (!control.matches('input, textarea, select') && !editable(control)) {
+  if (!matches(control, 'input, textarea, select') && !editable(control)) {
     for (let at: Element | null = control; at !== null; at = parentOf(at)) {
-      if (at.matches('button') || ['button', 'checkbox', 'switch', 'radio'].includes(role(at))) {
+      if (matches(at, 'button') || ['button', 'checkbox', 'switch', 'radio'].includes(role(at))) {
         control = at;
         break;
       }
     }
   }
 
-  if (control.matches('a, input, textarea, button, select, option, optgroup') || editable(control)) return control;
+  if (matches(control, 'a, input, textarea, button, select, option, optgroup') || editable(control)) return control;
   if (['link', 'button', 'checkbox', 'switch', 'radio'].includes(role(control))) return control;
-  return control.closest('label')?.control ?? control;
+  const label = closest(control, 'label');
+  return label instanceof HTMLLabelElement ? (label.control ?? control) : control;
 }
 
 /**
@@ -311,9 +315,10 @@ function checkedState(control: Element, roles: readonly string[]): CheckedState 
     return { checked: control.checked, radio: control.type === 'radio' ? 'native' : null, native: true };
   }
 
-  const role = (control.getAttribute('role') ?? '').trim().split(/\s+/).map((token) => token.toLowerCase()).find((token) => roles.includes(token)) ?? '';
+  const attr = (element: Element, name: string): string | null => Element.prototype.getAttribute.call(element, name);
+  const role = (attr(control, 'role') ?? '').trim().split(/\s+/).map((token) => token.toLowerCase()).find((token) => roles.includes(token)) ?? '';
   if (!['checkbox', 'menuitemcheckbox', 'menuitemradio', 'option', 'radio', 'switch', 'treeitem'].includes(role)) return 'uncheckable';
-  return { checked: (control.getAttribute('aria-checked') ?? '').toLowerCase() === 'true', radio: role === 'radio' ? 'aria' : null, native: false };
+  return { checked: (attr(control, 'aria-checked') ?? '').toLowerCase() === 'true', radio: role === 'radio' ? 'aria' : null, native: false };
 }
 
 /**

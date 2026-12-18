@@ -183,7 +183,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const FOLLOW_LABEL_STOPS = 'a, input, textarea, button, select';
   const FOLLOW_LABEL_ROLES = new Set(['link', 'button', 'checkbox', 'switch', 'radio']);
   /** The first recognized WAI-ARIA role token in an element's fallback list, matching read-semantics.ts and Playwright: empty when there is none. */
-  const explicitRole = (element: Element): string => (element.getAttribute('role') ?? '').trim().split(/\s+/).map((token) => token.toLowerCase()).find((token) => VALID_ARIA_ROLES.has(token)) ?? '';
+  const explicitRole = (element: Element): string => (Element.prototype.getAttribute.call(element, 'role') ?? '').trim().split(/\s+/).map((token) => token.toLowerCase()).find((token) => VALID_ARIA_ROLES.has(token)) ?? '';
   /** The node's element. A node the document dropped fails as one: the harness locates it again, where a reason would only wait out the deadline. */
   const live = (beforeMutation = true): Element => {
     if (owner?.isConnected !== true) {
@@ -467,7 +467,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       }
     }
     if (elMatches(element, FOLLOW_LABEL_STOPS) || FOLLOW_LABEL_ROLES.has(explicitRole(element)) || editable(element)) return element;
-    return element.closest('label')?.control ?? element;
+    const label = Element.prototype.closest.call(element, 'label');
+    return label instanceof HTMLLabelElement ? (label.control ?? element) : element;
   };
   /** The editing host an element in a contenteditable sits in, which takes focus for it: the element itself otherwise. */
   const editingHost = (target: Element): Element => {
@@ -886,7 +887,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const target = live();
       if (target instanceof HTMLInputElement && (target.type === 'checkbox' || target.type === 'radio')) return target.checked;
       if (!CHECKED_ROLES.has(explicitRole(target))) return null;
-      const aria = target.getAttribute('aria-checked')?.toLowerCase();
+      const aria = Element.prototype.getAttribute.call(target, 'aria-checked')?.toLowerCase();
       // A mixed checkbox is not checked, and neither is one with no aria-checked (ARIA's default): check() clicks it.
       return aria === 'true';
     },
