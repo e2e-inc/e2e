@@ -51,6 +51,39 @@ function declined(): never {
   throw new PaymentError('card declined');
 }
 
+describe('unordered collection equality', () => {
+  it('requires distinct matches for structurally equal Set entries and Map keys', () => {
+    const a = { sku: 'A' };
+    const copy = { ...a };
+    const missing = { sku: 'B' };
+    for (const [left, right] of [
+      [new Set([a, copy]), new Set([a, missing])],
+      [new Map([[a, 1], [copy, 1]]), new Map([[a, 1], [missing, 1]])],
+    ] as const) {
+      e2eExpect(left).not.toEqual(right);
+      e2eExpect(right).not.toEqual(left);
+      e2eExpect({ lines: left }).not.toStrictEqual({ lines: right });
+    }
+  });
+
+  it('can move an earlier match to accommodate a more specific expectation', () => {
+    e2eExpect(new Set([1, 2])).toEqual(new Set([e2eExpect.any(Number), 1]));
+    e2eExpect(new Map([[{ id: 1 }, 'a'], [{ id: 1 }, 'b']]))
+      .toEqual(new Map([[{ id: 1 }, 'b'], [{ id: 1 }, 'a']]));
+  });
+
+  it('compares entries that refer back to their collections', () => {
+    const left = new Set<unknown>();
+    const right = new Set<unknown>();
+    left.add({ parent: left });
+    right.add({ parent: right });
+    e2eExpect(left).toEqual(right);
+    right.clear();
+    right.add({ parent: new Set() });
+    e2eExpect(left).not.toEqual(right);
+  });
+});
+
 describe('toStrictEqual', () => {
   it('passes on the same structure and class', () => {
     e2eExpect({ a: [1, { b: 2 }] }).toStrictEqual({ a: [1, { b: 2 }] });
