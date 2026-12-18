@@ -302,6 +302,25 @@ function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
   return Math.abs(a.x - b.x) < 1 && Math.abs(a.y - b.y) < 1 && Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1;
 }
 
+/** The nodes of a read that share the entry's role and test id (`named`), and also its name and text (`alike`). */
+function lookalikes(entry: NodeBinding): {
+  named: (nodes: readonly ProjectedNode[]) => ProjectedNode[];
+  alike: (nodes: readonly ProjectedNode[]) => ProjectedNode[];
+} {
+  const { role, testId, name, text } = entry.node;
+  const named = (nodes: readonly ProjectedNode[]): ProjectedNode[] =>
+    nodes.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId);
+  const alike = (nodes: readonly ProjectedNode[]): ProjectedNode[] =>
+    named(nodes).filter((candidate) => candidate.node.name === name && candidate.node.text === text);
+  return { named, alike };
+}
+
+/** Whether `findTapped` can follow the entry at all: it stood alone in the read the tap aimed at. */
+function standsAlone(entry: NodeBinding, before: readonly ProjectedNode[]): boolean {
+  const { named, alike } = lookalikes(entry);
+  return entry.node.testId !== undefined && named(before).length === 1 ? true : alike(before).length === 1;
+}
+
 /**
  * The toggle a check or uncheck tapped, in a read taken after the tap, or
  * `undefined` when the screen cannot tell it (the caller counts that as
@@ -316,11 +335,8 @@ function sameRect(a: Rect | undefined, b: Rect | undefined): boolean {
  * has its test id.
  */
 function findTapped(entry: NodeBinding, index: readonly ProjectedNode[], before: readonly ProjectedNode[]): ProjectedNode | undefined {
-  const { role, testId, name, text, rect } = entry.node;
-  const named = (nodes: readonly ProjectedNode[]): ProjectedNode[] =>
-    nodes.filter((candidate) => candidate.node.role === role && candidate.node.testId === testId);
-  const alike = (nodes: readonly ProjectedNode[]): ProjectedNode[] =>
-    named(nodes).filter((candidate) => candidate.node.name === name && candidate.node.text === text);
+  const { testId, rect } = entry.node;
+  const { named, alike } = lookalikes(entry);
   if (testId !== undefined && named(before).length === 1) {
     const now = named(index);
     return now.length === 1 ? now[0] : undefined;
@@ -2143,6 +2159,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         retryable: false,
         cause,
       });
+    // A control that was ambiguous when tapped is never followed, so no read,
+    // truncated or not, can show its state: the action is done, as before the read-back.
+    if (!standsAlone(entry, pressed?.index ?? [])) return;
     // Whether a read after the tap found the control still in its old state.
     let seenUnchanged = false;
     for (;;) {
@@ -2168,7 +2187,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         truncated = true;
       }
       const remainingMs = budget.remainingMs();
-      if (unreadable !== undefined && remainingMs <= 0) throw seenUnchanged ? unreadable : unconfirmed(unreadable);
       // A truncated or sparse capture may simply omit the control, so a miss
       // there says nothing about replacement: read again.
       if (found === undefined && !truncated) return;

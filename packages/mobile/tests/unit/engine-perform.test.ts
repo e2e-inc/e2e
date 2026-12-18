@@ -998,6 +998,49 @@ describe('perform', () => {
     await expect(run.result).rejects.toMatchObject({ code: 'CANCELLED' });
   });
 
+  it('passes a check of one of two same-named switches while every capture after the tap is truncated', async () => {
+    const base = SETTINGS_NODES.filter((node) => node.label !== 'Airplane Mode');
+    const row = (ref: string, index: number, y: number, value: string) => ({
+      ref, index, parentIndex: 0, depth: 1, type: 'switch', label: 'Done', value, rect: { x: 0, y, width: 390, height: 44 },
+    });
+    const h = harness({ transition: 0 });
+    let pressed = false;
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => {
+      if (pressed) reads += 1;
+      return { ...SETTINGS_SNAPSHOT, nodes: [...base, row('@e6', 6, 170, pressed ? '1' : '0'), row('@e7', 7, 214, '0')], truncated: pressed };
+    });
+    h.fake.respond('interactions.press', () => {
+      pressed = true;
+    });
+    await openHandle(h);
+    const { root } = await h.handle.observe!({}, operation());
+    const first = [...walk(root)].find((node) => node.role === 'switch')!;
+    await expect(h.handle.perform!(first.ref, { kind: 'check' }, { ...operation(), timeoutMs: 1_000 })).resolves.toBeUndefined();
+    expect(reads).toBe(0);
+  });
+
+  it('ends a check with the margin failure, not the raw capture error, when an unreadable capture finds no time left', async () => {
+    const now = vi.spyOn(Date, 'now');
+    const start = Date.now();
+    now.mockImplementation(() => start);
+    try {
+      const run = await checkWithReads((read) => {
+        if (read === 1) return SETTINGS_SNAPSHOT;
+        now.mockImplementation(() => start + 400);
+        throw new AppError('COMMAND_FAILED', 'Android snapshot helper returned insufficient foreground app content', {
+          androidSnapshotHelperFailureReason: 'content-poor-app-window',
+        });
+      });
+      await expect(run.result).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('checked state did not change'),
+      });
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('keeps a capture failure as it is once a read after the tap showed the toggle unchanged', async () => {
     const run = await checkWithReads((read) => {
       if (read === 1) return SETTINGS_SNAPSHOT;
