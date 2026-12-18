@@ -2,9 +2,8 @@
 
 import type { CaptureSnapshotResult } from 'agent-device';
 import { KEY_NAMES, parseKey, type SemanticNode, type ViewportSize } from '@e2e-dev/core/engine';
-import { keyboardElements, keyboardOnScreen, screenOf, SCREEN_KINDS, type ProjectedSnapshot } from './nodes.ts';
+import { keyboardOnScreen, SCREEN_KINDS, type ProjectedSnapshot } from './nodes.ts';
 import type { AgentDeviceClient } from './options.ts';
-import { clipTo } from './scroll-to.ts';
 import { contains, unsupported, type Point, type Rect } from './support.ts';
 
 /**
@@ -113,43 +112,7 @@ function grow(rect: Rect, margin: number): Rect {
 /** The parts of a capture the keyboard answer reads. */
 export type KeyboardCapture = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'keyboard' | 'viewport'>>;
 
-/**
- * The top edge of the soft keyboard: the higher of the band the capture's
- * producer measured and the highest keyboard element drawn on screen (a key,
- * the keyboard, or the suggestion strip above it, which a frame derived from
- * the keys leaves out). Undefined when the capture says the keyboard is up
- * but bounds it nowhere, as a visibility probe alone does: the keyboard
- * could reach anywhere, so no point is known to be above it.
- */
-export function keyboardTopForDrag(raw: KeyboardCapture, viewport: ViewportSize): number | undefined {
-  const tops = keyboardElements(raw.nodes ?? [], raw.viewport ?? viewport).map((rect) => rect.y);
-  if (raw.keyboard?.kind === 'visible' || raw.keyboard?.kind === 'derived') tops.push(raw.keyboard.frame.y);
-  return tops.length === 0 ? undefined : Math.min(viewport.height, ...tops);
-}
-
-/** Bound a measured keyboard and any suggestion strip touching its top edge. */
-export function keyboardBoundsIn({ nodes = [], keyboard, viewport }: KeyboardCapture): Rect {
-  const screen = viewport ?? screenOf(nodes);
-  if (screen === undefined || (keyboard?.kind !== 'visible' && keyboard?.kind !== 'derived')) {
-    throw unsupported('the soft keyboard is shown but the device did not report its bounds in screen coordinates');
-  }
-  const frame = clipTo(keyboard.frame, screen);
-  if (frame.width === 0 || frame.height === 0) throw unsupported('the device reported the soft keyboard outside the screen');
-  // XCTest can list the suggestion strip beside the keys. A detached strip
-  // must not fill the gap above a floating keyboard.
-  let left = frame.x;
-  let right = frame.x + frame.width;
-  let top = frame.y;
-  for (const rect of keyboardElements(nodes, screen)) {
-    if (rect.y >= frame.y || rect.y + rect.height < frame.y || rect.x >= frame.x + frame.width || rect.x + rect.width <= frame.x) continue;
-    left = Math.min(left, rect.x);
-    right = Math.max(right, rect.x + rect.width);
-    top = Math.min(top, rect.y);
-  }
-  return clipTo({ x: left, y: top, width: right - left, height: frame.y + frame.height - top }, screen);
-}
-
-/** Why a capture cannot say whether the keyboard is shown, as the error `screen.keyboard.isShown()` fails with. */
+/** Why a capture cannot say whether the keyboard is shown, as the error `context.isKeyboardShown()` fails with. */
 export type KeyboardUnknown = {
   readonly code: 'ENGINE_FAILURE' | 'UNSUPPORTED_CAPABILITY';
   readonly message: string;
@@ -161,7 +124,7 @@ const CANNOT_TELL = 'cannot tell whether the keyboard is shown:';
 
 /**
  * Whether a capture shows the soft keyboard: the one rule behind
- * `screen.keyboard.isShown()`, the dismissing drag, and the keyboard state
+ * `context.isKeyboardShown()`, the dismissing drag, and the keyboard state
  * an action's target is bound with. An observation's `keyboardVisible`
  * reports only what agent-device measured, not this answer.
  * A visibility agent-device reported answers (a probe, or a rejected docked

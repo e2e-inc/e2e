@@ -32,7 +32,12 @@ describe('context apps and settings', () => {
     expect(() => screen.locator('id=ABOUT')).toThrow(expect.objectContaining({ code: 'INVALID_LOCATOR' }));
     // The keyboard keeps core's keys and adds visibility and geometry reads.
     const core = { type: async () => undefined, press: async () => undefined, dismiss: async () => undefined };
-    const keyboard = extension.keyboard!(core, stepFactory());
+    const names: string[] = [];
+    const keyboard = extension.keyboard!(core, (options, run) => {
+      names.push(options.name);
+      return stepFactory()(options, run);
+    });
+    expect(names).toContain('screen.keyboard.bounds');
     expect(Object.keys(keyboard)).toEqual(['type', 'press', 'dismiss', 'isShown', 'bounds']);
     expect(keyboard.type).toBe(core.type);
     expect(keyboard).toHaveProperty('dismiss', core.dismiss);

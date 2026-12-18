@@ -39,7 +39,7 @@ describe('screen.keyboard.bounds', () => {
     const keys = context.screen.keyboard;
     const strip = { type: 'Other', identifier: 'SystemInputAssistantView', rect: { x: 0, y: 546, width: 402, height: 44 } };
     const capture = { ...SETTINGS_SNAPSHOT, nodes: [...SETTINGS_NODES, strip], viewport: { width: 402, height: 874 } };
-    const docked = { x: 0, y: 590, width: 402, height: 284 };
+    const docked = { x: 12, y: 590, width: 378, height: 284 };
     const before = h.fake.calls.length;
     h.fake.respond('capture.snapshot', () => ({ ...capture, keyboard: { kind: 'derived', derivation: 'docked-tree', frame: docked } }));
     expect(await keys.bounds()).toEqual({ x: 0, y: 546, width: 402, height: 328 });
@@ -68,32 +68,37 @@ describe('screen.keyboard.bounds', () => {
     const h = harness();
     const keys = keyboardOn(await openHandle(h));
     const strip = { type: 'Other', identifier: 'SystemInputAssistantView' };
-    const nodes = [
-      ...SETTINGS_NODES,
-      { ...strip, rect: { x: 100, y: 200, width: 200, height: 44 } },
-      { ...strip, rect: { x: 0, y: 256, width: 100, height: 44 } },
-      { ...strip, visibleToUser: false, rect: { x: 100, y: 256, width: 200, height: 44 } },
-    ];
-    const floating = { x: 100, y: 300, width: 300, height: 200 };
-    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes, keyboard: { kind: 'visible', frame: floating } }));
-    expect(await keys.bounds()).toEqual({ x: 100, y: 300, width: 290, height: 200 });
+    const floating = { x: 100, y: 300, width: 180, height: 200 };
+    for (const accessory of [
+      { rect: { x: 100, y: 200, width: 180, height: 44 } },
+      { rect: { x: 0, y: 256, width: 100, height: 44 } },
+      { rect: { x: 280, y: 256, width: 100, height: 44 } },
+      { rect: { x: 80, y: 300, width: 220, height: 44 } },
+      { rect: { x: 100, y: 256, width: 180, height: 44 }, visibleToUser: false },
+    ]) {
+      const nodes = [...SETTINGS_NODES, { ...strip, ...accessory }];
+      h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes, keyboard: { kind: 'visible', frame: floating } }));
+      expect(await keys.bounds()).toEqual(floating);
+    }
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, keyboard: { kind: 'visible', frame: { ...floating, x: 300 } } }));
+    expect(await keys.bounds()).toEqual({ ...floating, x: 300, width: 90 });
   });
 
   it('refuses to guess a frame when the keyboard is shown but cannot be placed', async () => {
     const h = harness();
     await openHandle(h);
     const keys = keyboardOn(h.handle);
-    for (const capture of [
-      { keyboard: { kind: 'visibility-only', visible: true } },
-      { nodes: [...SETTINGS_NODES, { type: 'Key', rect: frame }] },
-      { nodes: ANDROID_ID_SNAPSHOT.nodes, keyboard: { kind: 'visible', frame } },
-      { keyboard: { kind: 'visible', frame: { ...frame, x: 390 } } },
-      { keyboard: { kind: 'visible', frame: { ...frame, y: 4583 } } },
-      { keyboard: { kind: 'visible', frame }, warnings: [ORIGIN_WARNING] },
-    ]) {
+    for (const [capture, reason] of [
+      [{ keyboard: { kind: 'visibility-only', visible: true } }, 'screen coordinates'],
+      [{ nodes: [...SETTINGS_NODES, { type: 'Key', rect: frame }] }, 'screen coordinates'],
+      [{ nodes: ANDROID_ID_SNAPSHOT.nodes, keyboard: { kind: 'visible', frame } }, 'screen coordinates'],
+      [{ keyboard: { kind: 'visible', frame: { ...frame, x: 390 } } }, 'outside the screen'],
+      [{ keyboard: { kind: 'visible', frame: { ...frame, y: 4583 } } }, 'outside the screen'],
+      [{ keyboard: { kind: 'visible', frame }, warnings: [ORIGIN_WARNING] }, 'window has no known position'],
+    ] as const) {
       h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, ...capture }));
       expect(await keys.isShown()).toBe(true);
-      await expect(keys.bounds()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+      await expect(keys.bounds()).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY', message: expect.stringContaining(reason) });
     }
   });
 });

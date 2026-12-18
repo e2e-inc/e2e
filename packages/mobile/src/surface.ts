@@ -69,7 +69,8 @@ import {
   type ProjectedNode,
   type ProjectedSnapshot,
 } from './nodes.ts';
-import { deletesFromNode, describeField, keyboardBoundsIn, keyboardDragStart, keyboardShownIn, keyboardTopForDrag, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
+import { keyboardBoundsIn, keyboardTop } from './keyboard-bounds.ts';
+import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
 import { maskPng, type PointScale } from './png.ts';
@@ -173,7 +174,7 @@ function listsApp(entry: string, app: string): boolean {
  * key. Returns undefined when the keyboard is up without known bounds.
  */
 function aboveKeyboard(rect: Rect, raw: RawSnapshot, viewport: ViewportSize | undefined): Rect | undefined {
-  const keyboard = viewport === undefined ? undefined : keyboardTopForDrag(raw, viewport);
+  const keyboard = viewport === undefined ? undefined : keyboardTop(raw, viewport);
   if (keyboard === undefined && keyboardShowing(raw)) return undefined;
   return above(rect, keyboard);
 }
@@ -2479,19 +2480,19 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * Changes nothing on the device.
    */
   async keyboardShown(signal: AbortSignal, input: InputBudget): Promise<boolean> {
-    return (await this.shownKeyboard(signal, input)) !== null;
+    return (await this.visibleKeyboardCapture(signal, input)) !== null;
   }
 
   /** Reads visibility and geometry from one capture so they cannot straddle a layout change. */
   async keyboardBounds(signal: AbortSignal, input: InputBudget): Promise<Rect | null> {
-    const raw = await this.shownKeyboard(signal, input);
+    const raw = await this.visibleKeyboardCapture(signal, input);
     if (raw === null) return null;
     if (raw.warnings?.includes(ORIGIN_WARNING)) throw unsupported(`cannot measure the keyboard against a control: the ${ORIGIN_UNKNOWN_BOUNDS}`);
     return keyboardBoundsIn(raw);
   }
 
   /** The capture showing the keyboard, or null only for a confirmed absence. */
-  private async shownKeyboard(signal: AbortSignal, input: InputBudget): Promise<RawSnapshot | null> {
+  private async visibleKeyboardCapture(signal: AbortSignal, input: InputBudget): Promise<RawSnapshot | null> {
     this.requireApp();
     const { raw, shown } = await this.keyboardReading(signal, input);
     if (typeof shown === 'boolean') return shown ? raw : null;
@@ -2573,7 +2574,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       const { raw } = reading;
       const projected = projectSnapshot(raw.nodes ?? [], { mintId: () => 'keyboard', viewport: raw.viewport });
       const viewport = await this.viewportFor(this.learnScreen(projected.viewport, raw.viewport !== undefined).screen, signal, input);
-      const top = keyboardTopForDrag(raw, viewport);
+      const top = keyboardTop(raw, viewport);
       if (top === undefined) {
         throw new EngineError(
           'UNSUPPORTED_CAPABILITY',
