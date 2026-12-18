@@ -18,6 +18,14 @@
  *   cell of a focused outline focused), so it keeps nothing listed.
  * - A run of controls folds only past `FOLD_CONTROL_RUN`: each control is
  *   something to act on, and a keypad folded at twelve hides the keys.
+ * - A run of compact navigation items (`treeitem` or `listitem` inside a
+ *   `navigation`/`complementary` landmark or a root desktop `window`, with no
+ *   feed content roles in `listitem` runs) with distinct visible labels folds
+ *   only past `FOLD_NAV_RUN` while the listing's shared `MAX_NAV_RUN_LINES`
+ *   budget lasts, so medium-sized sidebars stay readable without hiding
+ *   navigation destinations or crowding out trailing controls, while multi-cell
+ *   outline rows, web/mobile content lists, and huge lists still fold at
+ *   `FOLD_RUN`.
  * - The whole listing stops at `MAX_LINES` lines or `MAX_CHARS` characters,
  *   with a line that counts the lines left out.
  *
@@ -31,11 +39,23 @@
 const FOLD_RUN = 12;
 /** A run of controls is folded only past this. */
 const FOLD_CONTROL_RUN = 60;
+/** A run of compact, distinctly labeled navigation items (`treeitem`, `listitem`) folds only past this. */
+const FOLD_NAV_RUN = 30;
+/** Most visible lines a single item in an unfolded compact navigation run may occupy. */
+const MAX_NAV_ITEM_LINES = 5;
+/** Most visible lines a whole compact navigation run may occupy without folding. */
+const MAX_NAV_RUN_LINES = 120;
 /** The roles of controls, which fold only in far longer runs. `key` is a key of the iOS soft keyboard, as the mobile engine lists it. */
 const CONTROLS: ReadonlySet<string> = new Set([
   'button', 'checkbox', 'radio', 'switch', 'textbox', 'searchbox', 'combobox', 'listbox', 'slider', 'spinbutton', 'link',
   'menuitem', 'menuitemcheckbox', 'menuitemradio', 'tab', 'option', 'disclosure', 'menubutton', 'colorwell', 'incrementor', 'key',
 ]);
+/** Navigation item roles kept whole in medium-sized sidebars when each item is compact and distinctly labeled. */
+const NAV_ITEMS: ReadonlySet<string> = new Set(['treeitem', 'listitem']);
+/** Landmark roles whose compact `listitem` descendants represent navigation rather than a content feed. */
+const NAV_LANDMARKS: ReadonlySet<string> = new Set(['navigation', 'complementary']);
+/** Descendant roles that mark a `listitem` as a feed/card entry rather than a compact navigation destination. */
+const CONTENT_FEED_ROLES: ReadonlySet<string> = new Set(['heading', 'paragraph', 'article']);
 /** How many nodes of a folded run are listed at its start. */
 const FOLD_HEAD = 6;
 /** How many nodes of a folded run are listed at its end. */
@@ -49,6 +69,12 @@ const MAX_CHARS = 24_000;
 const NODE_LINE = /^( *)#(\S+)(?: (\S+))?/;
 /** The states bracket, always a line's last token. */
 const STATES = /\[([^\]]*)\]$/;
+/** A rendered developer identifier (`testid="..."`), excluded when judging whether navigation items carry distinct visible labels. */
+const TEST_ID = /\btestid="(?:[^"\\]|\\.)*"/g;
+/** A rendered column annotation (`column="..."`), identifying a tabular data cell inside an outline row. */
+const COLUMN_ATTR = /\bcolumn="(?:[^"\\]|\\.)*"/;
+/** Descendant roles that represent tabular data cells when repeated inside a `treeitem`. */
+const DATA_CELL_ROLES: ReadonlySet<string> = new Set(['cell', 'textbox']);
 /** States that keep a node of a folded run listed: where typing goes, and what the app has chosen. */
 const MARKED_STATES: readonly string[] = ['focused', 'selected'];
 /** A marking state carried by more visible nodes than this picks out none of them. */
@@ -117,6 +143,79 @@ function subtreeSize(node: ListedNode): number {
   return size;
 }
 
+/** How many lines a node renders after hidden descendants collapse into one summary line per parent. */
+function visibleSubtreeSize(node: ListedNode): number {
+  if (node.hidden) return 0;
+  let size = 1;
+  let hasHidden = false;
+  for (const child of node.children) {
+    if (child.hidden) hasHidden = true;
+    else size += visibleSubtreeSize(child);
+  }
+  return size + (hasHidden ? 1 : 0);
+}
+
+/** Visible lines of a node without ids, developer testids, or states, to distinguish labeled navigation items from identical placeholders. */
+function visibleSignature(node: ListedNode): string {
+  const parts: string[] = [];
+  const collect = (current: ListedNode): void => {
+    if (current.hidden) return;
+    parts.push(current.line.replace(/^\s*#\S+\s*/, '').replace(TEST_ID, '').replace(STATES, '').replace(/\s+/g, ' ').trim());
+    for (const child of current.children) collect(child);
+  };
+  collect(node);
+  return parts.join('\n');
+}
+
+/** Whether a visible subtree contains content-feed roles (`heading`, `paragraph`, `article`). */
+function hasContentFeedRole(node: ListedNode): boolean {
+  if (node.hidden) return false;
+  return CONTENT_FEED_ROLES.has(node.role) || node.children.some(hasContentFeedRole);
+}
+
+/** Whether a `treeitem` carries multiple data cells (such as a 4-column file or job outline), not a single-label navigation item. */
+function isMultiColumnRow(node: ListedNode): boolean {
+  let cells = 0;
+  const count = (current: ListedNode): boolean => {
+    for (const child of current.children) {
+      if (child.hidden) continue;
+      if (COLUMN_ATTR.test(child.line) || DATA_CELL_ROLES.has(child.role)) {
+        cells += 1;
+        if (cells >= 2) return true;
+        continue;
+      }
+      if (count(child)) return true;
+    }
+    return false;
+  };
+  return count(node);
+}
+
+/** Run length above which a sibling run of `role` folds, and how many lines of the shared navigation budget an unfolded run spends. */
+function foldThreshold(
+  role: string,
+  run: readonly ListedNode[],
+  inNavLandmark: boolean,
+  inDesktopWindow: boolean,
+  remainingNavLines: number,
+): { readonly limit: number; readonly navLines: number } {
+  if (CONTROLS.has(role)) return { limit: FOLD_CONTROL_RUN, navLines: 0 };
+  if (!NAV_ITEMS.has(role) || run.length <= FOLD_RUN || run.length > FOLD_NAV_RUN) return { limit: FOLD_RUN, navLines: 0 };
+  if (!inNavLandmark && !inDesktopWindow) return { limit: FOLD_RUN, navLines: 0 };
+  if (role === 'listitem' && run.some(hasContentFeedRole)) return { limit: FOLD_RUN, navLines: 0 };
+  if (role === 'treeitem' && run.some(isMultiColumnRow)) return { limit: FOLD_RUN, navLines: 0 };
+  let totalLines = 0;
+  const signatures = new Set<string>();
+  for (const node of run) {
+    const lines = visibleSubtreeSize(node);
+    if (lines > MAX_NAV_ITEM_LINES) return { limit: FOLD_RUN, navLines: 0 };
+    totalLines += lines;
+    if (totalLines > remainingNavLines) return { limit: FOLD_RUN, navLines: 0 };
+    signatures.add(visibleSignature(node));
+  }
+  return signatures.size > run.length / 2 ? { limit: FOLD_NAV_RUN, navLines: totalLines } : { limit: FOLD_RUN, navLines: 0 };
+}
+
 /** Whether the node or a shown node under it carries one of `marks`. */
 function holdsMark(node: ListedNode, marks: ReadonlySet<string>): boolean {
   return node.marks.some((mark) => marks.has(mark)) || node.children.some((child) => !child.hidden && holdsMark(child, marks));
@@ -147,9 +246,10 @@ export function foldListing(text: string): FoldedListing {
   const { roots, notes } = parseListing(text);
   const marks = markingStates(roots);
   const out: { readonly line: string; readonly node: boolean }[] = [];
+  let remainingNavLines = MAX_NAV_RUN_LINES;
   const pad = (depth: number): string => ' '.repeat(depth);
   /** Siblings at `depth`: the shown ones with their long runs cut, then a count of the hidden ones. */
-  const renderSiblings = (siblings: readonly ListedNode[], depth: number): void => {
+  const renderSiblings = (siblings: readonly ListedNode[], depth: number, inNavLandmark: boolean, inDesktopWindow: boolean): void => {
     const shown = siblings.filter((sibling) => !sibling.hidden);
     let index = 0;
     while (index < shown.length) {
@@ -157,7 +257,8 @@ export function foldListing(text: string): FoldedListing {
       let end = index;
       while (end < shown.length && shown[end]?.role === role) end += 1;
       const run = shown.slice(index, end);
-      if (run.length > (CONTROLS.has(role) ? FOLD_CONTROL_RUN : FOLD_RUN)) {
+      const { limit, navLines } = foldThreshold(role, run, inNavLandmark, inDesktopWindow, remainingNavLines);
+      if (run.length > limit) {
         let folded: ListedNode[] = [];
         const flush = (): void => {
           if (folded.length === 0) return;
@@ -168,25 +269,31 @@ export function foldListing(text: string): FoldedListing {
         run.forEach((node, at) => {
           if (at < FOLD_HEAD || at >= run.length - FOLD_TAIL || holdsMark(node, marks)) {
             flush();
-            render(node);
+            render(node, inNavLandmark, inDesktopWindow);
           } else {
             folded.push(node);
           }
         });
         flush();
       } else {
-        for (const node of run) render(node);
+        remainingNavLines -= navLines;
+        for (const node of run) render(node, inNavLandmark, inDesktopWindow);
       }
       index = end;
     }
     const hidden = siblings.filter((sibling) => sibling.hidden).reduce((sum, sibling) => sum + subtreeSize(sibling), 0);
     if (hidden > 0) out.push({ line: `${pad(depth)}… ${plural(hidden, 'hidden node')} (scrolled out or collapsed)`, node: false });
   };
-  const render = (node: ListedNode): void => {
+  const render = (node: ListedNode, inNavLandmark: boolean, inDesktopWindow: boolean): void => {
     out.push({ line: node.line, node: true });
-    renderSiblings(node.children, node.depth + 1);
+    renderSiblings(
+      node.children,
+      node.depth + 1,
+      inNavLandmark || NAV_LANDMARKS.has(node.role),
+      inDesktopWindow || (node.depth === 0 && node.role === 'window'),
+    );
   };
-  renderSiblings(roots, 0);
+  renderSiblings(roots, 0, false, false);
   const total = roots.reduce((sum, root) => sum + subtreeSize(root), 0);
   // The cap line and the notes count toward the limits, so they are taken off the budget first.
   const capLine = (left: number): string => `… ${plural(left, 'more line')} not shown.`;
