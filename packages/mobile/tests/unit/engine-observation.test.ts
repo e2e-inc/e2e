@@ -1065,6 +1065,40 @@ describe('a screen agent-device cannot read yet', () => {
     expect(captures).toBe(1);
   });
 
+  it('keeps the reason when the budget runs out under a retry slower than the capture before it', async () => {
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    autoAdvanceTimers();
+    let captures = 0;
+    h.fake.respond('capture.snapshot', () => {
+      captures += 1;
+      return new Promise((_, reject) => setTimeout(() => reject(insufficientContent()), captures === 1 ? 100 : 800));
+    });
+    await expect(h.handle.locate!(ABOUT, { ...operation(), timeoutMs: 1_050 })).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining('content-poor-app-window'),
+    });
+    expect(captures).toBe(2);
+  });
+
+  it('stops retrying once the handle it started on closed, so it never reads the screen of the handle that replaced it', async () => {
+    const h = harness({ platform: 'android' });
+    await openHandle(h);
+    let captures = 0;
+    h.fake.respond('capture.snapshot', () => {
+      captures += 1;
+      if (captures === 1) throw insufficientContent();
+      return SETTINGS_SNAPSHOT;
+    });
+    const located = h.handle.locate!(ABOUT, operation());
+    const settled = expect(located).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await h.handle.dispose(cleanup());
+    await openHandle(h);
+    const before = captures;
+    await settled;
+    expect(captures).toBe(before);
+  });
+
   it('captures again on an iOS app not running yet after screen.navigate, and fails on one that exits later', async () => {
     const h = harness();
     await openHandle(h);

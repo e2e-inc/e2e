@@ -21,6 +21,7 @@ import type { LaunchArguments } from '@e2e-dev/core';
 import {
   Deadline,
   EngineError,
+  isTimeoutReason,
   OperationQueue,
   raceAbort,
   rejectUnknownKeys,
@@ -1759,22 +1760,31 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * running yet after a launch) is not an empty screen: matching nothing on
    * it would let `toHaveCount(0)` and `toBeHidden()` pass while the element
    * is on a screen that has not been read yet. The locate captures again
-   * within its budget instead, as `snapshot` does for a sparse tree. When
-   * what is left of the budget cannot fit the pause and another capture as
-   * long as this one, the locate fails with the reason: the harness ends a
-   * call still running at its budget as a timeout, so a capture started then
-   * would lose the reason, and the wait that ends on an unreadable screen
-   * says so.
+   * within its budget instead, as `snapshot` does for a sparse tree. A wait
+   * that ends on an unreadable screen says so: the locate fails with the
+   * reason when what is left of the budget cannot fit the pause and another
+   * capture as long as this one, and when the budget runs out under a retry
+   * that turned out slower. The retries belong to the handle the locate
+   * started on, so one a successor replaced during the pause never reads the
+   * successor's screen.
    */
   private async locateSnapshot(operation: EngineCall, budget: InputBudget): Promise<RawSnapshot> {
+    const handle = this.handle;
+    let unreadable: unknown;
     for (;;) {
       const startedMs = Date.now();
       try {
         return await this.snapshotOrEmpty(operation, false, budget);
       } catch (cause) {
+        const { signal } = operation;
+        // A retry the budget cut off saw nothing new: the locate ends on the reason it was retrying.
+        const spent = signal.aborted ? isTimeoutReason(signal.reason) : cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT';
+        if (unreadable !== undefined && spent) throw unreadable;
         const arriving = isUnreadableCapture(cause) || (this.launching && isAppNotRunning(cause));
-        if (operation.signal.aborted || !arriving || budget.remainingMs() <= LAUNCH_READ_RETRY_MS + (Date.now() - startedMs)) throw cause;
-        await sleep(LAUNCH_READ_RETRY_MS, operation.signal);
+        if (signal.aborted || !arriving || budget.remainingMs() <= LAUNCH_READ_RETRY_MS + (Date.now() - startedMs)) throw cause;
+        unreadable = cause;
+        await sleep(LAUNCH_READ_RETRY_MS, signal);
+        if (this.handle !== handle) throw invalidState('the handle has closed');
       }
     }
   }
