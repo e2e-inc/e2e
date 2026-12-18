@@ -163,8 +163,10 @@ export interface NodeOps {
 
 /** Runs one of `NodeOps` on `node`. */
 export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Parameters<NodeOps[K]>): ReturnType<NodeOps[K]> {
+  /** Whether `target` is a document, by node type: the page may have replaced its `Document` global (MooTools does). */
+  const isDocument = (target: Node): target is Document => target.nodeType === 9;
   const elementOf = (target: Node): Element | null => {
-    if (target instanceof Document) return target.documentElement;
+    if (isDocument(target)) return target.documentElement;
     return target instanceof Element ? target : target.parentElement;
   };
   const owner = elementOf(node);
@@ -175,7 +177,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
    * element yet.
    */
   const viewport = (): Element | null => {
-    const doc: Document | null = owner === null && node instanceof Document ? node : ownerDocOf(owner ?? node);
+    const doc: Document | null = owner === null && isDocument(node) ? node : ownerDocOf(owner ?? node);
     return doc?.scrollingElement ?? null;
   };
   const viewWidth = (): number => viewport()?.clientWidth ?? innerWidth;
@@ -612,7 +614,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   };
   const holdsFocus = (target: Element): boolean => {
     const root = rootNodeOf(target);
-    return (root instanceof Document || root instanceof ShadowRoot) && root.activeElement === target;
+    return (isDocument(root) || root instanceof ShadowRoot) && root.activeElement === target;
   };
   /**
    * Prefer an explicit index or value. An exact label match wins over one with
@@ -963,7 +965,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return owner?.isConnected === true && ops.checkEditable().ok;
     },
     activeUnder() {
-      let active = node instanceof Document || node instanceof ShadowRoot ? node.activeElement : shadowOf(live())?.activeElement ?? null;
+      let active = isDocument(node) || node instanceof ShadowRoot ? node.activeElement : shadowOf(live())?.activeElement ?? null;
       while (active !== null) {
         const inner = shadowOf(active)?.activeElement ?? null;
         if (inner === null) break;
@@ -1032,7 +1034,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       const wasFocused = holdsFocus(target);
       // Match Playwright's focusNode: blur any unrelated active element before focusing a contenteditable target or descendant.
       const prevRoot = rootNodeOf(target);
-      const prevActive = prevRoot instanceof Document || prevRoot instanceof ShadowRoot ? prevRoot.activeElement : ownerDocOf(target).activeElement;
+      const prevActive = isDocument(prevRoot) || prevRoot instanceof ShadowRoot ? prevRoot.activeElement : ownerDocOf(target).activeElement;
       if (target instanceof HTMLElement && target.isContentEditable && !wasFocused && prevActive instanceof HTMLElement) {
         prevActive.blur();
       }
@@ -1057,7 +1059,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       // A composite widget hands focus to a part of itself (a grid row to its editor): the element holds it through
       // that part, and what is typed next goes where a person who tabbed here would type.
       const root = rootNodeOf(target);
-      const active = root instanceof Document || root instanceof ShadowRoot ? root.activeElement : null;
+      const active = isDocument(root) || root instanceof ShadowRoot ? root.activeElement : null;
       if (took && active !== null && target.contains(active)) return 'held';
       return took ? 'moved' : 'none';
     },
@@ -1332,13 +1334,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       return true;
     },
     scrollBy(dx, dy) {
-      const target = scrollContainer(live(), dx === 0, node instanceof Document);
+      const target = scrollContainer(live(), dx === 0, isDocument(node));
       if (target === null) return { moved: false };
       const before = [target.scrollLeft, target.scrollTop];
       target.scrollBy({ left: dx, top: dy, behavior: 'instant' });
       return { moved: target.scrollLeft !== before[0] || target.scrollTop !== before[1] };
     },
-    findScrollContainer(edge, fromCenter = node instanceof Document) {
+    findScrollContainer(edge, fromCenter = isDocument(node)) {
       const horizontal = edge === 'left' || edge === 'right';
       return scrollContainer(live(), !horizontal, fromCenter);
     },
@@ -1541,7 +1543,8 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
 export function activeUnder(root: Node = document): Element | null {
   const closed: WeakMap<Element, ShadowRoot> | undefined = Reflect.get(globalThis, Symbol.for('e2e.closedShadowRoots'));
   const rawShadow = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
-  let active = root instanceof Document || root instanceof ShadowRoot ? root.activeElement : null;
+  // By node type: the page may have replaced its `Document` global (MooTools does).
+  let active = root.nodeType === 9 || root instanceof ShadowRoot ? (root as Document | ShadowRoot).activeElement : null;
   while (active !== null) {
     const open = rawShadow !== undefined ? rawShadow.call(active) : active.shadowRoot;
     const inner = (open ?? closed?.get(active) ?? null)?.activeElement ?? null;
@@ -3579,7 +3582,8 @@ export function queryXPath(root: QueryRoot, expression: string): Element[] {
   const found = new Set<Element>();
   const evaluate = (start: Document | Element, path: string): void => {
     const ownerOf = (el: Element): Document => (rawOwnerDocument !== undefined ? rawOwnerDocument.call(el) : el.ownerDocument) as Document;
-    const doc = start instanceof Document ? start : ownerOf(start);
+    // By node type: the page may have replaced its `Document` global (MooTools does).
+    const doc = start.nodeType === 9 ? (start as Document) : ownerOf(start as Element);
     const result = doc.evaluate(path, start, null, XPathResult.ORDERED_NODE_ITERATOR_TYPE);
     for (let item = result.iterateNext(); item !== null; item = result.iterateNext()) if (item instanceof Element) found.add(item);
   };
