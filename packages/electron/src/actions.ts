@@ -177,8 +177,9 @@ export async function pressKey(window: AppWindow, key: string, budget: Budget): 
 
 async function tap(step: Step, action: ActionOf<'tap' | 'doubleTap' | 'secondaryTap' | 'multiTap'>): Promise<void> {
   const point = await actionablePoint(step, true);
+  const taps = action.kind === 'multiTap' ? action.count : 1;
   await click(step.budget, step.window, point, {
-    clickCount: action.kind === 'doubleTap' ? 2 : action.kind === 'multiTap' ? action.count : 1,
+    clickCount: action.kind === 'doubleTap' ? 2 : taps,
     button: action.kind === 'secondaryTap' ? 'right' : 'left',
     modifiers: action.modifiers ?? [],
   });
@@ -342,7 +343,9 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
   // that says the document went away waits for that report, or for the window to go to another document, which tears
   // its document down too. Undefined when the window did not close, or the caller stopped waiting.
   const closedAfter = async (cause: unknown): Promise<boolean | undefined> => {
-    if (step.budget.call.signal.aborted || cause instanceof EngineError || (!window.page.isClosed() && !closedWindow(cause) && !tornDown(cause))) return undefined;
+    if (step.budget.call.signal.aborted || cause instanceof EngineError) return undefined;
+    const mayHaveClosed = window.page.isClosed() || closedWindow(cause) || tornDown(cause);
+    if (!mayHaveClosed) return undefined;
     if (await closedAlone(window.page, step.budget, navigations)) {
       if (watch.reported() && !read) return true;
       throw notActionable(`clicking the element did not ${kind} it before its window closed`);
@@ -594,7 +597,9 @@ async function closingOwnWindow(budget: Budget, window: AppWindow, input: () => 
     await input();
   } catch (cause) {
     // A call the caller stopped waiting for, or one the budget refused before its input went out, is not done.
-    if (!budget.call.signal.aborted && !(cause instanceof EngineError) && (page.isClosed() || closedWindow(cause)) && (await closedAlone(page, budget, navigations))) return;
+    if (budget.call.signal.aborted || cause instanceof EngineError) throw cause;
+    const closed = page.isClosed() || closedWindow(cause);
+    if (closed && (await closedAlone(page, budget, navigations))) return;
     throw cause;
   }
 }
@@ -688,9 +693,12 @@ async function drag(budget: Budget, window: AppWindow, from: ViewportPoint, targ
  */
 async function swipe(budget: Budget, window: AppWindow, at: ViewportPoint, box: Size, action: { readonly direction: ScrollDirection; readonly distance: number }): Promise<void> {
   const { direction } = action;
-  const extent = direction === 'up' || direction === 'down' ? box.height : box.width;
+  const vertical = direction === 'up' || direction === 'down';
+  const extent = vertical ? box.height : box.width;
   const distance = Math.max(1, Math.round(extent * action.distance));
-  const [deltaX, deltaY] = direction === 'down' ? [0, distance] : direction === 'up' ? [0, -distance] : direction === 'right' ? [distance, 0] : [-distance, 0];
+  const delta = direction === 'up' || direction === 'left' ? -distance : distance;
+  const deltaX = vertical ? 0 : delta;
+  const deltaY = vertical ? delta : 0;
   await budget.send(() => window.page.mouse.move(at.x, at.y));
   await sendWheel(budget, window, deltaX, deltaY);
 }

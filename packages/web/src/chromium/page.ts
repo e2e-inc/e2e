@@ -14,8 +14,8 @@ import { drawnRatio, readFrame, type FrameRead } from '../frame-transform.ts';
 import type { WebMedia } from '../media.ts';
 import { invalidState } from '../support.ts';
 import { ProtocolError, type Connection, type Session } from './cdp/connection.ts';
-import { HeldInput, Keyboard, Mouse, type DragProbe } from './cdp/input.ts';
-import { isNavigationRaceError, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
+import { HeldInput, Keyboard, Mouse, Touchscreen, type DragProbe } from './cdp/input.ts';
+import { isDisconnectedError, isNavigationRaceError, PageScriptError, PRE_MUTATION_DETACHED, stale } from './errors.ts';
 import { CLOCK_INIT_SCRIPT, clockControl } from './in-page/clock.ts';
 import { nodeOp, type NodeOps, type Readiness, type ScrollAlign } from './in-page/node-ops.ts';
 
@@ -317,6 +317,8 @@ export interface PageEmulation {
   readonly userAgent?: string;
   readonly locale?: string;
   readonly timezoneId?: string;
+  /** Whether the page and its frames report a touchscreen (`web({ touchscreen: true })`). */
+  readonly touchscreen?: boolean;
 }
 
 export interface CdpPageOptions extends PageEmulation {
@@ -415,12 +417,12 @@ const browserPlatformInfo = new WeakMap<Connection, Promise<BrowserPlatformInfo>
 function browserInfoFor(connection: Connection): Promise<BrowserPlatformInfo> {
   let info = browserPlatformInfo.get(connection);
   if (info === undefined) {
-    info = connection.root.send('Browser.getVersion').then(({ userAgent }) => ({
-      fonts: userAgent.includes('HeadlessChrome')
-        ? PLATFORM_FONTS[userAgent.includes('Windows') ? 'win' : userAgent.includes('Macintosh') ? 'mac' : 'linux']
-        : undefined,
-      isMac: userAgent.includes('Macintosh'),
-    }), () => ({ fonts: undefined, isMac: process.platform === 'darwin' }));
+    info = connection.root.send('Browser.getVersion').then(({ userAgent }) => {
+      const isMac = userAgent.includes('Macintosh');
+      if (!userAgent.includes('HeadlessChrome')) return { fonts: undefined, isMac };
+      if (userAgent.includes('Windows')) return { fonts: PLATFORM_FONTS.win, isMac };
+      return { fonts: isMac ? PLATFORM_FONTS.mac : PLATFORM_FONTS.linux, isMac };
+    }, () => ({ fonts: undefined, isMac: process.platform === 'darwin' }));
     browserPlatformInfo.set(connection, info);
   }
   return info;
@@ -544,6 +546,7 @@ export class CdpPage {
   readonly session: Session;
   readonly keyboard: Keyboard;
   readonly mouse: Mouse;
+  readonly touchscreen: Touchscreen;
   readonly held: HeldInput;
   private mainFrameId: string;
   private readonly frameStates = new Map<string, FrameState>();
@@ -594,6 +597,7 @@ export class CdpPage {
     this.held = options.held ?? new HeldInput();
     this.keyboard = new Keyboard(session, this.held, browserIsMac);
     this.mouse = new Mouse(session, this.keyboard, this.held, this.createDragProbe());
+    this.touchscreen = new Touchscreen(session, this.keyboard, this.mouse);
     this.mainFrameId = options.targetId;
     this.initScripts = [...(options.initScripts ?? [])];
     this.runInitScriptsNow = options.runInitScriptsNow === true;
@@ -604,6 +608,7 @@ export class CdpPage {
       ...(options.userAgent === undefined ? {} : { userAgent: options.userAgent }),
       ...(options.locale === undefined ? {} : { locale: options.locale }),
       ...(options.timezoneId === undefined ? {} : { timezoneId: options.timezoneId }),
+      ...(options.touchscreen === true ? { touchscreen: true } : {}),
     };
     this.onDialog = options.onDialog;
     if (options.onSession !== undefined) this.hooks.add(options.onSession);
@@ -1346,7 +1351,8 @@ export class CdpPage {
     try {
       const result = await action();
       const epilogueLeft = deadline - Date.now();
-      if (!started && !stopped && !this.hasOpenDialog() && !this.closed && epilogueLeft > 0) {
+      const awaitingNavigation = !started && !stopped && !this.hasOpenDialog() && !this.closed;
+      if (awaitingNavigation && epilogueLeft > 0) {
         // Flush pending browser-side Page events so a navigation initiated by the input is observed before returning.
         // The page answers nothing while a dialog is open. If one is already open when the input finishes,
         // the engine skips the flush. If a dialog opens before the flush reaches the page and its handler
@@ -1589,7 +1595,7 @@ export class CdpPage {
 
   /** The emulation commands for one session; `main` includes the viewport, which belongs to the page alone. */
   private emulationCommands(session: Session, main: boolean, only?: keyof PageEmulation): Promise<unknown>[] {
-    const { viewport, deviceScaleFactor, media, userAgent, locale, timezoneId } = this.emulation;
+    const { viewport, deviceScaleFactor, media, userAgent, locale, timezoneId, touchscreen } = this.emulation;
     const sends: Promise<unknown>[] = [];
     const wants = (key: keyof PageEmulation): boolean => only === undefined || only === key || (only === 'viewport' && key === 'deviceScaleFactor');
     if (main && wants('viewport') && viewport !== undefined) {
@@ -1622,6 +1628,8 @@ export class CdpPage {
       );
     }
     if (wants('timezoneId') && timezoneId !== undefined) sends.push(session.send('Emulation.setTimezoneOverride', { timezoneId }));
+    // Every frame of its own renderer reports the touchscreen too: `navigator.maxTouchPoints` and touch handlers are per document.
+    if (wants('touchscreen') && touchscreen === true) sends.push(session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 }));
     return sends;
   }
 
@@ -1643,12 +1651,11 @@ export class CdpPage {
   /** Applies one emulation setting on every session of the page and keeps it for the ones that attach later. */
   private async emulate(change: PageEmulation, key: keyof PageEmulation): Promise<void> {
     this.emulation = { ...this.emulation, ...change };
-    await Promise.all([...this.sessions.values()].flatMap(({ session, info }) =>
-      info.type === 'worker'
-        ? this.workerEmulationCommands(session, key)
-        : info.type === 'page' || info.type === 'iframe'
-          ? this.emulationCommands(session, session === this.session, key)
-          : []));
+    await Promise.all([...this.sessions.values()].flatMap(({ session, info }) => {
+      if (info.type === 'worker') return this.workerEmulationCommands(session, key);
+      if (info.type === 'page' || info.type === 'iframe') return this.emulationCommands(session, session === this.session, key);
+      return [];
+    }));
   }
 
   /** Sizes the viewport in CSS pixels, at `deviceScaleFactor` device pixels each (default 1); null clears the override. */
@@ -1674,6 +1681,21 @@ export class CdpPage {
   /** Emulates a time zone by its IANA id. */
   setTimezone(timezoneId: string): Promise<void> {
     return this.emulate({ timezoneId }, 'timezoneId');
+  }
+
+  /**
+   * Re-applies touch emulation after commands that can clear it in Chromium,
+   * such as a beyond-viewport screenshot. Every page and frame session is
+   * restored on its own: one that closed or detached meanwhile is skipped,
+   * and any other failure is thrown once the rest are done.
+   */
+  async restoreTouchEmulation(): Promise<void> {
+    if (this.emulation.touchscreen !== true) return;
+    const sends = [...this.sessions.values()].flatMap(({ session, info }) =>
+      info.type === 'page' || info.type === 'iframe' ? this.emulationCommands(session, session === this.session, 'touchscreen') : []);
+    for (const result of await Promise.allSettled(sends)) {
+      if (result.status === 'rejected' && !isDisconnectedError(result.reason)) throw result.reason;
+    }
   }
 
   /** Shows the tab in its window. */

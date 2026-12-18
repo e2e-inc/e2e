@@ -737,6 +737,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       ...(settings.userAgent === undefined ? {} : { userAgent: settings.userAgent }),
       ...(settings.locale === undefined ? {} : { locale: settings.locale }),
       ...(settings.timezoneId === undefined ? {} : { timezoneId: settings.timezoneId }),
+      ...(settings.touchscreen ? { touchscreen: true } : {}),
       onDialog: (dialog) => void this.dialogs.dispatch(dialog),
       onSession: (session, info) => this.sessionStarted(binding, targetId, session, info, options.popupUrl),
     });
@@ -1721,11 +1722,13 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       try {
         await performOnNode(tab.page, tab.refs, ref, action, current, {
           remote: this.worker.settings.connect !== undefined || this.worker.settings.provider !== undefined,
+          touchscreen: this.worker.settings.touchscreen,
         });
       } catch (cause) {
         // The input went out and its own tab closed: closing was what it did. A check or uncheck decides that itself,
         // from whether its box reported the wanted state, since a click that went out can have changed nothing.
-        if (action.kind !== 'check' && action.kind !== 'uncheck' && cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED' && tab.closed()) return;
+        if (action.kind === 'check' || action.kind === 'uncheck') throw cause;
+        if (cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED' && tab.closed()) return;
         throw cause;
       }
     }));
@@ -1736,7 +1739,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     return this.acted(operation, this.input(operation, `${action.kind} at point`, async (tab, current) => {
       tab.requireObservation();
       try {
-        await performAtPoint(tab.page, point, action, current);
+        await performAtPoint(tab.page, point, action, current, this.worker.settings.touchscreen);
       } catch (cause) {
         // The input went out and its own tab closed: closing was what it did.
         if (cause instanceof EngineError && cause.code === 'ACTION_MAY_HAVE_COMMITTED' && tab.closed()) return;
