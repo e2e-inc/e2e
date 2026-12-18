@@ -111,15 +111,23 @@ export async function makeTar(entries: readonly TestTarEntry[]): Promise<Buffer>
     symlink: 'SymbolicLink',
     link: 'Link',
   } as const;
+  const defaultMode = {
+    file: 0o644,
+    directory: 0o755,
+    symlink: 0o777,
+    link: 0o644,
+  } as const;
   const writeEntries = entries.map((e) => {
     const kind = e.type ?? 'file';
-    const body =
-      kind === 'file' ? (typeof e.content === 'string' ? Buffer.from(e.content) : (e.content ?? Buffer.alloc(0))) : undefined;
+    let body: Buffer | undefined;
+    if (kind === 'file') {
+      body = typeof e.content === 'string' ? Buffer.from(e.content) : (e.content ?? Buffer.alloc(0));
+    }
     return new WriteEntry(
       {
         path: e.name,
         type: typeMap[kind],
-        mode: e.mode ?? (kind === 'directory' ? 0o755 : kind === 'symlink' ? 0o777 : 0o644),
+        mode: e.mode ?? defaultMode[kind],
         mtime: new Date(0),
         ...(e.linkname === undefined ? {} : { linkpath: e.linkname }),
       },

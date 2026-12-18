@@ -150,25 +150,21 @@ export async function parseMobileAppState(
       preferences.set(parts[1]!, bytes);
       continue;
     }
-    if (parts.length === 3 && parts[0] === 'app-groups' && isValidGroupId(parts[1]!) && parts[2] === 'container.tar') {
-      appGroups.set(parts[1]!, bytes);
-      continue;
-    }
-    if (
-      parts.length === 4 &&
-      parts[0] === 'app-groups' &&
-      isValidGroupId(parts[1]!) &&
-      parts[2] === 'preferences' &&
-      isValidPlistName(parts[3]!)
-    ) {
-      const groupId = parts[1]!;
-      let groupPrefs = appGroupPreferences.get(groupId);
-      if (groupPrefs === undefined) {
-        groupPrefs = new Map<string, Buffer>();
-        appGroupPreferences.set(groupId, groupPrefs);
+    if (parts[0] === 'app-groups' && parts[1] !== undefined && isValidGroupId(parts[1])) {
+      const groupId = parts[1];
+      if (parts.length === 3 && parts[2] === 'container.tar') {
+        appGroups.set(groupId, bytes);
+        continue;
       }
-      groupPrefs.set(parts[3]!, bytes);
-      continue;
+      if (parts.length === 4 && parts[2] === 'preferences' && isValidPlistName(parts[3]!)) {
+        let groupPrefs = appGroupPreferences.get(groupId);
+        if (groupPrefs === undefined) {
+          groupPrefs = new Map<string, Buffer>();
+          appGroupPreferences.set(groupId, groupPrefs);
+        }
+        groupPrefs.set(parts[3]!, bytes);
+        continue;
+      }
     }
     throw invalidState('invalid mobile session state payload');
   }

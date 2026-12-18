@@ -527,7 +527,7 @@ export async function canonicalizeAndroidTar(rawTar: Buffer): Promise<Buffer> {
     const bytes = await entry.bytes();
     if (rel === '' && entry.type === 'Directory') continue;
     const type = entry.type === 'Link' ? 'File' : entry.type;
-    if ((type !== 'File' && type !== 'Directory' && type !== 'SymbolicLink') || !isSafeRelativePath(rel) || matchesPrefix(rel, protectedKeys, false)) {
+    if (!ALLOWED_TAR_TYPES.has(type) || !isSafeRelativePath(rel) || matchesPrefix(rel, protectedKeys, false)) {
       throw invalidState('Android tar contains an invalid entry');
     }
     let clean: WriteEntry;
