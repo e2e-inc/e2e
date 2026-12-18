@@ -80,17 +80,6 @@ export default {
 The app under test is the target's `app`, not an engine option; see
 [The app under test](#the-app-under-test).
 
-| Option | Type | Default |
-| --- | --- | --- |
-| [`platform`](#platform) | `'ios' \| 'android'` | required |
-| [`device`](#device-option) | `string \| readonly string[] \| DeviceProvider` | every booted device |
-| [`session`](#session) | `string` | `'e2e'` |
-| [`snapshot`](#snapshot) | `'full' \| 'interactive'` | `'full'` |
-| [`coordinates`](#coordinates) | `'dp' \| 'px'` | `'dp'` on Android |
-| [`settle`](#settle) | `number \| false` | `150` |
-| [`transition`](#transition) | `number` | `500` |
-| [`videoTouches`](#videotouches) | `boolean` | `false` |
-
 Every optional value also accepts `undefined`, so values read straight from
 `process.env` need no conditional spread.
 
@@ -103,6 +92,19 @@ Every optional value also accepts `undefined`, so values read straight from
 | `INVALID_CONFIG` | A provided `coordinates` value is set on `platform: 'ios'`, or is not `'dp'` or `'px'` on Android. |
 | `INVALID_CONFIG` | An option `mobile()` does not take, such as `mobile({ app })` and the other old app options. The message names the nearest known option for a likely typo, or lists every option. |
 | `INVALID_CONFIG` | `settle` or `transition` is not a non-negative integer of milliseconds (`settle` may also be `false`). |
+
+<Fold>
+
+| Option | Type | Default |
+| --- | --- | --- |
+| [`platform`](#platform) | `'ios' \| 'android'` | required |
+| [`device`](#device-option) | `string \| readonly string[] \| DeviceProvider` | every booted device |
+| [`session`](#session) | `string` | `'e2e'` |
+| [`snapshot`](#snapshot) | `'full' \| 'interactive'` | `'full'` |
+| [`coordinates`](#coordinates) | `'dp' \| 'px'` | `'dp'` on Android |
+| [`settle`](#settle) | `number \| false` | `150` |
+| [`transition`](#transition) | `number` | `500` |
+| [`videoTouches`](#videotouches) | `boolean` | `false` |
 
 #### `platform`
 
@@ -524,10 +526,14 @@ timeout; the next attempt waits for them to finish.
 | `location` | `<bundle id> / <screen title>`, the replay cache's anchor. The title is the navigation bar's on iOS and the toolbar's on Android. |
 | `storage` | Not declared. `test.setup` and `session:` are unavailable. |
 
+</Fold>
+
 ### App
 
 Use `app.open()` and `app.close()` to launch and quit the pinned app.
 Manage builds with `app.install()`, `app.uninstall()`, and `app.isInstalled()`.
+
+<Fold>
 
 | Member | Returns |
 | --- | --- |
@@ -688,9 +694,16 @@ expect(await app.isInstalled('com.example.companion')).toBe(true);
 | --- | --- |
 | `APP_NOT_OPEN` | No `app` was passed and none is pinned. |
 
+</Fold>
+
 ### Screen
 
 Use `screen` for links, navigation, agent-device selectors, and the soft keyboard.
+
+The methods are bounded by `config.actionTimeout` and fail as the
+[device methods](#device) do.
+
+<Fold>
 
 | Member | Returns |
 | --- | --- |
@@ -701,9 +714,6 @@ Use `screen` for links, navigation, agent-device selectors, and the soft keyboar
 | [`keyboard`](#keyboard) | `MobileKeyboard` |
 | [`keyboard.dismiss`](#keyboard-dismiss) | `Promise<void>` |
 | [`keyboard.isShown`](#keyboard-isshown) | `Promise<boolean>` |
-
-The methods are bounded by `config.actionTimeout` and fail as the
-[device methods](#device) do.
 
 <a id="openlink" />
 
@@ -903,6 +913,8 @@ await screen.tapAt({ x: width / 2, y: height / 2 });
 | --- | --- |
 | `ENGINE_FAILURE` | The device's screen size cannot be determined. |
 
+</Fold>
+
 ### Device
 
 Use `context` to read or change device state. `context.metadata` gives you
@@ -917,6 +929,19 @@ test('offline banner', { platforms: ['android'] }, async ({ app, screen, context
   await context.setNetwork('online');
 });
 ```
+
+Every async method is a recorded step named `context.<method>`, bounded by
+`config.actionTimeout`. The methods that change the screen count as actions
+for the [`transition`](#transition) budget; that entry lists them.
+
+| Throws | When |
+| --- | --- |
+| `APP_NOT_OPEN` | The session is lost. |
+| `ACTION_FAILED` | `actionTimeout` expires. |
+| `UNSUPPORTED_CAPABILITY` | The platform cannot run the command. |
+| `ENGINE_FAILURE` | Anything else, with agent-device's message. A timeout the device itself reports (a boot, the runner connecting) keeps its text and hint there. A busy or wedged iOS automation runner names itself and the recovery (see [Troubleshooting](/mobile#troubleshooting)). |
+
+<Fold>
 
 | Member | Returns |
 | --- | --- |
@@ -944,17 +969,6 @@ test('offline banner', { platforms: ['android'] }, async ({ app, screen, context
 | [`alert`](#alert) | `Promise<void>` |
 | [`clipboard`](#clipboard) | `Promise<string>` |
 | [`setClipboard`](#setclipboard) | `Promise<void>` |
-
-Every async method is a recorded step named `context.<method>`, bounded by
-`config.actionTimeout`. The methods that change the screen count as actions
-for the [`transition`](#transition) budget; that entry lists them.
-
-| Throws | When |
-| --- | --- |
-| `APP_NOT_OPEN` | The session is lost. |
-| `ACTION_FAILED` | `actionTimeout` expires. |
-| `UNSUPPORTED_CAPABILITY` | The platform cannot run the command. |
-| `ENGINE_FAILURE` | Anything else, with agent-device's message. A timeout the device itself reports (a boot, the runner connecting) keeps its text and hint there. A busy or wedged iOS automation runner names itself and the recovery (see [Troubleshooting](/mobile#troubleshooting)). |
 
 #### `unstable_raw`
 
@@ -1450,6 +1464,8 @@ await context.setClipboard('SAVE20');
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | The Android build has no shell command for the clipboard service. |
 
+</Fold>
+
 ### Agent tools
 
 `mobileTools(...engines)` from `@e2e-dev/mobile/tools` adds device tools to
@@ -1555,6 +1571,8 @@ Pixels whose masking the engine cannot prove are withheld as `MASKING_UNPROVEN`.
 capture failure still stops the observation.
 </Note>
 
+<Fold>
+
 #### `unstable_deviceSession`
 
 `unstable_deviceSession(...engines)` from `@e2e-dev/mobile/tools` gives a custom tool
@@ -1597,6 +1615,8 @@ tools: { ...mobileTools(iphone, pixel), mobileData },
   fill, nothing waits for the screen to settle after a call, and a tool
   whose calls change the device must declare `mutates: true`.
 - Like `unstable_raw`, it can change in any release.
+
+</Fold>
 
 ## Roles
 

@@ -31,6 +31,17 @@ so a reporter of your own can do anything they do.
 
 ### Built-in reporters
 
+| Throws | When |
+| --- | --- |
+| `INVALID_CONFIG` | `reporters` is not an array. |
+| `INVALID_CONFIG` | An id other than `list`, `dot`, `line`, `json`, `junit`, `markdown`, or `ctrf`. |
+| `INVALID_CONFIG` | A factory not called, such as `junit` for `junit()`. |
+| `INVALID_CONFIG` | An entry that is neither an id nor an object with a `name` and at least one hook. |
+| `INVALID_CONFIG` | More than one [interactive](#interactive) reporter, such as `list` and `dot`. |
+| `INVALID_CONFIG` | `list`, `dot`, or `line` given `stream: 'stdout'` beside `json`. |
+
+<Fold>
+
 | Reporter | Description |
 | --- | --- |
 | [`list`](#list) | Terminal progress and run summary |
@@ -42,15 +53,6 @@ so a reporter of your own can do anything they do.
 | [`ctrf`](#ctrf) | Writes `<output>/ctrf.json` |
 | [`github()`](#github) | Pull request comment and job summary |
 | [`htmlReporter()`](#htmlreporter) | Writes `<output>/report.html` |
-
-| Throws | When |
-| --- | --- |
-| `INVALID_CONFIG` | `reporters` is not an array. |
-| `INVALID_CONFIG` | An id other than `list`, `dot`, `line`, `json`, `junit`, `markdown`, or `ctrf`. |
-| `INVALID_CONFIG` | A factory not called, such as `junit` for `junit()`. |
-| `INVALID_CONFIG` | An entry that is neither an id nor an object with a `name` and at least one hook. |
-| `INVALID_CONFIG` | More than one [interactive](#interactive) reporter, such as `list` and `dot`. |
-| `INVALID_CONFIG` | `list`, `dot`, or `line` given `stream: 'stdout'` beside `json`. |
 
 #### `list`
 
@@ -337,6 +339,8 @@ const reporter = htmlReporter({ media: 'screenshots' });
   whichever of its trace page, screen tree, screenshot, and video exist, from
   the project root.
 
+</Fold>
+
 ### Custom reporters
 
 A reporter object has a `name` and at least one hook. Each hook goes to
@@ -366,15 +370,6 @@ export default {
 } satisfies E2EConfig;
 ```
 
-| Member | Type |
-| --- | --- |
-| [`name`](#name) | `string` |
-| [`interactive`](#interactive) | `boolean` |
-| [`onEvent`](#onevent) | `(event: RunEvent) => void` |
-| [`reportFiles`](#reportfiles) | `(run, signal) => ReportFile[]` |
-| [`onRunFinished`](#onrunfinished) | `(run, signal) => Promise<…>` |
-| [`onSummary`](#onsummary) | `(rows, run) => void` |
-
 ```ts
 interface Reporter {
   readonly name: string;
@@ -391,6 +386,17 @@ and on the trace page when the recording has it. Older recordings omit it.
 The console prints `replayed · recorded with provider/model` only when that
 identity differs from the configured model. It stays quiet for multi-agent
 runs and for pinned agents whose model is not in the run header.
+
+<Fold>
+
+| Member | Type |
+| --- | --- |
+| [`name`](#name) | `string` |
+| [`interactive`](#interactive) | `boolean` |
+| [`onEvent`](#onevent) | `(event: RunEvent) => void` |
+| [`reportFiles`](#reportfiles) | `(run, signal) => ReportFile[]` |
+| [`onRunFinished`](#onrunfinished) | `(run, signal) => Promise<…>` |
+| [`onSummary`](#onsummary) | `(rows, run) => void` |
 
 #### `name`
 
@@ -626,6 +632,8 @@ Print here. Unless the reporter is [interactive](#interactive), what
 stdout included, so a reporter can print a document of its own there.
 Beside `json`, stdout holds only the JSON report, and what any other
 reporter writes to stdout prints on stderr.
+
+</Fold>
 
 ## Events
 

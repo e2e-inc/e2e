@@ -66,6 +66,8 @@ await expect(screen.getByTestId('cart-empty'), 'the cart is empty').toBeVisible(
 // locator: getByTestId("cart-empty")
 ```
 
+<Fold>
+
 | Matcher | Description |
 | --- | --- |
 | [`toBeVisible`](#tobevisible-and-tobehidden) | Waits for visibility |
@@ -359,11 +361,15 @@ await expect(screen.getByTestId('wifi')).not.toHaveRole('checkbox');
 - A node the tree shows without a role, such as a `<div>` of text, fails it,
   and the failure message reads `no role`.
 
+</Fold>
+
 ### Screenshot matchers
 
 `expect(screen)` and `expect(locator)` compare against a stored PNG, beside
 the test file by default, on every engine that captures pixels. The
 [Visual comparison](/visual-testing) guide shows the workflow.
+
+<Fold>
 
 | Matcher | Description |
 | --- | --- |
@@ -452,6 +458,8 @@ The options type is `ScreenshotOptions`.
   inside it is `INVALID_ARGUMENT` at once; one past the end of the page is
   retried until the timeout, since the page may still grow.
 
+</Fold>
+
 ### browser matchers
 
 On windowed screens (web, Electron, and desktop), `expect(screen)` checks the
@@ -459,13 +467,15 @@ selected tab or window. `toHaveTitle` is available on every windowed screen,
 and `toHaveURL` is available on screens with a URL (web and Electron). Each
 matcher records one assertion step, including all its polls.
 
+Any other option key is `INVALID_ARGUMENT`, such as `ignoreCase` on
+`toHaveTitle`, which Playwright does not take either.
+
+<Fold>
+
 | Matcher | Description |
 | --- | --- |
 | [`toHaveURL`](#tohaveurl) | Waits for the current URL |
 | [`toHaveTitle`](#tohavetitle) | Waits for the current title |
-
-Any other option key is `INVALID_ARGUMENT`, such as `ignoreCase` on
-`toHaveTitle`, which Playwright does not take either.
 
 #### `toHaveURL`
 
@@ -493,10 +503,19 @@ desktop windows.
 await expect(screen).toHaveTitle(/Dashboard/);
 ```
 
+</Fold>
+
 ### Value matchers
 
 `expect(value)` runs synchronously without retrying. For a value that may
 still change, use [Polling a value](#polling-a-value).
+
+A matcher that cannot evaluate its value fails as `ASSERTION_FAILED`, like a
+mismatch. Examples are `toContain` on a number, or `toHaveLength` on a value
+without a numeric `length`. So under `expect.poll`, a value that has not
+taken its final shape yet is one more failing sample.
+
+<Fold>
 
 | Matcher | Description |
 | --- | --- |
@@ -518,11 +537,6 @@ still change, use [Polling a value](#polling-a-value).
 | [`resolves`, `rejects`](#resolves-and-rejects) | Matcher on a settled promise |
 | [`toMatchSchema`](#matching-a-schema) | Standard Schema validation |
 | [`toBeOK`](#tobeok) | Response status is 2xx |
-
-A matcher that cannot evaluate its value fails as `ASSERTION_FAILED`, like a
-mismatch. Examples are `toContain` on a number, or `toHaveLength` on a value
-without a numeric `length`. So under `expect.poll`, a value that has not
-taken its final shape yet is one more failing sample.
 
 #### `toBe`
 
@@ -835,6 +849,8 @@ same way, including browser matchers.
 on `NaN`, and a helper function that calls `expect` replaces a custom
 matcher.
 
+</Fold>
+
 ### Asymmetric matchers
 
 An asymmetric matcher stands in for a value inside `toEqual`,
@@ -871,6 +887,8 @@ expect(response).toHaveProperty('body.total', expect.any(Number));
   not a non-negative integer, is `INVALID_ARGUMENT`.
 - Matchers nest: an `objectContaining` sample may hold an `expect.any`.
 - The string form of `toContain` refuses them; see [`toContain`](#tocontain).
+
+<Fold>
 
 ### Soft assertions
 
@@ -1084,6 +1102,8 @@ teardown, the last error is included in the timeout message.
 | `CANCELLED` | The attempt was cancelled or timed out |
 | `STEP_NOT_AWAITED` | The phase that started the call returned while it still ran |
 | `HOOK_FAILED` | A `beforeAll` or `afterAll` hook returned while its call still ran |
+
+</Fold>
 
 ## Behavior
 

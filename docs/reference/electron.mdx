@@ -56,14 +56,6 @@ The app itself is the target's `app`; see
 electron({ executablePath: 'dist/mac/MyApp.app/Contents/MacOS/MyApp', env: { APP_ENV: 'test' } });
 ```
 
-| Option | Type | Default |
-| --- | --- | --- |
-| [`executablePath`](#executablepath) | `string` | the project's `electron` |
-| [`env`](#env) | `Record<string, string>` | `{}` |
-| [`cwd`](#cwd) | `string` | the project root |
-| [`testIdAttribute`](#testidattribute) | `string` | `'data-testid'` |
-| [`settle`](#settle) | `number \| false` | `100` |
-
 Every optional value also accepts `undefined`, so an unset `process.env`
 value needs no conditional spread. Parse a set one for `settle` first: a
 string there is `INVALID_CONFIG`.
@@ -76,6 +68,16 @@ string there is `INVALID_CONFIG`.
 | `INVALID_CONFIG` | `cwd` is not a non-empty string, or, when the worker starts, names a path that is not a directory. |
 | `INVALID_CONFIG` | `testIdAttribute` is not an attribute name such as `data-testid`. |
 | `INVALID_CONFIG` | `settle` is not a non-negative whole number of milliseconds or `false`. |
+
+<Fold>
+
+| Option | Type | Default |
+| --- | --- | --- |
+| [`executablePath`](#executablepath) | `string` | the project's `electron` |
+| [`env`](#env) | `Record<string, string>` | `{}` |
+| [`cwd`](#cwd) | `string` | the project root |
+| [`testIdAttribute`](#testidattribute) | `string` | `'data-testid'` |
+| [`settle`](#settle) | `number \| false` | `100` |
 
 #### `executablePath`
 
@@ -261,6 +263,8 @@ Neither layer can set `ELECTRON_RUN_AS_NODE` or `NODE_OPTIONS`.
 | `artifacts` | Screenshots of the window, or with `fullPage` of the whole page, with password fields painted black, and video as `video/video.webm`. A recording a test starts later in the same attempt is `video/video-part<n>.webm`. |
 | `storage` | Not declared. `test.setup` and `session:` are unavailable. |
 
+</Fold>
+
 ### App
 
 Use `app` to launch and close the
@@ -275,14 +279,6 @@ test('opens on saved settings', async ({ app, screen }) => {
   await expect(screen.getByRole('heading', 'Projects')).toBeVisible();
 });
 ```
-
-| Member | Returns |
-| --- | --- |
-| [`open`](#open) | `Promise<void>` |
-| [`close`](#close) | `Promise<void>` |
-| [`userDataDir`](#userdatadir) | `string` |
-| [`evaluate`](#evaluate) | `Promise<R>` |
-| [`menu`](#menu) | `ElectronMenu` |
 
 Every async member is a recorded step named `app.<method>`. The
 [config](/reference/config) sets each member's budget:
@@ -300,6 +296,16 @@ Every async member is a recorded step named `app.<method>`. The
 | `APP_NOT_OPEN` | The app is not running, has no open window, or quit on its own. Launch it again with `app.open()`. |
 | `APP_NOT_OPEN` | The step follows a dialog that no handler answered. See [`onDialog`](#ondialog). |
 | `ACTION_FAILED` | The member's budget expired. |
+
+<Fold>
+
+| Member | Returns |
+| --- | --- |
+| [`open`](#open) | `Promise<void>` |
+| [`close`](#close) | `Promise<void>` |
+| [`userDataDir`](#userdatadir) | `string` |
+| [`evaluate`](#evaluate) | `Promise<R>` |
+| [`menu`](#menu) | `ElectronMenu` |
 
 <a id="launch" />
 <a id="restart" />
@@ -478,6 +484,8 @@ const items = await app.menu.items();
 | `INVALID_STATE` | The app quit before or during the call. |
 | `ENGINE_FAILURE` | No Accessibility permission, or the native driver is not installed. |
 
+</Fold>
+
 ### Context members
 
 An Electron target's `context` holds the app's dialogs and downloads, beside
@@ -492,6 +500,8 @@ its [screens](/reference/context#screens).
 Each is a recorded step named `context.<method>`, bounded by
 [`actionTimeout`](/reference/config#actiontimeout), or `waitForDownload`'s
 own `timeout` option.
+
+<Fold>
 
 #### `waitForDownload`
 
@@ -568,6 +578,8 @@ The other errors surface on the next step, not on `onDialog`:
 | `ASSERTION_FAILED` | The handler's `expect` failed. |
 | `ENGINE_FAILURE` | The handler threw an unclassified error. |
 
+</Fold>
+
 ### Screen members
 
 Each screen of an Electron target, `screen` and every window from
@@ -582,6 +594,8 @@ Each screen of an Electron target, `screen` and every window from
 | [`waitForURL`](#waitforurl) | `Promise<void>` |
 | `url`, `evaluate`, `reload` | see [Windows](#windows-and-the-active-window) |
 | [`expect(screen)`](#window-matchers) | [Browser matchers](/reference/expect#browser-matchers) |
+
+<Fold>
 
 #### `locator`
 
@@ -843,6 +857,8 @@ await settings.reload();
 | `POLICY_DENIED` | `evaluate` with an `arg` that is or holds a secret. |
 | `INVALID_ARGUMENT` | `evaluate` with an `arg` that is not JSON, or an `fn` that is not a function or cannot be sent as source text. |
 | `EVALUATE_FAILED` | The function `evaluate` ran threw. |
+
+</Fold>
 
 ## Behavior on Electron
 

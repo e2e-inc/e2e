@@ -28,6 +28,25 @@ describe('checkout', { tags: ['billing'] }, () => {
 
 ### Members
 
+`describe` and the four hooks are also top-level exports, the same functions
+as `test.describe`, `test.beforeEach`, and the rest:
+`import { describe, beforeEach, test } from 'e2e'`.
+
+- A per-test hook imported from `e2e` is typed with the [built-in fixtures](#fixtures)
+  every engine has.
+- `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/desktop`, and
+  `@e2e-dev/electron` export `test`, `describe`, and all four hooks typed
+  with their `context` (such as `context.cookies()` on the web or
+  `context.setLocale()` on a device) and `screen`, so a test file registers
+  from one import.
+- A `test` you extended with your own fixtures registers hooks that see them
+  through `test.beforeEach`.
+
+Registering a test, group, or hook outside module evaluation throws
+`COLLECTION_ERROR`.
+
+<Fold>
+
 | Member | Returns |
 | --- | --- |
 | [`test`](#test) | `TestCase` |
@@ -51,23 +70,6 @@ describe('checkout', { tags: ['billing'] }, () => {
 | [`describe.configure`](#describe-configure) | `void` |
 | [`describe.only`](#describe-only) | `void` |
 | [Hooks](#hooks) | `void` |
-
-`describe` and the four hooks are also top-level exports, the same functions
-as `test.describe`, `test.beforeEach`, and the rest:
-`import { describe, beforeEach, test } from 'e2e'`.
-
-- A per-test hook imported from `e2e` is typed with the [built-in fixtures](#fixtures)
-  every engine has.
-- `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/desktop`, and
-  `@e2e-dev/electron` export `test`, `describe`, and all four hooks typed
-  with their `context` (such as `context.cookies()` on the web or
-  `context.setLocale()` on a device) and `screen`, so a test file registers
-  from one import.
-- A `test` you extended with your own fixtures registers hooks that see them
-  through `test.beforeEach`.
-
-Registering a test, group, or hook outside module evaluation throws
-`COLLECTION_ERROR`.
 
 #### `test`
 
@@ -628,7 +630,14 @@ describe('checkout', { only: true }, () => {}); // the same, by option
 | `COLLECTION_ERROR` | The group is inside a serial group. |
 | `COLLECTION_ERROR` | An `only` option on `describe.only`. It is also a type error. |
 
+</Fold>
+
 ### Hooks
+
+Hook order follows scope nesting, not position in the file, so a hook
+declared after a test still applies to it.
+
+<Fold>
 
 | Hook | Runs |
 | --- | --- |
@@ -636,9 +645,6 @@ describe('checkout', { only: true }, () => {}); // the same, by option
 | [`afterEach`](#aftereach) | After each test attempt |
 | [`beforeAll`](#beforeall) | Once per suite instance |
 | [`afterAll`](#afterall) | After the scope's last test |
-
-Hook order follows scope nesting, not position in the file, so a hook
-declared after a test still applies to it.
 
 #### `beforeEach`
 
@@ -729,7 +735,23 @@ killed. It receives the same fixtures as
 [`beforeAll`](#beforeall) and has `cleanupTimeout` to finish. A throw is
 `HOOK_FAILED`, as for `beforeAll`.
 
+</Fold>
+
 ### Options
+
+`test` takes every option but `serial` and `parallel`. `describe` takes
+every option. `test.setup` requires `sessions`, where it lists the sessions
+to save, and takes no `session`, `only`, `skip`, or `fail`.
+
+Resolution order: test, nearest group, outer groups, config, built-in
+default. Inside a [serial group](#serial), the group's `retries`, `trace`, and
+`video` apply.
+
+| Throws | When |
+| --- | --- |
+| `COLLECTION_ERROR` | An option key the call does not take (`{ timout: 1000 }`). The error names the nearest known key when it is a likely typo, and every key the call takes otherwise. |
+
+<Fold>
 
 | Option | Type | Default |
 | --- | --- | --- |
@@ -750,18 +772,6 @@ killed. It receives the same fixtures as
 | [`serial`](#serial) | `boolean` | - |
 | [`parallel`](#parallel) | `boolean` | - |
 | [`sessions`](#sessions) | `readonly string[]` | - |
-
-`test` takes every option but `serial` and `parallel`. `describe` takes
-every option. `test.setup` requires `sessions`, where it lists the sessions
-to save, and takes no `session`, `only`, `skip`, or `fail`.
-
-Resolution order: test, nearest group, outer groups, config, built-in
-default. Inside a [serial group](#serial), the group's `retries`, `trace`, and
-`video` apply.
-
-| Throws | When |
-| --- | --- |
-| `COLLECTION_ERROR` | An option key the call does not take (`{ timout: 1000 }`). The error names the nearest known key when it is a likely typo, and every key the call takes otherwise. |
 
 #### `timeout`
 
@@ -1054,6 +1064,8 @@ A static array of unique names. Each name matches
 | --- | --- |
 | `COLLECTION_ERROR` | A value that is not a list of session names, a repeated name, or a name no setup test saves. |
 
+</Fold>
+
 ### Fixtures
 
 Every engine provides these built-in fixtures without `test.extend`.
@@ -1116,6 +1128,8 @@ screen read or action before that fails with `APP_NOT_OPEN`. A test that
 only calls [`request`](/reference/request) never opens the app. [Your own
 fixtures](#your-own-fixtures) are set up before the first `beforeEach`.
 </Note>
+
+<Fold>
 
 #### `services`
 
@@ -1395,3 +1409,5 @@ export const test = base.extend({
   fixture is declared with `{ scope: 'worker' }`.
 - With options, the override of a worker fixture is typed with worker
   fixtures only, whatever its scope. Without options it gets every fixture.
+
+</Fold>

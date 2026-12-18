@@ -29,16 +29,18 @@ the executor [answers them itself](/executors#what-the-executor-handles).
 
 ## Reference
 
+[Budgets](#budgets) lists each method's default timeout, model calls, and
+action steps. Every method takes `agent`: the name of a configured agent
+(`agents.<name>`) that runs that one call in place of the test's.
+
+<Fold>
+
 | Method | Returns |
 | --- | --- |
 | [`agent.act`](#agent-act) | `Promise<ActResult>` |
 | [`agent.assert`](#agent-assert) | `Promise<void>` |
 | [`agent.waitFor`](#agent-waitfor) | `Promise<void>` |
 | [`agent.extract`](#agent-extract) | `Promise<InferOutput<Schema>>` |
-
-[Budgets](#budgets) lists each method's default timeout, model calls, and
-action steps. Every method takes `agent`: the name of a configured agent
-(`agents.<name>`) that runs that one call in place of the test's.
 
 ### `agent.act`
 
@@ -342,6 +344,8 @@ const summary = await agent.extract('the workspace name and plan', {
 | `INVALID_ARGUMENT` | The instruction is not a string, or is empty or only whitespace; or the schema is not Standard Schema v1. |
 | `ASSERTION_INCONCLUSIVE` | The screen does not show the data. |
 | `MODEL_OUTPUT_INVALID` | Validation still fails after the repair round. |
+
+</Fold>
 
 ## Budgets
 

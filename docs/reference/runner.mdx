@@ -41,6 +41,8 @@ console.log(result.status, result.report.run.summary);
 
 ### Functions
 
+<Fold>
+
 | Function | Returns |
 | --- | --- |
 | [`run`](#run) | `Promise<RunResult>` |
@@ -315,3 +317,5 @@ if (isE2EError(error) && error.code === 'NO_TESTS') process.exitCode = 0;
 `instanceof` can miss an e2e error across copies of the package, so use
 `isE2EError`. `ConfigurationError` and `isE2EError` are both exported
 from `e2e/runner`.
+
+</Fold>

@@ -47,6 +47,19 @@ target's `app`, documented under
 web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 ```
 
+- A `web()` target needs `app.url` and refuses the device keys (`bundleId`,
+  `appPath`, `launchArguments`). Its `app.permissions` takes `'grant'` only,
+  for names its browser grants, or `'all'` for every one; see
+  [`permissions`](/reference/config#permissions).
+
+| Throws | When |
+| --- | --- |
+| `INVALID_CONFIG` | An option `web()` does not take (`url`, `basicAuth`, or any other app key included), or an unknown key inside `connect`. The message names the nearest known key for a likely typo (`viewprt` is `viewport`), or lists every key. |
+| `INVALID_CONFIG` | A browser provider, `connect`, `headers`, or `app.basicAuth` on a target whose [`app.url` is a file](/reference/config#a-file-as-the-app). |
+| `INVALID_CONFIG` | `headers`, `app.basicAuth`, `userAgent`, `locale`, `timezoneId`, or `deviceScaleFactor` on a [persistent context](#recovering-a-cdp-transport) (`connect.reconnectEndpoint`, or a provider with `scope: 'attempt'`). |
+
+<Fold>
+
 | Option | Type | Default |
 | --- | --- | --- |
 | [`browser`](#browser) | `BrowserName \| BrowserProvider` | `'chromium'` |
@@ -66,17 +79,6 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
 | [`reducedMotion`](#media-emulation) | `'reduce' \| 'no-preference'` | the browser's own |
 | [`initScripts`](#init-scripts) | `WebInitScript[]` | - |
 | [`webMcp`](#webmcp) | `boolean` | `false` |
-
-- A `web()` target needs `app.url` and refuses the device keys (`bundleId`,
-  `appPath`, `launchArguments`). Its `app.permissions` takes `'grant'` only,
-  for names its browser grants, or `'all'` for every one; see
-  [`permissions`](/reference/config#permissions).
-
-| Throws | When |
-| --- | --- |
-| `INVALID_CONFIG` | An option `web()` does not take (`url`, `basicAuth`, or any other app key included), or an unknown key inside `connect`. The message names the nearest known key for a likely typo (`viewprt` is `viewport`), or lists every key. |
-| `INVALID_CONFIG` | A browser provider, `connect`, `headers`, or `app.basicAuth` on a target whose [`app.url` is a file](/reference/config#a-file-as-the-app). |
-| `INVALID_CONFIG` | `headers`, `app.basicAuth`, `userAgent`, `locale`, `timezoneId`, or `deviceScaleFactor` on a [persistent context](#recovering-a-cdp-transport) (`connect.reconnectEndpoint`, or a provider with `scope: 'attempt'`). |
 
 #### Per-context options
 
@@ -524,6 +526,8 @@ await screen.navigate('/raffle');
 export type WebInitScript = string | { readonly path: string } | (() => unknown);
 ```
 
+</Fold>
+
 ### App
 
 A web target's `app` is the browser's tabs at `app.url`. `app.open()` opens
@@ -541,6 +545,8 @@ expect(await screen.isClosed()).toBe(true);
 await screen.navigate('/orders'); // the same screen, open again
 ```
 
+<Fold>
+
 #### `baseUrl`
 
 `app.baseUrl` returns the target's required `app.url` with the run's port
@@ -550,6 +556,8 @@ and no trailing slash. To access it on `WebApp`, import `test` from
 ```ts
 const response = await request.get(`${app.baseUrl}/api/users`);
 ```
+
+</Fold>
 
 ### Screen members
 
@@ -561,6 +569,8 @@ neither. `expect(screen)` takes the
 [browser matchers](/reference/expect#browser-matchers) `toHaveURL` and
 `toHaveTitle` on that tab, and `expect(locator)` takes
 [`toHaveClass`](/reference/expect#tohaveclass).
+
+<Fold>
 
 | Member | Returns |
 | --- | --- |
@@ -956,6 +966,8 @@ export interface WebMcpTool {
 | `INVALID_ARGUMENT` | `callTool`: `name` is not a non-empty string, or `input` is not a JSON object. |
 | `INVALID_CONFIG` | `web({ webMcp: true })` with `connect`, a browser provider, or WebKit. |
 
+</Fold>
+
 ### The browser
 
 A web target's `context` holds the operations shared by its tabs. Use
@@ -979,6 +991,16 @@ A web target's `context` holds the operations shared by its tabs. Use
   that uses these members, so the runner skips it on devices, or check
   `context.platform === 'web'` first.
 
+The [config](/reference/config) sets each member's budget:
+[`actionTimeout`](/reference/config#actiontimeout). `metadata` touches no
+page and takes none.
+
+A `{ timeout }` option overrides the budget on `waitForResponse`, `waitForRequest`, `waitForDownload`, and `waitForDownloads`, capped
+by the test deadline (`cleanupTimeout` in `afterEach`); `0` waits until it.
+No other member takes an override.
+
+<Fold>
+
 | Member | Returns |
 | --- | --- |
 | [`metadata`](#metadata) | `WebMetadata` |
@@ -998,14 +1020,6 @@ A web target's `context` holds the operations shared by its tabs. Use
 | [`waitForDownload`](#waitfordownload) | `Promise<{ path, suggestedFilename }>` |
 | [`waitForDownloads`](#waitfordownloads) | `Promise<{ path, suggestedFilename }[]>` |
 | [`clock`](#clock) | `BrowserClock` |
-
-The [config](/reference/config) sets each member's budget:
-[`actionTimeout`](/reference/config#actiontimeout). `metadata` touches no
-page and takes none.
-
-A `{ timeout }` option overrides the budget on `waitForResponse`, `waitForRequest`, `waitForDownload`, and `waitForDownloads`, capped
-by the test deadline (`cleanupTimeout` in `afterEach`); `0` waits until it.
-No other member takes an override.
 
 #### `metadata`
 
@@ -1612,6 +1626,8 @@ export interface BrowserClock {
 | `INVALID_ARGUMENT` | A time that is not a finite number, a parsable non-empty string, or a valid `Date`; ticks that are negative or outside `'hh:mm:ss'`; an unknown `install` option; `pauseAt` before the clock's current time. |
 | `EVALUATE_FAILED` | A timer the page ran during `runFor`, `fastForward`, or `pauseAt` threw. The message carries the page's error. |
 | `ACTION_FAILED` | The call ran past `actionTimeout`. |
+
+</Fold>
 
 ## Installing browsers
 

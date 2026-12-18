@@ -29,6 +29,8 @@ export default {
 
 ## Reference
 
+<Fold>
+
 ### `defineConfig`
 
 `defineConfig` returns the config it's given. Use it in place of
@@ -67,7 +69,32 @@ export default defineConfig({
 export function defineConfig<const Config extends E2EConfig>(config: Config): Config;
 ```
 
+</Fold>
+
 ### Top level
+
+- An unknown key at any level is `INVALID_CONFIG`. There is no top-level
+  `app` key: each target declares [the app it tests](#the-app-under-test).
+- Every numeric value must be a safe integer, apart from the fractions in
+  [`expect.toHaveScreenshot`](#expect-tohavescreenshot).
+- Every timeout in milliseconds, here and in `app.command` and `agents`, is at
+  most 2147483647 (about 24 days). A larger one is `INVALID_CONFIG`.
+- An optional key takes a value or is left out. Under
+  `exactOptionalPropertyTypes`, `undefined` is a type error, so
+  `store: process.env.CACHE_URL && createStore(...)` fails to compile. At
+  runtime, `undefined` counts as unset.
+- The target's `app` fields also accept `undefined` in their types, so they
+  can read `process.env` directly. Spread any other key that depends on the
+  environment in only when it has a value:
+
+```ts
+export default {
+  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
+  ...(process.env.CACHE_URL === undefined ? {} : { cache: { store: createStore(process.env.CACHE_URL) } }),
+} satisfies E2EConfig;
+```
+
+<Fold>
 
 | Option | Type | Default |
 | --- | --- | --- |
@@ -99,27 +126,6 @@ export function defineConfig<const Config extends E2EConfig>(config: Config): Co
 | [`secrets`](#secrets) | `Record<string, SecretConfig \| undefined>` | - |
 | [`telemetry`](#telemetry) | `boolean` | `true` |
 | [`ignoreSnapshots`](#ignoresnapshots) | `boolean` | `false` |
-
-- An unknown key at any level is `INVALID_CONFIG`. There is no top-level
-  `app` key: each target declares [the app it tests](#the-app-under-test).
-- Every numeric value must be a safe integer, apart from the fractions in
-  [`expect.toHaveScreenshot`](#expect-tohavescreenshot).
-- Every timeout in milliseconds, here and in `app.command` and `agents`, is at
-  most 2147483647 (about 24 days). A larger one is `INVALID_CONFIG`.
-- An optional key takes a value or is left out. Under
-  `exactOptionalPropertyTypes`, `undefined` is a type error, so
-  `store: process.env.CACHE_URL && createStore(...)` fails to compile. At
-  runtime, `undefined` counts as unset.
-- The target's `app` fields also accept `undefined` in their types, so they
-  can read `process.env` directly. Spread any other key that depends on the
-  environment in only when it has a value:
-
-```ts
-export default {
-  targets: [{ engine: web(), app: { url: 'http://localhost:3000' } }],
-  ...(process.env.CACHE_URL === undefined ? {} : { cache: { store: createStore(process.env.CACHE_URL) } }),
-} satisfies E2EConfig;
-```
 
 #### `projectId`
 
@@ -500,6 +506,8 @@ ignoreSnapshots: process.platform !== 'linux', // default: false
 - [`--since-last-run`](/reference/cli#since-last-run) keeps the passes of a
   run with it on apart, so the next run without it runs those tests.
 
+</Fold>
+
 ### targets
 
 A target is one named surface tests run on: the app under test and the
@@ -513,6 +521,14 @@ targets: [
 ],
 ```
 
+- `{ engine: web(), app: { url } }` is a complete target.
+- A test whose `platforms` leaves out the target's platform, or whose
+  [`targets`](/reference/test#targets) leaves out its name, is skipped for
+  it. A `test.setup` that a selected test depends on must be runnable there,
+  or selection fails with `COLLECTION_ERROR`.
+
+<Fold>
+
 | Option | Type | Default |
 | --- | --- | --- |
 | [`name`](#name) | `string` | the platform |
@@ -523,12 +539,6 @@ targets: [
 | [`video`](#video) | `RecordingMode` | the config's `video` |
 | [`fullyParallel`](#fullyparallel) | `boolean` | the config's |
 | [`failOnAppError`](#failonapperror) | `boolean` | the config's |
-
-- `{ engine: web(), app: { url } }` is a complete target.
-- A test whose `platforms` leaves out the target's platform, or whose
-  [`targets`](/reference/test#targets) leaves out its name, is skipped for
-  it. A `test.setup` that a selected test depends on must be runnable there,
-  or selection fails with `COLLECTION_ERROR`.
 
 #### `name`
 
@@ -586,6 +596,8 @@ targets: [
 | --- | --- |
 | `INVALID_CONFIG` | At config load, `needs` isn't an object, a value isn't a service from `defineService`, a key doesn't match the service's name in `services`, `services` is missing that key or sets it to `undefined`, or a value isn't the exact object stored under that key in `services`, such as a copy. |
 
+</Fold>
+
 ### The app under test
 
 A target declares the app it tests in `app`; the engine only drives it. A
@@ -616,20 +628,6 @@ targets: [
 ],
 ```
 
-| Option | Type | Default |
-| --- | --- | --- |
-| [`url`](#url) | `string` | - |
-| [`basicAuth`](#basicauth) | `{ username: string; password: string \| Secret }` | - |
-| [`bundleId`](#bundleid) | `string` | - |
-| [`appPath`](#apppath) | `string` | - |
-| [`linkBase`](#linkbase) | `string` | - |
-| [`identity`](#identity) | `string` | derived from the app |
-| [`environment`](#environment) | `'test' \| 'staging' \| 'production'` | `'test'` or `'production'` |
-| [`launchArguments`](#launcharguments) | `string[] \| Record<string, LaunchArgumentValue>` | - |
-| [`permissions`](#permissions) | `Record<string, AppPermissionState \| undefined> \| 'all'` | - |
-| [`command`](#command) | `CommandConfig` | - |
-| [`readyUrl`](#readyurl) | `string` | `url` |
-
 Each engine checks the keys at config load, with `INVALID_CONFIG` naming the
 target. A target with `app` needs an [engine](#engine).
 
@@ -650,6 +648,22 @@ The old spellings are unknown keys and fail at config load with
 `mobile()`, `mobile({ app })` (now `app.bundleId`), an app key directly on the
 target, and a top-level `app` or `url`.
 </Note>
+
+<Fold>
+
+| Option | Type | Default |
+| --- | --- | --- |
+| [`url`](#url) | `string` | - |
+| [`basicAuth`](#basicauth) | `{ username: string; password: string \| Secret }` | - |
+| [`bundleId`](#bundleid) | `string` | - |
+| [`appPath`](#apppath) | `string` | - |
+| [`linkBase`](#linkbase) | `string` | - |
+| [`identity`](#identity) | `string` | derived from the app |
+| [`environment`](#environment) | `'test' \| 'staging' \| 'production'` | `'test'` or `'production'` |
+| [`launchArguments`](#launcharguments) | `string[] \| Record<string, LaunchArgumentValue>` | - |
+| [`permissions`](#permissions) | `Record<string, AppPermissionState \| undefined> \| 'all'` | - |
+| [`command`](#command) | `CommandConfig` | - |
+| [`readyUrl`](#readyurl) | `string` | `url` |
 
 #### `url`
 
@@ -1021,6 +1035,10 @@ app: {
   targets that declare the same command on a fixed port share one.
 - Tests read the allocated URL from [`app.baseUrl`](/reference/web#baseurl).
 
+</Fold>
+
+<Fold>
+
 ### output
 
 The directory everything a run writes about itself goes under, resolved from
@@ -1070,6 +1088,8 @@ directory:
 Paths are compared with symlinks resolved, including a symlink whose target
 does not exist yet.
 
+</Fold>
+
 ### artifacts
 
 `artifacts` says where artifacts go, not which are made. `{ store }` hands
@@ -1087,11 +1107,6 @@ artifacts: {
 },
 ```
 
-| Member | Returns |
-| --- | --- |
-| [`store.put`](#put) | `Promise<{ ref }>` |
-| [`store.putLink`](#putlink) | `Promise<{ ref }>` |
-
 - [`trace` and `video`](#recording) choose the recordings. The runner
   captures a failure's screenshot and screen text whenever the engine can.
 - Each worker constructs its own store from the config module.
@@ -1103,6 +1118,13 @@ artifacts: {
 The removed forms (a kinds list, `artifacts.kinds`, `artifacts.trace`, and
 `artifacts.video`) fail with `INVALID_CONFIG` naming the `trace` mode or
 `video` option that replaced them.
+
+<Fold>
+
+| Member | Returns |
+| --- | --- |
+| [`store.put`](#put) | `Promise<{ ref }>` |
+| [`store.putLink`](#putlink) | `Promise<{ ref }>` |
 
 #### `put`
 
@@ -1204,6 +1226,8 @@ attempt that passed writes no file.
   `redaction: 'complete'`, so [`artifacts.store`](#artifacts) and the
   [`ctrf`](/reference/reporters#ctrf) reporter get them like any other file.
 
+</Fold>
+
 ### Recording
 
 `trace` and `video` choose what is recorded, with one set of modes.
@@ -1216,11 +1240,6 @@ targets: [
   { name: 'firefox', engine: web({ browser: 'firefox' }), app: { url }, video: 'on-first-retry' },
 ],
 ```
-
-| Option | Type | Default |
-| --- | --- | --- |
-| [`trace`](#trace) | `RecordingMode` | `'retain-on-failure'` |
-| [`video`](#video) | `RecordingMode` | `'off'` |
 
 ```ts
 export type RecordingMode = 'off' | 'on' | 'retain-on-failure' | 'on-first-retry' | 'on-all-retries';
@@ -1265,6 +1284,13 @@ meant, wherever a mode goes (the config, a target, a test, `--trace`):
 `'all'` and `{ record: 'all' }` are `'on'`, and `'retries'` and `{ record:
 'retries' }` are `'on-all-retries'`.
 </Note>
+
+<Fold>
+
+| Option | Type | Default |
+| --- | --- | --- |
+| [`trace`](#trace) | `RecordingMode` | `'retain-on-failure'` |
+| [`video`](#video) | `RecordingMode` | `'off'` |
 
 #### `trace`
 
@@ -1346,6 +1372,8 @@ After the browser or device the test ran on, a trace page has four parts.
 - On web, a step's screen is the one an action left. On a device, it's the
   screen the step acted on.
 
+</Fold>
+
 ### agents
 
 Named agents, each one plain object: the built-in agent's options, or
@@ -1374,22 +1402,6 @@ export default {
 } satisfies E2EConfig;
 ```
 
-| Option | Type | Default |
-| --- | --- | --- |
-| [`model`](#model) | `ModelInstance` | - |
-| [`judge`](#judge) | `ModelInstance` | `model` |
-| [`context`](#context) | `string` | - |
-| [`system`](#system) | `string` | - |
-| [`tools`](#tools) | `Record<string, AgentToolEntry \| undefined>` | - |
-| [`executor`](#executor) | `StepExecutor` | the built-in agent |
-| [`maxSteps`](#maxsteps) | `number` | `25` |
-| [`maxModelCalls`](#maxmodelcalls) | `number` | `25` |
-| [`judgmentTimeout`](#judgmenttimeout) | `number` | `30000` |
-| [`maxObservationBytes`](#maxobservationbytes) | `number` | `262144` |
-| [`maxInputTokens`](#maxinputtokens) | `number` | `64000` |
-| [`maxContextBytes`](#maxcontextbytes) | `number` | `16384` |
-| [`providerOptions`](#provideroptions) | `Record<string, ProviderOptions[string] \| undefined>` | - |
-
 - Tests use the `default` agent unless you select another: with
   `e2e run --agent <name>`, a test or group option, or an `agent.*` call. A
   test with `{ agent: ['buyer', 'admin'] }` runs once for each agent.
@@ -1408,6 +1420,24 @@ export default {
 | `INVALID_ARGUMENT` | An unknown agent name on a call. |
 
 See [Agents and personas](/agents).
+
+<Fold>
+
+| Option | Type | Default |
+| --- | --- | --- |
+| [`model`](#model) | `ModelInstance` | - |
+| [`judge`](#judge) | `ModelInstance` | `model` |
+| [`context`](#context) | `string` | - |
+| [`system`](#system) | `string` | - |
+| [`tools`](#tools) | `Record<string, AgentToolEntry \| undefined>` | - |
+| [`executor`](#executor) | `StepExecutor` | the built-in agent |
+| [`maxSteps`](#maxsteps) | `number` | `25` |
+| [`maxModelCalls`](#maxmodelcalls) | `number` | `25` |
+| [`judgmentTimeout`](#judgmenttimeout) | `number` | `30000` |
+| [`maxObservationBytes`](#maxobservationbytes) | `number` | `262144` |
+| [`maxInputTokens`](#maxinputtokens) | `number` | `64000` |
+| [`maxContextBytes`](#maxcontextbytes) | `number` | `16384` |
+| [`providerOptions`](#provideroptions) | `Record<string, ProviderOptions[string] \| undefined>` | - |
 
 #### `model`
 
@@ -1617,6 +1647,10 @@ value in an old shape fails the config load with `INVALID_CONFIG`:
 | top-level `limits.maxAgentContextBytes` | `maxContextBytes` on each agent |
 | top-level `limits.maxLedgerBytes`, `maxEventsPerStep` | removed; the runner fixes them at 8192 bytes and 1000 events |
 
+</Fold>
+
+<Fold>
+
 ### filters
 
 [Test filters](/filters) that leave out the tests a change can't affect,
@@ -1781,6 +1815,8 @@ in the argument to an [`env` function](#command) on `app.command`, and in a
 copied to tests is a type error. Define a service with `defineService` rather
 than inline in `services` so `services` in `start` is typed from `needs`.
 
+</Fold>
+
 ### credentials
 
 Named accounts. Each entry is a username and a password the model never sees.
@@ -1790,11 +1826,6 @@ credentials: {
   admin: { username: 'admin@example.com', password: () => readFile('.secrets/admin', 'utf8') },
 },
 ```
-
-| Field | Type |
-| --- | --- |
-| [`username`](#username) | `string` |
-| [`password`](#password) | `string \| SecretProvider` |
 
 - Credentials and secrets are separate namespaces. `secrets.get(name)`
   returns a `secrets` entry only. A credential's password is reachable only
@@ -1811,6 +1842,13 @@ credentials: {
 | `INVALID_CONFIG` | Two credentials whose names map to one `E2E_USER_<NAME>_*` override, like `svc-a` and `svc_a` (see [Environment variables](/reference/environment)). |
 
 See [Authentication](/authentication).
+
+<Fold>
+
+| Field | Type |
+| --- | --- |
+| [`username`](#username) | `string` |
+| [`password`](#password) | `string \| SecretProvider` |
 
 #### `username`
 
@@ -1852,6 +1890,8 @@ const admin = credentials.user('admin');
   params.
 - An unconfigured name throws `AUTH_CREDENTIAL_UNAVAILABLE`.
 
+</Fold>
+
 ### secrets
 
 Named values the model must never see: API keys, tokens, anything sourced
@@ -1880,6 +1920,8 @@ secrets: {
   are `INVALID_CONFIG`.
 
 See [Secrets that are not passwords](/authentication#secrets-that-are-not-passwords).
+
+<Fold>
 
 #### `secrets.get()`
 
@@ -1929,6 +1971,8 @@ app: { url, basicAuth: { username, password: secrets.get('previewPassword') } },
   `INVALID_CONFIG`. Read a value a string needs, such as an app's API key,
   from `process.env` yourself.
 
+</Fold>
+
 ### cache
 
 Replay cache mode or options. In `read-write` mode the replay cache records an
@@ -1939,15 +1983,17 @@ assertion or `agent.assert()`.
 cache: { mode: 'read-write', dir: '.e2e/cache', strict: true },
 ```
 
+A bare string is shorthand for `{ mode }`: `cache: 'read-only'`. See
+[Caching](/cache).
+
+<Fold>
+
 | Option | Type | Default |
 | --- | --- | --- |
 | [`mode`](#mode) | `CacheMode` | `'read-write'`, `'read-only'` in CI |
 | [`store`](#store) | `CacheStore` | the file store at `dir` |
 | [`dir`](#dir) | `string` | `'.e2e/cache'` |
 | [`strict`](#strict) | `boolean` | `false` |
-
-A bare string is shorthand for `{ mode }`: `cache: 'read-only'`. See
-[Caching](/cache).
 
 #### `mode`
 
@@ -2027,6 +2073,8 @@ See [Fail on a stale recording](/cache#fail-on-a-stale-recording).
 opt-in. Remove that line to share replays with CI and teammates. CI stays
 `read-only` unless `cache: 'read-write'` is set. See
 [Caching](/cache#commit-the-replay-cache).
+
+</Fold>
 
 ## Run limits
 

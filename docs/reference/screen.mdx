@@ -32,15 +32,6 @@ test('void an invoice', async ({ screen }) => {
 
 ### Queries
 
-| Method | Returns |
-| --- | --- |
-| [`getByRole`](#getbyrole) | `Locator` |
-| [`getByLabel`](#getbylabel) | `Locator` |
-| [`getByPlaceholder`](#getbyplaceholder) | `Locator` |
-| [`getByText`](#getbytext) | `Locator` |
-| [`getByDisplayValue`](#getbydisplayvalue) | `Locator` |
-| [`getByTestId`](#getbytestid) | `Locator` |
-
 Every query returns a `Locator` synchronously and performs no work. An
 option key the query does not take (`{ nam: 'Save' }`) throws
 `INVALID_LOCATOR` naming the keys it does.
@@ -53,6 +44,17 @@ match, and a `RegExp` matches as written.
 
 Every query accepts `visible: true`; see
 [Hidden duplicates](#hidden-duplicates).
+
+<Fold>
+
+| Method | Returns |
+| --- | --- |
+| [`getByRole`](#getbyrole) | `Locator` |
+| [`getByLabel`](#getbylabel) | `Locator` |
+| [`getByPlaceholder`](#getbyplaceholder) | `Locator` |
+| [`getByText`](#getbytext) | `Locator` |
+| [`getByDisplayValue`](#getbydisplayvalue) | `Locator` |
+| [`getByTestId`](#getbytestid) | `Locator` |
 
 #### `getByRole`
 
@@ -333,7 +335,13 @@ and `waitFor()`: what renders, as Playwright reads it.
 
 Prefer it over `screen.locator('p:visible')`, which ties the test to CSS.
 
+</Fold>
+
 ### Refinement
+
+Refinement returns a new locator without querying the app.
+
+<Fold>
 
 | Method | Returns |
 | --- | --- |
@@ -342,8 +350,6 @@ Prefer it over `screen.locator('p:visible')`, which ties the test to CSS.
 | [`first`](#first) | `Locator` |
 | [`last`](#last) | `Locator` |
 | [`nth`](#nth) | `Locator` |
-
-Refinement returns a new locator without querying the app.
 
 #### `filter`
 
@@ -426,15 +432,9 @@ await screen.getByRole('row').nth(2).getByRole('checkbox').check();
 | --- | --- |
 | `INVALID_LOCATOR` | A negative or non-integer index. |
 
-### Screen lifecycle
+</Fold>
 
-| Method | Returns |
-| --- | --- |
-| [`screen.navigate`](#screen-navigate) | `Promise<void>` |
-| [`screen.back`](#screen-back) | `Promise<void>` |
-| [`screen.screenshot`](#screen-screenshot) | `Promise<string>` |
-| [`screen.startRecording`](#screen-startrecording) | `Promise<void>` |
-| [`screen.stopRecording`](#screen-stoprecording) | `Promise<readonly [RecordedVideo, ...RecordedVideo[]]>` |
+### Screen lifecycle
 
 These methods replace the old
 [`app` calls](/reference/app#migration). Reports use the
@@ -449,6 +449,16 @@ Nothing opens the app on its own. A test calls
 [`app.open()`](/reference/app#open) or `screen.navigate()` first; every
 screen read or action before that, and after `app.close()`, fails with
 `APP_NOT_OPEN`.
+
+<Fold>
+
+| Method | Returns |
+| --- | --- |
+| [`screen.navigate`](#screen-navigate) | `Promise<void>` |
+| [`screen.back`](#screen-back) | `Promise<void>` |
+| [`screen.screenshot`](#screen-screenshot) | `Promise<string>` |
+| [`screen.startRecording`](#screen-startrecording) | `Promise<void>` |
+| [`screen.stopRecording`](#screen-stoprecording) | `Promise<readonly [RecordedVideo, ...RecordedVideo[]]>` |
 
 #### `screen.navigate`
 
@@ -595,7 +605,13 @@ if ('path' in video) console.log(video.path);
 | `INVALID_ARGUMENT` | No recording is running. |
 | `ACTION_FAILED` | Nothing was shown while recording. |
 
+</Fold>
+
 ### Screen actions
+
+`tapAt`, `doubleTapAt`, and `swipe` act on the viewport.
+
+<Fold>
 
 | Method | Returns |
 | --- | --- |
@@ -604,8 +620,6 @@ if ('path' in video) console.log(video.path);
 | [`screen.swipe`](#screen-swipe) | `Promise<void>` |
 | [`screen.scrollUntilVisible`](#screen-scrolluntilvisible) | `Promise<void>` |
 | [`screen.scrollTo`](#screen-scrollto) | `Promise<void>` |
-
-`tapAt`, `doubleTapAt`, and `swipe` act on the viewport.
 
 #### `screen.tapAt`
 
@@ -828,16 +842,20 @@ inside the page, call it on the list: [`scrollTo`](#scrollto).
 | `ACTION_FAILED` | The edge was not reached before the timeout: `scrollTo('bottom') did not reach the edge within 30000ms (the content was still moving after 24 drags when the budget ran out)`. The parentheses hold the engine's reason. |
 | `UNSUPPORTED_CAPABILITY` | The engine does not list `scrollTo` in its actions, as the desktop engine does not. |
 
+</Fold>
+
 ### Screen reads
+
+`tree` and `debug` read the whole screen once, without waiting, and work on
+every engine. They run as a step. A locator and a frame don't have them.
+
+<Fold>
 
 | Method | Returns |
 | --- | --- |
 | [`screen.tree`](#screen-tree) | `Promise<string>` |
 | [`screen.debug`](#screen-debug) | `Promise<void>` |
 | [`screen.pause`](#screen-pause) | `Promise<void>` |
-
-`tree` and `debug` read the whole screen once, without waiting, and work on
-every engine. They run as a step. A locator and a frame don't have them.
 
 #### `screen.tree`
 
@@ -959,13 +977,9 @@ Next: e2e run --step next to resume the test, or e2e run --step stop to end the 
 | `STEP_NOT_AWAITED` | The test body returns while a `screen.pause()` it did not await is still waiting. The test fails at the pause's line. Put `await` in front of the call. |
 | `RUNNER_BUSY` | The run doesn't have a terminal, and another run in the directory is already controlled with `e2e run --step`. End that run with `e2e run --step stop`, or run this test in a terminal. Once the other run has ended, a test is paused at the next `screen.pause()` in this run. |
 
-### Keyboard
+</Fold>
 
-| Method | Returns |
-| --- | --- |
-| [`screen.keyboard.type`](#screen-keyboard-type) | `Promise<void>` |
-| [`screen.keyboard.press`](#screen-keyboard-press) | `Promise<void>` |
-| [`screen.keyboard.dismiss`](#screen-keyboard-dismiss) | `Promise<void>` |
+### Keyboard
 
 `screen.keyboard` sends keys to this screen, to whatever holds focus on it.
 `type` and `press` work on every engine with a keyboard, and each call is a recorded step. Prefer
@@ -980,6 +994,14 @@ what it can't take as the core keyboard does.
 On a background tab or Electron window, the keys arrive without making it
 the active screen. On the desktop the window comes to the front first, since
 the OS sends keys to the front window.
+
+<Fold>
+
+| Method | Returns |
+| --- | --- |
+| [`screen.keyboard.type`](#screen-keyboard-type) | `Promise<void>` |
+| [`screen.keyboard.press`](#screen-keyboard-press) | `Promise<void>` |
+| [`screen.keyboard.dismiss`](#screen-keyboard-dismiss) | `Promise<void>` |
 
 #### `screen.keyboard.type`
 
@@ -1027,7 +1049,26 @@ await screen.keyboard.dismiss({ timeout: 10_000 }); // default: actionTimeout
 | --- | --- |
 | `INVALID_ARGUMENT` | An option other than `timeout`. |
 
+</Fold>
+
 ### Locator actions
+
+Each action resolves one node, waits for actionability, and performs one
+operation. The timeout is
+[`config.actionTimeout`](/reference/config#actiontimeout), and every action
+takes `{ timeout }`, in milliseconds, to override it: `0` waits until
+the test timeout, or `cleanupTimeout` in `afterEach`. An
+action takes only the options its signature names.
+
+| Throws | When |
+| --- | --- |
+| `UNSUPPORTED_CAPABILITY` | The engine does not list the action's kind in `actions`; thrown before reaching the engine. |
+| `INVALID_ARGUMENT` | An option key the action does not take, Playwright's `trial`, `force`, or `noWaitAfter` included, or a negative, `NaN`, or infinite `timeout`. Thrown before the node is resolved, so the control is never touched. |
+| `LOCATOR_NOT_FOUND` | No match before the timeout. |
+| `LOCATOR_AMBIGUOUS` | More than one match. |
+| `ACTION_FAILED` | The action may already have committed; it is never repeated. |
+
+<Fold>
 
 | Method | Returns |
 | --- | --- |
@@ -1052,21 +1093,6 @@ await screen.keyboard.dismiss({ timeout: 10_000 }); // default: actionTimeout
 | [`scrollIntoView`](#scrollintoview) | `Promise<void>` |
 | [`swipe`](#swipe) | `Promise<void>` |
 | [`scrollTo`](#scrollto) | `Promise<void>` |
-
-Each action resolves one node, waits for actionability, and performs one
-operation. The timeout is
-[`config.actionTimeout`](/reference/config#actiontimeout), and every action
-takes `{ timeout }`, in milliseconds, to override it: `0` waits until
-the test timeout, or `cleanupTimeout` in `afterEach`. An
-action takes only the options its signature names.
-
-| Throws | When |
-| --- | --- |
-| `UNSUPPORTED_CAPABILITY` | The engine does not list the action's kind in `actions`; thrown before reaching the engine. |
-| `INVALID_ARGUMENT` | An option key the action does not take, Playwright's `trial`, `force`, or `noWaitAfter` included, or a negative, `NaN`, or infinite `timeout`. Thrown before the node is resolved, so the control is never touched. |
-| `LOCATOR_NOT_FOUND` | No match before the timeout. |
-| `LOCATOR_AMBIGUOUS` | More than one match. |
-| `ACTION_FAILED` | The action may already have committed; it is never repeated. |
 
 #### `tap`
 
@@ -1409,7 +1435,20 @@ Scrolls the node, or its nearest ancestor that scrolls along the edge's
 axis, to an edge. On a device it drags inside the node's box, so locate the
 list itself, not a row. The rest is as [`screen.scrollTo`](#screen-scrollto) describes.
 
+</Fold>
+
 ### Locator reads
+
+Reads follow the [Match rules](#match-rules). `count`, `all`, and
+`allTextContents` take a snapshot and do not wait.
+
+On a secure field, `textContent`, `inputValue`, `getAttribute`, and
+`allTextContents` throw `POLICY_DENIED`, as the matching
+[`expect` matchers](/reference/expect#secure-fields) do. `isEnabled`,
+`isDisabled`, `isChecked`, and `boundingBox` are allowed there, and
+`screenshot` masks the field.
+
+<Fold>
 
 | Method | Returns |
 | --- | --- |
@@ -1427,15 +1466,6 @@ list itself, not a row. The rest is as [`screen.scrollTo`](#screen-scrollto) des
 | [`all`](#all) | `Promise<Locator[]>` |
 | [`allTextContents`](#alltextcontents) | `Promise<string[]>` |
 | [`waitFor`](#waitfor) | `Promise<void>` |
-
-Reads follow the [Match rules](#match-rules). `count`, `all`, and
-`allTextContents` take a snapshot and do not wait.
-
-On a secure field, `textContent`, `inputValue`, `getAttribute`, and
-`allTextContents` throw `POLICY_DENIED`, as the matching
-[`expect` matchers](/reference/expect#secure-fields) do. `isEnabled`,
-`isDisabled`, `isChecked`, and `boundingBox` are allowed there, and
-`screenshot` masks the field.
 
 #### `textContent`
 
@@ -1727,6 +1757,8 @@ await screen.getByTestId('spinner').waitFor({ state: 'hidden' }); // default sta
 | `LOCATOR_NOT_FOUND` | The timeout expires. |
 | `LOCATOR_AMBIGUOUS` | Several matches, in every state. |
 | `INVALID_ARGUMENT` | Any other state, or an option key besides `state` and `timeout`; thrown before anything is resolved. |
+
+</Fold>
 
 ## Match rules
 
