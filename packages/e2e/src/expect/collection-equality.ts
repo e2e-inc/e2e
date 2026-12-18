@@ -3,9 +3,16 @@ import type { Tester } from '@vitest/expect';
 import { vitestExpect } from './vitest-expect.ts';
 
 /** Find a distinct expected entry for each actual entry, even when asymmetric matchers overlap. */
-function matchEntries<T>(actual: T[], expected: T[], equal: (left: T, right: T) => boolean): boolean {
+function matchEntries<T>(actual: T[], expected: T[], key: (entry: T) => unknown, equal: (left: T, right: T) => boolean): boolean {
   const owners = new Map<number, number>();
-  for (let start = 0; start < actual.length; start++) {
+  const slots = new Map(expected.map((entry, index) => [key(entry), index]));
+  const unmatched: number[] = [];
+  for (const [index, entry] of actual.entries()) {
+    const slot = slots.get(key(entry));
+    if (slot !== undefined && equal(entry, expected[slot]!)) owners.set(slot, index);
+    else unmatched.push(index);
+  }
+  for (const start of unmatched) {
     const queue = [start];
     const visited = new Set<number>();
     const parent = new Map<number, { left: number; slot: number }>();
@@ -56,20 +63,20 @@ export function collectionEquality(actual: unknown, expected: unknown, testers: 
     active.set(left, right);
     try {
       const { equals } = vitestExpect();
-      const equal = (a: unknown, b: unknown) => equals(a, b, nested);
+      const equal = (a: unknown, b: unknown) => Object.is(a, b) || equals(a, b, nested);
       if (types.isSet(left) && types.isSet(right)) {
         const entries = [...left];
         if (entries.every((entry) => right.has(entry))) return true;
         const candidates = [...right];
         if (entries.every(isPrimitive) && candidates.every(isPrimitive)) return false;
-        return matchEntries(entries, candidates, equal);
+        return matchEntries(entries, candidates, (entry) => entry, equal);
       }
       if (types.isMap(left) && types.isMap(right)) {
         const entries = [...left];
         if (entries.every(([key, value]) => right.has(key) && equal(value, right.get(key)))) return true;
         const candidates = [...right];
         if (entries.every(([key]) => isPrimitive(key)) && candidates.every(([key]) => isPrimitive(key))) return false;
-        return matchEntries(entries, candidates, ([k, v], [key, value]) => equal(k, key) && equal(v, value));
+        return matchEntries(entries, candidates, ([key]) => key, ([k, v], [key, value]) => equal(k, key) && equal(v, value));
       }
     } finally {
       active.delete(left);

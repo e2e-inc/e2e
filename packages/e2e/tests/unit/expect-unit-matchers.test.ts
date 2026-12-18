@@ -62,12 +62,20 @@ describe('unordered collection equality', () => {
     ] as const) {
       e2eExpect(left).not.toEqual(right);
       e2eExpect(right).not.toEqual(left);
+      e2eExpect({ lines: left }).not.toMatchObject({ lines: right });
       e2eExpect({ lines: left }).not.toStrictEqual({ lines: right });
     }
   });
 
+  it('preserves shared iterator entries when another entry needs structural equality', () => {
+    const shared = [1, 2].values();
+    e2eExpect(new Set([shared, {}])).toEqual(new Set([shared, {}]));
+    e2eExpect(new Map<object, number>([[shared, 1], [{}, 2]])).toEqual(new Map<object, number>([[shared, 1], [{}, 2]]));
+    vexpect([...shared]).toEqual([1, 2]);
+  });
+
   it('can move an earlier match to accommodate a more specific expectation', () => {
-    e2eExpect(new Set([1, 2])).toEqual(new Set([e2eExpect.any(Number), 1]));
+    e2eExpect(new Set([{ id: 1 }, { id: 2 }])).toEqual(new Set([e2eExpect.any(Object), { id: 1 }]));
     e2eExpect(new Map([[{ id: 1 }, 'a'], [{ id: 1 }, 'b']]))
       .toEqual(new Map([[{ id: 1 }, 'b'], [{ id: 1 }, 'a']]));
   });
