@@ -337,7 +337,10 @@ Test lines: 2, 1 failed.
   a `request` response, gets a `const` line that names it. Reading a response
   with `json()` or `text()` consumes its body. The request line passes once
   headers arrive, so the draft keeps that read: it is the line that fails when
-  the body does not arrive. Call `response.clone()` first if
+  the body does not arrive. A read in chunks, through `getReader()` or
+  `for await`, leaves no line. The draft has a comment where those reads
+  began: restore the loop in the test, which otherwise passes on a transfer
+  that stops early. Call `response.clone()` first if
   you need a second read. The draft saves the clone in its own `const` line
   before the original body is consumed, and the two streams of `body.tee()`
   the same way. Cancelling both streams is drafted as one `Promise.all`

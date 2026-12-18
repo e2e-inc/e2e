@@ -16,6 +16,14 @@ import { isLogStream } from '@e2e-dev/core/lib/run/log-stream';
 /** `kept` marks a read the draft keeps: a response body read is what shows the whole body arrived, since the request line ends at headers. */
 export type Outcome = { readonly source: string; readonly read: boolean; readonly kept?: true; readonly value: unknown } | { readonly source: string; readonly error: E2EError };
 
+/** What `test_lines` keeps of the code: a line, or why reads a test needs have none. */
+export type Drafted = string | { readonly reason: string };
+
+/** Where the code read a stream in chunks. No line repeats those reads, so the draft says they are missing. */
+interface Gap {
+  readonly gap: string;
+}
+
 /** What ended the code's turn: it settled on its own, or a timeout or a cancel cut it off. */
 type Turn = 'running' | 'settled' | 'cut';
 
@@ -92,8 +100,8 @@ export class KeptFailure {
 const insideFunction = new AsyncLocalStorage<true>();
 
 export class Recorder {
-  /** One entry per line, in the order the code made them; a line still running holds its place. */
-  private readonly slots: (Outcome | undefined)[] = [];
+  /** One entry per line, in the order the code made them; a line still running holds its place. A gap has its place among them. */
+  private readonly slots: (Outcome | Gap | undefined)[] = [];
   private readonly reals = new WeakMap<object, object>();
   private readonly proxies = new WeakMap<object, object>();
   /** The test-line text of an object a get or a call gave the code. */
@@ -111,6 +119,9 @@ export class Recorder {
   /** The text of each response body the code took, until the draft has checked that it is there. */
   private readonly bodies = new WeakMap<object, string>();
   private readonly checked = new WeakSet<object>();
+  /** The stream each reader or iterator steps through, with its text and the call that took it, and the streams whose gap the draft already has. */
+  private readonly readers = new WeakMap<object, { readonly stream: object; readonly text: string; readonly how: string }>();
+  private readonly chunked = new WeakSet<object>();
   /** How to end each `subscribe` the code made on what the app logged: the call's console, which a listener writes to, ends with the call. */
   private readonly subscriptions: (() => void)[] = [];
   /** Whether `end` stopped the subscriptions: one made later, as from a timer the code left, stops at once. */
@@ -131,7 +142,16 @@ export class Recorder {
 
   /** What became of each line that settled, in the order the code made them. */
   get outcomes(): readonly Outcome[] {
-    return this.slots.filter((slot) => slot !== undefined);
+    return this.slots.filter((slot): slot is Outcome => slot !== undefined && !('gap' in slot));
+  }
+
+  /** What the draft keeps, in the same order: each line that passed, unless it only read, and each gap. A response body read is kept, since the request line ends at headers. */
+  get drafted(): readonly Drafted[] {
+    return this.slots.flatMap((slot): Drafted[] => {
+      if (slot === undefined || 'error' in slot) return [];
+      if ('gap' in slot) return [{ reason: slot.gap }];
+      return slot.read && slot.kept !== true ? [] : [slot.source];
+    });
   }
 
   /**
@@ -144,7 +164,7 @@ export class Recorder {
     if (known !== undefined) return known as T;
     // Not `real` itself: a frozen fixture's members could not be answered with their wrappers.
     const proxy = new Proxy(typeof real === 'function' ? () => undefined : {}, {
-      get: (_, key) => (typeof key === 'symbol' ? own(real, key) : this.member(real, key, memberText(text, key))),
+      get: (_, key) => (typeof key === 'symbol' ? this.symbol(real, key, text) : this.member(real, key, memberText(text, key))),
       apply: (_, __, args: unknown[]) => this.call(real, undefined, text, args),
       set: (_, key, value) => Reflect.set(real, key, value, real),
       has: (_, key) => Reflect.has(real, key),
@@ -200,6 +220,24 @@ export class Recorder {
     return { unawaited, lost: lost?.failed };
   }
 
+  /** A member under a symbol is called on the real object, so what it does leaves no line. A loop over a stream, or over an iterator the code took from one, reads it in chunks, which the draft has to say. */
+  private symbol(real: object, key: symbol, text: string): unknown {
+    const value = own(real, key);
+    const looped = real instanceof ReadableStream ? { stream: real, text } : this.readers.get(real);
+    if (key !== Symbol.asyncIterator || looped === undefined || typeof value !== 'function') return value;
+    return (...args: unknown[]): unknown => {
+      this.unwritten(looped.stream, looped.text, 'for await');
+      return Reflect.apply(value as (...values: unknown[]) => unknown, undefined, args);
+    };
+  }
+
+  /** Says once, where the reads began, that the code read a stream in chunks. Without those reads a test passes on a transfer that stops early, and only the code knows how far it meant to read. */
+  private unwritten(stream: object, text: string, how: string): void {
+    if (this.turn !== 'running' || insideFunction.getStore() !== undefined || this.chunked.has(stream)) return;
+    this.chunked.add(stream);
+    this.slots.push({ gap: `the code read ${text} in chunks with ${how}; restore that loop in the test, which otherwise passes on a transfer that stops early` });
+  }
+
   private member(real: object, key: string, text: string): unknown {
     const value: unknown = Reflect.get(real, key, real);
     if (typeof value === 'function') return (...args: unknown[]) => this.call(value, real, text, args);
@@ -246,12 +284,19 @@ export class Recorder {
       this.checked.add(receiver);
       this.slots.push({ source: `if (${body} === null) throw new Error('the response has no body');`, read: false, value: undefined });
     }
+    // A step of a reader or an iterator answers with data, so it is a read the draft leaves out, and each one is a chunk of whatever size arrived: no line repeats it.
+    const reader = receiver === undefined ? undefined : this.readers.get(receiver);
+    if (reader !== undefined && (text.endsWith('.read') || text.endsWith('.next')) && this.reading.has(rootOf(text))) this.unwritten(reader.stream, reader.text, reader.how);
     let returned: unknown;
     try {
       returned = Reflect.apply(method as (...values: unknown[]) => unknown, receiver, args.map((arg, index) => this.real(arg, 0, requestOptions(index))));
     } catch (cause) {
       if (recording) this.slots.push({ source: `${called};`, error: classifyError(cause) });
       throw cause;
+    }
+    if (receiver instanceof ReadableStream && typeof returned === 'object' && returned !== null) {
+      const taken = ['getReader', 'values'].find((name) => text.endsWith(`.${name}`));
+      if (taken !== undefined) this.readers.set(returned, { stream: receiver, text: text.slice(0, -taken.length - 1), how: `${taken}()` });
     }
     if (logRead && typeof returned === 'function') {
       const unsubscribe = (): unknown => Reflect.apply(returned, undefined, []);
@@ -298,7 +343,7 @@ export class Recorder {
       for (const since of paired.beside.splice(0)) {
         since.note = '';
         const written = this.slots[since.slot];
-        if (written !== undefined && !('error' in written) && written.source.endsWith(ALONGSIDE)) this.slots[since.slot] = { ...written, source: written.source.slice(0, -ALONGSIDE.length) };
+        if (written !== undefined && 'read' in written && written.source.endsWith(ALONGSIDE)) this.slots[since.slot] = { ...written, source: written.source.slice(0, -ALONGSIDE.length) };
       }
     }
     const held = joined ?? first;

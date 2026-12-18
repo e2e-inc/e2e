@@ -29,7 +29,7 @@ import type { Credentials } from '@e2e-dev/core/lib/types';
 import { outsideAttempt } from '../expect/attempt.ts';
 import { SoftFailures } from '../expect/soft.ts';
 import { expect } from '../expect/index.ts';
-import { KeptFailure, Recorder, type Outcome } from './code-recorder.ts';
+import { KeptFailure, Recorder, type Drafted, type Outcome } from './code-recorder.ts';
 import { asRunCodeCall, queueRunCodeMicrotask } from './code-strays.ts';
 
 /** How long one screen action or matcher may wait unless the call says otherwise, in milliseconds. */
@@ -74,8 +74,8 @@ interface RunCodeOptions extends RunCodeSession {
   readonly context: Pick<StepExecutorContext, 'observe'>;
   /** The session's presenter, so the screen comes back as changes since the one the agent holds. */
   readonly screen: Pick<ScreenPresenter, 'update'>;
-  /** Told the source of every line that passed and is not a read, in the order they ran, for `test_lines`. */
-  readonly record?: ((passed: readonly string[]) => void) | undefined;
+  /** Told what `test_lines` keeps of the call, in the order it ran: each line that passed and is not a plain read, and why reads a test needs have no line. */
+  readonly record?: ((drafted: readonly Drafted[]) => void) | undefined;
   /** Told the code a call failed with, for the session's count of failures by code. */
   readonly onFailed?: ((code: string) => void) | undefined;
 }
@@ -172,7 +172,7 @@ export function runCodeTool(options: RunCodeOptions): ToolSet[string] {
       ...runCodeApi(options),
       `Actions, matchers, and navigations wait like a test: on screen each waits timeout ms by default, and a timeout in a line's own options replaces it, so a loop rarely needs a sleep. Without timeout each waits ${String(RUN_CODE_TIMEOUT_MS)} ms, or the config's timeout when that is shorter.`,
       'A line that fails throws the error a test gets, whose code is the runner code (LOCATOR_NOT_FOUND, ASSERTION_FAILED, ...); uncaught, it stops the code and the app stays where it is. Await each line: a failure nothing awaited fails the call.',
-      "Lines that pass, except reads, join test_lines' draft in the order they ran. A read of a request response's body joins it too.",
+      "Lines that pass, except reads, join test_lines' draft in the order they ran. A read of a request response's body joins it too, unless the code read it in chunks, with getReader() or for await: the draft then says where to restore that loop.",
       'The result shows <secret:name> where a configured secret value is.',
     ].join(' '),
     inputSchema: z.object({
@@ -267,7 +267,7 @@ async function runCode(options: RunCodeOptions, args: RunCodeArgs, signal: Abort
   const ended: Ended = { value: failure === undefined ? plain(value) : undefined, error: failure === undefined ? undefined : describe(failure.cause, Object.keys(scope)), logs, notes };
   const { outcomes } = recorder;
   if (ended.error !== undefined) options.onFailed?.(ended.error.code ?? 'ERROR');
-  options.record?.(outcomes.flatMap((outcome) => ('error' in outcome || (outcome.read && outcome.kept !== true) ? [] : [outcome.source])));
+  options.record?.(recorder.drafted);
   let screen: string;
   try {
     screen = options.screen.update(await options.context.observe(), { expectChange: false });

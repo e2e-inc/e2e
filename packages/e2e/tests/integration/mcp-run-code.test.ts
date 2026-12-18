@@ -656,6 +656,36 @@ await pending;`);
     expect(twice.map(([, name]) => name), repeated.text).toHaveLength(2);
     drafted = (await call('test_lines')).text;
     for (const [line] of twice) expect(drafted).toContain(line);
+
+    // A read in chunks has no line, whichever way the code made it, and a test without it passes on a body that stops early.
+    // The draft says so once for each stream, where its reads began: through a reader, in a loop over the stream, and from an iterator the code took, stepped by hand or in a loop.
+    // An iterator the code took and gave back unread is no read.
+    const chunks = await runCode(`const read = await request.get('/api/flags');
+const reader = read.body.getReader();
+while (!(await reader.read()).done) {}
+const looped = await request.get('/api/flags');
+for await (const chunk of looped.body) void chunk;
+const split = await request.get('/api/flags');
+const [branch, other] = split.body.tee();
+const iterator = branch.values();
+while (!(await iterator.next()).done) {}
+for await (const chunk of other.values()) void chunk;
+const whole = await request.get('/api/flags');
+await whole.body.values({ preventCancel: true }).return();
+await whole.text();
+return 'read';`);
+    expect(chunks.isError, chunks.text).toBe(false);
+    const [read, looped, parted, whole] = [...chunks.text.matchAll(/const (get\d+) = await request\.get\('\/api\/flags'\);\n/g)].map(([, name]) => name!);
+    const parts = /const (tee\d+) = get\d+\.body\.tee\(\);\n/.exec(chunks.text)?.[1];
+    expect(whole !== undefined && parts !== undefined, chunks.text).toBe(true);
+    const unwritten = (stream: string, how: string): string => `// run_code: no test line: the code read ${stream} in chunks with ${how}; restore that loop in the test`;
+    drafted = (await call('test_lines')).text;
+    expect(drafted).toContain(`${present(read!)}${unwritten(`${read!}.body`, 'getReader()')}`);
+    expect(drafted.split(unwritten(`${read!}.body`, 'getReader()'))).toHaveLength(2);
+    expect(drafted).toContain(`const ${looped!} = await request.get('/api/flags');\n${unwritten(`${looped!}.body`, 'for await')}`);
+    expect(drafted).toContain(`const ${parts!} = ${parted!}.body.tee();\n${unwritten(`${parts!}[0]`, 'values()')}`);
+    expect(drafted).toContain(`\n${unwritten(`${parts!}[1]`, 'for await')}`);
+    expect(drafted).toContain(`${present(whole!)}await ${whole!}.text();\n`);
   });
 
   it('keeps undefined header values and refuses to replay an opaque iterable as empty headers', async () => {
