@@ -10,7 +10,7 @@ import type { Protocol } from 'devtools-protocol';
 import { callAborted, EngineError, raceAbort, sleep, TestError, withTimeout } from '@e2e-dev/core/engine';
 import { READER_INIT_SCRIPTS, REGISTRY_KEY, unreachableReason } from '@e2e-dev/dom';
 import type { ClockCall } from '../clock.ts';
-import { drawnRatio, readFrame, type FrameScale } from '../frame-transform.ts';
+import { drawnRatio, readFrame, type FrameRead } from '../frame-transform.ts';
 import type { WebMedia } from '../media.ts';
 import { invalidState } from '../support.ts';
 import { ProtocolError, type Connection, type Session } from './cdp/connection.ts';
@@ -272,9 +272,6 @@ interface FrameState {
   /** Constant engine functions kept as handles in one context. */
   functions: Map<string, { readonly contextId: number; readonly handle: Promise<string> }>;
 }
-
-/** Where a session draws an element's box upright: its top left and size, in the viewport of the session's root frame. */
-type DrawnBox = { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 
 /** A request `networkidle` waits for. */
 interface InflightRequest {
@@ -1200,60 +1197,50 @@ export class CdpPage {
   }
 
   /**
-   * How much the iframe holding `frameId` draws its document enlarged or
-   * shrunk along each axis in the viewport of the document around it; null
-   * when it draws it turned, mirrored, skewed, or tilted, so no scale of the
+   * The iframe holding `frameId` as `readFrame` reads it in the document
+   * around it, in one read, with how much it draws its document enlarged or
+   * shrunk along each axis in that document's viewport; null scale when it
+   * draws it turned, mirrored, skewed, or tilted, so no scale of the
    * document's boxes says where it shows. CSS says it for a frame that only
    * plain scales and moves place. For any other, the session that draws the
-   * document around the frame is asked where it draws the frame's corners.
+   * document around the frame is asked whether it draws the frame's border
+   * box as one upright rectangle, which its bounding box then is.
    */
-  async frameScale(frameId: string): Promise<FrameScale | null> {
+  async frameGeometry(frameId: string): Promise<FrameRead> {
     const frame = this.live(frameId);
-    if (frame.parentId === undefined) return { x: 1, y: 1 };
+    if (frame.parentId === undefined) throw invalidState(`frame ${frameId} has no frame element`);
     const parent = this.live(frame.parentId);
+    const { session } = parent;
     const objectGroup = newObjectGroup();
-    // The iframe holding `child` in `holder`'s document, as laid out, and as `holder`'s session draws it: null when that
-    // is not one upright rectangle.
-    const ownerOf = async (child: FrameState, holder: FrameState, drawn: boolean) => {
-      const { backendNodeId } = await holder.session.send('DOM.getFrameOwner', { frameId: child.frameId });
-      const owner = await this.resolveBackendNode(holder.frameId, backendNodeId, objectGroup);
-      const laid = await this.callOn<ReturnType<typeof readFrame>>(holder.frameId, owner, READ_FRAME);
-      if (!drawn && laid.scale !== null) return { laid, drawn: null };
-      // An element the browser draws no box for is placed nowhere, like a frame not drawn upright.
-      return { laid, drawn: await this.drawnBox(holder, backendNodeId, 'border') ?? null };
-    };
     try {
-      const own = await ownerOf(frame, parent, false);
-      if (own.laid.scale !== null) return own.laid.scale;
-      if (own.drawn === null) return null;
-      // The session's coordinates start at its root frame: a document drawn inside it is drawn at its own frame's scale.
-      let around: FrameScale = { x: 1, y: 1 };
-      const grandparent = parent.parentId === undefined ? undefined : this.live(parent.parentId);
-      if (grandparent !== undefined && grandparent.session === parent.session) {
-        const outer = await ownerOf(parent, grandparent, true);
-        if (outer.drawn === null) return null;
-        around = { x: outer.drawn.width / outer.laid.width, y: outer.drawn.height / outer.laid.height };
-      }
-      return { x: drawnRatio(own.drawn.width / around.x, own.laid.width), y: drawnRatio(own.drawn.height / around.y, own.laid.height) };
+      const { backendNodeId } = await session.send('DOM.getFrameOwner', { frameId: frame.frameId });
+      const owner = await this.resolveBackendNode(parent.frameId, backendNodeId, objectGroup);
+      const laid = await this.callOn<FrameRead>(parent.frameId, owner, READ_FRAME);
+      if (laid.scale !== null || laid.box === null) return laid;
+      if (!(await this.isDrawnUpright(parent, backendNodeId))) return laid;
+      // Drawn upright, the frame's bounding box in its document is its drawn border box, read with its inset in one go.
+      return { ...laid, scale: { x: drawnRatio(laid.box.width, laid.width), y: drawnRatio(laid.box.height, laid.height) } };
     } finally {
-      this.releaseGroup(parent.frameId, objectGroup);
+      // The session captured up front: the frame can detach mid-read, and its group still holds handles in the session.
+      void session.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined);
     }
   }
 
   /**
-   * Where `holder`'s session draws the `box` box of the element
-   * `backendNodeId` names; null when it does not draw it as one upright
-   * rectangle (turned, mirrored, skewed, or tilted), undefined when the
-   * browser draws no box for it.
+   * Whether `holder`'s session draws the border box of the element
+   * `backendNodeId` names as one upright rectangle; false when the browser
+   * draws no box for it, or draws it turned, mirrored, skewed, or tilted.
    */
-  private async drawnBox(holder: FrameState, backendNodeId: number, box: 'border' | 'content'): Promise<DrawnBox | null | undefined> {
-    const model = await holder.session.send('DOM.getBoxModel', { backendNodeId }).then((answer) => answer.model, () => undefined);
-    if (model === undefined) return undefined;
+  private async isDrawnUpright(holder: FrameState, backendNodeId: number): Promise<boolean> {
+    const answer = await holder.session.send('DOM.getBoxModel', { backendNodeId }).catch((cause: unknown) => {
+      if (cause instanceof ProtocolError && /Could not compute box model/i.test(cause.message)) return null;
+      throw cause;
+    });
+    if (answer === null) return false;
     // The corners start at the element's own top left and go clockwise as laid out, so a turn or a mirror moves them.
-    const [x1 = Number.NaN, y1 = Number.NaN, x2 = Number.NaN, y2 = Number.NaN, x3 = Number.NaN, y3 = Number.NaN, x4 = Number.NaN, y4 = Number.NaN] = model[box];
+    const [x1 = Number.NaN, y1 = Number.NaN, x2 = Number.NaN, y2 = Number.NaN, x3 = Number.NaN, y3 = Number.NaN, x4 = Number.NaN, y4 = Number.NaN] = answer.model.border;
     const near = (value: number): boolean => Math.abs(value) < 0.01;
-    const upright = near(y2 - y1) && near(x4 - x1) && near(x3 - x2 - x4 + x1) && near(y3 - y2 - y4 + y1) && x2 > x1 && y4 > y1;
-    return upright ? { x: x1, y: y1, width: x2 - x1, height: y4 - y1 } : null;
+    return near(y2 - y1) && near(x4 - x1) && near(x3 - x2 - x4 + x1) && near(y3 - y2 - y4 + y1) && x2 > x1 && y4 > y1;
   }
 
   // --- navigation ---

@@ -22,7 +22,7 @@ import { CaptureScope } from './capture-scope.ts';
 import { checkReaderPage, readDocument } from './document-reader.ts';
 import { ElementList } from './element-list.ts';
 import { hasReadableDocument } from './frame-document.ts';
-import { frameScale, scaledChild, withoutBoxes } from './frame-transform.ts';
+import { readFrame, scaledChild, withFrameBox, withoutBoxes } from './frame-transform.ts';
 import type { ListedTarget } from './refs.ts';
 
 /**
@@ -199,8 +199,9 @@ async function captureInto(
   let truncated = walkTruncated === true;
   const frameChildren = new Map<number, FrameChild>();
   for (let index = 0; index < nodes.length; index += 1) {
-    const { frameSelector: selector, frameInset: inset } = nodes[index]!;
-    if (selector === undefined || inset === undefined) continue;
+    const raw = nodes[index]!;
+    const selector = raw.frameSelector;
+    if (selector === undefined) continue;
     // A frame with no document (detached, never loaded) shows nothing, so
     // nothing is missing from the tree.
     // Owned by the scope and released with it: the frame's element is read
@@ -229,12 +230,12 @@ async function captureInto(
       continue;
     }
     // A frame a transform scales draws its document's boxes scaled; one it turns or mirrors draws them where no box says: none is given.
-    const scale = await scope.read(() => frameScale(element).catch((cause: unknown) => {
+    const geometry = await scope.read(() => element.evaluate(readFrame).catch((cause: unknown) => {
       checkReaderPage(frame.page(), cause);
       return undefined;
     }));
     // Not placed, the frame's document is not read and is left out like one whose capture failed.
-    if (scale === undefined) {
+    if (geometry === undefined) {
       truncated = true;
       continue;
     }
@@ -254,6 +255,8 @@ async function captureInto(
       truncated = true;
       continue;
     }
+    nodes[index] = withFrameBox(raw, geometry.box);
+    const { inset, scale } = geometry;
     frameChildren.set(index, scale === null ? { tree: withoutBoxes(child.tree), inset } : scaledChild({ tree: child.tree, inset }, scale));
     nodeCount += child.nodeCount;
     truncated ||= child.truncated;

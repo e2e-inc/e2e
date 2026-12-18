@@ -5,9 +5,8 @@
  * somewhere its boxes do not say until they are drawn the same way.
  */
 
-import type { ElementHandle } from 'playwright-core';
 import type { SemanticNode } from '@e2e-dev/core/engine';
-import type { FrameChild } from '@e2e-dev/dom';
+import type { FrameChild, RawNodeData } from '@e2e-dev/dom';
 
 /** How much a frame is drawn enlarged or shrunk along each axis: never mirrored. */
 export interface FrameScale {
@@ -22,14 +21,17 @@ interface Rect {
   readonly height: number;
 }
 
+/** An iframe as `readFrame` reads it in the document around it. */
 export interface FrameRead {
+  /** The frame's border box width as laid out, before any transform draws it: `box` is the border box as drawn. */
   readonly width: number;
+  /** The frame's border box height as laid out, before any transform draws it: `box` is the border box as drawn. */
   readonly height: number;
-  /** The frame's border box in its own document's viewport (`getBoundingClientRect`). */
-  readonly box: Rect;
+  /** The frame's border box in its own document's viewport (`getBoundingClientRect`); null when it lays out no box (`display: none`). */
+  readonly box: Rect | null;
   /** Where the frame's content box sits inside its border box, unscaled (past border and padding). */
   readonly inset: Rect;
-  /** The frame's scale when CSS alone says it, else null. */
+  /** The frame's scale when CSS alone, or the browser's drawing of an upright frame, says it, else null. */
   readonly scale: FrameScale | null;
 }
 
@@ -112,6 +114,7 @@ export function readFrame(frame: Element): FrameRead {
   // pixel wider, which is.
   const ratio = (drawn: number, laid: number): number => (laid > 0 && Math.abs(drawn - laid) >= 0.01 ? drawn / laid : 1);
   const rect = frame.getBoundingClientRect();
+  // The same inset and box rule as `frameInsetOf` and `describe` in `@e2e-dev/dom`'s `read-semantics.ts`: keep them in step.
   const left = Number.parseFloat(style.paddingLeft) || 0;
   const top = Number.parseFloat(style.paddingTop) || 0;
   const right = Number.parseFloat(style.paddingRight) || 0;
@@ -122,7 +125,7 @@ export function readFrame(frame: Element): FrameRead {
     width: Math.max(0, frame.clientWidth - left - right),
     height: Math.max(0, frame.clientHeight - top - bottom),
   };
-  const box = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+  const box = rect.width > 0 || rect.height > 0 || frame.getClientRects().length > 0 ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null;
   return { width, height, box, inset, scale: flat ? { x: ratio(rect.width, width), y: ratio(rect.height, height) } : null };
 }
 
@@ -132,13 +135,15 @@ export function drawnRatio(drawn: number, laid: number): number {
 }
 
 /**
- * How much the iframe `element` is drawn enlarged or shrunk along each axis
- * in its document's viewport, when CSS alone says it: null for a frame drawn
- * any other way. Firefox and WebKit tell a page nothing of how they draw a
- * frame, so a frame only their drawing places is placed nowhere.
+ * The iframe node `raw` at the border box `box` that `readFrame` read with
+ * the frame's inset and scale, so a frame a transition moves or scales and
+ * its document are placed from one moment. Its padding-box corner moves
+ * with it, and a node the document read with no box keeps none.
  */
-export async function frameScale(element: ElementHandle): Promise<FrameScale | null> {
-  return (await element.evaluate(readFrame)).scale;
+export function withFrameBox<Node extends RawNodeData>(raw: Node, box: Rect | null): Node {
+  if (raw.rect === null) return raw;
+  const origin = box === null || raw.origin === null ? null : { x: raw.origin.x + box.x - raw.rect.x, y: raw.origin.y + box.y - raw.rect.y };
+  return { ...raw, rect: box, origin };
 }
 
 /** `rect` as a frame drawn at `scale` shows it, from the frame's content box. */

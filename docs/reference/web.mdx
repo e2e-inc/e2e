@@ -672,29 +672,14 @@ for its steps:
 - An `agent.act` whose only change is in that frame never records a
   [replay](/cache#when-a-recording-is-written).
 
-When CSS transforms move or scale an iframe, or a chain of nested iframes,
-`boundingBox()`, `tap({ position })`, `click({ position })`,
-`locator.screenshot()`, and the agent's element coordinates all match where the
-element appears on screen. When a transform on the iframe or an ancestor falls
-outside the browser rules below, elements inside have no box: `boundingBox()`
-returns `null` right away, the agent's semantic tree lists elements in same-site
-frames without bounding boxes, and `tap({ position })`, `click({ position })`,
-and `locator.screenshot()` wait until the action timeout and fail with
-`LOCATOR_NOT_FOUND`. Plain locator actions like `tap()`, `click()`, and `fill()`
-still act on elements in mirrored, rotated, and 3D frames. A plain tap can
-miss inside a frame turned by a motion path, and on Chromium a plain tap or
-click in a frame turned inside a transformed `transform-style: preserve-3d`
-element can fail with `ACTION_FAILED`.
-
-- On Chromium, elements have boxes whenever the frame renders as an upright,
-  unmirrored rectangle, including 3D transforms that only shrink or enlarge it
-  and opposite rotations that cancel out. Elements have no box in frames that
-  render mirrored, rotated, skewed, turned by a motion path, or tilted by
-  perspective out of an upright rectangle.
-- On Firefox and WebKit, elements have boxes only when the frame and its
-  ancestors are moved or scaled in 2D with positive scale values. Any nonzero rotation
-  set with the `rotate` property, mirror, skew, 3D transform, or `offset-path`
-  leaves elements with no box.
+Inside iframes moved or scaled by CSS transforms, `boundingBox()`,
+`tap({ position })`, `click({ position })`, and `locator.screenshot()` match
+where elements appear on screen. For other transforms, `boundingBox()` returns
+`null`, and positioned actions and `locator.screenshot()` fail with
+`LOCATOR_NOT_FOUND`. Actions without a position, such as `tap()`, `click()`,
+and `fill()`, still work. Chromium supports any transform that keeps the frame
+upright and unmirrored, while Firefox and WebKit support 2D moves and positive
+scales.
 
 ```ts
 export interface FrameScreen extends ScreenQueries {
