@@ -153,11 +153,12 @@ function subtreeHasText(
   within: () => readonly ProjectedNode[],
   pattern: TextPattern,
 ): boolean {
-  const ownTexts = [entry.node.name, entry.node.text, entry.node.value];
-  if (ownTexts.some((text) => text !== undefined && matchesShown(text, pattern))) return true;
-  return within().some((child) =>
-    [child.node.name, child.node.text, child.node.value].some((text) => text !== undefined && matchesShown(text, pattern)),
-  );
+  // A name and a text are read as rendered text; a value is compared as a form value is.
+  const matchesAny = ({ node }: ProjectedNode): boolean =>
+    (node.name !== undefined && matchesShown(node.name, pattern)) ||
+    (node.text !== undefined && matchesShown(node.text, pattern)) ||
+    (node.value !== undefined && matchesText(node.value, pattern));
+  return matchesAny(entry) || within().some(matchesAny);
 }
 
 const STATE_KEYS = ['checked', 'disabled', 'selected', 'expanded', 'pressed'] as const;

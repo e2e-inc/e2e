@@ -273,6 +273,9 @@ describe('resolveExpression', () => {
       node('other', { role: 'row', text: 'final' }),
     ];
     expect(ids({ kind: 'filter', source: query('role', 'row'), hasText: exact('draft') }, rows)).toEqual(['by-value', 'by-name']);
+    // A name is read without a soft hyphen; a value keeps it, as a form value compares.
+    const hyphened = [node('value', { role: 'row', value: 'dr\u00adaft' }), node('name', { role: 'row', name: 'dr\u00adaft' })];
+    expect(ids({ kind: 'filter', source: query('role', 'row'), hasText: exact('draft') }, hyphened)).toEqual(['name']);
   });
 
   it('hands a custom node to the engine hook, and refuses one without it', () => {

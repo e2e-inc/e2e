@@ -15,6 +15,7 @@ import {
   type LocatorExpression,
   type SemanticNode,
   type SemanticQuery,
+  type TextPattern,
 } from './contract.ts';
 
 export interface ResolveExpressionOptions {
@@ -209,8 +210,8 @@ function resolve(
     }
     case 'filter': {
       const source = resolve(expression.source, within, tree, options);
-      const hasText = expression.hasText === undefined ? undefined : compileTextMatcher(expression.hasText, RENDERED_COMPARISON);
-      const hasNotText = expression.hasNotText === undefined ? undefined : compileTextMatcher(expression.hasNotText, RENDERED_COMPARISON);
+      const hasText = expression.hasText === undefined ? undefined : subtreeTextMatcher(expression.hasText);
+      const hasNotText = expression.hasNotText === undefined ? undefined : subtreeTextMatcher(expression.hasNotText);
       return source.filter((node) => {
         if (hasText !== undefined && !subtreeHasText(node, within, tree, hasText)) return false;
         if (hasNotText !== undefined && subtreeHasText(node, within, tree, hasNotText)) return false;
@@ -345,17 +346,23 @@ function descendantRanges(ancestors: readonly SemanticNode[], within: Range, tre
   return merged;
 }
 
+/** How a `hasText` filter reads one node: its name and text as rendered text, its value exactly, as a form value is compared. */
+function subtreeTextMatcher(pattern: TextPattern): (entry: SemanticNode) => boolean {
+  const rendered = compileTextMatcher(pattern, RENDERED_COMPARISON);
+  const value = compileTextMatcher(pattern);
+  return (entry) =>
+    (entry.name !== undefined && rendered(entry.name)) ||
+    (entry.text !== undefined && rendered(entry.text)) ||
+    (entry.value !== undefined && value(entry.value));
+}
+
 /** Whether the node's own name, text, or value, or a descendant's within `within`, matches. */
 function subtreeHasText(
   node: SemanticNode,
   within: Range,
   tree: TreeIndex,
-  matches: (text: string) => boolean,
+  matchesAny: (entry: SemanticNode) => boolean,
 ): boolean {
-  const matchesAny = (entry: SemanticNode): boolean =>
-    (entry.name !== undefined && matches(entry.name)) ||
-    (entry.text !== undefined && matches(entry.text)) ||
-    (entry.value !== undefined && matches(entry.value));
   if (matchesAny(node)) return true;
   const { start, end } = descendantRange(node, within, tree);
   for (let index = start; index < end; index += 1) {
