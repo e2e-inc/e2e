@@ -10,7 +10,7 @@
  */
 
 import { E2EError, serializeError } from '@e2e-dev/core/lib/internal/errors';
-import { UNDELIVERED_SKIPS } from '../run/last-run.ts';
+import { isUnreached } from '../run/last-run.ts';
 import type { Report1Document as Report, ReportError } from './build.ts';
 import { outcome } from './outcome.ts';
 import { summarizeResults } from './summary.ts';
@@ -21,11 +21,6 @@ type ReportSerialGroup = ReportRun['serialGroups'][number];
 
 /** Statuses that count as a failure of the run. `--last-failed` also runs an interrupted test again, but that one reached no verdict. */
 const FAILED_STATUSES = new Set<ReportResult['status']>(['failed', 'timed-out']);
-
-/** Whether the run reached no verdict of its own for a result: it was interrupted, or skipped before it could run. */
-function unreached(result: ReportResult): boolean {
-  return result.status === 'interrupted' || (result.status === 'skipped' && result.skip !== undefined && UNDELIVERED_SKIPS.has(result.skip.cause));
-}
 
 /**
  * A test per target and agent, whatever its `--repeat-each` run: the identity
@@ -55,8 +50,9 @@ function foldRerun(current: ReportResult, history: readonly ReportResult[]): Rep
   const wasFlaky = before.some((result) => result.status === 'flaky');
   const failedBefore = failure !== undefined || wasFlaky;
   const kept = failure?.status ?? (wasFlaky ? 'flaky' : before.some((result) => result.status === 'passed') ? 'passed' : undefined);
-  const status = current.status === 'passed' && failedBefore ? 'flaky' : unreached(current) && kept !== undefined ? kept : current.status;
-  const serialGroupId = current.serialGroupId ?? (unreached(current) ? before.findLast((result) => result.serialGroupId !== undefined)?.serialGroupId : undefined);
+  const unreached = isUnreached(current);
+  const status = current.status === 'passed' && failedBefore ? 'flaky' : unreached && kept !== undefined ? kept : current.status;
+  const serialGroupId = current.serialGroupId ?? (unreached ? before.findLast((result) => result.serialGroupId !== undefined)?.serialGroupId : undefined);
   const attempts =
     serialGroupId === undefined
       ? [...before.flatMap((result) => result.attempts), ...current.attempts].map((attempt, index) => ({ ...attempt, index }))
