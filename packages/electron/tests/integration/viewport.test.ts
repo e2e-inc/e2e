@@ -44,6 +44,9 @@ const PAGE = `<!doctype html><style>body{margin:0}</style>
   <svg style="position:absolute;left:300px;top:50px;padding-left:50px;overflow:hidden" width="100" height="40"><a href="#" aria-label="InPadding"><rect x="-40" width="30" height="30"/></a></svg>
   <div style="position:absolute;left:100px;top:200px;width:150.6px;height:40px;border:10px solid;overflow:hidden"><button style="position:absolute;right:100%;top:0;width:40px;height:20px">Before</button></div>
   <div style="position:absolute;left:0;top:150px;width:150.3px;height:40px;border:10px solid;overflow:hidden"><button style="display:block;width:100%;height:40px;padding:0;border:0">Filling</button></div>
+  <div style="position:absolute;left:0;top:250px;width:99.3px;height:40px;border:3px solid;transform:scale(1.13);transform-origin:0 0;overflow:hidden"><button style="position:absolute;left:100%;top:0;width:40px;height:20px;padding:0;border:0">ScaledBeyond</button></div>
+  <button style="position:absolute;left:400px;top:380px;width:1px;height:20px;padding:0;border:0;transform:scaleX(.00005)">Thinnest</button>
+  <form id="shadowed-form" style="position:absolute;left:0;top:360px;width:100px;height:20px"><input name="checkVisibility"></form>
   <svg style="position:absolute;left:0;top:200px" viewBox="100 100 200 200" width="200" height="200"><svg x="100" y="100" width="50" height="50" style="transform:scale(2)"><a href="#" aria-label="Viewed"><rect x="10" y="10" width="20" height="20"/></a></svg><svg x="100" y="100" width="50" height="50" transform="translate(-50,0) scale(2)"><a href="#" aria-label="ViewedMoved"><rect x="10" y="10" width="20" height="20"/></a></svg></svg>
   <div style="position:absolute;left:200px;top:260px;width:160px;height:40px;transform:rotate(45deg);overflow-x:clip;overflow-y:visible"><button style="position:relative;left:60px;top:-70px;width:20px;height:20px">Leaning</button></div>
   <div style="position:absolute;left:100px;top:100px;width:100px;height:40px;transform:skewY(20deg);overflow-x:clip;overflow-y:visible"><button style="position:relative;left:150px;width:40px;height:20px;padding:0;border:0">SkewedOut</button></div>
@@ -117,6 +120,7 @@ describe('toBeInViewport on Electron', () => {
     await expectOutOfView(session.screen.locator('#skipped'));
     await expectOutOfView(session.screen.locator('#in-details'));
     await expect(session.screen.getByRole('button', 'InHiddenTable')).toBeInViewport({ ratio: 1 });
+    await expect(session.screen.locator('#shadowed-form')).toBeInViewport({ ratio: 1 });
   });
 
   it('clips a fixed or absolute element only by the ancestors that contain it', async () => {
@@ -173,7 +177,9 @@ describe('toBeInViewport on Electron', () => {
   it('clips at the padding box of an ancestor with a fractional width, and at the content box of an outer svg', async () => {
     await expectOutOfView(session.screen.getByRole('button', 'Beyond'));
     await expectOutOfView(session.screen.getByRole('button', 'Before'));
+    await expectOutOfView(session.screen.getByRole('button', 'ScaledBeyond'));
     await expect(session.screen.getByRole('button', 'Filling')).toBeInViewport({ ratio: 1 });
+    await expect(session.screen.getByRole('button', 'Thinnest')).toBeInViewport({ ratio: 1 });
     await expectOutOfView(session.screen.getByRole('link', 'UnderBorder'));
     await expectOutOfView(session.screen.getByRole('link', 'InPadding'));
   });

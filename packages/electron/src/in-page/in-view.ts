@@ -46,13 +46,23 @@ export function viewportIntersection(node: Node, chromiumMajor?: number): { read
 
   const box = owner.getBoundingClientRect();
   if (box.width <= 0 || box.height <= 0) return { intersects: false, ratio: 0 };
-  // Skips content hidden by `content-visibility: hidden` (where containment applies) and closed `<details>`, while keeping `visibility: hidden` and `opacity: 0` elements.
-  if (!owner.checkVisibility()) return { intersects: false, ratio: 0 };
+  // Skips content hidden by `content-visibility: hidden` (where containment applies) and closed `<details>`, while keeping
+  // `visibility: hidden` and `opacity: 0` elements. Called via the prototype so `<form><input name="checkVisibility">` cannot shadow it.
+  if (!Element.prototype.checkVisibility.call(owner)) return { intersects: false, ratio: 0 };
 
   let { left, top, right, bottom } = box;
+  // Chromium reports box edges as 32-bit floats, so two meeting edges reached through different boxes (such as a scaled
+  // bordered wrapper and a child at `left: 100%`) can differ by a few float steps and leave a sub-layout-unit sliver.
+  const same = (one: number, other: number): boolean => Math.abs(one - other) <= 4 * 2 ** -24 * Math.max(1, Math.abs(one), Math.abs(other));
+  // Whether a clip moved an edge of each axis: only then can two edges meet through different float math, so an unclipped
+  // sub-pixel element stays visible.
+  let [clippedX, clippedY] = [false, false];
   const clip = (by: { left: number; top: number; right: number; bottom: number }, x: boolean, y: boolean): void => {
-    if (x) [left, right] = [Math.max(left, by.left), Math.min(right, by.right)];
-    if (y) [top, bottom] = [Math.max(top, by.top), Math.min(bottom, by.bottom)];
+    const [fromLeft, fromTop, fromRight, fromBottom] = [left, top, right, bottom];
+    if (x) [left, right] = [same(by.left, left) ? left : Math.max(left, by.left), same(by.right, right) ? right : Math.min(right, by.right)];
+    if (y) [top, bottom] = [same(by.top, top) ? top : Math.max(top, by.top), same(by.bottom, bottom) ? bottom : Math.min(bottom, by.bottom)];
+    clippedX ||= left !== fromLeft || right !== fromRight;
+    clippedY ||= top !== fromTop || bottom !== fromBottom;
   };
   const set = (value: unknown): value is string => typeof value === 'string' && value !== '' && value !== 'none';
   // `containerType` is undefined before Chrome 105 (Electron 21), which has no container queries.
@@ -278,7 +288,8 @@ export function viewportIntersection(node: Node, chromiumMajor?: number): { read
     clip({ left: inner.left + startX, top: inner.top + startY, right: inner.right - endX, bottom: inner.bottom - endY }, clipX, clipY);
   }
   clip({ left: 0, top: 0, right: innerWidth, bottom: innerHeight }, true, true);
-  const area = Math.max(0, right - left) * Math.max(0, bottom - top);
+  const [wide, tall] = [right > left && !(clippedX && same(left, right)), bottom > top && !(clippedY && same(top, bottom))];
+  const area = wide && tall ? (right - left) * (bottom - top) : 0;
   const ratio = Math.min(1, area / (box.width * box.height));
   return { intersects: area > 0, ratio };
 }
