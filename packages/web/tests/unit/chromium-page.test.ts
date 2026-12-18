@@ -71,6 +71,11 @@ const PAGES: Readonly<Record<string, string>> = {
   // A frame with a frame of its own, which leaves with its document when the outer one loads another.
   '/nests': '<!doctype html><body><iframe id="outer" src="/nested" style="width:300px;height:120px"></iframe></body>',
   '/nested': '<!doctype html><body><p>Nested</p><iframe srcdoc="<p>Deep</p>" style="width:100px;height:40px"></iframe></body>',
+  // An out-of-process frame with one of its own: the inner frame is on the page's site, so off its parent's.
+  '/nests-remote': '<!doctype html><body><iframe src="OTHER_SITE/nested-remote" style="width:300px;height:120px"></iframe></body>',
+  '/nested-remote': `<!doctype html><body><script>
+    document.body.append(Object.assign(document.createElement('iframe'), { src: location.origin.replace('localhost', '127.0.0.1') + '/plain' }));
+  </script></body>`,
   // The button is mounted anew the first time the pointer arrives over it, as a component that renders its hover state does.
   '/remounts': `<!doctype html><body><button id="b" onclick="globalThis.taps += 1">Save</button><script>
     globalThis.taps = 0;
@@ -487,6 +492,19 @@ describe('CdpPage regressions on real Chromium', () => {
       await own.evaluateMainWorld<void>(own.mainFrame, `document.querySelector('#outer').src = '/plain'`);
       await expect.poll(() => own.frames().find((frame) => frame.frameId !== own.mainFrame && frame.url === `${origin}/plain`)?.mainWorldId).toBeDefined();
       expect(own.frames()).toHaveLength(2);
+      const blob = await captureScreenshot(own, {}, call());
+      expect(blob.size).toBeGreaterThan(0);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('captures the next page after one with a frame inside an out-of-process frame', async () => {
+    const own = await tab('/nests-remote');
+    try {
+      await expect.poll(() => own.allSessions()).toHaveLength(3);
+      await own.navigate(`${origin}/plain`, { timeoutMs: 10_000, waitUntil: 'load' });
+      // The inner frame's session ended with the outer one's: a capture that still asked it would be withheld.
       const blob = await captureScreenshot(own, {}, call());
       expect(blob.size).toBeGreaterThan(0);
     } finally {

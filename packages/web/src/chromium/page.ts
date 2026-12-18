@@ -550,7 +550,7 @@ export class CdpPage {
   readonly held: HeldInput;
   private mainFrameId: string;
   private readonly frameStates = new Map<string, FrameState>();
-  private readonly sessions = new Map<string, { readonly session: Session; readonly info: ChildSessionInfo; readonly offs: (() => void)[] }>();
+  private readonly sessions = new Map<string, { readonly session: Session; readonly info: ChildSessionInfo; readonly offs: (() => void)[]; readonly parentId: string | undefined }>();
   private readonly hooks = new Set<ChildSessionHook>();
   private readonly listeners = new Set<() => void>();
   private readonly closeHandlers = new Set<() => void>();
@@ -1833,9 +1833,9 @@ export class CdpPage {
    * (a session runs them in order), then lets a held target run. The hooks
    * of `onChildSession` run before it does.
    */
-  private async setUpSession(session: Session, info: ChildSessionInfo, main: boolean): Promise<void> {
+  private async setUpSession(session: Session, info: ChildSessionInfo, main: boolean, parentId?: string): Promise<void> {
     const offs = this.listen(session);
-    this.sessions.set(session.sessionId, { session, info, offs });
+    this.sessions.set(session.sessionId, { session, info, offs, parentId });
     const { fonts } = await browserInfoFor(this.connection);
     const readerScripts = READER_INIT_SCRIPTS.map((source) => session.send('Page.addScriptToEvaluateOnNewDocument', { source, runImmediately: true }));
     const runImmediately = main && this.runInitScriptsNow;
@@ -2114,7 +2114,7 @@ export class CdpPage {
         // One wait per chooser, the oldest: two waits never share one.
         this.chooserWaits.shift()?.({ session, frameId, mode, backendNodeId });
       }),
-      session.on('Target.attachedToTarget', (event) => void this.childAttached(event)),
+      session.on('Target.attachedToTarget', (event) => void this.childAttached(session.sessionId, event)),
       session.on('Target.detachedFromTarget', ({ sessionId }) => this.childDetached(sessionId)),
     ];
     if (session === this.session) {
@@ -2124,18 +2124,18 @@ export class CdpPage {
   }
 
   /** An out-of-process iframe or a worker attached, held until it is set up. */
-  private async childAttached({ sessionId, targetInfo }: Protocol.Target.AttachedToTargetEvent): Promise<void> {
+  private async childAttached(parentId: string, { sessionId, targetInfo }: Protocol.Target.AttachedToTargetEvent): Promise<void> {
     const child = this.connection.session(sessionId);
     const info: ChildSessionInfo = { targetId: targetInfo.targetId, type: targetInfo.type, url: targetInfo.url };
     if (targetInfo.type !== 'iframe') {
       // A worker has no frames: the hooks and user-agent/locale overrides run before it starts.
       const offs = targetInfo.type === 'worker'
         ? [
-          child.on('Target.attachedToTarget', (event) => void this.childAttached(event)),
+          child.on('Target.attachedToTarget', (event) => void this.childAttached(sessionId, event)),
           child.on('Target.detachedFromTarget', ({ sessionId: detached }) => this.childDetached(detached)),
         ]
         : [];
-      this.sessions.set(sessionId, { session: child, info, offs });
+      this.sessions.set(sessionId, { session: child, info, offs, parentId });
       // A worker has no frame to mark and nothing to report to: it runs whatever its hooks did.
       const setup: Promise<unknown>[] = [this.runHooks(child, info).catch(() => undefined)];
       if (targetInfo.type === 'worker') {
@@ -2149,7 +2149,7 @@ export class CdpPage {
     const existing = this.frameStates.get(targetInfo.targetId);
     this.upsertFrame(targetInfo.targetId, existing?.parentId, child);
     // Nothing waits on an out-of-process iframe's setup to fail with it: the frame is marked instead, and a capture withholds what it shows.
-    await this.setUpSession(child, info, false).catch(() => {
+    await this.setUpSession(child, info, false, parentId).catch(() => {
       this.failedSessions.add(child);
       this.frameChangeCount += 1;
       this.changed();
@@ -2161,6 +2161,8 @@ export class CdpPage {
     const entry = this.sessions.get(sessionId);
     if (entry === undefined) return;
     this.sessions.delete(sessionId);
+    // The browser ends the sessions attached under this one with it, and says so on this session, which no longer speaks.
+    for (const [childId, child] of Array.from(this.sessions)) if (child.parentId === sessionId) this.childDetached(childId);
     for (const off of entry.offs) off();
     for (const frame of Array.from(this.frameStates.values())) if (frame.session === entry.session && this.frameStates.has(frame.frameId)) this.removeFrame(frame.frameId);
     this.dropInflight((request) => request.sessionId === sessionId);
