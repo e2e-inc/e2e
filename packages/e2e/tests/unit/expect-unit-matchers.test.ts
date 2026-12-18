@@ -87,14 +87,19 @@ describe('unordered collection equality', () => {
     }
   });
 
-  it('preserves shared iterator entries and compares a pair of iterator values once', () => {
+  it('preserves shared iterator entries and reads an iterator the same on every comparison', () => {
     const shared = [1, 2].values();
     e2eExpect(new Set([shared, {}])).toEqual(new Set([shared, {}]));
     e2eExpect(new Map<object, number>([[shared, 1], [{}, 2]])).toEqual(new Map<object, number>([[shared, 1], [{}, 2]]));
     vexpect([...shared]).toEqual([1, 2]);
-    // A second comparison of the same pair would see two drained iterators and call them equal.
+    // A second comparison of the same pair must not see two drained iterators and call them equal.
     const key = {};
     e2eExpect(new Map([[key, [1, 2].values()]])).not.toEqual(new Map([[key, [3, 4].values()]]));
+    // Separate iterators are tried against several candidates, so each must read the same on every try.
+    const iterators = (...items: number[]): Set<unknown> => new Set(items.map((item) => [item].values()));
+    e2eExpect(iterators(1, 2, 3)).toEqual(iterators(3, 1, 2));
+    e2eExpect(iterators(1, 2)).not.toEqual(iterators(1, 3));
+    e2eExpect(new Set([{ rows: [1].values() }, { rows: [2].values() }])).toEqual(new Set([{ rows: [2].values() }, { rows: [1].values() }]));
   });
 
   it('can move an earlier match to accommodate a more specific expectation', () => {
