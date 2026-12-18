@@ -802,13 +802,14 @@ await screen.keyboard.dismiss();
   downward drag clear of buttons, fields, and other visible controls.
   Controls missing from the accessibility tree, such as pressable text,
   can still be hit.
-- When it fails, the message names the alternatives: the app's own Done or
-  close control, or pressing Enter on the field.
+- If the keyboard stays up, tap the app's Done or close control, or press
+  Enter on the field if you want to submit it.
 - It does nothing when no keyboard is shown.
 
 | Throws | When |
 | --- | --- |
-| `UNSUPPORTED_CAPABILITY` | There's no safe place to start above the keyboard (inside a scroll view when present), the keyboard is visible but its bounds are unknown, or it stays up after the drags. |
+| `ENGINE_FAILURE` | The keyboard is still moving or the screen capture is incomplete after the downward drag. Poll [`keyboard.isShown()`](#keyboard-isshown) to check again. |
+| `UNSUPPORTED_CAPABILITY` | There's no safe place to start above the keyboard (inside a scroll view when present), the keyboard is visible but its bounds are unknown, it stays up after the drags, or the device can't report its state after the downward drag. |
 
 <a id="iskeyboardshown" />
 #### `keyboard.isShown`

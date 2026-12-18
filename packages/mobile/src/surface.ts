@@ -2585,23 +2585,22 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
           { retryable: false },
         );
       }
-      const interactive = gesture === 'interactive' || from.onRow;
       const { point } = from;
-      if (interactive) {
+      if (gesture === 'interactive' || from.onRow) {
         if (this.options.platform !== 'ios' || !from.inScrollView) break;
         // agent-device clips swipes at the keyboard. A timed pan can follow it halfway down.
         const dy = (top + viewport.height) / 2 - point.y;
         await this.command('keyboard.dismiss', (client) =>
           input.swipe(() => client.interactions.pan({ ...point, dx: 0, dy, durationMs: KEYBOARD_PAN_MS }), KEYBOARD_PAN_MS), signal);
-      } else {
-        const to = gesture === 'horizontal'
-          ? { x: point.x - viewport.width * KEYBOARD_DRAG_RATIO, y: point.y }
-          : { x: point.x, y: point.y - viewport.height * KEYBOARD_DRAG_RATIO };
-        await this.command('keyboard.dismiss', (client) => input.swipe(() => client.interactions.swipe({ from: point, to })), signal);
+        if (await this.keyboardShown(signal, input)) break;
+        return;
       }
+      const to = gesture === 'horizontal'
+        ? { x: point.x - viewport.width * KEYBOARD_DRAG_RATIO, y: point.y }
+        : { x: point.x, y: point.y - viewport.height * KEYBOARD_DRAG_RATIO };
+      await this.command('keyboard.dismiss', (client) => input.swipe(() => client.interactions.swipe({ from: point, to })), signal);
       reading = await this.keyboardReading(signal, input);
       if (reading.shown !== true) return;
-      if (interactive) break;
     }
     throw new EngineError(
       'UNSUPPORTED_CAPABILITY',

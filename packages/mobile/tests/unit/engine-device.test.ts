@@ -633,7 +633,8 @@ describe('context device members', () => {
       expect(h.fake.calls.filter((call) => call.method === 'interactions.swipe')).toHaveLength(1);
     });
 
-    it('fails naming the alternatives when the keyboard stays up after the downward pan', async () => {
+    it('distinguishes a visible keyboard from one that never settles after the downward pan', async () => {
+      autoAdvanceTimers();
       const h = harness();
       await openHandle(h);
       await observed(h, 'Back');
@@ -646,6 +647,10 @@ describe('context device members', () => {
       });
       expect(h.fake.calls.filter((call) => call.method === 'interactions.swipe')).toHaveLength(2);
       expect(h.fake.calls.filter((call) => call.method === 'interactions.pan')).toHaveLength(1);
+
+      const moving = { ...KEYBOARD_UP, keyboard: { kind: 'tree-rejected', derivation: 'docked-tree' } };
+      captures(h, [KEYBOARD_UP, KEYBOARD_UP, KEYBOARD_UP, moving]);
+      await expect(keys.dismiss()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('Read it again') });
     });
 
     it('reads the keyboard off Keyboard or XCUIElementTypeKeyboard elements when the capture carries no keyboard fact', async () => {
