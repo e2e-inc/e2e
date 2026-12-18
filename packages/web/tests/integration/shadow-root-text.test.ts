@@ -1,0 +1,77 @@
+/**
+ * A locator's text, which `toHaveText`, `toContainText`, and `textContent()`
+ * read, includes what an open shadow root renders, as Playwright's text
+ * matching and `filter({ hasText })` do: light children first, then the root.
+ * A closed root stays out of both, and so do a root's style sheet, a light
+ * child no slot takes, and an element the root does not display.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { EngineCall, LocatorExpression } from '@e2e-dev/core/engine';
+import { web } from '../../src/index.ts';
+import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
+import { testPage, appAt, call, openHandle, startWorker, type OpenedHandle, type AnySurface, type AnyWorker } from '../helpers/harness.ts';
+
+const PAGE = `
+  <cart-total data-testid="total"></cart-total>
+  <ul><li data-testid="row">Shipping <shipping-cost></shipping-cost></li></ul>
+  <card-frame data-testid="card"><span>Slotted</span></card-frame>
+  <plain-host data-testid="unslotted"><span>Never shown</span></plain-host>
+  <closed-total data-testid="closed"></closed-total>
+  <script>
+    const attach = (tag, html, mode = 'open') => document.querySelector(tag).attachShadow({ mode }).innerHTML = html;
+    attach('cart-total', '<style>p { margin: 0 }</style><p>Total: <b>$5.00</b></p><p style="display:none">Hidden</p>');
+    attach('shipping-cost', '<b>$4.00</b>');
+    attach('card-frame', '<i>Before </i><slot>Fallback</slot><i> after</i>');
+    attach('plain-host', '<i>Only shadow</i>');
+    attach('closed-total', '<p>Closed total</p>', 'closed');
+  </script>
+`;
+
+function operation(): EngineCall {
+  return call({ timeoutMs: 30_000 });
+}
+
+function byTestId(value: string, hasText?: string): LocatorExpression {
+  const source: LocatorExpression = { kind: 'query', query: { kind: 'testId', value: { kind: 'string', value, exact: true } } };
+  return hasText === undefined ? source : { kind: 'filter', source, hasText: { kind: 'string', value: hasText, exact: false } };
+}
+
+describe('text an open shadow root renders', () => {
+  let app: FixtureApp;
+  const engine = web();
+  let worker: AnyWorker | undefined;
+  let opened: OpenedHandle | undefined;
+  let handle: AnySurface;
+  const op = operation();
+  const texts = (expression: LocatorExpression) =>
+    handle.locate(expression, op).then((nodes) => nodes.map((node) => (node.text ?? '').replace(/\s+/g, ' ').trim()));
+
+  beforeAll(async () => {
+    app = await startFixtureApp();
+    ({ worker } = await startWorker(engine, { app: appAt(undefined, { site: new URL(app.url).hostname }) }));
+    opened = await openHandle(worker);
+    handle = opened.handle;
+    await handle.navigate({ url: `${app.url}/login` }, op);
+    await (await testPage(handle)).setContent(PAGE);
+  });
+
+  afterAll(async () => {
+    await opened?.close();
+    await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
+    await app.close();
+  });
+
+  it('reads a host and an element around one with the root in place, and only what the root renders', async () => {
+    expect(await texts(byTestId('total'))).toEqual(['Total: $5.00']);
+    expect(await texts(byTestId('row'))).toEqual(['Shipping $4.00']);
+    expect(await texts(byTestId('card'))).toEqual(['SlottedBefore after']);
+    expect(await texts(byTestId('unslotted'))).toEqual(['Only shadow']);
+  });
+
+  it('agrees with filter({ hasText }) on an open root and on a closed one', async () => {
+    expect(await texts(byTestId('total', '$5.00'))).toEqual(['Total: $5.00']);
+    expect(await texts(byTestId('closed'))).toEqual(['']);
+    expect(await texts(byTestId('closed', 'Closed total'))).toEqual([]);
+  });
+});

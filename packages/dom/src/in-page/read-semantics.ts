@@ -591,10 +591,43 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return text;
   };
 
-  /** Rendered text as a person sees it: innerText, aria-hidden glyphs included. */
+  /** True when an element or one in its light tree hosts an open shadow root. */
+  const holdsOpenShadow = memoized((el: Element): boolean => {
+    if (el.shadowRoot !== null) return true;
+    for (let child = el.firstElementChild; child !== null; child = child.nextElementSibling) {
+      if (holdsOpenShadow(child)) return true;
+    }
+    return false;
+  });
+
+  /**
+   * Rendered text as a person sees it: innerText, aria-hidden glyphs included.
+   * innerText stops at a shadow root, so an element that holds an open one is
+   * read child by child, its light tree and then the root as Playwright's
+   * text matching orders them, each element with no root below it still by
+   * its innerText. A closed root stays unread, as Playwright leaves it.
+   */
   const textOf = (el: Element): string => {
-    if (el instanceof HTMLElement) return el.innerText;
-    return el.textContent ?? '';
+    if (!(el instanceof HTMLElement)) return el.textContent ?? '';
+    if (!holdsOpenShadow(el)) return el.innerText;
+    const shown = styleOf(el)?.visibility === 'visible';
+    let text = '';
+    const read = (node: Node): void => {
+      // A light child no slot takes is not rendered, and neither is a slot's fallback once it has nodes assigned.
+      if ((node as Partial<Slottable>).assignedSlot === null && el.shadowRoot !== null && node.parentNode === el) return;
+      if (node.nodeType === 3) {
+        if (shown) text += (node as Text).data;
+        return;
+      }
+      if (!(node instanceof HTMLElement) || (node instanceof HTMLSlotElement && node.assignedNodes().length > 0)) return;
+      const style = styleOf(node);
+      // innerText answers with the text content of an element that is not rendered: a shadow root's style sheet.
+      if (style === undefined || style.display === 'none') return;
+      text += isInlineLevel(style) ? textOf(node) : `\n${textOf(node)}\n`;
+    };
+    el.childNodes.forEach(read);
+    el.shadowRoot?.childNodes.forEach(read);
+    return text;
   };
 
   /**
