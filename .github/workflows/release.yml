@@ -48,6 +48,11 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
     steps:
+      - name: Require main for nightly runs
+        if: ${{ github.event_name != 'push' && github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error::nightly releases only run on refs/heads/main (got $GITHUB_REF)"
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ github.event_name != 'push' }}
         with:

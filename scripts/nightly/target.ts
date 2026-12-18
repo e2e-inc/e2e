@@ -26,6 +26,7 @@ const PUBLISH_STEP_RE = /^Publish ([0-9a-f]{40}) to the nightly tag$/;
 const HEAD_WAIT_MS = 15 * 60_000;
 const POLL_INTERVAL_MS = 30_000;
 const MAX_COMMITS = 100;
+const RUNS_PER_PAGE = 100;
 
 export interface SpecRun {
   id: number;
@@ -39,6 +40,7 @@ export interface ReleaseRun {
   event: string;
   head_sha: string;
   created_at: string;
+  updated_at: string;
 }
 
 export interface RunJob {
@@ -136,28 +138,81 @@ function mainCommits(limit: number): string[] {
   return raw.split('\n').map((line) => line.trim()).filter(Boolean);
 }
 
-/** Finds the commit SHA published by the newest successful nightly run on `main`. */
-async function findLastShippedSha(): Promise<string | undefined> {
+type NightlyEvent = 'schedule' | 'workflow_dispatch';
+
+/**
+ * Finds the commit SHA published by the newest successful nightly run on `main`,
+ * paginating past skipped runs and ordering by `updated_at` so a retried run
+ * that published later wins over an earlier attempt.
+ */
+export async function findLastShippedSha(
+  fetchRunPage: (event: NightlyEvent, page: number) => Promise<readonly ReleaseRun[]>,
+  fetchJobs: (runId: number) => Promise<readonly RunJob[]>,
+  pageSize = RUNS_PER_PAGE,
+): Promise<string | undefined> {
+  const streams: Record<NightlyEvent, { page: number; done: boolean; oldest: string }> = {
+    schedule: { page: 0, done: false, oldest: '\uffff' },
+    workflow_dispatch: { page: 0, done: false, oldest: '\uffff' },
+  };
+  const pending: ReleaseRun[] = [];
+
+  const loadNext = async (event: NightlyEvent): Promise<void> => {
+    const stream = streams[event];
+    stream.page += 1;
+    const batch = await fetchRunPage(event, stream.page);
+    pending.push(...batch);
+    if (batch.length < pageSize) {
+      stream.done = true;
+    } else {
+      for (const run of batch) {
+        if (run.updated_at < stream.oldest) stream.oldest = run.updated_at;
+      }
+    }
+  };
+
   // Query nightly events separately so high-volume push runs on main cannot
   // push the last nightly past a single page of workflow runs.
-  const [scheduled, dispatched] = await Promise.all([
-    rest('/actions/workflows/release.yml/runs?branch=main&status=success&event=schedule&per_page=20') as Promise<{
-      workflow_runs: ReleaseRun[];
-    }>,
-    rest('/actions/workflows/release.yml/runs?branch=main&status=success&event=workflow_dispatch&per_page=20') as Promise<{
-      workflow_runs: ReleaseRun[];
-    }>,
-  ]);
-  const runs = [...scheduled.workflow_runs, ...dispatched.workflow_runs].toSorted((a, b) =>
-    b.created_at.localeCompare(a.created_at),
-  );
+  await Promise.all([loadNext('schedule'), loadNext('workflow_dispatch')]);
 
-  for (const run of runs) {
-    const { jobs } = (await rest(`/actions/runs/${run.id}/jobs?per_page=30`)) as { jobs: RunJob[] };
-    const sha = publishedShaFromJobs(jobs, run.head_sha);
+  for (;;) {
+    pending.sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+    const next = pending[0];
+    if (next === undefined) {
+      const more = (['schedule', 'workflow_dispatch'] as const).filter((ev) => !streams[ev].done);
+      if (more.length === 0) return undefined;
+      await Promise.all(more.map(loadNext));
+      continue;
+    }
+
+    // If another stream still has unread pages whose timestamps can exceed
+    // `next.updated_at`, load them before inspecting `next`.
+    const ahead = (['schedule', 'workflow_dispatch'] as const).filter(
+      (ev) => !streams[ev].done && streams[ev].oldest >= next.updated_at,
+    );
+    if (ahead.length > 0) {
+      await Promise.all(ahead.map(loadNext));
+      continue;
+    }
+
+    pending.shift();
+    const jobs = await fetchJobs(next.id);
+    const sha = publishedShaFromJobs(jobs, next.head_sha);
     if (sha !== undefined) return sha;
   }
-  return undefined;
+}
+
+/** Fetches one page of successful `release.yml` runs on `main` for `event`. */
+async function fetchReleaseRunPage(event: NightlyEvent, page: number): Promise<ReleaseRun[]> {
+  const { workflow_runs } = (await rest(
+    `/actions/workflows/release.yml/runs?branch=main&status=success&event=${event}&per_page=${RUNS_PER_PAGE}&page=${page}`,
+  )) as { workflow_runs: ReleaseRun[] };
+  return workflow_runs;
+}
+
+/** Fetches the jobs for one workflow run. */
+async function fetchRunJobs(runId: number): Promise<RunJob[]> {
+  const { jobs } = (await rest(`/actions/runs/${runId}/jobs?per_page=30`)) as { jobs: RunJob[] };
+  return jobs;
 }
 
 /** Fetches the latest `spec.yml` push runs on `main`. */
@@ -195,7 +250,7 @@ if (import.meta.main) {
 
   const commits = mainCommits(MAX_COMMITS);
   const head = commits[0];
-  const lastShippedSha = await findLastShippedSha();
+  const lastShippedSha = await findLastShippedSha(fetchReleaseRunPage, fetchRunJobs);
 
   if (event === 'schedule' && head !== undefined && head === lastShippedSha) {
     const reason = `main is still at ${head}, already shipped as nightly`;

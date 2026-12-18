@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { publishedShaFromJobs, selectNightlyTarget, type RunJob, type SpecRun } from './target.ts';
+import {
+  findLastShippedSha,
+  publishedShaFromJobs,
+  selectNightlyTarget,
+  type ReleaseRun,
+  type RunJob,
+  type SpecRun,
+} from './target.ts';
 
 const SHA_1 = '1'.repeat(40);
 const SHA_2 = '2'.repeat(40);
@@ -98,7 +105,39 @@ test('publishedShaFromJobs reads the shipped SHA from the nightly publish step a
   assert.equal(publishedShaFromJobs(legacy, SHA_3), SHA_3);
 });
 
-test('release.yml records the resolved nightly SHA in the publish step name', () => {
+test('findLastShippedSha paginates past skipped runs and prefers the latest updated_at publication', async () => {
+  const scheduledPages: Record<number, ReleaseRun[]> = {
+    1: [
+      { id: 10, event: 'schedule', head_sha: SHA_3, created_at: '2026-12-18T03:00:00Z', updated_at: '2026-12-18T03:01:00Z' },
+      { id: 9, event: 'schedule', head_sha: SHA_3, created_at: '2026-12-17T03:00:00Z', updated_at: '2026-12-17T03:01:00Z' },
+    ],
+    2: [
+      // Created earlier than run 20, but retried and published later.
+      { id: 8, event: 'schedule', head_sha: SHA_3, created_at: '2026-12-14T03:00:00Z', updated_at: '2026-12-16T12:00:00Z' },
+    ],
+  };
+  const dispatchedPages: Record<number, ReleaseRun[]> = {
+    1: [
+      { id: 20, event: 'workflow_dispatch', head_sha: SHA_1, created_at: '2026-12-15T10:00:00Z', updated_at: '2026-12-15T10:05:00Z' },
+    ],
+  };
+  const jobsByRun: Record<number, RunJob[]> = {
+    10: [{ name: 'nightly', conclusion: 'skipped', steps: [] }],
+    9: [{ name: 'nightly', conclusion: 'skipped', steps: [] }],
+    8: [{ name: 'nightly', conclusion: 'success', steps: [{ name: `Publish ${SHA_2} to the nightly tag`, conclusion: 'success' }] }],
+    20: [{ name: 'nightly', conclusion: 'success', steps: [{ name: `Publish ${SHA_1} to the nightly tag`, conclusion: 'success' }] }],
+  };
+
+  const sha = await findLastShippedSha(
+    async (event, page) => (event === 'schedule' ? scheduledPages[page] : dispatchedPages[page]) ?? [],
+    async (runId) => jobsByRun[runId] ?? [],
+    2,
+  );
+  assert.equal(sha, SHA_2);
+});
+
+test('release.yml guards nightly runs to main and records the resolved SHA in the publish step name', () => {
   const workflow = readFileSync(new URL('../../.github/workflows/release.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /if: \$\{\{ github\.event_name != 'push' && github\.ref != 'refs\/heads\/main' \}\}/);
   assert.match(workflow, /name: Publish \$\{\{ needs\.nightly-due\.outputs\.sha \}\} to the nightly tag/);
 });
