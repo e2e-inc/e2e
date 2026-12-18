@@ -122,7 +122,12 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
   const before = sourceWindow(reference, durationMs, route);
   const after = sourceWindow(candidate, durationMs, route);
   const { ffmpeg, ffprobe } = await comparisonTools();
-  const [left, right] = await Promise.all([inspect(before, ffprobe, signal), inspect(after, ffprobe, signal)]);
+  const probes = new AbortController();
+  const probeSignal = signal ? AbortSignal.any([signal, probes.signal]) : probes.signal;
+  const [left, right] = await Promise.all([inspect(before, ffprobe, probeSignal), inspect(after, ffprobe, probeSignal)]).catch((error: unknown) => {
+    probes.abort();
+    throw error;
+  });
   if (left.width !== right.width || left.height !== right.height) throw new Error('Video comparison requires equal recording dimensions.');
   const count = durationMs / 40;
   // Keep the frame visible at the start. Rounding up prevents a later frame from appearing early.

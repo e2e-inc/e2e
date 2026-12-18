@@ -1,7 +1,6 @@
 /** Native review is shared by the experimental comparison and the one-shot video matcher. */
 import { createHash, randomUUID } from 'node:crypto';
 import { asSdkLanguageModel, loadAiSdkIfInstalled } from '@e2e-dev/core/lib/agent/ai-sdk';
-import { requireOutsideRead } from '@e2e-dev/core/lib/run/operation-scope';
 import type { ModelInstance } from '@e2e-dev/core/lib/types';
 import type { FilesV4 } from '@ai-sdk/provider';
 import { z } from 'zod';
@@ -50,9 +49,7 @@ function isFileStore(value: unknown): value is FilesV4 & Required<Pick<FilesV4, 
 
 /** Require native reading and explicit consent before either recording is decoded. */
 export async function reviewVideo(candidate: VideoWindow, options: VideoAssertionOptions, signal?: AbortSignal): Promise<NativeVideoComparison> {
-  requireOutsideRead('Native video review cannot run inside toPass or expect.poll. Run the review once after the retry.');
   const { reference, durationMs, native, pixels } = options;
-  if (!native) throw new Error('compareVideos requires native review options when native is set.');
   if (pixels !== undefined) throw new Error('Cannot combine native and pixels. Use pixels separately for local comparison.');
   const { provider, model, prompt } = native;
   if (native.allowUnredactedUpload !== true || typeof prompt !== 'string' || !prompt.trim() || typeof model !== 'string' || !model.trim()) {

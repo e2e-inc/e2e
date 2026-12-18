@@ -147,6 +147,29 @@ it.each(['toPass', 'negated', 'poll', 'nested', 'compare'] as const)('refuses na
   expect(requests).toEqual([]);
 });
 
+it('rejects a negated retry before reading or validating native review options', async () => {
+  const { native, requests } = fixture();
+  const valid = { reference: side, durationMs: 200, native };
+  const unexpected = vi.fn(() => { throw new Error('read invalid input'); });
+  const checks = [
+    // @ts-expect-error JavaScript callers can pass an unsupported option
+    () => checkVideo(side).toHaveVideo({ ...valid, timeout: 500 }),
+    // @ts-expect-error a missing recording is invalid even inside a retry
+    () => checkVideo(side).toHaveVideo({ ...valid, reference: undefined }),
+    () => checkVideo(side).toHaveVideo({ ...valid, get native() { return unexpected(); } }),
+    () => compareVideos({ ...valid, get candidate() { return unexpected(); } }),
+    () => compareVideos({ ...pair, get native() { return unexpected(); } }),
+  ];
+  for (const check of checks) {
+    await expect(checkVideo(check).not.toPass({ timeout: 500 })).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: expect.stringContaining('toPass or expect.poll'),
+    });
+  }
+  expect(unexpected).not.toHaveBeenCalled();
+  expect(preparePair).not.toHaveBeenCalled();
+  expect(requests).toEqual([]);
+});
+
 it('keeps local comparisons and ordinary failed reads retryable', async () => {
   let attempts = 0;
   const compareLocal = async () => {
@@ -505,6 +528,8 @@ it('rejects malformed comparison options without contacting the provider', async
   await expect(compareVideos(pair)).rejects.toThrow('requires either native or pixels');
   // @ts-expect-error null cannot enable review
   await expect(compareVideos({ ...pair, native: null })).rejects.toThrow('compareVideos requires native review options');
+  // @ts-expect-error an explicit native request cannot silently turn into a pixel comparison
+  await expect(compareVideos({ ...pair, native: undefined, pixels })).rejects.toThrow('compareVideos requires native review options');
   for (const invalid of [{ ...native, model: 63 }, { ...native, prompt: null }]) {
     // @ts-expect-error a model and a prompt must both be strings
     await expect(compareVideos({ ...pair, native: invalid })).rejects.toThrow('model, prompt');

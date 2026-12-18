@@ -465,9 +465,9 @@ as separate `{ videos, startMs }` objects. Use the original array from each
 `startMs`. See
 [recording limits and setup](/reference/screen#comparevideos-experimental).
 
-Enable uploads only on synthetic recordings in a fresh process. The provider
-receives both unmasked windows and your prompt, and the call may incur
-charges. See
+Run synthetic video tests in a separate `e2e run` invocation without app
+secrets. The provider receives both unmasked windows and your prompt, and
+the call may incur charges. See
 [what leaves your machine](/reference/security#outbound-connections).
 
 ```ts
@@ -486,9 +486,10 @@ await expect(candidate).toHaveVideo({
 });
 ```
 
-Call `toHaveVideo` outside `toPass` and `expect.poll` callbacks. Retries can
-repeat uploads and charges. `toHaveVideo` throws `INVALID_ARGUMENT` inside
-either callback before uploading.
+Call `toHaveVideo` outside `toPass` and `expect.poll` callbacks. Calling
+`toHaveVideo` inside either callback causes `INVALID_ARGUMENT` before upload.
+Retrying the entire test can repeat the upload and charge. Set `--retries 0`
+to prevent that.
 
 The matcher runs one native review. An `ok` result passes, and a `defect`
 result fails with the time range relative to the selected window. Under

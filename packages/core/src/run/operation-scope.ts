@@ -26,8 +26,9 @@ export function readSignal(): AbortSignal | undefined {
 const forbiddenRead = Symbol.for('e2e.forbiddenRead.v1');
 
 /** A retry may repeat a side effect or turn its failure into a successful negation. */
-export function requireOutsideRead(message: string): void {
+export function requireOutsideRead(operation: string): void {
   if (readSignal() === undefined) return;
+  const message = `${operation} cannot run inside toPass or expect.poll. Run it once after the retry.`;
   throw Object.assign(new TestError('INVALID_ARGUMENT', message), { [forbiddenRead]: true });
 }
 

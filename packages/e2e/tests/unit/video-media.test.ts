@@ -49,9 +49,10 @@ afterEach(() => {
 it.each([ffprobe, ffmpeg])('cancels %s when the video assertion ends', async tool => {
   const controller = new AbortController();
   execute.mockImplementation((program, _args, options, done) => {
-    expect(options.signal).toBe(controller.signal);
+    expect(options.signal.aborted).toBe(false);
     if (program === tool) {
       controller.abort();
+      expect(options.signal.reason).toBe(controller.signal.reason);
       done(new Error('private tool details'));
     } else {
       done(null, probe());
@@ -61,6 +62,23 @@ it.each([ffprobe, ffmpeg])('cancels %s when the video assertion ends', async too
 
   await expect(preparePair(reference, candidate, 200, true, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
   expect(execute.mock.calls.at(-1)?.[0]).toBe(tool);
+});
+
+it.each([0, 1])('stops the other probe when input %i fails and preserves the first error', async failed => {
+  const stopped = vi.fn();
+  let index = 0;
+  execute.mockImplementation((_program, _args, options, done) => {
+    if (index++ === failed) queueMicrotask(() => done(null, Buffer.from('invalid metadata')));
+    else options.signal?.addEventListener('abort', () => {
+      stopped();
+      done(new Error('cancelled'));
+    }, { once: true });
+    return {};
+  });
+
+  await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('ffprobe returned invalid JSON');
+  expect(stopped).toHaveBeenCalledOnce();
+  expect(execute.mock.calls.map(([program]) => program)).toEqual([ffprobe, ffprobe]);
 });
 
 it('never starts a media tool if the phase ends during file checks', async () => {

@@ -1,5 +1,6 @@
 /** Experimental, opt-in comparison of two manually recorded actions. */
 import { isAbsolute } from 'node:path';
+import { requireOutsideRead } from '@e2e-dev/core/lib/run/operation-scope';
 import { comparePixels, preparePair, type VideoWindow } from './video-media.ts';
 import { reviewVideo, type NativeVideoComparison, type VideoAssertionOptions } from './video-review.ts';
 
@@ -24,7 +25,11 @@ export type VideoComparison =
 
 /** A local pixel difference cannot evaluate a native prompt. Require callers to choose one. */
 export async function compareVideos(options: VideoComparisonOptions): Promise<VideoComparison> {
-  if (options.native !== undefined) return reviewVideo(options.candidate, options);
+  if ('native' in options) {
+    requireOutsideRead('Native video review');
+    if (!options.native) throw new Error('compareVideos requires native review options when native is set.');
+    return reviewVideo(options.candidate, options);
+  }
   const { reference, candidate, durationMs, pixels } = options;
   if (!pixels) throw new Error('compareVideos requires either native or pixels.');
   const { binary, mode } = pixels;

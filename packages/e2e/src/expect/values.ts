@@ -2,6 +2,7 @@
 
 import { types } from 'node:util';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
+import { requireOutsideRead } from '@e2e-dev/core/lib/run/operation-scope';
 import { currentAttempt } from './attempt.ts';
 import { errorMessage, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
@@ -63,6 +64,8 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
   toHaveVideo(this: ValueExpectationImpl<VideoWindow>, options: VideoAssertionOptions): Promise<void> {
     const label = `expect(...).${this.negated ? 'not.' : ''}toHaveVideo()`;
     return track(label, async (trackSignal) => {
+      // A validation error would otherwise satisfy a negated retry without reviewing the video.
+      requireOutsideRead(label);
       const signal = anySignal([trackSignal, (currentAttempt() ?? runningSuiteHook())?.budget.signal]);
       rejectUnknownOptions(label, options, ['reference', 'durationMs', 'native']);
       if (!options?.native) throw new TestError('INVALID_ARGUMENT', `${label} requires native video review.`);
