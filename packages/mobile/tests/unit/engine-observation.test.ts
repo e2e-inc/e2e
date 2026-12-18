@@ -64,6 +64,10 @@ describe('observation', () => {
     await openHandle(h);
     h.fake.respond('apps.open', () => ({ appName: 'Example', appBundleId: 'com.example.pr' }));
     await h.handle.openApp!(undefined, operation());
+    // An app whose bundle id is the target's display name is still another app.
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: 'Other', appBundleId: 'Example' }));
+    expect((await h.handle.observe!({}, operation())).location).toBe('Example / General');
+
     h.fake.respond('apps.open', () => ({ appName: 'Example', appBundleId: 'com.example.store' }));
     await h.handle.openApp!({ app: 'com.example.store' }, operation());
 

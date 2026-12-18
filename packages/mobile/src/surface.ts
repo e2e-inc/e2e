@@ -2057,7 +2057,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const named = squash(identity.replaceAll(':', ' '));
     // An identity of colons alone names nothing; the app keeps its own id.
     if (named === '') return foreground;
-    if (canonical(foreground) === (this.handle?.pinnedId ?? canonical(pinned))) return named;
+    const pinnedId = this.handle?.pinnedId ?? canonical(pinned);
+    // A reported bundle id is already an id: read through the aliases, another app whose id is the target's display name would pass.
+    const isPinned = raw.appBundleId === undefined ? canonical(foreground) === pinnedId : raw.appBundleId === pinnedId;
+    if (isPinned) return named;
     // Another app whose own id is the declared identity (the store build next to a `.pr123` flavor) must not read as the target.
     return squash(foreground) === named ? `${foreground} (another app)` : foreground;
   }
