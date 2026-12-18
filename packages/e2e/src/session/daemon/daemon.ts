@@ -8,11 +8,15 @@
 import { timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
-import { classifyError, ConfigurationError, errorMessage, exitCodeForCategory } from '@e2e-dev/core/lib/internal/errors';
+import { CATEGORY_BY_CODE } from '@e2e-dev/core/lib/agent/error';
+import { ENGINE_ERROR_CODES } from '@e2e-dev/core/lib/engine/contract';
+import { classifyError, ConfigurationError, errorMessage, exitCodeForCategory, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { processSecrets, redactError } from '@e2e-dev/core/lib/run/secrecy';
+import { shellQuote } from '../../cli/session-args.ts';
 import { claimSocket, isSocketListening, parseLine, readSocketLines } from '../../internal/local-socket.ts';
 import { onBun } from '../../internal/runtime.ts';
+import { managedProcessPids, onManagedProcessesChanged } from '../../run/managed-process.ts';
 import { SESSION_BOUNDS } from '../../session-tools/bounds.ts';
 import { errorResult, redactJsonValue } from '../../session-tools/tools.ts';
 import { liveSessionEvent } from '../../telemetry/events.ts';
@@ -37,8 +41,84 @@ const PRE_AUTH_MAX_BYTES = 8 * 1024;
 const POST_AUTH_MAX_BYTES = 64 * 1024 * 1024;
 /** Maximum simultaneous unauthenticated sockets allowed at once. */
 const MAX_UNAUTH_CONNECTIONS = 32;
-/** Shape of standard runner error codes (preserved through secret redaction). */
-const RUNNER_ERROR_CODE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$/;
+/**
+ * Explicit allowlist of runner-owned error codes preserved through reply
+ * redaction (even when a secret happens to match a word like `"failed"`).
+ * Any unknown/custom code from an engine or user tool is redacted normally.
+ */
+const KNOWN_RUNNER_ERROR_CODES: ReadonlySet<string> = new Set([
+  ...ENGINE_ERROR_CODES,
+  ...Object.keys(CATEGORY_BY_CODE),
+  'APP_ALREADY_RUNNING',
+  'APP_ERROR',
+  'APP_URL_REQUIRED',
+  'ARTIFACT_WRITE_FAILED',
+  'BROWSER_INSTALL_FAILED',
+  'CLEANUP_TIMEOUT',
+  'COLLECTION_ERROR',
+  'CONFIG_AMBIGUOUS',
+  'CONFIG_IN_USE',
+  'CONFIG_LOAD_FAILED',
+  'CONFIG_NOT_DETERMINISTIC',
+  'CONFIG_NOT_FOUND',
+  'ELECTRON_INSTALL_FAILED',
+  'ENGINE_FAILURE',
+  'ENGINE_IN_USE',
+  'ENGINE_NOT_INSTALLED',
+  'ERROR',
+  'EVALUATE_FAILED',
+  'HOOK_FAILED',
+  'IMAGE_CODEC_UNAVAILABLE',
+  'INTERRUPTED',
+  'INVALID_APP_URL',
+  'INVALID_ARGUMENT',
+  'INVALID_CHANGED_SINCE',
+  'INVALID_CONFIG',
+  'INVALID_GLOB',
+  'INVALID_LOCATOR',
+  'INVALID_SERVICE_VALUE',
+  'LAUNCH_TIMEOUT',
+  'NO_LAST_RUN',
+  'NO_SESSION',
+  'NO_TESTS',
+  'NODE_UNSUPPORTED',
+  'ONLY_IN_CI',
+  'PAUSE_UNAVAILABLE',
+  'REPORT_WRITE_FAILED',
+  'RUN_TIMEOUT',
+  'RUNNER_BUSY',
+  'RUNNER_NOT_INSTALLED',
+  'SERVICE_START_FAILED',
+  'SERVICE_STOP_FAILED',
+  'SESSION_CONTRACT',
+  'SESSION_DAEMON_FAILED',
+  'SESSION_DAEMON_MISMATCH',
+  'SESSION_DAEMON_PROTOCOL',
+  'SESSION_EXPIRED',
+  'SESSION_INVALID',
+  'SESSION_KEY_INVALID',
+  'SESSION_MISMATCH',
+  'SESSION_OPEN',
+  'SESSION_REQUIRED',
+  'SESSION_TEST_UNSUPPORTED',
+  'SESSION_UNAVAILABLE',
+  'SINCE_LAST_RUN_UNAVAILABLE',
+  'STEP_NOT_AWAITED',
+  'TARGET_REQUIRED',
+  'TEST_AMBIGUOUS',
+  'TEST_TIMEOUT',
+  'TYPESCRIPT_COMPILER_UNAVAILABLE',
+  'UNEXPECTED_PASS',
+  'UNHANDLED_REJECTION',
+  'UNKNOWN_TARGET',
+  'UNKNOWN_TOOL',
+  'UNSUPPORTED_CAPABILITY',
+  'WORKER_CRASH',
+  'WORKER_ENTRY_MISSING',
+  'WORKER_EXIT',
+  'WORKER_INIT_FAILED',
+  'WORKER_PROTOCOL',
+]);
 
 export interface ServeSessionOptions {
   readonly cwd: string;
@@ -118,7 +198,7 @@ function skipProtocolField(key: string, parent: Record<string, unknown>): boolea
   if (PROTOCOL_KEYS.has(key)) return true;
   if (key === 'data' && parent['type'] === 'image') return true;
   if (key === 'outputDir' && parent['type'] === 'called') return true;
-  if ((key === 'code' || key === 'errorCode') && typeof parent[key] === 'string' && RUNNER_ERROR_CODE.test(parent[key])) {
+  if ((key === 'code' || key === 'errorCode') && typeof parent[key] === 'string' && KNOWN_RUNNER_ERROR_CODES.has(parent[key])) {
     return true;
   }
   return false;
@@ -170,6 +250,9 @@ interface DaemonState {
   readonly host: SessionHost;
   readonly options: ServeSessionOptions;
   readonly output: SessionOutput;
+  readonly loadedConfigs: ReadonlySet<string>;
+  readonly readProjectOptOut: (telemetry: Telemetry) => Promise<boolean>;
+  readonly publishMeta: () => void;
   readonly updateMeta: () => void;
 }
 
@@ -182,7 +265,22 @@ async function dispatchDaemonRequest(
   switch (request.type) {
     case 'open': {
       const opened = await state.host.open(request.options, signal);
-      state.updateMeta();
+      // On an attach-only open before any config loaded, resolve the project's telemetry opt-out before replying so the foreground CLI honors it.
+      if (request.options.attach !== undefined && state.options.telemetry !== undefined && state.loadedConfigs.size === 0) {
+        await state.readProjectOptOut(state.options.telemetry);
+      }
+      try {
+        state.publishMeta();
+      } catch (cause) {
+        await state.host.close('metadata write failed', opened.id).catch(() => undefined);
+        state.updateMeta();
+        throw new InfrastructureError(
+          'SESSION_DAEMON_FAILED',
+          `failed to publish session metadata for ${opened.id}: ${errorMessage(cause)}`,
+          { cause },
+        );
+      }
+      const telemetryDisabled = state.options.telemetry?.projectDisabled === true || opened.telemetryDisabled === true;
       return {
         type: 'opened',
         requestId: request.requestId,
@@ -192,7 +290,7 @@ async function dispatchDaemonRequest(
         ...(opened.engine === undefined ? {} : { engine: opened.engine }),
         headed: opened.headed,
         ...(opened.outputDir === undefined ? {} : { outputDir: opened.outputDir }),
-        ...(state.options.telemetry?.disabledBy === 'config' ? { telemetryDisabled: true as const } : {}),
+        ...(telemetryDisabled ? { telemetryDisabled: true as const } : {}),
         text: opened.text,
       };
     }
@@ -290,25 +388,47 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
   };
 
   let projectTelemetry: Promise<boolean> | undefined;
+  let projectOptOutCheck: Promise<boolean> | undefined;
   const readTelemetryOnce = (telemetry: Telemetry): Promise<boolean> =>
     (projectTelemetry ??= readProjectTelemetry({ cwd: options.cwd, config: options.configPath, loaded: guard.loadedConfigs }, output, telemetry));
+  const readProjectOptOut = (telemetry: Telemetry): Promise<boolean> =>
+    (projectOptOutCheck ??= readProjectTelemetry(
+      { cwd: options.cwd, config: options.configPath, loaded: guard.loadedConfigs },
+      output,
+      telemetry,
+      { checkProjectOptOut: true },
+    ));
 
   // Resolved here so the metadata names the limit the host enforces, and `open` can refuse a conflicting --max-sessions.
   const maxSessions = onBun ? 1 : (options.maxSessions ?? SESSION_BOUNDS.default);
 
-  const buildMeta = (): DaemonMeta => ({
-    id: address.id,
-    pid: process.pid,
-    version: options.version,
-    socket: socketPath,
-    token,
-    cwd: options.cwd,
-    scope: options.scope,
-    log: logPath,
-    startedAt,
-    maxSessions,
-    sessions: host.list().map((s) => s.id),
-  });
+  const buildMeta = (): DaemonMeta => {
+    const childPids = managedProcessPids();
+    return {
+      id: address.id,
+      pid: process.pid,
+      version: options.version,
+      socket: socketPath,
+      token,
+      cwd: options.cwd,
+      scope: options.scope,
+      log: logPath,
+      startedAt,
+      maxSessions,
+      sessions: host.list().map((s) => s.id),
+      ...(childPids.length > 0 ? { childPids } : {}),
+    };
+  };
+
+  /** Publishes current metadata, retrying once on transient failure. Throws if publication still fails. */
+  const publishMeta = (): void => {
+    if (stopping || !socketClaimed) return;
+    try {
+      writeDaemonMeta(address.meta, buildMeta());
+    } catch {
+      writeDaemonMeta(address.meta, buildMeta());
+    }
+  };
 
   const updateMeta = (): void => {
     if (stopping || !socketClaimed) return;
@@ -318,6 +438,8 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
       output.log(`e2e session: [warning] failed to update metadata: ${errorMessage(cause)}`);
     }
   };
+
+  const stopTrackingManagedProcesses = onManagedProcessesChanged(updateMeta);
 
   /** Removes this daemon's metadata only if it still owns the scope record. */
   const releaseOwnedMeta = (): void => {
@@ -365,7 +487,15 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
     },
   });
 
-  const state: DaemonState = { host, options, output, updateMeta };
+  const state: DaemonState = {
+    host,
+    options,
+    output,
+    loadedConfigs: guard.loadedConfigs,
+    readProjectOptOut,
+    publishMeta,
+    updateMeta,
+  };
 
   const startupTimer = setTimeout(() => {
     if (!everOpened && !host.hasAny && inFlightRequests === 0) {
@@ -377,13 +507,13 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
   const onAbortSignal = (): void => requestStop('signal received');
   options.signal?.addEventListener('abort', onAbortSignal, { once: true });
 
-  const telemetryDisabled = (): boolean => options.telemetry?.disabledBy === 'config';
+  const telemetryDisabled = (): boolean => options.telemetry?.projectDisabled === true;
 
   const versionMismatchError = (clientVersion: string, requestId?: string): Extract<DaemonReply, { type: 'error' }> =>
     errorReply(
       new ConfigurationError(
         'SESSION_DAEMON_MISMATCH',
-        `running session daemon is e2e ${options.version}, while this CLI is ${clientVersion}; run e2e session close --all${options.configPath === undefined ? '' : ` --config ${options.configPath}`} before opening or driving sessions`,
+        `running session daemon is e2e ${options.version}, while this CLI is ${clientVersion}; run e2e session close --all${options.configPath === undefined ? '' : ` --config ${shellQuote(options.configPath)}`} before opening or driving sessions`,
       ),
       requestId,
       telemetryDisabled(),
@@ -605,6 +735,7 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
     return exitCodeForCategory(error.category);
   } finally {
     clearTimeout(startupTimer);
+    stopTrackingManagedProcesses();
     options.signal?.removeEventListener('abort', onAbortSignal);
     const restore = options.keepProcessGuards !== true;
     if (restore) guard.dispose();

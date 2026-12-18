@@ -151,6 +151,8 @@ export interface SessionHostOptions {
   readonly loadEngineConfig: (session: EngineSession) => Promise<ResolvedRunConfig>;
   /** Holds what the process prints while `load` evaluates a config and registers its secrets; by default nothing is held. */
   readonly withholdOutput?: (<T>(load: () => Promise<T>) => Promise<T>) | undefined;
+  /** Tracks background command draining so stream redaction does not flush prematurely while cancelled work writes. */
+  readonly trackWork?: ((work: Promise<unknown>) => void) | undefined;
   readonly env: NodeJS.ProcessEnv;
   /** Whether a session shows its UI when `open_session` does not say, from `--headed`. */
   readonly headed: boolean;
@@ -184,7 +186,7 @@ export class SessionHost {
 
   constructor(private readonly options: SessionHostOptions) {
     this.hints = sessionHints(options.gateway ?? 'mcp');
-    this.sessions = new SessionRegistry(this.maxSessions, this.hints.gateway);
+    this.sessions = new SessionRegistry(this.maxSessions, this.hints.gateway, this.options.onSessionsChanged);
   }
 
   get isOpen(): boolean {
@@ -247,11 +249,11 @@ export class SessionHost {
     let opening: Promise<OpenSessionResult>;
     try {
       validateOpenSessionOptions(options, this.hints);
-      opening = this.sessions.admit<OpenSessionResult>(async (id) => {
+      opening = this.sessions.admit<OpenSessionResult>(async (id, openSignal) => {
+        const combinedSignal = signal === undefined ? openSignal : AbortSignal.any([openSignal, signal]);
         const opened = attach === undefined
-          ? await this.openSession(id, options, headed, telemetryAllowed, usage, signal)
-          : await this.openAttachment(id, attach, options.cwd, telemetryAllowed, usage, signal);
-        this.options.onSessionsChanged?.();
+          ? await this.openSession(id, options, headed, telemetryAllowed, usage, combinedSignal)
+          : await this.openAttachment(id, attach, options.cwd, telemetryAllowed, usage, combinedSignal);
         return opened;
       });
     } catch (cause) {
@@ -502,7 +504,15 @@ export class SessionHost {
       observation,
     ].join('\n');
 
-    return { id, target, platform, engine, headed, text };
+    return {
+      id,
+      target,
+      platform,
+      engine,
+      headed,
+      ...(telemetryEnabled === false ? { telemetryDisabled: true } : {}),
+      text,
+    };
   }
 
   private async openSession(
@@ -591,7 +601,13 @@ export class SessionHost {
         }
       }
       const ran = await owner.test?.run();
-      commands = openInteractiveSession(attempt.agentRuntime, sessionSecretParams(config), ttlMs, this.hints.reopenHint);
+      commands = openInteractiveSession(
+        attempt.agentRuntime,
+        sessionSecretParams(config),
+        ttlMs,
+        this.hints.reopenHint,
+        this.options.trackWork,
+      );
       const screen = sessionScreen();
       const recorder = this.recorder(id, config, attempt);
       const catalog = createSessionCatalog({
@@ -610,7 +626,14 @@ export class SessionHost {
         hasAgent: config.agent.model !== undefined || config.agent.executor !== undefined,
         locator: LocatorEngine.create({
           session: attempt.session,
-          budget: attempt.budget,
+          budget: {
+            get signal() {
+              return commands!.activeSignal();
+            },
+            get deadline() {
+              return attempt.budget.deadline;
+            },
+          },
           runId: attempt.runId,
           attemptId: attempt.attemptId,
           actionTimeout: config.actionTimeout,
@@ -671,6 +694,7 @@ export class SessionHost {
         engine: { name: target.engine.name, version: target.engine.version },
         headed,
         outputDir: config.output,
+        ...(config.telemetry === false ? { telemetryDisabled: true } : {}),
         text,
       };
     } catch (cause) {

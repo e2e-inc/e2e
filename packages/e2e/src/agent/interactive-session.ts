@@ -13,6 +13,7 @@ export function openInteractiveSession(
   params: AgentParams | undefined,
   timeout: number,
   reopenHint = 'open a new session',
+  onWork?: (work: Promise<unknown>) => void,
 ) {
   if (runtime.cache !== undefined && runtime.cache.strict !== false) {
     throw new AgentError('REPLAY_MISSING', 'Interactive sessions run live commands and cannot run with cache.strict');
@@ -62,18 +63,22 @@ export function openInteractiveSession(
       });
     });
     idle = command.then(() => undefined, () => undefined);
+    onWork?.(idle);
     // The caller hears of its cancellation immediately while `idle` still drains `command`.
     return withAbort(() => command, activeSignal, cancelledError);
   };
   return {
     context,
     signal,
+    /** Signal for the command currently executing on this session, or the session signal when idle. */
+    activeSignal: (): AbortSignal => callSignal.getStore() ?? signal,
     run,
     close(): Promise<void> {
       // A command in flight can finish until the session's original deadline.
       closing ??= idle.then(() => {
         clearTimeout(timer);
         accounting.close();
+        callSignal.disable();
       });
       return closing;
     },

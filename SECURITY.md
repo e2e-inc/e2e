@@ -49,13 +49,18 @@ screen fails with `LOCATOR_NOT_FOUND`. Policy refusals, such as a denied
 destination or a forbidden secret fill, fail with `POLICY_DENIED`. Model
 text is never evaluated as code, selectors, shell, or config. The one place
 code from an agent runs is `run_code` in `e2e mcp` and `e2e session`, and that code is
-code-trust: a coding agent's JavaScript runs in the server or detached session
-daemon's Node process (or the held test worker when attached),
+code-trust: a coding agent's JavaScript runs in the MCP server, detached session
+daemon, or held test worker process,
 unconfined, on the objects a test body gets. A coding agent that can write a
 test file and run it has that authority already, so `run_code` adds none.
 That holds for an agent with a shell of its own; a client that confines the
 agent's shell and runs MCP servers outside it gives the agent, through
-`run_code`, what the shell withheld. The code can read every configured
+`run_code`, what the shell withheld. The `e2e session` daemon enforces a
+same-user trust boundary: its socket, bearer-token metadata, and crash logs
+live in a user-private directory (mode `0700` on POSIX, user-private ACL on
+Windows), so any process running as your user that can read that directory
+can authenticate to the daemon and invoke `run_code` with the daemon's
+environment and credentials. The code can read every configured
 secret and credential, from the config file, the environment, or the app.
 What it returns has the exact value of each one redacted, which prevents
 accidents and is not a boundary: the code can return a secret in a changed

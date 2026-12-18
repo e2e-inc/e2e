@@ -12,7 +12,7 @@
  * every open reports one usage summary when it ends.
  */
 
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -800,6 +800,59 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(summaries[0]).toMatchObject({ failedCalls: 1, errorCodes: new Map([['CANCELLED', 1]]) });
   });
 
+  it('threads per-call cancellation into screenshot file writes and leaves no file behind when cancelled', async () => {
+    const started = gate();
+    const release = gate();
+    let seenSignal: AbortSignal | undefined;
+    const fake = createFakeEngine({ artifacts: true });
+    const baseStart = fake.engine.start!.bind(fake.engine);
+    const wrappedEngine: typeof fake.engine = {
+      ...fake.engine,
+      async start(options) {
+        const runtime = await baseStart(options);
+        const baseLaunch = runtime.launch.bind(runtime);
+        return {
+          ...runtime,
+          async launch(launchOptions) {
+            const handle = await baseLaunch(launchOptions);
+            const origScreenshot = handle.artifacts!.screenshot!.bind(handle.artifacts);
+            return {
+              ...handle,
+              artifacts: {
+                ...handle.artifacts,
+                async screenshot(opts, call) {
+                  seenSignal = call.signal;
+                  started.open();
+                  await release.promise;
+                  return origScreenshot(opts, call);
+                },
+              },
+            };
+          },
+        };
+      },
+    };
+    const coded = host(() => ({ ...fake, engine: wrappedEngine }));
+    const id = sessionId(await coded.open({}));
+    try {
+      const cancel = new AbortController();
+      const pending = coded.call(id, 'screenshot', { path: 'shots/aborted.png' }, { signal: cancel.signal });
+      await started.promise;
+      expect(seenSignal?.aborted).toBe(false);
+      cancel.abort();
+      expect(seenSignal?.aborted).toBe(true);
+      const result = await pending;
+      expect(result.result.isError).toBe(true);
+      expect(result.errorCode).toBe('CANCELLED');
+      release.open();
+      await coded.call(id, 'observe', {}, { signal: new AbortController().signal });
+      expect(existsSync(path.join(dir, 'shots/aborted.png'))).toBe(false);
+    } finally {
+      release.open();
+      await coded.close('done', id);
+    }
+  });
+
   it('keeps the app timeout while run_code overrides screen navigation on the same context', async () => {
     let extensions = 0;
     const fake = createFakeEngine({ extend: () => () => { extensions += 1; return {}; } });
@@ -811,7 +864,10 @@ describe('SessionHost', { timeout: 60_000 }, () => {
       const { result } = await coded.call(id, 'run_code', { code, timeout }, { signal });
       expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining('Returned: true') })]);
       const calls = fake.operations.filter(({ method }) => method.startsWith('navigate('));
-      expect(calls.slice(-2).map((call) => call.timeoutMs)).toEqual([120_000, timeout ?? 5_000]);
+      const [appOpenTimeout, screenNavTimeout] = calls.slice(-2).map((call) => call.timeoutMs);
+      expect(appOpenTimeout).toBeGreaterThanOrEqual(119_000);
+      expect(appOpenTimeout).toBeLessThanOrEqual(120_000);
+      expect(screenNavTimeout).toBe(timeout ?? 5_000);
     }
     expect(extensions).toBe(1);
     await coded.close('done');

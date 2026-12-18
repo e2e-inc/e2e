@@ -1316,6 +1316,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
     });
     const workerOptions = {
       runId, artifactsRoot, rerunDir, headed: options.headed ?? false, holdSteps: options.hold?.steps === true,
+      telemetryEnabled: config.telemetry !== false,
       reserveHost: reservations.reserve,
       resourceFor: (target: string, slot: number) => allocations.get(target)?.resources?.[slot],
     };

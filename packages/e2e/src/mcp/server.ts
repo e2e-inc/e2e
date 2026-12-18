@@ -43,7 +43,7 @@ export interface ServeOptions {
   /** Diagnostics for the operator, normally stderr. */
   readonly log: (line: string) => void;
   /** What user code in this process prints: held while a config loads, and its unfinished lines released once no tool call is in flight. */
-  readonly output?: Pick<SessionOutput, 'withholdDuring' | 'duringCall'> | undefined;
+  readonly output?: Pick<SessionOutput, 'withholdDuring' | 'duringCall' | 'trackWork'> | undefined;
   /** Ends the server from outside: a process signal. */
   readonly signal?: AbortSignal | undefined;
   /** Told once per `open_session`, when its session closes or its open fails, with the client that asked; undefined before `initialize`. */

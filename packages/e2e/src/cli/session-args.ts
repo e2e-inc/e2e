@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import picocolors from 'picocolors';
-import { ConfigurationError, errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import { ConfigurationError, errorMessage, InfrastructureError, isE2EError } from '@e2e-dev/core/lib/internal/errors';
 import { visibleWidth } from '../report/format.ts';
 import type { ListedSession } from '../session/daemon/client.ts';
 import type { FactoryRef } from '../session/default-engine.ts';
@@ -85,6 +85,12 @@ export function parseAppOptions(input: AppFlagInput, cwd?: string): Record<strin
   return base;
 }
 
+/** Quotes a shell argument only when it contains whitespace or metacharacters. */
+export function shellQuote(value: string): string {
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value)) return value;
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
 /**
  * Parses `e2e session call <tool> [args]` arguments from an optional JSON
  * positional (or `-` for stdin) and repeatable `--file <field=path>` flags.
@@ -93,7 +99,7 @@ export async function parseCallArgs(
   positional: string | undefined,
   files: readonly string[],
   io: {
-    readonly readFile: (filePath: string) => string;
+    readonly readFile: (filePath: string) => string | Promise<string>;
     readonly readStdin: () => Promise<string>;
   },
 ): Promise<Record<string, unknown>> {
@@ -134,8 +140,9 @@ export async function parseCallArgs(
     }
     let contents: string;
     try {
-      contents = io.readFile(filePath);
+      contents = await io.readFile(filePath);
     } catch (cause) {
+      if (isE2EError(cause)) throw cause;
       throw new ConfigurationError(
         'INVALID_ARGUMENT',
         `could not read --file ${field}=${filePath}: ${cause instanceof Error ? cause.message : String(cause)}`,
@@ -165,6 +172,10 @@ function imageExtension(mimeType: string): string {
       return '.webp';
     case 'image/gif':
       return '.gif';
+    case 'image/svg+xml':
+      return '.svg';
+    case 'image/avif':
+      return '.avif';
     default:
       return '.bin';
   }

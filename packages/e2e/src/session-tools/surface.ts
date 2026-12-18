@@ -6,6 +6,9 @@
 
 export type SessionGateway = 'mcp' | 'cli';
 
+/** Where CLI users can read the e2e skill across supported `--skills` layouts and the package fallback. */
+export const CLI_SKILL_GUIDE = '.agents/skills/e2e/SKILL.md (or .claude/skills/e2e/SKILL.md, or node_modules/e2e/skills/e2e/SKILL.md)';
+
 export interface SessionHints {
   readonly gateway: SessionGateway;
   readonly openName: string;
@@ -87,7 +90,7 @@ const CLI_HINTS: SessionHints = {
   originConfig: (file) => `config ${file}, read with the session daemon's environment.`,
   originEngine: (pkg) =>
     `no config file: one target on ${pkg}, every other setting at its default. e2e run and e2e session open --test need an e2e.config.ts (npx e2e init writes one).`,
-  writingGuide: 'Before you write or edit a test, read the e2e skill: .agents/skills/e2e/SKILL.md.',
+  writingGuide: `Before you write or edit a test, read the e2e skill: ${CLI_SKILL_GUIDE}.`,
   closeWhenDone: 'Run e2e session close when you are done.',
   detachHint: 'Use e2e session close to detach. The test stays held until you press Enter in its terminal or run npx e2e run --step next.',
   closeSessionFirst: (id) => `e2e session close --session ${id} first`,

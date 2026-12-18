@@ -6,7 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { classifyError, codedMessage, ConfigurationError, E2EError, errorMessage, exitCodeForCategory } from '@e2e-dev/core/lib/internal/errors';
+import { classifyError, codedMessage, ConfigurationError, E2EError, errorMessage, exitCodeForCategory, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { redactError } from '@e2e-dev/core/lib/run/secrecy';
 import {
@@ -33,6 +33,7 @@ import {
   parseCallArgs,
   parseEngineOption,
   saveImagePart,
+  shellQuote,
   type SavedImage,
 } from './session-args.ts';
 
@@ -236,7 +237,7 @@ export function runSessionOpen(version: string, flags: SessionOpenFlags, telemet
         maxSessions: flags.maxSessions,
         env: process.env,
         signal,
-        closeAllCommand: `e2e session close --all${flags.config === undefined ? '' : ` --config ${flags.config}`}`,
+        closeAllCommand: `e2e session close --all${flags.config === undefined ? '' : ` --config ${shellQuote(flags.config)}`}`,
         onReused: (meta) => {
           if (!json) process.stderr.write(`Using running session daemon (pid ${meta.pid}, started with its initial environment).\n`);
         },
@@ -348,7 +349,16 @@ export function runSessionCall(
       throw new ConfigurationError('INVALID_ARGUMENT', 'e2e session call: --inline-images requires --json');
     }
     const args = await parseCallArgs(positionalArgs, flags.file ?? [], {
-      readFile: (filePath) => fs.readFileSync(filePath, 'utf8'),
+      readFile: async (filePath) => {
+        const stat = await fs.promises.stat(filePath);
+        if (!stat.isFile()) {
+          throw new ConfigurationError(
+            'INVALID_ARGUMENT',
+            `--file requires a regular file (${filePath} is not a regular file); use --file <field>=- to read from stdin`,
+          );
+        }
+        return fs.promises.readFile(filePath, { encoding: 'utf8', signal });
+      },
       readStdin: () => readAllStdin(signal),
     });
 
@@ -408,13 +418,14 @@ export function runSessionCall(
           }
           continue;
         }
-        savedImages.push(saved);
-        textLines.push(formatSavedImageLine(saved));
+        const displaySaved: SavedImage = { ...saved, path: redactError(saved.path) };
+        savedImages.push(displaySaved);
+        textLines.push(formatSavedImageLine(displaySaved));
         jsonContent.push({
           type: 'image',
-          mimeType: saved.mimeType,
-          path: saved.path,
-          bytes: saved.bytes,
+          mimeType: displaySaved.mimeType,
+          path: displaySaved.path,
+          bytes: displaySaved.bytes,
           ...(flags.inlineImages === true ? { data: part.data } : {}),
         });
       }
@@ -487,8 +498,18 @@ export function runSessionClose(version: string, flags: SessionCloseFlags, telem
         { signal, onTelemetryDisabled: () => telemetry.applyConfig({ telemetry: false }) },
       );
     } catch (cause) {
-      if (flags.all === true && isUnresponsiveDaemonError(cause) && (await killUnresponsiveDaemon(meta, process.env))) {
-        reply = { closed: true, text: `Stopped unresponsive session daemon (pid ${meta.pid}); stop any app process it started if its port is still in use.` };
+      if (flags.all === true && isUnresponsiveDaemonError(cause)) {
+        const stopped = await killUnresponsiveDaemon(meta, process.env);
+        if (stopped === 'killed') {
+          reply = { closed: true, text: `Stopped unresponsive session daemon (pid ${meta.pid}).` };
+        } else if (stopped === 'still-alive') {
+          throw new InfrastructureError(
+            'SESSION_DAEMON_FAILED',
+            `session daemon (pid ${meta.pid}) did not exit after SIGKILL; stop pid ${meta.pid} manually`,
+          );
+        } else {
+          throw cause;
+        }
       } else {
         throw cause;
       }
@@ -519,7 +540,16 @@ export async function runSessionServe(version: string, flags: SessionServeFlags,
       keepProcessGuards: true,
     });
   } catch (cause) {
-    process.stderr.write(`e2e session: ${redactError(errorMessage(cause))}\n`);
+    const line = `e2e session: ${redactError(errorMessage(cause))}\n`;
+    if (flags.log !== undefined) {
+      try {
+        fs.appendFileSync(flags.log, line, { mode: 0o600 });
+      } catch {
+        process.stderr.write(line);
+      }
+    } else {
+      process.stderr.write(line);
+    }
     exitCode = exitCodeForCategory(classifyError(cause).category);
   }
   await telemetry.flush();

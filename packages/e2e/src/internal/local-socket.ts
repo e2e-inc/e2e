@@ -4,8 +4,12 @@
  * exclusive lockfile claiming, and bounded line-delimited JSON reading.
  */
 
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import net, { type Socket } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
 import type { z } from 'zod';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 
@@ -25,17 +29,132 @@ export function isLockFresh(lockPath: string): boolean {
   return stat !== undefined && Date.now() - stat.mtimeMs < STALE_LOCK_MS;
 }
 
+export interface PrivateDirOptions {
+  /** Optional environment variable name that overrides this directory, quoted in remediation hints. */
+  readonly envVar?: string | undefined;
+}
+
+const WINDOWS_SYSTEM_TRUSTEES = new Set(['SY', 'S-1-5-18', 'BA', 'S-1-5-32-544']);
+let cachedWindowsUserSid: string | undefined;
+
+/** Returns the current Windows user's SID via `whoami /user /fo csv /nh` (locale-independent). */
+function currentWindowsUserSid(): string | undefined {
+  if (cachedWindowsUserSid !== undefined) return cachedWindowsUserSid;
+  try {
+    const out = execFileSync('whoami', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true, timeout: 5_000 });
+    const match = /"(S-1-[0-9-]+)"/.exec(out);
+    if (match?.[1] !== undefined) {
+      cachedWindowsUserSid = match[1];
+      return cachedWindowsUserSid;
+    }
+  } catch {
+    // Fall through: callers fail closed when SID cannot be verified.
+  }
+  return undefined;
+}
+
 /**
- * Ensures `dir` exists with mode `0o700` and, on POSIX, verifies it is a
- * real directory owned by the current user with no group/other permissions.
+ * Verifies a Windows SDDL string grants access only to `userSid`, SYSTEM, or
+ * Built-in Administrators, with a non-empty DACL and safe owner.
  */
-export function ensurePrivateDir(dir: string): string {
+function isWindowsSddlPrivate(sddl: string, userSid: string): boolean {
+  const allowed = (trustee: string): boolean => {
+    const upper = trustee.trim().toUpperCase();
+    return upper === userSid.toUpperCase() || WINDOWS_SYSTEM_TRUSTEES.has(upper);
+  };
+  const ownerMatch = /(?:^|[^A-Za-z])O:([^GDSP:(]+)/.exec(sddl);
+  if (ownerMatch?.[1] !== undefined && !allowed(ownerMatch[1])) return false;
+
+  const daclIndex = sddl.indexOf('D:');
+  if (daclIndex === -1) return false;
+  const afterDacl = sddl.slice(daclIndex + 2);
+  const nextSection = afterDacl.search(/S:/);
+  const dacl = nextSection === -1 ? afterDacl : afterDacl.slice(0, nextSection);
+  if (dacl.includes('NO_ACCESS_CONTROL')) return false;
+
+  const aces = [...dacl.matchAll(/\(([^)]*)\)/g)];
+  if (aces.length === 0) return false;
+  for (const [, body] of aces) {
+    if (body === undefined) return false;
+    const fields = body.split(';');
+    if (fields.length < 6) return false;
+    const aceType = fields[0]?.trim().toUpperCase() ?? '';
+    const trustee = fields[5]?.trim() ?? '';
+    // Any Allow ACE (standard, object, callback) for another principal exposes token metadata.
+    if ((aceType === 'A' || aceType === 'OA' || aceType === 'XA' || aceType === 'AL') && !allowed(trustee)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** Decodes an `icacls /save` file (UTF-16LE with BOM on Windows, or UTF-8). */
+function decodeIcaclsFile(bytes: Buffer): string {
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return bytes.subarray(2).toString('utf16le');
+  }
+  return bytes.toString('utf8');
+}
+
+/**
+ * Verifies (and, for freshly created directories, enforces) a user-private ACL
+ * on Windows using locale-independent SIDs and SDDL via `icacls`.
+ */
+function ensureWindowsPrivateDir(dir: string, created: boolean, envHint: string): void {
+  const deny = (reason: string, cause?: unknown): never => {
+    throw new ConfigurationError('POLICY_DENIED', `${dir} ${reason}${envHint} and run again`, cause === undefined ? undefined : { cause });
+  };
+  const stat = fs.lstatSync(dir);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) {
+    deny('must be a real directory only you can open; remove it');
+  }
+  const sid = currentWindowsUserSid();
+  if (sid === undefined) {
+    deny('privacy could not be verified (could not read current Windows user SID); fix permissions');
+  }
+  if (created) {
+    try {
+      execFileSync('icacls', [dir, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+        timeout: 5_000,
+      });
+    } catch (cause) {
+      deny('could not be restricted to your Windows user account; fix its ACL', cause);
+    }
+  }
+  const tmpFile = path.join(os.tmpdir(), `e2e-acl-${process.pid}-${randomBytes(6).toString('hex')}.sddl`);
+  try {
+    execFileSync('icacls', [dir, '/save', tmpFile], { stdio: 'ignore', windowsHide: true, timeout: 5_000 });
+    const content = decodeIcaclsFile(fs.readFileSync(tmpFile));
+    const lines = content.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
+    // `icacls /save` writes pairs of lines: relative name, then SDDL string.
+    const sddl = lines[1];
+    if (sddl === undefined || !isWindowsSddlPrivate(sddl, sid!)) {
+      deny('must have a Windows ACL restricted to your user account; remove it or tighten its permissions');
+    }
+  } catch (cause) {
+    if (cause instanceof ConfigurationError) throw cause;
+    deny('Windows ACL could not be verified; tighten its permissions', cause);
+  } finally {
+    fs.rmSync(tmpFile, { force: true });
+  }
+}
+
+/**
+ * Ensures `dir` exists with mode `0o700` and verifies it is a real directory
+ * private to the current user (POSIX uid/mode check, Windows SDDL ACL check).
+ * Fails closed when privacy cannot be confirmed.
+ */
+export function ensurePrivateDir(dir: string, options: PrivateDirOptions = {}): string {
+  const envHint = options.envVar === undefined ? '' : `, or set ${options.envVar} to a private path`;
+  const existed = fs.existsSync(dir);
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   } catch (cause) {
     const code = (cause as NodeJS.ErrnoException).code;
     if (code !== 'EEXIST' && code !== 'ENOTDIR') throw cause;
-    throw new ConfigurationError('POLICY_DENIED', `${dir} must be a directory, and a file is in the way; remove it or set E2E_SESSION_DIR to another path and run again`, { cause });
+    throw new ConfigurationError('POLICY_DENIED', `${dir} must be a directory, and a file is in the way; remove it${envHint} and run again`, { cause });
   }
   const uid = process.getuid?.();
   if (uid !== undefined) {
@@ -43,11 +162,16 @@ export function ensurePrivateDir(dir: string): string {
     if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o077) !== 0) {
       throw new ConfigurationError(
         'POLICY_DENIED',
-        `${dir} must be a directory only you can open (mode 0700); remove it, fix its permissions, or set E2E_SESSION_DIR to a private path and run again`,
+        `${dir} must be a directory only you can open (mode 0700); remove it, fix its permissions${envHint} and run again`,
       );
     }
+    return dir;
   }
-  return dir;
+  if (process.platform === 'win32') {
+    ensureWindowsPrivateDir(dir, !existed, envHint);
+    return dir;
+  }
+  throw new ConfigurationError('POLICY_DENIED', `${dir} privacy could not be verified on this platform${envHint} and run again`);
 }
 
 /**
@@ -190,41 +314,49 @@ export function readSocketLines(
   receive: (line: string, buffered: string) => boolean,
   options: ReadSocketLinesOptions = {},
 ): void {
-  let buffer = '';
-  let scanned = 0;
-  socket.setEncoding('utf8');
+  let chunks: Buffer[] = [];
+  let pendingBytes = 0;
   const limit = (): number => {
     const raw = options.maxBytes;
     if (typeof raw === 'function') return raw();
     return raw ?? DEFAULT_MAX_LINE_BYTES;
   };
 
-  const read = (chunk: string): void => {
-    buffer += chunk;
+  const read = (raw: Buffer | string): void => {
+    const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'utf8');
+    let offset = 0;
 
     for (;;) {
-      const end = buffer.indexOf('\n', scanned);
+      const end = chunk.indexOf(0x0a, offset);
       if (end === -1) {
-        if (Buffer.byteLength(buffer, 'utf8') > limit()) {
-          socket.off('data', read);
-          socket.destroy();
-          return;
+        const rest = offset === 0 ? chunk : chunk.subarray(offset);
+        if (rest.length > 0) {
+          pendingBytes += rest.length;
+          if (pendingBytes > limit()) {
+            socket.off('data', read);
+            socket.destroy();
+            return;
+          }
+          chunks.push(rest);
         }
-        scanned = buffer.length;
         return;
       }
 
-      const line = buffer.slice(0, end);
-      buffer = buffer.slice(end + 1);
-      scanned = 0;
-
-      if (Buffer.byteLength(line, 'utf8') > limit()) {
+      const part = chunk.subarray(offset, end);
+      const lineBytes = pendingBytes + part.length;
+      if (lineBytes > limit()) {
         socket.off('data', read);
         socket.destroy();
         return;
       }
 
-      if (receive(line, buffer)) {
+      const line = chunks.length === 0 ? part.toString('utf8') : Buffer.concat([...chunks, part], lineBytes).toString('utf8');
+      chunks = [];
+      pendingBytes = 0;
+      offset = end + 1;
+
+      const buffered = offset < chunk.length ? chunk.subarray(offset).toString('utf8') : '';
+      if (receive(line, buffered)) {
         continue;
       }
 

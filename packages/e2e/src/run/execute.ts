@@ -149,6 +149,8 @@ export interface TargetExecutorOptions extends EngineHostOptions {
   /** Awaited before each pair starts, before the interrupt check. */
   readonly beforePair?: (() => Promise<void>) | undefined;
   readonly events?: ExecutionEvents;
+  /** Whether telemetry is enabled for this run's project config (used by held-test attachments). */
+  readonly telemetryEnabled?: boolean | undefined;
   /** The virtual file of tests registered in memory, and the agents they run as; see `InMemoryAttempts`. */
   readonly inMemory?: InMemoryAttempts | undefined;
 }
@@ -937,7 +939,7 @@ export class TargetExecutor implements SerialHost {
             runId: this.runId,
             target: this.target,
             headed: this.options.headed,
-            telemetryEnabled: (this.config as { readonly telemetry?: boolean }).telemetry !== false,
+            telemetryEnabled: this.options.telemetryEnabled !== false,
             runRecordsVideo: video !== undefined,
             notice,
             services: this.services,

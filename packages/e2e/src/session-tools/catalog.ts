@@ -28,6 +28,7 @@ import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
 import type { LocatorExpression, SemanticNode, TargetSession } from '@e2e-dev/core/lib/engine/surface';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import { projectEntry } from '@e2e-dev/core/lib/internal/paths';
+import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { artifactFile, requireScreenshot } from '@e2e-dev/core/lib/run/artifacts';
 import { describeExpression, roleQuery, testIdQuery, textQuery } from '@e2e-dev/core/lib/locator/expression';
 import type { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
@@ -171,13 +172,19 @@ async function saveScreenshot(
     throw new ConfigurationError('POLICY_DENIED', 'screenshot paths cannot contain a secret value');
   }
 
+  const operation = options.locator.operation();
+  if (operation.signal.aborted) throw abortError(operation.signal, cancelledError);
   const source = artifactFile(
     attemptDir,
     await requireScreenshot(options.session.artifacts, 'the screenshot tool')(
       path.basename(destination, path.extname(destination)),
-      options.locator.operation(),
+      operation,
     ),
   );
+  if (operation.signal.aborted) {
+    rmSync(source, { force: true });
+    throw abortError(operation.signal, cancelledError);
+  }
   mkdirSync(path.dirname(destination), { recursive: true });
   copyFileSync(source, destination);
   rmSync(source, { force: true });

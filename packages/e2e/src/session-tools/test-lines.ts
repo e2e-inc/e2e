@@ -28,7 +28,7 @@ import { describeTarget } from '@e2e-dev/core/lib/agent/actions';
 import type { ExecutorNode, ExecutorObservation, ExecutorObserveOptions, PointHit, ActionContext } from '@e2e-dev/core/lib/agent/executor';
 import { isFailedResult } from '@e2e-dev/core/lib/agent/loop-guards';
 import { typedThroughKeyboard } from '@e2e-dev/core/lib/agent/primitives';
-import type { SessionGateway } from './surface.ts';
+import { CLI_SKILL_GUIDE, type SessionGateway } from './surface.ts';
 import { SAMPLE_PREFIX } from '@e2e-dev/core/lib/agent/sample-files';
 import type { ScreenOutput } from '@e2e-dev/core/lib/agent/screen-update';
 import type { LocatorExpression, SemanticNode, ViewportPoint } from '@e2e-dev/core/lib/engine/surface';
@@ -250,7 +250,7 @@ export class SessionTestLines {
         : this.options.attached === true
           ? "Use these lines at the pause point of the held test. Keep the test's outcome checks together at the end."
           : 'Split the draft into tests, one behavior each. Arrange the starting state, act, then check the outcome at the end. A check of a screen the flow later leaves belongs to its own test. Name a locator a test repeats.';
-    const guide = this.options.gateway === 'cli' ? '.agents/skills/e2e/SKILL.md' : 'e2e://guide';
+    const guide = this.options.gateway === 'cli' ? CLI_SKILL_GUIDE : 'e2e://guide';
     return {
       description:
         "The test lines this session's actions printed so far, in order, as a draft test body. They are the screen.* and app.* calls that repeat each action, with a comment where an action has none, and the lines run_code passed. " +
@@ -273,7 +273,7 @@ export class SessionTestLines {
       : '';
     const count = `in order (${String(this.entries.filter((entry) => 'line' in entry).length)} lines)`;
     const { testRan, attached, hasAgent, gateway } = this.options;
-    const guide = gateway === 'cli' ? '.agents/skills/e2e/SKILL.md' : 'e2e://guide';
+    const guide = gateway === 'cli' ? CLI_SKILL_GUIDE : 'e2e://guide';
     const agentGuidance =
       hasAgent === true
         ? ' Prefer agent.act for user flows, with agent among the test fixtures (keep screen lines for low-level mechanics under test or a sign-in setup). Give the agent the steps for one test goal, and split into calls when a later step needs a known screen state, risks maxSteps or maxModelCalls budgets, or needs a middle step boundary. Wait for the intermediate screen state before continuing.'

@@ -87,22 +87,20 @@ export function actionResult(name: string, result: McpToolResult): McpToolResult
   return lead !== undefined && isFailedResult(name, lead.text) ? { ...result, isError: true } : result;
 }
 
-/** Normalizes an image MIME type to a closed set, stripping any parameters that could carry secrets. */
-function normalizeImageMimeType(mimeType: string): string {
-  const base = mimeType.toLowerCase().split(';')[0]?.trim();
-  switch (base) {
-    case 'image/png':
-      return 'image/png';
-    case 'image/jpeg':
-    case 'image/jpg':
-      return 'image/jpeg';
-    case 'image/webp':
-      return 'image/webp';
-    case 'image/gif':
-      return 'image/gif';
-    default:
-      return 'application/octet-stream';
-  }
+/** Valid `image/*` MIME base type (no parameters). */
+const SAFE_IMAGE_MIME = /^image\/[a-z0-9][a-z0-9.+-]*$/;
+
+/**
+ * Strips MIME parameters (which could smuggle secrets) while keeping valid
+ * `image/*` base types (including `image/svg+xml` and `image/avif`). Falls
+ * back to `application/octet-stream` if invalid or if `redact` flags the subtype.
+ */
+function normalizeImageMimeType(mimeType: string, redact?: (text: string) => string): string {
+  const base = mimeType.toLowerCase().split(';')[0]?.trim() ?? '';
+  const normalized = base === 'image/jpg' ? 'image/jpeg' : base;
+  if (!SAFE_IMAGE_MIME.test(normalized)) return 'application/octet-stream';
+  if (redact !== undefined && redact(normalized) !== normalized) return 'application/octet-stream';
+  return normalized;
 }
 
 /** The same result with every text part passed through `redact` and every image MIME type normalized. */
@@ -112,7 +110,7 @@ export function redactResult(result: McpToolResult, redact: (text: string) => st
     content: result.content.map((part) =>
       part.type === 'text'
         ? { type: 'text', text: redact(part.text) }
-        : { type: 'image', data: part.data, mimeType: normalizeImageMimeType(part.mimeType) },
+        : { type: 'image', data: part.data, mimeType: normalizeImageMimeType(part.mimeType, redact) },
     ),
   };
 }

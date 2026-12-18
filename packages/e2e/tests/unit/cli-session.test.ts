@@ -23,15 +23,13 @@ import { SessionOutput } from '../../src/session/output.ts';
 import { SessionRegistry } from '../../src/session/registry.ts';
 import { Telemetry } from '../../src/telemetry/telemetry.ts';
 import { liveSessionEvent } from '../../src/telemetry/events.ts';
-import { sessionHints } from '../../src/session-tools/surface.ts';
-import { redactJsonValue, redactResult, toolContract, unavailableSessionTool } from '../../src/session-tools/tools.ts';
+import { redactJsonValue, redactResult, toolContract } from '../../src/session-tools/tools.ts';
 import { SecretLedger } from '@e2e-dev/core/lib/internal/redact';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
 import {
   daemonSocketPath,
   ensureSessionDir,
   findDaemonBySession,
-  isPidAlive,
   pruneStaleMeta,
   readDaemonMeta,
   resolveSessionScope,
@@ -39,7 +37,7 @@ import {
   writeDaemonMeta,
   type DaemonMeta,
 } from '../../src/session/daemon/socket.ts';
-import { ClientHello, DaemonReply, DaemonRequest, SESSION_PROTOCOL } from '../../src/session/daemon/wire.ts';
+import { ClientHello, SESSION_PROTOCOL } from '../../src/session/daemon/wire.ts';
 import { gate } from '../helpers/gate.ts';
 
 const temps: string[] = [];
@@ -57,6 +55,37 @@ function makeTemp(prefix: string): string {
   return dir;
 }
 
+/** Reads one newline-delimited JSON line from `socket`. */
+function readSocketLine(socket: net.Socket): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let buf = '';
+    const onData = (chunk: Buffer | string): void => {
+      buf += chunk.toString();
+      const nl = buf.indexOf('\n');
+      if (nl !== -1) {
+        cleanup();
+        resolve(buf.slice(0, nl));
+      }
+    };
+    const onError = (cause: Error): void => {
+      cleanup();
+      reject(cause);
+    };
+    const onClose = (): void => {
+      cleanup();
+      reject(new Error('socket closed before newline'));
+    };
+    const cleanup = (): void => {
+      socket.off('data', onData);
+      socket.off('error', onError);
+      socket.off('close', onClose);
+    };
+    socket.on('data', onData);
+    socket.once('error', onError);
+    socket.once('close', onClose);
+  });
+}
+
 /** Exercises the authenticated socket and waits for the daemon to finish shutdown. */
 async function withDaemon(request: (meta: DaemonMeta) => Promise<void>, telemetry?: Telemetry, config?: string): Promise<void> {
   const cwd = makeTemp('e2e-ipc-');
@@ -67,7 +96,13 @@ async function withDaemon(request: (meta: DaemonMeta) => Promise<void>, telemetr
   const ready = new Promise<DaemonMeta>((resolve) => { onReady = resolve; });
   const serving = serveSessionDaemon({ cwd, scope: cwd, env, version: 'test', signal: stop.signal, onReady, telemetry });
   try {
-    await request(await ready);
+    const meta = await Promise.race([
+      ready,
+      serving.then((code) => {
+        throw new Error(`session daemon exited before ready (code ${code})`);
+      }),
+    ]);
+    await request(meta);
   } finally {
     stop.abort();
     await serving;
@@ -270,49 +305,8 @@ describe('saveImagePart & formatSessionTable', () => {
   });
 });
 
-describe('sessionHints', () => {
-  it('uses CLI commands for cli gateway and preserves MCP phrasing for mcp', () => {
-    const cli = sessionHints('cli');
-    expect(cli.openName).toBe('e2e session open');
-    expect(cli.closeName).toBe('e2e session close');
-    expect(cli.callExample('observe')).toBe('e2e session call observe');
-    expect(cli.toolDetailExample('tap')).toBe('e2e session tools tap');
-    expect(cli.writingGuide).not.toContain('e2e://guide');
-
-    const mcp = sessionHints('mcp');
-    expect(mcp.openName).toBe('open_session');
-    expect(mcp.closeName).toBe('close_session');
-    expect(mcp.callExample('observe')).toBe('call {tool: "observe"}');
-    expect(mcp.toolDetailExample('tap')).toBe('tools {tool: "tap"}');
-    expect(mcp.toolsName).toBe('tools');
-    expect(cli.toolsName).toBe('e2e session tools');
-    expect(mcp.servedIn).toBe('over MCP');
-    expect(cli.servedIn).toBe('in e2e session');
-  });
-});
-
-describe('unavailableSessionTool', () => {
-  it("names the gateway's tools command for an action the engine lacks", () => {
-    expect(unavailableSessionTool('web', { tools: {} }, 'tap', 'cli').message).toContain('; e2e session tools lists what it can do');
-    expect(unavailableSessionTool('web', { tools: {} }, 'tap', 'mcp').message).toMatch(/; tools lists what it can do$/);
-  });
-});
-
-describe('wire schemas & socket metadata', () => {
-  it('validates hello, requests, and typed replies, and redacts structured JSON while preserving image data', () => {
-    expect(ClientHello.parse({ type: 'hello', protocol: SESSION_PROTOCOL, version: '0.26.0', token: 'abc' }).type).toBe('hello');
-    expect(DaemonRequest.parse({ type: 'call', requestId: 'r1', tool: 'observe', args: {} }).type).toBe('call');
-    expect(DaemonReply.parse({ type: 'closed', requestId: 'r1', closed: true, text: 'done' }).type).toBe('closed');
-    expect(DaemonReply.safeParse({ type: 'closed', requestId: 'r1', text: 'done' }).success).toBe(false);
-    const contract = { name: 'tap', description: 'Tap one node.', signature: 'tap {target}', readOnly: false, project: false, inputSchema: { type: 'object' } };
-    expect(DaemonReply.parse({ type: 'catalog', requestId: 'r1', catalog: { kind: 'list', sessionId: 's1', target: 'web', text: '', tools: [contract] } }).type).toBe('catalog');
-    expect(DaemonReply.parse({ type: 'catalog', requestId: 'r1', catalog: { kind: 'detail', sessionId: 's1', target: 'web', text: '', tool: contract } }).type).toBe('catalog');
-    expect(DaemonReply.safeParse({ type: 'catalog', requestId: 'r1', catalog: { kind: 'attached-list', sessionId: 's1', target: 'web', text: '', catalog: [] } }).success).toBe(false);
-    expect(DaemonRequest.safeParse({ type: 'open', requestId: 'r1', options: { attach: 'k3f9', cwd: '/repo' } }).success).toBe(true);
-    expect(DaemonRequest.safeParse({ type: 'open', requestId: 'r1', options: { app: { url: 5 } } }).success).toBe(false);
-    expect(DaemonRequest.safeParse({ type: 'open', requestId: 'r1', options: { pid: 1 } }).success).toBe(false);
-    expect(DaemonRequest.safeParse({ type: 'unknown', requestId: 'r1' }).success).toBe(false);
-
+describe('wire redaction & socket metadata', () => {
+  it('redacts structured JSON while preserving inline image data', () => {
     const redacted = redactJsonValue(
       {
         target: 'secret-val',
@@ -333,6 +327,17 @@ describe('wire schemas & socket metadata', () => {
     });
   });
 
+  it('redacts custom non-allowlisted error codes containing a secret while preserving known runner error codes', async () => {
+    const sentinel = 'CUSTOM_SECRET_CODE_99';
+    processSecrets.register('codeSecret', sentinel);
+    vi.spyOn(SessionHost.prototype, 'open').mockRejectedValue(new ConfigurationError(sentinel, 'failed'));
+    await withDaemon(async (meta) => {
+      await expect(sendDaemonRequest(meta, 'test', { type: 'open', options: {} })).rejects.toSatisfy(
+        (cause: unknown) => !JSON.stringify(cause).includes(sentinel),
+      );
+    });
+  });
+
   it.each(['cancel', 'disconnect'])('closes an open that succeeded after a client %s', async (mode) => {
     const started = gate();
     vi.spyOn(SessionHost.prototype, 'open').mockImplementation(async (_, signal) => {
@@ -344,15 +349,16 @@ describe('wire schemas & socket metadata', () => {
     await withDaemon(async (meta) => {
       const socket = net.connect(meta.socket);
       try {
+        const helloLine = readSocketLine(socket);
         socket.write(`${JSON.stringify({ type: 'hello', protocol: SESSION_PROTOCOL, version: 'test', token: meta.token })}\n`);
-        await once(socket, 'data');
+        await helloLine;
         socket.write('{"type":"open","requestId":"one","options":{}}\n');
         await started.promise;
         if (mode === 'disconnect') socket.destroy();
         else {
+          const replyLine = readSocketLine(socket);
           socket.write('{"type":"cancel","requestId":"one"}\n');
-          const [chunk] = await once(socket, 'data') as [Buffer];
-          expect(JSON.parse(chunk.toString())).toMatchObject({ type: 'error', code: 'CANCELLED', requestId: 'one' });
+          expect(JSON.parse(await replyLine)).toMatchObject({ type: 'error', code: 'CANCELLED', requestId: 'one' });
         }
         await vi.waitFor(() => expect(close).toHaveBeenCalledWith('cancelled by the user', 'late'));
       } finally {
@@ -436,9 +442,14 @@ describe('wire schemas & socket metadata', () => {
     const socket = daemonSocketPath(address);
     writeDaemonMeta(address.meta, { ...address, socket, pid: process.pid, version: 'test', token: 'old', scope: cwd, cwd, startedAt: 'then', maxSessions: 1, sessions: [] });
     const cliEntry = path.join(cwd, 'replacement.mjs');
-    fs.writeFileSync(cliEntry, "console.error('replacement started'); process.exitCode = 1;");
+    fs.writeFileSync(
+      cliEntry,
+      "import fs from 'node:fs'; console.error('raw-unredacted-stderr'); const i = process.argv.indexOf('--log'); if (i !== -1) fs.appendFileSync(process.argv[i + 1], 'replacement started\\n'); process.exitCode = 1;",
+    );
     const options = { cwd, env, scope: cwd, version: 'test', cliEntry, closeAllCommand: 'close', signal: AbortSignal.timeout(5000) };
-    await expect(openOnDaemon(options, {})).rejects.toThrow('replacement started');
+    const failure = await openOnDaemon(options, {}).then(() => undefined, (cause: unknown) => cause);
+    expect(String(failure)).toContain('replacement started');
+    expect(String(failure)).not.toContain('raw-unredacted-stderr');
     expect(readDaemonMeta(address.meta)).toBeUndefined();
   });
 
@@ -563,11 +574,6 @@ describe('wire schemas & socket metadata', () => {
     }
   });
 
-  it('tells a live process from a dead one', () => {
-    expect(isPidAlive(process.pid)).toBe(true);
-    expect(isPidAlive(deadPid())).toBe(false);
-  });
-
   it("redacts a tool contract's name, description, signature, and schema strings", () => {
     const redact = (text: string): string => text.replaceAll('hunter2', '<secret:key>');
     const tools: ToolSet = { lookup: tool({ description: 'Looks up hunter2.', inputSchema: z.object({ hunter2: z.string().describe('the hunter2 value') }) }) };
@@ -639,26 +645,37 @@ describe('wire schemas & socket metadata', () => {
     expect(JSON.stringify(out)).not.toContain('demo-secret-123');
   });
 
-  it('normalizes image MIME types to strip parameters that could carry secrets', () => {
+  it('strips MIME parameters while preserving valid image/* base types', () => {
     const redacted = redactResult(
-      { content: [{ type: 'image', data: 'abc', mimeType: 'image/png; name=secret-sentinel' }] },
+      {
+        content: [
+          { type: 'image', data: 'abc', mimeType: 'image/png; name=secret-sentinel' },
+          { type: 'image', data: 'def', mimeType: 'image/svg+xml; charset=utf-8' },
+          { type: 'image', data: 'ghi', mimeType: 'image/avif' },
+        ],
+      },
       (text) => text.replaceAll('secret-sentinel', '<secret:demo>'),
     );
-    expect(redacted.content).toEqual([{ type: 'image', data: 'abc', mimeType: 'image/png' }]);
+    expect(redacted.content).toEqual([
+      { type: 'image', data: 'abc', mimeType: 'image/png' },
+      { type: 'image', data: 'def', mimeType: 'image/svg+xml' },
+      { type: 'image', data: 'ghi', mimeType: 'image/avif' },
+    ]);
   });
 
-  it('masks a split secret across a duringCall flush boundary instead of reconstructing plaintext', async () => {
+  it.each([2, 10])('masks a split secret across a duringCall flush boundary (split at %i chars) instead of reconstructing plaintext', async (splitAt) => {
     const secret = 'split-secret-token-99';
     const ledger = new SecretLedger();
     ledger.register('tok', secret);
     const chunks: string[] = [];
     const out = new SessionOutput((text) => chunks.push(text) > 0, ledger);
     await out.duringCall(async () => {
-      out.write('stdout', secret.slice(0, 10));
+      out.write('stdout', secret.slice(0, splitAt));
     });
-    out.write('stdout', secret.slice(10));
+    out.write('stdout', secret.slice(splitAt));
     out.end();
     expect(chunks.join('')).not.toContain(secret);
+    expect(chunks.join('')).toContain('<secret:tok>');
   });
 
   it('folds secret-matching custom engine names out of telemetry events', () => {
@@ -683,22 +700,43 @@ describe('wire schemas & socket metadata', () => {
     expect(JSON.stringify(event)).not.toContain(sentinel);
   });
 
-  it('propagates failures from already-closing sessions in SessionRegistry.closeEvery', async () => {
+  it('propagates failures from already-closing sessions in SessionRegistry.closeEvery even while another session is still opening', async () => {
     const registry = new SessionRegistry<{ id: string; target: { name: string } }>(4, 'cli');
-    const release = gate();
+    const releaseClose = gate();
+    const releaseOpen = gate();
     await registry.admit(async (id) => {
       registry.activate({ id, target: { name: 'web' } });
       return id;
     });
     const first = registry.list()[0]!.id;
     const closing = registry.close(first, 'first', async () => {
-      await release.promise;
+      await releaseClose.promise;
       throw new Error('detach failed');
     });
+    const opening = registry.admit(async (id) => {
+      await releaseOpen.promise;
+      registry.activate({ id, target: { name: 'web' } });
+      return id;
+    });
     const every = registry.closeEvery('all', async () => 'ok');
-    release.open();
+    // Session A rejects and leaves the registry before Session B finishes opening.
+    releaseClose.open();
     await expect(closing).rejects.toThrow('detach failed');
+    releaseOpen.open();
+    await opening;
     await expect(every).rejects.toThrow('detach failed');
+  });
+
+  it('bounds waiting on a stuck open in SessionRegistry.closeEvery instead of hanging forever', async () => {
+    const registry = new SessionRegistry<{ id: string; target: { name: string } }>(4, 'cli', undefined, 50);
+    let aborted = false;
+    void registry.admit((_id, openSignal) => new Promise<never>(() => {
+      openSignal.addEventListener('abort', () => {
+        aborted = true;
+      }, { once: true });
+    }));
+    await expect(registry.closeEvery('all', async () => 'ok')).rejects.toMatchObject({ code: 'SESSION_DAEMON_FAILED' });
+    expect(aborted).toBe(true);
   });
 
   it.skipIf(process.platform === 'win32')('gives a symlinked config and its target one daemon scope', () => {

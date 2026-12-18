@@ -45,6 +45,8 @@ const DaemonMetaSchema = z.object({
   /** How many sessions the daemon holds open at once. */
   maxSessions: z.number().int().positive(),
   sessions: z.array(z.string()).readonly(),
+  /** PIDs of daemon-owned app process groups (never reused apps), for forced shutdown. */
+  childPids: z.array(z.number().int().positive()).readonly().optional(),
 });
 
 export type DaemonMeta = z.infer<typeof DaemonMetaSchema>;
@@ -81,7 +83,7 @@ export function ensureSessionDir(env: NodeJS.ProcessEnv = process.env): string {
     const uid = process.getuid?.();
     dir = path.join(os.tmpdir(), uid === undefined ? 'e2e-session' : `e2e-session-${uid}`);
   }
-  return ensurePrivateDir(dir);
+  return ensurePrivateDir(dir, { envVar: 'E2E_SESSION_DIR' });
 }
 
 /** Computes the lock, metadata, and log paths for `scope`. */

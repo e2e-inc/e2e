@@ -169,6 +169,11 @@ export class Telemetry {
     return onConfigLoaded((config) => this.applyConfig({ telemetry: config.telemetry !== false }));
   }
 
+  /** Whether a loaded project config explicitly set `telemetry: false`. */
+  get projectDisabled(): boolean {
+    return this.configDisabled;
+  }
+
   get enabled(): boolean {
     return this.disabledBy === undefined;
   }

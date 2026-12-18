@@ -978,14 +978,19 @@ export default { targets: [{ name: 'fake', engine: createFakeEngine().engine, ap
     expect(opened.status, opened.stderr).toBe(0);
     const { pid } = daemonMeta(sessionDir);
 
-    const wedged = spawn(process.execPath, [CLI, 'session', 'call', 'run_code', '{"code":"while(true){}"}'], {
+    const marker = path.join(sessionDir, 'wedged.marker');
+    const code = `const fs = await import('node:fs'); fs.writeFileSync(${JSON.stringify(marker)}, '1'); while(true){}`;
+    const wedged = spawn(process.execPath, [CLI, 'session', 'call', 'run_code', JSON.stringify({ code })], {
       cwd: project.dir,
       env,
       stdio: 'ignore',
     });
-    await sleep(300);
 
     try {
+      const deadline = Date.now() + 10_000;
+      while (!fs.existsSync(marker) && Date.now() < deadline) await sleep(25);
+      expect(fs.existsSync(marker)).toBe(true);
+
       const closed = await runCli(['session', 'close', '--all', '--json'], { cwd: project.dir, env });
       expect(closed.status, closed.stdout + closed.stderr).toBe(0);
       expect(JSON.parse(closed.stdout)).toMatchObject({ ok: true, closed: true, text: expect.stringContaining(`pid ${pid}`) });

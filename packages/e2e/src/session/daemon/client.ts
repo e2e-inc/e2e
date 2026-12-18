@@ -43,6 +43,8 @@ const BOOT_TIMEOUT_MS = 30_000;
 const CANCEL_GRACE_MS = 2_000;
 /** How long a daemon may take to answer `hello`; a tool call after it is never bounded by this. */
 const HANDSHAKE_TIMEOUT_MS = 5_000;
+/** Per-daemon ceiling for read-only `list --all` queries so one wedged daemon never stalls other scopes. */
+const LIST_REQUEST_TIMEOUT_MS = 5_000;
 
 /** Failures from a daemon that went away before it took the request, so asking another daemon cannot run anything twice. */
 const unreached = new WeakSet<Error>();
@@ -167,26 +169,21 @@ async function ensureDaemon(options: EnsureDaemonOptions, address: SessionAddres
     ...(options.maxSessions === undefined ? [] : ['--max-sessions', String(options.maxSessions)]),
   ];
 
-  // Append mode so the child's stdout/stderr descriptors and its redacted log sink share O_APPEND and never clobber offset 0.
-  let logFd: number;
+  // Verify the log path is writable upfront, then spawn with stdio ignored so raw child descriptors never bypass SessionOutput redaction.
   try {
-    logFd = fs.openSync(address.log, 'a', 0o600);
+    const fd = fs.openSync(address.log, 'a', 0o600);
+    fs.closeSync(fd);
   } catch (cause) {
     throw new InfrastructureError('SESSION_DAEMON_FAILED', `could not open session daemon log ${address.log}: ${errorMessage(cause)}`, { cause });
   }
   const entry = options.cliEntry ?? process.argv[1]!;
-  let child: ReturnType<typeof spawn>;
-  try {
-    child = spawn(process.execPath, [...process.execArgv, entry, ...serveArgs], {
-      cwd: options.cwd,
-      env: options.env,
-      detached: true,
-      stdio: ['ignore', logFd, logFd],
-      windowsHide: true,
-    });
-  } finally {
-    fs.closeSync(logFd);
-  }
+  const child = spawn(process.execPath, [...process.execArgv, entry, ...serveArgs], {
+    cwd: options.cwd,
+    env: options.env,
+    detached: true,
+    stdio: ['ignore', 'ignore', 'ignore'],
+    windowsHide: true,
+  });
 
   let exitCode: number | undefined;
   let spawnError: Error | undefined;
@@ -355,16 +352,37 @@ export async function sendDaemonRequest<K extends RequestKind>(
   return exchange<K>(socket, body, options);
 }
 
+/** Result of force-stopping an unresponsive daemon via `SIGKILL`. */
+export type ForceStopResult = 'killed' | 'mismatch' | 'still-alive';
+
+/** Reaps daemon-owned managed process groups (never reused apps) recorded in metadata. */
+function reapManagedChildren(childPids: readonly number[] | undefined): void {
+  if (childPids === undefined) return;
+  for (const pid of childPids) {
+    if (pid <= 1 || pid === process.pid) continue;
+    try {
+      if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL');
+      else process.kill(pid, 'SIGKILL');
+    } catch {
+      // Process group already exited.
+    }
+  }
+}
+
 /**
- * Force-stops a wedged session daemon (e.g. non-yielding `run_code`) for
- * `e2e session close --all` after re-verifying its metadata record.
+ * Force-stops a wedged session daemon (e.g. non-yielding `run_code`) and its
+ * daemon-owned managed process groups for `e2e session close --all` after
+ * re-verifying its metadata record. Leaves the POSIX socket path alone so
+ * `claimSocket` reclaims stale endpoints under the scope lock without ever
+ * unlinking a racing replacement daemon's live socket.
  */
-export async function killUnresponsiveDaemon(meta: DaemonMeta, env: NodeJS.ProcessEnv): Promise<boolean> {
+export async function killUnresponsiveDaemon(meta: DaemonMeta, env: NodeJS.ProcessEnv): Promise<ForceStopResult> {
   const address = sessionAddress(meta.scope, env);
   const current = readDaemonMeta(address.meta);
   if (current?.pid !== meta.pid || current.startedAt !== meta.startedAt || current.token !== meta.token) {
-    return false;
+    return 'mismatch';
   }
+  reapManagedChildren(current.childPids);
   try {
     process.kill(meta.pid, 'SIGKILL');
   } catch (cause) {
@@ -374,9 +392,9 @@ export async function killUnresponsiveDaemon(meta: DaemonMeta, env: NodeJS.Proce
   while (isPidAlive(meta.pid) && Date.now() < deadline) {
     await sleep(50);
   }
+  if (isPidAlive(meta.pid)) return 'still-alive';
   pruneStaleMeta(address.meta, address.lock, meta, true);
-  if (process.platform !== 'win32') fs.rmSync(meta.socket, { force: true });
-  return true;
+  return 'killed';
 }
 
 function authenticatedSocket(hello: Hello, meta: DaemonMeta, onTelemetryDisabled?: () => void): net.Socket {
@@ -593,7 +611,9 @@ export async function listAllSessions(
       continue;
     }
     try {
-      sessions.push(...(await listDaemonSessions(entry.meta, version, signal, onTelemetryDisabled)));
+      const perDaemon = AbortSignal.timeout(LIST_REQUEST_TIMEOUT_MS);
+      const querySignal = signal === undefined ? perDaemon : AbortSignal.any([signal, perDaemon]);
+      sessions.push(...(await listDaemonSessions(entry.meta, version, querySignal, onTelemetryDisabled)));
     } catch (cause) {
       if (signal?.aborted) throw cancelledError();
       skipped.push({

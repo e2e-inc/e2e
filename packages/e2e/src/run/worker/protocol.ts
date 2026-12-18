@@ -94,6 +94,8 @@ export interface WorkerBootstrap {
   readonly aiTrace: boolean;
   /** Whether each top-level step waits for the runner's `step-release` (`e2e run --step`). */
   readonly holdSteps: boolean;
+  /** Whether the run's project config enables telemetry (`telemetry !== false`). */
+  readonly telemetryEnabled: boolean;
   /** Serialized service values from the runner for the `services` fixture. */
   readonly services: ServiceWire;
 }

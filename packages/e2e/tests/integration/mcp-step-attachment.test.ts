@@ -1158,4 +1158,33 @@ describe('MCP attachments that leave the held test as it was', { timeout: 60_000
       socket.destroy();
     }
   });
+
+  it('propagates telemetry: false from a held test config to attached CLI sessions', async () => {
+    const noTelemetryDir = project('await screen.pause();', CONFIG.replace('workers: 1,', 'workers: 1,\n  telemetry: false,'));
+    const paused = await pause(noTelemetryDir);
+    const sessionDir = mkdtempSync(path.join(os.tmpdir(), 'e2e-attach-notel-'));
+    const env = { ...ENV, E2E_SESSION_DIR: sessionDir, E2E_TELEMETRY_DEBUG: '1', E2E_TELEMETRY_DISABLED: '', DO_NOT_TRACK: '' };
+    try {
+      const opened = spawnSync(process.execPath, [CLI, 'session', 'open', '--attach', paused.id, '--json'], {
+        cwd: noTelemetryDir,
+        env,
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(opened.status, opened.stdout + opened.stderr).toBe(0);
+      expect(opened.stderr).not.toContain('e2e_cli_session');
+      const closed = spawnSync(process.execPath, [CLI, 'session', 'close', '--all', '--json'], {
+        cwd: noTelemetryDir,
+        env,
+        encoding: 'utf8',
+        timeout: 30_000,
+      });
+      expect(closed.status, closed.stdout + closed.stderr).toBe(0);
+      expect(closed.stderr).not.toContain('e2e_cli_session');
+      expect(closed.stderr).not.toContain('e2e_session');
+    } finally {
+      await sendStep(stepAddress(noTelemetryDir), 'stop').catch(() => undefined);
+      rmSync(sessionDir, { recursive: true, force: true });
+    }
+  });
 });
