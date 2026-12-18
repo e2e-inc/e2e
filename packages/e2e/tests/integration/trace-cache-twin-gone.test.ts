@@ -96,7 +96,7 @@ describe('trace cache: the recorded control is gone and its twin is left', () =>
     const first = await runExisting(project, options());
     expect(first.exitCode).toBe(0);
     const targets = recordedTargets(project);
-    expect(targets['sets up without test ids']).toEqual({ role: 'button', name: 'Set up', position: { index: 0, of: 2 } });
+    expect(targets['sets up without test ids']).toEqual({ role: 'button', name: 'Set up', position: { index: 0, of: 2, sharedContainer: true } });
     expect(targets['sets up by test id']).toMatchObject({ role: 'button', name: 'Set up', testId: 'setup-primary' });
 
     app.setVariant('b');
@@ -183,8 +183,8 @@ test('removes both drafts', async ({ agent, screen }) => {
     // The second press was addressed from the look the first one ran from, so its count is marked.
     const [entry] = readEntries(project);
     expect(entry!.entry.payload.actions.map((action) => (action.name === 'tap' ? action.target : undefined))).toEqual([
-      { role: 'button', name: 'Remove', position: { index: 0, of: 2 } },
-      { role: 'button', name: 'Remove', position: { index: 1, of: 2 }, countedOnEarlierLook: true },
+      { role: 'button', name: 'Remove', position: { index: 0, of: 2, sharedContainer: true } },
+      { role: 'button', name: 'Remove', position: { index: 1, of: 2, sharedContainer: true }, countedOnEarlierLook: true },
     ]);
     const second = options();
     const replayed = await runExisting(project, second.run);
@@ -240,8 +240,8 @@ test('sets up both', async ({ agent, screen }) => {
     expect(run.exitCode).toBe(0);
     const [entry] = readEntries(project);
     expect(entry!.entry.payload.actions.map((action) => (action.name === 'tap' ? action.target : undefined))).toEqual([
-      { role: 'button', name: 'Set up', position: { index: 0, of: 2 } },
-      { role: 'button', name: 'Set up', position: { index: 1, of: 2 } },
+      { role: 'button', name: 'Set up', position: { index: 0, of: 2, sharedContainer: true } },
+      { role: 'button', name: 'Set up', position: { index: 1, of: 2, sharedContainer: true } },
     ]);
   }, 240_000);
 });
@@ -289,7 +289,7 @@ test('sets up and finishes', async ({ agent, screen }) => {
     expect(run.exitCode).toBe(0);
     const [entry] = readEntries(project);
     expect(entry!.entry.payload.actions.map((action) => (action.name === 'tap' ? action.target : undefined))).toEqual([
-      { role: 'button', name: 'Set up', position: { index: 0, of: 2 } },
+      { role: 'button', name: 'Set up', position: { index: 0, of: 2, sharedContainer: true } },
       { role: 'button', name: 'Done' },
     ]);
   }, 240_000);
@@ -342,7 +342,7 @@ test('scrolls and sets up', async ({ app, agent, screen }) => {
       expect(run.exitCode, JSON.stringify(run.report.run.errors)).toBe(0);
       const [entry] = readEntries(project);
       const tap = entry!.entry.payload.actions.find((action) => action.name === 'tap');
-      expect(tap?.name === 'tap' ? tap.target : undefined).toEqual({ role: 'button', name: 'Set up', within: 'Not started', position: { index: 0, of: 2 } });
+      expect(tap?.name === 'tap' ? tap.target : undefined).toEqual({ role: 'button', name: 'Set up', within: 'Not started', position: { index: 0, of: 2, sharedContainer: true } });
     } finally {
       project.cleanup();
     }

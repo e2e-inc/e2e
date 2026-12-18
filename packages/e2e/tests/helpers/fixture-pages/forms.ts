@@ -80,6 +80,42 @@ ${widget ? `    setTimeout(() => {
 }
 
 /**
+ * A control repeated per row that is also the row's first text: the row has
+ * no key beside the control's own name, so a recording can only count the
+ * buttons' places. The `b` variant (`?variant=b`, or `FixtureApp.setVariant`)
+ * reverses the rows; a replay by place would press another row's button,
+ * while the recorded step must hand off before acting.
+ *
+ * The output under "Picks" keeps every press, so a test can tell a hand-off
+ * before the first click from a click on the wrong row followed by a hand-off.
+ */
+function renderLeadingRows(reverse: boolean): string {
+  const offers = reverse ? ['C', 'B', 'A'] : ['A', 'B', 'C'];
+  const rows = offers
+    .map((offer) => `    <li><button onclick="pick('${offer}')">Reserve now</button> <span>Offer ${offer}</span></li>`)
+    .join('\n');
+  return `<!doctype html>
+<html>
+<head><title>Leading rows</title></head>
+<body style="margin:0">
+  <output id="picked" role="status" aria-label="Picked">none</output>
+  <output id="picks" role="status" aria-label="Picks">none</output>
+  <ul style="list-style:none;padding:0">
+${rows}
+  </ul>
+  <script>
+    const picks = [];
+    function pick(offer) {
+      picks.push(offer);
+      document.getElementById('picked').textContent = offer;
+      document.getElementById('picks').textContent = picks.join(',');
+    }
+  </script>
+</body>
+</html>`;
+}
+
+/**
  * Six one-digit boxes (or `parts` boxes that split the code evenly, named
  * "Part n"), marked as a one-time code unless `marked` is false, and the
  * code the app issued for this load, under an "Enter the 6-digit code" line
@@ -371,5 +407,7 @@ export const FORM_PAGES: Record<string, PageRenderer> = {
   '/unanchored': constant(UNANCHORED_PAGE),
   '/repeats': (_state, url) =>
     renderRepeats(url.searchParams.get('reverse') === '1' || url.searchParams.get('variant') === 'b', url.searchParams.get('still') !== '1'),
+  '/row-leads': (_state, url) =>
+    renderLeadingRows(url.searchParams.get('reverse') === '1' || url.searchParams.get('variant') === 'b'),
   '/twins-form': (_state, url) => renderTwinsForm(url.searchParams.get('variant')),
 };

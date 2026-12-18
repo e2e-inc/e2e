@@ -1,6 +1,6 @@
 {
   "schemaVersion": "trace-1",
-  "createdAt": "2026-12-04T08:33:56.089Z",
+  "createdAt": "2026-12-18T19:26:23.447Z",
   "payload": {
     "actions": [
       {
@@ -15,11 +15,11 @@
       },
       {
         "name": "swipeAt",
-        "summary": "swipe from the point (205, 531) on text \"Swipe me left\" (2 of 2) to the point (25, 531) on application \"e2e Benchmark\"",
+        "summary": "swipe from the point (200, 530) on text \"Swipe me left\" (2 of 2) to the point (23, 530) on application \"e2e Benchmark\"",
         "from": {
           "point": {
-            "x": 205,
-            "y": 531
+            "x": 200,
+            "y": 530
           },
           "within": {
             "target": {
@@ -27,17 +27,18 @@
               "name": "Swipe me left",
               "position": {
                 "index": 1,
-                "of": 2
+                "of": 2,
+                "sharedContainer": true
               }
             },
-            "fx": 0.539,
-            "fy": 0.6207
+            "fx": 0.4903,
+            "fy": 0.569
           }
         },
         "to": {
           "point": {
-            "x": 25,
-            "y": 531
+            "x": 23,
+            "y": 530
           }
         },
         "viewport": {
@@ -69,8 +70,8 @@
       "agent": "default"
     },
     "recordedBy": {
-      "provider": "gateway",
-      "model": "openai/gpt-6-luna-fast"
+      "provider": "chatgpt.responses",
+      "model": "gpt-6-luna"
     },
     "summary": "Long-pressed the first target, swiped the card left, and double-tapped the last target. The screen confirms “All gestures completed.”",
     "startPath": "dev.e2e.benchmark / Gestures",
@@ -93,7 +94,7 @@
         "name": "Step 1 of 3"
       }
     ],
-    "endWaitMs": 12430,
+    "endWaitMs": 14674,
     "keyedBy": {
       "cacheSchema": "trace-1",
       "policyVersion": "conservative/6",

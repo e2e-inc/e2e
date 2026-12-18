@@ -1,6 +1,6 @@
 {
   "schemaVersion": "trace-1",
-  "createdAt": "2026-10-09T06:57:23.475Z",
+  "createdAt": "2026-12-18T19:23:12.722Z",
   "payload": {
     "actions": [
       {
@@ -11,7 +11,8 @@
           "within": "Create your benchmark account",
           "position": {
             "index": 0,
-            "of": 3
+            "of": 3,
+            "sharedContainer": true
           }
         },
         "value": "Ada"
@@ -24,7 +25,8 @@
           "within": "Create your benchmark account",
           "position": {
             "index": 0,
-            "of": 2
+            "of": 2,
+            "sharedContainer": true
           }
         },
         "value": "Lovelace"
@@ -78,7 +80,11 @@
       "callIndex": 0,
       "agent": "default"
     },
-    "summary": "Filled the registration form with Ada Lovelace, ada@example.com, and the requested password, then submitted it. The screen confirms “Account created.”",
+    "recordedBy": {
+      "provider": "chatgpt.responses",
+      "model": "gpt-6-sol"
+    },
+    "summary": "Filled Ada Lovelace, ada@example.com, and the requested password, then tapped CREATE ACCOUNT. The screen says “Account created.”",
     "startPath": "dev.e2e.benchmark",
     "endPath": "dev.e2e.benchmark",
     "endAnchors": [
@@ -121,7 +127,7 @@
         "name": "More filler content below the primary action: support links, privacy policy, and terms and conditions would normally live here. It pads the scroll extent so off-screen estimation has something to measure."
       }
     ],
-    "endWaitMs": 14651,
+    "endWaitMs": 13195,
     "keyedBy": {
       "cacheSchema": "trace-1",
       "policyVersion": "conservative/6",

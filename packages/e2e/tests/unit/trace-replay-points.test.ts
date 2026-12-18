@@ -112,7 +112,7 @@ describe('replayTrace: bare-point taps and hovers', () => {
     positioned.capture = async () => screen(positioned.looks.length === 1
       ? [{ ...map('original', 200), states: { hidden: true } }, map('twin', 500)]
       : [map('new', 200), map('original', 800), map('twin', 500)]);
-    const positionedAction = { ...pin, within: { target: { role: 'img', name: 'Map', position: { index: 0, of: 2 } }, fx: 0.5, fy: 0.5 } };
+    const positionedAction = { ...pin, within: { target: { role: 'img', name: 'Map', position: { index: 0, of: 2, sharedContainer: true as const } }, fx: 0.5, fy: 0.5 } };
     expect(await replayTrace(positioned, trace([positionedAction]))).toMatchObject({ completed: false, executed: 0, stopReason: 'target-ambiguous' });
     expect(positioned.calls).not.toContain('tapAt');
     expect(positioned.looks.length).toBeGreaterThan(2);
@@ -178,7 +178,7 @@ describe('replayTrace: bare-point taps and hovers', () => {
   });
 
   it('never places the point from an earlier look once the node turns up hidden', async () => {
-    const within = { target: { role: 'img', name: 'Map', position: { index: 0, of: 2 } }, fx: 0.5, fy: 0.5 };
+    const within = { target: { role: 'img', name: 'Map', position: { index: 0, of: 2, sharedContainer: true as const } }, fx: 0.5, fy: 0.5 };
     const map = (id: string, x: number): SemanticNode => ({ ref: { id, revision: 'r1' }, role: 'img', name: 'Map', rect: { x, y: 0, width: 200, height: 200 } });
     const host = makeHost({});
     host.capture = async () => screen(host.looks.length === 1 ? [map('a', 200), map('b', 500), map('c', 800)] : [{ ...map('a', 200), states: { hidden: true } }, map('b', 500)]);
@@ -376,7 +376,7 @@ describe('replayTrace: bare-point drags', () => {
       name: 'dragAt',
       summary: 'drag Card to Done',
       from: { point: { x: 100, y: 50 }, within: { target: { role: 'button', name: 'Card' }, fx: 0.5, fy: 0.5 } },
-      to: { point: { x: 500, y: 50 }, within: { target: { role: 'region', name: 'Done', position: { index: 0, of: 2 } }, fx: 0.5, fy: 0.5 } },
+      to: { point: { x: 500, y: 50 }, within: { target: { role: 'region', name: 'Done', position: { index: 0, of: 2, sharedContainer: true } }, fx: 0.5, fy: 0.5 } },
       viewport: VIEWPORT,
     };
     const drags: unknown[] = [];
@@ -405,7 +405,7 @@ describe('replayTrace: bare-point drags', () => {
     const third = at(as(card, 'third'), 700);
     const moved = at(card, 25);
     const twinInPlace = as(card, 'twin');
-    const firstOfTwo = { position: { index: 0, of: 2 } };
+    const firstOfTwo = { position: { index: 0, of: 2, sharedContainer: true as const } };
     const primary = { testId: 'card-primary' };
 
     interface WaitCase {
