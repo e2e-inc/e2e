@@ -555,7 +555,8 @@ does not carry them.
 - The rerun's own report lists the tests it left out as unselected. A
   reporter that keeps one place current, the way `@e2e-dev/github` keeps a
   pull request comment, folds the rerun into `lastRun` with
-  `foldLastRun(run.report, run.lastRun)` to show every run as one.
+  `foldLastRun(run.report, run.lastRun)`, imported from `e2e`, to show
+  every run as one.
 - `lastRun` holds the runs before this one, already folded together, so a
   second rerun still sees the first run's passes. The runner writes the same
   fold, this run included, to `report-with-reruns.json` beside the report.
@@ -819,7 +820,7 @@ including `blocked` and `cancelled`. Do not treat every non-passed step as a
 product failure.
 
 An `end` phase's `cache` is the `mode` and `reason` of the step's
-[`StepCacheInfo`](/reference/agent#types): the
+[`cache` result](/reference/agent#agent-act): the
 [replay cache's part](/cache#why-a-step-was-not-replayed) in an `agent.act`
 step. It is absent when the cache was not consulted.
 
@@ -1045,18 +1046,6 @@ reporter every run, each starting with its first event.
 
 - Read tokens and start requests inside handlers.
 - Adding a reporter leaves [cached traces](/cache#what-must-match) valid.
-
-## Types
-
-`Reporter`, `FinishedRun`, `ReportFile`, `ReporterSummary`, `Report`,
-`RunEvent`, `RunEventOf`, `CollectedTestInfo`, `PausedStep`, and `PausedKey` are exported from the main
-entrypoint, and so is `renderMarkdownReport(report, options)`. `e2e/reporters`
-exports `list`, `dot`, `line`, `json`, `junit`, `markdown`, and `ctrf`, with
-`ListReporterOptions`, `DotReporterOptions`, `LineReporterOptions`,
-`JunitReporterOptions`, `MarkdownReporterOptions`, and `CtrfReporterOptions`.
-
-`foldLastRun(report, lastRun)`, also from the main entrypoint, folds a
-`--last-failed` rerun into the runs before it, the way `@e2e-dev/github` does.
 
 ## Related
 

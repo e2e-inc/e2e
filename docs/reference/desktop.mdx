@@ -333,8 +333,7 @@ test('quits and reopens', async ({ app, screen }) => {
 | [`app.close`](#close) | `Promise<void>` |
 
 `screen.keyboard` is on each screen. Every async member is a recorded step,
-bounded by [`actionTimeout`](/reference/config#actiontimeout). The types the
-entries use are under [Types](#types).
+bounded by [`actionTimeout`](/reference/config#actiontimeout).
 
 | Throws | When |
 | --- | --- |
@@ -793,31 +792,6 @@ fail with a message that says so.
 - Temporary state is cleaned up when the run exits. If an app or worker gets
   killed mid-run, the next desktop run cleans up the leftover app process
   automatically.
-
-## Types
-
-`DesktopEngine`, `DesktopOptions`, `DesktopPlatform`, `DesktopApp`,
-`DesktopMetadata`, `DesktopFixtures`, `DesktopContext`, and `DesktopScreen`
-are exported from `@e2e-dev/desktop`. The runtime exports are `desktop`, also the default
-export, and `test`, `describe`, `beforeEach`, `afterEach`, `beforeAll`, and
-`afterAll`, typed with `context` and `screen` as
-[`DesktopContext` and `WindowScreen`](/reference/context#types).
-
-`@e2e-dev/desktop/engine` exports `desktop` and the automation types without `test` or `DesktopFixtures`, for
-a program that drives a desktop app with [`@e2e-dev/core`](/reference/core).
-Without `e2e` installed, `desktop()` still loads, and `test` from the main
-entry throws `RUNNER_NOT_INSTALLED` when used.
-
-See [Options](#options) for `DesktopOptions`. `DesktopApp` and `DesktopScreen`
-are the core `App` and `WindowScreen` types.
-
-```ts
-export type DesktopPlatform = 'macos' | 'windows';
-
-export interface DesktopMetadata {
-  readonly driverVersion: string;
-}
-```
 
 ## Related
 

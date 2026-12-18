@@ -56,8 +56,8 @@ Every query accepts `visible: true`; see
 
 #### `getByRole`
 
-Matches nodes by [role](#types), optionally narrowed to an accessible name
-and to states.
+Matches nodes by role, optionally narrowed to an accessible name and to
+states.
 
 ```ts
 getByRole(role: Role | RoleAlias, options?: RoleOptions): Locator;
@@ -71,9 +71,19 @@ screen.getByRole('button', { name: 'Save', disabled: true }); // the object form
 screen.getByRole('heading', /welcome/i, { level: 1 });
 ```
 
+`role` is `button`, `link`, `textbox`, `searchbox`, `combobox`, `listbox`,
+`option`, `checkbox`, `radio`, `radiogroup`, `switch`, `slider`,
+`spinbutton`, `progressbar`, `meter`, `image`, `heading`, `tab`, `tablist`,
+`tabpanel`, `menu`, `menubar`, `menuitem`, `menuitemcheckbox`,
+`menuitemradio`, `toolbar`, `tooltip`, `tree`, `treeitem`, `list`,
+`listitem`, `table`, `grid`, `row`, `rowgroup`, `rowheader`, `cell`,
+`gridcell`, `columnheader`, `separator`, `group`, `article`, `figure`,
+`form`, `status`, `alert`, `dialog`, `alertdialog`, `main`, `navigation`,
+`banner`, `contentinfo`, `complementary`, or `region`, or the `img` alias.
+
 The accessible name goes second, a string or a `RegExp`, with the other
 options after it. The object form, `{ name: 'Save' }`, is the same query.
-The options are [`RoleOptions`](#types): `pressed` is the pressed state of
+The options are `RoleOptions`: `pressed` is the pressed state of
 a toggle button, and `level` is a heading level, 1 through 6, or the
 `aria-level` of a list item, row, or tree item.
 `expanded: false` matches a collapsed node, such as a closed menu button;
@@ -100,7 +110,7 @@ scrolled out of view: see [mobile](/reference/mobile#visibility) and
 
 ##### `img` alias
 
-`img` is an alias, not a role ([`RoleAlias`](#types)).
+`img` is an alias, not a role.
 `getByRole('img', { name })` builds the same query as
 `getByRole('image', { name })`. On the web, `image` covers `<img>` with alt text and any element
 with `role="img"`. An `<img alt="">` is decoration and matches nothing,
@@ -1072,7 +1082,7 @@ await row.click({ modifiers: ['Shift'] });
 await screen.getByText('Shipping address').tap({ count: 3 });
 ```
 
-`click` is an alias of `tap`. The options are [`TapOptions`](#types):
+`click` is an alias of `tap`. The options are `TapOptions`:
 
 - `count`: how many taps in a row, a positive safe integer, default 1. In a
   browser the clicks arrive as one multi-click, so a triple click selects a
@@ -1737,195 +1747,6 @@ read.
 | `isVisible()`, `isHidden()` | `false`, `true` | `LOCATOR_AMBIGUOUS` |
 | Assertions | Poll until the timeout, then `ASSERTION_FAILED` | `LOCATOR_AMBIGUOUS` |
 | Any of these under a frame that is not in the document | As zero matches for `count()`, `all()`, `allTextContents()`, `isVisible()`, and `isHidden()`; actions and reads poll for the frame until the timeout, then `LOCATOR_NOT_FOUND`; assertions, then `ASSERTION_FAILED` | `LOCATOR_AMBIGUOUS` when several frames match |
-
-## Types
-
-```ts
-export type Role =
-  | 'button'
-  | 'link'
-  | 'textbox'
-  | 'searchbox'
-  | 'combobox'
-  | 'listbox'
-  | 'option'
-  | 'checkbox'
-  | 'radio'
-  | 'radiogroup'
-  | 'switch'
-  | 'slider'
-  | 'spinbutton'
-  | 'progressbar'
-  | 'meter'
-  | 'image'
-  | 'heading'
-  | 'tab'
-  | 'tablist'
-  | 'tabpanel'
-  | 'menu'
-  | 'menubar'
-  | 'menuitem'
-  | 'menuitemcheckbox'
-  | 'menuitemradio'
-  | 'toolbar'
-  | 'tooltip'
-  | 'tree'
-  | 'treeitem'
-  | 'list'
-  | 'listitem'
-  | 'table'
-  | 'grid'
-  | 'row'
-  | 'rowgroup'
-  | 'rowheader'
-  | 'cell'
-  | 'gridcell'
-  | 'columnheader'
-  | 'separator'
-  | 'group'
-  | 'article'
-  | 'figure'
-  | 'form'
-  | 'status'
-  | 'alert'
-  | 'dialog'
-  | 'alertdialog'
-  | 'main'
-  | 'navigation'
-  | 'banner'
-  | 'contentinfo'
-  | 'complementary'
-  | 'region';
-
-export type RoleAlias = 'img';
-
-export type TextMatch = string | RegExp;
-
-export interface TextMatchOptions {
-  exact?: boolean;
-  visible?: boolean;
-}
-
-export interface RoleOptions extends TextMatchOptions {
-  name?: TextMatch;
-  checked?: boolean;
-  disabled?: boolean;
-  selected?: boolean;
-  expanded?: boolean;
-  pressed?: boolean;
-  level?: number;
-}
-
-export interface ActionOptions {
-  timeout?: number;
-}
-
-export interface LongPressOptions extends ActionOptions {
-  duration?: number;
-}
-
-export interface PressSequentiallyOptions extends ActionOptions {
-  delay?: number;
-}
-
-export interface SwipeOptions {
-  direction: ScrollDirection;
-  distance?: number;
-  duration?: number;
-  from?: never;
-  to?: never;
-}
-
-export interface ScrollUntilVisibleOptions {
-  direction?: ScrollDirection;
-  distance?: number;
-  duration?: number;
-  timeout?: number;
-}
-
-export interface SwipePathOptions {
-  from: ScreenPoint;
-  to: ScreenPoint;
-  duration?: number;
-  direction?: never;
-  distance?: never;
-}
-
-export type Point = ViewportPoint; // { x: number; y: number }
-
-export type ScreenCoordinate = number | `${number}%`;
-
-export interface ScreenPoint {
-  readonly x: ScreenCoordinate;
-  readonly y: ScreenCoordinate;
-}
-
-export interface ClickOptions extends ActionOptions {
-  modifiers?: readonly KeyModifier[];
-}
-
-export type KeyModifier = 'Shift' | 'Control' | 'Alt' | 'Meta' | 'ControlOrMeta';
-
-export interface TapOptions extends ClickOptions {
-  position?: Point;
-  count?: number;
-}
-
-export type SelectOption =
-  | string
-  | { label: string; value?: never; index?: never }
-  | { value: string; label?: never; index?: never }
-  | { index: number; label?: never; value?: never };
-
-export type ScrollDirection = 'up' | 'down' | 'left' | 'right';
-
-export type ScrollEdge = 'top' | 'bottom' | 'left' | 'right';
-
-export interface ScreenQueries {
-  getByRole(role: Role | RoleAlias, options?: RoleOptions): Locator;
-  getByRole(role: Role | RoleAlias, name: TextMatch, options?: Omit<RoleOptions, 'name'>): Locator;
-  getByLabel(text: TextMatch, options?: TextMatchOptions): Locator;
-  getByPlaceholder(text: TextMatch, options?: TextMatchOptions): Locator;
-  getByText(text: TextMatch, options?: TextMatchOptions): Locator;
-  getByDisplayValue(value: TextMatch, options?: TextMatchOptions): Locator;
-  getByTestId(id: TextMatch, options?: { visible?: boolean }): Locator;
-}
-
-export type ScreenScope = Omit<Screen, 'navigate' | 'back' | 'screenshot' | 'startRecording' | 'stopRecording'>;
-
-export interface RecordingOptions {
-  readonly name?: string;
-}
-
-export type RecordedVideo = RecordedVideoFile | RecordedVideoLink;
-
-export interface RecordedVideoFile {
-  readonly path: string;
-  readonly startedAt: string;
-}
-
-export interface RecordedVideoLink {
-  readonly url: string;
-  readonly mediaType: string;
-  readonly startedAt: string;
-}
-
-export interface ScreenshotClip {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-export interface ScreenScreenshotOptions {
-  fullPage?: boolean;
-  clip?: ScreenshotClip;
-}
-
-```
-
-`Screen` and `Locator` extend `ScreenQueries`. A frame scope is the queries
-alone: tap, scroll, and read through a locator made in it.
 
 ## Related
 
