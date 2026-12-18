@@ -540,7 +540,7 @@ class ActDispatch {
     const feed = this.feed;
     return {
       get traceEligible() { return feed.traceEligible; },
-      observe: async (mode) => screenOf(await this.feed.probe(mode), this.runtime.app.base?.origin),
+      observe: async (mode, signal) => screenOf(await this.feed.probe(mode, signal), this.runtime.app.base?.origin),
       actions: this.bindings.actions,
       callTool: (call: ReplayToolCall) => this.replayTool(call),
       signal: this.accounting.signal,

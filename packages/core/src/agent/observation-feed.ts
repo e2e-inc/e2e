@@ -171,13 +171,13 @@ export class ObservationFeed {
    * look once. Every later capture clears that handoff before starting, even
    * when the later capture fails.
    */
-  probe(mode: SettleMode): Promise<AgentObservation> {
+  probe(mode: SettleMode, signal?: AbortSignal): Promise<AgentObservation> {
     return this.queue.run(async () => {
       // Cache probes swallow non-hard-stop errors as cache misses, so preserve pending session errors for the step itself.
-      const observation = await this.observeNow(mode, false, true);
+      const observation = await this.observeNow(mode, false, signal ?? this.runtime.engine.signal);
       if (this.accounting.metrics.actionSteps === 0) this.opening = observation;
       return observation;
-    });
+    }, signal);
   }
 
   /**
@@ -410,13 +410,13 @@ export class ObservationFeed {
   }
 
   /** One recorded observation, settled as far as `mode` asks. */
-  private async observeNow(mode: SettleMode, pixels: boolean, diagnostic = false): Promise<AgentObservation> {
+  private async observeNow(mode: SettleMode, pixels: boolean, probeSignal?: AbortSignal): Promise<AgentObservation> {
     this.opening = undefined;
     this.accounting.checkpoint();
     const observation = await instrumentPhase(
       this.runtime,
       { api: this.accounting.api, kind: 'observation', phase: 'agent.observe' },
-      () => this.captureSettled(mode, pixels, undefined, diagnostic),
+      () => this.captureSettled(mode, pixels, undefined, probeSignal),
       observationDetail,
     );
     this.publish(observation);
@@ -436,14 +436,14 @@ export class ObservationFeed {
     mode: SettleMode,
     pixels: boolean,
     settledWhen?: (observation: AgentObservation) => boolean,
-    diagnostic = false,
+    probeSignal?: AbortSignal,
   ): Promise<AgentObservation> {
-    if (mode === 'raw') return this.capture(pixels, diagnostic);
+    if (mode === 'raw') return this.capture(pixels, probeSignal);
     const changedFrom = this.pendingChange;
     const targetTab = changedFrom?.targetTab;
     this.pendingChange = undefined;
     return settleObservation(
-      () => this.capture(pixels, diagnostic),
+      () => this.capture(pixels, probeSignal),
       observationShape,
       {
         remainingMs: () => this.accounting.remainingMs(),
@@ -502,16 +502,18 @@ export class ObservationFeed {
   }
 
   /** One raw observation capture: retried at the engine, then redacted and bounded. */
-  private async capture(pixels: boolean, diagnostic = false): Promise<AgentObservation> {
+  private async capture(pixels: boolean, probeSignal?: AbortSignal): Promise<AgentObservation> {
     this.opening = undefined;
     const raw = await retryingObserve({
       capture: () => {
         const operation = this.accounting.operation();
-        return this.runtime.engine.session.observe(diagnostic ? diagnosticCall(operation) : operation, { pixels, pixelFallback: this.options.pixelsAllowed });
+        const call = probeSignal === undefined ? operation : diagnosticCall({ ...operation, signal: probeSignal });
+        return this.runtime.engine.session.observe(call, { pixels, pixelFallback: this.options.pixelsAllowed });
       },
       guard: (cause) => this.accounting.checkpoint(cause),
-      signal: this.runtime.engine.signal,
+      signal: probeSignal ?? this.runtime.engine.signal,
     });
+    probeSignal?.throwIfAborted();
     checkObservedLocation(raw.location, this.runtime.app.base);
     if (raw.kind === 'pixels') {
       this.semanticHistory = false;

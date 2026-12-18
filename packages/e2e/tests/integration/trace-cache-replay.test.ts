@@ -268,6 +268,9 @@ it('uses the explicit act timeout for a late reply in strict replay without send
   const REPLY_DELAY_MS = 22_000;
   const STEP_TIMEOUT_MS = 30_000;
   const SLOW_READ_MS = 1_200;
+  const STALL_AFTER_SEND_MS = 26_500;
+  const STALLED_READ_MS = 5_000;
+  const RETRIES = 1;
   const chat = (options: { timeout?: number }) => `import { test, expect } from 'e2e';
 test('chat', async ({ app, agent, screen }) => {
   await app.open();
@@ -276,11 +279,20 @@ test('chat', async ({ app, agent, screen }) => {
 });`;
   const project = createProject({ [FLOWS_FILE]: chat({ timeout: STEP_TIMEOUT_MS }) });
 
-  const run = async (mode: 'record' | 'replay', reply: string | undefined, readMs = 0) => {
+  const run = async (mode: 'record' | 'replay', reply: string | undefined, read: number | 'stall' = 0) => {
     const strictCache = mode === 'replay';
-    const send = vi.fn();
+    let stallAt = Number.POSITIVE_INFINITY;
+    const send = vi.fn(() => { stallAt = Date.now() + STALL_AFTER_SEND_MS; });
+    const aborted = vi.fn();
     const { engine } = createFakeEngine({
-      async observe() {
+      async observe(call) {
+        let readMs = typeof read === 'number' ? read : 0;
+        if (read === 'stall' && Date.now() >= stallAt) {
+          stallAt = Number.POSITIVE_INFINITY;
+          readMs = STALLED_READ_MS;
+          // A driver can keep running after cancellation. The runner must still finish before its retryable timeout.
+          call.signal.addEventListener('abort', aborted, { once: true });
+        }
         if (readMs > 0) await new Promise((resolve) => setTimeout(resolve, readMs));
       },
       scene(stage) {
@@ -298,10 +310,12 @@ test('chat', async ({ app, agent, screen }) => {
       ? [{ toolName: 'tap', input: { target: nodeIdFor(prompt, /button "Send"/u) } }]
       : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'sent' } }]);
     const outcome = await runExisting(project, {
-      config: { ...cacheConfig(model), targets: [{ name: 'chat', engine, app: FAKE_APP }] },
+      config: { ...cacheConfig(model), retries: RETRIES, targets: [{ name: 'chat', engine, app: FAKE_APP }] },
       runOptions: { strictCache },
     });
     expect(send).toHaveBeenCalledOnce();
+    expect(outcome.results[0]?.attempts).toHaveLength(1);
+    if (read === 'stall') expect(aborted).toHaveBeenCalledOnce();
     if (strictCache) expect(loopCalls).toHaveLength(0);
     return outcome;
   };
@@ -313,10 +327,11 @@ test('chat', async ({ app, agent, screen }) => {
       expectPassed(replay);
       expectReplayed(onlyActStep(replay, 'chat'), 1);
       const wrong = await run('replay', 'Rejected', SLOW_READ_MS);
+      const stalled = await run('replay', 'Rejected', 'stall');
       const missing = await run('replay', undefined);
       writeFileSync(path.join(project.dir, FLOWS_FILE), chat({}), 'utf8');
       const implicit = await run('replay', 'Received');
-      for (const stale of [wrong, missing, implicit]) {
+      for (const stale of [wrong, stalled, missing, implicit]) {
         expect(stale.exitCode).toBe(2);
         expect(onlyActStep(stale, 'chat')).toMatchObject({ error: { code: 'REPLAY_STALE' }, cache: { reason: 'end-mismatch' } });
       }
