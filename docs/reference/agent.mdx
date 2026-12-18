@@ -71,6 +71,8 @@ const { summary, cache } = await agent.act('Sign in', {
 | `reason` | The miss or hand-off reason, absent on `self-finalized`. Each one is explained under [Why a step was not replayed](/cache#why-a-step-was-not-replayed). |
 | `derived` | Present on a `gap` at a typed value, or at a read-only [project tool](/tools#cached-runs) whose input came from the screen, a screenshot, or the current date. Names the rule (`pixels`, `whole-node`, `minted-token`, or `date`) that marked the value as specific to this run. |
 | `notRecorded` | Why a passing step that ran live was not recorded. `param-collision`: a `unique()` value equals, is spelled inside, or is the encoded form of another param's value. |
+| `replayedActions` | How many recorded actions the replay ran before finishing or handing off. |
+| `totalActions` | How many recorded actions the consulted cache entry holds. |
 | `entry` | The step's cache key, which names its entry file (`<cache.dir>/<entry>.json` in the file store). |
 | `detail` | The recorded action the replay stopped at and what went wrong there, or the screen the recording started on against the one the step did. |
 | `recordedBy` | The configured model when the consulted entry was recorded. Absent on older entries. |
@@ -106,7 +108,7 @@ A check inside it never confirms the step's recording.
 | Event field | Description |
 | --- | --- |
 | `index` | 1-based position in the step's action budget. A failed attempt uses a number too. |
-| `action` | The name of an [action tool](#action-tools), or `tool:<name>` for a mutating project tool. |
+| `action` | An `ActionName` (camelCase grammar action, not the snake_case [action tool](#action-tools) name; for example, `double_tap` emits `doubleTap` and `right_click` emits `secondaryTap`), or `tool:<name>` for a mutating project tool. |
 | `summary` | What the action did, secrets redacted. |
 | `source` | `model` when the executor chose the action, `replay` when the cache replayed it. |
 
