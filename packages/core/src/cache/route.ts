@@ -155,10 +155,10 @@ function splitOnce(text: string, separator: string): readonly [string, string] {
 }
 
 /** A query's parameters as route terms, `key=value` with a minted key or value as `:id`, sorted. */
-function queryTerms(search: string): string[] {
+function queryTerms(search: string, requested?: (value: string) => boolean): string[] {
   const terms: string[] = [];
   for (const [key, value] of new URLSearchParams(search)) {
-    const minted = (text: string) => text !== '' && MINTED_VALUE.some((pattern) => pattern.test(text));
+    const minted = (text: string) => text !== '' && MINTED_VALUE.some((pattern) => pattern.test(text)) && !requested?.(text);
     terms.push(`${minted(key) ? PARAM : key}=${minted(value) ? PARAM : value}`);
   }
   return terms.toSorted();
@@ -180,30 +180,51 @@ function opaqueRoute(location: string): string {
   return !app || !title || URL.canParse(location) ? location : `${app} / ${maskRecordIds(title)}`;
 }
 
-const RECORD_REFERENCE = new RegExp(UUID.source + '|[a-z]+_[a-z0-9]{12,}|\\d+', 'gi');
+const RECORD_REFERENCE = new RegExp(UUID.source + '|[a-z]+_[a-z0-9]{12,}|\\d+(?:[.,]\\d+)*', 'gi');
 
-/** A numeric parameter loses the padding that a device can show in its title. */
+/** Match numeric parameters against padded IDs and amounts displayed with trailing zeros. */
 function recordReferences(text: string): string[] {
-  return (text.toLowerCase().match(RECORD_REFERENCE) ?? []).map((id) => /^\d+$/.test(id) ? id.replace(/^0+(?=\d)/, '') : id);
+  return (text.toLowerCase().match(RECORD_REFERENCE) ?? []).flatMap((id) => {
+    if (!/^\d/.test(id) || id.includes('-')) return [id];
+    const parts = id.split(/[.,]/);
+    const digits = parts.join('').replace(/^0+(?=\d)/, '');
+    if (parts.length === 1) return [digits];
+    // A separator may group thousands or start the fractional part.
+    // Either interpretation pins the original label, which must match exactly.
+    const last = parts.pop()!;
+    const fraction = last.replace(/0+$/, '');
+    const whole = parts.join('').replace(/^0+(?=\d)/, '');
+    const decimal = fraction ? whole + '.' + fraction : whole;
+    return last.length === 3 ? [digits, decimal] : [decimal];
+  });
 }
 
-/**
- * An explicit record reference pins the destination. Moving between two
- * otherwise identical orders also needs the exact title to prove the move.
- */
-export function destinationMatcher(start: string | undefined, end: string | undefined, references: () => string): (path: string) => boolean {
+/** A step's inputs identify values that must survive recording and replay, including older traces. */
+export function requestedValues(inputs: string): (text: string) => boolean {
+  const values = new Set(recordReferences(inputs));
+  return (text) => values.size > 0 && recordReferences(text).some((value) => values.has(value));
+}
+
+/** Keep requested URL components and device records carried over from the starting title exact. */
+export function destinationMatcher(
+  start: string | undefined,
+  end: string | undefined,
+  requested: (value: string) => boolean,
+  targets: () => string,
+): (path: string) => boolean {
   if (end === undefined) return () => true;
   if (opaqueRoute(end) !== end) {
     if (start !== undefined && sameRoute(start, end)) return (path) => path === end;
     const [, title] = splitOnce(end, ' / ');
-    const ids = new Set(recordReferences(references()));
-    if (recordReferences(title).some((id) => ids.has(id))) return (path) => path === end;
+    const [, startTitle] = splitOnce(start ?? '', ' / ');
+    if (requested(title) || requestedValues(startTitle + '\n' + targets())(title)) return (path) => path === end;
   }
-  return (path) => sameRoute(end, path);
+  const expected = routeIdentity(routeOf(end, 'dynamic', requested));
+  return (path) => routeIdentity(routeOf(path, 'dynamic', requested)) === expected;
 }
 
 /** The route of a location. */
-function routeOf(location: string, mobile: 'exact' | 'dynamic'): Route {
+function routeOf(location: string, mobile: 'exact' | 'dynamic', requested?: (value: string) => boolean): Route {
   const parts = locationParts(location);
   if (parts === undefined) return { kind: 'opaque', location: mobile === 'exact' ? location : opaqueRoute(location) };
   const segments = parts.pathname
@@ -211,9 +232,9 @@ function routeOf(location: string, mobile: 'exact' | 'dynamic'): Route {
     .filter((raw) => raw !== '')
     .map((raw) => {
       const text = decodeSegment(raw);
-      return MINTED_SEGMENT.some((pattern) => pattern.test(text)) ? PARAM : text;
+      return MINTED_SEGMENT.some((pattern) => pattern.test(text)) && !requested?.(text) ? PARAM : text;
     });
-  return { kind: 'url', ...(parts.origin === undefined ? {} : { origin: parts.origin }), segments, query: queryTerms(parts.search) };
+  return { kind: 'url', ...(parts.origin === undefined ? {} : { origin: parts.origin }), segments, query: queryTerms(parts.search, requested) };
 }
 
 /** Whether two locations name the same screen: one origin, and segments and query that read alike. */

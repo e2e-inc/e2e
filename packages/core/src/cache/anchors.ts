@@ -47,6 +47,8 @@ export interface StepDelta {
 
 /** The recorded delta a replay checks, as a trace carries it. */
 export interface RecordedDelta {
+  /** Derived from the current call, never persisted in the trace. */
+  readonly requested?: (text: string) => boolean;
   readonly startPath?: string;
   readonly endPath?: string;
   readonly endAnchors?: readonly TraceTargetDescriptor[];
@@ -85,7 +87,7 @@ const SCREEN_ROLES: ReadonlySet<string> = new Set(['heading', 'navigation', 'but
 /**
  * Derives one step's delta between its starting observation and its passing
  * one. Announcements come first. After navigation, progress messages rank
- * ahead of controls and headings, followed by leaves and containers.
+ * and headings come before result text, controls and repeated rows.
  * A container's accessible name usually repeats its children's names.
  * On a list-heavy screen those repeats could crowd the one status line
  * that names the effect out of the cap. `routeMoved`
@@ -109,85 +111,61 @@ export function describeDelta(
   endNodes: ReadonlyMap<string, RedactedNode>,
   routeMoved: boolean,
   previousEndAnchors?: readonly TraceTargetDescriptor[],
+  requested?: (text: string) => boolean,
 ): StepDelta {
   const start = projectAnchors(startNodes);
   const end = projectAnchors(endNodes);
   const startKeys = new Set(start.map((anchor) => anchor.key));
   const endKeys = new Set(end.map((anchor) => anchor.key));
-  const appeared = deltaSide(end, start, (anchor) => startKeys.has(anchor.key), routeMoved);
+  const appeared = deltaSide(end, start, (anchor) => startKeys.has(anchor.key), routeMoved, requested);
   const candidates = anchorCandidates(end);
   const gone = deltaSide(start, end, ({ key, descriptor }) => endKeys.has(key) || anchorIn(descriptor, candidates(descriptor)), routeMoved);
   const pick = (side: DeltaSide, other: DeltaSide) =>
     side.stable.length > 0 ? side.stable : other.stable.length > 0 ? side.withCounts : side.all;
-  // A status can acknowledge an import before its count changes.
   const acknowledged = !routeMoved && appeared.stable.some(({ descriptor }) => ANNOUNCEMENT_ROLES.has(descriptor.role ?? ''));
-  const fresh = acknowledged ? appeared.withCounts : pick(appeared, gone);
+  const fresh = acknowledged ? acknowledgedResults(appeared, gone) : pick(appeared, gone);
   const kept = previousEndAnchors === undefined ? fresh : recurringAnchors(fresh, previousEndAnchors, routeMoved);
-  return { appeared: capped(kept, routeMoved), gone: capped(pick(gone, appeared), false) };
-}
-
-/** Leave room for plain result text even when the destination has a full toolbar. */
-function capped(nodes: readonly AnchorNode[], destination: boolean): TraceTargetDescriptor[] {
-  const selected = nodes.slice(0, MAX_TRACE_ANCHORS).map(({ descriptor }) => descriptor);
-  if (!destination || nodes.length <= MAX_TRACE_ANCHORS) return selected;
-  // Share the cap between destination controls and plain text. The first
-  // line may be introductory copy and the next one the actual result.
-  let remaining = 2;
-  for (const { leaf, descriptor } of nodes) {
-    if (!leaf || !isPlainText(descriptor) || isStructural(descriptor) || isOutcome(descriptor, true)) continue;
-    if (!selected.includes(descriptor)) {
-      const slot = selected.findLastIndex((anchor) => anchor.role !== 'heading' && isStructural(anchor) && !isOutcome(anchor, true));
-      if (slot === -1) break;
-      selected[slot] = descriptor;
-    }
-    if (--remaining === 0) break;
-  }
-  return selected;
+  const capped = (nodes: readonly AnchorNode[]) => nodes.slice(0, MAX_TRACE_ANCHORS).map(({ descriptor }) => descriptor);
+  return { appeared: capped(kept), gone: capped(pick(gone, appeared)) };
 }
 
 /**
- * After a confirmation without repair, keep the effects both runs saw.
- * Intersect before the cap so new list rows cannot displace a known anchor.
- * On the same screen only a recurring announcement can vouch for the
- * result. A heading or the value we just typed can recur when Save fails.
+ * A toast can appear before an operation finishes. Keep counts that
+ * report the disappearing action ("Import" and "3 records imported"),
+ * without tying an unrelated running total to every toast.
  */
-function recurringAnchors(fresh: readonly AnchorNode[], previous: readonly TraceTargetDescriptor[], routeMoved: boolean): readonly AnchorNode[] {
-  const keys = new Set(previous.map(anchorKey));
-  if (!routeMoved && !fresh.some(({ key, descriptor }) => keys.has(key) && ANNOUNCEMENT_ROLES.has(descriptor.role ?? ''))) return fresh;
-  // A heading alone cannot replace the only message about what happened.
-  if (previous.some(isProgress) && !fresh.some(({ descriptor }) => isProgress(descriptor))) return fresh;
-  const freshKeys = new Set(fresh.map(({ key }) => key));
-  const missingText = previous.filter((anchor) => isPlainText(anchor) && !freshKeys.has(anchorKey(anchor)));
-  const directory = routeMoved && fresh.some(({ key, descriptor }) =>
-    keys.has(key) && descriptor.role === 'heading' && anchorTexts(descriptor).some((text) => /^(?:customers|contacts|members|people|users)$/i.test(text)),
+function acknowledgedResults(appeared: DeltaSide, gone: DeltaSide): readonly AnchorNode[] {
+  if (appeared.stable.length === appeared.withCounts.length) return appeared.stable;
+  const actions = gone.stable.flatMap(({ descriptor }) =>
+    INTERACTIVE_ROLES.has(descriptor.role ?? '') ? anchorTexts(descriptor).flatMap((label) => label.toLowerCase().match(/\p{L}+/gu) ?? []) : [],
   );
-  return fresh.filter(({ key, descriptor }) => {
-    if (keys.has(key) || isOutcome(descriptor, routeMoved)) return true;
-    if (!isPlainText(descriptor)) return false;
-    if (!routeMoved) return true;
-    if (missingText.length === 0) return false;
-    return !directory || !missingText.every((old) => changedDirectoryName(old, descriptor));
+  const stable = new Set(appeared.stable);
+  return appeared.withCounts.filter((node) => {
+    if (stable.has(node) || ANNOUNCEMENT_ROLES.has(node.descriptor.role ?? '')) return true;
+    return anchorTexts(node.descriptor).some((text) => {
+      const words = text.toLowerCase().match(/\p{L}+/gu) ?? [];
+      return words.slice(1).some((word) => actions.some((action) => word.startsWith(action)));
+    });
   });
 }
 
 /**
- * A directory can expose a person's name as plain text. Only discard a
- * replacement when both look like names and share no words. Keep a lone
- * word without list semantics: it could be a confirmation like "Saved".
+ * A confirmation can teach us that list data varies. Every other change
+ * may be the result itself, even a single word or a generic container.
+ * On the same screen require an independent, recurring announcement.
  */
-function changedDirectoryName(before: TraceTargetDescriptor, after: TraceTargetDescriptor): boolean {
-  const name = /^\p{Lu}[\p{L}'-]+(?: \p{Lu}[\p{L}'-]+)+$/u;
-  const old = before.text ?? before.name;
-  const next = after.text ?? after.name;
-  if (!old || !next || !name.test(old) || !name.test(next)) return false;
-  const words = new Set(old.split(' '));
-  return !next.split(' ').some((word) => words.has(word));
-}
-
-/** A list row can change between visits, even when it contains several words. */
-function isPlainText(anchor: TraceTargetDescriptor): boolean {
-  const role = anchor.role ?? 'text';
-  return role === 'text' || role === 'paragraph' || role === 'statictext';
+function recurringAnchors(fresh: readonly AnchorNode[], previous: readonly TraceTargetDescriptor[], routeMoved: boolean): readonly AnchorNode[] {
+  const keys = new Set(previous.map(anchorKey));
+  // A recurring Back button alone says nothing about a payment result
+  // rendered in a cell. Require a stable heading or announcement as well.
+  const confirmed = fresh.some(({ key, descriptor }) =>
+    keys.has(key) && (ANNOUNCEMENT_ROLES.has(descriptor.role ?? '') || (routeMoved && descriptor.role === 'heading')),
+  );
+  if (!confirmed) return fresh;
+  if (previous.some(isProgress) && !fresh.some(({ descriptor }) => isProgress(descriptor))) return fresh;
+  return fresh.filter(({ key, descriptor, row, pinned }) =>
+    !row || pinned || keys.has(key) || isOutcome(descriptor, routeMoved),
+  );
 }
 
 /**
@@ -242,6 +220,8 @@ interface AnchorNode {
   readonly descriptor: TraceTargetDescriptor;
   readonly key: string;
   readonly leaf: boolean;
+  readonly row: boolean;
+  readonly pinned?: boolean;
 }
 
 /** Whether this anchor identifies a destination by its controls or layout. */
@@ -255,6 +235,7 @@ function deltaSide(
   other: readonly AnchorNode[],
   inOther: (anchor: AnchorNode) => boolean,
   routeMoved: boolean,
+  requested?: (text: string) => boolean,
 ): DeltaSide {
   let otherShapes: Set<string> | undefined;
   const countIsData = (count: TraceTargetDescriptor): boolean => {
@@ -264,29 +245,40 @@ function deltaSide(
   };
   const seen = new Set<string>();
   const announcements: AnchorNode[] = [];
+  const required: AnchorNode[] = [];
   const progress: AnchorNode[] = [];
   const headings: AnchorNode[] = [];
   const structural: AnchorNode[] = [];
   const leaves: AnchorNode[] = [];
+  const controls: AnchorNode[] = [];
   const containers: AnchorNode[] = [];
+  const repeated: AnchorNode[] = [];
+  const shapes = new Set<string>();
   for (const anchor of nodes) {
     if (seen.has(anchor.key) || inOther(anchor)) continue;
     seen.add(anchor.key);
     const role = anchor.descriptor.role ?? '';
-    if (ANNOUNCEMENT_ROLES.has(role)) announcements.push(anchor);
+    if (requested && anchorTexts(anchor.descriptor).some(requested)) required.push({ ...anchor, pinned: true });
+    else if (ANNOUNCEMENT_ROLES.has(role)) announcements.push(anchor);
     else if (routeMoved && isProgress(anchor.descriptor)) progress.push(anchor);
     else if (routeMoved && role === 'heading') headings.push(anchor);
-    else if (routeMoved && isStructural(anchor.descriptor)) structural.push(anchor);
-    else (anchor.leaf ? leaves : containers).push(anchor);
+    else if (routeMoved && (anchor.descriptor.states || (anchor.descriptor.testId && !INTERACTIVE_ROLES.has(role)))) structural.push(anchor);
+    else if (routeMoved && isStructural(anchor.descriptor)) controls.push(anchor);
+    else if (routeMoved && anchor.leaf) {
+      // A page of numbered rows should not displace its navigation.
+      const shape = countShape(anchor.descriptor);
+      if (shapes.has(shape)) repeated.push(anchor);
+      else leaves.push(anchor);
+      shapes.add(shape);
+    } else (anchor.leaf ? leaves : containers).push(anchor);
   }
-  const all = [...announcements, ...progress, ...headings, ...structural, ...leaves, ...containers];
-  const withCounts = all.filter(({ descriptor }) => isAlert(descriptor) || !isTextVolatile(descriptor));
-  const stable = withCounts.filter(({ descriptor }) => isAlert(descriptor) || !hasCount(descriptor) || !countIsData(descriptor) || (routeMoved && isProgress(descriptor)));
-  // An acknowledgment on the same screen can precede the actual balance update.
-  if (routeMoved) {
-    const keep = ({ descriptor }: AnchorNode) => !isDisplayOnly(descriptor) || isOutcome(descriptor, true);
-    return { all, stable: stable.filter(keep), withCounts: withCounts.filter(keep) };
-  }
+  const all = [...announcements, ...required, ...progress, ...headings, ...structural, ...leaves, ...controls, ...repeated, ...containers];
+  const withCounts = all.filter(({ descriptor, pinned }) =>
+    pinned || isAlert(descriptor) || (!isTextVolatile(descriptor) && (!routeMoved || !isDisplayOnly(descriptor) || isOutcome(descriptor, true))),
+  );
+  const stable = withCounts.filter(({ descriptor, pinned }) =>
+    pinned || isAlert(descriptor) || !hasCount(descriptor) || !countIsData(descriptor) || (routeMoved && isProgress(descriptor)),
+  );
   return { all, stable, withCounts };
 }
 
@@ -543,7 +535,10 @@ function anchorIn(anchor: TraceTargetDescriptor, nodes: readonly AnchorNode[]): 
 /** The baseline and final screen must agree on what counts as the same result. */
 function appearanceMatcher(delta: RecordedDelta) {
   const destination = delta.startPath !== undefined && delta.endPath !== undefined && !sameRoute(delta.startPath, delta.endPath, 'exact');
-  return (anchor: TraceTargetDescriptor, nodes: readonly AnchorNode[]) => anchorOnTiers(anchor, nodes, () => true, destination);
+  return (anchor: TraceTargetDescriptor, nodes: readonly AnchorNode[]) => {
+    const pinned = delta.requested && anchorTexts(anchor).some(delta.requested);
+    return anchorOnTiers(anchor, nodes, () => true, destination && !pinned);
+  };
 }
 
 /**
@@ -591,11 +586,18 @@ function projectAnchors(nodes: ReadonlyMap<string, RedactedNode>): readonly Anch
   const cached = projections.get(nodes);
   if (cached !== undefined) return cached;
   const anchors: AnchorNode[] = [];
+  const rows = new Set<string>();
+  for (const node of nodes.values()) {
+    if (node.role === 'listitem' || node.role === 'row' || node.role === 'cell' || node.role === 'gridcell') rows.add(node.ref.id);
+    if (rows.has(node.ref.id)) {
+      for (const child of node.children ?? []) rows.add(child.ref.id);
+    }
+  }
   for (const node of nodes.values()) {
     const descriptor = anchorDescriptor(node);
     if (descriptor === undefined) continue;
     const key = anchorKey(descriptor);
-    anchors.push({ descriptor, key, leaf: node.children === undefined || node.children.length === 0 });
+    anchors.push({ descriptor, key, row: rows.has(node.ref.id), leaf: node.children === undefined || node.children.length === 0 });
   }
   projections.set(nodes, anchors);
   return anchors;

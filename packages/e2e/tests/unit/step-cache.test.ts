@@ -577,17 +577,17 @@ describe('StepTraceSession', () => {
   });
 
   it('learns the recurring anchors on a no-action hand-off and finishes the next replay without the agent', async () => {
-    const heading = { role: 'heading', name: 'Customers' };
+    const heading = { role: 'heading', name: 'Clients' };
     const list = (name: string): SemanticNode[] => [
       { ref: { id: 'title', revision: 'r1' }, ...heading },
-      { ref: { id: 'customer', revision: 'r1' }, role: 'text', text: name },
+      { ref: { id: 'customer', revision: 'r1' }, role: 'listitem', text: name },
     ];
     const recorded = fakeContext(async () => ({ status: 'miss' }));
     const first = recordingSession(recorded, ['/pricing', '/customers'], [[], list('Alice Smith')]);
     await first.begin();
     first.record({ name: 'navigate', url: '/customers' });
     await first.conclude('passed', 'opened customers');
-    expect(stagedTrace(recorded).endAnchors).toEqual([heading, { role: 'text', text: 'Alice Smith' }]);
+    expect(stagedTrace(recorded).endAnchors).toEqual([heading, { role: 'listitem', text: 'Alice Smith' }]);
 
     const healed = entryContext(stagedTrace(recorded));
     const second = recordingSession(healed, ['/pricing', '/customers', '/customers'], [[], list('Bob Jones')]);
@@ -604,7 +604,7 @@ describe('StepTraceSession', () => {
     expect(wrong.replayedPrefix?.stopReason).toBe('end-mismatch');
   });
 
-  it('requires the fresh result unless navigation alone can verify a changing list row', async () => {
+  it('keeps the fresh result when no heading or announcement recurs', async () => {
     for (const [start, role, old, text] of [
       ['/customers', 'listitem', 'Alice', 'Bob'],
       ['/pricing', 'listitem', 'Alice', 'Bob'],
@@ -618,7 +618,7 @@ describe('StepTraceSession', () => {
       expect(session.replayedPrefix?.stopReason).toBe('end-mismatch');
       await session.conclude('passed', 'customers imported');
       const trace = stagedTrace(context);
-      expect(trace.endAnchors).toEqual(start === '/pricing' && role === 'listitem' ? undefined : [fresh]);
+      expect(trace.endAnchors).toEqual([fresh]);
       const unchanged = recordingSession(entryContext(trace), ['/customers', '/customers'], [[]]);
       expect(await unchanged.begin()).toBeUndefined();
       expect(unchanged.replayedPrefix?.stopReason).toBe('end-mismatch');
@@ -1214,6 +1214,81 @@ describe('settleStagedTraces and a re-recorded flow', () => {
 
 describe('cache.strict', () => {
   const strict = (context: AgentCacheContext): AgentCacheContext => ({ ...context, mode: 'read-only', strict: { advice: 're-record it', recordAdvice: 'record it' } });
+
+  it.each([
+    ['Open order #4821', '/orders/4821', 'Order #4821', 'Order #4822', undefined],
+    ['Open the receipt for the $50 transfer to Savings', '/receipt', 'Transferred $50.00 to Savings', 'Transferred $5.00 to Savings', undefined],
+    ['Check the transfer', '/receipt', 'Transferred €1.234,50', 'Transferred €12,34', { amount: 1234.5 }],
+  ])('checks requested values in new and existing recordings of "%s"', async (instruction, path, expected, wrong, params) => {
+    const back = { role: 'button', name: 'Back' };
+    const detail = { role: 'heading', name: expected };
+    const screen = (name: string) => [
+      { ref: { id: 'title', revision: 'r1' }, ...detail, name },
+      { ref: { id: 'back', revision: 'r1' }, ...back },
+    ];
+    const context = fakeContext(async () => ({ status: 'miss' }));
+    const session = makeSession(context, makeHost(['/', path], [[], screen(expected)]), { instruction, params });
+    await session.begin();
+    session.record({ name: 'navigate', url: path });
+    await session.conclude('passed', 'opened');
+    const recorded = stagedTrace(context);
+    expect(recorded.endAnchors).toContainEqual(detail);
+    for (const trace of [recorded, { ...recorded, endAnchors: [back, detail] }]) {
+      const replay = (url: string, name: string) => makeSession(strict(entryContext(trace)), makeHost(['/', url], [[], screen(name)]), { instruction, params }).begin();
+      await expect(replay(path, expected)).resolves.toMatchObject({ status: 'passed' });
+      await expect(replay(path, wrong)).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+      if (path.startsWith('/orders/')) await expect(replay('/orders/4822', expected)).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+    }
+  });
+
+  it.each(['generic', 'cell'])('requires the payment result in a %s after a no-action confirmation changes its wording', async (role) => {
+    const back = { role: 'button', name: 'Back' };
+    const payment = (text: string) => [
+      { ref: { id: 'result', revision: 'r1' }, role, text },
+      { ref: { id: 'back', revision: 'r1' }, ...back },
+    ];
+    const context = entryContext({ startPath: '/', endPath: '/payment', endAnchors: [back, { role, text: 'Payment accepted' }] });
+    const second = recordingSession(context, ['/', '/payment', '/payment'], [[], payment('Payment approved')]);
+    await second.begin();
+    expect(second.replayedPrefix?.stopReason).toBe('end-mismatch');
+    await second.conclude('passed', 'payment approved');
+    const trace = stagedTrace(context);
+    const replay = (text: string) => makeSession(strict(entryContext(trace)), makeHost(['/', '/payment'], [[], payment(text)])).begin();
+    await expect(replay('Payment approved')).resolves.toMatchObject({ status: 'passed' });
+    await expect(replay('Payment declined')).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+  });
+
+  it('keeps the order named by a coordinate tap target', async () => {
+    const startPath = 'com.acme.app / Orders';
+    const target = { role: 'listitem', name: 'Order #1001' };
+    const order = { ref: { id: 'order', revision: 'r1' }, ...target, rect: { x: 0, y: 0, width: 100, height: 40 } };
+    const context = strict(entryContext({
+      startPath,
+      endPath: 'com.acme.app / Order #1001',
+      actions: [{
+        name: 'tapAt', summary: 'tap order', point: { x: 50, y: 20 }, viewport: { width: 1280, height: 720 },
+        within: { target, fx: 0.5, fy: 0.5 },
+      }],
+    }));
+    const session = makeSession(context, {
+      ...makeHost([startPath, 'com.acme.app / Order #1002'], [[order], []]),
+      actions: { tapAt: async () => undefined } as unknown as ExecutorActions,
+    }, { instruction: 'Open the selected order' });
+    await expect(session.begin()).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+    expect(session.cacheInfo).toMatchObject({ reason: 'end-mismatch', replayedActions: 1 });
+  });
+
+  it('keeps the starting order when opening its mobile payment screen', async () => {
+    const startPath = 'com.acme.app / Order #1001';
+    const endPath = startPath + ' / Payment';
+    const target = { role: 'button', name: 'Pay' };
+    const context = strict(entryContext({ startPath, endPath, actions: [{ name: 'tap', summary: 'tap Pay', target }] }));
+    const session = makeSession(context, {
+      ...makeHost([startPath, 'com.acme.app / Order #1002 / Payment'], [[{ ...target, ref: { id: 'pay', revision: 'r1' } }], []]),
+      actions: { tap: async () => undefined } as unknown as ExecutorActions,
+    }, { instruction: 'Pay for this order' });
+    await expect(session.begin()).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+  });
 
   it('fails diverged, malformed, and wrong-context recordings with REPLAY_STALE and missed cacheInfo', async () => {
     const diverged = makeSession(strict(entryContext({ endPath: '/customers', endAnchors: [savedAnchor] })), makeHost(['/pricing', '/customers']));

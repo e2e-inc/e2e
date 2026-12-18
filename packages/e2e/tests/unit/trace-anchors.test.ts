@@ -369,7 +369,10 @@ describe('dynamic screen anchors', () => {
     const controls = [receipt, { role: 'button', name: 'Back' }, { role: 'tab', name: 'Orders' }, { testId: 'receipt-panel' }];
     const status = { role: 'status', text: 'Paid' };
     const end = screen(...rows, ...controls, status);
-    expect(describeDelta(screen(), end, true).appeared).toEqual([status, ...controls, ...rows].slice(0, MAX_TRACE_ANCHORS));
+    const destination = describeDelta(screen(), end, true).appeared;
+    expect(destination).toHaveLength(MAX_TRACE_ANCHORS);
+    expect(destination[0]).toEqual(status);
+    expect(destination).toEqual(expect.arrayContaining([...controls, rows[0]]));
     expect(describeDelta(screen(), end, false).appeared).toEqual([status, ...rows].slice(0, MAX_TRACE_ANCHORS));
   });
 
@@ -438,6 +441,19 @@ describe('dynamic screen anchors', () => {
     }
   });
 
+  it.each(['listitem', 'cell', 'generic', 'text'])('keeps a %s result after two lines of copy and before a full toolbar', (role) => {
+    const toolbar = [
+      { role: 'heading', name: 'Dashboard' }, { role: 'navigation', name: 'Menu' },
+      { role: 'link', name: 'Home' }, { role: 'tablist', name: 'Views' },
+      { role: 'tab', name: 'Recent', states: { selected: true } }, { role: 'tab', name: 'History' },
+      { role: 'button', name: 'Back' }, { role: 'button', name: 'Print' },
+    ];
+    const copy = [{ text: 'Account' }, { text: 'Claims' }];
+    const result = { role, text: 'Claim submitted' };
+    const { appeared: endAnchors } = describeDelta(screen(), screen(...copy, result, ...toolbar), true);
+    expect(deltaMismatch({ endAnchors }, screen(...copy, ...toolbar), screen())?.missing).toEqual([result]);
+  });
+
   it('keeps the heading and selected tab when making room for the result', () => {
     const buttons = Array.from({ length: MAX_TRACE_ANCHORS - 2 }, (_, i) => ({ role: 'button', name: `Action ${i}` }));
     const title = { role: 'heading', name: 'Import' };
@@ -456,6 +472,7 @@ describe('dynamic screen anchors', () => {
     ['Import', 'All records are available', 'Your files are in the library'],
     ['Import', 'Imported', 'All rows are in'],
     ['Customers', 'Customer Created', 'Customer Added'],
+    ['Customers', 'Account Created', 'Registration Successful'],
   ])('keeps the result on %s when "%s" changes to "%s"', (name, old, text) => {
     const title = { role: 'heading', name };
     const result = { text };
@@ -494,9 +511,16 @@ describe('dynamic screen anchors', () => {
     expect(deltaMismatch({ endAnchors, goneAnchors }, broken, start)?.missing).toHaveLength(2);
   });
 
+  it.each(['status', 'alert'])('ignores a running total beside an item-added %s', (role) => {
+    const added = { role, text: 'Item added' };
+    const start = screen({ text: '41 items' });
+    const { appeared: endAnchors, gone: goneAnchors } = describeDelta(start, screen(added, { text: '42 items' }), false);
+    expect(deltaMismatch({ endAnchors, goneAnchors }, screen(added, { text: '43 items' }), screen({ text: '42 items' }))).toBeUndefined();
+  });
+
   it('rejects a stale count even if the import control disappears and a status appears', () => {
     const empty = { text: '0 records imported' };
-    const start = screen({ role: 'button', name: 'Import' }, empty);
+    const start = screen({ role: 'button', name: 'Import contacts' }, empty);
     const saved = { role: 'status', text: 'Saved' };
     const result = { text: '3 records imported' };
     const { appeared: endAnchors, gone: goneAnchors } = describeDelta(start, screen(saved, result), false);

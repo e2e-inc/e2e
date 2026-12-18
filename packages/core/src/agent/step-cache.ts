@@ -15,7 +15,7 @@
 import { deltaEvidenced, deltaMismatch, describeDelta, type DeltaMismatch } from '../cache/anchors.ts';
 import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
-import { destinationMatcher, sameRoute } from '../cache/route.ts';
+import { destinationMatcher, requestedValues, sameRoute } from '../cache/route.ts';
 import { keyContextChanges, type CacheAgentIdentity } from '../cache/identity.ts';
 import { recordedProvenance, TraceRecorder, type CompletedToolCall } from '../cache/recorder.ts';
 import { expandTrace, templateParams, templatesCollide, templateText, templateTrace, type ParamTemplate } from '../cache/template.ts';
@@ -217,9 +217,12 @@ export class StepTraceSession {
    */
   private endMismatch: ActionTrace | 'repaired' | undefined;
 
+  private readonly requested: (text: string) => boolean;
+
   constructor(host: StepCacheHost, options: StepCacheOptions) {
     this.host = host;
     this.options = options;
+    this.requested = requestedValues([options.instruction, ...jsonWords(options.params ?? {}, { keys: false })].join('\n'));
     this.redaction = { redact: options.redact, redactCut: options.redactCut };
     this.cache = options.cache;
     // The key digests the params as the recording spells them, a placeholder
@@ -515,13 +518,14 @@ export class StepTraceSession {
     return observation;
   }
 
-  /** Only read the step inputs when the destination could have a generated record id. */
+  /** A tap target can name a specific device record even if the instruction did not. */
   private destination(trace: ActionTrace): (path: string) => boolean {
-    return destinationMatcher(trace.startPath, trace.endPath, () => {
-      const { instruction, params } = this.options;
-      const targets = inputTargets(trace).flatMap(({ name, text, testId }) => [name, text, testId]);
-      return [instruction, ...jsonWords(params ?? {}, { keys: false }), ...targets].join('\n');
-    });
+    return destinationMatcher(trace.startPath, trace.endPath, this.requested, () =>
+      trace.actions.flatMap((action) => {
+        const target = 'target' in action ? action.target : 'within' in action ? action.within?.target : undefined;
+        return target ? [target.name, target.text, target.testId, target.within] : [];
+      }).join('\n'),
+    );
   }
 
   /**
@@ -631,13 +635,14 @@ export class StepTraceSession {
     const arrived = await this.endScreen(destination);
     if (arrived === undefined) return { matches: false };
     const targets = inputTargets(trace);
+    const delta = { ...trace, requested: this.requested };
     // A generated title can change while polling. Compare the result with
     // what the replay saw on that specific record before the final action.
     const evidenceFor = (path: string | undefined) => {
       const baseline = baselineScreen(screens, path);
       // Both captures may predate a secret the replay resolved.
       const nodes = baseline === undefined ? undefined : redactNodesAgain(baseline.nodes, this.redaction);
-      if (!deltaEvidenced(trace, nodes, targets)) return undefined;
+      if (!deltaEvidenced(delta, nodes, targets)) return undefined;
       return nodes ?? redactNodesAgain(start.nodes, this.redaction);
     };
     let path = arrived.path;
@@ -656,7 +661,7 @@ export class StepTraceSession {
         failure = noEvidence;
         return false;
       }
-      failure = deltaMismatch(trace, screen.nodes, beforeNodes);
+      failure = deltaMismatch(delta, screen.nodes, beforeNodes);
       return failure === undefined;
     };
     const matches = (await verifyEndState(this.host, holds, {
@@ -772,7 +777,7 @@ export class StepTraceSession {
     const startNodes = redactNodesAgain(this.startNodes, this.redaction);
     const routeMoved = this.startPath !== undefined && endPath !== undefined && !sameRoute(this.startPath, endPath, 'exact');
     const sameDestination = confirmed?.endPath === undefined || (endPath !== undefined && this.destination(confirmed)(endPath));
-    const delta = describeDelta(startNodes, endNodes, routeMoved, sameDestination ? confirmed?.endAnchors : undefined);
+    const delta = describeDelta(startNodes, endNodes, routeMoved, sameDestination ? confirmed?.endAnchors : undefined, this.requested);
     if (delta.appeared.length === 0 && delta.gone.length === 0 && !routeMoved) return 'no-change';
     const trace = recorder.finalize({
       executor: this.options.executor,
