@@ -1640,23 +1640,24 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
-   * Snapshot for a locate; undefined for a screen agent-device could not read
-   * yet (an app still on its splash, or one iOS does not report running yet
-   * after a launch). The harness polls a locate until its deadline, so that
-   * screen matches nothing and the poll waits for it to render. When what is
-   * left of the budget cannot fit another capture as long as this one, the
-   * locate fails with the reason instead: the budget bounds every capture, so
-   * an unreadable one never outlasts it, and the wait that ends on an
-   * unreadable screen says so.
+   * Snapshot for a locate. An unreadable capture (an Android helper that
+   * returned too little content, or an iOS app the runner does not report
+   * running yet after a launch) is not an empty screen: throwing retryable
+   * `NODE_STALE` lets the harness keep polling, so `toHaveCount(0)` and
+   * `toBeHidden()` cannot pass while the element is on a screen that has not
+   * been read yet. When what is left of the budget cannot fit another capture
+   * as long as this one, the locate fails with the original reason instead:
+   * the budget bounds every capture, so an unreadable one never outlasts it,
+   * and the wait that ends on an unreadable screen says so.
    */
-  private async locateSnapshot(operation: EngineCall, budget: InputBudget): Promise<RawSnapshot | undefined> {
+  private async locateSnapshot(operation: EngineCall, budget: InputBudget): Promise<RawSnapshot> {
     const startedMs = Date.now();
     try {
       return await this.snapshotOrEmpty(operation, false, budget);
     } catch (cause) {
       const arriving = isUnreadableCapture(cause) || (this.launching && isAppNotRunning(cause));
       if (operation.signal.aborted || !arriving || budget.remainingMs() < Date.now() - startedMs) throw cause;
-      return undefined;
+      throw new EngineError('NODE_STALE', cause instanceof Error ? cause.message : String(cause), { retryable: true, cause });
     }
   }
 
@@ -1805,7 +1806,6 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   async locate(expression: LocatorExpression, operation: EngineCall, budget: InputBudget): Promise<readonly SemanticNode[]> {
     this.requireApp();
     const raw = await this.locateSnapshot(operation, budget);
-    if (raw === undefined) return [];
     const projected = this.project(raw);
     this.traceScreen(raw, projected);
     const matches = resolveExpression(expression, projected.index, this.options.platform);
