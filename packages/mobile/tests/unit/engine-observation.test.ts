@@ -53,6 +53,10 @@ describe('observation', () => {
 
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: 'Safari', appBundleId: 'com.apple.mobilesafari' }));
     expect((await h.handle.observe!({}, operation())).location).toBe('com.apple.mobilesafari / General');
+
+    // A different app that reports the identity as its own id, as a store build would beside a flavor.
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: 'Store build', appBundleId: 'settings app' }));
+    expect((await h.handle.observe!({}, operation())).location).toBe('settings app (another app) / General');
   });
 
   it('retries sparse snapshots and flags trees agent-device cut or left sparse as truncated', async () => {

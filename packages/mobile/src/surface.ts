@@ -1954,7 +1954,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (identity === undefined || foreground === undefined || pinned === undefined) return foreground;
     const launched = this.handle?.launched;
     const canonical = (app: string): string => launched?.get(app) ?? app;
-    return canonical(foreground) === canonical(pinned) ? identity.replaceAll(':', ' ') : foreground;
+    const named = identity.replaceAll(':', ' ');
+    if (canonical(foreground) === canonical(pinned)) return named;
+    // Another app whose own id is the declared identity (the store build next to a `.pr123` flavor) must not read as the target.
+    return foreground === named ? `${foreground} (another app)` : foreground;
   }
 
   /**
