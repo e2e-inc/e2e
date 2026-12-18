@@ -62,6 +62,18 @@ describe('translateEngineError', () => {
     expect(translated).toBeInstanceOf(E2EError);
     expect(translated).toMatchObject({ category: 'test', code: 'INVALID_LOCATOR', message: 'bad selector' });
   });
+
+  it('keeps the engine message of NODE_STALE on LOCATOR_NOT_FOUND, as FRAME_NOT_FOUND does', () => {
+    const translated = translateEngineError(
+      new EngineError('NODE_STALE', 'insufficient foreground app content', { retryable: true }),
+      ': getByRole("button")',
+    );
+    expect(translated).toMatchObject({
+      category: 'test',
+      code: 'LOCATOR_NOT_FOUND',
+      message: 'insufficient foreground app content: getByRole("button")',
+    });
+  });
 });
 
 describe('exit code mapping', () => {

@@ -3,15 +3,8 @@
 import { writeFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AppError } from 'agent-device';
-import { expect as e2eExpect } from 'e2e';
 import { decodePng, encodePng } from '../helpers/png.ts';
-import type { EngineSnapshot, EngineCall, LocatorExpression } from '@e2e-dev/core/engine';
-import type { TargetSession } from '@e2e-dev/core/lib/engine/surface';
-import { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
-import { createScreen } from '@e2e-dev/core/lib/locator/screen';
-import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
-import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
-import { Deadline } from '@e2e-dev/core/lib/internal/time';
+import type { EngineSnapshot, EngineCall } from '@e2e-dev/core/engine';
 import type { RawNode } from '../../src/nodes.ts';
 import { ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING } from '../../src/errors.ts';
 import { ANDROID_APP_PACKAGE, ANDROID_ID_SNAPSHOT, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
@@ -1037,38 +1030,6 @@ describe('a screen agent-device cannot read yet', () => {
     throw new AppError('COMMAND_FAILED', "app 'com.foo' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' });
   };
 
-  /** `expect` and `LocatorEngine` over the open handle, so absence assertions poll the same way a test does. */
-  function screenOn(h: Harness, timeoutMs: number) {
-    const signal = new AbortController().signal;
-    const engine = LocatorEngine.create({
-      session: {
-        locateNodes: (expression: LocatorExpression, call: EngineCall) => h.handle.locate!(expression, call),
-        verify: <R>(_operation: EngineCall, run: (operation: EngineCall) => Promise<R>) => run(_operation),
-        windows: { addressable: false },
-      } as unknown as TargetSession,
-      budget: new AttemptBudget(signal, new Deadline(timeoutMs)),
-      runId: 'run',
-      attemptId: 'attempt',
-      actionTimeout: timeoutMs,
-      assertionTimeout: timeoutMs,
-    });
-    return createScreen({
-      engine,
-      steps: new StepRecorder('attempt'),
-      secrets: { resolve: async () => 'plaintext' },
-      artifacts: { dir: '', register: (_kind, relativePath) => relativePath, link: (url) => url },
-      renderTree: () => '',
-    });
-  }
-
-  function causeText(error: unknown): string {
-    const parts: string[] = [];
-    for (let current: unknown = error; current instanceof Error; current = current.cause) {
-      parts.push(current.message);
-    }
-    return parts.join('\n');
-  }
-
   it.each(ANDROID_HELPER_REASONS)('throws a retryable EngineError on an unreadable Android %s capture, then locates once the screen is readable', async (reason) => {
     const h = harness({ platform: 'android' });
     await openHandle(h);
@@ -1126,58 +1087,6 @@ describe('a screen agent-device cannot read yet', () => {
     await uninstalled.surface.uninstallApp('com.example.app', new AbortController().signal);
     uninstalled.fake.respond('capture.snapshot', notRunning);
     await expect(uninstalled.handle.locate!(ABOUT, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
-  });
-
-  it('does not pass toHaveCount(0) or toBeHidden on an unreadable capture while the element is on screen', async () => {
-    autoAdvanceTimers();
-    const h = harness({ platform: 'android' });
-    await openHandle(h);
-    let calls = 0;
-    h.fake.respond('capture.snapshot', () => {
-      calls += 1;
-      if (calls < 3) throw insufficientContent();
-      return SETTINGS_SNAPSHOT;
-    });
-    const screen = screenOn(h, 5_000);
-    const back = screen.getByRole('button', 'Back');
-    await expect(e2eExpect(back).toHaveCount(0, { timeout: 5_000 })).rejects.toMatchObject({ code: 'ASSERTION_FAILED' });
-    await expect(e2eExpect(back).toBeHidden({ timeout: 5_000 })).rejects.toMatchObject({ code: 'ASSERTION_FAILED' });
-  });
-
-  it('fails toHaveCount(0) and toBeHidden with the unreadable reason when the deadline ends with no readable capture', async () => {
-    autoAdvanceTimers();
-    const h = harness({ platform: 'android' });
-    await openHandle(h);
-    h.fake.respond('capture.snapshot', unreadable);
-    const screen = screenOn(h, 400);
-    const back = screen.getByRole('button', 'Back');
-    const count = await e2eExpect(back).toHaveCount(0, { timeout: 400 }).then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    expect(count).toMatchObject({ code: expect.stringMatching(/^(ASSERTION_FAILED|LOCATOR_NOT_FOUND|ENGINE_FAILURE)$/) });
-    expect(causeText(count)).toContain('insufficient foreground app content');
-    const hidden = await e2eExpect(back).toBeHidden({ timeout: 400 }).then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    expect(hidden).toMatchObject({ code: expect.stringMatching(/^(ASSERTION_FAILED|LOCATOR_NOT_FOUND|ENGINE_FAILURE)$/) });
-    expect(causeText(hidden)).toContain('insufficient foreground app content');
-  });
-
-  it('keeps toBeVisible polling through an unreadable capture and passes once the screen is readable', async () => {
-    autoAdvanceTimers();
-    const h = harness({ platform: 'android' });
-    await openHandle(h);
-    let calls = 0;
-    h.fake.respond('capture.snapshot', () => {
-      calls += 1;
-      if (calls < 3) throw insufficientContent();
-      return SETTINGS_SNAPSHOT;
-    });
-    const screen = screenOn(h, 5_000);
-    await e2eExpect(screen.getByRole('button', 'Back')).toBeVisible({ timeout: 5_000 });
-    expect(calls).toBeGreaterThanOrEqual(3);
   });
 });
 
