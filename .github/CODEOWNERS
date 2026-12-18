@@ -21,6 +21,9 @@
 
 # Agent, secrets, navigation policy.
 /packages/core/src/agent/           @okwasniewski @satya164
+/packages/core/src/secrets.ts       @okwasniewski @satya164
+/packages/core/src/config/secrets.ts @okwasniewski @satya164
+/packages/core/src/internal/redact.ts @okwasniewski @satya164
 /packages/core/src/internal/urls.ts @okwasniewski @satya164
 /SECURITY.md                        @okwasniewski @satya164
 

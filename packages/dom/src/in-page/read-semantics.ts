@@ -2400,22 +2400,23 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         || hasAttribute.call(target, 'aria-labelledby')
         || hasAttribute.call(target, 'title')
         || (((target as Element & { ariaLabelledByElements?: readonly Element[] | null }).ariaLabelledByElements?.length ?? 0) > 0);
-      const hasPlaceholderOverride =
-        isPlaceholderNamed(el, node.role) &&
-        (hasAttribute.call(el, 'aria-placeholder') || (isEditingHost(el) && editorPlaceholderOf(el) !== null));
-      const needsContentFallback = NAME_FROM_CONTENT_ROLES.has(node.role) && !ACCNAME_CONTENT_ROLES.has(node.role);
-      const isSpecialInput =
-        el instanceof HTMLInputElement &&
-        (el.type === 'file' || el.type === 'button' || el.type === 'submit' || el.type === 'reset');
-      const hasLabeledTarget = associatedLabels(el).some(needsAccname) || (caption !== undefined && needsAccname(caption));
-      const needsStrictAccname =
-        prohibitsName(node.role) ||
-        hasPlaceholderOverride ||
-        needsContentFallback ||
-        hasLabeledTarget ||
-        isSpecialInput ||
-        styleOf(el)?.display === 'contents';
-      if (needsStrictAccname) {
+      const needsStrictAccname = (): boolean => {
+        if (prohibitsName(node.role)) return true;
+        if (
+          isPlaceholderNamed(el, node.role) &&
+          (hasAttribute.call(el, 'aria-placeholder') || (isEditingHost(el) && editorPlaceholderOf(el) !== null))
+        ) {
+          return true;
+        }
+        if (NAME_FROM_CONTENT_ROLES.has(node.role) && !ACCNAME_CONTENT_ROLES.has(node.role)) return true;
+        if (associatedLabels(el).some(needsAccname)) return true;
+        if (caption !== undefined && needsAccname(caption)) return true;
+        if (el instanceof HTMLInputElement) {
+          if (el.type === 'file' || el.type === 'button' || el.type === 'submit' || el.type === 'reset') return true;
+        }
+        return styleOf(el)?.display === 'contents';
+      };
+      if (needsStrictAccname()) {
         const raw = nameAs(el, node.role, true);
         const name = reportedName(el, raw);
         if (name !== node.name || raw !== name) {
@@ -2698,13 +2699,13 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       let index = parent;
       // An element the walk does not read (a `<title>`, a `<col>`, a canvas's fallback content) is still one a CSS
       // selector or a test id names, as a browser's own locator finds it: it is listed when a locator asks for it.
-      const hasLocatorLabel =
+      const hasLocatorLabel = (): boolean =>
         hasAttribute.call(el, options.testIdAttribute) ||
         hasAttribute.call(el, 'placeholder') ||
         hasAttribute.call(el, 'aria-label') ||
         hasAttribute.call(el, 'aria-labelledby') ||
         ((el as Element & { labels?: NodeListOf<HTMLLabelElement> | null }).labels?.length ?? 0) > 0;
-      if (!unread || keep?.has(el) === true || hasLocatorLabel) {
+      if (!unread || keep?.has(el) === true || hasLocatorLabel()) {
         if (nodes.length >= maxNodes) {
           truncated = true;
           return;
@@ -2786,15 +2787,16 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     // An empty painted rectangle carries no semantics to be "interesting" by and
     // is still something a person sees and aims at; `roleOf` names it `box`.
     const isVisible = !hidden || drawnByLabel;
-    const isIncluded = isInteresting(el) || isVisibleEmptyBox(el);
-    if (place !== 'ancestor' && isVisible && isIncluded) {
-      if (nodes.length >= maxNodes) {
-        truncated = true;
-        return;
+    if (place !== 'ancestor' && isVisible) {
+      if (isInteresting(el) || isVisibleEmptyBox(el)) {
+        if (nodes.length >= maxNodes) {
+          truncated = true;
+          return;
+        }
+        nextParent = include(el, parent, style);
+        // Listed on purpose, so not "hidden", as a select's options are below.
+        if (drawnByLabel) nodes[nextParent]!.states.hidden = false;
       }
-      nextParent = include(el, parent, style);
-      // Listed on purpose, so not "hidden", as a select's options are below.
-      if (drawnByLabel) nodes[nextParent]!.states.hidden = false;
     }
     // A closed select paints none of its options, so the hidden test would
     // drop every one of them, and a model shown `combobox "Category"` alone
