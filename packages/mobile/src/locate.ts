@@ -63,16 +63,14 @@ export function resolveExpression(
     }
     case 'index': {
       const source = resolve(expression.source);
-      const position =
-        expression.index === 'first' ? 0 : expression.index === 'last' ? source.length - 1 : expression.index;
-      const picked = source[position];
+      const { index: position } = expression;
+      const edge = position === 'first' ? 0 : source.length - 1;
+      const picked = source[typeof position === 'number' ? position : edge];
       return picked === undefined ? [] : [picked];
     }
     case 'custom': {
-      if (
-        expression.type === 'aboveKeyboard' && expression.value === null && expression.source === undefined &&
-        expression.scope !== undefined && keyboardTop !== undefined
-      ) {
+      const aboveKeyboard = expression.type === 'aboveKeyboard' && expression.value === null && expression.source === undefined;
+      if (aboveKeyboard && expression.scope !== undefined && keyboardTop !== undefined) {
         // Resolve first so a hidden keyboard cannot mask an invalid selector.
         const targets = resolve(expression.scope);
         const top = keyboardTop();

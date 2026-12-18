@@ -201,8 +201,9 @@ describe('screen.aboveKeyboard', () => {
     let reads = 0;
     h.fake.respond('capture.snapshot', () => {
       const stale = ++reads === 2;
+      const currentRef = reads === 1 ? '@e2' : '@e4';
       const button = {
-        index: 1, parentIndex: 0, depth: 1, ref: stale ? '@e3' : reads === 1 ? '@e2' : '@e4',
+        index: 1, parentIndex: 0, depth: 1, ref: stale ? '@e3' : currentRef,
         type: 'button', identifier: 'send', enabled: true, hittable: true,
         rect: { x: 320, y: stale ? 788 : 502, width: 44, height: 44 },
       };

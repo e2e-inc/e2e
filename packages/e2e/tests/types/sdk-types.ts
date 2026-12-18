@@ -1140,6 +1140,19 @@ void screen.scrollTo({ x: 0, y: 500 });
 void screen.scrollTo('bottomRight');
 declare const scrollToAction: Extract<import('../../src/engine/index.ts').LocatorAction, { kind: 'scrollTo' }>;
 void (scrollToAction.edge satisfies import('../../src/index.ts').ScrollEdge);
+declare const locatorAction: import('../../src/engine/index.ts').LocatorAction;
+if (locatorAction.kind === 'tap' || locatorAction.kind === 'doubleTap' || locatorAction.kind === 'multiTap') {
+  void (locatorAction.pointer satisfies 'mouse' | undefined);
+}
+// @ts-expect-error pointer only accepts 'mouse' or omitted.
+({ kind: 'tap', pointer: 'touch' }) satisfies import('../../src/engine/index.ts').LocatorAction;
+({ kind: 'doubleTap', pointer: 'mouse' }) satisfies import('../../src/engine/index.ts').LocatorAction;
+({ kind: 'multiTap', count: 3, pointer: 'mouse' }) satisfies import('../../src/engine/index.ts').LocatorAction;
+// @ts-expect-error secondaryTap has no mouse-or-touch pointer choice.
+({ kind: 'secondaryTap', pointer: 'mouse' }) satisfies import('../../src/engine/index.ts').LocatorAction;
+({ kind: 'tap', pointer: 'mouse' }) satisfies import('../../src/engine/index.ts').PointerAction;
+// @ts-expect-error PointerAction doubleTap has no mouse-or-touch pointer choice.
+({ kind: 'doubleTap', pointer: 'mouse' }) satisfies import('../../src/engine/index.ts').PointerAction;
 // @ts-expect-error a point has both coordinates.
 void screen.tapAt({ x: 1 });
 // @ts-expect-error a path swipe names both ends.
@@ -3235,6 +3248,10 @@ void run({
   onEvent: (event) => { event satisfies RunEvent; },
 } satisfies RunOptions);
 void run({ config: 'e2e.config.ts' });
+const selection = { include: ['tests/a.e2e.ts'] } as const;
+void run({ selection } satisfies RunOptions);
+// @ts-expect-error selection names files in an array
+void run({ selection: { include: 'tests/a.e2e.ts' } });
 void run({ sinceLastRun: true } satisfies RunOptions);
 // @ts-expect-error sinceLastRun is a boolean
 void run({ sinceLastRun: 'origin/main' });
@@ -3308,6 +3325,8 @@ void list({
   output: 'out', env: {}, targets: ['web'], changedSince: 'origin/main',
 } satisfies ListOptions);
 void list({ config: { targets } });
+void list({ selection } satisfies ListOptions);
+void list({ selection: 'selection.json' } satisfies ListOptions);
 void list({ sinceLastRun: true } satisfies ListOptions);
 void isE2EError(new ConfigurationError('NO_TESTS', 'none'));
 // @ts-expect-error grep is an array of RegExp, not strings
