@@ -1,9 +1,9 @@
 import { setImmediate } from 'node:timers/promises';
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
-import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
-import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
-import { readRunningCondition } from '@e2e-dev/core/lib/internal/condition';
+import { publishAttempt } from '../../src/expect/attempt.ts';
+import { SoftFailures } from '../../src/expect/soft.ts';
+import { readRunningCondition } from '../../src/internal/condition.ts';
 import { CollectionError, TestError } from '@e2e-dev/core/lib/internal/errors';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
