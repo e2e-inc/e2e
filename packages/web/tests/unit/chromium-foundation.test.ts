@@ -421,14 +421,14 @@ describe('browser connection', () => {
     expect(err).toBeInstanceOf(Error);
     expect((err as Error).message).not.toBe('');
     expect((err as Error).message).not.toBe('fetch failed');
-    // Also verify empty-message AggregateError unwrapping preserves a nested message.
+    // Also verify empty-message AggregateError unwrapping preserves all distinct nested messages.
     const origFetch = globalThis.fetch;
     globalThis.fetch = (async () => {
-      const agg = new AggregateError([new Error('connect ECONNREFUSED ::1:9222')], '');
+      const agg = new AggregateError([new Error('connect ECONNREFUSED ::1:9222'), new Error('connect ETIMEDOUT 127.0.0.1:9222')], '');
       throw new TypeError('fetch failed', { cause: agg });
     }) as typeof globalThis.fetch;
     try {
-      await expect(openCdpSocket({ endpoint: `http://localhost:${port}` }, { timeoutMs: 2000 })).rejects.toThrow('connect ECONNREFUSED ::1:9222');
+      await expect(openCdpSocket({ endpoint: `http://localhost:${port}` }, { timeoutMs: 2000 })).rejects.toThrow('connect ECONNREFUSED ::1:9222; connect ETIMEDOUT 127.0.0.1:9222');
       await expect(openCdpSocket({ endpoint: `http://localhost:${port}`, headers: { Authorization: 'secret' } }, { timeoutMs: 2000 })).rejects.toThrow(/^CDP connection failed/);
     } finally {
       globalThis.fetch = origFetch;

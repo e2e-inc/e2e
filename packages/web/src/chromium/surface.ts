@@ -15,6 +15,7 @@ import path from 'node:path';
 import type { Protocol } from 'devtools-protocol';
 import {
   callAborted,
+  ConfigurationError,
   Deadline,
   EngineError,
   FIRST_SCREEN,
@@ -1249,7 +1250,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
     const cleanup = this.closeHandle(options);
     this.disposing = cleanup;
     return cleanup.finally(() => {
-      if (this.disposing === cleanup) this.disposing = undefined;
+      this.disposing = undefined;
     });
   }
 
@@ -1743,37 +1744,41 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       const { page } = target;
       const check = target.checkpoint(current.signal, 'screenshot');
       const deadline = new Deadline(current.timeoutMs);
+      let lastWithheld: string | undefined;
       // A new document needs its own masks. Never publish pixels from a capture that crossed a navigation.
       for (;;) {
         check();
-        if (deadline.expired()) throw new EngineError('OPERATION_TIMEOUT', 'screenshot timed out while the page navigated', { retryable: false });
-        if (page.hasPendingFrameWorld()) {
-          await page.waitForFrameWorlds(deadline.remaining(), current.signal);
-          check();
+        if (deadline.expired()) {
+          const detail = lastWithheld === undefined ? '' : `: ${lastWithheld}`;
+          throw new EngineError('OPERATION_TIMEOUT', `screenshot timed out while the page navigated${detail}`, { retryable: false });
         }
+        await page.waitForFrameWorlds(deadline.remaining(), current.signal);
+        check();
         const generation = page.generation;
         const frameChanges = page.frameChanges;
-        const mainWorldId = page.frame(page.mainFrame)?.mainWorldId;
         try {
           // Chrome can leave Page.captureScreenshot pending if a navigation interrupts the first paint.
           const loader = page.frame(page.mainFrame)?.loaderId;
           if (!loader || this.painted.get(page.session) !== loader) {
             await page.evaluateIsolated(page.mainFrame, waitForPaint);
             check();
-            if (page.generation !== generation || page.frameChanges !== frameChanges) continue;
+            if (page.generation !== generation) continue;
           }
           const image = await captureScreenshot(page, options, { ...current, timeoutMs: deadline.remaining() });
           check();
-          if (generation === page.generation && frameChanges === page.frameChanges) return image;
+          if (generation === page.generation) return image;
         } catch (cause) {
-          const navigating = page.generation !== generation
-            || page.frameChanges !== frameChanges
-            || page.frame(page.mainFrame)?.mainWorldId !== mainWorldId
-            || page.hasPendingFrameWorld();
-          if (!navigating && !isNavigationRaceError(cause) && !(cause instanceof EngineError && cause.code === 'NODE_STALE')) throw cause;
+          const mainChanged = page.generation !== generation;
+          const frameChanged = page.frameChanges !== frameChanges;
+          const isWithheld = cause instanceof ConfigurationError && cause.code === 'POLICY_DENIED';
+          const isNavError = isNavigationRaceError(cause) || (cause instanceof EngineError && cause.code === 'NODE_STALE');
+          if (!isNavError && !(isWithheld && (mainChanged || frameChanged))) throw cause;
+          if (isWithheld) lastWithheld = cause.message;
         }
         await page.waitForFrameWorlds(deadline.remaining(), current.signal);
-        await page.waitForLoadState('domcontentloaded', deadline.remaining(), current.signal);
+        if (page.generation !== generation) {
+          await page.waitForLoadState('domcontentloaded', deadline.remaining(), current.signal);
+        }
       }
     }));
   }

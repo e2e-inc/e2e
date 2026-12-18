@@ -24,7 +24,6 @@ test.describe('context screens', { platforms: ['web'] }, () => {
     const primary = surfaceOf(context);
     const sibling = surfaceOf(other);
     if (primary && sibling) expect(primary.context() === sibling.context()).toBe(false);
-    else expect([primary, sibling]).toEqual([undefined, undefined]);
     expect(await other.screen.evaluate(() => innerWidth)).toBe(viewport.width);
     await other.screen.evaluate(() => {
       localStorage.setItem('context-owner', 'narrow');

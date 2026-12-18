@@ -102,8 +102,10 @@ function unwrapFetchFailure(cause: unknown): unknown {
   const inner = cause.cause;
   if (inner.message !== '') return inner;
   if (inner instanceof AggregateError) {
-    const nested = inner.errors.find((entry): entry is Error => entry instanceof Error && entry.message !== '');
-    if (nested !== undefined) return nested;
+    const nested = inner.errors.filter((entry): entry is Error => entry instanceof Error && entry.message !== '');
+    const messages = [...new Set(nested.map((entry) => entry.message))];
+    if (messages.length === 1) return nested[0];
+    if (messages.length > 1) return new Error(messages.join('; '));
   }
   return cause;
 }

@@ -524,6 +524,11 @@ function buildUserAgentMetadata(userAgent: string): Protocol.Emulation.UserAgent
   return { mobile: /\bMobile\b/i.test(userAgent), model: '', architecture, platform, platformVersion };
 }
 
+/** Whether a frame with no world yet has a document that would paint: one that committed anything but an empty `about:blank`. */
+export function paintsWithoutWorld(frame: Pick<CdpFrame, 'mainWorldId' | 'url'>): boolean {
+  return frame.mainWorldId === undefined && frame.url !== '' && frame.url !== 'about:blank';
+}
+
 export class CdpPage {
   readonly connection: Connection;
   readonly targetId: string;
@@ -1226,7 +1231,7 @@ export class CdpPage {
   /** Whether any live frame that did not fail setup has committed a non-blank URL without a main execution context yet. */
   hasPendingFrameWorld(): boolean {
     for (const frame of this.frameStates.values()) {
-      if (!this.setupFailed(frame.frameId) && frame.mainWorldId === undefined && frame.url !== '' && frame.url !== 'about:blank') return true;
+      if (!this.setupFailed(frame.frameId) && paintsWithoutWorld(frame)) return true;
     }
     return false;
   }
@@ -1235,9 +1240,9 @@ export class CdpPage {
   waitForFrameWorlds(timeoutMs: number, signal?: AbortSignal): Promise<void> {
     if (!this.hasPendingFrameWorld()) return Promise.resolve();
     return this.waitFor(() => {
-      if (this.crashedFlag) throw new EngineError('ENGINE_FAILURE', 'frame worlds: the page crashed', { retryable: false });
+      if (this.crashedFlag) throw new EngineError('ENGINE_FAILURE', 'screenshot waiting for frames to settle: the page crashed', { retryable: false });
       return this.hasPendingFrameWorld() ? undefined : true;
-    }, timeoutMs, 'frame worlds', signal).then(() => undefined);
+    }, timeoutMs, 'screenshot waiting for frames to settle', signal).then(() => undefined);
   }
 
   /** Waits for the main frame's current document (or one newer than `beforeLoaderId`) to reach `waitUntil`. */
