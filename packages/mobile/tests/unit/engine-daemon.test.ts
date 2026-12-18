@@ -1,5 +1,6 @@
 /** When the engine starts this machine's agent-device daemon, and that an interrupt during the start settles at once. */
 
+import { AppError } from 'agent-device';
 import { describe, expect, it, vi } from 'vitest';
 import { buildEngine, mobileRuntime } from '../../src/engine.ts';
 import { createFakeClient } from '../helpers/fake-client.ts';
@@ -26,6 +27,34 @@ describe('agent-device daemon start', () => {
     const handle = buildEngine(mobileRuntime({ platform: 'ios', device: provider }, () => createFakeClient().client, startDaemon));
     await expect(handle.start!({ ...common, signal: new AbortController().signal })).rejects.toThrow(/provider|prepare/i);
     expect(startDaemon).not.toHaveBeenCalled();
+  });
+
+  it('doctor identifies incompatible agent-device versions without printing the shared state path', async () => {
+    const cause = new AppError('COMMAND_FAILED', 'The running daemon cannot serve this client.', {
+      reason: 'daemon-incompatible',
+      mismatch: 'newer',
+      daemon: { pid: 123, version: '0.22.6' },
+      client: { version: '0.22.5' },
+      stateDir: '/shared/agent-device',
+      hint: 'Stop it with agent-device daemon stop --state-dir /shared/agent-device, then retry.',
+    });
+    const handle = engine(async () => { throw cause; });
+    const checks = await handle.doctor!({ ...common, signal: new AbortController().signal });
+    expect(checks).toEqual([{ id: 'daemon-version', status: 'fail', message: expect.stringContaining('AGENT_DEVICE_STATE_DIR') }]);
+    expect(checks[0]?.message).toContain('0.22.6');
+    expect(checks[0]?.message).toContain('0.22.5');
+    expect(checks[0]?.message).not.toContain('/shared/agent-device');
+  });
+
+  it('doctor preserves daemon failures unrelated to version skew', async () => {
+    const cause = new AppError('COMMAND_FAILED', 'The running daemon cannot serve this client.', {
+      reason: 'daemon-incompatible',
+      mismatch: 'no-quiesce',
+      daemon: { version: '0.22.5', codeOrigin: 'checkout' },
+      client: { version: '0.22.5', codeOrigin: 'installed' },
+    });
+    const handle = engine(async () => { throw cause; });
+    await expect(handle.doctor!({ ...common, signal: new AbortController().signal })).rejects.toBe(cause);
   });
 
   it.each(['provision', 'doctor', 'prepare'] as const)('%s settles as cancelled when interrupted during the daemon start', async (step) => {
