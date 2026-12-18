@@ -2162,7 +2162,11 @@ export class CdpPage {
     if (entry === undefined) return;
     this.sessions.delete(sessionId);
     // The browser ends the sessions attached under this one with it, and says so on this session, which no longer speaks.
-    for (const [childId, child] of Array.from(this.sessions)) if (child.parentId === sessionId) this.childDetached(childId);
+    for (const [childId, child] of Array.from(this.sessions)) {
+      if (child.parentId !== sessionId) continue;
+      this.connection.detachSession(childId);
+      this.childDetached(childId);
+    }
     for (const off of entry.offs) off();
     for (const frame of Array.from(this.frameStates.values())) if (frame.session === entry.session && this.frameStates.has(frame.frameId)) this.removeFrame(frame.frameId);
     this.dropInflight((request) => request.sessionId === sessionId);

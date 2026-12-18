@@ -503,10 +503,14 @@ describe('CdpPage regressions on real Chromium', () => {
     const own = await tab('/nests-remote');
     try {
       await expect.poll(() => own.allSessions()).toHaveLength(3);
+      let detached = 0;
+      for (const session of own.allSessions()) if (session !== own.session) session.onDetach(() => { detached += 1; });
       await own.navigate(`${origin}/plain`, { timeoutMs: 10_000, waitUntil: 'load' });
       // The inner frame's session ended with the outer one's: a capture that still asked it would be withheld.
       const blob = await captureScreenshot(own, {}, call());
       expect(blob.size).toBeGreaterThan(0);
+      // Whoever set the inner session up hears it ended, as it does of the outer one.
+      expect(detached).toBe(2);
     } finally {
       await own.close();
     }
