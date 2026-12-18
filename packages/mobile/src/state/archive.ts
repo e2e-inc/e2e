@@ -20,6 +20,7 @@ import {
   unlinkSync,
   type Stats,
 } from 'node:fs';
+import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { EngineError } from '@e2e-dev/core/engine';
 import { create, entries, EntryData, extract, Header, UnpackBase, WriteEntry, type PackInput } from 'tar';
@@ -60,6 +61,8 @@ export interface UnpackDirectoryOptions {
 const ANDROID_PROTECTED_PATHS: ReadonlySet<string> = new Set(['lib']);
 const ALLOWED_TAR_TYPES: ReadonlySet<string> = new Set(['File', 'Directory', 'SymbolicLink']);
 const TOYBOX_USTAR_MAX_BYTES = 100;
+const USTAR_PREFIX_BYTES = 155;
+const USTAR_MAX_MTIME_SECONDS = 0o77777777777;
 const strictTar = new UnpackBase({ cwd: '/container', fs: {}, strict: true });
 
 function normalizeKey(relPath: string, caseInsensitive: boolean): string {
@@ -111,6 +114,10 @@ function internalSymlinkTarget(
   caseInsensitive: boolean,
 ): string | undefined {
   if (target.length === 0 || target.includes('\0') || target.includes('\\') || target.startsWith('/')) return undefined;
+  // Normalizing a non-leading ".." can hide a symlink traversed on the device.
+  const parts = target.split('/');
+  const firstName = parts.findIndex((part) => part !== '' && part !== '.' && part !== '..');
+  if (firstName !== -1 && parts.includes('..', firstName)) return undefined;
   const resolved = path.posix.join(path.posix.dirname(entryRelPath), target);
   if (resolved === '.' || resolved === '..' || resolved.startsWith('../') || resolved.startsWith('/')) return undefined;
   return matchesPrefix(resolved, protectedKeys, caseInsensitive) ? undefined : resolved;
@@ -298,10 +305,17 @@ export async function packDirectory(rootDir: string, options: PackDirectoryOptio
     return Buffer.alloc(0);
   }
 
+  // Portable headers omit host metadata, but node-tar also rewrites file permissions before onWriteEntry.
+  const fileModes = new Map(syntheticEntries.map((entry) => [entry.path, entry.mode]));
   const stream = create(
     {
       cwd: canonicalRoot,
       portable: true,
+      onWriteEntry: (entry) => {
+        if (entry.type !== 'File') return;
+        const mode = fileModes.get(normalizeEntryPath(entry.path));
+        if (mode !== undefined) entry.mode = mode & 0o777;
+      },
       filter: (entryPath, stat) => {
         const rel = normalizeEntryPath(entryPath);
         if (rel === '') return true;
@@ -319,6 +333,7 @@ export async function packDirectory(rootDir: string, options: PackDirectoryOptio
           }
         }
         if ('isFile' in stat && typeof stat.isFile === 'function' && stat.isFile()) {
+          fileModes.set(rel, stat.mode);
           accountedBytes += stat.size;
           if (accountedBytes > maxUncompressed) {
             throw new EngineError('ENGINE_FAILURE', 'app data container exceeds the session state limit', { retryable: false });
@@ -344,6 +359,7 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
   const caseInsensitive = extractor === 'node-tar';
   const symlinkKeys = new Set<string>();
   const symlinkTargets: string[] = [];
+  const androidEntries: WriteEntry[] | undefined = extractor === 'toybox' ? [] : undefined;
   const protectedKeys = buildKeySet(options.protectedPaths, caseInsensitive);
   const requireDirKeys = buildKeySet(options.requireDirs, caseInsensitive);
   const maxUncompressed = options.maxUncompressedBytes ?? MAX_STATE_UNCOMPRESSED_BYTES;
@@ -382,10 +398,12 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
         if (resolved === undefined) {
           throw invalidState('session state archive contains an unsafe symlink');
         }
-        if (extractor === 'node-tar') {
-          symlinkKeys.add(normalizeKey(rel, true));
-          symlinkTargets.push(resolved);
-        } else if (Buffer.byteLength(rel) > TOYBOX_USTAR_MAX_BYTES || Buffer.byteLength(target) > TOYBOX_USTAR_MAX_BYTES) {
+        symlinkKeys.add(normalizeKey(rel, caseInsensitive));
+        symlinkTargets.push(resolved);
+        if (
+          extractor === 'toybox' &&
+          (Buffer.byteLength(rel) > TOYBOX_USTAR_MAX_BYTES || Buffer.byteLength(target) > TOYBOX_USTAR_MAX_BYTES)
+        ) {
           throw invalidState('session state archive symlink exceeds Android ustar length limit');
         }
       }
@@ -393,16 +411,29 @@ export async function validateTarBuffer(tarBuffer: Buffer, options: ValidateTarO
       if (totalBytes > maxUncompressed) {
         throw invalidState('session state archive exceeds the session state limit');
       }
-      await entry.bytes();
+      const bytes = await entry.bytes();
+      androidEntries?.push(androidTarEntry(rel, entry, bytes));
     }
   } catch (cause) {
     if (cause instanceof EngineError) throw cause;
     throw invalidState('session state archive is invalid');
   }
-  if (symlinkTargets.some((target) => matchesPrefix(target, symlinkKeys, true))) {
+  if (symlinkTargets.some((target) => matchesPrefix(target, symlinkKeys, caseInsensitive))) {
     throw invalidState('session state archive contains a symlink chain');
   }
-  return tarBuffer;
+  return androidEntries === undefined ? tarBuffer : packAndroidTar(androidEntries);
+}
+
+/** Restore permissions masked by the host umask on the open file, without following paths a second time. */
+async function openContainerFile(file: string, flags: number | string, mode: number): Promise<fs.FileHandle> {
+  const handle = await fs.open(file, flags, mode);
+  try {
+    if (mode & process.umask()) await handle.chmod(mode & 0o777);
+    return handle;
+  } catch (cause) {
+    await handle.close();
+    throw cause;
+  }
 }
 
 /** Clears non-preserved entries in `destDir` and extracts a validated tar buffer via `node-tar`. */
@@ -431,6 +462,7 @@ export async function unpackDirectory(destDir: string, tarBuffer: Buffer | undef
       await extract({
         input: tarBuffer,
         cwd: canonicalRoot,
+        fs: { ...fs, open: openContainerFile },
         strict: true,
         unlink: true,
         preservePaths: false,
@@ -447,13 +479,47 @@ export async function unpackDirectory(destDir: string, tarBuffer: Buffer | undef
   }
 }
 
+/** Copy only the fields Toybox needs, leaving out ownership, special mode bits and extended metadata. */
+function androidTarEntry(rel: string, entry: EntryData, bytes: Uint8Array): WriteEntry {
+  const mode = (entry.mode ?? 0o600) & 0o777;
+  if (entry.type === 'Directory') {
+    return new WriteEntry({ path: rel, type: 'Directory', mode: (mode & 0o055) | 0o700 });
+  }
+  if (entry.type === 'SymbolicLink') {
+    return new WriteEntry({ path: rel, type: 'SymbolicLink', mode, linkpath: entry.linkpath ?? '' });
+  }
+  const file = new WriteEntry({ path: rel, type: 'File', mode }, bytes);
+  if (entry.mtime !== undefined) {
+    const seconds = Math.floor(entry.mtime.getTime() / 1000);
+    if (seconds >= 0 && seconds <= USTAR_MAX_MTIME_SECONDS) file.mtime = entry.mtime;
+  }
+  return file;
+}
+
+/** Emit only ustar records. Without PAX, node-tar silently truncates paths that cannot fit the two fields. */
+async function packAndroidTar(cleanEntries: WriteEntry[]): Promise<Buffer> {
+  if (cleanEntries.length === 0) return Buffer.alloc(0);
+  for (const entry of cleanEntries) {
+    if (Buffer.byteLength(entry.path) <= TOYBOX_USTAR_MAX_BYTES) continue;
+    const name = Buffer.from(entry.path);
+    const split = name.lastIndexOf('/', USTAR_PREFIX_BYTES);
+    if (split < 0 || name.length - split - 1 > TOYBOX_USTAR_MAX_BYTES) {
+      throw invalidState('session state archive path exceeds Android ustar length limit');
+    }
+  }
+  const stream = create({ noPax: true, preservePaths: true }, cleanEntries);
+  return readStreamToBuffer(stream, MAX_STATE_UNCOMPRESSED_BYTES, 'Android app data');
+}
+
 /** Validates an Android `adb shell tar` capture stream and re-packs safe entries (dropping external symlinks on capture). */
 export async function canonicalizeAndroidTar(rawTar: Buffer): Promise<Buffer> {
   if (rawTar.length === 0) return Buffer.alloc(0);
   assertRawTar(rawTar);
   const protectedKeys = buildKeySet(ANDROID_PROTECTED_PATHS, false);
   const cleanEntries: WriteEntry[] = [];
-  const regularFiles = new Map<string, Buffer>();
+  const regularFiles = new Map<string, WriteEntry>();
+  const symlinkKeys = new Set<string>();
+  const symlinkTargets = new Map<WriteEntry, string>();
   let totalBytes = 0;
 
   for await (const entry of entries(rawTar, { strict: true })) {
@@ -464,44 +530,39 @@ export async function canonicalizeAndroidTar(rawTar: Buffer): Promise<Buffer> {
     if ((type !== 'File' && type !== 'Directory' && type !== 'SymbolicLink') || !isSafeRelativePath(rel) || matchesPrefix(rel, protectedKeys, false)) {
       throw invalidState('Android tar contains an invalid entry');
     }
-    let body: Buffer | undefined;
+    let clean: WriteEntry;
     if (entry.type === 'Link') {
-      body = regularFiles.get(normalizeEntryPath(entry.linkpath ?? ''));
-      if (!body) throw invalidState('Android tar hard link must point to an earlier regular file');
-    } else if (entry.type === 'File') {
-      body = Buffer.from(bytes);
-      regularFiles.set(rel, body);
+      const original = regularFiles.get(normalizeEntryPath(entry.linkpath ?? ''));
+      if (!original) throw invalidState('Android tar hard link must point to an earlier regular file');
+      clean = new WriteEntry({ ...original, path: rel }, original.body);
+    } else {
+      clean = androidTarEntry(rel, entry, bytes);
+      if (entry.type === 'File') regularFiles.set(rel, clean);
     }
     if (entry.type === 'SymbolicLink') {
+      symlinkKeys.add(rel);
       const target = entry.linkpath ?? '';
+      const resolved = internalSymlinkTarget(rel, target, protectedKeys, false);
       if (
-        internalSymlinkTarget(rel, target, protectedKeys, false) === undefined ||
+        resolved === undefined ||
         Buffer.byteLength(rel, 'utf8') > TOYBOX_USTAR_MAX_BYTES ||
         Buffer.byteLength(target, 'utf8') > TOYBOX_USTAR_MAX_BYTES
       ) {
         continue;
       }
+      symlinkTargets.set(clean, resolved);
     }
-    totalBytes += body?.length ?? 0;
+    totalBytes += clean.size;
     if (totalBytes > MAX_STATE_UNCOMPRESSED_BYTES) {
       throw invalidState('Android app data exceeds the session state limit');
     }
-    cleanEntries.push(
-      new WriteEntry(
-        {
-          path: rel,
-          type,
-          ...(entry.mode === undefined ? {} : { mode: entry.mode }),
-          ...(entry.mtime === undefined ? {} : { mtime: entry.mtime }),
-          ...(entry.type === 'SymbolicLink' && entry.linkpath !== undefined ? { linkpath: entry.linkpath } : {}),
-        },
-        body,
-      ),
-    );
+    cleanEntries.push(clean);
   }
 
-  if (cleanEntries.length === 0) return Buffer.alloc(0);
-  return readStreamToBuffer(create({ portable: true }, cleanEntries), MAX_STATE_UNCOMPRESSED_BYTES, 'Android app data');
+  return packAndroidTar(cleanEntries.filter((entry) => {
+    const target = symlinkTargets.get(entry);
+    return target === undefined || !matchesPrefix(target, symlinkKeys, false);
+  }));
 }
 
 /** Validates a raw Android `data.tar` payload before piping to Toybox `tar`. */

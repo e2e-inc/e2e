@@ -78,6 +78,32 @@ describe('Android state capture and restore', () => {
     expect(calls.filter((call) => call.includes('rm -rf'))).toHaveLength(2);
   });
 
+  it.each([
+    { output: 'a Package Manager error on stdout', pmPath: { exitCode: 1, stdout: 'Error: Could not access the Package Manager\n', stderr: '' }, cleared: false },
+    { output: 'unexpected stdout with exit 0', pmPath: { exitCode: 0, stdout: 'unexpected\n', stderr: '' }, cleared: false },
+    { output: 'a confirmed absent package', pmPath: { exitCode: 1, stdout: '', stderr: '' }, cleared: true },
+  ])('cleanup after restore with pm path reporting $output', async ({ pmPath, cleared }) => {
+    const mock = createAndroidRunner();
+    let pmPathOverride: typeof pmPath | undefined;
+    const runner = {
+      ...mock.runner,
+      execText: async (...args: Parameters<typeof mock.runner.execText>) =>
+        pmPathOverride !== undefined && args[1].includes('pm') && args[1].includes('path') ? pmPathOverride : mock.runner.execText(...args),
+    };
+    const appId = 'com.example.app';
+    const h = await bootStateHarness({ platform: 'android', bundleId: appId, runner });
+    const data = await makeTar([{ name: 'files/token', content: 'credentials' }]);
+    await h.handle.storage!.set(await packMobileStateBlob({ platform: 'android', appId }, [{ path: 'data.tar', data }]), stateCall());
+    const clearsBefore = mock.calls.filter((c) => c.includes('rm -rf')).length;
+    pmPathOverride = pmPath;
+    if (cleared) {
+      await endAttempt(h);
+    } else {
+      await expect(endAttempt(h)).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('could not confirm') });
+    }
+    expect(mock.calls.filter((c) => c.includes('rm -rf'))).toHaveLength(clearsBefore);
+  });
+
   it('supports direct root and su 0 with cd || exit 1 guards, chown, and restorecon', async () => {
     const sampleTar = await makeTar([{ name: 'files/session.json', content: '{"ok":true}' }]);
     for (const access of ['root', 'su-root'] as const) {

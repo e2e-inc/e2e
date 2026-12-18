@@ -84,19 +84,24 @@ async function assertAndroidInstalled(
   hasAppPath: boolean | undefined,
 ): Promise<void> {
   const result = await runner.execText(adb, ['-s', serial, 'shell', 'pm', 'path', appId], options);
-  if (result.exitCode === 0 && result.stdout.includes('package:')) return;
+  if (result.exitCode === 0 && /^package:\S+/m.test(result.stdout)) return;
   const detail = result.stderr.trim();
-  if (
-    ADB_TRANSPORT_FAILURE.test(detail) ||
-    (result.exitCode !== 0 && detail !== '' && !/unknown package|not found/i.test(detail))
-  ) {
-    throw new EngineError(
-      'ENGINE_FAILURE',
-      `could not reach Android device ${serial} while checking "${appId}"${detail === '' ? '' : `: ${detail}`}`,
-      { retryable: false },
-    );
+  // Only a clean non-zero exit counts as "not installed": cleanup treats that as already wiped,
+  // so Package Manager errors printed to stdout or odd output must not pass as absence.
+  const confirmedAbsent =
+    result.exitCode !== 0 &&
+    result.stdout.trim() === '' &&
+    (detail === '' || /unknown package|not found/i.test(detail)) &&
+    !ADB_TRANSPORT_FAILURE.test(detail);
+  if (confirmedAbsent) {
+    throw invalidState(`app "${appId}" is not installed on Android device ${serial}${installBeforeRestoreHint(hasAppPath)}`);
   }
-  throw invalidState(`app "${appId}" is not installed on Android device ${serial}${installBeforeRestoreHint(hasAppPath)}`);
+  const output = detail === '' ? result.stdout.trim() : detail;
+  throw new EngineError(
+    'ENGINE_FAILURE',
+    `could not confirm whether "${appId}" is installed on Android device ${serial} (pm path exited ${result.exitCode})${output === '' ? '' : `: ${output}`}`,
+    { retryable: false },
+  );
 }
 
 async function probeAndroidAccess(

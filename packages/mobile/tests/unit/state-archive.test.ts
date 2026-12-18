@@ -120,7 +120,7 @@ describe('archive validation and extraction', () => {
   it('makes read-only Android directories extractable and expands only known hard links on capture', async () => {
     const raw = await makeTar([
       { name: './files', type: 'directory', mode: 0o555 },
-      { name: './files/original', content: 'session' },
+      { name: './files/original', mode: 0o444, content: 'session' },
       { name: './files/alias', type: 'link', linkname: './files/original' },
     ]);
     await expect(validateAndroidTar(raw)).rejects.toMatchObject({
@@ -131,7 +131,9 @@ describe('archive validation and extraction', () => {
     const files = path.join(destination, 'files');
     expect(lstatSync(files).mode & 0o700).toBe(0o700);
     expect(readFileSync(path.join(files, 'original'), 'utf8')).toBe('session');
+    expect(lstatSync(path.join(files, 'original')).mode & 0o777).toBe(0o444);
     expect(readFileSync(path.join(files, 'alias'), 'utf8')).toBe('session');
+    expect(lstatSync(path.join(files, 'alias')).mode & 0o777).toBe(0o444);
     const unsafe = await makeTar([{ name: 'alias', type: 'link', linkname: '../outside' }]);
     await expect(canonicalizeAndroidTar(unsafe)).rejects.toThrow(/earlier regular file/);
   });
@@ -141,9 +143,14 @@ describe('archive validation and extraction', () => {
       [[{ name: '../escape', content: 'x' }], /invalid path/i],
       [[{ name: '/data/evil', content: 'x' }], /invalid path/i],
       [[{ name: 'lib/arm64/evil.so', content: 'x' }], /protected/i],
+      [[{ name: `files/${'x'.repeat(101)}`, content: 'x' }], /ustar/i],
       [[{ name: 'files/hard', type: 'link', linkname: 'files/a' }], /unsupported entry type/i],
       [[{ name: 'files/link', type: 'symlink', linkname: '../../etc/hosts' }], /symlink/i],
       [[{ name: 'files/link', type: 'symlink', linkname: '../lib' }], /symlink/i],
+      [[
+        { name: 'files/link', type: 'symlink', linkname: 'alias/data' },
+        { name: 'files/alias', type: 'symlink', linkname: 'real' },
+      ], /symlink chain/i],
     ];
     for (const [entries, pattern] of badAndroidCases) {
       await expect(validateAndroidTar(await makeTar(entries))).rejects.toThrow(pattern);
@@ -152,13 +159,21 @@ describe('archive validation and extraction', () => {
     const longFile = `files/${'nested_dir_segment_'.repeat(5)}end/target.json`;
     const goodTar = await makeTar([
       { name: './files', type: 'directory', mode: 0o755 },
-      { name: './files/a.txt', mode: 0o644, content: 'ok' },
+      { name: './files/a.txt', mode: 0o660, content: 'ok' },
       { name: 'files/rel-link', type: 'symlink', linkname: 'a.txt' },
+      { name: 'files/chain', type: 'symlink', linkname: 'rel-link' },
       { name: longFile, content: 'long-ok' },
     ]);
     const canonical = await canonicalizeAndroidTar(goodTar);
-    const validated = await validateAndroidTar(canonical);
+    const trailing = await makeTar([{ name: 'lib/hidden', content: 'unvalidated' }]);
+    const validated = await validateAndroidTar(Buffer.concat([canonical, trailing]));
+    expect(validated.includes('unvalidated')).toBe(false);
     expect(await listTarPaths(validated)).toContain(longFile);
+    const destination = makeTempDir('e2e-android-restore-');
+    await unpackDirectory(destination, validated);
+    expect(readFileSync(path.join(destination, 'files/rel-link'), 'utf8')).toBe('ok');
+    expect(lstatSync(path.join(destination, 'files/a.txt')).mode & 0o777).toBe(0o660);
+    expect(await validateAndroidTar(await makeTar([{ name: '.', type: 'directory' }]))).toEqual(Buffer.alloc(0));
 
     // >100-byte symlinks are rejected on restore (Toybox ignores PAX linkpath) and dropped on capture.
     const longLinkTar = await makeTar([
@@ -195,15 +210,21 @@ describe('archive validation and extraction', () => {
     // Hard-linked files must be materialized as regular `File` entries so `validateTarBuffer` accepts them.
     const src = makeTempDir('e2e-edge-pack-');
     writeFileSync(path.join(src, '@notes'), 'at-file');
+    chmodSync(path.join(src, '@notes'), 0o660);
     writeFileSync(path.join(src, 'original.txt'), 'shared-body');
+    chmodSync(path.join(src, 'original.txt'), 0o444);
     linkSync(path.join(src, 'original.txt'), path.join(src, 'hardlink.txt'));
 
     const packed = await packDirectory(src);
     const parsed = await validateTarBuffer(packed);
     const dest = makeTempDir('e2e-edge-unpack-');
+    writeFileSync(path.join(dest, 'original.txt'), 'old', { mode: 0o444 });
     await unpackDirectory(dest, parsed);
     expect(readFileSync(path.join(dest, '@notes'), 'utf8')).toBe('at-file');
+    expect(lstatSync(path.join(dest, '@notes')).mode & 0o777).toBe(0o660);
     expect(readFileSync(path.join(dest, 'original.txt'), 'utf8')).toBe('shared-body');
+    expect(lstatSync(path.join(dest, 'original.txt')).mode & 0o777).toBe(0o444);
     expect(readFileSync(path.join(dest, 'hardlink.txt'), 'utf8')).toBe('shared-body');
+    expect(lstatSync(path.join(dest, 'hardlink.txt')).mode & 0o777).toBe(0o444);
   });
 });
