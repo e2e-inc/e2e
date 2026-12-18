@@ -5,7 +5,9 @@
  * twice: in the page's own world, which knows its closed shadow roots, and
  * in an isolated world, whose DOM queries the page cannot replace. A capture
  * whose masks did not hold (a navigation under it, a field that appeared or
- * moved, a document with no record of its closed shadow roots) is withheld.
+ * moved, a document with no record of its closed shadow roots) is withheld. A
+ * frame whose own document takes no masks is painted over whole from its
+ * parent's document instead.
  */
 
 import { CallBudget, ConfigurationError, EngineError, raceAbort, TestError, withTimeout, type EngineCall, type EngineScreenshotOptions, type ObservationPixels, type ScreenshotScale } from '@e2e-dev/core/engine';
@@ -223,11 +225,13 @@ async function closedFields(session: Session): Promise<ClosedField[]> {
  * itself lists is checked against the record, and one outside it, or one
  * that cannot be checked, withholds the capture.
  */
-async function unreachedFields(page: CdpPage): Promise<string | undefined> {
+async function unreachedFields(page: CdpPage, covered: ReadonlySet<string> = new Set(), coveredSessions: ReadonlySet<Session> = new Set()): Promise<string | undefined> {
   const bounded = <T>(work: Promise<T>): Promise<T> => withTimeout(work, FRAME_MASK_TIMEOUT_MS, () => new Error('the document did not answer in time'));
   let fields: ClosedField[];
   try {
-    fields = (await Promise.all(page.allSessions().map((session) => bounded(closedFields(session))))).flat();
+    const sessions = page.allSessions().filter((session) => !coveredSessions.has(session));
+    // A field in a frame painted over whole from its parent is under that mask.
+    fields = (await Promise.all(sessions.map((session) => bounded(closedFields(session))))).flat().filter(({ frameId }) => !covered.has(frameId));
   } catch {
     return UNCHECKED;
   }
@@ -290,18 +294,95 @@ function inFrame<T>(page: CdpPage, frameId: string, world: 'main' | 'isolated', 
  * never match the isolated world's layer, then the isolated world's over the
  * secure fields, which a page that replaced its own DOM queries cannot hide.
  */
-async function placeInFrame(page: CdpPage, frameId: string, selector: string, watch: boolean): Promise<FrameLayers> {
-  const watching = watch ? await inFrame<boolean>(page, frameId, 'isolated', WATCH, [SECURE_FIELD_SELECTOR]) : true;
+async function placeInFrame(page: CdpPage, frameId: string, selector: string, watch: boolean, guarded = SECURE_FIELD_SELECTOR): Promise<FrameLayers> {
+  const watching = watch ? await inFrame<boolean>(page, frameId, 'isolated', WATCH, [guarded]) : true;
   const own = await inFrame<FrameMasks>(page, frameId, 'main', PLACE, [selector]);
-  const guard = await inFrame<FrameMasks>(page, frameId, 'isolated', GUARD, [SECURE_FIELD_SELECTOR]);
+  const guard = await inFrame<FrameMasks>(page, frameId, 'isolated', GUARD, [guarded]);
   return { own, guard: watching === true ? guard : undefined };
 }
 
 /** Takes a frame's masks away in the reverse order, the isolated world's (and its watch) first. */
-async function removeFromFrame(page: CdpPage, frameId: string, selector: string, watch: boolean): Promise<FrameLayers> {
-  const guard = await inFrame<FrameMasks>(page, frameId, 'isolated', UNGUARD, [SECURE_FIELD_SELECTOR, watch]);
+async function removeFromFrame(page: CdpPage, frameId: string, selector: string, watch: boolean, guarded = SECURE_FIELD_SELECTOR): Promise<FrameLayers> {
+  const guard = await inFrame<FrameMasks>(page, frameId, 'isolated', UNGUARD, [guarded, watch]);
   const own = await inFrame<FrameMasks>(page, frameId, 'main', REMOVE, [selector]);
   return { own, guard };
+}
+
+/** Marks, for one capture, the element a frame that took no masks is shown in: its parent's masks paint over the whole frame. */
+const COVERED_FRAME_ATTRIBUTE = 'data-e2e-covered-frame';
+const COVERED_FRAME_SELECTOR = `[${COVERED_FRAME_ATTRIBUTE}]`;
+
+/** Puts on (`on`) or takes away the mark of a covered frame, run on the element the frame is shown in. */
+const MARK_COVERED = `function (on) {
+  if (on) this.setAttribute(${JSON.stringify(COVERED_FRAME_ATTRIBUTE)}, '');
+  else this.removeAttribute(${JSON.stringify(COVERED_FRAME_ATTRIBUTE)});
+  return true;
+}`;
+
+const UNMASKABLE_FRAME = 'a frame on the page could not be masked, so the screenshot is withheld';
+
+/**
+ * For each frame in `uncovered`, the frame whose document paints over it and
+ * the child of that frame to mark: the nearest ancestor whose own masks are
+ * placed, over the outermost frame of the chain that took none, so a frame
+ * inside a covered frame is covered with it. Undefined when the chain reaches
+ * no such ancestor.
+ */
+function coverHosts(page: CdpPage, uncovered: ReadonlySet<string>): Map<string, { readonly host: string; readonly child: string }> | undefined {
+  const hosts = new Map<string, { readonly host: string; readonly child: string }>();
+  for (const frameId of uncovered) {
+    let child = frameId;
+    let parent = page.frame(child)?.parentId;
+    while (parent !== undefined && uncovered.has(parent)) {
+      child = parent;
+      parent = page.frame(parent)?.parentId;
+    }
+    if (parent === undefined) return undefined;
+    hosts.set(child, { host: parent, child });
+  }
+  return hosts;
+}
+
+/** Whether `frameId` or a frame above it is in `covered`. */
+function insideCovered(page: CdpPage, frameId: string, covered: ReadonlySet<string>): boolean {
+  for (let at: string | undefined = frameId; at !== undefined; at = page.frame(at)?.parentId) {
+    if (covered.has(at)) return true;
+  }
+  return false;
+}
+
+/** A frame's element marked in its parent's document, to take the mark away after the capture. */
+interface Mark {
+  readonly host: string;
+  readonly objectId: string;
+  readonly objectGroup: string;
+}
+
+/** Marks the element `child` is shown in, in the document of `host`; undefined when the element could not be reached. */
+async function markCovered(page: CdpPage, host: string, child: string): Promise<Mark | undefined> {
+  const parent = page.frame(host);
+  if (parent === undefined) return undefined;
+  const objectGroup = newObjectGroup();
+  try {
+    const { backendNodeId } = await withTimeout(parent.session.send('DOM.getFrameOwner', { frameId: child }), FRAME_MASK_TIMEOUT_MS, () => new Error('the frame owner did not answer in time'));
+    const objectId = await page.resolveBackendNode(host, backendNodeId, objectGroup);
+    await withTimeout(page.callOn(host, objectId, MARK_COVERED, [true]), FRAME_MASK_TIMEOUT_MS, () => new Error('the frame owner did not answer in time'));
+    return { host, objectId, objectGroup };
+  } catch {
+    page.releaseGroup(host, objectGroup);
+    return undefined;
+  }
+}
+
+/** Takes a mark away; never throws. */
+async function unmark(page: CdpPage, { host, objectId, objectGroup }: Mark): Promise<void> {
+  try {
+    await withTimeout(page.callOn(host, objectId, MARK_COVERED, [false]), FRAME_MASK_TIMEOUT_MS, () => new Error('the frame owner did not answer in time'));
+  } catch {
+    // The element or its document is gone, and the mark with it.
+  } finally {
+    page.releaseGroup(host, objectGroup);
+  }
 }
 
 /** The selector every mask covers: the secure fields, and any the caller adds. */
@@ -312,7 +393,7 @@ function maskSelector(extra: readonly string[]): string {
 /** Why masks placed in every frame cannot be trusted with a capture; undefined when they can. */
 function placementFailure(placed: readonly FrameLayers[], main: FrameLayers | undefined): string | undefined {
   if (main?.guard?.viewport === undefined || main.own === undefined) return 'the main document could not be masked, so the screenshot is withheld';
-  if (placed.some(({ own, guard }) => own === undefined || guard === undefined)) return 'a frame on the page could not be masked, so the screenshot is withheld';
+  if (placed.some(({ own, guard }) => own === undefined || guard === undefined)) return UNMASKABLE_FRAME;
   if (placed.some(({ own }) => own?.tracked !== true)) return 'a document on the page keeps no record of its closed shadow roots, so no mask is known to reach a secure field inside one, and the screenshot is withheld';
   if (placed.some(({ own, guard }) => own?.placed !== true || guard?.placed !== true)) return 'a mask did not cover the secure field it was placed over, so the screenshot is withheld';
   return undefined;
@@ -357,33 +438,68 @@ function heldFailure(before: FrameMasks, now: FrameMasks | undefined): string | 
 /**
  * Places masks in every frame, takes the pixels, takes the masks away, and
  * judges whether the image could show anything the masks were meant to
- * cover. No pixels are taken unless every frame's masks were placed and,
- * with them in, no password field is drawn where none reaches, and the
- * capture is withheld when any frame attached, went away, or loaded another
- * document under it. The masks never outlive the capture, whatever became
- * of it.
+ * cover. A frame whose own document took no masks is painted over whole by a
+ * mask in the nearest parent document that took them. No pixels are taken
+ * unless every other frame's masks were placed and, with them in, no password
+ * field is drawn where none reaches, and the capture is withheld when any
+ * frame attached, went away, or loaded another document under it. The masks
+ * and marks never outlive the capture, whatever became of it.
  */
 async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | 'device', selector: string, budget: CallBudget): Promise<MaskedCapture> {
   const changes = page.frameChanges;
   const generation = page.generation;
   const all = page.frames();
-  if (all.some((frame) => page.setupFailed(frame.frameId) || paintsWithoutWorld(frame))) {
-    return { masked: 0, withheld: 'a frame on the page could not be masked, so the screenshot is withheld' };
-  }
-  const frames = all.filter((frame) => frame.mainWorldId !== undefined).map((frame) => frame.frameId);
+  // A frame whose document takes no masks (its session failed its setup, it paints before it has a world, or its masks could not be placed) is painted over whole from its parent's document.
+  const uncovered = new Set(all.filter((frame) => page.setupFailed(frame.frameId) || paintsWithoutWorld(frame)).map((frame) => frame.frameId));
+  if (uncovered.has(page.mainFrame)) return { masked: 0, withheld: 'the main document could not be masked, so the screenshot is withheld' };
+  const frames = all.filter((frame) => frame.mainWorldId !== undefined && !insideCovered(page, frame.frameId, uncovered)).map((frame) => frame.frameId);
   // Only a capture past the viewport moves it: a viewport capture paints what is shown, and a scroll the app made just before would withhold it for nothing.
   const watch = region.fullPage;
+  const selectors = new Map<string, readonly [string, string]>(frames.map((frameId) => [frameId, [selector, SECURE_FIELD_SELECTOR]]));
   const placed = await Promise.all(frames.map((frameId) => placeInFrame(page, frameId, selector, watch)));
+  for (const [index, frameId] of frames.entries()) {
+    const { own, guard } = placed[index]!;
+    if (frameId !== page.mainFrame && (own === undefined || guard === undefined)) uncovered.add(frameId);
+  }
+  const marks: Mark[] = [];
+  let refused: string | undefined;
+  if (uncovered.size > 0) {
+    const hosts = coverHosts(page, uncovered);
+    if (hosts === undefined) {
+      refused = UNMASKABLE_FRAME;
+    } else {
+      for (const { host, child } of hosts.values()) {
+        const mark = await markCovered(page, host, child);
+        if (mark === undefined) refused = UNMASKABLE_FRAME;
+        else marks.push(mark);
+      }
+      // The host's masks are placed again, over its secure fields and the frames it covers, in both worlds.
+      for (const host of new Set(marks.map((mark) => mark.host))) {
+        const index = frames.indexOf(host);
+        if (index < 0) continue;
+        const own = `${selector}, ${COVERED_FRAME_SELECTOR}`;
+        const guarded = `${SECURE_FIELD_SELECTOR}, ${COVERED_FRAME_SELECTOR}`;
+        selectors.set(host, [own, guarded]);
+        placed[index] = await placeInFrame(page, host, own, watch, guarded);
+      }
+    }
+  }
+  // The frames the capture judges: every placed frame that is neither covered nor inside a covered one.
+  const kept = frames.flatMap((frameId, index) => (insideCovered(page, frameId, uncovered) ? [] : [{ frameId, index }]));
+  const keptPlaced = kept.map(({ index }) => placed[index]!);
+  // A session whose every frame is painted over is not read for fields under closed shadow roots: the masks over its frames hide them.
+  const keptSessions = new Set(kept.map(({ frameId }) => page.frame(frameId)?.session));
+  const coveredSessions = new Set(all.filter((frame) => insideCovered(page, frame.frameId, uncovered) && !keptSessions.has(frame.session)).map((frame) => frame.session));
   // Both worlds cover the secure fields outside closed shadow roots: a frame counts the regions of the world that found more.
-  const masked = placed.reduce((sum, { own, guard }) => sum + Math.max(own?.count ?? 0, guard?.count ?? 0), 0);
+  const masked = keptPlaced.reduce((sum, { own, guard }) => sum + Math.max(own?.count ?? 0, guard?.count ?? 0), 0);
   const main = placed[frames.indexOf(page.mainFrame)];
-  let refused = placementFailure(placed, main);
+  refused ??= placementFailure(keptPlaced, main);
   let shot: Shot | undefined;
   let after: FrameLayers[];
   const shotAbort = new AbortController();
   try {
     // Read once the masks are in, never beside them: placing them ends the animations, and a field one of those kept from being drawn is drawn from then on.
-    refused ??= await unreachedFields(page);
+    refused ??= await unreachedFields(page, uncovered, coveredSessions);
     if (refused === undefined) {
       // Bounded by the call that asked: a capture Chromium never answers must not keep the masks in the page, or the page's next capture waiting.
       budget.check();
@@ -392,16 +508,20 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
       const timeoutMs = Math.max(1, budget.deadline.remaining());
       shot = await withTimeout(raceAbort(taking, budget.call.signal, 'screenshot'), timeoutMs, () => new EngineError('OPERATION_TIMEOUT', `the screenshot timed out after ${timeoutMs}ms`, { retryable: false }));
       // Re-check after capture so a password field in an untracked closed shadow root that became visible during the shot is still caught.
-      refused = await unreachedFields(page);
+      refused = await unreachedFields(page, uncovered, coveredSessions);
     }
   } finally {
     // Stop any timed-out full-page capture from issuing Page.captureScreenshot after masks are removed.
     shotAbort.abort();
-    after = await Promise.all(frames.map((frameId) => removeFromFrame(page, frameId, selector, watch)));
+    after = await Promise.all(frames.map((frameId) => {
+      const [own, guarded] = selectors.get(frameId)!;
+      return removeFromFrame(page, frameId, own, watch, guarded);
+    }));
+    await Promise.all(marks.map((mark) => unmark(page, mark)));
   }
   if (refused !== undefined || shot === undefined) return { masked, withheld: refused ?? 'the screenshot could not be taken' };
   if (page.frameChanges !== changes) return { masked, withheld: 'a frame attached, went away, or loaded another document while the screenshot was taken, so it is withheld' };
-  for (let index = 0; index < frames.length; index += 1) {
+  for (const { index } of kept) {
     const before = placed[index]!;
     const now = after[index]!;
     const failed = heldFailure(before.guard!, now.guard) ?? watchFailure(before, now.guard?.disturbed) ?? heldFailure(before.own!, now.own);

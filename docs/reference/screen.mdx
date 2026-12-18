@@ -523,7 +523,7 @@ const header = await screen.screenshot({ clip: { x: 0, y: 0, width: 1280, height
 | --- | --- |
 | `INVALID_ARGUMENT` | An unknown option, a `clip` that is not a rectangle with a positive size, or a `clip` with nothing inside the viewport or page. |
 | `UNSUPPORTED_CAPABILITY` | The engine takes no screenshots, `fullPage` on an engine that can't capture beyond the viewport, `clip` on an engine without `observe` or whose screenshot is not a PNG, or on Electron a full page more than 16384 image pixels on a side (clip it). |
-| `POLICY_DENIED` | On iOS and Android, a secure field on screen has no bounds to mask. |
+| `POLICY_DENIED` | On iOS and Android, a secure field on screen has no bounds to mask. In a browser, the page did not hold still under the masks (a frame attached, went away, or loaded another document; a secure field appeared or moved; the page scrolled or was left another size), or the main document could not be masked. A frame whose own document takes no masks is painted over whole instead. |
 | `ENGINE_FAILURE` | The capture failed. |
 
 <Note>
@@ -1619,7 +1619,7 @@ const card = await screen.getByTestId('order-summary').screenshot('summary');
 | `LOCATOR_AMBIGUOUS` | More than one match. |
 | `ACTION_FAILED`, `ENGINE_FAILURE` | The scroll or the capture failed or timed out, as on a web match that never stops animating. |
 | `UNSUPPORTED_CAPABILITY` | The engine takes no screenshots, or writes one that is not a PNG. |
-| `POLICY_DENIED` | On iOS and Android, a secure field on screen has no bounds to mask. |
+| `POLICY_DENIED` | On iOS and Android, a secure field on screen has no bounds to mask. In a browser, the page did not hold still under the masks (a frame attached, went away, or loaded another document; a secure field appeared or moved; the page scrolled or was left another size), or the main document could not be masked. A frame whose own document takes no masks is painted over whole instead. |
 
 #### `count`
 

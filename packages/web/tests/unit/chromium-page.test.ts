@@ -49,6 +49,8 @@ const PAGES: Readonly<Record<string, string>> = {
   '/number': '<!doctype html><body><input id="n" type="number"></body>',
   // The frame's own mask placement throws, and takes the frame away as it does.
   '/mask-fails': `<!doctype html><body><input type="password" value="hunter2"><iframe srcdoc="<input type=password value=hunter2><script>globalThis.e2eRemoveMasks = () => { frameElement.remove(); throw new Error('no masks here'); };</script>"></iframe></body>`,
+  // The frame's own masks fail and the frame stays: its parent paints over it whole.
+  '/frame-unmasked': `<!doctype html><body style="margin:0"><iframe style="position:absolute;left:0;top:0;width:200px;height:100px;border:0" srcdoc="<body style='margin:0;background:rgb(255,0,0)'><input type=password value=hunter2><script>globalThis.e2eRemoveMasks = () => { throw new Error('no masks here'); };</script></body>"></iframe><p style="margin-top:120px">Below the frame</p></body>`,
   // The page scrolls as soon as the masks' layer goes in.
   '/scrolls': `<!doctype html><body><div style="height:3000px">Tall</div><script>
     new MutationObserver(() => scrollBy(0, 40)).observe(document.documentElement, { childList: true });
@@ -400,6 +402,29 @@ describe('CdpPage regressions on real Chromium', () => {
       await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
       await expect(captureScreenshot(own, {}, call())).rejects.toMatchObject({ code: 'POLICY_DENIED' });
       expect(own.frames()).toHaveLength(1);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('paints over a frame that took no masks of its own, and captures the page', async () => {
+    const own = await tab('/frame-unmasked');
+    try {
+      await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
+      const blob = await captureScreenshot(own, {}, call());
+      const base64 = Buffer.from(await blob.arrayBuffer()).toString('base64');
+      // Decoded by the browser: the frame's centre, scaled to the image, is the mask's, not the frame's red.
+      const pixel = await own.evaluateIsolated<number[]>(own.mainFrame, `async (base64) => {
+        const bitmap = await createImageBitmap(await (await fetch('data:image/png;base64,' + base64)).blob());
+        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+        const context = canvas.getContext('2d');
+        context.drawImage(bitmap, 0, 0);
+        const scale = bitmap.width / innerWidth;
+        return [...context.getImageData(Math.round(100 * scale), Math.round(50 * scale), 1, 1).data];
+      }`, [base64]);
+      expect(pixel).toEqual([0, 0, 0, 255]);
+      // The mark and the masks are gone once the capture is.
+      expect(await own.evaluateMainWorld<number>(own.mainFrame, 'document.querySelectorAll("[data-e2e-covered-frame]").length')).toBe(0);
     } finally {
       await own.close();
     }
