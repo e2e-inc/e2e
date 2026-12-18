@@ -877,7 +877,8 @@ and `up` press and release the primary button.
 
 [WebMCP](https://github.com/webmachinelearning/webmcp) is an experimental
 browser API a page registers tools through, on `document.modelContext`
-(`navigator.modelContext` in Firefox). `screen.webMcp` lists the tools
+(`navigator.modelContext` in Firefox). `webMcp` defaults to `false`; enable
+it in `web({ webMcp: true })`. `screen.webMcp` lists the tools
 registered by this tab's page and calls them from test code, with no model
 involved, even when the tab is in the background.
 
