@@ -31,6 +31,22 @@ export function testKey(result: ReportResult): string {
   return JSON.stringify([result.testId, result.targetId, result.agent]);
 }
 
+/** Resolves the folded status of a rerun result from its prior repeats. */
+function foldedStatus(current: ReportResult, before: readonly ReportResult[], unreached: boolean): ReportResult['status'] {
+  if (current.status !== 'passed' && !unreached) return current.status;
+
+  const priorFailure = before.findLast((result) => FAILED_STATUSES.has(result.status));
+  const wasFlaky = before.some((result) => result.status === 'flaky');
+
+  if (current.status === 'passed') {
+    return priorFailure !== undefined || wasFlaky ? 'flaky' : 'passed';
+  }
+  if (priorFailure !== undefined) return priorFailure.status;
+  if (wasFlaky) return 'flaky';
+  if (before.some((result) => result.status === 'passed')) return 'passed';
+  return current.status;
+}
+
 /**
  * The rerun's result with the run before's attempts in front of its own,
  * numbered again from 0: the same test's result there, and the further
@@ -45,20 +61,27 @@ export function testKey(result: ReportResult): string {
  */
 function foldRerun(current: ReportResult, history: readonly ReportResult[]): ReportResult {
   if (history.length === 0 || current.skip?.cause === 'todo') return current;
+
   const before = history.toSorted((a, b) => a.repeat - b.repeat);
-  const failure = before.findLast((result) => FAILED_STATUSES.has(result.status));
-  const wasFlaky = before.some((result) => result.status === 'flaky');
-  const failedBefore = failure !== undefined || wasFlaky;
-  const kept = failure?.status ?? (wasFlaky ? 'flaky' : before.some((result) => result.status === 'passed') ? 'passed' : undefined);
   const unreached = isUnreached(current);
-  const status = current.status === 'passed' && failedBefore ? 'flaky' : unreached && kept !== undefined ? kept : current.status;
-  const serialGroupId = current.serialGroupId ?? (unreached ? before.findLast((result) => result.serialGroupId !== undefined)?.serialGroupId : undefined);
+  const status = foldedStatus(current, before, unreached);
+  let serialGroupId = current.serialGroupId;
+  if (serialGroupId === undefined && unreached) {
+    serialGroupId = before.findLast((result) => result.serialGroupId !== undefined)?.serialGroupId;
+  }
   const attempts =
     serialGroupId === undefined
       ? [...before.flatMap((result) => result.attempts), ...current.attempts].map((attempt, index) => ({ ...attempt, index }))
       : [];
+
   const { skip, ...row } = current;
-  return { ...row, status, attempts, ...(status === 'skipped' && skip !== undefined ? { skip } : {}), ...(serialGroupId === undefined ? {} : { serialGroupId }) };
+  return {
+    ...row,
+    status,
+    attempts,
+    ...(status === 'skipped' && skip !== undefined ? { skip } : {}),
+    ...(serialGroupId === undefined ? {} : { serialGroupId }),
+  };
 }
 
 /**
