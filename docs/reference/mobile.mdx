@@ -537,6 +537,8 @@ Local snapshots use an in-memory `.tar.gz` Blob with a 128 MiB payload limit,
 1 MiB of extra space for the manifest and tar overhead, and a 64 MiB compressed
 limit. Physical iOS devices, non-macOS iOS hosts, remote daemons selected by
 `AGENT_DEVICE_DAEMON_BASE_URL`, and providers without storage omit the capability.
+An [attached agent-device session](#session) also omits save and restore
+because cleanup would wipe data on a device you already have open.
 
 - **iOS:** Use dedicated simulators. Capture reads the live app container,
   App Groups and preferences, using `sqlite3 .backup` for databases. Restore
