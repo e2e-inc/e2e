@@ -47,21 +47,6 @@ export function urlPattern(expected: TextPattern, base: () => string): UrlPatter
   }
   const glob = resolveUrlGlob(expected.value, base);
   const pattern = new RegExp(urlGlobSource(glob));
-  const authority = /^([^:/]+:)\/\/[^/?#]*?:(\d+)(?:[/?#]|$)/.exec(expected.value);
-  if (authority && isSchemePattern(authority[1]!)) {
-    const scheme = new RegExp(urlGlobSource(authority[1]!.toLowerCase()));
-    const defaults = new Map<string, RegExp>();
-    for (const [protocol, port] of Object.entries({ 'http:': 80, 'ws:': 80, 'https:': 443, 'wss:': 443, 'ftp:': 21 })) {
-      if (Number(authority[2]) === port && scheme.test(protocol)) {
-        const concrete = protocol + expected.value.slice(authority[1]!.length);
-        defaults.set(protocol, new RegExp(urlGlobSource(resolveUrlGlob(concrete, base))));
-      }
-    }
-    return { label: glob, matches: (url) => {
-      const href = serialized(url);
-      return (defaults.get(href.slice(0, href.indexOf(':') + 1)) ?? pattern).test(href);
-    } };
-  }
   return { matches: (url) => pattern.test(serialized(url)), label: glob };
 }
 
@@ -176,9 +161,9 @@ function authoritySegment(segments: readonly string[], baseHref: string | undefi
  * `resolveGlobBase` does: each path segment that holds a glob character is
  * swapped for a placeholder the URL parser leaves alone, the rest resolves,
  * and the segments go back, lowercased where they landed in the origin (the
- * scheme and host match in any case). Unlike Playwright, which hides a `#`
- * in a placeholder and so lets a `..` after it eat a path segment, a fragment
- * is held behind its `#` like a query. A glob that starts with `*` matches any
+ * scheme and host match in any case). Unlike Playwright, we keep literal
+ * prefixes visible before `?` and `#` so the parser resolves dot segments
+ * before the query or fragment. A glob that starts with `*` matches any
  * origin and stays as written; so does one that starts with an unresolved
  * scheme, or does not parse against the base.
  */
@@ -191,11 +176,7 @@ function resolveUrlGlob(glob: string, base: () => string): string {
   const segments = glob.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '').replace(/[\t\n\r]/g, '').split('/');
   const first = segments[0]!;
   const schemeGlob = inSchemePlace(first) && isSchemePattern(first) ? first.toLowerCase() : undefined;
-  if (schemeGlob !== undefined) {
-    // Preserve explicit port 80 during normalization. Default-port matches use the concrete scheme.
-    const port = /^[^:/]+:\/\/[^/?#]*?:(\d+)(?:[/?#]|$)/.exec(glob)?.[1];
-    segments[0] = Number(port) === 80 ? 'https:' : 'http:';
-  }
+  if (schemeGlob !== undefined) segments[0] = 'http:';
   // The URL parser can create marker text, for example by decoding a hostname.
   const normalizedGlob = URL.parse(segments.join('/'), baseHref)?.href;
   const normalizedBase = baseHref === undefined ? undefined : URL.parse(baseHref)?.href;

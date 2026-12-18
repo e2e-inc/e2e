@@ -44,12 +44,11 @@ describe('URL globs', () => {
     expect(matches('https://%2a.example.test?q=*', 'https://*.example.test/?q=1')).toBe(true);
   });
 
-  it('preserves scheme-dependent default ports with a literal path', () => {
-    expect(matches('http{,s}://bücher.test:3000/path', 'https://xn--bcher-kva.test:3000/path')).toBe(true);
-    const glob = 'http{,s}://example.com:80/path';
-    expect(matches(glob, 'http://example.com/path')).toBe(true);
-    expect(matches(glob, 'https://example.com:80/path')).toBe(true);
-    expect(matches(glob, 'https://example.com/path')).toBe(false);
+  it('matches complete URL alternatives with different schemes and ports', () => {
+    const glob = '{http://a.test:8080/x,https://b.test/y}';
+    expect(matches(glob, 'http://a.test:8080/x')).toBe(true);
+    expect(matches(glob, 'https://b.test/y')).toBe(true);
+    expect(matches(glob, 'http://a.test/x')).toBe(false);
   });
 
   it('resolves the literal URL before a query or fragment glob', () => {
@@ -214,11 +213,6 @@ describe('URL globs', () => {
   it('holds a globbed scheme while it normalizes the host and the path', () => {
     expect(matches('http{,s}://LOCALHOST:3000/a', 'https://localhost:3000/a')).toBe(true);
     expect(matches('http{,s}://localhost:3000/a/../b', 'https://localhost:3000/b')).toBe(true);
-  });
-
-  it('keeps an explicit port before a query when the scheme is a glob', () => {
-    expect(matches('http{,s}://example.com:80?q=*', 'https://example.com:80/?q=1')).toBe(true);
-    expect(matches('http{,s}://example.com:80?q=*', 'https://example.com/?q=1')).toBe(false);
   });
 
   it('tests a RegExp against the full URL', () => {
