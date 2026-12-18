@@ -882,6 +882,91 @@ export function cloudDevices(options: { provider: string; plugin: string; device
 ```
 </Accordion>
 
+## Run native tests from e2e
+
+Use a [target without a screen](/api-testing#without-a-browser) when an
+existing script runs native tests or checks their results. e2e reports each
+step without starting another device session.
+
+```ts title="native.config.ts"
+import type { E2EConfig } from 'e2e';
+import { defineEngine } from 'e2e/engine';
+
+const host = defineEngine({ name: 'host', version: '1.0.0', platform: 'none' });
+
+export default {
+  tests: 'native.e2e.ts',
+  targets: [
+    { name: 'android', engine: host },
+    { name: 'xcode', engine: host },
+  ],
+  workers: 1,
+  retries: 0,
+  timeout: 30 * 60_000,
+} satisfies E2EConfig;
+```
+
+This example assumes your project provides two Node scripts. Replace the
+paths and arguments with yours.
+
+- `scripts/instrumentation.mjs` runs Android instrumentation. For example,
+  a test can replace the transport inside the app to check messages between
+  a phone and a Wear OS watch.
+- `scripts/screenshots.mjs` reads the original Xcode bundle at
+  `XCRESULT_PATH`. Its `verify` command checks expected XCTest identifiers
+  and results, and its `collect` command checks required screenshot attachments.
+
+Each script must exit with a nonzero status when a check fails. Keep logs
+and attachments in the native job. During teardown, the fixture requests
+cancellation, so each script must stop its own child processes and release
+any devices.
+
+```ts title="native.e2e.ts"
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { test as base } from 'e2e';
+
+type NativeCheck = (title: string, script: string, ...args: string[]) => Promise<void>;
+
+const test = base.extend<{ native: NativeCheck }>({
+  native: async ({}, use) => {
+    const controller = new AbortController();
+    const { PATH, HOME, ANDROID_HOME, JAVA_HOME, DEVELOPER_DIR } = process.env;
+    try {
+      await use((title, script, ...args) =>
+        base.step(title, async () => {
+          controller.signal.throwIfAborted();
+          const child = spawn(process.execPath, [script, ...args], {
+            env: { PATH, HOME, ANDROID_HOME, JAVA_HOME, DEVELOPER_DIR },
+            stdio: 'ignore',
+            signal: controller.signal,
+          });
+          const [code, signal] = await once(child, 'close');
+          if (code !== 0) throw new Error(`${script} failed (${signal ?? code})`);
+        }),
+      );
+    } finally {
+      controller.abort();
+    }
+  },
+});
+
+test('Android instrumentation passes', { targets: ['android'] }, async ({ native }) => {
+  await native('Run Android instrumentation', 'scripts/instrumentation.mjs');
+});
+
+test('XCTest results include the required screenshots', { targets: ['xcode'] }, async ({ native }) => {
+  const bundle = process.env.XCRESULT_PATH;
+  if (!bundle) throw new Error('Set XCRESULT_PATH to the Xcode result bundle');
+  const script = 'scripts/screenshots.mjs';
+  await native('Check XCTest identifiers and results', script, 'verify', '--xcresult', bundle);
+  await native('Collect required screenshots', script, 'collect', '--xcresult', bundle);
+});
+```
+
+From the project root, run `e2e run --config native.config.ts --target android`
+or `e2e run --config native.config.ts --target xcode` in the matching CI job.
+
 ## What differs from the web
 
 | On the web | On a device |
