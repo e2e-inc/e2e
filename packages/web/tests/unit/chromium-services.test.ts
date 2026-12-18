@@ -1,4 +1,5 @@
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -7,7 +8,7 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { EngineError, type EngineCall, type EngineEvent } from '@e2e-dev/core/engine';
 import { CLOSED_SHADOW_ROOTS_KEY, REGISTRY_KEY } from '@e2e-dev/dom';
-import { chromium } from 'playwright-core';
+import { chromium, firefox, webkit } from 'playwright-core';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CdpPageLogTracker, installCdpAppLog } from '../../src/chromium/app-log.ts';
 import type { Connection, Session } from '../../src/chromium/cdp/connection.ts';
@@ -964,79 +965,77 @@ describe('direct Chromium services', () => {
       propagated: true,
       tail: [99, 30],
     });
-    // Rejects unsupported DataView (`dv`) before forwarding to Playwright's setStorageState.
-    const setStorageState = vi.fn();
-    await expect(
-      restoreStorage(
-        { setStorageState } as never,
-        parseStorageState(await serializeStorageState(saved).text()),
-      ),
-    ).rejects.toMatchObject({ code: 'SESSION_INVALID' });
-    expect(setStorageState).not.toHaveBeenCalled();
+  });
 
-    // Restores Playwright-supported extended views, sparse holes, and literal 'hole' entries into a real Playwright context.
+  it('restores Chromium-extended IndexedDB records (views, holes, invalid dates, literal hole entries) through Playwright restoreStorage()', async () => {
+    await navigate(session);
     await evaluate(`new Promise((resolve, reject) => {
-      const del = indexedDB.deleteDatabase('shared-views');
-      del.onsuccess = () => {
-        const open = indexedDB.open('pw-compat');
-        open.onupgradeneeded = () => {
-          const ab = new Uint8Array([10, 20, 30, 40]).buffer;
-          const slice = new Uint8Array(ab, 1, 2);
-          const sparse = new Array(3);
-          sparse[0] = 'a';
-          sparse[2] = 'c';
-          open.result.createObjectStore('views').add(
-            { ab, slice, same: slice, status: 'hole', map: new Map([['kind', 'hole']]), sparse },
-            'key',
-          );
-        };
-        open.onsuccess = () => { open.result.close(); resolve(true); };
-        open.onerror = () => reject(open.error);
+      const open = indexedDB.open('pw-compat');
+      open.onupgradeneeded = () => {
+        const ab = new Uint8Array([10, 20, 30, 40]).buffer;
+        const slice = new Uint8Array(ab, 1, 2);
+        const sparse = new Array(3);
+        sparse[0] = 'a';
+        sparse[2] = 'c';
+        open.result.createObjectStore('views').add(
+          { ab, slice, same: slice, badDate: new Date(Number.NaN), status: 'hole', map: new Map([['kind', 'hole']]), sparse },
+          'key',
+        );
       };
-      del.onerror = () => reject(del.error);
+      open.onsuccess = () => { open.result.close(); resolve(true); };
+      open.onerror = () => reject(open.error);
     })`);
     const pwSaved = await exportStorageState(connection, contextId, [session]);
-    const pwBrowser = await chromium.launch({ headless: true });
-    try {
-      const pwContext = await pwBrowser.newContext();
-      await restoreStorage(pwContext, parseStorageState(await serializeStorageState(pwSaved).text()));
-      const pwPage = await pwContext.newPage();
-      await pwPage.goto(app.origin);
-      const readBack = await pwPage.evaluate(() => new Promise((resolve, reject) => {
-        const open = indexedDB.open('pw-compat');
-        open.addEventListener('success', () => {
-          const req = open.result.transaction('views').objectStore('views').get('key');
-          req.addEventListener('success', () => {
-            const v = req.result;
-            resolve({
-              ab: [...new Uint8Array(v.ab)],
-              slice: [...v.slice],
-              same: [...v.same],
-              status: v.status,
-              mapKind: v.map.get('kind'),
-              sparse: [v.sparse[0], v.sparse[1], v.sparse[2]],
-              sparseLen: v.sparse.length,
+    const browserTypes = [
+      ...(existsSync(firefox.executablePath()) ? [firefox] : []),
+      ...(existsSync(webkit.executablePath()) ? [webkit] : []),
+      chromium,
+    ];
+    for (const browserType of browserTypes) {
+      const pwBrowser = await browserType.launch({ headless: true });
+      try {
+        const pwContext = await pwBrowser.newContext();
+        await restoreStorage(pwContext, parseStorageState(await serializeStorageState(pwSaved).text()));
+        const pwPage = await pwContext.newPage();
+        await pwPage.goto(app.origin);
+        const readBack = await pwPage.evaluate(() => new Promise((resolve, reject) => {
+          const open = indexedDB.open('pw-compat');
+          open.addEventListener('success', () => {
+            const req = open.result.transaction('views').objectStore('views').get('key');
+            req.addEventListener('success', () => {
+              const v = req.result;
+              resolve({
+                ab: [...new Uint8Array(v.ab)],
+                slice: [...v.slice],
+                same: [...v.same],
+                badDateIsNaN: v.badDate instanceof Date && Number.isNaN(v.badDate.getTime()),
+                status: v.status,
+                mapKind: v.map.get('kind'),
+                sparse: [v.sparse[0], v.sparse[1], v.sparse[2]],
+                sparseLen: v.sparse.length,
+              });
             });
+            req.addEventListener('error', () => reject(req.error));
           });
-          req.addEventListener('error', () => reject(req.error));
+          open.addEventListener('error', () => reject(open.error));
+        }));
+        expect(readBack).toEqual({
+          ab: [10, 20, 30, 40],
+          slice: [20, 30],
+          same: [20, 30],
+          badDateIsNaN: true,
+          status: 'hole',
+          mapKind: 'hole',
+          sparse: ['a', undefined, 'c'],
+          sparseLen: 3,
         });
-        open.addEventListener('error', () => reject(open.error));
-      }));
-      expect(readBack).toEqual({
-        ab: [10, 20, 30, 40],
-        slice: [20, 30],
-        same: [20, 30],
-        status: 'hole',
-        mapKind: 'hole',
-        sparse: ['a', undefined, 'c'],
-        sparseLen: 3,
-      });
-    } finally {
-      await pwBrowser.close();
+      } finally {
+        await pwBrowser.close();
+      }
     }
   });
 
-  it('rejects malformed IndexedDB typed-array buffer references and misaligned lengths with SESSION_INVALID', async () => {
+  it('rejects unsupported kinds without echoing snapshot text, invalid Base64, bad refs, null offsets, and misaligned lengths with SESSION_INVALID', async () => {
     const makeSnapshot = (valueEncoded: unknown) => parseStorageState(JSON.stringify({
       format: 'playwright-storage-state',
       version: 1,
@@ -1058,11 +1057,30 @@ describe('direct Chromium services', () => {
         }],
       },
     }));
-    const badRef = makeSnapshot({ ta: { k: 'ui8', buf: { ref: 999 }, o: 0, l: 2 } });
-    const badAlign = makeSnapshot({ ta: { k: 'ui16', buf: { ab: { b: Buffer.from([1, 2, 3]).toString('base64') } }, o: 0, l: 3 } });
+    const validBuf = { ab: { b: Buffer.from([1, 2, 3, 4]).toString('base64') } };
+    const cases = {
+      badRef: makeSnapshot({ ta: { k: 'ui8', buf: { ref: 999 }, o: 0, l: 2 } }),
+      badAlign: makeSnapshot({ ta: { k: 'ui16', buf: { ab: { b: Buffer.from([1, 2, 3]).toString('base64') } }, o: 0, l: 3 } }),
+      badBounds: makeSnapshot({ ta: { k: 'ui8', buf: validBuf, o: 2, l: 4 } }),
+      nullOffsets: makeSnapshot({ ta: { k: 'ui8', buf: validBuf, o: null, l: null } }),
+      badBase64: makeSnapshot({ ta: { k: 'ui8', b: 'AQ@@ID' } }),
+    };
     const target = await context();
-    await expect(importStorageState(connection, target, badRef)).rejects.toMatchObject({ code: 'SESSION_INVALID' });
-    await expect(importStorageState(connection, target, badAlign)).rejects.toMatchObject({ code: 'SESSION_INVALID' });
+    for (const snapshot of Object.values(cases)) {
+      await expect(importStorageState(connection, target, snapshot)).rejects.toMatchObject({ code: 'SESSION_INVALID' });
+      const setStorageState = vi.fn();
+      await expect(restoreStorage({ setStorageState } as never, snapshot)).rejects.toMatchObject({ code: 'SESSION_INVALID' });
+      expect(setStorageState).not.toHaveBeenCalled();
+    }
+    const secretKind = makeSnapshot({ ta: { k: 'secret-kind-token', b: Buffer.from([1, 2]).toString('base64') } });
+    const dvSnap = makeSnapshot({ ta: { k: 'dv', b: Buffer.from([1, 2]).toString('base64') } });
+    for (const snapshot of [secretKind, dvSnap]) {
+      const setStorageState = vi.fn();
+      const err = await restoreStorage({ setStorageState } as never, snapshot).catch((caught: unknown) => caught);
+      expect(err).toMatchObject({ code: 'SESSION_INVALID' });
+      expect((err as Error).message).not.toContain('secret-kind-token');
+      expect(setStorageState).not.toHaveBeenCalled();
+    }
   });
 
   it('excludes a third-party frame when it is the only live frame for its origin', async () => {

@@ -80,36 +80,48 @@ const PLAYWRIGHT_TYPED_ARRAY_BPE = new Map<string, number>([
   ['f64', 8], ['bi64', 8], ['bui64', 8],
 ]);
 
-/** Translates Chromium's extended IndexedDB tags (sliced/shared views, sparse holes) into Playwright v1 wire records. */
+/** Matches canonical Base64 strings so invalid characters fail closed like Chromium's `atob()`. */
+const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/** Decodes a canonical Base64 string or rejects with `SESSION_INVALID` without echoing snapshot contents. */
+function decodeBase64(encoded: string): Buffer {
+  if (!BASE64_PATTERN.test(encoded)) {
+    throw new ConfigurationError('SESSION_INVALID', 'malformed IndexedDB binary payload');
+  }
+  return Buffer.from(encoded, 'base64');
+}
+
+/** Translates Chromium's extended IndexedDB tags (sliced/shared views, sparse holes, invalid dates) into Playwright v1 wire records. */
 function normalizeEncodedForPlaywright(root: unknown): unknown {
-  const buffers = new Map<number, Buffer>();
+  const buffers = new Map<number, string>();
   const views = new Map<number, { readonly k: string; readonly b: string }>();
   const rewrite = (node: unknown): unknown => {
     if (!isRecord(node)) return node;
     if (typeof node.ref === 'number') {
       const ab = buffers.get(node.ref);
-      if (ab !== undefined) return { ab: { b: ab.toString('base64') } };
+      if (ab !== undefined) return { ab: { b: ab } };
       const view = views.get(node.ref);
       if (view !== undefined) return { ta: view };
       return node;
     }
     if (node.v === 'hole') return { v: 'undefined' };
+    if (node.d === null) return { d: 'Invalid Date' };
     if (isRecord(node.ab) && typeof node.ab.b === 'string') {
-      const raw = Buffer.from(node.ab.b, 'base64');
-      if (typeof node.id === 'number') buffers.set(node.id, raw);
+      decodeBase64(node.ab.b);
+      if (typeof node.id === 'number') buffers.set(node.id, node.ab.b);
       return { ab: { b: node.ab.b } };
     }
     if (isRecord(node.ta) && typeof node.ta.k === 'string') {
       const bpe = PLAYWRIGHT_TYPED_ARRAY_BPE.get(node.ta.k);
       if (bpe === undefined) {
-        throw new ConfigurationError('SESSION_INVALID', `Playwright storage restore does not support typed array kind "${node.ta.k}"`);
+        throw new ConfigurationError('SESSION_INVALID', 'IndexedDB DataView and Float16Array values cannot be restored into Firefox or WebKit');
       }
       if (node.ta.buf !== undefined) {
         const resolved = rewrite(node.ta.buf);
         if (!isRecord(resolved) || !isRecord(resolved.ab) || typeof resolved.ab.b !== 'string') {
           throw new ConfigurationError('SESSION_INVALID', 'malformed IndexedDB typed array buffer reference');
         }
-        const full = Buffer.from(resolved.ab.b, 'base64');
+        const full = decodeBase64(resolved.ab.b);
         const offset = node.ta.o === undefined ? 0 : node.ta.o;
         const length = node.ta.l === undefined ? full.byteLength - (typeof offset === 'number' ? offset : 0) : node.ta.l;
         if (
@@ -126,7 +138,7 @@ function normalizeEncodedForPlaywright(root: unknown): unknown {
         return { ta: view };
       }
       if (typeof node.ta.b === 'string') {
-        const raw = Buffer.from(node.ta.b, 'base64');
+        const raw = decodeBase64(node.ta.b);
         if (raw.byteLength % bpe !== 0) {
           throw new ConfigurationError('SESSION_INVALID', 'malformed IndexedDB typed array alignment');
         }

@@ -48,7 +48,6 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
   const readBlobs: (() => Promise<void>)[] = [];
   const pack = (name: 'key' | 'value', data: unknown) => {
     const bufferUses = new Map<ArrayBufferLike, number>();
-    const viewUses = new Map<ArrayBufferView, number>();
     const walked = new Set<object>();
     const countBuffers = (item: unknown): void => {
       if (typeof item !== 'object' || item === null) return;
@@ -57,7 +56,6 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
         return;
       }
       if (ArrayBuffer.isView(item)) {
-        viewUses.set(item, (viewUses.get(item) ?? 0) + 1);
         bufferUses.set(item.buffer, (bufferUses.get(item.buffer) ?? 0) + 1);
         return;
       }
@@ -99,7 +97,7 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
           if (item instanceof ArrayType) {
             const ref = refs.get(item);
             if (ref !== undefined) return { ref };
-            const shared = (bufferUses.get(item.buffer) ?? 0) > 1 || (viewUses.get(item) ?? 0) > 1;
+            const shared = (bufferUses.get(item.buffer) ?? 0) > 1;
             if (!shared && item.byteOffset === 0 && item.byteLength === item.buffer.byteLength) {
               return { ta: { k, b: base64(new Uint8Array(item.buffer, item.byteOffset, item.byteLength)) } };
             }
@@ -182,10 +180,11 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
         if (tag.ta.buf !== undefined) {
           const ab = decode(tag.ta.buf);
           if (!(ab instanceof ArrayBuffer)) throw new Error('invalid typed array buffer');
-          const offset = tag.ta.o ?? 0;
-          const byteLength = tag.ta.l ?? ab.byteLength - offset;
+          const offset = tag.ta.o === undefined ? 0 : tag.ta.o;
+          const byteLength = tag.ta.l === undefined ? ab.byteLength - (typeof offset === 'number' ? offset : 0) : tag.ta.l;
           if (
-            !Number.isInteger(offset) || !Number.isInteger(byteLength)
+            typeof offset !== 'number' || typeof byteLength !== 'number'
+            || !Number.isInteger(offset) || !Number.isInteger(byteLength)
             || offset < 0 || byteLength < 0 || offset + byteLength > ab.byteLength
             || offset % bpe !== 0 || byteLength % bpe !== 0
           ) {
