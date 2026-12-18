@@ -44,6 +44,17 @@ describe('observation', () => {
     expect(interactive.fake.lastArgs('capture.snapshot')).toEqual({ interactiveOnly: true });
   });
 
+  it('names the pinned app by the declared identity in the location, and any other app by its own id', async () => {
+    // The device reports the pinned app as `com.apple.Preferences`, the id a build flavor would change.
+    const h = harness({ bundleId: 'Settings', identity: 'settings:app' });
+    await openHandle(h);
+    // Colon-free, so the location never parses as a URL.
+    expect((await h.handle.observe!({}, operation())).location).toBe('settings app / General');
+
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: 'Safari', appBundleId: 'com.apple.mobilesafari' }));
+    expect((await h.handle.observe!({}, operation())).location).toBe('com.apple.mobilesafari / General');
+  });
+
   it('retries sparse snapshots and flags trees agent-device cut or left sparse as truncated', async () => {
     const h = harness();
     await openHandle(h);

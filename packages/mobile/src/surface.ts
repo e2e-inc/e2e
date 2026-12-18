@@ -1908,7 +1908,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const projected = this.project(raw);
     this.generation = new Map(projected.index.map((entry) => [entry.id, this.bind(entry, projected)]));
     const viewport = await this.viewportFor(projected.screen, operation.signal, budget);
-    const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected));
+    const location = screenLocation(this.locationApp(raw), screenTitle(projected));
     const capture = options?.pixels === true ? await this.capturePixels(operation, projected, viewport, { normalizeStatusBar: options.comparable === true }, budget) : undefined;
     const keyboardVisible = measuredKeyboard(raw);
     const shown = this.shownViewport(viewport);
@@ -1940,6 +1940,24 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /**
+   * The app a capture's location names. The pinned app goes by the target's
+   * declared `app.identity`: a recording anchors on the location, and the
+   * bundle id of a build flavor (`com.example.app.pr123`) would keep it from
+   * replaying on any other build the cache key already matched. Any other
+   * app in the foreground keeps its own id, so a step never replays there.
+   * The identity loses its colons, which would let the location parse as a URL.
+   */
+  private locationApp(raw: RawSnapshot): string | undefined {
+    const foreground = raw.appBundleId ?? raw.appName ?? this.appIdentity;
+    const { identity } = this.app;
+    const pinned = this.pinnedApp;
+    if (identity === undefined || foreground === undefined || pinned === undefined) return foreground;
+    const launched = this.handle?.launched;
+    const canonical = (app: string): string => launched?.get(app) ?? app;
+    return canonical(foreground) === canonical(pinned) ? identity.replaceAll(':', ' ') : foreground;
+  }
+
+  /**
    * Hands a traced handle the capture a locate matched against, as a
    * `snapshot` event: the screen the step acted on, at no cost of another
    * snapshot. A screen whose viewport is not known yet is skipped rather
@@ -1951,7 +1969,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const onEvent = handle?.onEvent;
     if (handle?.traced !== true || onEvent === undefined || known === undefined) return;
     const viewport = this.shownViewport(known);
-    const location = screenLocation(raw.appBundleId ?? raw.appName ?? this.appIdentity, screenTitle(projected));
+    const location = screenLocation(this.locationApp(raw), screenTitle(projected));
     const snapshot: EngineSnapshot = {
       root: screenRoot(projected.roots, viewport),
       viewport,
