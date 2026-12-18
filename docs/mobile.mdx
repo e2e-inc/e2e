@@ -912,14 +912,19 @@ paths and arguments with yours.
 - `scripts/instrumentation.mjs` runs Android instrumentation. For example,
   a test can replace the transport inside the app to check messages between
   a phone and a Wear OS watch.
-- `scripts/screenshots.mjs` reads the original Xcode bundle at
-  `XCRESULT_PATH`. Its `verify` command checks expected XCTest identifiers
-  and results, and its `collect` command checks required screenshot attachments.
+- Set `XCRESULT_PATH` in the Xcode job. The test passes the original bundle
+  path to `scripts/screenshots.mjs` as `--xcresult`. Its `verify` command checks
+  XCTest identifiers and results. Its `collect` command checks the required
+  screenshot attachments.
 
-Each script must exit with a nonzero status when a check fails. Keep logs
-and attachments in the native job. During teardown, the fixture requests
-cancellation, so each script must stop its own child processes and release
-any devices.
+The fixture forwards only `PATH`, `HOME`, `ANDROID_HOME`, `JAVA_HOME` and
+`DEVELOPER_DIR`. Pass other paths as arguments. The fixture discards
+standard output and standard error, so have each script save its logs and
+attachments to files in the native job.
+
+Each script must exit with a nonzero status when a check fails. During
+teardown, the fixture requests cancellation. Each script must stop its own
+child processes and release any devices.
 
 ```ts title="native.e2e.ts"
 import { spawn } from 'node:child_process';
