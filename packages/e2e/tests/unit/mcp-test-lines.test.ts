@@ -88,6 +88,7 @@ async function harness(options: {
   readonly verbs?: readonly ExecutorVerb[];
   readonly platform?: string;
   readonly appBase?: { readonly href: string; readonly origin: string };
+  readonly isPrimary?: () => Promise<boolean | undefined>;
 }): Promise<Harness> {
   let root: Fake = { id: 'root', role: 'document', name: 'Page', y: 0, children: options.screen };
   const base = fakeExecutorContext({
@@ -122,6 +123,7 @@ async function harness(options: {
       if (options.resolve !== undefined) return options.resolve(expression);
       return (options.matches[describeExpression(expression)] ?? []).map(read);
     },
+    ...(options.isPrimary === undefined ? {} : { isPrimary: options.isPrimary }),
     redact: (text) => text.replaceAll('sk-live-0000', '<secret:apiKey>'),
     pointOf: (x, y) => {
       const shot = presenter.latestScreenshot;
@@ -743,13 +745,15 @@ describe('SessionTestLines', () => {
 
   it('drafts the lines run_code passed among the action lines', async () => {
     const session = await harness({ screen: [save], matches: { 'getByRole("button", name: "Save")': [save] } });
-    session.lines.ran(["await screen.getByLabel('Email').fill(credentials.user('admin').password);", "await expect(screen.getByRole('status')).toHaveText('Saved');"]);
+    // Where run_code read without a line, the draft has a comment in that place, which is not counted as a line.
+    session.lines.ran(["await screen.getByLabel('Email').fill(credentials.user('admin').password);", { reason: 'the code read get1.body in chunks' }, "await expect(screen.getByRole('status')).toHaveText('Saved');"]);
     await session.run('tap', { target: 'n2' });
     const draft = session.lines.draft();
-    expect(draft.split("\n").slice(0, 5)).toEqual([
+    expect(draft.split("\n").slice(0, 6)).toEqual([
       "Draft test body from this session's actions, in order (3 lines):",
       '',
       "await screen.getByLabel('Email').fill(credentials.user('admin').password);",
+      '// run_code: no test line: the code read get1.body in chunks',
       "await expect(screen.getByRole('status')).toHaveText('Saved');",
       'await screen.getByRole("button", "Save").tap();',
     ]);
@@ -801,5 +805,17 @@ describe('SessionTestLines', () => {
     expect(resolutions).toBe(0);
     void watched.model;
     expect(resolutions).toBe(1);
+  });
+
+  it('refers to a screen rather than a tab when the observation has no tabs', async () => {
+    const button: Fake = { id: 'n1', role: 'button', name: 'Save', y: 100 };
+    const h = await harness({
+      screen: [button],
+      matches: { 'getByRole("button", name: "Save")': [button] },
+      isPrimary: async () => false,
+    });
+    const note = noteOf(await h.run('tap', { target: 'n1' }));
+    expect(note).toBe("No test line: it ran on another screen, not the test's pinned screen. Find the screen with context.screens().");
+    expect(note).not.toContain('tab');
   });
 });
