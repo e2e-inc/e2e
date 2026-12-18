@@ -54,9 +54,9 @@ export interface StorageSnapshot {
   origins: StoredOrigin[];
 }
 
-/** Encodes a portable v1 session for context.storage. */
+/** Encodes a portable v2 session for context.storage. */
 export function serializeStorageState(state: StorageSnapshot): Blob {
-  return new Blob([JSON.stringify({ format: STATE_FORMAT, version: 1, state })], { type: 'application/json' });
+  return new Blob([JSON.stringify({ format: STATE_FORMAT, version: 2, state })], { type: 'application/json' });
 }
 
 export function storageOf(surface: PlaywrightSurface): EngineStorage {
@@ -249,7 +249,7 @@ export function parseStorageState(data: string, options?: { readonly allowOpfs?:
     throw new ConfigurationError('SESSION_INVALID', 'the stored browser storage is not JSON');
   }
   const { format, version, state } = (typeof envelope === 'object' && envelope !== null ? envelope : {}) as { format?: unknown; version?: unknown; state?: unknown };
-  if (format !== STATE_FORMAT || version !== 1) {
+  if (format !== STATE_FORMAT || (version !== 1 && version !== 2)) {
     throw new ConfigurationError('SESSION_INVALID', 'unsupported browser storage format or version');
   }
   // A string here would be read by Playwright as a file path; stored storage must never point the browser at the filesystem.
