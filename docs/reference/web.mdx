@@ -598,8 +598,8 @@ const conditions = screen.locator(
 
 In Chromium, an unnarrowed locator read that collects more than 50,000
 candidate elements (or an unfiltered scoped `:scope`/relative-XPath read on a
-document with more than 50,000 elements) fails without retrying as a
-non-retryable `ENGINE_FAILURE` instead of returning partial matches. Main-frame
+document with more than 50,000 elements) fails without retrying as
+`ENGINE_FAILURE` instead of returning partial matches. Main-frame
 selector chains narrowed with `.first()`, `.last()`, `.nth()`, or
 `.filter({ hasText / hasNotText })` narrow in-page before the limit applies. On
 large pages, narrow other queries to at most 50,000 candidate elements.

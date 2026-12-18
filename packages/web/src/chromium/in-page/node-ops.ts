@@ -1257,7 +1257,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         if (bracketDepth > 0) bracketDepth -= 1;
         continue;
       }
-      if (bracketDepth === 0 && source.startsWith(':scope', index) && !/[a-zA-Z0-9_-]/.test(source[index + 6] ?? '')) return true;
+      if (bracketDepth === 0 && source.slice(index, index + 6).toLowerCase() === ':scope' && !/[a-zA-Z0-9_-]/.test(source[index + 6] ?? '')) return true;
     }
     return false;
   };
@@ -1294,7 +1294,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         out += char;
         continue;
       }
-      if (bracketDepth === 0 && source.startsWith(':scope', index) && !/[a-zA-Z0-9_-]/.test(source[index + 6] ?? '')) {
+      if (bracketDepth === 0 && source.slice(index, index + 6).toLowerCase() === ':scope' && !/[a-zA-Z0-9_-]/.test(source[index + 6] ?? '')) {
         out += ':is(*)';
         index += 5;
         continue;
@@ -1450,7 +1450,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       for (const child of element.childNodes) {
         if (child.nodeType === 1 && isVisible(child as Element)) return true;
         if (child.nodeType !== 3 || style.visibility !== 'visible') continue;
-        const range = element.ownerDocument.createRange();
+        const range = ownerDocumentOf(element).createRange();
         range.selectNode(child);
         const box = range.getBoundingClientRect();
         if (box.width > 0 && box.height > 0) return true;
@@ -1875,9 +1875,38 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
     }
   };
+  let probeDiv: HTMLDivElement | undefined;
+  const validationProbe = (): HTMLDivElement => {
+    probeDiv ??= document.createElement('div');
+    return probeDiv;
+  };
+  const validateItems = (items: readonly { readonly compounds: readonly { readonly css: string; readonly pseudos: readonly PwPseudo[] }[] }[]): void => {
+    const probe = validationProbe();
+    for (const item of items) {
+      for (const compound of item.compounds) {
+        const native = hasScopePseudo(compound.css) ? replaceScopePseudo(compound.css) : compound.css;
+        elMatches(probe, native);
+        for (const pseudo of compound.pseudos) {
+          if ('arg' in pseudo) validateCssSyntax(pseudo.arg);
+        }
+      }
+    }
+  };
+  const validateCssSyntax = (text: string): void => {
+    const trimmed = text.trim();
+    if (trimmed.slice(0, 11).toLowerCase() === ':nth-match(' && trimmed.endsWith(')')) return;
+    const rawItems = split(text, (index) => (text[index] === ',' ? 1 : 0));
+    const parsed = rawItems.map((raw) => {
+      let trimmedItem = stripLeadingComments(raw).trim();
+      if (trimmedItem === '') throw new Error(`Invalid selector ${JSON.stringify(text)}`);
+      if (/^[>+~]/.test(trimmedItem)) trimmedItem = `:scope ${trimmedItem}`;
+      return { compounds: complex(trimmedItem).compounds.map(parseCompound) };
+    });
+    validateItems(parsed);
+  };
   const css = (scope: QueryRoot, text: string, light = false): Element[] => {
     const trimmed = text.trim();
-    if (trimmed.startsWith(':nth-match(') && trimmed.endsWith(')')) {
+    if (trimmed.slice(0, 11).toLowerCase() === ':nth-match(' && trimmed.endsWith(')')) {
       let depth = 0;
       let quote = '';
       let closesAtEnd = true;
@@ -1982,21 +2011,9 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
     }
     const hasPseudo = items.some((item) => item.compounds.some((c) => c.pseudos.length > 0));
-    if (candidates.length === 0) {
-      const doc = ownerDocumentOf(scope);
-      const probe = doc.createElement('div');
-      for (const item of items) {
-        for (const compound of item.compounds) {
-          const native = hasScopePseudo(compound.css) ? replaceScopePseudo(compound.css) : compound.css;
-          elMatches(probe, native);
-          for (const pseudo of compound.pseudos) {
-            if (pseudo.kind === 'has' || pseudo.kind === 'not' || pseudo.kind === 'is' || pseudo.kind === 'light' || pseudo.kind === 'nth-match' || pseudo.kind === 'left-of' || pseudo.kind === 'right-of' || pseudo.kind === 'above' || pseudo.kind === 'below' || pseudo.kind === 'near') {
-              css(probe, pseudo.arg, light || pseudo.kind === 'light');
-            }
-          }
-        }
-      }
-      return [];
+    if (candidates.length === 0 || hasPseudo) {
+      validateItems(items);
+      if (candidates.length === 0) return [];
     }
     // Without a combinator, `:scope`, or Playwright/functional pseudo-classes, a selector matches an element alone.
     if (!scoped && !hasPseudo && items.every((item) => item.combinators.length === 0)) return candidates.filter((element) => elMatches(element, text));
@@ -2457,7 +2474,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         if (ownStyle.display === 'none') return true;
         if (el instanceof HTMLOptionElement) {
           const group = el.parentElement;
-          if (group instanceof HTMLOptGroupElement && (group.hidden || getComputedStyle(group).display === 'none')) return true;
+          if (group instanceof HTMLOptGroupElement && getComputedStyle(group).display === 'none') return true;
         }
         const select = el.closest('select');
         if (select !== null) return isAriaHidden(select);
@@ -2468,7 +2485,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         for (let child = el.firstChild; child !== null; child = child.nextSibling) {
           if (child.nodeType === 1 && !isAriaHidden(child as Element)) return false;
           if (child.nodeType === 3 && style.visibility === 'visible') {
-            const range = el.ownerDocument.createRange();
+            const range = ownerDocumentOf(el).createRange();
             range.selectNode(child);
             const box = range.getBoundingClientRect();
             if (box.width > 0 && box.height > 0) return false;
@@ -2515,7 +2532,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       return labelledBy
         .trim()
         .split(/\s+/)
-        .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : el.ownerDocument.getElementById(id)))
+        .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : ownerDocumentOf(el).getElementById(id)))
         .filter((node): node is Element => node !== null);
     };
     const rawAccTextOf = (el: Element, visited: Set<Element>, inReference = false, hiddenAllowed = false, embedded = false, fromContent = false): string => {
@@ -2561,8 +2578,81 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
           const assigned = node.assignedNodes();
           if (assigned.length > 0) return assigned as ChildNode[];
         }
-        if (node.shadowRoot !== null) return Array.from(node.shadowRoot.childNodes);
+        if (node.shadowRoot !== null) {
+          const shadowChildren = Array.from(node.shadowRoot.childNodes);
+          if (!hiddenAllowed) return shadowChildren;
+          const unassignedLight = Array.from(node.childNodes).filter((child) => {
+            if (child.nodeType === 1) return (child as Element).assignedSlot === null;
+            if (child.nodeType === 3) return (child as Text).assignedSlot === null;
+            return false;
+          });
+          return [...unassignedLight, ...shadowChildren];
+        }
         return Array.from(node.childNodes);
+      };
+      const appendDescendant = (childEl: Element, childStyle: CSSStyleDeclaration): void => {
+        // Under name-from-content, tables and descendants whose role prohibits content contribution (e.g. img, status, note, tablist, math, document) contribute only explicit labels, captions, or title.
+        const childRole = implicitRoleOf(childEl);
+        const childTag = tagOf(childEl).toLowerCase();
+        const isTableOrNonContent = fromContent && (
+          childTag === 'table'
+          || (childRole !== null && !addsContentToName(childRole) && !EMBEDDED_CONTROL_ROLES.has(childRole))
+        );
+        if (isTableOrNonContent) {
+          if (visited.has(childEl)) return;
+          visited.add(childEl);
+          let childLabel: string | null = null;
+          const refTargets = inReference ? [] : labelledByTargetsOf(childEl);
+          if (refTargets.length > 0) {
+            const named = refTargets
+              .filter((node) => !visited.has(node))
+              .map((node) => normalizeText(rawAccTextOf(node, visited, true, hiddenAllowed || isAriaHidden(node), false, false)))
+              .filter(Boolean)
+              .join(' ');
+            if (named !== '') childLabel = named;
+          }
+          if (childLabel === null) {
+            const childAriaLabel = childEl.getAttribute('aria-label');
+            if (childAriaLabel !== null && childAriaLabel.trim() !== '') childLabel = childAriaLabel;
+          }
+          if (childLabel === null) {
+            const namingTag = childTag === 'fieldset' ? 'legend' : childTag === 'figure' ? 'figcaption' : childTag === 'table' ? 'caption' : null;
+            if (namingTag !== null) {
+              for (let c = childEl.firstElementChild; c !== null; c = c.nextElementSibling) {
+                if (tagOf(c).toLowerCase() === namingTag) {
+                  const caption = normalizeText(rawAccTextOf(c, visited, inReference, hiddenAllowed || isAriaHidden(c), false, false));
+                  if (caption !== '') childLabel = caption;
+                  break;
+                }
+              }
+            }
+          }
+          if (childLabel === null) {
+            const svgTitle = childRole === 'img' && childTag === 'svg'
+              ? Array.from(childEl.children).find((c) => tagOf(c).toLowerCase() === 'title')?.textContent ?? null
+              : null;
+            const candidates = childRole === 'img'
+              ? [childEl.getAttribute('alt'), svgTitle, childEl.getAttribute('title')]
+              : [childEl.getAttribute('title')];
+            for (const candidate of candidates) {
+              if (candidate !== null && candidate.trim() !== '') {
+                childLabel = candidate;
+                break;
+              }
+            }
+          }
+          const trimmedLabel = childLabel === null ? '' : normalizeText(childLabel);
+          const inline = childStyle.display === 'inline';
+          if (!inline) parts.push(' ');
+          if (trimmedLabel !== '') parts.push(trimmedLabel);
+          if (!inline) parts.push(' ');
+          return;
+        }
+        const sub = rawAccTextOf(childEl, visited, inReference, hiddenAllowed, true, fromContent);
+        const inline = tagOf(childEl) !== 'BR' && childStyle.display === 'inline';
+        if (!inline) parts.push(' ');
+        if (sub !== '') parts.push(sub);
+        if (!inline) parts.push(' ');
       };
       for (const child of childNodesOf(el)) {
         if (child.nodeType === 3) {
@@ -2575,82 +2665,21 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
             if (childEl.getAttribute('aria-hidden')?.toLowerCase() === 'true') continue;
             if (childStyle.display === 'none' || childStyle.visibility === 'hidden') continue;
           }
-          // Under name-from-content, descendants whose role prohibits content contribution (e.g. img, status, note, tablist, math, document) contribute only explicit labels, captions, or title.
-          const childRole = implicitRoleOf(childEl);
-          if (fromContent && childRole !== null && !addsContentToName(childRole) && !EMBEDDED_CONTROL_ROLES.has(childRole)) {
-            if (visited.has(childEl)) continue;
-            visited.add(childEl);
-            let childLabel: string | null = null;
-            const refTargets = inReference ? [] : labelledByTargetsOf(childEl);
-            if (refTargets.length > 0) {
-              const named = refTargets
-                .filter((node) => !visited.has(node))
-                .map((node) => normalizeText(rawAccTextOf(node, visited, true, hiddenAllowed || isAriaHidden(node), false, false)))
-                .filter(Boolean)
-                .join(' ');
-              if (named !== '') childLabel = named;
-            }
-            if (childLabel === null) {
-              const childAriaLabel = childEl.getAttribute('aria-label');
-              if (childAriaLabel !== null && childAriaLabel.trim() !== '') childLabel = childAriaLabel;
-            }
-            if (childLabel === null) {
-              const childTag = tagOf(childEl).toLowerCase();
-              const namingTag = childTag === 'fieldset' ? 'legend' : childTag === 'figure' ? 'figcaption' : childTag === 'table' ? 'caption' : null;
-              if (namingTag !== null) {
-                for (let c = childEl.firstElementChild; c !== null; c = c.nextElementSibling) {
-                  if (tagOf(c).toLowerCase() === namingTag) {
-                    const caption = normalizeText(rawAccTextOf(c, visited, inReference, hiddenAllowed || isAriaHidden(c), false, false));
-                    if (caption !== '') childLabel = caption;
-                    break;
-                  }
-                }
-              }
-            }
-            if (childLabel === null) {
-              const svgTitle = childRole === 'img' && tagOf(childEl).toLowerCase() === 'svg'
-                ? Array.from(childEl.children).find((c) => tagOf(c).toLowerCase() === 'title')?.textContent ?? null
-                : null;
-              const candidates = childRole === 'img'
-                ? [childEl.getAttribute('alt'), svgTitle, childEl.getAttribute('title')]
-                : [childEl.getAttribute('title')];
-              for (const candidate of candidates) {
-                if (candidate !== null && candidate.trim() !== '') {
-                  childLabel = candidate;
-                  break;
-                }
-              }
-            }
-            const trimmedLabel = childLabel === null ? '' : normalizeText(childLabel);
-            const inline = childStyle.display === 'inline';
-            if (!inline) parts.push(' ');
-            if (trimmedLabel !== '') parts.push(trimmedLabel);
-            if (!inline) parts.push(' ');
-            continue;
-          }
-          const sub = rawAccTextOf(childEl, visited, inReference, hiddenAllowed, true, fromContent);
-          const inline = tagOf(childEl) !== 'BR' && childStyle.display === 'inline';
-          if (!inline) parts.push(' ');
-          if (sub !== '') parts.push(sub);
-          if (!inline) parts.push(' ');
+          appendDescendant(childEl, childStyle);
         }
       }
       const owns = el.getAttribute('aria-owns');
       if (owns !== null && owns.trim() !== '') {
         const root = rootNodeOf(el) as Document | ShadowRoot;
         for (const id of owns.trim().split(/\s+/)) {
-          const owned = 'getElementById' in root ? root.getElementById(id) : el.ownerDocument.getElementById(id);
+          const owned = 'getElementById' in root ? root.getElementById(id) : ownerDocumentOf(el).getElementById(id);
           if (owned === null || visited.has(owned)) continue;
           const ownedStyle = getComputedStyle(owned);
           if (!hiddenAllowed) {
             if (owned.getAttribute('aria-hidden')?.toLowerCase() === 'true') continue;
             if (ownedStyle.display === 'none' || ownedStyle.visibility === 'hidden') continue;
           }
-          const sub = rawAccTextOf(owned, visited, inReference, hiddenAllowed, true, fromContent);
-          const inline = tagOf(owned) !== 'BR' && ownedStyle.display === 'inline';
-          if (!inline) parts.push(' ');
-          if (sub !== '') parts.push(sub);
-          if (!inline) parts.push(' ');
+          appendDescendant(owned, ownedStyle);
         }
       }
       const after = pseudoContentOf(el, '::after');
@@ -2731,7 +2760,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         const parts = describedBy
           .trim()
           .split(/\s+/)
-          .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : el.ownerDocument.getElementById(id)))
+          .map((id): Element | null => ('getElementById' in root ? root.getElementById(id) : ownerDocumentOf(el).getElementById(id)))
           .filter((node): node is Element => node !== null)
           .map((node) => accTextOf(node))
           .filter(Boolean);
@@ -2743,13 +2772,27 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       if (title !== null && title.trim() !== '') return normalizeText(title);
       return '';
     };
+    const firstLegendCache = new Map<HTMLFieldSetElement, HTMLLegendElement | null>();
+    const firstLegendOf = (fieldset: HTMLFieldSetElement): HTMLLegendElement | null => {
+      const cached = firstLegendCache.get(fieldset);
+      if (cached !== undefined) return cached;
+      let found: HTMLLegendElement | null = null;
+      for (let c = fieldset.firstElementChild; c !== null; c = c.nextElementSibling) {
+        if (c instanceof HTMLLegendElement) {
+          found = c;
+          break;
+        }
+      }
+      firstLegendCache.set(fieldset, found);
+      return found;
+    };
     const isDisabledEl = (el: Element): boolean => {
       if (el instanceof HTMLOptionElement) {
         if (el.disabled || (el.parentElement instanceof HTMLOptGroupElement && el.parentElement.disabled)) return true;
-        for (let at: Element | null = el.parentElement; at !== null; at = parentOf(at)) {
+        for (let at: Element | null = el.parentElement; at !== null; at = at.parentElement) {
           if (at instanceof HTMLFieldSetElement && at.disabled) {
-            const firstLegend = Array.from(at.children).find((c) => c instanceof HTMLLegendElement);
-            if (firstLegend === undefined || !firstLegend.contains(el)) return true;
+            const firstLegend = firstLegendOf(at);
+            if (firstLegend === null || !firstLegend.contains(el)) return true;
           }
         }
       } else if (elMatches(el, ':disabled')) {
@@ -2946,7 +2989,6 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       throw new Error(`"${named[1]!}=" is not a selector engine the page can run`);
     }
   }
-  const initialRoot = scopes[0];
   for (const [index, written] of parts.entries()) {
     // A leading `*` captures its part's matches instead of the last part's. On the last part that is what a selector answers anyway.
     const captures = /^\*[a-z][a-z-]*(?::light)?=/.test(written);
@@ -2966,9 +3008,18 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     }
     const found = new Set<Element>();
     if (scopes.length === 0) {
-      // Validate later parts even when an earlier chain prefix matched nothing so invalid CSS/XPath/role suffixes still throw.
-      const doc = initialRoot !== undefined ? ownerDocumentOf(initialRoot) : document;
-      queryPart(doc.createElement('div'), part);
+      // Validate CSS syntax up front even after an empty prefix (matching Playwright); non-CSS engines run only once a scope exists.
+      const named = /^([a-z][a-z-]*(?::light)?)=([\s\S]*)$/.exec(part);
+      const engine = named?.[1];
+      const body = named?.[2] ?? part;
+      const isCssPart = engine === 'css' || engine === 'css:light' || (
+        engine === undefined
+        && !/^(["'])[\s\S]*\1$/.test(part)
+        && !part.startsWith('//')
+        && !part.startsWith('..')
+        && !/^\(+\s*\//.test(part)
+      );
+      if (isCssPart) validateCssSyntax(body);
     } else {
       for (const scope of scopes) for (const element of queryPart(scope, part)) found.add(element);
     }

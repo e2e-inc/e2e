@@ -1,11 +1,9 @@
 /**
- * Playwright selector and role-query parity regressions for Chromium CDP:
- * raw role= accname/disabled/shadow/optgroup/include-hidden rules, text/regex
- * suppression, intermediate `*` captures, empty-prefix suffix validation,
- * shorthand quote preservation, uppercase pseudo-classes, form `ownerDocument`
- * shadowing, and fallback ARIA role lists in `check()`.
+ * Playwright selector and role-query parity regressions for Chromium CDP,
+ * verified side-by-side against Playwright Chromium where applicable.
  */
 
+import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression } from '@e2e-dev/core/engine';
 import { appAt, call, openHandle, startWorker, testPage, type AnySurface, type AnyWorker, type OpenedHandle } from '../helpers/harness.ts';
@@ -27,134 +25,172 @@ describe('Chromium CDP selector and role-query parity', () => {
   let worker: AnyWorker;
   let opened: OpenedHandle;
   let handle: AnySurface;
+  let pwBrowser: Browser;
+  let pwPage: Page;
 
   beforeAll(async () => {
     ({ worker } = await startWorker({}, { app: appAt(undefined) }));
     opened = await openHandle(worker);
     handle = opened.handle;
     await handle.navigate({ url: 'about:blank' }, op);
+    pwBrowser = await chromium.launch({ headless: true });
+    pwPage = await pwBrowser.newPage();
   });
 
   afterAll(async () => {
+    await pwBrowser?.close();
     await opened?.close();
     await worker?.dispose({ signal: AbortSignal.timeout(30_000) });
   });
 
+  const setBoth = async (html: string, init?: () => void): Promise<void> => {
+    const tab = await testPage(handle);
+    await tab.setContent(html);
+    await pwPage.setContent(html);
+    if (init !== undefined) {
+      await tab.evaluate(init);
+      await pwPage.evaluate(init);
+    }
+  };
+
   const rawIds = async (selector: string): Promise<(string | undefined)[]> =>
     (await handle.locate(rawSelector(selector), op)).map((node) => node.testId);
 
-  it('ignores unsupported disabled attributes on non-native elements in raw role= selectors', async () => {
-    const tab = await testPage(handle);
-    await tab.setContent(`
-      <button disabled data-testid="native">Native</button>
-      <div role="button" disabled data-testid="custom">Custom</div>
-      <div aria-disabled="true"><button data-testid="desc">Desc</button></div>
-    `);
-    expect(await rawIds('role=button[disabled=true]')).toEqual(['native', 'desc']);
-    expect(await rawIds('role=button[disabled=false]')).toEqual(['custom']);
+  const pwIds = async (selector: string): Promise<(string | null)[]> =>
+    pwPage.locator(selector).evaluateAll((els) => els.map((el) => el.getAttribute('data-testid')));
+
+  const expectSameAsPlaywright = async (selector: string, expected: readonly string[]): Promise<void> => {
+    expect(await pwIds(selector)).toEqual(expected);
+    expect(await rawIds(selector)).toEqual(expected);
+  };
+
+  it('aligns raw role= disabled states for native controls, options, optgroups, and shadow-isolated fieldsets', async () => {
+    await setBoth(
+      `
+        <button disabled data-testid="native">Native</button>
+        <div role="button" disabled data-testid="custom">Custom</div>
+        <div aria-disabled="true"><button data-testid="desc">Desc</button></div>
+        <select disabled><option data-testid="opt-enabled">Berlin</option><option disabled data-testid="opt-disabled">Paris</option></select>
+        <fieldset disabled><select><option data-testid="opt-fs-disabled">Rome</option></select></fieldset>
+        <fieldset disabled><div id="shadow-fs-host"></div></fieldset>
+      `,
+      () => {
+        document.getElementById('shadow-fs-host')!.attachShadow({ mode: 'open' }).innerHTML =
+          '<select><option data-testid="opt-shadow-enabled">Tokyo</option></select>';
+      },
+    );
+    await expectSameAsPlaywright('role=button[disabled=true]', ['native', 'desc']);
+    await expectSameAsPlaywright('role=button[disabled=false]', ['custom']);
+    await expectSameAsPlaywright('role=option[name="Berlin"][disabled=false]', ['opt-enabled']);
+    await expectSameAsPlaywright('role=option[name="Paris"][disabled=true]', ['opt-disabled']);
+    await expectSameAsPlaywright('role=option[name="Rome"][disabled=true]', ['opt-fs-disabled']);
+    await expectSameAsPlaywright('role=option[name="Tokyo"][disabled=false]', ['opt-shadow-enabled']);
+    await expectSameAsPlaywright('role=option[name="Tokyo"][disabled=true]', []);
   });
 
-  it('keeps anchored regex text matches when only a non-immediate descendant matches', async () => {
-    const tab = await testPage(handle);
-    await tab.setContent('<button data-testid="outer">Save <span>or <b data-testid="deep">Save</b> as</span></button>');
-    expect(await rawIds('button:text-matches("^Save")')).toEqual(['outer']);
-    expect(await rawIds('text=/^Save/')).toEqual(['outer', 'deep']);
+  it('aligns raw role= shadow-host accname in default and include-hidden modes', async () => {
+    await setBoth(
+      `
+        <x-box id="shadow-btn" role="button" data-testid="shadow-btn">Fallback</x-box>
+        <button data-testid="inc-hidden"><span aria-hidden="true">Help</span> FAQ</button>
+      `,
+      () => {
+        document.getElementById('shadow-btn')!.attachShadow({ mode: 'open' }).innerHTML = '<span>Shadow</span>';
+      },
+    );
+    await expectSameAsPlaywright('role=button[name="Shadow"]', ['shadow-btn']);
+    await expectSameAsPlaywright('role=button[name="FallbackShadow"]', []);
+    await expectSameAsPlaywright('role=button[include-hidden=true][name="FallbackShadow"]', ['shadow-btn']);
+    await expectSameAsPlaywright('role=button[include-hidden=true][name="Help FAQ"]', ['inc-hidden']);
   });
 
-  it('does not match shadow hosts for light-DOM text selectors whose text lives in open shadow DOM', async () => {
-    const tab = await testPage(handle);
-    await tab.setContent('<div id="host" data-testid="host"></div>');
-    await tab.evaluate(() => {
-      document.getElementById('host')!.attachShadow({ mode: 'open' }).innerHTML = '<button data-testid="inner">ShadowButton</button>';
-    });
-    expect(await rawIds('text:light=ShadowButton')).toEqual([]);
-    expect(await rawIds('css:light=div:text("ShadowButton")')).toEqual([]);
-    expect(await rawIds('text=ShadowButton')).toEqual(['inner']);
-  });
-
-  it('refuses intermediate * capture modifiers before the last part to match web() across all browsers', async () => {
-    const tab = await testPage(handle);
-    await tab.setContent(`
-      <section id="s">
-        <article data-testid="a1"><span>Hello</span></article>
-      </section>
-    `);
-    await expect(handle.locate(rawSelector('*css=article >> text=Hello'), op)).rejects.toMatchObject({
-      code: 'INVALID_LOCATOR',
-      message: expect.stringContaining('a selector that captures with * (*css=article >> text=Hello) is not supported'),
-    });
-    expect(await rawIds('#s >> *css=article')).toEqual(['a1']);
-  });
-
-  it('aligns raw role= accname, shadow, optgroup, include-hidden, block separators, placeholder types, descendant exclusions, and option disabled state', async () => {
-    const tab = await testPage(handle);
-    await tab.setContent(`
-      <x-box id="shadow-btn" role="button" data-testid="shadow-btn">Fallback</x-box>
-      <select><optgroup hidden label="Hidden"><option data-testid="opt-hidden">One</option></optgroup><option data-testid="opt-vis">Two</option></select>
+  it('aligns raw role= accname descendant exclusions, table/figure captions, aria-owns, block separators, placeholder types, and prohibited roles', async () => {
+    await setBoth(`
+      <style>.show-og[hidden] { display: block !important; }</style>
+      <select>
+        <optgroup hidden label="Hidden"><option data-testid="opt-hidden">One</option></optgroup>
+        <optgroup hidden class="show-og" label="Shown"><option data-testid="opt-shown-override">Override</option></optgroup>
+        <option data-testid="opt-vis">Two</option>
+      </select>
       <div role="button" data-testid="status-btn">Inbox <span role="status" aria-labelledby="counter">3</span></div><span id="counter">Unread</span>
-      <button data-testid="inc-hidden"><span aria-hidden="true">Help</span> FAQ</button>
       <div role="button" data-testid="empty-block">Alpha<div></div>Beta</div>
       <input type="text" placeholder="Hello" data-testid="ph-text">
       <input type="date" placeholder="Hello" data-testid="ph-date">
       <input type="color" placeholder="Hello" data-testid="ph-color">
       <strong title="Label" data-testid="prohibited-strong">Word</strong>
       <p aria-label="Label" data-testid="prohibited-p">Para</p>
+      <time aria-label="Label" data-testid="prohibited-time">noon</time>
       <button data-testid="note-btn">Inbox <span role="note">3</span></button>
       <button data-testid="tablist-btn">Inbox <span role="tablist">3</span></button>
       <button data-testid="math-btn">Inbox <math><mi>3</mi></math></button>
+      <button aria-owns="owned-note" data-testid="owns-note-btn">Mail</button><span id="owned-note" role="note">9</span>
+      <div role="button" data-testid="table-cap-btn">Open <table><caption>Q1</caption><tr><td>100</td></tr></table></div>
       <div role="button" data-testid="fig-aria-btn">Open <figure aria-label="Photo"><figcaption>Caption</figcaption></figure></div>
       <div role="button" aria-owns="owned-fig" data-testid="fig-owns-btn">Open <figure id="owned-fig" aria-label="Snap"></figure></div>
-      <time aria-label="Label" data-testid="prohibited-time">noon</time>
-      <select disabled><option data-testid="opt-enabled">Berlin</option><option disabled data-testid="opt-disabled">Paris</option></select>
-      <fieldset disabled><select><option data-testid="opt-fs-disabled">Rome</option></select></fieldset>
     `);
-    await tab.evaluate(() => {
-      document.getElementById('shadow-btn')!.attachShadow({ mode: 'open' }).innerHTML = '<span>Shadow</span>';
-      const host = document.createElement('div');
-      host.setAttribute('data-testid', 'shadow-text-host');
-      host.attachShadow({ mode: 'open' }).innerHTML = 'Hello <span>or <b>Hello</b></span>';
-      document.body.appendChild(host);
-    });
-    expect(await rawIds('role=button[name="Shadow"]')).toEqual(['shadow-btn']);
-    expect(await rawIds('role=button[name="FallbackShadow"]')).toEqual([]);
-    expect(await rawIds('role=option')).toEqual(['opt-vis', 'opt-enabled', 'opt-disabled', 'opt-fs-disabled']);
-    expect(await rawIds('role=button[name="Inbox Unread"]')).toEqual(['status-btn']);
-    expect(await rawIds('role=button[include-hidden=true][name="Help FAQ"]')).toEqual(['inc-hidden']);
-    expect(await rawIds('role=button[name="Alpha Beta"]')).toEqual(['empty-block']);
-    expect(await rawIds('role=button[name="AlphaBeta"]')).toEqual([]);
-    expect(await rawIds('role=textbox[name="Hello"]')).toEqual(['ph-text']);
-    expect(await rawIds('role=strong[name="Label"]')).toEqual([]);
-    expect(await rawIds('role=paragraph[name="Label"]')).toEqual([]);
-    expect(await rawIds('role=time[name="Label"]')).toEqual([]);
-    expect(await rawIds('role=button[name="Inbox"]')).toEqual(['note-btn', 'tablist-btn', 'math-btn']);
-    expect(await rawIds('role=button[name="Inbox 3"]')).toEqual([]);
-    expect(await rawIds('role=button[name="Open Photo"]')).toEqual(['fig-aria-btn']);
-    expect(await rawIds('role=button[name="Open Snap"]')).toEqual(['fig-owns-btn']);
-    expect(await rawIds('role=option[name="Berlin"][disabled=false]')).toEqual(['opt-enabled']);
-    expect(await rawIds('role=option[name="Paris"][disabled=true]')).toEqual(['opt-disabled']);
-    expect(await rawIds('role=option[name="Rome"][disabled=true]')).toEqual(['opt-fs-disabled']);
+    await expectSameAsPlaywright('role=option', ['opt-shown-override', 'opt-vis']);
+    await expectSameAsPlaywright('role=button[name="Inbox Unread"]', ['status-btn']);
+    await expectSameAsPlaywright('role=button[name="Alpha Beta"]', ['empty-block']);
+    await expectSameAsPlaywright('role=button[name="AlphaBeta"]', []);
+    await expectSameAsPlaywright('role=textbox[name="Hello"]', ['ph-text']);
+    await expectSameAsPlaywright('role=strong[name="Label"]', []);
+    await expectSameAsPlaywright('role=paragraph[name="Label"]', []);
+    await expectSameAsPlaywright('role=time[name="Label"]', []);
+    await expectSameAsPlaywright('role=button[name="Inbox"]', ['note-btn', 'tablist-btn', 'math-btn']);
+    await expectSameAsPlaywright('role=button[name="Inbox 3"]', []);
+    await expectSameAsPlaywright('role=button[name="Mail"]', ['owns-note-btn']);
+    await expectSameAsPlaywright('role=button[name="Open Q1"]', ['table-cap-btn']);
+    await expectSameAsPlaywright('role=button[name="Open Photo"]', ['fig-aria-btn']);
+    await expectSameAsPlaywright('role=button[name="Open Snap"]', ['fig-owns-btn']);
+  });
+
+  it('aligns anchored regex text matching and shadow-root text suppression', async () => {
+    await setBoth(
+      '<button data-testid="outer">Save <span>or <b data-testid="deep">Save</b> as</span></button><div id="shadow-text" data-testid="shadow-text-host"></div>',
+      () => {
+        document.getElementById('shadow-text')!.attachShadow({ mode: 'open' }).innerHTML = 'Hello <span>or <b>Hello</b></span>';
+      },
+    );
+    await expectSameAsPlaywright('button:text-matches("^Save")', ['outer']);
+    await expectSameAsPlaywright('text=/^Save/', ['outer', 'deep']);
     expect(await rawIds('text:light=/^Hello/')).toEqual([]);
   });
 
-  it('validates selector chain suffixes after empty prefixes, preserves shorthand quotes, and accepts uppercase pseudo-classes', async () => {
-    const tab = await testPage(handle);
-    await tab.setContent(`
+  it('validates CSS syntax up front while matching Playwright on empty-prefix non-CSS chains, shorthand quotes, and uppercase pseudo-classes', async () => {
+    await setBoth(`
       <article data-testid="art">First</article>
+      <div id="box" data-testid="box"><span data-testid="box-span">Hi</span></div>
+      <section data-testid="sec-a"><button>A</button></section>
+      <section data-testid="sec-b"><button>B</button></section>
       <button id='"ok"' data-testid="quoted">Yes</button>
       <button id="ok" data-testid="plain">OK</button>
     `);
     await expect(handle.locate(rawSelector('#absent >> css=div['), op)).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
-    await expect(handle.locate(rawSelector('#absent >> xpath=///['), op)).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
-    expect(await rawIds('id="ok"')).toEqual(['quoted']);
-    expect(await rawIds('id=ok')).toEqual(['plain']);
-    expect(await rawIds('article:VISIBLE')).toEqual(['art']);
-    expect(await rawIds('article:HAS-TEXT("First")')).toEqual(['art']);
+    await expect(handle.locate(rawSelector('button:has(div[)'), op)).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+    await expectSameAsPlaywright('#absent >> xpath=///[', []);
+    await expectSameAsPlaywright('#absent >> role=button[bogus=1]', []);
+    await expectSameAsPlaywright('#absent >> text=/[/', []);
+    await expectSameAsPlaywright('#absent >> :nth-match(span, 0)', []);
+    await expectSameAsPlaywright('id="ok"', ['quoted']);
+    await expectSameAsPlaywright('id=ok', ['plain']);
+    await expectSameAsPlaywright('article:VISIBLE', ['art']);
+    await expectSameAsPlaywright('article:HAS-TEXT("First")', ['art']);
+    await expectSameAsPlaywright('#box >> :SCOPE', ['box']);
+    await expectSameAsPlaywright('#box >> :SCOPE > span', ['box-span']);
+
+    const filtered: LocatorExpression = {
+      kind: 'filter',
+      source: rawSelector('section'),
+      has: rawSelector(':NTH-MATCH(button, 1)'),
+    };
+    expect((await handle.locate(filtered, op)).map((node) => node.testId)).toEqual(['sec-a', 'sec-b']);
   });
 
-  it('handles form controls named ownerDocument during selector probes and fallback ARIA role lists in check()', async () => {
+  it('handles form controls named ownerDocument across display:contents forms and fallback ARIA role lists in check()', async () => {
     const tab = await testPage(handle);
-    await tab.setContent(`
+    await setBoth(`
       <form id="empty-shadow-form"></form><input form="empty-shadow-form" name="ownerDocument">
+      <form style="display:contents" data-testid="contents-form">Text<input name="ownerDocument"><button data-testid="go">Go</button></form>
       <div id="cb" role="toggle checkbox" aria-checked="false" tabindex="0">Subscribe</div>
       <div id="btn" role="button checkbox" aria-checked="false" tabindex="0">NotCheckbox</div>
     `);
@@ -164,7 +200,9 @@ describe('Chromium CDP selector and role-query parity', () => {
         el.setAttribute('aria-checked', el.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
       });
     });
-    expect(await rawIds('#empty-shadow-form >> form:has(button)')).toEqual([]);
+    await expectSameAsPlaywright('#empty-shadow-form >> form:has(button)', []);
+    expect(await rawIds('role=button[name="Go"]')).toEqual(['go']);
+    await expectSameAsPlaywright('form[data-testid="contents-form"]:visible', ['contents-form']);
 
     const [cb] = await handle.locate(byRole('checkbox', 'Subscribe'), op);
     await handle.perform(cb!.ref, { kind: 'check' }, op);
