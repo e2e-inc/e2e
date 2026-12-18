@@ -152,9 +152,9 @@ export class DevTools {
     return this.callScript(page, backendNodeId, NODE_OP, [name, args]);
   }
 
-  /** Measures how much of a node's box is visible inside the window and its clipping ancestors. */
-  viewportIntersection(page: PageTarget, backendNodeId: number): Promise<{ readonly intersects: boolean; readonly ratio: number }> {
-    return this.callScript(page, backendNodeId, VIEWPORT_INTERSECTION);
+  /** Measures how much of a node's box is visible inside the window and its clipping ancestors, in the Chromium of `chromiumMajor`. */
+  viewportIntersection(page: PageTarget, backendNodeId: number, chromiumMajor: number | undefined): Promise<ReturnType<typeof viewportIntersection>> {
+    return this.callScript(page, backendNodeId, VIEWPORT_INTERSECTION, [chromiumMajor]);
   }
 
   /**

@@ -2,6 +2,6 @@
 "@e2e-dev/electron": patch
 ---
 
-Fix `toBeInViewport()` misreporting visibility inside scaled, rotated, or clipping `<body>`/`<html>` ancestors, `display: contents` wrappers, and `position: fixed` elements clipped by an ancestor with a transform, filter, or containment.
+Fix `toBeInViewport()` misreporting whether an element is in view inside scaled or rotated containers, inside `display: contents` wrappers, or when clipped by `<body>` or `<html>`.
 
-Clipping now follows each ancestor as drawn, approximated by the drawn bounding rectangle for 3D transforms and non-right-angle rotations that clip both axes.
+It now matches `@e2e-dev/web` for `position: fixed` elements inside transformed or filtered ancestors, paint containment, nested SVGs, `content-visibility: hidden`, and top-layer dialogs and popovers.
