@@ -2,14 +2,16 @@ import { types } from 'node:util';
 import type { Tester } from '@vitest/expect';
 import { vitestExpect } from './vitest-expect.ts';
 
-/** Find a distinct expected entry for each actual entry, even when asymmetric matchers overlap. */
-function matchEntries<T>(actual: T[], expected: T[], key: (entry: T) => unknown, equal: (left: T, right: T) => boolean): boolean {
+/**
+ * Find a distinct expected entry for each actual entry, even when asymmetric matchers overlap.
+ * `exact` names the expected entry holding the same reference, and `equal` compares a pair by index.
+ */
+function matchEntries(size: number, exact: (index: number) => number | undefined, equal: (left: number, right: number) => boolean): boolean {
   const owners = new Map<number, number>();
-  const slots = new Map(expected.map((entry, index) => [key(entry), index]));
   const unmatched: number[] = [];
-  for (const [index, entry] of actual.entries()) {
-    const slot = slots.get(key(entry));
-    if (slot !== undefined && equal(entry, expected[slot]!)) owners.set(slot, index);
+  for (let index = 0; index < size; index += 1) {
+    const slot = exact(index);
+    if (slot !== undefined && equal(index, slot)) owners.set(slot, index);
     else unmatched.push(index);
   }
   for (const start of unmatched) {
@@ -18,8 +20,8 @@ function matchEntries<T>(actual: T[], expected: T[], key: (entry: T) => unknown,
     const parent = new Map<number, { left: number; slot: number }>();
     let matched = false;
     for (const left of queue) {
-      for (const [right, candidate] of expected.entries()) {
-        if (visited.has(right) || !equal(actual[left]!, candidate)) continue;
+      for (let right = 0; right < size; right += 1) {
+        if (visited.has(right) || !equal(left, right)) continue;
         visited.add(right);
         const owner = owners.get(right);
         if (owner !== undefined) {
@@ -63,25 +65,32 @@ export function collectionEquality(actual: unknown, expected: unknown, testers: 
     active.set(left, right);
     try {
       const { equals } = vitestExpect();
-      const equal = (a: unknown, b: unknown) => Object.is(a, b) || equals(a, b, nested);
-      if (types.isSet(left) && types.isSet(right)) {
-        const entries = [...left];
-        if (entries.every((entry) => right.has(entry))) return true;
-        const candidates = [...right];
-        if (entries.every(isPrimitive) && candidates.every(isPrimitive)) return false;
-        return matchEntries(entries, candidates, (entry) => entry, equal);
-      }
-      if (types.isMap(left) && types.isMap(right)) {
-        const entries = [...left];
-        if (entries.every(([key, value]) => right.has(key) && equal(value, right.get(key)))) return true;
-        const candidates = [...right];
-        if (entries.every(([key]) => isPrimitive(key)) && candidates.every(([key]) => isPrimitive(key))) return false;
-        return matchEntries(entries, candidates, ([key]) => key, ([k, v], [key, value]) => equal(k, key) && equal(v, value));
-      }
+      const same = (a: unknown, b: unknown) => Object.is(a, b) || equals(a, b, nested);
+      const entries: [key: unknown, value?: unknown][] = types.isMap(left) ? [...left] : Array.from(left, (entry) => [entry]);
+      const candidates: [key: unknown, value?: unknown][] = types.isMap(right) ? [...right] : Array.from(right, (entry) => [entry]);
+      const size = entries.length;
+      const slots = new Map(candidates.map(([key], slot) => [key, slot]));
+      const exact = (index: number) => slots.get(entries[index]![0]);
+      // Comparing an iterator drains it, so a pair asked about twice would compare two empty iterators as equal.
+      const results = new Map<number, boolean>();
+      const equal = (index: number, slot: number): boolean => {
+        const pair = index * size + slot;
+        let result = results.get(pair);
+        if (result === undefined) {
+          const [key, value] = entries[index]!;
+          const [otherKey, otherValue] = candidates[slot]!;
+          // The same reference is the same key, as `Map.get` and `Set.has` see it (`0` and `-0` included).
+          result = (exact(index) === slot || same(key, otherKey)) && same(value, otherValue);
+          results.set(pair, result);
+        }
+        return result;
+      };
+      if (entries.every((_, index) => { const slot = exact(index); return slot !== undefined && equal(index, slot); })) return true;
+      if (entries.every(([key]) => isPrimitive(key)) && candidates.every(([key]) => isPrimitive(key))) return false;
+      return matchEntries(size, exact, equal);
     } finally {
       active.delete(left);
     }
-    return undefined;
   }
   return compare(actual, expected, testers.map((tester) => tester === collectionEquality ? compare : tester));
 }
