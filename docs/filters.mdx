@@ -109,7 +109,7 @@ changes first so the filter can read the diff.
 The decision filter also always runs:
 
 - Any test whose test file, setup file, or stored screenshots changed.
-- The full suite whenever your `e2e.config.*` or a dependency lockfile
+- All selected tests whenever your `e2e.config.*` or a dependency lockfile
   changes (like `pnpm-lock.yaml`, `Podfile.lock`, `gradle.lockfile`,
   `Gemfile.lock`, `go.sum`, `Cargo.lock`, or `libs.versions.toml`).
 
@@ -188,7 +188,7 @@ on:
 
 ## Use a selection from CI
 
-Have your CI job write the test files affected by the pull request to
+Have your CI job write the test files the pull request affects to
 `selection.json` in the project root. Copy the exact `file` paths from
 `e2e list --reporter json`.
 
@@ -196,8 +196,8 @@ Have your CI job write the test files affected by the pull request to
 { "include": ["tests/login.e2e.ts", "tests/checkout.e2e.ts"] }
 ```
 
-Preview the selection and run it. This step needs no git history or
-decision model.
+Preview and run the selection. This step needs no git history or decision
+model.
 
 <CodeGroup>
 ```bash npm
@@ -216,7 +216,7 @@ bunx e2e run --selection selection.json
 ```
 </CodeGroup>
 
-An empty list selects no tests. If that's expected, pass
+An empty list selects no tests. If you expect an empty list, pass
 [`--pass-with-no-tests`](/reference/cli#flags). In code, pass the same
 object to [`list` and `run`](/reference/runner#list) as `selection`.
 
