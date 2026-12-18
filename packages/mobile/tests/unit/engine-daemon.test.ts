@@ -41,16 +41,18 @@ describe('agent-device daemon start', () => {
     const handle = engine(async () => { throw cause; });
     const checks = await handle.doctor!({ ...common, signal: new AbortController().signal });
     expect(checks).toEqual([{ id: 'daemon-version', status: 'fail', message: expect.stringContaining('AGENT_DEVICE_STATE_DIR') }]);
-    expect(checks[0]?.message).toContain('0.22.6');
-    expect(checks[0]?.message).toContain('0.22.5');
+    expect(checks[0]?.message).toMatch(/daemon .*0\.22\.6.*client .*0\.22\.5/);
     expect(checks[0]?.message).not.toContain('/shared/agent-device');
   });
 
-  it('doctor preserves daemon failures unrelated to version skew', async () => {
+  it.each([
+    { version: '0.22.5', codeOrigin: 'checkout' },
+    { pid: 123 },
+  ])('doctor preserves a daemon error without a confirmed version conflict (%o)', async (daemon) => {
     const cause = new AppError('COMMAND_FAILED', 'The running daemon cannot serve this client.', {
       reason: 'daemon-incompatible',
       mismatch: 'no-quiesce',
-      daemon: { version: '0.22.5', codeOrigin: 'checkout' },
+      daemon,
       client: { version: '0.22.5', codeOrigin: 'installed' },
     });
     const handle = engine(async () => { throw cause; });
