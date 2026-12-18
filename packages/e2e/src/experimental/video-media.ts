@@ -161,8 +161,8 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
 }
 
 /** The external comparator sees RGB bytes only. A failed or malformed result never means "same". */
-export async function comparePixels(binary: string, frames: Buffer, durationMs: number, mode: 'frames' | 'motion' = 'frames') {
-  const result = (await run('e2e-video-pixels', binary, [String(durationMs / 40), mode], { stdin: frames })).toString().trim();
+export async function comparePixels(binary: string, frames: Buffer, durationMs: number, mode: 'frames' | 'motion' = 'frames', signal?: AbortSignal) {
+  const result = (await run('e2e-video-pixels', binary, [String(durationMs / 40), mode], { stdin: frames, signal })).toString().trim();
   if (result === 'same') return { source: 'pixels', outcome: 'same' } as const;
   const [fromMs, toMs] = result.split(' ').map(Number);
   if (!/^\d+ \d+$/.test(result) || fromMs === undefined || toMs === undefined || fromMs % 40 !== 0 ||

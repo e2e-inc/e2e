@@ -12,7 +12,7 @@ const WORKSPACE = readWorkspace(ROOT);
 const plan = (...files: string[]): Plan => planPullRequest(files, WORKSPACE);
 
 const RUNNER = ['runner 1/4', 'runner 2/4', 'runner 3/4', 'runner 4/4'];
-const NOTHING = { testbed: false, bun: false, install: false, crates: false, native: false, nativeWindows: false, electron: false };
+const NOTHING = { testbed: false, bun: false, install: false, crates: false, video: false, native: false, nativeWindows: false, electron: false };
 
 /** The plan's jobs, without the packages it reached. */
 function jobs(planned: Plan): Omit<Plan, 'affected'> {
@@ -195,6 +195,7 @@ test('runs everything but the Rust and native jobs for the runner', () => {
     bun: true,
     install: true,
     crates: false,
+    video: false,
     native: false,
     nativeWindows: true,
     electron: true,
@@ -209,10 +210,20 @@ test('runs everything but the Rust-only job for core', () => {
     bun: true,
     install: true,
     crates: false,
+    video: false,
     native: true,
     nativeWindows: true,
     electron: true,
   });
+});
+
+test('runs the media tools for video changes and preserves the existing runner and Rust jobs', () => {
+  for (const file of ['packages/e2e/src/experimental/video-media.ts', 'packages/e2e/tests/unit/video-encoding.test.ts']) {
+    assert.deepEqual(jobs(plan(file)), { ...jobs(plan('packages/e2e/src/run/runner.ts')), video: true }, file);
+  }
+  const helper = 'crates/e2e-video-pixels/src/main.rs';
+  assert.deepEqual(jobs(plan(helper)), { suites: [RUNNER_UNIT], packages: [], ...NOTHING, video: true, crates: true, native: true, nativeWindows: true });
+  assert.deepEqual(plan(helper, 'packages/e2e/src/experimental/video.ts').suites, SUITES);
 });
 
 test('runs the Rust and native jobs for the crates and the toolchain', () => {

@@ -74,7 +74,9 @@ export class PollScope {
     const more = polls.length > 1 ? ` and ${polls.length - 1} more` : '';
     const hint = first.label.endsWith('.toHaveVideo()')
       ? 'await the video assertion before leaving this phase'
-      : 'put `await` in front of every expect.poll, resolves, rejects, and toPass matcher';
+      : first.label === 'compareVideos()'
+        ? 'await the video comparison before leaving this phase'
+        : 'put `await` in front of every expect.poll, resolves, rejects, and toPass matcher';
     const error = new TestError('STEP_NOT_AWAITED', withHint(`${this.owner} returned before ${first.label}${more} finished`, hint));
     relocateStack(error, first.stack);
     return error;

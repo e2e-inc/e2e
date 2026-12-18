@@ -64,6 +64,18 @@ it.each([ffprobe, ffmpeg])('cancels %s when the video assertion ends', async too
   expect(execute.mock.calls.at(-1)?.[0]).toBe(tool);
 });
 
+it('cancels the pixel helper with the caller and keeps its output private', async () => {
+  const controller = new AbortController();
+  execute.mockImplementation((_program, _args, options, done) => {
+    expect(options.signal).toBe(controller.signal);
+    controller.abort();
+    done(new Error('private tool details'));
+    return {};
+  });
+  await expect(comparePixels(helper, rgb, 200, 'motion', controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(execute).toHaveBeenCalledOnce();
+});
+
 it.each([0, 1])('stops the other probe when input %i fails and preserves the first error', async failed => {
   const stopped = vi.fn();
   let index = 0;

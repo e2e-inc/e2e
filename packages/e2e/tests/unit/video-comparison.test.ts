@@ -196,7 +196,7 @@ it('never interprets missing evidence or a cleanup failure as a successful negat
   }
 });
 
-it('tracks an abandoned assertion and cannot upload after the phase ends during encoding', async () => {
+it.each(['matcher', 'native'])('%s tracks abandoned work and cannot upload after the phase ends during encoding', async route => {
   const { native, requests } = fixture();
   const scope = new PollScope('the test body');
   let abandoned: ReturnType<PollScope['close']>;
@@ -204,23 +204,27 @@ it('tracks an abandoned assertion and cannot upload after the phase ends during 
     abandoned = scope.close();
     return { bytes: Buffer.from('cancelled video'), width: 1600, height: 480 };
   });
-  const work = runInPollScope(scope, () => checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native }));
+  const work = runInPollScope(scope, () => route === 'matcher'
+    ? checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native })
+    : compareVideos({ ...pair, native }));
   await expect(work).rejects.toThrow();
-  expect(abandoned).toMatchObject({ code: 'STEP_NOT_AWAITED', message: expect.stringContaining('await the video assertion') });
+  expect(abandoned).toMatchObject({ code: 'STEP_NOT_AWAITED', message: expect.stringContaining(route === 'matcher' ? 'await the video assertion' : 'await the video comparison') });
   expect(preparePair).toHaveBeenCalledOnce();
   expect(vi.mocked(preparePair).mock.calls[0]?.[4]?.aborted).toBe(true);
   expect(requests).toEqual([]);
 });
 
-it('deletes a clip when the phase ends during upload, without starting a model request', async () => {
+it.each(['matcher', 'native'])('%s deletes a clip when the phase ends during upload, without starting a model request', async route => {
   const scope = new PollScope('the test body');
   const { native, requests } = fixture({ onUpload: () => scope.close() });
-  const work = runInPollScope(scope, () => checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native }));
+  const work = runInPollScope(scope, () => route === 'matcher'
+    ? checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native })
+    : compareVideos({ ...pair, native }));
   await expect(work).rejects.toThrow('Native video comparison failed');
   expect(requests).toEqual(['POST /v1/files', 'DELETE /v1/files/' + fileId]);
 });
 
-it('honors the attempt cancellation even before the assertion scope closes', async () => {
+it.each(['matcher', 'native'])('%s honors the attempt cancellation even before the assertion scope closes', async route => {
   const { native, requests } = fixture();
   const cancel = new AbortController();
   const end = new AbortController();
@@ -230,7 +234,9 @@ it('honors the attempt cancellation even before the assertion scope closes', asy
     soft: new SoftFailures(), toPass: DEFAULT_PASS_OPTIONS, recordSecondaryError: () => undefined,
   }, end.signal);
   try {
-    const work = checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native });
+    const work = route === 'matcher'
+      ? checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native })
+      : compareVideos({ ...pair, native });
     cancel.abort();
     await expect(work).rejects.toMatchObject({ name: 'AbortError' });
     expect(preparePair).not.toHaveBeenCalled();
@@ -238,6 +244,21 @@ it('honors the attempt cancellation even before the assertion scope closes', asy
   } finally {
     end.abort();
   }
+});
+
+it('cancels both local video preparation and the Rust helper when the phase ends', async () => {
+  const scope = new PollScope('the test body');
+  vi.mocked(comparePixels).mockImplementationOnce(async (_binary, _bytes, _duration, _mode, signal) => {
+    expect(signal).toBeDefined();
+    expect(signal?.aborted).toBe(false);
+    expect(scope.close()).toMatchObject({ code: 'STEP_NOT_AWAITED', message: expect.stringContaining('compareVideos()') });
+    signal?.throwIfAborted();
+    return { source: 'pixels', outcome: 'same' };
+  });
+  const work = runInPollScope(scope, () => compareVideos({ ...pair, pixels }));
+  await expect(work).rejects.toMatchObject({ name: 'AbortError' });
+  expect(vi.mocked(preparePair).mock.calls[0]?.[4]?.aborted).toBe(true);
+  expect(comparePixels).toHaveBeenCalledOnce();
 });
 
 it('rejects invalid matcher options before any media or model work', async () => {
@@ -554,7 +575,7 @@ it('rejects invalid local options before probing or decoding the recordings', as
 
 it.each([pixels, { ...pixels, mode: 'frames' as const }])('keeps full-frame requests local (%j)', async local => {
   await expect(compareVideos({ ...pair, pixels: local })).resolves.toEqual({ source: 'pixels', outcome: 'same' });
-  expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, side, 200, false);
+  expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, side, 200, false, undefined);
 });
 
 it('keeps explicitly local calls available when the optional video adapter is missing', async () => {
@@ -566,7 +587,7 @@ it('keeps explicitly local calls available when the optional video adapter is mi
     await expect(checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native })).rejects.toThrow('No native video support');
     expect(preparePair).not.toHaveBeenCalled();
     await expect(compareVideos({ ...pair, pixels: { ...pixels, mode: 'motion' } })).resolves.toMatchObject({ source: 'pixels' });
-    expect(comparePixels).toHaveBeenCalledWith(pixels.binary, Buffer.from('silent video'), 200, 'motion');
+    expect(comparePixels).toHaveBeenCalledWith(pixels.binary, Buffer.from('silent video'), 200, 'motion', undefined);
     expect(requests).toEqual([]);
   } finally {
     vi.doUnmock('@ai-sdk/openai');

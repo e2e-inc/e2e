@@ -23,6 +23,11 @@ const webm = encoders.includes('libvpx-vp9') && spawnSync(ffprobe, ['-version'])
 const supported = webm && /\blibx264\b/.test(encoders);
 const binary = path.resolve(import.meta.dirname, '../../../../target/release', `e2e-video-pixels${suffix}`);
 
+// The dedicated media step must fail if an installer or a changed build path left its tools unavailable.
+if (process.env.E2E_REQUIRE_VIDEO_TOOLS === '1' && (!supported || !existsSync(binary))) {
+  throw new Error('Media tests require FFmpeg with libvpx-vp9 and libx264, ffprobe, and the release e2e-video-pixels binary.');
+}
+
 it.skipIf(!webm || !existsSync(binary))('finds five frames of localized motion with the release pixel helper', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'e2e-motion-'));
   try {

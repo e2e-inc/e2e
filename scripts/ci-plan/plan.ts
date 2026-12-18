@@ -22,7 +22,7 @@ export interface WorkspacePackage {
   readonly dev: readonly string[];
 }
 
-type Job = 'crates' | 'native' | 'native-windows' | 'install';
+type Job = 'crates' | 'video' | 'native' | 'native-windows' | 'install';
 
 export interface Plan {
   /** The legs of the `test` matrix. */
@@ -33,6 +33,8 @@ export interface Plan {
   readonly bun: boolean;
   readonly install: boolean;
   readonly crates: boolean;
+  /** Run the real encoder and pixel helper on one Linux runner. */
+  readonly video: boolean;
   readonly native: boolean;
   readonly nativeWindows: boolean;
   readonly electron: boolean;
@@ -120,6 +122,8 @@ const RULES: readonly Rule[] = [
     paths: ['.github/workflows/spec.yml', '.github/actions/**', '.github/scripts/agent-device.cjs', 'scripts/stamp-dist.ts', 'scripts/compact-in-page.ts', 'scripts/ci-plan/**'],
     full: true,
   },
+  { paths: ['crates/e2e-video-pixels/**'], runnerUnit: true, jobs: ['crates', 'native', 'native-windows', 'video'] },
+  { paths: ['packages/e2e/src/experimental/video*.ts', 'packages/e2e/tests/**/video*.test.ts'], owner: true, jobs: ['video'] },
   { paths: ['crates/**', 'Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', 'rustfmt.toml'], jobs: ['crates', 'native', 'native-windows'] },
   { paths: ['scripts/native/**'], jobs: ['native', 'native-windows'] },
   { paths: ['scripts/install-smoke.ts', 'scripts/public-packages.ts'], jobs: ['install'] },
@@ -192,7 +196,7 @@ export function ruleFor(file: string): Rule | undefined {
   return RULES.find((rule) => rule.paths.some((glob) => PATTERNS.get(glob)!.test(file)));
 }
 
-const ALL_JOBS = { testbed: true, bun: true, install: true, crates: true, native: true, nativeWindows: true, electron: true } as const;
+const ALL_JOBS = { testbed: true, bun: true, install: true, crates: true, video: true, native: true, nativeWindows: true, electron: true } as const;
 
 function fullPlan(why: string, workspace: readonly WorkspacePackage[]): Plan {
   return { suites: SUITES, packages: 'all', ...ALL_JOBS, full: why, affected: workspace.map((pkg) => pkg.name).toSorted() };
@@ -294,6 +298,7 @@ export function planPullRequest(files: readonly string[], workspace: readonly Wo
     bun: reached.has('e2e'),
     install: jobs.has('install') || INSTALL_SMOKE.some((name) => reached.has(name)),
     crates: jobs.has('crates'),
+    video: jobs.has('video'),
     native,
     // The Windows job also drives the desktop testbed through the built CLI.
     nativeWindows: native || jobs.has('native-windows') || affected.has('@e2e-dev/desktop-testbed'),
