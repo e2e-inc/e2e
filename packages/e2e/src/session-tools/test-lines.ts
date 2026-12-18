@@ -91,6 +91,8 @@ export interface TestLineOptions {
   readonly query: (query: LineQuery) => Located;
   /** Every node an expression matches on the live screen now, without waiting (`LocatorEngine.readAllNow`). */
   readonly resolve: (expression: LocatorExpression) => Promise<readonly SemanticNode[]>;
+  /** Whether the action targets the test's pinned screen, if the engine addresses screens. */
+  readonly isPrimary?: () => Promise<boolean | undefined>;
   /** The attempt's secret ledger, for what a read node says before it goes into a line. */
   readonly redact: (text: string) => string;
   /**
@@ -230,9 +232,9 @@ export class SessionTestLines {
     this.entries.push({ tool: 'open_session', line });
   }
 
-  /** Records the lines `run_code` ran and passed, as its recorder wrote them. */
-  ran(lines: readonly string[]): void {
-    for (const line of lines) this.entries.push({ tool: 'run_code', line });
+  /** Records what `run_code` ran, as its recorder wrote it: the lines that passed, and why reads a test needs have none. */
+  ran(lines: readonly (string | { readonly reason: string })[]): void {
+    for (const line of lines) this.entries.push(typeof line === 'string' ? { tool: 'run_code', line } : { tool: 'run_code', ...line });
   }
 
   /** The grammar tools, each that has a line answering with it after its lead. */
@@ -258,7 +260,7 @@ export class SessionTestLines {
   tool(): ToolSet[string] {
     return {
       description:
-        "The test lines this session's actions printed so far, in order, as a draft test body. They are the screen.* and app.* calls that repeat each action, with a comment where an action has none, and the lines run_code passed. " +
+        "The test lines this session's actions printed so far, in order, as a draft test body. They are the screen.* and app.* calls that repeat each action, with a comment where an action has none, and the lines run_code passed, with a comment where it read a stream in chunks. " +
         this.guidance() +
         ` See ${this.guide}.`,
       inputSchema: z.object({}).strict(),
@@ -376,21 +378,30 @@ export class SessionTestLines {
     return {
       ...tool,
       execute: async (input: unknown, options: Parameters<typeof execute>[1]) => {
-        // Read before the action: it ran on the tab shown then, which a `switch_tab` leaves.
-        const tab = this.tab;
         const planned = await this.plan(name, isRecord(input) ? input : {}).catch(
           (cause: unknown): Plan => ({ reason: `trying its locator failed: ${codedMessage(cause)}` }),
         );
-        // A test's `screen` and `app` stay on the first tab, so a line for an action on another would run on the wrong one.
-        const plan: Plan =
-          planned !== undefined && 'line' in planned && tab !== undefined && tab > 1
-            ? { reason: `it ran on tab ${String(tab)}, and a test's screen and app stay on the first tab; take that tab from context.screens() and call it on that screen` }
-            : planned;
+        const plan = await this.forActiveScreen(planned);
         if (options.abortSignal?.aborted === true) throw new InfrastructureError('CANCELLED', 'the tool call was cancelled');
         const output = (await execute(input, options)) as ScreenOutput;
         return this.annotate(name, output, plan);
       },
     } as ToolSet[string];
+  }
+
+  /** Check before the action can move focus. A surviving tab can be number one without being the pinned screen. */
+  private async forActiveScreen(planned: Plan): Promise<Plan> {
+    if (planned === undefined || 'reason' in planned) return planned;
+    const tab = this.tab;
+    try {
+      const primary = await this.options.isPrimary?.();
+      if (primary ?? (tab ?? 1) === 1) return planned;
+    } catch {
+      return { reason: 'could not confirm which screen was active; check context.screens()' };
+    }
+    if (tab === undefined) return { reason: "it ran on another screen, not the test's pinned screen. Find the screen with context.screens()" };
+    if (tab === 1) return { reason: "it ran on tab 1, which may not be the test's pinned screen. Find the tab with context.screens()" };
+    return { reason: `it ran on tab ${String(tab)}, and a test's screen and app stay on the first tab; take that tab from context.screens() and call it on that screen` };
   }
 
   /** Records a performed action's line and puts it after the result's lead; a failed action gets none. */
