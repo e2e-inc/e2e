@@ -32,14 +32,10 @@ Don't rerun or restate CI checks. Note any skipped CI suite that covers touched 
 
 ## 4. Merge risk
 
-Rate the PR `low`, `medium`, or `high` from five factors (never raise risk just because `## Verified` cites an older commit SHA):
-- **Alignment**: matches stated intent/issue with no silent behavior changes.
-- **Impact**: blast radius and sensitive paths (public contracts, `SECURITY.md` invariants, `e2e/engine`, runner pass/fail/retry logic, cache keys, peer ranges/deps, CI/release workflows, or fork PRs touching test/config/engine code).
-- **Verification**: claims backed by real proof (tests, main-vs-branch, `bench:ab`, recordings/video where applicable).
-- **Rollback cost**: clean revert vs published APIs, wire/cache formats on disk, or deprecations.
-- **Error detection**: whether CI actually ran the touched path (watch for `skipping` rows, fork-skipped suites, or swallowed errors that could turn a failing test into a pass).
-
-Use `high` when both impact and verification are weak, or when a bug could weaken security or turn a failing test into a pass without strong verification; `medium` for any single high-risk area; `low` otherwise.
+Rate the PR `risk:low`, `risk:medium`, or `risk:high` (never raise risk just because `## Verified` cites an older commit SHA; do not add extra tier labels):
+- **`risk:low`** (Fast Track): `Public API: none` and only docs, tests, or isolated low-risk fixes. **Never `risk:low`** when any of these changed: public API, `packages/core/src/`, `packages/e2e/src/engine/`, `SECURITY.md` or security invariants, CI/release workflows, or new dependencies.
+- **`risk:medium`** (Verified): `Public API: none` and bug/perf fixes in `web`, `mobile`, `desktop`, `electron`, `runner`, `cache`, `dom`, or CLI internals (or non-high CI/workflow edits).
+- **`risk:high`** (Owner Gate): always `risk:high` when any of these holds: `Public API: changed`, breaking `!`, `packages/core/src/` (non-trivial), `packages/e2e/src/engine/`, `SECURITY.md` or security invariants, new dependencies, unagreed community `feat`, or high impact with weak verification / risk of turning a failing test into a pass (watch for skipped CI suites or swallowed errors).
 
 ## 5. Findings
 
@@ -95,5 +91,5 @@ Update **one** summary comment on the PR per head commit (plus when the author r
 - Omit `[!WARNING]` unless `packages/core/src/` or `packages/e2e/src/engine/` changed (max 3 paths + `+N more`).
 - Sync risk label (`risk:low`, `risk:medium`, or `risk:high`, removing the other two).
 - **Re-review**: reply `fixed`, `open`, or `withdrawn` in your earlier threads, resolve fixed/withdrawn ones, re-check earlier summary findings, and flag only lines changed since. After 3 reviews with a must-fix still open, ask a maintainer to take over or close.
-- Sync `e2e bot approved`: add when verdict is `yes`, remove otherwise.
-- `Ready for Human Review`: add when verdict is `yes` and the `babysit` Ready gate holds; remove only when there is a blocking defect (at least one `Must fix` finding or verdict `no`), never for `Should fix`, `Nit`, or plain comments. Never merge or push.
+- Sync `e2e bot approved`: add when verdict is `yes` on current head, remove otherwise.
+- **`Ready for Human Review` (owned by `e2e-oss-bot`, not author agents)**: add when verdict is `yes` on current head and the Ready gate holds (not draft, mergeable, required CI green on current head, no `needs:compliance` or `needs:maintainer-decision`, all review threads replied and resolved); remove only when there is a blocking defect (at least one `Must fix` finding or verdict `no`), never for `Should fix`, `Nit`, or plain comments. Never merge or push.

@@ -52,7 +52,7 @@ If you can't spawn a subagent, re-read the diff cold against the prompt yourself
 
 ## 5. Babysit
 
-Run [babysit](../babysit/SKILL.md) until `Ready for Human Review` is on (from a fork, comment `/ready`). After any later push, babysit again to restore the label, and update the PR body in place per [writing-pr](../writing-pr/SKILL.md#after-pushing-to-an-open-pr) if behavior, API, or scope changed.
+Run [babysit](../babysit/SKILL.md) until CI is green, every thread is handled, and `e2e-oss-bot` has applied `Ready for Human Review` (never add the label yourself). After any later push, babysit again and update the PR body in place per [writing-pr](../writing-pr/SKILL.md#after-pushing-to-an-open-pr) if behavior, API, or scope changed.
 
 ## Handoff
 

@@ -1,13 +1,13 @@
 ---
 name: babysit
-description: Drive an open e2e-inc/e2e PR through conflicts, review bots, and CI until it is green with every thread handled and its description matching the final change, then label it Ready for Human Review. Use after opening a PR, or when asked to babysit, watch, monitor, check on, or get a PR green.
+description: Drive an open e2e-inc/e2e PR through conflicts, review bots, and CI until it is green with every thread handled, its description matching the final change, and e2e-oss-bot has applied Ready for Human Review. Use after opening a PR, or when asked to babysit, watch, monitor, check on, or get a PR green.
 metadata:
   internal: true
 ---
 
 # Babysit a PR
 
-Get an open PR to `Ready for Human Review` (green, conflict-free, every thread handled, PR body accurate). Never merge or approve. Stop when merged or closed.
+Get an open PR to `Ready for Human Review` (green, conflict-free, every thread handled, PR body accurate, approved by `e2e-oss-bot`). Never add `Ready for Human Review` yourself (`e2e-oss-bot` applies it after reviewing head), and never merge or approve. Stop when merged or closed.
 
 ## Status
 
@@ -43,7 +43,7 @@ On `CHANGES_REQUESTED`, fix clear in-scope blockers, reply, and re-request revie
       - Benchmark failure: check the `e2e-github` comment and report artifact; re-record stale committed recordings in this PR.
       - `check` failures (`fallow`, `docs:check-errors`, `check:peer-ranges`): fix the root cause, never silence the check.
    4. **PR comments / review summaries**: skip status reports (`e2e-github`, docs deploys); answer findings without threads in one attributed PR comment.
-   5. **`needs:maintainer-decision`**: clear everything else, then stop and hand off without adding `Ready for Human Review`.
+   5. **`needs:maintainer-decision`**: clear everything else, then stop and hand off.
 3. **Rebuild and re-verify** behavioral fixes (`pnpm build`, then test against `dist/`) before pushing.
 4. **Push**, then update the PR body in place per [writing-pr](../writing-pr/SKILL.md#after-pushing-to-an-open-pr) if behavior, API, scope, or evidence changed.
 5. **Reply and resolve** threads after pushing so replies can cite the commit.
@@ -72,11 +72,11 @@ Human:  Skipping this one - this PR doesn't change `navigate()`, and leaving
 
 When Ready:
 1. Check the PR body against `gh pr diff <pr> --name-only` and fix any drift.
-2. `gh pr edit <pr> --add-label "Ready for Human Review"`, then verify `headRefOid` didn't move (if it did, remove the label and loop).
+2. Wait for `e2e-oss-bot` to review the current `headRefOid` and apply `Ready for Human Review` (and `e2e bot approved`). Never add `Ready for Human Review` yourself; if `e2e-oss-bot` posts findings, handle them and loop.
 3. Post one attributed comment only if something still needs the human (unverifiable parts, declined scope).
 
-If any thread is escalated, skip the label, post the attributed question, and stop until the owner answers.
+If any thread is escalated, post the attributed question and stop until the owner answers.
 
 ## From a fork
 
-Without triage access, reach Ready and comment exactly `/ready` (after replying to every thread others opened). First-time PR CI waits for maintainer approval before `/ready` succeeds.
+Reach Ready and wait for `e2e-oss-bot` to review head and apply `Ready for Human Review` (or comment `/ready` after replying to every thread others opened). First-time PR CI waits for maintainer approval before CI runs.
