@@ -229,6 +229,8 @@ void screen.getByRole('list').debug();
 void screen.getByRole('list').keyboard;
 // @ts-expect-error only a mobile screen can measure the soft keyboard
 void screen.keyboard.bounds();
+// @ts-expect-error only a mobile screen can locate controls above the keyboard
+void screen.aboveKeyboard(screen.getByRole('button'));
 // @ts-expect-error a locator swipes in a direction; a path between viewport points is the screen's
 void screen.getByRole('list').swipe({ from: { x: 1, y: 1 }, to: { x: 1, y: 9 } });
 // The scoped gestures stay on a locator.

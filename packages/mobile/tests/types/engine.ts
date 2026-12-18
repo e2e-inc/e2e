@@ -108,6 +108,9 @@ test('a mobile context drives its device through its own members', async ({ cont
   void (context satisfies MobileContextMembers);
   void (screen satisfies MobileFixtures['screen']);
   void (screen.locator('id=ABOUT') satisfies Locator);
+  void (screen.aboveKeyboard(screen.getByTestId('ABOUT')) satisfies Locator);
+  // @ts-expect-error aboveKeyboard takes a locator from the same screen.
+  void screen.aboveKeyboard('id=ABOUT');
   void (screen.keyboard.isShown() satisfies Promise<boolean>);
   void (screen.keyboard.bounds() satisfies ReturnType<Locator['boundingBox']>);
   await screen.keyboard.dismiss();

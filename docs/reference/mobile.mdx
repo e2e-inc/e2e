@@ -647,6 +647,7 @@ Use `screen` for links, navigation, agent-device selectors, and the soft keyboar
 | [`navigate`](#navigate) | `Promise<void>` |
 | [`back`](#back) | `Promise<void>` |
 | [`locator`](#locator) | `Locator` |
+| [`aboveKeyboard`](#abovekeyboard) | `Locator` |
 | [`viewport`](#viewport) | `Promise<ViewportSize>` |
 | [`keyboard`](#keyboard) | `MobileKeyboard` |
 | [`keyboard.dismiss`](#keyboard-dismiss) | `Promise<void>` |
@@ -735,6 +736,31 @@ find ... list` applies:
 An action on a selector that matches several nodes fails, where an
 agent-device action skips an ambiguous `||` alternative.
 </Note>
+
+#### `aboveKeyboard`
+
+```ts
+aboveKeyboard(target: Locator): Locator;
+```
+
+Keep matches with a nonempty box whose bottom edge sits at or above the open
+soft keyboard. A hidden keyboard matches nothing. A floating keyboard applies
+the same top edge to controls beside it too.
+
+```ts
+const reply = screen.getByTestId('latest-reply');
+await expect(screen.aboveKeyboard(reply)).toBeVisible();
+```
+
+The locator reads the control and keyboard in one capture on every lookup. A
+tap checks again when it resolves the target. The usual visibility and tap
+rules still apply.
+
+A device that cannot measure the keyboard or place the window on screen
+reports the same [errors as `keyboard.bounds()`](#keyboard-bounds). On
+Android, use
+[physical pixels](#coordinates) for exact edge contact. Converting to dp can
+round the two edges differently.
 
 #### `keyboard`
 
@@ -845,25 +871,13 @@ keyboard is hidden. The rectangle includes a suggestion strip touching its
 top edge. The rectangle uses the same [coordinates](#coordinates) as
 `locator.boundingBox()`.
 
-Each call reads the screen again. The reply and keyboard come from separate
-captures. Compare their edges after the layout settles. Read the keyboard
-before and after the reply. The poll retries if either read misses the
-keyboard or the top edges differ.
-
-The reply may touch the top of a docked keyboard. On Android, use
-[physical pixels](#coordinates) for exact edge contact. Converting to dp can
-round the two edges differently.
+Each call reads the screen again. Use
+[`screen.aboveKeyboard(locator)`](#abovekeyboard) to compare a control and the
+keyboard in one capture. Separate reads can miss an overlap as the keyboard
+moves.
 
 ```ts
-const reply = screen.getByTestId('latest-reply');
-await expect.poll(async () => {
-  const before = await screen.keyboard.bounds();
-  const box = await reply.boundingBox();
-  const after = await screen.keyboard.bounds();
-  if (!before || !after || before.y !== after.y) throw new Error('Expected a stable, open keyboard');
-  if (!box || box.width <= 0 || box.height <= 0) throw new Error('Expected a reply with bounds');
-  return box.y + box.height - after.y;
-}).toBeLessThanOrEqual(0);
+const keyboard = await screen.keyboard.bounds();
 ```
 
 | Throws | When |

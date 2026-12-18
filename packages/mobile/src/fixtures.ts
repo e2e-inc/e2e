@@ -97,6 +97,12 @@ export interface MobileScreenMembers {
    * vocabulary cannot name. Same polling and strictness as any locator.
    */
   locator(selector: string): Locator;
+  /**
+   * Matches targets with a nonempty box ending at or above the top of the
+   * open soft keyboard. Each lookup reads both boxes from the same capture.
+   * A hidden keyboard matches nothing. Normal actionability checks still apply.
+   */
+  aboveKeyboard(target: Locator): Locator;
   readonly keyboard: MobileKeyboard;
 }
 

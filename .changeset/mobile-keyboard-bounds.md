@@ -2,18 +2,11 @@
 '@e2e-dev/mobile': patch
 ---
 
-Add `screen.keyboard.bounds()` to check whether a control fits above the soft keyboard on iOS and Android.
+On iOS and Android, measure the soft keyboard with `screen.keyboard.bounds()` and check clearance with `screen.aboveKeyboard(locator)`.
 
 ```ts
 const reply = screen.getByTestId('latest-reply');
-await expect.poll(async () => {
-  const before = await screen.keyboard.bounds();
-  const box = await reply.boundingBox();
-  const after = await screen.keyboard.bounds();
-  if (!before || !after || before.y !== after.y) throw new Error('Expected a stable, open keyboard');
-  if (!box || box.width <= 0 || box.height <= 0) throw new Error('Expected a reply with bounds');
-  return box.y + box.height - after.y;
-}).toBeLessThanOrEqual(0);
+await expect(screen.aboveKeyboard(reply)).toBeVisible();
 ```
 
-See [`keyboard.bounds()`](https://e2e.com/docs/reference/mobile#keyboard-bounds).
+See [`aboveKeyboard()`](https://e2e.com/docs/reference/mobile#abovekeyboard) and [`keyboard.bounds()`](https://e2e.com/docs/reference/mobile#keyboard-bounds).

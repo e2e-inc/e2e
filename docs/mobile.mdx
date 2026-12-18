@@ -972,9 +972,11 @@ or `e2e run --config native.config.ts --target xcode` in the matching CI job.
   so does the focused field. A container stays visible while one of its
   children shows above the keyboard. `toBeVisible()` fails on other covered
   nodes, and a tap on one fails with `ACTION_FAILED`. Call
-  `screen.keyboard.dismiss()` or scroll the node clear first. Check that a
-  whole control stays above the open keyboard. Compare its bottom edge with
-  the top edge from [`screen.keyboard.bounds()`](/reference/mobile#keyboard-bounds).
+  `screen.keyboard.dismiss()` or scroll the node clear first.
+  Check that a reply fits above the open keyboard with
+  [`screen.aboveKeyboard(reply)`](/reference/mobile#abovekeyboard). Read the
+  keyboard rectangle with
+  [`screen.keyboard.bounds()`](/reference/mobile#keyboard-bounds).
   See [Visibility](/reference/mobile#visibility).
 - `doubleTap()` and `screen.doubleTapAt()` on iOS are two taps about 285 to
   335 ms apart. Give a double-tap detector a window of 350 ms or more.

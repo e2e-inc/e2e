@@ -192,6 +192,7 @@ function aboveKeyboard(rect: Rect, raw: RawSnapshot, viewport: ViewportSize | un
  */
 type ProjectedScreen = ProjectedSnapshot & {
   readonly keyboardVisible: boolean;
+  readonly keyboardTop: () => number | null;
   readonly originUnknown: boolean;
   readonly screen: ViewportSize | undefined;
   readonly screenReported: boolean;
@@ -225,6 +226,19 @@ function keyboardShowing(raw: RawSnapshot): boolean {
   return keyboardShownIn(raw, isTruncated(raw)) === true;
 }
 
+/** A missing reading must not pass for a hidden keyboard. */
+function requireKeyboardVisibility(shown: boolean | KeyboardUnknown): boolean {
+  if (typeof shown === 'boolean') return shown;
+  throw new EngineError(shown.code, shown.message, { retryable: false });
+}
+
+/** Keyboard geometry in the same coordinates as this capture's nodes. */
+function keyboardRect(raw: RawSnapshot, shown: boolean | KeyboardUnknown): Rect | null {
+  if (!requireKeyboardVisibility(shown)) return null;
+  if (raw.warnings?.includes(ORIGIN_WARNING)) throw unsupported(`cannot measure the keyboard against a control: the ${ORIGIN_UNKNOWN_BOUNDS}`);
+  return keyboardBoundsIn(raw);
+}
+
 /**
  * Whether a snapshot leaves out nodes that are on screen: agent-device says
  * it cut the tree, or the tree is still sparse after the retries (one
@@ -241,6 +255,8 @@ interface NodeBinding {
   readonly ref: string;
   readonly node: SemanticNode;
   readonly controlRef: string;
+  /** A keyboard-dependent query to check again if the device refreshes the target. */
+  readonly keyboardLocator: LocatorExpression | undefined;
   /** The capture `ref` and `controlRef` came from, pinned on every action so agent-device refuses them once a newer capture supersedes it. */
   readonly refsGeneration: number | undefined;
   readonly keyboardVisible: boolean;
@@ -1686,9 +1702,22 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       keyboard: keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport),
     });
     const { screen, reported } = this.learnScreen(projection.viewport, raw.viewport !== undefined);
+    const shown = keyboardShownIn(raw, isTruncated(raw));
+    // A nested filter may ask about the keyboard for every row. Measure it
+    // once per capture and only for locators that need it.
+    let keyboard: Rect | null | undefined;
     const projected = {
       ...projection,
-      keyboardVisible: keyboardShowing(raw),
+      keyboardVisible: shown === true,
+      keyboardTop: () => {
+        // No input has been sent. A moving keyboard invalidates this lookup,
+        // so the runner can resolve both the control and the keyboard again.
+        if (typeof shown !== 'boolean' && shown.settling) {
+          throw new EngineError('NODE_STALE', shown.message, { retryable: true });
+        }
+        if (keyboard === undefined) keyboard = keyboardRect(raw, shown);
+        return keyboard?.y ?? null;
+      },
       originUnknown: raw.warnings?.includes(ORIGIN_WARNING) === true,
       screen,
       screenReported: reported,
@@ -1793,8 +1822,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (raw === undefined) return [];
     const projected = this.project(raw);
     this.traceScreen(raw, projected);
-    const matches = resolveExpression(expression, projected.index, this.options.platform);
-    for (const entry of matches) this.located.set(entry.id, this.bind(entry, projected));
+    let keyboardLocator: LocatorExpression | undefined;
+    const matches = resolveExpression(expression, projected.index, this.options.platform, () => {
+      keyboardLocator = expression;
+      return projected.keyboardTop();
+    });
+    for (const entry of matches) this.located.set(entry.id, this.bind(entry, projected, keyboardLocator));
     for (const oldest of this.located.keys()) {
       if (this.located.size <= MAX_LOCATED_REFS) break;
       this.located.delete(oldest);
@@ -1894,7 +1927,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   }
 
   /** Copies the fields actions use and pre-resolves a toggle's inner control. */
-  private bind(entry: ProjectedNode, snapshot: ProjectedScreen): NodeBinding {
+  private bind(entry: ProjectedNode, snapshot: ProjectedScreen, keyboardLocator?: LocatorExpression): NodeBinding {
     const { children: _children, ...node } = entry.node;
     const control = this.controlOf(entry, snapshot.index);
     return {
@@ -1902,6 +1935,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       ref: entry.ref,
       node,
       controlRef: control.ref,
+      keyboardLocator,
       keyboardVisible: snapshot.keyboardVisible,
       originUnknown: snapshot.originUnknown,
       captureViewport: snapshot.screen,
@@ -1918,7 +1952,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (found === undefined) {
       throw new EngineError('NODE_STALE', `node ${entry.id} changed since it was located; re-resolve`, { retryable: true });
     }
-    return this.bind(found, latest);
+    return this.rebind(entry, found, latest);
   }
 
   /** The node a binding stands for in a snapshot, when it is still where it was. */
@@ -2072,7 +2106,19 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (found === undefined) {
       throw new EngineError('NODE_STALE', `node ${entry.id} changed during transition; re-resolve`, { retryable: true });
     }
-    return this.bind(found, projected);
+    return this.rebind(entry, found, projected);
+  }
+
+  /** A transition can move the keyboard independently of the control. */
+  private rebind(entry: NodeBinding, found: ProjectedNode, screen: ProjectedScreen): NodeBinding {
+    const { keyboardLocator } = entry;
+    if (keyboardLocator !== undefined) {
+      const matches = resolveExpression(keyboardLocator, screen.index, this.options.platform, screen.keyboardTop);
+      if (matches.length !== 1 || matches[0] !== found) {
+        throw new EngineError('NODE_STALE', `node ${entry.id} no longer matches its keyboard locator; re-resolve`, { retryable: true });
+      }
+    }
+    return this.bind(found, screen, keyboardLocator);
   }
 
   /**
@@ -2480,23 +2526,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * Changes nothing on the device.
    */
   async keyboardShown(signal: AbortSignal, input: InputBudget): Promise<boolean> {
-    return (await this.visibleKeyboardCapture(signal, input)) !== null;
+    this.requireApp();
+    return requireKeyboardVisibility((await this.keyboardReading(signal, input)).shown);
   }
 
   /** Reads visibility and geometry from one capture so they cannot straddle a layout change. */
   async keyboardBounds(signal: AbortSignal, input: InputBudget): Promise<Rect | null> {
-    const raw = await this.visibleKeyboardCapture(signal, input);
-    if (raw === null) return null;
-    if (raw.warnings?.includes(ORIGIN_WARNING)) throw unsupported(`cannot measure the keyboard against a control: the ${ORIGIN_UNKNOWN_BOUNDS}`);
-    return keyboardBoundsIn(raw);
-  }
-
-  /** The capture showing the keyboard, or null only for a confirmed absence. */
-  private async visibleKeyboardCapture(signal: AbortSignal, input: InputBudget): Promise<RawSnapshot | null> {
     this.requireApp();
     const { raw, shown } = await this.keyboardReading(signal, input);
-    if (typeof shown === 'boolean') return shown ? raw : null;
-    throw new EngineError(shown.code, shown.message, { retryable: false });
+    return keyboardRect(raw, shown);
   }
 
   /**

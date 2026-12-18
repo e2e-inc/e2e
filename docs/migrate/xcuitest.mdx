@@ -137,43 +137,40 @@ await agent.act('sign in as {username}', { params: { username: ada.username, pas
 
 ## Send a message with the keyboard open
 
-If SwiftUI reports the old Send frame as the keyboard opens, wait for the
-entire button to clear the [keyboard](/reference/mobile#keyboard-bounds). This
-chat returns a fixed reply. Tap once outside the poll. Check that the draft
-clears and the expected reply arrives.
+SwiftUI can report an old Send frame as the keyboard opens.
+[Wait for Send to clear the keyboard](/reference/mobile#abovekeyboard) when
+tapping. This test chat answers `Hello <id>` with `Hello back <id>`. A fresh ID
+stops an old reply from passing the test.
 
 ```ts title="tests/send.e2e.ts"
+import { randomUUID } from 'node:crypto';
 import { test } from '@e2e-dev/mobile';
 import { expect } from 'e2e';
 
 test('sends a message with the keyboard open', async ({ app, screen }) => {
   await app.open();
   const draft = screen.getByTestId('message');
-  const send = screen.locator('role=button id=send enabled=true hittable=true');
-  await draft.fill('Hello');
-  await expect(draft).toHaveValue('Hello');
+  const button = screen.locator('role=button id=send enabled=true hittable=true');
+  const id = randomUUID();
+  const prompt = `Hello ${id}`;
+  await draft.fill(prompt);
+  await expect(draft).toHaveValue(prompt);
 
-  await expect.poll(async () => {
-    const before = await screen.keyboard.bounds();
-    const box = await send.boundingBox();
-    const after = await screen.keyboard.bounds();
-    if (!before || !after || before.y !== after.y) throw new Error('Expected a stable, open keyboard');
-    if (!box || box.width <= 0 || box.height <= 0) throw new Error('Expected Send to have bounds');
-    return box.y + box.height - after.y;
-  }).toBeLessThanOrEqual(0);
-
+  const send = screen.aboveKeyboard(button);
   await send.tap();
   await expect(draft).toHaveValue('');
-  await expect(screen.getByText('Hello back')).toBeVisible();
+  await expect(screen.getByText(`Hello back ${id}`)).toBeVisible();
 });
 ```
 
-If only delivery matters, replace the poll with these two lines on a screen
-that supports [dismissal](/reference/mobile#keyboard-dismiss).
+If only delivery matters, replace `const send = screen.aboveKeyboard(button)`
+with these lines on a screen that supports
+[dismissal](/reference/mobile#keyboard-dismiss).
 
 ```ts
   await screen.keyboard.dismiss();
   await expect.poll(() => screen.keyboard.bounds()).toBe(null);
+  const send = button;
 ```
 
 If the driver reports that the transcript covers Send, inspect a screenshot
