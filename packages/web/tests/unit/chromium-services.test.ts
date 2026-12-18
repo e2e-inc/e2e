@@ -342,15 +342,53 @@ describe('direct Chromium services', () => {
       expect([r, g, b]).toEqual([0, 0, 0]);
       sendSpy.mockRestore();
 
-      // A real invalid-clip error must fail immediately with INVALID_ARGUMENT even while a child iframe reloads.
-      await tab.evaluate(`window.__reloadTimer = setInterval(() => { document.getElementById('sub').srcdoc = '<p>' + Math.random() + '</p>'; }, 5)`);
-      try {
-        await expect(
-          opened.handle.artifacts!.screenshot!({ clip: { x: 99_999, y: 99_999, width: 10, height: 10 } }, call(2_000)),
-        ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
-      } finally {
-        await tab.evaluate('clearInterval(window.__reloadTimer)');
-      }
+      // A real invalid-clip error must fail on the first attempt with INVALID_ARGUMENT even when a child iframe changes mid-attempt.
+      let layoutMetricsCount = 0;
+      const worldBeforeClip = cdpPage.frame(childBefore.frameId)?.mainWorldId;
+      using clipSpy = vi.spyOn(cdpPage.session, 'send').mockImplementation((async (method: string, params?: unknown) => {
+        if (method === 'Page.getLayoutMetrics') {
+          layoutMetricsCount += 1;
+          if (layoutMetricsCount === 1) {
+            await tab.evaluate(`document.getElementById('sub').srcdoc = '<p>clip-nav</p>'`);
+            await vi.waitFor(() => {
+              const now = cdpPage.frame(childBefore.frameId);
+              expect(now?.mainWorldId).toBeDefined();
+              expect(now?.mainWorldId).not.toBe(worldBeforeClip);
+            });
+          }
+        }
+        return origSend(method, params);
+      }) as typeof cdpPage.session.send);
+      await expect(
+        opened.handle.artifacts!.screenshot!({ clip: { x: 99_999, y: 99_999, width: 10, height: 10 } }, call(2_000)),
+      ).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+      expect(layoutMetricsCount).toBe(1);
+      clipSpy.mockRestore();
+
+      // If a first capture is withheld by a child-frame change and the retry's captureScreenshot times out, preserve the withhold reason.
+      let timeoutAttempts = 0;
+      const worldBeforeTimeout = cdpPage.frame(childBefore.frameId)?.mainWorldId;
+      using timeoutSpy = vi.spyOn(cdpPage.session, 'send').mockImplementation((async (method: string, params?: unknown) => {
+        if (method === 'Page.captureScreenshot') {
+          timeoutAttempts += 1;
+          if (timeoutAttempts === 1) {
+            await tab.evaluate(`document.getElementById('sub').srcdoc = '<p>nav-before-timeout</p>'`);
+            await vi.waitFor(() => {
+              const now = cdpPage.frame(childBefore.frameId);
+              expect(now?.mainWorldId).toBeDefined();
+              expect(now?.mainWorldId).not.toBe(worldBeforeTimeout);
+            });
+          } else {
+            return new Promise(() => {});
+          }
+        }
+        return origSend(method, params);
+      }) as typeof cdpPage.session.send);
+      await expect(
+        opened.handle.artifacts!.screenshot!({}, call(350)),
+      ).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT', message: expect.stringContaining('withheld') });
+      expect(timeoutAttempts).toBe(2);
+      timeoutSpy.mockRestore();
     } finally {
       await worker.dispose({ signal: AbortSignal.timeout(10_000) });
     }

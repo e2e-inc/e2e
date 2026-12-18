@@ -1782,7 +1782,12 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
           const frameChanged = page.frameChanges !== frameChanges;
           const isWithheld = cause instanceof ConfigurationError && cause.code === 'POLICY_DENIED';
           const isNavError = isNavigationRaceError(cause) || (cause instanceof EngineError && cause.code === 'NODE_STALE');
-          if (!isNavError && !(isWithheld && (mainChanged || frameChanged))) throw cause;
+          if (!isNavError && !(isWithheld && (mainChanged || frameChanged))) {
+            if (lastWithheld !== undefined && cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
+              throw new EngineError('OPERATION_TIMEOUT', `screenshot timed out while the page navigated: ${lastWithheld}`, { retryable: false });
+            }
+            throw cause;
+          }
           if (isWithheld) lastWithheld = cause.message;
         }
         await waitSettled(() => page.waitForFrameWorlds(deadline.remaining(), current.signal));
