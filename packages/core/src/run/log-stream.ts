@@ -11,12 +11,14 @@
  * later that the cut stops partway through leaves no head behind.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { FIRST_SCREEN } from '../engine/contract.ts';
 import type { AppLogEntry, AppLogField, TargetSession } from '../engine/surface.ts';
 import { CUT_MARKER, cutField, redactErrorParts } from '../engine/session-routes.ts';
 import { ConfigurationError, TestError } from '../internal/errors.ts';
 import { rejectUnknownOptions } from '../internal/options.ts';
 import type { AppError, LogEntry, LogStream } from '../types.ts';
+import { screenTriggerTimeout } from './operation-scope.ts';
 import { registerProviderKeys } from './secrecy.ts';
 import type { StepRecorder } from './steps.ts';
 
@@ -238,6 +240,8 @@ export class AppLogStore {
             throw new TestError('INVALID_ARGUMENT', `${api}.subscribe() options.signal must be an AbortSignal`);
           }
 
+          // A listener started by a screen trigger can resume after its command or test phase ends.
+          const notify = screenTriggerTimeout() === undefined ? listener : AsyncLocalStorage.bind(listener);
           let active = true;
           // Whether the replay has begun: an entry that arrives before it is in the replay, so not delivered live first.
           let replaying = false;
@@ -270,7 +274,7 @@ export class AppLogStore {
             // A test may set a provider key after the entry arrived, as before a step.
             registerProviderKeys(process.env);
             try {
-              const result: unknown = listener(kind.redact(kept.value, kept.cut));
+              const result: unknown = notify(kind.redact(kept.value, kept.cut));
               if (typeof result === 'object' && result !== null && 'then' in result) {
                 // Not awaited: a listener's promise that rejects must not reach the process as unhandled.
                 Promise.resolve(result).catch(() => undefined);

@@ -332,6 +332,41 @@ return new URL(await screen.url()).pathname;`);
     }
   });
 
+  it.each([
+    ['request', 'context.waitForRequest(onEvent, { timeout: 2_000 })', "fetch('/echo')"],
+    ['response', 'context.waitForResponse(onEvent.bind(null), { timeout: 2_000 })', "fetch('/echo')"],
+    ['log entry', 'app.logs.watch().subscribe(new Proxy(onEvent, {}))', "console.log('trigger')"],
+  ])('keeps a suspended %s callback with the screen trigger that started it', async (_event, listen, fire) => {
+    const failed = await runCode(`await screen.navigate('/');
+const resume = Promise.withResolvers();
+const finished = Promise.withResolvers();
+globalThis.finishEvent = () => { resume.resolve(); return finished.promise; };
+async function onEvent() {
+  console.log('callback entered');
+  await resume.promise;
+  try { await screen.navigate('/'); finished.resolve('navigated'); }
+  catch (error) { finished.resolve(error.code); }
+  return false;
+}
+await context.waitForScreen(async () => {
+  const pending = ${listen};
+  await screen.evaluate(async () => { await ${fire}; });
+  if (typeof pending === 'function') await new Promise(resolve => setTimeout(resolve, 2_000));
+  else await pending;
+}, { timeout: 600 });`);
+    try {
+      expect(failed.text).toContain('callback entered');
+      expect(failed.text).toContain('the trigger did not finish in time');
+      expect(failed.text).not.toContain('CLEANUP_TIMEOUT');
+      const next = await runCode("await screen.navigate('/echo');");
+      expect(next.isError, next.text).toBe(false);
+      const after = await runCode('return [await globalThis.finishEvent(), new URL(await screen.url()).pathname];');
+      expect(after.text).toMatch(/^Returned: \["CANCELLED","\/echo"\]\n/);
+    } finally {
+      await runCode("delete globalThis.finishEvent; await screen.navigate('/');");
+    }
+  });
+
   it('closes an unreturned tab when the command cancels an expired trigger during navigation', async () => {
     const count = async (): Promise<number> => {
       const result = await runCode('return (await context.screens()).length;');

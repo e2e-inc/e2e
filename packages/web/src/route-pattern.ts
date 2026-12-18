@@ -4,6 +4,7 @@
  * `url-glob.ts` reads the URL half of, and for the two waits a predicate.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { types } from 'node:util';
 import {
   rejectUnknownKeys,
@@ -35,15 +36,14 @@ export function toRoutePattern(api: string, pattern: unknown): NormalizedRoutePa
 }
 
 /**
- * Validates a `waitForResponse` or `waitForRequest` pattern: a predicate the
- * test wrote, returned as is for the wait to call with each candidate, or a
- * route pattern as `toRoutePattern` reads one.
+ * Validates a request or response pattern and binds a predicate to this wait.
+ * The browser delivers candidates from its connection, outside the caller's phase.
  */
 export function toWaitPattern<Predicate extends (candidate: never) => unknown>(
   api: string,
   pattern: string | RegExp | { readonly method: string; readonly url: string | RegExp } | Predicate,
 ): NormalizedRoutePattern | Predicate {
-  if (typeof pattern === 'function') return pattern;
+  if (typeof pattern === 'function') return AsyncLocalStorage.bind(pattern);
   return normalize(api, pattern, 'a string, RegExp, { method, url }, or a predicate function');
 }
 
