@@ -102,6 +102,35 @@ describe('unordered collection equality', () => {
     e2eExpect(new Set([{ rows: [1].values() }, { rows: [2].values() }])).toEqual(new Set([{ rows: [2].values() }, { rows: [1].values() }]));
   });
 
+  it('reads an iterator entry to its end once, own properties and a self-reference included, and refuses an endless one', () => {
+    let closed = 0;
+    const rows = function* (first: unknown): Generator<unknown> {
+      try {
+        yield first;
+        yield 2;
+      } finally {
+        closed += 1;
+      }
+    };
+    e2eExpect(new Set([rows(1)])).not.toEqual(new Set([rows(9)]));
+    vexpect(closed).toBe(2);
+    const tagged = (tag: string): object => Object.assign(rows(1), { tag });
+    e2eExpect(new Set([tagged('a')])).toEqual(new Set([tagged('a')]));
+    e2eExpect(new Set([tagged('a')])).not.toEqual(new Set([tagged('b')]));
+    const looped = (): object => {
+      const holder: { self?: object } = {};
+      holder.self = (function* () {
+        yield holder.self;
+      })();
+      return holder.self;
+    };
+    e2eExpect(new Set([looped()])).toEqual(new Set([looped()]));
+    const endless = function* (): Generator<number> {
+      for (;;) yield 1;
+    };
+    vexpect(thrownBy(() => e2eExpect(new Set([endless()])).toEqual(new Set([endless()]))).code).toBe('INVALID_ARGUMENT');
+  });
+
   it('can move an earlier match to accommodate a more specific expectation', () => {
     e2eExpect(new Set([{ id: 1 }, { id: 2 }])).toEqual(new Set([e2eExpect.any(Object), { id: 1 }]));
     e2eExpect(new Map([[{ id: 1 }, 'a'], [{ id: 1 }, 'b']]))

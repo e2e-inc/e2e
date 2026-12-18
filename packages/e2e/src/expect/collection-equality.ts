@@ -1,5 +1,6 @@
 import { types } from 'node:util';
 import type { Tester } from '@vitest/expect';
+import { TestError } from '@e2e-dev/core/lib/internal/errors';
 import { vitestExpect } from './vitest-expect.ts';
 
 /**
@@ -54,11 +55,8 @@ function isPrimitive(value: unknown): boolean {
   return value === null || (typeof value !== 'object' && typeof value !== 'function');
 }
 
-/** What a one-shot iterator has yielded so far, kept so a later comparison reads the same items. */
-interface Replay {
-  items: unknown[];
-  done: boolean;
-}
+/** Most items read from one iterator inside a collection: an endless generator fails the assertion instead of the process. */
+const MAX_ITERATOR_ITEMS = 1_000_000;
 
 /** An iterator that returns itself from `Symbol.iterator`, so iterating it twice yields nothing the second time. */
 function isOneShot(value: unknown): value is Iterator<unknown> & object {
@@ -71,32 +69,39 @@ function isOneShot(value: unknown): value is Iterator<unknown> & object {
 export function collectionEquality(actual: unknown, expected: unknown, testers: Tester[]): boolean | undefined {
   if (!types.isSet(actual) && !types.isMap(actual)) return undefined;
   const active = new Map<object, object>();
-  const replays = new WeakMap<object, Replay>();
-  /** Reads `source` as far as `index`, and returns what it yielded when it has an item there. */
-  function readTo(source: Iterator<unknown> & object, index: number): Replay | undefined {
-    let replay = replays.get(source);
-    if (replay === undefined) replays.set(source, (replay = { items: [], done: false }));
-    while (!replay.done && replay.items.length <= index) {
-      const next = source.next();
-      if (next.done === true) replay.done = true;
-      else replay.items.push(next.value);
+  const drained = new WeakMap<object, unknown[]>();
+  /** Everything `source` yields, read once: running it to its end also lets a generator's `finally` run. */
+  function itemsOf(source: Iterator<unknown> & object): unknown[] {
+    let items = drained.get(source);
+    if (items !== undefined) return items;
+    items = [];
+    drained.set(source, items);
+    for (const item of source as IterableIterator<unknown>) {
+      // Leaving the loop by a throw closes the iterator.
+      if (items.length === MAX_ITERATOR_ITEMS) {
+        throw new TestError('INVALID_ARGUMENT', `an iterator inside a Set or a Map yielded more than ${MAX_ITERATOR_ITEMS} items; compare an array of its items instead`);
+      }
+      items.push(item);
     }
-    return index < replay.items.length ? replay : undefined;
+    return items;
   }
   /**
    * Matching tries an entry against several candidates, and a plain comparison drains an iterator on the first try:
-   * later tries would then see it empty, failing equal collections or passing unequal ones.
+   * later tries would then see it empty, failing equal collections or passing unequal ones. So each is read into an
+   * array once, and the arrays compare in its place, with the own properties `toEqual` compares on an iterator.
    */
   function replayIterators(left: unknown, right: unknown, nested: Tester[]): boolean | undefined {
     if (!isOneShot(left) || !isOneShot(right)) return undefined;
     if (left === right) return true;
     if (left.constructor !== right.constructor) return false;
-    const { equals } = vitestExpect();
-    for (let index = 0; ; index += 1) {
-      const ours = readTo(left, index);
-      const theirs = readTo(right, index);
-      if (ours === undefined || theirs === undefined) return ours === theirs;
-      if (!equals(ours.items[index], theirs.items[index], nested)) return false;
+    // An iterator that yields itself comes back to the pair already being compared.
+    if (active.has(left)) return active.get(left) === right;
+    active.set(left, right);
+    try {
+      const { equals } = vitestExpect();
+      return equals(itemsOf(left), itemsOf(right), nested) && equals(Object.entries(left), Object.entries(right), nested);
+    } finally {
+      active.delete(left);
     }
   }
   function compare(left: unknown, right: unknown, nested: Tester[]): boolean | undefined {
