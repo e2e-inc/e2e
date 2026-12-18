@@ -318,8 +318,12 @@ export function translateEngineError(cause: unknown, suffix = ''): E2EError {
   const engineError = asEngineError(cause);
   if (engineError !== undefined) {
     switch (engineError.code) {
-      case 'NODE_STALE':
-        return new TestError('LOCATOR_NOT_FOUND', `${engineError.message}${suffix}`, { cause });
+      case 'NODE_STALE': {
+        // Unreadable mobile captures wrap ENGINE_FAILURE in retryable NODE_STALE so the wait can poll; keep that reason when it ends. Generic stale-node retries keep the stable headline, so Playwright and harness strings stay off it.
+        const fromUnreadableCapture = cause instanceof Error && asEngineError(cause.cause)?.code === 'ENGINE_FAILURE';
+        const headline = fromUnreadableCapture ? engineError.message : 'node became stale';
+        return new TestError('LOCATOR_NOT_FOUND', `${headline}${suffix}`, { cause });
+      }
       case 'FRAME_NOT_FOUND':
         return new TestError('LOCATOR_NOT_FOUND', `${engineError.message}${suffix}`, { cause });
       case 'FRAME_AMBIGUOUS':

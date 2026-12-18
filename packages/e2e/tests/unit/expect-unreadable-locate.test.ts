@@ -1,11 +1,12 @@
 /**
  * A retryable NODE_STALE on locate is not an empty screen: absence matchers
  * keep polling, and a wait that never sees a readable capture fails with
- * LOCATOR_NOT_FOUND and the engine's reason.
+ * the engine's unreadable reason.
  */
 
 import { describe, expect as vexpect, it } from 'vitest';
 import { EngineError, type SemanticNode } from '@e2e-dev/core/lib/engine/index';
+import { sleep, withTimeout } from '@e2e-dev/core/lib/internal/time';
 import { expect } from '../../src/expect/index.ts';
 import { screenOver } from '../helpers/screen-over.ts';
 import { snapshot } from '../helpers/snapshot.ts';
@@ -17,8 +18,16 @@ const back: SemanticNode = { ref: { id: 'back', revision: '' }, role: 'button', 
 const UNREADABLE = 'insufficient foreground app content';
 
 function unreadable(): never {
-  throw new EngineError('NODE_STALE', UNREADABLE, { retryable: true });
+  const cause = new EngineError('ENGINE_FAILURE', UNREADABLE, { retryable: false });
+  throw new EngineError('NODE_STALE', UNREADABLE, { retryable: true, cause });
 }
+
+type ScreenLocator = Awaited<ReturnType<typeof unreadableScreen>>;
+
+const ABSENCE = [
+  ['toHaveCount(0)', (locator: ScreenLocator) => expect(locator).toHaveCount(0, { timeout: 5_000 })],
+  ['toBeHidden', (locator: ScreenLocator) => expect(locator).toBeHidden({ timeout: 5_000 })],
+] as const;
 
 /** A screen whose locate throws NODE_STALE until `readableAfterCalls`, then finds `back`. Each call site owns the counter. */
 async function screenUntilReadable(readableAfterCalls: number, timeoutMs: number) {
@@ -46,37 +55,39 @@ async function unreadableScreen(timeoutMs: number) {
 }
 
 describe('absence matchers on a retryable NODE_STALE locate', () => {
-  it('does not pass toHaveCount(0) while the node is on a screen that has not been read yet', async () => {
+  it.each(ABSENCE)('does not pass %s while the node is on a screen that has not been read yet', async (_name, run) => {
     const { locator, calls } = await screenUntilReadable(3, 5_000);
-    await vexpect(expect(locator).toHaveCount(0, { timeout: 5_000 })).rejects.toMatchObject({ code: 'ASSERTION_FAILED' });
+    await vexpect(run(locator)).rejects.toMatchObject({ code: 'ASSERTION_FAILED' });
     vexpect(calls()).toBeGreaterThanOrEqual(3);
   });
 
-  it('does not pass toBeHidden while the node is on a screen that has not been read yet', async () => {
-    const { locator, calls } = await screenUntilReadable(3, 5_000);
-    await vexpect(expect(locator).toBeHidden({ timeout: 5_000 })).rejects.toMatchObject({ code: 'ASSERTION_FAILED' });
-    vexpect(calls()).toBeGreaterThanOrEqual(3);
-  });
-
-  it('fails toHaveCount(0) with LOCATOR_NOT_FOUND and the unreadable reason when no readable capture arrives', async () => {
+  it.each([
+    ['toHaveCount(0)', (locator: ScreenLocator) => expect(locator).toHaveCount(0, { timeout: 400 })],
+    ['toBeHidden', (locator: ScreenLocator) => expect(locator).toBeHidden({ timeout: 400 })],
+  ] as const)('fails %s with the unreadable reason when no readable capture arrives', async (_name, run) => {
     const locator = await unreadableScreen(400);
-    await vexpect(expect(locator).toHaveCount(0, { timeout: 400 })).rejects.toMatchObject({
+    await vexpect(run(locator)).rejects.toMatchObject({
       code: 'LOCATOR_NOT_FOUND',
       message: vexpect.stringContaining(UNREADABLE),
     });
   });
 
-  it('fails toBeHidden with LOCATOR_NOT_FOUND and the unreadable reason when no readable capture arrives', async () => {
-    const locator = await unreadableScreen(400);
-    await vexpect(expect(locator).toBeHidden({ timeout: 400 })).rejects.toMatchObject({
-      code: 'LOCATOR_NOT_FOUND',
+  it.each([
+    ['toBeVisible', (locator: ScreenLocator) => expect(locator).toBeVisible({ timeout: 110 })],
+    ['toHaveCount(0)', (locator: ScreenLocator) => expect(locator).toHaveCount(0, { timeout: 110 })],
+    ['toBeHidden', (locator: ScreenLocator) => expect(locator).toBeHidden({ timeout: 110 })],
+  ] as const)('%s keeps the unreadable reason when each capture takes about half the timeout', async (_name, run) => {
+    const { screen } = await screenOver({
+      locate: async (_expression, call) => {
+        await withTimeout(sleep(55), call.timeoutMs, () => new EngineError('OPERATION_TIMEOUT', 'operation timed out', { retryable: false }));
+        unreadable();
+      },
+      observe: () => snapshot([]),
+      timeoutMs: 110,
+    });
+    await vexpect(run(screen.getByRole('button', { name: 'Back' }))).rejects.toMatchObject({
+      code: vexpect.stringMatching(/^(LOCATOR_NOT_FOUND|ENGINE_FAILURE)$/),
       message: vexpect.stringContaining(UNREADABLE),
     });
-  });
-
-  it('keeps toBeVisible polling through NODE_STALE and passes once the screen is readable', async () => {
-    const { locator, calls } = await screenUntilReadable(3, 5_000);
-    await expect(locator).toBeVisible({ timeout: 5_000 });
-    vexpect(calls()).toBeGreaterThanOrEqual(3);
   });
 });

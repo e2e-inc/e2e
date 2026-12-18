@@ -923,8 +923,9 @@ config or export `ANDROID_HOME` and restart the agent-device daemon.
 **Android reports insufficient foreground content / iOS reports the app
 isn't running.** This usually means the app is still cold-starting. Locators
 and `expect()` wait for a readable screen. If the timeout ends still
-unreadable, the wait fails with `LOCATOR_NOT_FOUND` and the unreadable
-reason, including on an app that crashed before rendering. Prefer
+unreadable, the wait fails with the unreadable reason (`LOCATOR_NOT_FOUND`,
+or `ENGINE_FAILURE` when a single capture outlasts the timeout), including
+on an app that crashed before rendering. Prefer
 `expect(...).toBeVisible()` after launch so a cold start can finish.
 
 **Device timeouts.** If a simulator boot, launch, or action times out, e2e

@@ -581,7 +581,11 @@ describe('translateLocatorError mapping table', () => {
     expect(translateLocatorError('string failure').message).toContain('string failure');
 
     const withLocator = translateLocatorError(new EngineError('NODE_STALE', 'stale', { retryable: false }), EXPRESSION);
-    expect(withLocator.message).toMatch(/stale.*: getByRole\("button"\)$/);
+    expect(withLocator.message).toBe('node became stale: getByRole("button")');
+    const unreadable = new EngineError('ENGINE_FAILURE', 'insufficient foreground app content', { retryable: false });
+    expect(
+      translateLocatorError(new EngineError('NODE_STALE', unreadable.message, { retryable: true, cause: unreadable }), EXPRESSION).message,
+    ).toBe('insufficient foreground app content: getByRole("button")');
   });
 });
 

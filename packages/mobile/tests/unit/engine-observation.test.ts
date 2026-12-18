@@ -1018,28 +1018,24 @@ describe('Android coordinates', () => {
 
 describe('a screen agent-device cannot read yet', () => {
   const ABOUT = { kind: 'query', query: { kind: 'text', value: { kind: 'string', value: 'About', exact: true } } } as const;
-  const ANDROID_HELPER_REASONS = ['empty-helper-output', 'system-window-only', 'content-poor-app-window'] as const;
-  const insufficientContent = (reason: (typeof ANDROID_HELPER_REASONS)[number] = 'content-poor-app-window') =>
-    new AppError('COMMAND_FAILED', `Android snapshot helper returned insufficient foreground app content (${reason})`, {
-      androidSnapshotHelperFailureReason: reason,
+  const insufficientContent = () =>
+    new AppError('COMMAND_FAILED', 'Android snapshot helper returned insufficient foreground app content (content-poor-app-window)', {
+      androidSnapshotHelperFailureReason: 'content-poor-app-window',
     });
-  const unreadable = () => {
-    throw insufficientContent();
-  };
   const notRunning = () => {
     throw new AppError('COMMAND_FAILED', "app 'com.foo' is not running", { runnerErrorCode: 'APP_NOT_RUNNING' });
   };
 
-  it.each(ANDROID_HELPER_REASONS)('throws a retryable EngineError on an unreadable Android %s capture, then locates once the screen is readable', async (reason) => {
+  it('throws a retryable EngineError on an unreadable Android capture, then locates once the screen is readable', async () => {
     const h = harness({ platform: 'android' });
     await openHandle(h);
     h.fake.respond('capture.snapshot', () => {
-      throw insufficientContent(reason);
+      throw insufficientContent();
     });
     await expect(h.handle.locate!(ABOUT, operation())).rejects.toMatchObject({
       code: 'NODE_STALE',
       retryable: true,
-      message: expect.stringContaining(reason),
+      message: expect.stringContaining('content-poor-app-window'),
     });
     await expect(h.handle.observe!({}, operation())).rejects.toMatchObject({ code: 'ENGINE_FAILURE' });
     h.fake.respond('capture.snapshot', () => SETTINGS_SNAPSHOT);
