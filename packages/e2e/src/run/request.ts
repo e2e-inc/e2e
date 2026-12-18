@@ -170,6 +170,7 @@ async function exchange(
   lifetime: AbortSignal,
   caller: AbortSignal | undefined,
 ): Promise<Response> {
+  const upload = init.body instanceof GuardedUpload ? init.body : undefined;
   const untilHeaders = new AbortController();
   const cancel = (): void => untilHeaders.abort(scoped.reason);
   scoped.addEventListener('abort', cancel, { once: true });
@@ -186,13 +187,14 @@ async function exchange(
     if (init.redirect === 'error' && !init.integrity) sent.redirect = 'manual';
     response = await fetch(url, sent);
   } catch (cause) {
+    upload?.stop();
     if (scoped.aborted) throw cause;
     if (caller?.aborted === true) {
       throw withCallerCause(new RequestFailure('aborted', `${label} was aborted by its signal`), caller.reason);
     }
-    if (init.body instanceof GuardedUpload && init.body.failure !== undefined) {
+    if (upload?.failure !== undefined) {
       const error = new RequestFailure('network', `${label} failed during a streamed upload`);
-      throw withCallerCause(error, init.body.failure.cause);
+      throw withCallerCause(error, upload.failure.cause);
     }
     // Undici gives this failure no code. Only the integrity path uses native redirect rejection.
     if (init.redirect === 'error' && init.integrity && cause instanceof TypeError &&
@@ -204,6 +206,7 @@ async function exchange(
     scoped.removeEventListener('abort', cancel);
   }
   if (init.redirect === 'error' && REDIRECT_STATUSES.has(response.status)) {
+    upload?.stop();
     // No caller can read this body. A cancellation failure must not replace the redirect.
     void response.body?.cancel().catch(() => undefined);
     throw new RequestFailure('redirect', `${label} refused a redirect (HTTP ${response.status})`);
@@ -499,6 +502,7 @@ type SentBody = string | FormData | Blob | Uint8Array<ArrayBuffer> | UploadStrea
  */
 class GuardedUpload {
   readonly #source: UploadStream;
+  #stopped = false;
   failure?: Error;
 
   constructor(body: UploadStream) {
@@ -506,10 +510,16 @@ class GuardedUpload {
     this.#source = body instanceof Readable ? Readable.toWeb(body, { strategy: { highWaterMark: 0 } }) : body;
   }
 
+  /** Fetch can keep pulling the request body after the call has failed. */
+  stop(): void {
+    this.#stopped = true;
+  }
+
   /** Check chunks here because Fetch can quote an invalid value in an error. */
   async *[Symbol.asyncIterator]() {
     try {
       for await (const chunk of this.#source) {
+        if (this.#stopped) return;
         if (typeof chunk !== 'string' && !isUint8Array(chunk)) {
           throw new TypeError('upload chunks must be strings or Uint8Arrays');
         }

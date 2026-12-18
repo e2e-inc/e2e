@@ -40,6 +40,10 @@ async function startApi(): Promise<{ url: string; redirects: string[]; close(): 
       else response.end('redirecting');
       return;
     }
+    if (pathname === '/early') {
+      request.once('data', () => response.writeHead(302, { location: '/ok' }).end());
+      return;
+    }
     if (pathname === '/redirect') {
       response.writeHead(Number(searchParams.get('status') ?? 302), { location: '/ok' });
       response.end('redirecting');
@@ -164,6 +168,37 @@ test('classifies each failure', async ({ request }) => {
   show('own-timeout-with-signal', ownFailure);
 });
 
+for (const kind of ['redirect', 'aborted', 'timeout']) {
+  test('stops the upload on ' + kind, async ({ request }) => {
+    const controller = new AbortController();
+    const resume = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    let drained = false;
+    async function* upload() {
+      try {
+        yield 'first';
+        if (kind === 'aborted') controller.abort();
+        await resume.promise;
+        yield 'pending';
+        drained = true;
+        yield 'last';
+      } finally {
+        closed.resolve();
+      }
+    }
+    const error = await failure(request.post(kind === 'redirect' ? '/early' : '/hang', {
+      body: upload(), duplex: 'half', redirect: 'error', signal: controller.signal,
+      timeout: kind === 'timeout' ? 300 : 2_000,
+    }));
+    resume.resolve();
+    expect(error.kind).toBe(kind);
+    if (kind === 'redirect') expect(error.message).toContain('HTTP 302');
+    await closed.promise;
+    expect(drained).toBe(false);
+    log('stopped ' + kind);
+  });
+}
+
 test('a read aborted after headers', async ({ request }) => {
   const controller = new AbortController();
   const response = await request.get('/stall-body', { signal: controller.signal });
@@ -280,7 +315,7 @@ afterAll(async () => {
 
 it('tells each failure apart without reading its message, and hands a caller abort its exact reason', () => {
   expect(api.redirects).toEqual(['/integrity/redirect', '/integrity/stall', '/integrity/upload']);
-  expect(lines.filter((line) => !line.startsWith('marker '))).toEqual([
+  expect(lines.filter((line) => !line.startsWith('marker ') && !line.startsWith('stopped '))).toEqual([
     'network code=ACTION_FAILED kind=network cause=TypeError',
     'redirect code=ACTION_FAILED kind=redirect cause=none',
     'redirect-301 code=ACTION_FAILED kind=redirect cause=none',
@@ -303,6 +338,10 @@ it('tells each failure apart without reading its message, and hands a caller abo
     'aborted-timeout-signal code=ACTION_FAILED kind=aborted cause=TimeoutError same=true',
     'own-timeout-with-signal code=ACTION_FAILED kind=timeout cause=none',
   ]);
+});
+
+it.each(['redirect', 'aborted', 'timeout'])('closes a streamed upload after %s without draining it', (kind) => {
+  expect(lines.filter((line) => line.startsWith('stopped '))).toContain('stopped ' + kind);
 });
 
 it('reports an uncaught abort by the call alone', () => {
