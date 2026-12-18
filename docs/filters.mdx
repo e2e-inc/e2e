@@ -196,8 +196,9 @@ Have your CI job write the test files the pull request affects to
 { "include": ["tests/login.e2e.ts", "tests/checkout.e2e.ts"] }
 ```
 
-Preview and run the selection. This step needs no git history or decision
-model.
+Preview and run the selection without git history or a decision model.
+CI skips the `.only` check in excluded files. To check the whole suite
+first, run `e2e list` without file arguments or `--selection`.
 
 <CodeGroup>
 ```bash npm

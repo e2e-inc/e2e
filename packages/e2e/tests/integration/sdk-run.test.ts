@@ -72,6 +72,10 @@ test('home', async ({ screen }) => {
       ['orders', 'filtered'],
     ]);
     expect(pairs.find((pair) => pair.title === 'login')?.reason).toContain('selection.include');
+    const ci = { ...options, files: [], env: { CI: '1' } };
+    const listed = await list(ci);
+    expect(listed.pairs.filter((pair) => pair.disposition === 'run').map((pair) => pair.title)).toEqual(['cart', 'orders']);
+    await expect(list({ ...ci, selection: { include: ['tests/login.e2e.ts'] } })).rejects.toMatchObject({ code: 'ONLY_IN_CI' });
     const { exitCode, report } = await run(options);
     expect(exitCode).toBe(0);
     expect(report.run.results.filter((result) => result.attempts.length > 0).map((result) => result.file)).toEqual(['tests/cart.e2e.ts']);
