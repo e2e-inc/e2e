@@ -610,19 +610,34 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const textOf = (el: Element): string => {
     if (!(el instanceof HTMLElement)) return el.textContent ?? '';
     if (!holdsOpenShadow(el)) return el.innerText;
-    const own = styleOf(el);
-    const transform = own?.textTransform;
+    /**
+     * Whether the flat tree from `from` up to `el` leaves what `from` holds
+     * out of the rendering, as innerText does: an element not displayed, one
+     * that skips its contents, or a folded `<details>` past its summary.
+     * `child` is the element under `from` on the way, none for text.
+     */
+    const unrendered = (from: Element, child: Element | null): boolean => {
+      for (let at: Element | null = from, below = child; at !== null; below = at, at = flatParentOf(at)) {
+        const style = styleOf(at);
+        if (at !== el && (style === undefined || style.display === 'none')) return true;
+        if (skipsContents(at, style)) return true;
+        if (localOf(at) === 'details' && isHtml(at) && foldsBody(at) && firstSummaryOf(at) !== below) return true;
+        if (at === el) return false;
+      }
+      return false;
+    };
     let text = '';
     const read = (node: Node): void => {
-      // A light child renders where its slot is: nowhere without one, or under an element the root does not display.
+      // A light child renders where its slot is, and nowhere without one.
       const slot = node.parentNode === el && el.shadowRoot !== null ? (node as Element | Text).assignedSlot : undefined;
       if (slot === null) return;
-      for (let at: Element | null = slot ?? null; at !== null; at = at.assignedSlot ?? at.parentElement) {
-        if (styleOf(at)?.display === 'none') return;
-      }
       if (node.nodeType === 3) {
-        if (own?.visibility !== 'visible') return;
+        // Text takes its style from its parent in the flat tree: the slot, whose style the shadow tree sets.
+        const parent = slot ?? el;
+        const style = styleOf(parent);
+        if (style?.visibility !== 'visible' || unrendered(parent, null)) return;
         const data = (node as Text).data;
+        const transform = style.textTransform;
         if (transform === 'uppercase') text += data.toUpperCase();
         else if (transform === 'lowercase') text += data.toLowerCase();
         else if (transform === 'capitalize') text += data.replace(/(^|[^\p{L}\p{N}'])(\p{L})/gu, (_all, before: string, letter: string) => before + letter.toUpperCase());
@@ -633,7 +648,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       if (!(node instanceof HTMLElement) || (node instanceof HTMLSlotElement && node.assignedNodes().length > 0)) return;
       const style = styleOf(node);
       // innerText answers with the text content of an element that is not rendered: a shadow root's style sheet.
-      if (style === undefined || style.display === 'none') return;
+      if (style === undefined || style.display === 'none' || unrendered(flatParentOf(node) ?? el, node)) return;
       if (localOf(node) === 'br') text += '\n';
       else text += isInlineLevel(style) ? textOf(node) : `\n${textOf(node)}\n`;
     };

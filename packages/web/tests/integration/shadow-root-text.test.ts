@@ -20,8 +20,13 @@ const PAGE = `
   <closed-total data-testid="closed"></closed-total>
   <button data-testid="save" style="text-transform: uppercase">Save<br>all <x-icon></x-icon></button>
   <drop-down data-testid="menu"><div>Delete item</div></drop-down>
+  <details data-testid="folded"><summary>More</summary><p>Folded <x-icon></x-icon></p></details>
+  <div data-testid="skipped" style="content-visibility: hidden">Skipped <x-icon></x-icon></div>
+  <fwd-outer data-testid="forwarded">Forwarded</fwd-outer>
+  <up-case data-testid="cased">shout</up-case>
+  <veil-box data-testid="veiled">Veiled</veil-box>
   <script>
-    const attach = (tag, html, mode = 'open') => document.querySelector(tag).attachShadow({ mode }).innerHTML = html;
+    const attach = (tag, html, mode = 'open') => document.querySelectorAll(tag).forEach((host) => { host.attachShadow({ mode }).innerHTML = html; });
     attach('cart-total', '<style>p { margin: 0 }</style><p>Total: <b>$5.00</b></p><p style="display:none">Hidden</p>');
     attach('shipping-cost', '<b>$4.00</b>');
     attach('card-frame', '<i>Before </i><slot>Fallback</slot><i> after</i>');
@@ -29,6 +34,10 @@ const PAGE = `
     attach('closed-total', '<p>Closed total</p>', 'closed');
     attach('x-icon', '<svg width="8" height="8"></svg>');
     attach('drop-down', '<b>Menu</b><div style="display:none"><slot></slot></div>');
+    attach('fwd-outer', '<div style="display:none"><fwd-inner><slot></slot></fwd-inner></div>');
+    document.querySelector('fwd-outer').shadowRoot.querySelector('fwd-inner').attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
+    attach('up-case', '<b style="text-transform: uppercase"><slot></slot></b>');
+    attach('veil-box', '<span style="visibility: hidden"><slot></slot></span>');
   </script>
 `;
 
@@ -76,6 +85,14 @@ describe('text an open shadow root renders', () => {
   it('keeps reading an element around a host as innerText does: its case, its line breaks, and no slot the root hides', async () => {
     expect(await texts(byTestId('save'))).toEqual(['SAVE ALL']);
     expect(await texts(byTestId('menu'))).toEqual(['Menu']);
+  });
+
+  it('leaves out what innerText leaves out around a host: a folded details body, skipped content, and text a slot hides or restyles', async () => {
+    expect(await texts(byTestId('folded'))).toEqual(['More']);
+    expect(await texts(byTestId('skipped'))).toEqual(['']);
+    expect(await texts(byTestId('forwarded'))).toEqual(['']);
+    expect(await texts(byTestId('cased'))).toEqual(['SHOUT']);
+    expect(await texts(byTestId('veiled'))).toEqual(['']);
   });
 
   it('agrees with filter({ hasText }) on an open root and on a closed one', async () => {
