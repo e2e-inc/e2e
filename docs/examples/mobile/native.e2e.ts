@@ -7,6 +7,7 @@ type NativeCheck = (title: string, script: string, ...args: string[]) => Promise
 const test = base.extend<{ native: NativeCheck }>({
   native: async ({}, use) => {
     const controller = new AbortController();
+    let closed: Promise<void> | undefined;
     const { PATH, HOME, ANDROID_HOME, JAVA_HOME, DEVELOPER_DIR } = process.env;
     try {
       await use((title, script, ...args) =>
@@ -17,12 +18,17 @@ const test = base.extend<{ native: NativeCheck }>({
             stdio: 'ignore',
             signal: controller.signal,
           });
+          // Aborting rejects once() before the script finishes cleaning up.
+          closed = new Promise<void>((resolve) => {
+            child.once('close', () => resolve());
+          });
           const [code, signal] = await once(child, 'close');
           if (code !== 0) throw new Error(`${script} failed (${signal ?? code})`);
         }),
       );
     } finally {
       controller.abort();
+      await closed;
     }
   },
 });

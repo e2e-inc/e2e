@@ -965,8 +965,9 @@ standard output and standard error, so have each script save its logs and
 attachments to files in the native job.
 
 Each script must exit with a nonzero status when a check fails. During
-teardown, the fixture requests cancellation. Each script must stop its own
-child processes and release any devices.
+teardown, the fixture requests cancellation and waits for the script to
+exit. Set [`cleanupTimeout`](/reference/config#cleanuptimeout) long enough
+for the script to stop its child processes and release any devices.
 
 ```ts title="native.e2e.ts"
 import { spawn } from 'node:child_process';
@@ -978,6 +979,7 @@ type NativeCheck = (title: string, script: string, ...args: string[]) => Promise
 const test = base.extend<{ native: NativeCheck }>({
   native: async ({}, use) => {
     const controller = new AbortController();
+    let closed: Promise<void> | undefined;
     const { PATH, HOME, ANDROID_HOME, JAVA_HOME, DEVELOPER_DIR } = process.env;
     try {
       await use((title, script, ...args) =>
@@ -988,12 +990,17 @@ const test = base.extend<{ native: NativeCheck }>({
             stdio: 'ignore',
             signal: controller.signal,
           });
+          // Aborting rejects once() before the script finishes cleaning up.
+          closed = new Promise<void>((resolve) => {
+            child.once('close', () => resolve());
+          });
           const [code, signal] = await once(child, 'close');
           if (code !== 0) throw new Error(`${script} failed (${signal ?? code})`);
         }),
       );
     } finally {
       controller.abort();
+      await closed;
     }
   },
 });
