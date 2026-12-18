@@ -758,12 +758,16 @@ describe('HTML-AAM implicit roles in Chromium role queries', () => {
     ).rejects.toMatchObject({ code: 'ENGINE_FAILURE', message: expect.stringContaining('at most 50000 candidates') });
   });
 
-  it('locates a form whose named control shadows getRootNode()', async () => {
+  it('locates a slotted form whose controls shadow DOM methods', async () => {
     const tab = await testPage(handle);
     await tab.setContent(`
-      <form aria-label="Search" data-testid="search-form">
-        <input name="getRootNode" value="shadow">
-      </form>
+      <div id="host">
+        <form aria-label="Search" data-testid="search-form">
+          <input name="getRootNode" value="shadow">
+          <input name="getAttributeNS">
+        </form>
+      </div>
+      <script>document.getElementById('host').attachShadow({ mode: 'closed' }).innerHTML = '<slot></slot>';</script>
     `);
     const found = await handle.locate(byRole('form', 'Search'), op);
     expect(found.map((node) => node.testId)).toEqual(['search-form']);
