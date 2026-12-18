@@ -140,6 +140,8 @@ screen.getByText('Welcome back', { exact: false });
 
 デバイスやデスクトップアプリでは、`getByText` はノードのアクセシブルな名前ではなく、ノードが表示するテキストに一致します。アプリが別のアクセシブルな名前を付けたテキスト（`Words` という名前の `5` や、content description を持つ Android のテキスト）は、`getByText('5')` と `getByLabel('Words')` に応答し、`getByText('Words')` には一致しません。アイコンボタンなどテキストを表示しないノードだけが、アクセシブルな名前で一致します。ブラウザでは、`getByText` はテキストコンテンツだけを読み取ります。
 
+Chromium では、`getByText` と `filter({ hasText })` は `<br>` を空白として扱います。`getByText('Line one line two')` は `<p>Line one<br>line two</p>` を見つけます。これは `textContent()` がその要素から読み取るテキストです。Playwright はここで `Line oneline two` にしか一致しないため、これは意図的な違いです。Firefox と WebKit では、引き続き Playwright と同じように一致します。
+
 テキストフィールドが表示する内容はプラットフォームによって異なります。
 
 | プラットフォーム | `getByText` がフィールドを見つける基準 |

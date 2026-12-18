@@ -2490,7 +2490,8 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
           }
           for (let child = root.firstChild; child !== null; child = child.nextSibling) {
             if (child.nodeType === 3) full += child.nodeValue ?? '';
-            else if (child.nodeType === 1) full += domTextOf(child);
+            // A line break separates words, as the text a locator reads has it; Playwright's DOM text joins them.
+            else if (child.nodeType === 1) full += nodeNameOf(child) === 'BR' ? '\n' : domTextOf(child);
           }
           if (root.nodeType === 1 && (root as Element).shadowRoot !== null) full += domTextOf((root as Element).shadowRoot!);
           textCache.set(root, full);

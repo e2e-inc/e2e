@@ -244,6 +244,12 @@ named `Words`, or an Android text with a content description) answers
 node that shows no text, such as an icon button, matches by its accessible
 name. In a browser `getByText` reads text content only.
 
+On Chromium a `<br>` counts as whitespace, in `getByText` and in
+`filter({ hasText })`: `getByText('Line one line two')` finds
+`<p>Line one<br>line two</p>`, the text `textContent()` reads from it. This is
+a deliberate difference from Playwright, which only matches
+`Line oneline two` there. Firefox and WebKit still match as Playwright does.
+
 What a text field shows depends on the platform:
 
 | Platform | `getByText` finds a field by |

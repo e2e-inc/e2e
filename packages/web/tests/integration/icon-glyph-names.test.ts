@@ -27,6 +27,7 @@ const PAGE = `
   <button>Log<i class="glyph"></i>out</button>
   <label class="next">Email <input></label>
   <label><i class="glyph"></i> Phone <input></label>
+  <p data-testid="lines">Line one<br>line two</p>
   <h2 data-testid="don't">Don't "quote" a &gt;&gt; b</h2>
 `;
 
@@ -116,6 +117,20 @@ describe('names with CSS generated content', () => {
     expect(await names(first(unicode('text', quoted)))).toEqual([quoted]);
     expect(await names(first(unicode('text', `[']t "quote" a >>`, 'v')))).toEqual([quoted]);
     expect(await names(first(unicode('testId', "^don't$")))).toEqual([quoted]);
+  });
+
+  it('finds text across a line break by the words its text reads, in a text query and in a text filter', async () => {
+    const text = (value: string): LocatorExpression => ({ kind: 'query', query: { kind: 'text', value: { kind: 'string', value, exact: true } } });
+    const lines = (value: string): LocatorExpression => ({
+      kind: 'filter',
+      source: { kind: 'query', query: { kind: 'testId', value: { kind: 'string', value: 'lines', exact: true } } },
+      hasText: { kind: 'string', value, exact: false },
+    });
+    const texts = (expression: LocatorExpression) => handle.locate(expression, op).then((nodes) => nodes.map((node) => node.text?.replace(/\s+/g, ' ')));
+    expect(await texts(text('Line one line two'))).toEqual(['Line one line two']);
+    expect(await texts(lines('one line'))).toEqual(['Line one line two']);
+    expect(await texts(text('Line oneline two'))).toEqual([]);
+    expect(await texts(lines('oneline'))).toEqual([]);
   });
 
   it('keeps generated content out of label text, as getByLabel reads it, and drops a glyph from it', async () => {

@@ -140,6 +140,8 @@ screen.getByText('Welcome back', { exact: false });
 
 在设备或桌面端应用中，`getByText` 匹配节点显示的文本，而不是其无障碍名称。应用为其设置了另一个无障碍名称的文本（例如显示为 `5` 而命名为 `Words`，或带有 content description 的 Android 文本）会响应 `getByText('5')` 和 `getByLabel('Words')`，绝不会响应 `getByText('Words')`。只有不显示任何文本的节点（例如图标按钮）才会按无障碍名称匹配。在浏览器中，`getByText` 仅读取文本内容。
 
+在 Chromium 上，`getByText` 和 `filter({ hasText })` 会把 `<br>` 视为空白：`getByText('Line one line two')` 能找到 `<p>Line one<br>line two</p>`，也就是 `textContent()` 从该元素读取的文本。这是与 Playwright 的有意差异，Playwright 在这里只匹配 `Line oneline two`。Firefox 和 WebKit 仍按 Playwright 的方式匹配。
+
 文本字段显示的内容取决于平台：
 
 | 平台 | `getByText` 查找字段的依据 |
