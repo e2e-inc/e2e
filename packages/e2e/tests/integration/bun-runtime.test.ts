@@ -21,6 +21,7 @@ import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { unsupportedRuntimeMessage } from '../../src/internal/runtime.ts';
 import { useServers } from '../helpers/recording-server.ts';
+import { contentsUnder } from '../helpers/run-project.ts';
 import { createTypeScriptProject, FILES, LOCAL_ENGINE, PACKAGE_ROOT, writeFiles } from '../helpers/typescript-project.ts';
 
 const CLI = path.join(PACKAGE_ROOT, 'dist', 'cli', 'bin.js');
@@ -164,6 +165,31 @@ test('a redirect keeps the text body type and drops only the URL fragment', asyn
     const { code, stdout, stderr } = await runBun([CLI, 'run', '--no-cache', 'tests/request.e2e.ts', '--workers', '1']);
     expect(code, stdout + stderr).toBe(0);
     expect(stdout).toContain('2 passed');
+  });
+
+  it('classifies refused redirects and aborts and keeps the abort reason out of assertion failures', async () => {
+    const server = await serve((_, response) => { response.writeHead(302, { location: '/next' }).end(); });
+    const file = `import assert from 'node:assert/strict';
+import { expect, test } from 'e2e';
+
+test('request failures', async ({ request }) => {
+  const url = '${server.url}';
+  await assert.rejects(request.get(url, { redirect: 'error' }), { kind: 'redirect' });
+  const reason = new Error(process.env.ABORT_MARKER);
+  const error = await request.get(url, { signal: AbortSignal.abort(reason) }).catch((caught) => caught);
+  expect(error.kind).toBe('aborted');
+  expect(error.cause).toBe(reason);
+  expect(() => { throw new Error('different'); }).toThrow(error);
+});
+`;
+    createTypeScriptProject(dir, { type: 'module' }, { ...BUN_FILES, 'tests/failures.e2e.ts': file });
+    const marker = crypto.randomUUID();
+    const { code, stdout, stderr } = await runBun([CLI, 'run', '--no-cache', 'tests/failures.e2e.ts'], { ABORT_MARKER: marker });
+    expect(code).toBe(1);
+    const reports = contentsUnder(path.join(dir, '.e2e'));
+    expect(reports.find(([name]) => name.endsWith('report.json'))?.[1]).toContain('was aborted by its signal');
+    expect((stdout + stderr).includes(marker)).toBe(false);
+    expect(reports.filter(([, text]) => text.includes(marker)).map(([name]) => name)).toEqual([]);
   });
 
   it('sends streams and refuses methods or options Bun would silently change', async () => {
