@@ -19,10 +19,9 @@ const MERGEABLE_WAIT_MS = 10_000;
 const dryRun = process.argv.includes('--dry-run');
 
 interface CheckSuiteNode {
-  databaseId: number;
   status: string;
   conclusion: string | null;
-  app: { name: string } | null;
+  checkRuns: { nodes: { databaseId: number; name: string; status: string; conclusion: string | null }[] };
   workflowRun: { databaseId: number; workflow: { name: string } } | null;
 }
 
@@ -73,8 +72,8 @@ async function labeled(): Promise<LabeledPullRequest[]> {
                   commit {
                     checkSuites(first: 100) {
                       nodes {
-                        databaseId status conclusion
-                        app { name }
+                        status conclusion
+                        checkRuns(first: 20) { nodes { databaseId name status conclusion } }
                         workflowRun { databaseId workflow { name } }
                       }
                     }
@@ -106,13 +105,13 @@ async function labeled(): Promise<LabeledPullRequest[]> {
             status: suite.status,
             conclusion: suite.conclusion,
           });
-        } else if (suite.app !== null && suite.status === 'COMPLETED' && suite.conclusion !== null) {
-          runs.push({
-            workflow: suite.app.name,
-            id: suite.databaseId,
-            status: suite.status,
-            conclusion: suite.conclusion,
-          });
+        } else {
+          // A third-party app's suite is named by its check runs, never by
+          // `app`: an app owned by an organization with an IP allow list
+          // fails the whole query from an Actions runner.
+          for (const run of suite.checkRuns.nodes) {
+            runs.push({ workflow: run.name, id: run.databaseId, status: run.status, conclusion: run.conclusion });
+          }
         }
       }
       const statuses: HeadStatus[] = [];
