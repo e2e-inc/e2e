@@ -1,6 +1,6 @@
 ---
 name: pr-review
-description: Review an e2e-inc/e2e pull request and post the review - decide whether the change is wanted, check it for scope creep, read it against the code around it, check what CI cannot, post each finding as a short inline comment on its line, then post a COMMENT review with a ship verdict and a merge-risk label (never GitHub APPROVE or REQUEST_CHANGES). Use for the automated review of open PRs, or when asked to review a PR.
+description: Review an e2e-inc/e2e pull request and post the review - decide whether the change is wanted, check it for scope creep, read it against the code around it, check what CI cannot, post each finding as a short inline comment on its line, then update the single summary comment with a ship verdict and merge-risk/approval labels (never GitHub APPROVE or REQUEST_CHANGES). Use for the automated review of open PRs, or when asked to review a PR.
 metadata:
   internal: true
 ---
@@ -56,17 +56,14 @@ Keep every inline comment direct and human - **at most 3 short sentences** (what
 
 ## 6. Post the review
 
-One review per head commit (plus one when the author replies without pushing):
+Update **one** summary comment on the PR per head commit (plus when the author replies without pushing), instead of posting a new summary each time:
 
-```bash
-gh api repos/e2e-inc/e2e/pulls/<number>/reviews --input review.json
-```
-
-- **Always post `"event": "COMMENT"`** (never `APPROVE` or `REQUEST_CHANGES`). Dismiss any legacy open `CHANGES_REQUESTED` review of yours via `PUT .../reviews/<id>/dismissals`.
-- Put in-diff findings in `comments[]` only; put out-of-diff code/test/doc breakages in `### Out-of-diff findings` (`path:line`) so GitHub never returns `422`.
+- **Inline findings** (in-diff lines only): post via `gh api repos/e2e-inc/e2e/pulls/<number>/reviews --input review.json` with `"event": "COMMENT"` and `"body": ""` **only when `comments[]` is non-empty** (never `APPROVE`, `REQUEST_CHANGES`, or an empty review). Dismiss any legacy open `CHANGES_REQUESTED` review of yours via `PUT .../reviews/<id>/dismissals`. Put out-of-diff code/test/doc breakages in `### Out-of-diff findings` (`path:line`) so GitHub never returns `422`.
+- **Single summary comment**: start the body with `<!-- e2e-pr-review -->`. Find your existing PR issue comment containing `<!-- e2e-pr-review -->` (`gh api repos/e2e-inc/e2e/issues/<number>/comments --paginate`) and update it in place (`gh api -X PATCH repos/e2e-inc/e2e/issues/comments/<id> -F body=@summary.md`), or create it once (`gh api repos/e2e-inc/e2e/issues/<number>/comments -F body=@summary.md`) if none exists yet. Never put the summary in a review `body` or post duplicate summary comments.
 - Summary format (7-char short SHA, straight quotes, no em/en dashes; omit empty sections):
 
 ```markdown
+<!-- e2e-pr-review -->
 🟢 **Ship it:** yes (`<short sha>`)<br>
 🟩 **Merge risk:** low - <one short phrase><br>
 📦 **Public API:** none
