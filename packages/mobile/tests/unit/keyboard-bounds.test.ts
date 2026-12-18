@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { launch } from '@e2e-dev/core';
 import { ORIGIN_WARNING } from '../../src/errors.ts';
-import { autoAdvanceTimers } from '../helpers/engine.ts';
+import { autoAdvanceTimers, sleep } from '../helpers/engine.ts';
 import { ANDROID_APP_PACKAGE, ANDROID_ID_SNAPSHOT, SETTINGS_NODES, SETTINGS_SNAPSHOT } from '../helpers/fake-client.ts';
 import { harness, keyboardOn, openHandle } from '../helpers/harness.ts';
 
@@ -30,6 +30,21 @@ describe('screen.keyboard.bounds', () => {
     expect(captures).toBe(2);
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, truncated: true }));
     await expect(keys.bounds()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', retryable: false });
+  });
+
+  it('names the keyboard read that exceeded its action timeout', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const keys = keyboardOn(await openHandle(h));
+    h.fake.respond('capture.snapshot', async () => {
+      await sleep(30_001);
+      return SETTINGS_SNAPSHOT;
+    });
+    const pending = expect(keys.bounds()).rejects.toMatchObject({
+      code: 'OPERATION_TIMEOUT', message: expect.stringContaining('screen.keyboard.bounds'),
+    });
+    await vi.runAllTimersAsync();
+    await pending;
   });
 
   it('includes the iOS suggestion strip and reads again after dismissal', async () => {

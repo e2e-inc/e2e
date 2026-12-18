@@ -886,8 +886,8 @@ export function cloudDevices(options: { provider: string; plugin: string; device
   children shows above the keyboard. `toBeVisible()` fails on other covered
   nodes, and a tap on one fails with `ACTION_FAILED`. Call
   `screen.keyboard.dismiss()` or scroll the node clear first. To check that
-  the whole reply stays above the open keyboard, compare its bottom edge
-  with [`screen.keyboard.bounds()`](/reference/mobile#keyboard-bounds).
+  a whole control stays above the open keyboard, compare its bottom edge
+  with the top edge from [`screen.keyboard.bounds()`](/reference/mobile#keyboard-bounds).
   See [Visibility](/reference/mobile#visibility).
 - `doubleTap()` and `screen.doubleTapAt()` on iOS are two taps about 285 to
   335 ms apart. Give a double-tap detector a window of 350 ms or more.
