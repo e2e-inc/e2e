@@ -46,6 +46,9 @@ const FRAME_MS = 16;
 /** How long an input whose window closed under it waits for the browser to confirm that window's target was destroyed. */
 const CLOSE_CONFIRM_MS = 1_000;
 
+/** How long a pre-input open check waits on the renderer before assuming a busy window is still open and sending the input. */
+const OPEN_CHECK_MS = 50;
+
 /** What every action reads beside its window. */
 export interface ActionContext {
   readonly devtools: DevTools;
@@ -567,19 +570,26 @@ async function click(budget: Budget, window: AppWindow, at: ViewportPoint, optio
 async function closingOwnWindow(budget: Budget, window: AppWindow, input: () => Promise<void>): Promise<void> {
   const { page } = window;
   const navigations = page.documentNavigations;
+  if (page.isClosed() || page.session.isDetached()) throw invalidState('the window closed before the input was sent');
   // The browser destroys the target of a window that closed a moment after the window's document says it closed, as
   // one the step before closed does: an input sent in between fails as the window closes, and would read as done.
+  // A busy renderer cannot answer a script probe before the action's input goes out, so bound the probe tightly and
+  // treat no answer in time as open so the input still sends within its budget.
+  const probeMs = Math.min(OPEN_CHECK_MS, Math.floor(budget.deadline.remaining() / 4));
   const open =
-    !page.isClosed() &&
-    !page.session.isDetached() &&
-    (await page.session.send('Runtime.evaluate', { expression: '!window.closed', returnByValue: true }).then(
-      ({ result }) => result.value === true,
-      (cause: unknown) => {
-        if (closedWindow(cause)) return false;
-        throw cause;
-      },
-    ));
-  if (!open) throw invalidState('the window closed before the input was sent');
+    probeMs > 0
+      ? await answerWithin(
+          page.session.send('Runtime.evaluate', { expression: '!window.closed', returnByValue: true }).then(
+            ({ result }) => result.value === true,
+            (cause: unknown) => {
+              if (closedWindow(cause)) return false;
+              throw cause;
+            },
+          ),
+          probeMs,
+        )
+      : undefined;
+  if (open === false || page.isClosed() || page.session.isDetached()) throw invalidState('the window closed before the input was sent');
   try {
     await input();
   } catch (cause) {
