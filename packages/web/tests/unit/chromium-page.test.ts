@@ -51,6 +51,14 @@ const PAGES: Readonly<Record<string, string>> = {
   '/mask-fails': `<!doctype html><body><input type="password" value="hunter2"><iframe srcdoc="<input type=password value=hunter2><script>globalThis.e2eRemoveMasks = () => { frameElement.remove(); throw new Error('no masks here'); };</script>"></iframe></body>`,
   // The frame's own masks fail and the frame stays: its parent paints over it whole.
   '/frame-unmasked': `<!doctype html><body style="margin:0"><iframe style="position:absolute;left:0;top:0;width:200px;height:100px;border:0" srcdoc="<body style='margin:0;background:rgb(255,0,0)'><input type=password value=hunter2><script>globalThis.e2eRemoveMasks = () => { throw new Error('no masks here'); };</script></body>"></iframe><p style="margin-top:120px">Below the frame</p></body>`,
+  // The same frame under a closed shadow root, where the isolated world's masks cannot reach it.
+  '/frame-unmasked-closed': `<!doctype html><body style="margin:0"><div id="host"></div><script>
+const root = document.getElementById('host').attachShadow({ mode: 'closed' });
+const frame = document.createElement('iframe');
+frame.style.cssText = 'width:200px;height:100px;border:0';
+frame.srcdoc = "<body style='margin:0;background:rgb(255,0,0)'><script>globalThis.e2eRemoveMasks = () => { throw new Error('no masks here'); };<\\/script></body>";
+root.append(frame);
+</script></body>`,
   // The page scrolls as soon as the masks' layer goes in.
   '/scrolls': `<!doctype html><body><div style="height:3000px">Tall</div><script>
     new MutationObserver(() => scrollBy(0, 40)).observe(document.documentElement, { childList: true });
@@ -425,6 +433,16 @@ describe('CdpPage regressions on real Chromium', () => {
       expect(pixel).toEqual([0, 0, 0, 255]);
       // The mark and the masks are gone once the capture is.
       expect(await own.evaluateMainWorld<number>(own.mainFrame, 'document.querySelectorAll("[data-e2e-covered-frame]").length')).toBe(0);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('withholds a capture when the frame that took no masks sits where its parent\'s masks cannot reach', async () => {
+    const own = await tab('/frame-unmasked-closed');
+    try {
+      await expect.poll(() => own.frames().filter((frame) => frame.mainWorldId !== undefined).length).toBe(2);
+      await expect(captureScreenshot(own, {}, call())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('could not be masked') });
     } finally {
       await own.close();
     }

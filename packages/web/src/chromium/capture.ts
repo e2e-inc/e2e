@@ -230,8 +230,8 @@ async function unreachedFields(page: CdpPage, covered: ReadonlySet<string> = new
   let fields: ClosedField[];
   try {
     const sessions = page.allSessions().filter((session) => !coveredSessions.has(session));
-    // A field in a frame painted over whole from its parent is under that mask.
-    fields = (await Promise.all(sessions.map((session) => bounded(closedFields(session))))).flat().filter(({ frameId }) => !covered.has(frameId));
+    // A field in a frame painted over whole from its parent, or in a frame inside one, is under that mask.
+    fields = (await Promise.all(sessions.map((session) => bounded(closedFields(session))))).flat().filter(({ frameId }) => !insideCovered(page, frameId, covered));
   } catch {
     return UNCHECKED;
   }
@@ -319,6 +319,20 @@ const MARK_COVERED = `function (on) {
   return true;
 }`;
 
+/**
+ * Whether the mark is still on the element and the isolated world's masks
+ * reach it: in the document or under open shadow roots only, since that world
+ * cannot enter a closed one. Run in the isolated world, where the page cannot
+ * change what the check reads.
+ */
+const HELD_MARK = `function () {
+  if (!this.isConnected || !this.hasAttribute(${JSON.stringify(COVERED_FRAME_ATTRIBUTE)})) return false;
+  for (let root = this.getRootNode(); root !== document; root = root.host.getRootNode()) {
+    if (!(root instanceof ShadowRoot) || root.mode !== 'open') return false;
+  }
+  return true;
+}`;
+
 const UNMASKABLE_FRAME = 'a frame on the page could not be masked, so the screenshot is withheld';
 
 /**
@@ -351,10 +365,11 @@ function insideCovered(page: CdpPage, frameId: string, covered: ReadonlySet<stri
   return false;
 }
 
-/** A frame's element marked in its parent's document, to take the mark away after the capture. */
+/** A frame's element marked in its parent's document: its handle in the page's world, to take the mark away, and in the isolated world, to check it. */
 interface Mark {
   readonly host: string;
   readonly objectId: string;
+  readonly guardId: string;
   readonly objectGroup: string;
 }
 
@@ -363,14 +378,31 @@ async function markCovered(page: CdpPage, host: string, child: string): Promise<
   const parent = page.frame(host);
   if (parent === undefined) return undefined;
   const objectGroup = newObjectGroup();
+  const bounded = <T>(work: Promise<T>): Promise<T> => withTimeout(work, FRAME_MASK_TIMEOUT_MS, () => new Error('the frame owner did not answer in time'));
+  let objectId: string | undefined;
   try {
-    const { backendNodeId } = await withTimeout(parent.session.send('DOM.getFrameOwner', { frameId: child }), FRAME_MASK_TIMEOUT_MS, () => new Error('the frame owner did not answer in time'));
-    const objectId = await page.resolveBackendNode(host, backendNodeId, objectGroup);
-    await withTimeout(page.callOn(host, objectId, MARK_COVERED, [true]), FRAME_MASK_TIMEOUT_MS, () => new Error('the frame owner did not answer in time'));
-    return { host, objectId, objectGroup };
+    const { backendNodeId } = await bounded(parent.session.send('DOM.getFrameOwner', { frameId: child }));
+    objectId = await bounded(page.resolveBackendNode(host, backendNodeId, objectGroup));
+    const isolated = await bounded(page.ensureIsolatedWorld(host));
+    const { object } = await bounded(parent.session.send('DOM.resolveNode', { backendNodeId, executionContextId: isolated, objectGroup }));
+    if (object.objectId === undefined) throw new Error('the frame owner is no longer in the page');
+    await bounded(page.callOn(host, objectId, MARK_COVERED, [true]));
+    return { host, objectId, guardId: object.objectId, objectGroup };
   } catch {
-    page.releaseGroup(host, objectGroup);
+    // A mark set before its call timed out stays on the element: take it away, or a later capture masks the frame it no longer covers.
+    if (objectId !== undefined) await unmark(page, { host, objectId, guardId: '', objectGroup });
+    else page.releaseGroup(host, objectGroup);
     return undefined;
+  }
+}
+
+/** Whether every mark still holds and the masks of its host reach it; false when one cannot be read. */
+async function marksHeld(page: CdpPage, marks: readonly Mark[]): Promise<boolean> {
+  try {
+    const held = await Promise.all(marks.map(({ host, guardId }) => withTimeout(page.callOn<boolean>(host, guardId, HELD_MARK), FRAME_MASK_TIMEOUT_MS, () => new Error('the frame owner did not answer in time'))));
+    return held.every((one) => one === true);
+  } catch {
+    return false;
   }
 }
 
@@ -468,7 +500,9 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
     if (hosts === undefined) {
       refused = UNMASKABLE_FRAME;
     } else {
+      // A refusal, or a call out of time, ends the covering: the capture is withheld, or the budget's check below ends it, and the cleanup takes back what was placed.
       for (const { host, child } of hosts.values()) {
+        if (refused !== undefined || budget.deadline.remaining() <= 0) break;
         const mark = await markCovered(page, host, child);
         if (mark === undefined) refused = UNMASKABLE_FRAME;
         else marks.push(mark);
@@ -476,12 +510,15 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
       // The host's masks are placed again, over its secure fields and the frames it covers, in both worlds.
       for (const host of new Set(marks.map((mark) => mark.host))) {
         const index = frames.indexOf(host);
-        if (index < 0) continue;
+        if (index < 0) refused = UNMASKABLE_FRAME;
+        if (refused !== undefined || budget.deadline.remaining() <= 0) break;
         const own = `${selector}, ${COVERED_FRAME_SELECTOR}`;
         const guarded = `${SECURE_FIELD_SELECTOR}, ${COVERED_FRAME_SELECTOR}`;
         selectors.set(host, [own, guarded]);
         placed[index] = await placeInFrame(page, host, own, watch, guarded);
       }
+      // A mark the page took away, or an element under a closed shadow root, leaves its frame without a mask.
+      if (refused === undefined && !(await marksHeld(page, marks))) refused = UNMASKABLE_FRAME;
     }
   }
   // The frames the capture judges: every placed frame that is neither covered nor inside a covered one.
@@ -509,6 +546,8 @@ async function captureUnderMasks(page: CdpPage, region: Region, scale: 'css' | '
       shot = await withTimeout(raceAbort(taking, budget.call.signal, 'screenshot'), timeoutMs, () => new EngineError('OPERATION_TIMEOUT', `the screenshot timed out after ${timeoutMs}ms`, { retryable: false }));
       // Re-check after capture so a password field in an untracked closed shadow root that became visible during the shot is still caught.
       refused = await unreachedFields(page, uncovered, coveredSessions);
+      // A mark taken away while the pixels were taken left its frame bare in them.
+      if (refused === undefined && !(await marksHeld(page, marks))) refused = UNMASKABLE_FRAME;
     }
   } finally {
     // Stop any timed-out full-page capture from issuing Page.captureScreenshot after masks are removed.
