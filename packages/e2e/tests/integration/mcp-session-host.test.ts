@@ -871,6 +871,41 @@ return (await context.screens()).length;`;
     }
   });
 
+  it('skips a failed tab opened by the caller while a screen trigger is running', async () => {
+    const fake = createFakeEngine({
+      screens: { open: true },
+      onNavigate(url) {
+        if (url.endsWith('/broken')) throw new Error('navigation failed');
+      },
+    });
+    const windows = fake.screens!;
+    const hooksFor = windows.hooksFor;
+    windows.hooksFor = (handle) => ({
+      ...hooksFor(handle),
+      async close() { throw new Error('close refused'); },
+    });
+    const coded = host(() => fake);
+    const id = sessionId(await coded.open({}));
+    try {
+      const code = `const entered = Promise.withResolvers();
+const release = Promise.withResolvers();
+const pending = context.waitForScreen(async () => {
+  entered.resolve();
+  await release.promise;
+});
+await entered.promise;
+try { await context.newScreen('/broken'); }
+catch (error) { if (!error.message.includes('navigation failed')) throw error; }
+const fallback = await context.newScreen('/fallback');
+release.resolve();
+return [(await pending) === fallback, (await context.screens()).length];`;
+      const result = await coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
+      expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining('Returned: [true,3]') })]);
+    } finally {
+      await coded.close('done');
+    }
+  });
+
   it('skips a failed tab in overlapping waits even after the first trigger returns', async () => {
     const listing = gate();
     const resume = gate();
@@ -925,15 +960,20 @@ return [(await first) === fallback, second === fallback];`;
     }
   });
 
-  it.each(['listing', 'close'])('closes an unreturned tab when a parallel call fails during the cleanup %s', async (stage) => {
+  it.each(['navigation', 'cleanup listing', 'cleanup close'])('closes an unreturned tab when a parallel call fails during the %s', async (stage) => {
     const cleaning = gate();
     const closes: string[] = [];
+    const budgets: number[] = [];
     let failedTab: string | undefined;
     const fake = createFakeEngine({
       screens: { open: true },
       async onNavigate(url, _handle, screenId) {
         if (!url.endsWith('/broken')) return;
         failedTab = screenId;
+        if (stage === 'navigation') {
+          cleaning.open();
+          await sleep(0);
+        }
         throw new Error('navigation failed first');
       },
       extend: () => () => ({
@@ -953,7 +993,7 @@ return [(await first) === fallback, second === fallback];`;
         ...hooks,
         // A normal screen.close() checks for an already closed tab before asking the engine to close it.
         async list(call) {
-          if (stage === 'listing' && failedTab !== undefined && closes.length === 0) {
+          if (stage === 'cleanup listing' && failedTab !== undefined && closes.length === 0) {
             cleaning.open();
             await sleep(0);
             call.signal.throwIfAborted();
@@ -962,6 +1002,7 @@ return [(await first) === fallback, second === fallback];`;
         },
         async close(tab, call) {
           closes.push(tab.id);
+          budgets.push(call.timeoutMs);
           cleaning.open();
           await sleep(0);
           call.signal.throwIfAborted();
@@ -969,7 +1010,7 @@ return [(await first) === fallback, second === fallback];`;
         },
       };
     };
-    const coded = host(() => fake);
+    const coded = host(() => fake, { actionTimeout: 5_000, cleanupTimeout: 100 });
     const id = sessionId(await coded.open({}));
     const run = (code: string) => coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
     try {
@@ -981,6 +1022,7 @@ return [(await first) === fallback, second === fallback];`;
       expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining('parallel call failed') })]);
       expect(failedTab).toBeDefined();
       expect(closes).toEqual([failedTab]);
+      expect(budgets).toEqual([stage === 'navigation' ? 100 : 5_000]);
       expect(windows.list()).toHaveLength(2);
       const next = await run('const kept = globalThis.keptTab; delete globalThis.keptTab; await kept.activate(); return kept.isActive();');
       expect(next.content).toEqual([expect.objectContaining({ text: expect.stringContaining('Returned: true') })]);

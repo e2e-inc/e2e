@@ -282,9 +282,11 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
   };
 
   const triggerWaits = new Set<Set<string>>();
-  const discard = (id: string, timeoutMs = parts.cleanupTimeout) => {
-    // A failed open cannot satisfy a trigger, even if the driver refuses to close the tab.
+  /** A failed tab can appear in a concurrent wait, even when the caller opened it outside the trigger. */
+  const excludeFailedTab = (id: string) => {
     for (const excluded of triggerWaits) excluded.add(id);
+  };
+  const discard = (id: string, timeoutMs = parts.cleanupTimeout) => {
     // A parallel failure can cancel the trigger during the close. Keep the first error.
     return windows.close(id, diagnosticCall({
       screenId: id, signal: NEVER_ABORTS, origin: 'test', timeoutMs,
@@ -302,6 +304,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
         const listed = await windows.open(engine.operation());
         // The engine can finish opening after cancellation rejected the public step.
         if (abandoned) {
+          excludeFailedTab(listed.id);
           await discard(listed.id);
           throw cancelledError();
         }
@@ -311,6 +314,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
       if (url !== undefined) await opened.navigate(url);
       return opened;
     } catch (cause) {
+      if (id !== undefined) excludeFailedTab(id);
       if (trigger !== undefined) {
         abandoned = true;
         if (id !== undefined) {
