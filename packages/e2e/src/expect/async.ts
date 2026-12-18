@@ -5,7 +5,7 @@ import { ConfigurationError, TestError } from '@e2e-dev/core/lib/internal/errors
 import { rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
 import {
   isTextMatch,
-  normalizeText,
+  normalizeMatchText,
   compareText,
   toTextPattern,
   describePattern,
@@ -683,7 +683,7 @@ function describeText(pattern: TextPattern, ignoreCase: boolean | undefined): st
 
 /** The field as the failure message prints it: normalized when the comparison was, so the message shows what got compared. */
 function printField(def: TextMatcherDef, actual: string): string {
-  return JSON.stringify(def.normalize ? normalizeText(actual) : actual);
+  return JSON.stringify(def.normalize ? normalizeMatchText(actual) : actual);
 }
 
 /**

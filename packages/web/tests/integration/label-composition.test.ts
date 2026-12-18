@@ -6,6 +6,8 @@
  * `/rows`; see its comment for the layout.
  */
 
+import { existsSync } from 'node:fs';
+import { webkit } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { EngineCall, LocatorExpression, TextPattern } from '@e2e-dev/core/engine';
 import type { WebEngine } from '../../src/index.ts';
@@ -41,8 +43,8 @@ interface Booted {
   readonly opened: OpenedHandle;
 }
 
-async function boot(app: FixtureApp): Promise<Booted> {
-  const { engine, worker } = await startWorker({}, { app: appAt(undefined, { site: new URL(app.url).hostname }) });
+async function boot(app: FixtureApp, browser?: 'webkit'): Promise<Booted> {
+  const { engine, worker } = await startWorker(browser === undefined ? {} : { browser }, { app: appAt(undefined, { site: new URL(app.url).hostname }) });
   return { engine, worker, opened: await openHandle(worker) };
 }
 
@@ -119,5 +121,30 @@ describe('an exact label query composed as a has filter', () => {
     `);
     expect(await testIds(byLabel('Fallback', false))).toEqual(['missing-ref']);
     expect(await testIds({ kind: 'query', query: { kind: 'label', value: { kind: 'regexp', source: 'Fallback', flags: '' } } })).toEqual(['missing-ref']);
+  });
+});
+
+describe.skipIf(!existsSync(webkit.executablePath()))('an exact label query in WebKit', () => {
+  let app: FixtureApp;
+  let booted: Booted | undefined;
+
+  beforeAll(async () => {
+    app = await startFixtureApp();
+    booted = await boot(app, 'webkit');
+  }, 60_000);
+
+  afterAll(async () => {
+    await shutdown(booted);
+    await app.close();
+  });
+
+  it('finds a label that holds a soft hyphen whether or not the query writes it', async () => {
+    const op = operation();
+    const { handle } = booted!.opened;
+    await handle.navigate({ url: `${app.url}/rows` }, op);
+    await (await testPage(handle)).setContent('<label>Datenschutz&shy;erklärung <input data-testid="privacy"></label>');
+    const testIds = (value: string) => handle.locate(byLabel(value, true), op).then((nodes) => nodes.map((node) => node.testId));
+    expect(await testIds('Datenschutzerklärung')).toEqual(['privacy']);
+    expect(await testIds('Datenschutz\u00aderklärung')).toEqual(['privacy']);
   });
 });

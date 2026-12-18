@@ -86,7 +86,7 @@ export interface TextComparison {
  * `normalizeText` without zero-width spaces and soft hyphens: a page breaks
  * a word with them and shows neither, so a matcher reads both sides without.
  */
-function normalizeMatchText(text: string): string {
+export function normalizeMatchText(text: string): string {
   return normalizeText(text.replace(/[\u200b\u00ad]/g, ''));
 }
 
