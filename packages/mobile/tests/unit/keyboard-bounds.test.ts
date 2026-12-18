@@ -144,6 +144,30 @@ describe('screen.aboveKeyboard', () => {
     expect(reads).toBe(4);
   });
 
+  it('rejects a one-point overlap with an iOS suggestion strip identified only by role', async () => {
+    const h = harness();
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
+    // The row ends at 164. XCTest can put the suggestion strip outside the frame derived from the keys.
+    const frame = { x: 0, y: 207, width: 390, height: 637 };
+    for (const [role, top, matches] of [
+      ['UIToolbar', 207, 1],
+      ['TUISystemInputAssistantView', 163, 0],
+      ['TUISystemInputAssistantPageView', 163, 0],
+      ['TUIPredictionView', 163, 0],
+      ['TUIPredictionViewCell', 163, 0],
+    ] as const) {
+      const strip = { type: 'Other', role, rect: { x: 0, y: 163, width: 390, height: 44 } };
+      h.fake.respond('capture.snapshot', () => ({
+        ...SETTINGS_SNAPSHOT, viewport, nodes: [...SETTINGS_NODES, strip], keyboard: { kind: 'derived', derivation: 'docked-tree', frame },
+      }));
+      expect(await row.count(), role).toBe(matches);
+      expect((await screen.keyboard.bounds())?.y, role).toBe(top);
+    }
+  });
+
   it('checks Send again when tapping after a visibility check', async () => {
     autoAdvanceTimers();
     const h = harness({ device: 'iPhone', transition: 0 });
@@ -169,7 +193,7 @@ describe('screen.aboveKeyboard', () => {
       };
     });
     expect(await send.isVisible()).toBe(true);
-    await send.tap();
+    await expect(send.tap()).resolves.toBeUndefined();
     expect(reads).toBe(4);
     expect(h.fake.methods().filter((name) => name === 'interactions.press')).toHaveLength(1);
     expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e4' });

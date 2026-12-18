@@ -14,8 +14,8 @@ function keyboardFrame({ keyboard }: KeyboardCapture): Rect | undefined {
 
 /** Drags must clear even a detached key or strip. Visibility alone gives no safe starting point. */
 export function keyboardTop(raw: KeyboardCapture, viewport: ViewportSize): number | undefined {
-  const tops = keyboardElements(raw.nodes ?? [], raw.viewport ?? viewport).map((rect) => rect.y);
   const frame = keyboardFrame(raw);
+  const tops = keyboardElements(raw.nodes ?? [], raw.viewport ?? viewport, frame !== undefined).map((rect) => rect.y);
   if (frame !== undefined) tops.push(frame.y);
   return tops.length === 0 ? undefined : Math.min(viewport.height, ...tops);
 }
@@ -60,7 +60,7 @@ export function keyboardBoundsIn(raw: KeyboardCapture, shown: boolean | Keyboard
   let left = frame.x;
   let right = frame.x + frame.width;
   let top = frame.y;
-  for (const rect of keyboardElements(nodes, screen)) {
+  for (const rect of keyboardElements(nodes, screen, true)) {
     if (rect.y >= frame.y || rect.y + rect.height < frame.y) continue;
     if (rect.x >= frame.x + frame.width || rect.x + rect.width <= frame.x) continue;
     left = Math.min(left, rect.x);

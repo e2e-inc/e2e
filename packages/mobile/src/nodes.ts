@@ -174,9 +174,17 @@ export function keyboardOnScreen(nodes: readonly RawNode[], viewport: ViewportSi
   return screen !== undefined && onScreenRects(drawnKeyboardRects(nodes, (node) => KEYBOARD_KINDS.has(kindOf(node))), screen).length > 0;
 }
 
-/** The keyboard elements drawn on screen, including the suggestion strip. */
-export function keyboardElements(nodes: readonly RawNode[], viewport: ViewportSize): Rect[] {
-  return onScreenRects(drawnKeyboardRects(nodes), viewport);
+/** XCTest can report the suggestion bar, a page, or a cell by role alone. */
+const SUGGESTION_ROLES: ReadonlySet<string> = new Set([
+  'TUISystemInputAssistantView', 'TUISystemInputAssistantPageView', 'TUIPredictionView', 'TUIPredictionViewCell',
+]);
+
+/** A suggestion role can extend a measured keyboard. Alone it cannot establish a safe place to drag. */
+export function keyboardElements(nodes: readonly RawNode[], viewport: ViewportSize, measured: boolean): Rect[] {
+  const rects = drawnKeyboardRects(nodes, (node) =>
+    isKeyboardElement(node) || (measured && node.role !== undefined && SUGGESTION_ROLES.has(node.role)),
+  );
+  return onScreenRects(rects, viewport);
 }
 
 /** The rects that overlap a screen of this size. */
