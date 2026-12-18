@@ -1897,7 +1897,8 @@ a platform selector, or a query inside a nested document or a WebView. A
   that ignores it matches the whole screen.
 
 A `SemanticQuery` with `visible: true` must match only nodes whose
-`states.hidden` is false. Use the same predicate the engine reports on
+`states.hidden` is not `true` (a present node with `states.hidden` omitted
+counts as visible). Use the same predicate the engine reports on
 `SemanticNode`, so `getByText('x', { visible: true })` and `toBeVisible()`
 never disagree. Apply it wherever the query sits in the expression, under a
 scope, filter, or index too.

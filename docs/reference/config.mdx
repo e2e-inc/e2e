@@ -1978,8 +1978,8 @@ cache: { store: createStore(cacheUrl) },
 - Each worker constructs its own.
 - Exempt from the CI demotion: it states its own trust through `writable`.
 - `--cache-dir` beside it is `INVALID_CONFIG`, and `E2E_CACHE_DIR` is ignored.
-- `write` persists one trace and returns its size, or `undefined` when not
-  written.
+- `write` persists one trace and returns `{ bytes: number }`, or `undefined`
+  when not written.
 - `delete` is optional and evicts one entry, best-effort. The runner calls it
   when a replayed or just-recorded flow is implicated in a failed attempt, so
   the entry re-records on the next pass. A store without it stays stale until
