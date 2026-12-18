@@ -167,6 +167,44 @@ describe('replayTrace', () => {
     expect(derived).toMatchObject({ completed: false, executed: 1, stopReason: 'gap', derived: 'minted-token' });
   });
 
+  describe('a one-time code recorded as keys before pressed keys were judged', () => {
+    const digitBox: SemanticNode = { ref: { id: 'n3', revision: 'r1' }, role: 'textbox', name: 'Digit 1', inputPurpose: 'one-time-code' };
+    const box: TraceTargetDescriptor = { role: 'textbox', name: 'Digit 1', inputPurpose: 'one-time-code' };
+    const pressKey = (key: string): RecordedAction => ({ name: 'pressKey', summary: `press "${key}" on the focused field`, key });
+
+    it('presses no digit into a one-time-code field, and reports the stop without the digit', async () => {
+      const host = makeHost({ nodes: [digitBox] });
+      const outcome = await replayTrace(host, trace([{ name: 'press', summary: 'press "4" on textbox "Digit 1"', target: box, key: '4' }]));
+      expect(outcome).toMatchObject({ completed: false, executed: 0, stopReason: 'gap', derived: 'minted-token' });
+      expect(outcome.stoppedAt).toEqual({ index: 1, summary: 'press a key (run-time value)' });
+      expect(host.calls).toEqual([]);
+    });
+
+    it('presses no digit at the focus when the action before it is what revealed the field', async () => {
+      // The start screen and the tap are on the end route, so no look is owed
+      // before the key: the replay takes one anyway, and sees the code box.
+      const host = makeHost({ nodes: [upgrade] });
+      host.capture = async () => screen(host.calls.includes('tap') ? [upgrade, digitBox] : [upgrade]);
+      const outcome = await replayTrace(host, trace([tapUpgrade, pressKey('4'), pressKey('8')]), { initial: screen([upgrade]), looksBeforeFree: () => false });
+      expect(outcome).toMatchObject({ completed: false, executed: 1, stopReason: 'gap', derived: 'minted-token' });
+      expect(outcome.stoppedAt?.summary).toBe('press a key (run-time value)');
+      expect(host.calls).toEqual(['tap']);
+    });
+
+    it('still presses the keys a recording made now holds: a space and named keys there, and any key where no such field shows', async () => {
+      const coded = makeHost({ nodes: [digitBox] });
+      const tapBox: RecordedAction = { name: 'tap', summary: 'tap textbox "Digit 1"', target: box };
+      await expect(
+        replayTrace(coded, trace([tapBox, pressKey('Space'), { name: 'press', summary: 'press "Enter"', target: box, key: 'Enter' }, pressKey('Control+v')])),
+      ).resolves.toMatchObject({ completed: true, executed: 4 });
+      const plain = makeHost({ nodes: [upgrade, email] });
+      await expect(
+        replayTrace(plain, trace([{ name: 'press', summary: 'press "?" on textbox "Email"', target: { role: 'textbox', name: 'Email' }, key: '?' }, tapUpgrade, pressKey('4')])),
+      ).resolves.toMatchObject({ completed: true, executed: 3 });
+      expect(plain.calls).toEqual(['press', 'tap', 'pressKey']);
+    });
+  });
+
   describe('project tool calls', () => {
     const recordedCall = (tool: string, recorded: JsonValue): RecordedAction => ({
       name: 'callTool',

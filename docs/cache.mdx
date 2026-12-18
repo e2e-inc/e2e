@@ -258,7 +258,9 @@ live agent there. A gap is:
   itself,
 - typing a value the agent read off the screen (like a freshly generated
   one-time code or token), worked out from the current date, or read from
-  a screenshot.
+  a screenshot. A single character sent with `press` or `pressKey` counts as
+  typed text, so a shortcut key pressed after a screenshot, or one the screen
+  shows on its own (a `?` key hint), runs live unless the instruction names it.
 
 Under `--strict-cache`, any of these gaps fails with `REPLAY_MISSING`.
 
@@ -272,8 +274,10 @@ treats a recording that includes a tool call as an invalid entry
 Values passed in the instruction or `params` replay normally, and so do values
 composed by the agent. In a one-time-code field, or the focused field
 in a step that showed one, only a whole value of two or more characters
-spelled out in the instruction or `params` replays. Codes typed across
-separate digit boxes are a gap from the first character.
+spelled out in the instruction or `params` replays. Codes typed or pressed
+key by key across separate digit boxes are a gap from the first character. An
+older recording that pressed such a code key by key stops at the first of
+those keys, and the agent enters the code.
 
 ## What a recording holds
 

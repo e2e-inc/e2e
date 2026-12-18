@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { derivedJoinReason, derivedReason } from '@e2e-dev/core/lib/agent/derived';
+import { derivedJoinReason, derivedReason, typedKey, typesOneTimeCodeCharacter } from '@e2e-dev/core/lib/agent/derived';
 
 describe('derivedReason', () => {
   it('treats values spelled out by the instruction or the params as literal', () => {
@@ -151,5 +151,18 @@ describe('derivedJoinReason', () => {
 
   it('applies none of the date rule to a join: each piece was already judged on its own', () => {
     expect(derivedJoinReason('09:30', 'book the morning slot', undefined, { shown: [] })).toBeUndefined();
+  });
+});
+
+describe('typedKey', () => {
+  it('reads a bare printable key and Space as the text they type, and no text off other named keys or chords', () => {
+    expect(['7', 'j', '?', ' ', 'Space'].map(typedKey)).toEqual(['7', 'j', '?', ' ', ' ']);
+    expect(['Enter', 'Tab', 'Control+a', 'Shift+7', 'Shift+Space'].map(typedKey)).toEqual([undefined, undefined, undefined, undefined, undefined]);
+  });
+
+  it('refuses as a one-time-code character exactly the keys a recording holds as gaps there', () => {
+    expect(['7', 'j'].map(typesOneTimeCodeCharacter)).toEqual([true, true]);
+    // A space records as a key in such a field (an empty value is never derived), so a replay presses it.
+    expect([' ', 'Space', 'Enter', 'Control+v'].map(typesOneTimeCodeCharacter)).toEqual([false, false, false, false]);
   });
 });

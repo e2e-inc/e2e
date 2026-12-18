@@ -20,7 +20,8 @@ export function trace(actions: RecordedAction[]): ActionTrace {
 export const VIEWPORT = { width: 1280, height: 720 };
 
 /** A host whose every look, however far it settles, reads `capture`; tests swap the screen sequence in through it. */
-export type TestHost = ReplayHost & {
+export type TestHost = Omit<ReplayHost, 'oneTimeCodeShown'> & {
+  oneTimeCodeShown: boolean;
   calls: string[];
   observations: number;
   /** How far each look asked to settle, in order. */
@@ -85,13 +86,17 @@ export function makeHost(options: {
   const host: TestHost = {
     calls,
     traceEligible: true,
+    oneTimeCodeShown: false,
     observations: 0,
     looks: [],
     // `host.capture` is read at call time so a test may swap the screen
     // sequence in after construction.
-    observe: (mode) => {
+    observe: async (mode) => {
       host.looks.push(mode);
-      return host.capture();
+      const seen = await host.capture();
+      // As the step's observation feed does: a look that lists a one-time-code field marks the step.
+      if (seen.kind === 'semantic' && [...seen.nodes.values()].some((node) => node.inputPurpose === 'one-time-code')) host.oneTimeCodeShown = true;
+      return seen;
     },
     capture: async () => {
       host.observations += 1;

@@ -27,6 +27,7 @@ import {
 } from '../cache/trace.ts';
 import type { SemanticNode, ViewportPoint } from '../engine/surface.ts';
 import type { RedactedNode } from './observation.ts';
+import { typesOneTimeCodeCharacter } from './derived.ts';
 import { hasCause } from '../internal/errors.ts';
 import { clampToViewport, containsPoint, type Box } from '../internal/geometry.ts';
 import { sleep } from '../internal/time.ts';
@@ -91,6 +92,12 @@ export type ReplayToolResult =
 export interface ReplayHost {
   /** False once any capture in this step loses semantic evidence. */
   readonly traceEligible: boolean;
+  /**
+   * True once a screen of the step listed a one-time-code field
+   * (`ObservationFeed.oneTimeCodeShown`): the flag a key pressed at the focus
+   * is recorded by, so a replay judges a recorded one by it too.
+   */
+  readonly oneTimeCodeShown: boolean;
   /**
    * One capture, settled as far as `mode` asks: the dispatch's own, so a
    * replayed action never lands on a screen still reacting to the previous
@@ -312,6 +319,12 @@ function planCall(action: Exclude<RecordedAction, { readonly name: 'callTool' }>
   }
 }
 
+/**
+ * What a replay reports in place of a recorded key it would not press: the
+ * key's own summary quotes the character, which is last run's code.
+ */
+const CODE_KEY_SUMMARY = 'press a key (run-time value)';
+
 export interface ReplayOptions {
   /**
    * The step's settled start capture. The first action's look reads it
@@ -343,6 +356,15 @@ export async function replayTrace(
     const stoppedAt = current === undefined ? undefined : { ...current, ...(why === undefined ? {} : { why }) };
     if (partial !== undefined) summaries.push(partial);
     return { completed: false, executed: summaries.length, total, summaries, toolOutputs, stopReason, ...(stoppedAt === undefined ? {} : { stoppedAt }) };
+  };
+
+  // A recording made now holds a gap where a key typed a character of a
+  // one-time code (`derivedReason`). One made before pressed keys were
+  // judged holds the key itself, which is last run's code: the replay ends
+  // there, and the executor reads this run's code.
+  const staleCodeKey = (): ReplayOutcome => {
+    if (current !== undefined) current = { ...current, summary: CODE_KEY_SUMMARY };
+    return { ...stop('gap'), derived: 'minted-token' };
   };
 
   let previous: RecordedAction | undefined;
@@ -403,6 +425,7 @@ export async function replayTrace(
     if (planned.kind === 'gap') {
       return { ...stop('gap'), ...(planned.derived === undefined ? {} : { derived: planned.derived }) };
     }
+    if (action.name === 'press' && action.target.inputPurpose === 'one-time-code' && typesOneTimeCodeCharacter(action.key)) return staleCodeKey();
     // Repeats of a folded scroll done before it failed moved the screen: the
     // hand-off counts them as executed, so the executor is not told the
     // screen is untouched.
@@ -417,10 +440,16 @@ export async function replayTrace(
           await planned.invoke({ id: relocated.id });
           break;
         }
-        case 'free':
-          if (previous !== undefined && options.looksBeforeFree?.() === true) await firstLook(host, look);
+        case 'free': {
+          // A key at the focus names no field. Until a one-time-code field
+          // has shown, the screen the previous action left is looked at
+          // first, since that action may be what revealed the field.
+          const codeKey = action.name === 'pressKey' && typesOneTimeCodeCharacter(action.key);
+          if (previous !== undefined && (options.looksBeforeFree?.() === true || (codeKey && !host.oneTimeCodeShown))) await firstLook(host, look);
+          if (codeKey && host.oneTimeCodeShown) return staleCodeKey();
           await planned.invoke();
           break;
+        }
         case 'scroll': {
           // A scroll on a list is paced by the relocation before each repeat.
           // A viewport scroll relocates nothing, so each later repeat takes a

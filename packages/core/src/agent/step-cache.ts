@@ -551,6 +551,9 @@ export class StepTraceSession {
       get traceEligible() {
         return host.traceEligible;
       },
+      get oneTimeCodeShown() {
+        return host.oneTimeCodeShown;
+      },
       observe: async (mode) => {
         const screen = await host.observe(mode);
         screens.push(screen);
