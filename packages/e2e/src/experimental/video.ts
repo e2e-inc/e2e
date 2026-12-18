@@ -28,5 +28,6 @@ export async function compareVideos(options: VideoComparisonOptions): Promise<Vi
   const { binary, mode } = pixels;
   if (typeof binary !== 'string' || !isAbsolute(binary)) throw new Error('compareVideos requires an absolute path to e2e-video-pixels.');
   if (mode !== undefined && mode !== 'frames' && mode !== 'motion') throw new Error("compareVideos requires pixels.mode to be 'frames' or 'motion'.");
-  return comparePixels(binary, await preparePair(reference, candidate, durationMs, false), durationMs, mode);
+  const { bytes } = await preparePair(reference, candidate, durationMs, false);
+  return comparePixels(binary, bytes, durationMs, mode);
 }

@@ -2,13 +2,18 @@
 import { createHash } from 'node:crypto';
 import { createOpenAI, openai } from '@ai-sdk/openai';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
+import { Deadline } from '@e2e-dev/core/lib/internal/time';
+import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
+import { publishAttempt } from '../../src/expect/attempt.ts';
+import { SoftFailures } from '../../src/expect/soft.ts';
 import { expect as checkVideo } from '../../src/expect/index.ts';
 import { PollScope, runInPollScope } from '../../src/expect/poll-scope.ts';
 import { compareVideos } from '../../src/experimental/video.ts';
 import { comparePixels, preparePair } from '../../src/experimental/video-media.ts';
 
 vi.mock('../../src/experimental/video-media.ts', () => ({
-  preparePair: vi.fn(async () => Buffer.from('silent video')),
+  preparePair: vi.fn(async () => ({ bytes: Buffer.from('silent video'), width: 1600, height: 480 })),
   comparePixels: vi.fn(async () => ({ source: 'pixels', outcome: 'same' })),
 }));
 
@@ -71,7 +76,7 @@ function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, 
       expect(request.text.format).toMatchObject({ type: 'json_schema', schema: { required: ['outcome', 'fromMs', 'toMs', 'evidence'] } });
       expect(request.input[0].content[0]).toEqual({ type: 'input_video_reference', execution: 'server', file_id: id });
       expect(request.input[0].content[1].text).toContain('Watch the panel');
-      expect(request.input[0].content[1].text).toContain('Omit crop, size and compression options.');
+      expect(request.input[0].content[1].text).toContain('Do not crop. Use the original dimensions or, for wider videos, a width of 960 pixels with the same aspect ratio. Omit compression or set it to 0.05.');
       return Response.json({
         id: 'resp', status: incomplete ? 'incomplete' : 'completed', object: 'response', model, created_at: 1,
         incomplete_details: incomplete ? { reason: 'max_output_tokens' } : null,
@@ -136,7 +141,7 @@ it('tracks an abandoned assertion and cannot upload after the phase ends during 
   let abandoned: ReturnType<PollScope['close']>;
   vi.mocked(preparePair).mockImplementationOnce(async () => {
     abandoned = scope.close();
-    return Buffer.from('cancelled video');
+    return { bytes: Buffer.from('cancelled video'), width: 1600, height: 480 };
   });
   const work = runInPollScope(scope, () => checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native }));
   await expect(work).rejects.toThrow();
@@ -153,13 +158,41 @@ it('deletes a clip when the phase ends during upload, without starting a model r
   expect(requests).toEqual(['POST /v1/files', 'DELETE /v1/files/' + fileId]);
 });
 
+it('honors the attempt cancellation even before the assertion scope closes', async () => {
+  const { native, requests } = fixture();
+  const cancel = new AbortController();
+  const end = new AbortController();
+  const budget = new AttemptBudget(cancel.signal, new Deadline(10_000));
+  publishAttempt({
+    attemptId: 'video', testKind: 'test', assertionTimeout: 5000, budget,
+    soft: new SoftFailures(), toPass: DEFAULT_PASS_OPTIONS, recordSecondaryError: () => undefined,
+  }, end.signal);
+  try {
+    const work = checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native });
+    cancel.abort();
+    await expect(work).rejects.toMatchObject({ name: 'AbortError' });
+    expect(preparePair).not.toHaveBeenCalled();
+    expect(requests).toEqual([]);
+  } finally {
+    end.abort();
+  }
+});
+
 it('rejects invalid matcher options before any media or model work', async () => {
   const { native, requests } = fixture();
   const valid = { reference: side, durationMs: 200, native };
-  for (const options of [undefined, {}, { durationMs: 200, native }, { ...valid, timeout: 500 }, { ...valid, native: { ...native, retry: true } }]) {
+  for (const [options, diagnostic] of [
+    [undefined, 'requires native video review'],
+    [{}, 'requires native video review'],
+    [{ durationMs: 200, native }, 'candidate and reference recordings'],
+    [{ ...valid, timeout: 500 }, 'timeout'],
+    [{ ...valid, native: { ...native, retry: true } }, 'toHaveVideo() native'],
+  ] as const) {
     // @ts-expect-error JavaScript callers can omit options or pass unsupported settings
-    await expect(checkVideo(side).toHaveVideo(options)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await expect(checkVideo(side).toHaveVideo(options)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining(diagnostic) });
   }
+  // @ts-expect-error no recorded window
+  await expect(checkVideo(null).toHaveVideo(valid)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
   expect(preparePair).not.toHaveBeenCalled();
   expect(requests).toEqual([]);
 });
@@ -198,13 +231,28 @@ it.each(['gpt-6.2-sol', 'unrecognized-model'])('refuses %s before preparing medi
   expect(requests).toEqual([]);
 });
 
+/** Older adapters can lack part of the model catalog or the server-side read tool. */
+function catalog(capabilities: object) {
+  return { openai, openaiModelCapabilities: () => ({ endpoints: { responses: { capabilities } } }) };
+}
+
+const inputs = { video: true };
+const tools = { videoRead: true };
+const capable = catalog({ inputs, tools });
+
 it.each([
-  { video: true, videoRead: false },
-  { video: false, videoRead: true },
-])('requires both SDK capabilities before upload (%j)', async ({ video, videoRead }) => {
+  ['no video input', catalog({ inputs: { video: false }, tools })],
+  ['no video reader', catalog({ inputs, tools: { videoRead: false } })],
+  ['no input catalog', catalog({ tools })],
+  ['no tool catalog', catalog({ inputs })],
+  ['no catalog', { openai, openaiModelCapabilities: undefined }],
+  ['no endpoints', { openai, openaiModelCapabilities: () => ({}) }],
+  ['no Responses endpoint', { openai, openaiModelCapabilities: () => ({ endpoints: {} }) }],
+  ['no default client', { ...capable, openai: undefined }],
+  ['no provider tools', { ...capable, openai: {} }],
+] as const)('requires both SDK capabilities before upload (%s)', async (_, adapter) => {
   const { native, requests } = fixture();
-  const capabilities = { inputs: { video }, tools: { videoRead } };
-  vi.doMock('@ai-sdk/openai', () => ({ openai, openaiModelCapabilities: () => ({ endpoints: { responses: { capabilities } } }) }));
+  vi.doMock('@ai-sdk/openai', () => adapter);
   try {
     await expect(compareVideos({ ...pair, native })).rejects.toThrow('No native video support');
     await expect(checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native })).rejects.toThrow('No native video support');
@@ -222,7 +270,7 @@ it.each([
   ['a different upload', [{ ...read(), file_id: 'file-other' }, images()]],
   ['only one side', [{ ...read(), frames: { fps: 25, crop: { x: 0, y: 0, width: 100, height: 120 } } }, images()]],
   ['thumbnail frames', [{ ...read(), frames: { fps: 25, size: { width: 64, height: 18 } } }, images()]],
-  ['a compression override', [{ ...read(), compression: 0.5 }, images()]],
+  ['an unsupported compression setting', [{ ...read(), compression: 0.5 }, images()]],
   ['duplicate timestamps', [read(), { ...images(), output: { frames: images().output.frames.map(f => ({ ...f, timestamp_seconds: 0 })) } }]],
   ['a frame past the window', [read(), { ...images(), output: { frames: images().output.frames.map(f => ({ ...f, timestamp_seconds: f.timestamp_seconds + 0.04 })) } }]],
   ['off-grid times', [read(), { ...images(), output: { frames: images().output.frames.map(f => ({ ...f, timestamp_seconds: f.timestamp_seconds + 0.01 })) } }]],
@@ -259,6 +307,34 @@ it.each(['ok', 'uncertain'])('preserves %s without inventing a fault interval', 
   const answer = { outcome, fromMs: null, toMs: null, evidence: 'No visible change.' };
   const { native } = fixture({ answer });
   await expect(compareVideos({ ...pair, native })).resolves.toEqual({ source: 'native', framesRead: 5, ...answer });
+});
+
+it.each([
+  [1600, 480, 1600, 480, true],
+  [1600, 480, 960, 288, true],
+  [1600, 480, 960, 287, false],
+  [1600, 480, 1600, 288, false],
+  [1600, 480, 800, 240, false],
+  [1600, 480, 3200, 960, false],
+  [1280, 442, 960, 332, true],
+  [1280, 442, 960, 331, false],
+  [800, 240, 800, 240, true],
+  [800, 240, 960, 288, false],
+] as const)('checks the %i x %i composite against a %i x %i read', async (w, h, width, height, accepted) => {
+  vi.mocked(preparePair).mockResolvedValueOnce({ bytes: Buffer.from('silent video'), width: w, height: h });
+  const output = [{ ...read(), frames: { fps: 25, size: { width, height } }, compression: 0.05 }, images()];
+  const { native, requests } = fixture({ output });
+  const result = compareVideos({ ...pair, native });
+  if (accepted) await expect(result).resolves.toEqual({ source: 'native', framesRead: 5, ...defect });
+  else await expect(result).rejects.toThrow(/^Incomplete native video coverage\.$/);
+  expect(requests).toEqual(sequence);
+});
+
+it('allows a proportional read without an explicit compression setting', async () => {
+  const output = [{ ...read(), frames: { fps: 25, size: { width: 960, height: 288 } } }, images()];
+  const { native, requests } = fixture({ output });
+  await expect(checkVideo(side).not.toHaveVideo({ reference: side, durationMs: 200, native })).resolves.toBeUndefined();
+  expect(requests).toEqual(sequence);
 });
 
 it('counts the original frames when a separate thumbnail read is also present', async () => {
@@ -380,6 +456,20 @@ it('refuses blank native instructions before any media is prepared', async () =>
   const { native, requests } = fixture();
   for (const fields of [{ prompt: ' ' }, { model: ' ' }]) {
     await expect(compareVideos({ ...pair, native: { ...native, ...fields } })).rejects.toThrow('model, prompt');
+  }
+  expect(preparePair).not.toHaveBeenCalled();
+  expect(requests).toEqual([]);
+});
+
+it('rejects malformed comparison options without contacting the provider', async () => {
+  const { native, requests } = fixture();
+  // @ts-expect-error JavaScript callers can omit both routes
+  await expect(compareVideos(pair)).rejects.toThrow('requires either native or pixels');
+  // @ts-expect-error null cannot enable review
+  await expect(compareVideos({ ...pair, native: null })).rejects.toThrow('compareVideos requires native review options');
+  for (const invalid of [{ ...native, model: 63 }, { ...native, prompt: null }]) {
+    // @ts-expect-error a model and a prompt must both be strings
+    await expect(compareVideos({ ...pair, native: invalid })).rejects.toThrow('model, prompt');
   }
   expect(preparePair).not.toHaveBeenCalled();
   expect(requests).toEqual([]);

@@ -52,7 +52,7 @@ it.each([true, false])('requires an explicit installation before starting any to
   for (const value of invalid) {
     vi.stubEnv('E2E_FFMPEG_PATH', value);
     outputs(probe(), probe(), rgb);
-    await expect(preparePair(reference, candidate, 200, native).then(bytes => bytes.length)).rejects.toThrow(/E2E_FFMPEG_PATH/);
+    await expect(preparePair(reference, candidate, 200, native).then(pair => pair.bytes.length)).rejects.toThrow(/E2E_FFMPEG_PATH/);
     expect(executable).not.toHaveBeenCalled();
     expect(execute).not.toHaveBeenCalled();
   }
@@ -75,7 +75,7 @@ it.each([true, false])('uses only the selected installation even if PATH or the 
   outputs(probe(), probe(), rgb);
   const pending = preparePair(reference, candidate, 200, native);
   vi.stubEnv('E2E_FFMPEG_PATH', path.resolve('other tools', 'ffmpeg'));
-  await expect(pending).resolves.toEqual(rgb);
+  await expect(pending).resolves.toMatchObject({ bytes: rgb });
   expect(executable).toHaveBeenCalledWith(ffmpeg);
   expect(execute.mock.calls.map(([program]) => program)).toEqual([ffprobe, ffprobe, ffmpeg]);
   for (const [, , options] of execute.mock.calls) expect(options.env).toEqual({ SystemRoot: process.env.SystemRoot });
@@ -83,7 +83,7 @@ it.each([true, false])('uses only the selected installation even if PATH or the 
 
 it('selects the two requested windows and removes audio and metadata from native review', async () => {
   outputs(probe(), probe(), 'silent');
-  await expect(preparePair(reference, candidate, 200, true)).resolves.toEqual(Buffer.from('silent'));
+  await expect(preparePair(reference, candidate, 200, true)).resolves.toEqual({ bytes: Buffer.from('silent'), width: 1600, height: 480 });
   const [tool, args, options] = execute.mock.calls[2]!;
   expect(tool).toBe(ffmpeg);
   expect(args).toEqual(expect.arrayContaining(['-an', '-map_metadata', '-1', 'libx264', 'mp4', '/left.webm', '/right.webm']));
@@ -103,7 +103,8 @@ it.each([
 ] as const)('limits padding to odd-height native video (%i rows, native: %s)', async (height, native, stack) => {
   const metadata = probe(undefined, 200, height);
   outputs(metadata, metadata, native ? 'silent' : rgb);
-  await preparePair(reference, candidate, 200, native);
+  const { width, height: rows } = await preparePair(reference, candidate, 200, native);
+  expect([width, rows]).toEqual(native ? [400, 120] : [200, 240]);
   const args = execute.mock.calls[2]![1];
   expect(args[args.indexOf('-filter_complex') + 1]).toContain(`[v0][v1]${stack}[pair]`);
 });
@@ -129,7 +130,7 @@ it.each([true, false])('checks each window against the unpadded span including i
   }
   eligible.mockReturnValue({ ...right, capturedMs: 240 });
   outputs(probe(), probe(), rgb);
-  await expect(preparePair(candidate, candidate, 200, native)).resolves.toEqual(rgb);
+  await expect(preparePair(candidate, candidate, 200, native)).resolves.toMatchObject({ bytes: rgb });
 });
 
 it('checks dimensions before combining recordings', async () => {
@@ -187,7 +188,7 @@ it('does not expose subprocess diagnostics or accept incomplete RGB output', asy
 
 it('accepts only the agreed pixel output format', async () => {
   outputs(probe(), probe(), rgb, 'same\n', '0 200\n');
-  const bytes = await preparePair(reference, candidate, 200, false);
+  const { bytes } = await preparePair(reference, candidate, 200, false);
   await expect(comparePixels(helper, bytes, 200)).resolves.toEqual({ source: 'pixels', outcome: 'same' });
   await expect(comparePixels(helper, bytes, 200)).resolves.toEqual({ source: 'pixels', outcome: 'different', fromMs: 0, toMs: 200 });
   for (const invalid of ['unknown', '40 40', '0 160', '0 240', '1 199', '0 200 240']) {
@@ -212,14 +213,14 @@ it('rejects a file or clock outside the supported recording bounds', async () =>
   expect(execute).not.toHaveBeenCalled();
   stat.mockResolvedValue({ isFile: () => true, size: 32 * 1024 * 1024 });
   outputs(probe(), probe(), 'ok');
-  await expect(preparePair(reference, candidate, 200, true)).resolves.toEqual(Buffer.from('ok'));
+  await expect(preparePair(reference, candidate, 200, true)).resolves.toEqual({ bytes: Buffer.from('ok'), width: 1600, height: 480 });
 });
 
 it('allows a 120 ms gap and ignores pauses entirely outside the requested window', async () => {
   const offset = { ...reference, startMs: 200 };
   const metadata = probe([0, 200, 320, 360, 400, 560]);
   outputs(metadata, metadata, 'native');
-  await expect(preparePair(offset, offset, 200, true)).resolves.toEqual(Buffer.from('native'));
+  await expect(preparePair(offset, offset, 200, true)).resolves.toEqual({ bytes: Buffer.from('native'), width: 1600, height: 480 });
 });
 
 it('keeps the frame already on screen when a window starts between frames', async () => {

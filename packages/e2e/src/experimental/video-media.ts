@@ -111,7 +111,7 @@ async function comparisonTools() {
 }
 
 /** Build a silent reference-left MP4 or stacked RGB pairs at the same 25 fps. */
-export async function preparePair(reference: VideoWindow, candidate: VideoWindow, durationMs: number, native: boolean): Promise<Buffer> {
+export async function preparePair(reference: VideoWindow, candidate: VideoWindow, durationMs: number, native: boolean) {
   if (!Number.isInteger(durationMs) || durationMs < 200 || durationMs > 10_000 || durationMs % 40 !== 0) {
     throw new Error('compareVideos needs a durationMs of 200 to 10000 in 40 ms steps.');
   }
@@ -147,7 +147,9 @@ export async function preparePair(reference: VideoWindow, candidate: VideoWindow
   if (!bytes.length || (!native && bytes.length !== count * 2 * 200 * 120 * 3)) {
     throw new Error('compareVideos received an incomplete comparison.');
   }
-  return bytes;
+  return native
+    ? { bytes, width: left.width * 2, height: left.height + left.height % 2 }
+    : { bytes, width: 200, height: 240 };
 }
 
 /** The external comparator sees RGB bytes only. A failed or malformed result never means "same". */

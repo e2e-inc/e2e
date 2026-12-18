@@ -652,9 +652,12 @@ test when the candidate violates the prompt or the result is uncertain.
 have null times. The helper throws on missing video evidence or unconfirmed
 upload deletion.
 
-Native review needs a frame every 40 ms starting at the beginning of the
-comparison window. The helper counts only 25 fps reads without crop, size,
-or compression overrides.
+Native review requires an uncropped frame every 40 ms from the start of
+the comparison window. The helper counts only 25 fps reads at the
+original dimensions or, for videos wider than 960 pixels, at a smaller
+size. That smaller size is 960 pixels wide, and its height scales
+proportionally and rounds to the nearest pixel. The provider must omit
+compression or set it to `0.05`.
 
 If an upload fails, the error includes the submitted filename. Check the
 provider's file store in case the provider saved the clip before the

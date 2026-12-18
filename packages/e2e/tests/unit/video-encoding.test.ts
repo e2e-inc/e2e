@@ -61,7 +61,8 @@ it.skipIf(!supported).each([120, 119])('omits out-of-window chapters and encodes
     ], { encoding: 'utf8', input: typeof input === 'string' ? undefined : input }));
     expect(inspect(file)).toMatchObject({ streams: [{ width: 200, height }], chapters: [{ tags: { title } }] });
     const side = { videos: [{ path: file, startedAt: new Date(0).toISOString() }], startMs: 0 };
-    const clip = await preparePair(side, side, 200, true);
+    const { bytes: clip, width, height: rows } = await preparePair(side, side, 200, true);
+    expect([width, rows]).toEqual([400, 120]);
     expect(clip.includes(title)).toBe(false);
     expect(inspect(clip)).toMatchObject({ streams: [{ width: 400, height: 120, nb_read_frames: '5' }], chapters: [] });
     // Check the white source rows on both sides. Correct dimensions alone can hide a lost row.
