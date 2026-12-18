@@ -172,6 +172,7 @@ included. Like XCUITest without `.firstMatch`, an e2e action fails with
 | `.typeText("Ada")` | `.fill('Ada')` (clears first) or `.pressSequentially('Ada')` (types without clearing) |
 | `.typeText("\n")`, `.typeText(XCUIKeyboardKey.delete.rawValue)` | `.press('Enter')`, `.press('Backspace')`. On Revyl iOS, Backspace is [`UNSUPPORTED_CAPABILITY`](/reference/mobile#keyboard): `.fill()` the shorter text there |
 | `app.keys["Return"].tap()` | `screen.keyboard.press('Enter')` |
+| `app.keyboards.firstMatch.frame.minY` | [`(await screen.keyboard.bounds())?.y`](/reference/mobile#keyboard-bounds) |
 | `.swipeUp()`, `.swipeDown()`, `.swipeLeft()`, `.swipeRight()` | `.swipe({ direction: 'down' })`, `'up'`, `'right'`, `'left'`. XCUITest names the finger's direction, e2e the content's |
 | `.press(forDuration: 0.5, thenDragTo: target)` | `.dragTo(target)` |
 | `el.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()` | `.tap()`; for another 0-1 normalized offset, multiply by `el.boundingBox()` width and height for `.tap({ position: { x, y } })`, and add the box's `x` and `y` for `screen.tapAt({ x, y })` |
@@ -293,7 +294,7 @@ the report and secret redaction.
 | `addUIInterruptionMonitor` background handlers | `context.alert('accept' \| 'dismiss')` inline, or `app.permissions` so no prompt shows |
 | Compound `NSPredicate` queries (`CONTAINS`, `MATCHES`, `AND`, `OR`) | Chain `getBy*` queries with `.filter({ has, hasText })` or pass a `RegExp` |
 | `coordinate(withNormalizedOffset:)` for every tap | Prefer locators; use `screen.tapAt({ x, y })` for controls absent from the accessibility tree |
-| `.xcresult` bundles | `--reporter list,junit` for CI, or [`htmlReporter()`](/reference/reporters#htmlreporter) |
+| `.xcresult` bundles | Use `--reporter list,junit` or [`htmlReporter()`](/reference/reporters#htmlreporter) for e2e results. Keep the Xcode job if your release checks XCTest identifiers or screenshot attachments in the bundle. |
 | Xcode UI Test Recorder | `screen.debug()`, or [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) for a coding agent's live session |
 
 ## What differs on purpose

@@ -230,7 +230,7 @@ on screens with long lists.
 #### `coordinates`
 
 Sets the coordinate unit on Android for element boxes, `screen.viewport()`,
-screenshot clips, points, `context.unstable_raw`, and
+`screen.keyboard.bounds()`, screenshot clips, points, `context.unstable_raw`, and
 `unstable_deviceSession()`. Android only. iOS always uses points, so passing
 `coordinates` on `platform: 'ios'` fails to type-check and throws
 `INVALID_CONFIG` at run time.
@@ -651,6 +651,7 @@ Use `screen` for links, navigation, agent-device selectors, and the soft keyboar
 | [`keyboard`](#keyboard) | `MobileKeyboard` |
 | [`keyboard.dismiss`](#keyboard-dismiss) | `Promise<void>` |
 | [`keyboard.isShown`](#keyboard-isshown) | `Promise<boolean>` |
+| [`keyboard.bounds`](#keyboard-bounds) | `Promise<{ x: number; y: number; width: number; height: number } \| null>` |
 
 The methods are bounded by `config.actionTimeout` and fail as the
 [device methods](#device) do.
@@ -832,6 +833,35 @@ await expect.poll(() => screen.keyboard.isShown()).toBe(false);
 | --- | --- |
 | `ENGINE_FAILURE` | The capture cannot answer yet, as while the keyboard slides in or out or the tree is still incomplete. Read it again; `expect.poll` does. |
 | `UNSUPPORTED_CAPABILITY` | The tree shows no keyboard or key drawn on screen (the suggestion strip alone is not one), and agent-device did not prove the keyboard absent: for example an Android capture without the input method's window, a WebDriver provider with no keyboard probe, or no keyboard reading at all. The message names the reason. |
+
+#### `keyboard.bounds`
+
+```ts
+bounds(): Promise<{ x: number; y: number; width: number; height: number } | null>;
+```
+
+Returns the on-screen rectangle of the soft keyboard, including a suggestion
+strip touching its top edge, or `null` when the keyboard is hidden. It uses
+the same [coordinates](#coordinates) as `locator.boundingBox()`.
+
+Each call reads the screen again. While the keyboard opens, poll both
+rectangles together. This check allows the reply to touch the top of the
+keyboard and fails if even part of the reply extends below it.
+
+```ts
+const reply = screen.getByTestId('latest-reply');
+await expect.poll(async () => {
+  const keyboard = await screen.keyboard.bounds();
+  const box = await reply.boundingBox();
+  if (!keyboard || !box) throw new Error('Expected a keyboard and a reply with bounds');
+  return box.y + box.height - keyboard.y;
+}).toBeLessThanOrEqual(0);
+```
+
+| Throws | When |
+| --- | --- |
+| `ENGINE_FAILURE` | The keyboard is still moving or the capture is incomplete and can't tell whether it's shown. |
+| `UNSUPPORTED_CAPABILITY` | The device can't tell whether the keyboard is shown or can't place it on screen. [`isShown()`](#keyboard-isshown) can return `true` even when the device can't measure the keyboard. |
 
 #### `viewport`
 

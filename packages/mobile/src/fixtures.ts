@@ -29,6 +29,13 @@ export interface MobileKeyboard extends Keyboard {
    * Changes nothing on the device.
    */
   isShown(): Promise<boolean>;
+  /**
+   * The on-screen bounds of the soft keyboard in the same units as
+   * `locator.boundingBox()`, or `null` when the keyboard is hidden.
+   * A visible keyboard without a measurable frame fails with
+   * `UNSUPPORTED_CAPABILITY`. Poll while the layout is changing.
+   */
+  bounds(): Promise<{ x: number; y: number; width: number; height: number } | null>;
 }
 
 /**
@@ -70,7 +77,7 @@ export interface MobileNavigateOptions extends ActionOptions {
   readonly app?: string;
 }
 
-/** What a mobile target adds to `screen`: agent-device selectors, links into any app, and `keyboard.isShown`. */
+/** What a mobile target adds to `screen`: agent-device selectors, links into any app, and soft keyboard controls. */
 export interface MobileScreenMembers {
   /** Reads the screen size in the coordinate space of screen taps. */
   viewport(): Promise<ViewportSize>;

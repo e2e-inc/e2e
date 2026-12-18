@@ -57,7 +57,6 @@ import { stopProviderRecording, type ProviderRecording } from './provider-record
 import { launchArgumentList, launchArgumentsForOpen, type ResolvedLaunchArguments } from './launch-arguments.ts';
 import {
   isWithin,
-  keyboardElementsTop,
   keyboardBand,
   mayTakeText,
   projectSnapshot,
@@ -70,7 +69,7 @@ import {
   type ProjectedNode,
   type ProjectedSnapshot,
 } from './nodes.ts';
-import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
+import { deletesFromNode, describeField, keyboardBoundsIn, keyboardDragStart, keyboardShownIn, keyboardTopForDrag, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
 import { maskPng, type PointScale } from './png.ts';
@@ -170,26 +169,11 @@ function listsApp(entry: string, app: string): boolean {
 }
 
 /**
- * The top edge of the soft keyboard: the higher of the band the capture's
- * producer measured and the highest keyboard element drawn on screen (a key,
- * the keyboard, or the suggestion strip above it, which a frame derived from
- * the keys leaves out). Undefined when the capture says the keyboard is up
- * but bounds it nowhere, as a visibility probe alone does: the keyboard
- * could reach anywhere, so no point is known to be above it.
- */
-function keyboardTop(raw: RawSnapshot, viewport: ViewportSize): number | undefined {
-  const elements = keyboardElementsTop(raw.nodes ?? [], raw.viewport ?? viewport);
-  const frame = raw.keyboard?.kind === 'visible' || raw.keyboard?.kind === 'derived' ? raw.keyboard.frame.y : undefined;
-  const tops = [frame, elements].filter((top) => top !== undefined);
-  return tops.length === 0 ? undefined : Math.min(viewport.height, ...tops);
-}
-
-/**
  * Clips `rect` to the area above the soft keyboard so drags never start on a
  * key. Returns undefined when the keyboard is up without known bounds.
  */
 function aboveKeyboard(rect: Rect, raw: RawSnapshot, viewport: ViewportSize | undefined): Rect | undefined {
-  const keyboard = viewport === undefined ? undefined : keyboardTop(raw, viewport);
+  const keyboard = viewport === undefined ? undefined : keyboardTopForDrag(raw, viewport);
   if (keyboard === undefined && keyboardShowing(raw)) return undefined;
   return above(rect, keyboard);
 }
@@ -2495,9 +2479,22 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
    * Changes nothing on the device.
    */
   async keyboardShown(signal: AbortSignal, input: InputBudget): Promise<boolean> {
+    return (await this.shownKeyboard(signal, input)) !== null;
+  }
+
+  /** Reads visibility and geometry from one capture so they cannot straddle a layout change. */
+  async keyboardBounds(signal: AbortSignal, input: InputBudget): Promise<Rect | null> {
+    const raw = await this.shownKeyboard(signal, input);
+    if (raw === null) return null;
+    if (raw.warnings?.includes(ORIGIN_WARNING)) throw unsupported(`cannot measure the keyboard against a control: the ${ORIGIN_UNKNOWN_BOUNDS}`);
+    return keyboardBoundsIn(raw);
+  }
+
+  /** The capture showing the keyboard, or null only for a confirmed absence. */
+  private async shownKeyboard(signal: AbortSignal, input: InputBudget): Promise<RawSnapshot | null> {
     this.requireApp();
-    const { shown } = await this.keyboardReading(signal, input);
-    if (typeof shown === 'boolean') return shown;
+    const { raw, shown } = await this.keyboardReading(signal, input);
+    if (typeof shown === 'boolean') return shown ? raw : null;
     throw new EngineError(shown.code, shown.message, { retryable: false });
   }
 
@@ -2576,7 +2573,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       const { raw } = reading;
       const projected = projectSnapshot(raw.nodes ?? [], { mintId: () => 'keyboard', viewport: raw.viewport });
       const viewport = await this.viewportFor(this.learnScreen(projected.viewport, raw.viewport !== undefined).screen, signal, input);
-      const top = keyboardTop(raw, viewport);
+      const top = keyboardTopForDrag(raw, viewport);
       if (top === undefined) {
         throw new EngineError(
           'UNSUPPORTED_CAPABILITY',

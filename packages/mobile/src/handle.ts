@@ -107,6 +107,7 @@ export function sessionHandle(held: RevocableHandle<AgentDeviceSurface>): Mobile
             ...core,
             dismiss: core.dismiss,
             isShown: screenStep({ name: 'screen.keyboard.isShown' }, (call) => held.value.keyboardShown(call.signal, held.value.inputBudget('screen.keyboard.isShown', call))),
+            bounds: screenStep({ name: 'screen.keyboard.bounds' }, (call) => held.value.keyboardBounds(call.signal, held.value.inputBudget('screen.keyboard.bounds', call))),
           };
         },
       };
