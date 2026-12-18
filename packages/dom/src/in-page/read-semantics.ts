@@ -610,20 +610,32 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const textOf = (el: Element): string => {
     if (!(el instanceof HTMLElement)) return el.textContent ?? '';
     if (!holdsOpenShadow(el)) return el.innerText;
-    const shown = styleOf(el)?.visibility === 'visible';
+    const own = styleOf(el);
+    const transform = own?.textTransform;
     let text = '';
     const read = (node: Node): void => {
-      // A light child no slot takes is not rendered, and neither is a slot's fallback once it has nodes assigned.
-      if ((node as Partial<Slottable>).assignedSlot === null && el.shadowRoot !== null && node.parentNode === el) return;
+      // A light child renders where its slot is: nowhere without one, or under an element the root does not display.
+      const slot = node.parentNode === el && el.shadowRoot !== null ? (node as Element | Text).assignedSlot : undefined;
+      if (slot === null) return;
+      for (let at: Element | null = slot ?? null; at !== null; at = at.assignedSlot ?? at.parentElement) {
+        if (styleOf(at)?.display === 'none') return;
+      }
       if (node.nodeType === 3) {
-        if (shown) text += (node as Text).data;
+        if (own?.visibility !== 'visible') return;
+        const data = (node as Text).data;
+        if (transform === 'uppercase') text += data.toUpperCase();
+        else if (transform === 'lowercase') text += data.toLowerCase();
+        else if (transform === 'capitalize') text += data.replace(/(^|[^\p{L}\p{N}'])(\p{L})/gu, (_all, before: string, letter: string) => before + letter.toUpperCase());
+        else text += data;
         return;
       }
+      // A slot with nodes assigned shows them, read as the host's light children, and not its fallback.
       if (!(node instanceof HTMLElement) || (node instanceof HTMLSlotElement && node.assignedNodes().length > 0)) return;
       const style = styleOf(node);
       // innerText answers with the text content of an element that is not rendered: a shadow root's style sheet.
       if (style === undefined || style.display === 'none') return;
-      text += isInlineLevel(style) ? textOf(node) : `\n${textOf(node)}\n`;
+      if (localOf(node) === 'br') text += '\n';
+      else text += isInlineLevel(style) ? textOf(node) : `\n${textOf(node)}\n`;
     };
     el.childNodes.forEach(read);
     el.shadowRoot?.childNodes.forEach(read);

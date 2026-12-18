@@ -18,6 +18,8 @@ const PAGE = `
   <card-frame data-testid="card"><span>Slotted</span></card-frame>
   <plain-host data-testid="unslotted"><span>Never shown</span></plain-host>
   <closed-total data-testid="closed"></closed-total>
+  <button data-testid="save" style="text-transform: uppercase">Save<br>all <x-icon></x-icon></button>
+  <drop-down data-testid="menu"><div>Delete item</div></drop-down>
   <script>
     const attach = (tag, html, mode = 'open') => document.querySelector(tag).attachShadow({ mode }).innerHTML = html;
     attach('cart-total', '<style>p { margin: 0 }</style><p>Total: <b>$5.00</b></p><p style="display:none">Hidden</p>');
@@ -25,6 +27,8 @@ const PAGE = `
     attach('card-frame', '<i>Before </i><slot>Fallback</slot><i> after</i>');
     attach('plain-host', '<i>Only shadow</i>');
     attach('closed-total', '<p>Closed total</p>', 'closed');
+    attach('x-icon', '<svg width="8" height="8"></svg>');
+    attach('drop-down', '<b>Menu</b><div style="display:none"><slot></slot></div>');
   </script>
 `;
 
@@ -67,6 +71,11 @@ describe('text an open shadow root renders', () => {
     expect(await texts(byTestId('row'))).toEqual(['Shipping $4.00']);
     expect(await texts(byTestId('card'))).toEqual(['SlottedBefore after']);
     expect(await texts(byTestId('unslotted'))).toEqual(['Only shadow']);
+  });
+
+  it('keeps reading an element around a host as innerText does: its case, its line breaks, and no slot the root hides', async () => {
+    expect(await texts(byTestId('save'))).toEqual(['SAVE ALL']);
+    expect(await texts(byTestId('menu'))).toEqual(['Menu']);
   });
 
   it('agrees with filter({ hasText }) on an open root and on a closed one', async () => {
