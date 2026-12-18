@@ -1894,7 +1894,15 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   };
   const validateCssSyntax = (text: string): void => {
     const trimmed = text.trim();
-    if (trimmed.slice(0, 11).toLowerCase() === ':nth-match(' && trimmed.endsWith(')')) return;
+    if (trimmed.slice(0, 11).toLowerCase() === ':nth-match(' && trimmed.endsWith(')')) {
+      const inner = trimmed.slice(11, -1);
+      const parts = split(inner, (index) => (inner[index] === ',' ? 1 : 0));
+      if (parts.length >= 2) {
+        const innerSelector = parts.slice(0, -1).join(',').trim();
+        if (innerSelector !== '') validateCssSyntax(innerSelector);
+      }
+      return;
+    }
     const rawItems = split(text, (index) => (text[index] === ',' ? 1 : 0));
     const parsed = rawItems.map((raw) => {
       let trimmedItem = stripLeadingComments(raw).trim();
@@ -2641,12 +2649,16 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
               }
             }
           }
-          const trimmedLabel = childLabel === null ? '' : normalizeText(childLabel);
-          const inline = childStyle.display === 'inline';
-          if (!inline) parts.push(' ');
-          if (trimmedLabel !== '') parts.push(trimmedLabel);
-          if (!inline) parts.push(' ');
-          return;
+          if (childLabel === null && childTag === 'table' && addsContentToName(childRole)) {
+            visited.delete(childEl);
+          } else {
+            const trimmedLabel = childLabel === null ? '' : normalizeText(childLabel);
+            const inline = childStyle.display === 'inline';
+            if (!inline) parts.push(' ');
+            if (trimmedLabel !== '') parts.push(trimmedLabel);
+            if (!inline) parts.push(' ');
+            return;
+          }
         }
         const sub = rawAccTextOf(childEl, visited, inReference, hiddenAllowed, true, fromContent);
         const inline = tagOf(childEl) !== 'BR' && childStyle.display === 'inline';

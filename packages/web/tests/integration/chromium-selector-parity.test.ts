@@ -125,6 +125,7 @@ describe('Chromium CDP selector and role-query parity', () => {
       <button data-testid="math-btn">Inbox <math><mi>3</mi></math></button>
       <button aria-owns="owned-note" data-testid="owns-note-btn">Mail</button><span id="owned-note" role="note">9</span>
       <div role="button" data-testid="table-cap-btn">Open <table><caption>Q1</caption><tr><td>100</td></tr></table></div>
+      <div role="button" data-testid="table-plain-btn">Open <table><tr><td>Report</td></tr></table></div>
       <div role="button" data-testid="fig-aria-btn">Open <figure aria-label="Photo"><figcaption>Caption</figcaption></figure></div>
       <div role="button" aria-owns="owned-fig" data-testid="fig-owns-btn">Open <figure id="owned-fig" aria-label="Snap"></figure></div>
     `);
@@ -140,6 +141,7 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectSameAsPlaywright('role=button[name="Inbox 3"]', []);
     await expectSameAsPlaywright('role=button[name="Mail"]', ['owns-note-btn']);
     await expectSameAsPlaywright('role=button[name="Open Q1"]', ['table-cap-btn']);
+    await expectSameAsPlaywright('role=button[name="Open Report"]', ['table-plain-btn']);
     await expectSameAsPlaywright('role=button[name="Open Photo"]', ['fig-aria-btn']);
     await expectSameAsPlaywright('role=button[name="Open Snap"]', ['fig-owns-btn']);
   });
@@ -166,6 +168,7 @@ describe('Chromium CDP selector and role-query parity', () => {
       <button id="ok" data-testid="plain">OK</button>
     `);
     await expect(handle.locate(rawSelector('#absent >> css=div['), op)).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
+    await expect(handle.locate(rawSelector('#absent >> :nth-match(div..x, 1)'), op)).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
     await expect(handle.locate(rawSelector('button:has(div[)'), op)).rejects.toMatchObject({ code: 'INVALID_LOCATOR' });
     await expectSameAsPlaywright('#absent >> xpath=///[', []);
     await expectSameAsPlaywright('#absent >> role=button[bogus=1]', []);
