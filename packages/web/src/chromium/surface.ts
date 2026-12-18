@@ -1745,6 +1745,16 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       const check = target.checkpoint(current.signal, 'screenshot');
       const deadline = new Deadline(current.timeoutMs);
       let lastWithheld: string | undefined;
+      const waitSettled = async (work: () => Promise<void>): Promise<void> => {
+        try {
+          await work();
+        } catch (cause) {
+          if (lastWithheld !== undefined && cause instanceof EngineError && cause.code === 'OPERATION_TIMEOUT') {
+            throw new EngineError('OPERATION_TIMEOUT', `screenshot timed out while the page navigated: ${lastWithheld}`, { retryable: false });
+          }
+          throw cause;
+        }
+      };
       // A new document needs its own masks. Never publish pixels from a capture that crossed a navigation.
       for (;;) {
         check();
@@ -1752,7 +1762,7 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
           const detail = lastWithheld === undefined ? '' : `: ${lastWithheld}`;
           throw new EngineError('OPERATION_TIMEOUT', `screenshot timed out while the page navigated${detail}`, { retryable: false });
         }
-        await page.waitForFrameWorlds(deadline.remaining(), current.signal);
+        await waitSettled(() => page.waitForFrameWorlds(deadline.remaining(), current.signal));
         check();
         const generation = page.generation;
         const frameChanges = page.frameChanges;
@@ -1775,9 +1785,9 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
           if (!isNavError && !(isWithheld && (mainChanged || frameChanged))) throw cause;
           if (isWithheld) lastWithheld = cause.message;
         }
-        await page.waitForFrameWorlds(deadline.remaining(), current.signal);
+        await waitSettled(() => page.waitForFrameWorlds(deadline.remaining(), current.signal));
         if (page.generation !== generation) {
-          await page.waitForLoadState('domcontentloaded', deadline.remaining(), current.signal);
+          await waitSettled(() => page.waitForLoadState('domcontentloaded', deadline.remaining(), current.signal));
         }
       }
     }));
