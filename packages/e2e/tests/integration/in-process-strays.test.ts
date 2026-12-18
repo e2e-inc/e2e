@@ -21,7 +21,14 @@ const listeners = () => [process.listenerCount('unhandledRejection'), process.li
 const before = listeners();
 const engine = defineEngine({
   name: 'noop', version: '1', platform: 'test',
-  start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: ${workerDispose} }),
+  start: async () => ({
+    launch: async () => ({
+      observe: async () => { throw new Error('unexpected observation'); },
+      screens: { list: async () => ({ screens: [] }), focus: async () => undefined, close: async () => undefined },
+      dispose: async () => undefined,
+    }),
+    dispose: ${workerDispose},
+  }),
 });
 const outcome = await run({
   cwd: process.cwd(),
@@ -76,6 +83,31 @@ test('runs after the rejection', async () => {});
     });
     expect(outcome.runErrors).toEqual([]);
     expect(outcome.listeners).toEqual({ before: [0, 0], after: [0, 0] });
+  });
+
+  it('fails an ignored screen wait rejection and allows a caught one', () => {
+    const outcome = runInHost({
+      'tests/trigger.e2e.ts': `import { test } from 'e2e';
+import { setImmediate } from 'node:timers/promises';
+
+async function trigger() { throw new Error('trigger failed'); }
+
+test('ignored', async ({ context }) => {
+  void context.waitForScreen(trigger);
+  // Let Node deliver the rejection before the test ends.
+  await setImmediate();
+});
+
+test('caught', async ({ context }) => {
+  await context.waitForScreen(trigger).catch(() => undefined);
+});
+`,
+    });
+    expect(outcome.results).toEqual({
+      ignored: ['failed', 'ERROR', 'trigger failed'],
+      caught: ['passed', null, null],
+    });
+    expect(outcome.runErrors).toEqual([]);
   });
 
   it('records a rejection between tests against the last test that finished', () => {

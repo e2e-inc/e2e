@@ -340,7 +340,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
       }
       rejectUnknownOptions('context.waitForScreen', options, ['timeout']);
       const excluded = new Set<string>();
-      const wait = steps.run('screen', 'context.waitForScreen', '', async () => {
+      const wait = async (): Promise<WindowScreen> => {
         const deadline = engine.deadline(options?.timeout);
         let last: readonly EngineScreen[] = [];
         const timedOut = (cause?: unknown) => new TestError(
@@ -411,14 +411,14 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
           await sleep(pollDelay(now - startedMs, deadline.remaining(now)), engine.signal);
         }
         throw timedOut(cut);
-      });
-      if (typeof what === 'function') {
+      };
+      return steps.run('screen', 'context.waitForScreen', '', () => {
+        if (typeof what !== 'function') return wait();
         // A different trigger can discard a tab while this wait is already polling.
         triggerWaits.add(excluded);
-        const release = () => triggerWaits.delete(excluded);
-        void wait.then(release, release);
-      }
-      return wait;
+        // A rejection handler on the public step would hide a missing await from the runner.
+        return wait().finally(() => { triggerWaits.delete(excluded); });
+      });
     },
     // Include the close after cancellation in the command's cleanup.
     ...(windows.opens && { newScreen: (url?: string) => trackTriggerAction(openScreen(url)) }),
