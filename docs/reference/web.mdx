@@ -676,8 +676,7 @@ Inside iframes moved or scaled by CSS transforms, `boundingBox()`,
 `tap({ position })`, `click({ position })`, and `locator.screenshot()` match
 where elements appear on screen. For other transforms, `boundingBox()` returns
 `null`, and positioned actions and `locator.screenshot()` fail with
-`LOCATOR_NOT_FOUND`. Actions without a position, such as `tap()`, `click()`,
-and `fill()`, still work. Chromium supports any transform that keeps the frame
+`LOCATOR_NOT_FOUND`. Chromium supports any transform that keeps the frame
 upright and unmirrored, while Firefox and WebKit support 2D moves and positive
 scales.
 
