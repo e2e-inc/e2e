@@ -3,4 +3,4 @@
 '@e2e-dev/core': patch
 ---
 
-Fix `agent.act` failing too early with `REPLAY_STALE` when a result arrives late during strict replay and the call has an explicit `timeout`.
+Fix `agent.act` failing early with `REPLAY_STALE` when a result arrives late on the expected screen during strict replay. With an explicit `timeout`, a mismatch on that screen can take nearly the full timeout to fail.

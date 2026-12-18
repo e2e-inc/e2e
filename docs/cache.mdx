@@ -222,7 +222,7 @@ also says so on the step's line, on every run until the step changes:
 | `action-failed` | The app rejected a replayed action. | Check the app. |
 | `action-uncertain` | A replayed action failed and may have taken effect; the agent checks the screen before acting. | Check the app. |
 | `viewport-changed` | A coordinate tap/hover/drag was recorded at a different viewport size. | Keep the viewport size consistent. |
-| `end-mismatch` | Every action ran, but the expected UI changes didn't match. | Check for leftover data, flaky banners, or a regression. If the change arrives late under `--strict-cache`, set [`timeout` on `agent.act`](/reference/agent#agent-act). |
+| `end-mismatch` | Every action ran, but the expected UI changes didn't match. | Check for leftover data, flaky banners, or a regression. If a result arrives late on the expected screen under `--strict-cache`, set [`timeout` on `agent.act`](/reference/agent#agent-act). |
 
 To rule out the cache when debugging a failure, run once with `--no-cache`:
 
