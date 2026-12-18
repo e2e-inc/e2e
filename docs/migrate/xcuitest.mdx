@@ -137,7 +137,7 @@ await agent.act('sign in as {username}', { params: { username: ada.username, pas
 
 ## Send a message with the keyboard open
 
-SwiftUI can report an old Send frame as the keyboard opens.
+The Send button can move when the keyboard opens in a SwiftUI chat.
 [Wait for Send to clear the keyboard](/reference/mobile#abovekeyboard) when
 tapping. This test chat answers `Hello <id>` with `Hello back <id>`. A fresh ID
 stops an old reply from passing the test.
