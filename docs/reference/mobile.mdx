@@ -978,10 +978,10 @@ the worker disposes the session, reading `unstable_raw` or `client` throws
   `<session>-h<host>-p<pid>-<run id>-t<target>-<worker slot>` with the
   [`session`](#session) option; a secondary context opened on another device
   appends `-ctx-<id>`. Use the returned `session` value rather than
-  reconstructing it. `selection` is the platform, plus `device` (a name),
-  `udid` (a simulator UDID), or `serial` (an Android serial) when the target
-  names a device; without one, it is the platform alone. Spread it into a
-  call that can run before the app launches.
+  reconstructing it. `selection` holds `platform` and, when the resolved
+  device binding includes one, `device` (a name), `udid` (a simulator UDID),
+  or `serial` (an Android serial). Spread it into a call that can run before
+  the app launches.
 - Use it for what the methods here do not cover.
 - Calls through `client` bypass e2e. They are not steps, so the report and
   trace leave them out and the agent's cache does not replay them. Their
