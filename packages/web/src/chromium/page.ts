@@ -1864,6 +1864,8 @@ export class CdpPage {
       const settled = await Promise.allSettled([...commands, hooked]);
       const failed = settled.find((result) => result.status === 'rejected');
       if (failed !== undefined) throw failed.reason;
+      // A hook can outlive the session's detach: claiming then would bring its frames back under a session that no longer speaks.
+      if (this.sessions.get(session.sessionId)?.session !== session) return;
       this.claimTree((await tree).frameTree, session);
     } finally {
       await running;
