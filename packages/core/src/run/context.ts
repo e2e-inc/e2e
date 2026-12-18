@@ -281,11 +281,15 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
     return screen;
   };
 
-  // A parallel failure can cancel the trigger while cleanup is already running.
-  // Close its unreturned tab without starting a step or consuming a pending route error.
-  const discard = (id: string) => windows.close(id, diagnosticCall({
-    screenId: id, signal: NEVER_ABORTS, origin: 'test', timeoutMs: parts.cleanupTimeout,
-  })).catch(() => undefined);
+  const triggerWaits = new Set<Set<string>>();
+  const discard = (id: string, timeoutMs = parts.cleanupTimeout) => {
+    // A failed open cannot satisfy a trigger, even if the driver refuses to close the tab.
+    for (const excluded of triggerWaits) excluded.add(id);
+    // A parallel failure can cancel the trigger during the close. Keep the first error.
+    return windows.close(id, diagnosticCall({
+      screenId: id, signal: NEVER_ABORTS, origin: 'test', timeoutMs,
+    })).catch(() => undefined);
+  };
 
   const openScreen = async (url?: string): Promise<WindowScreen> => {
     if (url !== undefined && typeof url !== 'string') throw new TestError('INVALID_ARGUMENT', 'context.newScreen takes the URL to open, as a string, or nothing for a blank screen');
@@ -309,7 +313,10 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
     } catch (cause) {
       if (trigger !== undefined) {
         abandoned = true;
-        if (id !== undefined) await discard(id);
+        if (id !== undefined) {
+          const timeoutMs = trigger.aborted || engine.signal.aborted ? parts.cleanupTimeout : engine.actionTimeout;
+          await discard(id, timeoutMs);
+        }
       } else if (opened !== undefined) {
         await opened.close().catch(() => undefined);
       }
@@ -332,7 +339,8 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
         if (MATCHED.every((name) => match[name] === undefined)) throw new TestError('INVALID_ARGUMENT', 'context.waitForScreen() takes a title or a url to wait for');
       }
       rejectUnknownOptions('context.waitForScreen', options, ['timeout']);
-      return steps.run('screen', 'context.waitForScreen', '', async () => {
+      const excluded = new Set<string>();
+      const wait = steps.run('screen', 'context.waitForScreen', '', async () => {
         const deadline = engine.deadline(options?.timeout);
         let last: readonly EngineScreen[] = [];
         const timedOut = (cause?: unknown) => new TestError(
@@ -352,7 +360,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
             if (listingTimedOut(error) || (deadline.expired() && asEngineError(error)?.retryable === true)) throw initialTimeout(error);
             throw error;
           });
-          const before = new Set(initial.screens.map((each) => each.id));
+          for (const each of initial.screens) excluded.add(each.id);
           if (deadline.expired()) throw initialTimeout();
           // The trigger can outlive the wait. Release the abort listener even if it never settles.
           const expired = new AbortController();
@@ -377,7 +385,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
             }
           });
           if (deadline.expired()) throw triggerTimeout();
-          wanted = (each) => !before.has(each.id);
+          wanted = (each) => !excluded.has(each.id);
         } else {
           wanted = (each) => matches(each, what);
         }
@@ -404,6 +412,13 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
         }
         throw timedOut(cut);
       });
+      if (typeof what === 'function') {
+        // A different trigger can discard a tab while this wait is already polling.
+        triggerWaits.add(excluded);
+        const release = () => triggerWaits.delete(excluded);
+        void wait.then(release, release);
+      }
+      return wait;
     },
     // Include the close after cancellation in the command's cleanup.
     ...(windows.opens && { newScreen: (url?: string) => trackTriggerAction(openScreen(url)) }),

@@ -211,8 +211,9 @@ const settings = await context.waitForScreen(
 
 - The new screen does not become the [active one](#which-screen-a-call-goes-to),
   and `screen` stays the first.
-- It takes the first screen that was not open before the trigger ran, and
-  keeps waiting after the trigger returned.
+- It keeps waiting after the trigger returns and takes the first screen that
+  was not open before the trigger ran. It skips tabs that `context.newScreen()`
+  failed to return, even if the engine could not close them.
 - The timeout covers the trigger and the search for a new screen. If the
   wait times out while the trigger is still running, the trigger can continue
   and its calls keep their own timeouts. When a test exits the phase that

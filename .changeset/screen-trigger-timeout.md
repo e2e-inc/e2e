@@ -5,6 +5,8 @@
 
 **Breaking:** Fail `context.waitForScreen()` with `ACTION_FAILED` at its deadline, even if its trigger is still running, and ignore late screen listings.
 
+Skip tabs that `context.newScreen()` failed to return when waiting for a trigger to open a screen. A tab the engine cannot close still appears in `context.screens()`.
+
 Keep the original `run_code` error and report `CLEANUP_TIMEOUT` when cleanup exceeds its timeout. Block calls on that session only until cleanup finishes.
 
 #### Migration

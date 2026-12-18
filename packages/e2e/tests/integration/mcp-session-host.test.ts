@@ -60,6 +60,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
 
   interface HostOptions {
     readonly headed?: boolean;
+    readonly actionTimeout?: number;
     readonly cleanupTimeout?: number;
     readonly idleMs?: number;
     readonly ttlMs?: number;
@@ -99,6 +100,7 @@ describe('SessionHost', { timeout: 60_000 }, () => {
         const config = resolveConfig(
           {
             targets: [{ name: 'kiosk', engine: engine().engine, app: options.app ?? FAKE_APP }],
+            ...(options.actionTimeout === undefined ? {} : { actionTimeout: options.actionTimeout }),
             ...(options.cleanupTimeout === undefined ? {} : { cleanupTimeout: options.cleanupTimeout }),
             credentials: { admin: { username: 'admin', password: 'kiosk-pw' } },
             ...(options.secrets === undefined ? {} : { secrets: options.secrets }),
@@ -816,6 +818,109 @@ describe('SessionHost', { timeout: 60_000 }, () => {
       expect(events.slice(0, 3)).toEqual(['opened', 'closed', 'observed']);
       expect(windows.list().map((window) => window.title)).toEqual(['Main']);
     } finally {
+      await coded.close('done');
+    }
+  });
+
+  it.each(['slow', 'refused'])('returns the fallback tab after a failed navigation and a %s close', async (close) => {
+    let fallback: string | undefined;
+    const fake = createFakeEngine({
+      screens: { open: true },
+      onNavigate(url, _handle, screenId) {
+        if (url.endsWith('/broken')) throw new Error('navigation failed');
+        if (url.endsWith('/fallback')) fallback = screenId;
+      },
+    });
+    const windows = fake.screens!;
+    const hooksFor = windows.hooksFor;
+    const closes: string[] = [];
+    windows.hooksFor = (handle) => {
+      const hooks = hooksFor(handle);
+      return {
+        ...hooks,
+        async close(tab, call) {
+          closes.push(tab.id);
+          if (close === 'refused') throw new Error('close refused');
+          // The trigger is still running, so the close has its action budget.
+          await sleep(150);
+          call.signal.throwIfAborted();
+          await hooks.close(tab, call);
+        },
+      };
+    };
+    const coded = host(() => fake, { actionTimeout: 5_000, cleanupTimeout: 100 });
+    const id = sessionId(await coded.open({}));
+    try {
+      const code = `const found = await context.waitForScreen(async () => {
+  try { await context.newScreen('/broken'); }
+  catch (error) {
+    if (!error.message.includes('navigation failed')) throw error;
+    await context.newScreen('/fallback');
+  }
+});
+await found.activate();
+return (await context.screens()).length;`;
+      const result = await coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
+      expect(result.isError).not.toBe(true);
+      expect(fallback).toBeDefined();
+      expect(windows.list().find((tab) => tab.focused)?.id).toBe(fallback);
+      expect(closes).toHaveLength(1);
+      expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining(close === 'refused' ? 'Returned: 3' : 'Returned: 2') })]);
+    } finally {
+      await coded.close('done');
+    }
+  });
+
+  it('skips a failed tab in overlapping waits even after the first trigger returns', async () => {
+    const listing = gate();
+    const resume = gate();
+    let holdNext = false;
+    const fake = createFakeEngine({
+      screens: { open: true },
+      onNavigate(url) {
+        if (url.endsWith('/broken')) throw new Error('navigation failed');
+      },
+      extend: () => () => ({
+        context: {
+          holdLookup() { holdNext = true; },
+          inLookup() { return listing.promise; },
+          releaseLookup() { resume.open(); },
+        },
+      }),
+    });
+    const windows = fake.screens!;
+    const hooksFor = windows.hooksFor;
+    windows.hooksFor = (handle) => {
+      const hooks = hooksFor(handle);
+      return {
+        ...hooks,
+        async close() { throw new Error('close refused'); },
+        async list(call) {
+          if (holdNext) {
+            holdNext = false;
+            listing.open();
+            await resume.promise;
+          }
+          return hooks.list(call);
+        },
+      };
+    };
+    const coded = host(() => fake);
+    const id = sessionId(await coded.open({}));
+    try {
+      const code = `const first = context.waitForScreen(async () => { await context.holdLookup(); });
+await context.inLookup();
+let fallback;
+const second = await context.waitForScreen(async () => {
+  try { await context.newScreen('/broken'); }
+  catch { fallback = await context.newScreen('/fallback'); }
+});
+await context.releaseLookup();
+return [(await first) === fallback, second === fallback];`;
+      const result = await coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
+      expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining('Returned: [true,true]') })]);
+    } finally {
+      resume.open();
       await coded.close('done');
     }
   });
