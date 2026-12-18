@@ -344,7 +344,7 @@ the report and secret redaction.
 | `addUIInterruptionMonitor` background handlers | `context.alert('accept' \| 'dismiss')` inline, or `app.permissions` so no prompt shows |
 | Compound `NSPredicate` queries (`CONTAINS`, `MATCHES`, `AND`, `OR`) | Chain `getBy*` queries with `.filter({ has, hasText })` or pass a `RegExp` |
 | `coordinate(withNormalizedOffset:)` for every tap | Prefer locators; use `screen.tapAt({ x, y })` for controls absent from the accessibility tree |
-| `.xcresult` bundles | Use `--reporter list,junit` or [`htmlReporter()`](/reference/reporters#htmlreporter) for e2e results. [Run your native verifier](/mobile#run-native-release-checks) on the original Xcode bundle when a release checks XCTest identifiers or screenshot attachments. |
+| `.xcresult` bundles | `--reporter list,junit` for CI, or [`htmlReporter()`](/reference/reporters#htmlreporter) |
 | Xcode UI Test Recorder | `screen.debug()`, or [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) for a coding agent's live session |
 
 ## What differs on purpose
