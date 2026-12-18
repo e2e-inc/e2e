@@ -7,6 +7,7 @@ import { chromium, type Browser, type Page } from 'playwright-core';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { LocatorExpression } from '@e2e-dev/core/engine';
 import { appAt, call, openHandle, startWorker, testPage, type AnySurface, type AnyWorker, type OpenedHandle } from '../helpers/harness.ts';
+import { querySelectorAllDeep, queryXPath } from '../../src/chromium/in-page/node-ops.ts';
 
 const op = call({ timeoutMs: 15_000 });
 
@@ -126,6 +127,8 @@ describe('Chromium CDP selector and role-query parity', () => {
       <button aria-owns="owned-note" data-testid="owns-note-btn">Mail</button><span id="owned-note" role="note">9</span>
       <div role="button" data-testid="table-cap-btn">Open <table><caption>Q1</caption><tr><td>100</td></tr></table></div>
       <div role="button" data-testid="table-plain-btn">Open <table><tr><td>Report</td></tr></table></div>
+      <div role="button" data-testid="table-title-btn">Open <table title="T"><tr><td>Summary</td></tr></table></div>
+      <div role="button" data-testid="table-pres-btn">Open <table role="presentation"><caption>Cap</caption><tr><td>Cell</td></tr></table></div>
       <div role="button" data-testid="fig-aria-btn">Open <figure aria-label="Photo"><figcaption>Caption</figcaption></figure></div>
       <div role="button" aria-owns="owned-fig" data-testid="fig-owns-btn">Open <figure id="owned-fig" aria-label="Snap"></figure></div>
     `);
@@ -142,6 +145,8 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectSameAsPlaywright('role=button[name="Mail"]', ['owns-note-btn']);
     await expectSameAsPlaywright('role=button[name="Open Q1"]', ['table-cap-btn']);
     await expectSameAsPlaywright('role=button[name="Open Report"]', ['table-plain-btn']);
+    await expectSameAsPlaywright('role=button[name="Open Summary"]', ['table-title-btn']);
+    await expectSameAsPlaywright('role=button[name="Open Cap Cell"]', ['table-pres-btn']);
     await expectSameAsPlaywright('role=button[name="Open Photo"]', ['fig-aria-btn']);
     await expectSameAsPlaywright('role=button[name="Open Snap"]', ['fig-owns-btn']);
   });
@@ -180,6 +185,7 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectSameAsPlaywright('article:HAS-TEXT("First")', ['art']);
     await expectSameAsPlaywright('#box >> :SCOPE', ['box']);
     await expectSameAsPlaywright('#box >> :SCOPE > span', ['box-span']);
+    await expectSameAsPlaywright(':is(:nth-match(span, 1), :nth-match(article, 1))', ['art', 'box-span']);
 
     const filtered: LocatorExpression = {
       kind: 'filter',
@@ -206,6 +212,22 @@ describe('Chromium CDP selector and role-query parity', () => {
     await expectSameAsPlaywright('#empty-shadow-form >> form:has(button)', []);
     expect(await rawIds('role=button[name="Go"]')).toEqual(['go']);
     await expectSameAsPlaywright('form[data-testid="contents-form"]:visible', ['contents-form']);
+    // Direct node-ops check: <form><input name="parentElement"> must not loop infinitely in option disabled checks.
+    const parentShadowIds = await tab.evaluate(
+      `(() => {
+        const host = document.createElement('div');
+        host.innerHTML = '<form><input name="parentElement"><select><option data-testid="shadow-parent-opt">Choice</option></select></form>';
+        document.body.appendChild(host);
+        try {
+          const querySelectorAllDeep = ${querySelectorAllDeep.toString()};
+          const queryXPath = ${queryXPath.toString()};
+          return querySelectorAllDeep(host, 'role=option[name="Choice"][disabled=false]', queryXPath).map((el) => el.getAttribute('data-testid'));
+        } finally {
+          host.remove();
+        }
+      })()`,
+    );
+    expect(parentShadowIds).toEqual(['shadow-parent-opt']);
 
     const [cb] = await handle.locate(byRole('checkbox', 'Subscribe'), op);
     await handle.perform(cb!.ref, { kind: 'check' }, op);

@@ -1181,11 +1181,13 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     ? (Object.getOwnPropertyDescriptor(nodeProto, 'getRootNode')?.value as ((this: Node) => Node) | undefined)
     : undefined;
   const rawOwnerDocument = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'ownerDocument')?.get : undefined;
+  const rawParentElement = nodeProto !== null && typeof nodeProto === 'object' ? Object.getOwnPropertyDescriptor(nodeProto, 'parentElement')?.get : undefined;
   const rawMatches = Element.prototype.matches;
   const tagOf = (el: Element): string => (rawTagName !== undefined ? rawTagName.call(el) : el.tagName);
   const nodeNameOf = (node: Node): string => (rawNodeName !== undefined ? rawNodeName.call(node) : node.nodeName);
   const rootNodeOf = (node: Node): Node => (typeof rawGetRootNode === 'function' ? rawGetRootNode.call(node) : node.getRootNode());
   const ownerDocumentOf = (node: Node): Document => (node.nodeType === 9 ? (node as Document) : ((rawOwnerDocument !== undefined ? (rawOwnerDocument.call(node) as Document | null) : node.ownerDocument) ?? document));
+  const domParentOf = (node: Node): Element | null => (rawParentElement !== undefined ? (rawParentElement.call(node) as Element | null) : node.parentElement);
   const elMatches = (el: Element, sel: string): boolean => rawMatches.call(el, sel);
   // Node kinds by number: the page may have replaced `Element` or `Node`, so no `instanceof` on its globals.
   // CSS stops at a closed shadow root, as Playwright's does: only a scope inside one searches it.
@@ -1892,15 +1894,41 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
       }
     }
   };
+  const parseTopLevelNthMatch = (trimmed: string): { readonly inner: string; readonly indexText: string } | null => {
+    if (trimmed.slice(0, 11).toLowerCase() !== ':nth-match(' || !trimmed.endsWith(')')) return null;
+    let depth = 0;
+    let quote = '';
+    let lastComma = -1;
+    for (let i = ':nth-match('.length; i < trimmed.length - 1; i += 1) {
+      const c = trimmed[i]!;
+      if (c === '\\') {
+        i = cssEscapeEnd(trimmed, i) - 1;
+        continue;
+      }
+      if (quote !== '') {
+        if (c === quote) quote = '';
+      } else if (c === '"' || c === "'") {
+        quote = c;
+      } else if (c === '(' || c === '[') {
+        depth += 1;
+      } else if (c === ')' || c === ']') {
+        depth -= 1;
+        if (depth < 0) return null;
+      } else if (depth === 0 && c === ',') {
+        lastComma = i;
+      }
+    }
+    if (depth !== 0 || lastComma === -1) return null;
+    return {
+      inner: trimmed.slice(':nth-match('.length, lastComma).trim(),
+      indexText: trimmed.slice(lastComma + 1, -1).trim(),
+    };
+  };
   const validateCssSyntax = (text: string): void => {
     const trimmed = text.trim();
-    if (trimmed.slice(0, 11).toLowerCase() === ':nth-match(' && trimmed.endsWith(')')) {
-      const inner = trimmed.slice(11, -1);
-      const parts = split(inner, (index) => (inner[index] === ',' ? 1 : 0));
-      if (parts.length >= 2) {
-        const innerSelector = parts.slice(0, -1).join(',').trim();
-        if (innerSelector !== '') validateCssSyntax(innerSelector);
-      }
+    const topNth = parseTopLevelNthMatch(trimmed);
+    if (topNth !== null) {
+      if (topNth.inner !== '') validateCssSyntax(topNth.inner);
       return;
     }
     const rawItems = split(text, (index) => (text[index] === ',' ? 1 : 0));
@@ -1914,40 +1942,11 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
   };
   const css = (scope: QueryRoot, text: string, light = false): Element[] => {
     const trimmed = text.trim();
-    if (trimmed.slice(0, 11).toLowerCase() === ':nth-match(' && trimmed.endsWith(')')) {
-      let depth = 0;
-      let quote = '';
-      let closesAtEnd = true;
-      let lastComma = -1;
-      for (let i = ':nth-match('.length; i < trimmed.length - 1; i += 1) {
-        const c = trimmed[i]!;
-        if (c === '\\') {
-          i = cssEscapeEnd(trimmed, i) - 1;
-          continue;
-        }
-        if (quote !== '') {
-          if (c === quote) quote = '';
-        } else if (c === '"' || c === "'") {
-          quote = c;
-        } else if (c === '(' || c === '[') {
-          depth += 1;
-        } else if (c === ')' || c === ']') {
-          depth -= 1;
-          if (depth < 0) {
-            closesAtEnd = false;
-            break;
-          }
-        } else if (depth === 0 && c === ',') {
-          lastComma = i;
-        }
-      }
-      if (closesAtEnd && depth === 0 && lastComma !== -1) {
-        const inner = trimmed.slice(':nth-match('.length, lastComma).trim();
-        const indexText = trimmed.slice(lastComma + 1, -1).trim();
-        if (!/^[1-9]\d*$/.test(indexText)) throw new Error(`Invalid :nth-match index ${JSON.stringify(indexText)}`);
-        const picked = css(scope, inner, light)[Number(indexText) - 1];
-        return picked === undefined ? [] : [picked];
-      }
+    const topNth = parseTopLevelNthMatch(trimmed);
+    if (topNth !== null) {
+      if (!/^[1-9]\d*$/.test(topNth.indexText)) throw new Error(`Invalid :nth-match index ${JSON.stringify(topNth.indexText)}`);
+      const picked = css(scope, topNth.inner, light)[Number(topNth.indexText) - 1];
+      return picked === undefined ? [] : [picked];
     }
     const items = split(text, (index) => (text[index] === ',' ? 1 : 0)).map((item) => {
       let trimmedItem = stripLeadingComments(item).trim();
@@ -2603,7 +2602,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
         const childRole = implicitRoleOf(childEl);
         const childTag = tagOf(childEl).toLowerCase();
         const isTableOrNonContent = fromContent && (
-          childTag === 'table'
+          (childTag === 'table' && childRole !== 'presentation' && childRole !== 'none')
           || (childRole !== null && !addsContentToName(childRole) && !EMBEDDED_CONTROL_ROLES.has(childRole))
         );
         if (isTableOrNonContent) {
@@ -2635,7 +2634,7 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
               }
             }
           }
-          if (childLabel === null) {
+          if (childLabel === null && !(childTag === 'table' && addsContentToName(childRole))) {
             const svgTitle = childRole === 'img' && childTag === 'svg'
               ? Array.from(childEl.children).find((c) => tagOf(c).toLowerCase() === 'title')?.textContent ?? null
               : null;
@@ -2800,8 +2799,9 @@ export function querySelectorAllDeep(roots: QueryRoot | readonly QueryRoot[], se
     };
     const isDisabledEl = (el: Element): boolean => {
       if (el instanceof HTMLOptionElement) {
-        if (el.disabled || (el.parentElement instanceof HTMLOptGroupElement && el.parentElement.disabled)) return true;
-        for (let at: Element | null = el.parentElement; at !== null; at = at.parentElement) {
+        const directParent = domParentOf(el);
+        if (el.disabled || (directParent instanceof HTMLOptGroupElement && directParent.disabled)) return true;
+        for (let at: Element | null = directParent; at !== null; at = domParentOf(at)) {
           if (at instanceof HTMLFieldSetElement && at.disabled) {
             const firstLegend = firstLegendOf(at);
             if (firstLegend === null || !firstLegend.contains(el)) return true;
