@@ -13,7 +13,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify, stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createTypeScriptProject, PACKAGE_ROOT, writeFiles } from '../helpers/typescript-project.ts';
+import { createTypeScriptProject, LOCAL_ENGINE, PACKAGE_ROOT, writeFiles } from '../helpers/typescript-project.ts';
 
 // The built loader, as a project's CLI runs it.
 const loaderModule = '../../dist/config/load.js';
@@ -32,6 +32,17 @@ function write(files: Readonly<Record<string, string>>): void {
 /** A project whose package.json is `manifest`, with e2e and a workspace package linked into node_modules. */
 function createProject(manifest: Record<string, unknown>): void {
   createTypeScriptProject(dir, manifest);
+}
+
+/** Makes the CLI and its workers see a missing native binding for one package. */
+function withoutBinding(name: string): NodeJS.ProcessEnv {
+  const hook = `import { registerHooks } from 'node:module';
+registerHooks({ resolve(specifier, context, next) {
+  if (specifier === ${JSON.stringify(name)}) throw new Error('Cannot find native binding');
+  return next(specifier, context);
+} });
+`;
+  return { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(hook)}` };
 }
 
 /**
@@ -128,9 +139,7 @@ describe('the TypeScript loader', () => {
 
   it('runs --version without oxc, and fails a run with TYPESCRIPT_COMPILER_UNAVAILABLE naming the binding', async () => {
     createProject({ type: 'module' });
-    const hook = "import { registerHooks } from 'node:module';\nregisterHooks({ resolve(specifier, context, nextResolve) {\n  if (specifier === 'oxc-transform') throw new Error('Cannot find native binding. npm has a bug related to optional dependencies');\n  return nextResolve(specifier, context);\n} });\n";
-    write({ 'no-oxc.mjs': hook });
-    const env = { NODE_OPTIONS: `--import ${pathToFileURL(path.join(dir, 'no-oxc.mjs')).href}` };
+    const env = withoutBinding('oxc-transform');
     const version = await execFileAsync(process.execPath, [CLI, '--version'], { cwd: dir, env: { ...process.env, ...env } });
     expect(version.stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
     const { code, stdout } = await runCli(['tests/features.e2e.ts'], env);
@@ -140,14 +149,25 @@ describe('the TypeScript loader', () => {
     expect(output).toContain(`@oxc-transform/binding-${process.platform}-${process.arch}`);
   });
 
+  it('loads the separate oxc parser only for files that need it', async () => {
+    createProject({ type: 'module' });
+    write({
+      'tests/plain.e2e.ts':
+        "/** @param note Mention @e1 and @e2e-dev/web without triggering oxc-parser. */\nimport { expect, test } from 'e2e';\ntest('plain', () => expect('tap @e1' as string).toContain('@e1'));\n",
+    });
+    const env = withoutBinding('oxc-parser');
+    const plain = await runCli(['tests/plain.e2e.ts'], env);
+    expect(plain.code, plain.stdout).toBe(0);
+    const commonJs = await runCli(['tests/features.e2e.ts'], env);
+    expect(commonJs.code).toBe(3);
+    expect(commonJs.stdout).toContain('TYPESCRIPT_COMPILER_UNAVAILABLE');
+    expect(commonJs.stdout).toContain(`@oxc-parser/binding-${process.platform}-${process.arch}`);
+  });
+
   it('runs --version, --help, and a test that takes no screenshot without @swc/anyfiles-image', async () => {
     createProject({ type: 'module' });
-    const hook = "import { registerHooks } from 'node:module';\nregisterHooks({ resolve(specifier, context, nextResolve) {\n  if (specifier === '@swc/anyfiles-image') throw new Error('Cannot find native binding. npm has a bug related to optional dependencies');\n  return nextResolve(specifier, context);\n} });\n";
-    write({
-      'no-image.mjs': hook,
-      'tests/plain.e2e.ts': "import { expect, test } from 'e2e';\n\ntest('runs', () => {\n  expect(1 as number).toBe(1);\n});\n",
-    });
-    const env = { NODE_OPTIONS: `--import ${pathToFileURL(path.join(dir, 'no-image.mjs')).href}` };
+    write({ 'tests/plain.e2e.ts': "import { expect, test } from 'e2e';\ntest('runs', () => expect(1 as number).toBe(1));\n" });
+    const env = withoutBinding('@swc/anyfiles-image');
     for (const flag of ['--version', '--help']) {
       const { stdout } = await execFileAsync(process.execPath, [CLI, flag], { cwd: dir, env: { ...process.env, ...env } });
       expect(stdout.length).toBeGreaterThan(0);
@@ -187,10 +207,25 @@ describe('the TypeScript loader', () => {
     });
   });
 
+  it('reloads an edited config dependency with a user-written e2e-graph parameter', async () => {
+    createProject({ type: 'module' });
+    write({
+      'e2e.config.ts': `${LOCAL_ENGINE}
+import { name } from './name.mjs?e2e-graph=app';
+export default { targets: [{ name, engine }] };`,
+      'name.mjs': "export const name = 'first-' + new URL(import.meta.url).searchParams.get('e2e-graph');",
+    });
+    const target = async (graph: string) => (await loadConfigModule(path.join(dir, 'e2e.config.ts'), { graph })).targets?.[0]?.name;
+    expect(await target('first')).toBe('first-app');
+    write({ 'name.mjs': "export const name = 'edited-' + new URL(import.meta.url).searchParams.get('e2e-graph');" });
+    expect(await target('first')).toBe('first-app');
+    expect(await target('next')).toBe('edited-app');
+  });
+
   it('reloads an edited config graph and tsconfig.json on a graph load, and only the config file otherwise', async () => {
     createProject({ type: 'module' });
     write({
-      'e2e.config.ts': "import { defineEngine } from 'e2e/engine';\nimport { targetName } from '@lib/config-helper';\nexport default { targets: [{ name: targetName, engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n",
+      'e2e.config.ts': "import { defineEngine } from 'e2e/engine';\nimport { targetName } from '@lib/config-helper';\nexport default { targets: [{ name: targetName, engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n",
       'lib/other.ts': "export const targetName = 'other';\n",
     });
     const configPath = path.join(dir, 'e2e.config.ts');
@@ -214,7 +249,7 @@ describe('nested TypeScript solution loading', () => {
       'tsconfig.json': JSON.stringify({ files: [], references: [{ path: 'configs/solution.json' }] }),
       'configs/solution.json': JSON.stringify({ files: [], references: [{ path: 'app.json' }] }),
       'configs/app.json': JSON.stringify({ compilerOptions: { baseUrl: '..', paths: { '@nested/*': ['lib/*'] } }, include: ['../*.ts', '../lib/*.ts'] }),
-      'e2e.config.ts': "import { defineEngine } from 'e2e/engine'; import { targetName } from '@nested/config-helper'; export default { targets: [{ name: targetName, engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n",
+      'e2e.config.ts': "import { defineEngine } from 'e2e/engine'; import { targetName } from '@nested/config-helper'; export default { targets: [{ name: targetName, engine: defineEngine({ name: 'local', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }) }] };\n",
     });
     const loaded = await loadConfigModule(path.join(dir, 'e2e.config.ts'), { graph: 'solution-load' });
     expect(loaded.targets?.[0]?.name).toBe('local');

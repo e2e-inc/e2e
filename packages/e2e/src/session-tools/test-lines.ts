@@ -1,6 +1,6 @@
 /**
  * The test line each grammar action of an `e2e mcp` session answers with:
- * the `screen.*` or `app.*` call that repeats the action in a test, so a
+ * the `screen.*` call that repeats the action in a test, so a
  * coding agent can write the test while it walks the flow instead of calling
  * `locate` for every control afterwards. The locator comes from the target as
  * the newest observation listed it, read before the action runs, since the
@@ -21,21 +21,25 @@
  * sees a line.
  */
 
+import path from 'node:path';
 import type { ToolSet } from 'ai';
 import { z } from 'zod';
 import { describeTarget } from '@e2e-dev/core/lib/agent/actions';
-import type { ExecutorNode, ExecutorObservation, ExecutorObserveOptions, PointHit, StepExecutorContext } from '@e2e-dev/core/lib/agent/executor';
+import type { ExecutorNode, ExecutorObservation, ExecutorObserveOptions, PointHit, ActionContext } from '@e2e-dev/core/lib/agent/executor';
 import { isFailedResult } from '@e2e-dev/core/lib/agent/loop-guards';
 import { typedThroughKeyboard } from '@e2e-dev/core/lib/agent/primitives';
+import { CLI_SKILL_GUIDE, type SessionGateway } from './surface.ts';
 import { SAMPLE_PREFIX } from '@e2e-dev/core/lib/agent/sample-files';
 import type { ScreenOutput } from '@e2e-dev/core/lib/agent/screen-update';
 import type { LocatorExpression, SemanticNode, ViewportPoint } from '@e2e-dev/core/lib/engine/surface';
 import { codedMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
 import { collapseText } from '@e2e-dev/core/lib/internal/text';
-import { filterExpression, indexExpression } from '@e2e-dev/core/lib/locator/expression';
+import { filterExpression } from '@e2e-dev/core/lib/locator/expression';
 import type { RedactedNode } from '@e2e-dev/core/lib/agent/observation';
 import { relocateDescriptor } from '@e2e-dev/core/lib/cache/relocate';
+import { BUILT_IN_NAMES } from '../collect/built-ins.ts';
 import type { Role } from '@e2e-dev/core/lib/types';
+import { oxcParser, oxcTransform } from '../config/typescript.ts';
 
 /** Matches read per locator while looking for the target among them. */
 const MAX_READ_MATCHES = 50;
@@ -99,14 +103,14 @@ export interface TestLineOptions {
   readonly appBase?: { readonly href: string; readonly origin: string } | undefined;
   /** The configured credentials and secrets a fill is written with. */
   readonly fills?: TestLineFills | undefined;
-  /** The names `run_code` binds for the engine (`context`), which a line of its may use anywhere in it. */
-  readonly engineNames?: readonly string[] | undefined;
   /** The test the session ran before it went live, as `file:line`: the lines carry on from where it stopped. */
   readonly testRan?: string | undefined;
   /** Whether the session is attached to a held running test (`screen.pause()` or `--step`). */
   readonly attached?: boolean | undefined;
   /** Whether the session's agent has a model or custom executor, so tests can call `agent.act`. */
   readonly hasAgent?: boolean | undefined;
+  /** Which gateway serves the session, for where the guide pointer directs the reader. */
+  readonly gateway?: SessionGateway | undefined;
 }
 
 /** The names a test fills values from, as the config declares them. */
@@ -120,13 +124,16 @@ export interface TestLineFills {
 /** What an action prints: the line, with a comment when it holds only by position, or why there is none. */
 type LinePlan = { readonly line: string } | { readonly reason: string };
 
+/** Values a test would read from its own environment at replay time. */
+type ReplayInput = 'a credential username' | 'a secret' | 'an upload';
+
 /** A plan, or undefined for a call that does not act (a point tool before any screenshot), which prints and records nothing. */
 type Plan = LinePlan | undefined;
 
 /** What a locator search found: the locator and how the line comments on it, or why there is none. */
 type Found = (Located & { readonly comment?: string }) | { readonly reason: string };
 
-/** A node the newest observation listed, with its ancestors, nearest first, and the screen's root. */
+/** A node the newest observation listed, with its ancestors, nearest first, and its document root. */
 interface Listed {
   readonly node: ExecutorNode;
   readonly ancestors: readonly ExecutorNode[];
@@ -141,7 +148,6 @@ interface ScreenEntry {
 
 /** An observation's tree, and its nodes by id. */
 interface Screen {
-  readonly root: ExecutorNode;
   readonly nodes: ReadonlyMap<string, ScreenEntry>;
   /** The same nodes in the shape the relocation rule reads (`refound`). */
   readonly redacted: ReadonlyMap<string, RedactedNode>;
@@ -194,7 +200,7 @@ export class SessionTestLines {
   /** The tab the newest observation showed, numbered as `switch_tab` counts them; undefined with one tab open. */
   private tab: number | undefined;
   /** The step context `watch` wrapped, whose hit test places a point tool's target. */
-  private context: StepExecutorContext | undefined;
+  private context: ActionContext | undefined;
 
   constructor(private readonly options: TestLineOptions) {}
 
@@ -203,7 +209,7 @@ export class SessionTestLines {
    * each asks for the tree, which is indexed and then dropped again unless
    * the caller asked for it, so what the caller reads does not change.
    */
-  watch(context: StepExecutorContext): StepExecutorContext {
+  watch<C extends ActionContext>(context: C): C {
     this.context = context;
     const observe = async (options: ExecutorObserveOptions = {}): Promise<ExecutorObservation> => {
       const observation = await context.observe({ ...options, tree: true });
@@ -212,15 +218,16 @@ export class SessionTestLines {
       const { tree: _tree, ...rest } = observation;
       return rest;
     };
-    // A proxy, not a copy: the context's getters (`model` among them) must stay live.
+    // Keep the live context and its redactor when intercepting observe.
     return new Proxy(context, {
       get: (target, key) => (key === 'observe' ? observe : Reflect.get(target, key, target)),
     });
   }
 
-  /** Records the session's opening of the app, which a test does with `app.open()`. */
-  opened(path?: string): void {
-    this.entries.push({ tool: 'open_session', line: path === undefined ? 'await app.open();' : navigationLine(path, this.options.appBase) });
+  /** Records the session's first navigation or launch. */
+  opened(url?: string): void {
+    const line = url === undefined ? 'await app.open();' : navigationLine(url, this.options.appBase);
+    this.entries.push({ tool: 'open_session', line });
   }
 
   /** Records the lines `run_code` ran and passed, as its recorder wrote them. */
@@ -243,11 +250,12 @@ export class SessionTestLines {
         : this.options.attached === true
           ? "Use these lines at the pause point of the held test. Keep the test's outcome checks together at the end."
           : 'Split the draft into tests, one behavior each. Arrange the starting state, act, then check the outcome at the end. A check of a screen the flow later leaves belongs to its own test. Name a locator a test repeats.';
+    const guide = this.options.gateway === 'cli' ? CLI_SKILL_GUIDE : 'e2e://guide';
     return {
       description:
         "The test lines this session's actions printed so far, in order, as a draft test body. They are the screen.* and app.* calls that repeat each action, with a comment where an action has none, and the lines run_code passed. " +
         guidance +
-        ' See topic writing-tests, Structure.',
+        ` See ${guide}.`,
       inputSchema: z.object({}).strict(),
       execute: async () => this.draft(),
     };
@@ -260,8 +268,12 @@ export class SessionTestLines {
     }
     const body = this.entries.map((entry) => ('line' in entry ? entry.line : `// ${entry.tool}: no test line: ${entry.reason}`));
     const imports = ['credentials', 'secrets'].filter((name) => body.some((line) => line.includes(`${name}.`)));
+    const frameImport = this.entries.some((entry) => 'line' in entry && entry.line.includes('.frameLocator('))
+      ? ' For screen.frameLocator(), import test from your web engine package.'
+      : '';
     const count = `in order (${String(this.entries.filter((entry) => 'line' in entry).length)} lines)`;
-    const { testRan, attached, hasAgent } = this.options;
+    const { testRan, attached, hasAgent, gateway } = this.options;
+    const guide = gateway === 'cli' ? CLI_SKILL_GUIDE : 'e2e://guide';
     const agentGuidance =
       hasAgent === true
         ? ' Prefer agent.act for user flows, with agent among the test fixtures (keep screen lines for low-level mechanics under test or a sign-in setup). Give the agent the steps for one test goal, and split into calls when a later step needs a known screen state, risks maxSteps or maxModelCalls budgets, or needs a middle step boundary. Wait for the intermediate screen state before continuing.'
@@ -271,23 +283,23 @@ export class SessionTestLines {
       testRan !== undefined
         ? [
             `Test lines from this session's actions after test ${testRan} stopped, ${count}:`,
-            "Put them in that test where it stopped, in place of the line that failed or after its last step. Keep the test's checks together at its end, with one that checks its outcome. See topic writing-tests, Structure.",
+            `Put them in that test where it stopped, in place of the line that failed or after its last step. Keep the test's checks together at its end, with one that checks its outcome. See ${guide}.`,
           ]
         : attached === true
           ? [
               `Test lines from this session's actions while the test was held, ${count}:`,
-              "Put them in the held test at the pause point. Keep the test's checks together at its end, with one that checks its outcome. See topic writing-tests, Structure.",
+              `Put them in the held test at the pause point. Keep the test's checks together at its end, with one that checks its outcome. See ${guide}.`,
             ]
           : [
               `Draft test body from this session's actions, ${count}:`,
-              `Split these lines into tests, one behavior each: its arrange lines, the act under test, then its checks together at the end. Each test body is async ({ ${fixturesIn(body, this.options.engineNames ?? []).join(', ')} }) => { ... }. Every test needs a check of its outcome; add one where none is here. A check of a screen the flow later leaves belongs to its own test. Name a locator a test uses twice.${agentGuidance} See topic writing-tests, Structure.`,
+              `Split these lines into tests, one behavior each: its arrange lines, the act under test, then its checks together at the end. Each test body is async ({ ${fixturesIn(body).join(', ')} }) => { ... }. Every test needs a check of its outcome; add one where none is here. A check of a screen the flow later leaves belongs to its own test. Name a locator a test uses twice.${agentGuidance} See ${guide}.`,
             ];
     return [
       lead,
       '',
       ...body,
       '',
-      `${place}${imports.length === 0 ? '' : ` Import ${imports.join(' and ')} from 'e2e'.`}`,
+      `${place}${frameImport}${imports.length === 0 ? '' : ` Import ${imports.join(' and ')} from 'e2e'.`}`,
     ].join('\n');
   }
 
@@ -324,9 +336,10 @@ export class SessionTestLines {
     const ancestors: ExecutorNode[] = [];
     for (let parent = entry.parent; parent !== undefined; parent = screen.nodes.get(parent)?.parent) {
       const node = screen.nodes.get(parent)?.node;
-      if (node !== undefined) ancestors.push(node);
+      if (node === undefined || (node.framePath?.length ?? 0) !== (entry.node.framePath?.length ?? 0)) break;
+      ancestors.push(node);
     }
-    return { node: entry.node, ancestors, root: screen.root };
+    return { node: entry.node, ancestors, root: ancestors.at(-1) ?? entry.node };
   }
 
   /**
@@ -397,13 +410,12 @@ export class SessionTestLines {
     switch (name) {
       case 'type': {
         if (target === undefined) return { reason: 'the value went to the focused field; type into a listed node by id for a line' };
-        const value = stringField(input, 'value') ?? '';
-        return this.onTarget(target, (locator) => `${locator}.fill(${this.typed(value)})`);
+        return this.typed(target, stringField(input, 'value') ?? '');
       }
       case 'type_secret': {
         const secret = this.secretExpression(stringField(input, 'name') ?? '');
         if (secret === undefined) return { reason: 'the secret is neither a credential password nor a config secret' };
-        return this.onTarget(target, (locator) => `${locator}.fill(${secret})`);
+        return this.onTarget(target, (locator) => `${locator}.fill(${secret})`, 'a secret');
       }
       case 'press': {
         if (target === undefined) return { reason: 'the key went to whatever had focus; press it on a listed node by id for a line' };
@@ -417,7 +429,7 @@ export class SessionTestLines {
       case 'upload': {
         const files = Array.isArray(input['files']) ? input['files'].filter((file): file is string => typeof file === 'string') : [];
         if (files.some((file) => file.startsWith(SAMPLE_PREFIX))) return { reason: 'a sample file exists only for the agent; save a file in the project and upload its path for a line' };
-        return this.onTarget(target, (locator) => `${locator}.setInputFiles(${JSON.stringify(files.length === 1 ? files[0] : files)})`);
+        return this.onTarget(target, (locator) => `${locator}.setInputFiles(${JSON.stringify(files.length === 1 ? files[0] : files)})`, 'an upload');
       }
       case 'drag':
         return this.drag(target, stringField(input, 'to'));
@@ -431,9 +443,10 @@ export class SessionTestLines {
       case 'navigate':
         return { line: navigationLine(stringField(input, 'url') ?? '', this.options.appBase) };
       case 'back':
-        return { line: 'await app.back();' };
+        if (!this.context?.target.verbs.has('back')) return { reason: 'this engine does not support screen.back() in a test' };
+        return { line: 'await screen.back();' };
       case 'resize_viewport':
-        return { reason: `set ${String(input['width'])}x${String(input['height'])} with the engine fixture's viewport call` };
+        return { reason: `set ${String(input['width'])}x${String(input['height'])} with the context's viewport method` };
       case 'switch_tab':
         return { reason: `a test's screen stays on the first tab; take tab ${String(input['tab'])} from context.screens() and act on that screen` };
       case 'close_tab':
@@ -503,7 +516,7 @@ export class SessionTestLines {
       return { reason: name === 'select_at' ? 'no listed control is at the point' : 'no listed control is at the point: it was tapped to focus what is there and the keys went through the keyboard, which no locator line repeats' };
     }
     const value = stringField(input, 'value') ?? '';
-    if (name === 'type_at') return this.onTarget(hit.control.id, (locator) => `${locator}.fill(${this.typed(value)})`);
+    if (name === 'type_at') return this.typed(hit.control.id, value);
     if (name === 'select_at') return this.onTarget(hit.control.id, (locator) => `${locator}.selectOption(${JSON.stringify(value)})`);
     return this.onTarget(hit.control.id, (locator) => `${locator}.press(${JSON.stringify(stringField(input, 'key') ?? '')})`);
   }
@@ -524,8 +537,8 @@ export class SessionTestLines {
   }
 
   /** A line acting on one target, or why there is none. */
-  private async onTarget(id: string | undefined, act: (locator: string) => string): Promise<LinePlan> {
-    const found = await this.locator(id);
+  private async onTarget(id: string | undefined, act: (locator: string) => string, input?: ReplayInput): Promise<LinePlan> {
+    const found = await this.locator(id, input);
     if ('reason' in found) return found;
     return { line: `await ${act(found.code)};${found.comment === undefined ? '' : ` // ${found.comment}`}` };
   }
@@ -541,9 +554,10 @@ export class SessionTestLines {
   }
 
   /** A typed value as the line spells it: a credential's username by its name, anything else as written. */
-  private typed(value: string): string {
+  private typed(id: string, value: string): Promise<LinePlan> {
     const credential = this.options.fills?.credentials.find((candidate) => candidate.username === value);
-    return credential === undefined ? JSON.stringify(value) : `credentials.user(${JSON.stringify(credential.name)}).username`;
+    if (credential === undefined) return this.onTarget(id, (locator) => `${locator}.fill(${JSON.stringify(value)})`);
+    return this.onTarget(id, (locator) => `${locator}.fill(credentials.user(${JSON.stringify(credential.name)}).username)`, 'a credential username');
   }
 
   /** How a test names a secret `type_secret` filled: a credential's password, or a config secret. */
@@ -561,10 +575,41 @@ export class SessionTestLines {
    * comment saying so, when its place among the twins is certain. A node
    * with no field to query is found by its role the same way.
    */
-  private async locator(id: string | undefined): Promise<Found> {
+  private async locator(id: string | undefined, input?: ReplayInput): Promise<Found> {
     if (id === undefined) return { reason: 'the action names no node' };
     const listed = this.listed(id);
     if (listed === undefined) return { reason: `#${id.replace(/^#/, '')} is not on the newest screen` };
+    const { framePath } = listed.node;
+    if (framePath === undefined || framePath.length === 0) return this.findLocator(listed);
+    // A verified frame selector can point to a different site when the test runs.
+    if (input !== undefined) return { reason: `replay cannot verify the destination of ${input} inside a frame` };
+    if (framePath.some((selector) => selector.includes('<secret:') || this.options.redact(selector) !== selector)) {
+      return { reason: 'a frame selector contains a secret' };
+    }
+    if (framePath.some((selector) => selector === '' || selector.includes(' >>> '))) {
+      return { reason: 'the frame path cannot be replayed in the light DOM' };
+    }
+    const found = await this.findLocator(listed);
+    if ('reason' in found) return found;
+    // A sibling may have taken the frame's position while we narrowed the query.
+    if ((await this.resolve(found.expression, listed.node)).length !== 1) {
+      return { reason: 'the frame path or locator changed while checking the target' };
+    }
+    const root = 'screen' + framePath.map((selector) => `.frameLocator(${JSON.stringify(`css:light=${selector}`)})`).join('');
+    const position = framePath.some((selector) => /:nth-child\(\d+\)$/.test(selector)) ? 'frame selected by position' : undefined;
+    const comment = [position, found.comment].filter(Boolean).join('; ');
+    return { ...found, code: found.code.replace(/^screen/, () => root), ...(comment === '' ? {} : { comment }) };
+  }
+
+  /** Keep the observation id in live probes only. Engines that ignore the scope cannot supply a verified path. */
+  private async resolve(source: LocatorExpression, { id, framePath }: ExecutorNode): Promise<readonly SemanticNode[]> {
+    if (framePath === undefined || framePath.length === 0) return this.options.resolve(source);
+    const nodes = await this.options.resolve({ kind: 'custom', type: 'observedTarget', value: [id, ...framePath], source });
+    return nodes.every((node) => node.framePath?.length === framePath.length && node.framePath.every((part, i) => part === framePath[i])) ? nodes : [];
+  }
+
+  /** Probe each complete candidate inside the target's document, including narrowed queries. */
+  private async findLocator(listed: Listed): Promise<Found> {
     const { node } = listed;
     let tries = MAX_TRIES;
     const attempt = async (expression: LocatorExpression, within: ExecutorNode = listed.root): Promise<Probe | undefined> => {
@@ -585,7 +630,8 @@ export class SessionTestLines {
         match = probe.matches[probe.index];
         matchCertain = probe.certain;
       }
-      if (probe.count > 1 && probe.index >= 0 && (twins === undefined || (probe.certain && !twins.probe.certain))) twins = { located, probe };
+      const replacesTwins = twins === undefined || (probe.certain && !twins.probe.certain);
+      if (probe.count > 1 && probe.index >= 0 && replacesTwins) twins = { located, probe };
     }
     // The tree an observation hands over carries no test id; the node the
     // locator engine read does, found among the matches of its role.
@@ -611,7 +657,8 @@ export class SessionTestLines {
     // only one, else told from the others of its role as named twins are.
     if (queries.length === 0 && byRole !== undefined) {
       if (byRole.probe.count === 1 && byRole.probe.index === 0) {
-        return { ...byRole.located, comment: `the only ${node.role ?? 'node'} on the screen, found by its role alone; a name or test id holds up better` };
+        const where = (node.framePath?.length ?? 0) === 0 ? 'on the screen' : 'in this frame';
+        return { ...byRole.located, comment: `the only ${node.role ?? 'node'} ${where}, found by its role alone; a name or test id holds up better` };
       }
       twins = byRole;
     }
@@ -641,7 +688,7 @@ export class SessionTestLines {
     // observation may have moved onto a twin since.
     if (!certain) return { reason: `it shares ${twins.located.code} with ${String(count - 1)} other nodes, and nothing on the screen tells it apart for certain` };
     return {
-      expression: indexExpression(twins.located.expression, index),
+      expression: { kind: 'index', source: twins.located.expression, index },
       code: `${twins.located.code}${index === 0 ? '.first()' : `.nth(${String(index)})`}`,
       comment: `${String(index + 1)} of ${String(count)} matches, by position; a unique name or test id holds up better`,
     };
@@ -659,7 +706,7 @@ export class SessionTestLines {
    * certain.
    */
   private async probe(expression: LocatorExpression, listed: Listed, within: ExecutorNode): Promise<Probe> {
-    const nodes = await this.options.resolve(expression);
+    const nodes = await this.resolve(expression, listed.node);
     const matches = nodes.slice(0, MAX_READ_MATCHES);
     const count = nodes.length;
     const target = listed.node;
@@ -698,17 +745,25 @@ export function nodeQueries(node: ExecutorNode): readonly LineQuery[] {
 }
 
 /**
- * The `app.open` line for a navigation: a URL on the app's origin as its
- * path, so the line holds on the port the next run gets, the base URL itself
- * as `app.open()`, anything else as given.
+ * The `screen.navigate` line for a navigation: a URL on the app's origin as
+ * its path, so the line holds on the port the next run gets, a file beside a
+ * `file:` app relative to the app's file, so it holds in another checkout,
+ * and anything else as given.
  */
 export function navigationLine(url: string, base: { readonly href: string; readonly origin: string } | undefined): string {
-  if (base !== undefined && URL.canParse(url, base.href)) {
-    const resolved = new URL(url, base.href);
-    if (resolved.href === base.href) return 'await app.open();';
-    if (resolved.origin === base.origin) return `await app.open(${JSON.stringify(`${resolved.pathname}${resolved.search}${resolved.hash}`)});`;
+  const line = (target: string): string => `await screen.navigate(${JSON.stringify(target)});`;
+  if (base === undefined || !URL.canParse(url, base.href)) return line(url);
+  const resolved = new URL(url, base.href);
+  const rest = `${resolved.search}${resolved.hash}`;
+  const app = new URL(base.href);
+  if (app.protocol === 'file:') {
+    if (resolved.protocol !== 'file:' || resolved.host !== app.host) return line(url);
+    const relative = path.posix.relative(path.posix.dirname(app.pathname), resolved.pathname);
+    // Leading `./` keeps a name with a colon from reading as a URL scheme.
+    return relative === '' || relative === '..' || relative.startsWith('../') ? line(url) : line(`./${relative}${rest}`);
   }
-  return `await app.open(${JSON.stringify(url)});`;
+  if (resolved.origin === base.origin && !resolved.pathname.startsWith('//')) return line(`${resolved.pathname}${rest}`);
+  return line(url);
 }
 
 /**
@@ -848,7 +903,7 @@ function indexScreen(root: ExecutorNode): Screen {
     for (const child of node.children ?? []) walk(child, node.id);
   };
   walk(root, undefined);
-  return { root, nodes, redacted };
+  return { nodes, redacted };
 }
 
 /**
@@ -879,14 +934,49 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === 'object' && value !== null;
 }
 
-const IMPORTED: ReadonlySet<string> = new Set(['expect', 'credentials', 'secrets']);
+const FIXTURE_INJECT_MODULE = '\0e2e-fixtures';
+const fixtureImports = Object.fromEntries(BUILT_IN_NAMES.map((name) => [name, FIXTURE_INJECT_MODULE]));
 
-/** The fixtures a draft's lines start from, `app` and `screen` first, so the test body asks for each one. */
-function fixturesIn(body: readonly string[], engine: readonly string[]): readonly string[] {
-  const declared = new Set(body.flatMap((line) => /^const ([A-Za-z_$][\w$]*) = /.exec(line)?.[1] ?? []));
-  const named = body.flatMap((line) => /^(?:const [A-Za-z_$][\w$]* = )?await (?:expect\()?([A-Za-z_$][\w$]*)[.([]/.exec(line)?.[1] ?? []);
-  // `expect` and the secret handles are imports, not fixtures.
-  // What `run_code` binds for the engine, or `services`, may be an argument, as in `expect(context)`, where no line starts from it.
-  const passed = [...engine, 'services'].filter((name) => body.some((line) => new RegExp(`(?<![.\\w$'"\`])${name.replaceAll('$', '\\$')}(?=[.(),\\s])`).test(line)));
-  return [...new Set(['app', 'screen', ...[...named, ...passed].filter((name) => !declared.has(name) && !IMPORTED.has(name))])];
+/** Skip comments, quoted text and member names when a draft cannot be parsed. */
+const NON_REFERENCE_TEXT = /\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`|\.\s*[\w$]+/g;
+
+/**
+ * Oxc injects imports only for unbound references. An async arrow lets it
+ * parse `await` and `return` as it would in a test body. Keep `screen` first,
+ * then the remaining names in draft order.
+ */
+function fixturesIn(body: readonly string[]): readonly string[] {
+  const source = body.join('\n');
+  const { code, errors } = oxcTransform().transformSync('draft.ts', `void (async () => {\n${source}\n});`, { inject: fixtureImports });
+  if (errors.some((error) => error.severity === 'Error')) {
+    const words = source.replace(NON_REFERENCE_TEXT, ' ').match(/[\w$]+/g) ?? [];
+    return [...new Set(['screen', ...words.filter((name) => BUILT_IN_NAMES.includes(name))])];
+  }
+  const { parseSync, Visitor } = oxcParser();
+  const parsed = parseSync('draft.js', code);
+  const remaining = new Set(
+    parsed.module.staticImports
+      .filter((entry) => entry.moduleRequest.value === FIXTURE_INJECT_MODULE)
+      .flatMap((entry) => entry.entries.map(({ localName }) => localName.value)),
+  );
+  remaining.delete('screen');
+  if (remaining.size < 2) return ['screen', ...remaining];
+
+  // Imports give us the free names in unspecified order. Visit the body to
+  // order them without counting text in comments, strings or regex literals.
+  const ordered = ['screen'];
+  const keys = new Set<number>();
+  const { program } = parsed;
+  new Visitor({
+    MemberExpression(node) {
+      if (!node.computed) keys.add(node.property.start);
+    },
+    Property(node) {
+      if (!node.computed && !node.shorthand) keys.add(node.key.start);
+    },
+    Identifier(node) {
+      if (!keys.has(node.start) && remaining.delete(node.name)) ordered.push(node.name);
+    },
+  }).visit({ ...program, body: program.body.filter((statement) => statement.type !== 'ImportDeclaration') });
+  return [...ordered, ...remaining];
 }

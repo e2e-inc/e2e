@@ -31,7 +31,7 @@ Too detailed:
 - Pointer actions (`tap`, `hover`, `check`, `uncheck`, `dragTo`, `swipe`, and file-chooser `setInputFiles`) now wait until the target stays still for two frames, or fail with `ACTION_FAILED`.
 
 Right level:
-- Pointer actions in `@e2e-dev/bidi` now wait for moving elements to settle before firing
+- Pointer actions now wait for moving elements to settle before firing
 ```
 
 - **Stay under 120 visible words** (outside code blocks, media, and bot summaries). Run [unslop](../../../.claude/skills/unslop/SKILL.md); use straight quotes and no em or en dashes.
@@ -59,7 +59,7 @@ Write this like a changeset so a reader immediately sees what changes for users 
 
 ### `## Issue`
 
-`Fixes #123` when closing an issue (required on community `fix`, `chore`, `test`, `perf`, `ci`, `build`, and `revert` PRs).
+`Fixes #123` when closing a GitHub issue (required on community `fix`, `chore`, `test`, `perf`, `ci`, `build`, and `revert` PRs). Always write Linear tickets in PR bodies and comments as clickable links (`[ENG-123](https://linear.app/e2e-inc/issue/ENG-123)`), never bare IDs.
 
 ### `## Verified`
 

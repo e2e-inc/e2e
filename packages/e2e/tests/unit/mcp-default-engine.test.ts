@@ -3,12 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { loadEngine } from '../../src/mcp/default-engine.ts';
+import { loadEngine } from '../../src/session/default-engine.ts';
 
 const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string };
 
-/** A module whose default export returns what `defineEngine` brands, carrying the options it was called with. */
-const FACTORY = `export default (options) => ({ [Symbol.for('e2e.engine.v2')]: true, name: 'fake', options });\n`;
+/** A module whose default export returns an Engine, carrying the options it was called with. */
+const FACTORY = `export default (options) => ({ name: 'fake', version: '1.0.0', platform: 'test', options });\n`;
 
 let root: string;
 let lookup: { cwd: string; enginesDir: string };
@@ -183,7 +183,7 @@ describe('loadEngine runtime export conditions', () => {
       'const loaded = (await loadEngine({ package: "cond" }, { cwd: process.cwd(), enginesDir: process.cwd() })).name;',
       'console.log(JSON.stringify({ native, loaded }));',
     ].join('\n');
-    const loader = new URL('../../src/mcp/default-engine.ts', import.meta.url).href;
+    const loader = new URL('../../src/session/default-engine.ts', import.meta.url).href;
     const child = spawnSync(process.execPath, [...flags, '--input-type=module', '-e', program, '--', loader], { cwd: lookup.cwd, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '', ...env } });
     expect(child.status, child.stderr).toBe(0);
     expect(JSON.parse(child.stdout.trim())).toEqual({ native: expected, loaded: expected });
@@ -222,7 +222,7 @@ describe('loadEngine nested export conditions', () => {
     writeFileSync(path.join(dir, 'outer.js'), FACTORY.replace('fake', 'outer'));
     writeFileSync(path.join(dir, 'other.js'), FACTORY.replace('fake', 'other'));
     writeFileSync(path.join(dir, 'inner.cjs'), FACTORY.replace('export default', 'module.exports =').replace('fake', 'inner'));
-    const loader = new URL('../../src/mcp/default-engine.ts', import.meta.url).href;
+    const loader = new URL('../../src/session/default-engine.ts', import.meta.url).href;
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', PROGRAM, '--', loader, spec], { cwd: lookup.cwd, encoding: 'utf8', env: { ...process.env, NODE_OPTIONS: '' } });
     expect(child.status, child.stderr).toBe(0);
     const { native, loaded } = JSON.parse(child.stdout.trim()) as { native: unknown; loaded: unknown };

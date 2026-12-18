@@ -17,7 +17,7 @@ import { credentials } from '@e2e-dev/core/lib/secrets';
 import type { ReportExplore, ReportExploreStep } from '../report/build.ts';
 import type { Agent, AgentErrorCode, AgentParams, App } from '@e2e-dev/core/lib/types';
 import type { TestFn } from '../types/test.ts';
-import { opensApp } from '@e2e-dev/core/lib/run/fixtures';
+import { openInitialApp } from '@e2e-dev/core/lib/run/app';
 import { planNext, type PlanAccount, type PlanDecision } from './plan.ts';
 import type { ExploreState } from './state.ts';
 
@@ -31,19 +31,14 @@ const MIN_STEP_MS = 45_000;
 const PLAN_TIMEOUT_MS = 90_000;
 /** Below this, not even the closing assessment is asked for. */
 const MIN_PLAN_TIMEOUT_MS = 30_000;
-/** Planner failures that are the model's, not the run's: no plan in the grammar, or a plan the model said it could not find. */
+/** An invalid plan after repair, or an executor that reports an inconclusive judgment. */
 const PLANNER_SHORTCOMINGS: ReadonlySet<AgentErrorCode> = new Set(['MODEL_OUTPUT_INVALID', 'ASSERTION_INCONCLUSIVE']);
 
 export interface ExploreBodyOptions {
   readonly state: ExploreState;
   /** Each step's own deadline, before the run's remaining time caps it. */
   readonly stepTimeoutMs: number;
-  /**
-   * Whether to open the app first: the target's URL, or the pinned app the
-   * handle launches fresh (`opensApp`, the default). A target with neither is
-   * explored where the engine left it. A restored session leaves no page
-   * open, so the app is opened with one too.
-   */
+  /** Override the default launch or navigation before the planner's first look. */
   readonly openApp?: ((app: App) => boolean) | undefined;
   /** The saved session the attempt restored, which the planner is told it starts signed in with. */
   readonly session?: string | undefined;
@@ -89,7 +84,8 @@ export function createExploreBody(options: ExploreBodyOptions): TestFn {
   return async ({ agent, app }) => {
     const deadline = now() + state.budgets.timeoutMs;
     state.start();
-    if ((options.openApp ?? opensApp)(app)) await app.open();
+    if (options.openApp === undefined) await openInitialApp(app);
+    else if (options.openApp(app)) await app.open();
     // Resolved here, once the runner has the credential registry up.
     const secrets =
       accounts.length === 0
@@ -134,14 +130,9 @@ async function runSteps(loop: Loop): Promise<Ending> {
       });
       plannerFailures = 0;
     } catch (cause) {
-      // A model that cannot produce a plan in the grammar, even after the
-      // repair round, or answers that the screen shows none (an extract's
-      // not-found), is a model shortcoming, not the end of the world: one
-      // failure is covered by a built-in charter (a survey first, a
-      // continuation later); two in a row end the exploration with the
-      // record so far; a failed closing assessment leaves the run to end for
-      // the reason it had to, without one. Anything else (the provider, the
-      // clock, a cancellation) is the run's error.
+      // A built-in charter covers one failed plan. Two consecutive failures
+      // end exploration. A failed assessment preserves the original stop reason.
+      // Provider errors, timeouts and cancellations still fail the run.
       if (!isAgentError(cause) || !PLANNER_SHORTCOMINGS.has(cause.code)) throw cause;
       if (stop !== undefined) return { ended: stop.ended };
       plannerFailures += 1;

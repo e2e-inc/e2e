@@ -13,7 +13,7 @@
  */
 
 import { deltaEvidenced, deltaMismatch, describeDelta, type DeltaMismatch } from '../cache/anchors.ts';
-import type { AgentCacheContext, ClaimedKey } from '../cache/context.ts';
+import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
 import { sameRoute } from '../cache/route.ts';
 import { keyContextChanges, type CacheAgentIdentity } from '../cache/identity.ts';
@@ -30,6 +30,7 @@ import { ActionHookError, AgentError, isAgentError, isModelUnreachable } from '.
 import { isRuntimeHardStop, type ReplayedPrefix, type StepVerdict } from './executor.ts';
 import {
   replayTrace,
+  RETRY_DELAYS_MS,
   verifyEndState,
   type ObservedNodes,
   type ObservedScreen,
@@ -69,8 +70,8 @@ export interface StepCacheOptions {
   /** `redact` for a field cut at its observed limit (`SecretLedger.redactCut`). */
   readonly redactCut: (text: string) => string;
   readonly maxActions: number;
-  /** Timeline index of the step being dispatched. */
-  readonly stepIndex: number;
+  /** The recorder marks the step complete after the recording is staged. */
+  readonly step: Readonly<TraceStep>;
 }
 
 /**
@@ -157,9 +158,9 @@ const END_WAIT_MARGIN_MS = 10_000;
  * one. The replayed tap that starts a navigation returns before the new
  * document commits. Reading the path once, right after the
  * tap, hands every navigation off as an end-mismatch; polling with the
- * settling backoff lets the destination arrive. Bounded like anchor polling.
+ * settling backoff (`RETRY_DELAYS_MS`) lets the destination arrive. Bounded
+ * like anchor polling.
  */
-const END_PATH_DELAYS_MS = [100, 300, 600, 1_000, 3_000] as const;
 const END_PATH_TIMEOUT_MS = 15_000;
 
 export class StepTraceSession {
@@ -207,6 +208,8 @@ export class StepTraceSession {
   private consumedReplay = false;
   /** True once the store returned an entry for this step, whether or not it replayed. */
   private readEntryHit = false;
+  /** True while `replayTrace` is running recorded actions, before any hand-off to the live executor. */
+  private replayingTrace = false;
   /**
    * Actions and gaps the executor recorded after an end-mismatch hand-off;
    * undefined without one. Counted here, not read off the recording: a
@@ -273,6 +276,11 @@ export class StepTraceSession {
   /** Whether the step records its trace, so its tool calls need the checks a recording takes. */
   get recording(): boolean {
     return this.recorder !== undefined;
+  }
+
+  /** Whether the step is currently replaying recorded actions from the cache. */
+  get replaying(): boolean {
+    return this.replayingTrace;
   }
 
   /** Records a fill whose value was this run's data as a replay-ending gap, with the rule that said so. */
@@ -436,18 +444,18 @@ export class StepTraceSession {
         if (this.consumedReplay && this.toolStop?.kind !== 'threw') await this.evict();
         return;
       case 'passed':
-        if (this.repairedAfterEndMismatch()) await this.evict();
+        if (this.repairedAfterEndMismatch()) {await this.evict();}
         else if (this.replayedWhole || this.keepsEntryAfterThrow()) {
           this.cache.staged.push({
             kind: 'keep',
             keyHash: this.keyHash,
-            stepIndex: this.options.stepIndex,
+            step: this.options.step,
             recordedFor: recordedProvenance(this.claim.step, this.options.redact),
           });
         } else {
           const staged = await this.stage(recorder, verdictSummary, recordedBy);
           if (staged !== 'staged' && this.readEntryHit) await this.evict();
-          else if (staged === 'no-change') this.cache.staged.push({ kind: 'decided', outcome: 'no-change', keyHash: this.keyHash, stepIndex: this.options.stepIndex });
+          else if (staged === 'no-change') this.cache.staged.push({ kind: 'decided', outcome: 'no-change', keyHash: this.keyHash, step: this.options.step });
         }
         return;
     }
@@ -559,11 +567,17 @@ export class StepTraceSession {
       signal: host.signal,
       remainingMs: () => host.remainingMs(),
     };
-    const outcome = await replayTrace(watched, trace, {
-      ...(start?.kind === 'semantic' ? { initial: start } : {}),
-      looksBeforeFree: () => !onEndRoute(screens.at(-1)),
-      templates: this.options.templates,
-    });
+    this.replayingTrace = true;
+    let outcome: ReplayOutcome;
+    try {
+      outcome = await replayTrace(watched, trace, {
+        ...(start?.kind === 'semantic' ? { initial: start } : {}),
+        looksBeforeFree: () => !onEndRoute(screens.at(-1)),
+        templates: this.options.templates,
+      });
+    } finally {
+      this.replayingTrace = false;
+    }
     this.consumedReplay = true;
     this.toolStop = outcome.toolStop;
     // A replayed tool that returned what no recording keeps ends the new
@@ -650,7 +664,7 @@ export class StepTraceSession {
       if (observation?.kind !== 'semantic' || !this.host.traceEligible) return undefined;
       if (recorded === undefined || observation.path === undefined || sameRoute(recorded, observation.path)) return observation;
       // The last delay repeats until the timeout, as in `pollSettled`.
-      const delay = END_PATH_DELAYS_MS[attempt] ?? END_PATH_DELAYS_MS[END_PATH_DELAYS_MS.length - 1]!;
+      const delay = RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1]!;
       if (
         Date.now() - startedMs + delay > END_PATH_TIMEOUT_MS ||
         this.host.remainingMs() <= delay ||
@@ -773,7 +787,7 @@ export class StepTraceSession {
     }
     const templated = templateTrace(trace, this.options.templates);
     if (templated === undefined) return 'skipped';
-    this.cache.staged.push({ kind: 'write', keyHash: this.keyHash, trace: templated, stepIndex: this.options.stepIndex });
+    this.cache.staged.push({ kind: 'write', keyHash: this.keyHash, trace: templated, step: this.options.step });
     return 'staged';
   }
 
@@ -785,7 +799,7 @@ export class StepTraceSession {
   private async evict(): Promise<void> {
     if (this.cache.store.delete === undefined) return;
     const deleted = await this.cache.store.delete(this.keyHash).then(() => true, () => false);
-    if (deleted) this.cache.staged.push({ kind: 'decided', outcome: 'evicted', keyHash: this.keyHash, stepIndex: this.options.stepIndex });
+    if (deleted) this.cache.staged.push({ kind: 'decided', outcome: 'evicted', keyHash: this.keyHash, step: this.options.step });
   }
 
   private countAfterEndMismatch(): void {
