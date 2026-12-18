@@ -32,6 +32,7 @@ export interface PrivateDirOptions {
 }
 
 const WINDOWS_SYSTEM_TRUSTEES = new Set(['SY', 'S-1-5-18', 'BA', 'S-1-5-32-544']);
+const WINDOWS_ALLOW_ACE_TYPES = new Set(['A', 'OA', 'XA', 'AL']);
 let cachedWindowsUserSid: string | undefined;
 
 /** Returns the current Windows user's SID via `whoami /user /fo csv /nh` (locale-independent). */
@@ -79,7 +80,7 @@ function isWindowsSddlPrivate(sddl: string, userSid: string): boolean {
     const aceType = fields[0]?.trim().toUpperCase() ?? '';
     const trustee = fields[5]?.trim() ?? '';
     // Any Allow ACE (standard, object, callback) for another principal exposes token metadata.
-    if ((aceType === 'A' || aceType === 'OA' || aceType === 'XA' || aceType === 'AL') && !allowed(trustee)) {
+    if (WINDOWS_ALLOW_ACE_TYPES.has(aceType) && !allowed(trustee)) {
       return false;
     }
   }

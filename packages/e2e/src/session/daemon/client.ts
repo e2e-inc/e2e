@@ -135,11 +135,15 @@ function connectAndHello(meta: DaemonMeta, version: string, signal?: AbortSignal
     readSocketLines(socket, (line, buffered) => {
       if (line === '') return true;
       const reply = parseLine(line, DaemonReply);
-      if (reply === undefined || buffered.trim() !== '') finish({ status: 'invalid' });
-      else if (reply.type === 'error') finish({ status: 'refused', frame: reply });
-      else if (reply.type === 'hello' && reply.protocol === SESSION_PROTOCOL) {
+      if (reply === undefined || buffered.trim() !== '') {
+        finish({ status: 'invalid' });
+      } else if (reply.type === 'error') {
+        finish({ status: 'refused', frame: reply });
+      } else if (reply.type === 'hello' && reply.protocol === SESSION_PROTOCOL) {
         finish({ status: 'ready', socket, telemetryDisabled: reply.telemetryDisabled === true });
-      } else finish({ status: 'invalid' });
+      } else {
+        finish({ status: 'invalid' });
+      }
       return false;
     });
   });
