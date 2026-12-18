@@ -37,6 +37,7 @@ import {
 import { observationByteBudget } from './observation-budget.ts';
 import type { OperationQueue } from '../internal/operation-queue.ts';
 import { instrumentPhase, recordPolicyEvent, retryingObserve } from './phases.ts';
+import { ReplayTarget } from './replay.ts';
 import { HELD_STILL_MS, type SettleMode } from './settle-policy.ts';
 import type { StepAccounting } from './step-accounting.ts';
 
@@ -279,7 +280,9 @@ export class ObservationFeed {
     if (latest.kind === 'pixels') {
       throw new AgentError('LOCATOR_NOT_FOUND', 'semantic capture is unavailable; previous node ids are no longer valid, so use the current screenshot');
     }
-    return { id, node: latest.nodes.get(id) ?? this.refound(id, latest), observation: latest };
+    let node = latest.nodes.get(id) ?? this.refound(id, latest);
+    if (node !== undefined && target instanceof ReplayTarget && !target.matches(node, latest.nodes)) node = undefined;
+    return { id, node, observation: latest };
   }
 
   /** What `id` named in the most recent observation that carried it. */
@@ -301,10 +304,25 @@ export class ObservationFeed {
    */
   async relocate(
     stale: RedactedNode,
+    target: ExecutorTarget,
     previous: SemanticAgentObservation,
     placement?: Placement,
     allowGlobalStrict = true,
-  ): Promise<{ node: RedactedNode; observation: SemanticAgentObservation } | undefined> {
+  ): Promise<Resolved | undefined> {
+    const found = await this.relocateStale(stale, previous, placement, allowGlobalStrict);
+    if (found === undefined || !(target instanceof ReplayTarget)) return found;
+    // A replayed action must also still match its recorded descriptor on the tier that first found it:
+    // a same-named replacement without the test id replay matched is refused, not retried.
+    return target.matches(found.node, found.observation.nodes) ? found : undefined;
+  }
+
+  /** The stale node re-found by its own observed fields, under every guard a live action's retry has. */
+  private async relocateStale(
+    stale: RedactedNode,
+    previous: SemanticAgentObservation,
+    placement: Placement | undefined,
+    allowGlobalStrict: boolean,
+  ): Promise<Resolved | undefined> {
     const base = describeTarget(stale);
     if (base === undefined) return undefined;
     const wasUniqueGlobal =
