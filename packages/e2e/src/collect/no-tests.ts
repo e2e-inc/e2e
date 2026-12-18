@@ -39,6 +39,17 @@ export function nameFiles(files: readonly string[]): string {
   return rest > 0 ? `${shown} and ${rest} more` : shown;
 }
 
+/**
+ * The `tests` setting a hint tells the user to change: the config's when no
+ * target has its own, the targets' when every target does, else either.
+ */
+function testsSetting(own: readonly string[], targetCount: number): string {
+  if (own.length === 0) return 'tests in the config';
+  const onTargets = `${own.length === 1 ? 'target' : 'targets'} ${own.map((name) => `"${name}"`).join(', ')}`;
+  if (own.length === targetCount) return `tests on ${onTargets}`;
+  return `tests in the config or on ${onTargets}`;
+}
+
 /** One notice per selected target that pairs with no ordinary test while other targets run. */
 export function emptyTargetNotices(selection: Selection): string[] {
   if (!selection.pairs.some((pair) => pair.test.kind === 'test')) return [];
@@ -84,9 +95,7 @@ export function describeNoTests(
     const where = `no test file matched ${globs} under ${config.projectRoot}`;
     // A target with its own `tests` ignores the config's, so the hint names the setting that reaches it.
     const own = lists.filter((list) => !sameTests(list.tests, config.tests)).flatMap((list) => list.targets);
-    const onTargets = `${own.length === 1 ? 'target' : 'targets'} ${own.map((name) => `"${name}"`).join(', ')}`;
-    const setting =
-      own.length === 0 ? 'tests in the config' : own.length === config.targets.length ? `tests on ${onTargets}` : `tests in the config or on ${onTargets}`;
+    const setting = testsSetting(own, config.targets.length);
     const javascript = ['.e2e.js', '.e2e.mjs'].find((suffix) => nearMisses.length > 0 && nearMisses.every((file) => file.endsWith(suffix)));
     if (javascript !== undefined) {
       // The example glob is the config's default location, so it only fits when no target has its own `tests`.
