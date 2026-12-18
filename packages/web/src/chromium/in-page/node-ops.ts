@@ -54,7 +54,6 @@ export interface NodeOps {
   isVisible(): boolean;
   isHidden(): boolean;
   isEditable(): boolean;
-  clear(): FillOutcome;
   activeUnder(): Element | null;
   followLabel(): Element | null;
   checkControlEnabled(): Readiness;
@@ -154,8 +153,10 @@ export interface NodeOps {
    * view. It hit-tests nothing: a swipe starts away from the centre.
    */
   swipeArea(align?: ScrollAlign): Promise<SwipeArea>;
-  /** Runs `setValue`, else `selectContents` + `insertText`, in one call. */
-  fillValue(value: string): FillOutcome;
+  /** Checks that an owning iframe element is visible, not inert, and has a non-empty content viewport. */
+  checkFrameOwner(): Readiness;
+  /** Runs `setValue`, else `selectContents` + microtask focus confirmation, in one call. */
+  fillValue(value: string): Promise<FillOutcome>;
   /** Reads checked state and native-radio refusal for `check`/`uncheck` in one call. */
   checkState(want: boolean): CheckState;
   /** Checks whether a node is a file chooser trigger, a busy file input, an invalid file input, or ready for `count` files. */
@@ -600,7 +601,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
   const isInert = (target: Element): boolean => {
     const { hasModals, topModal } = resolveModalState(ownerDocOf(target));
     for (let at: Element | null = target; at !== null; at = flatParent(at)) {
-      if (elHasAttr(at, 'inert')) return true;
+      if (elHasAttr(at, 'inert') || getComputedStyle(at).getPropertyValue('interactivity') === 'inert') return true;
       if (hasModals) {
         // Only the resolved topmost modal stays live; if multiple open modals cannot be ordered by any signal,
         // conservatively treat them as inert so actions never mutate a lower modal behind an undecided top modal.
@@ -930,9 +931,6 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     isEditable() {
       return owner?.isConnected === true && ops.checkEditable().ok;
     },
-    clear() {
-      return ops.fillValue('');
-    },
     activeUnder() {
       let active = node instanceof Document || node instanceof ShadowRoot ? node.activeElement : shadowOf(live())?.activeElement ?? null;
       while (active !== null) {
@@ -961,6 +959,18 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     },
     checkConnected() {
       live();
+      return { ok: true };
+    },
+    checkFrameOwner() {
+      const element = live();
+      if (isInert(element)) return { ok: false, reason: 'the frame it is in is inert (a modal or the app blocks it)' };
+      if (!visible(element)) return { ok: false, reason: 'the frame it is in is not visible' };
+      const style = getComputedStyle(element);
+      const padX = (Number.parseFloat(style.paddingLeft) || 0) + (Number.parseFloat(style.paddingRight) || 0);
+      const padY = (Number.parseFloat(style.paddingTop) || 0) + (Number.parseFloat(style.paddingBottom) || 0);
+      if (element.clientWidth - padX <= 0 || element.clientHeight - padY <= 0) {
+        return { ok: false, reason: 'the frame it is in is not visible' };
+      }
       return { ok: true };
     },
     checkEnabled(enabled) {
@@ -1444,14 +1454,31 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       });
       return shown === null ? { ok: false, reason: 'it is outside the viewport' } : { ok: true, box, shown };
     },
-    fillValue(value) {
+    async fillValue(value) {
       const ready = ops.checkEditable();
       if (!ready.ok) return { kind: 'set', result: ready };
       const set = ops.setValue(value);
       if (set !== null) return { kind: 'set', result: set };
       if (!ops.selectContents()) return { kind: 'lostFocus' };
+      // Drain the full microtask checkpoint via a macrotask so chained focus-handler microtasks
+      // (such as `await Promise.resolve(); queueMicrotask(() => other.focus())`) settle before insertion.
+      await new Promise<void>((resolve) => {
+        if (typeof MessageChannel === 'function') {
+          const channel = new MessageChannel();
+          channel.port1.addEventListener('message', () => resolve(), { once: true });
+          channel.port1.start();
+          channel.port2.postMessage(null);
+          return;
+        }
+        const view = (owner?.ownerDocument ?? document).defaultView ?? window;
+        const clock: { builtins: Pick<Window, 'setTimeout'> } | undefined = Reflect.get(view, '__pwClock');
+        (clock?.builtins ?? view).setTimeout(resolve, 0);
+      });
       const target = live(false);
-      const empty = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+      const host = editingHost(target);
+      if (!holdsFocus(host)) return { kind: 'lostFocus' };
+      const isField = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement;
+      const empty = isField
         ? target.value === ''
         : firstElChild(target) === null && textContentOf(target) === '';
       if (value === '' && empty) return { kind: 'inserted' };
