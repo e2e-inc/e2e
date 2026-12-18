@@ -13,7 +13,15 @@ const apiKey = process.env.E2E_API_KEY;
 const provider =
   apiKey === undefined || apiKey === ''
     ? gateway
-    : createOpenAICompatible({ name: 'e2e', baseURL: 'https://gateway.e2e.com/v1', apiKey });
+    : createOpenAICompatible({
+        name: 'e2e',
+        baseURL: 'https://gateway.e2e.com/v1',
+        apiKey,
+        // Both default to off, which drops a judgment's JSON schema and sends
+        // a screenshot in a tool result as base64 text the model cannot see.
+        supportsStructuredOutputs: true,
+        supportsMultiPartToolContent: true,
+      });
 // The runner redacts only the provider variables it knows by name, and this is not one.
 registerProviderKey('E2E_API_KEY', apiKey);
 
