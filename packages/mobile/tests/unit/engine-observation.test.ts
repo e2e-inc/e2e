@@ -59,6 +59,20 @@ describe('observation', () => {
     expect((await h.handle.observe!({}, operation())).location).toBe('settings app (another app) / General');
   });
 
+  it('keeps the declared identity on the pinned build when another build takes over its display name', async () => {
+    const h = harness({ bundleId: 'Example', identity: 'stable' });
+    await openHandle(h);
+    h.fake.respond('apps.open', () => ({ appName: 'Example', appBundleId: 'com.example.pr' }));
+    await h.handle.openApp!(undefined, operation());
+    h.fake.respond('apps.open', () => ({ appName: 'Example', appBundleId: 'com.example.store' }));
+    await h.handle.openApp!({ app: 'com.example.store' }, operation());
+
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: 'com.example.store' }));
+    expect((await h.handle.observe!({}, operation())).location).toBe('com.example.store / General');
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, appName: 'Example', appBundleId: 'com.example.pr' }));
+    expect((await h.handle.observe!({}, operation())).location).toBe('stable / General');
+  });
+
   it('retries sparse snapshots and flags trees agent-device cut or left sparse as truncated', async () => {
     const h = harness();
     await openHandle(h);

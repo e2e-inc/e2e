@@ -361,6 +361,8 @@ interface OpenHandle {
   readonly recordings: Recording[];
   /** Each name and id the driver reported maps to the same running app. */
   readonly launched: Map<string, string>;
+  /** The id the pinned app's own launch resolved to. Another app sharing its display name moves the alias, not this. */
+  pinnedId: string | undefined;
   /** Closing the driver session need not terminate every process we launched. */
   session: { readonly id: string | undefined } | undefined;
 }
@@ -989,6 +991,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       videoDir: undefined,
       recordings: [],
       launched: new Map(),
+      pinnedId: undefined,
       session: undefined,
     };
     this.generation = new Map();
@@ -1565,6 +1568,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const id = bundle ?? (target === undefined ? undefined : launched.get(target) ?? target);
     handle.session = { id };
     if (id === undefined || target === undefined) return;
+    if (target === this.pinnedApp) handle.pinnedId = id;
     launched.set(id, id);
     launched.set(target, id);
     if (name !== undefined) launched.set(name, id);
@@ -1712,6 +1716,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const canonical = (name: string | undefined) => name === undefined ? undefined : launched.get(name) ?? name;
     const ids = new Set([canonical(target), canonical(removed)]);
     if (closed || ids.has(handle.session?.id)) handle.session = undefined;
+    if (ids.has(handle.pinnedId)) handle.pinnedId = undefined;
     // A snapshot may know only a display name, so invalidate the old screen even without an id match.
     this.appIdentity = undefined;
     this.launching = false;
@@ -2042,10 +2047,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (identity === undefined || foreground === undefined || pinned === undefined) return foreground;
     const launched = this.handle?.launched;
     const canonical = (app: string): string => launched?.get(app) ?? app;
-    const named = identity.replaceAll(':', ' ');
-    if (canonical(foreground) === canonical(pinned)) return named;
+    // Squashed as the location will be, so a foreign app cannot differ from the identity by spacing alone.
+    const squash = (text: string): string => text.replaceAll(/\s+/g, ' ').trim();
+    const named = squash(identity.replaceAll(':', ' '));
+    if (canonical(foreground) === (this.handle?.pinnedId ?? canonical(pinned))) return named;
     // Another app whose own id is the declared identity (the store build next to a `.pr123` flavor) must not read as the target.
-    return foreground === named ? `${foreground} (another app)` : foreground;
+    return squash(foreground) === named ? `${foreground} (another app)` : foreground;
   }
 
   /**
