@@ -6,7 +6,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { TraceEntry } from '@e2e-dev/core/lib/cache/trace';
 import { main } from '../../src/cli/index.ts';
 import type { E2EConfig } from '../../src/index.ts';
-import { loopCalls } from '../helpers/fake-loop-model.ts';
+import { withAcceleratedClock } from '../helpers/accelerated-clock.ts';
+import { createFakeEngine, FAKE_APP } from '../helpers/fake-engine.ts';
+import { installFakeLoopModel, loopCalls, nodeIdFor } from '../helpers/fake-loop-model.ts';
 import { assertValidReport } from '../helpers/report-schema.ts';
 import { startFixtureApp, type FixtureApp } from '../helpers/fixture-app.ts';
 import { counterTarget, createProject, runExisting, type FixtureProject, type RunOutcome } from '../helpers/run-project.ts';
@@ -243,6 +245,61 @@ describe('trace cache: a changed screen hands the step to the agent, which re-re
     const [entry] = entriesFor(project, 'retires a record');
     expect(entry!.payload.actions[0]).toMatchObject({ name: 'tap', target: { role: 'button', name: 'Retire' } });
   });
+});
+
+it('uses the explicit act timeout for a late reply in strict replay without sending again', async () => {
+  const REPLY_DELAY_MS = 22_000;
+  const STEP_TIMEOUT_MS = 30_000;
+  const project = createProject({
+    [FLOWS_FILE]: `import { test, expect } from 'e2e';
+test('chat', async ({ app, agent, screen }) => {
+  await app.open();
+  await agent.act('Send once and wait for a reply', { timeout: ${STEP_TIMEOUT_MS} });
+  await expect(screen.getByRole('status')).toHaveText('Received');
+});`,
+  });
+
+  const run = async (mode: 'record' | 'replay', reply: string | undefined) => {
+    const strictCache = mode === 'replay';
+    const send = vi.fn();
+    const { engine } = createFakeEngine({
+      scene(stage) {
+        const status = { id: 'reply', role: 'status', name: 'Reply', text: 'Waiting' };
+        const on = () => {
+          send();
+          if (reply === undefined) return;
+          if (strictCache) stage.after(REPLY_DELAY_MS, () => { status.text = reply; });
+          else status.text = reply;
+        };
+        return [{ id: 'send', role: 'button', name: 'Send', on }, status];
+      },
+    });
+    const model = installFakeLoopModel(({ turn, prompt }) => turn === 1
+      ? [{ toolName: 'tap', input: { target: nodeIdFor(prompt, /button "Send"/u) } }]
+      : [{ toolName: 'complete_step', input: { status: 'passed', summary: 'sent' } }]);
+    const outcome = await runExisting(project, {
+      config: { ...cacheConfig(model), targets: [{ name: 'chat', engine, app: FAKE_APP }] },
+      runOptions: { strictCache },
+    });
+    expect(send).toHaveBeenCalledOnce();
+    if (strictCache) expect(loopCalls).toHaveLength(0);
+    return outcome;
+  };
+
+  try {
+    expectPassed(await run('record', 'Received'));
+    await withAcceleratedClock(async () => {
+      const replay = await run('replay', 'Received');
+      expectPassed(replay);
+      expectReplayed(onlyActStep(replay, 'chat'), 1);
+      for (const reply of ['Rejected', undefined]) {
+        const stale = await run('replay', reply);
+        expect(onlyActStep(stale, 'chat')).toMatchObject({ error: { code: 'REPLAY_STALE' }, cache: { reason: 'end-mismatch' } });
+      }
+    });
+  } finally {
+    project.cleanup();
+  }
 });
 
 const COUNTER_SUITE = flowsSuite([flowByTitle('increments the counter')], 'record');

@@ -359,7 +359,7 @@ export async function replayTrace(
 export async function verifyEndState(
   host: ScreenHost,
   holds: (screen: SemanticScreen) => boolean,
-  options: { readonly waitMs?: number; readonly initial?: SemanticScreen } = {},
+  options: { readonly waitMs?: number; readonly useStepTimeout?: boolean; readonly initial?: SemanticScreen } = {},
 ): Promise<boolean> {
   const startedMs = Date.now();
   try {
@@ -368,7 +368,9 @@ export async function verifyEndState(
       options.initial === undefined ? HELD_STILL : { kind: 'in-hand', screen: options.initial },
     );
     if (present === true) return true;
-    const deadline = startedMs + Math.min(options.waitMs ?? 0, Math.max(0, host.remainingMs() - END_WAIT_RESERVE_MS));
+    const deadline = options.useStepTimeout
+      ? Date.now() + host.remainingMs() - END_WAIT_POLL_MS
+      : startedMs + Math.min(options.waitMs ?? 0, Math.max(0, host.remainingMs() - END_WAIT_RESERVE_MS));
     while (Date.now() < deadline && !host.signal.aborted) {
       await sleep(Math.min(END_WAIT_POLL_MS, deadline - Date.now()), host.signal);
       const screen = await host.observe('raw');

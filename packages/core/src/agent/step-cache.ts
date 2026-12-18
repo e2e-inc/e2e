@@ -43,6 +43,7 @@ export interface StepCacheOptions {
   readonly redact: (text: string) => string;
   readonly redactCut: (text: string) => string;
   readonly maxActions: number;
+  readonly hasExplicitTimeout: boolean;
   readonly step: Readonly<TraceStep>;
 }
 
@@ -383,6 +384,7 @@ export class StepTraceSession {
     };
     const matches = (await verifyEndState(this.host, holds, {
       initial: arrived,
+      useStepTimeout: this.cache.strict !== false && this.options.hasExplicitTimeout,
       ...(trace.endWaitMs === undefined ? {} : { waitMs: trace.endWaitMs }),
     })) && this.host.traceEligible;
     return matches ? { matches } : { matches, ...(mismatch === undefined ? {} : { failure: mismatch }) };

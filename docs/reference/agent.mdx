@@ -94,6 +94,13 @@ const { summary, cache } = await agent.act('Sign in', {
 The same options apply to [launched contexts](/core#replay-recorded-steps).
 Pass `name` to `launch` to separate recordings by flow.
 
+If a chat reply or other result can arrive later than it did when you
+recorded the step, set `timeout` on `agent.act`. In
+[strict replay](/cache#fail-on-a-stale-recording), e2e can then use the
+remaining step time to check for the recorded changes on the final screen.
+It stops as soon as they appear. A timeout on the next assertion starts
+only after `agent.act` returns.
+
 `params` values come from your code, never from the model. They are
 JSON-safe, at most 64 KiB and 32 levels deep. Wrap a value that
 differs on every run in [`unique()`](#unique). The model sees a `Secret` as
