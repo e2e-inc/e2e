@@ -4,7 +4,7 @@
  * typed request, streams progress notices, and forwards `SIGINT` as a cancel frame.
  */
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -77,6 +77,8 @@ export interface RequestOptions {
   readonly onNotice?: ((level: 'info' | 'warning' | 'error', message: string) => void) | undefined;
   readonly onTelemetryDisabled?: (() => void) | undefined;
   readonly signal?: AbortSignal | undefined;
+  /** Optional reply deadline after authentication, distinct from caller cancellation (used to bound `close --all`). */
+  readonly replyTimeoutMs?: number | undefined;
 }
 
 type ErrorFrame = Extract<DaemonReply, { type: 'error' }>;
@@ -353,36 +355,75 @@ export async function sendDaemonRequest<K extends RequestKind>(
 }
 
 /** Result of force-stopping an unresponsive daemon via `SIGKILL`. */
-export type ForceStopResult = 'killed' | 'mismatch' | 'still-alive';
+export type ForceStopResult =
+  | { readonly status: 'killed'; readonly skippedChildren: number }
+  | { readonly status: 'mismatch' }
+  | { readonly status: 'still-alive' };
 
-/** Reaps daemon-owned managed process groups (never reused apps) recorded in metadata. */
-function reapManagedChildren(childPids: readonly number[] | undefined): void {
-  if (childPids === undefined) return;
-  for (const pid of childPids) {
-    if (pid <= 1 || pid === process.pid) continue;
-    try {
-      if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL');
-      else process.kill(pid, 'SIGKILL');
-    } catch {
-      // Process group already exited.
+/** Checks whether `childPid` is currently a direct child of `parentPid` so PID reuse cannot hit an unrelated group. */
+function isChildOf(childPid: number, parentPid: number): boolean {
+  try {
+    if (process.platform !== 'win32') {
+      const out = execFileSync('ps', ['-o', 'ppid=', '-p', String(childPid)], { encoding: 'utf8', timeout: 2_000 });
+      return Number(out.trim()) === parentPid;
     }
+    const out = execFileSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `(Get-CimInstance Win32_Process -Filter "ProcessId=${childPid}").ParentProcessId`,
+      ],
+      { encoding: 'utf8', windowsHide: true, timeout: 3_000 },
+    );
+    return Number(out.trim()) === parentPid;
+  } catch {
+    return false;
   }
 }
 
 /**
+ * Reaps daemon-owned managed process groups (never reused apps) whose live
+ * parent PID still matches `daemonPid`. Must run before `SIGKILL`ing the
+ * daemon so children are not reparented before verification. Returns the
+ * number of recorded still-alive PIDs whose ownership could not be verified.
+ */
+function reapVerifiedManagedChildren(daemonPid: number, childPids: readonly number[] | undefined): number {
+  if (childPids === undefined || childPids.length === 0) return 0;
+  let skipped = 0;
+  for (const pid of childPids) {
+    if (pid <= 1 || pid === process.pid) continue;
+    if (!isPidAlive(pid)) continue;
+    if (!isChildOf(pid, daemonPid)) {
+      skipped += 1;
+      continue;
+    }
+    try {
+      if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL');
+      else process.kill(pid, 'SIGKILL');
+    } catch {
+      // Process group exited right before signaling.
+    }
+  }
+  return skipped;
+}
+
+/**
  * Force-stops a wedged session daemon (e.g. non-yielding `run_code`) and its
- * daemon-owned managed process groups for `e2e session close --all` after
- * re-verifying its metadata record. Leaves the POSIX socket path alone so
- * `claimSocket` reclaims stale endpoints under the scope lock without ever
+ * verified daemon-owned managed process groups for `e2e session close --all`
+ * after re-verifying its metadata record. Leaves the POSIX socket path alone
+ * so `claimSocket` reclaims stale endpoints under the scope lock without ever
  * unlinking a racing replacement daemon's live socket.
  */
 export async function killUnresponsiveDaemon(meta: DaemonMeta, env: NodeJS.ProcessEnv): Promise<ForceStopResult> {
   const address = sessionAddress(meta.scope, env);
   const current = readDaemonMeta(address.meta);
   if (current?.pid !== meta.pid || current.startedAt !== meta.startedAt || current.token !== meta.token) {
-    return 'mismatch';
+    return { status: 'mismatch' };
   }
-  reapManagedChildren(current.childPids);
+  // Verify and reap child groups while daemon PID is still their parent.
+  const skippedChildren = reapVerifiedManagedChildren(meta.pid, current.childPids);
   try {
     process.kill(meta.pid, 'SIGKILL');
   } catch (cause) {
@@ -392,9 +433,9 @@ export async function killUnresponsiveDaemon(meta: DaemonMeta, env: NodeJS.Proce
   while (isPidAlive(meta.pid) && Date.now() < deadline) {
     await sleep(50);
   }
-  if (isPidAlive(meta.pid)) return 'still-alive';
+  if (isPidAlive(meta.pid)) return { status: 'still-alive' };
   pruneStaleMeta(address.meta, address.lock, meta, true);
-  return 'killed';
+  return { status: 'killed', skippedChildren };
 }
 
 function authenticatedSocket(hello: Hello, meta: DaemonMeta, onTelemetryDisabled?: () => void): net.Socket {
@@ -434,16 +475,31 @@ function exchange<K extends RequestKind>(
   return new Promise<DaemonReplyMap[K]>((resolve, reject) => {
     let settled = false;
     let cancelTimer: NodeJS.Timeout | undefined;
+    let replyTimer: NodeJS.Timeout | undefined;
 
     const finish = (outcome: { readonly ok: DaemonReplyMap[K] } | { readonly err: Error }): void => {
       if (settled) return;
       settled = true;
       if (cancelTimer !== undefined) clearTimeout(cancelTimer);
+      if (replyTimer !== undefined) clearTimeout(replyTimer);
       options.signal?.removeEventListener('abort', onAbort);
       socket.end();
       if ('ok' in outcome) resolve(outcome.ok);
       else reject(outcome.err);
     };
+
+    if (options.replyTimeoutMs !== undefined) {
+      replyTimer = setTimeout(() => {
+        socket.destroy();
+        finish({
+          err: new InfrastructureError(
+            'SESSION_DAEMON_FAILED',
+            `session daemon did not answer "${body.type}" within ${options.replyTimeoutMs} ms; retry e2e session close --all to force-stop it if it is unresponsive`,
+          ),
+        });
+      }, options.replyTimeoutMs);
+      replyTimer.unref();
+    }
 
     const onAbort = (): void => {
       if (settled) return;

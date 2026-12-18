@@ -678,6 +678,20 @@ describe('wire redaction & socket metadata', () => {
     expect(chunks.join('')).toContain('<secret:tok>');
   });
 
+  it('emits held text written after a duringCall flush before writing a daemon log line', async () => {
+    const ledger = new SecretLedger();
+    ledger.register('tok', 'long-secret-token-value-1234');
+    const chunks: string[] = [];
+    const out = new SessionOutput((text) => chunks.push(text) > 0, ledger);
+    await out.duringCall(async () => {
+      out.write('stdout', 'part1');
+    });
+    out.write('stdout', '-part2');
+    out.log('e2e session: [info] shutting down');
+    out.end();
+    expect(chunks.join('')).toBe('part1-part2\ne2e session: [info] shutting down\n');
+  });
+
   it('folds secret-matching custom engine names out of telemetry events', () => {
     const sentinel = 'telemetryEngineSecret1';
     processSecrets.register('eng', sentinel);

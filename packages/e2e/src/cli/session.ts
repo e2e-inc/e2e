@@ -382,7 +382,8 @@ export function runSessionCall(
       { signal, onTelemetryDisabled: () => telemetry.applyConfig({ telemetry: false }) },
     );
 
-    const fallbackDir = ensureSessionDir(process.env);
+    let fallbackDir: string | undefined;
+    const resolveFallbackDir = (): string => (fallbackDir ??= ensureSessionDir(process.env));
     const imageParts = reply.result.content.filter((part) => part.type === 'image');
     const savedImages: SavedImage[] = [];
     let imageIndex = 0;
@@ -400,13 +401,14 @@ export function runSessionCall(
       } else {
         let saved: SavedImage;
         try {
+          const needsFallback = flags.out === undefined && reply.outputDir === undefined;
           saved = saveImagePart(part, {
             out: flags.out,
             index: imageIndex++,
             total: imageParts.length,
             sessionId: reply.sessionId,
             outputDir: reply.outputDir,
-            fallbackDir,
+            fallbackDir: needsFallback ? resolveFallbackDir() : '',
             cwd: process.cwd(),
           });
         } catch (cause) {
@@ -495,14 +497,21 @@ export function runSessionClose(version: string, flags: SessionCloseFlags, telem
           ...(flags.session === undefined ? {} : { session: flags.session }),
           ...(flags.all === true ? { all: true } : {}),
         },
-        { signal, onTelemetryDisabled: () => telemetry.applyConfig({ telemetry: false }) },
+        {
+          signal,
+          onTelemetryDisabled: () => telemetry.applyConfig({ telemetry: false }),
+          ...(flags.all === true ? { replyTimeoutMs: 30_000 } : {}),
+        },
       );
     } catch (cause) {
       if (flags.all === true && isUnresponsiveDaemonError(cause)) {
         const stopped = await killUnresponsiveDaemon(meta, process.env);
-        if (stopped === 'killed') {
-          reply = { closed: true, text: `Stopped unresponsive session daemon (pid ${meta.pid}).` };
-        } else if (stopped === 'still-alive') {
+        if (stopped.status === 'killed') {
+          const note = stopped.skippedChildren > 0
+            ? ' Some recorded child processes could not be verified and were left alone; stop any remaining app processes manually if ports are still in use.'
+            : '';
+          reply = { closed: true, text: `Stopped unresponsive session daemon (pid ${meta.pid}).${note}` };
+        } else if (stopped.status === 'still-alive') {
           throw new InfrastructureError(
             'SESSION_DAEMON_FAILED',
             `session daemon (pid ${meta.pid}) did not exit after SIGKILL; stop pid ${meta.pid} manually`,

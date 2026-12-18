@@ -997,6 +997,15 @@ export default { targets: [{ name: 'fake', engine: createFakeEngine().engine, ap
       expect(isPidAlive(pid)).toBe(false);
     } finally {
       wedged.kill('SIGKILL');
+      if (isPidAlive(pid)) {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // Already exited.
+        }
+        const killDeadline = Date.now() + 2_000;
+        while (isPidAlive(pid) && Date.now() < killDeadline) await sleep(25);
+      }
     }
   });
 });

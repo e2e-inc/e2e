@@ -61,10 +61,11 @@ export class SessionOutput {
 
   /** One line of the server's own, already redacted where it was written; on a line of its own even when user code left one unfinished. */
   log(line: string): void {
-    // A newline separates the sink from any prior unfinished line, so drop any re-seeded tail.
+    // Emit any text written after a re-seeded prefix before starting a fresh log line.
     if (this.skipPrefix !== '') {
-      this.redactor.flush();
+      const pending = this.consumeSkip(this.redactor.flushCut());
       this.skipPrefix = '';
+      if (pending !== '') this.emit(pending);
     }
     this.emit(`${this.atLineStart ? '' : '\n'}${line}\n`);
   }

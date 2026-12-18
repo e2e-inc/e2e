@@ -5,11 +5,8 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import net, { type Socket } from 'node:net';
-import os from 'node:os';
-import path from 'node:path';
 import type { z } from 'zod';
 import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 
@@ -54,8 +51,9 @@ function currentWindowsUserSid(): string | undefined {
 }
 
 /**
- * Verifies a Windows SDDL string grants access only to `userSid`, SYSTEM, or
- * Built-in Administrators, with a non-empty DACL and safe owner.
+ * Verifies a Windows SDDL string has a safe owner (`O:`) and a non-empty DACL
+ * (`D:`) granting access only to `userSid`, SYSTEM, or Built-in Administrators.
+ * Fails closed when the owner or DACL section is absent.
  */
 function isWindowsSddlPrivate(sddl: string, userSid: string): boolean {
   const allowed = (trustee: string): boolean => {
@@ -63,7 +61,7 @@ function isWindowsSddlPrivate(sddl: string, userSid: string): boolean {
     return upper === userSid.toUpperCase() || WINDOWS_SYSTEM_TRUSTEES.has(upper);
   };
   const ownerMatch = /(?:^|[^A-Za-z])O:([^GDSP:(]+)/.exec(sddl);
-  if (ownerMatch?.[1] !== undefined && !allowed(ownerMatch[1])) return false;
+  if (ownerMatch?.[1] === undefined || !allowed(ownerMatch[1])) return false;
 
   const daclIndex = sddl.indexOf('D:');
   if (daclIndex === -1) return false;
@@ -88,17 +86,31 @@ function isWindowsSddlPrivate(sddl: string, userSid: string): boolean {
   return true;
 }
 
-/** Decodes an `icacls /save` file (UTF-16LE with BOM on Windows, or UTF-8). */
-function decodeIcaclsFile(bytes: Buffer): string {
-  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
-    return bytes.subarray(2).toString('utf16le');
-  }
-  return bytes.toString('utf8');
+/**
+ * Reads both owner (`O:`) and DACL (`D:`) SDDL for `dir` via .NET `Get-Acl`
+ * (locale-independent, passing `dir` through the environment to avoid quoting issues).
+ */
+function readWindowsOwnerAndDaclSddl(dir: string): string {
+  return execFileSync(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      "(Get-Acl -LiteralPath $env:E2E_ACL_PATH).GetSecurityDescriptorSddlForm('Owner,Access')",
+    ],
+    {
+      encoding: 'utf8',
+      env: { ...process.env, E2E_ACL_PATH: dir },
+      windowsHide: true,
+      timeout: 5_000,
+    },
+  ).trim();
 }
 
 /**
  * Verifies (and, for freshly created directories, enforces) a user-private ACL
- * on Windows using locale-independent SIDs and SDDL via `icacls`.
+ * and owner on Windows using locale-independent SIDs and Owner+Access SDDL.
  */
 function ensureWindowsPrivateDir(dir: string, created: boolean, envHint: string): void {
   const deny = (reason: string, cause?: unknown): never => {
@@ -123,21 +135,14 @@ function ensureWindowsPrivateDir(dir: string, created: boolean, envHint: string)
       deny('could not be restricted to your Windows user account; fix its ACL', cause);
     }
   }
-  const tmpFile = path.join(os.tmpdir(), `e2e-acl-${process.pid}-${randomBytes(6).toString('hex')}.sddl`);
   try {
-    execFileSync('icacls', [dir, '/save', tmpFile], { stdio: 'ignore', windowsHide: true, timeout: 5_000 });
-    const content = decodeIcaclsFile(fs.readFileSync(tmpFile));
-    const lines = content.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0);
-    // `icacls /save` writes pairs of lines: relative name, then SDDL string.
-    const sddl = lines[1];
-    if (sddl === undefined || !isWindowsSddlPrivate(sddl, sid!)) {
-      deny('must have a Windows ACL restricted to your user account; remove it or tighten its permissions');
+    const sddl = readWindowsOwnerAndDaclSddl(dir);
+    if (sddl === '' || !isWindowsSddlPrivate(sddl, sid!)) {
+      deny('must be owned by you and have a Windows ACL restricted to your user account; remove it or tighten its permissions');
     }
   } catch (cause) {
     if (cause instanceof ConfigurationError) throw cause;
-    deny('Windows ACL could not be verified; tighten its permissions', cause);
-  } finally {
-    fs.rmSync(tmpFile, { force: true });
+    deny('Windows owner and ACL could not be verified; tighten its permissions', cause);
   }
 }
 
@@ -355,7 +360,8 @@ export function readSocketLines(
       pendingBytes = 0;
       offset = end + 1;
 
-      const buffered = offset < chunk.length ? chunk.subarray(offset).toString('utf8') : '';
+      // Decode the unread suffix only when the receiver actually inspects the second argument.
+      const buffered = receive.length >= 2 && offset < chunk.length ? chunk.subarray(offset).toString('utf8') : '';
       if (receive(line, buffered)) {
         continue;
       }
