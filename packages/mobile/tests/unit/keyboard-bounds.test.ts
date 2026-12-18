@@ -199,6 +199,33 @@ describe('screen.aboveKeyboard', () => {
     expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e4' });
   });
 
+  it('retries a cut tree before pressing and never presses while the keyboard state is unknown', async () => {
+    autoAdvanceTimers();
+    const h = harness({ device: 'iPhone', transition: 0 });
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
+    const cut = { ...SETTINGS_SNAPSHOT, truncated: true };
+    h.fake.respond('capture.snapshot', () => cut);
+    await expect(row.tap({ timeout: 400 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(h.fake.methods()).not.toContain('interactions.press');
+
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => {
+      if (++reads === 1) return cut;
+      const y = reads === 2 ? 163 : 164;
+      return {
+        ...SETTINGS_SNAPSHOT, viewport,
+        nodes: SETTINGS_NODES.map((node) => node.identifier === 'ABOUT' ? { ...node, ref: `@e${40 + reads}` } : node),
+        keyboard: { kind: 'visible', frame: { x: 0, y, width: 390, height: 844 - y } },
+      };
+    });
+    await row.tap();
+    expect(h.fake.methods().filter((name) => name === 'interactions.press')).toHaveLength(1);
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e43' });
+  });
+
   it('rechecks clearance when a transition refreshes the target before the press', async () => {
     autoAdvanceTimers();
     const h = harness({ transition: 150 });

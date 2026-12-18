@@ -2,7 +2,7 @@
 '@e2e-dev/mobile': patch
 ---
 
-On iOS and Android, measure the soft keyboard with `screen.keyboard.bounds()` and check clearance with `screen.aboveKeyboard(locator)`.
+Add `screen.keyboard.bounds()` to measure the soft keyboard and `screen.aboveKeyboard(locator)` to check that a control fits above it on iOS and Android.
 
 ```ts
 const reply = screen.getByTestId('latest-reply');

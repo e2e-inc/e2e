@@ -32,9 +32,9 @@ export function locatorKeyboardTop(raw: KeyboardCapture, truncated: boolean): ()
   return () => {
     if (keyboard === undefined) {
       const shown = keyboardShownIn(raw, truncated);
-      // Nothing was sent. A moving keyboard invalidates the lookup so the
-      // runner can resolve the control and the keyboard together again.
-      if (typeof shown !== 'boolean' && shown.settling) {
+      // Before input, a moving keyboard or an incomplete tree invalidates
+      // the whole lookup. Resolve both edges again within the same timeout.
+      if (typeof shown !== 'boolean' && shown.code === 'ENGINE_FAILURE') {
         throw new EngineError('NODE_STALE', shown.message, { retryable: true });
       }
       keyboard = keyboardBoundsIn(raw, shown);

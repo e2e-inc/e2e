@@ -756,9 +756,13 @@ The locator reads the control and keyboard in one capture on every lookup. A
 tap checks again when it resolves the target. The usual visibility and tap
 rules still apply.
 
+If an incomplete capture cannot tell whether the keyboard is open, the locator
+retries the lookup within the current timeout before sending input. No press
+is sent while the state is unknown. If it stays unknown, the tap fails with
+`LOCATOR_NOT_FOUND`.
+
 A device that cannot measure the keyboard or place the window on screen
-reports the same [errors as `keyboard.bounds()`](#keyboard-bounds). On
-Android, use
+reports [`UNSUPPORTED_CAPABILITY`](#keyboard-bounds). On Android, use
 [physical pixels](#coordinates) for exact edge contact. Converting to dp can
 round the two edges differently.
 
