@@ -2,7 +2,9 @@ import { describe, expect as vexpect, it } from 'vitest';
 import { z } from 'zod';
 import { expect as e2eExpect } from '../../src/expect/index.ts';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
+import { encodePng } from '@e2e-dev/core/lib/internal/image';
 import type { WebResponse } from '@e2e-dev/core/lib/types';
+import { PNG_1X1 } from '../helpers/snapshot.ts';
 
 /** A response as `request` returns it; only `url` and `status` matter to toBeOK. */
 function response(status: number, url = 'https://api.test/orders'): WebResponse {
@@ -33,6 +35,53 @@ function refuses(fn: () => void, message: string): void {
 }
 
 describe('value matchers', () => {
+  it('toHaveScreenshot compares decoded pixels across encodings, including under .not', async () => {
+    const same = Buffer.from(await encodePng({ width: 1, height: 1, data: Uint8Array.of(0, 255, 0, 127) }));
+    vexpect(same.equals(PNG_1X1)).toBe(false);
+    await e2eExpect(same).toHaveScreenshot(PNG_1X1, { threshold: 0 });
+    await vexpect(e2eExpect(PNG_1X1, 'drawer').not.toHaveScreenshot(same)).rejects.toMatchObject({
+      code: 'ASSERTION_FAILED', message: vexpect.stringMatching(/^drawer: .*PNGs to differ/),
+    });
+  });
+
+  it('toHaveScreenshot reports different pixels and dimensions, and respects the tighter pixel limit', async () => {
+    const data = Uint8Array.of(0, 0, 0, 255, 255, 255, 255, 255);
+    const row = await encodePng({ width: 2, height: 1, data });
+    const column = await encodePng({ width: 1, height: 2, data });
+    const changed = await encodePng({ width: 2, height: 1, data: Uint8Array.of(0, 0, 0, 255, 128, 128, 128, 255) });
+    await vexpect(e2eExpect(row).toHaveScreenshot(column, { maxDiffPixelRatio: 1 })).rejects.toMatchObject({
+      code: 'ASSERTION_FAILED', message: vexpect.stringMatching(/1x2.*2x1/),
+    });
+    await e2eExpect(row).not.toHaveScreenshot(changed);
+    await e2eExpect(row).toHaveScreenshot(changed, { threshold: 0.8 });
+    await e2eExpect(row).toHaveScreenshot(changed, { maxDiffPixels: 1 });
+    await vexpect(e2eExpect(row, 'menu').toHaveScreenshot(changed, { maxDiffPixels: 1, maxDiffPixelRatio: 0.4 })).rejects.toMatchObject({
+      code: 'ASSERTION_FAILED', message: vexpect.stringMatching(/^menu: .*1 pixel differs/),
+    });
+  });
+
+  it('toHaveScreenshot rejects capture options on saved images', async () => {
+    const options = { threshold: 0, scale: 'device' };
+    await vexpect(e2eExpect(PNG_1X1).toHaveScreenshot(PNG_1X1, options)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: vexpect.stringContaining('scale'),
+    });
+  });
+
+  it('toHaveScreenshot rejects paths and unreadable PNGs even under negation', async () => {
+    // @ts-expect-error JavaScript callers can pass a file name instead of the reference bytes.
+    await vexpect(e2eExpect(PNG_1X1).not.toHaveScreenshot('menu.png')).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: vexpect.stringContaining('expected PNG bytes'),
+    });
+    const truncated = PNG_1X1.subarray(0, 16);
+    await vexpect(e2eExpect(truncated).toHaveScreenshot(truncated)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await vexpect(e2eExpect(PNG_1X1).not.toHaveScreenshot(truncated)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: vexpect.stringMatching(/expected.*PNG/),
+    });
+    await vexpect(e2eExpect(truncated).not.toHaveScreenshot(PNG_1X1)).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: vexpect.stringMatching(/actual.*PNG/),
+    });
+  });
+
   it('toBe uses Object.is, and a message opens the failure text, negated too', () => {
     e2eExpect(Number.NaN).toBe(Number.NaN);
     failsWith(() => e2eExpect<unknown>({}).toBe({}), /to be/);

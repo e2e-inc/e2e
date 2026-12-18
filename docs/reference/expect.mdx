@@ -31,6 +31,7 @@ test('checkout summary', async ({ app, screen }) => {
 | --- | --- |
 | [`expect(locator, message?)`](#locator-matchers) | `AsyncExpectation` |
 | [`expect(screen, message?)`](#screenshot-matchers) | `ScreenExpectation`, plus [window and browser matchers](#browser-matchers) |
+| [`expect(bytes, message?)`](#saved-screenshots) | `ScreenshotBytesExpectation<T>` |
 | [`expect(value, message?)`](#value-matchers) | `ValueExpectation<T>` |
 | [`expect.poll(read, options?)`](#polling-a-value) | `PollExpectation<T>` |
 | [`expect(fn).toPass(options?)`](#retrying-a-block) | `Promise<void>` |
@@ -42,6 +43,8 @@ test('checkout summary', async ({ app, screen }) => {
 - `screen` gets screenshot matchers. Windowed screens (desktop, Electron, and
   browsers) also get `toHaveTitle`, and screens with a URL (web and Electron)
   also get `toHaveURL` ([window and browser matchers](#browser-matchers)).
+- A `Uint8Array` or Node.js `Buffer` gets the value matchers and
+  [`toHaveScreenshot`](#saved-screenshots) for saved images.
 - Every other argument gets the value matchers, a promise included. Await a
   promise before passing its result to `expect`, or check what it settles
   with through [`resolves` and `rejects`](#resolves-and-rejects).
@@ -371,6 +374,7 @@ the test file by default, on every engine that captures pixels. The
 | --- | --- |
 | [`expect(screen).toHaveScreenshot`](#tohavescreenshot) | Compares the whole screen |
 | [`expect(locator).toHaveScreenshot`](#tohavescreenshot) | Compares a locator's one match |
+| [`expect(bytes).toHaveScreenshot`](#saved-screenshots) | Compares two supplied PNGs |
 
 #### `toHaveScreenshot`
 
@@ -408,6 +412,21 @@ Both forms take the [Screenshot options](#screenshot-options). `fullPage` and
 | `UNSUPPORTED_CAPABILITY` | `fullPage` on an engine that can't capture beyond the viewport, such as mobile and desktop |
 | `ASSERTION_FAILED` | A missing, different, or same-run stored screenshot, as in the table above |
 | `POLICY_DENIED` | The engine can't prove every secure field on screen is masked |
+
+#### Saved screenshots
+
+`await expect(actual).toHaveScreenshot(reference, options?)` compares two PNGs
+supplied as `Uint8Array` or Node.js `Buffer` values. It compares decoded pixels
+at their original dimensions. See the [saved screenshot example](/visual-testing#compare-saved-screenshots).
+
+- It accepts only [`threshold`, `maxDiffPixels`, and `maxDiffPixelRatio`](#screenshot-options),
+  with the same defaults as live screenshots.
+- `.not` inverts the comparison. An unreadable PNG raises `INVALID_ARGUMENT`,
+  including with `.not`. A mismatch reports the dimensions or the number of
+  differing pixels.
+- `--ignore-snapshots` skips the comparison. `--update-snapshots` leaves the
+  inputs unchanged, and a mismatch fails. The matcher never attaches these
+  images to the report.
 
 #### Screenshot options
 
@@ -1173,6 +1192,7 @@ export interface ExpectCall {
   <S extends WindowScreen>(actual: NotAny<S>, message?: string): WindowScreenExpectation;
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
   <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F>;
+  <B extends Uint8Array>(actual: NotAny<B>, message?: string): ScreenshotBytesExpectation<B>;
   <T>(actual: T, message?: string): ValueExpectation<T>;
 }
 
@@ -1181,7 +1201,8 @@ export interface SoftExpectCall {
   <S extends WindowScreen & { url(): Promise<string> }>(actual: NotAny<S>, message?: string): BrowserScreenExpectation;
   <S extends WindowScreen>(actual: NotAny<S>, message?: string): WindowScreenExpectation;
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
-  <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F, SoftValueExpectation<F>>;
+  <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F, SoftValueExpectation<F>, undefined>;
+  <B extends Uint8Array>(actual: NotAny<B>, message?: string): ScreenshotBytesExpectation<B, SoftValueExpectation<B>, undefined>;
   <T>(actual: T, message?: string): SoftValueExpectation<T>;
 }
 
@@ -1246,6 +1267,15 @@ export interface ScreenExpectation {
 }
 
 export interface ScreenshotAssertionOptions extends ScreenshotOptions, ScreenScreenshotOptions {}
+
+export type ScreenshotComparisonOptions = Pick<ScreenshotOptions, 'threshold' | 'maxDiffPixels' | 'maxDiffPixelRatio'>;
+
+type ScreenshotMatcher = {
+  toHaveScreenshot(expected: Uint8Array, options?: ScreenshotComparisonOptions): Promise<void>;
+};
+
+export type ScreenshotBytesExpectation<T, Value = ValueExpectation<T>, Kept = never> =
+  WithMatcher<T, ScreenshotMatcher, Value, Kept>;
 
 export type ScreenshotScale = 'css' | 'device';
 
@@ -1382,7 +1412,10 @@ type PassMatcher = {
   toPass(options?: PassOptions): Promise<void>;
 };
 
-export type PassExpectation<T, Value = ValueExpectation<T>> = Omit<Value, 'not'> & PassMatcher & {
-  readonly not: NegatedValueExpectation<T, PassExpectation<T, Value>> & PassMatcher;
+type WithMatcher<T, Matcher, Value, Kept> = Omit<Value, 'not'> & Matcher & {
+  readonly not: NegatedValueExpectation<T, WithMatcher<T, Matcher, Value, Kept>, Kept> & Matcher;
 };
+
+export type PassExpectation<T, Value = ValueExpectation<T>, Kept = never> =
+  WithMatcher<T, PassMatcher, Value, Kept>;
 ```

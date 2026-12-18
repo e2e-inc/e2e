@@ -1,23 +1,25 @@
 /**
- * `toHaveScreenshot`: the screen, or one locator's box on it, compared
- * against a PNG stored beside the test file. Pixels come from the engine's
+ * `toHaveScreenshot` compares two supplied PNGs or checks a live screen or locator
+ * against a PNG stored beside the test file. Live pixels come from the engine's
  * observation, so every engine that captures pixels gets visual comparison
  * with nothing of its own to implement.
  */
 
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { types } from 'node:util';
+import { resolveScreenshotTolerance } from '@e2e-dev/core/lib/config/screenshot-tolerance';
 import type { LocatorExpression } from '@e2e-dev/core/lib/engine/surface';
 import { writeFileAtomic } from '@e2e-dev/core/lib/internal/atomic-write';
 import { InfrastructureError, TestError } from '@e2e-dev/core/lib/internal/errors';
-import { compareImages, decodePng, diffPng, encodePng, equalBytes, requireImageCodec, type ImageComparison, type ImageTolerance } from '@e2e-dev/core/lib/internal/image';
+import { compareImages, decodePng, diffPng, encodePng, equalBytes, requireImageCodec, type ImageComparison, type ImageTolerance, type RgbaImage } from '@e2e-dev/core/lib/internal/image';
 import { pollReads, type Deadline, type ReadWindow } from '@e2e-dev/core/lib/internal/time';
 import { describeExpression } from '@e2e-dev/core/lib/locator/expression';
 import type { ScreenContext } from '@e2e-dev/core/lib/locator/screen';
 import { writeNumberedArtifact } from '@e2e-dev/core/lib/run/artifacts';
 import type { ScreenshotContext, TestArtifacts } from '../run/screenshots.ts';
-import type { ScreenExpectation, ScreenshotAssertionOptions } from '../types/expect.ts';
-import { parseScreenshotCall, type ScreenshotCall } from './screenshot-call.ts';
+import type { ScreenExpectation, ScreenshotAssertionOptions, ScreenshotComparisonOptions } from '../types/expect.ts';
+import { parseScreenshotCall, suppliedTolerance, type ScreenshotCall } from './screenshot-call.ts';
 import { screenshotCapturer, type Capture, type CapturedImage } from './screenshot-capture.ts';
 import { labelAmbiguous, withMessage } from './heading.ts';
 
@@ -37,6 +39,32 @@ interface Run {
   readonly stored: Stored;
   readonly reads: ReadWindow;
   readonly capture: () => Promise<Capture>;
+}
+
+/** Rejects unreadable inputs before negation, without printing their contents. */
+async function suppliedImage(bytes: Uint8Array, side: 'actual' | 'expected'): Promise<RgbaImage> {
+  try {
+    return await decodePng(bytes);
+  } catch {
+    throw new TestError('INVALID_ARGUMENT', `toHaveScreenshot could not decode the ${side} image as a PNG`);
+  }
+}
+
+/** A single comparison with an explicit reference. Neither input is a managed snapshot. */
+export async function compareScreenshotBytes(
+  actual: Uint8Array,
+  expected: Uint8Array,
+  options: ScreenshotComparisonOptions | undefined,
+  settings: Pick<ScreenshotContext, 'ignore' | 'tolerance'> | undefined,
+): Promise<ImageComparison | undefined> {
+  if (!types.isUint8Array(expected)) {
+    throw new TestError('INVALID_ARGUMENT', 'toHaveScreenshot requires the expected PNG bytes as a Uint8Array');
+  }
+  const tolerance = suppliedTolerance('toHaveScreenshot', options, settings?.tolerance ?? resolveScreenshotTolerance(undefined));
+  if (settings?.ignore) return undefined;
+  requireImageCodec();
+  const [received, reference] = await Promise.all([suppliedImage(actual, 'actual'), suppliedImage(expected, 'expected')]);
+  return compareImages(reference, received, tolerance);
 }
 
 /** The `expect(screen, message?)` surface. */

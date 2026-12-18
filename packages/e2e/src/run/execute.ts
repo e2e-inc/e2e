@@ -26,7 +26,7 @@ import { captureFailureEvidence } from './failure-evidence.ts';
 import { createFixtures } from './fixtures.ts';
 import { routeDownloads } from '@e2e-dev/core/lib/run/downloads';
 import { createLaunch } from './test-launch.ts';
-import { testArtifacts, WrittenScreenshots } from './screenshots.ts';
+import { screenshotSettings, testArtifacts, WrittenScreenshots } from './screenshots.ts';
 import { failsOnAppError, requireAppErrors, uncaughtAppErrorFailure } from './app-errors.ts';
 import { insideAttempt, publishAttempt } from '../expect/attempt.ts';
 import { PollScope, runInPollScope } from '../expect/poll-scope.ts';
@@ -983,6 +983,7 @@ export class TargetExecutor implements SerialHost {
           testKind: pair.test.kind,
           assertionTimeout: this.config.assertionTimeout,
           toPass: this.config.toPass,
+          screenshots: screenshotSettings(this.config),
           recordSecondaryError: (error) => {
             secondaryErrors.push(serializeError(error, { phase, projectRoot: this.config.projectRoot, redact, stepSource: steps.sourceOf(error) }));
           },
