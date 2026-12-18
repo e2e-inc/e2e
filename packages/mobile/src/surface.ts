@@ -2069,7 +2069,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   private async settled(entry: NodeBinding, kind: LocatorAction['kind'], operation: EngineCall, budget: InputBudget): Promise<NodeBinding> {
     if (kind === 'focus' && this.fieldFocus(entry) === 'pending') {
       await this.waitOutTransition(operation, budget);
-      return this.relocated(entry, operation, budget);
+      // Only the locator knows the scope. An identical field can move into the old position.
+      throw new EngineError('NODE_STALE', `recheck focus on node ${entry.id} after the transition`, { retryable: true });
     }
     if (await this.waitForTransition(entry, operation, budget)) return this.relocated(entry, operation, budget);
     return entry;

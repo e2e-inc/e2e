@@ -239,7 +239,9 @@ describe('deterministic actions', () => {
     h.fake.respond('capture.snapshot', async () => { await sleep(150); return composer(false); });
     const field = await observed(h, 'Search');
     h.fake.respond('capture.snapshot', () => composer(true));
-    await h.handle.perform!(field.ref, { kind: 'focus' }, test());
+    await expect(h.handle.perform!(field.ref, { kind: 'focus' }, test())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+    const current = await observed(h, 'Search');
+    await h.handle.perform!(current.ref, { kind: 'focus' }, test());
     expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e4' });
   });
 
@@ -251,8 +253,39 @@ describe('deterministic actions', () => {
     await h.handle.perform!(other.ref, { kind: 'tap' }, test());
     const field = await observed(h, 'Search');
     h.fake.respond('capture.snapshot', () => composer(false, '@e42'));
-    await h.handle.perform!(field.ref, { kind: 'focus' }, test());
+    await expect(h.handle.perform!(field.ref, { kind: 'focus' }, test())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+    const current = await observed(h, 'Search');
+    await h.handle.perform!(current.ref, { kind: 'focus' }, test());
     expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e42' });
+  });
+
+  it('lets the scoped locator find a second row when another identical field moves into its place', async () => {
+    const h = harness({ transition: 120 });
+    await openHandle(h);
+    const row = (index: number, y: number): RawNode[] => {
+      const rect = { x: 40, y, width: 160, height: 40 };
+      return [
+        { type: 'cell', identifier: `row-${index}`, index, parentIndex: 0, depth: 1, rect },
+        { type: 'text-field', label: 'Quantity', index: index + 1, parentIndex: index, depth: 2, rect, ref: `@e${index + 1}`, focused: index === 9 },
+      ];
+    };
+    let offset = 0;
+    h.fake.respond('capture.snapshot', () => ({
+      ...SETTINGS_SNAPSHOT,
+      nodes: [...SETTINGS_NODES.slice(0, 7), ...row(7, 220 + offset), ...row(9, 280 + offset)],
+    }));
+    const quantity = () => h.handle.locate!({
+      kind: 'query', scope: testIdQuery('row-9'),
+      query: { kind: 'role', value: { kind: 'string', value: 'textbox', exact: true } },
+    }, test());
+    const before = await observed(h, 'About');
+    await h.handle.perform!(before.ref, { kind: 'tap' }, test());
+    const [target] = await quantity();
+    offset = 60;
+    await expect(h.handle.perform!(target!.ref, { kind: 'focus' }, test())).rejects.toMatchObject({ code: 'NODE_STALE', retryable: true });
+    const [next] = await quantity();
+    await h.handle.perform!(next!.ref, { kind: 'focus' }, test());
+    expect(h.fake.methods().filter(method => method === 'interactions.press')).toHaveLength(1);
   });
 
   it('reports mobile debug phases without device arguments, counting only actual waits and dispatches', async () => {
