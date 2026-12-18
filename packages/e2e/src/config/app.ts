@@ -30,7 +30,7 @@ export function checkTargetApp(name: string, engine: Engine, declared: unknown):
 }
 
 /** Keys a target itself takes; anything else is refused, naming where it belongs. */
-export const TARGET_KEYS: ReadonlySet<string> = new Set(['name', 'engine', 'app', 'needs', 'trace', 'video', 'fullyParallel']);
+export const TARGET_KEYS: ReadonlySet<string> = new Set(['name', 'engine', 'app', 'needs', 'trace', 'video', 'fullyParallel', 'failOnAppError']);
 
 /** Keys a target took before, each with what to do instead. */
 const REMOVED_TARGET_KEYS: ReadonlyMap<string, string> = new Map([
@@ -43,7 +43,7 @@ export function unknownTargetKey(where: string, key: string): ConfigurationError
   if (removed !== undefined) return new ConfigurationError('INVALID_CONFIG', `${where} sets ${key}, which targets no longer accept. ${removed}`);
   return new ConfigurationError(
     'INVALID_CONFIG',
-    `${where} has unknown key "${key}"; a target is { name?, engine, app?, needs?, trace?, video?, fullyParallel? }${didYouMean(key, [...TARGET_KEYS])}`,
+    `${where} has unknown key "${key}"; a target is { name?, engine, app?, needs?, trace?, video?, fullyParallel?, failOnAppError? }${didYouMean(key, [...TARGET_KEYS])}`,
   );
 }
 
@@ -141,12 +141,16 @@ export function resolveTargetApp(targetName: string, app: TargetAppDeclaration, 
   }
 
   if (!command && !base) return { ...resolved, command, readyUrl: undefined };
-  const unreachableHint = command === undefined
-    ? "start the app there, point the target's app.url at where it runs, or give the target an app.command so the runner starts it"
-    : command.reuseExisting === true
-      ? "check that the process serving the target's app.url still runs. With reuseExisting the runner may use a process it did not start, and app.command.log captures only a command the runner started"
-      : "check the target's app.command output and app.url. Set app.command.log if output is not captured";
-  return { ...resolved, command, readyUrl: command === undefined ? undefined : readyUrl, unreachableHint };
+  return { ...resolved, command, readyUrl: command === undefined ? undefined : readyUrl, unreachableHint: unreachableHint(command) };
+}
+
+/** A reused process may have no output in the command log. */
+function unreachableHint(command: CommandConfig | undefined): string {
+  if (command === undefined) return "start the app there, point the target's app.url at where it runs, or give the target an app.command so the runner starts it";
+  if (command.reuseExisting === true) {
+    return "check that the process serving the target's app.url still runs. With reuseExisting the runner may use a process it did not start, and app.command.log captures only a command the runner started";
+  }
+  return "check the target's app.command output and app.url. Set app.command.log if output is not captured";
 }
 
 /**
