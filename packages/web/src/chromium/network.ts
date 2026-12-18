@@ -15,6 +15,7 @@ import { parseContinue, parseFulfill, requireNoArguments, type ContinueDecision,
 import { routeMethodMatches, routePatternsEqual, toRoutePattern, toWaitPattern, type NormalizedRoutePattern } from '../route-pattern.ts';
 import { message, type BackgroundHandlers } from '../support.ts';
 import { ProtocolError, type Session } from './cdp/connection.ts';
+import { isDisconnectedError } from './errors.ts';
 
 interface Settings {
   readonly resolveUrl: (url: string) => string;
@@ -127,11 +128,11 @@ function rawHttpRequest(
   headers: HeadersMap,
   payload: string | Buffer<ArrayBuffer> | undefined,
   signal: AbortSignal,
-): Promise<{ readonly url: string; readonly status: number; readonly headers: HeadersMap; readonly setCookies: readonly string[]; readonly body: Buffer; readonly decoded: boolean }> {
+): Promise<{ readonly url: string; readonly status: number; readonly statusText: string; readonly headers: HeadersMap; readonly setCookies: readonly string[]; readonly body: Buffer; readonly decoded: boolean }> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
     const transport = parsed.protocol === 'https:' ? https : http;
-    const bodyBuf = payload === undefined ? undefined : typeof payload === 'string' ? Buffer.from(payload) : payload;
+    const bodyBuf = typeof payload === 'string' ? Buffer.from(payload) : payload;
     const outHeaders: Record<string, string> = { ...headers };
     if (bodyBuf !== undefined && outHeaders['content-length'] === undefined && outHeaders['transfer-encoding'] === undefined) {
       outHeaders['content-length'] = String(bodyBuf.byteLength);
@@ -180,7 +181,7 @@ function rawHttpRequest(
             // Unrecognized or invalid encoding: leave raw bytes and headers untouched.
           }
         }
-        resolve({ url, status, headers: responseHeaders, setCookies, body, decoded });
+        resolve({ url, status, statusText: res.statusMessage ?? '', headers: responseHeaders, setCookies, body, decoded });
       });
       res.on('close', () => {
         if (!completed) reject(new Error('upstream connection closed prematurely'));
@@ -217,11 +218,14 @@ async function readResponseBody(api: 'route.fetch' | 'waitForResponse', read: Bo
   }
 }
 
-/** Exposes the same response readers to wait predicates and route handlers. */
-function webResponse(url: string, status: number, headers: HeadersMap, body: Body): WebResponse {
+/**
+ * Exposes the same response readers to wait predicates and route handlers.
+ * `ok` is the 2xx rule `request` and `toBeOK` hold to, as on the Playwright engine.
+ */
+function webResponse(url: string, status: number, statusText: string, headers: HeadersMap, body: Body): WebResponse {
   const text = async () => new TextDecoder().decode(await body());
   return {
-    url, status, headers, body, text,
+    url, status, ok: status >= 200 && status <= 299, statusText, headers, body, text,
     // oxlint-disable-next-line e2e/no-unchecked-json -- the public caller names T, unknown by default
     json: async <T = unknown>() => JSON.parse(await text()) as T,
   };
@@ -251,7 +255,7 @@ function responseCandidate(
     }
     return (await readBody(start))();
   };
-  const view = { ...webResponse(response.url, response.status, lowercaseNames(response.headers), body), request };
+  const view = { ...webResponse(response.url, response.status, response.statusText, lowercaseNames(response.headers), body), request };
   return { view, settle: () => { settled = true; void start(); } };
 }
 
@@ -334,12 +338,20 @@ function continueHeaders(request: WebRequest, overrides: HeadersMap): Protocol.F
     }
   }
   for (const [name, value] of Object.entries(request.headers)) {
-    if (name === 'origin' || name === 'referer' || name.startsWith('sec-') ||
-      name === 'access-control-request-headers' || name === 'access-control-request-method') {
+    const preflight = name === 'access-control-request-headers' || name === 'access-control-request-method';
+    if (name === 'origin' || name === 'referer' || name.startsWith('sec-') || preflight) {
       headers[name] = value;
     }
   }
   return headerEntries(headers);
+}
+
+/** An explicit media type overrides the default inferred from the response body. */
+function responseContentType({ contentType, json, path }: FulfillDecision): string | undefined {
+  if (contentType !== undefined) return contentType;
+  if (json !== undefined) return 'application/json';
+  if (path !== undefined) return mimeTypeForPath(path) ?? 'application/octet-stream';
+  return undefined;
 }
 
 /** Sends fixture bytes without converting binary bodies through a string. */
@@ -353,8 +365,7 @@ async function fulfill(session: Session, requestId: string, interception: Interc
     headers['access-control-allow-origin'] = origin;
     headers['access-control-allow-credentials'] ??= 'true';
   }
-  const type = decision.contentType ?? (json !== undefined ? 'application/json'
-    : file !== undefined ? mimeTypeForPath(file) ?? 'application/octet-stream' : undefined);
+  const type = responseContentType(decision);
   if (type !== undefined) headers['content-type'] = type;
   if (bytes.length) headers['content-length'] ??= String(bytes.length);
   // Chromium can discard the body before Network.getResponseBody, e.g. for a rejected stylesheet.
@@ -363,6 +374,12 @@ async function fulfill(session: Session, requestId: string, interception: Interc
     requestId, responseCode: status, responsePhrase: STATUS_CODES[status] ?? 'Unknown',
     responseHeaders: headerEntries(headers), body: bytes.toString('base64'),
   });
+}
+
+/** Max-Age takes precedence over Expires. CDP reserves nonpositive timestamps for session cookies. */
+function cookieExpiry(maxAge: number | undefined, expires: number | undefined): number | undefined {
+  if (maxAge !== undefined) return maxAge <= 0 ? 1 : Math.floor(Date.now() / 1000) + maxAge;
+  return expires === undefined ? undefined : Math.max(1, expires);
 }
 
 /** Parses one RFC 6265 `Set-Cookie` header against `url` for CDP `Network.setCookies`; undefined when rejected by cookie rules. */
@@ -425,10 +442,11 @@ function parseSetCookie(header: string, url: URL): Protocol.Network.CookieParam 
   if (domain !== undefined && host !== domain && !host.endsWith(`.${domain}`)) return undefined;
   if (secure && !secureOrigin) return undefined;
   if (name.startsWith('__Secure-') && (!secure || !secureOrigin)) return undefined;
-  if (name.startsWith('__Host-') && (!secure || !secureOrigin || domain !== undefined || cookiePath !== '/')) return undefined;
+  const validHostCookie = secure && secureOrigin && domain === undefined && cookiePath === '/';
+  if (name.startsWith('__Host-') && !validHostCookie) return undefined;
   const lastSlash = url.pathname.lastIndexOf('/');
   const defaultPath = url.pathname.startsWith('/') && lastSlash > 0 ? url.pathname.slice(0, lastSlash) : '/';
-  const finalExpires = maxAge !== undefined ? (maxAge <= 0 ? 1 : Math.floor(Date.now() / 1000) + maxAge) : expires !== undefined ? Math.max(1, expires) : undefined;
+  const finalExpires = cookieExpiry(maxAge, expires);
   const pathValue = cookiePath ?? defaultPath;
   // Chromium forces `secure: true` whenever `url` uses https:, even if `secure: false` is passed.
   const cookieUrl = secure ? url.href : `http://${url.host}${url.pathname}`;
@@ -560,10 +578,14 @@ export class CdpNetworkManager {
           if (earlier !== undefined && earlier !== event.requestId) state.authAttempts.delete(earlier);
           state.fetchIds.set(event.networkId, event.requestId);
         }
-        const work = (preflightMatched ? this.preflight(session, event.requestId, paused.request.headers)
-          : isPreflight ? this.continuePreflight(session, event.requestId, paused.request)
-          : redirected ? this.continueRedirect(session, event.networkId ? ownerOf(event.networkId, 'redirects') : state, event, paused.request)
-          : this.route(session, state, event, paused)).catch(() => {
+        const dispatch = (): Promise<void> => {
+          if (preflightMatched) return this.preflight(session, event.requestId, paused.request.headers);
+          if (isPreflight) return this.continuePreflight(session, event.requestId, paused.request);
+          if (!redirected) return this.route(session, state, event, paused);
+          const owner = event.networkId ? ownerOf(event.networkId, 'redirects') : state;
+          return this.continueRedirect(session, owner, event, paused.request);
+        };
+        const work = dispatch().catch(() => {
           // A target can close before an automatic continuation reaches Chromium.
           return session.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Aborted' }).catch(() => undefined);
         });
@@ -575,10 +597,12 @@ export class CdpNetworkManager {
       }),
     );
     try {
-      await Promise.all([
-        this.configure(session, state), this.emulate(session),
-        ...(type === 'page' && this.headers !== undefined ? [this.blockRegistration(session, state)] : []),
-      ]);
+      const setup = [this.configure(session, state)];
+      // A worker starts online. Refusal of its offline rule must not drop it from request tracking.
+      if (type === 'page') setup.push(this.emulate(session));
+      else if (this.offline) setup.push(this.emulate(session).catch(() => undefined));
+      if (type === 'page' && this.headers !== undefined) setup.push(this.blockRegistration(session, state));
+      await Promise.all(setup);
       state.off.push(session.onDetach(() => void this.detachSession(session).catch(() => undefined)));
     } catch (cause) {
       await this.detachSession(session);
@@ -738,8 +762,17 @@ export class CdpNetworkManager {
 
   /** Applies the network state to one page or frame. */
   private emulate(session: Session, offline = this.offline): Promise<void> {
-    if (this.sessions.get(session)?.worker) return Promise.resolve();
-    return session.send('Network.emulateNetworkConditions', { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    const conditions = { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 };
+    if (this.sessions.get(session)?.worker) {
+      // Chromium 160 stopped carrying a page's offline state into its dedicated workers. Only a worker already gone,
+      // or a Chromium without the per-rule command (which still carries it), leaves nothing to apply.
+      // The top-level `offline` is deprecated, but a Chromium before the per-rule `offline` field requires it.
+      return session.send('Network.emulateNetworkConditionsByRule', { offline, matchedNetworkConditions: [{ urlPattern: '', ...conditions }] }).then(() => undefined, (cause: unknown) => {
+        if (isDisconnectedError(cause) || (cause instanceof ProtocolError && cause.code === -32601)) return;
+        throw cause;
+      });
+    }
+    return session.send('Network.emulateNetworkConditions', conditions);
   }
 
   /** Only an allowed server can receive credentials, once per request, never a proxy. */
@@ -775,12 +808,16 @@ export class CdpNetworkManager {
     }
     if (original.hasPostData && payload === undefined) throw new TestError('ACTION_FAILED', 'route.fetch: request body bytes are unavailable');
     if (payload !== undefined) headers['content-type'] ??= 'application/octet-stream';
+    /** Only retry an unauthenticated challenge from an origin allowed to receive credentials. */
+    const acceptsCredentials = (status: number, challenge: string | null): boolean => {
+      if (status !== 401 || headers['authorization'] !== undefined) return false;
+      return credentialScope.has(new URL(request.url).origin) && challengesBasic(challenge);
+    };
     if (globalThis.fetch === NATIVE_FETCH && /^https?:/i.test(request.url)) {
       const sendRaw = () => raceAbort(() => rawHttpRequest(request.url, request.method, headers, payload, signal), signal, 'route.fetch');
       try {
         let result = await sendRaw();
-        if (result.status === 401 && basicAuth && credentialScope.has(new URL(request.url).origin) &&
-          headers['authorization'] === undefined && challengesBasic(result.headers['www-authenticate'] ?? null)) {
+        if (basicAuth && acceptsCredentials(result.status, result.headers['www-authenticate'] ?? null)) {
           headers['authorization'] = `Basic ${Buffer.from(`${basicAuth.username}:${basicAuth.password}`).toString('base64')}`;
           result = await sendRaw();
         }
@@ -790,7 +827,7 @@ export class CdpNetworkManager {
           if (cookies.length > 0) await Promise.all(cookies.map((cookie) => session.send('Network.setCookie', cookie).catch(() => undefined)));
         }
         const bytes = result.body;
-        return webResponse(result.url, result.status, result.headers, async () => Buffer.from(bytes));
+        return webResponse(result.url, result.status, result.statusText, result.headers, async () => Buffer.from(bytes));
       } catch (cause) {
         translateUpstreamError(cause, signal);
       }
@@ -801,8 +838,7 @@ export class CdpNetworkManager {
     }), signal, 'route.fetch');
     try {
       let result = await send();
-      if (result.status === 401 && basicAuth && credentialScope.has(new URL(request.url).origin) &&
-        headers['authorization'] === undefined && challengesBasic(result.headers.get('www-authenticate'))) {
+      if (basicAuth && acceptsCredentials(result.status, result.headers.get('www-authenticate'))) {
         await result.body?.cancel();
         headers['authorization'] = `Basic ${Buffer.from(`${basicAuth.username}:${basicAuth.password}`).toString('base64')}`;
         result = await send();
@@ -817,7 +853,7 @@ export class CdpNetworkManager {
       }
       if (result.bodyUsed) {
         const body = await readResponseBody('route.fetch', async () => Buffer.from(await result.arrayBuffer()));
-        return webResponse(result.url, result.status, responseHeaders, body);
+        return webResponse(result.url, result.status, result.statusText, responseHeaders, body);
       }
       const bytes = Buffer.from(await raceAbort(() => result.arrayBuffer(), signal, 'route.fetch'));
       // Node fetch decodes the body but keeps the upstream representation headers.
@@ -830,7 +866,7 @@ export class CdpNetworkManager {
         responseHeaders['content-length'] = String(bytes.byteLength);
       }
       const body = async (): Promise<Buffer> => Buffer.from(bytes);
-      return webResponse(result.url, result.status, responseHeaders, body);
+      return webResponse(result.url, result.status, result.statusText, responseHeaders, body);
     } catch (cause) {
       translateUpstreamError(cause, signal);
     }

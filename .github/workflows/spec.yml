@@ -80,6 +80,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Compare sibling peer ranges with their tagged releases.
+          fetch-depth: 0
       - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
       - uses: ./.github/actions/node
         with:
@@ -105,6 +108,21 @@ jobs:
         run: pnpm typecheck
         env:
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      - name: Detect public API changes
+        if: ${{ github.event_name == 'pull_request' && inputs.agent-device-version == '' }}
+        # Advisory labeling must not fail the required `spec gate`.
+        continue-on-error: true
+        run: node scripts/public-api/detect.ts --base HEAD^1 --out "$RUNNER_TEMP/public-api.json"
+        env:
+          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      - name: Upload public API result
+        if: ${{ github.event_name == 'pull_request' && inputs.agent-device-version == '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-api
+          path: ${{ runner.temp }}/public-api.json
+          if-no-files-found: ignore
+          retention-days: 1
       - name: Error code reference
         if: ${{ inputs.agent-device-version == '' }}
         run: pnpm docs:check-errors
@@ -195,6 +213,11 @@ jobs:
       - name: Testbed, scroll_to
         if: ${{ matrix.part == 1 }}
         run: pnpm --filter @e2e-dev/testbed test:scroll
+      # The playground under `web({ touchscreen: true })`, which holds for every
+      # test of a target, so its own config and a step of its own.
+      - name: Testbed, touchscreen
+        if: ${{ matrix.part == 2 }}
+        run: pnpm --filter @e2e-dev/testbed test:touch
 
   test:
     needs: changes

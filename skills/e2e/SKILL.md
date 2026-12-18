@@ -29,7 +29,8 @@ Never guess e2e APIs, config keys, or CLI flags from memory. Full, version-match
 | Locators, actions, assertions, context, multi-user, API tests | `reference/screen.mdx`, `reference/expect.mdx`, `reference/context.mdx`, `reference/request.mdx`, `api-testing.mdx` |
 | Agent steps, budgets, replay cache, executors | `agent-steps.mdx`, `reference/agent.mdx`, `cache.mdx`, `agents.mdx` |
 | Standalone core (`@e2e-dev/core`) | `core.mdx`, `reference/core.mdx` |
-| CLI flags, CI, reporters, filtering | `reference/cli.mdx`, `ci.mdx`, `reference/reporters.mdx` |
+| CLI flags, CI, reporters | `reference/cli.mdx`, `ci.mdx`, `reference/reporters.mdx` |
+| Filter tests by a pull request diff or a JSON selection | `filters.mdx`, `reference/cli.mdx`, `reference/runner.mdx` |
 | Debugging failures & error codes | `debugging.mdx`, `reference/errors.mdx` |
 | Migrating from Playwright, Cypress, etc. | `migrate/<runner>.mdx` (e.g. `migrate/playwright.mdx`, `migrate/cypress.mdx`) |
 | Live MCP sessions, explore, engines | `reference/mcp.mdx`, `explore.mdx`, `web.mdx`, `reference/web.mdx`, `mobile.mdx`, `desktop.mdx`, `electron.mdx` |
@@ -37,7 +38,7 @@ Never guess e2e APIs, config keys, or CLI flags from memory. Full, version-match
 ## Rules
 
 - **Setup:** Reuse the config, dependencies, tests and fixtures. Unless asked to add e2e, name the existing runner and ask first.
-- **Provider choice:** Honor locator-only requests. Keep existing providers or ask about logins (Claude Code, Codex, GitHub Copilot, ChatGPT, OpenCode Console, SuperGrok) before local models, API access or locators only. Don't infer opt-out from missing keys. Never request secrets.
+- **Provider choice:** For setup or migration, honor an explicit choice, including locators only. Otherwise reuse the configured provider. If none is set, ask which login to use for agent steps (Claude Code, Codex, GitHub Copilot, ChatGPT, OpenCode Console or SuperGrok) before offering a local model or API access. Stop and wait for the answer before running init, editing config or writing tests. Silence and missing API keys aren't opt-outs. Never request secrets.
 - **Open the app first:** nothing launches automatically. Start every UI test with `await app.open()` (or `await screen.navigate('/path')`). Any `screen.*` call before that fails with `APP_NOT_OPEN`.
 - **User flows:** With a model or executor on `agents.default` or a named agent, prefer `agent.act` for forms, CRUD, navigation and auth. Pass values in `params`, wrapping run-unique ones in `unique()`. End with a locator assertion or `agent.assert` so the replay cache can save the step. Use `screen.*` for low-level actions, setup or agent-free tests.
 - **Structure (arrange -> act -> assert):** one top-level `describe` per feature, one behavior per test, and every `expect` / `agent.assert` at the end with no actions after them. For mid-test readiness, use `await locator.waitFor()` - never `expect` mid-test and never sleep.

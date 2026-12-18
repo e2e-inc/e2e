@@ -26,6 +26,8 @@ interface Hosting {
   restore?(session: string): Promise<RestoredState>;
   readonly recordings: ContextRecordings | undefined;
   readonly engine: EngineHost;
+  /** Whether the test fails on the app's uncaught errors, so a client whose session reports none is refused. */
+  readonly failOnAppError: boolean;
   onLaunchCleanup(error: SerializedError): void;
   notice?(message: string): void;
 }
@@ -128,7 +130,8 @@ async function openClient(
     throwClosingErrors(remaining, `closing context "${name}"`, `context "${name}": `);
   };
   try {
-    const state = storage !== undefined ? restoredStorage('launch()', storage, target) : session === undefined ? undefined : await hosting.restore!(session);
+    const saved = session === undefined ? undefined : await hosting.restore!(session);
+    const state = storage === undefined ? saved : restoredStorage('launch()', storage, target);
     if (destination) {
       dedicated = await startHost({
         config, target, headed: hosting.headed, signal: interrupt,
@@ -152,6 +155,12 @@ async function openClient(
         cut: (call) => new E2EError('infrastructure', 'CANCELLED', `context "${name}" closed while ${call} was running`),
       },
     });
+    if (hosting.failOnAppError && !opened.session.reportsErrors) {
+      throw new ConfigurationError(
+        'UNSUPPORTED_CAPABILITY',
+        `launch() opened context "${name}" on target "${target.name}" (engine ${target.engine.name}), which reports no uncaught app errors: the handle it opened declares no errors, and failOnAppError is on for the test; turn it off for the test, or launch the context on a target whose engine reports errors`,
+      );
+    }
     const client = opened;
     const context = testContext(client.client, target.name, { name, dispose: () => explicit ??= close(true) });
     if (signal.aborted || !guest.take({

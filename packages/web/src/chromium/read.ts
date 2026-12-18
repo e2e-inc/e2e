@@ -34,11 +34,11 @@ import {
   SECURE_FIELD_SELECTOR,
   type AllCandidateFilter,
   type FrameChild,
-  type FrameInset,
   type JsonTransfer,
   type RawObservedNode,
   type SemanticMode,
 } from '@e2e-dev/dom';
+import { scaledChild, withFrameBox, withoutBoxes, type FrameRead } from '../frame-transform.ts';
 import { RefIds } from '../refs.ts';
 import { invalidState } from '../support.ts';
 import { measureViewportIntersection as measureInPage } from '../viewport-measure.ts';
@@ -74,12 +74,20 @@ const MAX_LOCATED_REFS = 4_096;
 /** How many times a read starts over when the page replaced a document under it. */
 const NAVIGATION_RETRIES = 3;
 
+/** A frame id survives navigation. Its loader and execution context identify the observed document. */
+interface FrameDocument {
+  readonly frameId: string;
+  readonly loaderId: string;
+  readonly mainWorldId: number;
+}
+
 /** Where a node lives: the frame whose document holds it, and its id in that document's registry. */
 export interface RefHome {
   readonly frameId: string;
   readonly registryId: string;
   /** The selectors of the iframes around it, outermost first; empty in the main document. */
   readonly framePath: readonly string[];
+  readonly documents?: readonly FrameDocument[];
   /** When a locate matched this element alone, the expression that named it, so `perform` rejects a ref that turned ambiguous. */
   readonly unique?: { readonly expression: LocatorExpression; readonly settings: ReadSettings };
 }
@@ -118,6 +126,13 @@ export class CdpRefRegistry {
   /** The element the root id stands for: the main document's, as the newest read found it. */
   setRoot(home: RefHome): void {
     this.root = home;
+  }
+
+  /** Only the latest observation can authorize a probe into a nested document. */
+  observedFrames(id: string, path: readonly string[]): readonly FrameDocument[] | undefined {
+    const home = this.observed.get(id);
+    if (home?.documents?.length !== path.length || path.some((selector, i) => selector !== home.framePath[i] || selector.includes(' >>> '))) return undefined;
+    return home.documents;
   }
 
   /** Keeps one located node, pruning the oldest past the bound. */
@@ -604,6 +619,8 @@ export interface Walk {
   readonly valued?: boolean;
   /** Per-depth selectors and filters, for a pure `frame` chain. */
   readonly steps?: readonly WalkStep[];
+  /** During an MCP probe, only enter the exact documents the observation read. */
+  readonly observedFrames?: readonly FrameDocument[];
   /** In-page narrowing steps for a pure single-selector chain on the main frame. */
   readonly narrow?: readonly SelectorNarrowStep[];
   /** Absolute time (epoch ms) by which the whole walk must be done. */
@@ -689,23 +706,14 @@ function observedLocation(href: string, shown: string, site: string | undefined)
   return href;
 }
 
-/**
- * Reads one document and the frames the walk enters below it, sharing the
- * node budget. A child frame that stalls, navigates, or goes away under the
- * read leaves the tree incomplete (`truncated`), never wrong; a closed tab or
- * any other failure fails the walk at any depth.
- */
-export async function walkFrames(walk: Walk, frameId: string, framePath: readonly string[], budget: number, mainDocument?: string): Promise<Walked> {
-  const step = walk.steps?.[framePath.length];
-  const selectors = step === undefined ? walk.selectors : step.selectors;
-  const filter = step === undefined ? walk.filter : step.filter;
-  const enterFrames = step === undefined ? walk.enterFrames : step.enterFrames;
-  const frameSelectors = step === undefined ? walk.frameSelectors : step.frameSelectors;
+/** Read one frame under its own deadline and enforce the observation's site boundary. */
+async function readFrame(walk: Walk, frameId: string, depth: number, budget: number, mainDocument?: string) {
+  const { selectors, filter, enterFrames, frameSelectors } = walk.steps?.[depth] ?? walk;
   const { page, registry, settings } = walk;
   const mode: ReadRequest['mode'] = walk.mode === 'tree'
     ? { kind: 'tree', maxNodes: budget, idSeed: registry.reserveIds(budget), nameLimit: OBSERVED_NAME_LIMIT, textLimit: OBSERVED_TEXT_LIMIT }
     : { kind: 'all', maxNodes: budget, idSeed: registry.reserveIds(budget), ...(filter === undefined ? {} : { filter }) };
-  const until = framePath.length === 0 ? walk.deadline : Math.min(walk.deadline, Date.now() + FRAME_READ_TIMEOUT_MS);
+  const until = depth === 0 ? walk.deadline : Math.min(walk.deadline, Date.now() + FRAME_READ_TIMEOUT_MS);
   const read = await withinBudget(
     readDocument(page, frameId, settings, {
       mode,
@@ -714,11 +722,11 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
       ...(walk.textPatterns === undefined ? {} : { textPatterns: walk.textPatterns }),
       ...(walk.labelPatterns === undefined ? {} : { labelPatterns: walk.labelPatterns }),
       ...(walk.valued === undefined ? {} : { valued: walk.valued }),
-      ...(framePath.length === 0 && walk.narrow !== undefined ? { narrow: walk.narrow } : {}),
+      ...(depth === 0 && walk.narrow !== undefined ? { narrow: walk.narrow } : {}),
     }),
     until - Date.now(),
     walk.signal,
-    () => (framePath.length === 0 ? new EngineError('OPERATION_TIMEOUT', 'reading the page timed out', { retryable: false }) : new FrameTimeout()),
+    () => (depth === 0 ? new EngineError('OPERATION_TIMEOUT', 'reading the page timed out', { retryable: false }) : new FrameTimeout()),
   );
   const invalid = Object.entries(read.invalid)[0];
   if (invalid !== undefined) {
@@ -729,9 +737,9 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
   if (!Array.isArray(ids) || ids.length !== nodes.length || nodes.length === 0) throw stale('the page had no document to read');
   const frameNow = page.frame(frameId);
   const shown = frameNow?.url ?? read.href;
-  const location = framePath.length === 0 ? observedLocation(read.href, shown, settings.site) : read.href;
+  const location = depth === 0 ? observedLocation(read.href, shown, settings.site) : read.href;
   const main = mainDocument ?? documentOf(location);
-  if (framePath.length > 0 && walk.mode === 'tree') {
+  if (depth > 0 && walk.mode === 'tree') {
     if (frameNow === undefined) throw stale(`frame ${frameId} is no longer in the page`);
     // A frame can navigate between the check on its URL and its read: it stays in only if the document read is the app's
     // (on its site, or the main document again, as a blank frame the page wrote into reads) and the browser still shows
@@ -739,11 +747,17 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     const readIsApps = isOnSiteFrame(read.href, settings.site) || documentOf(read.href) === main;
     if (!readIsApps || !isOnSiteFrame(frameNow.url, settings.site)) throw new OffSiteDocument();
   }
+  return { read, ids, location, main, enterFrames, frameSelectors };
+}
+
+/** Index the document's own nodes before merging any child frames. */
+function indexDocument(walk: Walk, read: DocumentRead, ids: string[], frameId: string, framePath: readonly string[], documents?: readonly FrameDocument[]) {
+  const { nodes } = read;
   const homes = new Map<string, RefHome>();
-  for (const id of ids) homes.set(id, { frameId, registryId: id, framePath });
+  for (const id of ids) homes.set(id, { frameId, registryId: id, framePath, ...(documents === undefined ? {} : { documents }) });
   if (framePath.length === 0) {
     const realRoot = ids[0]!;
-    registry.setRoot({ frameId, registryId: realRoot, framePath });
+    walk.registry.setRoot({ frameId, registryId: realRoot, framePath });
     ids[0] = ROOT_NODE_ID;
   }
   const rootAlias = framePath.length === 0 ? read.ids[0] : undefined;
@@ -765,6 +779,21 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
   }
   const documentOfId = new Map<string, string>(ids.map((id) => [id, frameId]));
   const shadowOrder = new Map<string, number>(Object.entries(read.order ?? {}).map(([id, root]) => [alias(id), root]));
+  return { homes, selected, textMatches, labelMatches, valued, ariaHidden, mixed, labels, ariaReads, documentOfId, shadowOrder };
+}
+
+/**
+ * Reads one document and the frames the walk enters below it, sharing the
+ * node budget. A child frame that stalls, navigates, or goes away under the
+ * read leaves the tree incomplete (`truncated`), never wrong; a closed tab or
+ * any other failure fails the walk at any depth.
+ */
+export async function walkFrames(walk: Walk, frameId: string, framePath: readonly string[], budget: number, mainDocument?: string, documents?: readonly FrameDocument[]): Promise<Walked> {
+  const { page, settings } = walk;
+  const { read, ids, location, main, enterFrames, frameSelectors } = await readFrame(walk, frameId, framePath.length, budget, mainDocument);
+  const { nodes } = read;
+  const { homes, selected, textMatches, labelMatches, valued, ariaHidden, mixed, labels, ariaReads, documentOfId, shadowOrder } =
+    indexDocument(walk, read, ids, frameId, framePath, documents);
   const frameDocuments = new Map<string, string>();
   let nodeCount = nodes.length;
   let truncated = read.truncated;
@@ -772,7 +801,7 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
   const children = new Map<number, FrameChild>();
   for (let index = 0; index < nodes.length; index += 1) {
     const raw = nodes[index]!;
-    if (raw.frame === undefined || raw.frameSelector === undefined || raw.frameInset === undefined) continue;
+    if (raw.frame === undefined || raw.frameSelector === undefined) continue;
     const child = read.frameIds[raw.frame];
     if (child === null || child === undefined || !enterFrames) continue;
     if (frameSelectors !== undefined && !frameSelectors.some((selector) => selected.get(selector)?.has(ids[index]!) === true)) continue;
@@ -780,16 +809,28 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
     // A frame whose document has not committed shows nothing yet.
     if (childFrame === undefined || childFrame.mainWorldId === undefined) continue;
     // Third-party frames (ads, trackers, embeds) are not the agent's to read: they stay boundary nodes by design.
-    if (walk.mode === 'tree' && !isOnSiteFrame(childFrame.url, settings.site)) continue;
+    if ((walk.mode === 'tree' || walk.observedFrames !== undefined) && !isOnSiteFrame(childFrame.url, settings.site)) continue;
+    if (walk.observedFrames !== undefined) {
+      const expected = walk.observedFrames[framePath.length];
+      const selector = frameSelectors?.[0];
+      if (selector === undefined || selected.get(selector)?.size !== 1) continue;
+      if (expected?.frameId !== child || expected.loaderId !== childFrame.loaderId || expected.mainWorldId !== childFrame.mainWorldId) continue;
+    }
     const depthLimit = walk.mode === 'tree' ? MAX_FRAME_DEPTH : 64;
     if (framePath.length >= depthLimit || budget - nodeCount <= 0 || Date.now() >= walk.deadline) {
       truncated = true;
       if (budget - nodeCount <= 0) truncatedByLimit = true;
       continue;
     }
+    let geometry: FrameRead;
     let inner: Walked;
     try {
-      inner = await walkFrames(walk, child, [...framePath, raw.frameSelector], budget - nodeCount, main);
+      // A frame a transform scales draws its document's boxes scaled; one it turns or mirrors draws them where no box says: none is given.
+      geometry = await withinBudget(page.frameGeometry(child), Math.min(walk.deadline, Date.now() + FRAME_READ_TIMEOUT_MS) - Date.now(), walk.signal, () => new FrameTimeout());
+      const chain = walk.mode === 'tree'
+        ? [...(documents ?? []), { frameId: child, loaderId: childFrame.loaderId, mainWorldId: childFrame.mainWorldId }]
+        : undefined;
+      inner = await walkFrames(walk, child, [...framePath, raw.frameSelector], budget - nodeCount, main, chain);
     } catch (cause) {
       if (cause instanceof OffSiteDocument) continue;
       if (page.isClosed() || isDisconnectedError(cause) || walk.signal.aborted) throw cause;
@@ -799,7 +840,9 @@ export async function walkFrames(walk: Walk, frameId: string, framePath: readonl
       }
       throw cause;
     }
-    children.set(index, { tree: inner.tree, inset: raw.frameInset as FrameInset });
+    nodes[index] = withFrameBox(raw, geometry.box);
+    const { inset, scale } = geometry;
+    children.set(index, scale === null ? { tree: withoutBoxes(inner.tree), inset } : scaledChild({ tree: inner.tree, inset }, scale));
     frameDocuments.set(ids[index]!, child);
     for (const [id, document] of inner.documentOf) documentOfId.set(id, document);
     for (const [id, document] of inner.frameDocuments) frameDocuments.set(id, document);

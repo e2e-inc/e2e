@@ -98,7 +98,8 @@ export function shownText(node: Pick<SemanticNode, 'name' | 'text'>): string | u
  *
  * Query kinds: `role` compares the role exactly, then the name, the requested
  * states, and the heading level, and never matches a hidden node (read from
- * `roleHidden` when given, or `states.hidden` plus `offTree` otherwise); `label`
+ * `roleHidden` when given, or `states.hidden` otherwise, with `offTree`
+ * additive in either case); `label`
  * matches the name and `text` what the node shows (`shownText`, or the text
  * alone with `textQuery: 'text'`), and both answer with the innermost match,
  * since a container echoing a descendant's text is not a second match. With
@@ -223,9 +224,10 @@ function resolve(
     }
     case 'index': {
       const source = resolve(expression.source, within, tree, options);
-      const position =
-        expression.index === 'first' ? 0 : expression.index === 'last' ? source.length - 1 : expression.index;
-      const picked = source[position];
+      const { index } = expression;
+      if (index === 'first') return source.slice(0, 1);
+      if (index === 'last') return source.slice(-1);
+      const picked = source[index];
       return picked === undefined ? [] : [picked];
     }
     case 'custom': {
