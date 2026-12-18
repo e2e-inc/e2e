@@ -49,11 +49,16 @@ async function frameUrls(context: Context<ElectronEngine>): Promise<string[]> {
   return await context.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.webContents.mainFrame.framesInSubtree.slice(1).map((frame) => frame.url) ?? []);
 }
 
-/** Runs `script` in the frame of the app's first window whose URL ends with `suffix`. */
-async function inFrame(context: Context<ElectronEngine>, suffix: string, script: string): Promise<void> {
-  await context.app.evaluate(async ({ BrowserWindow }, arg) => {
-    await BrowserWindow.getAllWindows()[0]?.webContents.mainFrame.framesInSubtree.find((frame) => frame.url.endsWith(arg.suffix))?.executeJavaScript(arg.script);
+/** Runs `script` in the frame of the app's first window whose URL ends with `suffix`, and returns its value. */
+async function inFrame(context: Context<ElectronEngine>, suffix: string, script: string): Promise<unknown> {
+  return await context.app.evaluate(async ({ BrowserWindow }, arg) => {
+    return await BrowserWindow.getAllWindows()[0]?.webContents.mainFrame.framesInSubtree.find((frame) => frame.url.endsWith(arg.suffix))?.executeJavaScript(arg.script);
   }, { suffix, script });
+}
+
+/** Waits for the frame's document to load: until then, a navigation of the frame replaces its history entry instead of adding one. */
+async function frameLoaded(context: Context<ElectronEngine>, suffix: string): Promise<void> {
+  await expect.poll(() => inFrame(context, suffix, 'document.readyState')).toBe('complete');
 }
 
 describe('screen.back()', () => {
@@ -154,6 +159,7 @@ describe('screen.back()', () => {
     });
     await context.app.open();
     await expect.poll(async () => (await frameUrls(context)).join()).toMatch(/inner\.html$/);
+    await frameLoaded(context, 'inner.html');
 
     // A fragment the frame goes to is an entry of the window's history the page's own document never sees.
     await inFrame(context, 'inner.html', 'location.hash = "two"');
@@ -169,6 +175,7 @@ describe('screen.back()', () => {
     await using context = await launchApp(servers(['<title>Outer</title><iframe src="http://localhost:{port}/inner"></iframe>', '<title>Inner</title><h1>Inner</h1>']));
     await context.app.open();
     await expect.poll(async () => (await frameUrls(context)).join()).toMatch(/^http:\/\/localhost:\d+\/inner$/);
+    await frameLoaded(context, '/inner');
 
     await inFrame(context, '/inner', 'location.hash = "two"');
     await expect.poll(async () => (await frameUrls(context)).join()).toMatch(/\/inner#two$/);
@@ -183,6 +190,7 @@ describe('screen.back()', () => {
     await using context = await launchApp(servers(['<title>Outer</title><iframe src="http://localhost:{port}/inner"></iframe>', '<title>{path}</title><h1>{path}</h1>']));
     await context.app.open();
     await expect.poll(async () => (await frameUrls(context)).join()).toMatch(/^http:\/\/localhost:\d+\/inner$/);
+    await frameLoaded(context, '/inner');
 
     await context.screen.evaluate(() => {
       const frame = document.querySelector('iframe');
@@ -208,6 +216,7 @@ describe('screen.back()', () => {
     ]));
     await context.app.open();
     await expect.poll(async () => (await frameUrls(context)).join(' ')).toMatch(/\/deep$/);
+    await frameLoaded(context, '/deep');
 
     await inFrame(context, '/deep', 'location.hash = "two"');
     await expect.poll(async () => (await frameUrls(context)).join(' ')).toMatch(/\/deep#two$/);
