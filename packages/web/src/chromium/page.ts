@@ -1391,6 +1391,9 @@ export class CdpPage {
     const aborted = options.checkRouteAbort?.();
     const failure = new NavigationError(errorText, url);
     if (aborted !== undefined) return new TestError('ACTION_FAILED', `navigation failed: a route aborted the request for ${aborted}: ${failure.message}`, { cause: failure });
+    if (errorText === 'net::ERR_ABORTED' || errorText === 'Download is starting') {
+      return new TestError('ACTION_FAILED', `navigation failed: ${failure.message}`, { cause: failure });
+    }
     if (options.appUnreachable === true) {
       const reason = unreachableReason(failure);
       if (reason !== undefined) return new EngineError('APP_UNREACHABLE', reason, { retryable: false, cause: failure });
@@ -1414,7 +1417,7 @@ export class CdpPage {
     const sent = frame.session.send('Page.navigate', { url, frameId: this.mainFrameId, ...(options.referrer === undefined ? {} : { referrer: options.referrer }) });
     const answer = await this.raceWait(sent, Math.max(1, deadline - Date.now()), options.signal, 'navigation');
     // The browser hands a download to its download manager and aborts the navigation: the page stays where it was.
-    if (answer.isDownload === true) throw new NavigationError('Download is starting', url);
+    if (answer.isDownload === true) throw this.navigationFailure('Download is starting', url, options);
     if (answer.errorText !== undefined && answer.errorText !== '') throw this.navigationFailure(answer.errorText, url, options);
     if (answer.loaderId === undefined) {
       await this.waitFor(() => (this.withinDocument !== beforeWithin || !this.mainFrameNavigating ? true : undefined), Math.max(1, deadline - Date.now()), 'navigation', options.signal);
