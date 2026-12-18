@@ -38,6 +38,20 @@ describe('URL globs', () => {
     expect(matches('/x*?q=1/../y', 'http://localhost:3000/y')).toBe(false);
   });
 
+  it('normalizes literal suffixes and preserves literal host characters', () => {
+    expect(matches('http://*.example.com/x#t\tab ', 'http://a.example.com/x#tab')).toBe(true);
+    expect(matches('https://%2a.example.test?q=*', 'https://shop.example.test/?q=1')).toBe(false);
+    expect(matches('https://%2a.example.test?q=*', 'https://*.example.test/?q=1')).toBe(true);
+  });
+
+  it('preserves scheme-dependent default ports with a literal path', () => {
+    expect(matches('http{,s}://bücher.test:3000/path', 'https://xn--bcher-kva.test:3000/path')).toBe(true);
+    const glob = 'http{,s}://example.com:80/path';
+    expect(matches(glob, 'http://example.com/path')).toBe(true);
+    expect(matches(glob, 'https://example.com:80/path')).toBe(true);
+    expect(matches(glob, 'https://example.com/path')).toBe(false);
+  });
+
   it('resolves the literal URL before a query or fragment glob', () => {
     expect(matches('..?page=*', 'https://shop.test/orders/?page=2', 'https://shop.test/orders/archive/')).toBe(true);
     expect(matches('/orders/%2e%2e#tab-*', 'http://localhost:3000/#tab-2')).toBe(true);

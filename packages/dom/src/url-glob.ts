@@ -47,6 +47,21 @@ export function urlPattern(expected: TextPattern, base: () => string): UrlPatter
   }
   const glob = resolveUrlGlob(expected.value, base);
   const pattern = new RegExp(urlGlobSource(glob));
+  const authority = /^([^:/]+:)\/\/[^/?#]*?:(\d+)(?:[/?#]|$)/.exec(expected.value);
+  if (authority && isSchemePattern(authority[1]!)) {
+    const scheme = new RegExp(urlGlobSource(authority[1]!.toLowerCase()));
+    const defaults = new Map<string, RegExp>();
+    for (const [protocol, port] of Object.entries({ 'http:': 80, 'ws:': 80, 'https:': 443, 'wss:': 443, 'ftp:': 21 })) {
+      if (Number(authority[2]) === port && scheme.test(protocol)) {
+        const concrete = protocol + expected.value.slice(authority[1]!.length);
+        defaults.set(protocol, new RegExp(urlGlobSource(resolveUrlGlob(concrete, base))));
+      }
+    }
+    return { label: glob, matches: (url) => {
+      const href = serialized(url);
+      return (defaults.get(href.slice(0, href.indexOf(':') + 1)) ?? pattern).test(href);
+    } };
+  }
   return { matches: (url) => pattern.test(serialized(url)), label: glob };
 }
 
@@ -171,10 +186,16 @@ function resolveUrlGlob(glob: string, base: () => string): string {
   if (glob.startsWith('*')) return glob;
   const baseHref = baseFor(glob, base);
   if (UNRESOLVED_GLOB_SCHEMES.some((scheme) => glob.startsWith(scheme))) return glob;
-  const segments = glob.split('/');
+  // Match the URL parser's input preprocessing before placeholders hide literal whitespace.
+  // oxlint-disable-next-line no-control-regex
+  const segments = glob.replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, '').replace(/[\t\n\r]/g, '').split('/');
   const first = segments[0]!;
   const schemeGlob = inSchemePlace(first) && isSchemePattern(first) ? first.toLowerCase() : undefined;
-  if (schemeGlob !== undefined) segments[0] = 'http:';
+  if (schemeGlob !== undefined) {
+    // Preserve explicit port 80 during normalization. Default-port matches use the concrete scheme.
+    const port = /^[^:/]+:\/\/[^/?#]*?:(\d+)(?:[/?#]|$)/.exec(glob)?.[1];
+    segments[0] = Number(port) === 80 ? 'https:' : 'http:';
+  }
   // The URL parser can create marker text, for example by decoding a hostname.
   const normalizedGlob = URL.parse(segments.join('/'), baseHref)?.href;
   const normalizedBase = baseHref === undefined ? undefined : URL.parse(baseHref)?.href;
@@ -197,8 +218,6 @@ function resolveUrlGlob(glob: string, base: () => string): string {
     const prefix = end === -1 ? segment : segment.slice(0, end);
     const suffix = end === -1 ? '' : segment[end]! + hold(segment.slice(end + 1));
     if (/[*{}\\]/.test(prefix)) return hold(prefix) + suffix;
-    // The temporary http: scheme would strip port 80 even for an HTTPS match.
-    if (schemeGlob !== undefined && end !== -1 && /:\d+$/.test(prefix)) return hold(prefix) + suffix;
     if (index === authority) return prefix + suffix;
     // A delimiter in an earlier alternative does not determine the actual
     // component of a literal in this segment. Preserve its spelling.
@@ -206,7 +225,10 @@ function resolveUrlGlob(glob: string, base: () => string): string {
   }).join('/');
   const url = URL.parse(relative, baseHref);
   if (url === null) return glob;
-  const resolved = url.href.replace(new RegExp(`\\${tag}[0-9]+z`, 'g'), (placeholder) => {
+  // Glob syntax from the input is held in markers. Escape syntax introduced by host normalization.
+  const href = url.href.replace(/^(\w[\w+.-]*:\/\/)([^/?#]*)/i, (_match, scheme: string, host: string) =>
+    scheme + host.replace(/[*{}]/g, '\\$&'));
+  const resolved = href.replace(new RegExp(`\\${tag}[0-9]+z`, 'g'), (placeholder) => {
     const original = originals.get(placeholder);
     if (original === undefined) return placeholder;
     return url.origin.includes(placeholder) ? original.toLowerCase() : original;
