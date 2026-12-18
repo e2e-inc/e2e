@@ -1705,9 +1705,10 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     if (options.reinstall === true && app !== undefined) this.forgetRemovedApp(app, installed.app);
     // The engine's own build, installed: without `app`, this is what `app.open()` launches from here on.
     if (engineBuild) {
-      // A build under another id is now the pinned app, so the old launch no longer says which app that is.
-      if (this.handle !== undefined && installed.app !== this.installedApp) this.handle.pinnedId = undefined;
+      const pinned = this.pinnedApp;
       this.installedApp = installed.app;
+      // A build under another id is now the pinned app, so the old launch no longer says which app that is.
+      if (this.handle !== undefined && this.pinnedApp !== pinned) this.handle.pinnedId = undefined;
     }
     return installed;
   }
@@ -2054,6 +2055,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     // Squashed as the location will be, so a foreign app cannot differ from the identity by spacing alone.
     const squash = (text: string): string => text.replaceAll(/\s+/g, ' ').trim();
     const named = squash(identity.replaceAll(':', ' '));
+    // An identity of colons alone names nothing; the app keeps its own id.
+    if (named === '') return foreground;
     if (canonical(foreground) === (this.handle?.pinnedId ?? canonical(pinned))) return named;
     // Another app whose own id is the declared identity (the store build next to a `.pr123` flavor) must not read as the target.
     return squash(foreground) === named ? `${foreground} (another app)` : foreground;
