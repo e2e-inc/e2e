@@ -307,7 +307,8 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
       if (url !== undefined) await opened.navigate(url);
       return opened;
     } catch (cause) {
-      if (trigger?.aborted) {
+      // A parallel failure can end the command before the trigger times out.
+      if (trigger !== undefined && (trigger.aborted || engine.signal.aborted)) {
         abandoned = true;
         if (id !== undefined) await discard(id);
       } else if (opened !== undefined) {

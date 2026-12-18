@@ -367,7 +367,10 @@ await context.waitForScreen(async () => {
     }
   });
 
-  it('closes an unreturned tab when the command cancels an expired trigger during navigation', async () => {
+  it.each([
+    ['the trigger times out', "await context.newScreen('/hang');", 600, 'the trigger did not finish in time'],
+    ['a response wait fails first', "await Promise.all([context.newScreen('/hang'), context.waitForResponse('**/never', { timeout: 600 })]);", 5_000, 'context.waitForResponse'],
+  ])('closes an unreturned tab when %s during navigation', async (_reason, trigger, timeout, failure) => {
     const count = async (): Promise<number> => {
       const result = await runCode('return (await context.screens()).length;');
       expect(result.isError, result.text).toBe(false);
@@ -375,11 +378,10 @@ await context.waitForScreen(async () => {
     };
     const before = await count();
     const started = app.hangRequests();
-    const failed = await runCode(`await context.waitForScreen(async () => {
-  await context.newScreen('/hang');
-}, { timeout: 600 });`);
+    const failed = await runCode(`await context.waitForScreen(async () => { ${trigger} }, { timeout: ${timeout} });`);
     expect(failed.isError, failed.text).toBe(true);
-    expect(failed.text).toContain('the trigger did not finish in time');
+    expect(failed.text.split('\n')[0]).toMatch(/^Failed: ACTION_FAILED:/);
+    expect(failed.text.split('\n')[0]).toContain(failure);
     expect(app.hangRequests()).toBeGreaterThan(started);
     expect(await count()).toBe(before);
   });

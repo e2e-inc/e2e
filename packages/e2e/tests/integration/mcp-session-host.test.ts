@@ -772,7 +772,10 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     expect(summaries[0]).toMatchObject({ projectToolCalls: 2, failedCalls: 1, errorCodes: new Map([['CANCELLED', 1]]) });
   });
 
-  it('waits for the engine to release a tab opened after its run_code trigger was cancelled', async () => {
+  it.each([
+    ['timeout', 'await context.newScreen();', 150, 'the trigger did not finish in time'],
+    ['parallel failure', "await Promise.all([context.newScreen(), Promise.reject(new Error('parallel call failed'))]);", 5_000, 'parallel call failed'],
+  ])('waits for the engine to release a tab opened after its run_code trigger was cancelled (%s)', async (_reason, trigger, timeout, failure) => {
     const events: string[] = [];
     const fake = createFakeEngine({
       screens: { open: true },
@@ -805,9 +808,10 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     const id = sessionId(await coded.open({}));
     events.length = 0;
     try {
-      const code = 'await context.waitForScreen(async () => { await context.newScreen(); }, { timeout: 150 });';
+      const code = `await context.waitForScreen(async () => { ${trigger} }, { timeout: ${timeout} });`;
       const result = await coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
-      expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining('the trigger did not finish in time') })]);
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining(failure) })]);
       // The command must release the tab before it observes the screen for its reply.
       expect(events.slice(0, 3)).toEqual(['opened', 'closed', 'observed']);
       expect(windows.list().map((window) => window.title)).toEqual(['Main']);
