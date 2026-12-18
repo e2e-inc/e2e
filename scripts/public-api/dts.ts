@@ -21,13 +21,19 @@ interface ReExportBinding {
   readonly spec: string;
   readonly imported: string;
   readonly exported: string;
+  readonly typeOnly: boolean;
+}
+
+interface LocalExportBinding {
+  readonly local: string;
+  readonly typeOnly: boolean;
 }
 
 interface ParsedDts {
   readonly imports: Map<string, ImportBinding>;
   readonly reExports: Map<string, ReExportBinding>;
-  readonly starReExports: string[];
-  readonly localExports: Map<string, string>;
+  readonly starReExports: { readonly spec: string; readonly typeOnly: boolean }[];
+  readonly localExports: Map<string, LocalExportBinding>;
   readonly exportedNames: Set<string>;
   readonly declarations: Map<string, string[]>;
 }
@@ -42,7 +48,8 @@ interface Manifest {
 const IDENTIFIER = /\b[A-Za-z_$][A-Za-z0-9_$]*\b/gu;
 const INLINE_IMPORT = /import\(\s*['"]([^'"]+)['"]\s*\)\.([A-Za-z_$][A-Za-z0-9_$]*)/gu;
 const BLOCK_DECL = /^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:interface|class|enum|namespace|module)\b/u;
-const PRIVATE_MEMBER = /^[ \t]*private\s+(?:static\s+)?(?:readonly\s+)?(?:get\s+|set\s+)?[^;]+;\s*$/gmu;
+// Keep `private constructor(...)`: making a constructor private breaks `new` for external callers.
+const PRIVATE_MEMBER = /^[ \t]*private\s+(?!constructor\b)(?:static\s+)?(?:readonly\s+)?(?:get\s+|set\s+)?[^;]+;\s*$/gmu;
 
 /** Removes `//` and `/* ... *\/` comments while keeping string literals intact. */
 export function stripComments(source: string): string {
@@ -140,21 +147,85 @@ function splitTopLevelStatements(source: string): string[] {
   return statements;
 }
 
-/** Normalizes a single `.d.ts` declaration for stable comparison. */
-function normalizeDeclaration(stmt: string): string {
-  return stmt.replace(PRIVATE_MEMBER, '').replace(/\s+/gu, ' ').trim();
+/** Collapses runs of whitespace outside string literals while keeping literal contents exact. */
+function collapseOutsideStrings(text: string): string {
+  let out = '';
+  let quote: string | null = null;
+  let pendingSpace = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote !== null) {
+      out += ch;
+      if (ch === '\\' && i + 1 < text.length) {
+        out += text[++i]!;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      if (pendingSpace && out.length > 0) out += ' ';
+      pendingSpace = false;
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (/\s/u.test(ch)) {
+      pendingSpace = true;
+      continue;
+    }
+    if (pendingSpace && out.length > 0) out += ' ';
+    pendingSpace = false;
+    out += ch;
+  }
+  return out;
 }
 
-/** Splits a brace-delimited `a as b, c` specifier list into `[imported, local]` pairs. */
-function parseSpecifiers(body: string): [imported: string, local: string][] {
-  const pairs: [string, string][] = [];
-  for (const raw of body.split(',')) {
-    const item = raw.trim().replace(/^type\s+/u, '');
-    if (item === '') continue;
-    const match = /^([A-Za-z_$][A-Za-z0-9_$]*)(?:\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*))?$/u.exec(item);
-    if (match !== null) pairs.push([match[1]!, match[2] ?? match[1]!]);
+/** Replaces string literal contents with spaces so identifier scans skip words inside string types. */
+function blankStringLiterals(text: string): string {
+  let out = '';
+  let quote: string | null = null;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote !== null) {
+      if (ch === '\\' && i + 1 < text.length) {
+        out += '  ';
+        i++;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+        out += ch;
+      } else {
+        out += ' ';
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === '`') {
+      quote = ch;
+    }
+    out += ch;
   }
-  return pairs;
+  return out;
+}
+
+/** Normalizes a single `.d.ts` declaration for stable comparison. */
+function normalizeDeclaration(stmt: string): string {
+  return collapseOutsideStrings(stmt.replace(PRIVATE_MEMBER, ''));
+}
+
+/** Splits a brace-delimited `a as b, type c` specifier list into `[imported, local, typeOnly]` tuples. */
+function parseSpecifiers(body: string, statementTypeOnly = false): [imported: string, local: string, typeOnly: boolean][] {
+  const tuples: [string, string, boolean][] = [];
+  for (const raw of body.split(',')) {
+    const trimmed = raw.trim();
+    if (trimmed === '') continue;
+    const itemTypeOnly = statementTypeOnly || /^type\s+/u.test(trimmed);
+    const item = trimmed.replace(/^type\s+/u, '');
+    const match = /^([A-Za-z_$][A-Za-z0-9_$]*)(?:\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*))?$/u.exec(item);
+    if (match !== null) tuples.push([match[1]!, match[2] ?? match[1]!, itemTypeOnly]);
+  }
+  return tuples;
 }
 
 /** Extracts top-level variable names from `declare const a: T, b: U;`. */
@@ -209,8 +280,8 @@ function parseVarNames(rest: string): string[] {
 export function parseDts(source: string): ParsedDts {
   const imports = new Map<string, ImportBinding>();
   const reExports = new Map<string, ReExportBinding>();
-  const starReExports: string[] = [];
-  const localExports = new Map<string, string>();
+  const starReExports: { readonly spec: string; readonly typeOnly: boolean }[] = [];
+  const localExports = new Map<string, LocalExportBinding>();
   const exportedNames = new Set<string>();
   const declarations = new Map<string, string[]>();
 
@@ -247,35 +318,38 @@ export function parseDts(source: string): ParsedDts {
     }
 
     // Re-exports: `export * from '...'` / `export * as Ns from '...'`
-    const starMatch = /^export\s+(?:type\s+)?\*(?:\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*))?\s+from\s+['"]([^'"]+)['"]\s*;?$/u.exec(stmt);
+    const starMatch = /^export\s+(type\s+)?\*(?:\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*))?\s+from\s+['"]([^'"]+)['"]\s*;?$/u.exec(stmt);
     if (starMatch !== null) {
-      const alias = starMatch[1];
-      const spec = starMatch[2]!;
+      const typeOnly = starMatch[1] !== undefined;
+      const alias = starMatch[2];
+      const spec = starMatch[3]!;
       if (alias !== undefined) {
-        reExports.set(alias, { spec, imported: '*', exported: alias });
+        reExports.set(alias, { spec, imported: '*', exported: alias, typeOnly });
         exportedNames.add(alias);
       } else {
-        starReExports.push(spec);
+        starReExports.push({ spec, typeOnly });
       }
       continue;
     }
 
     // Re-exports: `export { ... } from '...'`
-    const reExportMatch = /^export\s+(?:type\s+)?\{([\s\S]*?)\}\s+from\s+['"]([^'"]+)['"]\s*;?$/u.exec(stmt);
+    const reExportMatch = /^export\s+(type\s+)?\{([\s\S]*?)\}\s+from\s+['"]([^'"]+)['"]\s*;?$/u.exec(stmt);
     if (reExportMatch !== null) {
-      const spec = reExportMatch[2]!;
-      for (const [imported, exported] of parseSpecifiers(reExportMatch[1]!)) {
-        reExports.set(exported, { spec, imported, exported });
+      const stmtTypeOnly = reExportMatch[1] !== undefined;
+      const spec = reExportMatch[3]!;
+      for (const [imported, exported, typeOnly] of parseSpecifiers(reExportMatch[2]!, stmtTypeOnly)) {
+        reExports.set(exported, { spec, imported, exported, typeOnly });
         exportedNames.add(exported);
       }
       continue;
     }
 
     // Local export list: `export { A, B as C };`
-    const localExportMatch = /^export\s+(?:type\s+)?\{([\s\S]*?)\}\s*;?$/u.exec(stmt);
+    const localExportMatch = /^export\s+(type\s+)?\{([\s\S]*?)\}\s*;?$/u.exec(stmt);
     if (localExportMatch !== null) {
-      for (const [local, exported] of parseSpecifiers(localExportMatch[1]!)) {
-        localExports.set(exported, local);
+      const stmtTypeOnly = localExportMatch[1] !== undefined;
+      for (const [local, exported, typeOnly] of parseSpecifiers(localExportMatch[2]!, stmtTypeOnly)) {
+        localExports.set(exported, { local, typeOnly });
         exportedNames.add(exported);
       }
       continue;
@@ -284,7 +358,7 @@ export function parseDts(source: string): ParsedDts {
     // `export default Identifier;`
     const defaultAlias = /^export\s+default\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*;?$/u.exec(stmt);
     if (defaultAlias !== null) {
-      localExports.set('default', defaultAlias[1]!);
+      localExports.set('default', { local: defaultAlias[1]!, typeOnly: false });
       exportedNames.add('default');
       continue;
     }
@@ -309,7 +383,7 @@ export function parseDts(source: string): ParsedDts {
       const name = declMatch[3]!;
       addDeclaration(name, normalized, exported);
       if (exported && isDefault) {
-        localExports.set('default', name);
+        localExports.set('default', { local: name, typeOnly: false });
         exportedNames.add('default');
       }
       continue;
@@ -413,11 +487,11 @@ export function extractPublicSurface(rootDir: string): Map<string, string> {
     if (symbol === '*') {
       const summary = [
         ...[...parsed.exportedNames].toSorted(),
-        ...parsed.starReExports.map((spec) => `*:${spec}`).toSorted(),
+        ...parsed.starReExports.map(({ spec, typeOnly }) => `${typeOnly ? 'type*' : '*'}:${spec}`).toSorted(),
       ].join(',');
       surface.set(`${file}::__exports__`, summary);
       for (const name of parsed.exportedNames) enqueue(file, name);
-      for (const spec of parsed.starReExports) {
+      for (const { spec } of parsed.starReExports) {
         const target = resolveDtsSpecifier(rootDir, file, spec);
         if (target !== undefined) enqueue(target, '*');
       }
@@ -426,24 +500,29 @@ export function extractPublicSurface(rootDir: string): Map<string, string> {
 
     const reExport = parsed.reExports.get(symbol);
     if (reExport !== undefined) {
-      surface.set(`${file}::${symbol}`, `reexport ${reExport.imported} as ${reExport.exported} from ${reExport.spec}`);
+      const kind = reExport.typeOnly ? 'type-reexport' : 'reexport';
+      surface.set(`${file}::${symbol}`, `${kind} ${reExport.imported} as ${reExport.exported} from ${reExport.spec}`);
       const target = resolveDtsSpecifier(rootDir, file, reExport.spec);
       if (target !== undefined) enqueue(target, reExport.imported);
       continue;
     }
 
-    const localAlias = parsed.localExports.get(symbol);
-    if (localAlias !== undefined && localAlias !== symbol) {
-      surface.set(`${file}::${symbol}`, `alias ${localAlias} as ${symbol}`);
-      enqueue(file, localAlias);
-      continue;
+    const localExport = parsed.localExports.get(symbol);
+    if (localExport !== undefined && (localExport.local !== symbol || localExport.typeOnly)) {
+      const kind = localExport.typeOnly ? 'type-alias' : 'alias';
+      surface.set(`${file}::${symbol}`, `${kind} ${localExport.local} as ${symbol}`);
+      if (localExport.local !== symbol) {
+        enqueue(file, localExport.local);
+        continue;
+      }
     }
 
     const decls = parsed.declarations.get(symbol);
     if (decls !== undefined) {
       const combined = decls.join('\n');
-      surface.set(`${file}::${symbol}`, combined);
-      for (const match of combined.matchAll(IDENTIFIER)) {
+      const existing = surface.get(`${file}::${symbol}`);
+      surface.set(`${file}::${symbol}`, existing === undefined ? combined : `${existing}\n${combined}`);
+      for (const match of blankStringLiterals(combined).matchAll(IDENTIFIER)) {
         const id = match[0];
         if (id === symbol) continue;
         if (parsed.declarations.has(id)) {
@@ -470,7 +549,7 @@ export function extractPublicSurface(rootDir: string): Map<string, string> {
       continue;
     }
 
-    for (const spec of parsed.starReExports) {
+    for (const { spec } of parsed.starReExports) {
       const target = resolveDtsSpecifier(rootDir, file, spec);
       if (target !== undefined) enqueue(target, symbol);
     }

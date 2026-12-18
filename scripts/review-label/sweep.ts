@@ -19,8 +19,10 @@ const MERGEABLE_WAIT_MS = 10_000;
 const dryRun = process.argv.includes('--dry-run');
 
 interface CheckSuiteNode {
+  databaseId: number;
   status: string;
   conclusion: string | null;
+  app: { name: string } | null;
   workflowRun: { databaseId: number; workflow: { name: string } } | null;
 }
 
@@ -71,7 +73,8 @@ async function labeled(): Promise<LabeledPullRequest[]> {
                   commit {
                     checkSuites(first: 100) {
                       nodes {
-                        status conclusion
+                        databaseId status conclusion
+                        app { name }
                         workflowRun { databaseId workflow { name } }
                       }
                     }
@@ -96,13 +99,21 @@ async function labeled(): Promise<LabeledPullRequest[]> {
       const commit = node.commits.nodes[0]?.commit;
       const runs: HeadRun[] = [];
       for (const suite of commit?.checkSuites.nodes ?? []) {
-        if (suite.workflowRun === null) continue;
-        runs.push({
-          workflow: suite.workflowRun.workflow.name,
-          id: suite.workflowRun.databaseId,
-          status: suite.status,
-          conclusion: suite.conclusion,
-        });
+        if (suite.workflowRun !== null) {
+          runs.push({
+            workflow: suite.workflowRun.workflow.name,
+            id: suite.workflowRun.databaseId,
+            status: suite.status,
+            conclusion: suite.conclusion,
+          });
+        } else if (suite.app !== null && suite.status === 'COMPLETED' && suite.conclusion !== null) {
+          runs.push({
+            workflow: suite.app.name,
+            id: suite.databaseId,
+            status: suite.status,
+            conclusion: suite.conclusion,
+          });
+        }
       }
       const statuses: HeadStatus[] = [];
       for (const context of commit?.statusCheckRollup?.contexts.nodes ?? []) {

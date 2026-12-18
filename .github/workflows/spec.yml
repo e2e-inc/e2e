@@ -110,6 +110,8 @@ jobs:
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       - name: Detect public API changes
         if: ${{ github.event_name == 'pull_request' && inputs.agent-device-version == '' }}
+        # Advisory labeling must not fail the required `spec gate`.
+        continue-on-error: true
         run: node scripts/public-api/detect.ts --base HEAD^1 --out "$RUNNER_TEMP/public-api.json"
         env:
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}

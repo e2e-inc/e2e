@@ -29,12 +29,13 @@ test('stripComments removes line and block comments while keeping string literal
   assert.ok(stripped.includes('"keep // inside"'));
 });
 
-test('parseDts handles overloads, multi-declarator consts, and strips private class members', () => {
+test('parseDts handles overloads, multi-declarator consts, strips private fields, and keeps private constructors', () => {
   const parsed = parseDts(`
     export declare function run(a: string): void;
     export declare function run(a: number): void;
     export declare const describe: (name: string) => void, beforeEach: (fn: () => void) => void;
     export declare class Runner {
+      private constructor();
       private secretState;
       private readonly queue;
       start(): Promise<void>;
@@ -44,6 +45,7 @@ test('parseDts handles overloads, multi-declarator consts, and strips private cl
   assert.ok(parsed.declarations.has('describe'));
   assert.ok(parsed.declarations.has('beforeEach'));
   const runner = parsed.declarations.get('Runner')?.[0] ?? '';
+  assert.ok(runner.includes('private constructor();'));
   assert.ok(runner.includes('start(): Promise<void>;'));
   assert.ok(!runner.includes('secretState'));
   assert.ok(!runner.includes('queue'));
@@ -176,4 +178,64 @@ test('manifestContract and needsDeclarationDiff classify manifests and build inp
   assert.equal(needsDeclarationDiff(['packages/web/src/options.ts']), true);
   assert.equal(needsDeclarationDiff(['packages/web/src/locator.test.ts']), false);
   assert.equal(needsDeclarationDiff(['tsconfig.base.json']), true);
+});
+
+test('extractPublicSurface distinguishes type-only vs value exports, preserves literal whitespace, and skips string-literal names', () => {
+  const baseFiles: Record<string, string> = {
+    'packages/e2e/package.json': JSON.stringify({
+      name: 'e2e',
+      exports: { '.': { types: './dist/index.d.ts' } },
+    }),
+    'packages/e2e/dist/index.d.ts': `
+      export { AgentError } from './err.ts';
+      export type { Mode } from './mode.ts';
+    `,
+    'packages/e2e/dist/err.d.ts': `
+      export declare class AgentError extends Error {}
+    `,
+    'packages/e2e/dist/mode.d.ts': `
+      export type Mode = 'InternalOptions' | 'a b';
+      interface InternalOptions { readonly x: number; }
+    `,
+  };
+
+  const typeOnlyReExport = {
+    ...baseFiles,
+    'packages/e2e/dist/index.d.ts': `
+      export { type AgentError } from './err.ts';
+      export type { Mode } from './mode.ts';
+    `,
+  };
+  const stmtTypeOnlyReExport = {
+    ...baseFiles,
+    'packages/e2e/dist/index.d.ts': `
+      export type { AgentError } from './err.ts';
+      export type { Mode } from './mode.ts';
+    `,
+  };
+  const literalWhitespace = {
+    ...baseFiles,
+    'packages/e2e/dist/mode.d.ts': `
+      export type Mode = 'InternalOptions' | 'a  b';
+      interface InternalOptions { readonly x: number; }
+    `,
+  };
+  const internalNameCollision = {
+    ...baseFiles,
+    'packages/e2e/dist/mode.d.ts': `
+      export type Mode = 'InternalOptions' | 'a b';
+      interface InternalOptions { readonly x: string; readonly y: boolean; }
+    `,
+  };
+
+  const roots = [baseFiles, typeOnlyReExport, stmtTypeOnlyReExport, literalWhitespace, internalNameCollision].map(writeWorkspace);
+  try {
+    const [base, typeOnly, stmtTypeOnly, ws, collision] = roots.map(extractPublicSurface);
+    assert.deepEqual(diffPublicSurfaces(base!, typeOnly!), ['e2e']);
+    assert.deepEqual(diffPublicSurfaces(typeOnly!, stmtTypeOnly!), []);
+    assert.deepEqual(diffPublicSurfaces(base!, ws!), ['e2e']);
+    assert.deepEqual(diffPublicSurfaces(base!, collision!), []);
+  } finally {
+    for (const root of roots) rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -126,9 +126,10 @@ with what is missing, when all of these hold:
 
 A merge conflict, a failing CI check, a maintainer's review that requests
 changes, a move back to draft, or the `needs:compliance` or
-`needs:maintainer-decision` label removes it; plain comments and clean rebases
-do not. Comment `/ready` again once the PR is back in shape. Do not ask for
-the label while review feedback is still open.
+`needs:maintainer-decision` label removes it; plain comments and pushes do not
+remove it unless CI fails or a conflict appears. Comment `/ready` again once
+the PR is back in shape. Do not ask for the label while review feedback is
+still open.
 
 ## The contract
 
