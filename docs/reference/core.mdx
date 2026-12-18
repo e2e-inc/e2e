@@ -36,6 +36,8 @@ console.log(await session.screen.getByTestId('sale-price').textContent());
 
 ### Launching
 
+<Fold>
+
 | Function | Returns |
 | --- | --- |
 | [`launch`](#launch) | `Promise<Host>` |
@@ -116,6 +118,8 @@ The default timeout of one operation, in milliseconds. Without it:
 
 `timeout` sets the first two rows. There is no session deadline.
 
+</Fold>
+
 ### Host
 
 | Member | Returns |
@@ -126,6 +130,8 @@ The default timeout of one operation, in milliseconds. Without it:
 | [`close`](#close) | `Promise<void>` |
 
 `platform` is `web`, `ios`, `android`, or a custom engine's own label.
+
+<Fold>
 
 #### `newSession`
 
@@ -162,6 +168,8 @@ Closes the open session, then the engine. A second call does nothing. A host
 is also disposable: `await using` closes it. A cleanup that fails throws an
 `AggregateError` of the failures.
 
+</Fold>
+
 ### Session
 
 | Member | Returns |
@@ -184,6 +192,8 @@ with `CANCELLED`, and so does every operation after `close`.
   session closes, and Node.js ends the program there.
 </Note>
 
+<Fold>
+
 #### `saveState`
 
 Captures the session's cookies and storage in memory. An engine with no
@@ -202,6 +212,8 @@ milliseconds: actions, waits, reads, and app opens and restarts.
 session.setDefaultTimeout(5_000);
 ```
 
+</Fold>
+
 ### SessionState
 
 | Member | Returns |
@@ -210,6 +222,8 @@ session.setDefaultTimeout(5_000);
 | `platform` | `string` |
 | [`export`](#export) | `Promise<Uint8Array>` |
 | [`SessionState.import`](#sessionstate-import) | `Promise<SessionState>` |
+
+<Fold>
 
 #### `export`
 
@@ -237,7 +251,11 @@ const state = await SessionState.import(bytes, { key });
 | `SESSION_EXPIRED` | The state is past its expiry. |
 | `INVALID_ARGUMENT` | The key is not 32 bytes. |
 
+</Fold>
+
 ### Agent
+
+<Fold>
 
 | Function | Returns |
 | --- | --- |
@@ -276,6 +294,8 @@ const step = await agent.act('Add the item to the cart', { cacheKey: 'add-to-car
 With `cache`, each `act` passes `{ cacheKey: '<name>' }`, or `{ cache: false }`
 to run live. [Replay recorded steps](/core#replay-recorded-steps) says when a
 recording is saved.
+
+</Fold>
 
 ## Related
 

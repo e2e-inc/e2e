@@ -31,7 +31,9 @@ export default {
 } satisfies E2EConfig;
 ```
 
-Import `test` from the package to have `desktop` typed:
+Import `test` from the package to have `desktop` typed.
+`@e2e-dev/desktop/engine` exports `desktop` and the types without `test`, for
+a program that drives a desktop app with [`@e2e-dev/core`](/reference/core).
 
 ```ts title="tests/settings.e2e.ts"
 import { expect } from 'e2e';
@@ -58,13 +60,6 @@ target's `app`; see [The app under test](#the-app-under-test).
 desktop({ physicalInput: true, maxDepth: 32 });
 ```
 
-| Option | Type | Default |
-| --- | --- | --- |
-| [`snapshot`](#snapshot) | `'full' \| 'interactive'` | `'full'` |
-| [`physicalInput`](#physicalinput) | `boolean` | `false` |
-| [`settle`](#settle) | `number \| false` | `150` |
-| [`maxDepth`](#maxdepth) | `number` | `24` |
-
 Every optional value also accepts `undefined`, so an unset `process.env`
 value needs no conditional spread. Parse a set one first: a string for a
 boolean or a number is `INVALID_CONFIG`.
@@ -76,6 +71,15 @@ boolean or a number is `INVALID_CONFIG`.
 | `INVALID_CONFIG` | `physicalInput` is not a boolean. |
 | `INVALID_CONFIG` | `settle` is not a non-negative whole number of milliseconds or `false`. |
 | `INVALID_CONFIG` | `maxDepth` is not a whole number from 1 to 50. |
+
+<Fold>
+
+| Option | Type | Default |
+| --- | --- | --- |
+| [`snapshot`](#snapshot) | `'full' \| 'interactive'` | `'full'` |
+| [`physicalInput`](#physicalinput) | `boolean` | `false` |
+| [`settle`](#settle) | `number \| false` | `150` |
+| [`maxDepth`](#maxdepth) | `number` | `24` |
 
 #### `snapshot`
 
@@ -226,6 +230,8 @@ flag also get `-E2EDesktopLaunch=<token>` as their last launch argument.
 | `state` | Not declared. A `test.setup` session is refused when tests are collected, since the engine saves no state. |
 | Workers | One worker per desktop target. |
 
+</Fold>
+
 ### The desktop fixture
 
 `desktop` is what a test asks of the desktop itself, not of a control on
@@ -240,6 +246,17 @@ test('quits and reopens', async ({ app, desktop, screen }) => {
 });
 ```
 
+Every async member is a recorded step named `desktop.<method>`, bounded by
+[`actionTimeout`](/reference/config#actiontimeout). `waitForWindow` and
+`window` take a `timeout` option, in milliseconds, that replaces it.
+
+| Throws | When |
+| --- | --- |
+| `ACTION_FAILED` | The member's budget expired. |
+| `ENGINE_FAILURE` | The native driver failed. Without the Accessibility permission, the message says which permission to grant. |
+
+<Fold>
+
 | Member | Returns |
 | --- | --- |
 | [`platform`](#platform) | `'macos'` |
@@ -248,16 +265,6 @@ test('quits and reopens', async ({ app, desktop, screen }) => {
 | [`window`](#window) | `Promise<DesktopWindow>` |
 | [`keyboard`](#keyboard) | `{ press, type }` |
 | [`closeApp`](#closeapp) | `Promise<void>` |
-
-Every async member is a recorded step named `desktop.<method>`, bounded by
-[`actionTimeout`](/reference/config#actiontimeout). `waitForWindow` and
-`window` take a `timeout` option, in milliseconds, that replaces it. The types the entries use
-are under [Types](#types).
-
-| Throws | When |
-| --- | --- |
-| `ACTION_FAILED` | The member's budget expired. |
-| `ENGINE_FAILURE` | The native driver failed. Without the Accessibility permission, the message says which permission to grant. |
 
 #### `platform`
 
@@ -409,12 +416,13 @@ expect(await main.isActive()).toBe(true);
 - The Siri dialog macOS 27 can put over an app is read only when a test makes
   it active.
 - Windows on another macOS Space stay readable.
-- [`DesktopWindow`](#types) has the declaration.
 
 | Throws | When |
 | --- | --- |
 | `ACTION_FAILED` | `title` or `activate` on a window that has closed. |
 | `ACTION_FAILED` | `close` on a window that has no close button, or that stays open. Its button was pressed. |
+
+</Fold>
 
 ## Input
 
@@ -572,39 +580,6 @@ fail with a message that says so.
 - Temporary state is cleaned up when the run exits. If an app or worker gets
   killed mid-run, the next desktop run cleans up the leftover app process
   automatically.
-
-## Types
-
-`DesktopEngine`, `DesktopOptions`, `DesktopPlatform`, `Desktop`,
-`DesktopFixtures`, `DesktopWindow`, and `WindowMatcher` are exported from
-`@e2e-dev/desktop`. The runtime exports are `desktop`, also the default
-export, and `test`, `describe`, `beforeEach`, `afterEach`, `beforeAll`, and
-`afterAll`, typed with the `desktop` fixture.
-
-`@e2e-dev/desktop/engine` exports `desktop` and the types without `test`, for
-a program that drives a desktop app with [`@e2e-dev/core`](/reference/core).
-Without `e2e` installed, `desktop()` still loads, and `test` from the main
-entry throws `RUNNER_NOT_INSTALLED` when used.
-
-Each `DesktopOptions` member is declared in its
-[Options](#options) entry, and each `Desktop` member in its
-[fixture](#the-desktop-fixture) entry.
-
-```ts
-export type DesktopPlatform = 'macos';
-
-export interface DesktopWindow {
-  title(): Promise<string>;
-  isActive(): Promise<boolean>;
-  isClosed(): Promise<boolean>;
-  activate(): Promise<void>;
-  close(): Promise<void>;
-}
-
-export interface WindowMatcher {
-  readonly title: string | RegExp;
-}
-```
 
 ## Related
 

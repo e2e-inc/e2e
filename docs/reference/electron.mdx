@@ -27,7 +27,10 @@ export default {
 } satisfies E2EConfig;
 ```
 
-Import `test` from the package to have `electron` typed:
+Import `test` from the package to have `electron` typed.
+`@e2e-dev/electron/engine` exports `electron` and the types without `test`,
+for a program that drives an Electron app with
+[`@e2e-dev/core`](/reference/core).
 
 ```ts title="tests/settings.e2e.ts"
 import { expect } from 'e2e';
@@ -55,14 +58,6 @@ The app itself is the target's `app`; see
 electron({ executablePath: 'dist/mac/MyApp.app/Contents/MacOS/MyApp', env: { APP_ENV: 'test' } });
 ```
 
-| Option | Type | Default |
-| --- | --- | --- |
-| [`executablePath`](#executablepath) | `string` | the project's `electron` |
-| [`env`](#env) | `Record<string, string>` | `{}` |
-| [`cwd`](#cwd) | `string` | the project root |
-| [`testIdAttribute`](#testidattribute) | `string` | `'data-testid'` |
-| [`settle`](#settle) | `number \| false` | `100` |
-
 Every optional value also accepts `undefined`, so an unset `process.env`
 value needs no conditional spread. Parse a set one for `settle` first: a
 string there is `INVALID_CONFIG`.
@@ -75,6 +70,16 @@ string there is `INVALID_CONFIG`.
 | `INVALID_CONFIG` | `cwd` is not a non-empty string, or, when the worker starts, names a path that is not a directory. |
 | `INVALID_CONFIG` | `testIdAttribute` is not an attribute name such as `data-testid`. |
 | `INVALID_CONFIG` | `settle` is not a non-negative whole number of milliseconds or `false`. |
+
+<Fold>
+
+| Option | Type | Default |
+| --- | --- | --- |
+| [`executablePath`](#executablepath) | `string` | the project's `electron` |
+| [`env`](#env) | `Record<string, string>` | `{}` |
+| [`cwd`](#cwd) | `string` | the project root |
+| [`testIdAttribute`](#testidattribute) | `string` | `'data-testid'` |
+| [`settle`](#settle) | `number \| false` | `100` |
 
 #### `executablePath`
 
@@ -257,6 +262,8 @@ Neither layer can set `ELECTRON_RUN_AS_NODE` or `NODE_OPTIONS`.
 | `artifacts` | Screenshots, with password fields painted black, and video as `video/video.webm`. A recording a test starts later in the same attempt is `video/video-part<n>.webm`. |
 | `state` | Not declared. `test.setup` and `session:` are unavailable. |
 
+</Fold>
+
 ### The electron fixture
 
 `electron` is what a test asks of the app itself, not of a control in a
@@ -268,6 +275,29 @@ test('opens on saved settings', async ({ electron, screen }) => {
   await expect(screen.getByRole('heading', 'Projects')).toBeVisible();
 });
 ```
+
+Every async member is a recorded step named `electron.<method>`. The
+[config](/reference/config) sets each member's budget:
+
+- `launch`: the test's [`timeout`](/reference/config#timeout), or its own
+  `timeout` option.
+- `waitForWindow`, `window`, and `waitForDownload`:
+  [`actionTimeout`](/reference/config#actiontimeout), or their own `timeout`
+  option.
+- `keyboard.type`: `actionTimeout` plus `delay` for each character.
+- `waitForURL`: [`assertionTimeout`](/reference/config#assertiontimeout), or
+  its own `timeout` option.
+- Every other async member: `actionTimeout`.
+- `userDataDir`, `windows`, `activeWindow`, and `locator` are not steps.
+- Every `timeout` option is in milliseconds.
+
+| Throws | When |
+| --- | --- |
+| `APP_NOT_OPEN` | The app is not running, has no open window, or quit on its own. Open it with `app.open()`. |
+| `APP_NOT_OPEN` | The step follows a dialog that no handler answered. See [`onDialog`](#ondialog). |
+| `ACTION_FAILED` | The member's budget expired. `waitForURL` throws `ASSERTION_FAILED` instead. |
+
+<Fold>
 
 | Member | Returns |
 | --- | --- |
@@ -285,29 +315,6 @@ test('opens on saved settings', async ({ electron, screen }) => {
 | [`mouse`](#mouse) | `ElectronMouse` |
 | [`waitForURL`](#waitforurl) | `Promise<void>` |
 | [`expect(electron)`](#window-matchers) | `ElectronExpectation` |
-
-Every async member is a recorded step named `electron.<method>`. The
-[config](/reference/config) sets each member's budget:
-
-- `launch`: the test's [`timeout`](/reference/config#timeout), or its own
-  `timeout` option.
-- `waitForWindow`, `window`, and `waitForDownload`:
-  [`actionTimeout`](/reference/config#actiontimeout), or their own `timeout`
-  option.
-- `keyboard.type`: `actionTimeout` plus `delay` for each character.
-- `waitForURL`: [`assertionTimeout`](/reference/config#assertiontimeout), or
-  its own `timeout` option.
-- Every other async member: `actionTimeout`.
-- `userDataDir`, `windows`, `activeWindow`, and `locator` are not steps.
-- Every `timeout` option is in milliseconds.
-
-The types the entries use are under [Types](#types).
-
-| Throws | When |
-| --- | --- |
-| `APP_NOT_OPEN` | The app is not running, has no open window, or quit on its own. Open it with `app.open()`. |
-| `APP_NOT_OPEN` | The step follows a dialog that no handler answered. See [`onDialog`](#ondialog). |
-| `ACTION_FAILED` | The member's budget expired. `waitForURL` throws `ASSERTION_FAILED` instead. |
 
 #### `userDataDir`
 
@@ -539,6 +546,8 @@ await electron.onDialog(async (dialog) => {
 
 - It answers the `alert` and `confirm` dialogs the app opens from then on.
   The newest handler wins.
+- A function handler gets a `Dialog`: its `type` (`'alert'` or `'confirm'`),
+  its `message`, and `accept()` and `dismiss()`.
 - It resolves with a function that removes the handler.
 - A dismissed `confirm()` returns `false` in the page.
 - A function handler that returns without calling `accept` or `dismiss` has
@@ -612,7 +621,6 @@ await electron.keyboard.type('hello', { delay: 20 });
 - A shortcut the page handles works. A menu accelerator does not, and
   `before-input-event` never receives the keys. Trigger a menu item with
   [`evaluate`](#evaluate).
-- [`ElectronKeyboard`](#types) has the declaration.
 
 | Throws | When |
 | --- | --- |
@@ -643,7 +651,6 @@ await electron.mouse.up();
 - Points are in viewport CSS pixels. `down`, `up`, and `wheel` act where the
   pointer is.
 - `button` is `'left'`, `'right'`, or `'middle'`. Default: `'left'`.
-- [`ElectronMouse`](#types) has the declaration.
 
 | Throws | When |
 | --- | --- |
@@ -743,7 +750,6 @@ await window.reload();
 - The agent sees windows as tabs and switches between them on its own.
 - The async methods are recorded steps named `window.<method>`, bounded by
   `actionTimeout`.
-- [`ElectronWindow`](#types) has the declaration.
 
 | Throws | When |
 | --- | --- |
@@ -751,6 +757,8 @@ await window.reload();
 | `POLICY_DENIED` | `evaluate` with an `arg` that is or holds a secret. |
 | `INVALID_ARGUMENT` | `evaluate` with an `arg` that is not JSON, or an `fn` that is not a function or cannot be sent as source text. |
 | `EVALUATE_FAILED` | The function `evaluate` ran threw. |
+
+</Fold>
 
 ## Behavior on Electron
 
@@ -800,78 +808,6 @@ These hold on an Electron target and differ from a web target.
 - **Secrets:** `launch`, `evaluate`, `keyboard`, and a window's `evaluate`
   refuse a secret with `POLICY_DENIED`. Fill one into a field with
   `locator.fill()`.
-
-## Types
-
-`ElectronEngine`, `ElectronOptions`, `Electron`, `ElectronFixtures`,
-`ElectronWindow`, `ElectronKeyboard`, `ElectronMouse`,
-`ElectronExpectation`, `ElectronLaunchOptions`, `ElectronMainModule`, `WindowMatcher`, `Dialog`, and
-`DialogHandler` are exported from `@e2e-dev/electron`. The runtime exports
-are `electron`, also the default export, and `test`, `describe`,
-`beforeEach`, `afterEach`, `beforeAll`, and `afterAll`, typed with the
-`electron` fixture.
-
-`@e2e-dev/electron/engine` exports `electron` and the types without `test`,
-for a program that drives an Electron app with
-[`@e2e-dev/core`](/reference/core). Without `e2e` installed, `electron()`
-still loads, and `test` from the main entry throws `RUNNER_NOT_INSTALLED`
-when used.
-
-Each `ElectronOptions` member is declared in its
-[Options](#options) entry, and each `Electron` member in its
-[fixture](#the-electron-fixture) entry.
-
-```ts
-export interface ElectronWindow {
-  title(): Promise<string>;
-  url(): Promise<string>;
-  isActive(): boolean;
-  isClosed(): boolean;
-  activate(): Promise<void>;
-  evaluate<R>(fn: () => R | Promise<R>): Promise<R>;
-  evaluate<R, A>(fn: (arg: A) => R | Promise<R>, arg: A): Promise<R>;
-  reload(): Promise<void>;
-  close(): Promise<void>;
-}
-
-export interface WindowMatcher {
-  readonly title?: string | RegExp;
-  readonly url?: string | RegExp;
-}
-
-export type ElectronMainModule = typeof import('electron');
-
-export interface ElectronLaunchOptions {
-  readonly launchArguments?: readonly string[] | undefined;
-  readonly env?: Readonly<Record<string, string>> | undefined;
-  readonly cwd?: string | undefined;
-  readonly timeout?: number | undefined;
-}
-
-export interface ElectronKeyboard {
-  press(key: string): Promise<void>;
-  down(key: string): Promise<void>;
-  up(key: string): Promise<void>;
-  type(text: string, options?: { readonly delay?: number }): Promise<void>;
-  insertText(text: string): Promise<void>;
-}
-
-export interface ElectronMouse {
-  move(x: number, y: number): Promise<void>;
-  down(options?: { readonly button?: 'left' | 'right' | 'middle' }): Promise<void>;
-  up(options?: { readonly button?: 'left' | 'right' | 'middle' }): Promise<void>;
-  wheel(deltaX: number, deltaY: number): Promise<void>;
-}
-
-export interface Dialog {
-  readonly type: 'alert' | 'confirm';
-  readonly message: string;
-  accept(): Promise<void>;
-  dismiss(): Promise<void>;
-}
-
-export type DialogHandler = 'accept' | 'dismiss' | ((dialog: Dialog) => void | Promise<void>);
-```
 
 ## Related
 

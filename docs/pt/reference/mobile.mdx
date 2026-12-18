@@ -472,7 +472,7 @@ test('offline banner', { platforms: ['android'] }, async ({ app, device, screen 
 Todo método assíncrono é um passo registrado chamado `device.<method>`,
 limitado por `config.actionTimeout`. Os métodos que mudam a tela contam como
 ações para o orçamento de [`transition`](#transition); essa entrada lista
-quais são. Os tipos que as entradas usam estão em [Tipos](#device-fixture).
+quais são.
 
 | Lança | Quando |
 | --- | --- |
@@ -946,7 +946,7 @@ A maioria dos controles remotos de Android TV tem um só botão Play, que
 alterna entre reproduzir e pausar: esse é `play-pause`. `play` é a tecla Play
 dedicada.
 
-[`RemoteKey`](#device-fixture) lista os botões. Em uma Apple TV, `back` e
+Em uma Apple TV, `back` e
 `menu` são o mesmo botão do Siri Remote.
 
 | Lança | Quando |
@@ -1405,123 +1405,6 @@ await agent.act('Open About and read the iOS version');
   passo.
 - Um passo gravado depois de [`device.openLink`](#openlink) é reproduzido
   quando o link leva de novo à mesma tela.
-
-## Tipos
-
-### Opções da engine
-
-Cada membro de `MobileOptions` é declarado na entrada correspondente em
-[Engine](#engine).
-
-```ts
-export type PermissionState = 'grant' | 'deny' | 'reset';
-
-export type LaunchPermissions = Readonly<Partial<Record<DevicePermission, PermissionState>>> | 'all';
-```
-
-### Fixture de dispositivo
-
-Cada membro de `Device` é declarado na entrada correspondente em
-[Dispositivo](#device).
-
-```ts
-export interface OpenAppOptions {
-  readonly relaunch?: boolean;
-  readonly launchArguments?: LaunchArguments;
-  readonly permissions?: LaunchPermissions;
-}
-
-export type DevicePermission =
-  | 'camera'
-  | 'microphone'
-  | 'photos'
-  | 'contacts'
-  | 'notifications'
-  | 'calendar'
-  | 'location'
-  | 'reminders'
-  | 'motion'
-  | 'siri'
-  | 'media-library';
-
-export type RemoteKey =
-  | 'up'
-  | 'down'
-  | 'left'
-  | 'right'
-  | 'select'
-  | 'back'
-  | 'menu'
-  | 'home'
-  | 'play'
-  | 'pause'
-  | 'play-pause'
-  | 'stop'
-  | 'rewind'
-  | 'fast-forward'
-  | 'next'
-  | 'previous';
-
-export type HardwareButton = 'volume-up' | 'volume-down' | 'power';
-
-export type DeviceOrientation = 'portrait' | 'portrait-upside-down' | 'landscape-left' | 'landscape-right';
-
-export type FoldPose = 'closed' | 'half-open' | 'open';
-
-export interface InstallAppOptions {
-  readonly app?: string;
-  readonly reinstall?: boolean;
-}
-
-export interface InstalledApp {
-  readonly app: string;
-  readonly bundleId?: string;
-}
-
-export interface ForegroundApp {
-  readonly name: string;
-  readonly bundleId?: string;
-}
-
-export type BiometricSensor = 'faceid' | 'touchid' | 'fingerprint';
-
-export interface DeviceSession {
-  readonly platform: MobilePlatform;
-  readonly session: string;
-  readonly deviceId: string;
-  readonly deviceName: string;
-  readonly selection: DeviceSelection;
-  readonly client: DeviceSessionClient;
-}
-
-export interface DeviceSelection {
-  readonly platform: MobilePlatform;
-  readonly device?: string;
-  readonly udid?: string;
-  readonly serial?: string;
-}
-```
-
-| Campo | Descrição |
-| --- | --- |
-| `DeviceSession.session` | `e2e-<target>-<worker slot>`, `e2e-<target>-<hostId>-<worker slot>` para um host de `launch()`, ou `<session>-<worker slot>` com a opção [`session`](#session). |
-| `DeviceSession.deviceId` | Um UDID de simulador ou um serial do Android. |
-| `DeviceSession.selection` | Espalhe essa seleção em uma chamada que pode rodar antes de `app.open()`. |
-| `DeviceSelection` | A plataforma e, depois, um entre `device` (um nome), `udid` (um UDID de simulador) ou `serial` (um serial do Android). |
-
-### Tipos exportados
-
-`MobileEngine`, `MobileOptions`, `MobilePlatform`, `DevicePermission`, `LaunchPermissions`,
-`PermissionState`, `DeviceClientConfig`, `DeviceConnection`, `DeviceDaemon`,
-`DeviceProvider`, `DeviceLease`, `DeviceReleaseContext`, `DeviceRequest`,
-`Device`, `DeviceSession`, `DeviceSessionClient`, `DeviceSelection`, `DeviceOrientation`, `BiometricSensor`, `ForegroundApp`,
-`FoldPose`, `InstallAppOptions`, `InstalledApp` e `OpenAppOptions` são exportados de
-`@e2e-dev/mobile`. As exportações de tempo de execução são `mobile` e `test`,
-`describe`, `beforeEach`, `afterEach`, `beforeAll` e `afterAll`, tipados com a
-fixture `device`. Um dispositivo mantém o estado entre testes, então `device`,
-`app` e `screen` são [fixtures de worker](/reference/test#worker-fixtures), e
-`beforeAll` e `afterAll` recebem essas fixtures. `mobileTools`, `tvTools` e
-`foldTools` vêm de `@e2e-dev/mobile/tools`.
 
 ## Relacionados
 

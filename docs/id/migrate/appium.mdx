@@ -50,7 +50,7 @@ Untuk migrasi yang berlangsung lintas beberapa sesi, [skill `migrate-to-e2e`](/m
 | `appium:app` | `app: { appPath }`. Pasang build itu sendiri, lihat [Arahkan ke aplikasi Anda](/mobile#point-at-your-app) |
 | `appium:bundleId`, `appium:appPackage` | `app: { bundleId }`, aplikasi yang diluncurkan `app.open()` |
 | `appium:processArguments`, `appium:optionalIntentArguments` | `app.launchArguments`, daftar string atau objek berisi nama argumen ke nilai |
-| `appium:permissions` | `app.permissions: { camera: 'grant' }`. Setiap nama [`DevicePermission`](/reference/mobile#device-fixture) menerima `grant`, `deny`, atau `reset` |
+| `appium:permissions` | `app.permissions: { camera: 'grant' }`. Setiap nama [`DevicePermission`](/reference/mobile#launch-arguments-and-permissions) menerima `grant`, `deny`, atau `reset` |
 | `appium:autoGrantPermissions` (Android) | `app.permissions: 'all'`, yang memberikan setiap izin runtime yang dideklarasikan aplikasi |
 | `appium:noReset` | `true` adalah bawaan, jadi tidak ada yang menghapus data aplikasi. Untuk `false`, panggil `app.clearState()` di awal tes |
 | `appium:fullReset` | `device.installApp(path, { reinstall: true })` |

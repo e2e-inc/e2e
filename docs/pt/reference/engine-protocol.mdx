@@ -260,7 +260,6 @@ um app instalado em um dispositivo e uma porta redirecionada para o
 dispositivo. `open` recebe o app do alvo, porque um servidor em outro lugar
 não consegue ler os arquivos do projeto. Uma conexão `doctor`, que
 `e2e doctor` abre, só faz verificações: pule a instalação nela.
-[Tipos](#types) traz as interfaces.
 
 ```ts
 import type { EngineTransport } from 'e2e/engine';
@@ -436,41 +435,6 @@ como uma falha de infraestrutura, como trata um `Error` simples de uma engine
 local. O `data` de qualquer erro também pode trazer `stack`, `errno` (um
 código de erro do Node, como `ECONNREFUSED`) e `cause`, um objeto de erro com
 o mesmo formato.
-
-## Tipos
-
-Um transporte abre os streams de bytes de uma conexão. Veja
-[Escreva um transporte](#write-a-transport).
-
-```ts
-export interface EngineTransport {
-  readonly label: string;
-  open(context: TransportContext): Promise<TransportConnection>;
-}
-
-export interface TransportContext {
-  readonly role: 'run' | 'worker' | 'doctor';
-  readonly env: Readonly<Record<string, string | undefined>>;
-  readonly cwd: string;
-  readonly signal: AbortSignal;
-  readonly app?: EngineAppInfo;
-}
-
-export interface TransportConnection {
-  readonly input: Readable;
-  readonly output: Writable;
-  close(timeoutMs: number): Promise<void>;
-  diagnostics?(): string;
-}
-```
-
-| Campo | Descrição |
-| --- | --- |
-| `label` | Nomeia o transporte nas mensagens de erro: o comando ou o endereço. |
-| `cwd` | A raiz do projeto. |
-| `app` | O app do alvo, de `prepare`, `init` ou `doctor`. |
-| `close` | Libera o processo ou o socket, dentro de `timeoutMs`. |
-| `diagnostics` | Diz o que deu errado, para uma mensagem de erro. |
 
 ## Relacionados
 

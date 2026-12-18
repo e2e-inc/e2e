@@ -556,21 +556,6 @@ relatórios do seu runner, use `onStep`, `steps()`, `report()` e as falhas de
 Não existe uma exportação `openSession` de nível superior.
 </Note>
 
-## Tipos
-
-`e2e/runner` exporta estes tipos junto com as funções.
-
-| Tipo | Descreve |
-| --- | --- |
-| `RunOptions`, `RunResult` | As opções e o resultado de [`run`](#run) |
-| `ExploreOptions`, `ExploreResult` | As opções e o resultado de [`explore`](#explore) |
-| `RunEventSink` | O callback `onEvent` |
-| `ListOptions`, `ListResult`, `ListedPair` | As opções, o resultado e um par de [`list`](#list) |
-| `OpenHostOptions`, `E2EHost` | As opções de [`openHost`](#openhost) e o [host](#host) |
-| `OpenSessionOptions`, `E2ESession` | As opções de [`openSession`](#host-opensession) e a [sessão](#session) |
-| `StepProgress`, `StepRecord` | Um evento de progresso de `onStep`, e um passo que `steps()` retorna |
-| `SerializedError` | Uma falha que `close()` retorna |
-
 ## Exemplos
 
 ### Fixtures do Playwright Test

@@ -448,21 +448,6 @@ if (failures.length > 0) throw new AggregateError(failures, 'e2e session close f
 `e2e mcp` 使用的一次性尝试仍是内部功能。没有顶层 `openSession` 导出。
 </Note>
 
-## 类型
-
-除了函数，`e2e/runner` 还导出以下类型。
-
-| 类型 | 描述 |
-| --- | --- |
-| `RunOptions`、`RunResult` | [`run`](#run) 的选项和结果 |
-| `ExploreOptions`、`ExploreResult` | [`explore`](#explore) 的选项和结果 |
-| `RunEventSink` | `onEvent` 回调 |
-| `ListOptions`、`ListResult`、`ListedPair` | [`list`](#list) 的选项、结果和单个组合 |
-| `OpenHostOptions`、`E2EHost` | [`openHost`](#openhost) 的选项和[宿主](#host) |
-| `OpenSessionOptions`、`E2ESession` | [`openSession`](#host-opensession) 的选项和[会话](#session) |
-| `StepProgress`、`StepRecord` | 单个 `onStep` 进度事件，以及 `steps()` 返回的单个步骤 |
-| `SerializedError` | `close()` 返回的单个失败 |
-
 ## 示例
 
 ### Playwright Test 测试夹具

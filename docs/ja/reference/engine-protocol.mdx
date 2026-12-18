@@ -242,37 +242,6 @@ export interface EngineManifest {
 
 他のエラーコードでは、メッセージだけを渡します。ハーネスは、ローカルエンジンの通常の `Error` と同じように、インフラ障害として扱います。どのエラーの `data` にも、`stack`、`errno`（`ECONNREFUSED` などの Node エラーコード）、同じ形式のエラーオブジェクトである `cause` を追加できます。これにより、レポートでエンジンの失敗箇所がわかります。
 
-## 型
-
-トランスポートは、ひとつの接続のバイトストリームを開きます。[トランスポートを実装する](/reference/engine-protocol)を参照してください。
-
-```ts
-export interface EngineTransport {
-  /** For error messages: the command, or the address. */
-  readonly label: string;
-  open(context: TransportContext): Promise<TransportConnection>;
-}
-
-export interface TransportContext {
-  readonly role: 'run' | 'worker' | 'doctor';
-  readonly env: Readonly<Record<string, string | undefined>>;
-  /** The project root. */
-  readonly cwd: string;
-  readonly signal: AbortSignal;
-  /** The target's app, from `prepare`, `init`, or `doctor`: what a transport installs, since a server elsewhere cannot read the project's files. */
-  readonly app?: EngineAppInfo;
-}
-
-export interface TransportConnection {
-  readonly input: Readable;
-  readonly output: Writable;
-  /** Releases the process or socket, within `timeoutMs`. */
-  close(timeoutMs: number): Promise<void>;
-  /** What went wrong, for an error message. */
-  diagnostics?(): string;
-}
-```
-
 ## 関連ページ
 
 [エンジン](/engines)では実装方法を比較しています。[`e2e/engine`](/reference/engine) は各メッセージが表す契約です。[エンジンサーバー](/reference/engine-protocol)と[エンジンを作る](/writing-an-engine)では、実装の手順を説明しています。

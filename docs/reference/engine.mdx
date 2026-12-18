@@ -60,6 +60,10 @@ export default {
 
 ## Reference
 
+Every name on this page is exported from `e2e/engine`, as it is from
+`@e2e-dev/core/engine`, and so are the
+[engine protocol](/reference/engine-protocol)'s functions and types.
+
 ### defineEngine
 
 Validates an engine spec, freezes it, computes its
@@ -231,6 +235,15 @@ The members with no section of their own:
 | `platform` | The platform label: `web`, `ios`, `android`, or one of the engine's own. Tests filter on it through `platforms`, and tool packs are scoped by it; the harness attaches no meaning to any value. A target inherits it, and a target that names a platform of its own must agree with it. |
 | `workers` | The most workers the target gets, such as the number of devices in a pool. The cap applies even when `config.workers` is higher. Omit it when the engine has no concurrency limit. |
 | `locate` | Resolves one expression to the nodes it matches right now, once. The harness owns polling, strictness, and staleness. |
+
+A `LocatorExpression` holds queries by `role`, `label`, `placeholder`,
+`text`, `displayValue`, or `testId`. The `selector` expression kind carries a
+platform-native selector string; `frame` scopes a query into a nested
+document. A `SemanticQuery` with `visible: true` must match only nodes whose
+`states.hidden` is false. Use the same predicate the engine reports on
+`SemanticNode`, so `getByText('x', { visible: true })` and `toBeVisible()`
+never disagree. Apply it wherever the query sits in the expression, under a
+scope, filter, or index too.
 
 #### `OperationContext`
 
@@ -855,6 +868,42 @@ export interface EngineObserveOptions {
 | `options.pixels` | Requests masked viewport pixels for the same revision as the tree. |
 | `options.pixelFallback` | Permits the [pixel fallback](#pixel-fallback). |
 | `options.comparable` | The pixels are compared against a stored screenshot: hold system chrome, such as a status bar's clock and battery, in a fixed state where the platform can. |
+
+A `SemanticNode` has a `ref` and, where they apply, a `role`, `name`, `text`,
+`value`, `selection`, `testId`, `inputPurpose`, `states`, `level`,
+`attributes`, `rect`, `origin`, `selector`, `framePath`, and `children`:
+
+| Field | Description |
+| --- | --- |
+| `ref` | Valid against the observation it came from. |
+| `value` | The current input value. Never reported for a secure field. |
+| `selection` | The text selected inside the node, for the focused field or editing host whose selection the platform reports. Absent when the selection is collapsed, and never reported for a secure field. |
+| `testId` | The node's test id, when the platform gives it one: the value of the project's test-id attribute on a document platform, an accessibility identifier on iOS, a resource id on Android, an automation id on a desktop. The `testId` query resolves against this field. An engine may also match the id without its platform's namespacing. |
+| `inputPurpose` | What a field takes, deciding which secrets may fill it: `username`, `password`, `one-time-code`, `generic-secret`, or `none`. |
+| `states` | Booleans for `checked`, `disabled`, `selected`, `expanded`, `pressed`, `focused`, `hidden`, `secure`, `readonly`, and `empty`, each present only when the engine reports it. |
+| `states.pressed` | A toggle button's pressed state. |
+| `states.secure` | Marks a field whose value is never observed. |
+| `states.readonly` | Present only on a node that has a read-only state, and only where the platform knows, as Android does: absent means there is no read-only state to read, not `false`. On the web it is what Playwright's `getReadonly` decides: an input, textarea, or select by its `readonly` attribute, an element whose ARIA role takes `aria-readonly` by that attribute, any other editing host `false`. |
+| `states.empty` | Whether the node holds nothing. On the web it is what Playwright's `toBeEmpty` reads: an input or textarea by its raw value, any other element by its trimmed text content. On a device it is a text field by its value, any other node by the text and values in its subtree. Report it on the nodes `locate` returns, never in an observation, and never on a secure field: absent means the engine does not say. |
+| `level` | A heading node's level, `1` through `6` on a document platform. Absent elsewhere. |
+| `attributes` | Platform attributes: what `getAttribute` reads. |
+| `rect` | The node's box in the top-level viewport's CSS pixels, the space of `ViewportPoint`, for every node. An engine that measures a child document against its own viewport shifts the boxes by the boundary element's before reporting them. |
+| `origin` | The point an offset into the node is measured from, in `rect`'s space, when it is not `rect`'s top-left corner: a document element's padding box, inside its border, or the corner of a box a frame clipped `rect` from. `tap({ position })` adds the offset to it. |
+| `selector` | A platform selector that addresses the node within its own document, when the platform has one. It is structural, not semantic: it survives the content changes that rename a node, and a runner may store it to re-find the node on a later run. It is never part of the node's identity, so what it resolves to is still checked before use. Anchor it on an attribute naming the node or one of its ancestors. Leave it out rather than make it positional all the way to the document root, since anything inserted above the node shifts such a path. |
+| `framePath` | The enclosing nested-document chain, as the selector of each boundary node, outermost first. Absent for nodes in the main document. |
+
+Observed fields have length limits:
+
+| Constant | Value | Cuts |
+| --- | --- | --- |
+| `OBSERVED_NAME_LIMIT` | 256 | `name` |
+| `OBSERVED_TEXT_LIMIT` | 512 | `text`, and any `value` or `selection` the engine cuts |
+
+- An engine that cuts an observed field cuts it at exactly its limit. A field
+  exactly at its limit may have been cut; a shorter one, or a longer one the
+  engine left whole, is complete.
+- Keep the start and cut the end.
+- Single-node reads are unbounded and always carry the full value.
 
 #### Truncated trees
 
@@ -2174,116 +2223,6 @@ const printer = context.expectable(surface, () =>
 );
 return context.fixture('printer', printer, { print: { kind: 'resource' } });
 ```
-
-## Types
-
-### Exported names
-
-`EngineCleanupContext`, `EngineDisposeContext`, `OperationContext`,
-`TextPattern`, `SemanticQuery`, `LocatorExpression`,
-`NodeRef`, `SemanticNode`, `ViewportPoint`, `ViewportSize`,
-`ObservationPixels`, `LocatorAction`, `LocatorActionKind`, `PointerAction`,
-`PointerActionKind`, `ScrollDirection`, `ScrollEdge`, `Momentum`, `SelectOption`, `Key`,
-`KeyModifier`, `KeyName`, `ParsedKey`, `ENGINE_SPI_VERSION`,
-`LOCATOR_ACTION_KINDS`, `KNOWN_LOCATOR_ACTION_KINDS`, `POINTER_ACTION_KINDS`, `KEY_MODIFIERS`,
-`KEY_NAMES`, `parseKey`, `ENGINE_ERROR_CODES`, `RETRYABLE_ENGINE_ERROR_CODES`,
-`Secret`, `isSecret`, `TextMatch`, `JsonValue`, `JsonValueRules`,
-`ResolveExpressionOptions`, `PollConditionOptions`, `WithoutUndefined`,
-`FixtureOperation`, `EngineIsolation`, `OBSERVED_NAME_LIMIT`, and `OBSERVED_TEXT_LIMIT` are
-exported from `e2e/engine`. So are the [engine protocol](/reference/engine-protocol)'s
-`connectEngine`, `serveEngine`, `describeEngine`, `spawnTransport`,
-`socketTransport`, `loopbackTransport`, `ENGINE_METHODS`,
-`ENGINE_PROTOCOL_VERSION`, and their types.
-
-### `SemanticNode`
-
-```ts
-export interface SemanticNode {
-  readonly ref: NodeRef;
-  readonly role?: string;
-  readonly name?: string;
-  readonly text?: string;
-  readonly value?: string;
-  readonly selection?: string;
-  readonly testId?: string;
-  readonly inputPurpose?: 'username' | 'password' | 'one-time-code' | 'generic-secret' | 'none';
-  readonly states?: Readonly<
-    Partial<
-      Record<
-        | 'checked'
-        | 'disabled'
-        | 'selected'
-        | 'expanded'
-        | 'pressed'
-        | 'focused'
-        | 'hidden'
-        | 'secure'
-        | 'readonly'
-        | 'empty',
-        boolean
-      >
-    >
-  >;
-  readonly level?: number;
-  readonly attributes?: Readonly<Record<string, string>>;
-  readonly rect?: {
-    readonly x: number;
-    readonly y: number;
-    readonly width: number;
-    readonly height: number;
-  };
-  readonly origin?: ViewportPoint;
-  readonly selector?: string;
-  readonly framePath?: readonly string[];
-  readonly children?: readonly SemanticNode[];
-}
-```
-
-| Field | Description |
-| --- | --- |
-| `ref` | Valid against the observation it came from. |
-| `value` | The current input value. Never reported for a secure field. |
-| `selection` | The text selected inside the node, for the focused field or editing host whose selection the platform reports. Absent when the selection is collapsed, and never reported for a secure field. |
-| `testId` | The node's test id, when the platform gives it one: the value of the project's test-id attribute on a document platform, an accessibility identifier on iOS, a resource id on Android, an automation id on a desktop. The `testId` query resolves against this field. An engine may also match the id without its platform's namespacing. |
-| `inputPurpose` | What a field takes, deciding which secrets may fill it. |
-| `states.pressed` | A toggle button's pressed state. |
-| `states.secure` | Marks a field whose value is never observed. |
-| `states.readonly` | Present only on a node that has a read-only state, and only where the platform knows, as Android does: absent means there is no read-only state to read, not `false`. On the web it is what Playwright's `getReadonly` decides: an input, textarea, or select by its `readonly` attribute, an element whose ARIA role takes `aria-readonly` by that attribute, any other editing host `false`. |
-| `states.empty` | Whether the node holds nothing. On the web it is what Playwright's `toBeEmpty` reads: an input or textarea by its raw value, any other element by its trimmed text content. On a device it is a text field by its value, any other node by the text and values in its subtree. Report it on the nodes `locate` returns, never in an observation, and never on a secure field: absent means the engine does not say. |
-| `level` | A heading node's level, `1` through `6` on a document platform. Absent elsewhere. |
-| `attributes` | Platform attributes: what `getAttribute` reads. |
-| `rect` | The node's box in the top-level viewport's CSS pixels, the space of `ViewportPoint`, for every node. An engine that measures a child document against its own viewport shifts the boxes by the boundary element's before reporting them. |
-| `origin` | The point an offset into the node is measured from, in `rect`'s space, when it is not `rect`'s top-left corner: a document element's padding box, inside its border, or the corner of a box a frame clipped `rect` from. `tap({ position })` adds the offset to it. |
-| `selector` | A platform selector that addresses the node within its own document, when the platform has one. It is structural, not semantic: it survives the content changes that rename a node, and a runner may store it to re-find the node on a later run. It is never part of the node's identity, so what it resolves to is still checked before use. Anchor it on an attribute naming the node or one of its ancestors. Leave it out rather than make it positional all the way to the document root, since anything inserted above the node shifts such a path. |
-| `framePath` | The enclosing nested-document chain, as the selector of each boundary node, outermost first. Absent for nodes in the main document. |
-
-### Observed field limits
-
-| Constant | Value | Cuts |
-| --- | --- | --- |
-| `OBSERVED_NAME_LIMIT` | 256 | `name` |
-| `OBSERVED_TEXT_LIMIT` | 512 | `text`, and any `value` or `selection` the engine cuts |
-
-- An engine that cuts an observed field cuts it at exactly its limit. A field
-  exactly at its limit may have been cut; a shorter one, or a longer one the
-  engine left whole, is complete.
-- Keep the start and cut the end.
-- Single-node reads are unbounded and always carry the full value.
-
-### Queries
-
-The `selector` expression kind carries a platform-native selector string;
-`frame` scopes a query into a nested document.
-
-```ts
-export type QueryKind = 'role' | 'label' | 'placeholder' | 'text' | 'displayValue' | 'testId';
-```
-
-A `SemanticQuery` with `visible: true` must match only nodes whose
-`states.hidden` is false. Use the same predicate the engine reports on
-`SemanticNode`, so `getByText('x', { visible: true })` and `toBeVisible()`
-never disagree. Apply it wherever the query sits in the expression, under a
-scope, filter, or index too.
 
 ## Related
 

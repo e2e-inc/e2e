@@ -253,8 +253,7 @@ test('quits and reopens', async ({ app, desktop, screen }) => {
 Todo membro assíncrono é um passo registrado chamado `desktop.<method>`,
 limitado por [`actionTimeout`](/reference/config#actiontimeout).
 `waitForWindow` e `window` recebem uma opção `timeout`, em milissegundos, que
-substitui esse limite. Os tipos que as entradas usam estão em
-[Tipos](#types).
+substitui esse limite.
 
 | Lança | Quando |
 | --- | --- |
@@ -407,7 +406,6 @@ expect(await main.isActive()).toBe(true);
 - O diálogo da Siri que o macOS 27 pode colocar sobre um app só é lido quando
   um teste o torna ativo.
 - Janelas em outro Espaço do macOS continuam legíveis.
-- [`DesktopWindow`](#types) traz a declaração.
 
 | Lança | Quando |
 | --- | --- |
@@ -576,39 +574,6 @@ falham com uma mensagem que diz isso.
 - O estado temporário é limpo quando a execução termina. Se um app ou um
   worker for encerrado à força no meio da execução, a próxima execução desktop
   limpa automaticamente o processo do app que sobrou.
-
-## Tipos
-
-`DesktopEngine`, `DesktopOptions`, `DesktopPlatform`, `Desktop`,
-`DesktopFixtures`, `DesktopWindow` e `WindowMatcher` são exportados de
-`@e2e-dev/desktop`. As exportações de runtime são `desktop`, que também é a
-exportação padrão, e `test`, `describe`, `beforeEach`, `afterEach`,
-`beforeAll` e `afterAll`, tipados com a fixture `desktop`.
-
-`@e2e-dev/desktop/engine` exporta `desktop` e os tipos sem `test`, para um
-programa que controla um app desktop com [`@e2e-dev/core`](/reference/core).
-Sem o `e2e` instalado, `desktop()` carrega mesmo assim, e `test` da entrada
-principal lança `RUNNER_NOT_INSTALLED` quando usado.
-
-Cada membro de `DesktopOptions` é declarado na própria entrada em
-[Opções](#options), e cada membro de `Desktop`, na própria entrada da
-[fixture](#the-desktop-fixture).
-
-```ts
-export type DesktopPlatform = 'macos';
-
-export interface DesktopWindow {
-  title(): Promise<string>;
-  isActive(): Promise<boolean>;
-  isClosed(): Promise<boolean>;
-  activate(): Promise<void>;
-  close(): Promise<void>;
-}
-
-export interface WindowMatcher {
-  readonly title: string | RegExp;
-}
-```
 
 ## Relacionados
 

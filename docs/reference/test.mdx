@@ -28,6 +28,22 @@ describe('checkout', { tags: ['billing'] }, () => {
 
 ### Members
 
+`describe` and the four hooks are also top-level exports, the same functions
+as `test.describe`, `test.beforeEach`, and the rest:
+`import { describe, beforeEach, test } from 'e2e'`.
+
+- A per-test hook imported from `e2e` is typed with the [built-in fixtures](#fixtures)
+  every engine has.
+- `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/desktop`, and
+  `@e2e-dev/electron` export `test`, `describe`, and all four hooks typed
+  with their `browser`, `device`, `desktop`, or `electron` fixture, so a test
+  file registers from one import.
+- A `test` you extended with your own fixtures registers hooks that see them
+  through `test.beforeEach`.
+
+Registering a test, group, or hook outside module evaluation throws
+`COLLECTION_ERROR`.
+
 | Member | Returns |
 | --- | --- |
 | [`test`](#test) | `TestCase` |
@@ -51,21 +67,7 @@ describe('checkout', { tags: ['billing'] }, () => {
 | [`describe.only`](#describe-only) | `void` |
 | [Hooks](#hooks) | `void` |
 
-`describe` and the four hooks are also top-level exports, the same functions
-as `test.describe`, `test.beforeEach`, and the rest:
-`import { describe, beforeEach, test } from 'e2e'`.
-
-- A per-test hook imported from `e2e` is typed with the [built-in fixtures](#fixtures)
-  every engine has.
-- `@e2e-dev/web`, `@e2e-dev/mobile`, `@e2e-dev/desktop`, and
-  `@e2e-dev/electron` export `test`, `describe`, and all four hooks typed
-  with their `browser`, `device`, `desktop`, or `electron` fixture, so a test
-  file registers from one import.
-- A `test` you extended with your own fixtures registers hooks that see them
-  through `test.beforeEach`.
-
-Registering a test, group, or hook outside module evaluation throws
-`COLLECTION_ERROR`. The full declarations are under [Types](#types).
+<Fold>
 
 #### `test`
 
@@ -588,7 +590,14 @@ describe('checkout', { only: true }, () => {}); // the same, by option
 | `COLLECTION_ERROR` | The group is inside a serial group. |
 | `COLLECTION_ERROR` | An `only` option on `describe.only`. It is also a type error. |
 
+</Fold>
+
 ### Hooks
+
+Hook order follows scope nesting, not position in the file, so a hook
+declared after a test still applies to it.
+
+<Fold>
 
 | Hook | Runs |
 | --- | --- |
@@ -596,9 +605,6 @@ describe('checkout', { only: true }, () => {}); // the same, by option
 | [`afterEach`](#aftereach) | After each test attempt |
 | [`beforeAll`](#beforeall) | Once per suite instance |
 | [`afterAll`](#afterall) | After the scope's last test |
-
-Hook order follows scope nesting, not position in the file, so a hook
-declared after a test still applies to it.
 
 #### `beforeEach`
 
@@ -715,7 +721,23 @@ in-memory tests runs in the runner's own process and has no worker to kill: a
 blocked event loop hangs it.
 </Note>
 
+</Fold>
+
 ### Options
+
+`test` takes every option but `serial`, `parallel`, and `sessions`. `describe` takes
+every option but `sessions`. `test.setup` requires
+`sessions` and takes no `session`, `only`, `skip`, or `fail`.
+
+Resolution order: test, nearest group, outer groups, config, built-in
+default. Inside a [serial group](#serial), the group's `retries`, `trace`, and
+`video` apply.
+
+| Throws | When |
+| --- | --- |
+| `COLLECTION_ERROR` | An option key the call does not take (`{ timout: 1000 }`). The error names the nearest known key when it is a likely typo, and every key the call takes otherwise. |
+
+<Fold>
 
 | Option | Type | Default |
 | --- | --- | --- |
@@ -734,18 +756,6 @@ blocked event loop hangs it.
 | [`serial`](#serial) | `boolean` | - |
 | [`parallel`](#parallel) | `boolean` | - |
 | [`sessions`](#sessions) | `readonly string[]` | required |
-
-`test` takes every option but `serial`, `parallel`, and `sessions`. `describe` takes
-every option but `sessions`. `test.setup` requires
-`sessions` and takes no `session`, `only`, `skip`, or `fail`.
-
-Resolution order: test, nearest group, outer groups, config, built-in
-default. Inside a [serial group](#serial), the group's `retries`, `trace`, and
-`video` apply.
-
-| Throws | When |
-| --- | --- |
-| `COLLECTION_ERROR` | An option key the call does not take (`{ timout: 1000 }`). The error names the nearest known key when it is a likely typo, and every key the call takes otherwise. |
 
 #### `timeout`
 
@@ -972,6 +982,8 @@ test.setup('authenticate', { sessions: ['member', 'admin'] }, async ({ session }
 A static, non-empty array of unique names. Each name matches
 `/^[A-Za-z0-9_.-]{1,128}$/`. See [`test.setup`](#test-setup).
 
+</Fold>
+
 ### Fixtures
 
 Built-in fixtures are the fixtures a `test` has without `test.extend`: six
@@ -1000,9 +1012,16 @@ The scope decides which code can use a built-in fixture:
 An engine of your own sets the scope with
 [`isolation`](/reference/engine#fixture-isolation).
 
-`session` reaches only `test.setup` bodies. [`TestFixtures`](#testfixtures)
-describes each core one. Every other fixture is one of
+`session` reaches only `test.setup` bodies. Every other fixture is one of
 [your own](#your-own-fixtures).
+
+- Acquiring the built-in `agent` without a configured model is
+  `MODEL_UNAVAILABLE`.
+- `platform` is the target's platform label: `web`, `ios`, `android`, or an
+  engine's own string.
+- `request` makes HTTP calls, each one a step. A path resolves against the
+  app URL.
+- Sessions on one `openHost` host share the same copy of `services`.
 
 An engine fixture is `undefined` on a target whose engine doesn't have it.
 See [Engine fixtures across targets](#engine-fixtures-across-targets).
@@ -1022,6 +1041,8 @@ Built-in fixtures are lazy. Destructuring in the parameter list acquires
 them before the body's first statement. [Your own
 fixtures](#your-own-fixtures) are set up before the first `beforeEach`.
 </Note>
+
+<Fold>
 
 #### `services`
 
@@ -1189,6 +1210,8 @@ export const test = base.extend<{}, { database: Database }>({
   each test gets the client of its own account. Tests whose chains share
   every fixture it names share one instance.
 - `extend({ ... })` without type arguments infers test fixtures only.
+- `SuiteFixtures` and `SuiteHookFn` are deprecated: use `WorkerFixtures` and
+  `TestHookFn<WorkerFixtures>`.
 
 #### Engine fixtures across targets
 
@@ -1269,238 +1292,4 @@ export const test = base.extend({
 - With options, the override of a worker fixture is typed with worker
   fixtures only, whatever its scope. Without options it gets every fixture.
 
-## Types
-
-### `TestAPI`
-
-```ts
-export interface DescribeRegistrar<Options = DescribeOptions> {
-  <Result>(title: string, body: SynchronousBody<Result>): void;
-  <Result>(title: string, options: Options, body: SynchronousBody<Result>): void;
-}
-
-export interface DescribeAPI extends DescribeRegistrar {
-  fail: DescribeRegistrar<Omit<DescribeOptions, 'fail'>>;
-  configure(options: DescribeConfigureOptions): void;
-  only: DescribeRegistrar<Omit<DescribeOptions, 'only'>>;
-}
-
-export interface TestRegistrar<Fixtures = TestFixtures & WorkerFixtures> {
-  (title: string, fn: TestFn<Fixtures>): TestCase;
-  <const Platform extends string = string>(
-    title: string,
-    options: TestOptions & { readonly platforms?: readonly Platform[] },
-    fn: TestFn<SelectedFixtures<Fixtures, Platform>>,
-  ): TestCase;
-}
-
-export interface EachRegistrar<Args extends readonly unknown[]> {
-  (title: string, fn: EachFn<Args>): readonly TestCase[];
-  (title: string, options: TestOptions, fn: EachFn<Args>): readonly TestCase[];
-}
-
-export interface TestAPI<Fixtures = TestFixtures, Worker = WorkerFixtures> extends TestRegistrar<Fixtures & Worker> {
-  skip(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
-  skip(condition: boolean, reason?: string): void;
-  skip(reason?: string): void;
-  todo(title: string): TestCase;
-  fixme(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
-  fixme(condition: boolean, reason?: string): void;
-  fixme(reason?: string): void;
-  skipIf<Condition>(condition: SynchronousCondition<Condition>): TestRegistrar<Fixtures & Worker>;
-  runIf<Condition>(condition: SynchronousCondition<Condition>): TestRegistrar<Fixtures & Worker>;
-  each<Row extends readonly unknown[] | [unknown]>(rows: readonly Row[]): EachRegistrar<[...Row, Fixtures & Worker]>;
-  each<Row>(rows: readonly Row[]): EachRegistrar<EachArgs<Row, Fixtures & Worker>>;
-  for<Row extends readonly unknown[] | [unknown]>(rows: readonly Row[]): EachRegistrar<[Row, Fixtures & Worker]>;
-  for<Row>(rows: readonly Row[]): EachRegistrar<[Row, Fixtures & Worker]>;
-  fail(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
-  fail(condition: boolean, reason?: string): void;
-  fail(reason?: string): void;
-  slow(condition: boolean, reason?: string): void;
-  slow(reason?: string): void;
-  setTimeout(timeout: number): void;
-  step<T>(title: string, body: () => T | Promise<T>): Promise<T>;
-  only(title: string, fn: TestFn<Fixtures & Worker>): TestCase;
-  setup(title: string, options: SetupOptions, fn: SetupFn<Fixtures & Worker>): TestCase;
-  extend<Extra = {}, ExtraWorker = {}, Config extends InferredConfig<Config> = {}>(): TestAPI<
-    ConfigBase<Fixtures, Config> & Extra & ConfigFixtures<Config, 'test'>,
-    ConfigBase<Worker, Config> & ExtraWorker & ConfigFixtures<Config, 'worker'>
-  >;
-  extend<const Overrides extends FixtureOverrides<Fixtures & Worker, Worker>>(
-    overrides: Overrides,
-  ): TestAPI<Fixtures & PickEach<Worker, TestOverrides<Overrides>>, OmitEach<Worker, TestOverrides<Overrides>>>;
-  extend<Extra = {}, ExtraWorker = {}, Config extends InferredConfig<Config> = {}>(
-    fixtures: FixtureDefinitions<
-      ConfigBase<Fixtures, Config> & ConfigBase<Worker, Config> & ConfigFixtures<Config, 'test'> & ConfigFixtures<Config, 'worker'>,
-      Extra,
-      ConfigBase<Worker, Config> & ConfigFixtures<Config, 'worker'>,
-      ExtraWorker
-    >,
-  ): TestAPI<
-    ConfigBase<Fixtures, Config> & Extra & ConfigFixtures<Config, 'test'>,
-    ConfigBase<Worker, Config> & ExtraWorker & ConfigFixtures<Config, 'worker'>
-  >;
-  describe: DescribeAPI;
-  beforeEach(fn: TestHookFn<Fixtures & Worker>): void;
-  afterEach(fn: TestHookFn<Fixtures & Worker>): void;
-  beforeAll(fn: TestHookFn<Worker>): void;
-  afterAll(fn: TestHookFn<Worker>): void;
-}
-
-export const test: TestAPI;
-export const describe: TestAPI['describe'];
-export const beforeEach: TestAPI['beforeEach'];
-export const afterEach: TestAPI['afterEach'];
-export const beforeAll: TestAPI['beforeAll'];
-export const afterAll: TestAPI['afterAll'];
-```
-
-### `TestOptions`
-
-```ts
-export interface TestOptions {
-  timeout?: number;
-  retries?: number;
-  tags?: readonly string[];
-  skip?: boolean | string;
-  fail?: boolean | string;
-  only?: boolean;
-  platforms?: readonly string[];
-  session?: string;
-  agentContext?: string;
-  agent?: string | readonly string[];
-  trace?: RecordingMode;
-  video?: RecordingMode;
-}
-
-export interface DescribeOptions extends TestOptions {
-  serial?: boolean;
-  parallel?: boolean;
-}
-
-export interface DescribeConfigureOptions {
-  parallel?: boolean;
-}
-
-export interface SetupOptions extends Omit<TestOptions, 'session' | 'only' | 'skip' | 'fail' | 'agent'> {
-  sessions: readonly string[];
-  agent?: string;
-}
-```
-
-### `TestFixtures`
-
-```ts
-export interface TestFixtures {
-  readonly agent: Agent;
-  readonly app: App;
-  readonly screen: Screen;
-  readonly platform: string;
-  readonly request: APIRequest;
-  readonly services: Readonly<Record<string, unknown>>;
-}
-
-export interface SetupFixtures extends TestFixtures {
-  readonly session: SetupSession;
-}
-
-export type FixtureScope = 'test' | 'worker';
-
-export interface WorkerFixtures {
-  readonly platform: string;
-  readonly services: Readonly<Record<string, unknown>>;
-}
-
-export type SuiteFixtures = WorkerFixtures;
-```
-
-| Field | Description |
-| --- | --- |
-| `agent` | Agent steps. Acquiring the built-in agent without a configured model is `MODEL_UNAVAILABLE`. |
-| `app` | App lifecycle: open, restart, clear state, back, screenshot, recording. |
-| `screen` | Semantic queries and the actions on their matches. |
-| `platform` | The target's platform label: `web`, `ios`, `android`, or an engine's own string. |
-| `request` | HTTP calls, each one a step. A path resolves against the app URL. |
-| `services` | See [`services`](#services). Sessions on one `openHost` host share the same copy. |
-
-`SuiteFixtures` is deprecated: use `WorkerFixtures`.
-
-### `FixtureDefinitions`
-
-```ts
-export type FixtureFn<Fixtures, Value> = (
-  fixtures: Fixtures,
-  use: (value: Value) => Promise<void>,
-) => Promise<void>;
-
-export type TestFixtureDefinition<Fixtures, Value> =
-  | FixtureFn<Fixtures, Value>
-  | readonly [FixtureFn<Fixtures, Value>, { readonly scope?: 'test'; readonly auto?: boolean }];
-export type WorkerFixtureDefinition<Worker, Value> = readonly [
-  FixtureFn<Worker, Value>,
-  { readonly scope: 'worker'; readonly auto?: boolean },
-];
-export type FixtureDefinitions<Base, Extra, Worker = {}, ExtraWorker = {}> = {
-  readonly [K in keyof Extra]: K extends keyof Base
-    ? never
-    : TestFixtureDefinition<Base & NoInfer<Extra> & NoInfer<ExtraWorker>, Extra[K]>;
-} & {
-  // Not inferred: an `extend({ ... })` without type arguments infers its test
-  // fixtures from the definitions, as before worker fixtures; a worker
-  // fixture is declared through the second type argument.
-  readonly [K in keyof NoInfer<ExtraWorker>]: K extends keyof Base | keyof Extra
-    ? never
-    : WorkerFixtureDefinition<Worker & NoInfer<ExtraWorker>, NoInfer<ExtraWorker>[K]>;
-} & {
-  readonly [K in Extract<keyof Base, PropertyKey>]?: K extends keyof Worker
-    ? WorkerFixtureDefinition<Worker & NoInfer<ExtraWorker>, Base[K]>
-    : TestFixtureDefinition<Base & NoInfer<Extra> & NoInfer<ExtraWorker>, Base[K]>;
-};
-export type FixtureOverrides<Sees, WorkerSees, Base = Sees, Worker = WorkerSees> = {
-  readonly [K in Extract<keyof Base, PropertyKey>]?: FixtureOverride<Base, Worker, K, Sees, WorkerSees>;
-};
-export type FixtureOverride<Base, Worker, K extends keyof Base, Sees, WorkerSees> = K extends keyof Worker
-  ? FixtureFn<Sees, Base[K]> | readonly [FixtureFn<WorkerSees, Base[K]>, { readonly scope?: FixtureScope; readonly auto?: boolean }]
-  : TestFixtureDefinition<Sees, Base[K]>;
-export type TestOverrides<Overrides> = {
-  [K in keyof Overrides]-?: Overrides[K] extends readonly [unknown, { readonly scope: 'worker' }] ? never : K;
-}[keyof Overrides];
-export type OmitEach<Worker, Names extends PropertyKey> = Worker extends unknown ? Omit<Worker, Names> : never;
-export type PickEach<Worker, Names extends PropertyKey> = Worker extends unknown ? Pick<Worker, Extract<Names | 'platform', keyof Worker>> : never;
-```
-
-### Function types
-
-```ts
-export type TestFn<Fixtures = TestFixtures> = (fixtures: Fixtures) => void | Promise<void>;
-
-export type SetupFn<Fixtures = TestFixtures> = (
-  fixtures: Fixtures & SetupFixtures,
-) => void | Promise<void>;
-
-export type TestHookFn<Fixtures = TestFixtures> = (fixtures: Fixtures) => void | Promise<void>;
-
-export type SuiteHookFn = TestHookFn<WorkerFixtures>;
-
-export type SynchronousBody<Result> = Extract<Result, PromiseLike<unknown>> extends never
-  ? () => Result
-  : never;
-
-export type EachArgs<Row, Fixtures> = [Row] extends [readonly unknown[]]
-  ? [...Row, Fixtures]
-  : unknown extends Row
-    ? [...unknown[], Fixtures]
-    : [Row, Fixtures];
-
-export type EachFn<Args extends readonly unknown[]> = (...args: Args) => void | Promise<void>;
-
-export type SynchronousCondition<Condition> = Extract<Condition, PromiseLike<unknown>> extends never
-  ? Condition
-  : never;
-
-export interface TestCase {
-  readonly [testCaseBrand]: true;
-}
-```
-
-`SuiteHookFn` is deprecated: use `TestHookFn<WorkerFixtures>`.
+</Fold>
