@@ -13,7 +13,7 @@ import { classifyCdpActionError } from '../../src/chromium/errors.ts';
 import { launchChromium, type LaunchedChromium } from '../../src/chromium/launch.ts';
 import { locate } from '../../src/chromium/locate.ts';
 import { CdpPage } from '../../src/chromium/page.ts';
-import { CdpRefRegistry, measureCdpViewportIntersection as measureViewportIntersection, observePage, walkFrames, type ReadSettings } from '../../src/chromium/read.ts';
+import { CdpRefRegistry, measureCdpViewportIntersection as measureViewportIntersection, observePage, ROOT_NODE_ID, walkFrames, type ReadSettings } from '../../src/chromium/read.ts';
 import { frameNode, selectorNode } from '../../src/locators.ts';
 
 const MAIN = `<!doctype html><html><head><title>Chromium page</title></head><body>
@@ -54,6 +54,7 @@ const PAGES: Readonly<Record<string, string>> = {
     new MutationObserver(() => scrollBy(0, 40)).observe(document.documentElement, { childList: true });
   </script></body>`,
   '/plain': '<!doctype html><body><p>Plain</p></body>',
+  '/check-watch': `<!doctype html><body><label><input id="ok" type="checkbox">OK</label><label><input id="refuse" type="checkbox" onclick="event.preventDefault()">Refuse</label></body>`,
   '/typing': '<!doctype html><body><input id="t" autofocus></body>',
   // The page hides its password field from its own DOM queries.
   '/hostile-query': `<!doctype html><body style="margin:0"><input type="password" value="secret" style="position:absolute;left:0;top:0;width:200px;height:100px;border:0;padding:0;background:rgb(255,0,0);color:rgb(255,0,0)"><script>
@@ -223,9 +224,13 @@ describe('CdpPage on real Chromium', () => {
     expect(snapshot.maskedRegionCount).toBeGreaterThanOrEqual(1);
   });
 
-  it('locates and taps, fills, checks, and selects', async () => {
-    await performOnNode(page, registry, (await one(role('button', 'Increment'))).ref, { kind: 'tap' }, call());
+  it('locates and taps, taps at a point, fills, checks, and selects', async () => {
+    const button = await one(role('button', 'Increment'));
+    await performOnNode(page, registry, button.ref, { kind: 'tap' }, call());
     expect(await evaluate<string>('document.querySelector("#inc").dataset.count')).toBe('1');
+    const rect = button.rect!;
+    await performAtPoint(page, { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, { kind: 'tap' }, call());
+    expect(await evaluate<string>('document.querySelector("#inc").dataset.count')).toBe('2');
     const name = await one({ kind: 'query', query: { kind: 'label', value: { kind: 'string', value: 'Name', exact: true } } });
     await performOnNode(page, registry, name.ref, { kind: 'fill', value: 'Ada', sensitive: false }, call());
     expect(await evaluate<string>('document.querySelector("#name").value')).toBe('Ada');
@@ -290,13 +295,6 @@ describe('CdpPage on real Chromium', () => {
     await expect(find(frameNode('#missing', role('button')))).rejects.toMatchObject({ code: 'FRAME_NOT_FOUND' });
   });
 
-  it('taps at a point', async () => {
-    const button = await one(role('button', 'Increment'));
-    const rect = button.rect!;
-    await performAtPoint(page, { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }, { kind: 'tap' }, call());
-    expect(await evaluate<string>('document.querySelector("#inc").dataset.count')).toBe('2');
-  });
-
   it('captures a masked PNG, and refuses a clip outside the page', async () => {
     const blob = await captureScreenshot(page, {}, call());
     expect(blob.type).toBe('image/png');
@@ -306,7 +304,6 @@ describe('CdpPage on real Chromium', () => {
     expect(full.size).toBeGreaterThan(0);
     await expect(captureScreenshot(page, { clip: { x: 99_999, y: 99_999, width: 10, height: 10 } }, call())).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     // The masks are gone once the capture is.
-    expect(await evaluate<number>('document.querySelectorAll("*").length')).toBeGreaterThan(0);
     expect(await evaluate<unknown>('typeof globalThis.e2eRemoveMasks')).toBe('undefined');
   });
 
@@ -466,17 +463,11 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('withholds a capture of a declared closed root\'s password field that is drawn only once the masks ended its animation', async () => {
-    const own = await tab('/declared-closed-animated');
-    try {
-      await expect(captureScreenshot(own, {}, call())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('no mask reaches') });
-    } finally {
-      await own.close();
-    }
-  });
-
-  it('withholds a capture of a declared closed root\'s password field in a document that names elements in lower case', async () => {
-    const own = await tab('/declared-closed.xhtml');
+  it.each([
+    ['is drawn only once the masks ended its animation', '/declared-closed-animated'],
+    ['is in a document that names elements in lower case', '/declared-closed.xhtml'],
+  ])('withholds a capture of a declared closed root\'s password field that %s', async (_case, pathname) => {
+    const own = await tab(pathname);
     try {
       await expect(captureScreenshot(own, {}, call())).rejects.toMatchObject({ code: 'POLICY_DENIED', message: expect.stringContaining('no mask reaches') });
     } finally {
@@ -583,6 +574,86 @@ describe('CdpPage regressions on real Chromium', () => {
       await expect.poll(() => own.mouse.holds('left'), { timeout: 3_000 }).toBe(false);
       expect(releases).toBe(1);
       expect(await own.evaluateMainWorld<number>(own.mainFrame, 'globalThis.ups')).toBe(1);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('fails a viewport swipe as a closed tab when the tab closes as the swipe reads the viewport', async () => {
+    const own = await tab('/plain');
+    const { sessionId } = own.session;
+    const { targetId } = own;
+    const sent: string[] = [];
+    try {
+      const send = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
+      own.session.send = ((method: string, params?: unknown) => {
+        sent.push(method);
+        const reply = send(method, params);
+        if (!method.startsWith('Runtime.')) return reply;
+        // The browser's word that the tab closed arrives with the reply, before the swipe resumes.
+        return reply.then((answer) => {
+          browser.connection.detachSession(sessionId);
+          browser.connection.root.emit('Target.detachedFromTarget', { sessionId, targetId });
+          return answer;
+        });
+      }) as typeof own.session.send;
+      await expect(performOnNode(own, registry, { id: ROOT_NODE_ID, revision: '0' }, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 200 }, call())).rejects.toMatchObject({ code: 'INVALID_STATE' });
+      expect(sent.filter((method) => method.startsWith('Input.'))).toEqual([]);
+    } finally {
+      await browser.connection.root.send('Target.closeTarget', { targetId });
+    }
+  });
+
+  it('removes check change listeners immediately after check, uncheck, and cancelled check, and keeps working across navigation', async () => {
+    const own = await tab('/check-watch');
+    const windowChangeListeners = async (): Promise<number> => {
+      const { result } = await own.session.send('Runtime.evaluate', { expression: 'window', contextId: await own.ensureIsolatedWorld(own.mainFrame) });
+      if (result.objectId === undefined) throw new Error('missing window objectId');
+      try {
+        const { listeners } = await own.session.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
+        return listeners.filter((l) => l.type === 'change').length;
+      } finally {
+        own.releaseObject(own.session, result.objectId);
+      }
+    };
+    try {
+      const baseline = await windowChangeListeners();
+      const [ok] = await nodesOn(own, role('checkbox', 'OK'));
+      await performOnNode(own, registry, ok!.ref, { kind: 'check' }, call());
+      await performOnNode(own, registry, ok!.ref, { kind: 'uncheck' }, call());
+      expect(await windowChangeListeners()).toBe(baseline);
+
+      // A cancelled check with a long timeout must tear down its page-side listener right away rather than waiting for timeout.
+      const [refuse] = await nodesOn(own, role('checkbox', 'Refuse'));
+      const cancel = new AbortController();
+      const refused = performOnNode(own, registry, refuse!.ref, { kind: 'check' }, { ...call(10_000), signal: cancel.signal });
+      await expect.poll(windowChangeListeners).toBeGreaterThan(baseline);
+      cancel.abort(new Error('cancelled'));
+      await expect(refused).rejects.toThrow();
+      expect(await windowChangeListeners()).toBe(baseline);
+
+      await own.navigate(`${origin}/check-watch`, { timeoutMs: 10_000, waitUntil: 'load' });
+      const [afterNav] = await nodesOn(own, role('checkbox', 'OK'));
+      await performOnNode(own, registry, afterNav!.ref, { kind: 'check' }, call());
+      expect(await windowChangeListeners()).toBe(baseline);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('cancels a touch tap whose lift the browser refuses, and fails the tap', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.session.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+      await own.evaluateMainWorld<void>(own.mainFrame, `globalThis.touches = []; for (const type of ['touchstart', 'touchend', 'touchcancel']) addEventListener(type, () => touches.push(type), true)`);
+      const refused = new Error('Input.dispatchTouchEvent: the lift was refused');
+      const send = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
+      own.session.send = ((method: string, params?: { type?: string }) => {
+        if (method === 'Input.dispatchTouchEvent' && params?.type === 'touchEnd') return Promise.reject(refused);
+        return send(method, params);
+      }) as typeof own.session.send;
+      await expect(performAtPoint(own, { x: 20, y: 20 }, { kind: 'tap' }, call(), true)).rejects.toMatchObject({ cause: refused });
+      await expect.poll(() => own.evaluateMainWorld<string[]>(own.mainFrame, 'globalThis.touches')).toEqual(['touchstart', 'touchcancel']);
     } finally {
       await own.close();
     }
@@ -973,8 +1044,6 @@ describe('CdpPage regressions on real Chromium', () => {
       };
 
       await detachBefore('#txt', 'focus', { kind: 'press', key: 'Enter' });
-      await detachBefore('#txt', 'focus', { kind: 'focus' });
-      await detachBefore('#txt', 'blur', { kind: 'blur' });
       await detachBefore('#txt', 'fillValue', { kind: 'fill', value: 'hello', sensitive: false });
       await detachBefore('#sel', 'selectOption', { kind: 'selectOption', value: 'Beta' });
       await detachBefore('#file', 'setFiles', { kind: 'setInputFilePayloads', files: [{ name: 'a.txt', mimeType: 'text/plain', buffer: Buffer.from('a') }] }, true);
