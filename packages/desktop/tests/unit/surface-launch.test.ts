@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { alive, failure, fakeDriver, runningCopy, slowly, snapshotAnswer, spawnApp, standIn } from '../helpers/fake-driver.ts';
@@ -13,7 +14,180 @@ describe('DesktopSurface: launching', () => {
 
   it("passes the target's launch arguments after its own, an object spelled as user defaults", async () => {
     const { fake } = await launched({}, { launchArguments: { AppleLanguages: ['fr'], e2e: true } });
-    expect(last<{ arguments: string[] }>(fake, 'launch')?.arguments).toEqual(['-ApplePersistenceIgnoreState', 'YES', '-AppleLanguages', '(fr)', '-e2e', 'YES']);
+    expect(last<{ arguments: string[]; openFiles?: string[] }>(fake, 'launch')?.arguments).toEqual(['-ApplePersistenceIgnoreState', 'YES', '-AppleLanguages', '(fr)', '-e2e', 'YES']);
+    expect(last<{ openFiles?: string[] }>(fake, 'launch')).not.toHaveProperty('openFiles');
+  });
+
+  it('resolves app.openFiles relative to projectRoot and passes them separately from launch arguments', async () => {
+    const directory = scratchDir();
+    const relative = path.join(directory, 'fixtures', 'test.png');
+    const absolute = path.join(directory, 'doc.pdf');
+    mkdirSync(path.dirname(relative), { recursive: true });
+    writeFileSync(relative, 'png');
+    writeFileSync(absolute, 'pdf');
+    const { fake } = await launched({}, { projectRoot: directory, app: { bundleId: 'com.apple.Preview', launchArguments: ['--flag'], openFiles: ['fixtures/test.png', absolute] }, observe: false });
+    const launch = last<{ arguments: string[]; openFiles?: string[] }>(fake, 'launch');
+    expect(launch?.arguments).toEqual(['-ApplePersistenceIgnoreState', 'YES', '--flag']);
+    expect(launch?.openFiles).toEqual([realpathSync(relative), realpathSync(absolute)]);
+  });
+
+  it('fails before launching when an app.openFiles entry does not exist, and reports it in doctor', async () => {
+    const directory = scratchDir();
+    const present = path.join(directory, 'present.png');
+    writeFileSync(present, 'png');
+    const { surface, fake } = await startedSurface({}, { projectRoot: directory, app: { bundleId: 'com.apple.Preview', openFiles: ['missing.png'] } });
+    await expect(surface.openApp(operation(), true)).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringContaining(`${path.join(directory, 'missing.png')} does not exist`),
+    });
+    expect(fake.of('launch')).toEqual([]);
+    const failed = await surface.doctor({ projectRoot: directory, app: { declared: { bundleId: 'com.apple.Preview', openFiles: ['missing.png'] } }, signal });
+    expect(failed).toContainEqual({ id: 'open-files', status: 'fail', message: expect.stringContaining('missing.png') });
+    const passed = await surface.doctor({ projectRoot: directory, app: { declared: { bundleId: 'com.apple.Preview', openFiles: ['present.png'] } }, signal });
+    expect(passed).toContainEqual({ id: 'open-files', status: 'pass', message: '1 file to open on launch' });
+  });
+
+  it('preserves symlink parent traversal when resolving app.openFiles on POSIX for launch and doctor', async () => {
+    if (process.platform === 'win32') return;
+    const directory = scratchDir();
+    const releaseCurrent = path.join(directory, 'assets', 'release', 'current');
+    const doc = path.join(directory, 'assets', 'release', 'document.txt');
+    const linkDir = path.join(directory, 'fixtures');
+    const link = path.join(linkDir, 'current');
+    mkdirSync(releaseCurrent, { recursive: true });
+    mkdirSync(linkDir, { recursive: true });
+    writeFileSync(doc, 'hello');
+    symlinkSync(releaseCurrent, link, 'dir');
+
+    const relativeEntry = 'fixtures/current/../document.txt';
+    const absoluteEntry = `${link}${path.sep}..${path.sep}document.txt`;
+    const { surface, fake } = await launched(
+      {},
+      { projectRoot: directory, app: { bundleId: 'com.apple.TextEdit', openFiles: [relativeEntry, absoluteEntry] }, observe: false },
+    );
+    expect(last<{ openFiles?: string[] }>(fake, 'launch')?.openFiles).toEqual([realpathSync(doc), realpathSync(doc)]);
+    const checked = await surface.doctor({ projectRoot: directory, app: { declared: { bundleId: 'com.apple.TextEdit', openFiles: [relativeEntry, absoluteEntry] } }, signal });
+    expect(checked).toContainEqual({ id: 'open-files', status: 'pass', message: '2 files to open on launch' });
+  });
+
+  it('resolves app.openFiles through a linked directory across platforms', async () => {
+    const directory = scratchDir();
+    const targetDir = path.join(directory, 'assets', 'release');
+    const doc = path.join(targetDir, 'document.txt');
+    const linkDir = path.join(directory, 'fixtures');
+    const link = path.join(linkDir, 'current');
+    mkdirSync(targetDir, { recursive: true });
+    mkdirSync(linkDir, { recursive: true });
+    writeFileSync(doc, 'hello');
+    symlinkSync(targetDir, link, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const entry = path.join('fixtures', 'current', 'document.txt');
+    const { surface, fake } = await launched(
+      {},
+      { projectRoot: directory, app: { bundleId: 'com.apple.TextEdit', openFiles: [entry] }, observe: false },
+    );
+    expect(last<{ openFiles?: string[] }>(fake, 'launch')?.openFiles).toEqual([realpathSync(doc)]);
+    const checked = await surface.doctor({ projectRoot: directory, app: { declared: { bundleId: 'com.apple.TextEdit', openFiles: [entry] } }, signal });
+    expect(checked).toContainEqual({ id: 'open-files', status: 'pass', message: '1 file to open on launch' });
+  });
+
+  it('fails before launching and in doctor when an app.openFiles entry is unreadable or in an inaccessible directory', async () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const directory = scratchDir();
+    const blocked = path.join(directory, 'blocked.txt');
+    const lockedDir = path.join(directory, 'locked');
+    const hidden = path.join(lockedDir, 'doc.txt');
+    mkdirSync(lockedDir, { recursive: true });
+    writeFileSync(blocked, 'secret');
+    writeFileSync(hidden, 'hidden');
+    chmodSync(blocked, 0o000);
+    chmodSync(lockedDir, 0o000);
+    try {
+      const { surface, fake } = await startedSurface({}, { projectRoot: directory, app: { bundleId: 'com.apple.TextEdit', openFiles: ['blocked.txt'] } });
+      await expect(surface.openApp(operation(), true)).rejects.toMatchObject({
+        code: 'ENGINE_FAILURE',
+        message: expect.stringMatching(/blocked\.txt cannot be accessed/),
+      });
+      expect(fake.of('launch')).toEqual([]);
+
+      const doctorBlocked = await surface.doctor({ projectRoot: directory, app: { declared: { bundleId: 'com.apple.TextEdit', openFiles: ['blocked.txt'] } }, signal });
+      expect(doctorBlocked).toContainEqual({ id: 'open-files', status: 'fail', message: expect.stringMatching(/blocked\.txt cannot be accessed/) });
+
+      const doctorLocked = await surface.doctor({ projectRoot: directory, app: { declared: { bundleId: 'com.apple.TextEdit', openFiles: ['locked/doc.txt'] } }, signal });
+      expect(doctorLocked).toContainEqual({ id: 'open-files', status: 'fail', message: expect.stringMatching(/doc\.txt cannot be accessed/) });
+      expect(doctorLocked.find((check) => check.id === 'open-files')?.message).not.toContain('does not exist');
+    } finally {
+      chmodSync(blocked, 0o600);
+      chmodSync(lockedDir, 0o700);
+    }
+  });
+
+  it('rejects special files such as a FIFO without blocking before launch and in doctor', async () => {
+    if (process.platform === 'win32') return;
+    const directory = scratchDir();
+    const fifo = path.join(directory, 'pipe.txt');
+    execFileSync('mkfifo', [fifo]);
+    const { surface, fake } = await startedSurface({}, { projectRoot: directory, app: { bundleId: 'com.apple.TextEdit', openFiles: ['pipe.txt'] } });
+    await expect(surface.openApp({ ...operation(), timeoutMs: 1_000 }, true)).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringMatching(/pipe\.txt is not a regular file or directory/),
+    });
+    expect(fake.of('launch')).toEqual([]);
+    const checked = await surface.doctor({ projectRoot: directory, app: { declared: { bundleId: 'com.apple.TextEdit', openFiles: ['pipe.txt'] } }, signal });
+    expect(checked).toContainEqual({ id: 'open-files', status: 'fail', message: expect.stringMatching(/pipe\.txt is not a regular file or directory/) });
+  });
+
+  it('bounds app.openFiles resolution by the operation budget and releases the launch queue on cancellation', async () => {
+    const releases: (() => void)[] = [];
+    const stalled = () =>
+      new Promise<string>((resolve) => {
+        releases.push(() => resolve('/tmp/late.txt'));
+      });
+    const { surface, fake } = await startedSurface(
+      {},
+      { app: { bundleId: 'com.apple.TextEdit', openFiles: ['slow.txt'] }, resolveFile: stalled },
+    );
+    try {
+      const started = Date.now();
+      await expect(surface.openApp({ ...operation(), timeoutMs: 80 }, true)).rejects.toMatchObject({ code: 'OPERATION_TIMEOUT' });
+      expect(Date.now() - started).toBeLessThan(500);
+      expect(fake.of('launch')).toEqual([]);
+
+      const controller = new AbortController();
+      const pendingOpen = surface.openApp({ ...operation(), signal: controller.signal, timeoutMs: 5_000 }, true);
+      setTimeout(() => controller.abort(), 50);
+      await expect(pendingOpen).rejects.toMatchObject({ code: 'CANCELLED' });
+      // Cancelling must release the lifecycle queue immediately instead of blocking subsequent close().
+      const closeStarted = Date.now();
+      await surface.close(signal, 1_000);
+      expect(Date.now() - closeStarted).toBeLessThan(500);
+      expect(fake.of('launch')).toEqual([]);
+
+      // Doctor must also return promptly when its signal aborts during an in-flight lookup.
+      const doctorAbort = new AbortController();
+      const doctorStarted = Date.now();
+      setTimeout(() => doctorAbort.abort(), 50);
+      const doctorChecks = await surface.doctor({ projectRoot: process.cwd(), app: { declared: { bundleId: 'com.apple.TextEdit', openFiles: ['slow.txt'] } }, signal: doctorAbort.signal });
+      expect(Date.now() - doctorStarted).toBeLessThan(500);
+      expect(doctorChecks.find((check) => check.id === 'open-files')).toBeUndefined();
+    } finally {
+      for (const release of releases) release();
+    }
+  });
+
+  it('resolves relative app.openFiles inside a POSIX projectRoot ending with a literal backslash', async () => {
+    if (process.platform === 'win32') return;
+    const parent = scratchDir();
+    const projectDir = path.join(parent, 'trailing\\');
+    const inside = path.join(projectDir, 'doc.txt');
+    const sibling = path.join(parent, 'trailing\\doc.txt');
+    mkdirSync(projectDir, { recursive: true });
+    writeFileSync(inside, 'inside');
+    writeFileSync(sibling, 'sibling');
+    const { surface, fake } = await launched({}, { projectRoot: projectDir, app: { bundleId: 'com.apple.TextEdit', openFiles: ['doc.txt'] }, observe: false });
+    expect(last<{ openFiles?: string[] }>(fake, 'launch')?.openFiles).toEqual([realpathSync(inside)]);
+    const checked = await surface.doctor({ projectRoot: projectDir, app: { declared: { bundleId: 'com.apple.TextEdit', openFiles: ['doc.txt'] } }, signal });
+    expect(checked).toContainEqual({ id: 'open-files', status: 'pass', message: '1 file to open on launch' });
   });
 
   it('launches the app by id in the background, and reads only the windows of the process it launched', async () => {
@@ -283,6 +457,32 @@ describe('DesktopSurface: launching', () => {
       message: expect.stringMatching(new RegExp(`looks for it again; a copy of it was already running \\(process ${running}\\).*quit the running copy first, or drive it with desktop\\(\\{ attach: true \\}\\): otherwise the engine drives only a copy it launched$`)),
     });
   });
+
+  it('tells a target with openFiles to drop them in unclaimed and early-exit hand-off diagnostics', async () => {
+    const directory = scratchDir();
+    const file = path.join(directory, 'sample.txt');
+    writeFileSync(file, 'hello');
+    const running = standIn();
+
+    const { surface: unclaimed } = await startedSurface(
+      { launch: [failure('TIMEOUT', 'delivered_unverified', "TextEdit.app was opened, but no new process carries this launch's token", { kind: 'unclaimed', running_before: [running] })] },
+      { projectRoot: directory, app: { bundleId: 'com.apple.TextEdit', openFiles: ['sample.txt'] } },
+    );
+    await expect(unclaimed.openApp(operation(), true)).rejects.toMatchObject({
+      code: 'ACTION_MAY_HAVE_COMMITTED',
+      message: expect.stringMatching(/remove the target's openFiles.*drive it with desktop\(\{ attach: true \}\)/),
+    });
+
+    await expect(
+      launched(
+        { launch: [spawnApp({ exits: true, runningBefore: [running] })], listWindows: [ok([])] },
+        { projectRoot: directory, app: { bundleId: 'com.apple.TextEdit', openFiles: ['sample.txt'] }, observe: false },
+      ),
+    ).rejects.toMatchObject({
+      code: 'ENGINE_FAILURE',
+      message: expect.stringMatching(/remove the target's openFiles.*drive it with desktop\(\{ attach: true \}\)/),
+    });
+  });
 });
 
 describe('DesktopSurface: attaching to a running copy', () => {
@@ -341,6 +541,22 @@ describe('DesktopSurface: attaching to a running copy', () => {
     await expect(surface.observe(operation(), undefined)).rejects.toMatchObject({ code: 'INVALID_STATE' });
     expect(fake.of('snapshot')).toEqual([]);
     expect(alive(fake.pid)).toBe(true);
+  });
+
+  it("refuses a running copy when the target declares openFiles, and launches fresh with them when none runs", async () => {
+    const directory = scratchDir();
+    const file = path.join(directory, 'sample.png');
+    writeFileSync(file, 'png');
+    const { surface, fake } = await startedSurface({ runningCopies: [runningCopy()] }, { ...attach, projectRoot: directory, app: { bundleId: 'com.apple.Preview', openFiles: ['sample.png'] } });
+    await expect(surface.openApp(operation(), true)).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(/does not open the target's openFiles in a running copy/) });
+    expect(fake.of('launch')).toEqual([]);
+    expect(alive(fake.pid)).toBe(true);
+
+    const { fake: fresh } = await launched({}, { ...attach, projectRoot: directory, app: { bundleId: 'com.apple.Preview', openFiles: ['sample.png'] }, observe: false });
+    expect(last<{ openFiles?: string[] }>(fresh, 'launch')?.openFiles).toEqual([realpathSync(file)]);
+
+    const { fake: emptyAttached } = await launched({ runningCopies: [runningCopy()] }, { ...attach, app: { bundleId: 'com.apple.Preview', openFiles: [] }, observe: false });
+    expect(emptyAttached.of('launch')).toEqual([]);
   });
 
   it('never quits an attached copy on app.close(), and lets it go when the app opens again', async () => {

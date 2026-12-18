@@ -9,6 +9,7 @@ use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication, NSWorks
 use objc2_foundation::{NSDictionary, NSString, NSURL};
 use serde::Serialize;
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread::sleep;
@@ -35,6 +36,8 @@ pub struct LaunchRequest {
     /// A bundle id or an app name, looked up among the installed apps.
     pub bundle_id: Option<String>,
     pub arguments: Vec<String>,
+    /// Local file paths to open as LaunchServices documents on launch.
+    pub open_files: Vec<String>,
     /// The whole environment `open` runs with, which the app inherits.
     pub environment: Vec<(String, String)>,
     /// Marks the process the launch starts.
@@ -213,31 +216,86 @@ fn hidden_by(signature: &str) -> bool {
     })
 }
 
+/// Validates `open_files`, canonicalizes each path on disk, and checks read access: an absolute POSIX path starting
+/// with `/` ensures `/usr/bin/open` treats each entry as a local file rather than a flag or URL, and grants sandboxed
+/// apps a security-scoped extension for the real path.
+fn validate_open_files(open_files: &[String]) -> Outcome<Vec<String>> {
+    let mut validated = Vec::with_capacity(open_files.len());
+    for (index, file) in open_files.iter().enumerate() {
+        if file.is_empty() || file.trim().is_empty() {
+            return Err(Failure::refused(codes::INVALID_ARGS, format!("open_files item {index} must be a non-empty file path")));
+        }
+        if file.contains('\0') {
+            return Err(Failure::refused(codes::INVALID_ARGS, format!("open_files item {index} holds a NUL character")));
+        }
+        let resolved = std::fs::canonicalize(Path::new(file)).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                Failure::refused(codes::INVALID_ARGS, format!("open_files path \"{file}\" does not exist"))
+            } else {
+                Failure::refused(codes::INVALID_ARGS, format!("open_files path \"{file}\" cannot be accessed: {error}"))
+            }
+        })?;
+        // `O_NONBLOCK` prevents blocking indefinitely on a FIFO before checking the opened descriptor's type.
+        let opened = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&resolved)
+            .map_err(|error| Failure::refused(codes::INVALID_ARGS, format!("open_files path \"{file}\" cannot be accessed: {error}")))?;
+        let metadata =
+            opened.metadata().map_err(|error| Failure::refused(codes::INVALID_ARGS, format!("open_files path \"{file}\" cannot be accessed: {error}")))?;
+        if !metadata.is_file() && !metadata.is_dir() {
+            return Err(Failure::refused(codes::INVALID_ARGS, format!("open_files path \"{file}\" is not a regular file or directory")));
+        }
+        validated.push(resolved.to_string_lossy().into_owned());
+    }
+    Ok(validated)
+}
+
+/// Builds the arguments for `/usr/bin/open`: opens `open_files` as LaunchServices documents with `-a <bundle>` when
+/// present so sandboxed apps receive file access, and passes raw CLI `arguments` after `--args`.
+fn open_command_args(bundle: &str, open_files: &[String], arguments: &[String], token: &str, activate: bool, hide_env: bool) -> Vec<String> {
+    let mut args = vec!["-n".to_owned()];
+    if !activate {
+        args.push("-g".to_owned());
+    }
+    args.push("--env".to_owned());
+    args.push(token_marker(token));
+    if open_files.is_empty() {
+        args.push(bundle.to_owned());
+    } else {
+        args.push("-a".to_owned());
+        args.push(bundle.to_owned());
+        args.extend(open_files.iter().cloned());
+    }
+    args.push("--args".to_owned());
+    args.extend(arguments.iter().cloned());
+    if hide_env {
+        args.push(token_argument(token));
+    }
+    args
+}
+
 /// Starts a new instance of the app with `open -n`, run with exactly the
 /// environment given (LaunchServices hands the app the environment of the
 /// process that asks), and finds the process it started: the new copy whose
-/// environment carries the launch token. An app whose environment macOS
-/// hides also gets the token as its last argument
-/// (`-E2EDesktopLaunch=<token>`, which AppKit ignores), which stays readable. A copy
-/// with neither is never taken: it may be one the user opened meanwhile.
+/// environment carries the launch token. Document paths in `open_files` pass
+/// before `--args` with `-a <bundle>` so LaunchServices grants sandboxed apps
+/// security-scoped file access. An app whose environment macOS hides also gets
+/// the token as its last argument (`-E2EDesktopLaunch=<token>`, which AppKit
+/// ignores), which stays readable. A copy with neither is never taken: it may
+/// be one the user opened meanwhile.
 pub fn launch(request: LaunchRequest) -> Outcome<Launched> {
     let started = request.asked;
     let run = crate::input::TypingRun::start(request.input_id);
+    let open_files = validate_open_files(&request.open_files)?;
     let (bundle, bundle_id) = resolve(request.path.as_deref(), request.bundle_id.as_deref())?;
     let before = running_copies(&bundle_id);
     let token = request.token.clone();
 
+    let hide_env = hides_environment(&bundle);
     let mut command = Command::new("/usr/bin/open");
     command.env_clear().envs(request.environment.iter().map(|(name, value)| (name.as_str(), value.as_str())));
-    command.arg("-n");
-    if !request.activate {
-        command.arg("-g");
-    }
-    command.arg("--env").arg(token_marker(&token));
-    command.arg(&bundle).arg("--args").args(&request.arguments);
-    if hides_environment(&bundle) {
-        command.arg(token_argument(&token));
-    }
+    command.args(open_command_args(&bundle, &open_files, &request.arguments, &token, request.activate, hide_env));
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     // The lookup and `codesign` above can take a while: an app the caller gave up on is never started.
     if run.cancelled() || started.elapsed() >= request.timeout {
@@ -414,7 +472,8 @@ fn launched(pid: i32, bundle: &str, bundle_id: &str, running_before: Vec<i32>) -
 
 #[cfg(test)]
 mod tests {
-    use super::{Launched, hidden_by, token_argument, unclaimed};
+    use super::{Launched, hidden_by, open_command_args, token_argument, unclaimed, validate_open_files};
+    use crate::failure::codes;
 
     #[test]
     fn names_the_copies_that_ran_before_the_launch() {
@@ -444,5 +503,87 @@ mod tests {
         ));
         assert!(hidden_by("CodeDirectory v=20400 size=1 flags=0x800(restrict) hashes=1\n"));
         assert!(!hidden_by("CodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1\nAuthority=Developer ID Application: Slack Technologies\n"));
+    }
+
+    #[test]
+    fn builds_open_args_without_open_files() {
+        let args = open_command_args("/System/Applications/Preview.app", &[], &["-ApplePersistenceIgnoreState".into(), "YES".into()], "tok-1", false, true);
+        assert_eq!(
+            args,
+            vec![
+                "-n",
+                "-g",
+                "--env",
+                "E2E_DESKTOP_LAUNCH=tok-1",
+                "/System/Applications/Preview.app",
+                "--args",
+                "-ApplePersistenceIgnoreState",
+                "YES",
+                "-E2EDesktopLaunch=tok-1",
+            ]
+        );
+    }
+
+    #[test]
+    fn passes_open_files_through_launchservices_before_args() {
+        let files = vec!["/private/tmp/a.png".to_owned(), "/private/tmp/b.pdf".to_owned()];
+        let args = open_command_args("/System/Applications/Preview.app", &files, &["-ApplePersistenceIgnoreState".into(), "YES".into()], "tok-2", true, false);
+        assert_eq!(
+            args,
+            vec![
+                "-n",
+                "--env",
+                "E2E_DESKTOP_LAUNCH=tok-2",
+                "-a",
+                "/System/Applications/Preview.app",
+                "/private/tmp/a.png",
+                "/private/tmp/b.pdf",
+                "--args",
+                "-ApplePersistenceIgnoreState",
+                "YES",
+            ]
+        );
+    }
+
+    #[test]
+    fn validates_and_canonicalizes_open_files() {
+        assert_eq!(validate_open_files(&[]).unwrap(), Vec::<String>::new());
+        for bad in ["", "   ", "/tmp/bad\0file", "/definitely/does/not/exist/eng-1859.png"] {
+            let error = validate_open_files(&[bad.to_owned()]).expect_err(bad);
+            assert_eq!(error.code, codes::INVALID_ARGS);
+        }
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let resolved = validate_open_files(&[manifest.to_string_lossy().into_owned()]).unwrap();
+        assert_eq!(resolved, vec![std::fs::canonicalize(&manifest).unwrap().to_string_lossy().into_owned()]);
+        // Readable directories (such as macOS document packages or folders) are accepted.
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        assert!(validate_open_files(&[dir.to_string_lossy().into_owned()]).is_ok());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let scratch = std::env::temp_dir().join(format!("e2e-open-files-unreadable-{}", std::process::id()));
+            std::fs::write(&scratch, b"blocked").unwrap();
+            std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let result = validate_open_files(&[scratch.to_string_lossy().into_owned()]);
+            let _ = std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o600));
+            let _ = std::fs::remove_file(&scratch);
+            if unsafe { libc::geteuid() } != 0 {
+                let error = result.expect_err("unreadable file should be refused");
+                assert_eq!(error.code, codes::INVALID_ARGS);
+                assert!(error.message.contains("cannot be accessed"), "unexpected message: {}", error.message);
+            }
+
+            // A FIFO with no writer must be rejected immediately rather than blocking on open.
+            let fifo = std::env::temp_dir().join(format!("e2e-open-files-fifo-{}", std::process::id()));
+            let _ = std::fs::remove_file(&fifo);
+            let c_fifo = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+            let fifo_result = validate_open_files(&[fifo.to_string_lossy().into_owned()]);
+            let _ = std::fs::remove_file(&fifo);
+            let error = fifo_result.expect_err("FIFO should be refused");
+            assert_eq!(error.code, codes::INVALID_ARGS);
+            assert!(error.message.contains("not a regular file or directory"), "unexpected message: {}", error.message);
+        }
     }
 }
