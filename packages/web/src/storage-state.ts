@@ -80,12 +80,31 @@ const PLAYWRIGHT_TYPED_ARRAY_BPE = new Map<string, number>([
   ['f64', 8], ['bi64', 8], ['bui64', 8],
 ]);
 
-/** Matches canonical Base64 strings so invalid characters fail closed like Chromium's `atob()`. */
-const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+/** Whether `encoded` is a valid canonical Base64 string, checked iteratively so multi-megabyte buffers never overflow the regex stack. */
+function isValidBase64(encoded: string): boolean {
+  const len = encoded.length;
+  if (len === 0) return true;
+  if (len % 4 !== 0) return false;
+  let dataEnd = len;
+  if (encoded.charCodeAt(len - 1) === 61 /* '=' */) {
+    dataEnd -= 1;
+    if (encoded.charCodeAt(len - 2) === 61 /* '=' */) dataEnd -= 1;
+  }
+  for (let i = 0; i < dataEnd; i += 1) {
+    const code = encoded.charCodeAt(i);
+    const ok = (code >= 65 && code <= 90) // A-Z
+      || (code >= 97 && code <= 122) // a-z
+      || (code >= 48 && code <= 57) // 0-9
+      || code === 43 // +
+      || code === 47; // /
+    if (!ok) return false;
+  }
+  return true;
+}
 
 /** Decodes a canonical Base64 string or rejects with `SESSION_INVALID` without echoing snapshot contents. */
 function decodeBase64(encoded: string): Buffer {
-  if (!BASE64_PATTERN.test(encoded)) {
+  if (!isValidBase64(encoded)) {
     throw new ConfigurationError('SESSION_INVALID', 'malformed IndexedDB binary payload');
   }
   return Buffer.from(encoded, 'base64');
@@ -93,13 +112,31 @@ function decodeBase64(encoded: string): Buffer {
 
 /** Translates Chromium's extended IndexedDB tags (sliced/shared views, sparse holes, invalid dates) into Playwright v1 wire records. */
 function normalizeEncodedForPlaywright(root: unknown): unknown {
-  const buffers = new Map<number, string>();
+  const buffers = new Map<number, { readonly b: string; readonly bytes: Buffer }>();
   const views = new Map<number, { readonly k: string; readonly b: string }>();
+  const resolveBackingBuffer = (bufNode: unknown): Buffer => {
+    if (!isRecord(bufNode)) {
+      throw new ConfigurationError('SESSION_INVALID', 'malformed IndexedDB typed array buffer reference');
+    }
+    if (typeof bufNode.ref === 'number') {
+      const cached = buffers.get(bufNode.ref);
+      if (cached === undefined) {
+        throw new ConfigurationError('SESSION_INVALID', 'malformed IndexedDB typed array buffer reference');
+      }
+      return cached.bytes;
+    }
+    if (isRecord(bufNode.ab) && typeof bufNode.ab.b === 'string') {
+      const bytes = decodeBase64(bufNode.ab.b);
+      if (typeof bufNode.id === 'number') buffers.set(bufNode.id, { b: bufNode.ab.b, bytes });
+      return bytes;
+    }
+    throw new ConfigurationError('SESSION_INVALID', 'malformed IndexedDB typed array buffer reference');
+  };
   const rewrite = (node: unknown): unknown => {
     if (!isRecord(node)) return node;
     if (typeof node.ref === 'number') {
       const ab = buffers.get(node.ref);
-      if (ab !== undefined) return { ab: { b: ab } };
+      if (ab !== undefined) return { ab: { b: ab.b } };
       const view = views.get(node.ref);
       if (view !== undefined) return { ta: view };
       return node;
@@ -107,8 +144,8 @@ function normalizeEncodedForPlaywright(root: unknown): unknown {
     if (node.v === 'hole') return { v: 'undefined' };
     if (node.d === null) return { d: 'Invalid Date' };
     if (isRecord(node.ab) && typeof node.ab.b === 'string') {
-      decodeBase64(node.ab.b);
-      if (typeof node.id === 'number') buffers.set(node.id, node.ab.b);
+      const bytes = decodeBase64(node.ab.b);
+      if (typeof node.id === 'number') buffers.set(node.id, { b: node.ab.b, bytes });
       return { ab: { b: node.ab.b } };
     }
     if (isRecord(node.ta) && typeof node.ta.k === 'string') {
@@ -117,11 +154,7 @@ function normalizeEncodedForPlaywright(root: unknown): unknown {
         throw new ConfigurationError('SESSION_INVALID', 'IndexedDB DataView and Float16Array values cannot be restored into Firefox or WebKit');
       }
       if (node.ta.buf !== undefined) {
-        const resolved = rewrite(node.ta.buf);
-        if (!isRecord(resolved) || !isRecord(resolved.ab) || typeof resolved.ab.b !== 'string') {
-          throw new ConfigurationError('SESSION_INVALID', 'malformed IndexedDB typed array buffer reference');
-        }
-        const full = decodeBase64(resolved.ab.b);
+        const full = resolveBackingBuffer(node.ta.buf);
         const offset = node.ta.o === undefined ? 0 : node.ta.o;
         const length = node.ta.l === undefined ? full.byteLength - (typeof offset === 'number' ? offset : 0) : node.ta.l;
         if (

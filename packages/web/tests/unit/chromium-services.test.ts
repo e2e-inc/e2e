@@ -1060,6 +1060,8 @@ describe('direct Chromium services', () => {
     const validBuf = { ab: { b: Buffer.from([1, 2, 3, 4]).toString('base64') } };
     const cases = {
       badRef: makeSnapshot({ ta: { k: 'ui8', buf: { ref: 999 }, o: 0, l: 2 } }),
+      badRefWithInline: makeSnapshot({ ta: { k: 'ui8', buf: { ref: 999, ab: validBuf.ab }, o: 0, l: 2 } }),
+      badBackingBase64: makeSnapshot({ ta: { k: 'ui8', buf: { ab: { b: '!' } } } }),
       badAlign: makeSnapshot({ ta: { k: 'ui16', buf: { ab: { b: Buffer.from([1, 2, 3]).toString('base64') } }, o: 0, l: 3 } }),
       badBounds: makeSnapshot({ ta: { k: 'ui8', buf: validBuf, o: 2, l: 4 } }),
       nullOffsets: makeSnapshot({ ta: { k: 'ui8', buf: validBuf, o: null, l: null } }),
@@ -1081,6 +1083,11 @@ describe('direct Chromium services', () => {
       expect((err as Error).message).not.toContain('secret-kind-token');
       expect(setStorageState).not.toHaveBeenCalled();
     }
+    // Large valid Base64 payloads (8 MiB) must validate without exhausting the regex stack.
+    const largeSnapshot = makeSnapshot({ ab: { b: Buffer.alloc(8 * 1024 * 1024).toString('base64') } });
+    const forwardLarge = vi.fn(async () => undefined);
+    await expect(restoreStorage({ setStorageState: forwardLarge } as never, largeSnapshot)).resolves.toBeUndefined();
+    expect(forwardLarge).toHaveBeenCalledTimes(1);
   });
 
   it('excludes a third-party frame when it is the only live frame for its origin', async () => {
