@@ -152,20 +152,36 @@ describe('@e2e-dev/core context opening', { timeout: 30_000 }, () => {
     expect(fake.stats()).toMatchObject({ closes: 2, disposes: 1 });
   });
 
-  it.each(['onEvent', 'process'])('warns via %s and finishes disposal when temporary artifacts cannot be removed', async (channel) => {
+  it.each([
+    { channel: 'onEvent', engineFails: false },
+    { channel: 'process', engineFails: false },
+    { channel: 'onEvent', engineFails: true },
+  ])('warns via $channel when removal fails and preserves the disposal result (engineFails=$engineFails)', async ({ channel, engineFails }) => {
     const onEvent = vi.fn();
-    const context = await host(createFakeEngine().engine, { app: FAKE_APP, onEvent: channel === 'onEvent' ? onEvent : undefined });
+    const fake = createFakeEngine({
+      onDispose: () => { if (engineFails) throw new Error('runtime cleanup failed'); },
+    });
+    const context = await host(fake.engine, { app: FAKE_APP, onEvent: channel === 'onEvent' ? onEvent : undefined });
     const warning = vi.spyOn(process, 'emitWarning').mockImplementation(() => {});
     const remove = vi.spyOn(fs, 'rm').mockRejectedValueOnce(new Error('EPERM'));
     syncBuiltinESMExports();
     try {
-      await context.dispose();
+      if (engineFails) {
+        await expect(context.dispose()).rejects.toMatchObject({
+          name: 'AggregateError',
+          errors: [{ message: expect.stringContaining('runtime cleanup failed') }],
+        });
+      } else {
+        await context.dispose();
+      }
       const directory = String(remove.mock.calls[0]![0]);
       if (channel === 'onEvent') {
         expect(onEvent).toHaveBeenCalledWith({ type: 'notice', message: expect.stringContaining(directory) });
+        expect(onEvent).toHaveBeenCalledWith({ type: 'notice', message: expect.stringContaining('EPERM') });
         expect(warning).not.toHaveBeenCalled();
       } else {
         expect(warning).toHaveBeenCalledWith(expect.stringContaining(directory));
+        expect(warning).toHaveBeenCalledWith(expect.stringContaining('EPERM'));
       }
     } finally {
       const directory = remove.mock.calls[0]?.[0];

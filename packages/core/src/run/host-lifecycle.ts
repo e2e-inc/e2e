@@ -3,7 +3,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { classifyError, E2EError, serializeError, type SerializedError } from '../internal/errors.ts';
+import { classifyError, E2EError, errorMessage, serializeError, type SerializedError } from '../internal/errors.ts';
 import { processSecrets } from './secrecy.ts';
 
 /** One failure closing found, as an `AggregateError` of them is thrown from. */
@@ -28,8 +28,8 @@ export async function hostOutput(given: string | undefined, warn: (message: stri
       if (given !== undefined) return;
       try {
         await rm(dir, { recursive: true, force: true, maxRetries: 3 });
-      } catch {
-        warn(processSecrets.redact(`Could not remove temporary artifacts directory "${dir}"`));
+      } catch (cause) {
+        warn(processSecrets.redact(`Could not remove temporary artifacts directory "${dir}" (${errorMessage(cause)})`));
       }
     },
   };
