@@ -613,17 +613,43 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   /** True for an element innerText reads nothing under: not displayed, in skipped content, or folded into a closed `<details>`. */
   const isUnrendered = (el: Element): boolean => isUndisplayed(el) || isSkippedContent(el) || isInClosedDetails(el);
 
+  /** Rendered text as a person sees it: innerText, aria-hidden glyphs included. */
+  const textOf = (el: Element): string => {
+    if (el instanceof HTMLElement) return el.innerText;
+    return el.textContent ?? '';
+  };
+
+  /** Text in the case its `text-transform` draws it in, by the rules of the language set on it or above it. */
+  const casedText = (data: string, transform: string, parent: Element): string => {
+    if (transform !== 'uppercase' && transform !== 'lowercase' && transform !== 'capitalize') return data;
+    let lang: string | undefined;
+    for (let at: Element | null = parent; at !== null && lang === undefined; at = flatParentOf(at)) lang = at.getAttribute('lang') ?? undefined;
+    const upper = (text: string): string => {
+      try {
+        return text.toLocaleUpperCase(lang);
+      } catch {
+        return text.toUpperCase();
+      }
+    };
+    if (transform === 'uppercase') return upper(data);
+    if (transform === 'capitalize') return data.replace(/(^|[^\p{L}\p{N}'])(\p{L})/gu, (_all, before: string, letter: string) => before + upper(letter));
+    try {
+      return data.toLocaleLowerCase(lang);
+    } catch {
+      return data.toLowerCase();
+    }
+  };
+
   /**
-   * Rendered text as a person sees it: innerText, aria-hidden glyphs included.
+   * The text a locator reads: `textOf`, with what an open shadow root renders.
    * innerText stops at a shadow root, so a rendered element that holds an open
    * one is read child by child, its light tree and then the root as
    * Playwright's text matching orders them, each element with no root below
    * it still by its innerText and nothing innerText leaves out. A closed root
    * stays unread, as Playwright leaves it.
    */
-  const textOf = (el: Element): string => {
-    if (!(el instanceof HTMLElement)) return el.textContent ?? '';
-    if (!holdsOpenShadow(el) || isUnrendered(el)) return el.innerText;
+  const shadowTextOf = (el: Element): string => {
+    if (!(el instanceof HTMLElement) || !holdsOpenShadow(el) || isUnrendered(el)) return textOf(el);
     let text = '';
     const read = (node: Node): void => {
       if (node.nodeType === 3) {
@@ -633,20 +659,20 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         const style = styleOf(slot);
         if (style?.visibility !== 'visible' || skipsContents(slot, style)) return;
         if (localOf(slot) === 'details' && isHtml(slot) && foldsBody(slot)) return;
-        const data = (node as Text).data;
-        const transform = style.textTransform;
-        if (transform === 'uppercase') text += data.toUpperCase();
-        else if (transform === 'lowercase') text += data.toLowerCase();
-        else if (transform === 'capitalize') text += data.replace(/(^|[^\p{L}\p{N}'])(\p{L})/gu, (_all, before: string, letter: string) => before + letter.toUpperCase());
-        else text += data;
+        text += casedText((node as Text).data, style.textTransform, slot);
+        return;
+      }
+      if (!(node instanceof Element) || isUnrendered(node)) return;
+      if (!(node instanceof HTMLElement)) {
+        // innerText reads the text an SVG draws, each run on a line of its own.
+        for (const drawn of Array.from(node.querySelectorAll('text'))) if (!isUnrendered(drawn)) text += `\n${drawn.textContent ?? ''}\n`;
         return;
       }
       // A slot with nodes assigned shows them, read as the host's light children, and not its fallback.
-      if (!(node instanceof HTMLElement) || (node instanceof HTMLSlotElement && node.assignedNodes().length > 0)) return;
-      // innerText answers with the text content of an element that is not rendered: a shadow root's style sheet.
-      if (isUnrendered(node)) return;
-      if (localOf(node) === 'br') text += '\n';
-      else text += isInlineLevel(styleOf(node)!) ? textOf(node) : `\n${textOf(node)}\n`;
+      if (node instanceof HTMLSlotElement && node.assignedNodes().length > 0) return;
+      const style = styleOf(node)!;
+      if (localOf(node) === 'br') text += style.visibility === 'visible' ? '\n' : '';
+      else text += isInlineLevel(style) ? shadowTextOf(node) : `\n${shadowTextOf(node)}\n`;
     };
     el.childNodes.forEach(read);
     el.shadowRoot?.childNodes.forEach(read);
@@ -2184,7 +2210,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   const projectedText = (el: Element, style: CSSStyleDeclaration | undefined): string => {
     if (projection.lineText) return lineTextOf(el);
     // Size alone says nothing about visibility. Reading textContent from a zero-sized body could include scripts and styles.
-    return style?.visibility === 'visible' ? textOf(el) : paintableTextOf(el);
+    return style?.visibility === 'visible' ? shadowTextOf(el) : paintableTextOf(el);
   };
 
   const describe = (el: Element, style = styleOf(el)): RawNodeData => {

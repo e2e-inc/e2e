@@ -21,6 +21,7 @@ const PAGE = `
   <button data-testid="save" style="text-transform: uppercase">Save<br>all <x-icon></x-icon></button>
   <drop-down data-testid="menu"><div>Delete item</div></drop-down>
   <details data-testid="folded"><summary>More</summary><p data-testid="inside">Folded <x-icon></x-icon></p></details>
+  <div contenteditable data-testid="editor"><div>A   B</div><x-icon></x-icon></div>
   <details data-testid="bare">Bare <x-icon></x-icon></details>
   <div data-testid="skipped" style="content-visibility: hidden">Skipped <x-icon></x-icon></div>
   <fwd-outer data-testid="forwarded">Forwarded</fwd-outer>
@@ -96,6 +97,10 @@ describe('text an open shadow root renders', () => {
     expect(await texts(byTestId('forwarded'))).toEqual(['']);
     expect(await texts(byTestId('cased'))).toEqual(['SHOUT']);
     expect(await texts(byTestId('veiled'))).toEqual(['']);
+  });
+
+  it('keeps an editor\'s value as innerText reads it, spaces collapsed and no line added around a block', async () => {
+    expect((await handle.locate(byTestId('editor'), op)).map((node) => node.value)).toEqual(['A B']);
   });
 
   it('agrees with filter({ hasText }) on an open root and on a closed one', async () => {
