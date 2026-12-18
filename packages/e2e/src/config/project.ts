@@ -9,7 +9,7 @@ import { isStrictlyInside, realpathOfExisting } from '@e2e-dev/core/lib/internal
 import type { ScreenshotDefaults } from '@e2e-dev/core/lib/config/screenshot-tolerance';
 import { didYouMean } from '@e2e-dev/core/lib/internal/suggest';
 import { isRecordingMode, legacyTraceSpelling, RECORDING_MODES, type RecordingKind, type ResolvedRecording } from '../run/recording-modes.ts';
-import { compileGlob, compileGlobList, literalPrefix } from '@e2e-dev/core/lib/internal/globs';
+import { compileGlob, literalPrefix } from '@e2e-dev/core/lib/internal/globs';
 import { isRecord } from '@e2e-dev/core/lib/internal/objects';
 import { boundedInt, describeValue, optionalBoolean, timerMs } from '@e2e-dev/core/lib/config/validate';
 import type { ArtifactStore, ArtifactsConfig } from '../types/artifacts.ts';
@@ -21,6 +21,7 @@ import { basicAuthPasswords, checkBasicAuthSecrets } from '@e2e-dev/core/lib/con
 import { isCiMode, resolveAgents, resolveCacheConfig, resolveSecrets, withProjectSecrets, type CacheDirSource, type ResolvedConfig as AutomationConfig } from '@e2e-dev/core/lib/config/resolve';
 import { resolveExpectConfig } from './expect-group.ts';
 import { bindTargets, digestTargets, resolveTargets, type PortAssignments, type ResolvedTarget } from './targets.ts';
+import { normalizeTests, titlePatterns } from './test-globs.ts';
 
 export { isCiMode, resolveAvailableSecrets, type ResolvedCredential, type ResolvedLimits } from '@e2e-dev/core/lib/config/resolve';
 export type { PortAssignments, ResolvedTarget } from './targets.ts';
@@ -195,6 +196,7 @@ function resolveConfig(raw: ProjectConfig, options: ConfigOptions): ResolvedConf
 
   const recordings = runRecordings(raw, cli);
   const fullyParallel = optionalBoolean(raw.fullyParallel, 'fullyParallel');
+  const tests = normalizeTests(raw.tests, options.projectRoot);
   const failOnAppError = optionalBoolean(raw.failOnAppError, 'failOnAppError');
   const targets = resolveTargets(raw.targets, options.projectRoot, (target, where) => {
     // Read before the flag is consulted, so a broken value fails with or without it.
@@ -204,9 +206,11 @@ function resolveConfig(raw: ProjectConfig, options: ConfigOptions): ResolvedConf
       video: targetRecording(recordings.video, target.video, `${where} video`, 'video'),
       fullyParallel: cli.fullyParallel ?? own ?? fullyParallel ?? false,
       failOnAppError: optionalBoolean(target.failOnAppError, `${where} failOnAppError`) ?? failOnAppError ?? false,
+      tests: target.tests === undefined ? tests : normalizeTests(target.tests, options.projectRoot, `${where} tests`),
+      grep: titlePatterns(target.grep, `${where} grep`),
+      grepInvert: titlePatterns(target.grepInvert, `${where} grepInvert`),
     };
   });
-  const tests = normalizeTests(raw.tests, options.projectRoot);
 
   const timeout = timerMs(raw.timeout, 'timeout') ?? 120_000;
   const launchTimeout = timerMs(raw.launchTimeout, 'launchTimeout') ?? 60_000;
@@ -246,7 +250,7 @@ function resolveConfig(raw: ProjectConfig, options: ConfigOptions): ResolvedConf
   const { agents, agentNames, agent } = resolveAgents(raw.agents, cli.agents);
   const limits = runLimits(agents.values());
   const { cache, source: cacheSource } = resolveCacheConfig(raw.cache, ci, options.projectRoot, cli, env);
-  const output = resolveOutput(raw.output, cli.output, options.projectRoot, cache.dir, cacheSource, tests);
+  const output = resolveOutput(raw.output, cli.output, options.projectRoot, cache.dir, cacheSource, [...new Set([...(raw.tests === undefined ? [] : tests), ...targets.flatMap((target) => target.tests)])]);
 
   const resolved: ResolvedConfig = {
     projectId,
@@ -280,7 +284,7 @@ function resolveConfig(raw: ProjectConfig, options: ConfigOptions): ResolvedConf
     credentials,
     secrets,
     allSecrets,
-    configDigest: computeConfigDigest(raw, projectId, targets),
+    configDigest: computeConfigDigest(raw, projectId, targets, tests),
   };
   return resolved;
 }
@@ -522,64 +526,6 @@ function isArtifactStore(value: unknown): value is ArtifactStore {
   );
 }
 
-/**
- * The `tests` globs, checked and compiled when the config resolves. A wrong
- * type used to be a raw TypeError reported as a test failure (at config load
- * for `tests: 5`, at collection for `tests: [1]`), and a malformed glob was
- * `INVALID_GLOB` only once a run or `e2e list` collected, so `explore`,
- * `mcp`, and `cache` accepted a config no run could use.
- */
-function normalizeTests(tests: unknown, projectRoot: string): readonly string[] {
-  const patterns = tests === undefined ? ['tests/**/*.e2e.ts'] : tests;
-  const list = typeof patterns === 'string' ? [patterns] : patterns;
-  if (!Array.isArray(list)) {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `tests must be a glob or a list of globs relative to the project root, got ${describeValue(list)}`,
-    );
-  }
-  if (list.length === 0) {
-    throw new ConfigurationError('INVALID_CONFIG', 'tests must not be empty');
-  }
-  for (const glob of list) {
-    if (typeof glob !== 'string' || glob === '') {
-      throw new ConfigurationError(
-        'INVALID_CONFIG',
-        `tests must be a glob or a list of globs relative to the project root, got ${describeValue(glob)} in the list`,
-      );
-    }
-  }
-  if (compileGlobList(list).include.length === 0) {
-    throw new ConfigurationError(
-      'INVALID_CONFIG',
-      `tests has only "!" exclusions, which select nothing; add a glob that selects files, such as ["tests/**/*.e2e.ts", ${list.map((glob) => JSON.stringify(glob)).join(', ')}]`,
-    );
-  }
-  for (const entry of list as readonly string[]) rejectDirectoryEntry(entry, projectRoot);
-  return [...new Set(list)];
-}
-
-/**
- * Refuses a `tests` entry with no wildcard that names an existing directory,
- * with the `INVALID_GLOB` a trailing `/` gets. A glob names files, so `tests/wip` matches a file called `wip` and nothing
- * under the directory: as an exclusion it would take out nothing, and as an
- * inclusion select nothing, each without a word.
- */
-function rejectDirectoryEntry(entry: string, projectRoot: string): void {
-  const excluding = entry.startsWith('!');
-  const glob = compileGlob(excluding ? entry.slice(1) : entry);
-  const names = literalPrefix(glob);
-  if (names.length !== glob.segments.length) return;
-  if (statSync(path.join(projectRoot, ...names), { throwIfNoEntry: false })?.isDirectory() !== true) return;
-  const dir = names.join('/');
-  throw new ConfigurationError(
-    'INVALID_GLOB',
-    excluding
-      ? `tests entry ${JSON.stringify(entry)} names a directory, and a glob names files, so it excludes nothing; write "!${dir}/**" to exclude everything under it`
-      : `tests entry ${JSON.stringify(entry)} names a directory, and a glob names files, so it selects nothing; write "${dir}/**/*.e2e.ts" to select the test files under it`,
-  );
-}
-
 function resolveProjectId(explicit: string | undefined, projectRoot: string): string {
   if (explicit !== undefined) {
     if (explicit.length === 0 || explicit.length > 256) {
@@ -620,6 +566,7 @@ function computeConfigDigest(
   raw: ProjectConfig & { readonly reporters?: unknown; readonly filters?: unknown; readonly services?: unknown; readonly telemetry?: unknown },
   projectId: string,
   targets: readonly ResolvedTarget[],
+  tests: readonly string[],
 ): string {
   // Only plain data is JSON-cloned. Every live value is reduced to its
   // identity before any clone sees it, since its object graph may not
@@ -702,7 +649,7 @@ function computeConfigDigest(
     );
   }
   // Targets enter as resolved: see `digestTargets`.
-  sanitized['targets'] = digestTargets(targets);
+  sanitized['targets'] = digestTargets(targets, tests);
   return canonicalDigest(sanitized);
 }
 

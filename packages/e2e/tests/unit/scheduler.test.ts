@@ -74,6 +74,9 @@ function makeTarget(name: string, index: number, engine: Engine = stubEngine('we
     video: { mode: 'off', source: 'default' },
     fullyParallel: false,
     failOnAppError: false,
+    tests: ['tests/**/*.e2e.ts'],
+    grep: undefined,
+    grepInvert: undefined,
   };
 }
 
@@ -98,7 +101,6 @@ function makeTest(file: string, title: string, overrides: Partial<CollectedTest>
     parallel: { declared: false, ordered: undefined, suiteHooks: false },
     serialId: undefined,
     selected: true,
-    focused: false,
     ...overrides,
   };
 }

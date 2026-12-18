@@ -32,16 +32,25 @@ export interface ResolvedTarget extends AutomationTarget {
   readonly fullyParallel: boolean;
   /** Whether a test on the target fails when the app threw an error nothing caught: the target's `failOnAppError`, else the config's, else false. A test's own wins over it. */
   readonly failOnAppError: boolean;
+  /** The test file globs the target runs: its own `tests`, else the config's. */
+  readonly tests: readonly string[];
+  /** The target's `grep` patterns, a test's title path matching any of them; undefined when it sets none. */
+  readonly grep: readonly RegExp[] | undefined;
+  /** The target's `grepInvert` patterns, a test's title path matching none of them; undefined when it sets none. */
+  readonly grepInvert: readonly RegExp[] | undefined;
 }
 
 /**
  * Resolves `targets`: each target's name, platform, engine, recordings,
- * `fullyParallel`, `failOnAppError`, `needs`, and app, without the run's ports.
+ * `fullyParallel`, `failOnAppError`, `needs`, test globs, title patterns and app, without the run's ports.
  */
 export function resolveTargets(
   declared: unknown,
   projectRoot: string,
-  settings: (target: Pick<Target, 'trace' | 'video' | 'fullyParallel' | 'failOnAppError'>, where: string) => Pick<ResolvedTarget, 'trace' | 'video' | 'fullyParallel' | 'failOnAppError'>,
+  settings: (
+    target: Pick<Target, 'trace' | 'video' | 'fullyParallel' | 'failOnAppError' | 'tests' | 'grep' | 'grepInvert'>,
+    where: string,
+  ) => Pick<ResolvedTarget, 'trace' | 'video' | 'fullyParallel' | 'failOnAppError' | 'tests' | 'grep' | 'grepInvert'>,
 ): readonly ResolvedTarget[] {
   if (declared === undefined) {
     throw new ConfigurationError(
@@ -152,17 +161,28 @@ export function bindTargets(targets: readonly ResolvedTarget[], projectRoot: str
  * the platform it drives (a named target inherits it, so
  * two workers whose engines declare different platforms must not agree on
  * the digest). The app enters as declared, env values
- * reduced to their names and the run's port never.
+ * reduced to their names and the run's port never. A target's test globs
+ * enter when they are not the config's `tests`, which the digest already
+ * holds, and its title patterns when it sets them, so a config with neither
+ * keeps the digest it had.
  */
-export function digestTargets(targets: readonly ResolvedTarget[]) {
-  return targets.map(({ name, platform, engine, declaredApp }) => ({
+export function digestTargets(targets: readonly ResolvedTarget[], configTests: readonly string[]) {
+  return targets.map(({ name, platform, engine, declaredApp, tests, grep, grepInvert }) => ({
     name,
     platform,
     app: digestTargetApp(declaredApp),
+    ...(sameTests(tests, configTests) ? {} : { tests }),
+    ...(grep === undefined ? {} : { grep: grep.map(String) }),
+    ...(grepInvert === undefined ? {} : { grepInvert: grepInvert.map(String) }),
     engine: {
       name: engine.name,
       ...(engine.version === undefined ? {} : { version: engine.version }),
       platform: engine.platform,
     },
   }));
+}
+
+/** Whether two `tests` lists hold the same globs in the same order: a target that runs the config's own. */
+export function sameTests(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((entry, index) => entry === b[index]);
 }

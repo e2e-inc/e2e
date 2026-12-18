@@ -14,6 +14,7 @@ import { builtinId } from '../report/builtin-id.ts';
 import picocolors from 'picocolors';
 import { discoverConfig } from '../config/load.ts';
 import { compileGlob, compileGlobList, GLOB_SYNTAX, literalPrefix, matchesGlob, type CompiledGlobList } from '@e2e-dev/core/lib/internal/globs';
+import { targetGlobLists } from '../collect/collect.ts';
 import type { RunOptions, RunOutcome } from '../run/runner.ts';
 import { Keyboard, type Keypress } from './keyboard.ts';
 import type { SignalLadder } from './signals.ts';
@@ -93,8 +94,8 @@ export function planRun(base: RunOptions, filters: WatchFilters, trigger: WatchT
 export interface WatchScope {
   readonly projectRoot: string;
   readonly configPath: string | undefined;
-  /** The config's `tests` globs; none when the config did not load. */
-  readonly tests: readonly string[];
+  /** The distinct `tests` lists across the config's targets; none when the config did not load. */
+  readonly tests: readonly (readonly string[])[];
   /** Directories the run itself writes, by absolute path: the output and the cache. A change under one is the run's own, not a save. */
   readonly written: readonly string[];
   /** Files the run itself writes, by absolute path: the `--timings` file. Matched exactly, so a path naming a directory hides no save under it. */
@@ -110,7 +111,8 @@ function scopeOf(config: RunOutcome['config'], cwd: string, base: RunOptions): W
   // The run writes `--timings` from its first run on, before the session sees the loaded config.
   const timingsFile = (projectRoot: string): string[] => (timings === undefined ? [] : [path.resolve(projectRoot, timings)]);
   if (config !== undefined) {
-    const { projectRoot, configPath: loadedPath, tests, output, cache } = config;
+    const { projectRoot, configPath: loadedPath, targets, output, cache } = config;
+    const tests = targetGlobLists(targets).map((list) => list.tests);
     return { projectRoot, configPath: loadedPath, tests, written: [path.resolve(projectRoot, output), cache.dir], writtenFiles: timingsFile(projectRoot) };
   }
   try {
@@ -148,7 +150,11 @@ function isInside(dir: string, absolutePath: string): boolean {
  * so is what the run writes (`report.json`, a recording), or the run would
  * trigger itself.
  */
-export function classifyChange(scope: WatchScope, globs: CompiledGlobList, absolutePath: string): WatchChange | undefined {
+export function classifyChange(
+  scope: WatchScope,
+  globs: readonly CompiledGlobList[],
+  absolutePath: string,
+): WatchChange | undefined {
   if (scope.configPath !== undefined && path.resolve(absolutePath) === scope.configPath) return { kind: 'config' };
   if (scope.written.some((dir) => isInside(dir, absolutePath))) return undefined;
   if (scope.writtenFiles.includes(path.resolve(absolutePath))) return undefined;
@@ -157,9 +163,11 @@ export function classifyChange(scope: WatchScope, globs: CompiledGlobList, absol
   const segments = relative.split(path.sep);
   if (segments.slice(0, -1).some(skippedDirectory)) return undefined;
   const file = segments.join('/');
-  if (globs.include.some((glob) => matchesGlob(glob, file))) {
-    return globs.exclude.some((glob) => matchesGlob(glob, file)) ? undefined : { kind: 'test', file };
-  }
+  // A list takes a file when an including glob matches it and none of that list's exclusions does.
+  const includes = (list: CompiledGlobList): boolean => list.include.some((glob) => matchesGlob(glob, file));
+  const takes = (list: CompiledGlobList): boolean => includes(list) && !list.exclude.some((glob) => matchesGlob(glob, file));
+  if (globs.some(takes)) return { kind: 'test', file };
+  if (globs.some(includes)) return undefined;
   return SOURCE_EXTENSIONS.has(path.extname(file)) ? { kind: 'source', file } : undefined;
 }
 
@@ -179,9 +187,9 @@ export interface WatchRoot {
  * under a recursive root, and installed packages would exhaust them. A
  * root under a recursive root is dropped.
  */
-export function watchRoots(scope: WatchScope, globs: CompiledGlobList): WatchRoot[] {
+export function watchRoots(scope: WatchScope, globs: readonly CompiledGlobList[]): WatchRoot[] {
   const roots: WatchRoot[] = [];
-  for (const glob of globs.include) {
+  for (const glob of globs.flatMap((list) => list.include)) {
     let dir = path.join(scope.projectRoot, ...literalPrefix(glob));
     if (literalPrefix(glob).length === glob.segments.length) dir = path.dirname(dir);
     while (!existsSync(dir) && dir !== scope.projectRoot && dir.startsWith(scope.projectRoot)) dir = path.dirname(dir);
@@ -254,7 +262,7 @@ export class ChangeWatcher {
   private readonly sources = new Set<string>();
   private config = false;
   private timer: NodeJS.Timeout | undefined;
-  private readonly globs: CompiledGlobList;
+  private readonly globs: readonly CompiledGlobList[];
 
   constructor(
     private readonly scope: WatchScope,
@@ -262,7 +270,7 @@ export class ChangeWatcher {
     private readonly onLost: (dir: string, error: Error) => void,
     private readonly watch: WatchFn = fsWatch,
   ) {
-    this.globs = compileGlobList(scope.tests);
+    this.globs = scope.tests.map((list) => compileGlobList(list));
   }
 
   /** Starts watching; answers the roots that could be watched. */
@@ -680,7 +688,8 @@ type Wake = WatchTrigger | 'quit' | 'p' | 't';
 /** Whether two runs left the same thing to watch, so the watcher can stay. */
 function sameScope(a: WatchScope, b: WatchScope): boolean {
   const same = (x: readonly string[], y: readonly string[]): boolean => x.length === y.length && x.every((item, i) => item === y[i]);
-  return a.projectRoot === b.projectRoot && a.configPath === b.configPath && same(a.tests, b.tests) && same(a.written, b.written) && same(a.writtenFiles, b.writtenFiles);
+  const sameLists = (x: readonly (readonly string[])[], y: readonly (readonly string[])[]): boolean => x.length === y.length && x.every((list, i) => same(list, y[i]!));
+  return a.projectRoot === b.projectRoot && a.configPath === b.configPath && sameLists(a.tests, b.tests) && same(a.written, b.written) && same(a.writtenFiles, b.writtenFiles);
 }
 
 /** `p`: the positional the next runs select with; empty clears it. Answers nothing when cancelled or an invalid glob. */

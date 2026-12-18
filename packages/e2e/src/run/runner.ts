@@ -8,7 +8,9 @@ import { resolveConfig, type ResolvedRunConfig, type RunCliOverrides } from '../
 import { collect, collectInMemory, collectSetups, type Collection } from '../collect/collect.ts';
 import type { FileSelection } from '../collect/selection.ts';
 import type { ModuleRegistration } from '../collect/registry.ts';
+import { emptyTargetNotices } from '../collect/no-tests.ts';
 import {
+  configPairs,
   consumesSession,
   repeatEach,
   select,
@@ -60,7 +62,7 @@ import { processSecrets, redactProviderKeys, registerProviderKeys, registerStati
 import { warnOfNodeDebug } from './node-debug.ts';
 import { nextRerunDir, pruneArtifacts } from './result-paths.ts';
 import { failedSkipIds, recordSinceLastRun, type SinceLastRun } from './since-last-run.ts';
-import { carryForward, fileDurationKey, lastFailedIds, readLastRun, readWithReruns, reportArtifactPaths, retainCollectedHistory, type RerunCollection } from './last-run.ts';
+import { carryForward, fileDurationKey, lastFailedIds, readLastRun, readWithReruns, reportArtifactPaths, rerunPairKey, retainCollectedHistory, type RerunCollection } from './last-run.ts';
 import { loadTimings, writeTimings } from './timings.ts';
 import { childProcessSpawner } from './worker/handle.ts';
 import { copyServiceValues, NO_SERVICES, pickServices, seenServices, servicesToStart, startServices, type RunServices } from './services.ts';
@@ -1028,11 +1030,17 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
                 );
           const inputs = await selectionInputs(options, config);
           lastRun = inputs.lastRun;
+          const uncollectedTargets = new Map(
+            collection.uncollected.flatMap((entry) => (entry.targets === undefined ? [] : [[entry.file, entry.targets] as const])),
+          );
           rerunCollection = {
             testIds: new Set(collection.tests.map((test) => test.id)),
             uncollectedFiles: new Set(collection.uncollected.map((skipped) => skipped.file)),
+            uncollectedTargets,
           };
           if (lastRun !== undefined) {
+            // Only a --last-failed run reads history, so only it pays for config-wide pairs.
+            rerunCollection = { ...rerunCollection, ...configPairs(collection, config, rerunPairKey) };
             const history = (await readWithReruns(outputLayout(config.output).withReruns, lastRun)) ?? lastRun;
             lastRuns = retainCollectedHistory(history, rerunCollection);
           }
@@ -1091,6 +1099,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
 
     for (const message of options.tests?.notices ?? []) notice('run', message);
     for (const message of recordingNotices(selection.perTarget, { explore: options.tests?.explore !== undefined })) notice('run', message);
+    for (const message of emptyTargetNotices(selection)) notice('run', message);
 
     // Workers re-load the config module themselves, so a file-backed config
     // runs across processes. A supplied `rawConfig` cannot cross a process
@@ -1217,12 +1226,11 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
       return;
     }
 
-    // Each target sees the services that start on their own and the ones it
-    // needs, never a service only another target or service needs. Targets
-    // that see the same services share one copy of their values. A target
-    // with no test to run still starts its app command, and its `env`
-    // function doesn't see the `autoStart: false` services it needs, since
-    // none started for it.
+    // Each active target sees the services that start on their own and the ones
+    // it needs, never a service only another target or service needs. Targets
+    // that see the same services share one copy of their values. A target with
+    // no tests to run starts neither its `autoStart: false` services nor its
+    // app command.
     const views = new Map<string, ServiceView>();
     const serviceView = (target: ResolvedTarget): ServiceView => {
       const names = seenServices(starting, target.needs).map(({ name }) => name);
@@ -1253,7 +1261,7 @@ export async function run(options: RunOptions = {}): Promise<RunOutcome> {
         checkAgentTools(agents, view.values);
       }
 
-      processes = await startDeclaredProcesses(targets, config.projectRoot, processHooks, interrupted, debug, { services: (target) => serviceView(target).values });
+      processes = await startDeclaredProcesses(activeTargets, config.projectRoot, processHooks, interrupted, debug, { services: (target) => serviceView(target).values });
     }
 
     // A run cancelled while the app was starting runs no test: the interrupt
