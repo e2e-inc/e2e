@@ -318,20 +318,6 @@ describe('pollCondition', () => {
     expect(reads.timeoutMs()).toBe(1);
   });
 
-  it('records the duration of a thrown read so later reads can outlast the deadline by that much', async () => {
-    vi.useFakeTimers();
-    const deadline = new Deadline(100);
-    const reads = new ReadWindow(deadline, new Deadline(10_000));
-    const thrown = reads.read(async () => {
-      await sleep(300);
-      throw new EngineError('NODE_STALE', 'unreadable', { retryable: true });
-    });
-    const settled = expect(thrown).rejects.toMatchObject({ code: 'NODE_STALE' });
-    await vi.advanceTimersByTimeAsync(300);
-    await settled;
-    expect(reads.timeoutMs()).toBe(100);
-  });
-
   it('judges a cut-off read by when that read started, not when its sample did', async () => {
     vi.useFakeTimers();
     const deadline = new Deadline(1_000);

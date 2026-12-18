@@ -170,25 +170,13 @@ export class ReadWindow {
     this.lastStartedWithMs = this.deadline.remaining(now);
   }
 
-  /**
-   * Runs one engine read on `timeoutMs()`, timing it when it answers. A
-   * retryable throw (an unreadable capture) is a finished read too, so the
-   * next one can outlast the deadline by that much. An `OPERATION_TIMEOUT` is
-   * the wait cutting this read off, not a finished read.
-   */
+  /** Runs one engine read on `timeoutMs()`, timing it when it answers. */
   async read<T>(call: (timeoutMs: number) => Promise<T>): Promise<T> {
     const startedAt = Date.now();
     this.starting(startedAt);
-    try {
-      const value = await call(this.timeoutMs());
-      this.slowestMs = Math.max(this.slowestMs, Date.now() - startedAt);
-      return value;
-    } catch (cause) {
-      if (asEngineError(cause)?.retryable === true) {
-        this.slowestMs = Math.max(this.slowestMs, Date.now() - startedAt);
-      }
-      throw cause;
-    }
+    const value = await call(this.timeoutMs());
+    this.slowestMs = Math.max(this.slowestMs, Date.now() - startedAt);
+    return value;
   }
 
   /**

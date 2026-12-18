@@ -2,4 +2,6 @@
 '@e2e-dev/mobile': patch
 ---
 
-Fix `toHaveCount(0)` and `toBeHidden()` passing while agent-device cannot read the mobile screen yet. Assertions and immediate locator reads now fail with the unreadable reason (`LOCATOR_NOT_FOUND`, or `ENGINE_FAILURE` when a single capture outlasts the timeout) instead of treating an unreadable screen as empty. `isVisible()`, `isHidden()`, and `count()` wait out the timeout and throw on unreadable screens instead of returning at once.
+Fix `toHaveCount(0)` and `toBeHidden()` passing while the mobile screen can't be read yet, such as during a cold start.
+
+Assertions and locator reads, including `isVisible()`, `isHidden()`, and `count()`, now wait for a readable screen. If it stays unreadable they fail with `ENGINE_FAILURE` and the reason instead of treating the screen as empty.

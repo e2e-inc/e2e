@@ -961,7 +961,7 @@ await screen.getByRole('list', 'Photos').scrollTo('right');
 | [`allTextContents`](#alltextcontents) | `Promise<string[]>` |
 | [`waitFor`](#waitfor) | `Promise<void>` |
 
-读取遵循[匹配规则](#match-rules)。`count`、`all` 和 `allTextContents` 获取快照，不等待。
+读取遵循[匹配规则](#match-rules)。`count`、`all` 和 `allTextContents` 获取快照，不等待。在设备上，它们以及 `isVisible` 和 `isHidden` 会先等待屏幕变为可读，最长为 `config.actionTimeout`；如果屏幕[一直不可读](/mobile#troubleshooting)，则抛出 `ENGINE_FAILURE`。
 
 对于安全字段，`textContent`、`inputValue`、`getAttribute` 和 `allTextContents` 会抛出 `POLICY_DENIED`，与对应的 [`expect` 匹配器](/reference/expect#secure-fields)一样。允许在安全字段上调用 `isEnabled`、`isDisabled`、`isChecked` 和 `boundingBox`，且 `screenshot` 会遮盖该字段。
 

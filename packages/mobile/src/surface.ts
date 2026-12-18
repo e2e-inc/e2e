@@ -413,7 +413,7 @@ interface LeaseRecorder {
   readonly targetName: string;
 }
 
-/** Pause between readiness snapshot retries after a launch whose snapshot hit a transient startup state. */
+/** Pause between snapshot retries while the app's screen is in a transient startup state: after a launch, and under a locate. */
 const LAUNCH_READ_RETRY_MS = 200;
 
 /** Cap on repeated `APP_NOT_RUNNING` retries (and default budget for `open_app` tool calls without a budget). */
@@ -1756,22 +1756,26 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /**
    * Snapshot for a locate. An unreadable capture (an Android helper that
    * returned too little content, or an iOS app the runner does not report
-   * running yet after a launch) is not an empty screen: throwing retryable
-   * `NODE_STALE` lets the harness keep polling, so `toHaveCount(0)` and
-   * `toBeHidden()` cannot pass while the element is on a screen that has not
-   * been read yet. When what is left of the budget cannot fit another capture
-   * as long as this one, the locate fails with the original reason instead:
-   * the budget bounds every capture, so an unreadable one never outlasts it,
-   * and the wait that ends on an unreadable screen says so.
+   * running yet after a launch) is not an empty screen: matching nothing on
+   * it would let `toHaveCount(0)` and `toBeHidden()` pass while the element
+   * is on a screen that has not been read yet. The locate captures again
+   * within its budget instead, as `snapshot` does for a sparse tree. When
+   * what is left of the budget cannot fit the pause and another capture as
+   * long as this one, the locate fails with the reason: the harness ends a
+   * call still running at its budget as a timeout, so a capture started then
+   * would lose the reason, and the wait that ends on an unreadable screen
+   * says so.
    */
   private async locateSnapshot(operation: EngineCall, budget: InputBudget): Promise<RawSnapshot> {
-    const startedMs = Date.now();
-    try {
-      return await this.snapshotOrEmpty(operation, false, budget);
-    } catch (cause) {
-      const arriving = isUnreadableCapture(cause) || (this.launching && isAppNotRunning(cause));
-      if (operation.signal.aborted || !arriving || budget.remainingMs() < Date.now() - startedMs) throw cause;
-      throw new EngineError('NODE_STALE', cause instanceof Error ? cause.message : String(cause), { retryable: true, cause });
+    for (;;) {
+      const startedMs = Date.now();
+      try {
+        return await this.snapshotOrEmpty(operation, false, budget);
+      } catch (cause) {
+        const arriving = isUnreadableCapture(cause) || (this.launching && isAppNotRunning(cause));
+        if (operation.signal.aborted || !arriving || budget.remainingMs() <= LAUNCH_READ_RETRY_MS + (Date.now() - startedMs)) throw cause;
+        await sleep(LAUNCH_READ_RETRY_MS, operation.signal);
+      }
     }
   }
 
