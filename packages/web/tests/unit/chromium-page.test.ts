@@ -415,6 +415,33 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('lets the next capture through once a call waiting on the main document for its masks is cancelled', async () => {
+    const own = await tab('/plain');
+    const real = own.evaluateMainWorld.bind(own);
+    try {
+      // The main document never answers the first capture for its masks, and that capture has most of 30 s left to wait.
+      let asked!: () => void;
+      const waiting = new Promise<void>((resolve) => {
+        asked = resolve;
+      });
+      own.evaluateMainWorld = (() => {
+        own.evaluateMainWorld = real;
+        asked();
+        return new Promise<never>(() => undefined);
+      }) as typeof own.evaluateMainWorld;
+      const cancel = new AbortController();
+      const first = captureScreenshot(own, {}, { ...call(30_000), signal: cancel.signal });
+      await waiting;
+      cancel.abort(new Error('cancelled'));
+      await expect(first).rejects.toThrow();
+      const blob = await captureScreenshot(own, {}, call(5_000));
+      expect(blob.size).toBeGreaterThan(0);
+    } finally {
+      own.evaluateMainWorld = real;
+      await own.close();
+    }
+  });
+
   it('withholds a capture past the viewport during which the viewport scrolled', async () => {
     const own = await tab('/scrolls');
     try {

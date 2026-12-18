@@ -277,20 +277,22 @@ function inTurn<T>(page: CdpPage, budget: CallBudget, work: () => Promise<T>): P
 }
 
 /**
- * How long a document may take to answer for its masks: a child frame the fixed bound, so one stuck frame cannot hold
- * the capture, and the main document what is left of the call, never less. Its masks are placed by a script in the page
- * itself, which a long task on the page delays, and without them nothing of the page is captured.
+ * Runs a mask function in one world of a frame, bounded; undefined when the frame could not answer.
+ *
+ * A child frame gets the fixed bound, so one stuck frame cannot hold the capture. The main document gets what is left
+ * of the call, never less than that bound: its masks are placed by a script in the page itself, which a long task on
+ * the page delays, and without them nothing of the page is captured. Once the call is cancelled nobody waits for the
+ * capture, so the main document is back on the fixed bound and the page's next capture gets its turn.
  */
-function maskTimeout(page: CdpPage, frameId: string, budget: CallBudget): number {
-  return frameId === page.mainFrame ? Math.max(FRAME_MASK_TIMEOUT_MS, budget.deadline.remaining()) : FRAME_MASK_TIMEOUT_MS;
-}
-
-/** Runs a mask function in one world of a frame, bounded by `timeoutMs`; undefined when the frame could not answer. */
-function inFrame<T>(page: CdpPage, frameId: string, world: 'main' | 'isolated', source: string, args: readonly unknown[], timeoutMs: number): Promise<T | undefined> {
+function inFrame<T>(page: CdpPage, frameId: string, world: 'main' | 'isolated', source: string, args: readonly unknown[], budget: CallBudget): Promise<T | undefined> {
   // With no arguments a source is evaluated as an expression: the function is called in it.
   const run = args.length === 0 ? `(${source})()` : source;
   const work = world === 'main' ? page.evaluateMainWorld<T>(frameId, run, args) : page.evaluateIsolated<T>(frameId, run, args);
-  return withTimeout(work, timeoutMs, () => new Error('the frame did not answer in time')).catch(() => undefined);
+  const late = (): Error => new Error('the frame did not answer in time');
+  const fixed = withTimeout(work, FRAME_MASK_TIMEOUT_MS, late);
+  if (frameId !== page.mainFrame) return fixed.catch(() => undefined);
+  const rest = withTimeout(raceAbort(work, budget.call.signal, 'screenshot'), Math.max(0, budget.deadline.remaining()), late);
+  return Promise.any([fixed, rest]).catch(() => undefined);
 }
 
 /**
@@ -300,16 +302,16 @@ function inFrame<T>(page: CdpPage, frameId: string, world: 'main' | 'isolated', 
  * secure fields, which a page that replaced its own DOM queries cannot hide.
  */
 async function placeInFrame(page: CdpPage, frameId: string, selector: string, watch: boolean, budget: CallBudget): Promise<FrameLayers> {
-  const watching = watch ? await inFrame<boolean>(page, frameId, 'isolated', WATCH, [SECURE_FIELD_SELECTOR], maskTimeout(page, frameId, budget)) : true;
-  const own = await inFrame<FrameMasks>(page, frameId, 'main', PLACE, [selector], maskTimeout(page, frameId, budget));
-  const guard = await inFrame<FrameMasks>(page, frameId, 'isolated', GUARD, [SECURE_FIELD_SELECTOR], maskTimeout(page, frameId, budget));
+  const watching = watch ? await inFrame<boolean>(page, frameId, 'isolated', WATCH, [SECURE_FIELD_SELECTOR], budget) : true;
+  const own = await inFrame<FrameMasks>(page, frameId, 'main', PLACE, [selector], budget);
+  const guard = await inFrame<FrameMasks>(page, frameId, 'isolated', GUARD, [SECURE_FIELD_SELECTOR], budget);
   return { own, guard: watching === true ? guard : undefined };
 }
 
 /** Takes a frame's masks away in the reverse order, the isolated world's (and its watch) first. */
 async function removeFromFrame(page: CdpPage, frameId: string, selector: string, watch: boolean, budget: CallBudget): Promise<FrameLayers> {
-  const guard = await inFrame<FrameMasks>(page, frameId, 'isolated', UNGUARD, [SECURE_FIELD_SELECTOR, watch], maskTimeout(page, frameId, budget));
-  const own = await inFrame<FrameMasks>(page, frameId, 'main', REMOVE, [selector], maskTimeout(page, frameId, budget));
+  const guard = await inFrame<FrameMasks>(page, frameId, 'isolated', UNGUARD, [SECURE_FIELD_SELECTOR, watch], budget);
+  const own = await inFrame<FrameMasks>(page, frameId, 'main', REMOVE, [selector], budget);
   return { own, guard };
 }
 
