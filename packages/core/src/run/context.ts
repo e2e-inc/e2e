@@ -281,8 +281,8 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
     return screen;
   };
 
-  // The cancelled trigger cannot run another step. Close only its unreturned tab,
-  // without consuming an outstanding route error on the session.
+  // A parallel failure can cancel the trigger while cleanup is already running.
+  // Close its unreturned tab without starting a step or consuming a pending route error.
   const discard = (id: string) => windows.close(id, diagnosticCall({
     screenId: id, signal: NEVER_ABORTS, origin: 'test', timeoutMs: parts.cleanupTimeout,
   })).catch(() => undefined);
@@ -307,8 +307,7 @@ function screensMembers(parts: ContextParts): Partial<WindowScreens<WindowScreen
       if (url !== undefined) await opened.navigate(url);
       return opened;
     } catch (cause) {
-      // A parallel failure can end the command before the trigger times out.
-      if (trigger !== undefined && (trigger.aborted || engine.signal.aborted)) {
+      if (trigger !== undefined) {
         abandoned = true;
         if (id !== undefined) await discard(id);
       } else if (opened !== undefined) {

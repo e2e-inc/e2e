@@ -820,6 +820,71 @@ describe('SessionHost', { timeout: 60_000 }, () => {
     }
   });
 
+  it.each(['listing', 'close'])('closes an unreturned tab when a parallel call fails during the cleanup %s', async (stage) => {
+    const cleaning = gate();
+    const closes: string[] = [];
+    let failedTab: string | undefined;
+    const fake = createFakeEngine({
+      screens: { open: true },
+      async onNavigate(url, _handle, screenId) {
+        if (!url.endsWith('/broken')) return;
+        failedTab = screenId;
+        throw new Error('navigation failed first');
+      },
+      extend: () => () => ({
+        context: {
+          async failDuringCleanup() {
+            await cleaning.promise;
+            throw new Error('parallel call failed');
+          },
+        },
+      }),
+    });
+    const windows = fake.screens!;
+    const hooksFor = windows.hooksFor;
+    windows.hooksFor = (handle) => {
+      const hooks = hooksFor(handle);
+      return {
+        ...hooks,
+        // A normal screen.close() checks for an already closed tab before asking the engine to close it.
+        async list(call) {
+          if (stage === 'listing' && failedTab !== undefined && closes.length === 0) {
+            cleaning.open();
+            await sleep(0);
+            call.signal.throwIfAborted();
+          }
+          return hooks.list(call);
+        },
+        async close(tab, call) {
+          closes.push(tab.id);
+          cleaning.open();
+          await sleep(0);
+          call.signal.throwIfAborted();
+          await hooks.close(tab, call);
+        },
+      };
+    };
+    const coded = host(() => fake);
+    const id = sessionId(await coded.open({}));
+    const run = (code: string) => coded.call(id, 'run_code', { code }, { signal: new AbortController().signal });
+    try {
+      const result = await run(`await context.waitForScreen(async () => {
+  globalThis.keptTab = await context.newScreen();
+  await Promise.all([context.newScreen('/broken'), context.failDuringCleanup()]);
+}, { timeout: 5_000 });`);
+      expect(result.isError).toBe(true);
+      expect(result.content).toEqual([expect.objectContaining({ text: expect.stringContaining('parallel call failed') })]);
+      expect(failedTab).toBeDefined();
+      expect(closes).toEqual([failedTab]);
+      expect(windows.list()).toHaveLength(2);
+      const next = await run('const kept = globalThis.keptTab; delete globalThis.keptTab; await kept.activate(); return kept.isActive();');
+      expect(next.content).toEqual([expect.objectContaining({ text: expect.stringContaining('Returned: true') })]);
+    } finally {
+      cleaning.open();
+      await coded.close('done');
+    }
+  });
+
   it.each([
     { caught: false, delayed: 'open' },
     { caught: true, delayed: 'open' },
