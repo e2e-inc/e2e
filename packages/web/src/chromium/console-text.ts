@@ -25,9 +25,10 @@ function argumentText(arg: Protocol.Runtime.RemoteObject): string {
   return previewText(arg.preview);
 }
 
-/** Arrays and proxies preview their contents, while dates and collections preview internals. */
+/** Arrays and proxies preview their contents and a promise its state, while dates and collections preview internals. */
 function namesItself({ subtype, description }: Protocol.Runtime.RemoteObject): boolean {
-  return subtype !== undefined && subtype !== 'array' && subtype !== 'proxy' && description !== undefined;
+  if (subtype === undefined || description === undefined) return false;
+  return subtype !== 'array' && subtype !== 'proxy' && subtype !== 'promise';
 }
 
 /** Formats the properties V8 included in the preview. */

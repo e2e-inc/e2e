@@ -567,7 +567,7 @@ it.each([
   ['a weak map', { type: 'object', subtype: 'weakmap', description: 'WeakMap', preview: { type: 'object', subtype: 'weakmap', overflow: false, properties: [] } }, 'WeakMap'],
   ['a regular expression', { type: 'object', subtype: 'regexp', description: '/a+b/gi', preview: { type: 'object', subtype: 'regexp', overflow: true, properties: [{ name: 'lastIndex', type: 'number', value: '0' }] } }, '/a+b/gi'],
   ['a typed array', { type: 'object', subtype: 'typedarray', description: 'Uint8Array(3)', preview: { type: 'object', subtype: 'typedarray', overflow: false, properties: [{ name: '0', type: 'number', value: '1' }, { name: 'length', type: 'number', value: '3' }] } }, 'Uint8Array(3)'],
-  ['a promise', { type: 'object', subtype: 'promise', description: 'Promise', preview: { type: 'object', subtype: 'promise', overflow: false, properties: [{ name: '[[PromiseState]]', type: 'string', value: 'fulfilled' }] } }, 'Promise'],
+  ['a promise', { type: 'object', subtype: 'promise', description: 'Promise', preview: { type: 'object', subtype: 'promise', overflow: false, properties: [{ name: '[[PromiseState]]', type: 'string', value: 'fulfilled' }] } }, '{[[PromiseState]]: fulfilled}'],
   ['a DOM node', { type: 'object', subtype: 'node', description: 'body', preview: { type: 'object', subtype: 'node', overflow: true, properties: [{ name: 'text', type: 'string', value: '' }] } }, 'body'],
 ] satisfies readonly [string, Protocol.Runtime.RemoteObject, string][])('prints %s as its description, not as a property list of its internals', (_, argument, text) => {
   expect(consoleText([argument])).toBe(text);
