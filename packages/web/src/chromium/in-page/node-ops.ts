@@ -30,7 +30,11 @@ type FillOutcome =
   | { readonly kind: 'lostFocus' };
 
 /** Outcome of checking a control before toggling its checked state. */
-type CheckState = { readonly kind: 'none' | 'already' | 'radio' | 'toggle' };
+type CheckState =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'already' }
+  | { readonly kind: 'radio' }
+  | { readonly kind: 'toggle'; readonly native: boolean };
 
 /** Outcome of checking a node for `setInputFiles`. */
 type FileInputState =
@@ -173,9 +177,13 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
    * What a field action on a node inside a label acts on itself, not
    * retargeted to the label's control: Playwright's follow-label list, which
    * differs from `INTERACTIVE` on purpose (a contenteditable is checked by
-   * `isContentEditable`, which covers its descendants too).
+   * `isContentEditable`, which covers its descendants too). The roles are
+   * matched as `explicitRole` reads them.
    */
-  const FOLLOW_LABEL_STOPS = 'a, input, textarea, button, select, [role=link], [role=button], [role=checkbox], [role=switch], [role=radio]';
+  const FOLLOW_LABEL_STOPS = 'a, input, textarea, button, select';
+  const FOLLOW_LABEL_ROLES = new Set(['link', 'button', 'checkbox', 'switch', 'radio']);
+  /** The first recognized WAI-ARIA role token in an element's fallback list, matching read-semantics.ts and Playwright: empty when there is none. */
+  const explicitRole = (element: Element): string => (element.getAttribute('role') ?? '').trim().split(/\s+/).map((token) => token.toLowerCase()).find((token) => VALID_ARIA_ROLES.has(token)) ?? '';
   /** The node's element. A node the document dropped fails as one: the harness locates it again, where a reason would only wait out the deadline. */
   const live = (beforeMutation = true): Element => {
     if (owner?.isConnected !== true) {
@@ -446,8 +454,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
    * between cannot send the write past the checks.
    */
   const labelled = (): Element => {
-    const element = live();
-    if (elMatches(element, FOLLOW_LABEL_STOPS) || (element instanceof HTMLElement && element.isContentEditable)) return element;
+    let element = live();
+    const editable = (target: Element): boolean => target instanceof HTMLElement && target.isContentEditable;
+    const parentGetter = Object.getOwnPropertyDescriptor(Node.prototype, 'parentElement')?.get;
+    const parentOf = (target: Element): Element | null => (parentGetter === undefined ? target.parentElement : (parentGetter.call(target) as Element | null));
+    if (!elMatches(element, 'input, textarea, select') && !editable(element)) {
+      for (let at: Element | null = element; at !== null; at = parentOf(at)) {
+        if (elMatches(at, 'button') || ['button', 'checkbox', 'switch', 'radio'].includes(explicitRole(at))) {
+          element = at;
+          break;
+        }
+      }
+    }
+    if (elMatches(element, FOLLOW_LABEL_STOPS) || FOLLOW_LABEL_ROLES.has(explicitRole(element)) || editable(element)) return element;
     return element.closest('label')?.control ?? element;
   };
   /** The editing host an element in a contenteditable sits in, which takes focus for it: the element itself otherwise. */
@@ -866,9 +885,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     readChecked() {
       const target = live();
       if (target instanceof HTMLInputElement && (target.type === 'checkbox' || target.type === 'radio')) return target.checked;
-      // Pick the first recognized WAI-ARIA role token in a fallback list, matching read-semantics.ts and Playwright.
-      const explicitRole = (target.getAttribute('role') ?? '').trim().split(/\s+/).map((token) => token.toLowerCase()).find((token) => VALID_ARIA_ROLES.has(token)) ?? '';
-      if (!CHECKED_ROLES.has(explicitRole)) return null;
+      if (!CHECKED_ROLES.has(explicitRole(target))) return null;
       const aria = target.getAttribute('aria-checked')?.toLowerCase();
       // A mixed checkbox is not checked, and neither is one with no aria-checked (ARIA's default): check() clicks it.
       return aria === 'true';
@@ -1129,7 +1146,7 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
       if (now === null) return { kind: 'none' };
       if (now === want) return { kind: 'already' };
       if (!want && ops.isNativeRadio()) return { kind: 'radio' };
-      return { kind: 'toggle' };
+      return { kind: 'toggle', native: ops.readCheckedAsLeft() !== null };
     },
     fileInputState(count) {
       const element = live();
@@ -1168,65 +1185,35 @@ export function nextFrame(): Promise<void> {
 
 
 /**
- * Calls `binding` with `id` when the native box `input` takes a change that
- * leaves it `want`, until `ms` passes or the returned cleanup function runs.
- * Runs in the engine's isolated world, the one world the binding is in, so the
- * page can neither call it nor see it. The change is read as it bubbles to its
- * last stop, the window or the shadow root it stops at, after the app's own
- * change handlers, including ones its click handlers added, which can take the
- * change back and close the window in one go. A handler that closes the window
- * still lets this run, since a window closes only after the event, and the
- * report reaches the engine before the page's target goes away. A box that
- * cancels its click fires no change, and an app that stops the change on the
- * way leaves no report. `input` is the control the check reads, as
- * `followLabel` resolved it, so the report and the reads are of one control. A
- * control that is no native input, such as a switch a label holds, fires no
- * change the engine reads: it returns `null`, holds no listener, and never
- * reports. Sent as source text: self-contained.
+ * Calls `binding` with `id` and the box's checked state, as `id:1` or `id:0`,
+ * on the first trusted change of the native box `input`, until `ms` passes or
+ * the returned cleanup function runs. Runs in the engine's isolated world, the
+ * one world the binding is in, so the page can neither call it nor see it. The
+ * change is read as it bubbles to its last stop, the window or the shadow root
+ * it stops at, after the app's own change handlers on the way. A handler that
+ * closes the window still lets this run, since a window closes only after the
+ * event, and the report reaches the engine before the page's target goes
+ * away. A box that cancels its click fires no change, and an app that stops
+ * the change on the way leaves no report. A control that is no native input
+ * returns `null` and never reports. Sent as source text: self-contained.
  */
-export function reportChecked(input: Node, binding: string, id: string, want: boolean, ms: number): (() => void) | null {
+export function reportChecked(input: Node, binding: string, id: string, ms: number): (() => void) | null {
   if (!(input instanceof HTMLInputElement)) return null;
   const report: unknown = Reflect.get(globalThis, binding);
   if (typeof report !== 'function') throw new Error(`this world has no ${binding} binding to report through`);
   const root = input.getRootNode();
   const last = root instanceof ShadowRoot ? root : window;
-  // A window already closing as the click landed closed first, as on a box
-  // that closes it on mousedown: the click still lands and fires a change,
-  // since the window closes only after the event, but not because of it. A
-  // click from script, as a hover handler's, fires a change of its own that
-  // says nothing of the engine's click: it holds back every change until the
-  // next trusted click.
-  let landedOpen = false;
-  const clicked = (event: Event): void => {
-    landedOpen = event.isTrusted && !window.closed;
-  };
   let timer: ReturnType<typeof setTimeout> | undefined;
   const cleanup = (): void => {
     clearTimeout(timer);
-    input.removeEventListener('click', clicked, true);
-    last.removeEventListener('change', arriving, true);
     last.removeEventListener('change', changed);
   };
-  // Only the browser's own change counts: one a click handler dispatches itself reads the box before a click it
-  // then cancels is rolled back.
   const changed = (event: Event): void => {
-    if (landedOpen && event.isTrusted && event.target === input && input.checked === want) {
-      report(id);
-      cleanup();
-    }
-  };
-  // The DOM copies a target's listener list at the start of each phase on it, so a bubble listener added as the
-  // change arrives runs after every listener added before then, such as one a click handler adds to undo the box
-  // and close the window. It is removed first: adding a listener already there keeps its place, which a change that
-  // a second click sets off inside the first would leave ahead of a listener that click's handler adds. One a
-  // change handler adds during this same event still runs after it.
-  const arriving = (event: Event): void => {
     if (!event.isTrusted || event.target !== input) return;
-    last.removeEventListener('change', changed);
-    last.addEventListener('change', changed);
+    report(`${id}:${input.checked ? '1' : '0'}`);
+    cleanup();
   };
-  input.addEventListener('click', clicked, true);
-  last.addEventListener('change', arriving, true);
+  last.addEventListener('change', changed);
   timer = setTimeout(cleanup, ms);
   return cleanup;
 }

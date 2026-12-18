@@ -4,4 +4,4 @@
 
 Fix `check()`, `uncheck()`, and `tapAt()` failing when the action closes its own popup tab.
 
-On Chromium and WebKit, `check()` and `uncheck()` now succeed when a native checkbox or radio reaches the wanted state before its popup tab closes, and fail with `ACTION_FAILED` if the click is cancelled or reverted. `tapAt()` now treats a click that closes its popup tab as done across Chromium, Firefox, and WebKit, while actions on Chromium whose tab closed before the first input went out still fail instead of silently succeeding.
+Native `check()` and `uncheck()` now succeed on Chromium and WebKit when the control reaches the wanted state, closing-popup checks fail with `ACTION_FAILED` on Firefox, `tapAt()` succeeds across all browsers when a click closes the tab, and Chromium fails actions whose tab closed before the first input went out.

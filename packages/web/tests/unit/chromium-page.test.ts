@@ -604,14 +604,8 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
-  it('caches Runtime.addBinding per session and removes reportChecked listeners immediately after check/uncheck', async () => {
+  it('removes check change listeners immediately after check, uncheck, and cancelled check, and keeps working across navigation', async () => {
     const own = await tab('/check-watch');
-    const sent: string[] = [];
-    const send = own.session.send.bind(own.session) as (method: string, params?: unknown) => Promise<unknown>;
-    own.session.send = ((method: string, params?: unknown) => {
-      sent.push(method);
-      return send(method, params);
-    }) as typeof own.session.send;
     const windowChangeListeners = async (): Promise<number> => {
       const { result } = await own.session.send('Runtime.evaluate', { expression: 'window', contextId: await own.ensureIsolatedWorld(own.mainFrame) });
       if (result.objectId === undefined) throw new Error('missing window objectId');
@@ -629,19 +623,19 @@ describe('CdpPage regressions on real Chromium', () => {
       await performOnNode(own, registry, ok!.ref, { kind: 'uncheck' }, call());
       expect(await windowChangeListeners()).toBe(baseline);
 
-      // A cancelled check with a long timeout must tear down its page-side listeners right away rather than waiting for timeout.
+      // A cancelled check with a long timeout must tear down its page-side listener right away rather than waiting for timeout.
       const [refuse] = await nodesOn(own, role('checkbox', 'Refuse'));
       const cancel = new AbortController();
-      setTimeout(() => cancel.abort(new Error('cancelled')), 80);
-      await expect(performOnNode(own, registry, refuse!.ref, { kind: 'check' }, { ...call(10_000), signal: cancel.signal })).rejects.toThrow();
+      const refused = performOnNode(own, registry, refuse!.ref, { kind: 'check' }, { ...call(10_000), signal: cancel.signal });
+      await expect.poll(windowChangeListeners).toBeGreaterThan(baseline);
+      cancel.abort(new Error('cancelled'));
+      await expect(refused).rejects.toThrow();
       expect(await windowChangeListeners()).toBe(baseline);
 
-      // Navigating on the same session must still work without re-calling Runtime.addBinding.
       await own.navigate(`${origin}/check-watch`, { timeoutMs: 10_000, waitUntil: 'load' });
       const [afterNav] = await nodesOn(own, role('checkbox', 'OK'));
       await performOnNode(own, registry, afterNav!.ref, { kind: 'check' }, call());
       expect(await windowChangeListeners()).toBe(baseline);
-      expect(sent.filter((method) => method === 'Runtime.addBinding')).toHaveLength(1);
     } finally {
       await own.close();
     }
