@@ -267,19 +267,22 @@ describe('trace cache: a changed screen hands the step to the agent, which re-re
 it('uses the explicit act timeout for a late reply in strict replay without sending again', async () => {
   const REPLY_DELAY_MS = 22_000;
   const STEP_TIMEOUT_MS = 30_000;
-  const project = createProject({
-    [FLOWS_FILE]: `import { test, expect } from 'e2e';
+  const SLOW_READ_MS = 1_200;
+  const chat = (options: { timeout?: number }) => `import { test, expect } from 'e2e';
 test('chat', async ({ app, agent, screen }) => {
   await app.open();
-  await agent.act('Send once and wait for a reply', { timeout: ${STEP_TIMEOUT_MS} });
+  await agent.act('Send once and wait for a reply', ${JSON.stringify(options)});
   await expect(screen.getByRole('status')).toHaveText('Received');
-});`,
-  });
+});`;
+  const project = createProject({ [FLOWS_FILE]: chat({ timeout: STEP_TIMEOUT_MS }) });
 
-  const run = async (mode: 'record' | 'replay', reply: string | undefined) => {
+  const run = async (mode: 'record' | 'replay', reply: string | undefined, readMs = 0) => {
     const strictCache = mode === 'replay';
     const send = vi.fn();
     const { engine } = createFakeEngine({
+      async observe() {
+        if (readMs > 0) await new Promise((resolve) => setTimeout(resolve, readMs));
+      },
       scene(stage) {
         const status = { id: 'reply', role: 'status', name: 'Reply', text: 'Waiting' };
         const on = () => {
@@ -309,8 +312,12 @@ test('chat', async ({ app, agent, screen }) => {
       const replay = await run('replay', 'Received');
       expectPassed(replay);
       expectReplayed(onlyActStep(replay, 'chat'), 1);
-      for (const reply of ['Rejected', undefined]) {
-        const stale = await run('replay', reply);
+      const wrong = await run('replay', 'Rejected', SLOW_READ_MS);
+      const missing = await run('replay', undefined);
+      writeFileSync(path.join(project.dir, FLOWS_FILE), chat({}), 'utf8');
+      const implicit = await run('replay', 'Received');
+      for (const stale of [wrong, missing, implicit]) {
+        expect(stale.exitCode).toBe(2);
         expect(onlyActStep(stale, 'chat')).toMatchObject({ error: { code: 'REPLAY_STALE' }, cache: { reason: 'end-mismatch' } });
       }
     });

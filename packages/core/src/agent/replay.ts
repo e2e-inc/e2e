@@ -512,17 +512,18 @@ export async function verifyEndState(
 ): Promise<boolean> {
   const startedMs = Date.now();
   try {
-    const present = await pollSettled(host, (screen) =>
-      holds(screen) ? true : undefined,
+    // Only strict replay with an explicit timeout can spend the remaining
+    // step time here. There is no live agent to take over a stale recording.
+    const present = await pollSettled(
+      host,
+      (screen) => holds(screen) ? true : undefined,
       options.initial === undefined ? HELD_STILL : { kind: 'in-hand', screen: options.initial },
+      options.useStepTimeout ? startedMs + host.remainingMs() : undefined,
     );
-    if (present === true) return true;
-    // Strict replay has no agent to hand off to. When the caller set a timeout,
-    // keep checking for the effect within that budget, leaving one poll
-    // interval for the last observation to finish before the step times out.
-    const deadline = options.useStepTimeout
-      ? Date.now() + host.remainingMs() - END_WAIT_POLL_MS
-      : startedMs + Math.min(options.waitMs ?? 0, Math.max(0, host.remainingMs() - END_WAIT_RESERVE_MS));
+    if (present === true || options.useStepTimeout) return present === true;
+    // A slow effect can outlast the settling backoff. Use the recorded wait
+    // as an estimate and leave time for a live agent to take over.
+    const deadline = startedMs + Math.min(options.waitMs ?? 0, Math.max(0, host.remainingMs() - END_WAIT_RESERVE_MS));
     while (Date.now() < deadline && !host.signal.aborted) {
       await sleep(Math.min(END_WAIT_POLL_MS, deadline - Date.now()), host.signal);
       const screen = await host.observe('raw');
@@ -1008,21 +1009,31 @@ async function pollSettled<T>(
   host: ScreenHost,
   probe: (screen: SemanticScreen) => T | undefined,
   look: Look,
+  endDeadlineMs?: number,
 ): Promise<T | undefined> {
   const startedMs = Date.now();
   let screen = await firstLook(host, look);
+  let longestReadMs = 0;
   for (let attempt = 0; ; attempt += 1) {
     if (screen.kind === 'pixels' || !host.traceEligible) return undefined;
     const answer = probe(screen);
     if (answer !== undefined) return answer;
     // The backoff's last delay repeats until the wait runs out: the list
     // shapes the first looks, the timeout bounds them, as the docs promise.
-    const delay = RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1]!;
-    if (Date.now() - startedMs + delay > RETRY_TIMEOUT_MS || host.remainingMs() <= delay) {
-      return undefined;
+    let delay: number = RETRY_DELAYS_MS[attempt] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1]!;
+    if (Date.now() - startedMs + delay > RETRY_TIMEOUT_MS) {
+      if (endDeadlineMs === undefined) return undefined;
+      // Leave room for another slow screen read and one poll of slack. A
+      // step timeout would make a stale recording eligible for a retry.
+      const availableMs = endDeadlineMs - Date.now() - longestReadMs - END_WAIT_POLL_MS;
+      if (availableMs <= 0) return undefined;
+      delay = Math.min(END_WAIT_POLL_MS, availableMs);
     }
+    if (host.remainingMs() <= delay) return undefined;
     await sleep(delay, host.signal);
+    const readAt = Date.now();
     screen = await host.observe('raw');
+    if (endDeadlineMs !== undefined) longestReadMs = Math.max(longestReadMs, Date.now() - readAt);
   }
 }
 

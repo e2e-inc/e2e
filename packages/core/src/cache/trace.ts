@@ -489,9 +489,9 @@ export interface ActionTrace {
    */
   readonly goneAnchors?: readonly TraceTargetDescriptor[];
   /**
-   * The recorded wait for the last action's effect, plus a margin. Replay
-   * uses this estimate beyond the settling backoff unless strict replay
-   * has an explicit step timeout.
+   * Time from the first recorded action to the passing verdict, plus a
+   * margin. A click alone proves nothing, so replay waits for its effect
+   * using this estimate unless strict replay has an explicit step timeout.
    */
   readonly endWaitMs?: number;
   /** Set when recording overflowed a cap; the trace documents, never replays. */
