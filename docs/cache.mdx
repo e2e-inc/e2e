@@ -186,7 +186,8 @@ across preview URLs that share an `app.identity` and `app.environment`.
   times, durations, and generated UUIDs. This includes `11月15號`, `午後3時30分`,
   `2026. 11. 15.`, and `15.11.2026`. Versions like `2024.10.1` and labeled
   counts that appeared on the same screen (like `3 records imported`) must
-  still match.
+  still match. In `3 records imported on 15.11.2026` the count must match and
+  the date may change.
 - Unnamed controls are matched by their position inside their named row,
   list item, or group. If a test ID changes, e2e falls back to role and name
   when that match is unambiguous.

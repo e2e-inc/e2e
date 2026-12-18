@@ -96,7 +96,8 @@ const ALERT_ROLES: ReadonlySet<string> = new Set(['alert', 'alertdialog']);
  * is dropped whenever either side of the delta has a stable anchor: a clock
  * is never a step's result. A count is dropped only from a side that has a
  * stable anchor of its own, since `3 records imported` is how an import
- * reports its result. With no stable anchor anywhere the volatile ones stay.
+ * reports its result, and a date beside it does not make it a clock
+ * (`isDatedCount`). With no stable anchor anywhere the volatile ones stay.
  */
 export function describeDelta(
   startNodes: ReadonlyMap<string, RedactedNode>,
@@ -141,8 +142,8 @@ function anchorCandidates(nodes: readonly AnchorNode[]): (anchor: TraceTargetDes
     return buckets.get(key) ?? [];
   };
   return (anchor) => {
-    // Alerts match after masking volatile text, so raw text cannot narrow them.
-    if (isAlert(anchor)) return nodes;
+    // These match after masking volatile text, so raw text cannot narrow them.
+    if (isAlert(anchor) || isDatedCount(anchor)) return nodes;
     let best = nodes;
     for (const field of fields) {
       const key = anchor[field];
@@ -268,7 +269,7 @@ function isVolatileAnchor(anchor: TraceTargetDescriptor, countIsData: (anchor: T
 
 /** Whether an anchor is a clock, date, minted id or bare number: never a step's result, whatever the other side shows. */
 function isTextVolatile(anchor: TraceTargetDescriptor): boolean {
-  return isBareNumber(anchor) || descriptorTiers(anchor).some((tier) => tier.kind === 'shape') || anchorTexts(anchor).some((value) => VOLATILE_TEXT.some((pattern) => pattern.test(value)));
+  return isBareNumber(anchor) || descriptorTiers(anchor).some((tier) => tier.kind === 'shape') || (!isDatedCount(anchor) && anchorTexts(anchor).some((value) => VOLATILE_TEXT.some((pattern) => pattern.test(value))));
 }
 
 /** The texts an anchor can say its text in: its text, name and value. */
@@ -297,12 +298,34 @@ const VOLATILE_SPANS: readonly RegExp[] = VOLATILE_TEXT.map((pattern) => new Reg
  * a replay must neither miss nor mistake for one the recording never saw.
  */
 function alertShape(anchor: TraceTargetDescriptor): TraceTargetDescriptor {
-  const mask = (text: string) => VOLATILE_SPANS.reduce((masked, span) => masked.replace(span, '#'), text);
   return {
     ...anchor,
-    ...(anchor.name === undefined ? {} : { name: mask(anchor.name) }),
-    ...(anchor.text === undefined ? {} : { text: mask(anchor.text) }),
+    ...(anchor.name === undefined ? {} : { name: maskVolatile(anchor.name) }),
+    ...(anchor.text === undefined ? {} : { text: maskVolatile(anchor.text) }),
   };
+}
+
+function maskVolatile(text: string): string {
+  return VOLATILE_SPANS.reduce((masked, span) => masked.replace(span, '#'), text);
+}
+
+/**
+ * Whether an anchor that is not an alert words a count next to volatile
+ * text: `3 records imported on 15.11.2026`. The date would make the whole
+ * anchor volatile and take the count with it, and a replay would then accept
+ * `0 records imported`. So it is recorded like any other count and compared
+ * the way an alert is (`alertShape`): the date reads as a placeholder and
+ * the count stays exact. The count has to survive the masking, so digits
+ * that belong to the date (`15 items` cut out of `2026/11/15 items`) are
+ * not one.
+ */
+function isDatedCount(anchor: TraceTargetDescriptor): boolean {
+  if (isAlert(anchor)) return false;
+  return [anchor.name, anchor.text].some((label) => {
+    if (label === undefined) return false;
+    const masked = maskVolatile(label);
+    return masked !== label && COUNT_TEXT.some((pattern) => pattern.test(masked));
+  });
 }
 
 /** What kept a recorded end state from holding on a fresh observation (`deltaMismatch`), anchor by anchor. */
@@ -411,7 +434,8 @@ function appearedIn(anchor: TraceTargetDescriptor, nodes: readonly AnchorNode[])
  * Whether some tier of a recorded anchor that `tried` admits equals some
  * projected node on every anchor field, and on its value and states exactly:
  * an empty field is not the field filled in, nor an unchecked switch the
- * switch turned on. An alert is compared by its shape (`alertShape`).
+ * switch turned on. An alert and a dated count (`isDatedCount`) are compared
+ * by shape (`alertShape`).
  */
 function anchorOnTiers(
   anchor: TraceTargetDescriptor,
@@ -419,7 +443,7 @@ function anchorOnTiers(
   tried: (tier: DescriptorTier) => boolean,
 ): boolean {
   const states = statesKey(anchor.states);
-  const shape = isAlert(anchor) ? alertShape : (descriptor: TraceTargetDescriptor) => descriptor;
+  const shape = isAlert(anchor) || isDatedCount(anchor) ? alertShape : (descriptor: TraceTargetDescriptor) => descriptor;
   return descriptorTiers(anchor).some(
     (tier) =>
       tried(tier) &&
@@ -450,9 +474,9 @@ function projectAnchors(nodes: ReadonlyMap<string, RedactedNode>): readonly Anch
   for (const node of nodes.values()) {
     const descriptor = anchorDescriptor(node);
     if (descriptor === undefined) continue;
-    // An alert keyed by its shape: one whose countdown ticked while the step
-    // ran stayed on screen, and is on neither side of the delta.
-    const key = anchorKey(isAlert(descriptor) ? alertShape(descriptor) : descriptor);
+    // An alert or dated count keyed by its shape: one whose countdown ticked
+    // while the step ran stayed on screen, and is on neither side of the delta.
+    const key = anchorKey(isAlert(descriptor) || isDatedCount(descriptor) ? alertShape(descriptor) : descriptor);
     anchors.push({ descriptor, key, leaf: node.children === undefined || node.children.length === 0 });
   }
   projections.set(nodes, anchors);

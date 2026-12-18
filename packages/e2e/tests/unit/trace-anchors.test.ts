@@ -410,6 +410,25 @@ describe('deltaMismatch', () => {
     expect(holds([{ role: 'alert', text: '2026年11月15日に期限切れ' }], [due('a', '期限切れ')])).toBe(false);
   });
 
+  it('keeps a count worded next to a date exact while the date itself may change', () => {
+    const dialog = node('d', { role: 'dialog', name: 'Import records' });
+    const status = (text: string) => node('s', { role: 'status', text });
+    for (const [recordedText, laterDate, otherCount] of [
+      ['3 records imported on 15.11.2026', '3 records imported on 16.11.2026', '0 records imported on 15.11.2026'],
+      ['3件を取り込みました（2026年11月15日）', '3件を取り込みました（2027年1月2日）', '0件を取り込みました（2026年11月15日）'],
+      ['3건을 가져왔습니다 12시 30분', '3건을 가져왔습니다 9시 05분', '0건을 가져왔습니다 12시 30분'],
+    ] as const) {
+      const recorded = describeDelta(nodes([heading, dialog]), nodes([heading, status(recordedText)]), false);
+      expect(recorded, recordedText).toEqual({ appeared: [{ role: 'status', text: recordedText }], gone: [{ role: 'dialog', name: 'Import records' }] });
+      expect(holds([...recorded.appeared], [heading, status(laterDate)]), laterDate).toBe(true);
+      expect(holds([...recorded.appeared], [heading, status(otherCount)]), otherCount).toBe(false);
+    }
+    const cleared = [{ role: 'status', text: 'Import cleared' }];
+    const stale = [{ role: 'status', text: '3 records imported on 15.11.2026' }];
+    expect(holds(cleared, [heading, status('Import cleared'), node('o', { role: 'status', text: '3 records imported on 16.11.2026' })], [], stale)).toBe(false);
+    expect(holds(cleared, [heading, status('Import cleared'), node('o', { role: 'status', text: '5 records imported on 16.11.2026' })], [], stale)).toBe(true);
+  });
+
   it('tells a changed dotted version apart, in a recorded anchor and in an alert, while a changed date still matches', () => {
     const saved = node('s', { role: 'status', text: 'Saved' });
     const release = (version: string) => node('r', { text: `Release ${version} deployed` });
