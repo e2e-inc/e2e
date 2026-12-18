@@ -4,7 +4,6 @@
  * exclusive lockfile claiming, and bounded line-delimited JSON reading.
  */
 
-import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import net, { type Socket } from 'node:net';
 import type { z } from 'zod';
@@ -31,137 +30,12 @@ export interface PrivateDirOptions {
   readonly envVar?: string | undefined;
 }
 
-const WINDOWS_SYSTEM_TRUSTEES = new Set(['SY', 'S-1-5-18', 'BA', 'S-1-5-32-544']);
-const WINDOWS_ALLOW_ACE_TYPES = new Set(['A', 'OA', 'XA', 'AL']);
-let cachedWindowsUserSid: string | undefined;
-
-/** Returns the current Windows user's SID via `whoami /user /fo csv /nh` (locale-independent). */
-function currentWindowsUserSid(): string | undefined {
-  if (cachedWindowsUserSid !== undefined) return cachedWindowsUserSid;
-  try {
-    const out = execFileSync('whoami', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true, timeout: 5_000 });
-    const match = /"(S-1-[0-9-]+)"/.exec(out);
-    if (match?.[1] !== undefined) {
-      cachedWindowsUserSid = match[1];
-      return cachedWindowsUserSid;
-    }
-  } catch {
-    // Fall through: callers fail closed when SID cannot be verified.
-  }
-  return undefined;
-}
-
 /**
- * Verifies a Windows SDDL string has a safe owner (`O:`) and a non-empty DACL
- * (`D:`) granting access only to `userSid`, SYSTEM, or Built-in Administrators.
- * Fails closed when the owner or DACL section is absent.
- */
-function isWindowsSddlPrivate(sddl: string, userSid: string): boolean {
-  const allowed = (trustee: string): boolean => {
-    const upper = trustee.trim().toUpperCase();
-    return upper === userSid.toUpperCase() || WINDOWS_SYSTEM_TRUSTEES.has(upper);
-  };
-  const ownerMatch = /(?:^|[^A-Za-z])O:([A-Za-z0-9-]+?)(?=[GDS]:|$)/.exec(sddl);
-  if (ownerMatch?.[1] === undefined || !allowed(ownerMatch[1])) return false;
-
-  const daclIndex = sddl.indexOf('D:');
-  if (daclIndex === -1) return false;
-  const afterDacl = sddl.slice(daclIndex + 2);
-  const saclMatch = /(?:^|\))S:/.exec(afterDacl);
-  const dacl = saclMatch === null ? afterDacl : afterDacl.slice(0, saclMatch.index + (saclMatch[0].startsWith(')') ? 1 : 0));
-  if (dacl.includes('NO_ACCESS_CONTROL')) return false;
-
-  const aces = [...dacl.matchAll(/\(([^)]*)\)/g)];
-  if (aces.length === 0) return false;
-  for (const [, body] of aces) {
-    if (body === undefined) return false;
-    const fields = body.split(';');
-    if (fields.length < 6) return false;
-    const aceType = fields[0]?.trim().toUpperCase() ?? '';
-    const trustee = fields[5]?.trim() ?? '';
-    // Any Allow ACE (standard, object, callback) for another principal exposes token metadata.
-    if (WINDOWS_ALLOW_ACE_TYPES.has(aceType) && !allowed(trustee)) {
-      return false;
-    }
-  }
-  return true;
-}
-
-/**
- * Reads both owner (`O:`) and DACL (`D:`) SDDL for `dir` via .NET `Get-Acl`
- * (locale-independent, passing `dir` through the environment to avoid quoting issues).
- */
-function readWindowsOwnerAndDaclSddl(dir: string): string {
-  return execFileSync(
-    'powershell.exe',
-    [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      "(Get-Acl -LiteralPath $env:E2E_ACL_PATH).GetSecurityDescriptorSddlForm('Owner,Access')",
-    ],
-    {
-      encoding: 'utf8',
-      env: { ...process.env, E2E_ACL_PATH: dir },
-      windowsHide: true,
-      timeout: 5_000,
-    },
-  ).trim();
-}
-
-/**
- * Verifies (and, for freshly created directories, enforces) a user-private ACL
- * and owner on Windows using locale-independent SIDs and Owner+Access SDDL.
- */
-function ensureWindowsPrivateDir(dir: string, created: boolean, envHint: string): void {
-  const deny = (reason: string, cause?: unknown): never => {
-    if (created) {
-      try {
-        fs.rmdirSync(dir);
-      } catch {
-        // Best-effort cleanup so a freshly created unrestricted directory is not left behind.
-      }
-    }
-    throw new ConfigurationError('POLICY_DENIED', `${dir} ${reason}${envHint} and run again`, cause === undefined ? undefined : { cause });
-  };
-  const stat = fs.lstatSync(dir);
-  if (!stat.isDirectory() || stat.isSymbolicLink()) {
-    deny('must be a real directory only you can open; remove it');
-  }
-  const sid = currentWindowsUserSid();
-  if (sid === undefined) {
-    deny('privacy could not be verified (could not read current Windows user SID); fix permissions');
-  }
-  if (created) {
-    try {
-      execFileSync('icacls', [dir, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '/grant:r', '*S-1-5-18:(OI)(CI)F'], {
-        stdio: 'ignore',
-        windowsHide: true,
-        timeout: 5_000,
-      });
-    } catch (cause) {
-      deny('could not be restricted to your Windows user account; fix its ACL', cause);
-    }
-  }
-  try {
-    const sddl = readWindowsOwnerAndDaclSddl(dir);
-    if (sddl === '' || !isWindowsSddlPrivate(sddl, sid!)) {
-      deny('must be owned by you and have a Windows ACL restricted to your user account; remove it or tighten its permissions');
-    }
-  } catch (cause) {
-    if (cause instanceof ConfigurationError) throw cause;
-    deny('Windows owner and ACL could not be verified; tighten its permissions', cause);
-  }
-}
-
-/**
- * Ensures `dir` exists with mode `0o700` and verifies it is a real directory
- * private to the current user (POSIX uid/mode check, Windows SDDL ACL check).
- * Fails closed when privacy cannot be confirmed.
+ * Ensures `dir` exists with mode `0o700` and, on POSIX, verifies it is a
+ * real directory owned by the current user with no group/other permissions.
  */
 export function ensurePrivateDir(dir: string, options: PrivateDirOptions = {}): string {
   const envHint = options.envVar === undefined ? '' : `, or set ${options.envVar} to a private path`;
-  const existed = fs.existsSync(dir);
   try {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   } catch (cause) {
@@ -178,13 +52,8 @@ export function ensurePrivateDir(dir: string, options: PrivateDirOptions = {}): 
         `${dir} must be a directory only you can open (mode 0700); remove it, fix its permissions${envHint} and run again`,
       );
     }
-    return dir;
   }
-  if (process.platform === 'win32') {
-    ensureWindowsPrivateDir(dir, !existed, envHint);
-    return dir;
-  }
-  throw new ConfigurationError('POLICY_DENIED', `${dir} privacy could not be verified on this platform${envHint} and run again`);
+  return dir;
 }
 
 /**
@@ -313,8 +182,8 @@ export function parseLine<T>(line: string, schema: z.ZodType<T>): T | undefined 
 }
 
 export interface ReadSocketLinesOptions {
-  /** Maximum UTF-8 bytes accepted for one line (or a getter so limits can grow after authentication). */
-  readonly maxBytes?: number | (() => number) | undefined;
+  /** Maximum UTF-8 bytes accepted for one line. */
+  readonly maxBytes?: number | undefined;
 }
 
 /**
@@ -324,16 +193,12 @@ export interface ReadSocketLinesOptions {
  */
 export function readSocketLines(
   socket: Socket,
-  receive: (line: string, buffered: string) => boolean,
+  receive: (line: string) => boolean,
   options: ReadSocketLinesOptions = {},
 ): void {
   let chunks: Buffer[] = [];
   let pendingBytes = 0;
-  const limit = (): number => {
-    const raw = options.maxBytes;
-    if (typeof raw === 'function') return raw();
-    return raw ?? DEFAULT_MAX_LINE_BYTES;
-  };
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_LINE_BYTES;
 
   const read = (raw: Buffer | string): void => {
     const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'utf8');
@@ -345,7 +210,7 @@ export function readSocketLines(
         const rest = offset === 0 ? chunk : chunk.subarray(offset);
         if (rest.length > 0) {
           pendingBytes += rest.length;
-          if (pendingBytes > limit()) {
+          if (pendingBytes > maxBytes) {
             socket.off('data', read);
             socket.destroy();
             return;
@@ -357,7 +222,7 @@ export function readSocketLines(
 
       const part = chunk.subarray(offset, end);
       const lineBytes = pendingBytes + part.length;
-      if (lineBytes > limit()) {
+      if (lineBytes > maxBytes) {
         socket.off('data', read);
         socket.destroy();
         return;
@@ -368,9 +233,7 @@ export function readSocketLines(
       pendingBytes = 0;
       offset = end + 1;
 
-      // Decode the unread suffix only when the receiver actually inspects the second argument.
-      const buffered = receive.length >= 2 && offset < chunk.length ? chunk.subarray(offset).toString('utf8') : '';
-      if (receive(line, buffered)) {
+      if (receive(line)) {
         continue;
       }
 

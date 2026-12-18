@@ -114,10 +114,8 @@ export async function readProjectTelemetry(
   project: { readonly cwd: string; readonly config: string | undefined; readonly loaded: ReadonlySet<string> },
   output: Pick<SessionOutput, 'withholdDuring'>,
   telemetry: Telemetry,
-  options: { readonly checkProjectOptOut?: boolean } = {},
 ): Promise<boolean> {
-  if (!options.checkProjectOptOut && !telemetry.enabled) return false;
-  if (telemetry.projectDisabled) return false;
+  if (!telemetry.enabled) return false;
   const read = output.withholdDuring(async () => {
     const { configPath } = discoverConfig(project.cwd, project.config);
     if (configPath === undefined || project.loaded.has(configPath)) return;
@@ -142,7 +140,6 @@ export interface ProjectSessionHostOptions {
   readonly output?: Pick<SessionOutput, 'withholdDuring' | 'trackWork'> | undefined;
   readonly log: SessionHostOptions['log'];
   readonly onSessionEnd?: SessionHostOptions['onSessionEnd'];
-  readonly onSessionsChanged?: SessionHostOptions['onSessionsChanged'];
   readonly onEmpty?: SessionHostOptions['onEmpty'];
 }
 
@@ -167,7 +164,6 @@ export function createProjectSessionHost(options: ProjectSessionHostOptions): Se
     ttlMs: options.ttlMs,
     log,
     onSessionEnd: options.onSessionEnd,
-    onSessionsChanged: options.onSessionsChanged,
     onEmpty: options.onEmpty,
   });
 }

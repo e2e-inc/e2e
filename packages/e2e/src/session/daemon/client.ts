@@ -1,24 +1,20 @@
 /**
  * Local IPC client for `e2e session`: locates or spawns the detached session
- * daemon for a scope, authenticates with the daemon's bearer token, sends one
- * typed request, streams progress notices, and forwards `SIGINT` as a cancel frame.
+ * daemon for a scope, sends one authenticated request per socket, streams
+ * progress notices, and cancels on `signal` by closing the socket.
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ConfigurationError, E2EError, errorMessage, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
-import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import { cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { isLockFresh, parseLine, probeSocket, readSocketLines } from '../../internal/local-socket.ts';
-import { onBun } from '../../internal/runtime.ts';
 import type { SessionInfo } from '../info.ts';
 import type { OpenSessionOptions } from '../open-options.ts';
 import {
   ensureSessionDir,
-  findDaemonBySession,
-  isPidAlive,
   listDaemonMetas,
   pruneStaleMeta,
   readDaemonMeta,
@@ -28,46 +24,34 @@ import {
   type SessionAddress,
 } from './socket.ts';
 import {
-  ClientHello,
+  ClientEnvelope,
   DaemonReply,
   REPLY_SCHEMAS,
   SESSION_PROTOCOL,
   type DaemonReplyMap,
   type DaemonRequest,
-  type DaemonRequestMap,
   type RequestKind,
 } from './wire.ts';
 
 const CONNECT_POLL_MS = 50;
 const BOOT_TIMEOUT_MS = 30_000;
-const CANCEL_GRACE_MS = 2_000;
-/** How long a daemon may take to answer `hello`; a tool call after it is never bounded by this. */
-const HANDSHAKE_TIMEOUT_MS = 5_000;
-/** Per-daemon ceiling for read-only `list --all` queries so one wedged daemon never stalls other scopes. */
+/** How long a daemon may take to accept a request; a tool call after `accepted` is never bounded by this. */
+const ACCEPT_TIMEOUT_MS = 5_000;
 const LIST_REQUEST_TIMEOUT_MS = 5_000;
 
-/** Failures from a daemon that went away before it took the request, so asking another daemon cannot run anything twice. */
+/** Failures from a daemon that went away before it accepted the request, so asking another daemon cannot run anything twice. */
 const unreached = new WeakSet<Error>();
-/** Failures from a daemon that accepted a connection but never answered `hello` (e.g. wedged event loop). */
-const unresponsive = new WeakSet<Error>();
 
 function unreachedDaemon<T extends Error>(error: T): T {
   unreached.add(error);
   return error;
 }
 
-/** True when `cause` was raised because the daemon did not complete the IPC handshake in time. */
-export function isUnresponsiveDaemonError(cause: unknown): boolean {
-  return cause instanceof Error && unresponsive.has(cause);
-}
-
 export interface EnsureDaemonOptions {
-  /** The CLI's version, sent in the `hello` of every request. */
   readonly version: string;
   readonly cwd: string;
   readonly scope: string;
   readonly configPath?: string | undefined;
-  readonly maxSessions?: number | undefined;
   readonly env: NodeJS.ProcessEnv;
   readonly cliEntry?: string | undefined;
   readonly signal?: AbortSignal | undefined;
@@ -75,84 +59,9 @@ export interface EnsureDaemonOptions {
 
 export interface RequestOptions {
   readonly onNotice?: ((level: 'info' | 'warning' | 'error', message: string) => void) | undefined;
-  readonly onTelemetryDisabled?: (() => void) | undefined;
   readonly signal?: AbortSignal | undefined;
-  /** Optional reply deadline after authentication, distinct from caller cancellation (used to bound `close --all`). */
+  /** Optional reply deadline after acceptance, distinct from caller cancellation (used for `close --all` and `list --all`). */
   readonly replyTimeoutMs?: number | undefined;
-}
-
-type ErrorFrame = Extract<DaemonReply, { type: 'error' }>;
-
-/**
- * How a daemon answered an authenticated `hello`: `ready` hands over the
- * connection, `refused` is the error frame it sent, `invalid` sent something
- * that is no reply, `gone` refused or dropped the connection before
- * answering, and `unresponsive` accepted it but never answered.
- */
-type Hello =
-  | { readonly status: 'ready'; readonly socket: net.Socket; readonly telemetryDisabled: boolean }
-  | { readonly status: 'refused'; readonly frame: ErrorFrame }
-  | { readonly status: 'invalid' }
-  | { readonly status: 'gone'; readonly socketAbsent: boolean; readonly error: Error }
-  | { readonly status: 'unresponsive' };
-
-/**
- * Connects to `meta`'s socket and exchanges `hello` within
- * `HANDSHAKE_TIMEOUT_MS`. A `ready` socket has read nothing past the hello
- * reply, and its listeners here stay attached but do nothing, so an error
- * before the caller listens never goes unhandled.
- */
-function connectAndHello(meta: DaemonMeta, version: string, signal?: AbortSignal): Promise<Hello> {
-  if (signal?.aborted === true) return Promise.reject(cancelledError());
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const finish = (hello: Hello | Error): void => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', onAbort);
-      if (hello instanceof Error || hello.status !== 'ready') socket.destroy();
-      if (hello instanceof Error) reject(hello);
-      else resolve(hello);
-    };
-    const onAbort = (): void => finish(cancelledError());
-    const timer = setTimeout(() => finish({ status: 'unresponsive' }), HANDSHAKE_TIMEOUT_MS);
-    const socket = net.connect(meta.socket, () => {
-      const hello: ClientHello = { type: 'hello', protocol: SESSION_PROTOCOL, version, token: meta.token };
-      socket.write(`${JSON.stringify(hello)}\n`);
-    });
-    signal?.addEventListener('abort', onAbort, { once: true });
-    socket.on('error', (cause: NodeJS.ErrnoException) => {
-      const socketAbsent = cause.code === 'ENOENT' || cause.code === 'ECONNREFUSED';
-      const error = socketAbsent
-        ? new ConfigurationError('NO_SESSION', 'no session daemon is running; run e2e session open first', { cause })
-        : new InfrastructureError('SESSION_DAEMON_FAILED', `session daemon connection failed: ${cause.message}`, { cause });
-      finish({ status: 'gone', socketAbsent, error });
-    });
-    socket.once('close', () => {
-      finish({ status: 'gone', socketAbsent: false, error: new InfrastructureError('SESSION_DAEMON_FAILED', 'session daemon closed the connection before answering') });
-    });
-    readSocketLines(socket, (line, buffered) => {
-      if (line === '') return true;
-      const reply = parseLine(line, DaemonReply);
-      if (reply === undefined || buffered.trim() !== '') {
-        finish({ status: 'invalid' });
-      } else if (reply.type === 'error') {
-        finish({ status: 'refused', frame: reply });
-      } else if (reply.type === 'hello' && reply.protocol === SESSION_PROTOCOL) {
-        finish({ status: 'ready', socket, telemetryDisabled: reply.telemetryDisabled === true });
-      } else {
-        finish({ status: 'invalid' });
-      }
-      return false;
-    });
-  });
-}
-
-/** The error an error frame stands for; one refused because the daemon is stopping never reached it. */
-function refusal(frame: ErrorFrame): E2EError {
-  const refused = new E2EError(frame.category, frame.code, frame.message);
-  return frame.stopping === true ? unreachedDaemon(refused) : refused;
 }
 
 /**
@@ -172,7 +81,6 @@ async function ensureDaemon(options: EnsureDaemonOptions, address: SessionAddres
     '--log',
     address.log,
     ...(options.configPath === undefined ? [] : ['--config', options.configPath]),
-    ...(options.maxSessions === undefined ? [] : ['--max-sessions', String(options.maxSessions)]),
   ];
 
   // Verify the log path is writable upfront, then spawn with stdio ignored so raw child descriptors never bypass SessionOutput redaction.
@@ -207,29 +115,23 @@ async function ensureDaemon(options: EnsureDaemonOptions, address: SessionAddres
 
   for (;;) {
     if (options.signal?.aborted === true) {
-      // A daemon that published its metadata may already serve another client; unused, its startup grace retires it.
       if (readDaemonMeta(address.meta) === undefined) {
         try {
           child.kill('SIGTERM');
         } catch {
           // Process already exited.
         }
-        // Remove the empty startup log once the unready child exits (or immediately if already gone).
         await Promise.race([exited, sleep(200)]);
-        if (readDaemonMeta(address.meta) === undefined) {
-          fs.rmSync(address.log, { force: true });
-        }
+        if (readDaemonMeta(address.meta) === undefined) fs.rmSync(address.log, { force: true });
       }
       child.unref();
       throw cancelledError();
     }
 
-    // A daemon writes its metadata only once it listens, under the scope lock.
     const meta = readDaemonMeta(address.meta);
     if (meta !== undefined) {
       child.unref();
       if (meta.pid !== child.pid) {
-        // Another concurrent starter won the claim; remove our temporary log once our child exits.
         void exited.then(() => fs.rmSync(address.log, { force: true }));
         return { meta, reused: true };
       }
@@ -237,19 +139,16 @@ async function ensureDaemon(options: EnsureDaemonOptions, address: SessionAddres
     }
 
     if (exitCode !== undefined) {
-      // A peer still claiming the scope publishes its metadata before releasing the lock.
       const peerBooting = spawnError === undefined && isLockFresh(address.lock);
       if (!peerBooting) {
         const log = readAndRemoveLog(address.log).trim();
         if (spawnError === undefined && log.includes('RUNNER_BUSY')) {
           const busy = new ConfigurationError('RUNNER_BUSY', log);
-          // With no lock left behind, it lost the claim to a peer that has since stopped too; a stale lock stays until someone removes it.
           throw fs.existsSync(address.lock) ? busy : unreachedDaemon(busy);
         }
         const detail = spawnError !== undefined ? spawnError.message : log;
         if (detail === '') {
           const quit = new InfrastructureError('SESSION_DAEMON_FAILED', `session daemon exited with code ${exitCode} before listening`);
-          // A clean exit removes its log: it listened and stopped before this client reached it, as when a peer's failed open emptied it.
           throw exitCode === 0 ? unreachedDaemon(quit) : quit;
         }
         throw new InfrastructureError('SESSION_DAEMON_FAILED', `session daemon failed to start:\n${detail}`);
@@ -262,10 +161,10 @@ async function ensureDaemon(options: EnsureDaemonOptions, address: SessionAddres
       } catch {
         // Ignore.
       }
-      const log = readAndRemoveLog(address.log);
+      const log = readAndRemoveLog(address.log).trim();
       throw new InfrastructureError(
         'SESSION_DAEMON_FAILED',
-        log.trim() === '' ? 'session daemon did not start in time' : `session daemon did not start in time:\n${log.trim()}`,
+        log === '' ? 'session daemon did not start in time' : `session daemon did not start in time:\n${log}`,
       );
     }
 
@@ -283,52 +182,70 @@ function readAndRemoveLog(logPath: string): string {
   }
 }
 
-/** The live daemon whose metadata lists `session`, pruning it when confirmed absent. */
-async function daemonHosting(session: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<DaemonMeta | undefined> {
-  const match = findDaemonBySession(ensureSessionDir(env), session);
-  if (match === undefined) return undefined;
-  const probe = await probeSocket(match.meta.socket, undefined, signal);
-  if (probe !== 'absent') return match.meta;
-  pruneStaleMeta(match.path, match.lock, match.meta, true);
+/** Finds the live daemon hosting `session` by querying live daemons in the session directory. */
+async function findDaemonHostingSession(
+  session: string,
+  version: string,
+  env: NodeJS.ProcessEnv,
+  signal?: AbortSignal,
+): Promise<DaemonMeta | undefined> {
+  for (const entry of listDaemonMetas(ensureSessionDir(env))) {
+    if (signal?.aborted === true) throw cancelledError();
+    const probe = await probeSocket(entry.meta.socket, undefined, signal);
+    if (probe === 'absent') {
+      pruneStaleMeta(entry.path, entry.lock, entry.meta);
+      continue;
+    }
+    try {
+      const reply = await sendDaemonRequest(entry.meta, version, { type: 'list' }, { signal, replyTimeoutMs: LIST_REQUEST_TIMEOUT_MS });
+      if (reply.sessions.some((item) => item.id === session)) return entry.meta;
+    } catch {
+      if (signal?.aborted) throw cancelledError();
+    }
+  }
   return undefined;
 }
 
 /**
  * Finds the live daemon for a command (`tools`, `call`, `close`, `list`).
- * A `session` names its daemon wherever it was opened, so `--session <id>`
- * works from any folder, even one whose config files are ambiguous; with an
- * explicit `configPath`, that config's daemon is checked first.
+ * Explicit `--config` is authoritative. Without `--config`, checks the current
+ * scope first and falls back to querying live daemons when `--session` is given.
  */
 export async function resolveLiveDaemon(options: {
   readonly cwd: string;
+  readonly version: string;
   readonly configPath?: string | undefined;
   readonly session?: string | undefined;
   readonly env: NodeJS.ProcessEnv;
   readonly signal?: AbortSignal | undefined;
 }): Promise<DaemonMeta | undefined> {
-  const { session, configPath, env, signal } = options;
-  if (session !== undefined && configPath === undefined) {
-    const owner = await daemonHosting(session, env, signal);
-    if (owner !== undefined) return owner;
-  }
-
+  const { session, configPath, version, env, signal } = options;
   const address = sessionAddress(resolveSessionScope(options.cwd, configPath).scope, env);
   const meta = readDaemonMeta(address.meta);
-  let local: DaemonMeta | undefined;
   if (meta !== undefined) {
     const probe = await probeSocket(meta.socket, undefined, signal);
-    if (probe !== 'absent') local = meta;
-    else pruneStaleMeta(address.meta, address.lock, meta, true);
+    if (probe !== 'absent') {
+      if (configPath !== undefined || session === undefined) return meta;
+      try {
+        const listed = await sendDaemonRequest(meta, version, { type: 'list' }, { signal, replyTimeoutMs: LIST_REQUEST_TIMEOUT_MS });
+        if (listed.sessions.some((item) => item.id === session)) return meta;
+      } catch {
+        if (signal?.aborted === true) throw cancelledError();
+      }
+      return (await findDaemonHostingSession(session, version, env, signal)) ?? meta;
+    }
+    pruneStaleMeta(address.meta, address.lock, meta);
   }
-
-  if (session === undefined || configPath === undefined || local?.sessions.includes(session) === true) return local;
-  // The daemon that answers with why the session is not there.
-  return (await daemonHosting(session, env, signal)) ?? local;
+  if (session !== undefined && configPath === undefined) {
+    return findDaemonHostingSession(session, version, env, signal);
+  }
+  return undefined;
 }
 
 /** Requires a running daemon for `options`, throwing `NO_SESSION` when none is open. */
 export async function requireLiveDaemon(options: {
   readonly cwd: string;
+  readonly version: string;
   readonly configPath?: string | undefined;
   readonly session?: string | undefined;
   readonly env: NodeJS.ProcessEnv;
@@ -346,302 +263,151 @@ export async function requireLiveDaemon(options: {
   return meta;
 }
 
-/** Sends one typed request to `meta`, handling handshake, notices, and cancellation. */
+/** Sends one authenticated request to `meta`, streams notices, and returns its typed reply. */
 export async function sendDaemonRequest<K extends RequestKind>(
   meta: DaemonMeta,
   version: string,
-  body: DaemonRequestMap[K] & { readonly type: K },
+  request: Extract<DaemonRequest, { readonly type: K }>,
   options: RequestOptions = {},
 ): Promise<DaemonReplyMap[K]> {
-  const hello = await connectAndHello(meta, version, options.signal);
-  const socket = authenticatedSocket(hello, meta, options.onTelemetryDisabled);
-  return exchange<K>(socket, body, { ...options, daemonPid: meta.pid });
-}
-
-/** Result of force-stopping an unresponsive daemon via `SIGKILL`. */
-export type ForceStopResult =
-  | { readonly status: 'killed'; readonly skippedChildren: number }
-  | { readonly status: 'mismatch' }
-  | { readonly status: 'still-alive' };
-
-/** Checks whether `childPid` is currently a direct child of `parentPid` so PID reuse cannot hit an unrelated group. */
-function isChildOf(childPid: number, parentPid: number): boolean {
-  try {
-    if (process.platform !== 'win32') {
-      const out = execFileSync('ps', ['-o', 'ppid=', '-p', String(childPid)], { encoding: 'utf8', timeout: 2_000 });
-      return Number(out.trim()) === parentPid;
-    }
-    const out = execFileSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `(Get-CimInstance Win32_Process -Filter "ProcessId=${childPid}").ParentProcessId`,
-      ],
-      { encoding: 'utf8', windowsHide: true, timeout: 3_000 },
+  if (options.signal?.aborted === true) throw cancelledError();
+  // Allow `list` and `close` across CLI upgrades on the same protocol so users are never locked out.
+  if (meta.version !== version && request.type !== 'list' && request.type !== 'close') {
+    throw new ConfigurationError(
+      'SESSION_DAEMON_MISMATCH',
+      `running session daemon is e2e ${meta.version}, while this CLI is ${version}; run e2e session close --all before opening or driving sessions`,
     );
-    return Number(out.trim()) === parentPid;
-  } catch {
-    return false;
   }
-}
 
-/** True on POSIX when at least one member of process group `pgid` still exists. */
-function isProcessGroupAlive(pgid: number): boolean {
-  if (process.platform === 'win32') return false;
-  try {
-    process.kill(-pgid, 0);
-    return true;
-  } catch (cause) {
-    return (cause as NodeJS.ErrnoException).code === 'EPERM';
-  }
-}
-
-/**
- * Reaps daemon-owned managed process groups (never reused apps) whose live
- * parent PID still matches `daemonPid`. Must run before `SIGKILL`ing the
- * daemon so children are not reparented before verification. Returns the
- * number of recorded still-alive PIDs or surviving leaderless groups whose
- * ownership could not be verified.
- */
-function reapVerifiedManagedChildren(daemonPid: number, childPids: readonly number[] | undefined): number {
-  if (childPids === undefined || childPids.length === 0) return 0;
-  let skipped = 0;
-  for (const pid of childPids) {
-    if (pid <= 1 || pid === process.pid) continue;
-    if (!isPidAlive(pid)) {
-      if (isProcessGroupAlive(pid)) skipped += 1;
-      continue;
-    }
-    if (!isChildOf(pid, daemonPid)) {
-      skipped += 1;
-      continue;
-    }
-    try {
-      if (process.platform !== 'win32') process.kill(-pid, 'SIGKILL');
-      else process.kill(pid, 'SIGKILL');
-    } catch {
-      // Process group exited right before signaling.
-    }
-  }
-  return skipped;
-}
-
-/**
- * Force-stops a wedged session daemon (e.g. non-yielding `run_code`) and its
- * verified daemon-owned managed process groups for `e2e session close --all`
- * after re-verifying its metadata record. Leaves the POSIX socket path alone
- * so `claimSocket` reclaims stale endpoints under the scope lock without ever
- * unlinking a racing replacement daemon's live socket.
- */
-export async function killUnresponsiveDaemon(meta: DaemonMeta, env: NodeJS.ProcessEnv): Promise<ForceStopResult> {
-  const address = sessionAddress(meta.scope, env);
-  const current = readDaemonMeta(address.meta);
-  if (current?.pid !== meta.pid || current.startedAt !== meta.startedAt || current.token !== meta.token) {
-    return { status: 'mismatch' };
-  }
-  // Verify and reap child groups while daemon PID is still their parent.
-  const skippedChildren = reapVerifiedManagedChildren(meta.pid, current.childPids);
-  try {
-    process.kill(meta.pid, 'SIGKILL');
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code !== 'ESRCH') throw cause;
-  }
-  const deadline = Date.now() + 2_000;
-  while (isPidAlive(meta.pid) && Date.now() < deadline) {
-    await sleep(50);
-  }
-  if (isPidAlive(meta.pid)) return { status: 'still-alive' };
-  pruneStaleMeta(address.meta, address.lock, meta, true);
-  return { status: 'killed', skippedChildren };
-}
-
-function authenticatedSocket(hello: Hello, meta: DaemonMeta, onTelemetryDisabled?: () => void): net.Socket {
-  switch (hello.status) {
-    case 'ready':
-      if (hello.telemetryDisabled) onTelemetryDisabled?.();
-      return hello.socket;
-    case 'refused':
-      if (hello.frame.telemetryDisabled === true) onTelemetryDisabled?.();
-      throw refusal(hello.frame);
-    case 'invalid':
-      throw new InfrastructureError('SESSION_DAEMON_PROTOCOL', 'expected handshake reply from the session daemon');
-    case 'gone':
-      // The request was never written, as when the daemon closed its end mid-hello.
-      throw unreachedDaemon(hello.error);
-    case 'unresponsive': {
-      const err = new InfrastructureError(
-        'SESSION_DAEMON_FAILED',
-        `session daemon (pid ${meta.pid}) did not complete handshake in time; run e2e session close --all or stop pid ${meta.pid}`,
-      );
-      unresponsive.add(err);
-      throw err;
-    }
-  }
-}
-
-/** Writes `body` on an authenticated `socket` and waits for its reply, streaming notices and forwarding a cancel. */
-function exchange<K extends RequestKind>(
-  socket: net.Socket,
-  body: DaemonRequestMap[K] & { readonly type: K },
-  options: RequestOptions & {
-    readonly daemonPid?: number | undefined;
-    readonly onAbortedOpen?: ((sessionId: string) => Promise<void>) | undefined;
-  },
-): Promise<DaemonReplyMap[K]> {
-  const requestId = uuidv7();
-  const request = { ...body, requestId } as DaemonRequest;
-  const replySchema = REPLY_SCHEMAS[body.type];
+  const replySchema = REPLY_SCHEMAS[request.type];
 
   return new Promise<DaemonReplyMap[K]>((resolve, reject) => {
     let settled = false;
-    let cancelTimer: NodeJS.Timeout | undefined;
+    let accepted = false;
     let replyTimer: NodeJS.Timeout | undefined;
 
     const finish = (outcome: { readonly ok: DaemonReplyMap[K] } | { readonly err: Error }): void => {
       if (settled) return;
       settled = true;
-      if (cancelTimer !== undefined) clearTimeout(cancelTimer);
+      clearTimeout(acceptTimer);
       if (replyTimer !== undefined) clearTimeout(replyTimer);
       options.signal?.removeEventListener('abort', onAbort);
-      socket.end();
+      socket.destroy();
       if ('ok' in outcome) resolve(outcome.ok);
       else reject(outcome.err);
     };
 
-    if (options.replyTimeoutMs !== undefined) {
-      replyTimer = setTimeout(() => {
-        socket.destroy();
-        const pidLabel = options.daemonPid === undefined ? '' : ` (pid ${options.daemonPid})`;
-        const stopHint = options.daemonPid === undefined ? '' : ` or stop pid ${options.daemonPid}`;
-        finish({
-          err: new InfrastructureError(
-            'SESSION_DAEMON_FAILED',
-            `session daemon${pidLabel} did not answer "${body.type}" within ${options.replyTimeoutMs} ms; retry e2e session close --all if it is unresponsive${stopHint}`,
-          ),
-        });
-      }, options.replyTimeoutMs);
-      replyTimer.unref();
-    }
+    const onAbort = (): void => finish({ err: cancelledError() });
 
-    const onAbort = (): void => {
-      if (settled) return;
-      if (socket.destroyed || socket.writableEnded) {
-        finish({ err: cancelledError() });
-        return;
-      }
-      socket.write(`${JSON.stringify({ type: 'cancel', requestId } satisfies DaemonRequest)}\n`);
-      cancelTimer = setTimeout(() => {
-        socket.destroy();
-        finish({ err: cancelledError() });
-      }, CANCEL_GRACE_MS);
-      cancelTimer.unref();
-    };
+    const acceptTimer = setTimeout(() => {
+      finish({
+        err: new InfrastructureError(
+          'SESSION_DAEMON_FAILED',
+          `session daemon (pid ${meta.pid}) did not accept "${request.type}" in time; stop pid ${meta.pid} and retry`,
+        ),
+      });
+    }, ACCEPT_TIMEOUT_MS);
+    acceptTimer.unref();
 
-    socket.on('error', (cause) => {
-      finish({ err: new InfrastructureError('SESSION_DAEMON_FAILED', `session daemon connection failed: ${cause.message}`, { cause }) });
+    const socket = net.connect(meta.socket, () => {
+      const envelope: ClientEnvelope = { protocol: SESSION_PROTOCOL, version, token: meta.token, request };
+      socket.write(`${JSON.stringify(envelope)}\n`);
     });
+
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+
+    socket.on('error', (cause: NodeJS.ErrnoException) => {
+      const absent = cause.code === 'ENOENT' || cause.code === 'ECONNREFUSED';
+      const err = absent
+        ? new ConfigurationError('NO_SESSION', 'no session daemon is running; run e2e session open first', { cause })
+        : new InfrastructureError('SESSION_DAEMON_FAILED', `session daemon connection failed: ${cause.message}`, { cause });
+      finish({ err: accepted ? err : unreachedDaemon(err) });
+    });
+
     socket.once('close', () => {
-      finish({ err: new InfrastructureError('SESSION_DAEMON_FAILED', 'session daemon closed the connection before answering') });
+      const err = new InfrastructureError('SESSION_DAEMON_FAILED', 'session daemon closed the connection before answering');
+      finish({ err: accepted ? err : unreachedDaemon(err) });
     });
 
     readSocketLines(socket, (line) => {
       if (line === '') return true;
       const reply = parseLine(line, DaemonReply);
-      if (reply === undefined || reply.type === 'hello') {
-        finish({ err: new InfrastructureError('SESSION_DAEMON_PROTOCOL', 'received an invalid reply from the session daemon') });
+      if (reply === undefined) {
+        finish({ err: new InfrastructureError('SESSION_DAEMON_FAILED', 'received an invalid reply from the session daemon') });
         return false;
       }
-      if (reply.type === 'error' && (reply.requestId === requestId || reply.requestId === undefined)) {
-        if (reply.telemetryDisabled === true) options.onTelemetryDisabled?.();
-        finish({ err: refusal(reply) });
-        return false;
-      }
-      if (reply.requestId !== requestId) {
-        finish({ err: new InfrastructureError('SESSION_DAEMON_PROTOCOL', 'received an invalid reply from the session daemon') });
-        return false;
+      if (reply.type === 'accepted') {
+        if (accepted) {
+          finish({ err: new InfrastructureError('SESSION_DAEMON_FAILED', 'received an invalid reply from the session daemon') });
+          return false;
+        }
+        accepted = true;
+        clearTimeout(acceptTimer);
+        if (options.replyTimeoutMs !== undefined) {
+          replyTimer = setTimeout(() => {
+            finish({
+              err: new InfrastructureError(
+                'SESSION_DAEMON_FAILED',
+                `session daemon (pid ${meta.pid}) did not finish "${request.type}" within ${options.replyTimeoutMs} ms; stop pid ${meta.pid} and retry`,
+              ),
+            });
+          }, options.replyTimeoutMs);
+          replyTimer.unref();
+        }
+        return true;
       }
       if (reply.type === 'notice') {
         options.onNotice?.(reply.level, reply.message);
         return true;
       }
-
-      if (options.signal?.aborted === true) {
-        if (reply.type === 'opened' && options.onAbortedOpen !== undefined) {
-          if (cancelTimer !== undefined) clearTimeout(cancelTimer);
-          void options.onAbortedOpen(reply.sessionId).finally(() => finish({ err: cancelledError() }));
-          return false;
-        }
-        finish({ err: cancelledError() });
+      if (reply.type === 'error') {
+        const err = new E2EError(reply.category, reply.code, reply.message);
+        finish({ err: reply.stopping === true ? unreachedDaemon(err) : err });
+        return false;
+      }
+      if (!accepted) {
+        finish({ err: new InfrastructureError('SESSION_DAEMON_FAILED', 'expected acceptance reply from the session daemon') });
         return false;
       }
       const matched = replySchema.safeParse(reply);
       if (!matched.success) {
-        finish({ err: new InfrastructureError('SESSION_DAEMON_PROTOCOL', `unexpected "${reply.type}" reply for "${body.type}" request`) });
+        finish({ err: new InfrastructureError('SESSION_DAEMON_FAILED', `unexpected "${reply.type}" reply for "${request.type}" request`) });
         return false;
-      }
-      if (matched.data.type === 'opened' && matched.data.telemetryDisabled === true) {
-        options.onTelemetryDisabled?.();
       }
       finish({ ok: matched.data as DaemonReplyMap[K] });
       return false;
     });
-
-    options.signal?.addEventListener('abort', onAbort, { once: true });
-    socket.write(`${JSON.stringify(request)}\n`);
-    if (options.signal?.aborted === true) onAbort();
   });
 }
 
 export interface OpenOnDaemonOptions extends EnsureDaemonOptions {
-  /** The command that stops the running daemon, named when `maxSessions` conflicts with its limit. */
-  readonly closeAllCommand: string;
   /** Told when the open goes to a daemon that was already running. */
   readonly onReused?: ((meta: DaemonMeta) => void) | undefined;
   readonly onNotice?: RequestOptions['onNotice'];
-  readonly onTelemetryDisabled?: RequestOptions['onTelemetryDisabled'];
 }
 
 /**
- * Boots or reuses the scope's daemon and opens a session on it. A daemon that
- * stopped before it took the open, as one whose only session failed to open
- * does, never ran it, so the next pass starts or finds another.
+ * Boots or reuses the scope's daemon and opens a session on it. Retries when a
+ * daemon stopped before accepting the open (e.g. a peer's failed open emptied it).
  */
 export async function openOnDaemon(daemon: OpenOnDaemonOptions, options: OpenSessionOptions): Promise<DaemonReplyMap['open']> {
-  // On Bun every daemon holds one session, whatever --max-sessions asks.
-  const requestedMax = daemon.maxSessions === undefined ? undefined : onBun ? 1 : daemon.maxSessions;
   const deadline = Date.now() + BOOT_TIMEOUT_MS;
   const address = sessionAddress(daemon.scope, daemon.env);
   for (;;) {
     if (daemon.signal?.aborted === true) throw cancelledError();
+    let meta: DaemonMeta | undefined;
     try {
-      const { meta, reused } = await ensureDaemon(daemon, address, deadline);
-      const hello = await connectAndHello(meta, daemon.version, daemon.signal);
-      if (hello.status === 'gone') pruneStaleMeta(address.meta, address.lock, meta, hello.socketAbsent);
-      if (hello.status === 'refused' && hello.frame.code === 'POLICY_DENIED') {
-        // A replacement may have claimed the socket between discovery and hello.
-        const current = readDaemonMeta(address.meta);
-        if (current?.pid !== meta.pid || current.startedAt !== meta.startedAt || current.token !== meta.token) {
-          throw unreachedDaemon(refusal(hello.frame));
-        }
-      }
-      const socket = authenticatedSocket(hello, meta, daemon.onTelemetryDisabled);
-      if (reused && requestedMax !== undefined && requestedMax !== meta.maxSessions) {
-        socket.destroy();
-        throw new ConfigurationError(
-          'INVALID_ARGUMENT',
-          `--max-sessions ${daemon.maxSessions} conflicts with the running session daemon (limit ${meta.maxSessions}); run ${daemon.closeAllCommand} first`,
-        );
-      }
-      if (reused) daemon.onReused?.(meta);
-      return await exchange(socket, { type: 'open', options }, {
-        ...daemon,
-        onAbortedOpen: (sessionId) =>
-          sendDaemonRequest(meta, daemon.version, { type: 'close', session: sessionId }, { signal: AbortSignal.timeout(CANCEL_GRACE_MS) })
-            .then(() => undefined, () => undefined),
+      const ensured = await ensureDaemon(daemon, address, deadline);
+      meta = ensured.meta;
+      if (ensured.reused) daemon.onReused?.(meta);
+      return await sendDaemonRequest(meta, daemon.version, { type: 'open', options }, {
+        signal: daemon.signal,
+        onNotice: daemon.onNotice,
       });
     } catch (cause) {
+      if (meta !== undefined && (await probeSocket(meta.socket, undefined, daemon.signal)) === 'absent') {
+        pruneStaleMeta(address.meta, address.lock, meta);
+      }
       const retry = cause instanceof Error && unreached.has(cause) && Date.now() < deadline;
       if (!retry) throw cause;
       await sleep(CONNECT_POLL_MS);
@@ -654,7 +420,7 @@ export interface ListedSession extends SessionInfo {
   readonly scope: string;
 }
 
-/** A live daemon that could not be queried during `list --all` (e.g. protocol mismatch). */
+/** A live daemon that could not be queried during `list --all`. */
 export interface SkippedDaemon {
   readonly version: string;
   readonly scope: string;
@@ -662,13 +428,8 @@ export interface SkippedDaemon {
 }
 
 /** Queries one live daemon for its open sessions. */
-export async function listDaemonSessions(
-  meta: DaemonMeta,
-  version: string,
-  signal?: AbortSignal,
-  onTelemetryDisabled?: () => void,
-): Promise<readonly ListedSession[]> {
-  const reply = await sendDaemonRequest(meta, version, { type: 'list' }, { signal, onTelemetryDisabled });
+export async function listDaemonSessions(meta: DaemonMeta, version: string, signal?: AbortSignal): Promise<readonly ListedSession[]> {
+  const reply = await sendDaemonRequest(meta, version, { type: 'list' }, { signal, replyTimeoutMs: LIST_REQUEST_TIMEOUT_MS });
   return reply.sessions.map((session) => ({ ...session, scope: reply.scope }));
 }
 
@@ -677,23 +438,19 @@ export async function listAllSessions(
   version: string,
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal,
-  onTelemetryDisabled?: () => void,
 ): Promise<{ readonly sessions: readonly ListedSession[]; readonly skipped: readonly SkippedDaemon[] }> {
   const dir = ensureSessionDir(env);
-  const entries = listDaemonMetas(dir);
   const sessions: ListedSession[] = [];
   const skipped: SkippedDaemon[] = [];
-  for (const entry of entries) {
+  for (const entry of listDaemonMetas(dir)) {
     if (signal?.aborted === true) throw cancelledError();
     const probe = await probeSocket(entry.meta.socket, undefined, signal);
     if (probe === 'absent') {
-      pruneStaleMeta(entry.path, entry.lock, entry.meta, true);
+      pruneStaleMeta(entry.path, entry.lock, entry.meta);
       continue;
     }
     try {
-      const perDaemon = AbortSignal.timeout(LIST_REQUEST_TIMEOUT_MS);
-      const querySignal = signal === undefined ? perDaemon : AbortSignal.any([signal, perDaemon]);
-      sessions.push(...(await listDaemonSessions(entry.meta, version, querySignal, onTelemetryDisabled)));
+      sessions.push(...(await listDaemonSessions(entry.meta, version, signal)));
     } catch (cause) {
       if (signal?.aborted) throw cancelledError();
       skipped.push({

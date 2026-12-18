@@ -59,10 +59,9 @@ export const OpenSessionArgsSchema = z
   })
   .strict();
 
-/** `open_session`'s arguments plus the client's working directory (for `attach`) and telemetry opt-out flag. */
+/** `open_session`'s arguments plus the client's working directory (for `attach`). */
 export const OpenSessionSchema = OpenSessionArgsSchema.extend({
   cwd: z.string().min(1).optional(),
-  telemetry: z.boolean().optional(),
 });
 
 /** What opens a session, over either gateway. */

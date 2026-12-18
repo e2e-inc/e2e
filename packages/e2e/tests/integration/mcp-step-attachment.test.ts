@@ -283,7 +283,7 @@ describe('MCP attachments to held tests', { timeout: 60_000 }, () => {
       for (const suffix of ['status', 'unknown']) {
         const reply = run(suffix === 'status' ? 0 : 2, 'call', `checkout_${suffix}`, '--json');
         expect(reply).not.toContain('checkout');
-        expect(JSON.parse(reply)).toMatchObject({ ok: suffix === 'status', tool: `<secret:key>_${suffix}` });
+        expect(JSON.parse(reply)).toMatchObject({ ok: suffix === 'status' });
       }
 
       const detail = JSON.parse(session('tools', 'tap', '--json')) as { tool: { name: string; description: string; inputSchema: { properties: Record<string, unknown> } } };
@@ -1177,11 +1177,10 @@ describe('MCP attachments that leave the held test as it was', { timeout: 60_000
       onSessionEnd: (summary) => enabledEnded.push(summary),
     });
     const enabledOpen = await enabledHost.open({ attach: held.id, cwd: dir });
-    expect(enabledOpen.telemetryDisabled).toBeUndefined();
     await enabledHost.close('done', enabledOpen.id);
     expect(enabledEnded).toHaveLength(1);
 
-    // Negative case: held test config with telemetry: false sets telemetryDisabled and suppresses onSessionEnd.
+    // Negative case: held test config with telemetry: false suppresses onSessionEnd.
     const noTelemetryDir = project('await screen.pause();', CONFIG.replace('workers: 1,', 'workers: 1,\n  telemetry: false,'));
     const paused = await pause(noTelemetryDir);
     const disabledEnded: unknown[] = [];
@@ -1196,7 +1195,6 @@ describe('MCP attachments that leave the held test as it was', { timeout: 60_000
         onSessionEnd: (summary) => disabledEnded.push(summary),
       });
       const disabledOpen = await disabledHost.open({ attach: paused.id, cwd: noTelemetryDir });
-      expect(disabledOpen.telemetryDisabled).toBe(true);
       await disabledHost.close('done', disabledOpen.id);
       expect(disabledEnded).toHaveLength(0);
     } finally {

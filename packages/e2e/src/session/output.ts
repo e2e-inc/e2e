@@ -1,10 +1,10 @@
 /**
- * What the `e2e mcp` process prints besides the protocol. User code runs in
- * this process (the config's top-level code, project tools, engines), and
- * what it writes to stdout or stderr reaches the operator's stderr redacted
- * with every secret value the process knows, as a test's output leaves an
- * `e2e run` worker. The server's own diagnostics are redacted where they are
- * written and pass as they are.
+ * What the `e2e mcp` / `e2e session` process prints besides the protocol. User
+ * code runs in this process (the config's top-level code, project tools,
+ * engines), and what it writes to stdout or stderr reaches the operator's
+ * stderr redacted with every secret value the process knows, as a test's output
+ * leaves an `e2e run` worker. The server's own diagnostics are redacted where
+ * they are written and pass as they are.
  */
 
 import { StringDecoder } from 'node:string_decoder';
@@ -27,11 +27,9 @@ export class SessionOutput {
   private loading = 0;
   /** Whether a load in flight failed, so its secrets are unknown and what is held cannot be redacted. */
   private loadFailed = false;
-  /** Tool calls (and draining background commands) in flight: a held tail is released only once none is, since any of them may be partway through a value. */
+  /** Tool calls (and draining background commands) in flight: a held tail is released only once none is. */
   private calls = 0;
   private held: string[] = [];
-  /** Already-emitted prefix re-seeded into `redactor` after `flushCut()`, stripped if later writes do not complete a secret across the boundary. */
-  private skipPrefix = '';
   /** Whether the last text passed on ended its line. */
   private atLineStart = true;
 
@@ -56,17 +54,11 @@ export class SessionOutput {
       if (callback !== undefined) process.nextTick(callback);
       return true;
     }
-    return this.emit(this.consumeSkip(this.redactor.push(text)), callback);
+    return this.emit(this.redactor.push(text), callback);
   }
 
   /** One line of the server's own, already redacted where it was written; on a line of its own even when user code left one unfinished. */
   log(line: string): void {
-    // Emit any text written after a re-seeded prefix before starting a fresh log line.
-    if (this.skipPrefix !== '') {
-      const pending = this.consumeSkip(this.redactor.flushCut());
-      this.skipPrefix = '';
-      if (pending !== '') this.emit(pending);
-    }
     this.emit(`${this.atLineStart ? '' : '\n'}${line}\n`);
   }
 
@@ -95,10 +87,7 @@ export class SessionOutput {
     }
   }
 
-  /**
-   * Keeps the stream tail held until background work (such as a cancelled tool
-   * command draining after the caller already heard `CANCELLED`) settles.
-   */
+  /** Keeps the stream tail held until background work (such as a cancelled tool command draining) settles. */
   trackWork(work: Promise<unknown>): void {
     this.calls += 1;
     void work.then(
@@ -107,12 +96,7 @@ export class SessionOutput {
     );
   }
 
-  /**
-   * Runs one tool call. Once no call or draining command is in flight, the tail
-   * held for a later write is released with `flushCut()`, and any unfinished
-   * line is re-seeded into the redactor so a later write cannot complete a
-   * split secret whose prefix was shorter than the cut threshold.
-   */
+  /** Runs one tool call. Once no call or draining command is in flight, releases the held tail with `flushCut()`. */
   async duringCall<T>(call: () => Promise<T>): Promise<T> {
     this.calls += 1;
     try {
@@ -124,18 +108,7 @@ export class SessionOutput {
 
   private finishCall(): void {
     this.calls -= 1;
-    if (this.calls !== 0 || this.loading !== 0) return;
-    const flushed = this.consumeSkip(this.redactor.flushCut());
-    if (flushed === '') return;
-    this.emit(flushed);
-    if (!flushed.endsWith('\n')) {
-      // Re-seed the unfinished line so a later write completing a short secret prefix is still matched.
-      const lineStart = flushed.lastIndexOf('\n') + 1;
-      const tail = flushed.slice(lineStart);
-      this.skipPrefix = tail;
-      const released = this.redactor.push(tail);
-      if (released !== '') this.consumeSkip(released);
-    }
+    if (this.calls === 0 && this.loading === 0) this.emit(this.redactor.flushCut());
   }
 
   /** Releases what is still held, redacted; nothing more will follow. Output held for a load still in flight is withheld. */
@@ -143,8 +116,7 @@ export class SessionOutput {
     this.write('stdout', this.decoders.stdout.end());
     this.write('stderr', this.decoders.stderr.end());
     if (this.loading > 0) this.withhold();
-    this.emit(this.consumeSkip(this.redactor.flush()));
-    this.skipPrefix = '';
+    this.emit(this.redactor.flush());
   }
 
   private releaseHeld(): void {
@@ -154,31 +126,7 @@ export class SessionOutput {
     }
     const held = this.held;
     this.held = [];
-    for (const text of held) this.emit(this.consumeSkip(this.redactor.push(text)));
-  }
-
-  /**
-   * Strips the already-emitted `skipPrefix` from `text`. If `text` diverges
-   * from `skipPrefix` (meaning a secret spanned the flush boundary and was
-   * rewritten to a `<secret:...>` marker), strips only the matching common
-   * prefix and emits the replacement without releasing any secret suffix.
-   */
-  private consumeSkip(text: string): string {
-    if (this.skipPrefix === '' || text === '') return text;
-    if (text.startsWith(this.skipPrefix)) {
-      const rest = text.slice(this.skipPrefix.length);
-      this.skipPrefix = '';
-      return rest;
-    }
-    if (this.skipPrefix.startsWith(text)) {
-      this.skipPrefix = this.skipPrefix.slice(text.length);
-      return '';
-    }
-    let common = 0;
-    const max = Math.min(this.skipPrefix.length, text.length);
-    while (common < max && this.skipPrefix[common] === text[common]) common += 1;
-    this.skipPrefix = '';
-    return text.slice(common);
+    for (const text of held) this.emit(this.redactor.push(text));
   }
 
   private withhold(): void {

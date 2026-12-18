@@ -251,7 +251,6 @@ async function bootstrap(
     loadTests,
     debug,
     holdSteps: message.holdSteps,
-    telemetryEnabled: message.telemetryEnabled,
     services: copyServiceValues(message.services, (call, args) => {
       serviceCallCount += 1;
 

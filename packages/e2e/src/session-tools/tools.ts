@@ -227,7 +227,7 @@ export function unavailableSessionTool(
   return new ConfigurationError('UNKNOWN_TOOL', `tool "${name}" is not available in this session; tools: ${Object.keys(catalog.tools).join(', ')}`);
 }
 
-/** Builds the structured contract of one catalog tool. */
+/** Builds the structured contract of one catalog tool from a single schema conversion. */
 export function toolContract(
   name: string,
   tool: ToolSet[string],
@@ -235,13 +235,17 @@ export function toolContract(
   project: boolean,
   redact: (text: string) => string = (text) => text,
 ): ToolContract {
+  const schema = toolJsonSchema(tool);
+  const required = new Set(schema.required ?? []);
+  const args = Object.keys(schema.properties ?? {}).map((key) => (required.has(key) ? key : `${key}?`));
+  const signature = args.length === 0 ? name : `${name} {${args.join(', ')}}`;
   return {
     name: redact(name),
     description: redact(toolDescription(name, tool)),
-    signature: redact(toolSignature(name, tool)),
+    signature: redact(signature),
     readOnly,
     project,
-    inputSchema: redactJsonValue(toolJsonSchema(tool), redact, undefined, 'schema') as JSONSchema7,
+    inputSchema: redactSchema(schema, redact) as JSONSchema7,
   };
 }
 
@@ -263,66 +267,51 @@ function isSchemaTypeToken(value: unknown): boolean {
   return Array.isArray(value) && value.every((item) => typeof item === 'string' && JSON_SCHEMA_TYPES.has(item));
 }
 
-/**
- * Keep wire fields and standard JSON Schema keywords intact. Schema maps,
- * unknown extension keywords, and literal data have user-defined keys that are
- * redacted. Standard `type` tokens stay valid JSON Schema even if a secret
- * matches `"string"` or `"object"`, and numeric JSON Schema keywords matching
- * a secret are omitted rather than rewritten to strings.
- */
-export function redactJsonValue(
-  value: unknown,
-  redact: (text: string) => string,
-  skipKey?: (key: string, parent: Record<string, unknown>) => boolean,
-  mode: 'wire' | 'schema' | 'names' | 'data' = 'wire',
-): unknown {
+/** Redacts literal data inside a schema (`default`, `const`, `enum`, `examples`, custom `x-*` extensions), including numeric PINs. */
+function redactSchemaData(value: unknown, redact: (text: string) => string): unknown {
   if (typeof value === 'string') return redact(value);
-  // A numeric secret (a PIN) serializes as its digits, so a number holding one becomes its redacted text.
   if (typeof value === 'number') {
     const text = String(value);
     const redacted = redact(text);
     return redacted === text ? value : redacted;
   }
-  if (Array.isArray(value)) return value.map((item) => redactJsonValue(item, redact, skipKey, mode));
+  if (Array.isArray(value)) return value.map((item) => redactSchemaData(item, redact));
   if (typeof value === 'object' && value !== null) {
-    const obj = value as Record<string, unknown>;
-    const entries: [string, unknown][] = [];
-    for (const [key, child] of Object.entries(obj)) {
-      if (mode === 'wire' && skipKey?.(key, obj) === true) {
-        entries.push([key, child]);
-        continue;
-      }
-      if (mode === 'schema') {
-        if (key === 'type' && isSchemaTypeToken(child)) {
-          entries.push([key, child]);
-          continue;
-        }
-        if (SCHEMA_MAPS.has(key)) {
-          entries.push([key, redactJsonValue(child, redact, skipKey, 'names')]);
-          continue;
-        }
-        if (SCHEMA_VALUES.has(key)) {
-          entries.push([key, redactJsonValue(child, redact, skipKey, 'data')]);
-          continue;
-        }
-        if (SCHEMA_KEYWORDS.has(key)) {
-          // Drop numeric JSON Schema keywords (minimum, maximum, maxLength, ...) that match a secret
-          // instead of rewriting them to a string, which would produce an invalid JSONSchema7.
-          if (typeof child === 'number' && redact(String(child)) !== String(child)) continue;
-          entries.push([key, redactJsonValue(child, redact, skipKey, 'schema')]);
-          continue;
-        }
-        // Unknown / custom extension keyword (e.g. x-* metadata): redact both key and payload as literal data.
-        entries.push([redact(key), redactJsonValue(child, redact, skipKey, 'data')]);
-        continue;
-      }
-      const name = mode === 'names' || mode === 'data' ? redact(key) : key;
-      const next = mode === 'wire' && key === 'inputSchema' ? 'schema' : mode === 'names' ? 'schema' : mode;
-      entries.push([name, redactJsonValue(child, redact, skipKey, next)]);
-    }
-    return Object.fromEntries(entries);
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [redact(k), redactSchemaData(v, redact)]));
   }
   return value;
+}
+
+/**
+ * Redacts user-defined strings, property names, and literal data inside a
+ * JSON Schema while keeping standard keywords and `type` tokens intact.
+ * Numeric constraint keywords matching a secret are omitted rather than turned
+ * into invalid strings.
+ */
+export function redactSchema(value: unknown, redact: (text: string) => string): unknown {
+  if (typeof value === 'string') return redact(value);
+  if (Array.isArray(value)) return value.map((item) => redactSchema(item, redact));
+  if (typeof value !== 'object' || value === null) return value;
+
+  const entries: [string, unknown][] = [];
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if (key === 'type' && isSchemaTypeToken(child)) {
+      entries.push([key, child]);
+    } else if (SCHEMA_MAPS.has(key) && typeof child === 'object' && child !== null && !Array.isArray(child)) {
+      const mapped = Object.fromEntries(
+        Object.entries(child as Record<string, unknown>).map(([prop, sub]) => [redact(prop), redactSchema(sub, redact)]),
+      );
+      entries.push([key, mapped]);
+    } else if (SCHEMA_VALUES.has(key)) {
+      entries.push([key, redactSchemaData(child, redact)]);
+    } else if (SCHEMA_KEYWORDS.has(key)) {
+      if (typeof child === 'number' && redact(String(child)) !== String(child)) continue;
+      entries.push([key, redactSchema(child, redact)]);
+    } else {
+      entries.push([redact(key), redactSchemaData(child, redact)]);
+    }
+  }
+  return Object.fromEntries(entries);
 }
 
 /** The full contract of one tool: its description and the JSON Schema of its arguments. */
@@ -472,7 +461,7 @@ function contentFromModelOutput(output: ModelOutput): McpContent[] | undefined {
           parts.push({ type: 'text', text: part.text });
         } else if (part.type === 'file' && part.data.type === 'data') {
           const data = typeof part.data.data === 'string' ? part.data.data : Buffer.from(new Uint8Array(part.data.data)).toString('base64');
-          parts.push({ type: 'image', data, mimeType: normalizeImageMimeType(part.mediaType) });
+          parts.push({ type: 'image', data, mimeType: part.mediaType });
         }
       }
       return parts.length === 0 ? undefined : parts;

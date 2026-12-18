@@ -1,83 +1,32 @@
 /**
- * Line-delimited JSON protocol between the `e2e session` CLI client and the
- * detached session daemon over a local Unix socket or Windows named pipe.
- * Every request except `cancel`, which the daemon does not answer, has a
- * dedicated, schema-validated reply variant.
+ * Line-delimited JSON protocol between the `e2e session` CLI client and its
+ * detached background daemon. One command per authenticated connection: the
+ * client sends one `ClientEnvelope`, the daemon replies `accepted`, streams
+ * optional `notice` frames, and sends one terminal reply. Closing the socket
+ * cancels an in-flight request.
  */
 
 import { z } from 'zod';
 import { ToolContractSchema } from '../../session-tools/tool-contract.ts';
 import { OpenSessionSchema } from '../open-options.ts';
 
+/** Bump only on incompatible changes to the wire frames below. */
 export const SESSION_PROTOCOL = 1;
 
-const requestId = z.string().min(1);
-const ErrorCategorySchema = z.enum(['configuration', 'infrastructure', 'test', 'internal', 'interrupted']);
+const ErrorCategorySchema = z.enum(['test', 'configuration', 'infrastructure', 'interrupted', 'internal']);
+const NoticeLevelSchema = z.enum(['info', 'warning', 'error']);
 
-export const ClientHello = z.object({
-  type: z.literal('hello'),
-  protocol: z.number().int(),
-  version: z.string().min(1),
-  token: z.string().min(1),
-});
-
-export type ClientHello = z.infer<typeof ClientHello>;
-
-const DaemonHello = z.object({
-  type: z.literal('hello'),
-  protocol: z.number().int(),
-  version: z.string().min(1),
-  telemetryDisabled: z.literal(true).optional(),
-});
-
-export const DaemonRequest = z.discriminatedUnion('type', [
-  z.object({
-    type: z.literal('open'),
-    requestId,
-    options: OpenSessionSchema,
-  }),
-  z.object({
-    type: z.literal('list'),
-    requestId,
-  }),
-  z.object({
-    type: z.literal('tools'),
-    requestId,
-    session: z.string().min(1).optional(),
-    tool: z.string().min(1).optional(),
-  }),
-  z.object({
-    type: z.literal('call'),
-    requestId,
-    session: z.string().min(1).optional(),
-    tool: z.string().min(1),
-    args: z.record(z.string(), z.unknown()),
-  }),
-  z.object({
-    type: z.literal('close'),
-    requestId,
-    session: z.string().min(1).optional(),
-    all: z.boolean().optional(),
-  }),
-  z.object({
-    type: z.literal('cancel'),
-    requestId,
-  }),
+const SessionContentPartSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('text'), text: z.string() }),
+  z.object({ type: z.literal('image'), data: z.string(), mimeType: z.string() }),
 ]);
 
-export type DaemonRequest = z.infer<typeof DaemonRequest>;
-
-const EngineInfoSchema = z.object({
-  name: z.string(),
-  version: z.string(),
-});
-
 const SessionInfoSchema = z.object({
-  id: z.string().min(1),
+  id: z.string(),
   kind: z.enum(['standalone', 'attached']),
   target: z.string(),
   platform: z.string().optional(),
-  engine: EngineInfoSchema.optional(),
+  engine: z.object({ name: z.string(), version: z.string() }).optional(),
   headed: z.boolean(),
   actions: z.number().int().nonnegative(),
   openedAt: z.string(),
@@ -85,85 +34,88 @@ const SessionInfoSchema = z.object({
   outputDir: z.string().optional(),
 });
 
-const CatalogPayloadSchema = z.discriminatedUnion('kind', [
+const DaemonRequestSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('open'), options: OpenSessionSchema }),
+  z.object({ type: z.literal('list') }),
+  z.object({ type: z.literal('tools'), session: z.string().min(1).optional(), tool: z.string().min(1).optional() }),
+  z.object({
+    type: z.literal('call'),
+    session: z.string().min(1).optional(),
+    tool: z.string().min(1),
+    args: z.record(z.string(), z.unknown()),
+  }),
+  z.object({ type: z.literal('close'), session: z.string().min(1).optional(), all: z.boolean().optional() }),
+]);
+export type DaemonRequest = z.infer<typeof DaemonRequestSchema>;
+
+export const ClientEnvelope = z.object({
+  protocol: z.number().int().positive(),
+  version: z.string().min(1),
+  token: z.string().min(1),
+  request: DaemonRequestSchema,
+});
+export type ClientEnvelope = z.infer<typeof ClientEnvelope>;
+
+const CatalogReplySchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('list'),
-    sessionId: z.string().min(1),
+    sessionId: z.string(),
     target: z.string(),
     text: z.string(),
     tools: z.array(ToolContractSchema).readonly(),
   }),
   z.object({
     kind: z.literal('detail'),
-    sessionId: z.string().min(1),
+    sessionId: z.string(),
     target: z.string(),
     text: z.string(),
     tool: ToolContractSchema,
   }),
 ]);
 
-const ToolContentPart = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('text'), text: z.string() }),
-  z.object({ type: z.literal('image'), data: z.string(), mimeType: z.string() }),
-]);
-
 const OpenedReply = z.object({
   type: z.literal('opened'),
-  requestId,
-  sessionId: z.string().min(1),
+  sessionId: z.string(),
   target: z.string(),
   platform: z.string().optional(),
-  engine: EngineInfoSchema.optional(),
+  engine: z.object({ name: z.string(), version: z.string() }).optional(),
   headed: z.boolean(),
   outputDir: z.string().optional(),
-  telemetryDisabled: z.literal(true).optional(),
   text: z.string(),
 });
 
 const SessionsReply = z.object({
   type: z.literal('sessions'),
-  requestId,
   scope: z.string(),
-  sessions: z.array(SessionInfoSchema).readonly(),
+  sessions: z.array(SessionInfoSchema),
 });
 
 const CatalogReply = z.object({
   type: z.literal('catalog'),
-  requestId,
-  catalog: CatalogPayloadSchema,
+  catalog: CatalogReplySchema,
 });
 
 const CalledReply = z.object({
   type: z.literal('called'),
-  requestId,
-  sessionId: z.string().min(1),
-  /** The tool the call named, redacted with the rest of the reply. */
-  tool: z.string(),
-  outputDir: z.string().min(1).optional(),
+  sessionId: z.string(),
+  outputDir: z.string().optional(),
   errorCode: z.string().optional(),
   errorCategory: ErrorCategorySchema.optional(),
   result: z.object({
-    content: z.array(ToolContentPart),
+    content: z.array(SessionContentPartSchema),
     isError: z.boolean().optional(),
   }),
 });
 
 const ClosedReply = z.object({
   type: z.literal('closed'),
-  requestId,
-  /** Whether a session was open to close. */
   closed: z.boolean(),
   text: z.string(),
 });
 
 export const DaemonReply = z.discriminatedUnion('type', [
-  DaemonHello,
-  z.object({
-    type: z.literal('notice'),
-    requestId: requestId.optional(),
-    level: z.enum(['info', 'warning', 'error']),
-    message: z.string(),
-  }),
+  z.object({ type: z.literal('accepted') }),
+  z.object({ type: z.literal('notice'), level: NoticeLevelSchema, message: z.string() }),
   OpenedReply,
   SessionsReply,
   CatalogReply,
@@ -171,36 +123,28 @@ export const DaemonReply = z.discriminatedUnion('type', [
   ClosedReply,
   z.object({
     type: z.literal('error'),
-    requestId: requestId.optional(),
     category: ErrorCategorySchema,
     code: z.string(),
     message: z.string(),
-    /** Set when the daemon refused because it is shutting down, before it took the request, so asking another daemon is safe. */
-    stopping: z.literal(true).optional(),
-    /** Set when the daemon's project config disabled telemetry, so foreground CLI commands opt out too. */
-    telemetryDisabled: z.literal(true).optional(),
+    stopping: z.boolean().optional(),
   }),
 ]);
-
 export type DaemonReply = z.infer<typeof DaemonReply>;
 
-/** Reply schema per request kind; single source of truth for runtime validation and reply types. */
-export const REPLY_SCHEMAS = {
+export type RequestKind = DaemonRequest['type'];
+
+export type DaemonReplyMap = {
+  readonly open: z.infer<typeof OpenedReply>;
+  readonly list: z.infer<typeof SessionsReply>;
+  readonly tools: z.infer<typeof CatalogReply>;
+  readonly call: z.infer<typeof CalledReply>;
+  readonly close: z.infer<typeof ClosedReply>;
+};
+
+export const REPLY_SCHEMAS: { readonly [K in RequestKind]: z.ZodType<DaemonReplyMap[K]> } = {
   open: OpenedReply,
   list: SessionsReply,
   tools: CatalogReply,
   call: CalledReply,
   close: ClosedReply,
-} as const;
-
-export type RequestKind = keyof typeof REPLY_SCHEMAS;
-
-/** Maps each request kind to its exact typed reply variant. */
-export type DaemonReplyMap = {
-  readonly [K in RequestKind]: z.infer<(typeof REPLY_SCHEMAS)[K]>;
-};
-
-/** Maps each request kind to its exact payload without `requestId`, derived directly from `DaemonRequest`. */
-export type DaemonRequestMap = {
-  readonly [K in RequestKind]: Omit<Extract<DaemonRequest, { type: K }>, 'requestId'>;
 };

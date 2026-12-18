@@ -6,7 +6,6 @@
 
 import { Command, Option } from 'commander';
 import { redactError } from '@e2e-dev/core/lib/run/secrecy';
-import { SESSION_BOUNDS } from '../session-tools/bounds.ts';
 import type { Telemetry } from '../telemetry/telemetry.ts';
 import { docsLine, examples } from './help.ts';
 import type {
@@ -22,18 +21,12 @@ function collectFile(value: string, previous: string[] = []): string[] {
   return [...previous, value];
 }
 
-/**
- * Whether usage errors print as the `--json` failure envelope, read from the
- * raw command line: a usage error can stop commander before it reaches the
- * flag. Help asked for alongside `--json` prints as usual.
- */
 function jsonUsageErrors(argv: readonly string[]): boolean {
   const end = argv.indexOf('--');
   const flags = end === -1 ? argv : argv.slice(0, end);
   return flags.includes('--json');
 }
 
-/** Prints commander's usage error as the failure envelope every `e2e session --json` failure prints. */
 function writeUsageError(diagnostic: string): void {
   const message = redactError(diagnostic.trim().replace(/^error: /, ''));
   process.stdout.write(`${JSON.stringify({ ok: false, code: 'INVALID_ARGUMENT', category: 'configuration', message }, null, 2)}\n`);
@@ -44,7 +37,6 @@ export function registerSessionCommand(
   program: Command,
   version: string,
   telemetry: Telemetry,
-  parseMaxSessions: (value: string) => number,
   argv: readonly string[],
 ): void {
   const sessionCommand = program
@@ -71,11 +63,10 @@ export function registerSessionCommand(
         docsLine('/reference/cli#e2e-session'),
       ].join('\n'),
     );
-  // Set before the subcommands are added, so each one inherits it.
+
   if (jsonUsageErrors(argv)) {
     sessionCommand.configureOutput({
       outputError: writeUsageError,
-      // Drops the usage hint commander adds on stderr after the error.
       writeErr: () => undefined,
     });
   } else {
@@ -88,7 +79,7 @@ export function registerSessionCommand(
     .command('open')
     .summary('open a live session on a target or an engine package')
     .description(
-      'Start a live session (booting the scope daemon if one is not running) and print the session ID, available tools, and first screen. In a project without an e2e config file, pass --engine with --url, --bundle-id, --app-path, or --app.',
+      'Start a live session (booting the scope daemon if one is not running) and print the session ID, available tools, and first screen. In a project without an e2e config file, pass --engine with --url or --app.',
     )
     .option('--config <path>', 'config file (default: the nearest e2e.config.ts, .mts, .js, or .mjs)')
     .option('--target <name>', 'target name from the config; required when the config declares several')
@@ -102,13 +93,6 @@ export function registerSessionCommand(
     )
     .option('--app <json>', 'with --engine: target app object as JSON (e.g. \'{"url":"http://localhost:3000"}\')')
     .option('--url <url>', 'with --engine: shorthand for app.url')
-    .option('--bundle-id <id>', 'with --engine: shorthand for app.bundleId')
-    .option('--app-path <path>', 'with --engine: shorthand for app.appPath')
-    .option(
-      '--max-sessions <n>',
-      `sessions open at once in the daemon, ${SESSION_BOUNDS.min} through ${SESSION_BOUNDS.max} (default: ${SESSION_BOUNDS.default}; 1 on Bun)`,
-      parseMaxSessions,
-    )
     .option('--json', 'print the response as JSON')
     .addHelpText(
       'after',
@@ -119,7 +103,6 @@ export function registerSessionCommand(
           'e2e session open --target web --headed',
           'e2e session open --test tests/checkout.e2e.ts:12',
           'e2e session open --engine @e2e-dev/web --url http://localhost:3000',
-          'e2e session open --engine \'{"package":"@e2e-dev/mobile","options":{"platform":"ios"}}\' --bundle-id com.example.app',
           'e2e session open --attach k3f9',
         ]),
         '',
@@ -135,7 +118,7 @@ export function registerSessionCommand(
     .command('list')
     .summary('list currently open sessions')
     .description('Show open sessions for the current project or working directory, or across every live daemon with --all.')
-    .option('--config <path>', 'config file (default: the nearest e2e.config.ts, .mts, .js, or .mjs)')
+    .addOption(new Option('--config <path>', 'config file (default: the nearest e2e.config.ts, .mts, .js, or .mjs)').conflicts('all'))
     .option('--all', 'list open sessions across all directories on this machine')
     .option('--json', 'print the session list as JSON')
     .action(async (options: SessionListFlags) => {
@@ -168,7 +151,6 @@ export function registerSessionCommand(
     .option('--config <path>', 'config file (default: the nearest e2e.config.ts, .mts, .js, or .mjs)')
     .option('--file <field=path>', 'read UTF-8 text from path (or "-" for stdin) into args.<field>; repeatable', collectFile)
     .option('--out <path>', 'file path to save an inline image returned by the tool (e.g. screenshot)')
-    .option('--inline-images', 'with --json: include base64 image data inline instead of only the saved file path')
     .option('--json', 'print the tool result as JSON')
     .addHelpText(
       'after',
@@ -195,9 +177,9 @@ export function registerSessionCommand(
     .command('close')
     .summary('close an open session')
     .description('Close one session (or all sessions with --all). A standalone session saves any running recording and stops its engine, app processes, and services; an attached session detaches and leaves the held test running. The background daemon exits automatically once no sessions remain.')
-    .option('--session <id>', 'session ID from e2e session open; optional while one session is open')
+    .addOption(new Option('--session <id>', 'session ID from e2e session open; optional while one session is open').conflicts('all'))
     .option('--config <path>', 'config file (default: the nearest e2e.config.ts, .mts, .js, or .mjs)')
-    .option('--all', 'close every open session on the current daemon')
+    .option('--all', 'close every open session and stop the daemon')
     .option('--json', 'print the close result as JSON')
     .action(async (options: SessionCloseFlags) => {
       const { runSessionClose } = await import('./session.ts');
@@ -208,7 +190,6 @@ export function registerSessionCommand(
     .requiredOption('--scope <scope>')
     .option('--log <file>')
     .option('--config <path>')
-    .addOption(new Option('--max-sessions <n>').argParser(parseMaxSessions))
     .action(async (options: SessionServeFlags) => {
       const { runSessionServe } = await import('./session.ts');
       process.exitCode = await runSessionServe(version, options, telemetry);

@@ -529,7 +529,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
   // to act on it.
   program.hook('preAction', (_program, actionCommand) => {
     const command = commandPath(actionCommand);
-    if (command !== 'init' && command !== 'telemetry' && command !== 'session __serve') telemetry.notice();
+    if (command !== 'init' && command !== 'telemetry' && command !== 'session' && !command.startsWith('session ')) telemetry.notice();
     telemetry.session(command, usedFlags(actionCommand));
     updateCheck.start(command);
   });
@@ -656,7 +656,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
       process.exitCode = await mcp(version, options, telemetry);
     });
 
-  registerSessionCommand(program, version, telemetry, parseBoundedInt(SESSION_BOUNDS), argv);
+  registerSessionCommand(program, version, telemetry, argv);
 
   const runCommand = program
     .command('run')

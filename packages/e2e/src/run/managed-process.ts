@@ -79,34 +79,6 @@ function childEnv(
 
 /** Every spawned process group still running, for the forced exit that cannot wait on `stop`. */
 const live = new Set<ChildProcess>();
-const liveListeners = new Set<() => void>();
-
-function notifyLiveChanged(): void {
-  for (const listener of liveListeners) {
-    try {
-      listener();
-    } catch {
-      // Listener errors must never disrupt process lifecycle tracking.
-    }
-  }
-}
-
-/** PIDs of process groups spawned by this process and not yet released (never reused apps). */
-export function managedProcessPids(): number[] {
-  const pids: number[] = [];
-  for (const child of live) {
-    if (child.pid !== undefined) pids.push(child.pid);
-  }
-  return pids;
-}
-
-/** Subscribes to changes in the set of daemon-owned spawned process groups. */
-export function onManagedProcessesChanged(listener: () => void): () => void {
-  liveListeners.add(listener);
-  return () => {
-    liveListeners.delete(listener);
-  };
-}
 
 /**
  * Sends `signal` to the whole process group behind `child` (the child alone
@@ -303,7 +275,6 @@ export class ManagedProcess {
     this.child = child;
     this.spawnedProcess = child.pid !== undefined;
     live.add(child);
-    notifyLiveChanged();
     let spawnError: Error | undefined;
     child.on('error', (error) => {
       spawnError = error;
@@ -528,7 +499,6 @@ export class ManagedProcess {
       await exited.catch(() => undefined);
     }
     live.delete(child);
-    notifyLiveChanged();
   }
 }
 

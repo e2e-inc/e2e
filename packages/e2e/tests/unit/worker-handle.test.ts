@@ -74,7 +74,6 @@ describe('ChildProcessRunner', () => {
         debug: false,
         aiTrace: false,
         holdSteps: false,
-        telemetryEnabled: true,
         servicesFor: () => NO_SERVICES,
         env: { ...process.env, NODE_OPTIONS: `--import ${pathToFileURL(preload).href}` },
         resourceFor: () => undefined,

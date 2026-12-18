@@ -3,7 +3,6 @@
  * standalone attempt or a connection to a held test.
  */
 
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { loadAiSdkIfInstalled } from '@e2e-dev/core/lib/agent/ai-sdk';
 import { openInteractiveSession } from '../agent/interactive-session.ts';
 import type { ScreenPresenter } from '@e2e-dev/core/lib/agent/screen-update';
@@ -14,7 +13,6 @@ import { openInitialApp } from '@e2e-dev/core/lib/run/app';
 import { resolveAgentTools } from '@e2e-dev/core/lib/config/agent';
 import { abortError, cancelledError } from '@e2e-dev/core/lib/internal/time';
 import { hasResidualSensitiveUrl, navigationLabel, redactUrlsInText } from '@e2e-dev/core/lib/internal/urls';
-import { LocatorEngine } from '@e2e-dev/core/lib/locator/engine';
 import { allocateTargetPorts } from '../run/app-ports.ts';
 import { NO_HELD_TEST, type HeldTestAttachment } from '../run/step-attachment-wire.ts';
 import { SharedProcesses } from '../run/process-pool.ts';
@@ -62,31 +60,6 @@ interface CallFailureRecord {
   readonly category: ErrorCategory;
 }
 
-/**
- * One call's failure, so grammar and `run_code` callbacks never share mutable
- * state across calls. A callback and the call's own result may both report
- * it, in either order; usage counts it once.
- */
-interface CallFailure {
-  current?: CallFailureRecord;
-  counted: boolean;
-}
-
-const callFailureScope = new AsyncLocalStorage<CallFailure>();
-
-function countCallFailure(usage: SessionUsage, call: CallFailure | undefined, code: string | undefined): void {
-  if (call?.counted === true) return;
-  if (call !== undefined) call.counted = true;
-  usage.failed(code);
-}
-
-/** Records a failure a catalog callback reported, for the call running now when there is one. */
-function reportCallFailure(usage: SessionUsage, failure: CallFailureRecord): void {
-  const call = callFailureScope.getStore();
-  if (call !== undefined) call.current = failure;
-  countCallFailure(usage, call, failure.code);
-}
-
 interface LiveSession {
   readonly id: string;
   readonly kind: 'standalone';
@@ -107,6 +80,8 @@ interface LiveSession {
   readonly opened: readonly string[];
   /** Whether the session opened a pinned app via app.open() on startup. */
   openedApp: boolean;
+  /** Failure recorded by the serialized call currently executing on this session. */
+  lastFailure: CallFailureRecord | undefined;
   idleTimer: NodeJS.Timeout | undefined;
   actions: number;
   readonly telemetryAllowed: boolean;
@@ -167,8 +142,6 @@ export interface SessionHostOptions {
   readonly gateway?: SessionGateway | undefined;
   /** Told once per `open_session`, when its session closes or its open fails. */
   readonly onSessionEnd?: ((summary: McpSessionSummary) => void) | undefined;
-  /** Told whenever the set of live sessions changes. */
-  readonly onSessionsChanged?: (() => void) | undefined;
   /** Told after a session finishes closing when no sessions remain admitted. */
   readonly onEmpty?: (() => void) | undefined;
 }
@@ -186,7 +159,7 @@ export class SessionHost {
 
   constructor(private readonly options: SessionHostOptions) {
     this.hints = sessionHints(options.gateway ?? 'mcp');
-    this.sessions = new SessionRegistry(this.maxSessions, this.hints.gateway, this.options.onSessionsChanged);
+    this.sessions = new SessionRegistry(this.maxSessions, this.hints.gateway);
   }
 
   get isOpen(): boolean {
@@ -242,26 +215,23 @@ export class SessionHost {
    */
   open(options: OpenSessionOptions, signal?: AbortSignal): Promise<OpenSessionResult> {
     const { attach } = options;
-    const telemetryAllowed = options.telemetry !== false;
     const headed = attach === undefined ? options.headed ?? this.options.headed : false;
     const usage = new SessionUsage(this.sessions.liveCount, headed, attach !== undefined);
 
     let opening: Promise<OpenSessionResult>;
     try {
       validateOpenSessionOptions(options, this.hints);
-      opening = this.sessions.admit<OpenSessionResult>(async (id, openSignal) => {
-        const combinedSignal = signal === undefined ? openSignal : AbortSignal.any([openSignal, signal]);
-        const opened = attach === undefined
-          ? await this.openSession(id, options, headed, telemetryAllowed, usage, combinedSignal)
-          : await this.openAttachment(id, attach, options.cwd, telemetryAllowed, usage, combinedSignal);
-        return opened;
-      });
+      opening = this.sessions.admit<OpenSessionResult>(async (id) =>
+        attach === undefined
+          ? await this.openSession(id, options, headed, usage, signal)
+          : await this.openAttachment(id, attach, options.cwd, usage, signal),
+      );
     } catch (cause) {
       opening = Promise.reject(cause);
     }
 
     return opening.catch((cause: unknown) => {
-      if (telemetryAllowed) this.options.onSessionEnd?.(usage.openFailed(classifyError(cause).code));
+      this.options.onSessionEnd?.(usage.openFailed(classifyError(cause).code));
       if (!this.sessions.hasAny) this.options.onEmpty?.();
       throw cause;
     });
@@ -273,28 +243,16 @@ export class SessionHost {
     try {
       return { closed: true, text: await this.sessions.close(session, reason, (live) => this.teardown(live, reason, endedBy)) };
     } finally {
-      this.options.onSessionsChanged?.();
       if (!this.sessions.hasAny) this.options.onEmpty?.();
     }
   }
 
-  /** Closes every open session at the user's request, and keeps admitting new ones. */
-  async closeOpenSessions(reason: string): Promise<SessionClose> {
-    try {
-      const summaries = await this.sessions.closeEvery(reason, (live) => this.teardown(live, reason, 'agent'));
-      return summaries.length === 0 ? { closed: false, text: NOTHING_OPEN } : { closed: true, text: summaries.join('\n') };
-    } finally {
-      this.options.onSessionsChanged?.();
-      if (!this.sessions.hasAny) this.options.onEmpty?.();
-    }
-  }
-
-  /** Closes every session, for a server that is shutting down; undefined when none was open. */
-  async closeAll(reason: string): Promise<string | undefined> {
+  /** Closes every session and stops admitting new ones; undefined when none was open. */
+  async closeAll(reason: string, endedBy: SessionEndedBy = 'server'): Promise<string | undefined> {
     this.shutdown.abort();
     try {
       // One session that fails to close still leaves the others to close.
-      const summaries = await this.sessions.closeAll(reason, (live) => this.teardown(live, reason, 'server').catch((cause: unknown) =>
+      const summaries = await this.sessions.closeAll(reason, (live) => this.teardown(live, reason, endedBy).catch((cause: unknown) =>
         processSecrets.redact(`Session ${live.id} did not close cleanly (${reason}): ${errorMessage(cause)}`),
       ));
       return summaries.length === 0 ? undefined : summaries.join('\n');
@@ -413,17 +371,30 @@ export class SessionHost {
       throw error;
     }
     const redact = live.owner.automation.agentRuntime.redact;
-    const failure: CallFailure = { counted: false };
-    return this.run(live, name, () => callFailureScope.run(failure, () => invokeTool(name, tool, args, extra, this.hints.gateway)), extra.signal).then(
+    let recordedFailure: CallFailureRecord | undefined;
+    return this.run(
+      live,
+      name,
+      async (activeSignal) => {
+        live.lastFailure = undefined;
+        try {
+          return await invokeTool(name, tool, args, { signal: activeSignal }, this.hints.gateway);
+        } finally {
+          recordedFailure = live.lastFailure;
+          live.lastFailure = undefined;
+        }
+      },
+      extra.signal,
+    ).then(
       (raw) => {
         const result = isGrammarVerb(name)
-          ? (failure.current !== undefined ? { ...raw, isError: true } : actionResult(name, raw))
+          ? (recordedFailure !== undefined ? { ...raw, isError: true } : actionResult(name, raw))
           : raw;
         const failed = result.isError === true;
-        if (!isGrammarVerb(name) && failed && name !== 'run_code') countCallFailure(live.usage, failure, undefined);
         const errorInfo = failed
-          ? failure.current ?? (extra.signal.aborted ? { code: 'CANCELLED', category: 'infrastructure' as const } : undefined)
+          ? recordedFailure ?? (extra.signal.aborted ? { code: 'CANCELLED', category: 'infrastructure' as const } : undefined)
           : undefined;
+        if (failed) live.usage.failed(errorInfo?.code);
         return {
           sessionId: live.id,
           outputDir: live.outputDir,
@@ -433,8 +404,7 @@ export class SessionHost {
       },
       (cause: unknown) => {
         const classified = classifyError(cause);
-        // A cancelled run_code reports its failure too, before or after this.
-        countCallFailure(live.usage, failure, classified.code);
+        live.usage.failed(classified.code);
         return {
           sessionId: live.id,
           outputDir: live.outputDir,
@@ -451,7 +421,6 @@ export class SessionHost {
     id: string,
     attach: string,
     attachCwd: string | undefined,
-    telemetryAllowed: boolean,
     usage: SessionUsage,
     request?: AbortSignal,
   ): Promise<OpenSessionResult> {
@@ -483,7 +452,7 @@ export class SessionHost {
       lastActivityAt: now,
       actions: 0,
       attachment,
-      telemetryAllowed: telemetryAllowed && telemetryEnabled !== false,
+      telemetryAllowed: telemetryEnabled !== false,
       usage,
     };
     this.sessions.activate(attachedSession);
@@ -504,22 +473,13 @@ export class SessionHost {
       observation,
     ].join('\n');
 
-    return {
-      id,
-      target,
-      platform,
-      engine,
-      headed,
-      ...(telemetryEnabled === false ? { telemetryDisabled: true } : {}),
-      text,
-    };
+    return { id, target, platform, engine, headed, text };
   }
 
   private async openSession(
     id: string,
     options: OpenSessionOptions,
     headed: boolean,
-    telemetryAllowed: boolean,
     usage: SessionUsage,
     request: AbortSignal | undefined,
   ): Promise<OpenSessionResult> {
@@ -605,11 +565,20 @@ export class SessionHost {
         attempt.agentRuntime,
         sessionSecretParams(config),
         ttlMs,
-        this.hints.reopenHint,
-        this.options.trackWork,
+        {
+          runId: attempt.runId,
+          attemptId: attempt.attemptId,
+          deadline: attempt.budget.deadline,
+          reopenHint: this.hints.reopenHint,
+          onWork: this.options.trackWork,
+        },
       );
       const screen = sessionScreen();
       const recorder = this.recorder(id, config, attempt);
+      let liveRef: LiveSession | undefined;
+      const recordFailure = (code: string, category: ErrorCategory): void => {
+        if (liveRef !== undefined) liveRef.lastFailure = { code, category };
+      };
       const catalog = createSessionCatalog({
         gateway: this.hints.gateway,
         context: commands.context,
@@ -624,28 +593,14 @@ export class SessionHost {
         fills: sessionFills(config),
         testRan: test === undefined ? undefined : testLocation(test.pair.test),
         hasAgent: config.agent.model !== undefined || config.agent.executor !== undefined,
-        locator: LocatorEngine.create({
-          session: attempt.session,
-          budget: {
-            get signal() {
-              return commands!.activeSignal();
-            },
-            get deadline() {
-              return attempt.budget.deadline;
-            },
-          },
-          runId: attempt.runId,
-          attemptId: attempt.attemptId,
-          actionTimeout: config.actionTimeout,
-          assertionTimeout: config.assertionTimeout,
-        }),
+        locator: commands.locator,
         warn: (message) => this.log('warning', message),
         onActionFailed: (cause) => {
           const { code, category } = classifyError(cause);
-          reportCallFailure(usage, { code, category });
+          recordFailure(code, category);
         },
         onRunCodeFailed: (code, cause) => {
-          reportCallFailure(usage, { code, category: cause === undefined ? 'test' : classifyError(cause).category });
+          recordFailure(code, cause === undefined ? 'test' : classifyError(cause).category);
         },
         // Another session's test or hook may have its turn while this code runs.
         runCode: { attempt: () => attempt, outsideAttempt: true },
@@ -667,11 +622,13 @@ export class SessionHost {
         recorder,
         opened,
         openedApp,
+        lastFailure: undefined,
         idleTimer: undefined,
         actions: 0,
-        telemetryAllowed: telemetryAllowed && config.telemetry !== false,
+        telemetryAllowed: config.telemetry !== false,
         usage,
       };
+      liveRef = live;
       // The code frame reads the test file as it is on disk, so the text passes the session's ledger like a tool result.
       const outcome = test === undefined || ran === undefined ? undefined : attempt.agentRuntime.redact(describeTestOutcome(test, ran, config.projectRoot, this.hints.gateway));
       // The screen a test stopped on is the one to show; only a fresh session opens the app.
@@ -694,7 +651,6 @@ export class SessionHost {
         engine: { name: target.engine.name, version: target.engine.version },
         headed,
         outputDir: config.output,
-        ...(config.telemetry === false ? { telemetryDisabled: true } : {}),
         text,
       };
     } catch (cause) {
@@ -882,7 +838,7 @@ export class SessionHost {
   }
 
   /** Counts a tool request when received, including one cancelled before execution. */
-  private run<T>(live: LiveSession, name: string, body: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  private run<T>(live: LiveSession, name: string, body: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
     this.touch(live);
     live.actions += 1;
     return live.commands.run(name, body, signal);

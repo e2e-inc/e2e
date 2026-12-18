@@ -10,14 +10,11 @@
 import { Writable } from 'node:stream';
 import { errorMessage, exitCodeForCategory, classifyError } from '@e2e-dev/core/lib/internal/errors';
 import { processSecrets } from '@e2e-dev/core/lib/run/secrecy';
-import { onBun } from './internal/runtime.ts';
 import { serveMcp, type ServeOptions } from './mcp/server.ts';
 import { redirectProcessOutput, SessionOutput } from './session/output.ts';
 import { guardSessionProcess, readProjectTelemetry } from './session/process.ts';
 import { mcpSessionEvent } from './telemetry/events.ts';
 import type { Telemetry } from './telemetry/telemetry.ts';
-
-export { readProjectTelemetry } from './session/process.ts';
 
 export interface McpCommandOptions {
   config?: string | undefined;
@@ -87,7 +84,7 @@ export async function mcp(version: string, options: McpCommandOptions, telemetry
       configPath: options.config,
       target: options.target,
       headed: options.headed === true,
-      maxSessions: onBun ? 1 : options.maxSessions,
+      maxSessions: options.maxSessions,
       env: process.env,
       version,
       stdin: process.stdin,

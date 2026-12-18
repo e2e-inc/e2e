@@ -1,30 +1,26 @@
 /**
- * The bookkeeping behind `e2e mcp`'s sessions: which exist and in what
- * phase, what each holds, the limit, and the errors a call that names a
- * session gets. A session is one entry from the moment it is admitted until
- * its attempt has closed, so the limit and the engine and config claims
- * cover a session still booting or still tearing down, while a name resolves
- * only to a session that is live. The lifecycle itself, opening an attempt
- * and closing it, belongs to the host; this module only orders it.
+ * The bookkeeping behind live sessions: which exist and in what phase, what
+ * each holds, the limit, and the errors a call that names a session gets. A
+ * session is one entry from the moment it is admitted until its attempt has
+ * closed, so the limit and the engine and config claims cover a session still
+ * booting or still tearing down, while a name resolves only to a session that
+ * is live. The lifecycle itself, opening an attempt and closing it, belongs
+ * to the host; this module only orders it.
  */
 
-import { setTimeout as delay } from 'node:timers/promises';
 import type { Engine } from '@e2e-dev/core/lib/engine/index';
-import { ConfigurationError, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
+import { ConfigurationError } from '@e2e-dev/core/lib/internal/errors';
 import { uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import { sessionHints, type SessionGateway, type SessionHints } from '../session-tools/surface.ts';
 
 /** How many ended sessions keep the reason they ended, for the error a call naming one gets. */
 const ENDED_KEPT = 32;
-/** Default ceiling `closeEvery` waits for an aborted pending open to settle before reporting an infrastructure failure. */
-const DEFAULT_OPEN_ABORT_WAIT_MS = 10_000;
 
 /** What the registry reads of a live session. */
 export interface NamedSession {
   readonly id: string;
   readonly target: { readonly name: string };
 }
-
 
 type Phase<S> =
   | { readonly phase: 'opening' }
@@ -44,8 +40,6 @@ interface Entry<S> {
   engine: Engine | undefined;
   /** Settles when the open does, whatever its outcome. */
   opened: Promise<unknown>;
-  /** Aborts an in-flight open when `closeEvery` or `closeAll` runs. */
-  readonly cancelOpen: AbortController;
 }
 
 export class SessionRegistry<S extends NamedSession> {
@@ -60,8 +54,6 @@ export class SessionRegistry<S extends NamedSession> {
   constructor(
     private readonly limit: number,
     gateway: SessionGateway = 'mcp',
-    private readonly onLiveChanged?: () => void,
-    private readonly openAbortWaitMs = DEFAULT_OPEN_ABORT_WAIT_MS,
   ) {
     this.hints = sessionHints(gateway);
   }
@@ -91,14 +83,13 @@ export class SessionRegistry<S extends NamedSession> {
    * open fails leaves once `open` has settled, after the host tore down what
    * it opened, so its claims hold until then.
    */
-  admit<T>(open: (id: string, openSignal: AbortSignal) => Promise<T>): Promise<T> {
+  admit<T>(open: (id: string) => Promise<T>): Promise<T> {
     if (this.draining) return Promise.reject(new ConfigurationError('SESSION_OPEN', 'the server is shutting down; no session can open'));
     if (this.entries.size >= this.limit) return Promise.reject(this.limitReached());
     const id = uuidv7();
-    const cancelOpen = new AbortController();
-    const entry: Entry<S> = { phase: { phase: 'opening' }, config: undefined, engine: undefined, opened: Promise.resolve(), cancelOpen };
+    const entry: Entry<S> = { phase: { phase: 'opening' }, config: undefined, engine: undefined, opened: Promise.resolve() };
     this.entries.set(id, entry);
-    const opened = open(id, cancelOpen.signal).catch((cause: unknown) => {
+    const opened = open(id).catch((cause: unknown) => {
       this.entries.delete(id);
       throw cause;
     });
@@ -135,7 +126,6 @@ export class SessionRegistry<S extends NamedSession> {
   /** Makes an opened session live: from now on calls resolve to it. */
   activate(session: S): void {
     this.require(session.id).phase = { phase: 'live', session };
-    this.onLiveChanged?.();
   }
 
   /** Whether `id` names a live session. */
@@ -178,7 +168,6 @@ export class SessionRegistry<S extends NamedSession> {
       this.remember(session.id, reason);
     });
     this.require(session.id).phase = { phase: 'closing', session, reason, closed };
-    this.onLiveChanged?.();
     return closed;
   }
 
@@ -188,58 +177,22 @@ export class SessionRegistry<S extends NamedSession> {
    * while the server goes away. Returns what each close it ran reported, or
    * rejects with the first close that failed once every close has settled.
    */
-  closeAll(reason: string, teardown: (session: S) => Promise<string>): Promise<string[]> {
+  async closeAll(reason: string, teardown: (session: S) => Promise<string>): Promise<string[]> {
     this.draining = true;
-    return this.closeEvery(reason, teardown);
-  }
-
-  /**
-   * Closes every session admitted when called, aborting pending opens and
-   * keeping admits enabled for later calls. Captures already-closing promises
-   * up front so their rejections are never lost while waiting on opens, and
-   * bounds waiting on stuck opens so `close --all` cannot hang forever.
-   */
-  async closeEvery(reason: string, teardown: (session: S) => Promise<string>): Promise<string[]> {
     const snapshot = [...this.entries];
     const closes: Promise<string>[] = [];
-    const opening: [string, Entry<S>][] = [];
-
     for (const [id, entry] of snapshot) {
-      if (entry.phase.phase === 'closing') {
-        closes.push(entry.phase.closed);
-      } else if (entry.phase.phase === 'live') {
-        closes.push(this.close(id, reason, teardown));
-      } else {
-        entry.cancelOpen.abort();
-        opening.push([id, entry]);
-      }
+      if (entry.phase.phase === 'closing') closes.push(entry.phase.closed);
+      else if (entry.phase.phase === 'live') closes.push(this.close(id, reason, teardown));
     }
-
-    let stuckOpens = 0;
-    if (opening.length > 0) {
-      const waitOpens = Promise.allSettled(opening.map(([, entry]) => entry.opened)).then(() => 'settled' as const);
-      const outcome = await Promise.race([
-        waitOpens,
-        delay(this.openAbortWaitMs, 'timed-out' as const, { ref: false }),
-      ]);
-      for (const [id] of opening) {
-        const current = this.entries.get(id);
-        if (current === undefined) continue;
-        if (current.phase.phase === 'closing') closes.push(current.phase.closed);
-        else if (current.phase.phase === 'live') closes.push(this.close(id, reason, teardown));
-        else if (outcome === 'timed-out') stuckOpens += 1;
-      }
+    await Promise.allSettled(snapshot.map(([, entry]) => entry.opened));
+    for (const [id] of snapshot) {
+      const current = this.entries.get(id);
+      if (current?.phase.phase === 'live') closes.push(this.close(id, reason, teardown));
     }
-
     const settled = await Promise.allSettled(closes);
     const failed = settled.find((close) => close.status === 'rejected');
     if (failed !== undefined) throw failed.reason;
-    if (stuckOpens > 0) {
-      throw new InfrastructureError(
-        'SESSION_DAEMON_FAILED',
-        `${stuckOpens === 1 ? 'a pending session open' : `${stuckOpens} pending session opens`} did not stop within ${this.openAbortWaitMs} ms; stop the session daemon manually`,
-      );
-    }
     return settled.flatMap((close) => (close.status === 'fulfilled' ? [close.value] : []));
   }
 

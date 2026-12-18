@@ -3,7 +3,6 @@
  * `e2e session` subcommands.
  */
 
-import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import picocolors from 'picocolors';
@@ -51,44 +50,25 @@ export function parseEngineOption(raw: string): string | FactoryRef {
 export interface AppFlagInput {
   readonly app?: string | undefined;
   readonly url?: string | undefined;
-  readonly bundleId?: string | undefined;
-  readonly appPath?: string | undefined;
 }
 
 /**
- * Merges `--app <json>` with `--url`, `--bundle-id`, and `--app-path`,
- * refusing duplicate keys. When `cwd` is provided, relativized `appPath`
- * values are resolved against the client's working directory.
+ * Merges `--app <json>` with `--url`, refusing duplicate `url`. When `cwd` is
+ * provided, relative `appPath` values inside `--app` are resolved against it.
  */
 export function parseAppOptions(input: AppFlagInput, cwd?: string): Record<string, unknown> | undefined {
   let base = input.app === undefined ? undefined : parseJsonObject('--app', input.app, `'{"url":"http://localhost:3000"}'`);
-
-  const sugar: readonly (readonly [key: string, flag: string, value: string | undefined])[] = [
-    ['url', '--url', input.url],
-    ['bundleId', '--bundle-id', input.bundleId],
-    ['appPath', '--app-path', input.appPath],
-  ];
-
-  for (const [key, flag, value] of sugar) {
-    if (value === undefined) continue;
-    if (base !== undefined && Object.hasOwn(base, key)) {
-      throw new ConfigurationError('INVALID_ARGUMENT', `cannot set "${key}" in both --app and ${flag}`);
+  if (input.url !== undefined) {
+    if (base !== undefined && Object.hasOwn(base, 'url')) {
+      throw new ConfigurationError('INVALID_ARGUMENT', 'cannot set "url" in both --app and --url');
     }
     base ??= {};
-    base[key] = value;
+    base['url'] = input.url;
   }
-
   if (base !== undefined && cwd !== undefined && typeof base['appPath'] === 'string' && base['appPath'] !== '' && !path.isAbsolute(base['appPath'])) {
     base['appPath'] = path.resolve(cwd, base['appPath']);
   }
-
   return base;
-}
-
-/** Quotes a shell argument only when it contains whitespace or metacharacters. */
-export function shellQuote(value: string): string {
-  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value)) return value;
-  return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
 /**
@@ -103,7 +83,6 @@ export async function parseCallArgs(
     readonly readStdin: () => Promise<string>;
   },
 ): Promise<Record<string, unknown>> {
-  // Every --file is checked before anything is read, so a mistake in one never consumes stdin first.
   const fields = new Set<string>();
   const sources = files.map((entry) => {
     const eq = entry.indexOf('=');
@@ -225,35 +204,13 @@ export function saveImagePart(
       `${options.sessionId}-${Date.now()}-${options.index + 1}${ext}`,
     );
   }
-  writePrivateFile(destination, buffer);
-  return { path: destination, mimeType: part.mimeType, bytes: buffer.length };
-}
-
-/**
- * Writes `buffer` to a fresh 0o600 sibling file and atomically renames it to
- * `destination`, so symlinks are never followed and no existing open descriptor
- * can read the new screenshot bytes.
- */
-function writePrivateFile(destination: string, buffer: Buffer): void {
-  const dir = path.dirname(destination);
-  const tmp = path.join(dir, `.e2e-shot-${process.pid}-${randomBytes(6).toString('hex')}.tmp`);
-  let created = false;
   try {
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const fd = fs.openSync(tmp, 'wx', 0o600);
-    created = true;
-    try {
-      if (process.platform !== 'win32') fs.fchmodSync(fd, 0o600);
-      fs.writeFileSync(fd, buffer);
-    } finally {
-      fs.closeSync(fd);
-    }
-    fs.renameSync(tmp, destination);
-    created = false;
+    fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(destination, buffer, { mode: 0o600 });
   } catch (cause) {
-    if (created) fs.rmSync(tmp, { force: true });
     throw new InfrastructureError('ARTIFACT_WRITE_FAILED', `could not save the screenshot to ${destination}: ${errorMessage(cause)}`, { cause });
   }
+  return { path: destination, mimeType: part.mimeType, bytes: buffer.length };
 }
 
 /** Formats one saved image line for terminal text output. */

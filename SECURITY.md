@@ -57,10 +57,10 @@ That holds for an agent with a shell of its own; a client that confines the
 agent's shell and runs MCP servers outside it gives the agent, through
 `run_code`, what the shell withheld. The `e2e session` daemon enforces a
 same-user trust boundary: its socket, bearer-token metadata, and crash logs
-live in a user-private directory (mode `0700` on POSIX, user-private ACL on
-Windows), so any process running as your user that can read that directory
-can authenticate to the daemon and invoke `run_code` with the daemon's
-environment and credentials. The code can read every configured
+live in a user-private directory (mode `0700` on POSIX; `%LOCALAPPDATA%\e2e\sessions`
+plus a random named pipe and 256-bit bearer token on Windows), so any process
+running as your user that can read that directory can authenticate to the daemon
+and invoke `run_code` with the daemon's environment and credentials. The code can read every configured
 secret and credential, from the config file, the environment, or the app.
 What it returns has the exact value of each one redacted, which prevents
 accidents and is not a boundary: the code can return a secret in a changed

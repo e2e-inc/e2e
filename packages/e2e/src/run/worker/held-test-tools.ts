@@ -44,7 +44,6 @@ type HeldTestToolsOptions = {
   readonly runId: string;
   readonly target: ResolvedTarget;
   readonly headed: boolean;
-  readonly telemetryEnabled: boolean;
   readonly runRecordsVideo: boolean;
   readonly notice: ((message: string) => void) | undefined;
   readonly services: Readonly<Record<string, unknown>>;
@@ -222,7 +221,6 @@ export class HeldTestTools {
             version: redact(engine.version),
           },
           headed: this.options.headed,
-          telemetryEnabled: this.options.telemetryEnabled,
           projectTools: [...catalog.project].map(redact),
           summary: redact(summary),
           catalog: Object.entries(catalog.tools).map(([name, tool]) =>

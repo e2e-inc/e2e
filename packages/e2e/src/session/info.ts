@@ -32,7 +32,6 @@ export interface OpenSessionResult {
   readonly engine?: { readonly name: string; readonly version: string } | undefined;
   readonly headed: boolean;
   readonly outputDir?: string | undefined;
-  readonly telemetryDisabled?: boolean | undefined;
   readonly text: string;
 }
 
