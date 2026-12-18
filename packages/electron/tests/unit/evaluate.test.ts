@@ -76,10 +76,12 @@ describe('consoleText', () => {
     ).toBe('count 3 NaN undefined null false');
   });
 
-  it('prints an object and an array from their previews, and an error as its description', () => {
+  it('prints an object, a proxy and an array from their previews, and an error as its description', () => {
     const object: Protocol.Runtime.RemoteObject = { type: 'object', description: 'Object', preview: { type: 'object', overflow: false, properties: [{ name: 'a', type: 'number', value: '1' }, { name: 'b', type: 'object', value: 'Object' }] } };
     const array: Protocol.Runtime.RemoteObject = { type: 'object', subtype: 'array', description: 'Array(3)', preview: { type: 'object', subtype: 'array', overflow: true, properties: [{ name: '0', type: 'number', value: '1' }, { name: '1', type: 'number', value: '2' }] } };
     const error: Protocol.Runtime.RemoteObject = { type: 'object', subtype: 'error', description: 'Error: boom\n    at main.js:1:1' };
+    const proxy: Protocol.Runtime.RemoteObject = { ...object, subtype: 'proxy', description: 'Proxy(Object)' };
+    expect(consoleText([proxy])).toBe('{a: 1, b: Object}');
     expect(consoleText([object])).toBe('{a: 1, b: Object}');
     expect(consoleText([array])).toBe('[1, 2, …]');
     expect(consoleText([error])).toBe('Error: boom\n    at main.js:1:1');

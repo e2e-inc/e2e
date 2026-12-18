@@ -141,11 +141,11 @@ describe('console messages and uncaught errors', () => {
     await start();
     await screen.navigate('/');
     await screen.evaluate(() => {
-      console.log('values', new Date(NaN), new Map([[1, 2]]), new Set([1, 2, 3]), /a+b/gi, new Uint8Array(3), { when: new Date(NaN) });
+      console.log('values', new Date(NaN), new Map([[1, 2]]), new Set([1, 2, 3]), /a+b/gi, new Uint8Array(3), { when: new Date(NaN) }, new Proxy({ count: 1 }, {}));
       return null;
     });
 
-    await expect.poll(() => texts(entries())).toEqual(['values Invalid Date Map(1) Set(3) /a+b/gi Uint8Array(3) {when: Invalid Date}']);
+    await expect.poll(() => texts(entries())).toEqual(['values Invalid Date Map(1) Set(3) /a+b/gi Uint8Array(3) {when: Invalid Date} {count: 1}']);
   });
 
   it('reports thrown errors and unhandled rejections with their name, message, and stack', async () => {

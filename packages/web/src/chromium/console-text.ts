@@ -25,14 +25,9 @@ function argumentText(arg: Protocol.Runtime.RemoteObject): string {
   return previewText(arg.preview);
 }
 
-/**
- * Whether the object has a subtype other than `array` (a date, map, set,
- * regexp, typed array, or node), which prints as its description. Its
- * preview lists internals, and none for a date; the description is what the
- * same value prints inside an object.
- */
+/** Arrays and proxies preview their contents, while dates and collections preview internals. */
 function namesItself({ subtype, description }: Protocol.Runtime.RemoteObject): boolean {
-  return subtype !== undefined && subtype !== 'array' && description !== undefined;
+  return subtype !== undefined && subtype !== 'array' && subtype !== 'proxy' && description !== undefined;
 }
 
 /** Formats the properties V8 included in the preview. */
