@@ -207,16 +207,27 @@ describe('deterministic actions', () => {
     };
   }
 
-  it('keeps the iOS insertion point on repeated focus but still sends an explicit tap', async () => {
-    const h = harness({ transition: 0 });
+  it('keeps the iOS caret on refocus but still taps and switches fields without a second wait', async () => {
+    const h = harness({ transition: 120 });
     await openHandle(h);
-    h.fake.respond('capture.snapshot', () => composer(true));
+    const form = composer(true);
+    h.fake.respond('capture.snapshot', () => ({
+      ...form,
+      nodes: [...form.nodes, { ref: '@e20', index: 20, type: 'text-field', label: 'Subject', rect: { x: 20, y: 185, width: 180, height: 30 } }],
+    }));
+    await vi.advanceTimersByTimeAsync(120);
     const [field] = await h.handle.locate!(testIdQuery('composer'), test());
     await h.handle.perform!(field!.ref, { kind: 'focus' }, test());
     await h.handle.perform!(field!.ref, { kind: 'focus' }, test());
     expect(h.fake.methods()).not.toContain('interactions.press');
     await h.handle.perform!(field!.ref, { kind: 'tap' }, test());
     expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e7' });
+
+    const subject = await observed(h, 'Subject');
+    const start = Date.now();
+    await h.handle.perform!(subject.ref, { kind: 'focus' }, test());
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e20' });
+    expect(Date.now() - start).toBe(0);
   });
 
   it('preserves focus acquired after tapping a placeholder even if the first read is slow', async () => {

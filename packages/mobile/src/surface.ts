@@ -2119,13 +2119,14 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const states = field.node.states;
     if (!capture?.raw.focusRead || isTruncated(capture.raw) || !field.ref) return undefined;
     if (field.node.role !== 'textbox' || states?.disabled || states?.hidden || states?.secure || states?.readonly) return undefined;
-    // A placeholder tap can open the keyboard before the tree reports focus or moves the field.
-    const { index } = capture.projected;
-    if (capture.raw.focusRead === 'transition') return index.some(entry => entry.id === field.id) ? 'pending' : undefined;
-    if (!states?.focused) return undefined;
     // Each capture mints new ids, even when the driver reuses a ref.
-    const focused = index.filter(entry => entry.node.states?.focused);
-    return focused.length === 1 && focused[0]?.id === field.id ? 'confirmed' : undefined;
+    const { index } = capture.projected;
+    if (!index.some(entry => entry.id === field.id)) return undefined;
+    // Switching fields needs the usual tap. Only wait for focus that might belong to this field.
+    if (index.some(entry => entry.id !== field.id && entry.node.states?.focused)) return undefined;
+    // A placeholder tap can open the keyboard before the tree reports focus or moves the field.
+    if (capture.raw.focusRead === 'transition') return 'pending';
+    return states?.focused ? 'confirmed' : undefined;
   }
 
   /** Tapping a focused field a second time can select the last word before typing. */
