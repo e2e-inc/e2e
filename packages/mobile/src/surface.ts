@@ -1704,7 +1704,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     const installed: InstalledApp = installedIdentity(result, app, resolved, "the target's `app.bundleId` or installApp's `app` option");
     if (options.reinstall === true && app !== undefined) this.forgetRemovedApp(app, installed.app);
     // The engine's own build, installed: without `app`, this is what `app.open()` launches from here on.
-    if (engineBuild) this.installedApp = installed.app;
+    if (engineBuild) {
+      // A build under another id is now the pinned app, so the old launch no longer says which app that is.
+      if (this.handle !== undefined && installed.app !== this.installedApp) this.handle.pinnedId = undefined;
+      this.installedApp = installed.app;
+    }
     return installed;
   }
 
