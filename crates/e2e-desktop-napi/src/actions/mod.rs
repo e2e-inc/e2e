@@ -430,6 +430,45 @@ fn click(entry: &Entry, deadline: Instant) -> Outcome<()> {
     after_scroll(scrolled, click_shown(entry, deadline))
 }
 
+/// Whether an accessibility role names a menu or pop-up button whose primary click opens a menu.
+pub(crate) fn is_menu_button(ax_role: &str) -> bool {
+    matches!(ax_role, "AXPopUpButton" | "AXMenuButton")
+}
+
+/// The primary AX action a click sends for `ax_role`, given the actions the element exposes.
+/// A menu or pop-up button that only offers `AXShowMenu` opens its menu through `AXShowMenu`.
+pub(super) fn click_action(ax_role: &str, names: &[String]) -> Option<&'static str> {
+    if let Some(action) = ["AXPress", "AXOpen", "AXConfirm"].into_iter().find(|name| names.iter().any(|candidate| candidate == name)) {
+        return Some(action);
+    }
+    if is_menu_button(ax_role) && names.iter().any(|candidate| candidate == "AXShowMenu") {
+        return Some("AXShowMenu");
+    }
+    None
+}
+
+/// Whether a click on `ax_role` that sent `primary` without opening a menu should fall back to `AXShowMenu`.
+/// Only menu/pop-up buttons that were closed beforehand and also expose `AXShowMenu` fall back: an ordinary
+/// toolbar `AXButton` exposes `AXShowMenu` for toolbar customization, never for a primary click.
+pub(super) fn should_fallback_to_show_menu(ax_role: &str, primary: &str, names: &[String], already_open: bool) -> bool {
+    is_menu_button(ax_role) && primary != "AXShowMenu" && !already_open && names.iter().any(|candidate| candidate == "AXShowMenu")
+}
+
+/// Resolves the `AXShowMenu` fallback after `AXPress` acknowledged a menu-button click without opening a menu.
+/// If `AXShowMenu` fails and no menu opened, returns an unconfirmed failure since `AXPress` already ran.
+fn fallback_show_menu_outcome(result: Outcome<()>, menu_shown: impl FnOnce() -> bool) -> Outcome<()> {
+    match result {
+        Ok(()) => Ok(()),
+        Err(failure) => {
+            if menu_shown() {
+                Ok(())
+            } else {
+                Err(failure.delivered())
+            }
+        }
+    }
+}
+
 /// `click` on an element that shows.
 fn click_shown(entry: &Entry, deadline: Instant) -> Outcome<()> {
     let element = &entry.element;
@@ -444,14 +483,26 @@ fn click_shown(entry: &Entry, deadline: Instant) -> Outcome<()> {
         return menu_clicks::click_status_item(element, entry.pid, deadline);
     }
     let names = action_names(element, "click")?;
-    if let Some(action) = ["AXPress", "AXOpen", "AXConfirm"].into_iter().find(|name| names.iter().any(|candidate| candidate == name)) {
+    if let Some(action) = click_action(&ax_role, &names) {
+        let opens_menu = is_menu_button(&ax_role);
         // Only a press that opens a menu waits for it, so only it counts the open menus, a read of every window there is.
-        let before = (ax_role == "AXPopUpButton" || ax_role == "AXMenuButton").then(|| windows::open_menus(entry.pid));
+        let already_open = opens_menu && select::current_menu(element).ok().flatten().is_some();
+        let before = opens_menu.then(|| windows::open_menus(entry.pid));
         // A press on an item of a status menu changes what is open: it closes the menu, or shows the item's submenu.
         let picked_from = (in_status_items && ax_role == "AXMenuItem").then(|| windows::open_menus(entry.pid)).filter(|open| *open > 0);
         perform(element, action, "click")?;
         if let Some(before) = before {
-            menu_clicks::shown(entry.pid, before, deadline);
+            if should_fallback_to_show_menu(&ax_role, action, &names, already_open) {
+                if !menu_clicks::shown_within(entry.pid, Some(element), before, menu_clicks::MENU_FALLBACK_WAIT, deadline)
+                    && go("click").is_ok()
+                    && !menu_clicks::is_shown(entry.pid, Some(element), before)
+                {
+                    fallback_show_menu_outcome(perform(element, "AXShowMenu", "click"), || menu_clicks::is_shown(entry.pid, Some(element), before))?;
+                    menu_clicks::shown(entry.pid, Some(element), before, deadline);
+                }
+            } else {
+                menu_clicks::shown(entry.pid, Some(element), before, deadline);
+            }
         }
         if let Some(open) = picked_from {
             menu_clicks::settled(entry.pid, open, deadline);
@@ -532,6 +583,17 @@ pub fn act(reference: &str, action: Action, input_id: Option<u32>, deadline: Ins
 
 fn run(reference: &str, action: Action, deadline: Instant) -> Outcome<()> {
     let entry = resolve(reference)?;
+    if let Home::Window(window_id) = entry.home {
+        match &action {
+            Action::Click | Action::DoubleClick | Action::RightClick | Action::Select(_) => {
+                windows::record_window_action(entry.pid, window_id, Some(entry.element.clone()));
+            }
+            Action::Focus | Action::Type { .. } => {
+                windows::record_window_action(entry.pid, window_id, None);
+            }
+            _ => {}
+        }
+    }
     let element = &entry.element;
     match action {
         Action::Click => click(&entry, deadline),
@@ -551,7 +613,7 @@ fn run(reference: &str, action: Action, deadline: Instant) -> Outcome<()> {
             let scrolled = reveal(element, deadline, "right click")?;
             let before = windows::open_menus(entry.pid);
             after_scroll(scrolled, perform(element, "AXShowMenu", "right click"))?;
-            menu_clicks::shown(entry.pid, before, deadline);
+            menu_clicks::shown(entry.pid, None, before, deadline);
             Ok(())
         }
         Action::Focus => focus(element, deadline),
@@ -655,6 +717,7 @@ pub fn press(
         // the last check on the app and the key.
         before_send()?;
         go("press")?;
+        windows::record_window_action(pid, window, None);
         input::press(&combo, route).map_err(Failure::delivered)?;
         Ok(None)
     })
@@ -1578,5 +1641,120 @@ mod tests {
         let scrolled =
             fake("row", None, vec![fake("statictext", Some("Notes"), vec![]), fake("scrollbar", None, vec![fake("statictext", Some("50%"), vec![])])]);
         assert_eq!(gathered(&scrolled).as_deref(), Some("Notes"));
+    }
+
+    #[test]
+    fn opens_menu_buttons_via_press_or_show_menu_and_never_falls_back_on_plain_buttons() {
+        use super::{click_action, should_fallback_to_show_menu};
+        let list = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+
+        // Menu / pop-up buttons that only expose AXShowMenu still click via AXShowMenu.
+        assert_eq!(click_action("AXMenuButton", &list(&["AXShowMenu"])), Some("AXShowMenu"));
+        assert_eq!(click_action("AXPopUpButton", &list(&["AXShowMenu"])), Some("AXShowMenu"));
+        // Plain buttons exposing only AXShowMenu do not open a context menu on a primary click.
+        assert_eq!(click_action("AXButton", &list(&["AXShowMenu"])), None);
+
+        // When both AXPress and AXShowMenu exist, AXPress runs first; menu buttons fall back to AXShowMenu only if closed.
+        let both = list(&["AXShowMenu", "AXPress"]);
+        assert_eq!(click_action("AXMenuButton", &both), Some("AXPress"));
+        assert!(should_fallback_to_show_menu("AXMenuButton", "AXPress", &both, false));
+        assert!(should_fallback_to_show_menu("AXPopUpButton", "AXPress", &both, false));
+        assert!(!should_fallback_to_show_menu("AXMenuButton", "AXPress", &both, true), "already open menu should not re-open");
+        assert!(!should_fallback_to_show_menu("AXMenuButton", "AXShowMenu", &both, false));
+        // Ordinary toolbar AXButtons expose AXShowMenu for toolbar customization, never for a primary click.
+        assert!(!should_fallback_to_show_menu("AXButton", "AXPress", &both, false));
+    }
+
+    #[test]
+    fn formats_combo_box_missing_option_with_fill_guidance_only_when_editable() {
+        let options = vec!["9".into(), "12".into(), "18".into(), "24".into()];
+        let editable = super::combo_missing_message("15", &options, true);
+        assert_eq!(editable, "the list has no option \"15\" (available: \"9\", \"12\", \"18\", \"24\"); use fill() to enter a custom value");
+        let fixed = super::combo_missing_message("15", &options, false);
+        assert_eq!(fixed, "the list has no option \"15\" (available: \"9\", \"12\", \"18\", \"24\")");
+    }
+
+    #[test]
+    fn gathers_textfield_values_for_combo_box_dropdown_rows() {
+        let row = fake("group", None, vec![fake("textfield", Some("24"), vec![])]);
+        // Standard row text gathering ignores textfield children.
+        assert_eq!(gathered(&row), None);
+        // Combo box row gathering includes textfield children (AppKit NSComboBox wraps each option in AXGroup -> AXTextField).
+        let mut texts = Vec::new();
+        super::gather_texts_matching(
+            &row,
+            0,
+            &mut texts,
+            &|node: &Fake| Ok(node.children.clone()),
+            &|node: &Fake| Ok(node.role),
+            &|node: &Fake| Ok(node.label.map(str::to_owned)),
+            &|kind| crate::roles::text(kind) || kind == "textfield",
+        )
+        .expect("read");
+        assert_eq!(crate::snapshot::content_name(&texts).as_deref(), Some("24"));
+    }
+
+    #[test]
+    fn reports_unconfirmed_failure_when_show_menu_fallback_fails_without_opening_menu() {
+        use super::fallback_show_menu_outcome;
+        use crate::failure::{Delivery, Failure, codes};
+
+        assert!(fallback_show_menu_outcome(Ok(()), || false).is_ok());
+        assert!(fallback_show_menu_outcome(Err(Failure::refused(codes::ACTION_FAILED, "show menu failed")), || true).is_ok());
+        let failure = fallback_show_menu_outcome(Err(Failure::refused(codes::ACTION_FAILED, "show menu failed")), || false).unwrap_err();
+        assert_eq!(failure.code, codes::ACTION_FAILED);
+        assert_eq!(failure.delivery, Delivery::Unknown);
+    }
+
+    #[test]
+    fn rechecks_cancellation_after_combo_close_reads_and_reports_unclosed_selection() {
+        use super::{close_combo_with, confirm_combo_closed};
+        use crate::failure::{Delivery, codes};
+        use std::cell::Cell;
+
+        // Cancellation arriving during AXExpanded settable check prevents set_bool and toggle press.
+        let cancelled = Cell::new(false);
+        let collapsed = Cell::new(false);
+        let toggled = Cell::new(false);
+        let closed = close_combo_with(
+            || cancelled.get(),
+            || false,
+            || {
+                cancelled.set(true);
+                true
+            },
+            || collapsed.set(true),
+            || Some(()),
+            |()| toggled.set(true),
+            |_| false,
+        );
+        assert!(!closed);
+        assert!(!collapsed.get());
+        assert!(!toggled.get());
+
+        // Cancellation arriving during toggle button lookup prevents AXPress.
+        let cancelled = Cell::new(false);
+        let toggled = Cell::new(false);
+        let closed = close_combo_with(
+            || cancelled.get(),
+            || false,
+            || false,
+            || {},
+            || {
+                cancelled.set(true);
+                Some(())
+            },
+            |()| toggled.set(true),
+            |_| false,
+        );
+        assert!(!closed);
+        assert!(!toggled.get());
+
+        // Unclosed dropdown after selection reports Delivery::Unknown with menu: "open".
+        assert!(confirm_combo_closed("12", true).is_ok());
+        let failure = confirm_combo_closed("12", false).unwrap_err();
+        assert_eq!(failure.code, codes::ACTION_FAILED);
+        assert_eq!(failure.delivery, Delivery::Unknown);
+        assert_eq!(failure.details.and_then(|details| details.get("menu").cloned()), Some(serde_json::json!("open")));
     }
 }
