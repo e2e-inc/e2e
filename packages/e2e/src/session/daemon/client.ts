@@ -351,7 +351,7 @@ export async function sendDaemonRequest<K extends RequestKind>(
 ): Promise<DaemonReplyMap[K]> {
   const hello = await connectAndHello(meta, version, options.signal);
   const socket = authenticatedSocket(hello, meta, options.onTelemetryDisabled);
-  return exchange<K>(socket, body, options);
+  return exchange<K>(socket, body, { ...options, daemonPid: meta.pid });
 }
 
 /** Result of force-stopping an unresponsive daemon via `SIGKILL`. */
@@ -383,18 +383,33 @@ function isChildOf(childPid: number, parentPid: number): boolean {
   }
 }
 
+/** True on POSIX when at least one member of process group `pgid` still exists. */
+function isProcessGroupAlive(pgid: number): boolean {
+  if (process.platform === 'win32') return false;
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (cause) {
+    return (cause as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 /**
  * Reaps daemon-owned managed process groups (never reused apps) whose live
  * parent PID still matches `daemonPid`. Must run before `SIGKILL`ing the
  * daemon so children are not reparented before verification. Returns the
- * number of recorded still-alive PIDs whose ownership could not be verified.
+ * number of recorded still-alive PIDs or surviving leaderless groups whose
+ * ownership could not be verified.
  */
 function reapVerifiedManagedChildren(daemonPid: number, childPids: readonly number[] | undefined): number {
   if (childPids === undefined || childPids.length === 0) return 0;
   let skipped = 0;
   for (const pid of childPids) {
     if (pid <= 1 || pid === process.pid) continue;
-    if (!isPidAlive(pid)) continue;
+    if (!isPidAlive(pid)) {
+      if (isProcessGroupAlive(pid)) skipped += 1;
+      continue;
+    }
     if (!isChildOf(pid, daemonPid)) {
       skipped += 1;
       continue;
@@ -466,7 +481,10 @@ function authenticatedSocket(hello: Hello, meta: DaemonMeta, onTelemetryDisabled
 function exchange<K extends RequestKind>(
   socket: net.Socket,
   body: DaemonRequestMap[K] & { readonly type: K },
-  options: RequestOptions & { readonly onAbortedOpen?: ((sessionId: string) => Promise<void>) | undefined },
+  options: RequestOptions & {
+    readonly daemonPid?: number | undefined;
+    readonly onAbortedOpen?: ((sessionId: string) => Promise<void>) | undefined;
+  },
 ): Promise<DaemonReplyMap[K]> {
   const requestId = uuidv7();
   const request = { ...body, requestId } as DaemonRequest;
@@ -491,10 +509,12 @@ function exchange<K extends RequestKind>(
     if (options.replyTimeoutMs !== undefined) {
       replyTimer = setTimeout(() => {
         socket.destroy();
+        const pidLabel = options.daemonPid === undefined ? '' : ` (pid ${options.daemonPid})`;
+        const stopHint = options.daemonPid === undefined ? '' : ` or stop pid ${options.daemonPid}`;
         finish({
           err: new InfrastructureError(
             'SESSION_DAEMON_FAILED',
-            `session daemon did not answer "${body.type}" within ${options.replyTimeoutMs} ms; retry e2e session close --all to force-stop it if it is unresponsive`,
+            `session daemon${pidLabel} did not answer "${body.type}" within ${options.replyTimeoutMs} ms; retry e2e session close --all if it is unresponsive${stopHint}`,
           ),
         });
       }, options.replyTimeoutMs);

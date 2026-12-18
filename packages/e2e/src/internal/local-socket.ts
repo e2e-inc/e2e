@@ -60,14 +60,14 @@ function isWindowsSddlPrivate(sddl: string, userSid: string): boolean {
     const upper = trustee.trim().toUpperCase();
     return upper === userSid.toUpperCase() || WINDOWS_SYSTEM_TRUSTEES.has(upper);
   };
-  const ownerMatch = /(?:^|[^A-Za-z])O:([^GDSP:(]+)/.exec(sddl);
+  const ownerMatch = /(?:^|[^A-Za-z])O:([A-Za-z0-9-]+?)(?=[GDS]:|$)/.exec(sddl);
   if (ownerMatch?.[1] === undefined || !allowed(ownerMatch[1])) return false;
 
   const daclIndex = sddl.indexOf('D:');
   if (daclIndex === -1) return false;
   const afterDacl = sddl.slice(daclIndex + 2);
-  const nextSection = afterDacl.search(/S:/);
-  const dacl = nextSection === -1 ? afterDacl : afterDacl.slice(0, nextSection);
+  const saclMatch = /(?:^|\))S:/.exec(afterDacl);
+  const dacl = saclMatch === null ? afterDacl : afterDacl.slice(0, saclMatch.index + (saclMatch[0].startsWith(')') ? 1 : 0));
   if (dacl.includes('NO_ACCESS_CONTROL')) return false;
 
   const aces = [...dacl.matchAll(/\(([^)]*)\)/g)];
