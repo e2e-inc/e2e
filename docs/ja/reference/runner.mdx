@@ -448,21 +448,6 @@ if (failures.length > 0) throw new AggregateError(failures, 'e2e session close f
 `e2e mcp` が使う単発の試行は内部用です。トップレベルの `openSession` エクスポートはありません。
 </Note>
 
-## 型
-
-`e2e/runner` は関数に加え、次の型をエクスポートします。
-
-| 型 | 内容 |
-| --- | --- |
-| `RunOptions`, `RunResult` | [`run`](#run) のオプションと結果 |
-| `ExploreOptions`, `ExploreResult` | [`explore`](#explore) のオプションと結果 |
-| `RunEventSink` | `onEvent` コールバック |
-| `ListOptions`, `ListResult`, `ListedPair` | [`list`](#list) のオプション、結果、1 つの組 |
-| `OpenHostOptions`, `E2EHost` | [`openHost`](#openhost) のオプションと[ホスト](#host) |
-| `OpenSessionOptions`, `E2ESession` | [`openSession`](#host-opensession) のオプションと[セッション](#session) |
-| `StepProgress`, `StepRecord` | 1 つの `onStep` 進捗イベントと、`steps()` が返す 1 ステップ |
-| `SerializedError` | `close()` が返す 1 つの失敗 |
-
 ## 例
 
 ### Playwright Test のフィクスチャ

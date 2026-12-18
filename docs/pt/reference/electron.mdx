@@ -297,8 +297,6 @@ Todo membro assíncrono é um passo registrado chamado `electron.<method>`. A
 - `userDataDir`, `windows`, `activeWindow` e `locator` não são passos.
 - Toda opção `timeout` é em milissegundos.
 
-Os tipos que as entradas usam estão em [Tipos](#types).
-
 | Lança | Quando |
 | --- | --- |
 | `APP_NOT_OPEN` | O app não está rodando, não tem nenhuma janela aberta ou se encerrou sozinho. Abra o app com `app.open()`. |
@@ -609,7 +607,6 @@ await electron.keyboard.type('hello', { delay: 20 });
 - Um atalho que a página trata funciona. Um acelerador de menu não funciona,
   e `before-input-event` nunca recebe as teclas. Acione um item de menu com
   [`evaluate`](#evaluate).
-- [`ElectronKeyboard`](#types) traz a declaração.
 
 | Lança | Quando |
 | --- | --- |
@@ -640,7 +637,6 @@ await electron.mouse.up();
 - Os pontos são em pixels CSS do viewport. `down`, `up` e `wheel` agem onde
   o ponteiro está.
 - `button` é `'left'`, `'right'` ou `'middle'`. Padrão: `'left'`.
-- [`ElectronMouse`](#types) traz a declaração.
 
 | Lança | Quando |
 | --- | --- |
@@ -742,7 +738,6 @@ await window.reload();
 - O agente vê as janelas como abas e alterna entre elas por conta própria.
 - Os métodos assíncronos são passos registrados chamados `window.<method>`,
   limitados por `actionTimeout`.
-- [`ElectronWindow`](#types) traz a declaração.
 
 | Lança | Quando |
 | --- | --- |
@@ -801,78 +796,6 @@ Estes comportamentos valem em um alvo Electron e diferem dos de um alvo web.
 - **Segredos:** `launch`, `evaluate`, `keyboard` e o `evaluate` de uma janela
   recusam um segredo com `POLICY_DENIED`. Preencha um segredo em um campo com
   `locator.fill()`.
-
-## Tipos
-
-`ElectronEngine`, `ElectronOptions`, `Electron`, `ElectronFixtures`,
-`ElectronWindow`, `ElectronKeyboard`, `ElectronMouse`, `ElectronExpectation`,
-`ElectronLaunchOptions`, `ElectronMainModule`, `WindowMatcher`, `Dialog` e
-`DialogHandler` são exportados de `@e2e-dev/electron`. As exportações de
-runtime são `electron`, que também é a exportação padrão, e `test`,
-`describe`, `beforeEach`, `afterEach`, `beforeAll` e `afterAll`, tipados com a
-fixture `electron`.
-
-`@e2e-dev/electron/engine` exporta `electron` e os tipos sem `test`, para um
-programa que controla um app Electron com
-[`@e2e-dev/core`](/reference/core). Sem o `e2e` instalado, `electron()`
-carrega mesmo assim, e `test` da entrada principal lança
-`RUNNER_NOT_INSTALLED` quando é usado.
-
-Cada membro de `ElectronOptions` é declarado na entrada dele em
-[Opções](#options), e cada membro de `Electron`, na entrada dele na
-[fixture](#the-electron-fixture).
-
-```ts
-export interface ElectronWindow {
-  title(): Promise<string>;
-  url(): Promise<string>;
-  isActive(): boolean;
-  isClosed(): boolean;
-  activate(): Promise<void>;
-  evaluate<R>(fn: () => R | Promise<R>): Promise<R>;
-  evaluate<R, A>(fn: (arg: A) => R | Promise<R>, arg: A): Promise<R>;
-  reload(): Promise<void>;
-  close(): Promise<void>;
-}
-
-export interface WindowMatcher {
-  readonly title?: string | RegExp;
-  readonly url?: string | RegExp;
-}
-
-export type ElectronMainModule = typeof import('electron');
-
-export interface ElectronLaunchOptions {
-  readonly launchArguments?: readonly string[] | undefined;
-  readonly env?: Readonly<Record<string, string>> | undefined;
-  readonly cwd?: string | undefined;
-  readonly timeout?: number | undefined;
-}
-
-export interface ElectronKeyboard {
-  press(key: string): Promise<void>;
-  down(key: string): Promise<void>;
-  up(key: string): Promise<void>;
-  type(text: string, options?: { readonly delay?: number }): Promise<void>;
-  insertText(text: string): Promise<void>;
-}
-
-export interface ElectronMouse {
-  move(x: number, y: number): Promise<void>;
-  down(options?: { readonly button?: 'left' | 'right' | 'middle' }): Promise<void>;
-  up(options?: { readonly button?: 'left' | 'right' | 'middle' }): Promise<void>;
-  wheel(deltaX: number, deltaY: number): Promise<void>;
-}
-
-export interface Dialog {
-  readonly type: 'alert' | 'confirm';
-  readonly message: string;
-  accept(): Promise<void>;
-  dismiss(): Promise<void>;
-}
-
-export type DialogHandler = 'accept' | 'dismiss' | ((dialog: Dialog) => void | Promise<void>);
-```
 
 ## Relacionados
 

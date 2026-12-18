@@ -51,8 +51,6 @@ export default {
 | [`credentials`](#credentials) | `Record<string, CredentialConfig>` | - |
 | [`secrets`](#secrets) | `Record<string, SecretConfig>` | - |
 
-完整声明见 [`E2EConfig`](#e2econfig)。
-
 - 任意层级出现未知键都会导致 `INVALID_CONFIG`。没有顶层 `app` 键：每个测试目标声明[它测试的应用](#the-app-under-test)。
 - 所有数值都必须是安全整数。
 - 此处及 `app.command`、`agents` 中所有以毫秒计的超时值最大为 2147483647（约 24 天）。超出此值会导致 `INVALID_CONFIG`。
@@ -240,8 +238,6 @@ targets: [
 
 - `{ engine: web(), app: { url } }` 就是一个完整的测试目标。
 - 如果测试的 `platforms` 不包含测试目标的平台，该测试会在此测试目标上跳过。被选中测试所依赖的 `test.setup` 必须能够在该测试目标上运行，否则选择过程会以 `COLLECTION_ERROR` 失败。
-
-完整声明见 [`Target`](#target)。
 
 #### `name`
 
@@ -502,8 +498,6 @@ command: {
 `log` 包含未经脱敏的原始输出。请将它保存在被忽略的目录中。
 </Warning>
 
-完整声明见 [`CommandConfig`](#commandconfig)。
-
 #### `readyUrl`
 
 持续轮询此 URL，直到 `command` 就绪，返回 200–499 状态码。
@@ -613,8 +607,6 @@ artifacts: {
 | 类型列表（`artifacts: ['screenshot', 'trace']` 或 `artifacts.kinds`） | 它所对应的 `trace` 模式 |
 | 带有 `record: 'retries'` 的 `artifacts.trace` | `trace: 'on-all-retries'`，与包含 `trace` 的类型列表一起解读，因此这组设置仍表示仅重试时录制 |
 | `artifacts.video` | `video` 选项 |
-
-声明见 [`ArtifactsConfig`](#artifactsconfig)。
 
 #### `put`
 
@@ -794,7 +786,7 @@ export default {
 | `COLLECTION_ERROR` | 测试或分组指定未知智能体名称。 |
 | `INVALID_ARGUMENT` | 调用指定未知智能体名称。 |
 
-参阅[智能体与角色](/agents)。声明见 [`AgentConfig`](#agentconfig)。
+参阅[智能体与角色](/agents)。
 
 #### `model`
 
@@ -818,7 +810,7 @@ model: gateway('openai/gpt-6-luna-fast'),
 - 传入字符串会导致 `INVALID_CONFIG`，并提示应使用的构造函数。
 - 智能体绝不会回退到 `default` 的模型。参阅[解析顺序](#resolution-order)。
 
-参阅[模型](/models)和 [`ModelInstance`](#modelinstance)。
+参阅[模型](/models)和 `ModelInstance`。
 
 #### `judge`
 
@@ -972,8 +964,6 @@ export default {
 | --- | --- |
 | `INVALID_CONFIG` | 无效的 `name`、不是 `{ name, filter }` 的条目，或使用裸函数（例如 `decisionFilter`）代替 `decisionFilter({ model })`。 |
 
-声明见 [`TestFilter`](#testfilter)，由 `e2e` 导出。
-
 ### credentials
 
 具名账号。每个条目包含用户名和模型永远看不到的密码。
@@ -997,7 +987,7 @@ credentials: {
 | `INVALID_CONFIG` | 存在 `admin` 凭据，同时还有名称恰好为 `admin.password` 的 `secrets` 条目。 |
 | `INVALID_CONFIG` | 两个凭据名称映射到同一个 `E2E_USER_<NAME>_*` 覆盖变量，例如 `svc-a` 和 `svc_a`（参阅[环境变量](/reference/environment)）。 |
 
-参阅[身份验证](/authentication)。声明见 [`CredentialConfig`](#credentialconfig)。
+参阅[身份验证](/authentication)。
 
 #### `username`
 
@@ -1053,7 +1043,7 @@ secrets: {
 - 最短长度要求是为了脱敏。值每次出现都会变为 `<secret:name>`，因此更短的值会连带替换报告和输出中的普通文本。
 - 两个条目名称映射到同一个变量时（例如 `api-key` 和 `api_key`），会导致 `INVALID_CONFIG`。
 
-声明见 [`SecretConfig`](#secretconfig)。参阅[密码以外的机密值](/authentication#secrets-that-are-not-passwords)。
+参阅[密码以外的机密值](/authentication#secrets-that-are-not-passwords)。
 
 #### `secrets.get()`
 
@@ -1095,7 +1085,7 @@ cache: { mode: 'read-write', dir: '.e2e/cache', strict: true },
 | [`dir`](#dir) | `string` | `'.e2e/cache'` |
 | [`strict`](#strict) | `boolean` | `false` |
 
-单个字符串是 `{ mode }` 的简写：`cache: 'read-only'`。参阅[缓存](/cache)。声明见 [`CacheConfig`](#cacheconfig)。
+单个字符串是 `{ mode }` 的简写：`cache: 'read-only'`。参阅[缓存](/cache)。
 
 #### `mode`
 
@@ -1276,364 +1266,3 @@ e2e 自行编译 TypeScript 和 JSX。这类文件中的导入按照 TypeScript 
 - 每个文件独立编译，不带类型信息。因此，如果类型未使用 `import type` 导入，且该导入保留在输出中（例如 `emitDecoratorMetadata` 下被装饰成员的类型、重新导出的类型），就会加载失败。错误会指出需要修改的导入。
 - 未使用 `with { type: 'json' }` 导入的 JSON 文件，会将解析后的内容作为默认导出加载。
 - 堆栈追踪和失败位置指向 TypeScript 源码，也支持通过其他加载器的 source map 映射（`NODE_OPTIONS=--import tsx`）。
-
-## 类型
-
-### `E2EConfig`
-
-```ts
-export interface E2EConfig {
-  /** Stable project id, 1 through 256 characters; defaults to the root `package.json` name. */
-  projectId?: string;
-  /** The surfaces tests run on; required, at least one, each naming its engine. */
-  targets: readonly Target[];
-  /** Test file globs relative to the project root (`*`, `?`, and a whole `**` segment; a leading `!` excludes); default every `*.e2e.ts` under `tests/`. */
-  tests?: string | readonly string[];
-  /** Test attempt deadline in milliseconds; default 120000. */
-  timeout?: number;
-  /** Engine init and attempt start budget in milliseconds; default 60000. */
-  launchTimeout?: number;
-  /** Budget of every engine operation in milliseconds; default 30000. */
-  actionTimeout?: number;
-  /** Default `expect` deadline in milliseconds; default 5000. */
-  assertionTimeout?: number;
-  /** Budget of each `afterEach` hook, fixture teardown, and engine cleanup in milliseconds; default 30000. */
-  cleanupTimeout?: number;
-  /** Retries per test, 0 through 10; default 1 in CI, else 0. */
-  retries?: number;
-  /** Fail the run when a test skips a retry after an earlier failed attempt; default false. */
-  failOnSkippedFailure?: boolean;
-  /** Wall-clock budget for running the tests, in milliseconds; default none. */
-  maxDuration?: number;
-  /** Parallel workers, 1 through 1024; default 1 in CI, else half the cores. An engine may cap it lower. */
-  workers?: number;
-  /** `{ store }` hands every artifact to a host store as it is produced. */
-  artifacts?: ArtifactsConfig;
-  /** Which tests keep a trace page; default `retain-on-failure`. */
-  trace?: RecordingMode;
-  /** Which attempts record a video; default `off`. */
-  video?: RecordingMode;
-  /** The results directory, relative to the project root; default `.e2e`. */
-  output?: string;
-  /** Output renderers and reporter objects; default `['list']`. */
-  reporters?: readonly (BuiltinReporter | Reporter)[];
-  /** Named agents: the built-in agent's options, or `{ executor }` for a custom brain. */
-  agents?: Readonly<Record<string, AgentConfig>>;
-  /** Test filters, in order, run with `--changed-since`: each judges the tests the one before it kept. */
-  filters?: readonly TestFilter[];
-  /** Replay cache mode or options; default `read-write`, `read-only` in CI. */
-  cache?: CacheMode | CacheConfig;
-  /** Named accounts: a username and a password the model never sees. */
-  credentials?: Readonly<Record<string, CredentialConfig>>;
-  /** Named values the model must never see: API keys, tokens, anything sourced from the environment. */
-  secrets?: Readonly<Record<string, SecretConfig>>;
-}
-```
-
-### `Target`
-
-```ts
-/**
- * One named test target: the app under test and the engine that drives it.
- * Without an engine, the target supports agent tools only.
- */
-export interface Target {
-  /** Label in reports and for `--target`; defaults to the platform. */
-  name?: string;
-  /** Platform label; inherited from the engine when omitted. */
-  platform?: string;
-  /** The engine driving the surface. */
-  engine?: EngineHandle;
-  /** The app under test: what it is, where it is served, and the command that starts it. */
-  app?: TargetApp;
-  /** Which tests on this target keep a trace page, in place of the config's `trace`. */
-  trace?: RecordingMode;
-  /** Which attempts on this target record a video, in place of the config's `video`. */
-  video?: RecordingMode;
-}
-```
-
-### `CommandConfig`
-
-```ts
-export interface CommandConfig {
-  /** Resolved with `PATH`; never shell-interpreted. */
-  executable: string;
-  /** Passed verbatim; `{port}` expands to the app's port. */
-  args?: readonly string[];
-  /** Working directory, resolved from the project root. */
-  cwd?: string;
-  /** Added to the inherited set; `{port}` expands in values. */
-  env?: Readonly<Record<string, string>>;
-  /** Variables copied from the runner's environment when set: exact names, or prefixes ending in `*`. */
-  inheritEnv?: readonly string[];
-  /** Ready-probe budget in milliseconds; default 60000. */
-  startupTimeout?: number;
-  /** Grace period before force-kill in milliseconds; default 10000. */
-  shutdownTimeout?: number;
-  /** File that receives the process's stdout and stderr; omitted discards output. */
-  log?: string;
-  /** Use a process already answering the readiness URL instead of spawning; default `false`. */
-  reuseExisting?: boolean;
-}
-```
-
-### `ArtifactsConfig`
-
-```ts
-export interface ArtifactsConfig {
-  /** Host store every produced artifact is handed to; omit it to keep files local only. */
-  store?: ArtifactStore;
-}
-
-export interface ArtifactStore {
-  put(artifact: StoredArtifact): Promise<{ readonly ref: string }>;
-  /** Receives a provider-hosted video as a link; optional. */
-  putLink?(link: StoredArtifactLink): Promise<{ readonly ref: string }>;
-}
-
-/** One produced artifact, handed to `store.put` once it is complete on disk. */
-export interface StoredArtifact {
-  readonly kind: 'screenshot' | 'video' | 'download' | 'log';
-  readonly mediaType: string;
-  readonly bytes: Uint8Array;
-  readonly size: number;
-  readonly sha256: string;
-  /** Report-relative path with `/` separators, stable across runs of the same test. */
-  readonly path: string;
-  /** How much of the file the runner masked, as the report records it. */
-  readonly redaction: 'complete' | 'incomplete';
-  readonly runId: string;
-  readonly testId: string;
-  readonly attemptId: string;
-  /** The step that produced it, when one was running. */
-  readonly stepId?: string;
-  /** When a time-based artifact (a video segment) began recording. */
-  readonly startedAt?: string;
-}
-
-/** One provider-hosted recording, handed to `store.putLink` once the attempt stopped it. */
-export interface StoredArtifactLink {
-  readonly kind: 'video';
-  /** The `http(s)` URL the service serves the recording from. */
-  readonly url: string;
-  readonly mediaType: string;
-  /** A recording masks nothing, so a link is always `incomplete`. */
-  readonly redaction: 'incomplete';
-  readonly runId: string;
-  readonly testId: string;
-  readonly attemptId: string;
-  /** When the recording started, as an ISO timestamp. */
-  readonly startedAt: string;
-  /** The step that was running when the recording was registered, if any. */
-  readonly stepId?: string;
-}
-```
-
-### `AgentConfig`
-
-```ts
-/** A project tool as `defineTool` from `e2e/agent` returns it. */
-export interface AgentTool {
-  readonly tool: object;
-  readonly annotations: { readonly mutates: boolean; readonly platforms?: readonly string[] };
-}
-
-/** The options every agent takes, whichever brain runs its `act` steps. */
-export interface AgentOptions {
-  /** An AI SDK model instance; no implicit default. */
-  model?: ModelInstance;
-  /** Model for `assert`, `waitFor`, and `extract`; defaults to `model`. */
-  judge?: ModelInstance;
-  /** What the app calls things, told to every model call; at most 16384 bytes. */
-  context?: string;
-  /** Committed actions per agent call, 1 through 100; default 25. */
-  maxSteps?: number;
-  /** Model requests per agent call, 1 through 100; default 25. */
-  maxModelCalls?: number;
-  /** Deadline of one `assert`, `waitFor`, or `extract` call in milliseconds; default 30000. */
-  judgmentTimeout?: number;
-  /** Observation payload ceiling for act turns and judgments, 1024 through 16777216; default 262144. */
-  maxObservationBytes?: number;
-  /** Input tokens per model request, 1 through 1000000; default 64000. */
-  maxInputTokens?: number;
-  /** Provider options every model call carries, such as a reasoning effort. */
-  providerOptions?: ProviderOptions;
-}
-
-/** One entry of `agents`: the built-in agent with its options, or a custom brain under `executor`. */
-export type AgentConfig = AgentOptions &
-  (
-    | {
-        /** How the acting agent should work, appended to the built-in rules. */
-        system?: string;
-        /** Project tools from `defineTool`, offered beside the built-in toolset. */
-        tools?: Readonly<Record<string, AgentTool>>;
-      }
-    | {
-        /** A custom brain `agent.act()` dispatches to instead of the built-in agent. */
-        executor: StepExecutor;
-      }
-  );
-```
-
-### `ModelInstance`
-
-```ts
-/**
- * An AI SDK LanguageModelV2+ instance. Its provider handles transport
- * and credentials.
- */
-export interface ModelInstance {
-  /** The AI SDK specification the instance implements. */
-  readonly specificationVersion: string;
-  /** Provider id, recorded per step in the report. */
-  readonly provider: string;
-  /** Model id, recorded per step in the report. */
-  readonly modelId: string;
-  /** The generate call every AI SDK language model implements; what tells a live instance from its three id strings. */
-  readonly doGenerate: (...args: never[]) => unknown;
-}
-```
-
-### `TestFilter`
-
-```ts
-interface TestFilter {
-  /** Names the filter in the report and in errors. */
-  readonly name: string;
-  readonly filter: (tests: readonly TestFilterCandidate[], context: TestFilterContext) => TestFilterResult | Promise<TestFilterResult>;
-}
-
-interface TestFilterCandidate {
-  /** The report's `testId`, and the key `exclude` and `relevance` take. */
-  readonly id: string;
-  /** Project-relative path of the test file. */
-  readonly file: string;
-  /** The describe titles, then the test title. */
-  readonly titlePath: readonly string[];
-  /** The describe chain's tags, then the test's own. */
-  readonly tags: readonly string[];
-  /** Project-relative path of the setup test file that saves the test's session; absent without one. */
-  readonly setupFile?: string;
-}
-
-interface TestFilterContext {
-  /** Absolute project root, spelled as on disk like `changes.root`. */
-  readonly projectRoot: string;
-  /** The change every filter of the run judges. */
-  readonly changes: TestFilterChanges;
-  /** The config file the run loaded, relative to `changes.root` like `changes.files`; `undefined` for a config object or one outside the repository. */
-  readonly configFile?: string | undefined;
-  /** Aborts when the run is interrupted, or with a `TimeoutError` after 5 minutes. */
-  readonly signal: AbortSignal;
-  /** Prints one progress line. */
-  log(line: string): void;
-  /** Replaces every fixed-value secret and credential password in `text`, and any run of 8 or more consecutive characters of one. */
-  redact(text: string): string;
-}
-
-interface TestFilterChanges {
-  /** The merge base of the `--changed-since` ref and `HEAD`. */
-  readonly base: string;
-  /** Absolute path of the repository root, spelled as on disk like `projectRoot`. */
-  readonly root: string;
-  /** Repository-relative POSIX paths of every changed file, uncommitted and untracked files included. Sorted, never empty. */
-  readonly files: readonly string[];
-}
-
-interface TestFilterResult {
-  /** The tests to leave out, by `id`, each with a non-empty reason the report shows. An `id` of a collected test this filter wasn't given is ignored; any other fails the filter. */
-  readonly exclude: Readonly<Record<string, string>>;
-  /** How likely each test is to fail on this change, by `id` as for `exclude`, from 0 to 1; any other score fails the filter. Each target starts the files of the likeliest first, in bands at 75%, 50%, and 25%, and targets go by the band of their best file, ties in config order. A test no filter scores counts as 0, and a test several filters score keeps its highest. */
-  readonly relevance?: Readonly<Record<string, number>>;
-  /** One line about the whole decision. */
-  readonly note?: string;
-}
-```
-
-`TestFilter`、`TestFilterCandidate`、`TestFilterContext`、`TestFilterChanges` 和 `TestFilterResult` 由 `e2e` 导出。
-
-如果过滤器抛出错误、返回无效结果，或运行超过 5 分钟，就不会排除任何测试，并会通过警告说明。它抛出的错误可以携带 `relevance`，结构与 `TestFilterResult` 中相同：运行仍会优先启动最可能受影响的测试。参阅[测试过滤器](/filters#write-your-own)。
-
-### `CredentialConfig`
-
-```ts
-/** One `config.credentials` entry: an account whose password is a secret named `<entry>.password`. */
-export interface CredentialConfig {
-  username: string;
-  password: string | SecretProvider;
-}
-
-type SecretProvider = () => string | Promise<string>;
-
-/** Named test identity. The password remains an opaque Secret. */
-export interface Credential {
-  /** The entry's name in `credentials`. */
-  readonly name: string;
-  /** Plain username. */
-  readonly username: string;
-  /** Opaque; test code cannot read it. */
-  readonly password: Secret;
-  readonly [credentialBrand]: true;
-}
-```
-
-### `SecretConfig`
-
-```ts
-/** One `config.secrets` entry: the value itself, or a provider computing it at fill time. */
-export type SecretConfig = string | SecretProvider;
-
-/**
- * What a secret is for, which decides where it may be filled: a `password`
- * goes only into a password field; a `generic-secret` (an API key, a token,
- * any value from the environment) goes into any editable input.
- */
-export type SecretPurpose = 'password' | 'generic-secret';
-
-/** Opaque host-side value accepted only by sensitive input sinks. */
-export interface Secret {
-  /** The entry's name in `secrets`, or `<credential>.password` for a credential's password. */
-  readonly name: string;
-  /** Where the value may be filled. */
-  readonly purpose: SecretPurpose;
-  readonly [secretBrand]: true;
-}
-```
-
-### `CacheConfig`
-
-```ts
-/** Replay cache options. */
-export interface CacheConfig {
-  /** Default `read-write`; `read-only` in CI when unset. */
-  mode?: CacheMode;
-  /** Custom entry store; omit it to use the file store at `dir`. */
-  store?: CacheStore;
-  /** File store directory, resolved against the project root; default `.e2e/cache`. */
-  dir?: string;
-  /** Fail a step whose recording no longer replays with `REPLAY_STALE`. Default `false`. */
-  strict?: boolean;
-}
-
-/** Where the replay cache keeps its entries: the file store by default, or a host's own through `cache.store`. */
-export interface CacheStore {
-  readonly writable: boolean;
-  read(keyHash: string): Promise<CacheReadResult>;
-  /** Persists one trace, returning its size, or undefined when not written. */
-  write(keyHash: string, payload: ActionTrace): Promise<{ bytes: number } | undefined>;
-  /**
-   * Evicts one entry, best-effort. Called when a replayed or just-recorded
-   * flow is implicated in a failed attempt: the entry re-records on the next
-   * pass instead of replaying a poisoned flow forever. Optional: a store
-   * without eviction merely stays stale until the next confirmed write.
-   */
-  delete?(keyHash: string): Promise<void>;
-}
-
-export type CacheReadResult =
-  | { readonly status: 'hit'; readonly entry: TraceEntry; readonly bytes: number }
-  | { readonly status: 'miss' }
-  | { readonly status: 'invalid'; readonly reason: string; readonly bytes?: number };
-```

@@ -253,7 +253,16 @@ Write a transport when a server needs setup first, such as an app installed
 on a device and a port forwarded to it. `open` receives the target's app,
 because a server elsewhere can't read the project's files. A `doctor`
 connection, which `e2e doctor` opens, only checks: skip the install there.
-[Types](#types) has the interfaces.
+
+- `label` names the transport in error messages: the command, or the address.
+- `open` receives the connection's `role` (`run`, `worker`, or `doctor`),
+  `env`, `cwd` (the project root), `signal`, and `app`: the target's app,
+  from `prepare`, `init`, or `doctor`.
+- It resolves with the `input` and `output` streams, `close(timeoutMs)`,
+  which releases the process or socket within `timeoutMs`, and an optional
+  `diagnostics()`, which says what went wrong, for an error message.
+- `EngineTransport`, `TransportContext`, and `TransportConnection` are
+  exported from `e2e/engine`.
 
 ```ts
 import type { EngineTransport } from 'e2e/engine';
@@ -426,41 +435,6 @@ an infrastructure failure, as it treats a plain `Error` from a local
 engine. Every error's `data` may also carry `stack`, `errno` (a Node error
 code such as `ECONNREFUSED`), and `cause`, an error object of the same
 shape.
-
-## Types
-
-A transport opens one connection's byte streams. See
-[Write a transport](#write-a-transport).
-
-```ts
-export interface EngineTransport {
-  readonly label: string;
-  open(context: TransportContext): Promise<TransportConnection>;
-}
-
-export interface TransportContext {
-  readonly role: 'run' | 'worker' | 'doctor';
-  readonly env: Readonly<Record<string, string | undefined>>;
-  readonly cwd: string;
-  readonly signal: AbortSignal;
-  readonly app?: EngineAppInfo;
-}
-
-export interface TransportConnection {
-  readonly input: Readable;
-  readonly output: Writable;
-  close(timeoutMs: number): Promise<void>;
-  diagnostics?(): string;
-}
-```
-
-| Field | Description |
-| --- | --- |
-| `label` | Names the transport in error messages: the command, or the address. |
-| `cwd` | The project root. |
-| `app` | The target's app, from `prepare`, `init`, or `doctor`. |
-| `close` | Releases the process or socket, within `timeoutMs`. |
-| `diagnostics` | Says what went wrong, for an error message. |
 
 ## Related
 

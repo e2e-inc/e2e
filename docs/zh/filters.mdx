@@ -212,7 +212,7 @@ export default {
 - 将 `signal` 传给每次调用，并对发送给模型的内容调用 `redact`。它会替换每个固定值机密值和凭据密码，以及其中任意连续 8 个或更多字符，因此与它们共有 8 个字符的文本也会被遮蔽，例如密码为 `Password123!` 时的 `Password`。机密值提供方返回的值会原样通过。
 - 在 `filter` 内完成工作：工作进程也会加载配置，只有运行器会调用 `filter`。
 
-类型定义请参阅 [`TestFilter`](/reference/config#testfilter)。
+类型定义请参阅 [`TestFilter`](/reference/config#filters)。
 
 ## 下一步
 

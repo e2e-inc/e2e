@@ -597,10 +597,6 @@ bunx e2e run --reporter list,junit
 - 在钩子内部读取令牌并发起请求。
 - 添加报告器不会使[缓存的追踪记录](/cache#what-must-match)失效。
 
-## 类型
-
-`Reporter`、`FinishedRun`、`ReportFile`、`ReporterSummary`、`Report`、`RunEvent`、`RunEventOf`、`CollectedTestInfo`、`PausedStep` 和 `PausedKey` 从主入口导出，`renderMarkdownReport(report, options)` 也一样。`e2e/reporters` 导出 `list`、`dot`、`json`、`junit` 和 `markdown`，以及 `ListReporterOptions`、`DotReporterOptions`、`JunitReporterOptions` 和 `MarkdownReporterOptions`。
-
 ## 相关内容
 
 [拉取请求（PR）评论](/github)介绍如何配置 `@e2e-dev/github`。[CLI 参考](/reference/cli#output)列出内置报告器写入的内容。

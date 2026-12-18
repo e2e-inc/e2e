@@ -70,7 +70,6 @@ web({ viewport: { width: 390, height: 844 }, locale: 'de-DE' });
   (`bundleId`, `appPath`, `launchArguments`). O `app.permissions` dele aceita
   apenas `'grant'`, para nomes que o navegador do alvo concede, ou `'all'` para
   todos; veja [`permissions`](/reference/config#permissions).
-- A declaração completa é [`WebOptions`](#weboptions) em Tipos.
 
 | Lança | Quando |
 | --- | --- |
@@ -89,7 +88,7 @@ web({ browser: 'firefox' }); // default: 'chromium'
 - `'chromium'`, `'firefox'` ou `'webkit'`.
 - Um `BrowserProvider` reserva navegadores hospedados em vez disso: um por
   slot de worker durante a execução, ou um por tentativa
-  ([`WebOptions`](#weboptions)). A engine controla cada um como chromium por
+  ([escopo da lease](#pick-a-lease-scope)). A engine controla cada um como chromium por
   CDP, seja ele o Chromium ou outro servidor CDP, como o
   [Lightpanda](/integrations/lightpanda) ou o [Moli](/integrations/moli).
 - Um provedor com `scope: 'attempt'` usa um contexto persistente, com os
@@ -140,8 +139,7 @@ O viewport inicial da página de cada tentativa.
 web({ viewport: { width: 390, height: 844 } }); // default: { width: 1280, height: 720 }
 ```
 
-`null` não emula nenhum tamanho, então a página preenche a janela do navegador
-([`WebOptions`](#weboptions)). [`browser.setViewport`](#setviewport) mesmo
+`null` não emula nenhum tamanho, então a página preenche a janela do navegador. [`browser.setViewport`](#setviewport) mesmo
 assim define um tamanho. [Viewports](/web#viewports) mostra uma suíte em
 vários tamanhos.
 
@@ -479,7 +477,7 @@ await app.open('/raffle');
 - Um script adicionado depois que a página abriu roda a partir da próxima
   navegação ou recarga.
 - `browser.addInitScript` aceita as mesmas três formas, ou uma função com o
-  próprio `arg` JSON. As sobrecargas estão em [`Browser`](#browser-interface).
+  próprio `arg` JSON.
 
 ```ts
 export type WebInitScript = string | { readonly path: string } | (() => unknown);
@@ -764,7 +762,7 @@ const title = await browser.evaluate<string>('document.title');
 
 | Lança | Quando |
 | --- | --- |
-| `INVALID_ARGUMENT` | `arg` ou o valor de retorno não é um [`JsonValue`](#jsonvalue). Uma instância de classe, como um `DOMRect` ou um elemento, não é: retorne `rect.toJSON()` ou os campos de que você precisa. |
+| `INVALID_ARGUMENT` | `arg` ou o valor de retorno não é um `JsonValue`. Uma instância de classe, como um `DOMRect` ou um elemento, não é: retorne `rect.toJSON()` ou os campos de que você precisa. |
 | `EVALUATE_FAILED` | O código avaliado lançou um erro, ou a página substituiu um objeto nativo do JavaScript, como `Map`, de que a engine precisa. O erro traz a mensagem. |
 | `ACTION_FAILED` | O Playwright atingiu o tempo limite. |
 | `ENGINE_FAILURE` | A página fechou ou o contexto foi perdido. |
@@ -1846,138 +1844,6 @@ live!.context();                  // its BrowserContext
 | Lança | Quando |
 | --- | --- |
 | `INVALID_STATE` | Um acessor chamado fora de uma tentativa ativa, ou em um handle que não foi iniciado neste processo, como um segundo `web()`. |
-
-## Tipos
-
-O pacote exporta estes tipos para tipar funções auxiliares de configuração e
-fixtures: `WebEngine`, `WebOptions`, `WebMedia`, `WebScreencastOptions`,
-`WebConnectOptions`, `WebBasicAuth`, `WebInitScript`, `BrowserName`,
-`BrowserProvider`, `BrowserProviderScope`, `BrowserRequest`, `BrowserLease`,
-`BrowserReleaseContext`, `BrowserProviderDownloads`, `BrowserDownloadContext`,
-`PlaywrightLiveSurface`, `Browser`, `FrameScreen`, `BrowserExpectation`,
-`BrowserClock`, `ClockTime`, `ClockTicks`, `WebRoute`, `RouteFulfillResponse`,
-`RouteContinueOverrides`, `RouteMatcher`, `WebRequest`, `WebResponse`,
-`PageResponse`, `Cookie`, `CookieFields`, `CookieFilter`, `Dialog` e
-`DialogHandler`.
-
-As exportações de runtime são `web`, [`surfaceOf`](#surfaceof) e `test`,
-`describe`, `beforeEach`, `afterEach`, `beforeAll` e `afterAll`, tipados com a
-fixture `browser`.
-
-### `WebOptions`
-
-```ts
-export interface WebOptions {
-  readonly browser?: BrowserName | BrowserProvider;
-  readonly chromiumSandbox?: boolean;
-  readonly viewport?: ViewportSize | null;
-  readonly deviceScaleFactor?: number;
-  readonly screencast?: WebScreencastOptions;
-  readonly connect?: WebConnectOptions;
-  readonly headers?: Readonly<Record<string, string>>;
-  readonly basicAuth?: WebBasicAuth;
-  readonly credentialOrigins?: readonly string[];
-  readonly testIdAttribute?: string;
-  readonly userAgent?: string;
-  readonly locale?: string;
-  readonly timezoneId?: string;
-  readonly colorScheme?: WebMedia['colorScheme'];
-  readonly reducedMotion?: WebMedia['reducedMotion'];
-  readonly initScripts?: readonly WebInitScript[];
-  readonly webmcp?: boolean;
-}
-```
-
-### Interface `Browser`
-
-```ts
-export interface Browser extends Expectable<BrowserExpectation> {
-  readonly name: BrowserName;
-  readonly version: string;
-  goto(
-    url: string,
-    options?: {
-      waitUntil?: 'load' | 'domcontentloaded' | 'networkidle';
-      timeout?: number;
-    },
-  ): Promise<void>;
-  reload(options?: ActionOptions): Promise<void>;
-  back(options?: ActionOptions): Promise<void>;
-  forward(options?: ActionOptions): Promise<void>;
-  url(): Promise<string>;
-  title(): Promise<string>;
-  waitForURL(url: string | RegExp, options?: { timeout?: number }): Promise<void>;
-  locator(selector: string): Locator;
-  frameLocator(selector: string): FrameScreen;
-  evaluate<T extends JsonValue>(fn: string | (() => T | Promise<T>)): Promise<T>;
-  evaluate<T extends JsonValue, Arg extends JsonValue>(
-    fn: string | ((arg: Arg) => T | Promise<T>),
-    arg: Arg,
-  ): Promise<T>;
-  addInitScript(script: string | { path: string } | (() => unknown)): Promise<void>;
-  addInitScript<Arg extends JsonValue>(script: (arg: Arg) => unknown, arg: Arg): Promise<void>;
-  route(
-    pattern: string | RegExp | RouteMatcher,
-    handler: (route: WebRoute) => void | Promise<void>,
-  ): Promise<void>;
-  unroute(pattern: string | RegExp | RouteMatcher): Promise<void>;
-  unrouteAll(): Promise<void>;
-  waitForResponse(
-    pattern: string | RegExp | RouteMatcher | ((response: PageResponse) => boolean | Promise<boolean>),
-    options?: { timeout?: number },
-  ): Promise<PageResponse>;
-  waitForRequest(
-    pattern: string | RegExp | RouteMatcher | ((request: WebRequest) => boolean | Promise<boolean>),
-    options?: { timeout?: number },
-  ): Promise<WebRequest>;
-  cookies(urls?: string | readonly string[]): Promise<Cookie[]>;
-  setCookies(cookies: readonly Cookie[]): Promise<void>;
-  clearCookies(options?: CookieFilter): Promise<void>;
-  setViewport(size: { width: number; height: number }): Promise<void>;
-  emulateMedia(media: WebMedia): Promise<void>;
-  setNetwork(state: 'online' | 'offline'): Promise<void>;
-  onDialog(handler: DialogHandler): Promise<() => Promise<void>>;
-  tabs(): readonly BrowserTab[];
-  waitForPopup(trigger: () => Promise<void>, options?: { timeout?: number }): Promise<BrowserTab>;
-  newTab(): Promise<BrowserTab>;
-  waitForDownload(
-    trigger: () => Promise<void>,
-    options?: { timeout?: number },
-  ): Promise<{ path: string; absolutePath: string; suggestedFilename: string }>;
-  waitForDownloads(
-    trigger: () => Promise<void>,
-    options: { count: number; timeout?: number },
-  ): Promise<readonly { path: string; absolutePath: string; suggestedFilename: string }[]>;
-  readonly keyboard: {
-    press(key: string): Promise<void>;
-    down(key: string): Promise<void>;
-    up(key: string): Promise<void>;
-    type(text: string): Promise<void>;
-  };
-  readonly mouse: {
-    move(x: number, y: number): Promise<void>;
-    wheel(deltaX: number, deltaY: number): Promise<void>;
-    down(): Promise<void>;
-    up(): Promise<void>;
-  };
-  readonly webmcp: {
-    tools(): Promise<readonly WebMcpTool[]>;
-    callTool(name: string, input?: { readonly [key: string]: JsonValue } | null): Promise<JsonValue>;
-  };
-  readonly clock: BrowserClock;
-}
-```
-
-### JsonValue
-
-```ts
-export type JsonPrimitive = string | number | boolean | null;
-
-export type JsonValue =
-  | JsonPrimitive
-  | { readonly [key: string]: JsonValue }
-  | readonly JsonValue[];
-```
 
 ## Relacionados
 

@@ -21,6 +21,14 @@ test('billing page', async ({ app, screen }) => {
 
 ## Reference
 
+`open`, `restart`, and `clearState` are bounded by `timeout`. The others
+are bounded by `actionTimeout`. Both come from the
+[config](/reference/config): `timeout` defaults to 120000 ms and
+`actionTimeout` to 30000 ms. The remaining test timeout caps both. `app`
+methods take no per-call timeout option.
+
+<Fold>
+
 | Member | Returns |
 | --- | --- |
 | [`baseUrl`](#baseurl) | `string \| undefined` |
@@ -31,12 +39,6 @@ test('billing page', async ({ app, screen }) => {
 | [`screenshot`](#screenshot) | `Promise<string>` |
 | [`startRecording`](#startrecording) | `Promise<void>` |
 | [`stopRecording`](#stoprecording) | `Promise<[RecordedVideo, ...RecordedVideo[]]>` |
-
-`open`, `restart`, and `clearState` are bounded by `timeout`. The others
-are bounded by `actionTimeout`. Both come from the
-[config](/reference/config): `timeout` defaults to 120000 ms and
-`actionTimeout` to 30000 ms. The remaining test timeout caps both. `app`
-methods take no per-call timeout option.
 
 ### `baseUrl`
 
@@ -206,37 +208,7 @@ if ('path' in video) console.log(video.path);
 | `INVALID_ARGUMENT` | No recording is running. |
 | `ENGINE_FAILURE` | The engine wrote no video. |
 
-## Types
-
-```ts
-export interface App {
-  readonly baseUrl: string | undefined;
-  open(path?: string): Promise<void>;
-  restart(): Promise<void>;
-  clearState(): Promise<void>;
-  back(): Promise<void>;
-  screenshot(label?: string): Promise<string>;
-  startRecording(options?: RecordingOptions): Promise<void>;
-  stopRecording(): Promise<readonly [RecordedVideo, ...RecordedVideo[]]>;
-}
-
-export interface RecordingOptions {
-  readonly name?: string;
-}
-
-export type RecordedVideo = RecordedVideoFile | RecordedVideoLink;
-
-export interface RecordedVideoFile {
-  readonly path: string;
-  readonly startedAt: string;
-}
-
-export interface RecordedVideoLink {
-  readonly url: string;
-  readonly mediaType: string;
-  readonly startedAt: string;
-}
-```
+</Fold>
 
 ## Related
 

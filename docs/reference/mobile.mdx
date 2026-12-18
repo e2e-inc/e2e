@@ -79,16 +79,6 @@ export default {
 The app under test is the target's `app`, not an engine option; see
 [The app under test](#the-app-under-test).
 
-| Option | Type | Default |
-| --- | --- | --- |
-| [`platform`](#platform) | `'ios' \| 'android'` | required |
-| [`device`](#device-option) | `string \| readonly string[] \| DeviceProvider` | every booted device |
-| [`session`](#session) | `string` | `e2e-<target name>` |
-| [`snapshot`](#snapshot) | `'full' \| 'interactive'` | `'full'` |
-| [`settle`](#settle) | `number \| false` | `150` |
-| [`transition`](#transition) | `number` | `500` |
-| [`videoTouches`](#videotouches) | `boolean` | `true` |
-
 Every optional value also accepts `undefined`, so values read straight from
 `process.env` need no conditional spread.
 
@@ -100,6 +90,18 @@ Every optional value also accepts `undefined`, so values read straight from
 | `INVALID_CONFIG` | A provided `snapshot` value is not `'full'` or `'interactive'`, or a provided `videoTouches` value is not a boolean. |
 | `INVALID_CONFIG` | An option `mobile()` does not take, such as `mobile({ app })` and the other old app options. The message names the nearest known option for a likely typo, or lists every option. |
 | `INVALID_CONFIG` | `settle` or `transition` is not a non-negative integer of milliseconds (`settle` may also be `false`). |
+
+<Fold>
+
+| Option | Type | Default |
+| --- | --- | --- |
+| [`platform`](#platform) | `'ios' \| 'android'` | required |
+| [`device`](#device-option) | `string \| readonly string[] \| DeviceProvider` | every booted device |
+| [`session`](#session) | `string` | `e2e-<target name>` |
+| [`snapshot`](#snapshot) | `'full' \| 'interactive'` | `'full'` |
+| [`settle`](#settle) | `number \| false` | `150` |
+| [`transition`](#transition) | `number` | `500` |
+| [`videoTouches`](#videotouches) | `boolean` | `true` |
 
 #### `platform`
 
@@ -330,6 +332,9 @@ export default {
 | `-1` | `-name "-1"` | `--ei name -1` |
 | `['fr', 'de']` | `-name (fr, de)` | `--esa name fr,de` |
 
+- A permission is `camera`, `microphone`, `photos`, `contacts`,
+  `notifications`, `calendar`, `location`, `reminders`, `motion`, `siri`, or
+  `media-library`.
 - Each permission is `grant`, `deny`, or `reset`. `reset` puts it back to not
   asked for yet, so the OS asks again. `deny` is a recorded
   refusal on iOS, where the app is told no without a prompt, and a revocation
@@ -402,10 +407,15 @@ timeout; the next attempt waits for them to finish.
 | `location` | `<bundle id> / <screen title>`, the replay cache's anchor. The title is the navigation bar's on iOS and the toolbar's on Android. |
 | `state` | Not declared. `test.setup` and `session:` are unavailable. |
 
+</Fold>
+
 ### Device
 
 The `device` fixture is deterministic device management. A test calls it
-directly to arrange or assert device state.
+directly to arrange or assert device state. A device keeps its state between
+tests, so `device`, `app`, and `screen` are
+[worker fixtures](/reference/test#worker-fixtures), and `beforeAll` and
+`afterAll` get them.
 
 ```ts
 test('offline banner', { platforms: ['android'] }, async ({ app, device, screen }) => {
@@ -415,6 +425,19 @@ test('offline banner', { platforms: ['android'] }, async ({ app, device, screen 
   await device.setNetwork('online');
 });
 ```
+
+Every async method is a recorded step named `device.<method>`, bounded by
+`config.actionTimeout`. The methods that change the screen count as actions
+for the [`transition`](#transition) budget; that entry lists them.
+
+| Throws | When |
+| --- | --- |
+| `APP_NOT_OPEN` | The session is lost. |
+| `ACTION_FAILED` | `actionTimeout` expires. |
+| `UNSUPPORTED_CAPABILITY` | The platform cannot run the command. |
+| `ENGINE_FAILURE` | Anything else, with agent-device's message. A timeout the device itself reports (a boot, the runner connecting) keeps its text and hint there. A busy or wedged iOS automation runner names itself and the recovery (see [Troubleshooting](/mobile#troubleshooting)). |
+
+<Fold>
 
 | Member | Returns |
 | --- | --- |
@@ -452,18 +475,6 @@ test('offline banner', { platforms: ['android'] }, async ({ app, device, screen 
 | [`clipboard`](#clipboard) | `Promise<string>` |
 | [`setClipboard`](#setclipboard) | `Promise<void>` |
 
-Every async method is a recorded step named `device.<method>`, bounded by
-`config.actionTimeout`. The methods that change the screen count as actions
-for the [`transition`](#transition) budget; that entry lists them. The types
-the entries use are under [Types](#device-fixture).
-
-| Throws | When |
-| --- | --- |
-| `APP_NOT_OPEN` | The session is lost. |
-| `ACTION_FAILED` | `actionTimeout` expires. |
-| `UNSUPPORTED_CAPABILITY` | The platform cannot run the command. |
-| `ENGINE_FAILURE` | Anything else, with agent-device's message. A timeout the device itself reports (a boot, the runner connecting) keeps its text and hint there. A busy or wedged iOS automation runner names itself and the recovery (see [Troubleshooting](/mobile#troubleshooting)). |
-
 #### `unstable_raw`
 
 ```ts
@@ -479,6 +490,13 @@ await client.apps.list(selection);
 After the worker disposes the session, reading `unstable_raw` or `client`
 throws `INVALID_STATE`.
 
+- It holds `platform`, `deviceId` (a simulator UDID or an Android serial),
+  `deviceName`, `session`, `selection`, and `client`. `session` is
+  `e2e-<target>-<worker slot>`, `e2e-<target>-<hostId>-<worker slot>` for a
+  `launch()` host, or `<session>-<worker slot>` with the
+  [`session`](#session) option. `selection` holds the platform, then one of
+  `device` (a name), `udid` (a simulator UDID), or `serial` (an Android
+  serial). Spread it into a call that can run before `app.open()`.
 - Use it for what the methods here do not cover.
 - Calls through `client` bypass e2e. They are not steps, so the report and
   trace leave them out and the agent's cache does not replay them. Their
@@ -570,6 +588,9 @@ await app.open();
 ```
 
 - It sets one permission for the pinned app, which need not be running.
+- `permission` takes the names under
+  [Launch arguments and permissions](#launch-arguments-and-permissions), and
+  `state` is `grant`, `deny`, or `reset`.
 - A change terminates a running app on iOS, and a revoke one on Android, so
   call it before the `app.open()` a test starts with.
 
@@ -920,8 +941,10 @@ await device.pressRemote('play-pause');
 Most Android TV remotes carry one Play button that toggles: that is
 `play-pause`. `play` is the dedicated Play key.
 
-[`RemoteKey`](#device-fixture) lists the buttons. On an Apple TV, `back` and
-`menu` are the same Siri Remote button.
+`key` is `up`, `down`, `left`, `right`, `select`, `back`, `menu`, `home`,
+`play`, `pause`, `play-pause`, `stop`, `rewind`, `fast-forward`, `next`, or
+`previous`. On an Apple TV, `back` and `menu` are the same Siri Remote
+button.
 
 | Throws | When |
 | --- | --- |
@@ -939,8 +962,9 @@ await device.pressButton('volume-up');
 await expect(screen.getByRole('slider', { name: 'Media' })).toBeVisible();
 ```
 
-It resolves once the press is sent, with no volume level or screen state, so
-assert on what the screen shows next. An Android emulator or phone takes all
+`button` is `volume-up`, `volume-down`, or `power`. It resolves once the
+press is sent, with no volume level or screen state, so assert on what the
+screen shows next. An Android emulator or phone takes all
 three buttons, and a physical iPhone or iPad the volume buttons.
 
 On Android a volume press opens the system volume panel over the app, so
@@ -1117,6 +1141,8 @@ await device.setClipboard('SAVE20');
 | --- | --- |
 | `UNSUPPORTED_CAPABILITY` | The Android build has no shell command for the clipboard service. |
 
+</Fold>
+
 ### Agent tools
 
 `mobileTools(...engines)` from `@e2e-dev/mobile/tools` adds device tools to
@@ -1206,6 +1232,8 @@ Pixels whose masking the engine cannot prove are withheld as `MASKING_UNPROVEN`.
 capture failure still stops the observation.
 </Note>
 
+<Fold>
+
 #### `unstable_deviceSession`
 
 `unstable_deviceSession(...engines)` from `@e2e-dev/mobile/tools` gives a custom tool
@@ -1247,6 +1275,8 @@ tools: { ...mobileTools(iphone, pixel), mobileData },
   fill, nothing waits for the screen to settle after a call, and a tool
   whose calls change the device must declare `mutates: true`.
 - Like `unstable_raw`, it can change in any release.
+
+</Fold>
 
 ## Roles
 
@@ -1362,122 +1392,6 @@ await agent.act('Open About and read the iOS version');
   one.
 - A step recorded after [`device.openLink`](#openlink) replays when the link
   lands on the same screen again.
-
-## Types
-
-### Engine options
-
-Each `MobileOptions` member is declared in its
-[Engine](#engine) entry.
-
-```ts
-export type PermissionState = 'grant' | 'deny' | 'reset';
-
-export type LaunchPermissions = Readonly<Partial<Record<DevicePermission, PermissionState>>> | 'all';
-```
-
-### Device fixture
-
-Each `Device` member is declared in its [Device](#device) entry.
-
-```ts
-export interface OpenAppOptions {
-  readonly relaunch?: boolean;
-  readonly launchArguments?: LaunchArguments;
-  readonly permissions?: LaunchPermissions;
-}
-
-export type DevicePermission =
-  | 'camera'
-  | 'microphone'
-  | 'photos'
-  | 'contacts'
-  | 'notifications'
-  | 'calendar'
-  | 'location'
-  | 'reminders'
-  | 'motion'
-  | 'siri'
-  | 'media-library';
-
-export type RemoteKey =
-  | 'up'
-  | 'down'
-  | 'left'
-  | 'right'
-  | 'select'
-  | 'back'
-  | 'menu'
-  | 'home'
-  | 'play'
-  | 'pause'
-  | 'play-pause'
-  | 'stop'
-  | 'rewind'
-  | 'fast-forward'
-  | 'next'
-  | 'previous';
-
-export type HardwareButton = 'volume-up' | 'volume-down' | 'power';
-
-export type DeviceOrientation = 'portrait' | 'portrait-upside-down' | 'landscape-left' | 'landscape-right';
-
-export type FoldPose = 'closed' | 'half-open' | 'open';
-
-export interface InstallAppOptions {
-  readonly app?: string;
-  readonly reinstall?: boolean;
-}
-
-export interface InstalledApp {
-  readonly app: string;
-  readonly bundleId?: string;
-}
-
-export interface ForegroundApp {
-  readonly name: string;
-  readonly bundleId?: string;
-}
-
-export type BiometricSensor = 'faceid' | 'touchid' | 'fingerprint';
-
-export interface DeviceSession {
-  readonly platform: MobilePlatform;
-  readonly session: string;
-  readonly deviceId: string;
-  readonly deviceName: string;
-  readonly selection: DeviceSelection;
-  readonly client: DeviceSessionClient;
-}
-
-export interface DeviceSelection {
-  readonly platform: MobilePlatform;
-  readonly device?: string;
-  readonly udid?: string;
-  readonly serial?: string;
-}
-```
-
-| Field | Description |
-| --- | --- |
-| `DeviceSession.session` | `e2e-<target>-<worker slot>`, `e2e-<target>-<hostId>-<worker slot>` for a `launch()` host, or `<session>-<worker slot>` with the [`session`](#session) option. |
-| `DeviceSession.deviceId` | A simulator UDID or an Android serial. |
-| `DeviceSession.selection` | Spread it into a call that can run before `app.open()`. |
-| `DeviceSelection` | The platform, then one of `device` (a name), `udid` (a simulator UDID), or `serial` (an Android serial). |
-
-### Exported types
-
-`MobileEngine`, `MobileOptions`, `MobilePlatform`, `DevicePermission`, `LaunchPermissions`,
-`PermissionState`, `DeviceClientConfig`, `DeviceConnection`, `DeviceDaemon`,
-`DeviceProvider`, `DeviceLease`, `DeviceReleaseContext`, `DeviceRequest`,
-`Device`, `DeviceSession`, `DeviceSessionClient`, `DeviceSelection`, `DeviceOrientation`, `BiometricSensor`, `ForegroundApp`,
-`FoldPose`, `InstallAppOptions`, `InstalledApp`, and `OpenAppOptions` are exported from
-`@e2e-dev/mobile`. The runtime exports are `mobile`, and `test`, `describe`,
-`beforeEach`, `afterEach`, `beforeAll`, and `afterAll`, typed with the `device`
-fixture. A device keeps its state between tests, so `device`, `app`, and
-`screen` are [worker fixtures](/reference/test#worker-fixtures), and
-`beforeAll` and `afterAll` get them. `mobileTools`, `tvTools`, and `foldTools`
-come from `@e2e-dev/mobile/tools`.
 
 ## Related
 

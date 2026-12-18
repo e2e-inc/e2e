@@ -45,15 +45,12 @@ test('checkout summary', async ({ screen }) => {
 - Every other argument gets the value matchers, a promise included. Await a
   promise before passing its result to `expect`.
 
-The declarations are under [Types](#types).
-
 ### Locator matchers
 
 `expect(locator)` returns an `AsyncExpectation`. Each matcher polls until it
 holds or its timeout passes, under the rules in [Behavior](#behavior):
 [Strictness](#strictness), [Text matching](#text-matching), and
-[Secure fields](#secure-fields) among them. The options are in
-[`AsyncExpectation`](#asyncexpectation-and-textmatcheroptions).
+[Secure fields](#secure-fields) among them.
 
 A second argument describes the check, in `expect(locator, message)` and
 `expect.soft(locator, message)`. It opens each assertion failure of the
@@ -90,6 +87,8 @@ await expect(screen.getByTestId('cart-empty'), 'the cart is empty').toBeVisible(
 | [`toHaveAccessibleName`](#tohaveaccessiblename) | Waits for an accessible name |
 | [`toHaveRole`](#tohaverole) | Waits for a role |
 | [`toHaveScreenshot`](#screenshot-matchers) | Compares with a stored screenshot |
+
+<Fold>
 
 #### `toBeVisible` and `toBeHidden`
 
@@ -335,11 +334,15 @@ await expect(screen.getByTestId('wifi')).not.toHaveRole('checkbox');
 - A node the tree shows without a role, such as a `<div>` of text, fails it,
   and the failure message reads `no role`.
 
+</Fold>
+
 ### Screenshot matchers
 
 `expect(screen)` and `expect(locator)` compare against a PNG stored beside
 the test file, on every engine that captures pixels. The
 [Visual comparison](/visual-testing) guide shows the workflow.
+
+<Fold>
 
 | Matcher | Description |
 | --- | --- |
@@ -396,7 +399,7 @@ Both forms take the [Screenshot options](#screenshot-options).
 - `maskColor` is the color of the `mask` boxes, as `#rrggbb`.
 - `timeout` is the assertion budget in milliseconds.
 
-The type is [`ScreenshotOptions`](#screenexpectation-and-screenshotoptions).
+</Fold>
 
 ### browser matchers
 
@@ -404,14 +407,16 @@ Contributed by `@e2e-dev/web`; the `BrowserExpectation` type is exported
 from that package. Every matcher call is a recorded `expect.<matcher>`
 assertion step.
 
+Any other option key is `INVALID_ARGUMENT`, such as `ignoreCase` on
+`toHaveTitle`, which Playwright does not take either.
+
+<Fold>
+
 | Matcher | Description |
 | --- | --- |
 | [`toHaveURL`](#tohaveurl) | Waits for the current URL |
 | [`toHaveTitle`](#tohavetitle) | Waits for the current title |
 | [`toHaveClass`](#tohaveclass) | Waits for a target's `class` |
-
-Any other option key is `INVALID_ARGUMENT`, such as `ignoreCase` on
-`toHaveTitle`, which Playwright does not take either.
 
 #### `toHaveURL`
 
@@ -454,10 +459,19 @@ await expect(browser).toHaveClass(browser.locator('.card'), 'card active');
   element with no `class` attribute at all. Playwright's `toHaveClass('')`
   accepts both.
 
+</Fold>
+
 ### Value matchers
 
 `expect(value)` runs synchronously without retrying. For a value that may
 still change, use [Polling a value](#polling-a-value).
+
+A matcher that cannot evaluate its value fails as `ASSERTION_FAILED`, like a
+mismatch. Examples are `toContain` on a number, or `toHaveLength` on a value
+without a numeric `length`. So under `expect.poll`, a value that has not
+taken its final shape yet is one more failing sample.
+
+<Fold>
 
 | Matcher | Description |
 | --- | --- |
@@ -474,11 +488,6 @@ still change, use [Polling a value](#polling-a-value).
 | [`toBeCloseTo`](#tobecloseto) | Within `10 ** -digits / 2` |
 | [`toMatchSchema`](#matching-a-schema) | Standard Schema validation |
 | [`toBeOK`](#tobeok) | Response status is 2xx |
-
-A matcher that cannot evaluate its value fails as `ASSERTION_FAILED`, like a
-mismatch. Examples are `toContain` on a number, or `toHaveLength` on a value
-without a numeric `length`. So under `expect.poll`, a value that has not
-taken its final shape yet is one more failing sample.
 
 #### `toBe`
 
@@ -677,6 +686,8 @@ The unit-runner matchers (`toThrow`, `toBeInstanceOf`, `toBeNaN`,
 `toStrictEqual`, `resolves`, `rejects`, `expect.extend`) are not part of
 `expect`. Code-level checks belong in the unit runner.
 
+</Fold>
+
 ### Asymmetric matchers
 
 An asymmetric matcher stands in for a value inside `toEqual`,
@@ -707,6 +718,8 @@ expect(response).toHaveProperty('body.total', expect.any(Number));
   `ObjectContaining {"name":"Ada"}`.
 - Matchers nest: an `objectContaining` sample may hold an `expect.any`.
 - The string form of `toContain` refuses them; see [`toContain`](#tocontain).
+
+<Fold>
 
 ### Soft assertions
 
@@ -921,6 +934,8 @@ teardown, the last error is included in the timeout message.
 | `STEP_NOT_AWAITED` | The phase that started the call returned while it still ran |
 | `HOOK_FAILED` | A `beforeAll` or `afterAll` hook returned while its call still ran |
 
+</Fold>
+
 ## Behavior
 
 ### Timeouts and failures
@@ -993,200 +1008,3 @@ Assert the outcome of the fill, not the field.
   passing on the default.
 - The boolean options Playwright gives these matchers (`checked`, `enabled`,
   `visible`, `attached`) work the same way here.
-
-## Types
-
-### `ExpectCall`, `SoftExpectCall`, and `Expect`
-
-```ts
-type NotAny<T> = 0 extends 1 & T ? never : T;
-
-export interface ExpectCall {
-  <L extends Locator>(actual: NotAny<L>, message?: string): AsyncExpectation;
-  <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
-  <E extends object>(actual: Expectable<E>): E;
-  <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F>;
-  <T>(actual: T, message?: string): ValueExpectation<T>;
-}
-
-export interface SoftExpectCall {
-  <L extends Locator>(actual: NotAny<L>, message?: string): AsyncExpectation;
-  <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
-  <E extends object>(actual: Expectable<E>): E;
-  <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F, SoftValueExpectation<F>>;
-  <T>(actual: T, message?: string): SoftValueExpectation<T>;
-}
-
-export interface Expect extends ExpectCall {
-  poll<T>(read: () => T | Promise<T>, options?: PollOptions): PollExpectation<T>;
-  readonly soft: SoftExpectCall;
-  any(sample: Class | typeof BigInt | typeof Symbol): AsymmetricMatcher;
-  anything(): AsymmetricMatcher;
-  objectContaining(sample: object): AsymmetricMatcher;
-  arrayContaining(sample: readonly unknown[]): AsymmetricMatcher;
-  stringContaining(sample: string): AsymmetricMatcher;
-  stringMatching(sample: string | RegExp): AsymmetricMatcher;
-}
-```
-
-### `AsyncExpectation` and `TextMatcherOptions`
-
-```ts
-export interface AsyncExpectation {
-  readonly not: AsyncExpectation;
-  toBeVisible(options?: { visible?: boolean; timeout?: number }): Promise<void>;
-  toBeHidden(options?: { timeout?: number }): Promise<void>;
-  toBeInViewport(options?: { ratio?: number; timeout?: number }): Promise<void>;
-  toBeAttached(options?: { attached?: boolean; timeout?: number }): Promise<void>;
-  toBeEnabled(options?: { enabled?: boolean; timeout?: number }): Promise<void>;
-  toBeDisabled(options?: { timeout?: number }): Promise<void>;
-  toBeEditable(options?: { editable?: boolean; timeout?: number }): Promise<void>;
-  toBeChecked(options?: { checked?: boolean; timeout?: number }): Promise<void>;
-  toBeSelected(options?: { timeout?: number }): Promise<void>;
-  toBeExpanded(options?: { timeout?: number }): Promise<void>;
-  toBeFocused(options?: { timeout?: number }): Promise<void>;
-  toBeEmpty(options?: { timeout?: number }): Promise<void>;
-  toHaveText(expected: TextMatch, options?: TextMatcherOptions): Promise<void>;
-  toHaveText(expected: readonly TextMatch[], options?: TextMatcherOptions): Promise<void>;
-  toContainText(expected: TextMatch, options?: TextMatcherOptions): Promise<void>;
-  toContainText(expected: readonly TextMatch[], options?: TextMatcherOptions): Promise<void>;
-  toHaveValue(expected: TextMatch, options?: { timeout?: number }): Promise<void>;
-  toHaveAttribute(name: string, options?: { timeout?: number }): Promise<void>;
-  toHaveAttribute(name: string, value: TextMatch, options?: TextMatcherOptions): Promise<void>;
-  toHaveCount(expected: number, options?: { timeout?: number }): Promise<void>;
-  toHaveAccessibleName(expected: TextMatch, options?: TextMatcherOptions): Promise<void>;
-  toHaveRole(role: Role | RoleAlias, options?: { timeout?: number }): Promise<void>;
-  toHaveScreenshot(name: string, options?: ScreenshotOptions): Promise<void>;
-  toHaveScreenshot(options?: ScreenshotOptions): Promise<void>;
-}
-
-export interface TextMatcherOptions {
-  ignoreCase?: boolean;
-  timeout?: number;
-}
-```
-
-### `ScreenExpectation` and `ScreenshotOptions`
-
-```ts
-export interface ScreenExpectation {
-  readonly not: ScreenExpectation;
-  toHaveScreenshot(name: string, options?: ScreenshotOptions): Promise<void>;
-  toHaveScreenshot(options?: ScreenshotOptions): Promise<void>;
-}
-
-export interface ScreenshotOptions {
-  threshold?: number;
-  maxDiffPixels?: number;
-  maxDiffPixelRatio?: number;
-  mask?: readonly Locator[];
-  maskColor?: string;
-  timeout?: number;
-}
-```
-
-### `BrowserExpectation`
-
-```ts
-export interface BrowserExpectation {
-  readonly not: BrowserExpectation;
-  toHaveURL(expected: string | RegExp, options?: { ignoreCase?: boolean; timeout?: number }): Promise<void>;
-  toHaveTitle(expected: TextMatch, options?: { timeout?: number }): Promise<void>;
-  toHaveClass(target: Locator, expected: TextMatch, options?: { timeout?: number }): Promise<void>;
-}
-```
-
-### `ValueExpectation`
-
-```ts
-export interface ValueExpectation<T> {
-  readonly not: NegatedValueExpectation<T>;
-  toBe(expected: T): void;
-  toEqual(expected: unknown): void;
-  toMatchObject(expected: object): void;
-  toBeTruthy(): void;
-  toBeFalsy(): void;
-  toBeNull(): void;
-  toBeUndefined(): void;
-  toBeDefined(): void;
-  toHaveLength(expected: number): void;
-  toHaveProperty(path: PropertyPath, ...expected: [] | [expected: unknown]): void;
-  toContain(expected: unknown): void;
-  toMatch(expected: string | RegExp): void;
-  toBeGreaterThan(expected: number): void;
-  toBeGreaterThanOrEqual(expected: number): void;
-  toBeLessThan(expected: number): void;
-  toBeLessThanOrEqual(expected: number): void;
-  toBeCloseTo(expected: number, digits?: number): void;
-  toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): StandardSchemaV1.InferOutput<Schema>;
-  toBeOK(...valueIsNotAResponse: [T] extends [WebResponse] ? [] : [never]): void;
-}
-
-export type NegatedValueExpectation<T, Back = ValueExpectation<T>> = {
-  readonly not: Back;
-} & {
-  readonly [K in Exclude<keyof ValueExpectation<T>, 'not'>]: (...args: Parameters<ValueExpectation<T>[K]>) => void;
-};
-
-export type SoftValueExpectation<T> = Omit<ValueExpectation<T>, 'toMatchSchema' | 'not'> & {
-  readonly not: NegatedValueExpectation<T, SoftValueExpectation<T>>;
-  toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): StandardSchemaV1.InferOutput<Schema> | undefined;
-};
-
-export type Class = abstract new (...args: never[]) => unknown;
-
-export type PropertyPath = string | readonly (string | number)[];
-```
-
-### `AsymmetricMatcher`
-
-```ts
-export interface AsymmetricMatcher {
-  asymmetricMatch(other: unknown): boolean;
-  toString(): string;
-}
-```
-
-### `PollOptions` and `PollExpectation`
-
-```ts
-export interface PollOptions {
-  timeout?: number;
-  interval?: number;
-  intervals?: readonly number[];
-  message?: string;
-}
-
-export type PollExpectation<T> = {
-  readonly not: NegatedPollExpectation<T>;
-} & {
-  readonly [K in Exclude<keyof ValueExpectation<T>, 'not' | 'toMatchSchema'>]: (
-    ...args: Parameters<ValueExpectation<T>[K]>
-  ) => Promise<void>;
-} & {
-  toMatchSchema<Schema extends StandardSchemaV1>(schema: Schema): Promise<StandardSchemaV1.InferOutput<Schema>>;
-};
-
-export type NegatedPollExpectation<T> = {
-  readonly not: PollExpectation<T>;
-} & {
-  readonly [K in Exclude<keyof ValueExpectation<T>, 'not'>]: (...args: Parameters<ValueExpectation<T>[K]>) => Promise<void>;
-};
-```
-
-### `PassOptions` and `PassExpectation`
-
-```ts
-export type PassOptions = {
-  timeout?: number;
-  intervals?: readonly number[];
-};
-
-type PassMatcher = {
-  toPass(options?: PassOptions): Promise<void>;
-};
-
-export type PassExpectation<T, Value = ValueExpectation<T>> = Omit<Value, 'not'> & PassMatcher & {
-  readonly not: NegatedValueExpectation<T, PassExpectation<T, Value>> & PassMatcher;
-};
-```

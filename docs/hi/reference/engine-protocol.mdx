@@ -316,38 +316,6 @@ export interface EngineManifest {
 `stack`, `errno` (Node एरर कोड जैसे `ECONNREFUSED`), और इसी शेप का `cause` एरर
 ऑब्जेक्ट भी हो सकता है, ताकि रिपोर्ट दिखाए कि इंजन कहाँ फ़ेल हुआ।
 
-## टाइप
-
-ट्रांसपोर्ट एक कनेक्शन की बाइट स्ट्रीम खोलता है।
-[ट्रांसपोर्ट लिखें](/reference/engine-protocol) देखें।
-
-```ts
-export interface EngineTransport {
-  /** For error messages: the command, or the address. */
-  readonly label: string;
-  open(context: TransportContext): Promise<TransportConnection>;
-}
-
-export interface TransportContext {
-  readonly role: 'run' | 'worker' | 'doctor';
-  readonly env: Readonly<Record<string, string | undefined>>;
-  /** The project root. */
-  readonly cwd: string;
-  readonly signal: AbortSignal;
-  /** The target's app, from `prepare`, `init`, or `doctor`: what a transport installs, since a server elsewhere cannot read the project's files. */
-  readonly app?: EngineAppInfo;
-}
-
-export interface TransportConnection {
-  readonly input: Readable;
-  readonly output: Writable;
-  /** Releases the process or socket, within `timeoutMs`. */
-  close(timeoutMs: number): Promise<void>;
-  /** What went wrong, for an error message. */
-  diagnostics?(): string;
-}
-```
-
 ## संबंधित
 
 [इंजन](/engines) इंजन बनाने के तरीकों की तुलना करता है।

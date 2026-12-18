@@ -240,37 +240,6 @@ export interface EngineManifest {
 
 其他错误码只携带消息。测试执行框架将其视为 infrastructure 类别的错误，与本地引擎抛出的普通 `Error` 一样处理。每个错误的 `data` 还可以携带 `stack`、`errno`（例如 `ECONNREFUSED` 这样的 Node 错误码）和 `cause`（同样结构的错误对象），让报告显示引擎失败的位置。
 
-## 类型
-
-传输层打开一个连接的字节流。参阅[编写传输层](/reference/engine-protocol)。
-
-```ts
-export interface EngineTransport {
-  /** For error messages: the command, or the address. */
-  readonly label: string;
-  open(context: TransportContext): Promise<TransportConnection>;
-}
-
-export interface TransportContext {
-  readonly role: 'run' | 'worker' | 'doctor';
-  readonly env: Readonly<Record<string, string | undefined>>;
-  /** The project root. */
-  readonly cwd: string;
-  readonly signal: AbortSignal;
-  /** The target's app, from `prepare`, `init`, or `doctor`: what a transport installs, since a server elsewhere cannot read the project's files. */
-  readonly app?: EngineAppInfo;
-}
-
-export interface TransportConnection {
-  readonly input: Readable;
-  readonly output: Writable;
-  /** Releases the process or socket, within `timeoutMs`. */
-  close(timeoutMs: number): Promise<void>;
-  /** What went wrong, for an error message. */
-  diagnostics?(): string;
-}
-```
-
 ## 相关内容
 
 [引擎](/engines)比较了构建引擎的不同方式。[`e2e/engine`](/reference/engine) 是每条消息所承载的契约。[引擎服务器](/reference/engine-protocol)和[编写引擎](/writing-an-engine)逐步介绍了构建过程。

@@ -40,6 +40,15 @@ console.log(result.status, result.report.run.summary);
 
 ### Functions
 
+`e2e/runner` exports the types beside the functions: `RunOptions`,
+`RunResult`, `ExploreOptions`, `ExploreResult`, `RunEventSink` (the
+`onEvent` callback), `ListOptions`, `ListResult`, `ListedPair`,
+`OpenHostOptions`, `E2EHost`, `OpenSessionOptions`, `E2ESession`,
+`StepProgress` (one `onStep` event), `StepRecord` (one step `steps()`
+returns), and `SerializedError` (one failure `close()` returns).
+
+<Fold>
+
 | Function | Returns |
 | --- | --- |
 | [`run`](#run) | `Promise<RunResult>` |
@@ -361,6 +370,8 @@ if (isE2EError(error) && error.code === 'NO_TESTS') process.exitCode = 0;
 `isE2EError`. `ConfigurationError` and `isE2EError` are both exported
 from `e2e/runner`.
 
+</Fold>
+
 ### Host
 
 `E2EHost<Fixtures>` is what [`openHost`](#openhost) returns.
@@ -388,6 +399,8 @@ across different hosts and whether the config is a file or a value.
 | Throws | When |
 | --- | --- |
 | `WORKER_PROTOCOL` | An overlapping hosted attempt, or a call on a closed host. |
+
+<Fold>
 
 #### `host.openSession`
 
@@ -451,6 +464,8 @@ if (failures.length > 0) throw new AggregateError(failures, 'e2e host close fail
   it at scope exit and throws an `AggregateError` when closing reports
   failures.
 
+</Fold>
+
 ### Session
 
 `E2ESession<Fixtures>` is what [`host.openSession`](#host-opensession) returns.
@@ -478,6 +493,8 @@ if (failures.length > 0) throw new AggregateError(failures, 'e2e host close fail
   recordings, and trace.
 - `tracePath` is the absolute path to `trace.md`; attach or read it after
   `close()` settles.
+
+<Fold>
 
 #### `session.close`
 
@@ -534,20 +551,7 @@ Your runner's test-body failures are not passed to e2e. There is no
 top-level `openSession` export.
 </Note>
 
-## Types
-
-`e2e/runner` exports these types beside the functions.
-
-| Type | Describes |
-| --- | --- |
-| `RunOptions`, `RunResult` | [`run`](#run)'s options and result |
-| `ExploreOptions`, `ExploreResult` | [`explore`](#explore)'s options and result |
-| `RunEventSink` | The `onEvent` callback |
-| `ListOptions`, `ListResult`, `ListedPair` | [`list`](#list)'s options, result, and one pair |
-| `OpenHostOptions`, `E2EHost` | [`openHost`](#openhost)'s options and the [host](#host) |
-| `OpenSessionOptions`, `E2ESession` | [`openSession`](#host-opensession)'s options and the [session](#session) |
-| `StepProgress`, `StepRecord` | One `onStep` progress event, and one step `steps()` returns |
-| `SerializedError` | One failure `close()` returns |
+</Fold>
 
 ## Examples
 
