@@ -1194,6 +1194,56 @@ describe('CdpPage regressions on real Chromium', () => {
     }
   });
 
+  it('reports invalid nth= and visible= selector values without calling them unknown engines', async () => {
+    const own = await tab('/plain');
+    try {
+      const reg = new CdpRefRegistry();
+      const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
+      const run = (selector: string) => locate(own, selectorNode(selector), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal });
+      await expect(run('li >> nth=1.5')).rejects.toMatchObject({ code: 'INVALID_LOCATOR', message: expect.stringContaining('"nth=" takes an integer index') });
+      await expect(run('li >> visible=yes')).rejects.toMatchObject({ code: 'INVALID_LOCATOR', message: expect.stringContaining('"visible=" takes "true" or "false"') });
+    } finally {
+      await own.close();
+    }
+  });
+
+  it('locates, scrolls, and taps through forms whose named inputs shadow DOM properties', async () => {
+    const own = await tab('/plain');
+    try {
+      await own.evaluateMainWorld(
+        own.mainFrame,
+        `document.body.innerHTML =
+          '<p>Before</p><form id="sf" aria-label="Shadowed" style="height:80px;overflow-y:auto">'
+          + '<input name="id"><input name="title"><input name="children"><input name="action">'
+          + '<input name="firstElementChild"><input name="firstElementChild">'
+          + '<input name="parentNode"><input name="previousElementSibling"><input name="previousElementSibling">'
+          + '<p>Lead</p><button type="button" id="go" onclick="this.dataset.hit=\\'ok\\'">Go</button><span id="sib">Sib</span>'
+          + '<div style="height:300px"></div></form>'
+          + '<div style="position:relative;width:120px;height:40px;margin-top:16px">'
+          + '<button id="covered" style="width:120px;height:40px">Covered</button>'
+          + '<form style="position:absolute;inset:0"><input name="tagName" style="display:none"><input name="id" style="display:none"></form>'
+          + '</div>'`,
+      );
+      const reg = new CdpRefRegistry();
+      const settings: ReadSettings = { testIdAttribute: 'data-testid', site: undefined, base64Transfer: true };
+      const formRef = (await locate(own, selectorNode('#sf'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
+      const btnRef = (await locate(own, selectorNode('role=button[name="Go"]'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
+      expect((await locate(own, selectorNode('p ~ #sf'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes).toHaveLength(1);
+      await performOnNode(own, reg, formRef, { kind: 'scrollTo', edge: 'bottom' }, call());
+      expect(await own.evaluateMainWorld<number>(own.mainFrame, `document.querySelector('#sf').scrollTop`)).toBeGreaterThan(100);
+      await performOnNode(own, reg, btnRef, { kind: 'tap' }, call());
+      expect(await own.evaluateMainWorld(own.mainFrame, `document.querySelector('#go').dataset.hit`)).toBe('ok');
+
+      const coveredRef = (await locate(own, selectorNode('#covered'), { registry: reg, settings, deadline: Date.now() + 5_000, signal: new AbortController().signal })).nodes[0]!.ref;
+      await expect(performOnNode(own, reg, coveredRef, { kind: 'tap' }, call(300))).rejects.toMatchObject({
+        code: 'NOT_ACTIONABLE',
+        message: expect.stringContaining('another element (form) would receive the click'),
+      });
+    } finally {
+      await own.close();
+    }
+  });
+
   it('skips redundant mousemove only on unpressed continuation viewport swipes at the same point', async () => {
     const own = await tab('/plain');
     try {
