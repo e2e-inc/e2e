@@ -446,7 +446,8 @@ export async function replayTrace(
           // first, since that action may be what revealed the field.
           const codeKey = action.name === 'pressKey' && typesOneTimeCodeCharacter(action.key);
           if (previous !== undefined && (options.looksBeforeFree?.() === true || (codeKey && !host.oneTimeCodeShown))) await firstLook(host, look);
-          if (codeKey && host.oneTimeCodeShown) return staleCodeKey();
+          // A look that came back as pixels cannot show a one-time-code field, so the recorded key is not trusted either.
+          if (codeKey && (host.oneTimeCodeShown || !host.traceEligible)) return staleCodeKey();
           await planned.invoke();
           break;
         }
