@@ -178,6 +178,12 @@ test('an assertion describes a failed request', async ({ request }) => {
   expect(error).toBe('success');
 });
 
+test('toThrow describes a failed request', async ({ request }) => {
+  const reason = new Error(marked('expected'));
+  const error = await failure(request.get('/ok', { signal: AbortSignal.abort(reason) }));
+  expect(() => { throw new Error('different'); }).toThrow(error);
+});
+
 test('an abort no one catches', async ({ request }) => {
   const marker = marked('uncaught');
   const controller = new AbortController();
@@ -308,6 +314,7 @@ it('reports an uncaught abort by the call alone', () => {
   expect(errorOf('classifies each failure')).toBeUndefined();
   expect(errorOf('a read aborted after headers')?.message).toContain('aborted');
   expect(errorOf('an assertion describes a failed request')?.message).toContain('was aborted by its signal');
+  expect(errorOf('toThrow describes a failed request')?.message).toContain('was aborted by its signal');
   expect(errorOf('an abort no one catches')).toMatchObject({ code: 'ACTION_FAILED', message: 'GET /hang was aborted by its signal' });
   expect(errorOf('an abort before the call no one catches')).toMatchObject({ code: 'ACTION_FAILED', message: 'POST /ok was aborted by its signal' });
   expect(errorOf('an abort the test wraps in its own error')).toMatchObject({ message: 'the order did not load: GET /hang was aborted by its signal' });
@@ -322,7 +329,7 @@ it('reports an uncaught abort by the call alone', () => {
 
 it('writes no abort reason to the terminal or to any file the run writes', () => {
   const markers = lines.filter((line) => line.startsWith('marker ')).map((line) => line.split(' ')[2]!);
-  expect(markers).toHaveLength(6);
+  expect(markers).toHaveLength(7);
   expect(output).toContain('was aborted by its signal');
   expect(markers.filter((marker) => holds(output, marker))).toEqual([]);
   const written = files.map(([file]) => path.relative(project.dir, file));
