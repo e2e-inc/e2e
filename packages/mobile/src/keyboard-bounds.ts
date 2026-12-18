@@ -1,7 +1,8 @@
 /** The area a mobile test can measure and the edge a drag must avoid. */
 
-import type { ViewportSize } from '@e2e-dev/core/engine';
-import type { KeyboardCapture } from './keyboard.ts';
+import { EngineError, type ViewportSize } from '@e2e-dev/core/engine';
+import { ORIGIN_UNKNOWN_BOUNDS, ORIGIN_WARNING } from './errors.ts';
+import { keyboardShownIn, type KeyboardCapture, type KeyboardUnknown } from './keyboard.ts';
 import { keyboardElements, screenOf } from './nodes.ts';
 import { clipTo } from './scroll-to.ts';
 import { unsupported, type Rect } from './support.ts';
@@ -19,8 +20,33 @@ export function keyboardTop(raw: KeyboardCapture, viewport: ViewportSize): numbe
   return tops.length === 0 ? undefined : Math.min(viewport.height, ...tops);
 }
 
+/** A missing reading must not pass for a hidden keyboard. */
+export function requireKeyboardVisibility(shown: boolean | KeyboardUnknown): boolean {
+  if (typeof shown === 'boolean') return shown;
+  throw new EngineError(shown.code, shown.message, { retryable: false });
+}
+
+/** Lazily measure this capture once, even in a filter applied to many rows. */
+export function locatorKeyboardTop(raw: KeyboardCapture, truncated: boolean): () => number | null {
+  let keyboard: Rect | null | undefined;
+  return () => {
+    if (keyboard === undefined) {
+      const shown = keyboardShownIn(raw, truncated);
+      // Nothing was sent. A moving keyboard invalidates the lookup so the
+      // runner can resolve the control and the keyboard together again.
+      if (typeof shown !== 'boolean' && shown.settling) {
+        throw new EngineError('NODE_STALE', shown.message, { retryable: true });
+      }
+      keyboard = keyboardBoundsIn(raw, shown);
+    }
+    return keyboard?.y ?? null;
+  };
+}
+
 /** Bound a measured keyboard and any suggestion strip touching its top edge. */
-export function keyboardBoundsIn(raw: KeyboardCapture): Rect {
+export function keyboardBoundsIn(raw: KeyboardCapture, shown: boolean | KeyboardUnknown): Rect | null {
+  if (!requireKeyboardVisibility(shown)) return null;
+  if (raw.warnings?.includes(ORIGIN_WARNING)) throw unsupported(`cannot measure the keyboard against a control: the ${ORIGIN_UNKNOWN_BOUNDS}`);
   const nodes = raw.nodes ?? [];
   const screen = raw.viewport ?? screenOf(nodes);
   const measured = keyboardFrame(raw);

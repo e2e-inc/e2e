@@ -146,7 +146,7 @@ describe('screen.aboveKeyboard', () => {
 
   it('checks Send again when tapping after a visibility check', async () => {
     autoAdvanceTimers();
-    const h = harness({ device: 'iPhone' });
+    const h = harness({ device: 'iPhone', transition: 0 });
     await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
     await context.app.open();
     const { screen } = context;

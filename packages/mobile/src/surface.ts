@@ -69,7 +69,7 @@ import {
   type ProjectedNode,
   type ProjectedSnapshot,
 } from './nodes.ts';
-import { keyboardBoundsIn, keyboardTop } from './keyboard-bounds.ts';
+import { keyboardBoundsIn, keyboardTop, locatorKeyboardTop, requireKeyboardVisibility } from './keyboard-bounds.ts';
 import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
@@ -192,11 +192,11 @@ function aboveKeyboard(rect: Rect, raw: RawSnapshot, viewport: ViewportSize | un
  */
 type ProjectedScreen = ProjectedSnapshot & {
   readonly keyboardVisible: boolean;
-  readonly keyboardTop: () => number | null;
   readonly originUnknown: boolean;
   readonly screen: ViewportSize | undefined;
   readonly screenReported: boolean;
   readonly density: number | undefined;
+  readonly keyboardTop: () => number | null;
 };
 
 /**
@@ -226,19 +226,6 @@ function keyboardShowing(raw: RawSnapshot): boolean {
   return keyboardShownIn(raw, isTruncated(raw)) === true;
 }
 
-/** A missing reading must not pass for a hidden keyboard. */
-function requireKeyboardVisibility(shown: boolean | KeyboardUnknown): boolean {
-  if (typeof shown === 'boolean') return shown;
-  throw new EngineError(shown.code, shown.message, { retryable: false });
-}
-
-/** Keyboard geometry in the same coordinates as this capture's nodes. */
-function keyboardRect(raw: RawSnapshot, shown: boolean | KeyboardUnknown): Rect | null {
-  if (!requireKeyboardVisibility(shown)) return null;
-  if (raw.warnings?.includes(ORIGIN_WARNING)) throw unsupported(`cannot measure the keyboard against a control: the ${ORIGIN_UNKNOWN_BOUNDS}`);
-  return keyboardBoundsIn(raw);
-}
-
 /**
  * Whether a snapshot leaves out nodes that are on screen: agent-device says
  * it cut the tree, or the tree is still sparse after the retries (one
@@ -255,8 +242,6 @@ interface NodeBinding {
   readonly ref: string;
   readonly node: SemanticNode;
   readonly controlRef: string;
-  /** A keyboard-dependent query to check again if the device refreshes the target. */
-  readonly keyboardLocator: LocatorExpression | undefined;
   /** The capture `ref` and `controlRef` came from, pinned on every action so agent-device refuses them once a newer capture supersedes it. */
   readonly refsGeneration: number | undefined;
   readonly keyboardVisible: boolean;
@@ -266,6 +251,8 @@ interface NodeBinding {
   readonly captureViewport: ViewportSize | undefined;
   /** Whether `fill` and `clear` may type into the node, judged with the children `node` leaves out. */
   readonly takesText: boolean;
+  /** A keyboard-dependent query to check again if the device refreshes the target. */
+  readonly keyboardLocator: LocatorExpression | undefined;
 }
 
 /**
@@ -1702,25 +1689,13 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       keyboard: keyboardBand(raw.nodes ?? [], raw.keyboard, raw.viewport),
     });
     const { screen, reported } = this.learnScreen(projection.viewport, raw.viewport !== undefined);
-    const shown = keyboardShownIn(raw, isTruncated(raw));
-    // A nested filter may ask about the keyboard for every row. Measure it
-    // once per capture and only for locators that need it.
-    let keyboard: Rect | null | undefined;
     const projected = {
       ...projection,
-      keyboardVisible: shown === true,
-      keyboardTop: () => {
-        // No input has been sent. A moving keyboard invalidates this lookup,
-        // so the runner can resolve both the control and the keyboard again.
-        if (typeof shown !== 'boolean' && shown.settling) {
-          throw new EngineError('NODE_STALE', shown.message, { retryable: true });
-        }
-        if (keyboard === undefined) keyboard = keyboardRect(raw, shown);
-        return keyboard?.y ?? null;
-      },
+      keyboardVisible: keyboardShowing(raw),
       originUnknown: raw.warnings?.includes(ORIGIN_WARNING) === true,
       screen,
       screenReported: reported,
+      keyboardTop: locatorKeyboardTop(raw, isTruncated(raw)),
       density: raw.coordinates?.unit === 'dp' ? raw.coordinates.pixelDensity : undefined,
     };
     this.latestScreen = projected;
@@ -1935,11 +1910,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       ref: entry.ref,
       node,
       controlRef: control.ref,
-      keyboardLocator,
       keyboardVisible: snapshot.keyboardVisible,
       originUnknown: snapshot.originUnknown,
       captureViewport: snapshot.screen,
       takesText: mayTakeText(entry.node),
+      keyboardLocator,
       refsGeneration: snapshot.refsGeneration,
     };
   }
@@ -2534,7 +2509,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   async keyboardBounds(signal: AbortSignal, input: InputBudget): Promise<Rect | null> {
     this.requireApp();
     const { raw, shown } = await this.keyboardReading(signal, input);
-    return keyboardRect(raw, shown);
+    return keyboardBoundsIn(raw, shown);
   }
 
   /**
