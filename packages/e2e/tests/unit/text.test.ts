@@ -28,6 +28,13 @@ describe('matchesText', () => {
     expect(matchesText('  Sign\n in ', { kind: 'string', value: 'Sign in', exact: true })).toBe(true);
   });
 
+  it('reads both sides without soft hyphens and zero-width spaces', () => {
+    expect(matchesText('Datenschutz\u00aderklärung', { kind: 'string', value: 'Datenschutzerklärung', exact: true })).toBe(true);
+    expect(matchesText('Signin', { kind: 'string', value: 'sign\u200bin', exact: false })).toBe(true);
+    expect(matchesText('Sign\u200bin', { kind: 'regexp', source: '^Signin$', flags: '' })).toBe(true);
+    expect(compareText('Sign\u200bin', { kind: 'string', value: 'Signin', exact: true }, { mode: 'equals', normalize: false })).toBe(false);
+  });
+
   it('exact:false is case-insensitive substring matching', () => {
     expect(matchesText('Sign In Now', { kind: 'string', value: 'sign in', exact: false })).toBe(true);
     expect(matchesText('Sign In Now', { kind: 'string', value: 'log in', exact: false })).toBe(false);

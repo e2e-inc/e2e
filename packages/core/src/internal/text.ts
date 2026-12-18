@@ -82,6 +82,14 @@ export interface TextComparison {
   readonly ignoreCase?: boolean | undefined;
 }
 
+/**
+ * `normalizeText` without zero-width spaces and soft hyphens: a page breaks
+ * a word with them and shows neither, so a matcher reads both sides without.
+ */
+function normalizeMatchText(text: string): string {
+  return normalizeText(text.replace(/[\u200b\u00ad]/g, ''));
+}
+
 /** How `matchesText` reads both sides: whitespace-normalized, a string pattern compared whole. */
 const DEFAULT_MATCH_COMPARISON: TextComparison = { mode: 'equals', normalize: true };
 
@@ -107,7 +115,7 @@ export function compileTextMatcher(
   pattern: TextPattern,
   comparison: TextComparison = DEFAULT_MATCH_COMPARISON,
 ): (actual: string) => boolean {
-  const read = comparison.normalize ? normalizeText : (text: string): string => text;
+  const read = comparison.normalize ? normalizeMatchText : (text: string): string => text;
   if (pattern.kind === 'regexp') {
     const { source, flags } = pattern;
     // An invalid pattern only fails when a candidate is tested.

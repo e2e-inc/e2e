@@ -484,8 +484,7 @@ function compileWebRoleNameMatcher(pattern: TextPattern): (raw: string) => boole
     };
   }
   const gap = '[\\s\\p{Co}]';
-  const body = pattern.value
-    .trim()
+  const body = normalizeWebRoleName(pattern.value)
     .split(/\s+/u)
     .map((word) => word.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'))
     .join(`${gap}+`);

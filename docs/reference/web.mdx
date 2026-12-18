@@ -2099,6 +2099,11 @@ characters from every name:
 - A `RegExp` name matches the browser's name, glyph included, so don't
   anchor it: `/Login/`.
 
+Names also drop soft hyphens and zero-width spaces, as Playwright does:
+`<button>Datenschutz&shy;erklärung</button>` is
+`button "Datenschutzerklärung"`, and `getByRole` finds it with or without the
+hidden character in the name you pass.
+
 ## Semantic capture recovery
 
 When the semantic reader times out, agent observations can recover with a
