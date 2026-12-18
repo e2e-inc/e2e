@@ -7,11 +7,15 @@
 import { decodeJsonTransfer, encodeJsonTransfer, READER_INIT_SCRIPTS, readSemanticsFunction, REGISTRY_KEY, type JsonTransfer, type RawObservedNode, type SemanticMode } from '@e2e-dev/dom';
 import type { Session } from './cdp/connection.ts';
 import { stale } from './errors.ts';
+import { viewportIntersection } from './in-page/in-view.ts';
 import { activeUnder, nodeOp, queryAll, type NodeOps } from './in-page/node-ops.ts';
 import { thrown, WORLD_NAME, type PageTarget } from './page.ts';
 import { DomSnapshot } from './snapshot.ts';
 
+// The function itself is the receiver. Its arguments cross the protocol as data.
+const CALL = 'function (...args) { return this(...args); }';
 const NODE_OP = nodeOp.toString();
+const VIEWPORT_INTERSECTION = viewportIntersection.toString();
 const ACTIVE_UNDER = activeUnder.toString();
 
 /** What one read of a document asks of the reader. */
@@ -25,7 +29,7 @@ export interface PageReadOptions {
 
 /** The nodes one projection of a document listed. */
 export interface PageNodes {
-  readonly nodes: RawObservedNode[];
+  readonly nodes: (RawObservedNode & { readonly ariaRead?: { readonly role: string | null; readonly name: string | null; readonly level: number | null } })[];
   /** The id the reader stamped on each node's element, aligned with `nodes`. */
   readonly ids: string[];
   readonly truncated: boolean;
@@ -80,7 +84,7 @@ const PAGE_READ = `(options, selectors, screen) => {
 
 /**
  * Attaches to every window the app opens from here on, each held before its
- * first document runs a script until `startWithReaderScripts` lets it go. A
+ * first document runs a script until `startWindow` lets it go. A
  * window already running when this is sent is attached and not held.
  */
 export async function holdNewWindows(root: Session): Promise<void> {
@@ -88,16 +92,16 @@ export async function holdNewWindows(root: Session): Promise<void> {
 }
 
 /**
- * Registers the scripts the reader depends on, before the app's own scripts
- * in every document the window loads from here on and at once in the one it
- * already shows, then lets a held window run. A held window answers nothing
- * until it runs, so the release goes out behind the scripts without waiting
- * for their answers: the session takes its commands in order. A window that
- * was not held is not waiting, and the release does nothing.
+ * An inline script can open a blocking dialog as soon as the window runs.
+ * Queue the event subscriptions and reader scripts before releasing it.
+ * A held window may only answer Page.enable once released.
  */
-export function startWithReaderScripts(session: Session): void {
+export function startWindow(session: Session): Promise<void> {
+  const enabled = session.send('Page.enable');
+  session.send('Runtime.enable').catch(() => undefined);
   for (const source of READER_INIT_SCRIPTS) session.send('Page.addScriptToEvaluateOnNewDocument', { source, runImmediately: true }).catch(() => undefined);
   session.send('Runtime.runIfWaitingForDebugger').catch(() => undefined);
+  return enabled;
 }
 
 let objectGroups = 0;
@@ -117,8 +121,42 @@ export class DevTools {
     try {
       return await work(session, contextId, group);
     } finally {
-      await session.send('Runtime.releaseObjectGroup', { objectGroup: group }).catch(() => undefined);
+      void session.send('Runtime.releaseObjectGroup', { objectGroup: group }).catch(() => undefined);
     }
+  }
+
+  /** Resolves `backendNodeId` in the isolated world and calls a cached page script on it, returning its JSON result. */
+  private callScript<T>(page: PageTarget, backendNodeId: number, source: string, args: readonly unknown[] = []): Promise<T> {
+    return this.inWorld(page, async (session, executionContextId, objectGroup) => {
+      const { object } = await session.send('DOM.resolveNode', { backendNodeId, executionContextId, objectGroup });
+      if (object.objectId === undefined) throw stale(`node ${backendNodeId} is no longer in the window`);
+      const { result, exceptionDetails } = await session.send('Runtime.callFunctionOn', {
+        objectId: await page.script(source, executionContextId),
+        functionDeclaration: CALL,
+        objectGroup,
+        arguments: [{ objectId: object.objectId }, ...args.map((value) => ({ value }))],
+        returnByValue: true,
+        awaitPromise: true,
+      });
+      if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
+      return result.value;
+    });
+  }
+
+  /** Tears down the in-page checked-state watch `id` keeps in the map at `Symbol.for(watches)` when its document is still open, best-effort. */
+  unwatchChecked(page: PageTarget, watches: string, id: string, generation: number): void {
+    if (page.isClosed() || page.generation !== generation) return;
+    const world = page.currentWorld();
+    if (world === undefined) return;
+    void world
+      .then((contextId) => {
+        if (page.isClosed() || page.generation !== generation) return;
+        return page.session.send('Runtime.evaluate', {
+          expression: `globalThis[Symbol.for(${JSON.stringify(watches)})]?.get(${JSON.stringify(id)})?.()`,
+          contextId,
+        });
+      })
+      .catch(() => undefined);
   }
 
   /**
@@ -127,19 +165,12 @@ export class DevTools {
    * the document dropped fails as stale.
    */
   callOn<K extends keyof NodeOps>(page: PageTarget, backendNodeId: number, name: K, ...args: Parameters<NodeOps[K]>): Promise<ReturnType<NodeOps[K]>> {
-    return this.inWorld(page, async (session, executionContextId, objectGroup) => {
-      const { object } = await session.send('DOM.resolveNode', { backendNodeId, executionContextId, objectGroup });
-      if (object.objectId === undefined) throw stale(`node ${backendNodeId} is no longer in the window`);
-      const { result, exceptionDetails } = await session.send('Runtime.callFunctionOn', {
-        objectId: object.objectId,
-        functionDeclaration: NODE_OP,
-        arguments: [{ objectId: object.objectId }, { value: name }, { value: args }],
-        returnByValue: true,
-        awaitPromise: true,
-      });
-      if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
-      return result.value;
-    });
+    return this.callScript(page, backendNodeId, NODE_OP, [name, args]);
+  }
+
+  /** Measures how much of a node's box is visible inside the window and its clipping ancestors, in the Chromium of `chromiumMajor`. */
+  viewportIntersection(page: PageTarget, backendNodeId: number, chromiumMajor: number | undefined): Promise<ReturnType<typeof viewportIntersection>> {
+    return this.callScript(page, backendNodeId, VIEWPORT_INTERSECTION, [chromiumMajor]);
   }
 
   /**
@@ -152,10 +183,10 @@ export class DevTools {
       const { object } = await session.send('DOM.resolveNode', { backendNodeId, executionContextId, objectGroup });
       if (object.objectId === undefined) throw stale(`node ${backendNodeId} is no longer in the window`);
       const { result, exceptionDetails } = await session.send('Runtime.callFunctionOn', {
-        objectId: object.objectId,
-        functionDeclaration: NODE_OP,
-        arguments: [{ objectId: object.objectId }, { value: 'followLabel' satisfies keyof NodeOps }, { value: [] }],
+        objectId: await page.script(NODE_OP, executionContextId),
+        functionDeclaration: CALL,
         objectGroup,
+        arguments: [{ objectId: object.objectId }, { value: 'followLabel' satisfies keyof NodeOps }, { value: [] }],
       });
       if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
       if (result.objectId === undefined) return backendNodeId;
@@ -187,8 +218,9 @@ export class DevTools {
         active = inner;
       }
       const { result } = await session.send('Runtime.callFunctionOn', {
-        objectId: active,
-        functionDeclaration: NODE_OP,
+        objectId: await page.script(NODE_OP, executionContextId),
+        functionDeclaration: CALL,
+        objectGroup,
         arguments: [{ objectId: active }, { value: 'takesText' satisfies keyof NodeOps }, { value: [] }],
         returnByValue: true,
       });
@@ -202,8 +234,11 @@ export class DevTools {
    * queries `selectors` in the same call.
    */
   async read(page: PageTarget, options: PageReadOptions, selectors: readonly string[]): Promise<PageRead> {
-    const { result, exceptionDetails } = await page.session.send('Runtime.evaluate', {
-      expression: `(${PAGE_READ})(${JSON.stringify({ ...options, screen: undefined })}, ${JSON.stringify(selectors)}, ${JSON.stringify(options.screen ?? null)})`,
+    const { screen, ...read } = options;
+    const { result, exceptionDetails } = await page.session.send('Runtime.callFunctionOn', {
+      objectId: await page.script(PAGE_READ),
+      functionDeclaration: CALL,
+      arguments: [{ value: read }, { value: selectors }, { value: screen ?? null }],
       returnByValue: true,
     });
     if (exceptionDetails !== undefined) throw new Error(thrown(exceptionDetails));
@@ -224,7 +259,7 @@ export class DevTools {
       if (result.objectId === undefined) throw stale(`node ${id} is no longer in the window`);
       return (await session.send('DOM.describeNode', { objectId: result.objectId })).node.backendNodeId;
     } finally {
-      await session.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined);
+      void session.send('Runtime.releaseObjectGroup', { objectGroup }).catch(() => undefined);
     }
   }
 

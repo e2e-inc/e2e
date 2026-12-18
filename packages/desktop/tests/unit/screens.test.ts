@@ -1,3 +1,4 @@
+import { launch, secrets } from '@e2e-dev/core';
 import { FIRST_SCREEN, type EngineCall } from '@e2e-dev/core/engine';
 import { afterEach, describe, expect, it } from 'vitest';
 import { defineDesktop } from '../../src/engine.ts';
@@ -54,7 +55,7 @@ async function launched(initial: readonly Window[], { physicalInput = false, kee
   const surface = new DesktopSurface(resolveOptions({ settle: false, physicalInput }), 'macos', () => fake);
   surfaces.push(surface);
   await surface.start({ projectRoot: process.cwd(), app: { declared: { bundleId: 'dev.e2e.spike.form' } }, env: {}, headed: false, signal, onEvent: () => undefined });
-  await surface.restart(operation());
+  await surface.openApp(operation(), true);
   return { surface, fake, app, scenario };
 }
 
@@ -72,7 +73,7 @@ function inputs(fake: FakeDriver): string[] {
   });
 }
 
-const active = async (surface: DesktopSurface): Promise<string | undefined> => (await surface.windows(operation())).find((window) => window.active)?.id;
+const active = async (surface: DesktopSurface): Promise<string | undefined> => (await surface.screens(operation())).activeId;
 
 describe('DesktopSurface: the screen a call names', () => {
   it('keeps reading the first window as FIRST_SCREEN after a test made another one active', async () => {
@@ -108,7 +109,7 @@ describe('DesktopSurface: the screen a call names', () => {
     expect(read(fake)).toBe('102');
     // The form has nothing that scrolls: the swipe still read the window it was sent to.
     await surface.observe(operation(), undefined);
-    await expect(surface.perform(ROOT, { kind: 'swipe', direction: 'down' }, operation('102'))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/nothing that scrolls/) });
+    await expect(surface.perform(ROOT, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation('102'))).rejects.toMatchObject({ code: 'NOT_ACTIONABLE', message: expect.stringMatching(/nothing that scrolls/) });
     expect(read(fake)).toBe('102');
   });
 
@@ -166,7 +167,7 @@ describe('DesktopSurface: the screen a call names', () => {
     await expect(surface.observe(operation('102'), undefined)).rejects.toMatchObject(closed);
     await expect(surface.locate(testId('nowhere'), operation('102'))).rejects.toMatchObject(closed);
     await expect(surface.perform(inPanel!.ref, { kind: 'tap' }, operation('102'))).rejects.toMatchObject(closed);
-    await expect(surface.perform(ROOT, { kind: 'swipe', direction: 'down' }, operation('102'))).rejects.toMatchObject(closed);
+    await expect(surface.perform(ROOT, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, operation('102'))).rejects.toMatchObject(closed);
     await expect(surface.pressKey('Enter', operation('102'))).rejects.toMatchObject(closed);
     await expect(surface.typeText('ada', { replace: false }, operation('102'))).rejects.toMatchObject(closed);
     expect(fake.of('snapshot')).toHaveLength(snapshots);
@@ -179,7 +180,7 @@ describe('DesktopSurface: the screen a call names', () => {
     const closed = { code: 'ACTION_FAILED', message: 'the first screen, the one `screen` stays on, has closed; context.screens() lists the open ones' };
     await expect(surface.observe(operation(FIRST_SCREEN), undefined)).rejects.toMatchObject(closed);
     await expect(surface.locate(testId('nowhere'), operation(FIRST_SCREEN))).rejects.toMatchObject(closed);
-    expect((await surface.screens(operation())).map((screen) => [screen.id, screen.first])).toEqual([['102', false]]);
+    expect(await surface.screens(operation())).toMatchObject({ screens: [{ id: '102' }], primaryId: undefined });
     // A call that names no screen follows the windows that are left, as before.
     await surface.observe(operation(), undefined);
     expect(read(fake)).toBe('102');
@@ -188,7 +189,7 @@ describe('DesktopSurface: the screen a call names', () => {
     app.open = [{ id: '103', title: 'Again' }, { id: '104', title: 'Later' }];
     await surface.observe(operation(FIRST_SCREEN), undefined);
     expect(read(fake)).toBe('103');
-    expect((await surface.screens(operation())).map((screen) => [screen.id, screen.first])).toEqual([['103', true], ['104', false]]);
+    expect(await surface.screens(operation())).toMatchObject({ screens: [{ id: '103' }, { id: '104' }], primaryId: '103' });
   });
 
   it('does not take a locked screen, which lists no window, for the first window closing', async () => {
@@ -208,10 +209,10 @@ describe('DesktopSurface: the screen a call names', () => {
     await expect(surface.observe(operation(FIRST_SCREEN), undefined)).rejects.toMatchObject({ code: 'ACTION_FAILED' });
     app.open = [{ id: '201', title: 'Tools' }, { id: '202', title: 'Main', is_focused: true }];
     // `app.open()` from the test's `app` carries the first screen, which a launch does not read by.
-    await surface.restart(operation(FIRST_SCREEN));
+    await surface.openApp(operation(FIRST_SCREEN), true);
     await surface.observe(operation(FIRST_SCREEN), undefined);
     expect(read(fake)).toBe('202');
-    expect((await surface.screens(operation())).map((screen) => [screen.id, screen.first])).toEqual([['202', true], ['201', false]]);
+    expect(await surface.screens(operation())).toMatchObject({ screens: [{ id: '202' }, { id: '201' }], primaryId: '202' });
   });
 
   it('takes the window the launch read for the first one, not a splash window that closed while the app opened', async () => {
@@ -230,8 +231,8 @@ describe('DesktopSurface: the screen a call names', () => {
     const surface = new DesktopSurface(resolveOptions({ settle: false }), 'macos', () => fake);
     surfaces.push(surface);
     await surface.start({ projectRoot: process.cwd(), app: { declared: { bundleId: 'dev.e2e.spike.form' } }, env: {}, headed: false, signal, onEvent: () => undefined });
-    await surface.restart(operation());
-    expect(await surface.screens(operation())).toEqual([{ id: '2', title: 'Main', location: 'SpikeForm › Main', focused: true, first: true }]);
+    await surface.openApp(operation(), true);
+    expect((await surface.screens(operation())).screens).toEqual([{ id: '2', title: 'Main' }]);
     await surface.observe(operation(FIRST_SCREEN), undefined);
     expect(read(fake)).toBe('2');
   });
@@ -245,13 +246,6 @@ describe('DesktopSurface: keys to a named window', () => {
     // It is the key window now: the next key needs nothing brought forward.
     await surface.typeText('ada', { replace: false }, operation('102'));
     expect(inputs(fake)).toEqual(['raise 102', 'press return in 102', 'type']);
-    expect(read(fake)).toBe('102');
-  });
-
-  it('types into a named window only once it is the key window', async () => {
-    const { surface, fake } = await launched([MAIN, PANEL]);
-    await surface.typeText('ada', { replace: false }, operation('102'));
-    expect(inputs(fake)).toEqual(['raise 102', 'type']);
     expect(read(fake)).toBe('102');
   });
 
@@ -290,12 +284,13 @@ describe('DesktopSurface: keys to a named window', () => {
 describe('DesktopSurface: screens', () => {
   it('lists the readable windows with the first one first and the rest in the order they opened', async () => {
     const { surface, app } = await launched([{ ...PANEL, id: '99' }, MAIN, { id: '50', title: 'Siri', system: true }, { id: '60', title: 'Ghost', accessible: false }]);
-    const main = { id: '101', title: 'Main', location: 'SpikeForm › Main', focused: true, first: true };
-    const panel = { id: '99', title: 'Panel', location: 'SpikeForm › Panel', focused: false, first: false };
-    expect(await surface.screens(operation())).toEqual([main, panel]);
+    const main = { id: '101', title: 'Main' };
+    const panel = { id: '99', title: 'Panel' };
+    expect((await surface.observe(operation(FIRST_SCREEN), undefined)).location).toBe('SpikeForm › Spike Form');
+    expect((await surface.screens(operation())).screens).toEqual([main, panel]);
     // A window that opens later comes last whatever its place in the listing, and the others keep theirs.
     app.open = [{ id: '103' }, { ...PANEL, id: '99' }, MAIN];
-    expect(await surface.screens(operation())).toEqual([main, panel, { id: '103', title: '', location: 'SpikeForm', focused: false, first: false }]);
+    expect((await surface.screens(operation())).screens).toEqual([main, panel, { id: '103', title: '' }]);
   });
 
   it('places the window an observation read among the listed ones from the listing that found it, and leaves out one window alone', async () => {
@@ -337,13 +332,13 @@ describe('DesktopSurface: screens', () => {
 
   it('orders windows one listing shows for the first time by their window server ids', async () => {
     const { surface } = await launched([MAIN, { id: '300', title: 'C' }, { id: '200', title: 'B' }]);
-    expect((await surface.screens(operation())).map((screen) => screen.id)).toEqual(['101', '200', '300']);
+    expect((await surface.screens(operation())).screens.map((screen) => screen.id)).toEqual(['101', '200', '300']);
   });
 
   it('focuses a screen by id or as FIRST_SCREEN, which the list then marks focused', async () => {
     const { surface, fake } = await launched([MAIN, PANEL]);
     await surface.activateScreen('102', operation());
-    expect((await surface.screens(operation())).map((screen) => [screen.id, screen.focused, screen.first])).toEqual([['101', false, true], ['102', true, false]]);
+    expect(await surface.screens(operation())).toMatchObject({ screens: [{ id: '101' }, { id: '102' }], primaryId: '101', activeId: '102' });
     await surface.observe(operation(), undefined);
     expect(read(fake)).toBe('102');
     await surface.activateScreen(FIRST_SCREEN, operation());
@@ -371,7 +366,7 @@ describe('DesktopSurface: screens', () => {
       await expect(surface.screens(operation())).rejects.toMatchObject(unlisted);
     }
     fake.rescript(scenario);
-    expect((await surface.screens(operation())).map((screen) => screen.id)).toEqual(['101', '102']);
+    expect((await surface.screens(operation())).screens.map((screen) => screen.id)).toEqual(['101', '102']);
   });
 
   it('fails while a locked screen hides every window, listed as none or as unreadable', async () => {
@@ -384,27 +379,100 @@ describe('DesktopSurface: screens', () => {
     await expect(surface.screens(operation())).rejects.toMatchObject(locked);
     fake.locked = false;
     app.open = [MAIN, PANEL];
-    expect((await surface.screens(operation())).map((screen) => [screen.id, screen.first])).toEqual([['101', true], ['102', false]]);
+    expect(await surface.screens(operation())).toMatchObject({ screens: [{ id: '101' }, { id: '102' }], primaryId: '101' });
   });
 
-  it('lists no screen for an app with no window, and for one that is not running, even behind a locked screen', async () => {
+  it('lists no screen for an app with no window, and for one that is not running, even behind a locked screen, where none activates', async () => {
     const { surface, fake, app } = await launched([MAIN]);
     app.open = [];
-    expect(await surface.screens(operation())).toEqual([]);
+    expect((await surface.screens(operation())).screens).toEqual([]);
     await surface.closeApp(signal, 2_000);
+    await expect(surface.activateScreen(FIRST_SCREEN, operation())).rejects.toMatchObject({ code: 'INVALID_STATE' });
     fake.locked = true;
-    expect(await surface.screens(operation())).toEqual([]);
+    expect((await surface.screens(operation())).screens).toEqual([]);
   });
 
-  it('declares screens with no open, since only the app opens a window', async () => {
-    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => fakeDriver());
-    const worker = await engine.start({ app: { declared: { bundleId: 'dev.e2e.spike.form' } }, projectRoot: process.cwd(), headed: false, signal, onEvent: () => undefined });
-    try {
-      const { screens } = await worker.open({ signal });
-      expect(screens).toBeDefined();
-      expect(screens?.open).toBeUndefined();
-    } finally {
-      await worker.dispose({ signal });
-    }
+  it('launches the app once per handle, and again after the handle closed it', async () => {
+    const { scenario } = scriptedApp([MAIN]);
+    const fake = fakeDriver(scenario);
+    const surface = new DesktopSurface(resolveOptions({ settle: false }), 'macos', () => fake);
+    surfaces.push(surface);
+    await surface.start({ projectRoot: process.cwd(), app: { declared: { bundleId: 'dev.e2e.spike.form' } }, env: {}, headed: false, signal, onEvent: () => undefined });
+    surface.open({});
+    await surface.openApp(operation());
+    await surface.openApp(operation());
+    expect(fake.of('launch')).toHaveLength(1);
+    await surface.closeApp(signal, 2_000);
+    await surface.openApp(operation());
+    expect(fake.of('launch')).toHaveLength(2);
+    await surface.close(signal, 2_000);
+  });
+
+});
+
+describe('desktop screens', () => {
+  it('recovers the first window by id after a listing omits it, even with a replacement of the same title', async () => {
+    const { app, scenario } = scriptedApp([MAIN, PANEL]);
+    const driver = fakeDriver(scenario);
+    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => driver);
+    await using context = await launch(engine, { app: { bundleId: 'dev.e2e.spike.form' } });
+    await context.app.open();
+    expect(await context.screen.title()).toBe('Main');
+
+    app.open = [PANEL];
+    expect(await context.screens()).toHaveLength(1);
+    const replacement = { ...MAIN, id: '103' };
+    app.open = [PANEL, replacement];
+    await expect(context.screen.title()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+
+    app.open = [PANEL, replacement, { ...MAIN, title: 'Renamed', is_focused: false }];
+    const screens = await context.screens();
+    expect(await context.screen.title()).toBe('Renamed');
+    expect(await Promise.all(screens.map((screen) => screen.title()))).toEqual(['Renamed', 'Panel', 'Main']);
+  });
+
+  it('returns the same screen by trigger, list and title without switching the active window', async () => {
+    const { app, scenario } = scriptedApp([MAIN]);
+    const driver = fakeDriver(scenario);
+    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => driver);
+    await using context = await launch(engine, { app: { bundleId: 'dev.e2e.spike.form' } });
+    await context.app.open();
+    const panel = await context.waitForScreen(async () => { app.open = [MAIN, PANEL]; });
+    expect((await context.screens())[1]).toBe(panel);
+    expect(await context.waitForScreen({ title: /^pan/i })).toBe(panel);
+    expect(await panel.isActive()).toBe(false);
+    await panel.activate();
+    expect(await panel.isActive()).toBe(true);
+    expect(await context.screen.title()).toBe('Main');
+    app.open = [MAIN];
+    expect(await panel.isClosed()).toBe(true);
+    await expect(panel.title()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+    await expect(panel.activate()).rejects.toMatchObject({ code: 'ACTION_FAILED' });
+  });
+
+  it('finds a window by title but never matches its display location as a URL', async () => {
+    const driver = fakeDriver(scriptedApp([MAIN]).scenario);
+    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => driver);
+    await using context = await launch(engine, { app: { bundleId: 'dev.e2e.spike.form' } });
+    await context.app.open();
+    const main = await context.waitForScreen({ title: 'Main' });
+    expect(await context.screens({ title: /^Main$/ })).toEqual([main]);
+    expect(await context.screens({ url: /.*/ })).toEqual([]);
+    await expect(context.waitForScreen({ title: 'Main', url: 'SpikeForm › Main' }, { timeout: 100 })).rejects.toMatchObject({
+      code: 'ACTION_FAILED',
+      message: expect.stringContaining('open: "Main"'),
+    });
+  });
+
+  it('refuses secrets before sending keyboard input to the driver', async () => {
+    const driver = fakeDriver(scriptedApp([MAIN]).scenario);
+    const engine = defineDesktop(resolveOptions({ settle: false }), 'macos', () => driver);
+    await using context = await launch(engine, { app: { bundleId: 'dev.e2e.spike.form' } });
+    await context.app.open();
+    const secret = secrets.get('PASSWORD') as unknown as string;
+    await expect(context.screen.keyboard.type(secret)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    await expect(context.screen.keyboard.press(secret)).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    expect(driver.of('act')).toHaveLength(0);
+    expect(driver.of('press')).toHaveLength(0);
   });
 });

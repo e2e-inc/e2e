@@ -80,6 +80,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Compare sibling peer ranges with their tagged releases.
+          fetch-depth: 0
       - uses: pnpm/action-setup@9fd676a19091d4595eefd76e4bd31c97133911f1 # v4.2.0
       - uses: ./.github/actions/node
         with:
@@ -105,6 +108,21 @@ jobs:
         run: pnpm typecheck
         env:
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      - name: Detect public API changes
+        if: ${{ github.event_name == 'pull_request' && inputs.agent-device-version == '' }}
+        # Advisory labeling must not fail the required `spec gate`.
+        continue-on-error: true
+        run: node scripts/public-api/detect.ts --base HEAD^1 --out "$RUNNER_TEMP/public-api.json"
+        env:
+          TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
+      - name: Upload public API result
+        if: ${{ github.event_name == 'pull_request' && inputs.agent-device-version == '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: public-api
+          path: ${{ runner.temp }}/public-api.json
+          if-no-files-found: ignore
+          retention-days: 1
       - name: Error code reference
         if: ${{ inputs.agent-device-version == '' }}
         run: pnpm docs:check-errors
@@ -195,6 +213,11 @@ jobs:
       - name: Testbed, scroll_to
         if: ${{ matrix.part == 1 }}
         run: pnpm --filter @e2e-dev/testbed test:scroll
+      # The playground under `web({ touchscreen: true })`, which holds for every
+      # test of a target, so its own config and a step of its own.
+      - name: Testbed, touchscreen
+        if: ${{ matrix.part == 2 }}
+        run: pnpm --filter @e2e-dev/testbed test:touch
 
   test:
     needs: changes
@@ -236,22 +259,13 @@ jobs:
         uses: ./.github/actions/chromium
         with:
           only-shell: ${{ matrix.suite == 'packages' }}
-      # The golden observations read every page on Firefox too, on the build
-      # the bidi engine pins and downloads into its cache directory.
-      - name: Restore the bidi engine's Firefox
-        if: ${{ matrix.suite == 'web' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/e2e-bidi
-          key: bidi-firefox-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/bidi/src/install/builds.ts') }}
       - name: Build
         run: pnpm run build
         env:
           TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
-      # Each leg runs one or two of the root `test:*` scripts, which
-      # `pnpm test` runs one after another, so the legs and `pnpm test` name
-      # the same packages. `runner n/4` is a shard of e2e's suite: its integration
-      # tests are six of the seven minutes, three files at a time
+      # Each leg runs one or two of the root `test:*` scripts, so the legs
+      # and `pnpm test` name the same packages. `runner n/4` is a shard of
+      # e2e's suite: its integration tests are six of the seven minutes, three files at a time
       # (vitest.config.ts), so more machines is what shortens them. `runner
       # unit` is e2e's unit tests alone, for a pull request that reaches
       # nothing its integration tests read; the shards run them too, so a plan
@@ -311,7 +325,7 @@ jobs:
       - uses: ./.github/actions/workspace-install
         with:
           agent-device-version: ${{ inputs.agent-device-version }}
-      - run: pnpm --filter @e2e-dev/core run build && pnpm --filter e2e run build
+      - run: pnpm exec turbo run build --filter=e2e
       - name: The CLI on Bun
         run: pnpm --filter e2e exec vitest run tests/integration/bun-runtime.test.ts
         env:
@@ -445,7 +459,7 @@ jobs:
       - uses: ./.github/actions/workspace-install
       - run: node scripts/native/build-native.ts desktop --target x86_64-pc-windows-msvc
       - name: Build
-        run: pnpm --filter @e2e-dev/core --filter e2e --filter @e2e-dev/desktop run build
+        run: pnpm exec turbo run build --filter=e2e --filter=@e2e-dev/desktop
       - name: Load the addon through the engine
         env:
           REQUIRE_DESKTOP_NATIVE: '1'

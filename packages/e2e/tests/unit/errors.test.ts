@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   classifyError,
@@ -7,7 +8,6 @@ import {
   exitCodeForCategory,
   InfrastructureError,
   messageWithCauses,
-  redactErrorDetails,
   redactSerializedError,
   sanitizeRecordedText,
   sanitizeText,
@@ -18,7 +18,9 @@ import {
   translateProvisioningError,
   truncateUtf8,
 } from '@e2e-dev/core/lib/internal/errors';
+import { AgentError } from '@e2e-dev/core/lib/agent/error';
 import { EngineError } from '@e2e-dev/core/lib/engine/surface';
+import { redactedCopy } from '@e2e-dev/core/lib/run/redact-opening';
 
 describe('translateProvisioningError', () => {
   it('never yields a test error: an engine error of any code is infrastructure', () => {
@@ -151,6 +153,28 @@ describe('serializeError', () => {
     expect(colored.message).toBe('Unauthenticated request');
   });
 
+  it('redacts a value the control-character strip would otherwise reassemble', () => {
+    const secret = 'SECRET-value-9381';
+    const redact = (text: string): string => text.split(secret).join('<secret:api-key>');
+    // A page can put an ANSI escape through the middle of a value; stripping it joins the halves back together.
+    const split = 'SECRET-\u001b[31mvalue-9381';
+    const error = new TestError('ASSERTION_FAILED', `the page showed ${split}`, { details: { observed: split } });
+    const serialized = serializeError(error, { redact });
+    expect(serialized.message).toBe('the page showed <secret:api-key>');
+    expect(serialized.details).toEqual({ observed: '<secret:api-key>' });
+    expect(JSON.stringify(serialized)).not.toContain(secret);
+  });
+
+  it('redacts a stack the control-character strip would otherwise reassemble', () => {
+    const secret = 'SECRET-value-9381';
+    const redact = (text: string): string => text.split(secret).join('<secret:api-key>');
+    const error = new TestError('ASSERTION_FAILED', 'failed');
+    error.stack = 'TestError: failed\n    at page (SECRET-\u001b[31mvalue-9381:1:1)';
+    const serialized = serializeError(error, { redact });
+    expect(serialized.stack).toContain('<secret:api-key>');
+    expect(serialized.stack).not.toContain(secret);
+  });
+
   it('keeps carriage returns in the message, the stack, and the details', () => {
     const error = new TestError('ASSERTION_FAILED', 'line one\r\nline two', { details: { observed: 'a\r\nb' } });
     error.stack = 'TestError: line one\r\nline two\r\n    at test (tests/a.e2e.ts:1:1)';
@@ -183,6 +207,9 @@ describe('truncateUtf8', () => {
     expect(truncateUtf8('a😀b', 0)).toBe('');
   });
 });
+
+/** Frames as a stack keeps them when a timer rejected the work: none in the project. */
+const RUNNER_FRAMES = ['    at runNextTicks (node:internal/process/task_queues:65:5)', '    at listOnTimeout (node:internal/timers:644:9)'].join('\n');
 
 describe('error details', () => {
   it('carries structured details onto the serialized error, bounded and sanitized, and drops empty ones', () => {
@@ -221,6 +248,24 @@ describe('error details', () => {
     expect(serialized.source?.file).toBe('tests/unit/errors.test.ts');
     expect(serializeError(new TestError('ASSERTION_FAILED', 'nope')).source).toBeUndefined();
   });
+
+  it('names the line from the error itself when the stack of its cause names none', () => {
+    const cause = new Error('read timed out');
+    cause.stack = `Error: read timed out\n${RUNNER_FRAMES}`;
+    const serialized = serializeError(new TestError('ASSERTION_FAILED', 'nope', { cause }), { projectRoot: process.cwd() });
+    expect(serialized.source?.file).toBe('tests/unit/errors.test.ts');
+    expect(serialized.stack).toContain('read timed out');
+  });
+
+  it('falls back to the call line of the failed step when no stack names a project line', () => {
+    const projectRoot = process.cwd();
+    const callSite = { file: 'tests/greet.e2e.ts', line: 14, column: 76 };
+    const error = new TestError('ASSERTION_FAILED', 'nope');
+    error.stack = `TestError: nope\n${RUNNER_FRAMES}`;
+    expect(serializeError(error, { projectRoot }).source).toBeUndefined();
+    expect(serializeError(error, { projectRoot, callSite }).source).toEqual(callSite);
+    expect(serializeError(new TestError('ASSERTION_FAILED', 'nope'), { projectRoot, callSite }).source?.file).toBe('tests/unit/errors.test.ts');
+  });
 });
 
 describe('serializeError default redactor', () => {
@@ -252,17 +297,27 @@ describe('redacting an error a program catches itself', () => {
 
   it('rewrites the text fields of its details and keeps the counts', () => {
     const error = new TestError('LOCATOR_NOT_FOUND', 'nothing matched', { details: { locator: 'getByText("hunter2-secret")', name: 'hunter2-secret', matches: 0 } });
-    redactErrorDetails(error, redact);
-    expect(error.details).toEqual({ locator: 'getByText("<secret:pw>")', name: '<secret:pw>', matches: 0 });
+    expect(redactedCopy(error, redact).details).toEqual({ locator: 'getByText("<secret:pw>")', name: '<secret:pw>', matches: 0 });
   });
 
   it('drops details of a shape it cannot read, which it cannot redact either', () => {
     const foreign = Object.assign(new Error('from another copy'), { details: { screenText: 'hunter2-secret' } });
-    redactErrorDetails(foreign, redact);
-    expect('details' in foreign).toBe(false);
-    const plain = new Error('no details');
-    redactErrorDetails(plain, redact);
-    expect('details' in plain).toBe(false);
+    expect(redactedCopy(foreign, redact).details).toBeUndefined();
+    expect(redactedCopy(new Error('no details'), redact).details).toBeUndefined();
+  });
+
+  it.each([
+    ['an agent error', (): Error => new AgentError('ACTION_FAILED', 'the step failed')],
+    ['a configuration error', (): Error => new ConfigurationError('INVALID_CONFIG', 'no such target')],
+    ['an infrastructure error', (): Error => new InfrastructureError('ENGINE_FAILURE', 'the driver went away')],
+    ['a test error', (): Error => new TestError('ERROR', 'nothing matched')],
+    ['an engine error', (): Error => new EngineError('ENGINE_FAILURE', 'the driver went away', { retryable: false })],
+  ])('never hands back a stack the redactor has not seen when %s has none', (_, make) => {
+    const stackless = make();
+    delete stackless.stack;
+    // Any stack captured during the copy has a frame in this file.
+    const copy = redactedCopy(stackless, (text) => text.replaceAll(import.meta.filename, '<secret:workspace>'));
+    expect(inspect(copy, { showHidden: true })).not.toContain(import.meta.filename);
   });
 
   it('rewrites the message, details, and stack of a serialized error taken from another session\'s record', () => {

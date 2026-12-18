@@ -50,17 +50,16 @@ export function getEnginePresets() {
 }`,
       settings: [],
       file: 'web',
-      example: (options: string) => `test('app opens', ${options}async ({ app, screen }) => {
-  await app.open('/');
+      example: (options: string) => `test('app opens', ${options}async ({ screen }) => {
+  await screen.navigate('/');
   await expect(screen.locator('body')).toBeVisible();
 });
 `,
       aiExample: (options: string) => `
-// With the model key in the environment, uncomment:
-// test('the agent drives a flow', ${options}async ({ app, agent }) => {
-//   await app.open('/');
-//   await agent.act('one goal in natural language');
-//   await agent.assert('one question about the screen');
+// test('the agent opens settings', ${options}async ({ agent, screen }) => {
+//   await screen.navigate('/');
+//   await agent.act('open the settings page');
+//   await expect(screen.getByRole('heading', 'Settings')).toBeVisible();
 // });
 `,
       needsAppUrl: true,
@@ -85,19 +84,17 @@ export function getEnginePresets() {
 `,
       aiExample: (options: string) => ios
         ? `
-// With the model key in the environment, uncomment:
-// test('the agent opens General', ${options}async ({ agent, app, context }) => {
+// test('the agent opens General', ${options}async ({ agent, app, screen }) => {
 //   await app.open();
 //   await agent.act('open General settings');
-//   await expect(context.locator('role=NavigationBar id=General')).toBeVisible();
+//   await expect(screen.locator('role=NavigationBar id=General')).toBeVisible();
 // });
 `
         : `
-// With the model key in the environment, uncomment:
-// test('the agent opens Network settings', ${options}async ({ agent, app, context }) => {
+// test('the agent opens Network settings', ${options}async ({ agent, app, screen }) => {
 //   await app.open();
 //   await agent.act('open Network & internet settings');
-//   await expect(context.locator('id=com.android.settings:id/collapsing_toolbar')).toHaveText('Network & internet');
+//   await expect(screen.locator('id=com.android.settings:id/collapsing_toolbar')).toHaveText('Network & internet');
 // });
 `,
       needsAppUrl: false,
@@ -120,11 +117,10 @@ export function getEnginePresets() {
 });
 `,
       aiExample: (options: string) => `
-// With the model key in the environment, uncomment:
-// test('the agent drives a flow', ${options}async ({ app, agent }) => {
+// test('the agent opens settings', ${options}async ({ agent, app, screen }) => {
 //   await app.open();
-//   await agent.act('one goal in natural language');
-//   await agent.assert('one question about the window');
+//   await agent.act('open the settings page');
+//   await expect(screen.getByRole('heading', 'Settings')).toBeVisible();
 // });
 `,
       needsAppUrl: false,
@@ -148,7 +144,6 @@ export function getEnginePresets() {
 });
 `,
       aiExample: (options: string) => `
-// With the model key in the environment, uncomment:
 // test('the agent adds two numbers', ${options}async ({ agent, app }) => {
 //   await app.open();
 //   await agent.act('add 2 and 3');

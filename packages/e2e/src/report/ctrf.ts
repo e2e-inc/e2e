@@ -7,8 +7,8 @@
  */
 
 import path from 'node:path';
-import { sanitizeRecordedText } from '@e2e-dev/core/lib/internal/errors';
-import { builtin } from './builtin-id.ts';
+import { recordedText, sanitizeRecordedText } from '@e2e-dev/core/lib/internal/errors';
+import { builtinFile } from './builtin-id.ts';
 import type { Reporter } from '../run-types.ts';
 import type { Report1Document, ReportError, ReportResult, ReportSerialGroup, ReportStep } from './build.ts';
 import { repeatSuffix } from './format.ts';
@@ -373,7 +373,7 @@ export function renderCtrfReport(report: Report1Document, options: CtrfReportOpt
   const { run } = report;
   const { redact } = options;
   // Redacted before and after the controls go: taking one out can join the two halves of a value.
-  const clean: Clean = redact === undefined ? sanitizeRecordedText : (text) => redact(sanitizeRecordedText(redact(text)));
+  const clean: Clean = redact === undefined ? sanitizeRecordedText : (text) => recordedText(text, redact);
   const groups = new Map(run.serialGroups.map((group) => [group.id, group]));
   const tests: CtrfTest[] = [];
   for (const result of run.results) {
@@ -448,17 +448,9 @@ export interface CtrfReporterOptions {
  * when the report itself was not written.
  */
 export function ctrf(options: CtrfReporterOptions = {}): Reporter {
-  return builtin('ctrf', {
-    name: 'ctrf',
-    reportFiles: (run) =>
-      run.reportPath === undefined
-        ? []
-        : [
-            {
-              path: options.outputFile ?? path.join(run.outputDir, 'ctrf.json'),
-              content: renderCtrfReport(run.report, { artifactsDir: attachmentBase(run), redact: run.redact }),
-              label: 'CTRF',
-            },
-          ],
-  });
+  return builtinFile('ctrf', (run) => ({
+    path: options.outputFile ?? path.join(run.outputDir, 'ctrf.json'),
+    content: renderCtrfReport(run.report, { artifactsDir: attachmentBase(run), redact: run.redact }),
+    label: 'CTRF',
+  }));
 }

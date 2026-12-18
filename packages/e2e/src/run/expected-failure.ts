@@ -9,10 +9,10 @@
  */
 
 import { BLOCKABLE_CODES } from '@e2e-dev/core/lib/agent/executor';
-import { sanitizeRecordedText, TestError, truncateUtf8, type ErrorPhase, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
-import type { ExpectedFailureInfo } from '@e2e-dev/core/lib/internal/expected-failure';
+import { recordedText, TestError, type ErrorPhase, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
+import type { ExpectedFailureInfo } from '../internal/expected-failure.ts';
 import type { AgentErrorCode } from '@e2e-dev/core/lib/types';
-import type { AttemptStatus } from '@e2e-dev/core/lib/run/records';
+import type { AttemptStatus } from './records.ts';
 
 /** The report schema's bound on a reason. */
 const MAX_REASON_BYTES = 8192;
@@ -64,7 +64,7 @@ function isProductFailure(error: SerializedError): boolean {
  */
 export function settleExpectedFailure(record: MarkableAttempt, mark: string | undefined, { serialize, redact }: ExpectedFailureSerializer): void {
   if (mark === undefined || record.status === 'skipped' || record.skip !== undefined) return;
-  const reason = truncateUtf8(sanitizeRecordedText(redact(mark)), MAX_REASON_BYTES);
+  const reason = recordedText(mark, redact, MAX_REASON_BYTES);
   if (record.status === 'passed') {
     record.status = 'failed';
     record.error = serialize(

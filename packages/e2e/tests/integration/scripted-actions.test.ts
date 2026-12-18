@@ -1,8 +1,7 @@
 /**
  * Node actions, the keyboard, and the app hooks through the real runner
  * against the scripted engine: every action kind reaches the engine with the
- * ref and payload the test named, and `app.open`, `back`, `restart`, and
- * `clearState` reach the session hooks.
+ * ref and payload the test named, and navigation, restart, and storage clearing reach the session hooks.
  */
 
 import path from 'node:path';
@@ -13,8 +12,8 @@ import { passed, scriptedSuite, step } from '../helpers/scripted-suite.ts';
 
 const ACTIONS = `import { test, expect } from 'e2e';
 
-test('every node action reaches the engine', async ({ app, screen }) => {
-  await app.open('/');
+test('every node action reaches the engine', async ({ screen }) => {
+  await screen.navigate('/');
   const submit = screen.getByRole('button', { name: 'Submit' });
   await submit.tap();
   await submit.click();
@@ -57,7 +56,7 @@ test('every node action reaches the engine', async ({ app, screen }) => {
   await screen.getByRole('button', { name: 'Attachment' }).setInputFiles(['fixtures/one.txt', '/tmp/two.txt']);
   await screen.getByTestId('drag').dragTo(screen.getByTestId('drop'));
   await submit.scrollIntoView();
-  await screen.getByRole('list', { name: 'Feed' }).swipe({ direction: 'down', momentum: 'slow' });
+  await screen.getByRole('list', { name: 'Feed' }).swipe({ direction: 'down', distance: 0.25, duration: 1500 });
   await screen.getByRole('list', { name: 'Feed' }).swipe({ direction: 'left' });
   await screen.getByRole('button', { name: 'Increment' }).tap();
   await screen.getByRole('button', { name: 'Increment' }).tap();
@@ -66,12 +65,13 @@ test('every node action reaches the engine', async ({ app, screen }) => {
   await expect(screen.getByRole('button', { name: 'Bold', pressed: true })).toBeVisible();
 });
 
-test('app hooks reach the session', async ({ app, screen }) => {
-  await app.open('/');
-  await app.open('/settings');
-  await app.back();
-  await app.restart();
-  await app.clearState();
+test('app hooks reach the session', async ({ app, screen, context }) => {
+  await screen.navigate('/');
+  await screen.navigate('/settings');
+  await screen.back();
+  await app.open({ restart: true });
+  await context.storage.clear();
+  await app.open();
   await expect(screen.getByRole('button', { name: 'Submit' })).toBeVisible();
 });
 `;
@@ -94,9 +94,9 @@ describe('scripted engine: actions and app hooks', () => {
     const fixtureOne = path.join(run.project.dir, 'fixtures', 'one.txt');
     expect(performs).toEqual([
       ['submit', { kind: 'tap' }],
-      ['submit', { kind: 'tap' }],
+      ['submit', { kind: 'tap', pointer: 'mouse' }],
       ['submit', { kind: 'doubleTap' }],
-      ['submit', { kind: 'doubleTap' }],
+      ['submit', { kind: 'doubleTap', pointer: 'mouse' }],
       ['submit', { kind: 'secondaryTap' }],
       ['submit', { kind: 'longPress' }],
       ['submit', { kind: 'longPress', durationMs: 800 }],
@@ -119,8 +119,8 @@ describe('scripted engine: actions and app hooks', () => {
       ['upload', { kind: 'setInputFiles', paths: [fixtureOne, '/tmp/two.txt'] }],
       ['drag', { kind: 'dragTo', target: { id: 'drop', revision: expect.stringMatching(/^l\d+$/) } }],
       ['submit', { kind: 'scrollIntoView' }],
-      ['feed', { kind: 'swipe', direction: 'down', momentum: 'slow' }],
-      ['feed', { kind: 'swipe', direction: 'left' }],
+      ['feed', { kind: 'swipe', direction: 'down', distance: 0.25, durationMs: 1500 }],
+      ['feed', { kind: 'swipe', direction: 'left', distance: 0.5, durationMs: 400 }],
       ['increment', { kind: 'tap' }],
       ['increment', { kind: 'tap' }],
       ['bold', { kind: 'tap' }],
@@ -144,7 +144,7 @@ describe('scripted engine: actions and app hooks', () => {
     expect(step(attempt, 'locator.pressSequentially').label).toBe('getByLabel("City")');
   });
 
-  it('routes app.open, back, restart, and clearState to the session hooks', () => {
+  it('routes navigation, restart, and storage clearing to the session hooks', () => {
     const attempt = passed(run.outcome, 'app hooks reach the session');
     expect(attempt.index).toBe(0);
     const session = (method: RecordedSessionCall['method'], url?: string): RecordedSessionCall => ({
@@ -162,8 +162,8 @@ describe('scripted engine: actions and app hooks', () => {
       session('reset'),
       session('navigate', `${FAKE_APP_URL}/`),
     ]);
-    expect(attempt.steps.map((entry) => entry.api).slice(0, 5)).toEqual([
-      'app.open', 'app.open', 'app.back', 'app.restart', 'app.clearState',
+    expect(attempt.steps.map((entry) => [entry.api, entry.label]).slice(0, 6)).toEqual([
+      ['screen.navigate', '/'], ['screen.navigate', '/settings'], ['screen.back', ''], ['app.open', '{ restart: true }'], ['context.storage.clear', ''], ['app.open', ''],
     ]);
   });
 });

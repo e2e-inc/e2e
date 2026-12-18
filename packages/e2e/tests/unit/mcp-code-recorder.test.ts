@@ -6,11 +6,19 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { KeptFailure, Recorder, type Outcome } from '../../src/session-tools/code-recorder.ts';
 
 /** A recorder over a ledger that knows one secret, numbering names from 1. */
 function recording(count = { handles: 0 }): Recorder {
   return new Recorder((text) => text.replaceAll(SECRET, '<secret:apiKey>'), () => ++count.handles);
+}
+
+/** `logs` and `errors` as an attempt makes them for its app or a screen, with a way to report a console line. */
+function logStreams() {
+  const steps = new StepRecorder('attempt-1');
+  const { logs, errors } = steps.appLogs.streams({ owner: 'app', steps, session: { reportsLogs: true, reportsErrors: true } });
+  return { logs, errors, report: (text: string) => steps.recordAppEvent({ kind: 'log', entry: { source: 'console', level: 'info', text } }) };
 }
 
 const SECRET = `sk-it's-"quoted"-\\slash`;
@@ -49,14 +57,6 @@ function fakeScreen(seen: unknown[] = []) {
 }
 
 describe('run_code recorder', () => {
-  it('spells a member under the receiver its key names, as an alias whose own members keep its name', async () => {
-    const recorder = recording();
-    const browser = recorder.wrap({ reload: () => Promise.resolve(), newTab: () => Promise.resolve() }, 'context', false, (key) => (key === 'reload' ? 'context' : 'browser'));
-    await browser.reload();
-    await browser.newTab();
-    expect(sources(recorder.outcomes)).toEqual(['await context.reload();', 'await browser.newTab();']);
-  });
-
   it('spells each line as a test writes it, and tells a read from an action', async () => {
     const recorder = recording();
     const screen = recorder.wrap(fakeScreen(), 'screen', true);
@@ -72,11 +72,75 @@ describe('run_code recorder', () => {
     expect(await recorder.end(new AbortController().signal)).toEqual({ unawaited: 0, lost: undefined });
   });
 
-  it('keeps a locator screenshot as an action, though it answers with a path', async () => {
+  it('keeps a test API call that answers but acts as an action, and a plain answer as a read', async () => {
     const recorder = recording();
-    const screen = recorder.wrap(fakeScreen(), 'screen', true);
+    const screen = recorder.wrap({
+      ...fakeScreen(),
+      stopRecording: () => Promise.resolve([{ path: '/artifacts/take-1.mp4' }]),
+      webMcp: {
+        listTools: async () => ['pay'],
+        callTool: async (name: string) => ({ name, ok: true }),
+      },
+    }, 'screen', true);
+    expect(await screen.stopRecording()).toEqual([{ path: '/artifacts/take-1.mp4' }]);
     expect(await screen.getByRole('row').screenshot('row')).toBe('/artifacts/row.png');
-    expect(sources(recorder.outcomes)).toEqual(["await screen.getByRole('row').screenshot('row');"]);
+    await screen.webMcp.listTools();
+    await screen.webMcp.callTool('pay');
+    expect(sources(recorder.outcomes)).toEqual([
+      'await screen.stopRecording();',
+      "await screen.getByRole('row').screenshot('row');",
+      'read: await screen.webMcp.listTools();',
+      "await screen.webMcp.callTool('pay');",
+    ]);
+  });
+
+  it('reads what the app or a screen the code was given logged, and acts on the app or a service that happens to be named app', async () => {
+    const recorder = recording();
+    const { logs, errors, report } = logStreams();
+    report('ready');
+    const app = recorder.wrap({ open: () => Promise.resolve(), logs, errors }, 'app');
+    await app.open();
+    await app.logs.snapshot();
+    const screen = logStreams();
+    const context = recorder.wrap({ newScreen: () => Promise.resolve({ logs: screen.logs, errors: screen.errors, close: () => Promise.resolve() }) }, 'context');
+    const popup = await context.newScreen();
+    await popup.errors.snapshot();
+    await popup.logs.watch().snapshot();
+    const services = recorder.wrap({ app: { logs: { snapshot: () => Promise.resolve(['sent']) } } }, 'services');
+    await services.app.logs.snapshot();
+    expect(sources(recorder.outcomes)).toEqual([
+      'await app.open();',
+      'read: await app.logs.snapshot();',
+      'const newScreen1 = await context.newScreen();',
+      'read: await newScreen1.errors.snapshot();',
+      'read: await newScreen1.logs.watch().snapshot();',
+      'await services.app.logs.snapshot();',
+    ]);
+  });
+
+  it('ends a subscription the code made on what the app logged once the code ends', async () => {
+    const recorder = recording();
+    const { logs, report } = logStreams();
+    const app = recorder.wrap({ logs }, 'app');
+    const seen: string[] = [];
+    app.logs.subscribe((entry) => seen.push(entry.text));
+    await new Promise((resolve) => setImmediate(resolve));
+    report('during the call');
+    await recorder.end(new AbortController().signal);
+    report('after the call');
+    expect(seen).toEqual(['during the call']);
+  });
+
+  it('ends at once a subscription the code makes after it ended, as from a timer it left', async () => {
+    const recorder = recording();
+    const { logs, report } = logStreams();
+    const app = recorder.wrap({ logs }, 'app');
+    await recorder.end(new AbortController().signal);
+    const seen: string[] = [];
+    app.logs.subscribe((entry) => seen.push(entry.text));
+    await new Promise((resolve) => setImmediate(resolve));
+    report('after the call');
+    expect(seen).toEqual([]);
   });
 
   it('hands the real object what the code holds wrapped, and leaves the rest as it is', async () => {
@@ -210,6 +274,16 @@ describe('run_code recorder', () => {
     expect(sources(recorder.outcomes)).toEqual(['await services["my-mail"].createInbox();', 'await page.use(services["my-mail"].regions["eu-west"]);']);
   });
 
+  it('spells a key named __proto__ as a computed key, so the drafted object still has it as its own', async () => {
+    const recorder = recording();
+    const page = recorder.wrap({ use: (_value: object) => Promise.resolve() }, 'page');
+    await page.use(Object.fromEntries([['__proto__', 'first']]));
+    const [source] = sources(recorder.outcomes);
+    expect(source).toBe("await page.use({ ['__proto__']: 'first' });");
+    const drafted = new Function(`return ${source!.slice('await page.use('.length, -');'.length)};`)() as object;
+    expect(Object.hasOwn(drafted, '__proto__')).toBe(true);
+  });
+
   it("writes a credential's username by its name", async () => {
     const recorder = new Recorder((text) => text, () => 1, (text) => (text === 'ada@example.com' ? "credentials.user('admin').username" : undefined));
     await recorder.wrap(fakeScreen(), 'screen', true).getByRole('textbox').fill('ada@example.com');
@@ -261,6 +335,23 @@ describe('run_code recorder', () => {
     expect([held(1), String(held), held.length]).toEqual([2, '(value) => value + 1', 1]);
     expect(recorder.textOf(wrapped)).toBe('feed');
     expect(recorder.textOf(feed)).toBeUndefined();
+  });
+
+  it('keeps a call chained with then or catch sequential in the draft', async () => {
+    const recorder = recording();
+    const request = recorder.wrap({
+      get: () => Promise.resolve(),
+      post: () => Promise.resolve(),
+      fail: () => Promise.reject(new Error('offline')),
+    }, 'request');
+    await request.get().then(() => request.post());
+    await request.fail().catch(() => request.post());
+    expect(sources(recorder.outcomes)).toEqual([
+      'await request.get();',
+      'await request.post();',
+      'failed: await request.fail();',
+      'await request.post();',
+    ]);
   });
 
   it('writes lines in the order the code made them, and says which ran alongside another', async () => {

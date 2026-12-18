@@ -8,8 +8,9 @@ description: "Referência da API de e2e/runner, que roda uma suíte de testes ou
 `e2e/runner` roda uma suíte a partir do código, sem chamar a CLI. `run` roda
 os testes e retorna o relatório deles, `explore` roda uma exploração e
 retorna os achados dela, e `list` retorna uma seleção. `openHost` foi removido
-no `e2e` 0.27.0; para usar os engines e o agente do e2e dentro do Playwright
-Test, do Vitest ou de outro test runner, use o [`@e2e-dev/core`](/core#use-in-another-test-runner).
+no `e2e` 0.27.0; para controlar as engines e o agente do e2e dentro do
+Playwright Test, do Vitest ou de outro runner de testes, use o
+[`@e2e-dev/core`](/core#use-in-another-test-runner).
 
 <Note>
 `run`, `list` e `explore` precisam do Node.js. No Bun, eles lançam
@@ -65,15 +66,15 @@ process.exitCode = result.exitCode;
 | `cwd` | `'apps/web'` | `string` | o diretório de trabalho atual |
 | `config` | `'e2e.ci.config.ts'` | `string \| E2EConfig` | o `e2e.config.ts` descoberto |
 | `files` | `['tests/signup.e2e.ts:12']` | `readonly string[]` | a suíte configurada |
-| `changedSince` | `'origin/main'` | `string` | - |
-| `sinceLastRun` | `true` | `boolean` | - |
+| `targets`, `tags`, `grep` e as outras [opções de `list`](#list) | `{ grep: [/checkout/] }` | como em `list` | - |
 | `interruptSignal` | `controller.signal` | `AbortSignal` | - |
 | `onEvent` | `(event) => {}` | `RunEventSink` | - |
 
+- `run` seleciona os testes com todas as [opções de `list`](#list), com os
+  mesmos nomes e o mesmo significado.
 - `files` aceita caminhos, globs, nomes simples ou `file:line`.
 - `changedSince` funciona como [`--changed-since`](/filters).
 - `sinceLastRun` funciona como [`--since-last-run`](/reference/cli#since-last-run).
-  Disponível a partir do `e2e` 0.27.0.
 - Abortar `interruptSignal` interrompe os testes e roda a desmontagem.
 - `onEvent` recebe eventos de progresso tipados. O progresso no terminal fica
   desligado. O callback não pode bloquear. Um callback que lança ou rejeita é
@@ -255,8 +256,7 @@ posterior no mesmo processo enxerga uma edição.
 - `lastFailed` mantém só os testes que não passaram na execução anterior,
   lidos do `report.json` em `output`.
 - `sinceLastRun` funciona como `--since-last-run`. Ele registra a árvore de
-  trabalho no git e não escreve nenhum `since-last-run.json`. Disponível a
-  partir do `e2e` 0.27.0.
+  trabalho no git e não escreve nenhum `since-last-run.json`.
 - `changedSince` funciona como `--changed-since`. Os
   [filtros de testes](/filters) rodam no processo que chama; `list` não
   imprime nenhuma das linhas deles, e `e2e list` imprime.
@@ -295,8 +295,8 @@ deixou de fora. `list` retorna todos os pares `filtered`.
 
 Uma falha é o mesmo erro classificado com que `e2e list` sai. Reconheça o
 erro com [`isE2EError`](#ise2eerror) e escolha o tratamento pelo
-`error.code`. O erro passa pela ocultação e não traz um `cause` bruto: uma configuração que carrega uma chave
-e depois falha pode citar essa chave.
+`error.code`. O erro passa pela ocultação e não traz um `cause` bruto: uma
+configuração que carrega uma chave e depois falha pode citar essa chave.
 
 | Lança | Quando |
 | --- | --- |
@@ -318,17 +318,3 @@ if (isE2EError(error) && error.code === 'NO_TESTS') process.exitCode = 0;
 `instanceof` pode não reconhecer um erro do e2e entre cópias diferentes do
 pacote, então use `isE2EError`. Tanto `ConfigurationError` quanto `isE2EError`
 são exportados de `e2e/runner`.
-
-## Tipos
-
-`e2e/runner` exporta estes tipos junto com as funções.
-
-| Tipo | Descreve |
-| --- | --- |
-| `RunOptions`, `RunResult` | As opções e o resultado de [`run`](#run) |
-| `ExploreOptions`, `ExploreResult` | As opções e o resultado de [`explore`](#explore) |
-| `RunEventSink` | O callback `onEvent` |
-| `ListOptions`, `ListResult`, `ListedPair` | As opções, o resultado e um par de [`list`](#list) |
-| `StepProgress`, `StepRecord` | Um evento de progresso de `onStep`, e um passo que `steps()` retorna |
-| `SerializedError` | Uma falha que `close()` retorna |
-

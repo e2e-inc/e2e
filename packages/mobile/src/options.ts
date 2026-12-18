@@ -19,7 +19,7 @@ export type ClientFactory = (session: string, connection?: DeviceConnection) => 
 
 export type MobilePlatform = 'ios' | 'android';
 
-/** Every permission agent-device can grant, deny, or reset on an app: what a target's `app.permissions` and `context.openApp` may name. */
+/** Every permission agent-device can grant, deny, or reset on an app: what a target's `app.permissions` and `app.open` may name. */
 export const DEVICE_PERMISSIONS = [
   'camera',
   'microphone',
@@ -64,21 +64,25 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * emulator serial (`emulator-5554`), or a connected phone by name, by its
    * UDID on iOS or its adb serial on Android, the id
    * `agent-device devices --platform <platform>` lists it under. A list
-   * is a pool: `prepare` hands the run at most one worker per entry, so
+   * is a pool: `provision` hands the run at most one worker per entry, so
    * `workers` at or above the pool size runs the target's files across every
    * device at once. `E2E_DEVICE` in the environment (`e2e run --device`)
    * names one local device in place of this option. Omitted, the pool is every booted device
-   * of the platform at `prepare` that no other agent-device session holds, as
-   * many as the run has slots. A paired iPhone or iPad that is reachable (USB or network) counts as booted and
+   * of the platform at `provision` that no other agent-device session holds, as
+   * many as the run has slots. In CI (`CI=true`), `provision` fails with
+   * `INVALID_CONFIG` listing the booted devices when more free booted devices
+   * match than this run's slots (`min(workers, runnable work units)` — fewer
+   * runnable work units, such as a single-unit run, `--last-failed` retry, or
+   * standalone `launch()`, need fewer slots than `workers`). A paired iPhone or iPad that is reachable (USB or network) counts as booted and
    * joins the pool. With none booted, agent-device boots a shut-down one: on
    * iOS an iPhone over an iPad over an Apple TV, on Android a phone or tablet
    * over a TV, then the newest OS, then name order (a stopped Android emulator
    * reports no OS version, so the name decides). With every booted one held,
-   * `prepare` fails. A `DeviceProvider` leases hosted devices
-   * instead: one per worker slot at `prepare`, each driven through the daemon
+   * `provision` fails. A `DeviceProvider` leases hosted devices
+   * instead: one per worker slot at `provision`, each driven through the daemon
    * and client configuration the lease names. A replacement worker resumes a
    * healthy agent-device session on the same lease. Forced worker shutdown
-   * can close the session. `context.closeApp()` ends the agent-device session,
+   * can close the session. `app.close()` ends the agent-device session,
    * allowing another session to take the device. If agent-device has not
    * confirmed a recording stop, the engine resets the recording before the
    * next attempt. This reset also ends the session. The provider lease stays
@@ -92,7 +96,12 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * default), and a second context beside it under the worker's session
    * with `-ctx-<id>` added, owned by the worker's own pid. Every run and
    * nested `launch()` has its own run id, and a later run on the same
-   * machine closes sessions left by a killed pid.
+   * machine closes sessions left by a killed pid. When an agent-device
+   * session of exactly this name or address is already open, the target
+   * attaches to it instead: one worker on its device, nothing booted, and the
+   * session left open. `AGENT_DEVICE_SESSION` in the environment attaches to
+   * the session it names, and fails when it is not open. `app.close()` is
+   * refused on an attached session. Neither applies to a `DeviceProvider`.
    */
   readonly session?: string | undefined;
   /**
@@ -101,6 +110,15 @@ export interface MobileOptions<Platform extends MobilePlatform = MobilePlatform>
    * is cheaper on screens with long lists.
    */
   readonly snapshot?: 'full' | 'interactive' | undefined;
+  /**
+   * The unit of element boxes, the viewport, and points on Android. `dp`
+   * (default) uses density-independent pixels, like points on iOS. `px`
+   * keeps the screen's physical pixels, for a device that reports no display
+   * density, an agent-device daemon older than 0.21.47, or a suite written
+   * in physical pixels. Android only: iOS always uses points, and an iOS
+   * target that sets it fails with `INVALID_CONFIG`.
+   */
+  readonly coordinates?: (Platform extends 'android' ? 'dp' | 'px' : never) | undefined;
   /**
    * How long the UI must hold still after a tap, fill, screen scroll, or
    * back before the agent observes again, in milliseconds; `false` skips the

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { publishAttempt } from '@e2e-dev/core/lib/expect/attempt';
-import { SoftFailures } from '@e2e-dev/core/lib/expect/soft';
+import { publishAttempt } from '../../src/expect/attempt.ts';
+import { SoftFailures } from '../../src/expect/soft.ts';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { serializeError, TestError, type SerializedError } from '@e2e-dev/core/lib/internal/errors';
-import { expectedFailureOption, markRunningTestExpectedToFail, type ExpectedFailureInfo } from '@e2e-dev/core/lib/internal/expected-failure';
+import { expectedFailureOption, markRunningTestExpectedToFail, type ExpectedFailureInfo } from '../../src/internal/expected-failure.ts';
 import { settleExpectedFailure } from '../../src/run/expected-failure.ts';
 import { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import { Deadline } from '@e2e-dev/core/lib/internal/time';
@@ -62,6 +62,12 @@ describe('settleExpectedFailure', () => {
     const unexpected = settle({ status: 'passed', secondaryErrors: [] }, 'hunter2', (text) => text.replaceAll('hunter2', '[REDACTED]'));
     expect(unexpected.error?.message).not.toContain('hunter2');
     expect(Buffer.byteLength(settle({ status: 'passed', secondaryErrors: [] }, 'x'.repeat(9000)).expectedFailure!.reason)).toBe(8192);
+  });
+
+  it('redacts a reason the control-character strip would otherwise reassemble', () => {
+    const redact = (text: string): string => text.split('hunter2').join('[REDACTED]');
+    const covered = settle({ status: 'failed', error: failure('test'), secondaryErrors: [] }, 'token hunter\u001b[31m2 leaks', redact);
+    expect(covered.expectedFailure?.reason).toBe('token [REDACTED] leaks');
   });
 
   it('keeps a \\r\\n line break in the reason and replaces a lone carriage return', () => {

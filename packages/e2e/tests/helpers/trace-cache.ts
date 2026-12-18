@@ -193,7 +193,9 @@ export const FLOWS: readonly Flow[] = [
     title: 'reserves offer B',
     // The replay run renders the `b` variant, the offers reversed, under the recorded URL.
     open: () => '/repeats',
-    body: `  await agent.act('reserve offer B');
+    // The chat widget shifts the rows. Let it arrive before the agent observes the button.
+    body: `  await expect(screen.getByText('Chat with us')).toBeVisible();
+  await agent.act('reserve offer B');
   await expect(screen.getByRole('status', { name: 'Picked' })).toHaveText('B');`,
     script: {
       'reserve offer B': {
@@ -254,7 +256,7 @@ export function flowsSuite(flows: readonly FlowSource[], variant: Variant): stri
   const tests = flows.map((flow) => {
     const open = flow.open(variant);
     return `test(${JSON.stringify(flow.title)}, async ({ app, agent, screen }) => {
-  await app.open(${open === undefined ? '' : JSON.stringify(open)});
+  await ${open === undefined ? 'app.open()' : `screen.navigate(${JSON.stringify(open)})`};
 ${flow.body}
 });`;
   });

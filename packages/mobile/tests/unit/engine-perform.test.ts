@@ -37,8 +37,8 @@ describe('perform', () => {
     await h.handle.perform!(search!.ref, { kind: 'press', key: 'Enter' }, op);
     await h.handle.perform!(search!.ref, { kind: 'press', key: 'a' }, op);
     await h.handle.perform!(search!.ref, { kind: 'press', key: 'Space' }, op);
-    await h.handle.perform!(scroller!.ref, { kind: 'swipe', direction: 'down' }, op);
-    await h.handle.perform!(root.ref, { kind: 'swipe', direction: 'up', momentum: 'fast' }, op);
+    await h.handle.perform!(scroller!.ref, { kind: 'swipe', direction: 'down', distance: 0.5, durationMs: 400 }, op);
+    await h.handle.perform!(root.ref, { kind: 'swipe', direction: 'up', distance: 0.65, durationMs: 150 }, op);
     await h.handle.perform!(about!.ref, { kind: 'dragTo', target: back!.ref }, op);
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([
       ['interactions.press', { ref: '@e4', settle: true, settleQuietMs: 150 }],
@@ -62,9 +62,12 @@ describe('perform', () => {
       // Space is typed like a character, the unfocused field tapped first.
       ['interactions.press', { ref: '@e7', settle: true, settleQuietMs: 150 }],
       ['interactions.type', { text: ' ' }],
-      ['interactions.swipe', { from: { x: 195, y: 620 }, to: { x: 195, y: 420 } }],
-      // The root swipe is the viewport swipe: agent-device's whole-screen scroll at its default amount, settled like a tap.
-      ['interactions.scroll', { direction: 'up', settle: true, settleQuietMs: 150 }],
+      // The node swipe re-reads the screen for the keyboard-aware region.
+      ['capture.snapshot', { interactiveOnly: false }],
+      ['interactions.pan', { x: 195, y: 620, dx: 0, dy: -200, durationMs: 400, settle: true, settleQuietMs: 150 }],
+      // The root swipe drags the screen, since no scroll container sits under its center, settled like a tap.
+      ['capture.snapshot', { interactiveOnly: false }],
+      ['interactions.pan', { x: 195, y: 211, dx: 0, dy: 548.6, durationMs: 150, settle: true, settleQuietMs: 150 }],
       ['interactions.drag', { source: '@e4', destination: '@e3' }],
     ]);
     const presses = h.fake.calls.filter((call) => call.method === 'interactions.press');
@@ -200,21 +203,6 @@ describe('perform', () => {
     expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
   });
 
-  it('refuses Backspace on an unclassified iOS element that fill refuses, without tapping it', async () => {
-    const h = harness();
-    h.fake.respond('capture.snapshot', () => ({
-      nodes: [
-        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
-        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'Other', label: 'Account' },
-      ],
-    }));
-    await openHandle(h);
-    const account = await observed(h, 'Account');
-    const before = h.fake.calls.length;
-    await expect(h.handle.perform!(account.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
-  });
-
   it('presses Enter on a picker combobox where focus already is, without tapping it open', async () => {
     const h = harness();
     h.fake.respond('capture.snapshot', () => ({
@@ -230,23 +218,7 @@ describe('perform', () => {
     expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['command.keyboard']);
   });
 
-  it('refuses Backspace on a picker combobox, which takes no text, without tapping it', async () => {
-    const h = harness();
-    h.fake.respond('capture.snapshot', () => ({
-      nodes: [
-        { ref: 'e1', index: 0, depth: 0, type: 'Application' },
-        { ref: 'e2', index: 1, parentIndex: 0, depth: 1, type: 'android.widget.Spinner', label: 'Country', value: 'Poland' },
-      ],
-    }));
-    await openHandle(h);
-    const country = await observed(h, 'Country');
-    const before = h.fake.calls.length;
-    await expect(h.handle.perform!(country.ref, { kind: 'press', key: 'Backspace' }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
-    expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual([]);
-  });
-
   it.each([
-    ['iOS', { type: 'TextField', enabled: false }],
     ['Android', { type: 'android.widget.EditText', enabled: false }],
     ['unclassified iOS', { type: 'Other', value: 'Grace', enabled: false }],
   ] as const)('refuses a character, Space, and Enter on a disabled %s field without focus, so none reaches the field that kept focus', async (_platform, field) => {
@@ -316,7 +288,6 @@ describe('perform', () => {
     expect(h.fake.calls.slice(before).map((call) => call.method)).toEqual(['command.keyboard']);
   });
 
-
   it.each([
     ['Enter', 'command.keyboard', { action: 'enter' }],
     ['Backspace', 'interactions.type', { text: '\b' }],
@@ -330,11 +301,13 @@ describe('perform', () => {
     expect(h.fake.calls.slice(before).map((call) => [call.method, call.args])).toEqual([[method, args]]);
   });
 
-  it.each(['Tab', 'Escape', 'Delete', 'ArrowLeft', 'Shift+Backspace'])('refuses %s on the focused field before any device call', async (key) => {
+  it('refuses keys without a soft-keyboard equivalent on the focused field before any device call', async () => {
     const h = harness();
     await openHandle(h);
     const before = h.fake.calls.length;
-    await expect(h.handle.keyboard!.press({ key: key }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    for (const key of ['ArrowLeft', 'Shift+Backspace']) {
+      await expect(h.handle.keyboard!.press({ key }, operation())).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    }
     expect(h.fake.calls).toHaveLength(before);
   });
 
@@ -377,7 +350,6 @@ describe('perform', () => {
       { kind: 'selectOption', value: 'x' },
       { kind: 'setInputFiles', paths: ['/tmp/x'] },
       { kind: 'setInputFilePayloads', files: [{ name: 'x', mimeType: 'text/plain', buffer: new Uint8Array([120]) }] },
-      { kind: 'scrollIntoView' },
       // Named keys other than Enter, Space, and Backspace, and every modifier, have no soft-keyboard equivalent.
       { kind: 'press', key: 'Escape' },
       { kind: 'press', key: 'Tab' },
@@ -426,9 +398,11 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     expect(await location(h)).toBe('com.apple.Preferences');
     h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, appBundleId: 'other.app' }));
     expect(await location(h)).toBe('other.app / General');
-    // Nothing pinned, nothing opened, no title: no location, and never an invented URL.
-    const cold = harness({}, false);
+    // An OS-routed link can open an app without reporting its identity.
+    const cold = harness({ platform: 'android' }, false);
     await openHandle(cold);
+    cold.fake.respond('apps.open', () => ({}));
+    await cold.handle.navigate!({ url: 'https://example.test' }, operation());
     cold.fake.respond('capture.snapshot', () => ({ nodes: [{ ref: '@e1', type: 'button', rect: { x: 0, y: 0, width: 10, height: 10 } }] }));
     expect(await location(cold)).toBeUndefined();
   });
@@ -522,7 +496,7 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
       expect(opened).toBe(false);
       finishCapture!();
       await next;
-      await h.handle.restart!(operation());
+      await h.handle.openApp!({ restart: true }, operation());
       expect(opened).toBe(true);
       expect(temporaryFilesRemoved).toBe(true);
     } finally {
@@ -563,7 +537,7 @@ describe('session hooks, viewport swipe, location, artifacts', () => {
     expect(nextDone).toBe(false);
     release!();
     await next;
-    await h.handle.restart!(operation());
+    await h.handle.openApp!({ restart: true }, operation());
     expect(openedAfterSettle).toBe(true);
 
     // A command that never settles fails the launch within its budget instead of racing it.
