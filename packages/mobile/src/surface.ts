@@ -144,8 +144,11 @@ type StartAppOptions = Pick<AppLaunchOptions, 'launchArguments' | 'permissions'>
  * `absent`, or that it could not look. `refsGeneration` is the capture its
  * refs were issued from. `warnings` is read for `ORIGIN_WARNING` only.
  * `coordinates` is the unit of the geometry on Android.
+ * An unfiltered iOS capture can confirm focus once the last transition ends.
  */
-type RawSnapshot = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'viewport' | 'truncated' | 'appName' | 'appBundleId' | 'snapshotQuality' | 'keyboard' | 'refsGeneration' | 'warnings' | 'coordinates'>>;
+type RawSnapshot = Partial<Pick<CaptureSnapshotResult, 'nodes' | 'viewport' | 'truncated' | 'appName' | 'appBundleId' | 'snapshotQuality' | 'keyboard' | 'refsGeneration' | 'warnings' | 'coordinates'>> & {
+  readonly focusRead?: 'transition' | 'settled';
+};
 
 /**
  * How far the dismissing drag travels, as a share of the viewport: short
@@ -647,8 +650,9 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /** The most recent projection of the screen, from any observe or locate. */
   private latestScreen: ProjectedScreen | undefined;
   /**
-   * Latest capture taken before any further input, reused by screen swipes to
-   * read the scroll container and keyboard bounds without re-capturing.
+   * Latest capture before any further input. Screen swipes read the scroll
+   * container and keyboard bounds from it. iOS text fields can keep focus
+   * only while the same capture still applies.
    */
   private unchangedCapture: { readonly raw: RawSnapshot; readonly projected: ProjectedScreen; readonly at: number } | undefined;
   /** Budget a control that came with the last action gets to finish arriving; see DEFAULT_TRANSITION_MS. */
@@ -1586,7 +1590,11 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       if (last.appBundleId !== undefined || last.appName !== undefined) {
         this.appIdentity = last.appBundleId ?? last.appName;
       }
-      if (last.snapshotQuality?.state !== 'sparse') return last;
+      if (last.snapshotQuality?.state !== 'sparse') {
+        // A slow capture may return pre-transition focus even after the field has blurred.
+        if (this.options.platform !== 'ios' || interactiveOnly) return last;
+        return { ...last, focusRead: startedAt - this.lastActionAt < this.transitionMs ? 'transition' : 'settled' };
+      }
     }
     return last;
   }
@@ -2057,8 +2065,12 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     return current;
   }
 
-  /** Refreshes a control after a transition wait, keeping the binding when no wait was needed. */
-  private async settled(entry: NodeBinding, operation: EngineCall, budget: InputBudget): Promise<NodeBinding> {
+  /** Refreshes a test's control after a transition, even for a stationary field acquiring focus. */
+  private async settled(entry: NodeBinding, kind: LocatorAction['kind'], operation: EngineCall, budget: InputBudget): Promise<NodeBinding> {
+    if (kind === 'focus' && this.fieldFocus(entry) === 'pending') {
+      await this.waitOutTransition(operation, budget);
+      return this.relocated(entry, operation, budget);
+    }
     if (await this.waitForTransition(entry, operation, budget)) return this.relocated(entry, operation, budget);
     return entry;
   }
@@ -2099,6 +2111,32 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
     this.screenBeforeAction = before;
     this.lastActionAt = Date.now();
     this.unchangedCapture = undefined;
+  }
+
+  /** Only the latest complete capture can establish focus, including with a hardware keyboard. */
+  private fieldFocus(field: NodeBinding): 'pending' | 'confirmed' | undefined {
+    const capture = this.unchangedCapture;
+    const states = field.node.states;
+    if (!capture?.raw.focusRead || isTruncated(capture.raw) || !field.ref) return undefined;
+    if (field.node.role !== 'textbox' || states?.disabled || states?.hidden || states?.secure || states?.readonly) return undefined;
+    // A placeholder tap can open the keyboard before the tree reports focus or moves the field.
+    const { index } = capture.projected;
+    if (capture.raw.focusRead === 'transition') return index.some(entry => entry.id === field.id) ? 'pending' : undefined;
+    if (!states?.focused) return undefined;
+    // Each capture mints new ids, even when the driver reuses a ref.
+    const focused = index.filter(entry => entry.node.states?.focused);
+    return focused.length === 1 && focused[0]?.id === field.id ? 'confirmed' : undefined;
+  }
+
+  /** Tapping a focused field a second time can select the last word before typing. */
+  private async focusField(client: AgentDeviceClient, field: NodeBinding, operation: EngineCall, input: InputBudget): Promise<void> {
+    // A tap on a non-editable control activates it instead of focusing it.
+    if (field.node.role !== 'textbox') {
+      throw unsupported(`agent-device can only focus editable fields; node ${field.id} is ${field.node.role ?? 'unknown'}`);
+    }
+    const deterministic = operation.origin === 'test';
+    if (deterministic && this.fieldFocus(field) === 'confirmed') return;
+    await input.press(client, { ...this.actionTarget(field), ...(deterministic ? {} : this.settleOptions) });
   }
 
   async perform(ref: NodeRef, action: LocatorAction, operation: EngineCall, input: InputBudget): Promise<void> {
@@ -2169,7 +2207,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         target = await this.relocated(entry, operation, input, true);
         if (!target.takesText) throw refuseFill(target);
       } else if (deterministic) {
-        target = await this.settled(entry, operation, input);
+        target = await this.settled(entry, action.kind, operation, input);
       }
       if (deterministic) {
         target = await this.steadied(target, operation, input, filling);
@@ -2179,12 +2217,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
         case 'tap':
           return input.press(client, { ...this.actionTarget(target, true), ...settle });
         case 'focus':
-          // A touch surface focuses by tapping, and a tap on anything but an
-          // editable field activates it; focus is offered for fields only.
-          if (target.node.role !== 'textbox') {
-            throw unsupported(`agent-device can only focus editable fields; node ${target.id} is ${target.node.role ?? 'unknown'}`);
-          }
-          return input.press(client, { ...this.actionTarget(target), ...settle });
+          return this.focusField(client, target, operation, input);
         case 'doubleTap':
           return input.press(client, { ...this.actionTarget(target), count: 2, ...settle });
         case 'multiTap':
@@ -2306,9 +2339,8 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       }
       throw staleOr(cause, label, this.where);
     }
-    // Skip `markAction` when `scrollIntoView` sent no drag, so the next
-    // control doesn't wait on a no-op.
-    if (action.kind !== 'scrollIntoView' || input.hasSent) this.markAction(before);
+    // Keeping focus or finding the control already in view sends no input.
+    if (input.hasSent || (action.kind !== 'focus' && action.kind !== 'scrollIntoView')) this.markAction(before);
   }
 
   /**
