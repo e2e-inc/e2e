@@ -27,6 +27,8 @@ const PAGE = `
   <fwd-outer data-testid="forwarded">Forwarded</fwd-outer>
   <up-case data-testid="cased">shout</up-case>
   <veil-box data-testid="veiled">Veiled</veil-box>
+  <p data-testid="plain" style="text-transform: capitalize">ab<x-empty></x-empty>cd  ef<br>gh <svg><text>Label</text></svg></p>
+  <p data-testid="chart"><svg><text>Shown<tspan style="display: none">Hidden</tspan></text></svg> <shipping-cost></shipping-cost></p>
   <script>
     const attach = (tag, html, mode = 'open') => document.querySelectorAll(tag).forEach((host) => { host.attachShadow({ mode }).innerHTML = html; });
     attach('cart-total', '<style>p { margin: 0 }</style><p>Total: <b>$5.00</b></p><p style="display:none">Hidden</p>');
@@ -34,7 +36,8 @@ const PAGE = `
     attach('card-frame', '<i>Before </i><slot>Fallback</slot><i> after</i>');
     attach('plain-host', '<i>Only shadow</i>');
     attach('closed-total', '<p>Closed total</p>', 'closed');
-    attach('x-icon', '<svg width="8" height="8"></svg>');
+    attach('x-icon', '<svg width="8" height="8"></svg><b>*</b>');
+    attach('x-empty', '<svg width="8" height="8"></svg>');
     attach('drop-down', '<b>Menu</b><div style="display:none"><slot></slot></div>');
     attach('fwd-outer', '<div style="display:none"><fwd-inner><slot></slot></fwd-inner></div>');
     document.querySelector('fwd-outer').shadowRoot.querySelector('fwd-inner').attachShadow({ mode: 'open' }).innerHTML = '<slot></slot>';
@@ -85,7 +88,7 @@ describe('text an open shadow root renders', () => {
   });
 
   it('keeps reading an element around a host as innerText does: its case, its line breaks, and no slot the root hides', async () => {
-    expect(await texts(byTestId('save'))).toEqual(['SAVE ALL']);
+    expect(await texts(byTestId('save'))).toEqual(['SAVE ALL *']);
     expect(await texts(byTestId('menu'))).toEqual(['Menu']);
   });
 
@@ -97,6 +100,12 @@ describe('text an open shadow root renders', () => {
     expect(await texts(byTestId('forwarded'))).toEqual(['']);
     expect(await texts(byTestId('cased'))).toEqual(['SHOUT']);
     expect(await texts(byTestId('veiled'))).toEqual(['']);
+    expect(await texts(byTestId('chart'))).toEqual(['Shown $4.00']);
+  });
+
+  it('returns innerText unchanged when the open root under an element renders no text', async () => {
+    const innerText = await (await testPage(handle)).evaluate(() => document.querySelector<HTMLElement>('[data-testid="plain"]')?.innerText);
+    expect((await handle.locate(byTestId('plain'), op)).map((node) => node.text)).toEqual([innerText]);
   });
 
   it('keeps an editor\'s value as innerText reads it, spaces collapsed and no line added around a block', async () => {

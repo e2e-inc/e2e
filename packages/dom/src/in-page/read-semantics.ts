@@ -619,8 +619,12 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
     return el.textContent ?? '';
   };
 
-  /** Text in the case its `text-transform` draws it in, by the rules of the language set on it or above it. */
-  const casedText = (data: string, transform: string, parent: Element): string => {
+  /**
+   * Text in the case its `text-transform` draws it in, by the rules of the
+   * language set on it or above it. `before` is the text it continues, so a
+   * word that began there is not capitalized again.
+   */
+  const casedText = (data: string, transform: string, parent: Element, before: string): string => {
     if (transform !== 'uppercase' && transform !== 'lowercase' && transform !== 'capitalize') return data;
     let lang: string | undefined;
     for (let at: Element | null = parent; at !== null && lang === undefined; at = flatParentOf(at)) lang = at.getAttribute('lang') ?? undefined;
@@ -632,7 +636,11 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
       }
     };
     if (transform === 'uppercase') return upper(data);
-    if (transform === 'capitalize') return data.replace(/(^|[^\p{L}\p{N}'])(\p{L})/gu, (_all, before: string, letter: string) => before + upper(letter));
+    if (transform === 'capitalize') {
+      const inWord = /[\p{L}\p{N}']$/u.test(before);
+      return data.replace(/(^|[^\p{L}\p{N}'])(\p{L})/gu, (_all, gap: string, letter: string, at: number) =>
+        gap + (at === 0 && gap === '' && inWord ? letter : upper(letter)));
+    }
     try {
       return data.toLocaleLowerCase(lang);
     } catch {
@@ -641,16 +649,35 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
   };
 
   /**
-   * The text a locator reads: `textOf`, with what an open shadow root renders.
-   * innerText stops at a shadow root, so a rendered element that holds an open
-   * one is read child by child, its light tree and then the root as
-   * Playwright's text matching orders them, each element with no root below
-   * it still by its innerText and nothing innerText leaves out. A closed root
-   * stays unread, as Playwright leaves it.
+   * The text innerText reads from an element that is not HTML: the runs an
+   * SVG `<text>` draws, each on a line of its own, the text of MathML, and
+   * the HTML inside a `<foreignObject>`, without what is hidden in them.
    */
-  const shadowTextOf = (el: Element): string => {
-    if (!(el instanceof HTMLElement) || !holdsOpenShadow(el) || isUnrendered(el)) return textOf(el);
+  const foreignTextOf = (node: Element, inRun: boolean): string => {
+    if (isUnrendered(node)) return '';
+    if (node instanceof HTMLElement) return `\n${shadowTextOf(node)}\n`;
+    const svg = node.namespaceURI === 'http://www.w3.org/2000/svg';
+    const starts = svg && !inRun && localOf(node) === 'text';
+    const run = inRun || starts || !svg;
+    const shown = styleOf(node)?.visibility === 'visible';
+    let out = '';
+    for (let child = node.firstChild; child !== null; child = child.nextSibling) {
+      if (child.nodeType === 3 && run && shown) out += (child as Text).data;
+      else if (child instanceof Element) out += foreignTextOf(child, run);
+    }
+    return starts ? `\n${out}\n` : out;
+  };
+
+  /**
+   * An element's text read child by child, its light tree and then its open
+   * shadow root as Playwright's text matching orders them, and whether a root
+   * added any: each element no root adds text under is read by its innerText,
+   * and nothing innerText leaves out is read.
+   */
+  const walkedTextOf = memoized((el: Element): { readonly text: string; readonly shadow: boolean } => {
+    if (!(el instanceof HTMLElement) || !holdsOpenShadow(el) || isUnrendered(el)) return { text: textOf(el), shadow: false };
     let text = '';
+    let shadow = false;
     const read = (node: Node): void => {
       if (node.nodeType === 3) {
         // Text takes its place and its style from its parent in the flat tree: its slot, or the element read.
@@ -659,25 +686,39 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         const style = styleOf(slot);
         if (style?.visibility !== 'visible' || skipsContents(slot, style)) return;
         if (localOf(slot) === 'details' && isHtml(slot) && foldsBody(slot)) return;
-        text += casedText((node as Text).data, style.textTransform, slot);
+        text += casedText((node as Text).data, style.textTransform, slot, text);
         return;
       }
       if (!(node instanceof Element) || isUnrendered(node)) return;
       if (!(node instanceof HTMLElement)) {
-        // innerText reads the text an SVG draws, each run on a line of its own.
-        for (const drawn of Array.from(node.querySelectorAll('text'))) if (!isUnrendered(drawn)) text += `\n${drawn.textContent ?? ''}\n`;
+        text += foreignTextOf(node, false);
         return;
       }
       // A slot with nodes assigned shows them, read as the host's light children, and not its fallback.
       if (node instanceof HTMLSlotElement && node.assignedNodes().length > 0) return;
       const style = styleOf(node)!;
-      if (localOf(node) === 'br') text += style.visibility === 'visible' ? '\n' : '';
-      else text += isInlineLevel(style) ? shadowTextOf(node) : `\n${shadowTextOf(node)}\n`;
+      if (localOf(node) === 'br') {
+        text += style.visibility === 'visible' ? '\n' : '';
+        return;
+      }
+      const inner = walkedTextOf(node);
+      shadow ||= inner.shadow;
+      text += isInlineLevel(style) ? inner.text : `\n${inner.text}\n`;
     };
     el.childNodes.forEach(read);
+    const light = text.length;
     el.shadowRoot?.childNodes.forEach(read);
-    return text;
-  };
+    shadow ||= text.slice(light).trim() !== '';
+    return shadow ? { text, shadow } : { text: textOf(el), shadow };
+  });
+
+  /**
+   * The text a locator reads: `textOf`, with what an open shadow root renders
+   * (`walkedTextOf`), since innerText stops at a shadow root. Where no open
+   * root adds text, this is innerText exactly. A closed root stays unread, as
+   * Playwright leaves it.
+   */
+  const shadowTextOf = (el: Element): string => walkedTextOf(el).text;
 
   /**
    * State of one accname walk. `inReference` is set inside an aria-labelledby
