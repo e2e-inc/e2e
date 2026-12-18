@@ -24,8 +24,8 @@ const IOS_ONLY_ARGUMENTS: ReadonlySet<string> = new Set([
   'NSForceRightToLeftWritingDirection',
 ]);
 
-export function launchArgumentsForOpen(platform: MobilePlatform, declared: unknown, api = 'app.open'): ResolvedLaunchArguments | undefined {
-  const label = `${api}({ launchArguments })`;
+export function launchArgumentsForOpen(platform: MobilePlatform, declared: unknown): ResolvedLaunchArguments | undefined {
+  const label = 'app.open({ launchArguments })';
   const launchArguments = checkLaunchArguments(label, declared, 'INVALID_ARGUMENT');
   assertLaunchArgumentsFor(platform, label, launchArguments, 'INVALID_ARGUMENT');
   return launchArguments;
@@ -192,7 +192,8 @@ function describe(value: unknown): string {
   if (Array.isArray(value)) return 'an array';
   if (typeof value === 'object') {
     const name: unknown = (value as { constructor?: { name?: unknown } }).constructor?.name;
-    return isPlainObject(value) ? 'an object' : typeof name === 'string' && name !== '' ? `a ${name}` : 'an object';
+    if (isPlainObject(value) || typeof name !== 'string' || name === '') return 'an object';
+    return `a ${name}`;
   }
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) return String(value);

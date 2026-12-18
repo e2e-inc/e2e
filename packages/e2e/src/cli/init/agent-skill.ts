@@ -18,6 +18,7 @@ import path from 'node:path';
 import { insideProjectRoot, realpathOfExisting } from '@e2e-dev/core/lib/internal/paths';
 import { RUNNER } from '../../internal/project-package.ts';
 import { MISSING_SKILL_MESSAGE, SHIPPED_SKILL_FILES, SKILL_NAME, type SkillFile } from '../skill.ts';
+import { posixRelative } from './ci.ts';
 
 interface SkillLocation {
   /** Project-relative skills directory with `/` separators. */
@@ -293,8 +294,9 @@ export function describeLinks(install: SkillInstall): string {
 
 /** What a link takes the place of, for the summary (`replacing`) and the success line (`replaced`); empty when nothing is there. */
 export function linkReplaces(install: SkillInstall, verb: 'replacing' | 'replaced'): string {
-  const what = install.links.length > 0 ? 'the symlink' : install.existing ? 'the copy' : undefined;
-  return what === undefined ? '' : ` (${verb} ${what})`;
+  if (install.links.length === 0 && !install.existing) return '';
+  const what = install.links.length > 0 ? 'the symlink' : 'the copy';
+  return ` (${verb} ${what})`;
 }
 
 /** The install's obstacles for a message: the directory, then each entry and what it is in parentheses. */
@@ -427,9 +429,4 @@ function lstatOrUndefined(target: string): Stats | undefined {
 /** Where a symlink leads: its real path, or the path as written when it dangles. */
 function linkTarget(link: string): string {
   return existsSync(link) ? realpathSync(link) : path.resolve(path.dirname(link), readlinkSync(link));
-}
-
-/** `absolute` relative to `from` with `/` separators, as the messages and the plan spell paths. */
-function posixRelative(from: string, absolute: string): string {
-  return path.relative(from, absolute).split(path.sep).join('/');
 }

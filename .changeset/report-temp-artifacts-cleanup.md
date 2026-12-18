@@ -3,4 +3,4 @@
 'e2e': patch
 ---
 
-Fix `close()` resolving when the temporary artifacts directory of a `launch()` context, or of a context made with `context.create()`, could not be removed. It now rejects with that failure as an infrastructure `ENGINE_FAILURE`, like other cleanup failures.
+Add a warning when `dispose()` cannot remove the temporary artifacts directory for a standalone `launch()`. The warning names the directory and goes to `onEvent` or, without a listener, to `process.emitWarning()`.

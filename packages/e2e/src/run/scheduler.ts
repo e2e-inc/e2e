@@ -10,8 +10,8 @@
 
 import { testIdentity } from '../collect/collect.ts';
 import { consumedSessions, type TestTargetPair } from '../collect/select.ts';
-import type { SkipInfo } from '@e2e-dev/core/lib/run/records';
-import type { ResolvedTarget } from '@e2e-dev/core/lib/config/resolve';
+import type { SkipInfo } from './records.ts';
+import type { ResolvedTarget } from '../config/project.ts';
 import type { AiTraceSnapshot } from '@e2e-dev/core/lib/internal/ai-trace';
 import type { DebugSnapshot } from '@e2e-dev/core/lib/internal/debug';
 import {
@@ -24,12 +24,12 @@ import {
 } from '@e2e-dev/core/lib/internal/errors';
 import { timestamp, uuidv7 } from '@e2e-dev/core/lib/internal/ids';
 import { MAX_TIMER_MS } from '@e2e-dev/core/lib/internal/time';
-import type { AttemptRecord, ResultRecord, RunError, SerialGroupRecord } from '@e2e-dev/core/lib/run/records';
+import type { AttemptRecord, ResultRecord, RunError, SerialGroupRecord } from './records.ts';
 import { retryVerdict } from './retry.ts';
 import { SerialGroupProgress, serialGroupId } from './serial.ts';
 import type { HeldStep, HoldReads, StepHold, StepHoldContext } from './step-hold.ts';
 import { StepAttachmentRelay } from './step-attachment-relay.ts';
-import type { StepProgress } from '@e2e-dev/core/lib/run/steps';
+import type { StepProgress } from './records.ts';
 import type { SpawnUnitRunner, UnitRunner } from './unit-runner.ts';
 import {
   INTERRUPTED_BEFORE_START,
@@ -185,7 +185,7 @@ interface TargetUnavailable {
 
 interface TargetState {
   readonly target: ResolvedTarget;
-  /** Worker cap `prepare` reported for this run, when it did. */
+  /** Worker cap `provision` reported for this run, when it did. */
   readonly workers: number | undefined;
   readonly setupQueue: WorkUnit[];
   readonly fileQueue: WorkUnit[];
@@ -835,7 +835,7 @@ class Scheduler {
         worker.dispatch(unit, this.answersFailures);
         this.reportActiveWorkers();
         this.updateHeldTime();
-      } else worker.queued = unit;
+      } else {worker.queued = unit;}
     }
   }
 
@@ -931,7 +931,7 @@ class Scheduler {
 
   /**
    * Whether the target may start another worker: fewer of its workers exist
-   * than its engine's `prepare` handed entries for, the run cap when it
+   * than its engine's `provision` handed entries for, the run cap when it
    * handed none.
    * Derived from the live worker list, like setup gating: a retired worker
    * counts until its exit is observed, because its surface is in use until
@@ -1176,6 +1176,10 @@ class Scheduler {
         this.wakeUp();
         break;
       }
+      case 'cleanup-error': {
+        this.options.events.onRunError(message.runError);
+        break;
+      }
       case 'shutdown-done': {
         for (const runError of message.runErrors) this.options.events.onRunError(runError);
         if (message.debug !== undefined) this.options.events.onDebug?.(message.debug);
@@ -1246,11 +1250,13 @@ class Scheduler {
         });
       }
       this.synthesizeCrashResults(state, worker, unit, active, asked);
-    } else if (tracked && !worker.becameReady && state.unavailable === undefined && !this.interrupting && !this.excusedSignal(worker, signal)) {
+    } else if (tracked && !worker.becameReady && state.unavailable === undefined) {
       // The interrupt retires every worker still starting; those exits were
       // asked for and say nothing about whether the target can boot.
-      state.initFailures += 1;
-      if (state.initFailures >= MAX_INIT_FAILURES) this.failTarget(state, { kind: 'worker-start', skip: WORKER_START_FAILED });
+      if (!this.interrupting && !this.excusedSignal(worker, signal)) {
+        state.initFailures += 1;
+        if (state.initFailures >= MAX_INIT_FAILURES) this.failTarget(state, { kind: 'worker-start', skip: WORKER_START_FAILED });
+      }
     }
     this.wakeUp();
   }
@@ -1304,6 +1310,13 @@ class Scheduler {
       hungPair?.test.serialId === undefined
         ? undefined
         : serialGroupId(hungPair.test.serialId, worker.targetName, hungPair.agent, hungPair.repeat);
+    const settleGroup = (groupId: string, members: readonly TestTargetPair[]) => {
+      const progress = worker.serialGroups.get(groupId);
+      if (progress === undefined) return undefined;
+      if (hung !== undefined && groupId === hungGroupId) return progress.crashed(members, state.target, hangError(hung), 'timed-out');
+      if (interrupted) return progress.interrupted(members, state.target, skip);
+      return progress.crashed(members, state.target, crash, 'failed');
+    };
     const settledGroups = new Set<string>();
     const rescheduled: TestTargetPair[] = [];
     for (const pair of unit.pairs) {
@@ -1316,11 +1329,7 @@ class Scheduler {
         const members = unit.pairs.filter(
           (member) => member.test.serialId === serialId && member.agent === pair.agent && member.repeat === pair.repeat,
         );
-        const progress = worker.serialGroups.get(groupId);
-        let settled: ReturnType<SerialGroupProgress['crashed']>;
-        if (hung !== undefined && groupId === hungGroupId) settled = progress?.crashed(members, state.target, hangError(hung), 'timed-out');
-        else if (interrupted) settled = progress?.interrupted(members, state.target, skip);
-        else settled = progress?.crashed(members, state.target, crash, 'failed');
+        const settled = settleGroup(groupId, members);
         if (settled !== undefined) {
           settledGroups.add(groupId);
           this.options.events.onSerialGroup(settled.group);

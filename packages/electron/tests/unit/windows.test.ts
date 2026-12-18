@@ -49,14 +49,14 @@ describe('Windows', () => {
       if (window.serial === main.serial) popup.page.close();
       return `window ${window.serial}`;
     });
-    expect(await listing).toEqual([{ id: String(main.serial), title: `window ${main.serial}`, location: 'file:///app/index.html', focused: true, first: true }]);
+    expect(await listing).toEqual({ screens: [{ id: String(main.serial), title: `window ${main.serial}`, location: 'file:///app/index.html' }], primaryId: String(main.serial), activeId: String(main.serial) });
 
     const next = open(windows);
     const closing = windows.screens(async (window) => {
       if (window.serial === next.serial) main.page.close();
       return '';
     });
-    expect((await closing).map(({ id, focused, first }) => [id, focused, first])).toEqual([[String(next.serial), true, false]]);
+    expect(await closing).toMatchObject({ screens: [{ id: String(next.serial) }], activeId: String(next.serial), primaryId: undefined });
   });
 
   it('shows the first window the app opened, and one a later window does not take over', () => {
@@ -183,6 +183,24 @@ describe('Windows', () => {
     expect(windows.resolve(FIRST_SCREEN)).toEqual({ kind: 'none' });
     const next = open(windows);
     expect(windows.first()?.serial).toBe(next.serial);
+  });
+
+  it('still names the first window first after the app quits, until a window of the next launch takes its place', () => {
+    const windows = new Windows();
+    const page = new FakePage();
+    const first = windows.add(page as unknown as PageTarget);
+    if (first === undefined) throw new Error('the page was not registered');
+
+    windows.clear();
+    page.close();
+
+    expect(windows.isFirst(first)).toBe(true);
+
+    const next = windows.add(new FakePage() as unknown as PageTarget);
+    if (next === undefined) throw new Error('the page was not registered');
+
+    expect(windows.isFirst(next)).toBe(true);
+    expect(windows.isFirst(first)).toBe(false);
   });
 
   it('refuses a ref from a document the window has left, whose node numbers the next document reuses', () => {

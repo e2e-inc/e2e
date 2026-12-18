@@ -1,6 +1,12 @@
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
+import type { LogEntry, LogStream } from 'e2e';
 import { content } from './helpers.ts';
+
+/** The text of each entry `logs` holds now. */
+async function texts(logs: LogStream<LogEntry>): Promise<string[]> {
+  return (await logs.snapshot()).map((entry) => entry.text);
+}
 
 test.describe('browser members on context', { platforms: ['web'], tags: ['browser'] }, () => {
   test.beforeEach(async ({ screen }) => {
@@ -37,14 +43,6 @@ test.describe('browser members on context', { platforms: ['web'], tags: ['browse
     await expect(popup).toHaveURL('/about');
     await expect(popup.forward()).rejects.toMatchObject({ code: 'ACTION_FAILED', message: expect.stringContaining('the tab has no page to go forward to') });
     await expect(popup).toHaveURL('/about');
-  });
-
-  test('the deprecated browser fixture drives the same context', async ({ browser, context, screen }) => {
-    expect(browser.name).toBe(context.metadata.browser);
-    expect(browser.version).toBe(context.metadata.version);
-    await browser.goto('/about');
-    await expect(screen).toHaveURL('/about');
-    await expect(browser).toHaveURL('/about');
   });
 
   test('a negated matcher passes on the first read that sees the negation', async ({ screen }) => {
@@ -114,6 +112,87 @@ test.describe('browser members on context', { platforms: ['web'], tags: ['browse
     expect(await names(['http://other.example/', '/browser'])).toEqual(['elsewhere', 'everywhere', 'scoped']);
     expect(await names()).toEqual(['elsewhere', 'encrypted', 'everywhere', 'scoped', 'shared']);
   });
+
+  test('app.logs and app.errors read the console and uncaught errors, and watch() and subscribe() what arrives after it, across a restart', async ({ app, screen }) => {
+    await screen.navigate(content(`<script>
+console.log('ready');
+console.warn('slow');
+console.debug('details');
+setTimeout(() => { throw new TypeError('thrown'); });
+</script>`));
+
+    await expect.poll(async () => (await app.errors.snapshot()).map(({ name, message }) => `${name}: ${message}`)).toEqual(['TypeError: thrown']);
+    expect((await app.errors.snapshot())[0]?.stack).toContain('TypeError: thrown');
+    expect((await app.logs.snapshot()).map(({ level, text }) => `${level} ${text}`)).toEqual(['info ready', 'warning slow', 'debug details']);
+    expect((await app.logs.snapshot())[0]?.location).toEqual({ url: expect.stringContaining('/content?html='), line: 2, column: 9 });
+
+    const later = app.logs.watch();
+    const delivered: string[] = [];
+    later.subscribe((entry) => delivered.push(entry.text));
+    await app.open({ restart: true });
+    await screen.evaluate(() => {
+      console.log('after restart');
+      return null;
+    });
+
+    await expect.poll(() => texts(later)).toEqual(['after restart']);
+    expect(delivered).toEqual(['after restart']);
+    expect(await texts(app.logs)).toEqual(['ready', 'slow', 'details', 'after restart']);
+  });
+
+  test('a background tab keeps its own screen.logs and screen.errors, read without showing it and after it closes', async ({ app, screen, context }) => {
+    const second = await context.newScreen();
+    await second.navigate(content("<script>console.warn('second tab'); setTimeout(() => { throw new Error('second tab'); });</script>"));
+
+    await expect.poll(async () => (await second.errors.snapshot()).map((error) => error.message)).toEqual(['second tab']);
+    expect(await texts(second.logs)).toEqual(['second tab']);
+    expect(await texts(app.logs)).toEqual(['second tab']);
+    expect(await screen.logs.snapshot()).toEqual([]);
+    expect(await screen.errors.snapshot()).toEqual([]);
+    await expect(screen).toHaveURL('/browser');
+
+    await second.close();
+
+    expect(await texts(second.logs)).toEqual(['second tab']);
+    expect((await second.errors.snapshot()).map((error) => error.message)).toEqual(['second tab']);
+  });
+
+  test('failOnAppError passes a test whose page threw nothing', { failOnAppError: true }, async ({ app }) => {
+    expect(await app.errors.snapshot()).toEqual([]);
+  });
+
+  test('failOnAppError fails a test whose closed tab threw', { failOnAppError: true }, async ({ app, context }) => {
+    const second = await context.newScreen();
+    await second.navigate(content("<script>setTimeout(() => { throw new Error('thrown on purpose'); });</script>"));
+    await expect.poll(async () => (await app.errors.snapshot()).length).toBe(1);
+    await second.close();
+
+    test.fail('the tab throws on purpose, and failOnAppError fails the test for it');
+  });
+});
+
+test('app.logs and app.errors start empty and stay separate for each client', { platforms: ['web'], tags: ['browser'] }, async ({ app, screen, launch }) => {
+  expect(await app.logs.snapshot()).toEqual([]);
+  expect(await app.errors.snapshot()).toEqual([]);
+
+  await screen.navigate('/browser');
+  await screen.evaluate(() => {
+    console.log('default context');
+    return null;
+  });
+  await expect.poll(() => texts(app.logs)).toEqual(['default context']);
+
+  const other = await launch({ name: 'other' });
+  expect(await other.app.logs.snapshot()).toEqual([]);
+  await other.screen.navigate('/browser');
+  await other.screen.evaluate(() => {
+    console.log('other context');
+    return null;
+  });
+
+  await expect.poll(() => texts(other.app.logs)).toEqual(['other context']);
+  expect(await texts(app.logs)).toEqual(['default context']);
+  await other.dispose();
 });
 
 test('the browser names its engine and reports a version before any page opens', { platforms: ['web'], tags: ['browser'] }, async ({ context }) => {

@@ -13,7 +13,7 @@
  */
 
 import { deltaEvidenced, deltaMismatch, describeDelta, type DeltaMismatch } from '../cache/anchors.ts';
-import type { AgentCacheContext, ClaimedKey } from '../cache/context.ts';
+import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
 import { sameRoute } from '../cache/route.ts';
 import { keyContextChanges, type CacheAgentIdentity } from '../cache/identity.ts';
@@ -70,8 +70,8 @@ export interface StepCacheOptions {
   /** `redact` for a field cut at its observed limit (`SecretLedger.redactCut`). */
   readonly redactCut: (text: string) => string;
   readonly maxActions: number;
-  /** Timeline index of the step being dispatched. */
-  readonly stepIndex: number;
+  /** The recorder marks the step complete after the recording is staged. */
+  readonly step: Readonly<TraceStep>;
 }
 
 /**
@@ -444,18 +444,18 @@ export class StepTraceSession {
         if (this.consumedReplay && this.toolStop?.kind !== 'threw') await this.evict();
         return;
       case 'passed':
-        if (this.repairedAfterEndMismatch()) await this.evict();
+        if (this.repairedAfterEndMismatch()) {await this.evict();}
         else if (this.replayedWhole || this.keepsEntryAfterThrow()) {
           this.cache.staged.push({
             kind: 'keep',
             keyHash: this.keyHash,
-            stepIndex: this.options.stepIndex,
+            step: this.options.step,
             recordedFor: recordedProvenance(this.claim.step, this.options.redact),
           });
         } else {
           const staged = await this.stage(recorder, verdictSummary, recordedBy);
           if (staged !== 'staged' && this.readEntryHit) await this.evict();
-          else if (staged === 'no-change') this.cache.staged.push({ kind: 'decided', outcome: 'no-change', keyHash: this.keyHash, stepIndex: this.options.stepIndex });
+          else if (staged === 'no-change') this.cache.staged.push({ kind: 'decided', outcome: 'no-change', keyHash: this.keyHash, step: this.options.step });
         }
         return;
     }
@@ -587,12 +587,8 @@ export class StepTraceSession {
     // itself (`keepsEntryAfterThrow`).
     if (outcome.toolStop?.kind === 'uncacheable') this.recorder?.recordGap(outcome.toolStop.tool);
     const end = outcome.completed && start?.kind === 'semantic' ? await this.endStateMatches(trace, start, screens) : undefined;
-    const stopReason: HandOffReason | undefined = outcome.completed
-      ? end?.matches === true
-        ? undefined
-        : 'end-mismatch'
-      : (outcome.stopReason ?? 'action-failed');
-    if (stopReason === undefined) return this.selfFinalize(trace, outcome);
+    if (outcome.completed && end?.matches === true) return this.selfFinalize(trace, outcome);
+    const stopReason: HandOffReason = outcome.completed ? 'end-mismatch' : outcome.stopReason ?? 'action-failed';
     const detail = stopDetail(outcome, stopReason, trace, end?.failure);
     if (outcome.summaries.length === 0 && outcome.uncertainAction === undefined) {
       // A prefix that performed nothing is a miss with a name, not a
@@ -787,7 +783,7 @@ export class StepTraceSession {
     }
     const templated = templateTrace(trace, this.options.templates);
     if (templated === undefined) return 'skipped';
-    this.cache.staged.push({ kind: 'write', keyHash: this.keyHash, trace: templated, stepIndex: this.options.stepIndex });
+    this.cache.staged.push({ kind: 'write', keyHash: this.keyHash, trace: templated, step: this.options.step });
     return 'staged';
   }
 
@@ -799,7 +795,7 @@ export class StepTraceSession {
   private async evict(): Promise<void> {
     if (this.cache.store.delete === undefined) return;
     const deleted = await this.cache.store.delete(this.keyHash).then(() => true, () => false);
-    if (deleted) this.cache.staged.push({ kind: 'decided', outcome: 'evicted', keyHash: this.keyHash, stepIndex: this.options.stepIndex });
+    if (deleted) this.cache.staged.push({ kind: 'decided', outcome: 'evicted', keyHash: this.keyHash, step: this.options.step });
   }
 
   private countAfterEndMismatch(): void {
@@ -852,7 +848,8 @@ function stopDetail(outcome: ReplayOutcome, reason: HandOffReason, trace: Action
     const where = trace.endPath === undefined ? '' : ` on ${trace.endPath}`;
     if (failure === 'already-showing') return `every recorded action ran, but the recorded outcome already showed${where} before the replay acted there, so nothing proves the replay produced it`;
     const expected = (trace.endAnchors ?? []).slice(0, 2).map(describeAnchor);
-    const what = failure !== undefined ? mismatchParts(failure) : expected.length > 0 ? `expected ${expected.join(', ')}` : '';
+    const expectedText = expected.length > 0 ? `expected ${expected.join(', ')}` : '';
+    const what = failure === undefined ? expectedText : mismatchParts(failure);
     return `every recorded action ran, but the recorded end state did not show${where}${what === '' ? '' : `: ${what}`}`;
   }
   const at = outcome.stoppedAt;

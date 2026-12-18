@@ -9,13 +9,13 @@
 
 import path from 'node:path';
 import picocolors from 'picocolors';
-import type { SkipInfo } from '@e2e-dev/core/lib/run/records';
+import type { SkipInfo } from '../run/records.ts';
 import type { SerializedError } from '@e2e-dev/core/lib/internal/errors';
 import { resultId } from '@e2e-dev/core/lib/internal/ids';
 import { packageVersion } from '@e2e-dev/core/lib/internal/package-version';
 import type { RunEventFact, RunEventOf, RunEventResult, SetupStep } from '../run/events.ts';
 import type { AppLogRecord, StepRecord } from '@e2e-dev/core/lib/run/steps';
-import { cleanupErrorsOf, expectedFailureOf, failureBeforeSkip, type ArtifactRecord, type AttemptRecord, type AttemptStatus, type FailureEvidence, type ResultStatus, type SerialGroupRecord } from '@e2e-dev/core/lib/run/records';
+import { cleanupErrorsOf, expectedFailureOf, failureBeforeSkip, type ArtifactRecord, type AttemptRecord, type AttemptStatus, type FailureEvidence, type ResultStatus, type SerialGroupRecord } from '../run/records.ts';
 import type { Reporter, ReporterSummary } from '../run-types.ts';
 import { builtin } from './builtin-id.ts';
 import { projectSource } from './build.ts';
@@ -253,7 +253,8 @@ function serialMemberDetails(group: SerialGroupRecord, testId: string, passed: b
     screenshots: runs.flatMap((run) => requestedScreenshots(run.member?.steps ?? [], run.attempt.artifacts)),
     ...failureOf(own === undefined ? undefined : { failure: own.failure, artifacts: last?.attempt.artifacts ?? [] }),
     appLog: appLogSummary(own?.appLog ?? []),
-    cleanupErrors: cleanupErrorsOf(group.attempts),
+    // The member's own and the shared session's, never another member's.
+    cleanupErrors: cleanupErrorsOf(runs.map(({ attempt, member }) => ({ cleanup: attempt.cleanup, secondaryErrors: [...(member?.secondaryErrors ?? []), ...attempt.secondaryErrors] }))),
     skipReason: neverRan ? undefined : own.skip?.reason,
     replays: replayNotices(steps, configured),
   };
@@ -689,7 +690,7 @@ export class ListReporter {
   }
 
   /**
-   * The tests are settled once collection and every target's `prepare` are
+   * The tests are settled once collection and every target's `provision` are
    * done, so its arrival is when the run starts executing and the clock
    * starts: a browser downloaded moments earlier is not on it.
    */
@@ -705,7 +706,7 @@ export class ListReporter {
   }
 
   /**
-   * The setup stretch before any test: collection, each target's `prepare`,
+   * The setup stretch before any test: collection, each target's `provision`,
    * then the services and app commands. Without this the window showed only
    * zero counters while a database booted or a browser downloaded. The step
    * in flight ticks in the live window; a finished process prints once with
@@ -745,16 +746,14 @@ export class ListReporter {
    */
   private runInterrupted(event: RunEventOf<'run-interrupted'>): void {
     this.interrupted = true;
-    const during = this.inFlight === undefined ? undefined : `${this.inFlight.verb} ${this.inFlight.subject}`;
-    this.print(
-      this.pc.yellow(
-        event.mode === 'forced'
-          ? 'interrupted again: tearing every worker down now'
-          : during === undefined
-            ? 'interrupted: stopping the running test and tearing down (interrupt again to force)'
-            : `interrupted while ${during}: tearing down (interrupt again to force)`,
-      ),
-    );
+    if (event.mode === 'forced') {
+      this.print(this.pc.yellow('interrupted again: tearing every worker down now'));
+      return;
+    }
+    const message = this.inFlight === undefined
+      ? 'interrupted: stopping the running test and tearing down (interrupt again to force)'
+      : `interrupted while ${this.inFlight.verb} ${this.inFlight.subject}: tearing down (interrupt again to force)`;
+    this.print(this.pc.yellow(message));
   }
 
   /**
@@ -1006,14 +1005,12 @@ export class ListReporter {
     const { pc } = this;
     const counts = tally(group.lines);
     const outcome = fileOutcome(counts);
-    const symbol =
-      outcome === 'failed'
-        ? pc.red(F_POINTER)
-        : outcome === 'interrupted'
-          ? pc.yellow(F_POINTER)
-          : outcome === 'skipped'
-            ? pc.dim(pc.gray(F_DOWN))
-            : pc.green(F_CHECK);
+    const symbol = {
+      failed: pc.red(F_POINTER),
+      interrupted: pc.yellow(F_POINTER),
+      skipped: pc.dim(pc.gray(F_DOWN)),
+      passed: pc.green(F_CHECK),
+    }[outcome];
     const state = [
       pc.dim(`${counts.total} test${counts.total === 1 ? '' : 's'}`),
       counts.failed > 0 ? pc.red(`${counts.failed} failed`) : undefined,

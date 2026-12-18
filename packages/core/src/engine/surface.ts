@@ -13,18 +13,17 @@ import type {
   LocatorAction,
   LocatorActionKind,
   LocatorExpression,
-  Momentum,
   NodeRef,
   PointerAction,
   PointerActionKind,
-  ScrollDirection,
   SemanticNode,
+  SwipeAction,
   ViewportIntersection,
   ViewportPoint,
   ViewportSize,
 } from './contract.ts';
-import type { EngineExtension, EngineObserveOptions, EngineScreen, EngineScreenshotOptions, EngineSnapshot, EngineStepFactory, EngineStorageData } from './index.ts';
-import type { ScreenScope } from '../types.ts';
+import type { EngineExtension, EngineObserveOptions, EngineScreen, EngineScreenList, EngineScreenshotOptions, EngineSnapshot, EngineStepFactory, EngineStorageData } from './index.ts';
+import type { LogLevel, LogLocation, ScreenScope } from '../types.ts';
 
 export type * from './contract.ts';
 export { EngineError } from './contract.ts';
@@ -48,14 +47,37 @@ export function diagnosticCall(operation: EngineCall): SessionCall {
 /** Where an app log entry came from. */
 export type AppLogSource = 'console' | 'error' | 'network' | 'system';
 
-/** One line of what the app did during an attempt, as the trace keeps it. */
+/**
+ * One line of what the app did during an attempt, as the trace keeps it,
+ * and, for a `console` or `error` one, as `app.logs` and `app.errors` read it.
+ */
 export interface AppLogEntry {
   /** Where it came from: the app's `console`, an `error` nothing caught, the `network`, or the `system` the app runs on. */
   readonly source: AppLogSource;
-  readonly level: 'error' | 'warning' | 'info';
+  /** `debug` reaches `app.logs` only: the trace page leaves it out. */
+  readonly level: LogLevel;
   /** One line, such as `GET /api/todos 500` or `TypeError: x is undefined`; the trace clips it. */
   readonly text: string;
+  /** See `EngineLogOrigin.screenId`. */
+  readonly screenId?: string;
+  /** See `EngineLogOrigin.firstScreen`. */
+  readonly firstScreen?: boolean;
+  /** Where in the app's code a `console` entry came from. */
+  readonly location?: LogLocation;
+  /** The parts of an `error` entry, which `app.errors` returns. */
+  readonly error?: { readonly name: string; readonly message: string; readonly stack: string };
+  /** See `EngineLogOrigin.traceOnly`. */
+  readonly traceOnly?: boolean;
+  /**
+   * The fields the session's app log route cut at their limit. The app's
+   * text can end in what looks like a cut marker, so only this says a
+   * field was cut.
+   */
+  readonly cut?: readonly AppLogField[];
 }
+
+/** A text field of an app log entry that can be cut at its limit. */
+export type AppLogField = 'text' | 'url' | 'name' | 'message' | 'stack';
 
 /** A video segment as the session hands it on: a file under the attempt's artifact directory, by relative path, or a link. */
 export type SessionVideoSegment =
@@ -206,11 +228,14 @@ export interface SessionWindows {
   readonly addressable: boolean;
   /** Whether the engine opens a blank screen on request (`EngineScreens.open`). */
   readonly opens: boolean;
-  /** The open screens, the first one (`EngineScreen.first`) at the front, the rest in the engine's order. */
-  list(operation: SessionCall): Promise<readonly EngineScreen[]>;
+  /** The open screens, the first one (`primaryId`) at the front, the rest in the engine's order. */
+  list(operation: SessionCall): Promise<EngineScreenList>;
   focus(id: string, operation: EngineCall): Promise<void>;
   close(id: string, operation: EngineCall): Promise<void>;
   open(operation: EngineCall): Promise<EngineScreen>;
+  readonly hasUrl: boolean;
+  url(operation: SessionCall): Promise<string>;
+  title(operation: SessionCall): Promise<string>;
 }
 
 export interface SessionArtifacts {
@@ -232,7 +257,7 @@ export interface SessionArtifacts {
 }
 
 /**
- * Where the engine's app log goes. The engine reports from `open` on,
+ * Where the engine's app log goes. The engine reports from `launch` on,
  * before any step records; what arrives before a sink is set waits, up
  * to a bound, and a serial group's members each point it at their own steps.
  */
@@ -241,8 +266,13 @@ export interface AppLogRoute {
   push(entry: AppLogEntry): void;
   /** Takes one line saying where the app went (a `navigation` event); a blank one is dropped. */
   navigated(line: string): void;
-  /** Sends everything from now on, and everything still waiting, to `sink`; undefined holds it again. */
-  route(sink: ((event: AppEvent, at: string) => void) | undefined): void;
+  /**
+   * Sends everything from now on, and everything still waiting, to `sink`;
+   * undefined holds it again. With `traceOnly`, each log entry held from
+   * now on is the trace's alone, as what a serial group's session logs
+   * between members is.
+   */
+  route(sink: ((event: AppEvent, at: string) => void) | undefined, options?: { readonly traceOnly?: boolean }): void;
 }
 
 /** One file the app downloaded, as the engine reported it. */
@@ -308,6 +338,11 @@ export interface TargetSession {
   readonly pointerActions: ReadonlySet<PointerActionKind>;
   /** Whether the engine declared `actions.modifiers`, so the tap actions may carry `modifiers`. */
   readonly tapModifiers: boolean;
+  /** Whether the handle declared `logs`, so `app.logs` and `screen.logs` read what it reports. */
+  readonly reportsLogs: boolean;
+  /** Whether the handle declared `errors`, so `app.errors` and `screen.errors` read what it reports. */
+  readonly reportsErrors: boolean;
+  readonly domClasses: boolean;
   /** Whether the engine implements `measureViewportIntersection`, so `toBeInViewport` can refuse before it waits for a match. */
   readonly measuresViewport: boolean;
   /** Captures one atomic agent observation; the harness redacts it downstream. */
@@ -322,12 +357,7 @@ export interface TargetSession {
    * Performs a viewport-level swipe: `perform(root, swipe)` on the observation
    * root, observing first when no observation has named it yet.
    */
-  swipe(
-    direction: ScrollDirection,
-    momentum: Momentum | undefined,
-    operation: EngineCall,
-    continuation?: boolean,
-  ): Promise<void>;
+  swipe(action: SwipeAction, operation: EngineCall): Promise<void>;
   /**
    * The observation root's ref, which a screen-wide action such as
    * `scrollTo` is performed on; observes first when no observation has
@@ -361,11 +391,16 @@ export interface TargetSession {
    */
   throwPending(): void;
   /**
+   * Runs one assertion body so a background `error` event reported while it
+   * waits aborts its call and fails the assertion instead of letting a match pass.
+   */
+  verify<R>(operation: EngineCall, run: (operation: EngineCall) => Promise<R>): Promise<R>;
+  /**
    * Waits for the engine's background handlers (`EngineSessionHandle.flush`), then
    * rethrows the first failure the engine reported as an `error` event that
    * no step or settle threw yet.
    */
-  settle(operation: EngineCall): Promise<void>;
+  settle(operation: EngineCall, options?: { readonly refreshFacts: boolean }): Promise<void>;
   /** Disposes the handle within the operation's budget. Idempotent. */
   close(operation: EngineCall): Promise<void>;
   /**

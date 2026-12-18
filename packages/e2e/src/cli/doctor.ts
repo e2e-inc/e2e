@@ -16,9 +16,9 @@ import { AgentError, isAgentError } from '@e2e-dev/core/lib/agent/error';
 import { engineApp } from '@e2e-dev/core/lib/config/app';
 import { modelLabel, type ResolvedAgentConfig, type ResolvedModel } from '@e2e-dev/core/lib/config/agent';
 import { discoverConfig, loadConfigModule, missingConfigError } from '../config/load.ts';
-import { type ResolvedConfig } from '@e2e-dev/core/lib/config/resolve';
+import { type ResolvedConfig } from '../config/project.ts';
 import { resolveConfig } from '../config/resolve-run.ts';
-import type { ResolvedTarget } from '@e2e-dev/core/lib/config/targets';
+import type { ResolvedTarget } from '../config/targets.ts';
 import { selectTargets } from '../collect/select.ts';
 import type { EngineDoctorCheck } from '@e2e-dev/core/lib/engine/index';
 import { classifyError, InfrastructureError } from '@e2e-dev/core/lib/internal/errors';
@@ -435,7 +435,8 @@ export function formatDoctorReport(report: DoctorReport): string {
 }
 
 function describe(check: DoctorCheck): string {
-  const scope = check.target !== undefined ? `[${check.target}] ` : check.agent !== undefined ? `[${check.agent}] ` : '';
+  const name = check.target ?? check.agent;
+  const scope = name === undefined ? '' : `[${name}] `;
   const parts: string[] = [];
   if (check.path !== undefined) parts.push(check.path);
   if (check.targets !== undefined) parts.push(`targets: ${check.targets.map((target) => `${target.name} (${target.engine})`).join(', ')}`);

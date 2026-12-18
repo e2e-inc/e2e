@@ -57,15 +57,6 @@ const STEP_KEYS: readonly (PausedKey & { readonly needs: 'viewer' | 'steps' | un
   { key: 'q', does: 'quit', needs: undefined },
 ];
 
-/** What `e2e run --step <action>` asks a stepped run without a terminal to do (`step-control.ts`). */
-export const STEP_ACTIONS = ['next', 'rest', 'stop'] as const;
-export type StepAction = (typeof STEP_ACTIONS)[number];
-
-/** Whether `e2e run --step <value>` drives a stepped run rather than naming a file. */
-export function isStepAction(value: string | undefined): value is StepAction {
-  return (STEP_ACTIONS as readonly (string | undefined)[]).includes(value);
-}
-
 /** How long a prompt ignores keys after it appears: a key pressed for the step before must not run this one. */
 const KEY_GUARD_MS = 150;
 
@@ -264,7 +255,8 @@ export class StepGate {
 
 /** The keys a prompt lists: Enter, then `h` and `q`, or every key once `h` asked for them. */
 export function stepPromptKeys(prompt: { pause: boolean; steps: number; help: boolean; holdSteps: boolean; viewer: boolean }): PausedKey[] {
-  const enter = { key: 'enter', does: prompt.pause ? 'resume' : prompt.steps === 1 ? 'run this step' : `run these ${prompt.steps} steps` };
+  const run = prompt.steps === 1 ? 'run this step' : `run these ${prompt.steps} steps`;
+  const enter = { key: 'enter', does: prompt.pause ? 'resume' : run };
   if (!prompt.help) return [enter, { key: 'h', does: 'show help' }, { key: 'q', does: 'quit' }];
   const offered = STEP_KEYS.filter(({ needs }) => needs === undefined || (needs === 'viewer' ? prompt.viewer : prompt.holdSteps));
   return [enter, ...offered.map(({ key, does }) => ({ key, does }))];

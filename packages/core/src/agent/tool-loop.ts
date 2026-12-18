@@ -341,19 +341,23 @@ class LoopRun {
           ...params,
           // The tools go out with every request, like the instructions, and their descriptions are read through the same redactor.
           ...(params.tools === undefined ? {} : { tools: maskToolDescriptions(params.tools, (text) => redactStepText(context, text)) }),
-          prompt: params.prompt.map(message => message.role === 'assistant' ? redactAssistantText(message, executorRedactors.get(context)) : message.role !== 'tool' ? message : {
-            ...message,
-            content: message.content.map(part => {
-              if (part.type !== 'tool-result') return part;
-              const output = part.output;
-              // Run JSON serialization before redaction: dictionaries, class
-              // instances and toJSON hooks must expose the text a provider sees.
-              const serialized = output.type === 'json' || output.type === 'error-json'
-                // oxlint-disable-next-line e2e/no-unchecked-json -- round-trips this process's own JSON.stringify of an SDK JSON payload to honor toJSON before redacting
-                ? { ...output, value: JSON.parse(JSON.stringify(output.value)) as typeof output.value }
-                : output;
-              return { ...part, output: redactToolResult(context, serialized) };
-            }),
+          prompt: params.prompt.map((message) => {
+            if (message.role === 'assistant') return redactAssistantText(message, executorRedactors.get(context));
+            if (message.role !== 'tool') return message;
+            return {
+              ...message,
+              content: message.content.map(part => {
+                if (part.type !== 'tool-result') return part;
+                const output = part.output;
+                // Run JSON serialization before redaction: dictionaries, class
+                // instances and toJSON hooks must expose the text a provider sees.
+                const serialized = output.type === 'json' || output.type === 'error-json'
+                  // oxlint-disable-next-line e2e/no-unchecked-json -- round-trips this process's own JSON.stringify of an SDK JSON payload to honor toJSON before redacting
+                  ? { ...output, value: JSON.parse(JSON.stringify(output.value)) as typeof output.value }
+                  : output;
+                return { ...part, output: redactToolResult(context, serialized) };
+              }),
+            };
           }),
         }),
       },
@@ -423,6 +427,7 @@ class LoopRun {
           continue;
         }
         const freed = this.freeToolChoiceRetry(cause, tracker);
+        if (freed === 'out-of-turns') break;
         if (freed !== undefined) {
           prompt = freed;
           continue;
@@ -655,24 +660,28 @@ class LoopRun {
    * for it, which happens when the provider downgraded the choice to `auto`
    * and the model answered in prose. Either way the refusal is remembered:
    * for the whole model when its message names the model, else for these
-   * `providerOptions`, so later steps that match start in that mode.
+   * `providerOptions`, so later steps that match start in that mode. Out of
+   * turns, the step ends as `STEP_NO_CONCLUSION`, like any step that never concluded.
    */
-  private freeToolChoiceRetry(cause: unknown, tracker: ModelCallTracker): ModelMessage[] | undefined {
+  private freeToolChoiceRetry(cause: unknown, tracker: ModelCallTracker): ModelMessage[] | 'out-of-turns' | undefined {
     if (this.toolChoice === 'auto' || this.lastRequest === undefined) return undefined;
     if (this.context.signal.aborted || this.hardStop !== undefined) return undefined;
     let refusal: ForcedToolChoiceRefusal;
+    let retry: string;
     if (isForcedToolCallSkipped(cause)) {
       this.recordThrownTurn(tracker, [], skippedReplyText(cause.content));
-      this.note(`turn ${String(this.turnsUsed)} answered without the forced tool call: retrying with auto`);
+      retry = `turn ${String(this.turnsUsed)} answered without the forced tool call: retrying with auto`;
       refusal = 'options';
     } else {
       const rejected = forcedToolChoiceRefusal(cause);
       if (rejected === undefined) return undefined;
-      this.note(`the model rejected a forced tool choice before turn ${String(this.turnsUsed + 1)}: retrying with auto`);
+      retry = `the model rejected a forced tool choice before turn ${String(this.turnsUsed + 1)}: retrying with auto`;
       refusal = rejected;
     }
     this.toolChoice = 'auto';
     rememberAutoToolChoice(this.model, this.options.providerOptions ?? this.context.providerOptions, refusal);
+    if (this.turnsUsed >= this.maxTurns) return 'out-of-turns';
+    this.note(retry);
     this.turnOffset = this.turnsUsed;
     return this.lastRequest;
   }
@@ -1080,8 +1089,8 @@ async function* relayOutputs(
  * shape and says nothing either way.
  */
 function callProblem(name: string, output: unknown): string | undefined {
-  const text = typeof output === 'string' ? output : isScreenOutput(output) ? output.text : undefined;
-  if (text === undefined) return undefined;
+  const text = isScreenOutput(output) ? output.text : output;
+  if (typeof text !== 'string') return undefined;
   if (isFailedResult(name, text)) return 'failed';
   if (reportsNoEffect(text)) return NO_EFFECT;
   return undefined;

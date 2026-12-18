@@ -8,11 +8,11 @@
  * `dist` next to a runner on `src`, or a nested install).
  */
 
-import { currentAttempt, type PublishedAttempt } from '@e2e-dev/core/lib/expect/attempt';
+import { currentAttempt, type PublishedAttempt } from '../expect/attempt.ts';
 import type { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import type { StepRecorder } from '@e2e-dev/core/lib/run/steps';
 import { CollectionError, TestError } from '@e2e-dev/core/lib/internal/errors';
-import type { SelfSkipCause } from '@e2e-dev/core/lib/run/records';
+import type { SelfSkipCause } from '../run/records.ts';
 
 const runtimeSkipBrand: unique symbol = Symbol.for('e2e.runtimeSkip.v1');
 
@@ -85,7 +85,7 @@ export function parseModifierCall(first: unknown, second: unknown): ModifierCall
   return {
     kind: 'runtime',
     condition: typeof first === 'boolean' ? first : true,
-    reason: typeof first === 'string' ? first : typeof second === 'string' ? second : undefined,
+    reason: [first, second].find((value) => typeof value === 'string'),
   };
 }
 

@@ -92,7 +92,8 @@ let env: NodeJS.ProcessEnv;
 function runBun(args: readonly string[], extra: NodeJS.ProcessEnv = {}): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     execFile(path.join(bin, 'bun'), [...args], { cwd: dir, env: { ...env, ...extra }, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
-      const code = error === null ? 0 : typeof error.code === 'number' ? error.code : 1;
+      const failureCode = typeof error?.code === 'number' ? error.code : 1;
+      const code = error === null ? 0 : failureCode;
       resolve({ code, stdout: stripVTControlCharacters(stdout), stderr: stripVTControlCharacters(stderr) });
     });
   });
@@ -349,7 +350,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'default',
-    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }),
+    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }),
   }],
 });
 `,
@@ -380,7 +381,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'default',
-    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }),
+    engine: defineEngine({ name: 'default', version: '1.0.0', platform: 'test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }),
   }],
 });
 `,
@@ -390,7 +391,7 @@ import { defineEngine } from 'e2e/engine';
 export default defineConfig({
   targets: [{
     name: 'other',
-    engine: defineEngine({ name: 'other', version: '1.0.0', platform: 'other-test', start: async () => ({ open: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }),
+    engine: defineEngine({ name: 'other', version: '1.0.0', platform: 'other-test', start: async () => ({ launch: async () => ({ dispose: async () => undefined }), dispose: async () => undefined }) }),
   }],
 });
 `,

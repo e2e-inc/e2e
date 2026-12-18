@@ -12,9 +12,9 @@ import { stepTimeout } from '../internal/time.ts';
 import { containsSensitiveUrl, hasResidualSensitiveUrl, navigationLabel, printableUrl, redactUrlsInText } from '../internal/urls.ts';
 import type { LocatorEngine } from '../locator/engine.ts';
 import type { ResolvedTarget } from '../config/resolve.ts';
-import type { ActionOptions, App, AppScreenshotOptions, CommandConfig, RecordedVideo, RecordingOptions } from '../types.ts';
+import type { ActionOptions, App, ScreenScreenshotOptions, RecordedVideo, RecordingOptions } from '../types.ts';
 import { captureAppScreenshot, describeAppScreenshot, parseAppScreenshotCall } from './app-screenshot.ts';
-import type { AttemptEnvironment } from './fixtures.ts';
+import type { ClientEnvironment } from './client.ts';
 import { sessionRecordings } from './recordings.ts';
 import { adoptSecrets, sessionLedger } from './secrecy.ts';
 import { rememberStorage, restorableStorage } from './storage-blob.ts';
@@ -28,7 +28,7 @@ export interface AppLifecycle extends App {
   /** Closes the app when it runs and clears persisted storage; the app stays closed. */
   clear(): Promise<void>;
   back(options?: ActionOptions): Promise<void>;
-  screenshot(labelOrOptions?: string | AppScreenshotOptions, options?: AppScreenshotOptions): Promise<string>;
+  screenshot(labelOrOptions?: string | ScreenScreenshotOptions, options?: ScreenScreenshotOptions): Promise<string>;
   startRecording(options?: RecordingOptions): Promise<void>;
   stopRecording(): Promise<readonly [RecordedVideo, ...RecordedVideo[]]>;
   /** Reads the persisted storage as one opaque blob. */
@@ -37,28 +37,10 @@ export interface AppLifecycle extends App {
   writeStorage(storage: unknown): Promise<void>;
 }
 
-/**
- * Adds a recovery hint to an engine's `APP_UNREACHABLE` failure using the
- * target's command configuration. A `reuseExisting` command may have attached
- * to a process the runner did not start, whose output `app.command.log` never
- * holds, so its hint does not promise that output.
- */
-function unreachableApp(cause: unknown, url: string, command: CommandConfig | undefined): InfrastructureError | undefined {
-  const engineUnreachable = asEngineError(cause);
-  const reason =
-    isE2EError(cause) && cause.code === 'APP_UNREACHABLE'
-      ? cause.message
-      : engineUnreachable?.code === 'APP_UNREACHABLE'
-        ? engineUnreachable.message
-        : undefined;
-  if (reason === undefined) return undefined;
-  const hint =
-    command === undefined
-      ? "start the app there, point the target's app.url at where it runs, or give the target an app.command so the runner starts it"
-      : command.reuseExisting === true
-        ? "check that the process serving the target's app.url still runs. With reuseExisting the runner may use a process it did not start, and app.command.log captures only a command the runner started"
-        : "check the target's app.command output and app.url. Set app.command.log if output is not captured";
-  const trimmed = reason.trim();
+function unreachableApp(cause: unknown, url: string, hint = 'check that the app is running at this URL'): InfrastructureError | undefined {
+  const error = isE2EError(cause) && cause.code === 'APP_UNREACHABLE' ? cause : asEngineError(cause);
+  if (error?.code !== 'APP_UNREACHABLE') return undefined;
+  const trimmed = error.message.trim();
   // Only echo a bare network error token (never free-form messages or relative paths that could carry query tokens).
   const detail = /^[A-Za-z0-9_.-]{1,64}$/.test(trimmed) ? trimmed : '';
   return new InfrastructureError(
@@ -100,34 +82,36 @@ function causeHasSensitiveUrl(cause: unknown, seen = new WeakSet<object>()): boo
   return false;
 }
 
+/** A setup error may include the raw input or only its query or fragment. */
+function echoesNavigation(message: string, input: string): boolean {
+  if (message.includes(input)) return true;
+  return ['?', '#'].some((delimiter) => {
+    const start = input.indexOf(delimiter);
+    return start !== -1 && message.includes(input.slice(start));
+  });
+}
+
+const SETUP_DIAGNOSTICS = new Set(['APP_URL_REQUIRED', 'TEST_SETUP_FAILED', 'POLICY_DENIED', 'INVALID_ARGUMENT']);
+
 /** Preserve the error category and scrubbed diagnostic without carrying a credential-bearing driver stack or nested cause into the report. */
 function failedOpen(target: Pick<ResolvedTarget, 'app'>, url: string, cause: unknown): unknown {
   const { base } = target.app;
   const resolved = URL.parse(url, base?.href);
   if (resolved !== null && ['http:', 'https:'].includes(resolved.protocol)) {
-    const unreachable = unreachableApp(cause, printableUrl(resolved.href), target.app.command);
+    const unreachable = unreachableApp(cause, printableUrl(resolved.href), target.app.unreachableHint);
     if (unreachable !== undefined) return unreachable;
   }
   const label = navigationLabel(url, labelBaseOf(target.app));
   const trimmed = url.trim();
   const resolvedSensitive =
     resolved !== null && (resolved.username !== '' || resolved.password !== '' || resolved.search !== '' || resolved.hash !== '');
-  if (label === trimmed && !resolvedSensitive && !causeHasSensitiveUrl(cause)) return cause;
-  // Keep URL-free configuration/setup diagnostics (e.g. APP_URL_REQUIRED, TEST_SETUP_FAILED) when they never echo the raw input.
-  if (
-    isE2EError(cause) &&
-    (cause.code === 'APP_URL_REQUIRED' || cause.code === 'TEST_SETUP_FAILED' || cause.code === 'POLICY_DENIED' || cause.code === 'INVALID_ARGUMENT') &&
-    !cause.message.includes(trimmed) &&
-    !causeHasSensitiveUrl(cause) &&
-    (trimmed.indexOf('?') === -1 || !cause.message.includes(trimmed.slice(trimmed.indexOf('?')))) &&
-    (trimmed.indexOf('#') === -1 || !cause.message.includes(trimmed.slice(trimmed.indexOf('#'))))
-  ) {
-    return cause;
-  }
+  const sensitiveInput = label !== trimmed || resolvedSensitive;
+  const setupDiagnostic = isE2EError(cause) && SETUP_DIAGNOSTICS.has(cause.code) && !echoesNavigation(cause.message, trimmed);
+  if ((!sensitiveInput || setupDiagnostic) && !causeHasSensitiveUrl(cause)) return cause;
   const { category, code, retryable } = classifyError(cause);
   const fallback = label === '' ? 'navigation failed' : `navigation to ${label} failed`;
   // When the caller's own input or base URL carried sensitive parts, never echo driver text (prevents partial-match leaks on malformed/spaced inputs).
-  if (label !== trimmed || resolvedSensitive) return new E2EError(category, code, fallback, { retryable });
+  if (sensitiveInput) return new E2EError(category, code, fallback, { retryable });
   // For clean inputs whose driver error quoted a sensitive redirect URL, keep the scrubbed diagnostic if no residual query/fragment/userinfo remains; otherwise fail closed.
   const scrubbed = redactUrlsInText(errorMessage(cause));
   const safe = scrubbed.trim() === '' || hasResidualSensitiveUrl(scrubbed) ? fallback : scrubbed;
@@ -135,7 +119,7 @@ function failedOpen(target: Pick<ResolvedTarget, 'app'>, url: string, cause: unk
 }
 
 /** What the app lifecycle of a session is built from. */
-export type LifecycleEnvironment = Pick<AttemptEnvironment, 'config' | 'steps' | 'target' | 'session' | 'artifacts'>;
+export type LifecycleEnvironment = Pick<ClientEnvironment, 'config' | 'steps' | 'target' | 'session' | 'artifacts'>;
 
 /** Builds the app lifecycle of `environment`'s session over the screen `engine` names. */
 export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorEngine): AppLifecycle {
@@ -158,6 +142,8 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
     return { capture: captureState, restore: restoreState };
   };
 
+  const { logs, errors } = steps.appLogs.streams({ owner: 'app', steps, session: environment.session });
+
   return {
     async openInitial() {
       const { base } = target.app;
@@ -167,13 +153,9 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
           return true;
         } catch (cause) {
           // An engine with no configured app.url and no pinned app has nothing to open yet (APP_URL_REQUIRED on browsers, UNSUPPORTED_CAPABILITY on unpinned devices).
-          if (
-            base === undefined &&
-            isE2EError(cause) &&
-            (cause.code === 'APP_URL_REQUIRED' || (target.app.appIdentity === undefined && cause.code === 'UNSUPPORTED_CAPABILITY'))
-          ) {
-            return false;
-          }
+          if (base !== undefined || !isE2EError(cause)) throw cause;
+          if (cause.code === 'APP_URL_REQUIRED') return false;
+          if (target.app.appIdentity === undefined && cause.code === 'UNSUPPORTED_CAPABILITY') return false;
           throw cause;
         }
       }
@@ -285,6 +267,8 @@ export function appLifecycle(environment: LifecycleEnvironment, engine: LocatorE
         adoptSecrets(sessionLedger(environment.session, config.allSecrets), secrets);
         await restore({ data }, engine.operation(lifecycleMs()));
       }),
+    logs,
+    errors,
   };
 }
 
@@ -298,7 +282,7 @@ export async function openInitialApp(app: App): Promise<boolean> {
 
 /** Bind the handle's lifecycle and copy the engine's additional app members. */
 export function createApp(lifecycle: AppLifecycle, members: object | undefined): App {
-  const app: App = { open: lifecycle.open, close: lifecycle.close };
+  const app: App = { open: lifecycle.open, close: lifecycle.close, logs: lifecycle.logs, errors: lifecycle.errors };
   if (members !== undefined) addMembers(app, members, 'app');
   lifecycles.set(app, lifecycle);
   return app;

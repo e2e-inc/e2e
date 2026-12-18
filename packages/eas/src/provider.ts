@@ -14,6 +14,11 @@ import { appConfigProjectId } from './project.ts';
  */
 const DEFAULT_MAX_IDLE_TIME_MINUTES = 10;
 
+/** A provider may reject with an Error or a plain message. */
+function messageOf(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
 /** How often a starting session is polled; a simulator takes about three minutes to queue, boot, and install a build. */
 const POLL_INTERVAL_MS = 5_000;
 
@@ -47,6 +52,7 @@ const OPTION_KEYS: readonly string[] = Object.keys({
   buildId: true,
   applicationArchiveUrl: true,
   device: true,
+  systemImage: true,
   maxIdleTimeMinutes: true,
   maxDurationMinutes: true,
   agentDeviceVersion: true,
@@ -75,6 +81,12 @@ export interface ExpoSimulatorsOptions {
   readonly applicationArchiveUrl?: string | undefined;
   /** Simulator to start: an iOS device name or UDID (`iPhone 17 Pro`), or an Android AVD hardware profile (`pixel_9`). Absent, Expo picks. */
   readonly device?: string | undefined;
+  /**
+   * Android system image package the emulator boots, as `sdkmanager` names it
+   * (`system-images;android-36;google_apis;x86_64`). Android only: a lease for
+   * an iOS target fails. Absent, Expo picks.
+   */
+  readonly systemImage?: string | undefined;
   /**
    * Minutes without an agent-device command after which Expo stops the
    * session. Must be a non-negative integer; zero omits the idle limit.
@@ -113,6 +125,10 @@ export function expoSimulators(options: ExpoSimulatorsOptions = {}): DeviceProvi
       throw new ConfigurationError('INVALID_CONFIG', `expoSimulators: \`${key}\` must be a non-negative integer`);
     }
   }
+  if (options.systemImage !== undefined && (typeof options.systemImage !== 'string' || options.systemImage.trim() === '')) {
+    throw new ConfigurationError('INVALID_CONFIG', 'expoSimulators: `systemImage` must be a non-empty string');
+  }
+  const systemImage = options.systemImage?.trim();
   const { projectId, buildId, applicationArchiveUrl, device, maxDurationMinutes, agentDeviceVersion, tags = [] } = options;
   if (buildId !== undefined && applicationArchiveUrl !== undefined) {
     throw new ConfigurationError('INVALID_CONFIG', 'expoSimulators: pass `buildId` or `applicationArchiveUrl`, not both');
@@ -134,24 +150,20 @@ export function expoSimulators(options: ExpoSimulatorsOptions = {}): DeviceProvi
     }
     return resolved;
   };
-  const clients = new Map<string, EasSessions>();
   /** The client each lease was created with, so `release` stops it as the same account even if the eas-cli login changed during the run. */
   const leaseClients = new Map<string, EasSessions>();
   const clientFor = async (env: DeviceRequest['env']): Promise<EasSessions> => {
     const credentials = await expoCredentials(env);
     if (credentials === undefined) throw new Error(`${EXPO_TOKEN} is not set and eas-cli is not logged in; run \`eas login\` or set ${EXPO_TOKEN}`);
-    const key = 'accessToken' in credentials ? `token:${credentials.accessToken}` : `session:${credentials.sessionSecret}`;
-    let client = clients.get(key);
-    if (client === undefined) {
-      client = easSessions(credentials);
-      clients.set(key, client);
-    }
-    return client;
+    return easSessions(credentials);
   };
   return {
     name: 'expo-simulators',
     async acquire(request: DeviceRequest): Promise<DeviceLease> {
       request.signal.throwIfAborted();
+      if (systemImage !== undefined && request.platform !== 'android') {
+        throw new ConfigurationError('INVALID_CONFIG', `expoSimulators: \`systemImage\` applies to Android only; target "${request.targetName}" asks for ${request.platform}`);
+      }
       if (request.appPath !== undefined && (buildId !== undefined || applicationArchiveUrl !== undefined)) {
         throw new Error("Expo installs the app from `buildId` or `applicationArchiveUrl`; leave the target's `app.appPath` out");
       }
@@ -168,6 +180,7 @@ export function expoSimulators(options: ExpoSimulatorsOptions = {}): DeviceProvi
           buildId,
           applicationArchiveUrl,
           deviceIdentifier: device,
+          ...(systemImage === undefined ? {} : { systemImagePackage: systemImage }),
           maxIdleTimeMinutes,
           maxRunTimeMinutes: maxDurationMinutes,
           packageVersion: agentDeviceVersion ?? request.agentDeviceVersion,
@@ -183,9 +196,9 @@ export function expoSimulators(options: ExpoSimulatorsOptions = {}): DeviceProvi
         leaseClients.delete(created.id);
         const outcome = await client.stop(created.id, AbortSignal.timeout(10_000)).then(
           () => 'stopped it',
-          (stopCause: unknown) => `stopping it failed, so Expo stops it at its idle or duration limit (${stopCause instanceof Error ? stopCause.message : String(stopCause)})`,
+          (stopCause: unknown) => `stopping it failed, so Expo stops it at its idle or duration limit (${messageOf(stopCause)})`,
         );
-        const reason = request.signal.aborted ? 'cancelled' : cause instanceof Error ? cause.message : String(cause);
+        const reason = request.signal.aborted ? 'cancelled' : messageOf(cause);
         throw new Error(`simulator session ${created.id} ${what}: ${reason}; ${outcome}, ${created.url}`, { cause });
       };
       const session = await ready(client, created.id, request).catch((cause: unknown) => abandon('did not become ready', cause));
