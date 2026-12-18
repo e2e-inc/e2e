@@ -168,6 +168,7 @@ async function originStorage(origin: string, seed?: Origin): Promise<Origin | un
       if (tag.r) return new RegExp(tag.r.p, tag.r.f);
       if (tag.e) return Object.assign(new Error(tag.e.m), { name: tag.e.n, stack: tag.e.s });
       if (tag.ab) {
+        if (typeof tag.ab.b !== 'string') throw new Error('invalid array buffer bytes');
         const ab = buffer(tag.ab.b);
         if (tag.id !== undefined) refs.set(tag.id, ab);
         return ab;

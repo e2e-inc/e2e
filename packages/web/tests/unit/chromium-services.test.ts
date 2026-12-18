@@ -1065,6 +1065,8 @@ describe('direct Chromium services', () => {
       badRef: makeSnapshot({ ta: { k: 'ui8', buf: { ref: 999 }, o: 0, l: 2 } }),
       badRefWithInline: makeSnapshot({ ta: { k: 'ui8', buf: { ref: 999, ab: validBuf.ab }, o: 0, l: 2 } }),
       badBackingBase64: makeSnapshot({ ta: { k: 'ui8', buf: { ab: { b: '!' } } } }),
+      nullAbBytes: makeSnapshot({ ab: { b: null } }),
+      nullBackingAbBytes: makeSnapshot({ ta: { k: 'ui8', buf: { ab: { b: null } } } }),
       badAlign: makeSnapshot({ ta: { k: 'ui16', buf: { ab: { b: Buffer.from([1, 2, 3]).toString('base64') } }, o: 0, l: 3 } }),
       badBounds: makeSnapshot({ ta: { k: 'ui8', buf: validBuf, o: 2, l: 4 } }),
       nullOffsets: makeSnapshot({ ta: { k: 'ui8', buf: validBuf, o: null, l: null } }),
@@ -1079,7 +1081,8 @@ describe('direct Chromium services', () => {
     }
     const secretKind = makeSnapshot({ ta: { k: 'secret-kind-token', b: Buffer.from([1, 2]).toString('base64') } });
     const dvSnap = makeSnapshot({ ta: { k: 'dv', b: Buffer.from([1, 2]).toString('base64') } });
-    for (const snapshot of [secretKind, dvSnap]) {
+    const blobSnap = makeSnapshot({ id: 1, blob: { b: Buffer.from([1, 2]).toString('base64'), type: 'application/octet-stream' } });
+    for (const snapshot of [secretKind, dvSnap, blobSnap]) {
       const setStorageState = vi.fn();
       const err = await restoreStorage({ setStorageState } as never, snapshot).catch((caught: unknown) => caught);
       expect(err).toMatchObject({ code: 'SESSION_INVALID' });

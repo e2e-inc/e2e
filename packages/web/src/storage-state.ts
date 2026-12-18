@@ -143,7 +143,10 @@ function normalizeEncodedForPlaywright(root: unknown): unknown {
     }
     if (node.v === 'hole') return { v: 'undefined' };
     if (node.d === null) return { d: 'Invalid Date' };
-    if (isRecord(node.ab) && typeof node.ab.b === 'string') {
+    if (node.ab !== undefined) {
+      if (!isRecord(node.ab) || typeof node.ab.b !== 'string') {
+        throw new ConfigurationError('SESSION_INVALID', 'malformed IndexedDB binary payload');
+      }
       const bytes = decodeBase64(node.ab.b);
       if (typeof node.id === 'number') buffers.set(node.id, { b: node.ab.b, bytes });
       return { ab: { b: node.ab.b } };
@@ -194,6 +197,9 @@ function normalizeEncodedForPlaywright(root: unknown): unknown {
         ...node,
         m: node.m.map((entry) => (isRecord(entry) ? { ...entry, k: rewrite(entry.k), v: rewrite(entry.v) } : entry)),
       };
+    }
+    if (node.blob !== undefined) {
+      throw new ConfigurationError('SESSION_INVALID', 'IndexedDB Blob and File values cannot be restored into Firefox or WebKit');
     }
     return node;
   };
