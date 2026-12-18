@@ -746,8 +746,14 @@ describe('locator failure candidate counts', () => {
     expect(message).toContain('"Ajouter « Smooth Collie »", "Smooth Collie <secret:key>", "Smooth Collie ');
     expect(message).toContain('…');
     expect(message).not.toMatch(/password|private-token|details|owner|Border/);
-    const filtered = filterExpression(roleQuery('textbox', undefined, undefined), { hasText: 'Border Terirer' });
+    const textboxes = roleQuery('textbox', undefined, undefined);
+    const filtered = filterExpression(textboxes, { hasText: 'Border Terirer' });
     await expect(engine.read(filtered)).rejects.toThrow('"Border Terrier"');
+    const excluded = filterExpression(textboxes, { hasText: 'Border', hasNotText: 'Terrier' });
+    await expect(engine.read(excluded)).rejects.toMatchObject({
+      code: 'LOCATOR_NOT_FOUND',
+      message: expect.not.stringContaining('Border Terrier'),
+    });
   });
 
   it('lists how many candidates each filter step left, counted after the failure', async () => {

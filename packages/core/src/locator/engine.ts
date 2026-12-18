@@ -437,8 +437,12 @@ export class LocatorEngine {
         if (prefix === base) baseMissing = nodes.length === 0;
         lines.push(`${describeExpression(prefix)}: ${nodes.length}`);
         const droppedAll = previous.length > 0 && nodes.length === 0;
-        if (failure === 'missing' && droppedAll && prefix.kind === 'filter' && prefix.hasText?.kind === 'string') {
-          hint = this.nearMisses(previous, prefix.hasText.value);
+        if (failure === 'missing' && droppedAll && prefix.kind === 'filter') {
+          // A combined filter's count can't tell us which predicate rejected the candidates.
+          const { hasText, hasNotText, has, hasNot } = prefix;
+          if (hasText?.kind === 'string' && hasNotText === undefined && has === undefined && hasNot === undefined) {
+            hint = this.nearMisses(previous, hasText.value);
+          }
         }
         previous = nodes;
       }
