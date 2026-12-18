@@ -1,0 +1,16 @@
+{
+  "documents": [
+    [
+      {"role":"document","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{},"testId":null,"rect":"box","origin":null,"parent":-1},
+      {"role":"link","name":"Datenschutzerklärung","labels":null,"text":"Datenschutz­erklärung","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"href":"http://fixtures/privacy"},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"link","name":"Signin","labels":null,"text":"Sign​in","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"href":"http://fixtures/signin"},"testId":null,"rect":"box","origin":null,"parent":0},
+      {"role":"button","name":"","labels":null,"text":"","value":null,"selection":null,"inputPurpose":"none","states":{"checked":null,"disabled":false,"selected":null,"expanded":null,"pressed":null,"focused":false,"hidden":false,"secure":false,"readonly":null,"empty":null},"level":null,"attributes":{"aria-label":"​"},"testId":null,"rect":"box","origin":"box","parent":0}
+    ]
+  ],
+  "tree": [
+    {"depth":0,"role":"document","name":"","text":"","inputPurpose":"none","states":{},"attributes":{},"rect":"box"},
+    {"depth":1,"role":"link","name":"Datenschutzerklärung","text":"Datenschutz­erklärung","inputPurpose":"none","states":{},"attributes":{"href":"http://fixtures/privacy"},"rect":"box"},
+    {"depth":1,"role":"link","name":"Signin","text":"Sign​in","inputPurpose":"none","states":{},"attributes":{"href":"http://fixtures/signin"},"rect":"box"},
+    {"depth":1,"role":"button","name":"","text":"","inputPurpose":"none","states":{},"attributes":{"aria-label":"​"},"rect":"box","origin":"box"}
+  ]
+}
