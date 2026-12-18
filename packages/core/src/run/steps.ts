@@ -1121,9 +1121,9 @@ export class StepRecorder {
       record.status = failedStatus(error, cause);
       // A test catching a handle failure must see the same public code as the step report.
       // A cut is built here with a stack of its own, so it is copied even over a model failure that is already redacted.
-      const onward = this.redactThrown && (failure === undefined || cut !== undefined)
-        ? redactedCopy(cut ?? cause, this.redact ?? redactError)
-        : cut ?? failure ?? (asEngineError(cause) !== undefined ? error : cause);
+      const needsRedaction = this.redactThrown && (failure === undefined || cut !== undefined);
+      const safeFailure = needsRedaction ? redactedCopy(cut ?? cause, this.redact ?? redactError) : cut ?? failure;
+      const onward = safeFailure ?? (asEngineError(cause) !== undefined ? error : cause);
       this.recordError(step, error, cause, onward);
       if (reading?.aborted === true && (error.code === 'CANCELLED' || thrown === reading.reason)) {
         markAbandonedRejection(onward);
@@ -1324,7 +1324,7 @@ export class StepRecorder {
         // A step takes no more events than this, so no more wait for one.
         if (this.earlyNavigations.length < this.maxEventsPerStep) this.earlyNavigations.push({ line: event.line, at });
       }
-      else this.fileNavigation(target, event.line, at);
+      else {this.fileNavigation(target, event.line, at);}
       return;
     }
     const { entry } = event;

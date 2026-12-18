@@ -254,6 +254,13 @@ export function isNoSession(cause: unknown): boolean {
   return normalizeAgentDeviceError(cause).code === 'SESSION_NOT_FOUND' || details(cause).reason === NO_SESSION_REASON;
 }
 
+/** Whether agent-device refused a command because no compatible daemon is running to attach to. */
+export function isDaemonUnavailable(error: unknown): boolean {
+  const cause = error instanceof Error && error.cause !== undefined ? error.cause : error;
+  const reason = details(cause).reason;
+  return reason === 'daemon-not-running' || reason === 'daemon-incompatible';
+}
+
 /**
  * The `UNSUPPORTED_CAPABILITY` of an Android device with no display density
  * under dp, told apart by its class from the others a screenshot can fail
@@ -330,6 +337,20 @@ export function isRunnerFailure(error: unknown): boolean {
  */
 export function isSnapshotPresentationFailure(error: unknown): boolean {
   return error instanceof Error && isPresentationFailure(error.cause);
+}
+
+/**
+ * The Android helper can fail before it captures a hierarchy at startup.
+ * Only launch readiness may retry this. Treating it as an empty screen in
+ * a locator could let an assertion about a missing element pass.
+ */
+export function isIncompleteAndroidCapture(error: Error): boolean {
+  const cause = error.cause;
+  if (!isAgentDeviceError(cause) || cause.code !== 'COMMAND_FAILED') return false;
+  // Instrumentation reports the exception directly. Persistent sessions nest it under helper.
+  const { errorType, helper } = cause.details ?? {};
+  const type = errorType ?? (typeof helper === 'object' && helper !== null && 'errorType' in helper ? helper.errorType : undefined);
+  return type === 'com.callstack.agentdevice.snapshothelper.AccessibilityCaptureStabilizer$IncompleteCaptureException';
 }
 
 /**

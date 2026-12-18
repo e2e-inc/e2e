@@ -188,7 +188,8 @@ export function retry(
       const deadline = currentDeadline();
       // A failing step can time out the attempt a millisecond early. Keep its last
       // sample, but omit polls cancelled when a timed-out screen trigger is cleaned up.
-      if (deadline !== own && deadline.expired() && phaseSignal?.aborted === true && last !== undefined && !screenTriggerTimeout()?.aborted) {
+      const phaseTimedOut = deadline !== own && deadline.expired() && phaseSignal?.aborted === true;
+      if (phaseTimedOut && last !== undefined && !screenTriggerTimeout()?.aborted) {
         context?.recordSecondaryError(assertionFailure(deadline, end?.deadline === deadline ? end.at : Date.now()));
       }
       throw error;

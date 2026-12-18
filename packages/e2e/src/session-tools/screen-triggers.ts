@@ -64,7 +64,7 @@ export class SessionTriggers {
       }
     }
     if (cleanup === undefined) return result;
-    // A failed action already reported its error and counted it against the session.
+    // Keep the action's failure first so the session reports its original error once.
     if (result.isError !== true) throw cleanup.cause;
     return { ...result, content: [...result.content, ...errorResult(cleanup.cause).content] };
   }
