@@ -97,10 +97,13 @@ export function resolveExpression(
  */
 const ANDROID_RESOURCE_ID = /^([A-Za-z][\w.]*):id\/(.+)$/;
 
+/** A test id is no text a screen draws: a zero-width space or a soft hyphen in it is part of the id. */
+const TEST_ID_COMPARISON = { mode: 'equals', normalize: true, keepInvisible: true } as const;
+
 /** Whether a test id matches `pattern` once its Android package prefix is left off. */
 function matchesWithoutPackage(testId: string, pattern: TextPattern): boolean {
   const match = ANDROID_RESOURCE_ID.exec(testId);
-  return match !== null && match[1] !== 'android' && match[2] !== undefined && matchesText(match[2], pattern);
+  return match !== null && match[1] !== 'android' && match[2] !== undefined && matchesText(match[2], pattern, TEST_ID_COMPARISON);
 }
 
 /** The query kinds a device answers with the innermost match, because it echoes what they match on up the tree. */
@@ -202,7 +205,7 @@ function matchesQuery(entry: ProjectedNode, query: SemanticQuery, withoutPackage
     case 'testId':
       return (
         node.testId !== undefined &&
-        (withoutPackage ? matchesWithoutPackage(node.testId, query.value) : matchesText(node.testId, query.value))
+        (withoutPackage ? matchesWithoutPackage(node.testId, query.value) : matchesText(node.testId, query.value, TEST_ID_COMPARISON))
       );
   }
 }

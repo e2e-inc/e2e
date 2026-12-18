@@ -80,7 +80,12 @@ export interface TextComparison {
   readonly normalize: boolean;
   /** Compares a string pattern case-insensitively. A RegExp reads case from its flags; `withIgnoreCase` sets them. */
   readonly ignoreCase?: boolean | undefined;
+  /** Keeps zero-width spaces and soft hyphens on both sides: an identifier (a test id, an attribute value) is not text a screen draws. */
+  readonly keepInvisible?: boolean | undefined;
 }
+
+/** How an identifier is compared: whitespace-normalized as text is, every other character its own. */
+export const IDENTIFIER_COMPARISON: TextComparison = { mode: 'equals', normalize: true, keepInvisible: true };
 
 /**
  * `normalizeText` without zero-width spaces and soft hyphens: a page breaks
@@ -98,8 +103,8 @@ const DEFAULT_MATCH_COMPARISON: TextComparison = { mode: 'equals', normalize: tr
  * default; `exact: false` is case-insensitive substring matching. Regular
  * expressions use ECMAScript semantics with lastIndex reset before every match.
  */
-export function matchesText(actual: string, pattern: TextPattern): boolean {
-  return compareText(actual, pattern, DEFAULT_MATCH_COMPARISON);
+export function matchesText(actual: string, pattern: TextPattern, comparison: TextComparison = DEFAULT_MATCH_COMPARISON): boolean {
+  return compareText(actual, pattern, comparison);
 }
 
 /**
@@ -115,7 +120,8 @@ export function compileTextMatcher(
   pattern: TextPattern,
   comparison: TextComparison = DEFAULT_MATCH_COMPARISON,
 ): (actual: string) => boolean {
-  const read = comparison.normalize ? normalizeMatchText : (text: string): string => text;
+  let read = (text: string): string => text;
+  if (comparison.normalize) read = comparison.keepInvisible === true ? normalizeText : normalizeMatchText;
   if (pattern.kind === 'regexp') {
     const { source, flags } = pattern;
     // An invalid pattern only fails when a candidate is tested.

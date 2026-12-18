@@ -174,6 +174,8 @@ describe('resolveExpression', () => {
   it('answers display value, placeholder, and test id queries', () => {
     expect(ids(query('displayValue', 'wifi'))).toEqual(['search']);
     expect(ids(query('testId', 'ABOUT'))).toEqual(['about']);
+    // An id is not text a screen draws: a soft hyphen in it is part of the id.
+    expect(ids(query('testId', 'ab'), [node('hyphened', { testId: 'a\u00adb' })])).toEqual([]);
     const field = [node('email', { role: 'textbox', attributes: { placeholder: 'you@example.test' } })];
     expect(ids(query('placeholder', 'you@example.test'), field)).toEqual(['email']);
   });

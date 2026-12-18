@@ -8,7 +8,7 @@
  * and staleness stay with the runner.
  */
 
-import { compileTextMatcher } from '../internal/text.ts';
+import { compileTextMatcher, IDENTIFIER_COMPARISON } from '../internal/text.ts';
 import {
   EngineError,
   type CustomLocatorExpression,
@@ -460,7 +460,7 @@ function compileKindMatcher(
       return (node) => node.value !== undefined && matches(node.value);
     }
     case 'testId': {
-      const matches = compileTextMatcher(query.value);
+      const matches = compileTextMatcher(query.value, IDENTIFIER_COMPARISON);
       return (node) => node.testId !== undefined && matches(node.testId);
     }
   }
