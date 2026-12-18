@@ -756,12 +756,12 @@ The locator reads the control and keyboard in one capture on every lookup. A
 tap checks again when it resolves the target. The usual visibility and tap
 rules still apply.
 
-An incomplete capture can leave keyboard visibility unknown. The device can
-also calculate keyboard bounds from an incomplete tree. In either case, the
-locator retries within the current timeout. A cut tree can include the keys
-and miss a suggestion strip above them. The locator accepts a frame that the
-device measures directly. The locator sends no input when the answer is
-unknown. A tap fails with `LOCATOR_NOT_FOUND` when the timeout expires.
+While the keyboard moves, keys can appear before the device can measure it.
+The locator retries within the current timeout. It also retries when an
+incomplete capture leaves visibility unknown or the device calculates the
+frame from an incomplete tree. A frame measured directly by the device still
+works. The locator sends no input while it waits. If the frame never settles,
+the lookup fails with `LOCATOR_NOT_FOUND`.
 
 A device that cannot measure the keyboard or place the window on screen
 reports [`UNSUPPORTED_CAPABILITY`](#keyboard-bounds). On Android, use
@@ -881,6 +881,10 @@ Each call reads the screen again. Use
 [`screen.aboveKeyboard(locator)`](#abovekeyboard) to compare a control and the
 keyboard in one capture. Separate reads can miss an overlap as the keyboard
 moves.
+
+While the keyboard moves, `bounds()` briefly waits for its frame to settle,
+even when keys are already visible. If the device keeps rejecting the frame,
+the call fails with `ENGINE_FAILURE`.
 
 ```ts
 const keyboard = await screen.keyboard.bounds();

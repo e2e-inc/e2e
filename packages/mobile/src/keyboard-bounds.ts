@@ -26,29 +26,33 @@ export function requireKeyboardVisibility(shown: boolean | KeyboardUnknown): boo
   throw new EngineError(shown.code, shown.message, { retryable: false });
 }
 
+/** A visibility reading can settle before the keyboard has a usable frame. */
+export function keyboardForBounds(raw: KeyboardCapture, truncated: boolean): boolean | KeyboardUnknown {
+  // A key can already be on screen while the docked keyboard slides into place.
+  if (raw.keyboard?.kind === 'tree-rejected' && raw.keyboard.visible !== false) {
+    return { code: 'ENGINE_FAILURE', message: 'cannot measure the soft keyboard until it settles', settling: true };
+  }
+  // A cut tree can retain the keys but omit the strip above them. A frame
+  // measured by the device does not depend on the tree being complete.
+  if (truncated && raw.keyboard?.kind === 'derived') {
+    return { code: 'ENGINE_FAILURE', message: 'cannot measure the soft keyboard from an incomplete accessibility tree' };
+  }
+  return keyboardShownIn(raw, truncated);
+}
+
 /** Lazily measure this capture once, even in a filter applied to many rows. */
 export function locatorKeyboardTop(raw: KeyboardCapture, truncated: boolean): () => number | null {
   let keyboard: Rect | null | undefined;
   return () => {
     if (keyboard === undefined) {
-      keyboard = keyboardBoundsIn(raw, keyboardShownIn(raw, truncated), truncated, 'locate');
+      keyboard = keyboardBoundsIn(raw, keyboardForBounds(raw, truncated), 'locate');
     }
     return keyboard?.y ?? null;
   };
 }
 
 /** Bound a measured keyboard and any suggestion strip touching its top edge. */
-export function keyboardBoundsIn(
-  raw: KeyboardCapture,
-  shown: boolean | KeyboardUnknown,
-  truncated: boolean,
-  purpose: 'read' | 'locate',
-): Rect | null {
-  // A cut tree can retain the keys but omit the strip above them. A frame
-  // measured by the device does not depend on the tree being complete.
-  const reading: boolean | KeyboardUnknown = truncated && raw.keyboard?.kind === 'derived'
-    ? { code: 'ENGINE_FAILURE', message: 'cannot measure the soft keyboard from an incomplete accessibility tree' }
-    : shown;
+export function keyboardBoundsIn(raw: KeyboardCapture, reading: boolean | KeyboardUnknown, purpose: 'read' | 'locate'): Rect | null {
   // A lookup can resolve both edges again before input. Direct reads stay strict.
   if (purpose === 'locate' && typeof reading !== 'boolean' && reading.code === 'ENGINE_FAILURE') {
     throw new EngineError('NODE_STALE', reading.message, { retryable: true });

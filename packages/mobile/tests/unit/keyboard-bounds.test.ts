@@ -32,6 +32,28 @@ describe('screen.keyboard.bounds', () => {
     await expect(keys.bounds()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', retryable: false });
   });
 
+  it('waits for a rejected frame even when iOS can already see the keyboard', async () => {
+    autoAdvanceTimers();
+    const h = harness({ device: 'iPhone', transition: 0 });
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    const rejected = { kind: 'tree-rejected', derivation: 'docked-tree' } as const;
+    const moving = { ...SETTINGS_SNAPSHOT, keyboard: { ...rejected, visible: true } };
+    h.fake.respond('capture.snapshot', () => moving);
+    expect(await screen.keyboard.isShown()).toBe(true);
+    await expect(screen.keyboard.bounds()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', retryable: false });
+
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => ++reads === 1 ? moving : { ...SETTINGS_SNAPSHOT, keyboard: { kind: 'visible', frame } });
+    expect(await screen.keyboard.bounds()).toEqual(frame);
+    expect(reads).toBe(2);
+
+    const nodes = [...SETTINGS_NODES, { type: 'Key', rect: { x: 10, y: 710, width: 30, height: 50 } }];
+    h.fake.respond('capture.snapshot', () => ({ ...SETTINGS_SNAPSHOT, nodes, keyboard: { ...rejected, visible: false } }));
+    expect(await screen.keyboard.bounds()).toBeNull();
+  });
+
   it('names the keyboard read that exceeded its action timeout', async () => {
     vi.useFakeTimers();
     const h = harness();
@@ -198,6 +220,36 @@ describe('screen.aboveKeyboard', () => {
     expect(reads).toBe(4);
     expect(h.fake.methods().filter((name) => name === 'interactions.press')).toHaveLength(1);
     expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e4' });
+  });
+
+  it('waits for a docked frame before pressing even when a key is already on screen', async () => {
+    autoAdvanceTimers();
+    const h = harness({ device: 'iPhone', transition: 0 });
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
+    const moving = {
+      ...SETTINGS_SNAPSHOT, viewport,
+      nodes: [...SETTINGS_NODES, { type: 'Key', rect: { x: 10, y: 710, width: 30, height: 50 } }],
+      keyboard: { kind: 'tree-rejected', derivation: 'docked-tree' },
+    };
+    h.fake.respond('capture.snapshot', () => moving);
+    expect(await screen.keyboard.isShown()).toBe(true);
+    await expect(row.tap({ timeout: 400 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(h.fake.methods()).not.toContain('interactions.press');
+
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => {
+      if (++reads === 1) return moving;
+      const nodes = SETTINGS_NODES.map((node) => node.identifier === 'ABOUT' ? { ...node, ref: '@e42' } : node);
+      return {
+        ...SETTINGS_SNAPSHOT, viewport, nodes,
+        keyboard: { kind: 'derived', derivation: 'docked-tree', frame: { x: 0, y: 590, width: 390, height: 254 } },
+      };
+    });
+    await row.tap();
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e42' });
   });
 
   it('retries a cut tree before pressing and never presses while the keyboard state is unknown', async () => {

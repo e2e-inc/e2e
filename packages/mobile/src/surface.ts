@@ -69,7 +69,7 @@ import {
   type ProjectedNode,
   type ProjectedSnapshot,
 } from './nodes.ts';
-import { keyboardBoundsIn, keyboardTop, locatorKeyboardTop, requireKeyboardVisibility } from './keyboard-bounds.ts';
+import { keyboardBoundsIn, keyboardForBounds, keyboardTop, locatorKeyboardTop, requireKeyboardVisibility } from './keyboard-bounds.ts';
 import { deletesFromNode, describeField, keyboardDragStart, keyboardShownIn, sendSoftKey, softKey, typesIntoNode, type KeyboardUnknown, type SoftKey } from './keyboard.ts';
 import type { AgentDeviceClient, ClientFactory, DevicePermission, LaunchPermissions, MobileOptions, MobilePlatform, PermissionState } from './options.ts';
 import { assertPermission, assertPermissions } from './permissions.ts';
@@ -2508,16 +2508,15 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   /** Reads visibility and geometry from one capture so they cannot straddle a layout change. */
   async keyboardBounds(signal: AbortSignal, input: InputBudget): Promise<Rect | null> {
     this.requireApp();
-    const { raw, shown } = await this.keyboardReading(signal, input);
-    return keyboardBoundsIn(raw, shown, isTruncated(raw), 'read');
+    const { raw, shown } = await this.keyboardReading(signal, input, keyboardForBounds);
+    return keyboardBoundsIn(raw, shown, 'read');
   }
 
   /**
-   * A capture and what {@link keyboardShownIn} reads in it, captured again
-   * while the keyboard reads as moving, as long as the budget allows. The
-   * last reading is answered, settled or not.
+   * Repeat a visibility or bounds reading while the keyboard is moving and
+   * another capture fits the budget. Return the last reading even if it never settles.
    */
-  private async keyboardReading(signal: AbortSignal, input: InputBudget): Promise<{ readonly raw: RawSnapshot; readonly shown: boolean | KeyboardUnknown }> {
+  private async keyboardReading(signal: AbortSignal, input: InputBudget, read = keyboardShownIn): Promise<{ readonly raw: RawSnapshot; readonly shown: boolean | KeyboardUnknown }> {
     let reading: { readonly raw: RawSnapshot; readonly shown: boolean | KeyboardUnknown } | undefined;
     let captureMs = 0;
     for (const backoffMs of KEYBOARD_SETTLE_BACKOFF_MS) {
@@ -2531,7 +2530,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
       // Drop the cached capture since this raw snapshot supersedes it without being projected.
       this.unchangedCapture = undefined;
       captureMs = Date.now() - startedAt;
-      reading = { raw, shown: keyboardShownIn(raw, isTruncated(raw)) };
+      reading = { raw, shown: read(raw, isTruncated(raw)) };
       if (typeof reading.shown === 'boolean' || reading.shown.settling !== true) return reading;
     }
     return reading!;
