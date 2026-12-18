@@ -1793,8 +1793,9 @@ For example, creating an order can land on `Order #4822` after a recording
 landed on `Order #4821`. To open a specific order, give its number in the
 instruction or params. Replay checks the exact title when the step or tap
 target names that record, when moving between orders, or when the order
-number carries over from the starting title. For example, paying for
-`Order #1001` must open `Order #1001 / Payment`. Numbered screens like
+number carries over from the starting title. If you start on
+`Order #1001`, a payment heading for `Order #1002` fails the check even
+when the screen title just says `Payment`. Numbered screens like
 `Step #100` and `Step #101` stay distinct, as do `CheckoutStep100` and
 `CheckoutStep101`.
 

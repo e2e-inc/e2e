@@ -1255,6 +1255,22 @@ describe('cache.strict', () => {
     await expect(replay(1001, 1002)).rejects.toMatchObject({ code: 'REPLAY_STALE' });
   });
 
+  it('distinguishes a control test ID from an order reference when replaying a tap', async () => {
+    const replay = (testId: string) => {
+      const target = { role: 'button', name: 'Create', testId };
+      const trace: Partial<ActionTrace> = {
+        startPath: '/checkout', endPath: '/orders/2',
+        actions: [{ name: 'tap', summary: 'tap Create', target }],
+      };
+      return makeSession(strict(entryContext(trace)), {
+        ...makeHost(['/checkout', '/orders/3'], [[{ ...target, ref: { id: 'create', revision: 'r1' } }], []]),
+        actions: { tap: async () => undefined } as unknown as ExecutorActions,
+      }, { instruction: 'Create an order' }).begin();
+    };
+    await expect(replay('checkout-2')).resolves.toMatchObject({ status: 'passed' });
+    await expect(replay('order-2')).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+  });
+
   it('distinguishes requested URL values from digits inside generated IDs and dates', async () => {
     const endPath = '/projects/0c1d2e3f4a5b?from=2026-10-02';
     const changed = '/projects/a77c12665e90?from=2026-10-03';
@@ -1269,10 +1285,14 @@ describe('cache.strict', () => {
     ['Open order #4821', '/orders/4821', 'Order #4821', 'Order #4822', undefined],
     ['Open the receipt for the $50 transfer to Savings', '/receipt', 'Transferred $50.00 to Savings', 'Transferred $5.00 to Savings', undefined],
     ['Check the transfer', '/receipt', 'Transferred €1.234,50', 'Transferred €12,34', { amount: 1234.5 }],
-  ])('checks requested values in new and existing recordings of "%s"', async (instruction, path, expected, wrong, params) => {
+    ['Check the transfer', '/receipt', 'Transferred 1 234,50 €', 'Transferred 1 999,50 €', { amount: 1234.5 }],
+    ['Check the transfer', '/receipt', 'Transferred 1\u202f234,50 €', 'Transferred 1\u202f999,50 €', { amount: 1234.5 }],
+    ['Pay off the entire balance', '/receipt', 'Balance $0', 'Balance $50', undefined],
+  ])('checks the amount or record in new and existing recordings of "%s"', async (instruction, path, expected, wrong, params) => {
     const back = { role: 'button', name: 'Back' };
-    const detail = { role: 'heading', name: expected };
+    const detail = { role: 'heading', name: expected.replaceAll('\u202f', ' ') };
     const screen = (name: string) => [
+      ...Array.from({ length: params ? 8 : 0 }, (_, i) => ({ ref: { id: 'h' + i, revision: 'r1' }, role: 'heading', name: 'Section ' + i })),
       { ref: { id: 'title', revision: 'r1' }, ...detail, name },
       { ref: { id: 'back', revision: 'r1' }, ...back },
     ];
@@ -1338,6 +1358,27 @@ describe('cache.strict', () => {
       actions: { tap: async () => undefined } as unknown as ExecutorActions,
     }, { instruction: 'Pay for this order' });
     await expect(session.begin()).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+  });
+
+  it('carries the starting mobile order into a payment heading when the destination title is generic', async () => {
+    const startPath = 'com.acme.app / Order #1001';
+    const endPath = 'com.acme.app / Payment';
+    const options = { instruction: 'Pay for this order' };
+    const pay = { ref: { id: 'pay', revision: 'r1' }, role: 'button', name: 'Pay' };
+    const heading = (id: number) => ({ ref: { id: 'title', revision: 'r2' }, role: 'heading', name: `Payment for Order #${id}` });
+    const host = (id: number) => ({
+      ...makeHost([startPath, endPath], [[pay], [heading(id)]]),
+      actions: { tap: async () => undefined } as unknown as ExecutorActions,
+    });
+    const context = fakeContext(async () => ({ status: 'miss' }));
+    const session = makeSession(context, host(1001), options);
+    await session.begin();
+    session.record({ name: 'tap', node: redacted(pay) });
+    await session.conclude('passed', 'opened payment');
+    const trace = stagedTrace(context);
+    const replay = (id: number) => makeSession(strict(entryContext(trace)), host(id), options).begin();
+    await expect(replay(1001)).resolves.toMatchObject({ status: 'passed' });
+    await expect(replay(1002)).rejects.toMatchObject({ code: 'REPLAY_STALE' });
   });
 
   it('fails diverged, malformed, and wrong-context recordings with REPLAY_STALE and missed cacheInfo', async () => {

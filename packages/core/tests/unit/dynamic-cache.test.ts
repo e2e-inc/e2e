@@ -26,16 +26,18 @@ describe('dynamic screens', () => {
     expect(deltaMismatch(delta, screen(receipt, { role: 'alert', text: 'Card declined' }), start)?.unrecordedAlerts).toHaveLength(1);
   });
 
-  it('checks the refund decision while allowing the amount or record number to change', () => {
+  it('checks the refund decision and amount while allowing the record number to change', () => {
     const heading = { role: 'heading', name: 'Refund' };
     const message = { text: 'Refund approved: $10 for Order #4821' };
     const start = screen({ role: 'button', name: 'Request refund' });
     const { appeared } = describeDelta(start, screen(heading, message), true);
     const trace = { startPath: '/request', endPath: '/refund', endAnchors: appeared };
-    const updated = screen(heading, { text: 'Refund approved: $19.99 for Order #4822' });
+    const updated = screen(heading, { text: 'Refund approved: $10 for Order #4822' });
     expect(deltaMismatch(trace, updated, start)).toBeUndefined();
     expect(deltaEvidenced(trace, screen(heading), [])).toBe(true);
     expect(deltaEvidenced(trace, updated, [])).toBe(false);
+    const unpaid = screen(heading, { text: 'Refund approved: $0 for Order #4822' });
+    expect(deltaMismatch(trace, unpaid, start)?.missing).toEqual([message]);
     const denied = screen(heading, { text: 'Refund denied: $10 for Order #4821' });
     expect(deltaMismatch(trace, denied, start)?.missing).toEqual([message]);
     expect(deltaMismatch({ ...trace, startPath: '/refund' }, updated, start)?.missing).toEqual([message]);
@@ -43,7 +45,7 @@ describe('dynamic screens', () => {
 
   it('allows changing amounts, percentages and labeled IDs beside a stable heading', () => {
     const start = screen();
-    const labels = (amount: string, percent: string, id: string) => screen(receipt, { text: 'Total ' + amount }, { text: percent + ' discount' }, { text: 'Invoice INV-' + id });
+    const labels = (amount: string, percent: string, id: string) => screen(receipt, { text: amount }, { text: percent + ' discount' }, { text: 'Invoice INV-' + id });
     const { appeared } = describeDelta(start, labels('€1.200,50', '7.5%', '42'), true);
     const delta = { startPath: '/pay', endPath: '/receipt', endAnchors: appeared };
     expect(deltaMismatch(delta, labels('€19,99', '15%', '68'), start)).toBeUndefined();

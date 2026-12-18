@@ -15,7 +15,7 @@
 import { deltaEvidenced, deltaMismatch, describeDelta, type DeltaMismatch } from '../cache/anchors.ts';
 import type { AgentCacheContext, ClaimedKey, TraceStep } from '../cache/context.ts';
 import { decideTraceReplay, opensWithNavigate, type TraceReplayMissReason } from '../cache/decide.ts';
-import { destinationMatcher, requestedValues, sameRoute } from '../cache/route.ts';
+import { destinationMatcher, maskRecordIds, requestedValues, sameRoute } from '../cache/route.ts';
 import { keyContextChanges, type CacheAgentIdentity } from '../cache/identity.ts';
 import { recordedProvenance, TraceRecorder, type CompletedToolCall } from '../cache/recorder.ts';
 import { expandTrace, templateParams, templatesCollide, templateText, templateTrace, type ParamTemplate } from '../cache/template.ts';
@@ -517,15 +517,19 @@ export class StepTraceSession {
 
   /** A tap can identify a record even when the instruction only says "open the selected order". */
   private requested(actions: ActionTrace['actions']) {
-    const labels = (target: TraceTargetDescriptor | undefined) =>
-      target ? [target.name, target.text, target.testId, target.within] : [];
+    const labels = (target: TraceTargetDescriptor | undefined) => {
+      if (!target) return [];
+      const { name, text, testId, within } = target;
+      // A control's index (checkout-2) does not identify the record it creates.
+      return [name, text, within, testId && maskRecordIds(testId) !== testId ? testId : undefined];
+    };
     const targets = actions.flatMap((action) => {
       if ('target' in action) return labels(action.target);
       if ('within' in action) return labels(action.within?.target);
       return [];
     });
     const { instruction, params } = this.options;
-    return requestedValues([instruction, ...jsonWords(params ?? {}, { keys: false }), ...targets].join('\n'));
+    return requestedValues([instruction, ...jsonWords(params ?? {}, { keys: false }), ...targets].join('\n'), this.startPath);
   }
 
   /**

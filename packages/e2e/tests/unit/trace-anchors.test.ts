@@ -518,6 +518,14 @@ describe('dynamic screen anchors', () => {
     expect(deltaMismatch({ endAnchors, goneAnchors }, screen(added, { text: '43 items' }), screen({ text: '42 items' }))).toBeUndefined();
   });
 
+  it('ignores an unrelated running count when the action label contains an article', () => {
+    const tasks = (count: number) => ({ text: `${count} items assigned to me` });
+    const add = { role: 'button', name: 'Add a task' };
+    const added = { role: 'status', text: 'Task added' };
+    const { appeared: endAnchors, gone: goneAnchors } = describeDelta(screen(add, tasks(41)), screen(added, tasks(42)), false);
+    expect(deltaMismatch({ endAnchors, goneAnchors }, screen(added, tasks(43)), screen(add, tasks(42)))).toBeUndefined();
+  });
+
   it('rejects a stale count even if the import control disappears and a status appears', () => {
     const empty = { text: '0 records imported' };
     const start = screen({ role: 'button', name: 'Import contacts' }, empty);

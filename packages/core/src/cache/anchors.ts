@@ -139,7 +139,7 @@ export function describeDelta(
 function acknowledgedResults(appeared: DeltaSide, gone: DeltaSide): readonly AnchorNode[] {
   if (appeared.stable.length === appeared.withCounts.length) return appeared.stable;
   const actions = gone.stable.flatMap(({ descriptor }) =>
-    INTERACTIVE_ROLES.has(descriptor.role ?? '') ? anchorTexts(descriptor).flatMap((label) => label.toLowerCase().match(/\p{L}+/gu) ?? []) : [],
+    INTERACTIVE_ROLES.has(descriptor.role ?? '') ? anchorTexts(descriptor).flatMap((label) => label.toLowerCase().match(/\p{L}{3,}/gu) ?? []) : [],
   );
   const stable = new Set(appeared.stable);
   return appeared.withCounts.filter((node) => {
@@ -321,18 +321,17 @@ function isRequestedDisplay(anchor: TraceTargetDescriptor, requested?: (text: st
   return requested !== undefined && anchorTexts(anchor).some((text) => requested(text) && isDisplayData(text));
 }
 
-const DISPLAY_NUMBER = /(?<=\p{Sc}\s?)\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*(?=\s*(?:\p{Sc}|%))/gu;
-
-/** Keep the wording around a changing amount or record id. */
+/** Amounts inside result messages can be the result itself, even without a numeric instruction. */
 function displayText(text: string): string {
-  return maskRecordIds(text).replace(DISPLAY_NUMBER, ':value');
+  return maskRecordIds(text).replace(/\d+(?:[.,]\d+)*(?=\s*%)/g, ':value');
 }
 
 /** A standalone value adds no evidence when another anchor identifies the screen. */
 function isDisplayOnly(anchor: TraceTargetDescriptor): boolean {
   const texts = anchorTexts(anchor);
   return texts.length > 0 && texts.every((text) =>
-    /^#\d+$/.test(text) || /^(?:\p{Sc}\s*:value|:value\s*\p{Sc}|:value\s*%(?:\s*\(?off\)?)?|(?:order|receipt|invoice|ticket)(?: #?|#|-):id)$/iu.test(displayText(text)),
+    /^(?:#\d+|\p{Sc}\s*\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*\s*\p{Sc})$/u.test(text) ||
+    /^(?::value\s*%(?:\s*\(?off\)?)?|(?:order|receipt|invoice|ticket)(?: #?|#|-):id)$/iu.test(displayText(text)),
   );
 }
 

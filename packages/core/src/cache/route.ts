@@ -151,7 +151,7 @@ function locationParts(location: string): { readonly origin?: string; readonly p
 
 function splitOnce(text: string, separator: string): readonly [string, string] {
   const at = text.indexOf(separator);
-  return at === -1 ? [text, ''] : [text.slice(0, at), text.slice(at + 1)];
+  return at === -1 ? [text, ''] : [text.slice(0, at), text.slice(at + separator.length)];
 }
 
 /** A query's parameters as route terms, `key=value` with a minted key or value as `:id`, sorted. */
@@ -186,7 +186,9 @@ const RECORD_REFERENCE = /(?<![\p{L}\p{N}])(?:\d{1,2}:\d{2}(?::\d{2})?|\d+(?:[.,
 
 /** Match numeric parameters against padded IDs and amounts displayed with trailing zeros. */
 function recordReferences(text: string): string[] {
-  const tokens = text.toLowerCase().replace(TITLE_UUID, ' $& ').match(RECORD_REFERENCE) ?? [];
+  // Grouping spaces belong to the amount. Never join separate inputs across a newline.
+  const normalized = /\p{Sc}/u.test(text) ? text.replace(/(?<=\d)\p{Zs}(?=\d{3}\b)/gu, '') : text;
+  const tokens = normalized.toLowerCase().replace(TITLE_UUID, ' $& ').match(RECORD_REFERENCE) ?? [];
   return tokens.flatMap((id) => {
     if (!/\d/.test(id)) return /^[a-f]{8,}$/.test(id) || UUID.test(id) ? [id] : [];
     if (!/^\d+(?:[.,]\d+)*$/.test(id)) {
@@ -207,8 +209,12 @@ function recordReferences(text: string): string[] {
 }
 
 /** Labels can mention a requested value. A URL component must itself be that value. */
-export function requestedValues(inputs: string) {
+export function requestedValues(inputs: string, start: string | undefined) {
+  const [, title] = splitOnce(start ?? '', ' / ');
   const values = new Set(recordReferences(inputs));
+  if (title && start && locationParts(start) === undefined) {
+    for (const value of recordReferences(title)) values.add(value);
+  }
   return {
     label: (text: string) => values.size > 0 && recordReferences(text).some((value) => values.has(value)),
     component: (text: string) => values.has(/^\d+$/.test(text) ? text.replace(/^0+(?=\d)/, '') : text.toLowerCase()),
@@ -225,8 +231,7 @@ export function destinationMatcher(
   if (opaqueRoute(end) !== end) {
     if (start !== undefined && sameRoute(start, end)) return (path) => path === end;
     const [, title] = splitOnce(end, ' / ');
-    const [, startTitle] = splitOnce(start ?? '', ' / ');
-    if (requested.label(title) || requestedValues(startTitle).label(title)) return (path) => path === end;
+    if (requested.label(title)) return (path) => path === end;
   }
   const expected = routeIdentity(routeOf(end, 'dynamic', requested.component));
   return (path) => routeIdentity(routeOf(path, 'dynamic', requested.component)) === expected;

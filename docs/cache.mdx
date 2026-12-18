@@ -184,7 +184,8 @@ across preview URLs that share an `app.identity` and `app.environment`.
 - An unexpected alert that didn't happen during recording stops the replay.
 - Replay can ignore dates, durations, and generated IDs when another UI
   change confirms the result. After navigation, it can also ignore changing
-  prices and percentages while checking the surrounding result text.
+  standalone prices and percentages. Amounts in messages like
+  `Refund approved: $10` must match.
   Replay checks order numbers and amounts named in your instruction,
   params, or the control you tapped. For example, tapping `Order #1001`
   must open that order, even if your instruction only says "Open the
