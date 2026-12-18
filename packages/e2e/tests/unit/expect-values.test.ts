@@ -40,7 +40,7 @@ describe('value matchers', () => {
     vexpect(same.equals(PNG_1X1)).toBe(false);
     await e2eExpect(same).toHaveScreenshot(PNG_1X1, { threshold: 0 });
     await vexpect(e2eExpect(PNG_1X1, 'drawer').not.toHaveScreenshot(same)).rejects.toMatchObject({
-      code: 'ASSERTION_FAILED', message: vexpect.stringMatching(/^drawer: /),
+      code: 'ASSERTION_FAILED', message: vexpect.stringMatching(/^drawer: .*PNGs to differ/),
     });
   });
 
@@ -56,7 +56,7 @@ describe('value matchers', () => {
     await e2eExpect(row).toHaveScreenshot(changed, { threshold: 0.8 });
     await e2eExpect(row).toHaveScreenshot(changed, { maxDiffPixels: 1 });
     await vexpect(e2eExpect(row, 'menu').toHaveScreenshot(changed, { maxDiffPixels: 1, maxDiffPixelRatio: 0.4 })).rejects.toMatchObject({
-      code: 'ASSERTION_FAILED', message: vexpect.stringMatching(/^menu: .*1 pixel/),
+      code: 'ASSERTION_FAILED', message: vexpect.stringMatching(/^menu: .*1 pixel differs/),
     });
   });
 
@@ -67,7 +67,11 @@ describe('value matchers', () => {
     });
   });
 
-  it('toHaveScreenshot refuses unreadable PNGs even for identical inputs and negated checks', async () => {
+  it('toHaveScreenshot rejects paths and unreadable PNGs even under negation', async () => {
+    // @ts-expect-error JavaScript callers can pass a file name instead of the reference bytes.
+    await vexpect(e2eExpect(PNG_1X1).not.toHaveScreenshot('menu.png')).rejects.toMatchObject({
+      code: 'INVALID_ARGUMENT', message: vexpect.stringContaining('expected PNG bytes'),
+    });
     const truncated = PNG_1X1.subarray(0, 16);
     await vexpect(e2eExpect(truncated).toHaveScreenshot(truncated)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     await vexpect(e2eExpect(PNG_1X1).not.toHaveScreenshot(truncated)).rejects.toMatchObject({

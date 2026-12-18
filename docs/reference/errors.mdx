@@ -176,7 +176,7 @@ These appear in terminal output and in the report as plain string codes.
 | `SESSION_CONTRACT` | A setup test saved a session twice, saved an undeclared name, or finished without saving a declared one | test | 1 |
 | `TEST_TIMEOUT` | The attempt exceeded its resolved `timeout`. The running operation is cancelled and fixtures tear down. See [Hooks](/reference/test#hooks) | test | 1 |
 | `PAUSE_UNAVAILABLE` | A test called `screen.pause()` where nobody can resume it: in a run with `CI` set. The test fails at the line of the call. Remove the call, or run the test with `e2e run` without `CI` set | test | 1 |
-| `STEP_NOT_AWAITED` | A test, hook, or fixture returned while a step, assertion poll, or `launch()` call it started was still running (missing `await`). The message points to the unawaited call | test | 1 |
+| `STEP_NOT_AWAITED` | A test, hook, or fixture returned while a step, async assertion, or `launch()` call it started was still running because `await` was missing. The error message points to the unawaited call | test | 1 |
 | `UNHANDLED_REJECTION` | An unhandled promise rejection surfaced outside an active test (rejections during a test fail that test; between tests they appear as this run error) | test | 1 |
 | `HOOK_FAILED` | `beforeAll` or `afterAll` threw. Skips the suite's tests. | test | 1 |
 | `APP_ERROR` | With [`failOnAppError`](/reference/config#failonapperror) on, the app threw an error nothing caught while a test ran that passed otherwise. Retried like any test failure. | test | 1 |

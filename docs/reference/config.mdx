@@ -239,8 +239,9 @@ hook deadline.
 
 #### `expect.toHaveScreenshot`
 
-The default tolerance and pixel scale of every [`toHaveScreenshot`](/reference/expect#screenshot-matchers)
-call.
+Sets default pixel tolerances for [`toHaveScreenshot`](/reference/expect#screenshot-matchers).
+`scale` applies only to live captures. [Saved screenshots](/reference/expect#saved-screenshots)
+keep their original dimensions.
 
 | Option | Type | Default |
 | --- | --- | --- |
@@ -497,8 +498,9 @@ ignoreSnapshots: process.platform !== 'linux', // default: false
   screen or a stored screenshot. `.not` passes too.
 - It writes nothing, with `--update-snapshots` too.
 - `--ignore-snapshots` turns it on for one run. No flag turns it off.
-- The replay cache counts it as a pass: an `agent.act` recording it follows
-  is kept as checked.
+- An ignored screen or locator assertion still confirms a preceding
+  `agent.act` recording for the replay cache. Comparing saved images never
+  confirms that recording.
 - [`--since-last-run`](/reference/cli#since-last-run) keeps the passes of a
   run with it on apart, so the next run without it runs those tests.
 
