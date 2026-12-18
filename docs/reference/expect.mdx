@@ -31,6 +31,7 @@ test('checkout summary', async ({ app, screen }) => {
 | --- | --- |
 | [`expect(locator, message?)`](#locator-matchers) | `AsyncExpectation` |
 | [`expect(screen, message?)`](#screenshot-matchers) | `ScreenExpectation`, plus [window and browser matchers](#browser-matchers) |
+| [`expect(candidate).toHaveVideo(options)`](#video-assertions-experimental) | `Promise<void>` |
 | [`expect(value, message?)`](#value-matchers) | `ValueExpectation<T>` |
 | [`expect.poll(read, options?)`](#polling-a-value) | `PollExpectation<T>` |
 | [`expect(fn).toPass(options?)`](#retrying-a-block) | `Promise<void>` |
@@ -42,6 +43,7 @@ test('checkout summary', async ({ app, screen }) => {
 - `screen` gets screenshot matchers. Windowed screens (desktop, Electron, and
   browsers) also get `toHaveTitle`, and screens with a URL (web and Electron)
   also get `toHaveURL` ([window and browser matchers](#browser-matchers)).
+- A recorded window also gets [`toHaveVideo`](#video-assertions-experimental).
 - Every other argument gets the value matchers, a promise included. Await a
   promise before passing its result to `expect`, or check what it settles
   with through [`resolves` and `rejects`](#resolves-and-rejects).
@@ -453,6 +455,42 @@ The type is [`ScreenshotOptions`](#screenexpectation-and-screenshotoptions).
   outside the screenshot is left out. A clip with nothing of the viewport
   inside it is `INVALID_ARGUMENT` at once; one past the end of the page is
   retried until the timeout, since the page may still grow.
+
+### Video assertions (experimental)
+
+Call `await expect(candidate).toHaveVideo({ reference, durationMs, native })`
+to check a recorded action against a prompt. Pass `candidate` and `reference`
+as separate `{ videos, startMs }` objects. Use the original array from each
+`screen.stopRecording()` call as `videos` and align the two actions with
+`startMs`. See
+[recording limits and setup](/reference/screen#comparevideos-experimental).
+
+Enable uploads only on synthetic recordings in a fresh process. The provider
+receives both unmasked windows and your prompt, and the call may incur
+charges. See
+[what leaves your machine](/reference/security#outbound-connections).
+
+```ts
+import { openai } from '@ai-sdk/openai';
+import { expect } from 'e2e';
+
+await expect(candidate).toHaveVideo({
+  reference,
+  durationMs: 2800,
+  native: {
+    provider: openai,
+    model: 'gpt-6.3-astra',
+    prompt: 'The checkout panel stays visible throughout the transition.',
+    allowUnredactedUpload: true,
+  },
+});
+```
+
+The matcher runs one native review. An `ok` result passes, and a `defect`
+result fails with the time range relative to the selected window. Under
+`.not`, only `defect` passes. An `uncertain` result fails either way.
+`expect.soft` holds an assertion failure until the test ends. Missing support,
+incomplete video evidence, and unconfirmed deletion throw errors.
 
 ### browser matchers
 
@@ -1173,6 +1211,7 @@ export interface ExpectCall {
   <S extends WindowScreen>(actual: NotAny<S>, message?: string): WindowScreenExpectation;
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
   <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F>;
+  <V extends VideoWindow>(actual: NotAny<V>, message?: string): VideoExpectation<V>;
   <T>(actual: T, message?: string): ValueExpectation<T>;
 }
 
@@ -1182,6 +1221,7 @@ export interface SoftExpectCall {
   <S extends WindowScreen>(actual: NotAny<S>, message?: string): WindowScreenExpectation;
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
   <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F, SoftValueExpectation<F>>;
+  <V extends VideoWindow>(actual: NotAny<V>, message?: string): VideoExpectation<V, SoftValueExpectation<V>, undefined>;
   <T>(actual: T, message?: string): SoftValueExpectation<T>;
 }
 

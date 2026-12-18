@@ -230,6 +230,32 @@ miss small or brief changes. Use `pixels.mode: 'motion'` when only a small
 part of the scene moves. See [comparison options and
 limits](/reference/screen#comparevideos-experimental).
 
+### Check the animation against a prompt
+
+In the example above, replace the `Compare motion` step and the `if` block
+with `toHaveVideo` and keep the locator check for `Complete` on both pages.
+Run it in a fresh process. This call sends the prompt and both unmasked video
+windows to the provider and may incur charges.
+
+```ts
+const { openai } = await import('@ai-sdk/openai');
+
+await expect(candidate).toHaveVideo({
+  reference,
+  durationMs: 2800,
+  native: {
+    provider: openai,
+    model: 'gpt-6.3-astra',
+    prompt: 'The checkout panel stays visible throughout the transition.',
+    allowUnredactedUpload: true,
+  },
+});
+```
+
+Only a confirmed `ok` passes. Models without native video support cannot run
+this assertion. See
+[video assertions](/reference/expect#video-assertions-experimental).
+
 ## Next
 
 <CardGroup cols={2}>

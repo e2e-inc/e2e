@@ -216,7 +216,27 @@ void (async () => {
   // @ts-expect-error no implicit model or pixel executable
   void compareVideos(pair);
   const native = { prompt: 'Check rotation', model: 'gpt-6.3-astra', provider: (await import('@ai-sdk/openai')).openai };
-  await compareVideos({ ...pair, native: { ...native, allowUnredactedUpload: true } });
+  const review = { reference, durationMs: 800, native: { ...native, allowUnredactedUpload: true } } as const;
+  await compareVideos({ ...pair, native: review.native });
+  expect(reference, 'playback').toHaveVideo(review) satisfies Promise<void>;
+  await expect(reference).not.toHaveVideo(review);
+  await expect.soft(reference).toHaveVideo(review);
+  await expect.soft(reference).not.toHaveVideo(review);
+  expect(reference).toEqual(reference);
+  // @ts-expect-error a recording alone has no start offset
+  void expect(videos).toHaveVideo(review);
+  // @ts-expect-error no repeated, billable video reads from polling
+  void expect.poll(() => reference).toHaveVideo(review);
+  // @ts-expect-error explicit consent is required for the matcher too
+  void expect(reference).toHaveVideo({ reference, durationMs: 800, native });
+  const local = { ...pair, pixels: { binary: '/bin/e2e-video-pixels' } };
+  // @ts-expect-error no pixel-only video assertion
+  void expect(reference).toHaveVideo(local);
+  const mixed = { ...local, native: review.native };
+  // @ts-expect-error a prompted assertion cannot fall back to pixels
+  void expect(reference).toHaveVideo(mixed);
+  // @ts-expect-error the comparison routes are mutually exclusive
+  void compareVideos(mixed);
   // @ts-expect-error uploading requires affirmative consent
   void compareVideos({ ...pair, native });
   // A recording returns at least one video, so the first needs no undefined check.

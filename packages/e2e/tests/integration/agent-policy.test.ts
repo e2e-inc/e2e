@@ -628,7 +628,7 @@ describe('tool output sent to the model', () => {
 it('denies native video review before upload for a session with an app secret', async () => {
   const fake = createFakeEngine({ video: true });
   const project = createProject({
-    'tests/video.e2e.ts': `import { test } from 'e2e';
+    'tests/video.e2e.ts': `import { expect, test } from 'e2e';
 import { compareVideos } from 'e2e/experimental/video';
 import { recordedVideoInfo } from '@e2e-dev/core/lib/run/app';
 import { createOpenAI } from '@ai-sdk/openai';
@@ -647,6 +647,7 @@ test('private recording', { video: 'off' }, async ({ app, screen }) => {
   const provider = createOpenAI({ apiKey: 'offline-only', fetch: async () => { calls++; throw new Error('unexpected upload'); } });
   const native = { model: 'gpt-6.3-astra', prompt: 'Check movement.', provider, allowUnredactedUpload: true };
   await assert.rejects(compareVideos({ reference: side, candidate: side, durationMs: 200, native }), /process with known app secrets/);
+  await assert.rejects(expect(side).toHaveVideo({ reference: side, durationMs: 200, native }), /process with known app secrets/);
   assert.equal(calls, 0);
 });`,
   });

@@ -61,11 +61,13 @@ it.each([false, true])('rejects altered or split recording results (includes hos
 });
 
 const denyReview = `
+  const { expect } = await import('e2e');
   const { createOpenAI } = await import('@ai-sdk/openai');
   let calls = 0;
   const provider = createOpenAI({ apiKey: 'offline-only', fetch: async () => { calls++; throw new Error('unexpected upload'); } });
   const native = { model: 'gpt-6.3-astra', prompt: 'Check movement.', provider, allowUnredactedUpload: true };
   await assert.rejects(compareVideos({ reference: side, candidate: side, durationMs: 200, native }), reason);
+  await assert.rejects(expect(side).toHaveVideo({ reference: side, durationMs: 200, native }), reason);
   assert.equal(calls, 0);`;
 
 // Give each case its own runner process so a prior case cannot make the refusal pass.

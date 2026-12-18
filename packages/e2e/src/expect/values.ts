@@ -1,9 +1,10 @@
-/** Synchronous plain-value matchers. */
+/** Plain-value matchers and the asynchronous assertions on functions and recordings. */
 
 import { types } from 'node:util';
 import { DEFAULT_PASS_OPTIONS } from '@e2e-dev/core/lib/config/validate';
 import { currentAttempt } from './attempt.ts';
 import { errorMessage, TestError } from '@e2e-dev/core/lib/internal/errors';
+import { rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
 import { abortError, cancelledError, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { testPattern } from '@e2e-dev/core/lib/internal/regexp';
 import { describeIssue, requireStandardSchema } from '@e2e-dev/core/lib/internal/standard-schema';
@@ -12,6 +13,8 @@ import { toTextPattern } from '@e2e-dev/core/lib/internal/text';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
 import type { PassOptions, StandardSchemaV1, WebResponse } from '@e2e-dev/core/lib/types';
 import type { Class, NegatedPromisedValueExpectation, NegatedValueExpectation, PromisedValueExpectation, PropertyPath, ThrowExpectation, ValueExpectation, ValueMatcherName } from '../types/expect.ts';
+import type { VideoWindow } from '../experimental/video-media.ts';
+import type { VideoAssertionOptions } from '../experimental/video-review.ts';
 import { isRuntimeSkip } from '../internal/skip.ts';
 import { format, formatStrict, isError } from './format.ts';
 import { isCloseTo, validDigits } from './close-to.ts';
@@ -54,6 +57,29 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
 
   get rejects(): Promised<unknown> {
     return promised(this.actual, 'rejects', this.negated, this.message);
+  }
+
+  /** Review the recorded action once, under the phase that started the assertion. */
+  toHaveVideo(this: ValueExpectationImpl<VideoWindow>, options: VideoAssertionOptions): Promise<void> {
+    const label = `expect(...).${this.negated ? 'not.' : ''}toHaveVideo()`;
+    return track(label, async (trackSignal) => {
+      const signal = anySignal([trackSignal, (currentAttempt() ?? runningSuiteHook())?.budget.signal]);
+      rejectUnknownOptions(label, options, ['reference', 'durationMs', 'native']);
+      if (!options?.native) throw new TestError('INVALID_ARGUMENT', `${label} requires native video review.`);
+      rejectUnknownOptions(`${label} native`, options.native, ['provider', 'model', 'prompt', 'allowUnredactedUpload']);
+      if (!this.actual?.videos || !options.reference?.videos) throw new TestError('INVALID_ARGUMENT', `${label} requires candidate and reference recordings.`);
+      const request = { ...options, native: { ...options.native } };
+      const { reviewVideo } = await import('../experimental/video-review.ts');
+      signal?.throwIfAborted();
+      const result = await reviewVideo(this.actual, request, signal);
+      // Model text may quote unmasked content. Report only the outcome and clip times.
+      if (result.outcome === 'uncertain') this.fail(`${label} failed because the video review was uncertain.`);
+      if (result.outcome === 'defect') {
+        if (!this.negated) this.fail(`${label} found a defect from ${result.fromMs} to ${result.toMs} ms.`);
+      } else if (this.negated) {
+        this.fail(`${label} found no defect.`);
+      }
+    });
   }
 
   /** Retries the function passed to `expect` until the assertion passes or the deadline is reached. */

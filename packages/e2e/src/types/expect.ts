@@ -3,6 +3,8 @@
  * matchers. Re-exported from the package entry.
  */
 
+import type { VideoWindow } from '../experimental/video-media.ts';
+import type { VideoAssertionOptions } from '../experimental/video-review.ts';
 import type { ScreenScreenshotOptions, Locator, PassOptions, Role, RoleAlias, Screen, ScreenshotOptions, StandardSchemaV1, TextMatch, WebResponse, WindowScreen } from '@e2e-dev/core/lib/types';
 
 /**
@@ -260,6 +262,16 @@ export interface PollOptions {
   message?: string;
 }
 
+type VideoMatcher = {
+  /** Experimental. Check the recorded action once using native video review with explicit upload consent. */
+  toHaveVideo(options: VideoAssertionOptions): Promise<void>;
+};
+
+/** A recorded window keeps all of its value matchers. A video review is never polled. */
+export type VideoExpectation<T extends VideoWindow, Value = ValueExpectation<T>, Kept = never> = Omit<Value, 'not'> & VideoMatcher & {
+  readonly not: NegatedValueExpectation<T, VideoExpectation<T, Value, Kept>, Kept> & VideoMatcher;
+};
+
 type PassMatcher = {
   /** Retries the block until the assertion passes or the deadline is reached. */
   toPass(options?: PassOptions): Promise<void>;
@@ -323,6 +335,8 @@ export interface ExpectCall {
   /** `message` opens each assertion failure, before the matcher. */
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
   <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F>;
+  /** Experimental native assertion on a manually recorded action. */
+  <V extends VideoWindow>(actual: NotAny<V>, message?: string): VideoExpectation<V>;
   /** `message` opens the failure text, so a bare `expected false to be true` says which check it was. */
   <T>(actual: T, message?: string): ValueExpectation<T>;
 }
@@ -338,6 +352,8 @@ export interface SoftExpectCall {
   /** `message` opens each assertion failure, before the matcher. */
   <S extends Screen>(actual: NotAny<S>, message?: string): ScreenExpectation;
   <F extends () => unknown>(actual: NotAny<F>, message?: string): PassExpectation<F, SoftValueExpectation<F>, undefined>;
+  /** Experimental native assertion on a manually recorded action. */
+  <V extends VideoWindow>(actual: NotAny<V>, message?: string): VideoExpectation<V, SoftValueExpectation<V>, undefined>;
   /** `message` opens the failure text, so a bare `expected false to be true` says which check it was. */
   <T>(actual: T, message?: string): SoftValueExpectation<T>;
 }

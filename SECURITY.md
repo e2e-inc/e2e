@@ -183,17 +183,16 @@ full list, integrations and reporters included, is under
 - the model endpoint owned by the AI SDK instance in your config (agent steps
   only; deterministic suites make no model calls, and cached steps replay
   without one)
-- `compareVideos` from `e2e/experimental/video` sends the prompt and both
-  unmasked windows off the machine to the provider you pass only with
-  `allowUnredactedUpload: true` and native video support. The helper refuses
-  uploads from file apps, hosted links, and edited recordings. It also
-  refuses uploads after e2e learns an app secret at any point in the current
-  process, including in a session that closed before recording. It requests
-  deletion after review and throws on unconfirmed deletion. Use only
-  synthetic footage.
+- Experimental `expect(candidate).toHaveVideo()` and native `compareVideos`
+  from `e2e/experimental/video` send your prompt and both unmasked windows to
+  the provider you supply. Both require `allowUnredactedUpload: true` and
+  native video support. Both refuse uploads from file apps, hosted links,
+  edited recordings, and any process where e2e has learned an app secret,
+  even after the session closes. Both request deletion after review and throw
+  if the provider does not confirm deletion. Use synthetic footage only.
   Use a trusted FFmpeg installation for local and native comparison. Both
-  `ffmpeg` and `ffprobe` can read the full unmasked recordings. `compareVideos`
-  requires an absolute `E2E_FFMPEG_PATH` and looks for `ffprobe` only in
+  `ffmpeg` and `ffprobe` can read the full unmasked recordings. Both APIs
+  require an absolute `E2E_FFMPEG_PATH` and look for `ffprobe` only in
   the same directory. The local Rust helper receives unmasked frames from
   the selected windows, so use a trusted build.
 - `readyUrl` probes against the app the runner starts

@@ -636,12 +636,16 @@ It flags five consecutive unmatched frames (200 ms).
   included pixels differ by at least 80 in any channel. It ignores regions
   that stay still throughout both clips.
 
+Pass either `native` or `pixels`. Passing both options throws an error. The
+local helper compares frames or motion and cannot evaluate a prompt.
+
 For native review, use `ai` and `@ai-sdk/openai` with video support. Supply
-`native.provider`, `native.model`, `native.prompt` and
-`native.allowUnredactedUpload: true`. When the SDK reports support for video
-input and `video_read`, the helper prefers native review. Without that support,
-it uses `pixels` only if you supplied it. Once native review starts, an error
-never switches to pixels.
+`native.provider`, `native.model`, `native.prompt`, and
+`native.allowUnredactedUpload: true`. The SDK must report both video input and
+`video_read` support for the model. If either is missing, the call fails
+before upload. Use
+[toHaveVideo](/reference/expect#video-assertions-experimental) to fail the
+test when the candidate violates the prompt or the result is uncertain.
 
 `source: 'native'` includes `framesRead`, `evidence` and an `outcome` of `ok`,
 `defect` or `uncertain`. Only `defect` gives a time range. The other outcomes
@@ -687,7 +691,6 @@ const result = await compareVideos({
     prompt: 'Does the checkout panel stay visible as it moves?',
     allowUnredactedUpload: true,
   },
-  pixels: { binary: '/absolute/path/to/target/release/e2e-video-pixels' },
 });
 ```
 

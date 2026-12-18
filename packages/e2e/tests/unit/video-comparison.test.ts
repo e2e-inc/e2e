@@ -2,6 +2,8 @@
 import { createHash } from 'node:crypto';
 import { createOpenAI, openai } from '@ai-sdk/openai';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { expect as checkVideo } from '../../src/expect/index.ts';
+import { PollScope, runInPollScope } from '../../src/expect/poll-scope.ts';
 import { compareVideos } from '../../src/experimental/video.ts';
 import { comparePixels, preparePair } from '../../src/experimental/video-media.ts';
 
@@ -34,7 +36,7 @@ function images() {
 }
 
 /** Keep only the requests that a correct call would send to the configured endpoint. */
-function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, images()], answer = defect, deleted = true, fail = '', deleteId = id, incomplete }: {
+function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, images()], answer = defect, deleted = true, fail = '', deleteId = id, incomplete, onUpload }: {
   id?: string;
   filename?: string;
   incomplete?: boolean;
@@ -43,6 +45,7 @@ function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, 
   deleted?: boolean;
   fail?: string;
   deleteId?: string;
+  onUpload?: () => void;
 } = {}) {
   const requests: string[] = [];
   const filenames: string[] = [];
@@ -57,6 +60,7 @@ function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, 
         expect(form.get('purpose')).toBe('user_data');
         filenames.push((form.get('file') as File).name);
         expect((form.get('file') as File).type).toBe('video/mp4');
+        onUpload?.();
         if (path === fail) throw new Error('private upload detail');
         return Response.json({ id, filename, object: 'file', bytes: 12, purpose: 'user_data' });
       }
@@ -85,28 +89,112 @@ function fixture({ id = fileId, filename, output = [{ ...read(), file_id: id }, 
 
 const sequence = ['POST /v1/files', 'POST /v1/responses', 'DELETE /v1/files/' + fileId];
 
-it('prefers native review and ties the evidence and deletion to the same file', async () => {
+it('ties native evidence and deletion to the same file', async () => {
   const { native, requests } = fixture();
-  await expect(compareVideos({ ...pair, pixels, native })).resolves.toEqual({ source: 'native', framesRead: 5, ...defect });
+  await expect(compareVideos({ ...pair, native })).resolves.toEqual({ source: 'native', framesRead: 5, ...defect });
   expect(requests).toEqual(sequence);
   expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, side, 200, true);
   expect(comparePixels).not.toHaveBeenCalled();
 });
 
-it('requires explicit consent before preparing or uploading a clip', async () => {
+it.each([
+  ['ok', false, undefined],
+  ['defect', true, undefined],
+  ['defect', false, 'found a defect from 40 to 120 ms'],
+  ['ok', true, 'found no defect'],
+  ['uncertain', false, 'failed because the video review was uncertain'],
+  ['uncertain', true, 'failed because the video review was uncertain'],
+] as const)('asserts a verified %s verdict once (negated %s)', async (outcome, negated, failure) => {
+  const answer = outcome === 'defect' ? defect : { ...defect, outcome, fromMs: null, toMs: null };
+  const { native, requests } = fixture({ answer });
+  const candidate = { videos: [], startMs: 80 };
+  const check = checkVideo(candidate, 'Checkout');
+  const assertion = (negated ? check.not : check).toHaveVideo({ reference: side, durationMs: 200, native });
+  if (failure === undefined) await expect(assertion).resolves.toBeUndefined();
+  else await expect(assertion).rejects.toMatchObject({
+    code: 'ASSERTION_FAILED',
+    message: `Checkout: expect(...).${negated ? 'not.' : ''}toHaveVideo() ${failure}.`,
+  });
+  expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, candidate, 200, true);
+  expect(requests).toEqual(sequence);
+  expect(comparePixels).not.toHaveBeenCalled();
+});
+
+it('never interprets missing evidence or a cleanup failure as a successful negation', async () => {
+  for (const options of [{ output: [] }, { deleted: false }]) {
+    const { native, requests } = fixture(options);
+    await expect(checkVideo(side).not.toHaveVideo({ reference: side, durationMs: 200, native })).rejects.toThrow(
+      'output' in options ? 'Incomplete native video coverage' : 'deletion was not confirmed',
+    );
+    expect(requests).toEqual(sequence);
+  }
+});
+
+it('tracks an abandoned assertion and cannot upload after the phase ends during encoding', async () => {
   const { native, requests } = fixture();
-  // @ts-expect-error check the runtime boundary for untyped callers
-  await expect(compareVideos({ ...pair, pixels, native: { ...native, allowUnredactedUpload: 'true' } })).rejects.toThrow('allowUnredactedUpload');
+  const scope = new PollScope('the test body');
+  let abandoned: ReturnType<PollScope['close']>;
+  vi.mocked(preparePair).mockImplementationOnce(async () => {
+    abandoned = scope.close();
+    return Buffer.from('cancelled video');
+  });
+  const work = runInPollScope(scope, () => checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native }));
+  await expect(work).rejects.toThrow();
+  expect(abandoned).toMatchObject({ code: 'STEP_NOT_AWAITED', message: expect.stringContaining('await the video assertion') });
+  expect(preparePair).toHaveBeenCalledOnce();
+  expect(requests).toEqual([]);
+});
+
+it('deletes a clip when the phase ends during upload, without starting a model request', async () => {
+  const scope = new PollScope('the test body');
+  const { native, requests } = fixture({ onUpload: () => scope.close() });
+  const work = runInPollScope(scope, () => checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native }));
+  await expect(work).rejects.toThrow('Native video comparison failed');
+  expect(requests).toEqual(['POST /v1/files', 'DELETE /v1/files/' + fileId]);
+});
+
+it('rejects invalid matcher options before any media or model work', async () => {
+  const { native, requests } = fixture();
+  const valid = { reference: side, durationMs: 200, native };
+  for (const options of [undefined, {}, { durationMs: 200, native }, { ...valid, timeout: 500 }, { ...valid, native: { ...native, retry: true } }]) {
+    // @ts-expect-error JavaScript callers can omit options or pass unsupported settings
+    await expect(checkVideo(side).toHaveVideo(options)).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  }
   expect(preparePair).not.toHaveBeenCalled();
   expect(requests).toEqual([]);
 });
 
-it.each(['gpt-6.2-sol', 'unrecognized-model'])('only compares pixels for %s with an explicit executable', async unsupported => {
+it('requires explicit consent before preparing or uploading a clip', async () => {
+  const { native, requests } = fixture();
+  const options = { ...pair, native: { ...native, allowUnredactedUpload: 'true' } };
+  // @ts-expect-error check the runtime boundary for untyped callers
+  await expect(compareVideos(options)).rejects.toThrow('allowUnredactedUpload');
+  // @ts-expect-error a string cannot grant upload consent
+  await expect(checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native: options.native })).rejects.toThrow('allowUnredactedUpload');
+  expect(preparePair).not.toHaveBeenCalled();
+  expect(requests).toEqual([]);
+});
+
+it.each([model, 'gpt-6.2-sol'])('refuses mixed options without preparing media for %s', async selected => {
+  const { native, requests } = fixture();
+  const mixed = { ...pair, native: { ...native, model: selected }, pixels };
+  // @ts-expect-error JavaScript callers cannot combine both routes either
+  await expect(compareVideos(mixed)).rejects.toThrow('native and pixels');
+  // @ts-expect-error a pixel comparison cannot evaluate a prompt
+  await expect(checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native, pixels })).rejects.toThrow('pixels');
+  // @ts-expect-error the matcher always requires native review
+  await expect(checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, pixels })).rejects.toThrow('native');
+  expect(preparePair).not.toHaveBeenCalled();
+  expect(comparePixels).not.toHaveBeenCalled();
+  expect(requests).toEqual([]);
+});
+
+it.each(['gpt-6.2-sol', 'unrecognized-model'])('refuses %s before preparing media', async unsupported => {
   const { native, requests } = fixture();
   const args = { ...pair, native: { ...native, model: unsupported } };
   await expect(compareVideos(args)).rejects.toThrow('No native video support');
-  await expect(compareVideos({ ...args, pixels })).resolves.toEqual({ source: 'pixels', outcome: 'same' });
-  expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, side, 200, false);
+  await expect(checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native: args.native })).rejects.toThrow('No native video support');
+  expect(preparePair).not.toHaveBeenCalled();
   expect(requests).toEqual([]);
 });
 
@@ -119,8 +207,8 @@ it.each([
   vi.doMock('@ai-sdk/openai', () => ({ openai, openaiModelCapabilities: () => ({ endpoints: { responses: { capabilities } } }) }));
   try {
     await expect(compareVideos({ ...pair, native })).rejects.toThrow('No native video support');
-    await expect(compareVideos({ ...pair, native, pixels })).resolves.toEqual({ source: 'pixels', outcome: 'same' });
-    expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, side, 200, false);
+    await expect(checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native })).rejects.toThrow('No native video support');
+    expect(preparePair).not.toHaveBeenCalled();
     expect(requests).toEqual([]);
   } finally {
     vi.doUnmock('@ai-sdk/openai');
@@ -142,7 +230,7 @@ it.each([
   ['timestamps without images', [read(), { ...images(), output: { frames: images().output.frames.map(({ timestamp_seconds }) => ({ timestamp_seconds })) } }]],
 ] as const)('rejects %s and deletes the upload without switching to pixels', async (_, output) => {
   const { native, requests } = fixture({ output: [...output] });
-  await expect(compareVideos({ ...pair, pixels, native })).rejects.toThrow(/^Incomplete native video coverage\.$/);
+  await expect(compareVideos({ ...pair, native })).rejects.toThrow(/^Incomplete native video coverage\.$/);
   expect(requests).toEqual(sequence);
   expect(comparePixels).not.toHaveBeenCalled();
 });
@@ -155,14 +243,14 @@ it.each([
   ['a blank call ID', [{ ...read(), call_id: ' ' }, { ...images(), call_id: ' ' }]],
 ] as const)('reports ambiguous read evidence (%s) and deletes the upload', async (_, output) => {
   const { native, requests } = fixture({ output: [...output] });
-  await expect(compareVideos({ ...pair, pixels, native })).rejects.toThrow(/^Missing or ambiguous native read result\.$/);
+  await expect(compareVideos({ ...pair, native })).rejects.toThrow(/^Missing or ambiguous native read result\.$/);
   expect(requests).toEqual(sequence);
   expect(comparePixels).not.toHaveBeenCalled();
 });
 
 it('hides the SDK error for an unrelated tool result and deletes the upload', async () => {
   const { native, requests } = fixture({ output: [read(), { ...images(), call_id: 'other' }] });
-  await expect(compareVideos({ ...pair, pixels, native })).rejects.toThrow(/^Native video comparison failed or returned incomplete evidence\.$/);
+  await expect(compareVideos({ ...pair, native })).rejects.toThrow(/^Native video comparison failed or returned incomplete evidence\.$/);
   expect(requests).toEqual(sequence);
   expect(comparePixels).not.toHaveBeenCalled();
 });
@@ -208,7 +296,7 @@ it.each([
 
 it('does not expose provider errors or silently switch to pixels', async () => {
   const { native, requests } = fixture({ fail: '/v1/responses' });
-  await expect(compareVideos({ ...pair, pixels, native })).rejects.toThrow(/^Native video comparison failed or returned incomplete evidence\.$/);
+  await expect(compareVideos({ ...pair, native })).rejects.toThrow(/^Native video comparison failed or returned incomplete evidence\.$/);
   expect(requests).toEqual(sequence);
   expect(comparePixels).not.toHaveBeenCalled();
 });
@@ -221,7 +309,7 @@ it('reports an incomplete review and still attempts cleanup', async () => {
 
 it('identifies a possibly stored upload after a lost response without asking the model', async () => {
   const { native, requests, filenames } = fixture({ fail: '/v1/files' });
-  const result = await Promise.allSettled([compareVideos({ ...pair, pixels, native })]);
+  const result = await Promise.allSettled([compareVideos({ ...pair, native })]);
   expect(filenames).toEqual([expect.stringMatching(/^comparison-[0-9a-f-]{36}\.mp4$/)]);
   expect(result).toEqual([{ status: 'rejected', reason: new Error(`Video upload failed. Submitted filename ${filenames[0]}.`) }]);
   expect(requests).toEqual(sequence.slice(0, 1));
@@ -235,7 +323,7 @@ it('identifies each unconfirmed deletion even when the provider renames concurre
     fixture({ id: 'file-second', filename, deleteId: 'another-file' }),
     fixture({ fail: '/v1/files/' + fileId }),
   ];
-  const results = await Promise.allSettled(runs.map(({ native }) => compareVideos({ ...pair, pixels, native })));
+  const results = await Promise.allSettled(runs.map(({ native }) => compareVideos({ ...pair, native })));
   expect(new Set(runs.flatMap(run => run.filenames)).size).toBe(runs.length);
   for (const [index, { requests, filenames, id }] of runs.entries()) {
     expect(requests).toEqual(['POST /v1/files', 'POST /v1/responses', 'DELETE /v1/files/' + id]);
@@ -291,7 +379,7 @@ it('does not contact the provider without support for cleanup or when it selects
 it('refuses blank native instructions before any media is prepared', async () => {
   const { native, requests } = fixture();
   for (const fields of [{ prompt: ' ' }, { model: ' ' }]) {
-    await expect(compareVideos({ ...pair, pixels, native: { ...native, ...fields } })).rejects.toThrow('model, prompt');
+    await expect(compareVideos({ ...pair, native: { ...native, ...fields } })).rejects.toThrow('model, prompt');
   }
   expect(preparePair).not.toHaveBeenCalled();
   expect(requests).toEqual([]);
@@ -312,13 +400,15 @@ it.each([pixels, { ...pixels, mode: 'frames' as const }])('keeps full-frame requ
   expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, side, 200, false);
 });
 
-it('uses the configured local mode when the optional video adapter is missing', async () => {
+it('keeps explicitly local calls available when the optional video adapter is missing', async () => {
   const { native, requests } = fixture();
   vi.doMock('@ai-sdk/openai', () => { throw new Error('private package path'); });
   try {
     const options = { ...pair, native };
     await expect(compareVideos(options)).rejects.toThrow('No native video support');
-    await expect(compareVideos({ ...options, pixels: { ...pixels, mode: 'motion' } })).resolves.toMatchObject({ source: 'pixels' });
+    await expect(checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native })).rejects.toThrow('No native video support');
+    expect(preparePair).not.toHaveBeenCalled();
+    await expect(compareVideos({ ...pair, pixels: { ...pixels, mode: 'motion' } })).resolves.toMatchObject({ source: 'pixels' });
     expect(comparePixels).toHaveBeenCalledWith(pixels.binary, Buffer.from('silent video'), 200, 'motion');
     expect(requests).toEqual([]);
   } finally {
@@ -333,7 +423,8 @@ it('uses only explicit local comparison when the optional AI SDK cannot upload',
   try {
     const { compareVideos: compare } = await import('../../src/experimental/video.ts');
     await expect(compare({ ...pair, native })).rejects.toThrow('No native video support');
-    await expect(compare({ ...pair, native, pixels })).resolves.toMatchObject({ source: 'pixels' });
+    expect(preparePair).not.toHaveBeenCalled();
+    await expect(compare({ ...pair, pixels })).resolves.toMatchObject({ source: 'pixels' });
     expect(requests).toEqual([]);
   } finally {
     vi.doUnmock('@e2e-dev/core/lib/agent/ai-sdk');

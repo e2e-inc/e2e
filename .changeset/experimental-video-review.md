@@ -2,7 +2,7 @@
 "e2e": patch
 ---
 
-Add experimental `compareVideos` in `e2e/experimental/video` to compare two recorded actions locally with a Rust helper or opt in to native video review.
+Add experimental `expect(candidate).toHaveVideo()` for prompt-based checks with native video models, plus `compareVideos` for native review or a separate local pixel comparison.
 
 ```ts
 import { compareVideos } from 'e2e/experimental/video';

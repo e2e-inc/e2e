@@ -1,4 +1,4 @@
-/** Which phase of a test owns an `expect.poll` or `toPass` call, so one left running fails that phase and nothing later. */
+/** Keep asynchronous assertions with their test phase so unfinished work fails that phase and nothing later. */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { markAbandonedRejection, relocateStack } from '@e2e-dev/core/lib/internal/abandoned';
@@ -72,10 +72,10 @@ export class PollScope {
     if (first === undefined) return undefined;
     for (const poll of polls) this.cancel(poll);
     const more = polls.length > 1 ? ` and ${polls.length - 1} more` : '';
-    const error = new TestError(
-      'STEP_NOT_AWAITED',
-      withHint(`${this.owner} returned before ${first.label}${more} finished`, 'put `await` in front of every expect.poll, resolves, rejects, and toPass matcher'),
-    );
+    const hint = first.label.endsWith('.toHaveVideo()')
+      ? 'await the video assertion before leaving this phase'
+      : 'put `await` in front of every expect.poll, resolves, rejects, and toPass matcher';
+    const error = new TestError('STEP_NOT_AWAITED', withHint(`${this.owner} returned before ${first.label}${more} finished`, hint));
     relocateStack(error, first.stack);
     return error;
   }
