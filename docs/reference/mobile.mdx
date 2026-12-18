@@ -756,10 +756,12 @@ The locator reads the control and keyboard in one capture on every lookup. A
 tap checks again when it resolves the target. The usual visibility and tap
 rules still apply.
 
-If an incomplete capture cannot tell whether the keyboard is open, the locator
-retries the lookup within the current timeout before sending input. No press
-is sent while the state is unknown. If it stays unknown, the tap fails with
-`LOCATOR_NOT_FOUND`.
+An incomplete capture can leave keyboard visibility unknown. The device can
+also calculate keyboard bounds from an incomplete tree. In either case, the
+locator retries within the current timeout. A cut tree can include the keys
+and miss a suggestion strip above them. The locator accepts a frame that the
+device measures directly. The locator sends no input when the answer is
+unknown. A tap fails with `LOCATOR_NOT_FOUND` when the timeout expires.
 
 A device that cannot measure the keyboard or place the window on screen
 reports [`UNSUPPORTED_CAPABILITY`](#keyboard-bounds). On Android, use
@@ -886,7 +888,7 @@ const keyboard = await screen.keyboard.bounds();
 
 | Throws | When |
 | --- | --- |
-| `ENGINE_FAILURE` | The keyboard is still moving, or an incomplete capture cannot tell whether the keyboard is shown. |
+| `ENGINE_FAILURE` | The keyboard is moving, an incomplete capture cannot tell if the keyboard is visible, or the device calculated keyboard bounds from an incomplete tree. |
 | `UNSUPPORTED_CAPABILITY` | The device cannot tell whether the keyboard is shown or place it on screen. [`isShown()`](#keyboard-isshown) can return `true` even when the device cannot measure the keyboard. |
 
 #### `viewport`

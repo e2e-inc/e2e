@@ -31,21 +31,29 @@ export function locatorKeyboardTop(raw: KeyboardCapture, truncated: boolean): ()
   let keyboard: Rect | null | undefined;
   return () => {
     if (keyboard === undefined) {
-      const shown = keyboardShownIn(raw, truncated);
-      // Before input, a moving keyboard or an incomplete tree invalidates
-      // the whole lookup. Resolve both edges again within the same timeout.
-      if (typeof shown !== 'boolean' && shown.code === 'ENGINE_FAILURE') {
-        throw new EngineError('NODE_STALE', shown.message, { retryable: true });
-      }
-      keyboard = keyboardBoundsIn(raw, shown);
+      keyboard = keyboardBoundsIn(raw, keyboardShownIn(raw, truncated), truncated, 'locate');
     }
     return keyboard?.y ?? null;
   };
 }
 
 /** Bound a measured keyboard and any suggestion strip touching its top edge. */
-export function keyboardBoundsIn(raw: KeyboardCapture, shown: boolean | KeyboardUnknown): Rect | null {
-  if (!requireKeyboardVisibility(shown)) return null;
+export function keyboardBoundsIn(
+  raw: KeyboardCapture,
+  shown: boolean | KeyboardUnknown,
+  truncated: boolean,
+  purpose: 'read' | 'locate',
+): Rect | null {
+  // A cut tree can retain the keys but omit the strip above them. A frame
+  // measured by the device does not depend on the tree being complete.
+  const reading: boolean | KeyboardUnknown = truncated && raw.keyboard?.kind === 'derived'
+    ? { code: 'ENGINE_FAILURE', message: 'cannot measure the soft keyboard from an incomplete accessibility tree' }
+    : shown;
+  // A lookup can resolve both edges again before input. Direct reads stay strict.
+  if (purpose === 'locate' && typeof reading !== 'boolean' && reading.code === 'ENGINE_FAILURE') {
+    throw new EngineError('NODE_STALE', reading.message, { retryable: true });
+  }
+  if (!requireKeyboardVisibility(reading)) return null;
   if (raw.warnings?.includes(ORIGIN_WARNING)) throw unsupported(`cannot measure the keyboard against a control: the ${ORIGIN_UNKNOWN_BOUNDS}`);
   const nodes = raw.nodes ?? [];
   const screen = raw.viewport ?? screenOf(nodes);

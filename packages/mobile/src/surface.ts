@@ -2509,7 +2509,7 @@ export class AgentDeviceSurface<Platform extends MobilePlatform = MobilePlatform
   async keyboardBounds(signal: AbortSignal, input: InputBudget): Promise<Rect | null> {
     this.requireApp();
     const { raw, shown } = await this.keyboardReading(signal, input);
-    return keyboardBoundsIn(raw, shown);
+    return keyboardBoundsIn(raw, shown, isTruncated(raw), 'read');
   }
 
   /**

@@ -69,13 +69,14 @@ describe('screen.keyboard.bounds', () => {
     await context.app.open();
     const ime = { x: 0, y: 523.5, width: 390, height: 320.5 };
     h.fake.respond('capture.snapshot', () => ({
-      ...ANDROID_ID_SNAPSHOT, viewport: { width: 390, height: 844 },
+      ...ANDROID_ID_SNAPSHOT, viewport: { width: 390, height: 844 }, truncated: true,
       coordinates: { unit: 'dp', pixelDensity: 2 }, keyboard: { kind: 'visible', frame: ime },
     }));
     const { screen } = context;
     const box = await screen.getByTestId('greeting').boundingBox();
     const keyboard = await screen.keyboard.bounds();
     expect(keyboard).toEqual(ime);
+    expect(await screen.aboveKeyboard(screen.getByTestId('greet')).count()).toBe(1);
     expect(box!.y + box!.height - keyboard!.y).toBe(0.5);
   });
 
@@ -223,6 +224,36 @@ describe('screen.aboveKeyboard', () => {
     });
     await row.tap();
     expect(h.fake.methods().filter((name) => name === 'interactions.press')).toHaveLength(1);
+    expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e43' });
+  });
+
+  it('waits for a complete tree when the keys alone could miss a suggestion strip', async () => {
+    autoAdvanceTimers();
+    const h = harness({ device: 'iPhone', transition: 0 });
+    await using context = await launch(h.engine, { app: { bundleId: 'Settings' } });
+    await context.app.open();
+    const { screen } = context;
+    const row = screen.aboveKeyboard(screen.getByTestId('ABOUT'));
+    const frame = { x: 0, y: 207, width: 390, height: 637 };
+    const keys = { type: 'Keyboard', rect: frame };
+    const keyboard = { kind: 'derived', derivation: 'docked-tree', frame };
+    const cut = { ...SETTINGS_SNAPSHOT, viewport, keyboard, nodes: [...SETTINGS_NODES, keys], truncated: true };
+    h.fake.respond('capture.snapshot', () => cut);
+    expect(await screen.keyboard.isShown()).toBe(true);
+    await expect(screen.keyboard.bounds()).rejects.toMatchObject({ code: 'ENGINE_FAILURE', retryable: false });
+    await expect(row.tap({ timeout: 400 })).rejects.toMatchObject({ code: 'LOCATOR_NOT_FOUND' });
+    expect(h.fake.methods()).not.toContain('interactions.press');
+
+    let reads = 0;
+    h.fake.respond('capture.snapshot', () => {
+      if (++reads === 1) return cut;
+      // The strip covers the last point of the row until the keyboard moves down.
+      const y = reads === 2 ? 163 : 164;
+      const strip = { type: 'Other', role: 'TUIPredictionView', rect: { x: 0, y, width: 390, height: 44 } };
+      const nodes = SETTINGS_NODES.map((node) => node.identifier === 'ABOUT' ? { ...node, ref: `@e${40 + reads}` } : node);
+      return { ...SETTINGS_SNAPSHOT, viewport, keyboard, nodes: [...nodes, keys, strip] };
+    });
+    await row.tap();
     expect(h.fake.lastArgs('interactions.press')).toMatchObject({ ref: '@e43' });
   });
 
