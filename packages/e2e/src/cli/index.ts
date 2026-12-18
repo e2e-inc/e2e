@@ -30,6 +30,7 @@ import { initCompletedEvent, runCompletedEvent, upgradeCompletedEvent, USAGE_ERR
 import { Telemetry } from '../telemetry/telemetry.ts';
 import { CACHE_DIR_DESCRIPTION, registerCacheCommand } from './cache-command.ts';
 import { registerMergeReportsCommand } from './merge-reports-command.ts';
+import { registerSessionCommand } from './session-command.ts';
 import { docsLine, examples, helpSection, pc } from './help.ts';
 import { EXIT_CODES } from './exit-codes.ts';
 import type { DoctorReport } from './doctor.ts';
@@ -203,6 +204,7 @@ const TAG_MODES = ['any', 'all'] as const satisfies readonly TagMode[];
 /** The selection flags `run` and `list` share, after `--config` and `--target`. */
 function selectionOptions(command: Command): Command {
   return command
+    .option('--selection <file>', 'only test files named in a JSON document {"include":["tests/login.e2e.ts"]}, with paths relative to the project root')
     .option(
       '--tag <tags>',
       'only tests carrying these tags, comma-separated or repeated: any of them, or every one with --tag-mode all',
@@ -221,6 +223,7 @@ function selectionOptions(command: Command): Command {
 
 /** The values the shared selection flags parse to. */
 interface SelectionFlagValues {
+  selection?: string;
   tag?: string[];
   tagMode: TagMode;
   excludeTag?: string[];
@@ -236,8 +239,9 @@ interface SelectionFlagValues {
 /** The shared selection flags as the runner's options. */
 function selectionRunOptions(
   options: SelectionFlagValues,
-): Pick<RunOptions, 'tags' | 'tagMode' | 'excludeTags' | 'grep' | 'grepInvert' | 'changedSince' | 'sinceLastRun' | 'lastFailed' | 'shard' | 'passWithNoTests'> {
+): Pick<RunOptions, 'selection' | 'tags' | 'tagMode' | 'excludeTags' | 'grep' | 'grepInvert' | 'changedSince' | 'sinceLastRun' | 'lastFailed' | 'shard' | 'passWithNoTests'> {
   return {
+    selection: options.selection,
     tags: options.tag,
     tagMode: options.tagMode,
     excludeTags: options.excludeTag,
@@ -506,6 +510,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
           'e2e cache ls',
           'e2e upgrade',
           'e2e mcp',
+          'e2e session open',
           'e2e feedback --type bug -m "e2e list ignores --grep"',
           'e2e telemetry disable',
         ]),
@@ -524,7 +529,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
   // to act on it.
   program.hook('preAction', (_program, actionCommand) => {
     const command = commandPath(actionCommand);
-    if (command !== 'init' && command !== 'telemetry') telemetry.notice();
+    if (command !== 'init' && command !== 'telemetry' && command !== 'session' && !command.startsWith('session ')) telemetry.notice();
     telemetry.session(command, usedFlags(actionCommand));
     updateCheck.start(command);
   });
@@ -651,6 +656,8 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
       process.exitCode = await mcp(version, options, telemetry);
     });
 
+  registerSessionCommand(program, version, telemetry, argv);
+
   const runCommand = program
     .command('run')
     .summary('run the tests')
@@ -713,6 +720,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
           'e2e run --tag smoke --exclude-tag slow',
           "e2e run --grep checkout --grep-invert '/refund/i'",
           'e2e run --last-failed',
+          'e2e run --selection selection.json',
           'e2e run --changed-since origin/main',
           'e2e run --since-last-run',
           'e2e run --shard 2/3',
@@ -1020,6 +1028,7 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
           'e2e list --grep checkout',
           'e2e list --shard 2/3',
           'e2e list --reporter json',
+          'e2e list --selection selection.json --reporter json',
           'e2e list --changed-since origin/main',
           'e2e list --since-last-run',
         ]),
@@ -1111,7 +1120,8 @@ async function createProgram(version: string, telemetry: Telemetry, updateCheck:
       output.end();
       if (options.json === true) writeTerminal('stdout', `${JSON.stringify(report, null, 2)}\n`);
       else process.stdout.write(formatDoctorReport(report));
-      process.exitCode = signals.interruptSignal.aborted ? 130 : report.ok ? 0 : 2;
+      const exitCode = report.ok ? 0 : 2;
+      process.exitCode = signals.interruptSignal.aborted ? 130 : exitCode;
     });
 
   registerCacheCommand(program);
