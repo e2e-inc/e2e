@@ -845,17 +845,24 @@ keyboard is hidden. The rectangle includes a suggestion strip touching its
 top edge. The rectangle uses the same [coordinates](#coordinates) as
 `locator.boundingBox()`.
 
-Each call reads the screen again. Poll both rectangles together while the
-keyboard opens. This check allows the reply to touch the top of the keyboard.
-The check fails if any part of the reply extends below the keyboard's top edge.
+Each call reads the screen again. The reply and keyboard come from separate
+captures. Compare their edges after the layout settles. Read the keyboard
+before and after the reply. The poll retries if either read misses the
+keyboard or the top edges differ.
+
+The reply may touch the top of a docked keyboard. On Android, use
+[physical pixels](#coordinates) for exact edge contact. Converting to dp can
+round the two edges differently.
 
 ```ts
 const reply = screen.getByTestId('latest-reply');
 await expect.poll(async () => {
-  const keyboard = await screen.keyboard.bounds();
+  const before = await screen.keyboard.bounds();
   const box = await reply.boundingBox();
-  if (!keyboard || !box) throw new Error('Expected a keyboard and a reply with bounds');
-  return box.y + box.height - keyboard.y;
+  const after = await screen.keyboard.bounds();
+  if (!before || !after || before.y !== after.y) throw new Error('Expected a stable, open keyboard');
+  if (!box || box.width <= 0 || box.height <= 0) throw new Error('Expected a reply with bounds');
+  return box.y + box.height - after.y;
 }).toBeLessThanOrEqual(0);
 ```
 

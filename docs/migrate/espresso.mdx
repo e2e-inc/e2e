@@ -303,9 +303,9 @@ is not a step, so it skips the report and secret redaction.
 - e2e runs outside the app process on your real APK. Keep white-box tests
   (fragment tests, in-process DI fakes, `espresso-intents`) in Espresso, and
   move full-app user flows to e2e.
-- If a test replaces the Wear OS transport inside the app, keep that test
-  in Android instrumentation. Run the phone and watch checks together in
-  CI to verify message delivery across process restarts.
+- Keep the Wear OS transport replacement inside Android instrumentation.
+  [Run the native job from e2e](/mobile#run-native-release-checks) to check
+  message delivery after the phone and watch apps restart.
 - e2e doesn't wait for the main thread to go idle. Actions wait and assertions
   retry. For a control that is still arriving, raise
   [`transition`](/reference/mobile#transition); for agent actions,

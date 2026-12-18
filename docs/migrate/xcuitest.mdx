@@ -135,6 +135,59 @@ const ada = credentials.user('ada');
 await agent.act('sign in as {username}', { params: { username: ada.username, password: ada.password } });
 ```
 
+## Send a message with the keyboard open
+
+If SwiftUI reports the old Send frame as the keyboard opens, wait for the
+entire button to clear the [keyboard](/reference/mobile#keyboard-bounds). This
+chat returns a fixed reply. Tap once outside the poll. Check that the draft
+clears and the expected reply arrives.
+
+```ts title="tests/send.e2e.ts"
+import { test } from '@e2e-dev/mobile';
+import { expect } from 'e2e';
+
+test('sends a message with the keyboard open', async ({ app, screen }) => {
+  await app.open();
+  const draft = screen.getByTestId('message');
+  const send = screen.locator('role=button id=send enabled=true hittable=true');
+  await draft.fill('Hello');
+  await expect(draft).toHaveValue('Hello');
+
+  await expect.poll(async () => {
+    const before = await screen.keyboard.bounds();
+    const box = await send.boundingBox();
+    const after = await screen.keyboard.bounds();
+    if (!before || !after || before.y !== after.y) throw new Error('Expected a stable, open keyboard');
+    if (!box || box.width <= 0 || box.height <= 0) throw new Error('Expected Send to have bounds');
+    return box.y + box.height - after.y;
+  }).toBeLessThanOrEqual(0);
+
+  await send.tap();
+  await expect(draft).toHaveValue('');
+  await expect(screen.getByText('Hello back')).toBeVisible();
+});
+```
+
+If only delivery matters, replace the poll with these two lines on a screen
+that supports [dismissal](/reference/mobile#keyboard-dismiss).
+
+```ts
+  await screen.keyboard.dismiss();
+  await expect.poll(() => screen.keyboard.bounds()).toBe(null);
+```
+
+If the driver reports that the transcript covers Send, inspect a screenshot
+and the current button frame. Replace `send.tap()` with this explicit
+[positioned tap](/reference/screen#tap) only after you confirm the center is
+clear. It skips the platform's coverage and enabled checks. Never use it as an
+automatic retry. It cannot fix an outdated frame.
+
+```ts
+  const box = await send.boundingBox();
+  if (!box || box.width <= 0 || box.height <= 0) throw new Error('Expected Send to have bounds');
+  await send.tap({ position: { x: box.width / 2, y: box.height / 2 } });
+```
+
 ## Map each XCUITest call
 
 <AccordionGroup>
@@ -178,13 +231,6 @@ included. Like XCUITest without `.firstMatch`, an e2e action fails with
 | `el.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()` | `.tap()`; for another 0-1 normalized offset, multiply by `el.boundingBox()` width and height for `.tap({ position: { x, y } })`, and add the box's `x` and `y` for `screen.tapAt({ x, y })` |
 | Swiping in a loop until a cell appears | `list.scrollUntilVisible(el)`, or `list.scrollTo('bottom')` / `scrollTo('top')` |
 | `UIPasteboard.general.string = "SAVE20"` | `context.setClipboard('SAVE20')`, `context.clipboard()` |
-
-The Send button can move when the keyboard opens in a SwiftUI chat.
-[Poll the button and keyboard bounds together](/reference/mobile#keyboard-bounds)
-to check that Send clears the keyboard. If `tap()` reports another view
-covering Send, inspect the screenshot and the current button frame.
-[`tap({ position })`](/reference/screen#tap) skips the check for a covering
-view. That call still uses the button's frame.
 
 </Accordion>
 <Accordion title="Assertions">
@@ -301,7 +347,7 @@ the report and secret redaction.
 | `addUIInterruptionMonitor` background handlers | `context.alert('accept' \| 'dismiss')` inline, or `app.permissions` so no prompt shows |
 | Compound `NSPredicate` queries (`CONTAINS`, `MATCHES`, `AND`, `OR`) | Chain `getBy*` queries with `.filter({ has, hasText })` or pass a `RegExp` |
 | `coordinate(withNormalizedOffset:)` for every tap | Prefer locators; use `screen.tapAt({ x, y })` for controls absent from the accessibility tree |
-| `.xcresult` bundles | Use `--reporter list,junit` or [`htmlReporter()`](/reference/reporters#htmlreporter) for e2e results. Keep the Xcode job if your release checks XCTest identifiers or screenshot attachments in the bundle. |
+| `.xcresult` bundles | Use `--reporter list,junit` or [`htmlReporter()`](/reference/reporters#htmlreporter) for e2e results. [Run your native verifier](/mobile#run-native-release-checks) on the original Xcode bundle when a release checks XCTest identifiers or screenshot attachments. |
 | Xcode UI Test Recorder | `screen.debug()`, or [`npx e2e mcp`](/coding-agents#let-the-agent-use-the-app) for a coding agent's live session |
 
 ## What differs on purpose
