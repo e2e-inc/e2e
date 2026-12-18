@@ -146,7 +146,8 @@ const readOutput = z.object({
 function matchesFrameSize(video: Dimensions, size: Dimensions | null | undefined): boolean {
   if (!size) return true;
   if (size.width === video.width) return size.height === video.height;
-  return video.width > 960 && size.width === 960 && size.height === Math.round(video.height * 960 / video.width);
+  const width = Math.min(video.width, 960);
+  return size.width === width && size.height === Math.round(video.height * width / video.width);
 }
 
 /** Count distinct frame times from uniquely identified, full-frame reads of this upload. */
