@@ -2400,15 +2400,15 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         || hasAttribute.call(target, 'aria-labelledby')
         || hasAttribute.call(target, 'title')
         || (((target as Element & { ariaLabelledByElements?: readonly Element[] | null }).ariaLabelledByElements?.length ?? 0) > 0);
-      const needsStrictAccname = (): boolean => {
-        if (prohibitsName(node.role)) return true;
+      const needsStrictAccname = (role: string): boolean => {
+        if (prohibitsName(role)) return true;
         if (
-          isPlaceholderNamed(el, node.role) &&
+          isPlaceholderNamed(el, role) &&
           (hasAttribute.call(el, 'aria-placeholder') || (isEditingHost(el) && editorPlaceholderOf(el) !== null))
         ) {
           return true;
         }
-        if (NAME_FROM_CONTENT_ROLES.has(node.role) && !ACCNAME_CONTENT_ROLES.has(node.role)) return true;
+        if (NAME_FROM_CONTENT_ROLES.has(role) && !ACCNAME_CONTENT_ROLES.has(role)) return true;
         if (associatedLabels(el).some(needsAccname)) return true;
         if (caption !== undefined && needsAccname(caption)) return true;
         if (el instanceof HTMLInputElement) {
@@ -2416,7 +2416,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
         }
         return styleOf(el)?.display === 'contents';
       };
-      if (needsStrictAccname()) {
+      if (needsStrictAccname(node.role)) {
         const raw = nameAs(el, node.role, true);
         const name = reportedName(el, raw);
         if (name !== node.name || raw !== name) {
