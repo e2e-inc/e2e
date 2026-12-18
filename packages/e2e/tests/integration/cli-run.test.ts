@@ -438,7 +438,7 @@ test('records worker flags', () => writeFileSync('flags', process.execArgv.join(
   it('lists and runs a JSON selection with its required setup from another file', () => {
     const project = fixture({
       'e2e.config.ts': fakeConfig('{ storage: true }'),
-      'ci/selection.json': JSON.stringify({ include: ['tests/cart.e2e.ts'] }),
+      'ci/selection.json': '\uFEFF{"include":["tests/cart.e2e.ts"]}',
       'tests/auth.e2e.ts': `import { test } from 'e2e';
 test.setup('sign in', { sessions: ['member'] }, async ({ app, session }) => { await app.open(); await session.save('member'); });
 test('other', async () => { throw new Error('not selected'); });`,
@@ -463,11 +463,13 @@ test('other', async () => { throw new Error('not selected'); });`,
       'typo.json': '{"include":["tests/cart.e2e.ts"],"exclude":["tests/cart.e2e.ts"]}',
       'wrong-type.json': '{"include":"tests/cart.e2e.ts"}',
       'non-string.json': '{"include":[null]}',
+      'stale.json': '{"include":["tests/cart.e2e.ts","private-selection-value"]}',
     });
-    for (const file of ['missing.json', 'broken.json', 'typo.json', 'wrong-type.json', 'non-string.json']) {
+    for (const file of ['missing.json', 'broken.json', 'typo.json', 'wrong-type.json', 'non-string.json', 'stale.json']) {
       const ran = rerun(project, ['run', '--selection', file, '--pass-with-no-tests']);
       expect(ran.exitCode, ran.output).toBe(2);
       expect(ran.output).toContain('INVALID_CONFIG');
+      expect(ran.output).toContain(file);
       expect(ran.output).not.toContain('private-selection-value');
     }
   });
