@@ -339,7 +339,6 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
             return;
           }
           await writeReply(client, reply);
-          if (request.type === 'close' && request.all === true) resolveStop('closed by the user');
         } catch (cause) {
           await writeReply(client, errorReply(cause));
         } finally {
@@ -347,7 +346,8 @@ export async function serveSessionDaemon(options: ServeSessionOptions): Promise<
           openWaiters.delete(client);
           inFlight -= 1;
           client.end();
-          checkAutoExit();
+          if (request.type === 'close' && request.all === true) resolveStop('closed by the user');
+          else checkAutoExit();
         }
       })();
 

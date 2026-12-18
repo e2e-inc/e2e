@@ -148,8 +148,8 @@ itself, the platform and engine, how the session ended, its duration, and its
 tool calls counted by the runner's own tool names with the error codes they
 failed with. When a session closes or fails to open, the detached
 `e2e session` daemon sends an `e2e_session` event with the same summary
-except for the MCP client name and version. Each foreground command sends
-its own `e2e_cli_session` event.
+except for the MCP client name and version; foreground `e2e session`
+subcommands discard `e2e_cli_session`.
 Events are attributed to a random per-machine id and a hashed project id (the
 SHA-256 of the repository's root commit); in CI the vendor's name stands in for
 the machine, a platform that sets `E2E_TELEMETRY_FLEET` is attributed to that
