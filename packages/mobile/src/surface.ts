@@ -352,7 +352,7 @@ function lookalikes(entry: NodeBinding): {
 /** Whether `findTapped` can follow the entry at all: it stood alone in the read the tap aimed at. */
 function standsAlone(entry: NodeBinding, before: readonly ProjectedNode[]): boolean {
   const { named, alike } = lookalikes(entry);
-  return entry.node.testId !== undefined && named(before).length === 1 ? true : alike(before).length === 1;
+  return (entry.node.testId !== undefined && named(before).length === 1) || alike(before).length === 1;
 }
 
 /**
