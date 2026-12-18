@@ -655,7 +655,7 @@ export const readSemanticsFunction = <Mode extends SemanticMode, Registry extend
    */
   const foreignTextOf = (node: Element, inRun: boolean): string => {
     if (isUnrendered(node)) return '';
-    if (node instanceof HTMLElement) return `\n${shadowTextOf(node)}\n`;
+    if (node instanceof HTMLElement) return isInlineLevel(styleOf(node)!) ? shadowTextOf(node) : `\n${shadowTextOf(node)}\n`;
     const svg = node.namespaceURI === 'http://www.w3.org/2000/svg';
     const starts = svg && !inRun && localOf(node) === 'text';
     const run = inRun || starts || !svg;
