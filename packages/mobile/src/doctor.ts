@@ -6,6 +6,7 @@
 
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { isAgentDeviceError } from 'agent-device';
 import type { EngineDoctorCheck } from '@e2e-dev/core/engine';
 import { obj } from './objects.ts';
 import type { MobileAppDeclaration } from './app.ts';
@@ -27,6 +28,26 @@ const MACHINE_CHECKS = new Set(['agent-device', 'toolchain', 'ios-runner-cache']
 const DROPPED_CHECKS = new Set(['metro', 'target-app-device']);
 
 const CHECK_ID = /^[a-z][a-z0-9-]*$/;
+
+/** Read only the package version, never the daemon's state path or start command. */
+function reportedVersion(identity: unknown): string | undefined {
+  if (typeof identity !== 'object' || identity === null || !('version' in identity)) return undefined;
+  const { version } = identity;
+  return typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.+-]+)?$/.test(version) ? version : undefined;
+}
+
+/** agent-device decides compatibility. A different version alone need not prevent a run. */
+export function daemonVersionFailure(cause: unknown): EngineDoctorCheck | undefined {
+  if (!isAgentDeviceError(cause) || cause.details?.reason !== 'daemon-incompatible') return undefined;
+  const daemon = reportedVersion(cause.details.daemon);
+  const client = reportedVersion(cause.details.client);
+  if (!daemon || !client || daemon === client) return undefined;
+  return {
+    id: 'daemon-version',
+    status: 'fail',
+    message: `The running agent-device daemon (${daemon}) cannot serve the client used by e2e (${client}). Set AGENT_DEVICE_STATE_DIR to a separate directory for e2e doctor and e2e run.`,
+  };
+}
 
 /** What the checks read: the target's app, where its paths resolve, and the doctor's signal and progress lines. */
 export interface DoctorInfo {

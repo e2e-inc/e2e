@@ -14,7 +14,7 @@ import { obj } from './objects.ts';
 import { mobileApp, validateApp } from './app.ts';
 import type { MobileResource } from './bindings.ts';
 import type { MobileContext } from './fixtures.ts';
-import { mobileDoctor } from './doctor.ts';
+import { daemonVersionFailure, mobileDoctor } from './doctor.ts';
 import { prepareLeased } from './leased.ts';
 import type { ClientFactory, MobileOptions, MobilePlatform } from './options.ts';
 import { ambientDaemonIsLocal, DevicePool } from './pool.ts';
@@ -54,7 +54,15 @@ export function buildEngine<Platform extends MobilePlatform>(runtime: MobileRunt
     },
     // Under the `session` option or a session of its own: the checks bind no worker's device.
     doctor: async (options) => {
-      if (runtime.pool.drivesLocalDevices) await runtime.ensureDaemon(options.signal);
+      if (runtime.pool.drivesLocalDevices) {
+        try {
+          await runtime.ensureDaemon(options.signal);
+        } catch (cause) {
+          const failure = daemonVersionFailure(cause);
+          if (!failure) throw cause;
+          return [failure];
+        }
+      }
       return mobileDoctor(runtime.options, runtime.createClient, runtime.options.session ?? 'e2e-doctor', {
         app: mobileApp(options.app.declared),
         projectRoot: options.projectRoot,
