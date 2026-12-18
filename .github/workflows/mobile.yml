@@ -105,21 +105,23 @@ jobs:
     outputs:
       suites: ${{ steps.plan.outputs.suites }}
       android_suites: ${{ steps.plan.outputs.android_suites }}
+      draft_mobile: ${{ steps.plan.outputs.draft_mobile }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-      # A pull request's files come from the API.
+      # A pull request's files come from the API. Runs on drafts too so `gate`
+      # stays fail-closed on mobile drafts instead of posting a green check that
+      # `ready_for_review` would race against.
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
-        if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && inputs.agent-device-version == '' }}
+        if: ${{ github.event_name == 'pull_request' && inputs.agent-device-version == '' }}
         with:
           filters: .github/filters.yml
           predicate-quantifier: some-with-excludes
       - name: Plan
         id: plan
         env:
-          EVENT: ${{ inputs.agent-device-version != '' && 'workflow_dispatch' || github.event_name }}
-          PLATFORM: ${{ github.event_name == 'workflow_dispatch' && (inputs.platform || 'all') || 'all' }}
+          EVENT: ${{ (github.event_name == 'pull_request' && inputs.agent-device-version == '') && 'pull_request' || 'workflow_dispatch' }}
+          PLATFORM: ${{ inputs.platform || 'all' }}
           DRAFT: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft || false }}
           MOBILE: ${{ steps.filter.outputs.mobile }}
           # Dependabot's pull requests come from this repository but run with
@@ -129,7 +131,10 @@ jobs:
         run: |
           suites='[]'
           android_suites='[]'
-          if [ "$EVENT" = workflow_dispatch ] || { [ "$DRAFT" != true ] && [ "$MOBILE" = true ]; }; then
+          draft_mobile=false
+          if [ "$EVENT" = pull_request ] && [ "$DRAFT" = true ] && [ "$MOBILE" = true ]; then
+            draft_mobile=true
+          elif [ "$EVENT" = workflow_dispatch ] || { [ "$DRAFT" != true ] && [ "$MOBILE" = true ]; }; then
             if [ "$PLATFORM" = all ] || [ "$PLATFORM" = ios ]; then
               if [ "$AGENTIC" = true ]; then
                 suites='["deterministic","agentic"]'
@@ -150,6 +155,7 @@ jobs:
           fi
           echo "suites=$suites" >> "$GITHUB_OUTPUT"
           echo "android_suites=$android_suites" >> "$GITHUB_OUTPUT"
+          echo "draft_mobile=$draft_mobile" >> "$GITHUB_OUTPUT"
 
   # One job per suite, each on its own Mac with two simulators: the
   # deterministic suite and the agentic one take about as long as each other,
@@ -391,6 +397,8 @@ jobs:
 
   # The one check the ruleset requires from this workflow. A skipped job
   # passes (the change cannot reach it); a failed or cancelled one fails it.
+  # A draft PR touching mobile files skips the suites to save runner minutes
+  # and fails the gate so marking it ready cannot race a stale green check.
   gate:
     name: mobile gate
     needs: [changes, ios, android]
@@ -401,6 +409,11 @@ jobs:
       - name: Require every job to pass or skip
         env:
           RESULTS: ${{ toJSON(needs) }}
+          DRAFT_MOBILE: ${{ needs.changes.outputs.draft_mobile }}
         run: |
+          if [ "$DRAFT_MOBILE" = true ]; then
+            echo "::error::mobile suites are skipped on draft pull requests; mark the PR ready for review to run them"
+            exit 1
+          fi
           failed="$(jq -r '[to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key) \(.value.result)"] | join(", ")' <<< "$RESULTS")"
           [ -z "$failed" ] || { echo "::error::$failed"; exit 1; }
