@@ -13,7 +13,7 @@
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { execFile, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +22,6 @@ import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { unsupportedRuntimeMessage } from '../../src/internal/runtime.ts';
 import { useServers } from '../helpers/recording-server.ts';
-import { contentsUnder } from '../helpers/run-project.ts';
 import { createTypeScriptProject, FILES, LOCAL_ENGINE, PACKAGE_ROOT, writeFiles } from '../helpers/typescript-project.ts';
 
 const CLI = path.join(PACKAGE_ROOT, 'dist', 'cli', 'bin.js');
@@ -187,10 +186,13 @@ test('request failures', async ({ request }) => {
     const marker = crypto.randomUUID();
     const { code, stdout, stderr } = await runBun([CLI, 'run', '--no-cache', 'tests/failures.e2e.ts'], { ABORT_MARKER: marker });
     expect(code).toBe(1);
-    const reports = contentsUnder(path.join(dir, '.e2e'));
-    expect(reports.find(([name]) => name.endsWith('report.json'))?.[1]).toContain('was aborted by its signal');
+    const reports = path.join(dir, '.e2e');
+    expect(readFileSync(path.join(reports, 'report.json'), 'utf8')).toContain('was aborted by its signal');
     expect((stdout + stderr).includes(marker)).toBe(false);
-    expect(reports.filter(([, text]) => text.includes(marker)).map(([name]) => name)).toEqual([]);
+    const files = readdirSync(reports, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => path.join(entry.parentPath, entry.name));
+    expect(files.filter((artifact) => readFileSync(artifact).includes(marker))).toEqual([]);
   });
 
   it('hands a test the first chunk of a response while the server still holds the rest', async () => {
