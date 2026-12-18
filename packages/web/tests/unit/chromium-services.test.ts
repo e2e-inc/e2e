@@ -91,6 +91,10 @@ async function listen() {
     } else if (req.url === '/worker.js') {
       res.writeHead(200, { 'Content-Type': 'application/javascript' });
       res.end("console.log('worker started')");
+    } else if (req.url === '/fetching-worker.js') {
+      res.writeHead(200, { 'Content-Type': 'application/javascript' });
+      res.end(`onmessage = (event) => event.waitUntil(Promise.all([fetch('/echo').then(r => r.json()), fetch('/auth').then(r => r.status)])
+        .then(([echo, auth]) => event.ports[0].postMessage({ headers: echo.headers, auth })))`);
     } else if (req.url === '/cross') {
       const dest = req.headers.host === new URL(app.origin).host ? other : app;
       res.writeHead(302, { Location: dest.origin + '/echo' });
@@ -1514,6 +1518,26 @@ process.stdin.on('data', (chunk) => {
       await tab.goto(app.origin);
       await tab.evaluate(async () => { await navigator.serviceWorker.register('/worker.js'); });
       await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ type: 'console', text: 'worker started' })));
+    } finally {
+      await worker.dispose({ signal: AbortSignal.timeout(10_000) });
+    }
+  });
+
+  it("sends a service worker's own fetches with the user agent, locale, and basic auth, past the routes", async () => {
+    const { worker } = await startWorker({ userAgent: 'Mozilla/5.0 e2e-worker', locale: 'de-DE' }, { app: appAt(app.origin) });
+    try {
+      const surface = chromiumOf((await openHandle(worker, { basicAuth: { username: 'a', password: 'b' } })).handle);
+      const tab = await testPage(surface);
+      await surface.route('/echo', (route) => route.fulfill({ json: { headers: {} } }), call());
+      await tab.goto(app.origin);
+      // The worker is the first to reach `/auth`, so Chromium has no cached credentials from the page to reuse.
+      expect(await tab.evaluate(`navigator.serviceWorker.register('/fetching-worker.js')
+        .then(() => navigator.serviceWorker.ready)
+        .then((registration) => new Promise((resolve) => {
+          const channel = new MessageChannel();
+          channel.port1.onmessage = (event) => resolve(event.data);
+          registration.active.postMessage('fetch', [channel.port2]);
+        }))`)).toMatchObject({ headers: { 'user-agent': 'Mozilla/5.0 e2e-worker', 'accept-language': 'de-DE' }, auth: 200 });
     } finally {
       await worker.dispose({ signal: AbortSignal.timeout(10_000) });
     }

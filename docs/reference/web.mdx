@@ -1139,6 +1139,8 @@ It does not follow redirects.
 - A route answers requests made after it is registered, also on an open
   page. Register it before the page opens to answer a request the page
   makes as it loads.
+- A service worker's own fetches skip routes, including the ones its `fetch`
+  handler makes for the page.
 - A route survives `app.close()`, `app.open({ restart: true })`,
   `context.storage.clear()`, and session restore.
 - Routes run newest first.

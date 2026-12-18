@@ -591,10 +591,7 @@ export class CdpNetworkManager {
         });
         this.settings.handlers.track('route', work);
       }),
-      session.on('Fetch.authRequired', (event) => {
-        void this.authenticate(session, state, event).catch(() =>
-          session.send('Fetch.failRequest', { requestId: event.requestId, errorReason: 'Aborted' }).catch(() => undefined));
-      }),
+      session.on('Fetch.authRequired', (event) => this.authenticate(session, state.authAttempts, event)),
     );
     try {
       const setup = [this.configure(session, state)];
@@ -618,13 +615,27 @@ export class CdpNetworkManager {
     state.registrationBlock = identifier;
   }
 
-  /** Apply connectivity before the worker runs, keeping its internal fetches out of page request waits. */
+  /** Apply connectivity and basic auth before the worker runs, keeping its internal fetches out of page request waits. */
   async attachServiceWorker(session: Session): Promise<void> {
     this.serviceWorkers.add(session);
     session.onDetach(() => this.serviceWorkers.delete(session));
-    await Promise.all([session.send('Network.enable'), session.send('Runtime.enable')]);
+    await Promise.all([
+      session.send('Network.enable'),
+      session.send('Runtime.enable'),
+      ...(this.settings.basicAuth === undefined ? [] : [this.answerWorkerAuth(session)]),
+    ]);
     await this.emulate(session);
     await session.send('Runtime.runIfWaitingForDebugger');
+  }
+
+  /** Answers a service worker's auth challenges as a page's are; routes never see a worker's requests, so every other pause continues as sent. */
+  private answerWorkerAuth(session: Session): Promise<void> {
+    const attempts = new Set<string>();
+    session.on('Fetch.requestPaused', ({ requestId }) => {
+      void session.send('Fetch.continueRequest', { requestId }).catch(() => undefined);
+    });
+    session.on('Fetch.authRequired', (event) => this.authenticate(session, attempts, event));
+    return session.send('Fetch.enable', { patterns: [{ urlPattern: '*' }], handleAuthRequests: true });
   }
 
   /** Releases a detached target and settles body readers still waiting for its events. */
@@ -776,16 +787,16 @@ export class CdpNetworkManager {
   }
 
   /** Only an allowed server can receive credentials, once per request, never a proxy. */
-  private async authenticate(session: Session, state: SessionState, event: Protocol.Fetch.AuthRequiredEvent): Promise<void> {
+  private authenticate(session: Session, attempts: Set<string>, event: Protocol.Fetch.AuthRequiredEvent): void {
     const { authChallenge, requestId } = event;
     const { basicAuth, credentialScope } = this.settings;
     const origin = URL.parse(authChallenge.origin)?.origin;
     const provide = basicAuth !== undefined && authChallenge.source !== 'Proxy' && origin !== undefined &&
-      credentialScope.has(origin) && !state.authAttempts.has(requestId);
-    if (provide) state.authAttempts.add(requestId);
-    await session.send('Fetch.continueWithAuth', {
+      credentialScope.has(origin) && !attempts.has(requestId);
+    if (provide) attempts.add(requestId);
+    void session.send('Fetch.continueWithAuth', {
       requestId, authChallengeResponse: provide ? { response: 'ProvideCredentials', ...basicAuth } : { response: 'CancelAuth' },
-    });
+    }).catch(() => session.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' }).catch(() => undefined));
   }
 
   /** Resolves headers against the final destination of a continue override. */

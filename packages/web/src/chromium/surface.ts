@@ -80,7 +80,7 @@ import { isNavigationRaceError, translateCdpError, translateReadError } from './
 import type { LaunchedChromium } from './launch.ts';
 import { locate } from './locate.ts';
 import { CdpNetworkManager } from './network.ts';
-import { CdpPage, clockScript, type ChildSessionInfo } from './page.ts';
+import { CdpPage, clockScript, userAgentOverride, type ChildSessionInfo } from './page.ts';
 import { chromiumScreenHooks } from './page-members.ts';
 import { CdpRefRegistry, measureCdpViewportIntersection, observePage, type ReadSettings } from './read.ts';
 import { attachPersistentChromium, type CdpPersistentIdentity } from './recovery.ts';
@@ -625,6 +625,9 @@ export class ChromiumSurface implements EngineSessionHandle<WebExtension> {
       installCdpAppLog(session, targetInfo.targetId, (entry) => {
         if (entry.type === 'console') this.emit(entry);
       }, this.pageLogs, { ownNavigation: () => false, testPage: () => undefined });
+      const override = userAgentOverride(this.settings.userAgent, this.settings.locale);
+      // Sent before `attachServiceWorker` resumes the worker, so its first request already carries the agent and locale.
+      if (override !== undefined) void session.send('Emulation.setUserAgentOverride', override).catch(() => undefined);
       void binding.network.attachServiceWorker(session).catch(() => releaseTarget(connection, sessionId));
       return;
     }
