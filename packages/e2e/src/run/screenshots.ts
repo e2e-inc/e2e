@@ -72,6 +72,11 @@ export interface TestArtifacts extends ArtifactSink {
   readonly screenshots?: ScreenshotContext;
 }
 
+/** The settings shared by live captures and comparisons of supplied screenshots. */
+export function screenshotSettings(config: ResolvedConfig): Pick<ScreenshotContext, 'ignore' | 'tolerance'> {
+  return { ignore: config.ignoreSnapshots, tolerance: config.toHaveScreenshot };
+}
+
 /** Only the test's client gets baselines. An MCP inspector may share its session and artifact directory. */
 export function testArtifacts(config: ResolvedConfig, pair: TestTargetPair, written: WrittenScreenshots, sink: ArtifactSink): TestArtifacts {
   const file = (arg: string) => renderSnapshotPath(config.snapshotPathTemplate, {
@@ -86,12 +91,7 @@ export function testArtifacts(config: ResolvedConfig, pair: TestTargetPair, writ
       update: config.updateSnapshots,
       ci: config.ci,
       written,
-      ignore: config.ignoreSnapshots,
-      tolerance: {
-        threshold: config.toHaveScreenshot.threshold,
-        maxDiffPixels: config.toHaveScreenshot.maxDiffPixels,
-        maxDiffPixelRatio: config.toHaveScreenshot.maxDiffPixelRatio,
-      },
+      ...screenshotSettings(config),
       scale: config.toHaveScreenshot.scale,
     },
   };

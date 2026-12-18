@@ -11,7 +11,7 @@ import { parseScreenshotRegion, type ScreenshotRegion } from '@e2e-dev/core/lib/
 import { locatorInternals, ownedLocator, type ScreenContext } from '@e2e-dev/core/lib/locator/screen';
 import type { ScreenshotScale } from '@e2e-dev/core/lib/types';
 import type { ScreenshotContext } from '../run/screenshots.ts';
-import type { ScreenshotAssertionOptions } from '../types/expect.ts';
+import type { ScreenshotComparisonOptions, ScreenshotAssertionOptions } from '../types/expect.ts';
 
 /** One checked call. */
 export interface ScreenshotCall {
@@ -30,7 +30,8 @@ export type ScreenshotTarget =
   | { readonly kind: 'locator'; readonly expression: LocatorExpression }
   | { readonly kind: 'screen'; readonly region: ScreenshotRegion };
 
-const OPTION_KEYS = ['threshold', 'maxDiffPixels', 'maxDiffPixelRatio', 'scale', 'mask', 'maskColor', 'timeout', 'fullPage', 'clip'] as const;
+const TOLERANCE_KEYS = ['threshold', 'maxDiffPixels', 'maxDiffPixelRatio'] as const;
+const OPTION_KEYS = [...TOLERANCE_KEYS, 'scale', 'mask', 'maskColor', 'timeout', 'fullPage', 'clip'] as const;
 const DEFAULT_MASK_COLOR: readonly [number, number, number] = [255, 0, 255];
 /** Characters a stored screenshot's name may not hold: path separators, controls, and what Windows refuses in a file name. */
 const UNSAFE_NAME = /[\\/<>:"|?*\p{Cc}]/u;
@@ -68,26 +69,16 @@ export function parseScreenshotCall(
   if (subject !== undefined && (options?.fullPage !== undefined || options?.clip !== undefined)) {
     throw new TestError('INVALID_ARGUMENT', `${api} on a locator compares the match's box and takes no ${options.fullPage === undefined ? 'clip' : 'fullPage'}; call it on screen for the whole page or a part of it`);
   }
-  const maxDiffPixels: unknown = options?.maxDiffPixels;
-  if (maxDiffPixels !== undefined && !isPixelCount(maxDiffPixels)) {
-    throw new TestError('INVALID_ARGUMENT', `${api} option maxDiffPixels must be a whole number of pixels, 0 or more`);
-  }
+  const tolerance = imageTolerance(api, options, store.tolerance);
   const scale: unknown = options?.scale;
   if (scale !== undefined && !isScreenshotScale(scale)) {
     throw new TestError('INVALID_ARGUMENT', `${api} option scale must be "css" or "device"`);
   }
   const timeout: unknown = options?.timeout;
   checkStepTimeout(timeout, `${api} option`);
-  const maxDiffPixelRatio = fraction(api, 'maxDiffPixelRatio', options?.maxDiffPixelRatio);
-  // The two budgets combine as the smaller, so a call that sets either sets both: the config's other one would cap it.
-  const budget = maxDiffPixels === undefined && maxDiffPixelRatio === undefined ? store.tolerance : { maxDiffPixels, maxDiffPixelRatio };
   return {
     stem: named ? namedStem(api, nameOrOptions) : unnamedStem(store),
-    tolerance: {
-      threshold: fraction(api, 'threshold', options?.threshold) ?? store.tolerance.threshold,
-      maxDiffPixels: budget.maxDiffPixels,
-      maxDiffPixelRatio: budget.maxDiffPixelRatio,
-    },
+    tolerance,
     scale: scale ?? store.scale ?? 'css',
     masks: maskExpressions(api, context, options?.mask),
     maskColor: options?.maskColor === undefined ? DEFAULT_MASK_COLOR : parseColor(api, options.maskColor),
@@ -95,6 +86,28 @@ export function parseScreenshotCall(
     target: subject === undefined
       ? { kind: 'screen', region: parseScreenshotRegion(api, options) }
       : { kind: 'locator', expression: subject },
+  };
+}
+
+/** Checks a comparison of supplied images, which takes no capture options. */
+export function suppliedTolerance(api: string, options: ScreenshotComparisonOptions | undefined, defaults: ImageTolerance): ImageTolerance {
+  rejectUnknownOptions(api, options, TOLERANCE_KEYS);
+  return imageTolerance(api, options, defaults);
+}
+
+/** Resolves the pixel tolerances shared by captured and supplied images. */
+function imageTolerance(api: string, options: ScreenshotComparisonOptions | undefined, defaults: ImageTolerance): ImageTolerance {
+  const maxDiffPixels: unknown = options?.maxDiffPixels;
+  if (maxDiffPixels !== undefined && !isPixelCount(maxDiffPixels)) {
+    throw new TestError('INVALID_ARGUMENT', `${api} option maxDiffPixels must be a whole number of pixels, 0 or more`);
+  }
+  const maxDiffPixelRatio = fraction(api, 'maxDiffPixelRatio', options?.maxDiffPixelRatio);
+  // The two budgets combine as the smaller, so a call that sets either sets both: the config's other one would cap it.
+  const budget = maxDiffPixels === undefined && maxDiffPixelRatio === undefined ? defaults : { maxDiffPixels, maxDiffPixelRatio };
+  return {
+    threshold: fraction(api, 'threshold', options?.threshold) ?? defaults.threshold,
+    maxDiffPixels: budget.maxDiffPixels,
+    maxDiffPixelRatio: budget.maxDiffPixelRatio,
   };
 }
 

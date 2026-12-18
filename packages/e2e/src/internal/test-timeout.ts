@@ -31,6 +31,7 @@ export interface RunningSuiteHook {
   readonly budget: AttemptBudget;
   readonly assertionTimeout: number;
   readonly toPass: Readonly<Required<PassOptions>>;
+  readonly screenshots?: PublishedAttempt['screenshots'];
   readonly recordSecondaryError: (error: TestError) => void;
   /** Moves the hook's timeout to what `update` makes of it, and says what it did; core words any refusal. */
   readonly setTimeout?: (update: TimeoutUpdate) => TimeoutChange;

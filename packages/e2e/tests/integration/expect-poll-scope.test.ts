@@ -331,7 +331,7 @@ test.setup('a cut save leaves the declared session missing', { sessions: ['cut']
 });
 `;
 
-const NOT_AWAITED = /returned before expect\.poll\(\.\.\.\)\.toBe\(\.\.\.\) finished; put `await` in front of every expect\.poll, resolves, rejects, and toPass matcher$/;
+const NOT_AWAITED = /returned before expect\.poll\(\.\.\.\)\.toBe\(\.\.\.\) finished; put `await` in front of each asynchronous matcher$/;
 
 /** The fake config with a slow capture and a log of every navigation; throws if the helper's engine options moved. */
 const CONFIG = (() => {

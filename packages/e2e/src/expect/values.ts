@@ -11,11 +11,12 @@ import { runningSuiteHook } from '../internal/test-timeout.ts';
 import { toTextPattern } from '@e2e-dev/core/lib/internal/text';
 import { printableUrl } from '@e2e-dev/core/lib/internal/urls';
 import type { PassOptions, StandardSchemaV1, WebResponse } from '@e2e-dev/core/lib/types';
-import type { Class, NegatedPromisedValueExpectation, NegatedValueExpectation, PromisedValueExpectation, PropertyPath, ThrowExpectation, ValueExpectation, ValueMatcherName } from '../types/expect.ts';
+import type { Class, NegatedPromisedValueExpectation, NegatedValueExpectation, PromisedValueExpectation, PropertyPath, ScreenshotComparisonOptions, ThrowExpectation, ValueExpectation, ValueMatcherName } from '../types/expect.ts';
 import { isRuntimeSkip } from '../internal/skip.ts';
 import { format, formatStrict, isError } from './format.ts';
 import { isCloseTo, validDigits } from './close-to.ts';
 import { withMessage } from './heading.ts';
+import { compareScreenshotBytes } from './screenshot.ts';
 import { anySignal, checkOptions, retry, track } from './retry.ts';
 import { describeExpected, isInstance, matchesThrown } from './thrown.ts';
 import { isOkStatus } from '../run/http-status.ts';
@@ -35,10 +36,10 @@ type Promised<T> = PromisedValueExpectation<T> & NegatedPromisedValueExpectation
 
 class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpectation<T> {
   constructor(
-    private readonly actual: T,
-    private readonly negated: boolean,
+    protected readonly actual: T,
+    protected readonly negated: boolean,
     /** The caller's label for this check, opening every failure message. */
-    private readonly message: string | undefined,
+    protected readonly message: string | undefined,
     /** Set by `.resolves` and `.rejects`: what the promise settled with, which `toThrow` may check without a call. */
     private readonly settledBy?: 'resolves' | 'rejects',
   ) {}
@@ -83,7 +84,7 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
   }
 
   /** Messages are thunks: formatting large values is paid only on failure. */
-  private check(condition: boolean, positive: () => string, negative: () => string): void {
+  protected check(condition: boolean, positive: () => string, negative: () => string): void {
     if (this.negated) {
       if (condition) this.fail(negative());
       return;
@@ -407,6 +408,33 @@ class ValueExpectationImpl<T> implements ValueExpectation<T>, NegatedValueExpect
       () => `expected ${actual} to be ${phrase} ${expected}`,
       () => `expected ${actual} not to be ${phrase} ${expected}`,
     );
+  }
+}
+
+/** Only byte arrays get a screenshot matcher. Other plain values include frame locators. */
+export class ScreenshotBytesExpectationImpl<T extends Uint8Array> extends ValueExpectationImpl<T> {
+  /** Keeps the byte matcher's surface under negation. */
+  override get not(): ScreenshotBytesExpectationImpl<T> {
+    return new ScreenshotBytesExpectationImpl(this.actual, !this.negated, this.message);
+  }
+
+  /** One comparison of supplied bytes, owned by the phase that started it. */
+  toHaveScreenshot(expected: Uint8Array, options?: ScreenshotComparisonOptions): Promise<void> {
+    const context = currentAttempt() ?? runningSuiteHook();
+    return track(`expect(...).${this.negated ? 'not.' : ''}toHaveScreenshot(...)`, async (trackSignal) => {
+      const signal = anySignal([trackSignal, context?.budget.signal]);
+      if (signal?.aborted) throw abortError(signal, cancelledError);
+      const work = compareScreenshotBytes(this.actual, expected, options, context?.screenshots);
+      const result = await (signal === undefined ? work : withAbort(work, signal, cancelledError));
+      if (result === undefined) return;
+      this.check(
+        result.kind === 'match',
+        () => result.kind === 'size'
+          ? `expected a ${result.expected.width}x${result.expected.height} PNG, received ${result.actual.width}x${result.actual.height}`
+          : `expected PNGs to match, but ${result.diffPixels} ${result.diffPixels === 1 ? 'pixel differs' : 'pixels differ'}`,
+        () => 'expected the PNGs to differ, but they match',
+      );
+    });
   }
 }
 

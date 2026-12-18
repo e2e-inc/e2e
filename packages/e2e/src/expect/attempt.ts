@@ -6,6 +6,7 @@ import { realmSlot } from '@e2e-dev/core/lib/internal/realm-slot';
 import type { AttemptBudget } from '@e2e-dev/core/lib/run/budget';
 import type { PassOptions } from '@e2e-dev/core/lib/types';
 import type { TimeoutChange, TimeoutUpdate } from '../internal/test-timeout.ts';
+import type { ScreenshotContext } from '../run/screenshots.ts';
 import type { SoftFailures } from './soft.ts';
 
 export interface PublishedAttempt {
@@ -16,6 +17,8 @@ export interface PublishedAttempt {
   readonly assertionTimeout: number;
   /** Config defaults for `toPass`. */
   readonly toPass: Readonly<Required<PassOptions>>;
+  /** Settings for supplied screenshots. Older runners publish the same slot without them. */
+  readonly screenshots?: Pick<ScreenshotContext, 'ignore' | 'tolerance'>;
   /** Callback for the last failed assertion when the phase timeout is the primary error. */
   readonly recordSecondaryError: (error: TestError) => void;
   /** Read at call time: the running phase's signal and deadline. */
