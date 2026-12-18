@@ -386,10 +386,11 @@ export function select(
   const tagMode = filters.tagMode ?? 'any';
   const targets = selectTargets(config.targets, filters.targetIds);
 
-  // Focus is decided among tests selected by positionals that at least one
-  // selected target includes (by its `tests` globs and `grep`/`grepInvert`).
-  // Test-level `platforms`/`targets`/`skip` options still participate in focus,
-  // matching main.
+  // Focus is decided among tests the file selection and positionals selected
+  // that at least one selected target includes (by its `tests` globs and
+  // `grep`/`grepInvert`), so a `.only` outside them does not silence the
+  // selected tests. Test-level `platforms`/`targets`/`skip` options still
+  // participate in focus, matching main.
   const targetsOfFile = fileTargetsMap(collection);
   const optionsByTest = new Map<string, ResolvedTestOptions>();
   for (const test of collection.tests) {
@@ -406,7 +407,10 @@ export function select(
     );
   }
 
-  const selectedFiles = new Set(collection.files.filter((file) => file.selected).map((file) => file.file));
+  const excludedFiles = new Map<string, string>();
+  for (const { file, selected } of collection.files) {
+    if (!selected) excludedFiles.set(file, collection.includedFiles?.has(file) === false ? FILTERED_REASON.selection : FILTERED_REASON.file);
+  }
 
   assertSerialAgentsAgree(collection.tests, optionsByTest);
   const sessionProducers = collectSessionProducers(collection.tests);
@@ -436,7 +440,7 @@ export function select(
       if (member === 'outside') continue;
       const options = optionsByTest.get(test.id)!;
       for (const agent of options.agents) {
-        pairs.push(classifyPair(test, target, agent, options, member, focused, selectedFiles, pairFilters, tagMode));
+        pairs.push(classifyPair(test, target, agent, options, member, focused, excludedFiles, pairFilters, tagMode));
       }
     }
   }
@@ -693,11 +697,13 @@ function filterReason(
   target: ResolvedTarget,
   agent: string,
   focused: ReadonlySet<CollectedTest>,
-  selectedFiles: ReadonlySet<string>,
+  excludedFiles: ReadonlyMap<string, string>,
   filters: SelectionFilters,
   tagMode: TagMode,
 ): string | undefined {
-  if (!test.selected) return selectedFiles.has(test.file) ? FILTERED_REASON.line : FILTERED_REASON.file;
+  // An unselected file is collected for its setup tests only. Within a
+  // selected file, only a file:line argument can leave a test out here.
+  if (!test.selected) return excludedFiles.get(test.file) ?? FILTERED_REASON.line;
   if (focused.size > 0 && !focused.has(test)) return FILTERED_REASON.focus;
   if (!matchesTags(test.tags, filters.tags, tagMode)) return FILTERED_REASON.tags;
   if (filters.excludeTags?.some((tag) => test.tags.includes(tag)) === true) return FILTERED_REASON.excludedTag;
@@ -715,7 +721,7 @@ function classifyPair(
   options: ResolvedTestOptions,
   member: 'title' | 'in',
   focused: ReadonlySet<CollectedTest>,
-  selectedFiles: ReadonlySet<string>,
+  excludedFiles: ReadonlyMap<string, string>,
   filters: SelectionFilters,
   tagMode: TagMode,
 ): TestTargetPair {
@@ -724,7 +730,7 @@ function classifyPair(
     return { ...base, disposition: 'filtered', skip: { cause: 'filtered', reason: FILTERED_REASON.targetGrep } };
   }
   if (test.kind === 'test') {
-    const reason = filterReason(test, target, agent, focused, selectedFiles, filters, tagMode);
+    const reason = filterReason(test, target, agent, focused, excludedFiles, filters, tagMode);
     if (reason !== undefined) return { ...base, disposition: 'filtered', skip: { cause: 'filtered', reason } };
   }
   return standing(base);

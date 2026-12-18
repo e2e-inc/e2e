@@ -16,7 +16,8 @@ import { describeValue } from '@e2e-dev/core/lib/config/validate';
  * could use.
  */
 export function normalizeTests(tests: unknown, projectRoot: string, label = 'tests'): readonly string[] {
-  const list = tests === undefined ? ['tests/**/*.e2e.ts'] : typeof tests === 'string' ? [tests] : tests;
+  const patterns = tests === undefined ? ['tests/**/*.e2e.ts'] : tests;
+  const list = typeof patterns === 'string' ? [patterns] : patterns;
   if (!Array.isArray(list)) {
     throw new ConfigurationError(
       'INVALID_CONFIG',

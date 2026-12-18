@@ -17,6 +17,7 @@ import type { Selection, SelectionFilters, Shard, TagMode, TestTargetPair } from
  */
 export const FILTERED_REASON = {
   file: 'file not selected by a positional argument',
+  selection: 'file not in selection.include',
   line: 'not declared at a line a positional named',
   focus: 'not focused by .only',
   tags: 'tag filter did not match',
