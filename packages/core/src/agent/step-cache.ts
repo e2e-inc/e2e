@@ -217,12 +217,9 @@ export class StepTraceSession {
    */
   private endMismatch: ActionTrace | 'repaired' | undefined;
 
-  private readonly requested: (text: string) => boolean;
-
   constructor(host: StepCacheHost, options: StepCacheOptions) {
     this.host = host;
     this.options = options;
-    this.requested = requestedValues([options.instruction, ...jsonWords(options.params ?? {}, { keys: false })].join('\n'));
     this.redaction = { redact: options.redact, redactCut: options.redactCut };
     this.cache = options.cache;
     // The key digests the params as the recording spells them, a placeholder
@@ -518,14 +515,17 @@ export class StepTraceSession {
     return observation;
   }
 
-  /** A tap target can name a specific device record even if the instruction did not. */
-  private destination(trace: ActionTrace): (path: string) => boolean {
-    return destinationMatcher(trace.startPath, trace.endPath, this.requested, () =>
-      trace.actions.flatMap((action) => {
-        const target = 'target' in action ? action.target : 'within' in action ? action.within?.target : undefined;
-        return target ? [target.name, target.text, target.testId, target.within] : [];
-      }).join('\n'),
-    );
+  /** A tap can identify a record even when the instruction only says "open the selected order". */
+  private requested(actions: ActionTrace['actions']) {
+    const labels = (target: TraceTargetDescriptor | undefined) =>
+      target ? [target.name, target.text, target.testId, target.within] : [];
+    const targets = actions.flatMap((action) => {
+      if ('target' in action) return labels(action.target);
+      if ('within' in action) return labels(action.within?.target);
+      return [];
+    });
+    const { instruction, params } = this.options;
+    return requestedValues([instruction, ...jsonWords(params ?? {}, { keys: false }), ...targets].join('\n'));
   }
 
   /**
@@ -557,7 +557,8 @@ export class StepTraceSession {
     // the replay ends on, so a free action is preceded by a look until one
     // on the recorded end route has been seen.
     const screens: ObservedScreen[] = start === undefined ? [] : [start];
-    const destination = this.destination(trace);
+    const requested = this.requested(trace.actions);
+    const destination = destinationMatcher(trace.startPath, trace.endPath, requested);
     const onEndRoute = (screen: ObservedScreen | undefined) =>
       screen !== undefined && (trace.endPath === undefined || (screen.path !== undefined && destination(screen.path)));
     const host = this.host;
@@ -600,7 +601,7 @@ export class StepTraceSession {
     // failed once, so the entry stays unless this run calls the tool
     // itself (`keepsEntryAfterThrow`).
     if (outcome.toolStop?.kind === 'uncacheable') this.recorder?.recordGap(outcome.toolStop.tool);
-    const end = outcome.completed && start?.kind === 'semantic' ? await this.endStateMatches(trace, start, screens, destination) : undefined;
+    const end = outcome.completed && start?.kind === 'semantic' ? await this.endStateMatches(trace, start, screens, destination, requested.label) : undefined;
     if (outcome.completed && end?.matches === true) return this.selfFinalize(trace, outcome);
     const stopReason: HandOffReason = outcome.completed ? 'end-mismatch' : outcome.stopReason ?? 'action-failed';
     const detail = stopDetail(outcome, stopReason, trace, end?.failure);
@@ -630,12 +631,18 @@ export class StepTraceSession {
    * an outcome that already showed, or the anchors that did not hold on the
    * last look the wait took on the recorded end route.
    */
-  private async endStateMatches(trace: ActionTrace, start: SemanticScreen, screens: readonly ObservedScreen[], destination: (path: string) => boolean): Promise<EndStateCheck> {
+  private async endStateMatches(
+    trace: ActionTrace,
+    start: SemanticScreen,
+    screens: readonly ObservedScreen[],
+    destination: (path: string) => boolean,
+    requested: (text: string) => boolean,
+  ): Promise<EndStateCheck> {
     if (!this.host.traceEligible) return { matches: false };
     const arrived = await this.endScreen(destination);
     if (arrived === undefined) return { matches: false };
     const targets = inputTargets(trace);
-    const delta = { ...trace, requested: this.requested };
+    const delta = { ...trace, requested };
     // A generated title can change while polling. Compare the result with
     // what the replay saw on that specific record before the final action.
     const evidenceFor = (path: string | undefined) => {
@@ -776,8 +783,10 @@ export class StepTraceSession {
     // the ledger as it is now, an unchanged node is no delta.
     const startNodes = redactNodesAgain(this.startNodes, this.redaction);
     const routeMoved = this.startPath !== undefined && endPath !== undefined && !sameRoute(this.startPath, endPath, 'exact');
-    const sameDestination = confirmed?.endPath === undefined || (endPath !== undefined && this.destination(confirmed)(endPath));
-    const delta = describeDelta(startNodes, endNodes, routeMoved, sameDestination ? confirmed?.endAnchors : undefined, this.requested);
+    const requested = this.requested(recorder.recordedActions);
+    const sameDestination = confirmed?.endPath === undefined ||
+      (endPath !== undefined && destinationMatcher(confirmed.startPath, confirmed.endPath, requested)(endPath));
+    const delta = describeDelta(startNodes, endNodes, routeMoved, sameDestination ? confirmed?.endAnchors : undefined, requested.label);
     if (delta.appeared.length === 0 && delta.gone.length === 0 && !routeMoved) return 'no-change';
     const trace = recorder.finalize({
       executor: this.options.executor,

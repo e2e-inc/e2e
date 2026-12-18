@@ -185,9 +185,10 @@ across preview URLs that share an `app.identity` and `app.environment`.
 - Replay can ignore dates, durations, and generated IDs when another UI
   change confirms the result. After navigation, it can also ignore changing
   prices and percentages while checking the surrounding result text.
-  If your instruction or params specify an order number or amount, replay
-  checks that value. For example, a receipt for `$5` can't satisfy a request
-  for a `$50` transfer.
+  Replay checks order numbers and amounts named in your instruction,
+  params, or the control you tapped. For example, tapping `Order #1001`
+  must open that order, even if your instruction only says "Open the
+  selected order".
   On the same screen, a new balance or a count like `3 records imported`
   must still match even if a status also appears.
 - Unnamed controls are matched by their position inside their named row,

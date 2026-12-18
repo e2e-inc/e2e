@@ -1215,6 +1215,56 @@ describe('settleStagedTraces and a re-recorded flow', () => {
 describe('cache.strict', () => {
   const strict = (context: AgentCacheContext): AgentCacheContext => ({ ...context, mode: 'read-only', strict: { advice: 're-record it', recordAdvice: 'record it' } });
 
+  it('ignores changing clocks, dates, ages and totals that share digits with the request', async () => {
+    const options = { instruction: 'Add 2 items for $50' };
+    const start = [{ ref: { id: 'old', revision: 'r1' }, text: '1 item' }];
+    const screen = (...texts: string[]) => texts.map((text, i) => ({ ref: { id: String(i), revision: 'r2' }, text }));
+    const context = fakeContext(async () => ({ status: 'miss' }));
+    const result = screen('Items added', '$50', '14:50', '2026-04-02', '2 seconds ago', '2 items');
+    const session = makeSession(context, makeHost(['/catalog', '/cart'], [start, result]), options);
+    await session.begin();
+    session.record({ name: 'navigate', url: '/cart' });
+    await session.conclude('passed', 'items added');
+    const trace = stagedTrace(context);
+    const replay = (price: string) => makeSession(strict(entryContext(trace)), makeHost(['/catalog', '/cart'], [
+      start, screen('Items added', price, '14:51', '2026-04-03', '5 seconds ago', '3 items'),
+    ]), options).begin();
+    await expect(replay('$50')).resolves.toMatchObject({ status: 'passed' });
+    await expect(replay('$5')).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+  });
+
+  it('keeps the order a web tap named in the URL and the destination heading', async () => {
+    const options = { instruction: 'Open the selected order' };
+    const button = { ref: { id: 'order', revision: 'r1' }, role: 'button', name: 'Order #1001' };
+    const page = (id: number) => [
+      { ref: { id: 'heading', revision: 'r2' }, role: 'heading', name: `Order #${id}` },
+      { ref: { id: 'back', revision: 'r2' }, role: 'button', name: 'Back' },
+    ];
+    const context = fakeContext(async () => ({ status: 'miss' }));
+    const session = makeSession(context, makeHost(['/orders', '/orders/1001'], [[button], page(1001)]), options);
+    await session.begin();
+    session.record({ name: 'tap', node: redacted(button) });
+    await session.conclude('passed', 'opened');
+    const trace = stagedTrace(context);
+    const replay = (pathId: number, headingId: number) => makeSession(strict(entryContext(trace)), {
+      ...makeHost(['/orders', `/orders/${pathId}`], [[button], page(headingId)]),
+      actions: { tap: async () => undefined } as unknown as ExecutorActions,
+    }, options).begin();
+    await expect(replay(1001, 1001)).resolves.toMatchObject({ status: 'passed' });
+    await expect(replay(1002, 1001)).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+    await expect(replay(1001, 1002)).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+  });
+
+  it('distinguishes requested URL values from digits inside generated IDs and dates', async () => {
+    const endPath = '/projects/0c1d2e3f4a5b?from=2026-10-02';
+    const changed = '/projects/a77c12665e90?from=2026-10-03';
+    const replay = (instruction: string) => makeSession(strict(entryContext({ endPath })), makeHost(['/', changed]), {
+      instruction, params: { quantity: 2 },
+    }).begin();
+    await expect(replay('Add items')).resolves.toMatchObject({ status: 'passed' });
+    await expect(replay('Add items to project 0c1d2e3f4a5b')).rejects.toMatchObject({ code: 'REPLAY_STALE' });
+  });
+
   it.each([
     ['Open order #4821', '/orders/4821', 'Order #4821', 'Order #4822', undefined],
     ['Open the receipt for the $50 transfer to Savings', '/receipt', 'Transferred $50.00 to Savings', 'Transferred $5.00 to Savings', undefined],

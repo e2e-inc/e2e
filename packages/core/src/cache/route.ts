@@ -180,12 +180,19 @@ function opaqueRoute(location: string): string {
   return !app || !title || URL.canParse(location) ? location : `${app} / ${maskRecordIds(title)}`;
 }
 
-const RECORD_REFERENCE = new RegExp(UUID.source + '|[a-z]+_[a-z0-9]{12,}|\\d+(?:[.,]\\d+)*', 'gi');
+// Consume identifiers, dates and times whole. A quantity of 2 says
+// nothing about the project 0c1d2e3f4a5b or a date ending in -02.
+const RECORD_REFERENCE = /(?<![\p{L}\p{N}])(?:\d{1,2}:\d{2}(?::\d{2})?|\d+(?:[.,]\d+)+|[\p{L}\p{N}]+(?:[-_][\p{L}\p{N}]+)*)(?![\p{L}\p{N}])/gu;
 
 /** Match numeric parameters against padded IDs and amounts displayed with trailing zeros. */
 function recordReferences(text: string): string[] {
-  return (text.toLowerCase().match(RECORD_REFERENCE) ?? []).flatMap((id) => {
-    if (!/^\d/.test(id) || id.includes('-')) return [id];
+  const tokens = text.toLowerCase().replace(TITLE_UUID, ' $& ').match(RECORD_REFERENCE) ?? [];
+  return tokens.flatMap((id) => {
+    if (!/\d/.test(id)) return /^[a-f]{8,}$/.test(id) || UUID.test(id) ? [id] : [];
+    if (!/^\d+(?:[.,]\d+)*$/.test(id)) {
+      const number = /^[a-z]+-(\d+)$/.exec(id)?.[1];
+      return number === undefined ? [id] : [id, number.replace(/^0+(?=\d)/, '')];
+    }
     const parts = id.split(/[.,]/);
     const digits = parts.join('').replace(/^0+(?=\d)/, '');
     if (parts.length === 1) return [digits];
@@ -199,28 +206,30 @@ function recordReferences(text: string): string[] {
   });
 }
 
-/** A step's inputs identify values that must survive recording and replay, including older traces. */
-export function requestedValues(inputs: string): (text: string) => boolean {
+/** Labels can mention a requested value. A URL component must itself be that value. */
+export function requestedValues(inputs: string) {
   const values = new Set(recordReferences(inputs));
-  return (text) => values.size > 0 && recordReferences(text).some((value) => values.has(value));
+  return {
+    label: (text: string) => values.size > 0 && recordReferences(text).some((value) => values.has(value)),
+    component: (text: string) => values.has(/^\d+$/.test(text) ? text.replace(/^0+(?=\d)/, '') : text.toLowerCase()),
+  };
 }
 
 /** Keep requested URL components and device records carried over from the starting title exact. */
 export function destinationMatcher(
   start: string | undefined,
   end: string | undefined,
-  requested: (value: string) => boolean,
-  targets: () => string,
+  requested: ReturnType<typeof requestedValues>,
 ): (path: string) => boolean {
   if (end === undefined) return () => true;
   if (opaqueRoute(end) !== end) {
     if (start !== undefined && sameRoute(start, end)) return (path) => path === end;
     const [, title] = splitOnce(end, ' / ');
     const [, startTitle] = splitOnce(start ?? '', ' / ');
-    if (requested(title) || requestedValues(startTitle + '\n' + targets())(title)) return (path) => path === end;
+    if (requested.label(title) || requestedValues(startTitle).label(title)) return (path) => path === end;
   }
-  const expected = routeIdentity(routeOf(end, 'dynamic', requested));
-  return (path) => routeIdentity(routeOf(path, 'dynamic', requested)) === expected;
+  const expected = routeIdentity(routeOf(end, 'dynamic', requested.component));
+  return (path) => routeIdentity(routeOf(path, 'dynamic', requested.component)) === expected;
 }
 
 /** The route of a location. */

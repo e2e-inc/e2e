@@ -120,8 +120,10 @@ export function describeDelta(
   const appeared = deltaSide(end, start, (anchor) => startKeys.has(anchor.key), routeMoved, requested);
   const candidates = anchorCandidates(end);
   const gone = deltaSide(start, end, ({ key, descriptor }) => endKeys.has(key) || anchorIn(descriptor, candidates(descriptor)), routeMoved);
-  const pick = (side: DeltaSide, other: DeltaSide) =>
-    side.stable.length > 0 ? side.stable : other.stable.length > 0 ? side.withCounts : side.all;
+  const pick = (side: DeltaSide, other: DeltaSide) => {
+    if (side.stable.length > 0) return side.stable;
+    return other.stable.length > 0 ? side.withCounts : side.all;
+  };
   const acknowledged = !routeMoved && appeared.stable.some(({ descriptor }) => ANNOUNCEMENT_ROLES.has(descriptor.role ?? ''));
   const fresh = acknowledged ? acknowledgedResults(appeared, gone) : pick(appeared, gone);
   const kept = previousEndAnchors === undefined ? fresh : recurringAnchors(fresh, previousEndAnchors, routeMoved);
@@ -258,26 +260,34 @@ function deltaSide(
     if (seen.has(anchor.key) || inOther(anchor)) continue;
     seen.add(anchor.key);
     const role = anchor.descriptor.role ?? '';
-    if (requested && anchorTexts(anchor.descriptor).some(requested)) required.push({ ...anchor, pinned: true });
-    else if (ANNOUNCEMENT_ROLES.has(role)) announcements.push(anchor);
-    else if (routeMoved && isProgress(anchor.descriptor)) progress.push(anchor);
-    else if (routeMoved && role === 'heading') headings.push(anchor);
-    else if (routeMoved && (anchor.descriptor.states || (anchor.descriptor.testId && !INTERACTIVE_ROLES.has(role)))) structural.push(anchor);
-    else if (routeMoved && isStructural(anchor.descriptor)) controls.push(anchor);
-    else if (routeMoved && anchor.leaf) {
+    if (isRequestedDisplay(anchor.descriptor, requested)) {
+      required.push({ ...anchor, pinned: true });
+    } else if (ANNOUNCEMENT_ROLES.has(role)) {
+      announcements.push(anchor);
+    } else if (routeMoved && isProgress(anchor.descriptor)) {
+      progress.push(anchor);
+    } else if (routeMoved && role === 'heading') {
+      headings.push(anchor);
+    } else if (routeMoved && (anchor.descriptor.states || (anchor.descriptor.testId && !INTERACTIVE_ROLES.has(role)))) {
+      structural.push(anchor);
+    } else if (routeMoved && isStructural(anchor.descriptor)) {
+      controls.push(anchor);
+    } else if (routeMoved && anchor.leaf) {
       // A page of numbered rows should not displace its navigation.
       const shape = countShape(anchor.descriptor);
       if (shapes.has(shape)) repeated.push(anchor);
       else leaves.push(anchor);
       shapes.add(shape);
-    } else (anchor.leaf ? leaves : containers).push(anchor);
+    } else {
+      (anchor.leaf ? leaves : containers).push(anchor);
+    }
   }
   const all = [...announcements, ...required, ...progress, ...headings, ...structural, ...leaves, ...controls, ...repeated, ...containers];
   const withCounts = all.filter(({ descriptor, pinned }) =>
-    pinned || isAlert(descriptor) || (!isTextVolatile(descriptor) && (!routeMoved || !isDisplayOnly(descriptor) || isOutcome(descriptor, true))),
+    isAlert(descriptor) || (!isTextVolatile(descriptor) && (!routeMoved || pinned || !isDisplayOnly(descriptor) || isOutcome(descriptor, true))),
   );
-  const stable = withCounts.filter(({ descriptor, pinned }) =>
-    pinned || isAlert(descriptor) || !hasCount(descriptor) || !countIsData(descriptor) || (routeMoved && isProgress(descriptor)),
+  const stable = withCounts.filter(({ descriptor }) =>
+    isAlert(descriptor) || !hasCount(descriptor) || !countIsData(descriptor) || (routeMoved && isProgress(descriptor)),
   );
   return { all, stable, withCounts };
 }
@@ -304,6 +314,11 @@ const VOLATILE_TEXT: readonly RegExp[] = [
 /** Dynamic display data. Keep amounts and record numbers exact in alerts. */
 function isDisplayData(value: string): boolean {
   return /\p{Sc}\s*\d|\d\s*(?:\p{Sc}|%)|^#\d+$/u.test(value) || maskRecordIds(value) !== value;
+}
+
+/** The same requested price or ID must survive both recording and matching. */
+function isRequestedDisplay(anchor: TraceTargetDescriptor, requested?: (text: string) => boolean): boolean {
+  return requested !== undefined && anchorTexts(anchor).some((text) => requested(text) && isDisplayData(text));
 }
 
 const DISPLAY_NUMBER = /(?<=\p{Sc}\s?)\d+(?:[.,]\d+)*|\d+(?:[.,]\d+)*(?=\s*(?:\p{Sc}|%))/gu;
@@ -536,7 +551,7 @@ function anchorIn(anchor: TraceTargetDescriptor, nodes: readonly AnchorNode[]): 
 function appearanceMatcher(delta: RecordedDelta) {
   const destination = delta.startPath !== undefined && delta.endPath !== undefined && !sameRoute(delta.startPath, delta.endPath, 'exact');
   return (anchor: TraceTargetDescriptor, nodes: readonly AnchorNode[]) => {
-    const pinned = delta.requested && anchorTexts(anchor).some(delta.requested);
+    const pinned = isRequestedDisplay(anchor, delta.requested);
     return anchorOnTiers(anchor, nodes, () => true, destination && !pinned);
   };
 }

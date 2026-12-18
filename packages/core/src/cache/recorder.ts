@@ -81,6 +81,11 @@ export class TraceRecorder {
 
   private lastActionAt: number | undefined;
 
+  /** The same redacted targets replay will use to identify requested results. */
+  get recordedActions(): readonly RecordedAction[] {
+    return this.actions;
+  }
+
   /** Number of actions recorded so far, gaps included. */
   get recordedCount(): number {
     return this.actions.length;
