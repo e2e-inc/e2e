@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isPromiseLike } from '@e2e-dev/core/lib/internal/promise-like';
+import { isPromiseLike } from '../../src/internal/promise-like.ts';
 
 describe('isPromiseLike', () => {
   it('accepts a Promise and any object or function with a callable then', () => {

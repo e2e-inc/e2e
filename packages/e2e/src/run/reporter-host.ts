@@ -7,7 +7,7 @@
 import path from 'node:path';
 import { leaveWorkBehind } from '@e2e-dev/core/lib/internal/abandoned';
 import { errorMessage } from '@e2e-dev/core/lib/internal/errors';
-import { isPromiseLike } from '@e2e-dev/core/lib/internal/promise-like';
+import { isPromiseLike } from '../internal/promise-like.ts';
 import { budgetText, withAbort } from '@e2e-dev/core/lib/internal/time';
 import { builtinId } from '../report/builtin-id.ts';
 import { pauseLinePrinter } from '../report/list-steps.ts';

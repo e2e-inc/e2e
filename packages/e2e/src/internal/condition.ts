@@ -5,7 +5,7 @@
 
 import { types } from 'node:util';
 import { TestError } from '@e2e-dev/core/lib/internal/errors';
-import { isPromiseLike } from '@e2e-dev/core/lib/internal/promise-like';
+import { isPromiseLike } from './promise-like.ts';
 
 /**
  * The truthiness of a test modifier's condition. A Promise is always truthy,
