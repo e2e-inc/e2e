@@ -199,6 +199,31 @@ for (const kind of ['redirect', 'aborted', 'timeout']) {
   });
 }
 
+test('a timeout stops an upload while Fetch holds a chunk', async ({ request }) => {
+  const closed = Promise.withResolvers<void>();
+  const chunk = new Uint8Array(256 * 1024);
+  let pulls = 0;
+  async function* upload() {
+    try {
+      while (pulls < 256) {
+        pulls++;
+        yield chunk;
+      }
+    } finally {
+      closed.resolve();
+    }
+  }
+  // The server never reads the body, so Fetch must wait for space to send more.
+  const error = await failure(request.post('/hang', { body: upload(), duplex: 'half', timeout: 300 }));
+  const atFailure = pulls;
+  expect(error.kind).toBe('timeout');
+  expect(atFailure).toBeGreaterThan(0);
+  expect(atFailure).toBeLessThan(256);
+  await closed.promise;
+  expect(pulls).toBe(atFailure);
+  log('stopped backpressure');
+});
+
 test('a read aborted after headers', async ({ request }) => {
   const controller = new AbortController();
   const response = await request.get('/stall-body', { signal: controller.signal });
@@ -340,7 +365,7 @@ it('tells each failure apart without reading its message, and hands a caller abo
   ]);
 });
 
-it.each(['redirect', 'aborted', 'timeout'])('closes a streamed upload after %s without draining it', (kind) => {
+it.each(['redirect', 'aborted', 'timeout', 'backpressure'])('closes a streamed upload after %s without draining it', (kind) => {
   expect(lines.filter((line) => line.startsWith('stopped '))).toContain('stopped ' + kind);
 });
 

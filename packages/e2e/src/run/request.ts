@@ -524,6 +524,8 @@ class GuardedUpload {
           throw new TypeError('upload chunks must be strings or Uint8Arrays');
         }
         yield chunk;
+        // Fetch may have held this chunk under backpressure when the call failed.
+        if (this.#stopped) return;
       }
     } catch (cause) {
       this.failure = withCallerCause(new Error('upload stream failed'), cause);
