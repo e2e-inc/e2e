@@ -114,6 +114,13 @@ function readWindowsOwnerAndDaclSddl(dir: string): string {
  */
 function ensureWindowsPrivateDir(dir: string, created: boolean, envHint: string): void {
   const deny = (reason: string, cause?: unknown): never => {
+    if (created) {
+      try {
+        fs.rmdirSync(dir);
+      } catch {
+        // Best-effort cleanup so a freshly created unrestricted directory is not left behind.
+      }
+    }
     throw new ConfigurationError('POLICY_DENIED', `${dir} ${reason}${envHint} and run again`, cause === undefined ? undefined : { cause });
   };
   const stat = fs.lstatSync(dir);
@@ -126,7 +133,7 @@ function ensureWindowsPrivateDir(dir: string, created: boolean, envHint: string)
   }
   if (created) {
     try {
-      execFileSync('icacls', [dir, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F'], {
+      execFileSync('icacls', [dir, '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`, '/grant:r', '*S-1-5-18:(OI)(CI)F'], {
         stdio: 'ignore',
         windowsHide: true,
         timeout: 5_000,

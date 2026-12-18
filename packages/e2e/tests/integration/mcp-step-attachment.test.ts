@@ -29,6 +29,9 @@ const { sendStep } = (await import(builtStepControl)) as typeof import('../../sr
 const builtMcp = '../../dist/mcp/server.js';
 const { serveMcp } = (await import(builtMcp)) as typeof import('../../src/mcp/server.ts');
 
+const builtProcess = '../../dist/session/process.js';
+const { createProjectSessionHost } = (await import(builtProcess)) as typeof import('../../src/session/process.ts');
+
 const CLI = fileURLToPath(new URL('../../dist/cli/bin.js', import.meta.url));
 const ENV = { ...process.env, CI: '', NO_COLOR: '1' };
 const STEP = 'await screen.navigate("/after");';
@@ -1159,32 +1162,45 @@ describe('MCP attachments that leave the held test as it was', { timeout: 60_000
     }
   });
 
-  it('propagates telemetry: false from a held test config to attached CLI sessions', async () => {
+  it('propagates worker telemetryEnabled from a held test config to attached sessions (positive and negative)', async () => {
+    const version = packageVersion(import.meta.url, '../../package.json', '0.0.0');
+
+    // Positive control: default config (telemetry enabled) reports session end and does not mark telemetryDisabled.
+    const enabledEnded: unknown[] = [];
+    const enabledHost = createProjectSessionHost({
+      cwd: dir,
+      version,
+      gateway: 'cli',
+      headed: false,
+      env: ENV,
+      log: () => undefined,
+      onSessionEnd: (summary) => enabledEnded.push(summary),
+    });
+    const enabledOpen = await enabledHost.open({ attach: held.id, cwd: dir });
+    expect(enabledOpen.telemetryDisabled).toBeUndefined();
+    await enabledHost.close('done', enabledOpen.id);
+    expect(enabledEnded).toHaveLength(1);
+
+    // Negative case: held test config with telemetry: false sets telemetryDisabled and suppresses onSessionEnd.
     const noTelemetryDir = project('await screen.pause();', CONFIG.replace('workers: 1,', 'workers: 1,\n  telemetry: false,'));
     const paused = await pause(noTelemetryDir);
-    const sessionDir = mkdtempSync(path.join(os.tmpdir(), 'e2e-attach-notel-'));
-    const env = { ...ENV, E2E_SESSION_DIR: sessionDir, E2E_TELEMETRY_DEBUG: '1', E2E_TELEMETRY_DISABLED: '', DO_NOT_TRACK: '' };
+    const disabledEnded: unknown[] = [];
     try {
-      const opened = spawnSync(process.execPath, [CLI, 'session', 'open', '--attach', paused.id, '--json'], {
+      const disabledHost = createProjectSessionHost({
         cwd: noTelemetryDir,
-        env,
-        encoding: 'utf8',
-        timeout: 30_000,
+        version,
+        gateway: 'cli',
+        headed: false,
+        env: ENV,
+        log: () => undefined,
+        onSessionEnd: (summary) => disabledEnded.push(summary),
       });
-      expect(opened.status, opened.stdout + opened.stderr).toBe(0);
-      expect(opened.stderr).not.toContain('e2e_cli_session');
-      const closed = spawnSync(process.execPath, [CLI, 'session', 'close', '--all', '--json'], {
-        cwd: noTelemetryDir,
-        env,
-        encoding: 'utf8',
-        timeout: 30_000,
-      });
-      expect(closed.status, closed.stdout + closed.stderr).toBe(0);
-      expect(closed.stderr).not.toContain('e2e_cli_session');
-      expect(closed.stderr).not.toContain('e2e_session');
+      const disabledOpen = await disabledHost.open({ attach: paused.id, cwd: noTelemetryDir });
+      expect(disabledOpen.telemetryDisabled).toBe(true);
+      await disabledHost.close('done', disabledOpen.id);
+      expect(disabledEnded).toHaveLength(0);
     } finally {
       await sendStep(stepAddress(noTelemetryDir), 'stop').catch(() => undefined);
-      rmSync(sessionDir, { recursive: true, force: true });
     }
   });
 });
