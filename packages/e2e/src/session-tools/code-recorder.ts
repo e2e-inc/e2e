@@ -64,6 +64,23 @@ interface Sent {
   readonly line: Line<unknown>;
   settled: Promise<unknown>;
   failed: { readonly cause: unknown } | undefined;
+  /** What the line waits for, when it is the first cancel of a split body's branch. */
+  readonly wait: Wait | undefined;
+}
+
+/**
+ * The first cancel of one branch of a split body. It ends only once the other
+ * branch is cancelled too, so a test that awaited it in a line of its own
+ * would stop there.
+ */
+interface Wait {
+  readonly slot: number;
+  /** The cancel, then each cancel of either branch made right after it: one line awaits them together. */
+  readonly calls: string[];
+  /** The notes of the lines that began while only this cancel ran, each saying its line ran alongside. */
+  readonly beside: { note: string; readonly slot: number }[];
+  /** What the draft calls the cancel's promise, once the other branch is cancelled lines later. */
+  name?: string;
 }
 
 /** What a line resolves with when its failure was kept for later, as a soft assertion's is: the line failed, and the code goes on. */
@@ -88,9 +105,9 @@ export class Recorder {
   private readonly sentAsText = new WeakSet<object>();
   private readonly sent: Sent[] = [];
   private readonly pending = new Set<Sent>();
-  /** Each branch of a split body, by the other one, and the line of a branch's cancel while it runs. */
+  /** Each branch of a split body, by the other one, and the first cancel of a branch until it ends. */
   private readonly branches = new WeakMap<object, object>();
-  private readonly cancelling = new WeakMap<object, { readonly slot: number; readonly calls: string[] }>();
+  private readonly waits = new WeakMap<object, Wait>();
   /** The text of each response body the code took, until the draft has checked that it is there. */
   private readonly bodies = new WeakMap<object, string>();
   private readonly checked = new WeakSet<object>();
@@ -218,6 +235,9 @@ export class Recorder {
     const recording = this.turn === 'running' && insideFunction.getStore() === undefined;
     // Asked before the call runs: a line the call itself makes, as a poll's read is, does not run alongside it.
     const alongside = this.pending.size > 0;
+    // The waiting cancel a line began beside, when nothing else ran: once the draft starts that cancel where the code did, the line no longer needs the note.
+    const [running] = this.pending.size === 1 ? [...this.pending] : [];
+    const beside = running?.wait;
     // What the app logged is read on a root that also acts, such as `app` or a screen the code was given: told by the stream itself, not by how the line reads.
     const logRead = receiver !== undefined && isLogStream(receiver);
     // A response types its body as possibly null, so strict TypeScript refuses a call on it. The draft checks it once, in a line a JavaScript test can run too.
@@ -255,38 +275,62 @@ export class Recorder {
     if (!isThenable(returned)) return this.given(returned, called);
     const bodyRead = receiver instanceof Response && BODY_READS.has(text.slice(text.lastIndexOf('.') + 1));
     // A line's own strings are written by name where a test has one; a step of a chain, such as the query that finds a field, keeps what it was given.
-    const branch = receiver !== undefined && text.endsWith('.cancel') && this.branches.has(receiver) ? receiver : undefined;
-    return recording ? this.line(spelled(true), returned, text, args, alongside ? ALONGSIDE : '', logRead, bodyRead, branch) : Promise.resolve(returned).then((value) => this.given(value, called));
+    // A branch a reader holds refuses its cancel at once, so that cancel neither waits for the other branch nor ends its wait: it is a line like any other.
+    const branch = receiver instanceof ReadableStream && !receiver.locked && text.endsWith('.cancel') && this.branches.has(receiver) ? receiver : undefined;
+    return recording ? this.line(spelled(true), returned, text, args, alongside ? ALONGSIDE : '', logRead, bodyRead, branch, beside) : Promise.resolve(returned).then((value) => this.given(value, called));
   }
 
-  private line(called: string, returned: PromiseLike<unknown>, text: string, args: readonly unknown[], note: string, logRead: boolean, bodyRead: boolean, branch?: object): Promise<unknown> {
-    // The cancel of one branch of a split ends only once the other branch is cancelled too. Awaited one after the other, a test would stop at the first, so the two are one line.
-    const other = branch === undefined ? undefined : this.cancelling.get(this.branches.get(branch)!);
-    const written = other ?? { slot: this.slots.push(undefined) - 1, calls: [] };
-    written.calls.push(called);
-    if (branch !== undefined && other === undefined) this.cancelling.set(branch, written);
-    const { slot, calls } = written;
-    const source = (): string => (calls.length === 1 ? `await ${calls[0]!};` : `await Promise.all([${calls.join(', ')}]);`);
+  private line(called: string, returned: PromiseLike<unknown>, text: string, args: readonly unknown[], alongside: string, logRead: boolean, bodyRead: boolean, branch?: object, beside?: Wait): Promise<unknown> {
+    // The first cancel of a split's branch ends only once the other branch is cancelled too, and stays the one that waits until then: a second cancel of its own branch ends at once.
+    const paired = branch === undefined ? undefined : this.waits.get(this.branches.get(branch)!);
+    const waiting = paired ?? (branch === undefined ? undefined : this.waits.get(branch));
+    // A cancel made right after it joins its line, which awaits them together.
+    const joined = waiting !== undefined && waiting.slot === this.slots.length - 1 ? waiting : undefined;
+    const slot = joined?.slot ?? this.slots.push(undefined) - 1;
+    const mark = { note: alongside, slot };
+    const first: Wait | undefined = branch !== undefined && waiting === undefined ? { slot, calls: [called], beside: [] } : undefined;
+    if (branch !== undefined && first !== undefined) this.waits.set(branch, first);
+    if (joined === undefined) beside?.beside.push(mark);
+    else joined.calls.push(called);
+    // Lines later, the cancel of the other branch is a line of its own that awaits both. The first cancel then only starts in its line, as it did in the code, so what ran since did not need one Promise.all with it.
+    if (paired !== undefined && joined === undefined) {
+      paired.name ??= `cancel${String(this.nextHandle())}`;
+      for (const since of paired.beside.splice(0)) {
+        since.note = '';
+        const written = this.slots[since.slot];
+        if (written !== undefined && !('error' in written) && written.source.endsWith(ALONGSIDE)) this.slots[since.slot] = { ...written, source: written.source.slice(0, -ALONGSIDE.length) };
+      }
+    }
+    const held = joined ?? first;
+    const source = (): string => {
+      if (held === undefined) return paired === undefined ? `await ${called};` : `await Promise.all([${paired.name!}, ${called}]);`;
+      const calls = held.calls.length === 1 ? held.calls[0]! : `Promise.all([${held.calls.join(', ')}])`;
+      return held.name === undefined ? `await ${calls};` : `const ${held.name} = ${calls};`;
+    };
+    // With its line written, the cancel waits no more: a cancel made after that is written on its own.
+    const ended = (): void => {
+      if (branch !== undefined && first !== undefined && this.waits.get(branch) === first) this.waits.delete(branch);
+    };
     const line = new Line<unknown>((resolve, reject) => {
       returned.then((value) => {
+        ended();
         if (value instanceof KeptFailure) {
           this.slots[slot] = { source: source(), error: classifyError(value.cause) };
           resolve(undefined);
-        } else resolve(other === undefined ? this.resolved(value, slot, source(), note, text, args, logRead, bodyRead) : value);
+        } else resolve(joined === undefined ? this.resolved(value, slot, source(), mark.note, text, args, logRead, bodyRead) : value);
       }, reject);
     });
-    const sent: Sent = { line, failed: undefined, settled: Promise.resolve() };
+    const sent: Sent = { line, failed: undefined, settled: Promise.resolve(), wait: first };
     // Not through the line's own `then`, which would count as the code waiting on it.
     // A chained `finally` would clear pending after the caller's `then` or `catch` starts the next line.
     sent.settled = Promise.prototype.then.call(
       line,
       () => {
         this.pending.delete(sent);
-        if (branch !== undefined) this.cancelling.delete(branch);
       },
       (cause: unknown) => {
         this.pending.delete(sent);
-        if (branch !== undefined) this.cancelling.delete(branch);
+        ended();
         sent.failed = { cause };
         this.slots[slot] = { source: source(), error: classifyError(cause) };
       },

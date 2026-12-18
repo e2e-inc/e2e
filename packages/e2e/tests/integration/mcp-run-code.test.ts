@@ -611,6 +611,51 @@ await unread.body.cancel();`);
       `await ${copy![2]!}.text();\nawait ${copy![1]!}.text(); // ran while the line above was still running; a test needs them in one Promise.all\n`,
     );
     expect(drafted).toContain(`${present(unread![1]!)}await ${unread![1]!}.body.cancel();\nawait ${unread![1]!}.body.cancel();\n`);
+
+    // A line between the two cancels stays between them. The first cancel only starts where the code made it, and the second awaits both: no line needs another Promise.all.
+    const between = await runCode(`const response = await request.get('/api/flags');
+const [first, second] = response.body.tee();
+const pending = first.cancel();
+const reason = await request.get('/api/flags');
+await second.cancel(reason);
+await pending;`);
+    expect(between.isError, between.text).toBe(false);
+    const later = /const (cancel\d+) = (tee\d+)\[0\]\.cancel\(\);\n\d+\. const (get\d+) = await request\.get\('\/api\/flags'\);\n/.exec(between.text);
+    expect(later, between.text).not.toBeNull();
+    const [, started, branches, reason] = later!;
+    drafted = (await call('test_lines')).text;
+    expect(drafted).toContain(
+      `const ${started!} = ${branches!}[0].cancel();\nconst ${reason!} = await request.get('/api/flags');\nawait Promise.all([${started!}, ${branches!}[1].cancel(${reason!})]);\n`,
+    );
+
+    // A cancel the stream refuses, as on a branch a reader holds, fails in a line of its own and leaves the pair's line as it ran.
+    const refused = await runCode(`const response = await request.get('/api/flags');
+const [first, second] = response.body.tee();
+const pair = Promise.all([first.cancel(), second.cancel()]);
+const reader = first.getReader();
+const [again] = await Promise.allSettled([first.cancel('again'), pair]);
+reader.releaseLock();
+return again.status;`);
+    expect(refused.text).toContain('Returned: "rejected"');
+    const kept = /\d+\. (await Promise\.all\(\[(tee\d+)\[0\]\.cancel\(\), \2\[1\]\.cancel\(\)\]\);)\n\d+\. failed: await \2\[0\]\.cancel\('again'\);\n/.exec(refused.text);
+    expect(kept, refused.text).not.toBeNull();
+    expect((await call('test_lines')).text).toContain(`${kept![1]!}\n`);
+
+    // A second cancel of one branch ends at once, and the first still waits for the other branch: made together, or with the second awaited before the other branch is cancelled.
+    const repeated = await runCode(`const one = await request.get('/api/flags');
+const [first, second] = one.body.tee();
+await Promise.all([first.cancel(), first.cancel(), second.cancel()]);
+const two = await request.get('/api/flags');
+const [third, fourth] = two.body.tee();
+const pending = third.cancel();
+await third.cancel();
+await fourth.cancel();
+await pending;`);
+    expect(repeated.isError, repeated.text).toBe(false);
+    const twice = [...repeated.text.matchAll(/await Promise\.all\(\[(tee\d+)\[0\]\.cancel\(\), \1\[0\]\.cancel\(\), \1\[1\]\.cancel\(\)\]\);\n/g)];
+    expect(twice.map(([, name]) => name), repeated.text).toHaveLength(2);
+    drafted = (await call('test_lines')).text;
+    for (const [line] of twice) expect(drafted).toContain(line);
   });
 
   it('keeps undefined header values and refuses to replay an opaque iterable as empty headers', async () => {
