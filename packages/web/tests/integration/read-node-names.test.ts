@@ -38,6 +38,14 @@ async function capture(budget = 100) {
   return captured;
 }
 
+/** Read each marked element as a locator would, including the full rendered text. */
+async function readMarkedNodes() {
+  const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' as const } };
+  return Promise.all(
+    (await page.locator('[data-testid]').all()).map((locator) => locator.evaluate(readSemanticsFunction<typeof options.mode>, options)),
+  );
+}
+
 function flatten(node: SemanticNode, out: SemanticNode[] = []): SemanticNode[] {
   out.push(node);
   for (const child of node.children ?? []) flatten(child, out);
@@ -241,16 +249,39 @@ describe('names from content and precedence', () => {
     }
   });
 
+  it('reads the form even when its controls share names with DOM properties', async () => {
+    await page.setContent(`
+      <form aria-label="Search" data-testid="search"><input name="innerText"><button>Go</button></form>
+      <form aria-label="Login" data-testid="login"><input name="isContentEditable"></form>
+      <form data-testid="plain" style="border:1px solid"><input name="children"></form>
+      <form aria-label="Size" data-testid="size"><input name="ariaLabelledByElements"><input name="ariaLabelledByElements"></form>
+      <div role="checkbox" aria-checked="false" aria-labelledby="label" data-testid="choice"></div>
+      <div id="label">Size <form role="listbox"><input name="querySelectorAll"><div role="option" aria-selected="true">Large</div></form></div>
+    `);
+    const nodes = new Map((await readMarkedNodes()).map((raw) => [raw.testId, raw] as const));
+    expect(nodes.get('search')?.text).toBe('Go');
+    expect(nodes.get('login')?.role).toBe('form');
+    expect(nodes.get('plain')?.role).toBeNull();
+    expect(nodes.get('size')?.name).toBe('Size');
+    expect(nodes.get('choice')?.name).toBe('Size Large');
+  });
+
+  it('keeps exact text candidates across a form with a control named nodeType', async () => {
+    await page.setContent('<div data-testid="notice">Hello <form><input name="nodeType">world</form></div>');
+    const filter = { kind: 'text', pattern: { kind: 'string', value: 'Hello world', exact: true } } as const;
+    const mode = { kind: 'all', maxNodes: 20, idSeed: 1, filter } as const;
+    const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode };
+    const { nodes } = await page.locator('html').evaluate(readSemanticsFunction<typeof mode>, options);
+    expect(nodes.map((node) => node.testId)).toContain('notice');
+  });
+
   it('keeps an embedded control\'s value out of label text and a secure field\'s value out of every name', async () => {
     await page.setContent(`
       <label for="qty">Qty <input value="5"> items</label><input id="qty" data-testid="label-for">
       <button data-testid="secure">Unlock <input type="password" value="hunter2"> now</button>
       <label for="pin">PIN <input type="password" value="hunter2"> field</label><input id="pin" data-testid="secure-label">
     `);
-    const options = { testIdAttribute: 'data-testid', secureFieldSelector: SECURE_FIELD_SELECTOR, mode: { kind: 'node' as const } };
-    const reads = await Promise.all(
-      (await page.locator('[data-testid]').all()).map((locator) => locator.evaluate(readSemanticsFunction<typeof options.mode>, options)),
-    );
+    const reads = await readMarkedNodes();
     const byTestId = new Map(reads.map((raw) => [raw.testId, raw] as const));
     // Label text is what Playwright's getByLabel matches, which reads no control value.
     expect(byTestId.get('label-for')?.labels).toEqual(['Qty items']);
