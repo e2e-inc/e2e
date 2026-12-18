@@ -6,6 +6,7 @@ import { rejectUnknownOptions } from '@e2e-dev/core/lib/internal/options';
 import {
   isTextMatch,
   normalizeMatchText,
+  normalizeText,
   compareText,
   toTextPattern,
   describePattern,
@@ -121,6 +122,7 @@ const TEXT_MATCHERS = {
     field: 'text',
     mode: 'equals',
     normalize: true,
+    rendered: true,
     describeExpected: (pattern) => `text ${pattern}`,
     takesIgnoreCase: true,
   },
@@ -128,6 +130,7 @@ const TEXT_MATCHERS = {
     field: 'text',
     mode: 'contains',
     normalize: true,
+    rendered: true,
     describeExpected: (pattern) => `text containing ${pattern}`,
     takesIgnoreCase: true,
   },
@@ -142,6 +145,7 @@ const TEXT_MATCHERS = {
     field: 'name',
     mode: 'equals',
     normalize: true,
+    rendered: true,
     describeExpected: (pattern) => `accessible name ${pattern}`,
     takesIgnoreCase: true,
   },
@@ -307,7 +311,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
   ): Promise<void> {
     const def: TextMatcherDef = TEXT_MATCHERS[name];
     const ignoreCase = this.readOptions(name, options, def.takesIgnoreCase ? 'ignoreCase' : undefined);
-    const comparison: TextComparison = { mode: def.mode, normalize: def.normalize, ignoreCase };
+    const comparison: TextComparison = { mode: def.mode, normalize: def.normalize, rendered: def.rendered, ignoreCase };
     if (isTextMatchList(expected)) return this.textListMatcher(name, expected, comparison, options?.timeout);
     const pattern = withIgnoreCase(toTextPattern(expected, { exact: true }), ignoreCase);
     return this.poll(
@@ -519,7 +523,7 @@ class AsyncExpectationImpl implements AsyncExpectation {
     const bag = hasValue || valueOrOptions === undefined ? options : valueOrOptions;
     const ignoreCase = this.readOptions('toHaveAttribute', bag, hasValue ? 'ignoreCase' : undefined);
     const pattern = hasValue ? withIgnoreCase(toTextPattern(valueOrOptions, { exact: true }), ignoreCase) : undefined;
-    const comparison: TextComparison = { mode: 'equals', normalize: true, ignoreCase, keepInvisible: true };
+    const comparison: TextComparison = { mode: 'equals', normalize: true, ignoreCase };
     return this.poll(
       {
         name: 'toHaveAttribute',
@@ -683,7 +687,8 @@ function describeText(pattern: TextPattern, ignoreCase: boolean | undefined): st
 
 /** The field as the failure message prints it: normalized when the comparison was, so the message shows what got compared. */
 function printField(def: TextMatcherDef, actual: string): string {
-  return JSON.stringify(def.normalize ? normalizeMatchText(actual) : actual);
+  if (!def.normalize) return JSON.stringify(actual);
+  return JSON.stringify(def.rendered === true ? normalizeMatchText(actual) : normalizeText(actual));
 }
 
 /**

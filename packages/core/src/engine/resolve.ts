@@ -8,7 +8,7 @@
  * and staleness stay with the runner.
  */
 
-import { compileTextMatcher, IDENTIFIER_COMPARISON } from '../internal/text.ts';
+import { compileTextMatcher, RENDERED_COMPARISON } from '../internal/text.ts';
 import {
   EngineError,
   type CustomLocatorExpression,
@@ -209,8 +209,8 @@ function resolve(
     }
     case 'filter': {
       const source = resolve(expression.source, within, tree, options);
-      const hasText = expression.hasText === undefined ? undefined : compileTextMatcher(expression.hasText);
-      const hasNotText = expression.hasNotText === undefined ? undefined : compileTextMatcher(expression.hasNotText);
+      const hasText = expression.hasText === undefined ? undefined : compileTextMatcher(expression.hasText, RENDERED_COMPARISON);
+      const hasNotText = expression.hasNotText === undefined ? undefined : compileTextMatcher(expression.hasNotText, RENDERED_COMPARISON);
       return source.filter((node) => {
         if (hasText !== undefined && !subtreeHasText(node, within, tree, hasText)) return false;
         if (hasNotText !== undefined && subtreeHasText(node, within, tree, hasNotText)) return false;
@@ -418,7 +418,7 @@ function compileKindMatcher(
           throw new EngineError('ENGINE_FAILURE', 'role query value must be a string', { retryable: false });
         };
       }
-      const name = query.name === undefined ? undefined : compileTextMatcher(query.name);
+      const name = query.name === undefined ? undefined : compileTextMatcher(query.name, RENDERED_COMPARISON);
       const wanted = query.states ?? {};
       return (node) => {
         if ((node.role ?? '') !== role.value) return false;
@@ -434,7 +434,7 @@ function compileKindMatcher(
       };
     }
     case 'label': {
-      const matches = compileTextMatcher(query.value);
+      const matches = compileTextMatcher(query.value, RENDERED_COMPARISON);
       if (labels !== undefined) {
         return (node) => labels(node)?.some(matches) === true;
       }
@@ -449,7 +449,7 @@ function compileKindMatcher(
       };
     }
     case 'text': {
-      const matches = compileTextMatcher(query.value);
+      const matches = compileTextMatcher(query.value, RENDERED_COMPARISON);
       return (node) => {
         const shown = textQuery === 'text' ? node.text : shownText(node);
         return shown !== undefined && matches(shown);
@@ -460,7 +460,7 @@ function compileKindMatcher(
       return (node) => node.value !== undefined && matches(node.value);
     }
     case 'testId': {
-      const matches = compileTextMatcher(query.value, IDENTIFIER_COMPARISON);
+      const matches = compileTextMatcher(query.value);
       return (node) => node.testId !== undefined && matches(node.testId);
     }
   }

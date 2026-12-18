@@ -150,8 +150,11 @@ async function readCandidates(reading: Locator, token: string, target: ElementHa
 /** An exact label can match any associated label, even when aria-label overrides the control's name. */
 function candidateFilter({ displayValue, name }: ProjectedLocator): ((raw: RawNodeData) => boolean) | null {
   if (displayValue !== null) return (raw) => matchesText(raw.value ?? '', displayValue);
-  if (name !== null) return (raw) => raw.labels !== null && raw.labels.some((label) => matchesText(label, name));
-  return null;
+  if (name === null) return null;
+  // A label is read without the zero-width spaces and soft hyphens no page shows, as the selector that found it reads it.
+  const shown = (text: string): string => text.replace(/[\u200b\u00ad]/g, '');
+  const wanted = name.kind === 'string' ? { ...name, value: shown(name.value) } : name;
+  return (raw) => raw.labels !== null && raw.labels.some((label) => matchesText(shown(label), wanted));
 }
 
 /** One entry of a handle's document setup: an init script, or a clock call. */

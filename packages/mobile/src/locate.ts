@@ -97,13 +97,10 @@ export function resolveExpression(
  */
 const ANDROID_RESOURCE_ID = /^([A-Za-z][\w.]*):id\/(.+)$/;
 
-/** A test id is no text a screen draws: a zero-width space or a soft hyphen in it is part of the id. */
-const TEST_ID_COMPARISON = { mode: 'equals', normalize: true, keepInvisible: true } as const;
-
 /** Whether a test id matches `pattern` once its Android package prefix is left off. */
 function matchesWithoutPackage(testId: string, pattern: TextPattern): boolean {
   const match = ANDROID_RESOURCE_ID.exec(testId);
-  return match !== null && match[1] !== 'android' && match[2] !== undefined && matchesText(match[2], pattern, TEST_ID_COMPARISON);
+  return match !== null && match[1] !== 'android' && match[2] !== undefined && matchesText(match[2], pattern);
 }
 
 /** The query kinds a device answers with the innermost match, because it echoes what they match on up the tree. */
@@ -139,6 +136,17 @@ function descendantsOf(ancestors: readonly ProjectedNode[], index: readonly Proj
   });
 }
 
+/**
+ * `matchesText` for text a screen draws and an accessible name, read without
+ * the zero-width spaces and soft hyphens that break a word and are not shown,
+ * as the text assertions read them. An id, a placeholder, and a value stay on
+ * `matchesText`, which keeps them.
+ */
+function matchesShown(text: string, pattern: TextPattern): boolean {
+  const shown = (raw: string): string => raw.replace(/[\u200b\u00ad]/g, '');
+  return matchesText(shown(text), pattern.kind === 'string' ? { ...pattern, value: shown(pattern.value) } : pattern);
+}
+
 /** Whether the node itself or any of its strict descendants contains the requested text. */
 function subtreeHasText(
   entry: ProjectedNode,
@@ -146,9 +154,9 @@ function subtreeHasText(
   pattern: TextPattern,
 ): boolean {
   const ownTexts = [entry.node.name, entry.node.text, entry.node.value];
-  if (ownTexts.some((text) => text !== undefined && matchesText(text, pattern))) return true;
+  if (ownTexts.some((text) => text !== undefined && matchesShown(text, pattern))) return true;
   return within().some((child) =>
-    [child.node.name, child.node.text, child.node.value].some((text) => text !== undefined && matchesText(text, pattern)),
+    [child.node.name, child.node.text, child.node.value].some((text) => text !== undefined && matchesShown(text, pattern)),
   );
 }
 
@@ -179,7 +187,7 @@ function matchesQuery(entry: ProjectedNode, query: SemanticQuery, withoutPackage
         throw new EngineError('ENGINE_FAILURE', 'role query value must be a string', { retryable: false });
       }
       if ((node.role ?? '') !== query.value.value) return false;
-      if (query.name !== undefined && !matchesText(node.name ?? '', query.name)) return false;
+      if (query.name !== undefined && !matchesShown(node.name ?? '', query.name)) return false;
       if (node.states?.hidden === true) return false;
       const wanted = query.states ?? {};
       for (const key of STATE_KEYS) {
@@ -191,21 +199,21 @@ function matchesQuery(entry: ProjectedNode, query: SemanticQuery, withoutPackage
       return true;
     }
     case 'label':
-      return node.name !== undefined && matchesText(node.name, query.value);
+      return node.name !== undefined && matchesShown(node.name, query.value);
     case 'placeholder': {
       const placeholder = node.attributes?.['placeholder'];
       return placeholder !== undefined && matchesText(placeholder, query.value);
     }
     case 'text': {
       const shown = shownText(node);
-      return shown !== undefined && matchesText(shown, query.value);
+      return shown !== undefined && matchesShown(shown, query.value);
     }
     case 'displayValue':
       return node.value !== undefined && matchesText(node.value, query.value);
     case 'testId':
       return (
         node.testId !== undefined &&
-        (withoutPackage ? matchesWithoutPackage(node.testId, query.value) : matchesText(node.testId, query.value, TEST_ID_COMPARISON))
+        (withoutPackage ? matchesWithoutPackage(node.testId, query.value) : matchesText(node.testId, query.value))
       );
   }
 }
