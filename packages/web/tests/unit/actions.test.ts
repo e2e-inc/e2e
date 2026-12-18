@@ -86,10 +86,12 @@ describe('classifyActionError', () => {
   });
 
   it.each([
-    'locator.fill: Error: Input of type "checkbox" cannot be filled',
-    'locator.fill: Error: Cannot type text into input[type=number]',
-  ])('rejects an incompatible fill: %s', (text) => {
-    expect(classifyActionError(new Error(text), { kind: 'fill', value: 'abc', sensitive: false })).toMatchObject({ code: 'NOT_ACTIONABLE', retryable: false });
+    ['fill', 'locator.fill: Error: Input of type "checkbox" cannot be filled'],
+    ['fill', 'locator.fill: Error: Cannot type text into input[type=number]'],
+    ['clear', 'locator.fill: Error: Input of type "checkbox" cannot be filled'],
+  ] as const)('rejects an incompatible %s: %s', (kind, text) => {
+    const action = kind === 'clear' ? { kind } : { kind, value: 'abc', sensitive: false };
+    expect(classifyActionError(new Error(text), action)).toMatchObject({ code: 'NOT_ACTIONABLE', retryable: false });
   });
 
   it('rejects multiple files for a single-file input', () => {

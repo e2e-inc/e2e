@@ -740,7 +740,7 @@ await screen.getByLabel('Password').fill(credentials.user('member').password);
 
 `Secret` はログ、レポート、モデルには一切送りません。
 
-Web では、チェックボックスに入力したり、数値欄に数値以外の文字列を入力したりすると、`ACTION_FAILED` になります。
+Web では、チェックボックスで `fill()` や `clear()` を呼び出したり、数値欄に数値以外の文字列を入力したりすると、`ACTION_FAILED` になります。
 
 <Note>
 `fill` は値を直接設定し、キーイベントは発生させません。`keydown` や `keyup` で動くオートコンプリート、入力に合わせて検索するボックス、入力マスク付きのフィールドは、`fill` に反応しません。それらには [`pressSequentially`](#presssequentially) を使ってください。

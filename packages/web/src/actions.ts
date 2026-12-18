@@ -842,7 +842,7 @@ export function classifyActionError(rawCause: unknown, action: LocatorAction): E
     return new TestError('INVALID_ARGUMENT', text, { cause });
   }
   if (/not an? <?(input|checkbox|radio|select)|not editable|not checkable/i.test(text)
-    || (action.kind === 'fill' && /Input of type "[^"]+" cannot be filled|Cannot type text into input\[type=number\]/.test(message(rawCause)))) {
+    || ((action.kind === 'fill' || action.kind === 'clear') && /Input of type "[^"]+" cannot be filled|Cannot type text into input\[type=number\]/.test(message(rawCause)))) {
     return new EngineError('NOT_ACTIONABLE', text, { retryable: false, cause });
   }
   return new EngineError('ENGINE_FAILURE', text, { retryable: false, cause });

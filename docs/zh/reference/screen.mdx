@@ -740,7 +740,7 @@ await screen.getByLabel('Password').fill(credentials.user('member').password);
 
 `Secret` 绝不会写入日志、报告或发送给模型。
 
-在网页端，向复选框填入内容或向数字输入框填入非数字文本时，会报 `ACTION_FAILED`。
+在网页端，对复选框调用 `fill()` 或 `clear()`，或向数字输入框填入非数字文本时，会报 `ACTION_FAILED`。
 
 <Note>
 `fill` 直接设置值，不触发按键事件。绑定到 `keydown` 或 `keyup` 的自动补全、即时搜索框或输入掩码控件不会对它作出响应。这些情况请使用 [`pressSequentially`](#presssequentially)。
