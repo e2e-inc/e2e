@@ -60,7 +60,7 @@ export async function retryWhileCommitting<T>(
   }
 }
 
-type PageEvent = 'close' | 'crash' | 'load' | 'document';
+type PageEvent = 'close' | 'crash' | 'load' | 'document' | 'navigate';
 
 /** What a page function threw, as the protocol reports it. */
 export function thrown(details: { readonly text: string; readonly exception?: { readonly description?: string } }): string {
@@ -78,6 +78,7 @@ export class PageTarget implements InputTarget {
   private readonly bindings = new Map<string, Promise<void>>();
   private readonly scripts = new Map<string, { contextId: number | undefined; handle: Promise<string> }>();
   private documents = 0;
+  private toDocument = 0;
   private withinDocument = 0;
   private inChildFrames = 0;
   /** Whether the current document fired its load event. */
@@ -117,6 +118,7 @@ export class PageTarget implements InputTarget {
    * connection that drops closes the page without this.
    */
   destroyed(staysOpen: () => Promise<boolean>): void {
+    if (this.closed) return;
     this.staysOpen = staysOpen;
     this.emit('close');
   }
@@ -181,6 +183,17 @@ export class PageTarget implements InputTarget {
     const first = this.nextNodeId;
     this.nextNodeId += count;
     return first;
+  }
+
+  /** How many times the page's main frame went to another document: a window that closes tears its document down without one. */
+  get documentNavigations(): number {
+    return this.toDocument;
+  }
+
+  /** The page's main frame went to another document. */
+  navigatedToDocument(): void {
+    this.toDocument += 1;
+    this.emit('navigate');
   }
 
   /** How many times the page went to another history entry of the same document (a fragment, pushState, back to one). */

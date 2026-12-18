@@ -517,6 +517,7 @@ export class AppProcess {
       }
       mainFrame = frame.id;
       page.documentChanged();
+      page.navigatedToDocument();
       navigatedTo(frame.url + (frame.urlFragment ?? ''));
     });
     session.on('Page.navigatedWithinDocument', ({ frameId, url }) => {

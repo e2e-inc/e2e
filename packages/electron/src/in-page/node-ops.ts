@@ -59,15 +59,15 @@ export interface NodeOps {
   /** A native checkbox's or radio's checked state, read whether or not it is still in the document; null for any other node. */
   readCheckedAsLeft(): boolean | null;
   /**
-   * Calls the `binding` this world has with `id` once the box's checked
-   * state becomes `want` after a trusted click that landed before the window
-   * started to close: a native box's on its change event (which a click the
-   * app cancels never fires), and a custom control's when its app sets
-   * `aria-checked` (which says nothing of a native box). It reports each
-   * time, until torn down through `Symbol.for('e2e.checkedWatches')`, `ms`
-   * passes, or a custom control leaves the document.
+   * Calls the `binding` this world has with `id` once the native box's
+   * checked state becomes `want` on its change event (which a click the app
+   * cancels never fires) after a trusted click that landed before the window
+   * started to close. It reports once, unless `ms` passes or the stop it
+   * keeps under `id` in the map at `Symbol.for(watches)` runs first. A
+   * control that is no native checkbox or radio holds no listener and never
+   * reports. True when the watch was set up.
    */
-  watchChecked(binding: string, id: string, want: boolean, ms: number): void;
+  watchChecked(binding: string, watches: string, id: string, want: boolean, ms: number): boolean;
   /** A `<select>` that is enabled and holds the option, enabled. */
   checkSelect(wanted: WantedOption): Readiness;
   selectOption(wanted: WantedOption): Readiness;
@@ -374,62 +374,37 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
     readCheckedAsLeft() {
       return owner instanceof HTMLInputElement && (owner.type === 'checkbox' || owner.type === 'radio') ? owner.checked : null;
     },
-    watchChecked(binding, id, want, ms) {
+    watchChecked(binding, watches, id, want, ms) {
       const target = live();
+      if (!(target instanceof HTMLInputElement) || (target.type !== 'checkbox' && target.type !== 'radio')) return false;
       const report: unknown = Reflect.get(globalThis, binding);
       if (typeof report !== 'function') throw new Error(`this world has no ${binding} binding to report through`);
-      const isNative = ops.readCheckedAsLeft() !== null;
-      const watchesKey = Symbol.for('e2e.checkedWatches');
-      const scope = globalThis as Record<symbol, Map<string, () => void> | undefined>;
-      let watches = scope[watchesKey];
-      if (watches === undefined) {
-        watches = new Map();
-        scope[watchesKey] = watches;
-      }
+      const registry = Symbol.for(watches);
+      const stops: Map<string, () => void> = Reflect.get(globalThis, registry) ?? new Map();
+      Reflect.set(globalThis, registry, stops);
       // A change in the document bubbles on to its window, the last stop. One in a shadow root stops at that root: the
       // event is not composed.
       const root = target.getRootNode();
       const last = root instanceof Document ? (root.defaultView ?? root) : root;
-      let stopped = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const stop = (): void => {
-        if (stopped) return;
-        stopped = true;
-        if (timer !== undefined) clearTimeout(timer);
-        watches.delete(id);
-        observer?.disconnect();
-        target.removeEventListener('click', clicked, true);
-        if (isNative) {
-          last.removeEventListener('change', arriving, true);
-          last.removeEventListener('change', changed);
-        }
-      };
-      // A native box is read whether or not its change handler took it out of the document. A custom control that left
-      // it keeps no state to read: the engine reads that it left.
-      const check = (): void => {
-        const native = ops.readCheckedAsLeft();
-        if (native === null && !target.isConnected) {
-          stop();
-          return;
-        }
-        if ((native ?? ops.readChecked()) === want) report(id);
-      };
-      // The change event fires after the click's own handlers and the input event, which can close the window as they
-      // take the change. It is read as it bubbles to its last stop, after the app's own change handlers, which can
-      // take the change back and close the window in one go. Only the box's own change counts: another control's can
-      // bubble while a click the box then cancels still shows it checked. An app that stops it on the way leaves no
-      // report, so a box whose window then closes is not taken as checked. A window already closing as the click landed
-      // closed first, as on a box that closes it on mousedown: the click still lands, since the window closes only after it.
-      // A click from script, as a hover handler's or a label handler's that cancels the engine's click, says nothing of
-      // the engine's click: every change and aria-checked mutation waits for a trusted click on an open window.
+      // A window already closing as the click landed closed first, as on a box that closes it on mousedown: the click
+      // still lands, since the window closes only after it. A click from script, as a label handler's that cancels the
+      // engine's click, says nothing of the engine's click: every change waits for a trusted click on an open window.
       let landedOpen = false;
       const clicked = (event: Event): void => {
         landedOpen = event.isTrusted && !window.closed;
       };
-      // Only the browser's own change counts: one a click handler dispatches itself reads the box before a click it
-      // then cancels is rolled back.
+      // The change event fires after the click's own handlers and the input event, which can close the window as they
+      // take the change. It is read as it bubbles to its last stop, after the app's own change handlers, which can
+      // take the change back and close the window in one go. Only the browser's own change of the box counts: one a
+      // click handler dispatches itself reads the box before a click it then cancels is rolled back. An app that
+      // stops it on the way leaves no report, so a box whose window then closes is not taken as checked.
+      // A change handler can dispatch a change of its own on another control, as a "select all" box does on the boxes
+      // it sets, which bubbles past this listener before the box's own change does: the listener stays until the box's
+      // own change reports.
       const changed = (event: Event): void => {
-        if (landedOpen && event.isTrusted && event.target === target) check();
+        if (!landedOpen || !event.isTrusted || event.target !== target || target.checked !== want) return;
+        report(id);
+        stop();
       };
       // The DOM copies a target's listener list at the start of each phase on it, so a bubble listener added as the
       // change arrives runs after every listener added before then, such as one a click handler adds to undo the box
@@ -441,16 +416,19 @@ export function nodeOp<K extends keyof NodeOps>(node: Node, name: K, args: Param
         last.removeEventListener('change', changed);
         last.addEventListener('change', changed);
       };
-      const observer = isNative
-        ? null
-        : new MutationObserver(() => {
-            if (landedOpen) check();
-          });
-      observer?.observe(target, { attributes: true, attributeFilter: ['aria-checked'] });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const stop = (): void => {
+        clearTimeout(timer);
+        stops.delete(id);
+        target.removeEventListener('click', clicked, true);
+        last.removeEventListener('change', arriving, true);
+        last.removeEventListener('change', changed);
+      };
       target.addEventListener('click', clicked, true);
-      if (isNative) last.addEventListener('change', arriving, true);
-      watches.set(id, stop);
+      last.addEventListener('change', arriving, true);
+      stops.set(id, stop);
       timer = setTimeout(stop, Math.min(Math.max(1, ms), 2 ** 31 - 1));
+      return true;
     },
     checkSelect(wanted) {
       const element = live();

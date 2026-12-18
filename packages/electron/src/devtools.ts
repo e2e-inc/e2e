@@ -145,8 +145,8 @@ export class DevTools {
     });
   }
 
-  /** Tears down an in-page checked-state watch by id when its document is still open, best-effort. */
-  unwatchChecked(page: PageTarget, id: string, generation: number): void {
+  /** Tears down the in-page checked-state watch `id` keeps in the map at `Symbol.for(watches)` when its document is still open, best-effort. */
+  unwatchChecked(page: PageTarget, watches: string, id: string, generation: number): void {
     if (page.isClosed() || page.generation !== generation) return;
     const world = page.currentWorld();
     if (world === undefined) return;
@@ -154,7 +154,7 @@ export class DevTools {
       .then((contextId) => {
         if (page.isClosed() || page.generation !== generation) return;
         return page.session.send('Runtime.evaluate', {
-          expression: `globalThis[Symbol.for('e2e.checkedWatches')]?.get(${JSON.stringify(id)})?.()`,
+          expression: `globalThis[Symbol.for(${JSON.stringify(watches)})]?.get(${JSON.stringify(id)})?.()`,
           contextId,
         });
       })

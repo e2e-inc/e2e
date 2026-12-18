@@ -24,7 +24,7 @@ import { actionablePoint, contentBox, waitReady, whole, type WaitTarget } from '
 import { answerWithin, type Budget } from './budget.ts';
 import { hasKey, type MouseButton } from './cdp/input.ts';
 import type { DevTools } from './devtools.ts';
-import { closedWindow, GONE, invalidState, lostFocus, notActionable, unsupported } from './errors.ts';
+import { closedWindow, GONE, invalidState, lostFocus, notActionable, tornDown, unsupported } from './errors.ts';
 import { nextFrame, viewportSize } from './in-page/node-ops.ts';
 import type { PageTarget } from './page.ts';
 import type { AppWindow, Windows } from './windows.ts';
@@ -60,6 +60,9 @@ interface Step extends WaitTarget {
   readonly context: ActionContext;
   readonly budget: Budget;
 }
+
+/** A watch on a native box for its checked state to become the wanted one, until `stop`. */
+type CheckedWatch = { readonly reported: () => boolean; readonly stop: () => void };
 
 type ActionOf<K extends LocatorAction['kind']> = Extract<LocatorAction, { readonly kind: K }>;
 
@@ -164,7 +167,7 @@ export async function typeKeys(window: AppWindow, text: string, delayMs: number,
 /** Presses a key in the shown window, wherever focus is. */
 export async function pressKey(window: AppWindow, key: string, budget: Budget): Promise<void> {
   const chord = keyChord(key);
-  await withModifiers(budget, window, chord.modifiers, () => window.page.keyboard.press(chord.key));
+  await closingOwnWindow(budget, window, () => withModifiers(budget, window, chord.modifiers, () => window.page.keyboard.press(chord.key)));
 }
 
 // --- node actions ---
@@ -248,7 +251,7 @@ async function leftChecked(control: Step): Promise<boolean | null> {
   try {
     return await control.devtools.callOn(control.window.page, control.backendNodeId, 'readCheckedAsLeft');
   } catch (cause) {
-    if (isGone(cause)) return null;
+    if (isGone(cause) && !tornDown(cause)) return null;
     throw cause;
   }
 }
@@ -266,7 +269,7 @@ async function checkedNamedNow(step: Step, gone: Step): Promise<boolean | null> 
     if (backendNodeId === step.backendNodeId || backendNodeId === gone.backendNodeId) return null;
     return await readChecked({ ...step, backendNodeId });
   } catch (cause) {
-    if (isGone(cause)) return null;
+    if (isGone(cause) && !tornDown(cause)) return null;
     throw cause;
   }
 }
@@ -274,49 +277,41 @@ async function checkedNamedNow(step: Step, gone: Step): Promise<boolean | null> 
 /** The binding every check reports through, with the id of its own watch: a binding stays in the page's world once added. */
 const CHECKED_BINDING = '__e2e_checked';
 
+/** The key, as `Symbol.for` takes it, of the map in the engine's world that keeps each in-page watch's stop by its id. */
+const CHECKED_WATCHES = 'e2e.checkedWatches';
+
 /** How many checks this process watched: each reports with an id of its own. */
 let watches = 0;
 
 /**
- * Watches `control` for its checked state to become `want` until `stop`:
- * the page reports it through a binding only the engine's world has. A
- * report sent before the change closes the window arrives before the
- * browser destroys the window's target. `undo(seen)` drops the first
- * `seen` reports, `seen()` as a read that finds the box back in its old
- * state went out: a report that arrives later still counts.
+ * Watches the native box `control` for its checked state to become `want`
+ * until `stop`: the page reports it through a binding only the engine's
+ * world has. A report sent before the change closes the window arrives
+ * before the browser destroys the window's target. A control that is no
+ * native checkbox or radio never reports.
  */
-async function watchChecked(control: Step, want: boolean): Promise<{ readonly seen: () => number; readonly reported: () => boolean; readonly undo: (seen: number) => void; readonly stop: () => void }> {
+async function watchChecked(control: Step, want: boolean): Promise<CheckedWatch> {
   const { page } = control.window;
-  const { session } = page;
   const generation = page.generation;
   const id = String(++watches);
-  let reports = 0;
-  let dropped = 0;
-  let stopped = false;
-  const off = session.on('Runtime.bindingCalled', (event) => {
-    if (event.name === CHECKED_BINDING && event.payload === id) reports += 1;
+  let reported = false;
+  let installed = false;
+  const off = page.session.on('Runtime.bindingCalled', (event) => {
+    if (event.name === CHECKED_BINDING && event.payload === id) reported = true;
   });
+  // A watch that reported has stopped itself in the page.
   const stop = (): void => {
-    if (stopped) return;
-    stopped = true;
     off();
-    control.devtools.unwatchChecked(page, id, generation);
+    if (installed && !reported) control.devtools.unwatchChecked(page, CHECKED_WATCHES, id, generation);
   };
   try {
     await page.ensureBinding(CHECKED_BINDING);
-    await control.devtools.callOn(page, control.backendNodeId, 'watchChecked', CHECKED_BINDING, id, want, control.deadline.remaining());
+    installed = await control.devtools.callOn(page, control.backendNodeId, 'watchChecked', CHECKED_BINDING, CHECKED_WATCHES, id, want, control.deadline.remaining());
   } catch (cause) {
     stop();
     throw cause;
   }
-  return {
-    seen: () => reports,
-    reported: () => reports > dropped,
-    undo: (seen) => {
-      dropped = seen;
-    },
-    stop,
-  };
+  return { reported: () => reported, stop };
 }
 
 async function setChecked(step: Step, want: boolean): Promise<void> {
@@ -335,26 +330,43 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
   // An enabled label still toggles a control marked aria-disabled: the control is waited on to be enabled, as the node clicked is.
   if (control.backendNodeId !== step.backendNodeId) await waitReady(control, 'checkControlEnabled');
   const watch = await watchChecked(control, want);
+  const navigations = window.page.documentNavigations;
+  let read = false;
+  // A window that closed once the click went out can be read no more: the click is done only if its box reported the
+  // wanted state and no read found it unchanged first, since a click that went out can have changed nothing, as one a
+  // handler cancels. The app quitting or its connection dropping closes the window too, and says nothing of the box.
+  // A window that closes tears its document down a moment before the browser reports its target destroyed: a failure
+  // that says the document went away waits for that report, or for the window to go to another document, which tears
+  // its document down too. Undefined when the window did not close, or the caller stopped waiting.
+  const closedAfter = async (cause: unknown): Promise<boolean | undefined> => {
+    if (step.budget.call.signal.aborted || cause instanceof EngineError || (!window.page.isClosed() && !closedWindow(cause) && !tornDown(cause))) return undefined;
+    if (await closedAlone(window.page, step.budget, navigations)) {
+      if (watch.reported() && !read) return true;
+      throw notActionable(`clicking the element did not ${kind} it before its window closed`);
+    }
+    if (window.page.isClosed() || closedWindow(cause)) throw cause;
+    return undefined;
+  };
   try {
-    await click(step.budget, window, await actionablePoint(step, true), {});
+    const at = await actionablePoint(step, true);
+    try {
+      await step.budget.send(() => window.page.mouse.click(at.x, at.y, 'left', 1));
+    } catch (cause) {
+      if ((await closedAfter(cause)) === true) return;
+      throw cause;
+    }
     // A custom widget can set its state in a later task: the state is polled until the deadline, as the checks before the click are.
-    let read = false;
     await pollCondition({
       deadline: step.deadline,
       signal: step.operation.signal,
       negated: false,
       evaluate: async () => {
-        const seen = watch.seen();
         let state: boolean | null;
         try {
           state = await readChecked(control);
         } catch (cause) {
-          // A box whose change closed its window can be read no more: the page's report of the change stands for the read.
-          // Without it, the window closed on something else, as a box that refused the click or closed on the press.
-          if (window.page.isClosed() || closedWindow(cause)) {
-            if (watch.reported() && (await closedAlone(window.page, step.budget))) return true;
-            throw cause;
-          }
+          const closed = await closedAfter(cause);
+          if (closed !== undefined) return closed;
           // The control left the page before its state was read. A label that stays and names a new control now, as an
           // app that renders the box again does, is followed again and that control read, as Playwright reads the
           // label's control after the click. Otherwise leaving says nothing either way: a todo list removes a row once
@@ -363,23 +375,28 @@ async function setChecked(step: Step, want: boolean): Promise<void> {
           // page; a custom control, whose state no detached node keeps, is taken to have done its work. One that goes
           // away after it was read unchanged did not take the click.
           if (!isGone(cause)) throw cause;
-          const renamed = await checkedNamedNow(step, control);
+          // A window that navigated rather than closed leaves its nodes behind, as one that removed them does.
+          let renamed: boolean | null = null;
+          let left: boolean | null = null;
+          try {
+            renamed = await checkedNamedNow(step, control);
+            if (renamed === null && !read) left = await leftChecked(control);
+          } catch (later) {
+            const closedLater = await closedAfter(later);
+            if (closedLater !== undefined) return closedLater;
+            if (!isGone(later)) throw later;
+          }
           if (renamed !== null) {
             if (renamed === want) return true;
             throw notActionable(`clicking the element did not ${kind} it: the control its label names now is ${want ? 'unchecked' : 'checked'}`);
           }
           if (!read) {
-            if ((await leftChecked(control)) !== !want) return true;
+            if (left !== !want) return true;
             throw notActionable(`clicking the element did not ${kind} it: ${control.backendNodeId === step.backendNodeId ? 'it' : 'the control its label names'} left the page ${want ? 'unchecked' : 'checked'}`);
           }
           throw cause;
         }
         read = true;
-        // A report that arrived before this read went out is older than its answer: an app can take the change back
-        // after its box reported it. One that arrives while the read is on its way may be newer, and still counts: the
-        // connection hands the listener a report that came off the wire just after the read's answer before the read
-        // goes on, so the order of the two is lost here.
-        if (state !== want) watch.undo(seen);
         return state === want;
       },
       onTimeout: () => notActionable(`clicking the element did not ${kind} it`),
@@ -490,7 +507,8 @@ async function chooseFiles(step: Step, count: number, attach: (backendNodeId: nu
   const stopListening = session.on('Page.fileChooserOpened', (event) => opened(event));
   await session.send('Page.setInterceptFileChooserDialog', { enabled: true });
   try {
-    await click(step.budget, step.window, await actionablePoint(step, true), {});
+    const at = await actionablePoint(step, true);
+    await step.budget.send(() => step.window.page.mouse.click(at.x, at.y, 'left', 1));
     const { backendNodeId, mode } = await withTimeout(chooser, Math.max(1, step.deadline.remaining()), () => notActionable('the element is not a file input, and clicking it opened no file chooser'));
     if (backendNodeId === undefined) throw notActionable('the file chooser the element opened belongs to no input in the window');
     if (count > 1 && mode !== 'selectMultiple') throw new TestError('INVALID_ARGUMENT', `setInputFiles: the file chooser takes one file, not ${count}`);
@@ -548,11 +566,25 @@ async function click(budget: Budget, window: AppWindow, at: ViewportPoint, optio
  */
 async function closingOwnWindow(budget: Budget, window: AppWindow, input: () => Promise<void>): Promise<void> {
   const { page } = window;
-  if (page.isClosed()) throw invalidState('the window closed before the input was sent');
+  const navigations = page.documentNavigations;
+  // The browser destroys the target of a window that closed a moment after the window's document says it closed, as
+  // one the step before closed does: an input sent in between fails as the window closes, and would read as done.
+  const open =
+    !page.isClosed() &&
+    !page.session.isDetached() &&
+    (await page.session.send('Runtime.evaluate', { expression: '!window.closed', returnByValue: true }).then(
+      ({ result }) => result.value === true,
+      (cause: unknown) => {
+        if (closedWindow(cause)) return false;
+        throw cause;
+      },
+    ));
+  if (!open) throw invalidState('the window closed before the input was sent');
   try {
     await input();
   } catch (cause) {
-    if ((page.isClosed() || closedWindow(cause)) && (await closedAlone(page, budget))) return;
+    // A call the caller stopped waiting for, or one the budget refused before its input went out, is not done.
+    if (!budget.call.signal.aborted && !(cause instanceof EngineError) && (page.isClosed() || closedWindow(cause)) && (await closedAlone(page, budget, navigations))) return;
     throw cause;
   }
 }
@@ -561,10 +593,31 @@ async function closingOwnWindow(budget: Budget, window: AppWindow, input: () => 
  * Whether the window closed while its app stays open: the browser destroyed
  * the window's own target, which it reports a moment after a send to the
  * closing window fails, waited for up to `CLOSE_CONFIRM_MS`, and the app's
- * main process says it is not quitting. Never past the operation's end.
+ * main process says it is not quitting. Never past the operation's end. A
+ * window whose main frame went to another document since it had
+ * `navigations` of them navigated rather than closed, and one the caller
+ * stopped waiting for is not taken as closed.
  */
-async function closedAlone(page: PageTarget, budget: Budget): Promise<boolean> {
-  if (!page.isClosed()) await answerWithin(page.next('close'), Math.min(CLOSE_CONFIRM_MS, budget.deadline.remaining()));
+async function closedAlone(page: PageTarget, budget: Budget, navigations: number): Promise<boolean> {
+  const { signal } = budget.call;
+  if (signal.aborted) return false;
+  const stops: (() => void)[] = [];
+  try {
+    if (!page.isClosed() && page.documentNavigations === navigations) {
+      await answerWithin(
+        new Promise<void>((resolve) => {
+          const done = (): void => resolve();
+          stops.push(page.on('close', done), page.on('navigate', done));
+          signal.addEventListener('abort', done, { once: true });
+          stops.push(() => signal.removeEventListener('abort', done));
+        }),
+        Math.min(CLOSE_CONFIRM_MS, budget.deadline.remaining()),
+      );
+    }
+  } finally {
+    for (const stop of stops) stop();
+  }
+  if (signal.aborted) return false;
   return (await answerWithin(page.closedAlone(), budget.deadline.remaining())) === true;
 }
 
@@ -674,14 +727,12 @@ export async function withModifiers(budget: Budget, window: AppWindow, modifiers
     failed = { cause };
   }
   for (const modifier of pinned) keyboard.unpinModifier(modifier);
-  const releases: unknown[] = [];
   for (const modifier of held.toReversed()) {
     await keyboard.up(modifier, { local: true }).catch((cause: unknown) => {
-      releases.push(cause);
+      failed ??= { cause };
     });
   }
   if (failed !== undefined) throw failed.cause;
-  if (releases.length > 0) throw releases[0];
 }
 
 /**
