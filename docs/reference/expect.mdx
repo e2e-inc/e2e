@@ -486,6 +486,10 @@ await expect(candidate).toHaveVideo({
 });
 ```
 
+Call `toHaveVideo` outside `toPass` and `expect.poll` callbacks. Retries can
+repeat uploads and charges. `toHaveVideo` throws `INVALID_ARGUMENT` inside
+either callback before uploading.
+
 The matcher runs one native review. An `ok` result passes, and a `defect`
 result fails with the time range relative to the selected window. Under
 `.not`, only `defect` passes. An `uncertain` result fails either way.
@@ -1005,6 +1009,8 @@ Every value matcher is available, returning a promise.
   `read` that throws is one failing sample unless `read` calls `test.skip()`
   or `test.fixme()`; a `read` that hangs is cut at the deadline. Either call
   ends the poll and marks the test skipped.
+- Calling `toHaveVideo` or native `compareVideos` in the callback throws
+  `INVALID_ARGUMENT` and stops retries, including under `.not`.
 - `toMatchSchema` resolves to the schema's output for the passing read.
 - When the attempt is cancelled, the loop stops with `CANCELLED`. At the
   attempt's deadline the test fails with `TEST_TIMEOUT`.
@@ -1079,6 +1085,8 @@ Each try calls the block and awaits it.
   calls `test.skip()` or `test.fixme()`. Either call ends the retry and marks
   the test skipped. The block is called again after the next pause if the
   try fails.
+- Calling `toHaveVideo` or native `compareVideos` in the callback throws
+  `INVALID_ARGUMENT` and stops retries, including under `.not`.
 - `.not.toPass()` passes on the first try that fails. It fails at the
   deadline when every try passed.
 - `expect.soft(fn).toPass()` keeps a timeout as a soft failure, and the test

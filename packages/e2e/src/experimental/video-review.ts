@@ -1,6 +1,7 @@
 /** Native review is shared by the experimental comparison and the one-shot video matcher. */
 import { createHash, randomUUID } from 'node:crypto';
 import { asSdkLanguageModel, loadAiSdkIfInstalled } from '@e2e-dev/core/lib/agent/ai-sdk';
+import { requireOutsideRead } from '@e2e-dev/core/lib/run/operation-scope';
 import type { ModelInstance } from '@e2e-dev/core/lib/types';
 import type { FilesV4 } from '@ai-sdk/provider';
 import { z } from 'zod';
@@ -49,6 +50,7 @@ function isFileStore(value: unknown): value is FilesV4 & Required<Pick<FilesV4, 
 
 /** Require native reading and explicit consent before either recording is decoded. */
 export async function reviewVideo(candidate: VideoWindow, options: VideoAssertionOptions, signal?: AbortSignal): Promise<NativeVideoComparison> {
+  requireOutsideRead('Native video review cannot run inside toPass or expect.poll. Run the review once after the retry.');
   const { reference, durationMs, native, pixels } = options;
   if (!native) throw new Error('compareVideos requires native review options when native is set.');
   if (pixels !== undefined) throw new Error('Cannot combine native and pixels. Use pixels separately for local comparison.');
@@ -71,7 +73,7 @@ export async function reviewVideo(candidate: VideoWindow, options: VideoAssertio
   const client = asSdkLanguageModel(provider.responses(model));
   if (client.modelId !== model) throw new Error('The provider selected a different video model.');
   signal?.throwIfAborted();
-  const video = await preparePair(reference, candidate, durationMs, true);
+  const video = await preparePair(reference, candidate, durationMs, true, signal);
   signal?.throwIfAborted();
   const filename = `comparison-${randomUUID()}.mp4`;
   // Once an upload starts, wait for the file ID so cancellation cannot skip deletion.

@@ -46,6 +46,33 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+it.each([ffprobe, ffmpeg])('cancels %s when the video assertion ends', async tool => {
+  const controller = new AbortController();
+  execute.mockImplementation((program, _args, options, done) => {
+    expect(options.signal).toBe(controller.signal);
+    if (program === tool) {
+      controller.abort();
+      done(new Error('private tool details'));
+    } else {
+      done(null, probe());
+    }
+    return {};
+  });
+
+  await expect(preparePair(reference, candidate, 200, true, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(execute.mock.calls.at(-1)?.[0]).toBe(tool);
+});
+
+it('never starts a media tool if the phase ends during file checks', async () => {
+  const controller = new AbortController();
+  stat.mockImplementation(async () => {
+    controller.abort();
+    return { isFile: () => true, size: 1 };
+  });
+  await expect(preparePair(reference, candidate, 200, true, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(execute).not.toHaveBeenCalled();
+});
+
 it.each([true, false])('requires an explicit installation before starting any tool (native: %s)', async native => {
   const invalid = [undefined, '', 'ffmpeg', path.join('bin', 'ffmpeg')];
   if (process.platform === 'win32') invalid.push('C:ffmpeg.exe', '\\bin\\ffmpeg.exe');
@@ -64,7 +91,7 @@ it('rejects a directory or missing encoder before selecting a probe', async () =
     vi.stubEnv('E2E_FFMPEG_PATH', value);
     outputs(probe(), probe(), 'silent');
     await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow(
-      /^compareVideos: set E2E_FFMPEG_PATH to the absolute path of an ffmpeg executable with ffprobe in the same directory\.$/,
+      /^Video comparison: set E2E_FFMPEG_PATH to the absolute path of an ffmpeg executable with ffprobe in the same directory\.$/,
     );
     expect(execute).not.toHaveBeenCalled();
   }
@@ -156,19 +183,19 @@ it('checks the candidate for newly known secrets after encoding', async () => {
 
 it.each(['private diagnostic', '{"frames": private diagnostic', ''])('keeps malformed probe output out of the error (%#)', async output => {
   outputs(output, output);
-  await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow(/^compareVideos: ffprobe returned invalid JSON\.$/);
+  await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow(/^Video comparison: ffprobe returned invalid JSON\.$/);
   expect(execute).toHaveBeenCalledTimes(2);
 });
 
 it('identifies a missing executable without disclosing its path', async () => {
   const missing = Object.assign(new Error('/private/recording'), { code: 'ENOENT' });
   outputs(missing, missing);
-  await expect(preparePair(reference, candidate, 200, false)).rejects.toThrow(/^compareVideos: ffprobe was not found\.$/);
+  await expect(preparePair(reference, candidate, 200, false)).rejects.toThrow(/^Video comparison: ffprobe was not found\.$/);
   expect(execute.mock.calls.map(([program]) => program)).toEqual([ffprobe, ffprobe]);
   outputs(probe(), probe(), missing);
-  await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow(/^compareVideos: ffmpeg was not found\.$/);
+  await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow(/^Video comparison: ffmpeg was not found\.$/);
   outputs(missing);
-  await expect(comparePixels(helper, rgb, 200)).rejects.toThrow(/^compareVideos: e2e-video-pixels was not found\.$/);
+  await expect(comparePixels(helper, rgb, 200)).rejects.toThrow(/^Video comparison: e2e-video-pixels was not found\.$/);
 });
 
 it.each([
@@ -176,12 +203,12 @@ it.each([
   [{ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' }, 'exceeded the output limit'],
 ] as const)('distinguishes subprocess limits without exposing diagnostics (%j)', async (details, reason) => {
   outputs(probe(), probe(), Object.assign(new Error('private recording'), details));
-  await expect(preparePair(reference, candidate, 200, false)).rejects.toEqual(new Error('compareVideos: ffmpeg ' + reason + '.'));
+  await expect(preparePair(reference, candidate, 200, false)).rejects.toEqual(new Error('Video comparison: ffmpeg ' + reason + '.'));
 });
 
 it('does not expose subprocess diagnostics or accept incomplete RGB output', async () => {
   outputs(probe(), probe(), new Error('private recording'));
-  await expect(preparePair(reference, candidate, 200, false)).rejects.toThrow(/^compareVideos: ffmpeg failed\. Check the executable and recording format\.$/);
+  await expect(preparePair(reference, candidate, 200, false)).rejects.toThrow(/^Video comparison: ffmpeg failed\. Check the executable and recording format\.$/);
   outputs(probe(), probe(), rgb.subarray(1));
   await expect(preparePair(reference, candidate, 200, false)).rejects.toThrow('incomplete comparison');
 });
@@ -206,7 +233,7 @@ it('rejects a file or clock outside the supported recording bounds', async () =>
   await expect(preparePair({ ...reference, startMs: 0.5 }, { ...candidate, startMs: -1 }, 200, true)).rejects.toThrow('startMs');
   eligible.mockReturnValue({ ...left, file: '/video.mp4' });
   await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('from an HTTP(S) app.');
-  await expect(preparePair(reference, candidate, 200, false)).rejects.toThrow(/^compareVideos requires an original single local WebM\.$/);
+  await expect(preparePair(reference, candidate, 200, false)).rejects.toThrow(/^Video comparison requires an original single local WebM\.$/);
   eligible.mockReturnValue(left);
   stat.mockResolvedValue({ isFile: () => true, size: 32 * 1024 * 1024 + 1 });
   await expect(preparePair(reference, candidate, 200, true)).rejects.toThrow('32 MiB');

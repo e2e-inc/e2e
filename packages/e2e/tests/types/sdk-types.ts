@@ -5,7 +5,13 @@
  */
 
 import { z } from 'zod';
-import { compareVideos, type VideoComparison } from '../../src/experimental/video.ts';
+import {
+  compareVideos,
+  type NativeVideoComparison,
+  type VideoAssertionOptions as ReviewOptions,
+  type VideoComparison,
+  type VideoWindow as RecordedWindow,
+} from '../../src/experimental/video.ts';
 import { ctrf, json, junit, line, list as listReporter, markdown } from '../../src/reporters.ts';
 import {
   credentials,
@@ -69,6 +75,8 @@ import {
   type CacheStore,
   type ExecutorObservation,
   type ValueExpectation,
+  type VideoAssertionOptions,
+  type VideoWindow,
   type StandardSchemaV1,
   afterAll,
   afterEach,
@@ -202,10 +210,12 @@ void (async () => {
   await screen.startRecording({ name: 'dialog' });
   const videos = await screen.stopRecording();
   const [video] = videos;
-  const reference = { videos, startMs: 0 };
+  const reference: VideoWindow = { videos, startMs: 0 };
+  reference satisfies RecordedWindow;
   const pair = { reference, candidate: reference, durationMs: 800 };
   const compared: VideoComparison = await compareVideos({ ...pair, pixels: { binary: '/bin/e2e-video-pixels' } });
   if (compared.source === 'native') {
+    compared satisfies NativeVideoComparison;
     compared.evidence satisfies string;
     if (compared.outcome === 'defect') compared.fromMs satisfies number;
     else compared.toMs satisfies null;
@@ -216,7 +226,8 @@ void (async () => {
   // @ts-expect-error no implicit model or pixel executable
   void compareVideos(pair);
   const native = { prompt: 'Check rotation', model: 'gpt-6.3-astra', provider: (await import('@ai-sdk/openai')).openai };
-  const review = { reference, durationMs: 800, native: { ...native, allowUnredactedUpload: true } } as const;
+  const review: VideoAssertionOptions = { reference, durationMs: 800, native: { ...native, allowUnredactedUpload: true } };
+  review satisfies ReviewOptions;
   await compareVideos({ ...pair, native: review.native });
   expect(reference, 'playback').toHaveVideo(review) satisfies Promise<void>;
   await expect(reference).not.toHaveVideo(review);

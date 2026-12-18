@@ -647,6 +647,10 @@ before upload. Use
 [toHaveVideo](/reference/expect#video-assertions-experimental) to fail the
 test when the candidate violates the prompt or the result is uncertain.
 
+Native `compareVideos` throws `INVALID_ARGUMENT` inside `toPass` or
+`expect.poll` callbacks before any upload. You can compare pixels locally in
+these callbacks.
+
 `source: 'native'` includes `framesRead`, `evidence` and an `outcome` of `ok`,
 `defect` or `uncertain`. Only `defect` gives a time range. The other outcomes
 have null times. The helper throws on missing video evidence or unconfirmed

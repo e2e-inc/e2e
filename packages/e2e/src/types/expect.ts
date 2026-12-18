@@ -7,6 +7,8 @@ import type { VideoWindow } from '../experimental/video-media.ts';
 import type { VideoAssertionOptions } from '../experimental/video-review.ts';
 import type { ScreenScreenshotOptions, Locator, PassOptions, Role, RoleAlias, Screen, ScreenshotOptions, StandardSchemaV1, TextMatch, WebResponse, WindowScreen } from '@e2e-dev/core/lib/types';
 
+export type { VideoWindow, VideoAssertionOptions };
+
 /**
  * The locator matchers. An option a matcher does not take, or a flag that is
  * not a boolean, is `INVALID_ARGUMENT` before the first read.

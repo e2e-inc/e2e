@@ -3,6 +3,8 @@ import { isAbsolute } from 'node:path';
 import { comparePixels, preparePair, type VideoWindow } from './video-media.ts';
 import { reviewVideo, type NativeVideoComparison, type VideoAssertionOptions } from './video-review.ts';
 
+export type { VideoWindow, VideoAssertionOptions, NativeVideoComparison };
+
 interface Pixels {
   /** Absolute path to the optional e2e-video-pixels executable. */
   readonly binary: string;

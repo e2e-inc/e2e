@@ -98,7 +98,7 @@ it('ties native evidence and deletion to the same file', async () => {
   const { native, requests } = fixture();
   await expect(compareVideos({ ...pair, native })).resolves.toEqual({ source: 'native', framesRead: 5, ...defect });
   expect(requests).toEqual(sequence);
-  expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, side, 200, true);
+  expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, side, 200, true, undefined);
   expect(comparePixels).not.toHaveBeenCalled();
 });
 
@@ -120,9 +120,43 @@ it.each([
     code: 'ASSERTION_FAILED',
     message: `Checkout: expect(...).${negated ? 'not.' : ''}toHaveVideo() ${failure}.`,
   });
-  expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, candidate, 200, true);
+  expect(preparePair).toHaveBeenCalledExactlyOnceWith(side, candidate, 200, true, undefined);
   expect(requests).toEqual(sequence);
   expect(comparePixels).not.toHaveBeenCalled();
+});
+
+it.each(['toPass', 'negated', 'poll', 'nested', 'compare'] as const)('refuses native video inside %s before preparing or uploading either clip', async (mode) => {
+  const { native, requests } = fixture();
+  const options = { timeout: 500, intervals: [10] };
+  const review = vi.fn(async () => {
+    if (mode === 'compare') await compareVideos({ ...pair, native });
+    else await checkVideo(side).toHaveVideo({ reference: side, durationMs: 200, native });
+    return true;
+  });
+  const poll = () => checkVideo.poll(review, options).toBe(true);
+  const run = () => {
+    if (mode === 'poll') return poll();
+    if (mode === 'nested') return checkVideo(poll).toPass(options);
+    if (mode === 'negated') return checkVideo(review).not.toPass(options);
+    return checkVideo(review).toPass(options);
+  };
+
+  await expect(run()).rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: expect.stringContaining('toPass or expect.poll') });
+  expect(review).toHaveBeenCalledOnce();
+  expect(preparePair).not.toHaveBeenCalled();
+  expect(requests).toEqual([]);
+});
+
+it('keeps local comparisons and ordinary failed reads retryable', async () => {
+  let attempts = 0;
+  const compareLocal = async () => {
+    const result = await compareVideos({ ...pair, pixels });
+    attempts++;
+    checkVideo(attempts).toBe(2);
+    return result.outcome;
+  };
+  await checkVideo.poll(compareLocal, { timeout: 500, intervals: [10] }).toBe('same');
+  expect(comparePixels).toHaveBeenCalledTimes(2);
 });
 
 it('never interprets missing evidence or a cleanup failure as a successful negation', async () => {
@@ -147,6 +181,7 @@ it('tracks an abandoned assertion and cannot upload after the phase ends during 
   await expect(work).rejects.toThrow();
   expect(abandoned).toMatchObject({ code: 'STEP_NOT_AWAITED', message: expect.stringContaining('await the video assertion') });
   expect(preparePair).toHaveBeenCalledOnce();
+  expect(vi.mocked(preparePair).mock.calls[0]?.[4]?.aborted).toBe(true);
   expect(requests).toEqual([]);
 });
 
